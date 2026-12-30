@@ -187,6 +187,53 @@ test("main chat input card stays whole with large text, dark theme, more shortcu
   })));
 });
 
+test("a draft at its full height keeps its place when a quote comes and goes", async () => {
+  await Promise.all([[390, 844], [710, 900]].map((size) => withChat({ size }, async (page, label) => {
+    const input = page.locator("#super-input");
+    const quote = () => page.locator("#super-thread .re-btn").first().evaluate((button) => button.click());
+    const unquote = async () => {
+      await page.locator("#re-draft button").click();
+      await page.locator("#re-draft").waitFor({ state: "hidden" });
+    };
+    const read = () => measureOneSettled(page, "#super-input", `(el) => ({
+      top: el.scrollTop, below: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop), over: el.scrollHeight - el.clientHeight,
+    })`);
+    // The link has the text drawn a second time; both have to move together.
+    await input.fill("https://example.com/orders\n" + Array.from({ length: 23 }, (_, i) => `第 ${i + 2} 行`).join("\n"));
+    await input.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const end = await read();
+    assert.ok(end.over > 40, `${label}: the draft is longer than the box`);
+    assert.equal(end.below, 0, `${label}: starts at the end`);
+    await quote();
+    assert.equal((await read()).below, 0, `${label}: the last line stays whole under a quote`);
+    await page.waitForFunction(() => document.querySelector("#super-composer .composer-link-preview").scrollTop === document.querySelector("#super-input").scrollTop);
+    await unquote();
+    assert.equal((await read()).below, 0, `${label}: and after it`);
+
+    const middle = Math.round(end.top / 2);
+    await input.evaluate((el, top) => { el.scrollTop = top; }, middle);
+    await quote();
+    assert.equal((await read()).top, middle, `${label}: a reader in the middle is left alone`);
+    await unquote();
+    assert.equal((await read()).top, middle, `${label}: and after the quote`);
+  })));
+});
+
+test("with the shortcuts off, a file adds no space of its own", async () => {
+  await Promise.all([[[390, 844], 180], [[710, 900], 194]].map(([size, high]) => withChat({ size }, async (page, label) => {
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator("[data-ext-disable]").click();
+    await page.locator("#ask-ok").click();
+    await page.locator(".ext-danger [data-ext-enable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await page.locator("#super-composer .cbox").waitFor();
+    await page.locator('#super-composer input[type="file"]').first().setInputFiles({ name: "说明.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+    await page.locator("#super-composer .file").waitFor();
+    await page.locator("#super-input").fill(THREE_LINES);
+    assert.equal((await readCard(page)).card, high, label);
+  })));
+});
+
 test("other input cards keep their heights: desktop, tablet, sideways phone, sessions", async () => {
   const specs = [
     { size: [1280, 800], touch: false, want: { card: 124, dock: 34, text: 44, bar: 44 } },

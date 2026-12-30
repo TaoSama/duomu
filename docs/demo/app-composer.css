@@ -325,7 +325,7 @@ a.pending-jump { padding-right: 10px; }
   }
   :root:not(.prompt-buttons-off) #super-composer > .cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .cbar { padding-block: 0; }
   /* A file card keeps clear of the text that moved up to it. */
-  #super-composer > .cbox:not(:has(> :is(.re-draft, .opt-link-bar, .qd):not([hidden]))) > .files { padding-bottom: 4px; }
+  :root:not(.prompt-buttons-off) #super-composer > .cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .files { padding-bottom: 4px; }
 }
 .cbar .spacer { flex: 1; }
 /* The dispatch chips scroll sideways on narrow screens; send stays put. */

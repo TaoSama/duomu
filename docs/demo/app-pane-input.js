@@ -250,7 +250,15 @@ duomuApp.register(function* (shared) {
     const refit = () => {
       const { paddingTop, paddingBottom } = getComputedStyle(input);
       const now = parseFloat(paddingTop) + parseFloat(paddingBottom);
-      if (space !== undefined && now !== space) requestAnimationFrame(() => { input._len = Infinity; grow(input); });
+      if (space !== undefined && now !== space) {
+        // At its full height the box cannot take the new space: a reader at the end stays at the end.
+        const atEnd = input.scrollTop + input.clientHeight + Math.max(0, now - space) >= input.scrollHeight - 1;
+        requestAnimationFrame(() => {
+          input._len = Infinity;
+          grow(input);
+          if (atEnd) input.scrollTop = input.scrollHeight;
+        });
+      }
       space = now;
     };
     new ResizeObserver(() => {
