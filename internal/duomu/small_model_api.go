@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -143,6 +144,14 @@ func (s *Server) smallModelFailoverSave(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if _, err := s.ext.smallModel.saveFailoverPolicy(body); err != nil {
+		if errors.Is(err, errSmallModelFailoverConflict) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    err.Error(),
+				"code":     "conflict",
+				"failover": s.ext.smallModel.failoverView(),
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

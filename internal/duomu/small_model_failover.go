@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,10 +24,13 @@ const (
 	smallModelRetryAfterMin        = time.Minute
 	smallModelRetryAfterMax        = 24 * time.Hour
 	smallModelTransientCoolAfter   = 2
+	smallModelMaxConcurrentProbes  = 3
 
 	smallModelFailoverLogSwitch  = "small_model_failover"
 	smallModelFailoverLogRestore = "small_model_failover_ok"
 )
+
+var errSmallModelFailoverConflict = errors.New("备用通道设置已在其他设备更新，请刷新后重试")
 
 // SmallModelFallbackSlot is one ordered fallback entry referencing an existing
 // small-model provider and model. API keys are never duplicated here.
@@ -40,6 +44,7 @@ type SmallModelFallbackSlot struct {
 // SmallModelFailoverPolicy is the single global fallback chain configured under
 // Small Model settings and shared across all small-model callers.
 type SmallModelFailoverPolicy struct {
+	Version             uint64                   `json:"version"`
 	Enabled             bool                     `json:"enabled"`
 	BaseCooldownMinutes int                      `json:"base_cooldown_minutes,omitempty"`
 	AutoRestore         bool                     `json:"auto_restore"`
@@ -116,18 +121,19 @@ func smallModelTargetKey(providerID, model string) string {
 }
 
 type smallModelCooldownEntry struct {
-	ProviderID           string    `json:"provider_id"`
-	Model                string    `json:"model"`
-	Reason               string    `json:"reason,omitempty"`
-	ErrorSummary         string    `json:"error_summary,omitempty"`
-	FailedAt             time.Time `json:"failed_at,omitzero"`
-	CooldownEnd          time.Time `json:"cooldown_end,omitzero"`
-	CooldownSource       string    `json:"cooldown_source,omitempty"`
-	ConsecutiveFailures  int       `json:"consecutive_failures,omitempty"`
-	ConsecutiveCooldowns int       `json:"consecutive_cooldowns,omitempty"`
-	LastProbeAt          time.Time `json:"last_probe_at,omitzero"`
-	LastProbeResult      string    `json:"last_probe_result,omitempty"` // healthy | limited | error
-	LastProbeError       string    `json:"last_probe_error,omitempty"`
+	ProviderID           string        `json:"provider_id"`
+	Model                string        `json:"model"`
+	Reason               string        `json:"reason,omitempty"`
+	ErrorSummary         string        `json:"error_summary,omitempty"`
+	FailedAt             time.Time     `json:"failed_at,omitzero"`
+	CooldownEnd          time.Time     `json:"cooldown_end,omitzero"`
+	CooldownDuration     time.Duration `json:"cooldown_duration,omitempty"`
+	CooldownSource       string        `json:"cooldown_source,omitempty"`
+	ConsecutiveFailures  int           `json:"consecutive_failures,omitempty"`
+	ConsecutiveCooldowns int           `json:"consecutive_cooldowns,omitempty"`
+	LastProbeAt          time.Time     `json:"last_probe_at,omitzero"`
+	LastProbeResult      string        `json:"last_probe_result,omitempty"` // healthy | limited | error
+	LastProbeError       string        `json:"last_probe_error,omitempty"`
 }
 
 // smallModelTakeoverEntry records an active fallback takeover independently
@@ -152,6 +158,20 @@ func (rt smallModelFailoverRuntime) clone() smallModelFailoverRuntime {
 	rt.Targets = maps.Clone(rt.Targets)
 	rt.Takeovers = maps.Clone(rt.Takeovers)
 	return rt
+}
+
+type smallModelProbeOutcome struct {
+	status       string
+	latencyMs    int64
+	errSummary   string
+	cooldownEnd  time.Time
+	err          error
+	configEpoch  uint64
+}
+
+type smallModelProbeFlight struct {
+	done chan struct{}
+	res  smallModelProbeOutcome
 }
 
 type smallModelFailoverAction uint8
@@ -259,6 +279,113 @@ func smallModelCooldownDuration(policy SmallModelFailoverPolicy, now time.Time, 
 	return dur, "backoff_ladder"
 }
 
+func (sm *smallModelHost) nextEpochLocked() uint64 {
+	sm.epochSeq++
+	return sm.epochSeq
+}
+
+func (sm *smallModelHost) bumpProviderEpochLocked(providerID string) uint64 {
+	ep := sm.nextEpochLocked()
+	if providerID != "" {
+		ensureMap(&sm.providerEpochs)
+		sm.providerEpochs[providerID] = ep
+	}
+	return ep
+}
+
+func (sm *smallModelHost) currentProviderEpochLocked(providerID string) uint64 {
+	if ep, ok := sm.providerEpochs[providerID]; ok {
+		return ep
+	}
+	return sm.globalEpoch
+}
+
+func (sm *smallModelHost) providerEpoch(providerID string) uint64 {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.currentProviderEpochLocked(strings.TrimSpace(providerID))
+}
+
+func (sm *smallModelHost) probeSemaphore() chan struct{} {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.probeSem == nil {
+		sm.probeSem = make(chan struct{}, smallModelMaxConcurrentProbes)
+	}
+	return sm.probeSem
+}
+
+func slotMatchesTakeover(policy SmallModelFailoverPolicy, tk smallModelTakeoverEntry) (int, bool) {
+	if !policy.Enabled {
+		return 0, false
+	}
+	for i, slot := range policy.Chain {
+		if slot.Enabled && slot.ID == tk.SlotID &&
+			slot.ProviderID == tk.BackupProviderID &&
+			slot.Model == tk.BackupModel {
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func (sm *smallModelHost) pruneInvalidTakeoversLocked() bool {
+	if len(sm.failoverRuntime.Takeovers) == 0 {
+		return false
+	}
+	changed := false
+	for k, tk := range sm.failoverRuntime.Takeovers {
+		if _, ok := slotMatchesTakeover(sm.failoverPolicy, tk); !ok {
+			delete(sm.failoverRuntime.Takeovers, k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// reboundClockRollbackLocked detects backward wall-clock jumps (e.g. NTP or
+// snapshot restore skew) where a recorded failure timestamp lies in the future
+// or remaining cooldown exceeds 24h, and re-bounds the cooldown window to the
+// original duration from now.
+func (sm *smallModelHost) reboundClockRollbackLocked(now time.Time) bool {
+	changed := false
+	for k, entry := range sm.failoverRuntime.Targets {
+		if entry.CooldownEnd.IsZero() {
+			continue
+		}
+		rolledBack := (!entry.FailedAt.IsZero() && entry.FailedAt.After(now)) ||
+			entry.CooldownEnd.Sub(now) > smallModelRetryAfterMax
+		if !rolledBack {
+			continue
+		}
+		dur := entry.CooldownDuration
+		if dur <= 0 && !entry.FailedAt.IsZero() && entry.CooldownEnd.After(entry.FailedAt) {
+			dur = entry.CooldownEnd.Sub(entry.FailedAt)
+		}
+		if dur <= 0 {
+			base := sm.failoverPolicy.BaseCooldownMinutes
+			if base <= 0 {
+				base = 15
+			}
+			dur = time.Duration(base) * time.Minute
+		}
+		dur = min(max(dur, smallModelRetryAfterMin), smallModelRetryAfterMax)
+		entry.FailedAt = now
+		entry.CooldownEnd = now.Add(dur)
+		entry.CooldownDuration = dur
+		sm.failoverRuntime.Targets[k] = entry
+		changed = true
+	}
+	for k, tk := range sm.failoverRuntime.Takeovers {
+		if !tk.SwitchedAt.IsZero() && tk.SwitchedAt.After(now) {
+			tk.SwitchedAt = now
+			sm.failoverRuntime.Takeovers[k] = tk
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (sm *smallModelHost) loadFailoverLocked() {
 	sm.failoverPolicy = defaultSmallModelFailoverPolicy()
 	sm.failoverRuntime = smallModelFailoverRuntime{}
@@ -279,6 +406,15 @@ func (sm *smallModelHost) loadFailoverLocked() {
 			log.Printf("small-model: load failover runtime: %v", err)
 		} else {
 			sm.failoverRuntime = rt
+		}
+	}
+	changed := sm.reboundClockRollbackLocked(sm.now())
+	if sm.pruneInvalidTakeoversLocked() {
+		changed = true
+	}
+	if changed {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: persist normalized failover runtime: %v", err)
 		}
 	}
 }
@@ -358,17 +494,20 @@ func (sm *smallModelHost) saveFailoverPolicy(policy SmallModelFailoverPolicy) (S
 	}
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if policy.Version != sm.failoverPolicy.Version {
+		return SmallModelFailoverPolicy{}, errSmallModelFailoverConflict
+	}
 	prev := sm.failoverPolicy
-	sm.failoverPolicy = policy.clone()
+	next := policy.clone()
+	next.Version = sm.failoverPolicy.Version + 1
+	sm.failoverPolicy = next
 	if err := sm.saveFailoverPolicyLocked(); err != nil {
 		sm.failoverPolicy = prev
 		return SmallModelFailoverPolicy{}, err
 	}
-	// If failover is turned off, clear active takeover banners so status stays accurate.
-	if !sm.failoverPolicy.Enabled && len(sm.failoverRuntime.Takeovers) > 0 {
-		sm.failoverRuntime.Takeovers = nil
+	if sm.pruneInvalidTakeoversLocked() {
 		if err := sm.saveFailoverRuntimeLocked(); err != nil {
-			log.Printf("small-model: clear takeovers on disable: %v", err)
+			log.Printf("small-model: prune takeovers on policy save: %v", err)
 		}
 	}
 	return sm.failoverPolicy.clone(), nil
@@ -387,21 +526,45 @@ func (sm *smallModelHost) failoverProviderRefCounts() map[string]int {
 }
 
 type smallModelCandidate struct {
-	IsPrimary  bool
-	SlotID     string
-	SlotNumber int
-	Provider   SmallModelProvider
-	APIKey     string
-	Model      string
-	TextOnly   bool
+	IsPrimary   bool
+	SlotID      string
+	SlotNumber  int
+	Provider    SmallModelProvider
+	APIKey      string
+	Model       string
+	TextOnly    bool
+	ConfigEpoch uint64
 }
 
 type smallModelFailoverPlan struct {
-	PrimaryKey       string
-	PrimaryCooling   bool
-	PrimaryManual    bool
-	Candidates       []smallModelCandidate
-	TextOnlyFallback []smallModelCandidate
+	PrimaryKey           string
+	PrimaryCooling       bool
+	PrimaryManual        bool
+	PrimaryProbeReserved bool
+	PrimaryProbeBusy     bool
+	Candidates           []smallModelCandidate
+	TextOnlyFallback     []smallModelCandidate
+	releaseOnce          *sync.Once
+	releaseFn            func()
+}
+
+// Release frees any single-flight cooldown-expiry primary probe slot reserved
+// by resolveFailoverPlan. Safe to call multiple times or on any plan.
+func (p *smallModelFailoverPlan) Release() {
+	if p == nil || p.releaseFn == nil {
+		return
+	}
+	if p.releaseOnce != nil {
+		p.releaseOnce.Do(p.releaseFn)
+		return
+	}
+	p.releaseFn()
+}
+
+func (sm *smallModelHost) releasePrimaryProbe(pKey string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	delete(sm.inFlightPrimaryProbes, pKey)
 }
 
 func providerSupportsModel(p SmallModelProvider, model string) bool {
@@ -416,12 +579,19 @@ func providerSupportsModel(p SmallModelProvider, model string) bool {
 
 // resolveFailoverPlan computes the ordered execution candidates for a caller's
 // chosen primary (provider_id, model). Each primary tracks its cooldown
-// independently, skips itself if present in the global fallback chain, and
-// prioritizes vision-capable backups when hasImages is true.
+// independently, skips itself if present in the global fallback chain, allows
+// at most one concurrent probe when cooldown expires, and prioritizes
+// vision-capable backups when hasImages is true.
 func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel string, hasImages bool) smallModelFailoverPlan {
 	now := sm.now()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+
+	if sm.reboundClockRollbackLocked(now) {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: persist clock-rollback rebound in plan: %v", err)
+		}
+	}
 
 	secrets := sm.readSecretsLocked()
 	provByID := make(map[string]SmallModelProvider, len(sm.providers))
@@ -439,11 +609,12 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 
 	primaryProv, hasPrimary := provByID[primaryProviderID]
 	primaryCand := smallModelCandidate{
-		IsPrimary: true,
-		Provider:  primaryProv,
-		APIKey:    secrets[primaryProviderID],
-		Model:     primaryModel,
-		TextOnly:  sm.textOnlyModels[pKey],
+		IsPrimary:   true,
+		Provider:    primaryProv,
+		APIKey:      secrets[primaryProviderID],
+		Model:       primaryModel,
+		TextOnly:    sm.textOnlyModels[pKey],
+		ConfigEpoch: sm.currentProviderEpochLocked(primaryProviderID),
 	}
 
 	policy := sm.failoverPolicy
@@ -455,9 +626,18 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 	}
 
 	tEntry := sm.failoverRuntime.Targets[pKey]
-	_, hasTakeover := sm.failoverRuntime.Takeovers[pKey]
+	tk, hasRawTakeover := sm.failoverRuntime.Takeovers[pKey]
+	hasValidTakeover := false
+	if hasRawTakeover {
+		if _, ok := slotMatchesTakeover(policy, tk); ok {
+			if bProv, ok := provByID[tk.BackupProviderID]; ok && bProv.HasAPIKey && providerSupportsModel(bProv, tk.BackupModel) {
+				hasValidTakeover = true
+			}
+		}
+	}
 	primaryCooling := !tEntry.CooldownEnd.IsZero() && now.Before(tEntry.CooldownEnd)
-	primaryManual := !primaryCooling && hasTakeover && !policy.AutoRestore
+	primaryExpired := !tEntry.CooldownEnd.IsZero() && !now.Before(tEntry.CooldownEnd)
+	primaryManual := !primaryCooling && hasValidTakeover && !policy.AutoRestore
 	plan.PrimaryCooling = primaryCooling
 	plan.PrimaryManual = primaryManual
 
@@ -482,12 +662,13 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 		}
 		seen[sKey] = true
 		cand := smallModelCandidate{
-			SlotID:     slot.ID,
-			SlotNumber: i + 1,
-			Provider:   prov,
-			APIKey:     secrets[slot.ProviderID],
-			Model:      slot.Model,
-			TextOnly:   sm.textOnlyModels[sKey],
+			SlotID:      slot.ID,
+			SlotNumber:  i + 1,
+			Provider:    prov,
+			APIKey:      secrets[slot.ProviderID],
+			Model:       slot.Model,
+			TextOnly:    sm.textOnlyModels[sKey],
+			ConfigEpoch: sm.currentProviderEpochLocked(slot.ProviderID),
 		}
 		if hasImages && cand.TextOnly {
 			textOnlyBackups = append(textOnlyBackups, cand)
@@ -496,10 +677,27 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 		}
 	}
 
+	hasAnyBackup := len(visionBackups) > 0 || len(textOnlyBackups) > 0
+
+	// When cooldown has expired in auto-restore mode, admit ONLY one concurrent
+	// probe for this primary while other concurrent callers keep using backups.
+	skipPrimaryForProbeBusy := false
+	if hasPrimary && hasAnyBackup && primaryExpired && policy.AutoRestore && !primaryManual {
+		if sm.inFlightPrimaryProbes[pKey] {
+			skipPrimaryForProbeBusy = true
+			plan.PrimaryProbeBusy = true
+		} else {
+			ensureMap(&sm.inFlightPrimaryProbes)
+			sm.inFlightPrimaryProbes[pKey] = true
+			plan.PrimaryProbeReserved = true
+			plan.releaseOnce = &sync.Once{}
+			plan.releaseFn = func() { sm.releasePrimaryProbe(pKey) }
+		}
+	}
+
 	// Only skip primary when at least one eligible backup exists; if all backups
 	// are unavailable or cooling, still allow trying primary as last resort.
-	hasAnyBackup := len(visionBackups) > 0 || len(textOnlyBackups) > 0
-	if hasPrimary && ((!primaryCooling && !primaryManual) || !hasAnyBackup) {
+	if hasPrimary && ((!primaryCooling && !primaryManual && !skipPrimaryForProbeBusy) || !hasAnyBackup) {
 		plan.Candidates = append(plan.Candidates, primaryCand)
 	}
 	plan.Candidates = append(plan.Candidates, visionBackups...)
@@ -512,29 +710,39 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 // recordTargetFailure updates cooldown/failure counters for a target and
 // returns whether the target entered or extended cooldown.
 func (sm *smallModelHost) recordTargetFailure(providerID, model, apiKey, proxyURL string, err error) (smallModelCooldownEntry, bool) {
+	return sm.recordTargetFailureWithEpoch(providerID, model, apiKey, proxyURL, err, 0, false)
+}
+
+func (sm *smallModelHost) recordTargetFailureWithEpoch(providerID, model, apiKey, proxyURL string, err error, expectedEpoch uint64, forceCool bool) (smallModelCooldownEntry, bool) {
 	action, reason, retryAfter := classifySmallModelFailoverError(err)
 	if action == smFailoverNone {
 		return smallModelCooldownEntry{}, false
 	}
 	now := sm.now()
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
 	key := smallModelTargetKey(providerID, model)
 	summary := summarizeSmallModelErrorForNotice(err, apiKey, proxyURL)
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if expectedEpoch != 0 && sm.currentProviderEpochLocked(providerID) != expectedEpoch {
+		return smallModelCooldownEntry{}, false
+	}
 	ensureMap(&sm.failoverRuntime.Targets)
 	entry := sm.failoverRuntime.Targets[key]
-	entry.ProviderID = strings.TrimSpace(providerID)
-	entry.Model = strings.TrimSpace(model)
+	entry.ProviderID = providerID
+	entry.Model = model
 	entry.Reason = reason
 	entry.ErrorSummary = summary
 	entry.FailedAt = now
 	entry.ConsecutiveFailures++
 
 	cooled := false
-	if action == smFailoverImmediateCool || entry.ConsecutiveFailures >= smallModelTransientCoolAfter {
+	if forceCool || action == smFailoverImmediateCool || entry.ConsecutiveFailures >= smallModelTransientCoolAfter {
 		dur, src := smallModelCooldownDuration(sm.failoverPolicy, now, retryAfter, entry.ConsecutiveCooldowns)
 		entry.CooldownEnd = now.Add(dur)
+		entry.CooldownDuration = dur
 		entry.CooldownSource = src
 		entry.ConsecutiveCooldowns++
 		cooled = true
@@ -549,9 +757,18 @@ func (sm *smallModelHost) recordTargetFailure(providerID, model, apiKey, proxyUR
 // recordPrimarySuccess clears cooldown and active takeover for a primary
 // target, returning the previous takeover entry if it just recovered.
 func (sm *smallModelHost) recordPrimarySuccess(providerID, model string) *smallModelTakeoverEntry {
+	return sm.recordPrimarySuccessWithEpoch(providerID, model, 0)
+}
+
+func (sm *smallModelHost) recordPrimarySuccessWithEpoch(providerID, model string, expectedEpoch uint64) *smallModelTakeoverEntry {
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
 	key := smallModelTargetKey(providerID, model)
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if expectedEpoch != 0 && sm.currentProviderEpochLocked(providerID) != expectedEpoch {
+		return nil
+	}
 	var restored *smallModelTakeoverEntry
 	changed := false
 	if tk, ok := sm.failoverRuntime.Takeovers[key]; ok {
@@ -577,6 +794,8 @@ func (sm *smallModelHost) recordPrimarySuccess(providerID, model string) *smallM
 // Returns true when this call represents a new takeover or backup change.
 func (sm *smallModelHost) recordBackupSuccess(primaryProviderID, primaryModel string, cand smallModelCandidate, primaryErr error, primaryKey, primaryProxy string) bool {
 	now := sm.now()
+	primaryProviderID = strings.TrimSpace(primaryProviderID)
+	primaryModel = strings.TrimSpace(primaryModel)
 	pKey := smallModelTargetKey(primaryProviderID, primaryModel)
 	bKey := smallModelTargetKey(cand.Provider.ID, cand.Model)
 	_, reason, _ := classifySmallModelFailoverError(primaryErr)
@@ -585,24 +804,36 @@ func (sm *smallModelHost) recordBackupSuccess(primaryProviderID, primaryModel st
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	changed := false
-	if _, ok := sm.failoverRuntime.Targets[bKey]; ok {
-		delete(sm.failoverRuntime.Targets, bKey)
-		changed = true
+	if cand.ConfigEpoch == 0 || sm.currentProviderEpochLocked(cand.Provider.ID) == cand.ConfigEpoch {
+		if _, ok := sm.failoverRuntime.Targets[bKey]; ok {
+			delete(sm.failoverRuntime.Targets, bKey)
+			changed = true
+		}
+	}
+	tk := smallModelTakeoverEntry{
+		PrimaryProviderID: primaryProviderID,
+		PrimaryModel:      primaryModel,
+		SlotID:            cand.SlotID,
+		BackupProviderID:  cand.Provider.ID,
+		BackupModel:       cand.Model,
+		SwitchedAt:        now,
+		Reason:            reason,
+		ErrorSummary:      summary,
+	}
+	// Only record takeover if the slot still matches the active policy.
+	if _, ok := slotMatchesTakeover(sm.failoverPolicy, tk); !ok {
+		if changed {
+			if err := sm.saveFailoverRuntimeLocked(); err != nil {
+				log.Printf("small-model: save failover runtime after backup success: %v", err)
+			}
+		}
+		return false
 	}
 	ensureMap(&sm.failoverRuntime.Takeovers)
 	prev, existed := sm.failoverRuntime.Takeovers[pKey]
 	newlySwitched := !existed || prev.SlotID != cand.SlotID || prev.BackupProviderID != cand.Provider.ID || prev.BackupModel != cand.Model
 	if newlySwitched {
-		sm.failoverRuntime.Takeovers[pKey] = smallModelTakeoverEntry{
-			PrimaryProviderID: strings.TrimSpace(primaryProviderID),
-			PrimaryModel:      strings.TrimSpace(primaryModel),
-			SlotID:            cand.SlotID,
-			BackupProviderID:  cand.Provider.ID,
-			BackupModel:       cand.Model,
-			SwitchedAt:        now,
-			Reason:            reason,
-			ErrorSummary:      summary,
-		}
+		sm.failoverRuntime.Takeovers[pKey] = tk
 		changed = true
 	}
 	if changed {
@@ -675,6 +906,12 @@ func (sm *smallModelHost) failoverView() SmallModelFailoverView {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
+	if sm.reboundClockRollbackLocked(now) {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: persist clock-rollback rebound in view: %v", err)
+		}
+	}
+
 	secrets := sm.readSecretsLocked()
 	provByID := make(map[string]SmallModelProvider, len(sm.providers))
 	for _, p := range sm.providers {
@@ -685,14 +922,17 @@ func (sm *smallModelHost) failoverView() SmallModelFailoverView {
 	}
 
 	policy := sm.failoverPolicy.clone()
-	slotNumberByID := make(map[string]int, len(policy.Chain))
-	for i, slot := range policy.Chain {
-		slotNumberByID[slot.ID] = i + 1
-	}
-
 	activeSlotIDs := map[string]bool{}
 	var takeovers []SmallModelTakeoverView
 	for pKey, tk := range sm.failoverRuntime.Takeovers {
+		slotNum, ok := slotMatchesTakeover(policy, tk)
+		if !ok {
+			continue
+		}
+		bProv, bExists := provByID[tk.BackupProviderID]
+		if !bExists || !bProv.HasAPIKey || !providerSupportsModel(bProv, tk.BackupModel) {
+			continue
+		}
 		target := sm.failoverRuntime.Targets[pKey]
 		cooling := !target.CooldownEnd.IsZero() && now.Before(target.CooldownEnd)
 		// In auto-restore mode, once cooldown expires the next call probes primary
@@ -710,9 +950,9 @@ func (sm *smallModelHost) failoverView() SmallModelFailoverView {
 			PrimaryProviderName: provByID[tk.PrimaryProviderID].Name,
 			PrimaryModel:        tk.PrimaryModel,
 			SlotID:              tk.SlotID,
-			SlotNumber:          slotNumberByID[tk.SlotID],
+			SlotNumber:          slotNum,
 			BackupProviderID:    tk.BackupProviderID,
-			BackupProviderName:  provByID[tk.BackupProviderID].Name,
+			BackupProviderName:  bProv.Name,
 			BackupModel:         tk.BackupModel,
 			Phase:               phase,
 			CooldownEnd:         target.CooldownEnd,
@@ -818,25 +1058,106 @@ type SmallModelPrimaryProbeResult struct {
 	Failover     SmallModelFailoverView `json:"failover"`
 }
 
-func (sm *smallModelHost) probeTarget(ctx context.Context, providerID, model string, machine *string) (status string, latencyMs int64, errSummary string, callErr error) {
+func (sm *smallModelHost) validateTargetBinding(providerID, model string) (SmallModelProvider, string, string, string) {
 	prov, apiKey, ok := sm.providerWithSecret(providerID)
 	if !ok {
-		return "unbound", 0, "提供方已删除或未绑定", nil
+		return SmallModelProvider{}, "", "unbound", "提供方已删除或未绑定"
 	}
 	if !prov.HasAPIKey {
-		return "no_key", 0, "提供方尚未配置 API Key", nil
+		return prov, "", "no_key", "提供方尚未配置 API Key"
 	}
 	if !providerSupportsModel(prov, model) {
-		return "model_unavailable", 0, "模型不在提供方已勾选列表中", nil
+		return prov, "", "model_unavailable", "模型不在提供方已勾选列表中"
 	}
+	return prov, apiKey, "", ""
+}
+
+// probeTargetSingleflight coalesces concurrent probes for the same
+// (provider_id, model, machine, configEpoch) into one upstream call, caps
+// global concurrent probes via probeSem, guards mutations by configEpoch, and
+// extends cooldown for all failover-eligible failures (401/404/402/429/5xx/timeout/network).
+func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerID, model string, machine *string) smallModelProbeOutcome {
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
+	if err := ctx.Err(); err != nil {
+		return smallModelProbeOutcome{status: "error", errSummary: summarizeSmallModelErrorForNotice(err, "", ""), err: err}
+	}
+
+	sm.mu.Lock()
+	var prov SmallModelProvider
+	var apiKey string
+	found := false
+	for _, p := range sm.providers {
+		if p.ID == providerID {
+			secrets := sm.readSecretsLocked()
+			prov = p
+			prov.Models = slices.Clone(p.Models)
+			apiKey = secrets[p.ID]
+			prov.HasAPIKey = strings.TrimSpace(apiKey) != ""
+			found = true
+			break
+		}
+	}
+	epoch := sm.currentProviderEpochLocked(providerID)
+	if !found {
+		sm.mu.Unlock()
+		return smallModelProbeOutcome{status: "unbound", errSummary: "提供方已删除或未绑定", configEpoch: epoch}
+	}
+	if !prov.HasAPIKey {
+		sm.mu.Unlock()
+		return smallModelProbeOutcome{status: "no_key", errSummary: "提供方尚未配置 API Key", configEpoch: epoch}
+	}
+	if !providerSupportsModel(prov, model) {
+		sm.mu.Unlock()
+		return smallModelProbeOutcome{status: "model_unavailable", errSummary: "模型不在提供方已勾选列表中", configEpoch: epoch}
+	}
+
 	runMachine := sm.defaultMachine()
 	if machine != nil {
 		runMachine = strings.TrimSpace(*machine)
 	}
+	flightKey := smallModelTargetKey(providerID, model) + "\x00" + runMachine + "\x00" + strconv.FormatUint(epoch, 10)
+	if existing, ok := sm.probeInFlight[flightKey]; ok {
+		sm.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.res
+		case <-ctx.Done():
+			return smallModelProbeOutcome{status: "error", errSummary: summarizeSmallModelErrorForNotice(ctx.Err(), "", ""), err: ctx.Err(), configEpoch: epoch}
+		}
+	}
+	flight := &smallModelProbeFlight{done: make(chan struct{})}
+	ensureMap(&sm.probeInFlight)
+	sm.probeInFlight[flightKey] = flight
+	sm.mu.Unlock()
+
+	var outcome smallModelProbeOutcome
+	defer func() {
+		flight.res = outcome
+		sm.mu.Lock()
+		if cur, ok := sm.probeInFlight[flightKey]; ok && cur == flight {
+			delete(sm.probeInFlight, flightKey)
+		}
+		sm.mu.Unlock()
+		close(flight.done)
+	}()
+
+	sem := sm.probeSemaphore()
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	case <-ctx.Done():
+		outcome = smallModelProbeOutcome{
+			status: "error", errSummary: summarizeSmallModelErrorForNotice(ctx.Err(), "", ""),
+			err: ctx.Err(), configEpoch: epoch,
+		}
+		return outcome
+	}
+
 	tctx, cancel := context.WithTimeout(ctx, smallModelTestTimeout)
 	defer cancel()
 	start := time.Now()
-	_, err := sm.callProtocol(tctx, smallModelCall{
+	_, callErr := sm.callProtocol(tctx, smallModelCall{
 		proto:      prov.Protocol,
 		baseURL:    prov.BaseURL,
 		proxyURL:   prov.ProxyURL,
@@ -847,20 +1168,69 @@ func (sm *smallModelHost) probeTarget(ctx context.Context, providerID, model str
 		userPrompt: "ping",
 		maxTokens:  24,
 	})
-	latencyMs = time.Since(start).Milliseconds()
-	if err == nil {
-		return "healthy", latencyMs, "", nil
+	latencyMs := time.Since(start).Milliseconds()
+
+	now := sm.now()
+	key := smallModelTargetKey(providerID, model)
+	if callErr == nil {
+		outcome = smallModelProbeOutcome{status: "healthy", latencyMs: latencyMs, configEpoch: epoch}
+		sm.mu.Lock()
+		if sm.currentProviderEpochLocked(providerID) == epoch {
+			ensureMap(&sm.failoverRuntime.Targets)
+			sm.failoverRuntime.Targets[key] = smallModelCooldownEntry{
+				ProviderID:      providerID,
+				Model:           model,
+				LastProbeAt:     now,
+				LastProbeResult: "healthy",
+			}
+			if err := sm.saveFailoverRuntimeLocked(); err != nil {
+				log.Printf("small-model: save failover probe healthy: %v", err)
+			}
+		}
+		sm.mu.Unlock()
+		return outcome
 	}
-	action, reason, _ := classifySmallModelFailoverError(err)
-	summary := summarizeSmallModelErrorForNotice(err, apiKey, prov.ProxyURL)
+
+	action, reason, _ := classifySmallModelFailoverError(callErr)
+	summary := summarizeSmallModelErrorForNotice(callErr, apiKey, prov.ProxyURL)
+	status := "error"
 	if action == smFailoverImmediateCool && (reason == "quota" || reason == "rate_limit") {
-		return "limited", latencyMs, summary, err
+		status = "limited"
 	}
-	return "error", latencyMs, summary, err
+	outcome = smallModelProbeOutcome{
+		status: status, latencyMs: latencyMs, errSummary: summary,
+		err: callErr, configEpoch: epoch,
+	}
+
+	// Only failover-eligible errors (401/403/404/402/429/408/5xx/timeout/network/invalid_reply)
+	// extend cooldown; cancellations, local param errors, and node tunnel faults do not.
+	if action != smFailoverNone {
+		entry, cooled := sm.recordTargetFailureWithEpoch(providerID, model, apiKey, prov.ProxyURL, callErr, epoch, true)
+		if cooled {
+			outcome.cooldownEnd = entry.CooldownEnd
+		}
+		sm.mu.Lock()
+		if sm.currentProviderEpochLocked(providerID) == epoch {
+			ensureMap(&sm.failoverRuntime.Targets)
+			cur := sm.failoverRuntime.Targets[key]
+			cur.ProviderID = providerID
+			cur.Model = model
+			cur.LastProbeAt = now
+			cur.LastProbeResult = status
+			cur.LastProbeError = summary
+			sm.failoverRuntime.Targets[key] = cur
+			if err := sm.saveFailoverRuntimeLocked(); err != nil {
+				log.Printf("small-model: save failover probe failure: %v", err)
+			}
+		}
+		sm.mu.Unlock()
+	}
+	return outcome
 }
 
-// probeFailoverChain checks all enabled slots in a saved or draft policy in
-// parallel without mutating the saved policy.
+// probeFailoverChain checks all enabled slots in a saved or draft policy
+// (bounded by global probe concurrency and deduplicated per target) without
+// mutating the saved policy.
 func (sm *smallModelHost) probeFailoverChain(ctx context.Context, draft *SmallModelFailoverPolicy, machine *string) ([]SmallModelFallbackSlotProbe, error) {
 	policy := sm.failoverPolicySnapshot()
 	if draft != nil {
@@ -884,61 +1254,16 @@ func (sm *smallModelHost) probeFailoverChain(ctx context.Context, draft *SmallMo
 		}
 		i, slot := i, slot
 		wg.Go(func() {
-			status, latencyMs, summary, callErr := sm.probeTarget(ctx, slot.ProviderID, slot.Model, machine)
-			res := SmallModelFallbackSlotProbe{
+			outcome := sm.probeTargetSingleflight(ctx, slot.ProviderID, slot.Model, machine)
+			results[i] = SmallModelFallbackSlotProbe{
 				ID:           slot.ID,
 				ProviderID:   slot.ProviderID,
 				Model:        slot.Model,
-				Status:       status,
-				LatencyMs:    latencyMs,
-				ErrorSummary: summary,
+				Status:       outcome.status,
+				LatencyMs:    outcome.latencyMs,
+				CooldownEnd:  outcome.cooldownEnd,
+				ErrorSummary: outcome.errSummary,
 			}
-			now := sm.now()
-			key := smallModelTargetKey(slot.ProviderID, slot.Model)
-			switch status {
-			case "healthy":
-				sm.mu.Lock()
-				ensureMap(&sm.failoverRuntime.Targets)
-				sm.failoverRuntime.Targets[key] = smallModelCooldownEntry{
-					ProviderID:      slot.ProviderID,
-					Model:           slot.Model,
-					LastProbeAt:     now,
-					LastProbeResult: "healthy",
-				}
-				if err := sm.saveFailoverRuntimeLocked(); err != nil {
-					log.Printf("small-model: save failover probe healthy: %v", err)
-				}
-				sm.mu.Unlock()
-			case "limited":
-				entry, _ := sm.recordTargetFailure(slot.ProviderID, slot.Model, "", "", callErr)
-				res.CooldownEnd = entry.CooldownEnd
-				sm.mu.Lock()
-				ensureMap(&sm.failoverRuntime.Targets)
-				cur := sm.failoverRuntime.Targets[key]
-				cur.LastProbeAt = now
-				cur.LastProbeResult = "limited"
-				cur.LastProbeError = summary
-				sm.failoverRuntime.Targets[key] = cur
-				if err := sm.saveFailoverRuntimeLocked(); err != nil {
-					log.Printf("small-model: save failover probe limited: %v", err)
-				}
-				sm.mu.Unlock()
-			case "error":
-				sm.mu.Lock()
-				ensureMap(&sm.failoverRuntime.Targets)
-				cur := sm.failoverRuntime.Targets[key]
-				cur.ProviderID = slot.ProviderID
-				cur.Model = slot.Model
-				cur.LastProbeAt = now
-				cur.LastProbeResult = "error"
-				cur.LastProbeError = summary
-				sm.failoverRuntime.Targets[key] = cur
-				if err := sm.saveFailoverRuntimeLocked(); err != nil {
-					log.Printf("small-model: save failover probe error: %v", err)
-				}
-				sm.mu.Unlock()
-			}
-			results[i] = res
 		})
 	}
 	wg.Wait()
@@ -957,7 +1282,13 @@ func (sm *smallModelHost) probePrimary(ctx context.Context, providerID, model st
 	}
 	out := SmallModelPrimaryProbeResult{ProviderID: providerID, Model: model}
 	if skipProbe {
-		prov, _, _ := sm.providerWithSecret(providerID)
+		prov, _, badStatus, badSummary := sm.validateTargetBinding(providerID, model)
+		if badStatus != "" {
+			out.Status = badStatus
+			out.ErrorSummary = badSummary
+			out.Failover = sm.failoverView()
+			return out, nil
+		}
 		restored := sm.recordPrimarySuccess(providerID, model)
 		out.Status = "healthy"
 		out.Restored = true
@@ -971,24 +1302,24 @@ func (sm *smallModelHost) probePrimary(ctx context.Context, providerID, model st
 		return out, nil
 	}
 
-	status, latencyMs, summary, callErr := sm.probeTarget(ctx, providerID, model, machine)
-	out.Status = status
-	out.LatencyMs = latencyMs
-	out.ErrorSummary = summary
-	switch status {
-	case "healthy":
+	outcome := sm.probeTargetSingleflight(ctx, providerID, model, machine)
+	out.Status = outcome.status
+	out.LatencyMs = outcome.latencyMs
+	out.ErrorSummary = outcome.errSummary
+	out.CooldownEnd = outcome.cooldownEnd
+	if outcome.status == "healthy" {
 		prov, _, _ := sm.providerWithSecret(providerID)
-		restored := sm.recordPrimarySuccess(providerID, model)
-		out.Restored = true
+		restored := sm.recordPrimarySuccessWithEpoch(providerID, model, outcome.configEpoch)
+		// Only report restored=true if the provider config epoch is still current.
+		if sm.providerEpoch(providerID) == outcome.configEpoch {
+			out.Restored = true
+		}
 		if restored != nil {
 			pName := orStr(prov.Name, providerID)
 			sm.logFailoverActivity(smallModelFailoverLogRestore,
 				fmt.Sprintf("小模型主通道已恢复并切回：%s / %s", pName, model),
 				map[string]string{"provider_id": providerID, "model": model, "mode": "probe"})
 		}
-	case "limited":
-		entry, _ := sm.recordTargetFailure(providerID, model, "", "", callErr)
-		out.CooldownEnd = entry.CooldownEnd
 	}
 	out.Failover = sm.failoverView()
 	return out, nil

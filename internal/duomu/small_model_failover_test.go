@@ -597,4 +597,3 @@ func TestSmallModelNodeRetryAfterPropagation(t *testing.T) {
 		t.Fatalf("unexpected node response: status=%d retry_after=%q", out.StatusCode, out.RetryAfter)
 	}
 }
-

@@ -24,14 +24,23 @@ func parseSmallModelRetryAfter(raw string, now time.Time) (time.Duration, bool) 
 	if s == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(s); err == nil {
-		if secs > 0 {
-			return time.Duration(secs) * time.Second, true
+	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0, false
 		}
-		return 0, false
+		maxSecs := int64(smallModelRetryAfterMax / time.Second)
+		if secs >= maxSecs {
+			return smallModelRetryAfterMax, true
+		}
+		return time.Duration(secs) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(s, "-") {
+		return smallModelRetryAfterMax, true
 	}
 	if at, err := http.ParseTime(s); err == nil {
 		if d := at.Sub(now); d > 0 {
+			if d > smallModelRetryAfterMax {
+				return smallModelRetryAfterMax, true
+			}
 			return d, true
 		}
 	}
