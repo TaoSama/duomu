@@ -33,11 +33,15 @@ type kbRouteFixture struct {
 	mu      sync.Mutex
 	handler map[string]http.HandlerFunc // by model; default replies normally
 	keys    map[string][]string         // by model: the credentials received
+	// Item tagging requests, which can be answered separately.
+	itemHandler map[string]http.HandlerFunc
+	items       map[string]int
 }
 
 func (f *kbRouteFixture) serve(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Model string `json:"model"`
+		Model     string `json:"model"`
+		MaxTokens int    `json:"max_tokens"`
 	}
 	// Read to the end, so the server notices a client that hangs up.
 	raw, err := io.ReadAll(r.Body)
@@ -47,6 +51,12 @@ func (f *kbRouteFixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.keys[in.Model] = append(f.keys[in.Model], strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	h := f.handler[in.Model]
+	if in.MaxTokens == kbItemsMaxTokens {
+		f.items[in.Model]++
+		if ih := f.itemHandler[in.Model]; ih != nil {
+			h = ih
+		}
+	}
 	f.mu.Unlock()
 	if h == nil {
 		h = kbRouteOK
@@ -88,7 +98,8 @@ func newKBRouteFixture(t *testing.T, remote bool, backups ...string) *kbRouteFix
 	sp, p, node, machine, _ := kbTestPlacement(t)
 	sp.kb.stop() // its worker reads the hub's extension host replaced below
 	f := &kbRouteFixture{t: t, sp: sp, p: p, owner: p.local, machine: machine, provider: map[string]SmallModelProvider{},
-		handler: map[string]http.HandlerFunc{}, keys: map[string][]string{}}
+		handler: map[string]http.HandlerFunc{}, keys: map[string][]string{},
+		itemHandler: map[string]http.HandlerFunc{}, items: map[string]int{}}
 	service := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(service.Close)
 	sp.nowFn = f.now
@@ -835,17 +846,113 @@ func TestKBRouteDedupeDoesNotHammerWhenAllFail(t *testing.T) {
 	})
 }
 
+func (f *kbRouteFixture) addItem() {
+	f.t.Helper()
+	e := f.owner.engine
+	if err := e.ingest.enqueue(kbEvent{Source: "ext:larkx", Ref: "items", ChatName: "g", MsgID: "items", Sender: "A", SenderID: "ou_a",
+		ChatKind: "group", Mine: true, At: time.Now(), Text: "看 [方案](https://team.feishu.cn/docx/BudgetDoc123)"}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := e.ingest.drainDue(f.t.Context(), 10); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// tagTick runs item tagging the way the engine's loop does, before jobs.
+func (f *kbRouteFixture) tagTick(jobs bool) {
+	f.t.Helper()
+	if _, err := f.owner.engine.tagDueItemsIfDue(f.t.Context(), f.now()); err != nil {
+		f.t.Fatal(err)
+	}
+	if jobs {
+		f.run()
+	}
+	f.report()
+}
+
+func (f *kbRouteFixture) itemHits(model string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.items[model]
+}
+
+// The batch goes to the backup on the next tick, even when the provider's own
+// cooldown ends before the next interval would have come round.
+func TestKBRouteItemTaggingUsesBackupBeforeRetryAfterEnds(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		f.addItem()
+		f.itemHandler["main"] = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "busy", http.StatusTooManyRequests)
+		}
+		for round := 1; round <= 4; round++ {
+			f.makeItemsDue()
+			f.step() // heartbeats kept running while the time passed
+			f.tagTick(false)
+			f.wait(2 * time.Second)
+			f.tagTick(false)
+			if f.itemHits("main") != round || f.itemHits("b1") != round {
+				t.Fatalf("round %d: primary/backup item requests %d/%d", round, f.itemHits("main"), f.itemHits("b1"))
+			}
+			f.wait(70 * time.Second)
+		}
+	})
+}
+
+// A job finishing in between does not send the waiting batch back to the
+// primary.
+func TestKBRouteItemTaggingResumesBeforeJobs(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		f.addItem()
+		f.itemHandler["main"] = kbRouteStatus(http.StatusServiceUnavailable)
+		for range 3 {
+			f.makeItemsDue()
+			f.addJob()
+			f.tagTick(false)
+			f.wait(2 * time.Second)
+			f.tagTick(true)
+			f.wait(2 * kbItemsTagInterval)
+		}
+		// The second failure cools the primary, so the third batch skips it.
+		if f.itemHits("main") != 2 || f.itemHits("b1") != 3 {
+			t.Fatalf("primary/backup item requests %d/%d", f.itemHits("main"), f.itemHits("b1"))
+		}
+	})
+}
+
+// When every channel fails the batch backs off as before.
+func TestKBRouteItemTaggingDoesNotHammerWhenAllFail(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		f.addItem()
+		f.itemHandler["main"] = kbRouteStatus(http.StatusTooManyRequests)
+		f.itemHandler["b1"] = kbRouteStatus(http.StatusServiceUnavailable)
+		for range 4 {
+			f.tagTick(false)
+			f.wait(2 * time.Second)
+			f.tagTick(false)
+			f.wait(2 * kbItemsTagInterval)
+		}
+		if f.itemHits("main") != 1 || f.itemHits("b1") != 1 {
+			t.Fatalf("primary/backup item requests %d/%d", f.itemHits("main"), f.itemHits("b1"))
+		}
+	})
+}
+
+func (f *kbRouteFixture) makeItemsDue() {
+	f.t.Helper()
+	if _, err := f.owner.engine.db.Exec(`UPDATE kb_items SET next_tag_at=0, tagged_at=0`); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func TestKBRouteItemTaggingRetriesOnNextChannel(t *testing.T) {
 	bothKBOwners(t, func(t *testing.T, remote bool) {
 		f := newKBRouteFixture(t, remote, "b1")
 		e := f.owner.engine
-		if err := e.ingest.enqueue(kbEvent{Source: "ext:larkx", Ref: "items", ChatName: "g", MsgID: "items", Sender: "A", SenderID: "ou_a",
-			ChatKind: "group", Mine: true, At: time.Now(), Text: "看 [方案](https://team.feishu.cn/docx/BudgetDoc123)"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.ingest.drainDue(t.Context(), 10); err != nil {
-			t.Fatal(err)
-		}
+		f.addItem()
 		f.on("main", kbRouteStatus(http.StatusTooManyRequests))
 		for range 2 {
 			if _, err := e.tagDueItemsIfDue(t.Context(), f.now()); err != nil {
