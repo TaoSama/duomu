@@ -30,7 +30,7 @@ function fixture(ids = ["one", "two"]) {
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
-    inboxPreload: { look() {}, drop: (id) => dropped.push(id), stop: () => { stops.n++; }, reset() {} },
+    inboxPreload: { look() {}, drop: (id) => dropped.push(id), recheck: () => { stops.rechecked = (stops.rechecked || 0) + 1; }, stop: () => { stops.n++; }, reset() {} },
     activeInboxLink: null,
     autoTab: "inbox",
     workbenchInbox: () => false,
@@ -1139,7 +1139,8 @@ test("a list that says a chat is off, switched on another device, drops its kept
   f.dropped.length = 0;
   f.forgetClosedInboxConvs([{ ...f.convs[0], on: false }, f.convs[1]]);
   assert.deepEqual([...f.kept().keys()], ["two"]);
-  assert.deepEqual(f.dropped, ["one"]);
+  assert.deepEqual(f.dropped, [], "a list alone cancels nothing");
+  assert.equal(f.stops.rechecked, 1, "what is being read ahead is held against the new list");
 });
 
 test("another Feishu account never sees, or gets handed, the copies of the one before", async () => {

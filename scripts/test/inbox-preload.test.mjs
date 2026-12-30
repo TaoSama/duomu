@@ -51,12 +51,12 @@ function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, ex
   };
 }
 
-test("the first rows in view and unread ones are read, two at a time, eight at most", async () => {
+test("the first rows in view and unread ones are read, one at a time, eight at most", async () => {
   const f = fixture();
   for (const i of [1, 5, 7, 8, 9, 10, 11]) f.convs[i].unread = 1;
   f.convs[7].muted = true;
   f.look();
-  assert.deepEqual(f.ids(), ["c0", "c1"]);
+  assert.deepEqual(f.ids(), ["c0"]);
   await f.landAll();
   assert.deepEqual(f.ids(), ["c0", "c1", "c2", "c3", "c5", "c8", "c9", "c10"]);
 });
@@ -94,16 +94,16 @@ test("leaving the list stops everything, and nothing starts off the list", async
   f.shared.inboxPreload.stop();
   assert.ok(f.reads.every((r) => r.signal.aborted));
   await tick();
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 1);
   for (const away of [() => { f.shared.open = false; }, () => { f.shared.open = true; f.shared.inboxCur = "c9"; },
     () => { f.shared.inboxCur = ""; f.shared.github = true; }, () => { f.shared.github = false; f.document.hidden = true; }]) {
     away();
     f.look();
-    assert.equal(f.reads.length, 2);
+    assert.equal(f.reads.length, 1);
   }
   f.document.hidden = false;
   f.look();
-  assert.deepEqual(f.ids().slice(2), ["c0", "c1"], "an aborted read may start over");
+  assert.deepEqual(f.ids().slice(1), ["c0"], "an aborted read may start over");
   f.document.hidden = true;
   f.listeners.visibilitychange();
   assert.ok(f.reads.every((r) => r.signal.aborted));
@@ -118,7 +118,7 @@ test("a failed or endless read is given up quietly and pauses reading ahead", as
     const count = f.reads.length;
     f.look();
     assert.equal(f.reads.length, count);
-    assert.equal(count, 2, "the queue is dropped");
+    assert.equal(count, 1, "the queue is dropped");
     f.wait(31_000);
     f.look();
     assert.ok(f.reads.length > count);
@@ -146,16 +146,20 @@ test("sliding on stops what is waiting and gives up the rows that left, not thos
   const f = fixture();
   for (const c of f.convs) c.on = false;
   f.look();
-  assert.deepEqual(f.ids(), ["c0", "c1"]);
+  assert.deepEqual(f.ids(), ["c0"]);
+  f.slide(50);
+  assert.equal(f.reads[0].signal.aborted, false, "half of it still shows");
   f.slide(150);
-  assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, false]);
+  assert.equal(f.reads[0].signal.aborted, true);
   await tick();
-  assert.equal(f.reads.length, 2, "nothing starts while it moves");
+  assert.equal(f.reads.length, 1, "nothing starts while it moves");
+  f.rest();
+  assert.deepEqual(f.ids().slice(1), ["c1"]);
   f.slide(700);
   assert.equal(f.reads[1].signal.aborted, true);
   await tick();
   f.rest();
-  assert.deepEqual(f.ids().slice(2), ["c7", "c8"]);
+  assert.deepEqual(f.ids().slice(2), ["c7"]);
 });
 
 test("while an opened conversation is being read nothing is read ahead, and what waited does not start", async () => {
@@ -165,22 +169,67 @@ test("while an opened conversation is being read nothing is read ahead, and what
   assert.equal(f.reads.length, 0);
   f.shared.reading = false;
   f.look();
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 1);
   f.shared.reading = true;
   f.reads[0].land();
   await tick();
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 1);
 });
 
-test("switching a chat off cancels its read under way and leaves the others", () => {
+test("a list that was read again cancels only a chat that is gone or was switched, or whose row left the screen", async () => {
+  for (const on of [true, false]) {
+    const f = fixture();
+    for (const c of f.convs) c.on = on;
+    f.look();
+    for (let i = 0; i < 3; i++) { // new messages, here and in others
+      f.convs[0].last_at = "new " + i;
+      f.convs[9].last_at = "new " + i;
+      f.shared.inboxPreload.recheck();
+      f.look();
+    }
+    assert.deepEqual(f.reads.map((r) => [r.id, r.signal.aborted]), [["c0", false]]);
+    f.convs[0].on = !on;
+    f.shared.inboxPreload.recheck();
+    assert.equal(f.reads[0].signal.aborted, true, "switched");
+    f.look();
+    await tick();
+    const again = f.reads.at(-1);
+    f.convs.shift();
+    f.shared.inboxPreload.recheck();
+    assert.equal(again.signal.aborted, true, "gone");
+  }
   const f = fixture();
+  for (const c of f.convs) c.on = false;
   f.look();
-  f.shared.inboxPreload.drop("c0");
-  assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, false]);
+  f.convs.push(f.convs.shift());
+  f.shared.inboxPreload.recheck();
+  assert.equal(f.reads[0].signal.aborted, false);
+  f.look();
+  assert.equal(f.reads[0].signal.aborted, true, "its row moved off the screen");
 });
 
-
-test("a finger on the list, scrolling or pressing, starts no read of its own", () => {
+test("a finger on the list starts nothing and lets nothing new in line until it is up", async () => {
   const f = fixture();
-  assert.deepEqual(Object.keys(f.listeners).sort(), ["scroll", "visibilitychange"]);
+  const inList = { target: { closest: () => ({}) } };
+  f.look();
+  f.listeners.pointerdown(inList);
+  f.reads[0].land();
+  await tick();
+  f.look();
+  assert.deepEqual(f.ids(), ["c0"]);
+  assert.equal(f.reads[0].signal.aborted, false, "what is under way is on the line already");
+  f.listeners.pointerup({});
+  f.rest();
+  assert.deepEqual(f.ids(), ["c0", "c1"]);
+  // Elsewhere on the page it changes nothing, and a scroll taking over ends it.
+  f.listeners.pointerdown({ target: { closest: () => null } });
+  f.reads[1].land();
+  await tick();
+  assert.equal(f.reads.length, 3);
+  f.listeners.pointerdown(inList);
+  f.listeners.pointercancel({});
+  f.reads[2].land();
+  await tick();
+  f.rest();
+  assert.equal(f.reads.length, 4);
 });

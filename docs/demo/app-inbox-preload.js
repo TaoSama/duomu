@@ -7,19 +7,21 @@ duomuApp.register(function* (shared) {
     get inboxPreload() { return inboxPreload; },
   };
 
-  const MOST_IN_VIEW = 4, MOST = 8, AT_ONCE = 2;
+  const MOST_IN_VIEW = 4, MOST = 8;
   const SETTLE_MS = 300;
   const TIMEOUT_MS = 16_000; // the hub gives up a little earlier (inboxOpenWait)
   const AGAIN_MS = 60_000; // a busy chat is not read again for every message
   const PAUSE_MS = 30_000; // after a failure: the line is slow or down
 
-  const running = new Map(); // id → AbortController
+  // One at a time: whatever has left the extension reaches the hub before the
+  // answer to an opening does (docs/pitfall/web-latency.md).
+  const running = new Map(); // id → { controller, on: whether Duomu handled it when asked }
   const tried = new Map(); // id → when
-  let queue = [], timer, pausedUntil = 0;
+  let queue = [], timer, pausedUntil = 0, pressed = false;
 
   // An opening under way has the line to itself: a read given up here still
   // sends its answer from the extension to the hub.
-  const allowed = () => Date.now() >= pausedUntil && !(0, shared.inboxConvReading)() && !navigator.connection?.saveData && !document.hidden &&
+  const allowed = () => !pressed && Date.now() >= pausedUntil && !(0, shared.inboxConvReading)() && !navigator.connection?.saveData && !document.hidden &&
     (0, shared.inboxOpen)() && !(shared.inboxCur && (0, shared.inboxOneColumn)()) && !(0, shared.showGitHubInbox)();
   const convOf = (id) => shared.autoData.inbox?.convs?.find((c) => c.id === id);
   // Documents are read through their own request, which can mark them read.
@@ -36,20 +38,21 @@ duomuApp.register(function* (shared) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
     tried.set(id, Date.now());
-    running.set(id, controller);
+    const read = { controller, on: !!convOf(id)?.on };
+    running.set(id, read);
     (0, shared.preloadInboxConv)(id, controller.signal).catch((err) => {
-      if (running.get(id) === controller) pausedUntil = Date.now() + PAUSE_MS;
+      if (running.get(id) === read) pausedUntil = Date.now() + PAUSE_MS;
       console.debug("reading a conversation ahead:", err.message);
     }).finally(() => {
       clearTimeout(timeout);
-      if (running.get(id) === controller) running.delete(id);
+      if (running.get(id) === read) running.delete(id);
       pump();
     });
   }
   function pump() {
     if (!queue.length) return;
     if (!allowed()) { queue = []; return; }
-    while (queue.length && running.size < AT_ONCE) {
+    while (queue.length && !running.size) {
       const c = convOf(queue.shift());
       if (readable(c)) read(c.id);
     }
@@ -58,24 +61,33 @@ duomuApp.register(function* (shared) {
     const box = row.getBoundingClientRect();
     return box.height && box.bottom > top && box.top < bottom;
   }
+  // A list that was read again gives up only what it says is gone or switched.
+  function recheck() {
+    for (const [id, read] of [...running]) {
+      const c = convOf(id);
+      if (!c || !!c.on !== read.on) drop(id);
+    }
+  }
+  function dropOffScreen(list) {
+    if (!running.size) return;
+    const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
+    for (const [id, read] of [...running]) {
+      if (read.on) continue;
+      const row = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")].find((el) => el.dataset.conv === id);
+      if (!row || !within(row, view.top, bottom)) drop(id);
+    }
+  }
   // Sliding on: nothing new starts, and what has left the screen is given up.
   function slid(list) {
     queue = [];
-    if (running.size) {
-      const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
-      for (const id of [...running.keys()]) {
-        const c = convOf(id);
-        if (c && aheadOfView(c)) continue;
-        const row = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")].find((el) => el.dataset.conv === id);
-        if (!row || !within(row, view.top, bottom)) drop(id);
-      }
-    }
+    dropOffScreen(list);
     look();
   }
   function choose() {
     if (!allowed()) return;
     const list = (0, shared.$)("#auto-body .inbox-list");
     if (!list) return;
+    dropOffScreen(list); // a new message may have moved the rows
     const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
     const rows = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")];
     const inView = rows.filter((row) => within(row, view.top, bottom));
@@ -97,11 +109,11 @@ duomuApp.register(function* (shared) {
     }, SETTLE_MS);
   }
   function drop(id) {
-    const controller = running.get(id);
-    if (!controller) return;
+    const read = running.get(id);
+    if (!read) return;
     running.delete(id);
     tried.delete(id);
-    controller.abort();
+    read.controller.abort();
   }
   function stop() {
     clearTimeout(timer);
@@ -110,7 +122,23 @@ duomuApp.register(function* (shared) {
   }
 
   document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("inbox-list")) slid(e.target); }, { capture: true, passive: true });
-  document.addEventListener("visibilitychange", () => (document.hidden ? stop() : look()));
+  // A finger going down may be opening a chat: nothing new gets in line before it.
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest?.(".inbox-list")) return;
+    pressed = true;
+    queue = [];
+  }, { capture: true, passive: true });
+  for (const end of ["pointerup", "pointercancel"]) {
+    document.addEventListener(end, () => {
+      if (!pressed) return;
+      pressed = false;
+      look();
+    }, { capture: true, passive: true });
+  }
+  document.addEventListener("visibilitychange", () => {
+    pressed = false;
+    if (document.hidden) stop(); else look();
+  });
 
-  const inboxPreload = { look, drop, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };
+  const inboxPreload = { look, drop, recheck, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };
 });

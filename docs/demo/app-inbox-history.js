@@ -301,10 +301,9 @@ duomuApp.register(function* (shared) {
   // The list just read may say that a chat was switched off, here or on another device.
   function forgetClosedInboxConvs(convs) {
     for (const { id, on } of convs || []) {
-      if (on) continue;
-      shared.inboxPreload.drop(id);
-      if (shared.inboxDetails.get(id)?.detail.conv.on) shared.inboxDetails.delete(id);
+      if (!on && shared.inboxDetails.get(id)?.detail.conv.on) shared.inboxDetails.delete(id);
     }
+    shared.inboxPreload.recheck();
   }
   const listed = (id) => shared.autoData.inbox?.convs?.find((conv) => conv.id === id);
   const listName = (id) => listed(id)?.name;
@@ -318,6 +317,7 @@ duomuApp.register(function* (shared) {
         (lang && lang !== inboxLang())) return;
     d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
     if (lang) d.inboxLang = lang;
+    d.ahead = true; // until a real read replaces it
     keepInboxDetail(id, d, lang ? listName(id) : undefined, account);
   }
   // 重试: the read under way is given up, and what the new one brings came of a second try.
@@ -380,6 +380,7 @@ duomuApp.register(function* (shared) {
           lark: prev.lark,
           outbox: d.outbox ?? prev.outbox,
           history_loaded: true,
+          ...(prev.ahead && { ahead: true }),
         };
       }
       if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
@@ -423,8 +424,9 @@ duomuApp.register(function* (shared) {
         shared.inboxLoadError = readErrorText(err);
       } else {
         console.debug("refreshing conversation:", err.message);
-        // The list already shows something newer than this copy: say that it is missing.
-        if (shared.inboxDetail.behind) shared.inboxDetail = { ...shared.inboxDetail, history_unavailable: true, history_loaded: true };
+        // The list already shows something newer than this copy, or nobody has read
+        // the chat since it was read ahead and an edit or a recall may be missing: say so.
+        if (shared.inboxDetail.behind || shared.inboxDetail.ahead) shared.inboxDetail = { ...shared.inboxDetail, history_unavailable: true, history_loaded: true };
       }
       return false;
     }).finally(() => {

@@ -3,7 +3,11 @@ duomuApp.register(function* (shared) {
   yield {
     get bindTabs() { return bindTabs; },
     get markTab() { return markTab; },
-    get autoTab() { return autoTab; }, set autoTab(value) { autoTab = value; },
+    get autoTab() { return autoTab; },
+    set autoTab(value) {
+      if (value !== "inbox") shared.inboxPreload?.stop();
+      autoTab = value;
+    },
     get eventsSub() { return eventsSub; }, set eventsSub(value) { eventsSub = value; },
     get autoTimer() { return autoTimer; }, set autoTimer(value) { autoTimer = value; },
     get larkThreadOpen() { return larkThreadOpen; }, set larkThreadOpen(value) { larkThreadOpen = value; },
