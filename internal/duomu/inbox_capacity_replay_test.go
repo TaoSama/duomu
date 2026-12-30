@@ -29,7 +29,7 @@ func TestConvCapacityReplayAfterLongRun(t *testing.T) {
 			if mode == "same-channel" {
 				ok = f.sp.requeueConvSameChannelLocked(req, target, "test", 1)
 			} else {
-				ok = f.sp.requeueConvTriggerLocked(req, target, !target.Manual)
+				ok = f.sp.requeueConvTriggerLocked(req, target, !target.Manual, false)
 			}
 			f.sp.mu.Unlock()
 			if !ok {
