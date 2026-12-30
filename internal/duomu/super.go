@@ -365,6 +365,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, err
 	}
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
+	sp.wb.owner = sp
 	if sp.kb, err = newKBEngine(sp); err != nil {
 		return nil, err
 	}

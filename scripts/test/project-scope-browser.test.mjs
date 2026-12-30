@@ -414,11 +414,18 @@ test("R2 P1 #6 & #7: 1440 coarse & 390 mobile hit-test >=44px on recall/topics a
         const r = el.getBoundingClientRect();
         const cx = r.left + r.width / 2;
         const cy = r.top + r.height / 2;
-        const hits = [cy - 21.5, cy, cy + 21.5].map((y) => {
+        const box = (node) => {
+          const { left, top, right, bottom } = node.getBoundingClientRect();
+          return { left, top, right, bottom };
+        };
+        const points = [cy - 21.5, cy, cy + 21.5].map((y) => {
           const hit = document.elementFromPoint(cx, y);
-          return !!(hit && (hit === el || el.contains(hit)));
+          return { x: cx, y, ok: !!(hit && (hit === el || el.contains(hit))), hit: hit?.cloneNode(false).outerHTML.slice(0, 200), box: hit && box(hit) };
         });
-        return { ok: hits.every(Boolean), hits, h: r.height, w: r.width };
+        const hits = points.map((point) => point.ok);
+        // Many controls extend their touch area with ::after, which has no box of its own to read.
+        const { content, position, inset } = getComputedStyle(el, "::after");
+        return { ok: hits.every(Boolean), hits, h: r.height, w: r.width, box: box(el), after: { content, position, inset }, points };
       }, selector);
       assert.equal(ok.ok, true, `${label} failed 44px hit-test: ${JSON.stringify(ok)}`);
     };

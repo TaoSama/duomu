@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderResourceAlerts() { return renderResourceAlerts; },
+    get closeResourceAlertPop() { return closePop; },
     get allAlertItems() { return lastItems; },
     get activeAlertItems() { return lastVisibleItems; },
     get snoozedAlertItems() { return lastSnoozed; },

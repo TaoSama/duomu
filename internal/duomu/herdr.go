@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 var herdrReaderPool = sync.Pool{
@@ -160,13 +163,75 @@ func isReadOnlyHerdrMethod(method string) bool {
 	return false
 }
 
+type promptAttemptTrackerKey struct{}
+
+type promptAttemptTracker struct {
+	wrote atomic.Bool
+}
+
+func withPromptAttemptTracker(ctx context.Context, tr *promptAttemptTracker) context.Context {
+	return context.WithValue(ctx, promptAttemptTrackerKey{}, tr)
+}
+
+func promptTrackerFrom(ctx context.Context) *promptAttemptTracker {
+	tr, _ := ctx.Value(promptAttemptTrackerKey{}).(*promptAttemptTracker)
+	return tr
+}
+
+func isPromptWriteMethod(method string) bool {
+	return method == "agent.prompt" || method == herdrPaneSendText || method == herdrPaneSendKeys
+}
+
+func isYamuxConn(c net.Conn) bool {
+	for c != nil {
+		if _, ok := c.(*yamux.Stream); ok {
+			return true
+		}
+		u, ok := c.(interface{ Unwrap() net.Conn })
+		if !ok {
+			return false
+		}
+		c = u.Unwrap()
+	}
+	return false
+}
+
+// promptWriteConfirmedNotQueued reports whether a failed write RPC is known to
+// have placed zero bytes into any transport send queue or kernel buffer.
+func promptWriteConfirmedNotQueued(c net.Conn, n int, err error) bool {
+	if err == nil || n > 0 {
+		return false
+	}
+	if errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrConnectionReset) || errors.Is(err, yamux.ErrTimeout) {
+		return true
+	}
+	if isYamuxConn(c) || errors.Is(err, yamux.ErrConnectionWriteTimeout) || errors.Is(err, yamux.ErrSessionShutdown) {
+		return false
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOTCONN) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EBADF)
+}
+
+func normalizeHerdrCallErr(ctx context.Context, method string, err error) error {
+	if ce := ctx.Err(); ce != nil {
+		return fmt.Errorf("herdr %s: %w", method, ce)
+	}
+	if dl, ok := ctx.Deadline(); ok && isTimeoutErr(err) && !time.Now().Before(dl) {
+		return fmt.Errorf("herdr %s: %w", method, context.DeadlineExceeded)
+	}
+	return fmt.Errorf("herdr %s: %w", method, err)
+}
+
 // call sends one request on a fresh connection and returns the raw result.
 func (h *herdrConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	cancelable := isReadOnlyHerdrMethod(method)
-	if cancelable {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("herdr %s: %w", method, err)
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("herdr %s: %w", method, err)
+	}
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+		return nil, fmt.Errorf("herdr %s: %w", method, context.DeadlineExceeded)
 	}
 	if params == nil {
 		params = map[string]any{}
@@ -191,11 +256,14 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 
 	id := "co-" + strconv.FormatUint(h.seq.Add(1), 10)
 	req, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
-	if _, err := conn.Write(append(req, '\n')); err != nil {
-		if cancelable && ctx.Err() != nil {
-			return nil, fmt.Errorf("herdr %s: %w", method, ctx.Err())
+	n, err := conn.Write(append(req, '\n'))
+	if isPromptWriteMethod(method) && !promptWriteConfirmedNotQueued(conn, n, err) {
+		if tr := promptTrackerFrom(ctx); tr != nil {
+			tr.wrote.Store(true)
 		}
-		return nil, err
+	}
+	if err != nil {
+		return nil, normalizeHerdrCallErr(ctx, method, err)
 	}
 
 	r := herdrReaderPool.Get().(*bufio.Reader)
@@ -207,10 +275,7 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
-			if cancelable && ctx.Err() != nil {
-				return nil, fmt.Errorf("herdr %s: %w", method, ctx.Err())
-			}
-			return nil, fmt.Errorf("herdr %s: %w", method, err)
+			return nil, normalizeHerdrCallErr(ctx, method, err)
 		}
 		var env struct {
 			ID     string          `json:"id"`

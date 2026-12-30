@@ -215,7 +215,17 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
           subtest.diagnostic(`Still installing the ${release.bundleBytes}-byte Mermaid bundle after ${SLOW_INSTALL_OBSERVATION_MS}ms.`);
         }
       }
-      await toast.waitFor({ timeout: 9000 });
+      await toast.waitFor({ timeout: 9000 }).catch(async (err) => {
+        subtest.diagnostic(JSON.stringify(await page.evaluate(async (before) => {
+          const registration = await navigator.serviceWorker?.getRegistration();
+          return {
+            reloaded: performance.timeOrigin !== before, build: document.documentElement.dataset.fixtureBuild, hidden: document.hidden,
+            installing: registration?.installing?.state, waiting: registration?.waiting?.state, active: registration?.active?.state,
+            controlled: !!registration?.active && registration.active === navigator.serviceWorker.controller,
+          };
+        }, originalDocument).catch((failure) => failure.message)));
+        throw err;
+      });
       assert.equal(await page.evaluate(() => performance.timeOrigin), originalDocument);
       if (worker) {
         const ready = await page.evaluate(async () => {

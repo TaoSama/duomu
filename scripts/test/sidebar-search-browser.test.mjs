@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM;
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
 const selectors = ["#side-search-fulltext", "#side-select-btn", "#side-batch-read"];
 
@@ -27,7 +27,7 @@ async function withSidebar(run, options = {}) {
   }
 }
 
-test("sidebar full-text search uses the matching Lucide icon and button size", { skip: !executablePath }, async () => {
+test("sidebar full-text search uses the matching Lucide icon and button size", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   for (const [width, height, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await withSidebar(async (page) => {
       const buttons = page.locator(selectors.join(","));
@@ -49,7 +49,7 @@ test("sidebar full-text search uses the matching Lucide icon and button size", {
   }
 });
 
-test("each sidebar search action has a labeled, viewport-safe tooltip", { skip: !executablePath }, async () => {
+test("each sidebar search action has a labeled, viewport-safe tooltip", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   await withSidebar(async (page) => {
     for (const selector of selectors) {
       const button = page.locator(selector);
@@ -81,7 +81,7 @@ test("each sidebar search action has a labeled, viewport-safe tooltip", { skip: 
   });
 });
 
-test("sidebar tooltips leave the toolbar and session list fixed when swept or focused", { skip: !executablePath }, async () => {
+test("sidebar tooltips leave the toolbar and session list fixed when swept or focused", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   for (const [width, locale] of [[1440, "zh-CN"], [960, "zh-CN"], [960, "en-US"]]) {
     await withSidebar(async (page) => {
       const layout = () => page.locator(".side-filter-row, #side-groups, #side-groups .item[data-row]")
@@ -122,7 +122,7 @@ test("sidebar tooltips leave the toolbar and session list fixed when swept or fo
   }
 });
 
-test("full-text search opens by mouse and keyboard and restores focus on dismiss", { skip: !executablePath }, async () => {
+test("full-text search opens by mouse and keyboard and restores focus on dismiss", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   await withSidebar(async (page) => {
     const button = page.locator("#side-search-fulltext");
     const search = page.locator("#super-search");
@@ -153,7 +153,7 @@ test("full-text search opens by mouse and keyboard and restores focus on dismiss
   });
 });
 
-test("the sidebar icon opens full-text search on a narrow touch screen", { skip: !executablePath }, async () => {
+test("the sidebar icon opens full-text search on a narrow touch screen", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   await withSidebar(async (page) => {
     const button = page.locator("#side-search-fulltext");
     const search = page.locator("#super-search");

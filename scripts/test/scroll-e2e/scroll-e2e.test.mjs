@@ -79,7 +79,7 @@ async function launchBrowser(chromium, viewport, theme, mobile = false) {
     context, page, errors,
     async goto(origin) {
       await page.goto(origin + "/#/collie", { waitUntil: "load" });
-      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
       await page.evaluate(() => window.__e2e.nextFrame());
     },
     close: () => browser.close(),
@@ -187,7 +187,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 7. Decided banner toggle does not shift the anchored card.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         const bIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
@@ -205,7 +205,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 8. loadOlder prepends history without moving the watched card.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         const oIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
@@ -227,18 +227,17 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         assert.ok(Math.abs(oa.top - ob.top) <= 1, "prepended history keeps the card in place");
 
         // 9. A real iframe inside a managed row must never reload on SSE frames.
+        await page.reload({ waitUntil: "load" });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
+        await nf(page);
         const pIds = await page.evaluate(() => window.__e2e.dom.seedConversation(24));
         await nf(page);
         await page.evaluate((id) => window.__e2e.dom.injectProbeIframe(id), pIds[10]);
-        await page.waitForFunction(() => {
-          const f = document.querySelector("iframe.e2e-probe-frame");
-          if (!f) return false;
-          if (!window.__e2eProbe) {
-            window.__e2eProbe = { loads: 0, frame: f };
-            f.addEventListener("load", () => { window.__e2eProbe.loads++; });
-          }
-          return window.__e2eProbe.loads >= 1;
-        }, { timeout: 4000 });
+        await page.waitForFunction(
+          () => Boolean(window.__e2eProbe?.frame?.isConnected && window.__e2eProbe.loads >= 1),
+          null,
+          { timeout: 4000 },
+        );
         const loadsBefore = await page.evaluate(() => window.__e2eProbe.loads);
         const frameRef = await page.evaluateHandle(() => document.querySelector("iframe.e2e-probe-frame"));
         // Real structural change ABOVE the probe row (edit one message) plus a
@@ -272,7 +271,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 10. Topic headers and washes render on the first paint of one push.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         await page.evaluate(() => {
           const e = window.__e2e; const list = [];
@@ -311,7 +310,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         // the local jumped state; no read POST fires until the user scrolls.
         await page.click("#super-jump");
         await page.waitForFunction(() => document.querySelector("#super-jump").dataset.stage === "bottom",
-          { timeout: 5000 });
+          null, { timeout: 5000 });
         const jumpedState = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
           return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up") };
@@ -337,7 +336,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
           }
         });
         await page.waitForFunction(() => document.querySelector("#super-unread-count").textContent === "6",
-          { timeout: 5000 });
+          null, { timeout: 5000 });
         const jumpState = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
           const badge = document.querySelector("#super-unread-count");
@@ -432,6 +431,119 @@ test("mobile 390x844 light+dark: jump anchoring, growth, overflow, read-echo sep
         }
       });
     }
+  });
+
+// A phone at the main chat, with every looked-up decision already handled.
+async function openHandledChat(chromium, origin) {
+  const h = await launchBrowser(chromium, { width: 390, height: 844 }, undefined, true);
+  await h.page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const path = new URL(input?.url || input, location.href).pathname;
+      if (path !== "/api/super/decision") return fetch(input, init);
+      return new Response(JSON.stringify({ kind: "dialog", status: "done", answer: { choice: "Yes" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+  });
+  await h.goto(origin);
+  await h.page.evaluate(() => window.__e2e.dom.seedConversation(40));
+  await nf(h.page);
+  return h;
+}
+
+const openHandled = async (page, id) => {
+  await page.evaluate((key) => { location.hash = "#/d/" + key; }, id);
+  await page.waitForFunction(() => !document.querySelector("#decided").hidden && location.hash === "#/collie");
+};
+
+// Scrolls up like a reader and returns the id of a message in view.
+const readUpward = async (page) => {
+  const id = await page.evaluate(() => {
+    const s = window.__e2e.dom.scroller();
+    s.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2);
+    const top = s.getBoundingClientRect().top + 120;
+    return [...document.querySelectorAll("#super-thread .msg[data-id]")]
+      .find((el) => el.getBoundingClientRect().top > top).dataset.id;
+  });
+  await page.waitForTimeout(500); // past the scroll idle window
+  return id;
+};
+
+test("touch: the handled banner never moves the message being read, in any painted frame",
+  { skip: !canRunBrowser }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await openHandledChat(chromium, origin);
+      const { page } = h;
+      try {
+        const id = await readUpward(page);
+        await page.evaluate((watch) => {
+          const frames = window.__frames = [];
+          const head = document.querySelector("#v-duomu > .d-head");
+          const painted = new MessageChannel(); // runs after the frame is painted
+          painted.port1.onmessage = () => frames.push({
+            top: window.__e2e.dom.metrics(watch).top, margin: getComputedStyle(head).marginBottom,
+          });
+          const tick = () => { painted.port2.postMessage(0); requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+        }, id);
+        await page.waitForFunction(() => window.__frames.length > 3);
+        await openHandled(page, "x1");
+        await page.waitForFunction(() => document.querySelector("#decided").hidden, null, { timeout: 12000 });
+        await page.waitForTimeout(300);
+        const frames = await page.evaluate(() => window.__frames);
+        assert.ok(frames.some((f) => parseFloat(f.margin) > 40), "the banner reserved room");
+        assert.equal(parseFloat(frames.at(-1).margin), 0, "the room is given back");
+        const tops = [...new Set(frames.map((f) => round(f.top)))];
+        assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, "message moved between frames: " + tops);
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close();
+      }
+    });
+  });
+
+test("touch: a second handled notification keeps following the latest message, never a reader",
+  { skip: !canRunBrowser }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await openHandledChat(chromium, origin);
+      const { page } = h;
+      const gap = () => page.evaluate(() => {
+        const s = window.__e2e.dom.scroller(); return s.scrollHeight - s.scrollTop - s.clientHeight;
+      });
+      const openTwo = async (first, second) => {
+        await openHandled(page, first);
+        await page.waitForTimeout(600);
+        await openHandled(page, second);
+        await page.waitForTimeout(700);
+      };
+      const hideBanner = async () => {
+        await page.click("#decided button");
+        await page.waitForTimeout(500);
+      };
+      try {
+        await page.evaluate(() => { const s = window.__e2e.dom.scroller(); s.scrollTop = s.scrollHeight; });
+        await page.waitForTimeout(500);
+        assert.ok(await gap() <= 1, "starts at the latest message");
+        await openTwo("x1", "x2");
+        assert.ok(await gap() <= 1, "still at the latest message under the second banner: " + await gap());
+        await hideBanner();
+        assert.ok(await gap() <= 1, "still at the latest message once the banner is gone: " + await gap());
+
+        const id = await readUpward(page);
+        const before = await page.evaluate((x) => window.__e2e.dom.metrics(x).top, id);
+        await openTwo("x3", "x4");
+        await hideBanner();
+        const after = await page.evaluate((x) => window.__e2e.dom.metrics(x).top, id);
+        assert.ok(Math.abs(after - before) <= 1, `a reader is not moved: ${before} -> ${after}`);
+        assert.ok(await gap() > 100, "a reader is not pulled to the bottom");
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close();
+      }
+    });
   });
 
 test("pane SSE reuses closed Markdown while keyboard resize and pan preserve scroll position",

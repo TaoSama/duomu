@@ -36,7 +36,7 @@ func launchRouterTokenForTest(t *testing.T, sp *Super, machine string) string {
 	t.Helper()
 	sp.mu.Lock()
 	id, tok, err := sp.issueRouterCallerTokenWithIDLocked(machine)
-	a := liveAgent{Pane: join("router-pane", machine), WorkspaceID: "router-workspace", Session: id, Kind: "codex"}
+	a := liveAgent{Pane: join("router-pane", machine), WorkspaceID: join("router-workspace", machine), Session: id, Kind: "codex"}
 	launch := sp.routerLaunchLocked()
 	launch.Machine = machine
 	if err == nil {

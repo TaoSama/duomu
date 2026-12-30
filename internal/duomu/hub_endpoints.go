@@ -30,6 +30,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/devices", s.listDevices)
 	api("GET /api/version", s.getVersion)
 	api("POST /api/update/dismiss", s.dismissUpgradeProgress)
+	api("POST "+upgradeRunPath, s.claimUpgradeRunAPI)
+	api("DELETE "+upgradeRunPath, s.releaseUpgradeRunAPI)
 	api("GET /api/releases", s.getReleases)
 	api("GET "+diagnosticsPath, s.getDiagnostics)
 	api("POST "+diagnosticsPath, s.runDiagnostics)

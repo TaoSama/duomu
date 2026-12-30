@@ -463,7 +463,18 @@ func (sp *Super) readTaskMemFiles(includeText bool) []*memFile {
 	return files
 }
 
+func (sp *Super) allowRouterWrite(w http.ResponseWriter) bool {
+	if err := sp.checkRouterWritable(); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
 func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.allowRouterWrite(w) {
+		return
+	}
 	var body struct {
 		Path string `json:"path"`
 		Text string `json:"text"`
@@ -491,7 +502,10 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(s.sup.memDir(), rel)
-	os.MkdirAll(filepath.Dir(p), 0o700)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		fail(w, err)
+		return
+	}
 	text := strings.TrimRight(body.Text, "\n") + "\n"
 	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
 		fail(w, err)
@@ -522,6 +536,9 @@ func memRel(path string) (string, bool) {
 
 // superDeleteMemory removes a memory file, and a note's line in notes/index.md.
 func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.allowRouterWrite(w) {
+		return
+	}
 	var body struct {
 		Path string `json:"path"`
 	}
@@ -544,7 +561,7 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dir := s.sup.memDir()
-	if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+	if err := purgeRouterFile(s.sup.routerDir(), filepath.Join(dir, rel)); err != nil {
 		fail(w, err)
 		return
 	}

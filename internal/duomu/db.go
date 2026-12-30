@@ -54,6 +54,8 @@ CREATE INDEX IF NOT EXISTS entries_untagged_quote ON entries(n)
       AND substr(COALESCE(data->>'text', ''), 1, 4) = '[引用 ';
 CREATE INDEX IF NOT EXISTS entries_decision_done_at ON entries(unixepoch(data->>'$.ask.done.at'))
     WHERE unixepoch(data->>'$.ask.done.at') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_attention_at ON entries(at)
+    WHERE ` + attentionCreatedWhere + `;
 CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
     WHERE json_valid(data)
       AND data->>'role' IN ('user', 'collie')

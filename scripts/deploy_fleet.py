@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Upgrade nodes, the standby hub and the primary hub to a published release.
+
+Everything goes through the hubs' HTTP API, and every program restarts itself in
+place. All computers download and verify the release at the same time as an
+online backup runs. Nothing restarts until every download and the backup are
+done. Then nodes switch together, the Router's node after them, then the
+standby, then the primary. Each group must stay up for a while before the next
+one starts, and the primary also waits until the computer that holds the
+knowledge base has stayed healthy. The primary hub lets one upgrade run at a
+time.
+
+Exit codes: 0 done, 10 the Router is busy or another upgrade is running, 20 a
+computer or the network did not answer, 30 the release, backup or final state is
+not acceptable.
+"""
+
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+VERSION = re.compile(r"v\d{4}\.\d{4}\.[1-9]\d*")
+STATIC = ("app.js", "app.css", "skins.css", "", "sw.js")
+POLL_SECONDS = 0.5
+BACKUP_RUNNING = "cold snapshot already running"  # ha_sync.go
+STAGE_TIMEOUT = 300
+SWITCH_TIMEOUT = 330  # a node that lost its hub retries for up to five minutes
+HUB_TIMEOUT = 90
+# A program that crashes at start comes back every few seconds (RestartSec=5),
+# so each group must stay up this long before the next one is touched.
+STEADY_SECONDS = 10
+MAX_RESTARTS = 3
+CLAIM_PATH = "/api/update/run"
+CLAIM_RENEW_SECONDS = 20  # the hub keeps a claim for 90 s after the last request
+UPDATE_FAILED = "update_failed"  # updates.go: the computer kept its old version
+# The computer with the knowledge base may drop again right after it reconnects.
+# The window covers its longest cold start (45 s), three ownership leases (20 s
+# each) and two standby syncs (30 s apart).
+KB_STEADY_SECONDS = 60
+KB_POLL_SECONDS = 5
+KB_TIMEOUT = 180
+
+
+class DeployError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class KnowledgeBaseUnknown(ValueError):
+    """The hub did not say where the knowledge base is or how its computer does."""
+
+
+def number(version):
+    return tuple(int(part) for part in version[1:].split("."))
+
+
+class Hub:
+    def __init__(self, url, token):
+        self.url = url.rstrip("/")
+        self.token = token
+        # The hub address is explicit. A system proxy must not see its token.
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(self, path, *, method="GET", timeout=15):
+        request = urllib.request.Request(
+            self.url + path, method=method, data=b"" if method == "POST" else None,
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with self.opener.open(request, timeout=timeout) as response:
+            return response.read()
+
+    def json(self, path, **options):
+        return json.loads(self.call(path, **options))
+
+    def version(self):
+        return self.json("/api/version")
+
+    def update_path(self, action, version, machine, run):
+        query = {"tag": version, "run": run, **({"machine": machine} if machine else {})}
+        return f"/api/update{action}?{urllib.parse.urlencode(query)}"
+
+
+def explain(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}: {error.read(1000).decode(errors='replace').strip()}"
+    return str(error)
+
+
+class Claim:
+    """Holds the primary hub's only upgrade slot until the deployment ends."""
+
+    def __init__(self, hub, version, allow_direct):
+        self.hub = hub
+        self.version = version
+        self.allow_direct = allow_direct
+        self.run = uuid.uuid4().hex
+        self.held = False
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.keep, daemon=True)
+
+    def request(self, method):
+        query = urllib.parse.urlencode({"run": self.run, "tag": self.version})
+        self.hub.call(f"{CLAIM_PATH}?{query}", method=method)
+
+    def renew(self):
+        try:
+            self.request("POST")
+        except urllib.error.HTTPError as error:
+            problem = explain(error)
+            if error.code == 409:
+                raise DeployError(10, f"another upgrade is running: {problem}") from error
+            raise DeployError(20, f"cannot claim the upgrade: {problem}") from error
+
+    def __enter__(self):
+        try:
+            self.renew()
+        except DeployError as error:
+            if error.__cause__.code not in (404, 405) or not self.allow_direct:
+                raise
+            print("the primary hub predates upgrade claims, make sure nobody else upgrades now", flush=True)
+            return self
+        self.held = True
+        self.thread.start()
+        return self
+
+    def check(self):
+        """Raises when another upgrade took over, before anything else restarts."""
+        if self.held:
+            self.renew()
+
+    def keep(self):
+        while not self.stop.wait(CLAIM_RENEW_SECONDS):
+            try:
+                self.renew()
+            except (OSError, DeployError) as error:
+                # The hub may be restarting. check() decides before each switch.
+                print(f"renewing the upgrade claim: {error}", flush=True)
+
+    def __exit__(self, *_):
+        self.stop.set()
+        if not self.held:
+            return
+        self.thread.join()
+        try:
+            self.request("DELETE")
+        except OSError as error:
+            print(f"the upgrade claim was not released and expires by itself: {explain(error)}", flush=True)
+
+
+class Timer:
+    def __init__(self):
+        self.started = time.monotonic()
+        self.steps = {}
+
+    def step(self, name, action, *args):
+        started = time.monotonic()
+        try:
+            return action(*args)
+        finally:
+            self.steps[name] = round(time.monotonic() - started, 1)
+            print(f"{name}: {self.steps[name]}s", flush=True)
+
+    def report(self):
+        print(json.dumps({"seconds": self.steps, "total": round(time.monotonic() - self.started, 1)}), flush=True)
+
+
+class Deployment:
+    def __init__(self, version, hub, standby, *, allow_direct, backup_done):
+        self.version = version
+        self.hub = hub
+        self.standby = standby
+        self.allow_direct = allow_direct
+        self.backup_done = backup_done
+        self.nodes = []
+        self.names = {}
+        self.router_machine = self.router_pane = ""
+        self.kb = None
+        self.claim = Claim(hub, version, allow_direct)
+        self.stopping = threading.Event()
+
+    def router(self):
+        state = self.hub.json("/api/super?workers=summary&startup=1")
+        return state["queued_router"], state["router"]
+
+    def router_ready(self):
+        """Restarting now would drop queued Router events or cut a handover or dream."""
+        queued, router = self.router()
+        return router["alive"] and not (queued or router.get("handover") or router.get("dreaming"))
+
+    def wait_router(self, seconds=600):
+        deadline = time.monotonic() + seconds
+        while not self.router_ready():
+            if time.monotonic() > deadline:
+                raise DeployError(10, "the Router stayed busy")
+            time.sleep(POLL_SECONDS)
+
+    def preflight(self):
+        state = self.hub.version()
+        machines = state["machines"]
+        self.names = {row["id"]: row["name"] for row in machines}
+        offline = [row["name"] for row in machines if not row["online"]]
+        if offline:
+            raise DeployError(30, f"offline: {', '.join(offline)}")
+        versions = {row["name"]: row.get("version", "") for row in machines}
+        if self.standby:
+            role = self.standby.json("/api/ha/probe")["role"]
+            if role != "standby":
+                raise DeployError(30, f"the standby hub reports role {role}")
+            versions["standby hub"] = self.standby.version()["version"]
+        for name, current in versions.items():
+            if not VERSION.fullmatch(current) or number(current) > number(self.version):
+                raise DeployError(30, f"{name} runs {current or 'an unknown version'}, cannot go to {self.version}")
+        self.nodes = [row["id"] for row in machines if not row["local"] and row["version"] != self.version]
+        _, router = self.router()
+        self.router_pane, self.router_machine = router.get("pane_id", ""), router.get("machine", "")
+        if not self.router_pane:
+            raise DeployError(10, "the Router is not running in any pane")
+        try:
+            self.kb = self.knowledge_base()
+        except KnowledgeBaseUnknown as error:
+            raise DeployError(30, str(error)) from error
+        if self.kb and self.kb["status"] != "on":
+            raise DeployError(30, f"the knowledge base is {self.kb['status']}")
+        print(f"{len(machines) - 1} node(s), {len(self.nodes)} to update, Router {router['status']}", flush=True)
+
+    def knowledge_base(self):
+        """The knowledge base's owner and state, or None when no node holds it."""
+        state = self.hub.json("/api/super/kb/settings")
+        if not state["settings"]["enabled"]:
+            return None
+        placement = state.get("placement") or {}
+        if "machine" not in placement or "epoch" not in placement:
+            raise KnowledgeBaseUnknown("the primary hub does not say which computer holds the knowledge base")
+        machine = placement["machine"]
+        if not machine:
+            return None
+        row = next((row for row in self.hub.json("/api/state")["machines"] if row["id"] == machine), {})
+        missing = [key for key in ("online", "version", "since") if key not in row]
+        if missing:
+            name = self.names.get(machine, machine)
+            raise KnowledgeBaseUnknown(f"{name} holds the knowledge base, but the hub does not report its {', '.join(missing)}")
+        ingestion = state["ingestion"] or {}
+        return {"machine": machine, "epoch": placement["epoch"], "status": state["status"],
+                "pending": ingestion.get("pending"), "failed": ingestion.get("failed"),
+                "online": row["online"], "since": row["since"], "version": row["version"]}
+
+    def active_standby(self):
+        """The standby that would take over, or None when none is enabled."""
+        state = self.hub.json("/api/ha/status")
+        active = state["active_warm_id"]
+        return next(row for row in state["warm_standbys"] if row["id"] == active) if active else None
+
+    def kb_problem(self, now):
+        before = self.kb
+        if not now or (now["machine"], now["epoch"]) != (before["machine"], before["epoch"]):
+            return "its owner changed"
+        if not now["online"] or now["version"] != self.version:
+            return "its computer is not back on the new version"
+        if now["status"] != "on":
+            return f"it is {now['status']}"
+        if now["pending"] != 0:
+            return f"{now['pending']} item(s) wait to be stored"
+        if now["failed"] is None or now["failed"] > (before["failed"] or 0):
+            return "new items failed"
+        return ""
+
+    @staticmethod
+    def standby_problem(standby, first_sync):
+        """The standby restarts inside the window, so this only has to hold at its end."""
+        if not standby:
+            return ""
+        if not standby["reachable"]:
+            return "the standby is not reachable"
+        if not standby["synced"]:
+            return "the standby is not in sync"
+        return "the standby has not synced since" if standby.get("last_sync_at") == first_sync else ""
+
+    def kb_steady(self):
+        """Passes once every check succeeded for the whole window. Any failure or
+        reconnection starts the window again."""
+        deadline = time.monotonic() + KB_TIMEOUT
+        started = first = None
+        problem = "not checked yet"
+        while time.monotonic() < deadline:
+            try:
+                now = self.knowledge_base()
+                problem = self.kb_problem(now)
+                if not problem:
+                    standby = self.active_standby()
+                    current = (now["since"], standby and standby["id"])
+                    if started is None or current != first:
+                        started, first = time.monotonic(), current
+                        first_sync = standby and standby.get("last_sync_at")
+                    problem = self.standby_problem(standby, first_sync)
+                    if time.monotonic() - started >= KB_STEADY_SECONDS and not problem:
+                        return
+                    problem = problem or "the window is not over"
+                else:
+                    started = None
+            except (OSError, KeyError, StopIteration, ValueError) as error:
+                started, problem = None, explain(error)
+            if self.stopping.wait(KB_POLL_SECONDS):
+                return  # another step failed, and its error is the one to report
+        raise DeployError(20, f"the knowledge base did not settle, the primary hub was not restarted: {problem}")
+
+    def label(self, hub, machine):
+        return self.names.get(machine, machine) if machine else ("primary hub" if hub is self.hub else "standby hub")
+
+    def stage(self, hub, machine):
+        """Returns an error, or "" when the computer holds the verified release."""
+        try:
+            hub.call(hub.update_path("/stage", self.version, machine, self.claim.run), method="POST", timeout=STAGE_TIMEOUT)
+            return ""
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 405) and self.allow_direct:
+                print(f"{self.label(hub, machine)} predates staging and will download while switching", flush=True)
+                return ""
+            return f"{self.label(hub, machine)}: {explain(error)}"
+        except OSError as error:
+            return f"{self.label(hub, machine)}: {error}"
+
+    def backup(self):
+        if self.backup_done:
+            return ""
+        try:
+            cold = self.hub.json("/api/ha/status")["cold"]
+            if not cold["machine_id"]:
+                return "backup: cold backup is off. Turn it on, or pass --backup-done after making one"
+            deadline = time.monotonic() + STAGE_TIMEOUT
+            while True:
+                try:
+                    # Answers after the backup node verified the files and the database.
+                    self.hub.call("/api/ha/cold/snapshot", method="POST", timeout=STAGE_TIMEOUT)
+                    return ""
+                except urllib.error.HTTPError as error:
+                    problem = explain(error)
+                    # A scheduled backup may be running. It started before this
+                    # deployment, so take a new one when it ends.
+                    if BACKUP_RUNNING not in problem or time.monotonic() > deadline:
+                        return f"backup: {problem}"
+                time.sleep(POLL_SECONDS)
+        except (OSError, KeyError, ValueError) as error:
+            return f"backup: {explain(error)}"
+
+    def prepare(self):
+        targets = [(self.hub, node) for node in self.nodes]
+        targets += [(hub, "") for hub in (self.standby, self.hub) if hub]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets) + 1) as executor:
+            jobs = [executor.submit(self.stage, *target) for target in targets] + [executor.submit(self.backup)]
+            problems = [job.result() for job in jobs if job.result()]
+        if problems:
+            raise DeployError(20, "nothing was restarted. " + "; ".join(problems))
+
+    def switch(self, hub, machine=""):
+        """Returns an error when the computer refused, or "" when its version decides."""
+        label = self.label(hub, machine)
+        try:
+            hub.call(hub.update_path("", self.version, machine, self.claim.run), method="POST", timeout=SWITCH_TIMEOUT)
+        except urllib.error.HTTPError as error:
+            problem = f"{label}: {explain(error)}"
+            # The hub answers 502 to 504 when a node restarted before replying.
+            if error.code not in (502, 503, 504) or UPDATE_FAILED in problem:
+                return problem
+            print(f"{problem}; checking its version", flush=True)
+        except OSError as error:
+            # The program may restart before its answer arrives.
+            print(f"{label}: {error}; checking its version", flush=True)
+        return ""
+
+    def node_states(self, nodes):
+        """Returns what is wrong with the nodes, and when each one connected."""
+        rows = {row["id"]: row for row in self.hub.json("/api/state")["machines"]}
+        late, since = [], {}
+        for node in nodes:
+            row = rows.get(node)
+            if row and row["online"] and row.get("version") == self.version:
+                since[node] = row["since"]
+            else:
+                late.append(self.names[node])
+        return "not back on the new version: " + ", ".join(late) if late else "", since
+
+    def wait(self, what, seconds, check, steady=None):
+        """Waits until check() reports no problem for long enough. It returns the
+        problem, and when each node connected."""
+        deadline = time.monotonic() + seconds
+        steady = STEADY_SECONDS if steady is None else steady
+        started, last, restarts = None, {}, collections.Counter()
+        problem = "not checked yet"
+        while time.monotonic() < deadline:
+            try:
+                problem, since = check()
+            except (OSError, KeyError, ValueError) as error:
+                problem = explain(error)
+            if problem:
+                started = None
+            else:
+                restarts.update(node for node in last if since[node] != last[node])
+                looping = [self.names[node] for node, count in restarts.items() if count >= MAX_RESTARTS]
+                if looping:
+                    raise DeployError(20, f"{what} failed: {', '.join(looping)} keeps restarting")
+                if started is None or since != last:
+                    started, last = time.monotonic(), since
+                if time.monotonic() - started >= steady:
+                    return
+                problem = "it did not stay up long enough"
+            time.sleep(POLL_SECONDS)
+        raise DeployError(20, f"{what} did not finish: {problem}")
+
+    def switch_nodes(self, nodes):
+        if not nodes:
+            return
+        self.claim.check()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as executor:
+            problems = [problem for problem in executor.map(lambda node: self.switch(self.hub, node), nodes) if problem]
+        if problems:
+            raise DeployError(20, "node update failed. " + "; ".join(problems))
+        self.wait("node update", SWITCH_TIMEOUT, lambda: self.node_states(nodes))
+
+    def switch_hub(self, hub):
+        self.claim.check()
+        problem = self.switch(hub)
+        if problem:
+            raise DeployError(20, f"hub update failed. {problem}")
+
+    def switch_router_node(self):
+        self.wait_router()
+        self.switch_nodes([self.router_machine])
+
+    def switch_standby(self):
+        if self.standby.version()["version"] != self.version:
+            self.switch_hub(self.standby)
+
+        def check():
+            if self.standby.version()["version"] != self.version:
+                return "still on the old version", {}
+            role = self.standby.json("/api/ha/probe")["role"]
+            return "" if role == "standby" else f"role is {role}", {}
+        self.wait("standby hub update", HUB_TIMEOUT, check)
+
+    def switch_primary(self):
+        if self.hub.version()["version"] != self.version:
+            self.wait_router()
+            self.switch_hub(self.hub)
+        # verify() checks that it stays up, together with the nodes.
+        self.wait("primary hub update", HUB_TIMEOUT, lambda: (self.hub_problem(), {}), steady=0)
+
+    def hub_problem(self):
+        if self.hub.version()["version"] != self.version:
+            return "the primary hub is still on the old version"
+        if self.hub.json("/api/state").get("ok") is not True:
+            return "the hub cannot reach its terminals"
+        _, router = self.router()
+        if not router["alive"] or router.get("pane_id") != self.router_pane or router.get("machine", "") != self.router_machine:
+            return "the Router is not back in its pane"
+        return ""
+
+    def verify(self, public_url):
+        def check():
+            rows = self.hub.version()["machines"]
+            if {row["id"] for row in rows} != set(self.names):
+                return "the list of computers changed", {}
+            problem, since = self.node_states([row["id"] for row in rows if not row["local"]])
+            return problem or self.hub_problem(), since
+        # One window covers the primary hub and every node that reconnects to it.
+        self.wait("fleet check", SWITCH_TIMEOUT, check)
+        if not public_url:
+            return
+        for name in STATIC:
+            with urllib.request.urlopen(f"{public_url.rstrip('/')}/{name}", timeout=30) as response:
+                public = hashlib.sha256(response.read()).digest()
+            if public != hashlib.sha256(self.hub.call("/" + name, timeout=30)).digest():
+                raise DeployError(30, f"the public address serves a different /{name}")
+
+    def run(self, public_url, dry_run, timer):
+        if dry_run:
+            timer.step("preflight", self.preflight)
+            return
+        with self.claim:
+            self.upgrade(public_url, timer)
+
+    def upgrade(self, public_url, timer):
+        timer.step("preflight", self.preflight)
+        timer.step("download and backup", self.prepare)
+        timer.step("nodes", self.switch_nodes, [node for node in self.nodes if node != self.router_machine])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            # The window overlaps the next two steps, unless the Router's own
+            # node holds the knowledge base and has yet to restart.
+            watch = lambda: executor.submit(self.kb_steady) if self.kb and self.kb["machine"] in self.nodes else None
+            on_router_node = self.kb and self.kb["machine"] == self.router_machine
+            steady = None if on_router_node else watch()
+            try:
+                if self.router_machine in self.nodes:
+                    timer.step("Router node", self.switch_router_node)
+                steady = steady or watch()
+                if self.standby:
+                    timer.step("standby hub", self.switch_standby)
+                if steady:
+                    timer.step("knowledge base settling", steady.result)
+            finally:
+                self.stopping.set()
+        timer.step("primary hub", self.switch_primary)
+        timer.step("verification", self.verify, public_url)
+
+
+def read_token(path):
+    return Path(path).expanduser().read_text(encoding="utf-8").strip()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("version")
+    parser.add_argument("--hub", default=os.getenv("DUOMU_DEPLOY_HUB"), help="primary hub URL ($DUOMU_DEPLOY_HUB)")
+    parser.add_argument("--token-file", default=os.getenv("DUOMU_DEPLOY_TOKEN_FILE"),
+                        help="file with the primary hub's token ($DUOMU_DEPLOY_TOKEN_FILE)")
+    parser.add_argument("--standby", default=os.getenv("DUOMU_DEPLOY_STANDBY"),
+                        help="standby hub URL, if there is one ($DUOMU_DEPLOY_STANDBY)")
+    parser.add_argument("--standby-token-file", default=os.getenv("DUOMU_DEPLOY_STANDBY_TOKEN_FILE"),
+                        help="file with the standby hub's token ($DUOMU_DEPLOY_STANDBY_TOKEN_FILE)")
+    parser.add_argument("--public-url", default=os.getenv("DUOMU_DEPLOY_URL"),
+                        help="public address to compare with the hub afterwards ($DUOMU_DEPLOY_URL)")
+    parser.add_argument("--backup-done", action="store_true", help="a verified backup of this hub already exists")
+    parser.add_argument("--allow-direct", action="store_true",
+                        help="let computers without /api/update/stage download while they switch, and go on "
+                             "without a claim when the primary hub has no /api/update/run")
+    parser.add_argument("--dry-run", action="store_true", help="only check that the fleet is ready")
+    args = parser.parse_args(argv)
+    if not VERSION.fullmatch(args.version):
+        parser.error("expected a version like v2026.1212.1")
+    if not (args.hub and args.token_file):
+        parser.error("set the hub URL and its token file")
+    if bool(args.standby) != bool(args.standby_token_file):
+        parser.error("--standby and --standby-token-file go together")
+
+    timer = Timer()
+    try:
+        hub = Hub(args.hub, read_token(args.token_file))
+        standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
+        deployment = Deployment(args.version, hub, standby,
+                                allow_direct=args.allow_direct, backup_done=args.backup_done)
+        deployment.run(args.public_url, args.dry_run, timer)
+    except DeployError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return error.code
+    except (OSError, KeyError, ValueError) as error:
+        print(f"ERROR: {explain(error)}", file=sys.stderr)
+        return 20
+    finally:
+        timer.report()
+    print("the fleet is ready" if args.dry_run else f"every computer runs {args.version}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

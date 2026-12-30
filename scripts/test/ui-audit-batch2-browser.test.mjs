@@ -326,7 +326,10 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
     await page.waitForTimeout(100);
     const pick = await page.evaluate(() => ({ open: !document.getElementById("pick-pop")?.hidden, split: document.documentElement.classList.contains("split-typing") }));
     assert.deepEqual(pick, { open: true, split: true }, "1280x800 picker stays open with keyboard up");
+    // Closing the picker steps back in history; leaving before that lands would undo the move to the inbox.
+    const steppedBack = page.evaluate(() => new Promise((resolve) => { addEventListener("popstate", () => setTimeout(resolve), { once: true }); setTimeout(resolve, 500); }));
     await page.keyboard.press("Escape");
+    await steppedBack;
 
     // Follow-up #2: 1280x800 inbox typing hides #v-auto header/tabs so .conv-stage has >=150px (was 39px).
     await page.evaluate(() => { location.hash = "#/auto/inbox"; });

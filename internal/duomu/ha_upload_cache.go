@@ -21,6 +21,13 @@ type uploadStamp struct {
 	size, mtime, ctime int64
 }
 
+// A timestamp may still alias another write on coarse filesystems.
+const haTimestampWindow = 2 * time.Second
+
+func haFileStamp(st *unix.Stat_t) uploadStamp {
+	return uploadStamp{dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size, mtime: st.Mtim.Nano(), ctime: st.Ctim.Nano()}
+}
+
 type cachedHAUpload struct {
 	stamp  uploadStamp
 	digest string
@@ -40,8 +47,7 @@ func (c *haUploadCache) index(ctx context.Context, dir string, now time.Time, ha
 	next := make(map[string]cachedHAUpload, len(files))
 	inv := make(uploadInventory, len(files))
 	// Don't cache entries while coarse filesystem timestamps could mask a rewrite.
-	const timestampWindow = 2 * time.Second
-	stableBefore := now.Add(-timestampWindow).UnixNano()
+	stableBefore := now.Add(-haTimestampWindow).UnixNano()
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return "", nil, err
@@ -56,7 +62,7 @@ func (c *haUploadCache) index(ctx context.Context, dir string, now time.Time, ha
 		if st.Mode&unix.S_IFMT != unix.S_IFREG {
 			continue
 		}
-		stamp := uploadStamp{dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size, mtime: st.Mtim.Nano(), ctime: st.Ctim.Nano()}
+		stamp := haFileStamp(&st)
 		entry, ok := c.files[f.relPath]
 		if !ok || entry.stamp != stamp || stamp.ctime >= stableBefore {
 			digest, err := hash(root, f.relPath)

@@ -282,3 +282,522 @@ test("loadOlder and loadNewer always request non-bottom anchor snapshots for pag
   assert.ok(captureOpts.every((opts) => opts && opts.allowBottom === false),
     `pagination captureSnapshot must pass { allowBottom: false }, got ${JSON.stringify(captureOpts)}`);
 });
+
+test("syncHistoryWithLive joins a compact-startup historyWindow once the full live window arrives", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(647, 670), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup.entries; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
+  });
+
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  assert.equal(run.readingHistory(), true, "gap between startup=1 (e647..e670) and around (e576..e624) keeps historyWindow open");
+  assert.equal(run.chatEntries().at(-1).id, "e624");
+
+  const joined = run.setSup(mk(471, 670));
+  assert.equal(joined, true, "full 200-entry SSE snapshot overlaps e624 and exits historyWindow");
+  assert.equal(run.readingHistory(), false);
+  assert.equal(run.chatEntries()[0].id, "e471");
+  assert.equal(run.chatEntries().at(-1).id, "e670");
+});
+
+test("syncHistoryWithLive preserves evicted head entries in older as live slides, and detaches into historyWindow with load-newer button on a >200 disconnect gap", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(601, 800), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries, newerPagerHTML,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
+  });
+
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  assert.equal(run.readingHistory(), false, "200-unread around joins immediately with e601..e800");
+  assert.equal(run.chatEntries().length, 225);
+
+  // Live slides forward by 5 entries: e601..e605 must move into older rather than vanish.
+  run.setSup(mk(606, 805));
+  assert.equal(run.chatEntries().length, 230);
+  assert.equal(run.chatEntries()[0].id, "e576");
+  assert.equal(run.chatEntries().find((e) => e.id === "e601")?.id, "e601");
+  assert.equal(run.chatEntries().at(-1).id, "e805");
+
+  // A >200-entry disconnect gap (e805 < e1101) preserves the reader's contiguous
+  // slice as a detached historyWindow with a load-newer button instead of dropping
+  // older rows or leaving a silent hole.
+  const detached = run.setSup(mk(1101, 1300));
+  assert.equal(detached, true);
+  assert.equal(run.readingHistory(), true);
+  assert.equal(run.chatEntries()[0].id, "e576");
+  assert.equal(run.chatEntries().at(-1).id, "e805");
+  assert.match(run.newerPagerHTML(), /data-load-newer/);
+});
+
+test("reconcileHistory judges >200 disconnect gap from pre-snapshot state, never post-write unread", () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const makeHarness = ({ scrollTop = 3200, prevReadUnread = 0, preOlder = [] } = {}) => {
+    const scroller = { scrollHeight: 4000, clientHeight: 800, scrollTop };
+    let readUnread = prevReadUnread;
+    return vm.runInNewContext(app.slice(start, end) + `
+      let sup = { entries: mk(501, 700), earlier: true, read: { id: "e700", latest: "e700", unread: prevReadUnread } };
+      older = preOlder;
+      ({
+        chatEntries, newerPagerHTML, viewerAboveBottom,
+        readingHistory: () => !!historyWindow,
+        reconnect(nextEntries, nextUnread, { passPre = true } = {}) {
+          const prev = sup;
+          const prevUnread = superRead.unread;
+          const prevAboveBottom = viewerAboveBottom();
+          sup = { entries: nextEntries, earlier: true, read: { id: "e700", latest: nextEntries.at(-1).id, first_unread: "e701", unread: nextUnread } };
+          superRead.unread = nextUnread;
+          return syncHistoryWithLive(prev, passPre ? { live: true, prevUnread, prevAboveBottom } : { live: true });
+        },
+      });
+    `, {
+      mk, pendingSays: [], view: "collie", jumpPinned: false, prevReadUnread, preOlder,
+      superRead: { get unread() { return readUnread; }, set unread(v) { readUnread = v; } },
+      $: () => ({ parentElement: scroller }),
+      renderSuper() {}, mainChatScroll: historyScrollStub(),
+    });
+  };
+
+  // 1. At bottom with 0 unread before disconnect (even with leftover `older`): follows to latest on +260!
+  const atBottom = makeHarness({ scrollTop: 3200, prevReadUnread: 0, preOlder: mk(480, 500) });
+  assert.equal(atBottom.reconnect(mk(761, 960), 260), false);
+  assert.equal(atBottom.readingHistory(), false);
+  assert.equal(atBottom.chatEntries()[0].id, "e761");
+  assert.equal(atBottom.chatEntries().at(-1).id, "e960");
+  assert.equal(atBottom.newerPagerHTML(), "");
+
+  // 2. Even without explicit prevUnread option, post-receive superRead.unread MUST NOT trigger detach.
+  const implicitPre = makeHarness({ scrollTop: 3200, prevReadUnread: 0 });
+  assert.equal(implicitPre.reconnect(mk(761, 960), 260, { passPre: false }), false);
+  assert.equal(implicitPre.readingHistory(), false);
+  assert.equal(implicitPre.chatEntries().at(-1).id, "e960");
+
+  // 3. Scrolled up with 0 unread before disconnect: preserves reading window with load-newer button.
+  const scrolledUp = makeHarness({ scrollTop: 1000, prevReadUnread: 0 });
+  assert.equal(scrolledUp.reconnect(mk(761, 960), 260), true);
+  assert.equal(scrolledUp.readingHistory(), true);
+  assert.equal(scrolledUp.chatEntries().at(-1).id, "e700");
+  assert.match(scrolledUp.newerPagerHTML(), /data-load-newer/);
+
+  // 4. Already had unread before disconnect (even if near bottom): preserves reading window.
+  const hadUnread = makeHarness({ scrollTop: 3200, prevReadUnread: 50 });
+  assert.equal(hadUnread.reconnect(mk(761, 960), 310), true);
+  assert.equal(hadUnread.readingHistory(), true);
+  assert.equal(hadUnread.chatEntries().at(-1).id, "e700");
+  assert.match(hadUnread.newerPagerHTML(), /data-load-newer/);
+});
+
+test("segmentsConnect requires real overlap or explicit server continuity and refuses tail regression", () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const { segmentsConnect } = vm.runInNewContext(app.slice(start, end) + "({ segmentsConnect });", {
+    pendingSays: [],
+  });
+  assert.equal(segmentsConnect(
+    { entries: mk(576, 624), after: "e624", newer: true },
+    { entries: mk(601, 800), before: "e601", after: "e800", more: true },
+  ), true, "genuine overlap connects");
+  assert.equal(segmentsConnect(
+    { entries: mk(676, 820), after: "e820", newer: false },
+    { entries: mk(921, 1120), before: "e921", after: "e1120", more: true },
+  ), false, "stale newer:false must NOT bridge a gap when right.more is true");
+  assert.equal(segmentsConnect(
+    { entries: mk(676, 844), after: "e844", newer: true },
+    { entries: mk(741, 820), before: "e741", after: "e820", more: true },
+  ), false, "must NOT connect into a stale snapshot whose tail regresses left.after");
+  assert.equal(segmentsConnect(
+    { entries: mk(1, 50), after: "e50", newer: true },
+    { entries: mk(1, 120), before: "e1", after: "e120", more: false },
+  ), true, "server more:false connects");
+  assert.equal(segmentsConnect(
+    { entries: mk(1, 50), after: "e50", newer: false },
+    { entries: [], before: "", after: "", more: false },
+  ), true, "empty right with left.newer:false connects");
+});
+
+test("reconcileAuthPrincipal clears main-chat history on principal switch and keeps same-principal relogin intact", () => {
+  const authStart = app.indexOf("  let superRead = duomuChatUnread.create();");
+  const authEnd = app.indexOf("  let readPlacement =", authStart);
+  assert.ok(authStart >= 0 && authEnd > authStart);
+  const { readFileSync } = process.getBuiltinModule("node:fs");
+  const unreadSrc = readFileSync(new URL("../../web/chat-unread.js", import.meta.url), "utf8");
+  const ctx = vm.createContext({
+    window: {},
+    pendingSays: [{ client_id: "c1", text: "alice pending" }],
+    olderPrefetch: { cancel() {} },
+  });
+  vm.runInContext(unreadSrc, ctx);
+  ctx.duomuChatUnread = ctx.window.duomuChatUnread;
+  const run = vm.runInContext(
+    app.slice(start, end) + "\n" + app.slice(authStart, authEnd) + `
+      let sup = { router: { status: "idle" }, entries: [{ id: "e10", role: "user", text: "alice" }], earlier: true };
+      const chatHistoryRevisionChanged = invalidatePagedHistory;
+      older = [{ id: "e9", role: "collie", text: "alice older" }];
+      historyWindow = { entries: [{ id: "e5", role: "user", text: "alice hist" }], before: "e5", after: "e5", more: true, newer: true };
+      superRead.receive({ id: "e8", latest: "e10", first_unread: "e9", unread: 2 });
+      ({
+        reconcileAuthPrincipal,
+        snapshot: () => ({
+          entries: chatEntries().map((e) => e.id),
+          supEntries: sup.entries.map((e) => e.id),
+          olderLen: older.length,
+          readingHistory: !!historyWindow,
+          read: superRead.read,
+          pendingLen: pendingSays.length,
+        }),
+      });
+    `,
+    ctx,
+  );
+
+  // Initial login as alice records principal without wiping existing state.
+  assert.equal(run.reconcileAuthPrincipal("alice"), false);
+  assert.equal(run.snapshot().readingHistory, true);
+  assert.equal(run.snapshot().olderLen, 1);
+
+  // Same principal re-logging in after 401 keeps history/older/sup intact.
+  assert.equal(run.reconcileAuthPrincipal("alice"), false);
+  assert.equal(run.snapshot().readingHistory, true);
+  assert.deepEqual(Array.from(run.snapshot().supEntries), ["e10"]);
+  assert.equal(run.snapshot().read?.id, "e8");
+
+  // Switching to bob clears historyWindow, older, sup.entries, pendingSays, and superRead.
+  assert.equal(run.reconcileAuthPrincipal("bob"), true);
+  const afterBob = run.snapshot();
+  assert.equal(afterBob.readingHistory, false);
+  assert.equal(afterBob.olderLen, 0);
+  assert.deepEqual(Array.from(afterBob.supEntries), []);
+  assert.deepEqual(Array.from(afterBob.entries), []);
+  assert.equal(afterBob.read, null);
+  assert.equal(afterBob.pendingLen, 0);
+});
+
+test("randomized 250-group property test: open/close/burst(1..400)/disconnect/reconnect/loadOlder/loadNewer never drops ranges or advances read cursor", async () => {
+  const { readFileSync } = process.getBuiltinModule("node:fs");
+  const unreadSrc = readFileSync(new URL("../../web/chat-unread.js", import.meta.url), "utf8");
+  const unreadWin = {};
+  vm.runInNewContext(unreadSrc, { window: unreadWin });
+  const duomuChatUnread = unreadWin.duomuChatUnread;
+
+  // Mulberry32 deterministic PRNG so failures are 100% reproducible.
+  const makeRng = (seed) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const randInt = (rng, lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
+
+  const GROUPS = 250;
+  for (let g = 0; g < GROUPS; g++) {
+    const rng = makeRng(20261230 + g * 7919);
+    const useIdGaps = g % 2 === 1;
+    const initRead = randInt(rng, 250, 750);
+    const initUnread = randInt(rng, 0, 220);
+    const entries = [];
+    const indexById = new Map();
+    let nextIdNum = 0;
+    const pushEntry = (tag) => {
+      nextIdNum += 1 + (useIdGaps && rng() < 0.15 ? randInt(rng, 1, 3) : 0);
+      const id = "e" + nextIdNum;
+      indexById.set(id, entries.length);
+      entries.push({ id, role: entries.length % 2 === 0 ? "user" : "collie", text: tag + id });
+      return id;
+    };
+    for (let i = 0; i < initRead + initUnread; i++) pushEntry("m");
+    let serverReadIdx = initRead - 1;
+    const serverReadNum = () => (serverReadIdx >= 0 ? Number(entries[serverReadIdx].id.slice(1)) : 0);
+    const readObj = () => {
+      const unread = Math.max(0, entries.length - (serverReadIdx + 1));
+      return {
+        id: serverReadIdx >= 0 ? entries[serverReadIdx].id : "",
+        latest: entries.at(-1)?.id || "",
+        first_unread: unread > 0 ? entries[serverReadIdx + 1].id : "",
+        unread,
+      };
+    };
+    const serverSnap = (startup = false) => {
+      let es = entries.slice(-200);
+      let earlier = entries.length > 200;
+      if (startup && es.length > 24) { es = es.slice(-24); earlier = true; }
+      return { entries: es.map((e) => ({ ...e })), earlier, read: readObj(), workers: [], pending: [], other_pending: [], pinned: [], inbox_pending: [], router: { status: "idle" } };
+    };
+    const serverEarlier = (url) => {
+      const q = new URL("http://x" + url).searchParams;
+      const num = (v) => Number(String(v || "").match(/^e(\d+)$/)?.[1] || 0);
+      const around = num(q.get("around")), after = num(q.get("after")), before = num(q.get("before"));
+      let slice = [], more = false, newer = false;
+      if (around > 0) {
+        const idx = entries.findIndex((e) => num(e.id) === around);
+        if (idx >= 0) {
+          const lo = Math.max(0, idx - 24), hi = Math.min(entries.length, idx + 25);
+          slice = entries.slice(lo, hi); more = lo > 0; newer = hi < entries.length;
+        }
+      } else if (after > 0) {
+        const lo = entries.findIndex((e) => num(e.id) > after);
+        if (lo >= 0) {
+          const hi = Math.min(entries.length, lo + 120);
+          slice = entries.slice(lo, hi); newer = hi < entries.length;
+        }
+      } else if (before > 0) {
+        const hi = entries.findIndex((e) => num(e.id) >= before);
+        const end = hi < 0 ? entries.length : hi;
+        const lo = Math.max(0, end - 120);
+        slice = entries.slice(lo, end); more = lo > 0;
+      }
+      return { entries: slice.map((e) => ({ ...e })), more, newer, before: slice[0]?.id || "", after: slice.at(-1)?.id || "" };
+    };
+
+    let savedSnap = null;
+    let client = null;
+    let connected = false;
+    let readingAbove = false;
+    let anchorId = "";
+
+    const createClient = () => {
+      const superRead = duomuChatUnread.create();
+      const scroller = { scrollHeight: 4000, clientHeight: 800, scrollTop: 1000 };
+      const ctx = vm.createContext({
+        pendingSays: [], view: "collie", AT_BOTTOM_PX: 24,
+        jumpPinned: false, scroller,
+        duomuChatUnread, superRead,
+        scrollByRoute: new Map(), pinnedLocal: new Map(),
+        $: () => ({ parentElement: scroller }),
+        renderSuper() {}, captureDuomuAnchor() {}, toast() {},
+        mainChatScroll: historyScrollStub(),
+        api: (url) => serverEarlier(url),
+        AbortController, setTimeout, clearTimeout, console,
+      });
+      const api = vm.runInContext(
+        [
+          app.slice(normStart, normEnd),
+          app.slice(start, end),
+          `let sup = { entries: [], earlier: false, workers: [], pending: [], other_pending: [], pinned: [], router: { status: "idle" } };
+          ({
+            get sup() { return sup; },
+            get older() { return older; },
+            get readingHistory() { return !!historyWindow; },
+            get superRead() { return superRead; },
+            setAbove: (v) => { scroller.scrollTop = v ? 1000 : 3200; jumpPinned = !!v; },
+            loadSnap: (snap) => {
+              sup = normSup(snap, { live: false });
+              superRead.receive(sup.read);
+            },
+            applySnapshot: (snap, opts = {}) => {
+              const prev = sup;
+              const prevUnread = superRead.unread;
+              const prevAboveBottom = viewerAboveBottom();
+              sup = normSup(snap, { reconcileHistory: false });
+              superRead.receive(sup.read);
+              return syncHistoryWithLive(prev, { ...opts, prevUnread, prevAboveBottom });
+            },
+            loadAround, loadOlder, loadNewer, bridgeUnreadHistory, chatEntries, newerPagerHTML,
+            saveSnap: () => {
+              const es = sup.entries.slice(-80);
+              return { ...sup, read: superRead.read, entries: es, earlier: sup.earlier || es.length < sup.entries.length };
+            },
+          });`,
+        ].join("\n"),
+        ctx,
+      );
+      return api;
+    };
+
+    const settleMicrotasks = async () => {
+      for (let k = 0; k < 8; k++) await new Promise((r) => setImmediate(r));
+    };
+
+    const openPage = async () => {
+      client = createClient();
+      const useSnap = !!savedSnap;
+      if (useSnap) {
+        client.loadSnap(JSON.parse(JSON.stringify(savedSnap)));
+        const r = client.superRead.read;
+        readingAbove = (r?.unread || 0) > 0;
+        client.setAbove(readingAbove);
+        if (r?.unread > 0) {
+          const target = r.id || r.first_unread;
+          anchorId = target;
+          if (!client.chatEntries().some((e) => e.id === target)) {
+            await client.loadAround(target, () => true, true, { forUnread: true });
+          }
+        } else {
+          anchorId = "";
+        }
+        // Occasionally trigger user paging before the live snapshot arrives.
+        if (rng() < 0.25 && client.readingHistory) await client.loadNewer(true);
+        else if (rng() < 0.2) await client.loadOlder();
+        client.applySnapshot(serverSnap(false), { live: true, fromSnap: true });
+        await settleMicrotasks();
+      } else {
+        const compact = serverSnap(true);
+        client.applySnapshot(compact, { live: false, fromSnap: false });
+        const r = client.superRead.read;
+        readingAbove = (r?.unread || 0) > 0;
+        client.setAbove(readingAbove);
+        if (r?.unread > 0) {
+          const target = r.id || r.first_unread;
+          anchorId = target;
+          if (!client.chatEntries().some((e) => e.id === target)) {
+            await client.loadAround(target, () => true, true, { forUnread: true });
+          }
+        } else {
+          anchorId = "";
+        }
+        client.applySnapshot(serverSnap(false), { live: true, fromSnap: false });
+        await settleMicrotasks();
+      }
+      connected = true;
+    };
+
+    const checkInvariants = (stepDesc) => {
+      if (!client) return;
+      const list = client.chatEntries();
+      const idxs = list.map((e) => indexById.get(e.id));
+      // 1. Strict server-order contiguity: zero silent gaps, zero duplicates.
+      for (let i = 0; i < idxs.length; i++) {
+        assert.notEqual(idxs[i], undefined, `group ${g} (${stepDesc}): unknown entry ${list[i]?.id}`);
+        if (i > 0) {
+          assert.equal(idxs[i], idxs[i - 1] + 1,
+            `group ${g} (${stepDesc}): non-contiguous entries ${list[i - 1].id} (idx ${idxs[i - 1]}) -> ${list[i].id} (idx ${idxs[i]})`);
+        }
+      }
+      // 2. When connected and not showing latest server entry, load-newer button MUST be present.
+      const latestIdx = entries.length - 1;
+      if (connected && idxs.length > 0 && idxs.at(-1) < latestIdx) {
+        assert.match(client.newerPagerHTML(), /data-load-newer/,
+          `group ${g} (${stepDesc}): tail ${list.at(-1).id} < latest ${entries[latestIdx].id} without load-newer button`);
+      }
+      // 3. Read cursor must NEVER jump ahead of serverReadCursor.
+      const curReadId = Number(String(client.superRead.read?.id || "").slice(1) || 0);
+      const pendingId = Number(String(client.superRead.pending || "").slice(1) || 0);
+      assert.ok(curReadId <= serverReadNum(),
+        `group ${g} (${stepDesc}): read cursor e${curReadId} advanced past e${serverReadNum()}`);
+      assert.equal(pendingId, 0,
+        `group ${g} (${stepDesc}): pending read cursor e${pendingId} must not advance without user seeing messages`);
+      // 4. If anchored while reading, the anchor entry must still be present in chatEntries().
+      if (anchorId && readingAbove) {
+        assert.ok(list.some((e) => e.id === anchorId),
+          `group ${g} (${stepDesc}): reading anchor ${anchorId} vanished (range ${list[0]?.id}..${list.at(-1)?.id})`);
+      }
+    };
+
+    await openPage();
+    checkInvariants("init-open");
+
+    const ops = ["burst", "disconnect", "reconnect", "loadOlder", "loadNewer", "closeAndReopen"];
+    const stepCount = randInt(rng, 10, 14);
+    for (let s = 0; s < stepCount; s++) {
+      const op = ops[randInt(rng, 0, ops.length - 1)];
+      if (op === "burst") {
+        const n = randInt(rng, 1, 400);
+        for (let i = 0; i < n; i++) pushEntry("b");
+        if (client && connected) {
+          client.applySnapshot(serverSnap(false), { live: true });
+          await settleMicrotasks();
+        }
+        checkInvariants(`step ${s}: burst(${n}, conn=${connected})`);
+      } else if (op === "disconnect") {
+        connected = false;
+        checkInvariants(`step ${s}: disconnect`);
+      } else if (op === "reconnect") {
+        if (client) {
+          connected = true;
+          client.applySnapshot(serverSnap(false), { live: true });
+          await settleMicrotasks();
+        }
+        checkInvariants(`step ${s}: reconnect`);
+      } else if (op === "loadOlder") {
+        if (client) {
+          readingAbove = true;
+          client.setAbove(true);
+          if (!anchorId && client.chatEntries().length) anchorId = client.chatEntries()[0].id;
+          await client.loadOlder();
+        }
+        checkInvariants(`step ${s}: loadOlder`);
+      } else if (op === "loadNewer") {
+        if (client && client.readingHistory) {
+          await client.loadNewer(true);
+        }
+        checkInvariants(`step ${s}: loadNewer`);
+      } else if (op === "closeAndReopen") {
+        if (client) {
+          savedSnap = client.saveSnap();
+          client = null;
+          connected = false;
+        }
+        if (rng() < 0.75) {
+          const n = randInt(rng, 1, 400);
+          for (let i = 0; i < n; i++) pushEntry("c");
+        }
+        await openPage();
+        checkInvariants(`step ${s}: closeAndReopen`);
+      }
+    }
+  }
+});
+
+test("syncHistoryWithLive auto-bridges a bounded unread gap but leaves deep search history windows untouched", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const calls = [];
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(827, 850), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup.entries; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api(path) {
+      calls.push(path);
+      if (path.includes("around=e600")) return { entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true };
+      if (path.includes("after=e624")) return { entries: mk(625, 744), before: "e625", after: "e744", more: true, newer: true };
+      if (path.includes("around=e50")) return { entries: mk(26, 74), before: "e26", after: "e74", more: true, newer: true };
+      throw new Error("unexpected path " + path);
+    },
+  });
+
+  // Unread open with 200 unread + 50 events: live window starts at e651, gap e625..e650 is bridged automatically.
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  run.setSup(mk(651, 850));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(run.readingHistory(), false, "unread gap bridges into live window");
+  assert.equal(run.chatEntries()[0].id, "e576");
+  assert.equal(run.chatEntries().at(-1).id, "e850");
+  assert.deepEqual(calls, ["/api/super/earlier?around=e600", "/api/super/earlier?after=e624"]);
+
+  // Deep non-unread jump (search / quote) must NOT auto-bridge when new live SSE frames arrive.
+  await run.loadAround("e50", () => true);
+  assert.equal(run.readingHistory(), true);
+  run.setSup(mk(652, 851));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(run.readingHistory(), true, "deep history jump remains bounded");
+  assert.equal(calls.length, 3);
+});

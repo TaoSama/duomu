@@ -104,6 +104,7 @@ function composer({
     describeFeedback: () => null, feedbackContext: () => "",
     send, console, onEmpty,
     localShareStateReady: false,
+    openDrafts: () => context.duomuShareStorage.epoch(),
     sharePicker: { refresh() {} },
     store: { get() {}, set() {}, del() {} },
     localStorage: {},

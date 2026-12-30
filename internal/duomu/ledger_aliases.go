@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const ledgerAliasesPath = "/api/super/ledger/aliases"
@@ -59,4 +61,40 @@ func (sp *Super) resolveLedgerAliases(ids map[string]bool) (ledgerAliases, error
 	}
 	err = loadRows(sp.db, `SELECT data FROM triggers WHERE id IN (SELECT key FROM json_each(?))`, remember, string(keys))
 	return aliases, err
+}
+
+const ledgerWritePath = "/api/super/router/ledger"
+
+type ledgerWrite struct {
+	Dir, ID, Kind, Re, Task, Text string
+}
+
+func (op ledgerWrite) apply(dir string) (ledgerEntry, error) {
+	if op.ID != "" {
+		return resolveLedgerEntry(dir, op.ID, time.Now())
+	}
+	return addLedgerEntry(dir, op.Kind, op.Re, op.Task, op.Text, time.Now())
+}
+
+func (s *Server) superLedgerWrite(w http.ResponseWriter, r *http.Request) {
+	var op ledgerWrite
+	if !decode(w, r, &op) {
+		return
+	}
+	sp := s.sup
+	if !sp.allowRouterWrite(w) {
+		return
+	}
+	// Never let CLI target discovery redirect a local edit to a different tree.
+	dir, err := filepath.EvalSymlinks(sp.routerDir())
+	if err != nil || dir != op.Dir {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "ledger belongs to a different router"})
+		return
+	}
+	entry, err := op.apply(dir)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
 }

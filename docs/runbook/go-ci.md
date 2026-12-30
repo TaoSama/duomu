@@ -15,10 +15,12 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 ```bash
 sh scripts/check.sh --component frontend       # 语法、设计规则、Node 测试和浏览器用例
 sh scripts/check.sh --component frontend-unit  # 不含浏览器用例
-sh scripts/check.sh --component browser --shard-index 0 --shard-count 5
+sh scripts/check.sh --component browser --shard-index 0 --shard-count 6
 ```
 
 已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
+
+浏览器用例统一用 Noto Sans CJK 量中文，CI 会装 `fonts-noto-cjk`。运行前先打印浏览器实际用的中文字体：CI 上不是这套字体就失败；本机不是这套字体时给出警告并继续，失败时再提示一次，因为文字宽度不同，本机的结果可能和 CI 不一致。Debian 和 Ubuntu 用 `sudo apt install fonts-noto-cjk` 安装。用例在临时 HOME 下运行，只装在用户目录里的字体不会生效。逐页检查界面布局的用例（`scripts/test/ui-invariants/`）自带英文字体，不受本机英文字体影响。
 
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
@@ -30,19 +32,28 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 两分片和浏览器用例五分片同时进行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 两分片和浏览器用例六分片同时进行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
-- 主分支 push：与该次 push 的 `before` 提交比较。
+- 主分支 push：与它之前最近一个全绿的 `main` 提交比较（`scripts/ci_runs.py`）。前一次 push 失败、取消或还在跑时，它的改动会一起检查。查不到时检查全部。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
 - PR：与目标分支 SHA 的 merge-base 比较。
 - 手动触发：不使用增量，始终全量。
-- 主分支不取消进行中的运行；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
+- 主分支每个提交各跑各的，互不排队、互不取消，因为任何一个都可能被选去发版；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
+- `release` 分支 push 不重复检查，只用来触发发布，见 `docs/runbook/release-branch.md`。
 
 `actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
 
 ### 复用同一代码树的结果
 
 分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
+
+### 发布候选
+
+主分支、`release` 和 `ship/` 开头的集成分支 push 时，`candidate` 与检查同时在 Linux 上编译四个平台，产物只作为未签名的 workflow artifact 保存，名称包含预计版本号和提交。这个作业没有任何密钥，失败也不影响检查结果。
+
+发布作业用 `scripts/find_candidate.py` 查出确切的 artifact 编号再下载。来源必须是本仓库上述分支、同一提交的 Go workflow，由 push 触发且整条成功；同一次运行有多个同名候选时不采用。`release.txt` 不在校验和清单里，由这项来源核对保证可信。下载后用 `scripts/release-candidate.sh` 核对版本号、提交、校验和与构建信息，再签名、装包核验，最后才推标签和公开 Release。候选缺失或核对不通过时，发布作业在 macOS 上编译。`release.yml` 会核对两种系统编出的字节一致。
+
+已有可用候选时，后面的 push 不再编译。期间有别的版本占用了预计版本号，或跨过北京时间零点时，下一次 `main` 或 `release` 的 push 会重新编译。
 
 ### 浏览器缓存
 
@@ -54,7 +65,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。
 
-浏览器用例按文件分五片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
+浏览器用例按文件分六片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
 
 其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/duomu` 不允许空枚举，避免分片器失效时静默漏测。
 
@@ -84,6 +95,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ```bash
 python3 -m unittest discover -s scripts -p 'test_go_ci.py' -v
+python3 -m unittest discover -s scripts -p 'test_find_candidate.py' -v
 ```
 
 覆盖路径分类、反向依赖、分片完整性与稳定性、JSON 失败解析，并用临时 Go 模块实测 flaky 重试和持续失败。临时模块由测试自动清理。

@@ -21,7 +21,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		(len(list) > 1 && slices.ContainsFunc(list, (*Trigger).scopedDraft))) {
 		return false
 	}
-	if sp.deliveryAwaitingReadBackLocked(target, pane) {
+	if sp.deliveryBlockedLocked(target, pane) {
 		return false
 	}
 	if w := sp.st.Workers[target]; w != nil {
@@ -48,7 +48,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			return false
 		}
 	}
-	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart, TailGen: tailGen}
+	baseAttempt := deliveryAttempt{Pane: pane, At: sp.now(), SessionStart: sessionStart, TailGen: tailGen}
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
@@ -585,12 +585,61 @@ func (sp *Super) saveDeliveryWithRecallLocked(list []Trigger, notice *Entry, wor
 	return tx.Commit()
 }
 
+const maxTimeoutDeliveryRetries = 2
+
+func (sp *Super) deliveryBlockedLocked(target, pane string) bool {
+	for _, t := range sp.st.Triggers {
+		for to, a := range t.Deliveries {
+			if (a.ReadBack != nil || a.Outcome != "") && (to == target || (pane != "" && a.Pane == pane)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (sp *Super) recordInterruptedDeliveryLocked(target string, list []*Trigger, tracker *promptAttemptTracker) {
+	outcome := deliveryOutcomeUnreached
+	if tracker != nil && tracker.wrote.Load() {
+		outcome = deliveryOutcomeAmbiguous
+	}
+	now := sp.now()
+	sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+		attempt, ok := t.Deliveries[target]
+		if !ok {
+			return
+		}
+		attempt.Outcome = outcome
+		attempt.OutcomeAt = now
+		t.Deliveries[target] = attempt
+	})
+}
+
+func (sp *Super) retryRecoveredDeliveryLocked(target string, list []*Trigger) {
+	if len(list) == 0 {
+		return
+	}
+	if sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+		delete(t.Deliveries, target)
+		t.RetryCount++
+	}) {
+		sp.changed()
+	}
+}
+
+// checkPromptLog looks for probe in the tail of the pane's agent log and
+// reports both whether the probe was found and whether a log was readable.
+func (sp *Super) checkPromptLog(ctx context.Context, pane, probe string) (found, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
+	defer cancel()
+	_, found, ok = sp.s.promptLogged(ctx, pane, probe, -promptLogTail)
+	return found, ok
+}
+
 // inLog looks for probe in the tail of the pane's agent log. A trigger ID
 // is reused only when the CLI explicitly refused the previous submission.
 func (sp *Super) inLog(ctx context.Context, pane, probe string) bool {
-	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
-	defer cancel()
-	_, found, _ := sp.s.promptLogged(ctx, pane, probe, -promptLogTail)
+	found, _ := sp.checkPromptLog(ctx, pane, probe)
 	return found
 }
 
@@ -624,8 +673,10 @@ func (sp *Super) deliveryInFlightLocked(target string) int {
 func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, live map[string]liveAgent) {
 	type destination struct{ target, pane string }
 	type recoveryItem struct {
-		trigger *Trigger
-		at      time.Time
+		trigger   *Trigger
+		at        time.Time
+		outcome   string
+		outcomeAt time.Time
 	}
 	pending := map[destination][]recoveryItem{}
 	sp.mu.Lock()
@@ -639,7 +690,9 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				continue
 			}
 			dest := destination{target, attempt.Pane}
-			pending[dest] = append(pending[dest], recoveryItem{trigger: t, at: attempt.At})
+			pending[dest] = append(pending[dest], recoveryItem{
+				trigger: t, at: attempt.At, outcome: attempt.Outcome, outcomeAt: attempt.OutcomeAt,
+			})
 		}
 	}
 	sp.mu.Unlock()
@@ -675,6 +728,18 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			continue
 		}
 		candidates = current(candidates)
+		var unreached, rest []recoveryItem
+		for _, item := range candidates {
+			if item.outcome == deliveryOutcomeUnreached {
+				unreached = append(unreached, item)
+			} else {
+				rest = append(rest, item)
+			}
+		}
+		if len(unreached) > 0 && !away[machineOf(dest.pane)] {
+			sp.finishDeliveryUnreachedLocked(dest.target, asTriggers(unreached))
+		}
+		candidates = rest
 		triggers := asTriggers(candidates)
 		if len(triggers) == 0 {
 			sp.mu.Unlock()
@@ -699,17 +764,50 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		if agent.Pane == dest.pane {
 			kind = agent.Kind
 		}
-		var confirmed, uncertain []recoveryItem
+		now := sp.now()
+		var confirmed, retryable, uncertain []recoveryItem
 		for _, item := range candidates {
-			if err != nil && agent.Pane == dest.pane && time.Since(item.at) < awayGrace {
+			holdWindow := awayGrace
+			holdSince := item.at
+			if item.outcome != "" {
+				holdWindow = receiptReadBackWait
+				if !item.outcomeAt.IsZero() {
+					holdSince = item.outcomeAt
+				}
+			}
+			inHoldWindow := agent.Pane == dest.pane && now.Sub(holdSince) < holdWindow
+			if err != nil && inHoldWindow {
 				continue // the pane is still present, so try reading it again next tick
 			}
 			probe := "#" + item.trigger.ID + " · "
-			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, "\n"+probe) {
-				confirmed = append(confirmed, item)
-			} else {
-				uncertain = append(uncertain, item)
+			var look promptLook
+			if err == nil {
+				look = screenPrompt(res.Text, probe, kind)
 			}
+			onScreen := err == nil && (look.seen > 0 || look.queued > 0) && look.typed == 0
+			if onScreen && look.queued > 0 {
+				confirmed = append(confirmed, item)
+				continue
+			}
+			logFound, logOK := sp.checkPromptLog(ctx, dest.pane, "\n"+probe)
+			if logFound || (onScreen && !logOK) {
+				confirmed = append(confirmed, item)
+				continue
+			}
+			if item.outcome == deliveryOutcomeAmbiguous && inHoldWindow {
+				continue // wait up to receiptReadBackWait for late arrival before deciding
+			}
+			if item.outcome == deliveryOutcomeAmbiguous &&
+				item.trigger.RetryCount < maxTimeoutDeliveryRetries &&
+				err == nil && agent.Pane == dest.pane &&
+				(agent.Status == "idle" || agent.Status == "done") &&
+				!screenWorking(kind, res.Text) && !screenAsks(res.Text) &&
+				look.seen == 0 && look.queued == 0 && look.typed == 0 && look.queuedTotal == 0 &&
+				logOK {
+				retryable = append(retryable, item)
+				continue
+			}
+			uncertain = append(uncertain, item)
 		}
 		// A missing line could have scrolled off. Keep the uncertainty visible
 		// in the conversation and leave that target out of automatic delivery.
@@ -719,6 +817,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			continue
 		}
 		sp.finishDeliveryLocked(dest.target, asTriggers(current(confirmed)), false, "", deliveryReceipt{Confirmed: receiptTime(), PaneID: dest.pane})
+		sp.retryRecoveredDeliveryLocked(dest.target, asTriggers(current(retryable)))
 		sp.finishDeliveryLocked(dest.target, asTriggers(current(uncertain)), false, interrupted)
 		sp.mu.Unlock()
 	}

@@ -37,6 +37,19 @@
 .c-rx { color: var(--c-rx); }
 .c-tx { color: var(--c-tx); }
 .mc-spark { display: block; width: 100%; height: 40px; margin-top: 10px; overflow: hidden; }
+.mc-spark-skel { border-radius: calc(6px * var(--round)); background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite; }
+.mc-grid-skel, .mc-disk-skel { pointer-events: none; }
+.mc-grid-skel .mc-v { height: 1lh; display: flex; align-items: center; }
+.mc-grid-skel .mc-d { height: 1lh; }
+.mc-ver > .skel-line { margin-block: 3px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .mc-ver > .skel-line { margin-bottom: 21px; } .mc-disk.mc-disk-skel { min-height: 44px; } }
+.mc-disk-skel { min-height: 41.5px; }
+.mc-grid-skel .mc-skel-v.skel-line { width: 54%; height: 20px; }
+.mc-grid-skel .mc-skel-d.skel-line { width: 70%; height: 12px; margin-top: 3px; }
+.mc-disk-skel .mc-skel-dv.skel-line { width: 72px; height: 12px; flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mc-spark-skel { animation: none; opacity: .7; }
+}
 .mc-spark polygon { stroke: none; }
 .mc-spark polyline { stroke-width: calc(1.5 * var(--stroke)); vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
 .mc-wait { height: 40px; margin-top: 10px; display: flex; align-items: center; font-size: var(--fs-small); color: var(--t-meta); }
@@ -132,7 +145,9 @@
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; }
   .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
-  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -2px -4px max(-10px, -1 * max(8px, env(safe-area-inset-bottom))); }
+  .side-foot .foot-devices > .foot-status { position: relative; min-height: 36px; margin-block: 0; }
+  .side-foot .foot-devices > .foot-status::after { content: ""; position: absolute; inset: -8px 0 0; }
 }
 @media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
   :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) { height: 44px; }

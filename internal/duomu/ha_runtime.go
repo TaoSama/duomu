@@ -21,7 +21,8 @@ const nodeHAHubsPath = "/api/node/ha/hubs"
 
 // haLeaseGate enforces split-brain write fencing on every mutating business HTTP
 // request. When the Hub is fenced or running as standby, only read-only routes,
-// login/logout/session, and /api/ha/* control-plane endpoints are permitted.
+// login/logout/session, and /api/ha/* control-plane endpoints are permitted. A
+// standby may also update its own program.
 // In-flight mutating requests hold s.haWriteMu.RLock so fencing drains active
 // business writes before taking the final handoff snapshot.
 func (s *Server) haLeaseGate(next http.Handler) http.Handler {
@@ -43,6 +44,11 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 		s.haWriteMu.RLock()
 		if !s.ha.AcceptsBusinessWrites() {
 			s.haWriteMu.RUnlock()
+			// A standby replaces its own program without touching replicated data.
+			if (p == "/api/update" || p == stageUpdatePath) && r.URL.Query().Get("machine") == "" && s.isStandbyHubRole() {
+				next.ServeHTTP(w, r)
+				return
+			}
 			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -150,6 +156,10 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 }
 
 func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
+	return s.reloadWithRouterSnapshot(snapPath, wantSHA, haRouterSnapshot{})
+}
+
+func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRouterSnapshot) error {
 	if s == nil || s.ha == nil {
 		return errors.New("server HA unavailable")
 	}
@@ -197,6 +207,16 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 		}
 	}
 
+	// Both directions are fenced until the tree and DB have been installed.
+	// Keep the old DB usable if the directory cannot be published.
+	if router.data != nil {
+		unlock := s.ha.lockRouterSnapshot()
+		defer unlock()
+		if err := installHARouterTree(ctx, realDir, router.data, router.origin); err != nil {
+			s.ha.rejectRouterSnapshot(err)
+			return fmt.Errorf("install router: %w", err)
+		}
+	}
 	// Close existing SQLite connections cleanly before swapping herd.db.
 	var closedDBs = map[any]bool{}
 	if s.sup != nil && s.sup.db != nil {
@@ -228,7 +248,13 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 				return fmt.Errorf("%w: on-disk snapshot digest %s != %s", errHASnapMismatch, gotHex, wantSHA)
 			}
 		}
-		return verifySQLiteQuickCheck(ctx, tmpPath)
+		if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+			return err
+		}
+		if router.data != nil {
+			return router.unpackDB(ctx, tmpPath)
+		}
+		return nil
 	}, os.Rename); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}

@@ -39,7 +39,7 @@ sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="inbox-docs-demo.js"></script>\n<script src="demo.js"></script>\n<script src="kb-demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
     -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>\n<script src="timers-demo.js"></script><script src="machine-monitor-demo.js"></script>#' \
     -e 's#<title>Duomu</title>#<title>Duomu 演示</title>#' \
-    -e '/rel="manifest"/d' web/index.html > "$out/index.html"
+    -e '/rel="manifest"/d' -e '/<script id="early-api">/,/<\/script>/d' web/index.html > "$out/index.html"
 cat >> "$out/app-router.css" <<'CSS'
 
 /* demo only */

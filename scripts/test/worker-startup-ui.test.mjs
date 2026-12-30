@@ -62,7 +62,7 @@ test("worker instructions and startup guidance work at desktop and phone sizes",
           let body = await readFile(new URL("../../docs/" + path, import.meta.url));
           if (path === "demo/demo.js") {
             let text = body.toString();
-            const marker = 'if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); this.emit("live", liveOf(id)); return; }';
+            const marker = 'if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(chats[id]), ...prior }); this.emit("live", liveOf(id)); return; }';
             assert.ok(text.includes(marker), "demo chat hook changed");
             text = text.replace(marker, `if (m[3] === "chat") {
               if (window.__startupTest !== undefined) {
@@ -72,7 +72,7 @@ test("worker instructions and startup guidance work at desktop and phone sizes",
                 this.emit("live", { status: "shell" });
                 return;
               }
-              this.emit("patch", { base: 0, from: 0, msgs: window.__instructionTestMessages || chats[id] || [] });
+              this.emit("patch", { base: 0, from: 0, msgs: window.__instructionTestMessages || withSearchLocs(chats[id]), ...prior });
               this.emit("live", liveOf(id));
               return;
             }`);
