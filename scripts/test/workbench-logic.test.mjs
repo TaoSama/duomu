@@ -478,7 +478,7 @@ test("triage records prune expired entries, restore prior marks and ignore stale
   assert.equal(records.new.at, now);
 });
 
-test("the assistant reads this page, suggests a question and sends only after submission", async () => {
+test("the assistant reads this page and sends a common question in one tap", async () => {
   const { duomuWorkbenchTools } = loadWorkbench(["text", "tools"], {
     AbortController, crypto: globalThis.crypto, setTimeout: () => 0, clearTimeout() {},
     document: { createElement: () => make() },
@@ -533,12 +533,18 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
   assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给（你仍可手动发送） · 敏感模块：只在你和 Duomu 的对话里可读");
   assert.match(select("time").textContent, /^读取于 /);
-  const suggestion = select("#wb-assistant-suggestion");
-  suggestion.listeners.get("click")({ currentTarget: suggestion });
-  assert.equal(select("#wb-assistant-question").value, "总结一下读书");
-  assert.equal(calls.length, 1);
+  const suggestions = select("#wb-assistant-suggestions");
+  const tapQuestion = (textContent, detail = 1) => suggestions.listeners.get("click")({ detail, target: { closest: () => ({ textContent }) } });
+  assert.deepEqual([...select("#wb-assistant-questions").innerHTML.matchAll(/<span>(.*?)<\/span>/g)].map((m) => m[1]),
+    ["总结一下读书", "有没有异常", "要我做什么"]);
+  assert.equal(suggestions.disabled, false);
+  select("#wb-assistant-question").value = "写到一半";
+  tapQuestion("总结一下读书");
+  tapQuestion("总结一下读书", 2);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2, "a double click asks once");
+  assert.equal(select("#wb-assistant-question").value, "写到一半", "the unsent draft stays");
   const submit = dialog.listeners.get("submit");
-  await submit({ preventDefault() {} });
   assert.deepEqual(calls[1], ["send", "books", "本周读完两本", "总结一下读书"]);
   assert.equal(dialog.open, true);
   assert.equal(select("#wb-assistant-sent").hidden, false);
@@ -551,6 +557,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.equal(select("#wb-assistant-sent").hidden, true);
   assert.equal(select("#wb-assistant-question").value, "");
   assert.equal(select("#wb-assistant-send").disabled, true);
+  assert.equal(suggestions.disabled, true, "nothing to ask about without a summary");
   assert.match(select("time").textContent, /^数据时间 /);
   assert.equal(calls[0][2].aborted, true);
   assert.deepEqual(calls[2].slice(0, 2), ["read", "other"]);
@@ -578,7 +585,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   await tools.openAssistant("先预填的问题");
   assert.equal(select("#wb-assistant-source").textContent, "不附页面数据");
   assert.equal(select("#wb-assistant-preview").hidden, true);
-  assert.equal(select("#wb-assistant-share").hidden, true);
+  assert.equal(suggestions.hidden, true);
   assert.equal(select("#wb-assistant-question").value, "先预填的问题");
   await tools.openAssistant("更新的问题");
   await tools.syncPage(null);

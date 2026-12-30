@@ -3683,7 +3683,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const id = "ask-demo-" + ++wbAskSequence;
         ask = {
           id, trigger: "t-demo-" + wbAskSequence, clientID: body.client_id, question: body.question,
-          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是本页助手的演示回复。",
+          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是「问 Duomu」的演示回复。",
         };
         wbAsks.set(id, ask);
       }

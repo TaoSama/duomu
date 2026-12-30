@@ -323,8 +323,8 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
     "#wb-assistant": noopEl(),
     "#wb-assistant-close": noopEl(),
     "#wb-assistant-question": noopEl(),
-    "#wb-assistant-suggestion": noopEl(),
-    "#wb-assistant-share": noopEl(),
+    "#wb-assistant-suggestions": noopEl(),
+    "#wb-assistant-retry": noopEl(),
     "#v-wb": noopEl(),
   };
   const tools = ctx.duomuWorkbenchTools.mount({

@@ -170,6 +170,7 @@
 "ui-probes-browser.test.mjs": 25,
 "unified-settings-browser.test.mjs": 23,
 "unread-window-browser.test.mjs": 162,
+"workbench-ask-duomu-browser.test.mjs": 6,
 "workbench-daily-brief-browser.test.mjs": 55,
 "workbench-fused-v3-browser.test.mjs": 63,
 "workbench-messages-foldable-browser.test.mjs": 6,

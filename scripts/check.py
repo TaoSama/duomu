@@ -129,6 +129,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/workbench-ask-duomu-browser.test.mjs",
     "scripts/test/layout-shift-more-wb-browser.test.mjs",
     "scripts/test/aside-handover-browser.test.mjs",
     "scripts/test/clipboard-rich-browser.test.mjs",

@@ -129,6 +129,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
     .wb-head .wb-path { flex-basis: 100%; column-gap: 6px; }
     .wb-head .wb-acts { margin-inline-start: auto; }
     .wb-head .wb-head-tools { gap: 2px; }
+    #v-wb .wb-head .wb-assist > span { display: none; }
   }
 }
 @media (min-width: 600px) and (max-width: 760px) {

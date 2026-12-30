@@ -301,13 +301,12 @@
       $("#wb-meta").textContent = web ? [host(m.url), m.hub_login && tx("wb.hubLoginMeta", "共享登录")].filter(Boolean).join(" · ") : "";
       const searchLabel = tx("wb.searchOrRun", "搜索或执行");
       const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="${esc(searchLabel)}" title="${esc(searchLabel)}" aria-haspopup="dialog">${ico("search")}<span>${searchLabel}</span>${keyboardHint}</button>` : "";
-      const send = readable(m);
       const refresh = m?.embed === "iframe" || m?.kind === "extension";
       const opensWeb = web || m?.open_web_id;
       const openLabel = web ? tx("wb.openInNewTab", "在新标签页打开") : tx("wb.openWeb", "打开网页");
       const refreshLabel = tx("common.refresh", "刷新");
       const tool = (attrs, label) => `<button type="button" ${attrs}>${esc(label)}</button>`;
-      const assistant = send ? `<button type="button" class="icon-btn wb-assist" data-wb-assist aria-label="${esc(tx("wb.pageAssistant", "本页助手"))}" aria-haspopup="dialog" aria-controls="wb-assistant" aria-expanded="${$("#wb-assistant").open === true}">${ico("sparkles")}<span>${tx("wb.assistant", "助手")}</span></button>` : "";
+      const assistant = readable(m) ? `<button type="button" class="icon-btn wb-assist" data-wb-assist aria-label="${esc(tx("wb.askDuomu", "问 Duomu"))}" aria-haspopup="dialog" aria-controls="wb-assistant" aria-expanded="${$("#wb-assistant").open === true}">${ico("sparkles")}<span>${tx("wb.askDuomu", "问 Duomu")}</span></button>` : "";
       const menu = (label, content, mobile = false) => `<div class="menu-wrap${mobile ? " wb-mobile-only" : ""}">
         ${action('data-menu="wb-more-menu" aria-controls="wb-more-menu" aria-expanded="false"', label, "ellipsis")}
         <div class="menu" id="wb-more-menu" data-escape-menu hidden>${content}</div></div>`;
@@ -316,7 +315,6 @@
           tool("data-wb-full", tx("wb.frameFull", "全屏")) + tool("data-wb-frame-help", tx("wb.frameHelp", "加载有问题")) : ""}
         ${refresh ? tool(web ? 'class="wb-mobile-only" data-wb-reload' : "data-wb-reload", refreshLabel) : ""}
         ${opensWeb ? tool('class="wb-mobile-only" data-wb-open', openLabel) : ""}
-        ${send ? tool("data-wb-send", tx("inbox.modeDuomu", "发给 Duomu")) : ""}
         ${tool(`data-wb-edit="${esc(m.id)}"`, tx("wb.pageSettings", "设置"))}` : "";
       $("#wb-acts").innerHTML = m ? `<div class="wb-head-tools wb-desktop-only">
         ${(web || canRead(m)) && m.share !== "off" ? `<button type="button" class="btn ghost wb-share" data-wb-edit="${esc(m.id)}">${tx("wb.agentReadable", "Agent 可读")}</button>` : ""}

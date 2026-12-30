@@ -260,8 +260,6 @@
       storage: app.review, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
       module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
-      send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
-      confirm: views.confirm,
     });
     function updateShell(m, todayCount, unread) {
       review.syncPage(readable(m) ? m : null);
@@ -745,7 +743,7 @@
         location.hash = "#/wb/_/settings";
         return;
       }
-      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
+      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
       if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
       if (t.getAttribute("aria-disabled") === "true") return;
@@ -754,7 +752,6 @@
       else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
-      else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
       else if (t.hasAttribute("data-wb-open")) {
         const current = mod(cur);
         const web = current?.kind === "web" ? current : mod(current?.open_web_id);
