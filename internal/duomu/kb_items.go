@@ -1178,7 +1178,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			if errors.Is(callErr, errKBModelUnbound) {
 				return totalTagged, nil
 			}
-			log.Printf("knowledge-base: tag items batch (%d): %v", len(batch), callErr)
+			log.Printf("knowledge-base: tag items batch (%d): %s", len(batch), summarizeSmallModelErrorForNotice(callErr, "", ""))
 			e.backoffItemsBatch(batch, now)
 			continue
 		}

@@ -359,7 +359,7 @@ func kbSaveDedupeVerdict(db *sql.DB, key string, v kbDedupeVerdict) error {
 }
 
 func (e *kbEngine) dedupeModelReady() bool {
-	if e == nil || !e.isOn() || e.executor == nil {
+	if e == nil || !e.isOn() || e.executor == nil || e.awaitingRoute() {
 		return false
 	}
 	if _, isProd := e.executor.(*kbSmallModelExecutor); isProd {
@@ -436,7 +436,7 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			if errors.Is(err, errKBModelUnbound) {
 				break
 			}
-			log.Printf("knowledge-base: dedupe %s: %v", key, err)
+			log.Printf("knowledge-base: dedupe %s: %s", key, summarizeSmallModelErrorForNotice(err, "", ""))
 			continue
 		}
 		// Re-check persisted verdict in case the pair was manually split while

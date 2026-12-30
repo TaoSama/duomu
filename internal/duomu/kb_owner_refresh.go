@@ -101,17 +101,20 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if o.staleConfigLocked(cfg) {
+		return nil, errKBOwnerGeneration
+	}
 	if err := o.model.recovery.configure(ctx, cfg.Recovery); err != nil {
 		return nil, err
 	}
 	if !cfg.Settings.Enabled {
-		cfg.Provider, cfg.Key, cfg.SourceGrant = nil, "", ""
+		cfg.Provider, cfg.Key, cfg.SourceGrant, cfg.Route = nil, "", "", kbModelRoute{}
 	}
 	o.leaseMu.Lock()
 	applied := o.applied
 	o.leaseMu.Unlock()
 	if applied == nil || applied.Settings != cfg.Settings || applied.Rules.Version != cfg.Rules.Version ||
-		!reflect.DeepEqual(applied.Provider, cfg.Provider) || applied.Key != cfg.Key {
+		!reflect.DeepEqual(applied.Provider, cfg.Provider) || applied.Key != cfg.Key || applied.Route != cfg.Route {
 		o.leaseMu.Lock()
 		o.applied = nil
 		o.leaseMu.Unlock()
@@ -137,6 +140,21 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	}
 	o.renewLeaseLocked()
 	return o.leaseCtx, nil
+}
+
+// staleConfigLocked refuses a config that was overtaken on its way here, which
+// would otherwise bring back a key or channel the hub has already dropped.
+func (o *kbOwnerRuntime) staleConfigLocked(cfg kbOwnerConfig) bool {
+	if cfg.Issuer == "" {
+		return false
+	}
+	last := o.issued[cfg.Issuer]
+	if cfg.IssueSeq < last || cfg.IssueSeq == last && o.issuer != cfg.Issuer {
+		return true
+	}
+	ensureMap(&o.issued)
+	o.issuer, o.issued[cfg.Issuer] = cfg.Issuer, cfg.IssueSeq
+	return false
 }
 
 // A remote heartbeat returns the last view and leaves one recovery/read in
@@ -196,6 +214,7 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 	providerChanged := !reflect.DeepEqual(o.model.provider, provider) || o.model.key != cfg.Key
 	o.model.mu.RUnlock()
 	if e.settings == cfg.Settings && e.rules.Version == cfg.Rules.Version && !providerChanged {
+		o.model.bind(cfg, provider)
 		return nil
 	}
 	tx, err := e.db.Begin()
@@ -228,9 +247,6 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 		e.cancelModel()
 	}
 	e.settings, e.rules = cfg.Settings, cfg.Rules
-	o.model.mu.Lock()
-	o.model.provider = provider
-	o.model.key = cfg.Key
-	o.model.mu.Unlock()
+	o.model.bind(cfg, provider)
 	return nil
 }

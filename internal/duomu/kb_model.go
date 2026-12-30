@@ -52,7 +52,16 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	if providerID == "" || model == "" {
 		return nil, errKBModelUnbound
 	}
-	prov, apiKey, ok := e.host.providerWithSecret(providerID)
+	var prov SmallModelProvider
+	var apiKey string
+	var route kbModelRoute
+	var ok bool
+	owner, _ := e.host.(*kbOwnerModel)
+	if owner != nil {
+		prov, apiKey, route, ok = owner.routed(providerID, model)
+	} else {
+		prov, apiKey, ok = e.host.providerWithSecret(providerID)
+	}
 	if !ok || !slices.Contains(prov.Models, model) {
 		return nil, errKBModelUnbound
 	}
@@ -77,7 +86,20 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			}
 		}
 	}
+	sent := true
+	if route.ID != "" {
+		if owner.awaitingRoute() {
+			return nil, errKBModelUnbound
+		}
+		sent = false
+		call.beforeSend = func() error {
+			err := owner.checkRoute(ctx, route.ID)
+			sent = err == nil
+			return err
+		}
+	}
 	text, err := e.host.callProtocol(ctx, call)
+	fault := err
 	if err == nil {
 		raw := extractJSONPayload(text)
 		switch {
@@ -89,17 +111,25 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			_, err = parseKBTopicPoints(raw)
 		}
 		if err == nil {
-			e.observeOutcome(prov, model, apiKey, settings.Machine, nil)
+			e.observeOutcome(prov, model, apiKey, settings.Machine, route.ID, nil, nil)
 			return raw, nil
 		}
+		fault = &smallModelCallError{message: "模型返回的内容不符合要求", failure: smallModelCallInvalidReply}
 	}
-	if !errors.Is(err, errKBModelUnbound) && !isContextCanceledOnly(ctx.Err()) {
-		e.observeOutcome(prov, model, apiKey, settings.Machine, err)
+	if sent && !errors.Is(err, errKBModelUnbound) && !isContextCanceledOnly(ctx.Err()) {
+		var modelFault *kbModelFault
+		if route.ID != "" {
+			modelFault = newKBModelFault(fault)
+		}
+		e.observeOutcome(prov, model, apiKey, settings.Machine, route.ID, err, modelFault)
+		if modelFault != nil && route.Next {
+			err = kbChannelFailure{err}
+		}
 	}
 	return nil, withKBModelResponse(err, call.responseDetails)
 }
 
-func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, apiKey, machine string, err error) {
+func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, apiKey, machine, route string, err error, fault *kbModelFault) {
 	out := smallModelOutcome{
 		providerID: prov.ID, providerName: prov.Name, model: model, machine: machine,
 		caller: "知识库整理", apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
@@ -108,7 +138,7 @@ func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, ap
 	case *smallModelHost:
 		h.observeCallOutcome(out)
 	case *kbOwnerModel:
-		h.observeOutcome(out)
+		h.observeOutcome(out, route, fault)
 	}
 }
 

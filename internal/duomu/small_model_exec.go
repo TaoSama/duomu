@@ -37,6 +37,7 @@ type smallModelNodeRequest struct {
 	LocalImagePaths  []string    `json:"local_image_paths,omitempty"`
 	LocalImageBudget int         `json:"local_image_budget,omitempty"`
 	TimeoutMs        int         `json:"timeout_ms,omitempty"`
+	SendOnce         bool        `json:"send_once,omitempty"`
 }
 
 type smallModelNodeHTTPOpts struct {
@@ -44,6 +45,7 @@ type smallModelNodeHTTPOpts struct {
 	localImagePaths  []string
 	localImageBudget int
 	upstreamTimeout  time.Duration
+	sendOnce         bool
 }
 
 type smallModelNodeResponse struct {
@@ -297,6 +299,7 @@ func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machin
 		URL:      req.URL.String(),
 		Header:   req.Header.Clone(),
 		ProxyURL: proxyURL,
+		SendOnce: opts.sendOnce,
 	}
 	if len(opts.localImagePaths) > 0 {
 		in.Protocol = opts.proto
@@ -787,6 +790,9 @@ func (sm *smallModelHost) serveNodeHTTP(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if in.SendOnce {
+		client = sendOnce(client, req)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
