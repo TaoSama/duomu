@@ -267,6 +267,7 @@ function startMockHub() {
     fs.createReadStream(full).pipe(res);
   });
 
+  srv.unref(); // a test that fails before it closes the hub must not keep the whole file running
   return new Promise((resolve) => {
     srv.listen(0, "127.0.0.1", () => {
       const port = srv.address().port;
@@ -312,6 +313,10 @@ after(async () => {
   await browser?.close();
 });
 
+// Opening parses the whole app, which takes most of this time on a runner that is
+// already busy with other pages. It is no promise the product makes.
+const OPEN_MS = 30_000;
+
 async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, hasTouch = true, theme = "light", lang = "zh" } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -331,8 +336,8 @@ async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, h
     localStorage.setItem("duomu.lang", JSON.stringify(l));
     localStorage.removeItem("duomu.skin");
   }, { t: theme, l: lang });
-  await page.goto(`${hubUrl}/#/wb`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector(".wb-cap-wrap", { timeout: 10_000 });
+  await page.goto(`${hubUrl}/#/wb`, { waitUntil: "domcontentloaded", timeout: OPEN_MS });
+  await page.waitForSelector(".wb-cap-wrap", { timeout: OPEN_MS });
   return { context, page, errors };
 }
 
@@ -1002,8 +1007,8 @@ async function lossPage(hub, { context: shared, timeout = 0 } = {}) {
   page.setDefaultTimeout(8000);
   if (timeout) await page.addInitScript((ms) => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (n) => real(n === 60_000 ? ms : n); }, timeout);
   const net = await faults(page);
-  await page.goto(`${hub.url}/#/wb`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector(".wb-cap-wrap");
+  await page.goto(`${hub.url}/#/wb`, { waitUntil: "domcontentloaded", timeout: OPEN_MS });
+  await page.waitForSelector(".wb-cap-wrap", { timeout: OPEN_MS });
   return { context, page, net };
 }
 
@@ -1024,8 +1029,8 @@ const typeLater = async (page, text = LATER) => {
 const press = (page) => page.locator(INPUT).press("Enter");
 const reload = async (page) => {
   await pause(150);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector(".wb-cap-wrap");
+  await page.reload({ waitUntil: "domcontentloaded", timeout: OPEN_MS });
+  await page.waitForSelector(".wb-cap-wrap", { timeout: OPEN_MS });
   await pause(350);
 };
 const box = (page) => page.evaluate(() => {
@@ -1162,7 +1167,7 @@ const LOSS_CASES = {
     await page.waitForSelector(DELIVERED);
     await reload(page);
     assert.deepEqual(received(hub), [{ text: LATER, files: [] }]);
-    await page.goto(`${hub.url}/#/collie`);
+    await page.goto(`${hub.url}/#/collie`, { timeout: OPEN_MS });
     net.say = "slow";
     await page.click('#super-thread [data-receipt-action="retry"]');
     // The button goes as soon as the retry starts. The message gets its id from the hub's answer.

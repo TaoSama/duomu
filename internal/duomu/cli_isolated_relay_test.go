@@ -306,3 +306,61 @@ func TestIsolatedCLIWorkerRelayUpstreamFailure(t *testing.T) {
 		t.Fatalf("direct=%d relay=%d", direct.Load(), relayed.Load())
 	}
 }
+
+// A POST with no body is still a write. Losing its response must not make
+// either the relay or the CLI try the operation again.
+func TestIsolatedCLIWorkerRelayNoBodyPostNotReplayed(t *testing.T) {
+	for _, dropAt := range []string{"relay", "hub"} {
+		t.Run(dropAt, func(t *testing.T) {
+			root := t.TempDir()
+			id := uuid.NewString()
+			t.Setenv("DUOMU_HOME", filepath.Join(root, "worker-homes", id))
+			t.Setenv(callerTokenEnv, workerCallerTokenPrefix+id+".fixture")
+
+			var writes, direct atomic.Int32
+			var warmPeer atomic.Value
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					warmPeer.Store(r.RemoteAddr)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				writes.Add(1)
+				if r.Method != http.MethodPost || r.Body != http.NoBody || r.ContentLength != 0 {
+					t.Errorf("expected a bodyless POST, got %s with length %d", r.Method, r.ContentLength)
+				}
+				if warmPeer.Load() != r.RemoteAddr {
+					t.Error("write did not use the warmed connection")
+				}
+				panic(http.ErrAbortHandler)
+			}))
+			defer receiver.Close()
+			fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				direct.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer fallback.Close()
+			t.Setenv(hubURLEnv, fallback.URL)
+			local := receiver.URL
+			if dropAt == "hub" {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				local = startLocalUI(ctx, "127.0.0.1:0", receiver.URL, &Server{}, nil)
+				if local == "" {
+					t.Fatal("relay not listening")
+				}
+			}
+			if err := os.WriteFile(filepath.Join(root, "node-ui"), []byte(fallback.URL+"\n"+local), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cliCall(http.MethodGet, "/warm", nil); err != nil {
+				t.Fatal(err)
+			}
+			_, err := cliCall(http.MethodPost, "/api/super/send", nil)
+			var transportErr *cliTransportError
+			if !errors.As(err, &transportErr) || writes.Load() != 1 || direct.Load() != 0 {
+				t.Fatalf("writes=%d fallback=%d err=%v", writes.Load(), direct.Load(), err)
+			}
+		})
+	}
+}
