@@ -166,7 +166,15 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	if _, starting := h.starting.Load(key); starting {
 		return false
 	}
-	w := sp.convWorkerForLocked(c, topic, servesOwner(c, t))
+	forOwner := servesOwner(c, t)
+	if t.ConvRetried || t.ConvChannel != nil {
+		// Never skip a live or retiring old session to launch a retry/fallback
+		// replacement (including after a Hub restart with persisted retiring state).
+		if liveWorkers := sp.convLiveWorkersForRetryLocked(c, topic, forOwner); len(liveWorkers) > 0 {
+			return false
+		}
+	}
+	w := sp.convWorkerForLocked(c, topic, forOwner)
 	if w != nil && (w.stopping || sp.isPendingStartingRecoveryLocked(w)) {
 		return false // wait for the stop or startup recovery result before choosing a destination
 	}
@@ -318,6 +326,25 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 			}
 			return
 		}
+	}
+	if t.ConvRetried || t.ConvChannel != nil {
+		h.sp.mu.Lock()
+		liveWorkers := h.sp.convLiveWorkersForRetryLocked(conv, topic, owner)
+		if len(liveWorkers) > 0 {
+			if cur := h.sp.st.trigger(t.ID); cur != nil {
+				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {
+					tr.ConvChannel = nil
+					tr.WaitForConvWorker = false
+				})
+			} else {
+				t.ConvChannel = nil
+				t.WaitForConvWorker = false
+			}
+			h.sp.notifyConvOldSessionStillRunningLocked(liveWorkers[0], conv.ID, t.ID)
+			h.sp.mu.Unlock()
+			return
+		}
+		h.sp.mu.Unlock()
 	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {

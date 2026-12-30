@@ -1,13 +1,224 @@
 package duomu
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
+
+const (
+	convRetryOldSessionRunningCode = "old_session_still_running"
+	convRetryOldSessionRunningMsg  = "旧会话还在运行，先停掉它再重试"
+)
+
+var convRetryStopTimeout = 5 * time.Second
+
+type convRetryStopTarget struct {
+	Name      string
+	CreatedAt time.Time
+	PaneID    string
+	Machine   string
+}
+
+type convStopResult struct {
+	Stopped bool
+	Worker  string
+	PaneID  string
+	Err     error
+}
+
+// convWorkerHasLiveSessionLocked reports whether w may still have an unstopped
+// underlying session. Any worker that is running, retiring, launching, stopping,
+// or still attached to a pane/workspace is treated as not confirmed stopped.
+func convWorkerHasLiveSessionLocked(w *Worker) bool {
+	if w == nil {
+		return false
+	}
+	if w.stopping || w.launching || w.BotAgentRetiring {
+		return true
+	}
+	if w.PaneID != "" || w.WorkspaceID != "" {
+		return true
+	}
+	return !w.Ended
+}
+
+// convLiveWorkersForRetryLocked returns every worker belonging to (c, topic, owner)
+// that has not been confirmed stopped, including BotAgentRetiring workers.
+func (sp *Super) convLiveWorkersForRetryLocked(c InboxConv, topic string, owner bool, extra ...*Worker) []*Worker {
+	if sp == nil {
+		return nil
+	}
+	key := c.convKey(topic)
+	ask := c.askOf(topic)
+	seen := map[*Worker]bool{}
+	var out []*Worker
+	add := func(w *Worker) {
+		if w == nil || seen[w] {
+			return
+		}
+		if w.Conv != key || w.OwnerSession != owner {
+			return
+		}
+		if !convWorkerHasLiveSessionLocked(w) {
+			return
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	name := ask.Worker
+	if owner {
+		name = ask.OwnerWorker
+	}
+	if name != "" {
+		add(sp.st.Workers[name])
+	}
+	for _, w := range extra {
+		add(w)
+	}
+	for _, cand := range sp.st.Workers {
+		add(cand)
+	}
+	return out
+}
+
+func (sp *Super) convRetryStopTargetsLocked(c InboxConv, topic string, owner bool, extra ...*Worker) []convRetryStopTarget {
+	live := sp.convLiveWorkersForRetryLocked(c, topic, owner, extra...)
+	if len(live) == 0 {
+		return nil
+	}
+	targets := make([]convRetryStopTarget, 0, len(live))
+	for _, w := range live {
+		targets = append(targets, convRetryStopTarget{
+			Name:      w.Name,
+			CreatedAt: w.CreatedAt,
+			PaneID:    w.PaneID,
+			Machine:   w.Machine,
+		})
+	}
+	return targets
+}
+
+// stopConvWorkersForRetry explicitly stops every listed worker and confirms it
+// is no longer live. Offline machines, timeouts, unreadable state, or stop
+// errors all return Stopped=false so callers never requeue or spawn duplicates.
+func (sp *Super) stopConvWorkersForRetry(ctx context.Context, targets []convRetryStopTarget, triggerID string) convStopResult {
+	if len(targets) == 0 {
+		return convStopResult{Stopped: true}
+	}
+	if sp == nil || sp.s == nil {
+		return convStopResult{
+			Stopped: false,
+			Worker:  targets[0].Name,
+			PaneID:  targets[0].PaneID,
+			Err:     errors.New("server unavailable"),
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, target := range targets {
+		sp.mu.Lock()
+		cur := sp.st.Workers[target.Name]
+		if cur == nil || !cur.CreatedAt.Equal(target.CreatedAt) || !convWorkerHasLiveSessionLocked(cur) {
+			sp.mu.Unlock()
+			continue
+		}
+		paneID := cur.PaneID
+		if paneID == "" {
+			paneID = target.PaneID
+		}
+		machine := cur.Machine
+		if machine == "" {
+			machine = target.Machine
+		}
+		if (paneID != "" || cur.WorkspaceID != "") && sp.s.herdr == nil {
+			sp.mu.Unlock()
+			return convStopResult{
+				Stopped: false,
+				Worker:  cur.Name,
+				PaneID:  paneID,
+				Err:     errors.New("herdr unavailable"),
+			}
+		}
+		if sp.s.herdr != nil && machine != "" {
+			if _, merr := sp.s.herdr.machine(machine); merr != nil {
+				sp.mu.Unlock()
+				return convStopResult{
+					Stopped: false,
+					Worker:  cur.Name,
+					PaneID:  paneID,
+					Err:     fmt.Errorf("machine %s offline: %w", machine, merr),
+				}
+			}
+		}
+		sp.mu.Unlock()
+
+		stopCtx, cancel := context.WithTimeout(ctx, convRetryStopTimeout)
+		err := sp.s.stopWorkerWithReason(stopCtx, target.Name, true, target.CreatedAt, workerStopReasonRetry)
+		cancel()
+		if err != nil {
+			log.Printf("conv retry %s: stop old worker %s failed: %v", triggerID, target.Name, err)
+			sp.mu.Lock()
+			if live := sp.st.Workers[target.Name]; live != nil && live.PaneID != "" {
+				paneID = live.PaneID
+			}
+			sp.mu.Unlock()
+			return convStopResult{
+				Stopped: false,
+				Worker:  target.Name,
+				PaneID:  paneID,
+				Err:     err,
+			}
+		}
+
+		sp.mu.Lock()
+		cur = sp.st.Workers[target.Name]
+		stillLive := cur != nil && cur.CreatedAt.Equal(target.CreatedAt) && convWorkerHasLiveSessionLocked(cur)
+		if stillLive && cur.PaneID != "" {
+			paneID = cur.PaneID
+		}
+		sp.mu.Unlock()
+		if stillLive {
+			return convStopResult{
+				Stopped: false,
+				Worker:  target.Name,
+				PaneID:  paneID,
+				Err:     errors.New("old worker still live after stop"),
+			}
+		}
+	}
+	return convStopResult{Stopped: true}
+}
+
+func (sp *Super) formatConvOldSessionRunningTextLocked(convID string) string {
+	if sp != nil && sp.s != nil && sp.s.ext != nil && convID != "" {
+		if label := strings.TrimSpace(sp.s.ext.convLabel(convID)); label != "" && label != convID {
+			return fmt.Sprintf("「%s」的%s", label, convRetryOldSessionRunningMsg)
+		}
+	}
+	return convRetryOldSessionRunningMsg
+}
+
+func (sp *Super) notifyConvOldSessionStillRunningLocked(w *Worker, convID, triggerID string) {
+	if sp == nil || w == nil {
+		return
+	}
+	if triggerID != "" {
+		w.LastFailedTrigger = triggerID
+	}
+	w.RuntimeError = true
+	if w.LastError == "" {
+		w.LastError = convRetryOldSessionRunningMsg
+	}
+	sp.changed()
+	sp.notifyConvErrorLocked(w, triggerID, sp.formatConvOldSessionRunningTextLocked(convID))
+}
 
 // convChannelTarget carries a single-launch channel override for a dedicated
 // extension conversation (auto-fallback or manual "switch channel and retry").
@@ -645,24 +856,129 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 }
 
 func (sp *Super) tryAutoFallbackConv(w *Worker, request *Trigger, msg string) bool {
+	switched, _ := sp.tryAutoFallbackConvWithStop(context.Background(), w, request, msg)
+	return switched
+}
+
+// tryAutoFallbackConvWithStop confirms the existing conversation session is
+// stopped before requeuing onto a same-channel pool retry or fallback slot.
+// When the old session cannot be confirmed stopped (error, timeout, offline
+// machine, or unknown state), it keeps the association with the old session,
+// does not requeue, and returns stopBlocked=true.
+func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, request *Trigger, msg string) (switched bool, stopBlocked bool) {
 	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(msg) {
-		return false
+		return false, false
 	}
 	_, convID, ok := channelOf(w.Thread)
 	if !ok {
-		return false
+		return false, false
 	}
+	topic := topicOf(request.Thread)
 	sp.mu.Lock()
 	if cur := sp.st.Workers[w.Name]; cur != w || w.Ended || w.Stopped || w.stopping {
 		sp.mu.Unlock()
-		return false
+		return false, false
 	}
-	act, switched := sp.tryAutoFallbackConvLocked(w, convID, request, workerTargetRef(w), msg)
+	if sp.convRetryInFlight[request.ID] {
+		sp.mu.Unlock()
+		return false, false
+	}
+	failed := workerTargetRef(w)
+	c, ok := sp.s.ext.store.conv(convID)
+	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		if err == nil && dup {
+			sp.clearConvTriggerFailureLocked(c.convKey(topic), request.ID)
+		}
+		sp.mu.Unlock()
+		return false, false
+	}
+	if plan := sp.ownerConfirmRetryPlanLocked(c, topic, request); plan.allSucceeded() {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.clearConvTriggerFailureLocked(c.convKey(topic), request.ID)
+		sp.mu.Unlock()
+		return false, false
+	} else if plan.noPending() || plan.Uncertain > 0 {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	failedNorm := normalizedConvTarget(failed)
+	hasCandidate := false
+	isQuotaErr := classifyRouterQuotaError(msg) != quotaNone || hardQuotaLineMatches(msg)
+	if dispatchConfigured && isQuotaErr {
+		maxSame := sp.dispatchSameAliasMaxRetriesLocked(failedNorm)
+		capLimit := maxSame
+		if maxSame == SameAliasRetriesUnlimited {
+			capLimit = SameAliasStormCap
+		}
+		used := 0
+		if request.ConvSameChannelKey == failedNorm.key() {
+			used = request.ConvSameChannelRetries
+		}
+		if capLimit > 0 && used < capLimit {
+			hasCandidate = true
+		}
+	}
+	if !hasCandidate {
+		var tried []string
+		var restrictMachine *string
+		if dispatchConfigured {
+			tried = appendTriedChannel(request.ConvTriedChannels, failed)
+			restrictMachine = sp.convRestrictMachineLocked(c)
+		}
+		_, hasCandidate = sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
+	}
+	if !hasCandidate {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+
+	forOwner := servesOwner(c, request)
+	stopTargets := sp.convRetryStopTargetsLocked(c, topic, forOwner, w)
+	ensureMap(&sp.convRetryInFlight)
+	sp.convRetryInFlight[request.ID] = true
 	sp.mu.Unlock()
-	if switched {
+
+	res := sp.stopConvWorkersForRetry(ctx, stopTargets, request.ID)
+
+	sp.mu.Lock()
+	delete(sp.convRetryInFlight, request.ID)
+	if !res.Stopped {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		ownerW := w
+		if res.Worker != "" {
+			if live := sp.st.Workers[res.Worker]; live != nil {
+				ownerW = live
+			}
+		}
+		sp.notifyConvOldSessionStillRunningLocked(ownerW, convID, request.ID)
+		sp.mu.Unlock()
+		return false, true
+	}
+	if stillLive := sp.convLiveWorkersForRetryLocked(c, topic, forOwner); len(stillLive) > 0 {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.notifyConvOldSessionStillRunningLocked(stillLive[0], convID, request.ID)
+		sp.mu.Unlock()
+		return false, true
+	}
+	liveReq := request
+	if reloaded, err := sp.deliveryTriggerLocked(request.ID); err == nil && reloaded != nil {
+		liveReq = reloaded
+	}
+	act, didSwitch := sp.tryAutoFallbackConvLocked(w, convID, liveReq, failed, msg)
+	sp.mu.Unlock()
+	if didSwitch {
 		sp.recordWorkerStopActivity(act)
 	}
-	return switched
+	return didSwitch, false
 }
 
 func (sp *Super) tryAutoFallbackConvHardQuotaLocked(w *Worker, convTrigger, msg string) (*ActivityLogInput, bool) {
@@ -684,7 +1000,36 @@ func (sp *Super) tryAutoFallbackConvLaunch(conv InboxConv, t *Trigger, failed ro
 	if sp == nil || t == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(reason) {
 		return false
 	}
+	topic := topicOf(t.Thread)
+	forOwner := servesOwner(conv, t)
 	sp.mu.Lock()
+	stopTargets := sp.convRetryStopTargetsLocked(conv, topic, forOwner)
+	if len(stopTargets) > 0 {
+		if sp.convRetryInFlight[t.ID] {
+			sp.mu.Unlock()
+			return false
+		}
+		ensureMap(&sp.convRetryInFlight)
+		sp.convRetryInFlight[t.ID] = true
+		sp.mu.Unlock()
+		res := sp.stopConvWorkersForRetry(context.Background(), stopTargets, t.ID)
+		sp.mu.Lock()
+		delete(sp.convRetryInFlight, t.ID)
+		if !res.Stopped {
+			sp.recordDispatchQuotaCooldownLocked(failed, reason)
+			if live := sp.st.Workers[res.Worker]; live != nil {
+				sp.notifyConvOldSessionStillRunningLocked(live, conv.ID, t.ID)
+			}
+			sp.mu.Unlock()
+			return false
+		}
+	}
+	if stillLive := sp.convLiveWorkersForRetryLocked(conv, topic, forOwner); len(stillLive) > 0 {
+		sp.recordDispatchQuotaCooldownLocked(failed, reason)
+		sp.notifyConvOldSessionStillRunningLocked(stillLive[0], conv.ID, t.ID)
+		sp.mu.Unlock()
+		return false
+	}
 	act, switched := sp.tryAutoFallbackConvLocked(nil, conv.ID, t, failed, reason)
 	sp.mu.Unlock()
 	if switched {

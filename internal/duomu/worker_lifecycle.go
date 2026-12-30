@@ -258,8 +258,16 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			if isConvAutoFallbackError(msg, kind, hardQuota) && sp.tryAutoFallbackConv(w, request, msg) {
-				return
+			if isConvAutoFallbackError(msg, kind, hardQuota) {
+				switched, stopBlocked := sp.tryAutoFallbackConvWithStop(ctx, w, request, msg)
+				if switched {
+					return
+				}
+				if stopBlocked {
+					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
+					return
+				}
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, msg, trigger)

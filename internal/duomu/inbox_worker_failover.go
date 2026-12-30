@@ -23,6 +23,9 @@ func (sp *Super) retireConvWorkerForChannelSwitchLocked(w *Worker, c InboxConv, 
 		return false
 	}
 	if t.ConvChannel != nil {
+		if convWorkerHasLiveSessionLocked(w) {
+			return false
+		}
 		sp.retireBotAgentLocked(w)
 		return true
 	}
@@ -42,7 +45,12 @@ func (sp *Super) retireConvWorkerForChannelSwitchLocked(w *Worker, c InboxConv, 
 // parking the request in queued.
 func (sp *Super) retireOfflineConvWorkerForFailoverLocked(w *Worker, c InboxConv, t *Trigger, botRoute larkBotRoute) bool {
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
-	if w == nil || t.ConvChannel != nil || t.ConvManualChannel || t.Alias != "" || (botRoute.profile.Enabled && !dispatchConfigured) || sp.s.herdr == nil || !sp.dedicatedOfflineFallbackEnabledLocked() {
+	if w == nil || t.ConvChannel != nil || t.ConvRetried || t.ConvManualChannel || t.Alias != "" || (botRoute.profile.Enabled && !dispatchConfigured) || sp.s.herdr == nil || !sp.dedicatedOfflineFallbackEnabledLocked() {
+		return false
+	}
+	// If the offline worker still has a live pane/workspace or active turn,
+	// we cannot confirm it stopped on the disconnected machine.
+	if w.PaneID != "" || w.WorkspaceID != "" || w.ConvTrigger != "" {
 		return false
 	}
 	if _, merr := sp.s.herdr.machine(w.Machine); merr == nil || !sp.convAllowsAutoFallbackLocked(c, t) {

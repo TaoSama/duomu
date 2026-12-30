@@ -362,10 +362,16 @@ func TestConvAuthErrorBeatsHardQuotaInWatchdogAndFallback(t *testing.T) {
 }
 
 func TestFailWorkerHardQuotaDedicatedIsolationAndEndedSnapshotExposure(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
+	f := newFakeHerdr(t)
+	hrd := newHerdr("", "test", t.TempDir())
+	hrd.local.Online = true
+	hrd.local.Agents = []string{"claude", "codex"}
+	hrd.local.conn.dial = f.dial
+	sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_hq", larkMember)
+	pane := f.add("w1", "label", "larkx-hq", "claude", t.TempDir())
 
 	sp.mu.Lock()
 	trig.ConvFallbackTried = true
@@ -376,7 +382,8 @@ func TestFailWorkerHardQuotaDedicatedIsolationAndEndedSnapshotExposure(t *testin
 		Thread:      conv.threadOf(""),
 		Conv:        conv.ID,
 		ConvTrigger: trig.ID,
-		PaneID:      "w1:p-hq",
+		PaneID:      pane,
+		WorkspaceID: "w1",
 		Status:      "working",
 		CreatedAt:   now,
 	}
