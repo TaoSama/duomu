@@ -43,6 +43,7 @@ duomuApp.register(function* (shared) {
     const viewerEl = kind === "pane" ? $("#viewer") : view.querySelector(":scope > .viewer");
     let tipTimer = 0, refreshRAF = 0, syncRAF = 0, lastBoundSig = "";
     let dotsTouching = false, dotsManualUntil = 0, lastAutoScrollTop = -1;
+    let tipPointer = null, tipHeld = -1;
     function syncBounds() {
       if (!active() || !viewerEl) return;
       const vr = view.getBoundingClientRect(), cr = viewerEl.getBoundingClientRect();
@@ -129,9 +130,10 @@ duomuApp.register(function* (shared) {
     }
     function refresh() {
       const key = currentKey(), opening = thread._earlier, generation = thread._generation || "";
+      if (state.key !== key) { tipHeld = -1; tipPointer = null; tip.hidden = true; }
       if (state.key !== key || state.opening !== opening || (state.generation && generation && state.generation !== generation)) resetIndex();
       state.key = key; state.opening = opening; state.generation = generation;
-      const items = model.sessionItems(state.indexed, mountedItems(), (0, shared.earlierCursor)(thread));
+      const prevItems = state.items, items = model.sessionItems(state.indexed, mountedItems(), (0, shared.earlierCursor)(thread));
       const sig = JSON.stringify([active(), document.documentElement.lang, items.map((it) => [it.at, it.preview, it.earlier])]);
       state.items = items;
       let pending = state.pendingRestore;
@@ -148,8 +150,21 @@ duomuApp.register(function* (shared) {
           queryButton.setAttribute("aria-expanded", "true");
         }
       }
+      let prevTipMid = null;
       if (sig !== state.renderSig) {
         const focused = dots.contains(document.activeElement) ? document.activeElement?.getAttribute("aria-label") : "";
+        if (!tip.hidden && !focused) {
+          prevTipMid = tip.getBoundingClientRect().top + (tip.offsetHeight || 64) / 2;
+          const oldIdx = Number(tip.dataset.queryIdx), oldItem = prevItems[oldIdx];
+          let newIdx = oldItem?.target ? items.findIndex((it) => it.target === oldItem.target) : -1;
+          if (newIdx < 0 && oldItem) newIdx = findRef(items, itemRef(oldItem, oldIdx));
+          if (newIdx >= 0) {
+            tip.dataset.queryIdx = String(newIdx);
+            const badge = tip.querySelector(".tr-tip-idx");
+            if (badge) badge.textContent = `${newIdx + 1}/${items.length}`;
+            if (tipPointer) tipHeld = newIdx;
+          } else { tipHeld = -1; tip.hidden = true; prevTipMid = null; }
+        }
         state.renderSig = sig;
         const parts = []; let separated = false;
         items.forEach((it, idx) => {
@@ -163,7 +178,9 @@ duomuApp.register(function* (shared) {
       thread.classList.toggle("has-rail", !rail.hidden);
       queryButton.hidden = !active() || (items.length < 2 && (0, shared.earlierCursor)(thread) <= 0);
       if (!active()) closePanel();
+      if (rail.hidden) { tipHeld = -1; tipPointer = null; tip.hidden = true; }
       syncBounds();
+      if (prevTipMid != null && !rail.hidden && !tip.hidden) positionTipAt(prevTipMid);
       syncActive(restoring);
       if (state.panelOpen) renderPanel();
       applyAnchorHold();
@@ -397,15 +414,23 @@ duomuApp.register(function* (shared) {
       if (state.pendingRestore) state.pendingRestore.panelOpen = false;
       closePanel();
     }
-    function positionTip(btn) {
+    function positionTipAt(viewportMid) {
       tip.hidden = false;
-      const rr = rail.getBoundingClientRect(), br = btn.getBoundingClientRect(), h = tip.offsetHeight || 64, mid = br.top + br.height / 2 - rr.top;
-      tip.style.top = `${Math.round(Math.max(h / 2, Math.min(rr.height - h / 2, mid)))}px`;
+      const rr = rail.getBoundingClientRect(), h = tip.offsetHeight || 64;
+      tip.style.top = `${Math.round(Math.max(h / 2, Math.min(rr.height - h / 2, viewportMid - rr.top)))}px`;
+    }
+    function positionTip(btn) {
+      const br = btn.getBoundingClientRect();
+      positionTipAt(br.top + br.height / 2);
+    }
+    function pointerMoved(ev) {
+      return !tipPointer || ev.clientX !== tipPointer.x || ev.clientY !== tipPointer.y;
     }
     function showTip(btn) {
       if (!btn) return;
       clearTimeout(tipTimer);
       const idx = Number(btn.dataset.queryIdx), it = state.items[idx]; if (!it) return;
+      tip.dataset.queryIdx = String(idx);
       const badge = `<span class="tr-tip-idx">${idx + 1}/${state.items.length}</span>`;
       const reply = it.target ? replyOf(it.target) : "";
       tip.innerHTML = reply
@@ -414,9 +439,24 @@ duomuApp.register(function* (shared) {
       positionTip(btn);
     }
     dots.addEventListener("pointerenter", (ev) => { clearTimeout(tipTimer); if (ev.pointerType !== "touch") startPrefetch(); });
-    dots.addEventListener("pointerover", (ev) => { if (ev.pointerType !== "touch") showTip(ev.target.closest("[data-query-idx]")); });
-    dots.addEventListener("focusin", (ev) => { startPrefetch(); showTip(ev.target.closest("[data-query-idx]")); });
-    dots.addEventListener("wheel", () => { dotsManualUntil = Date.now() + 1500; }, { passive: true });
+    dots.addEventListener("pointerover", (ev) => {
+      if (ev.pointerType === "touch" || (tipHeld >= 0 && !pointerMoved(ev))) return;
+      tipHeld = -1;
+      tipPointer = { x: ev.clientX, y: ev.clientY };
+      showTip(ev.target.closest("[data-query-idx]"));
+    });
+    dots.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch" || (tipHeld >= 0 && !pointerMoved(ev))) return;
+      const wasHeld = tipHeld >= 0;
+      tipHeld = -1;
+      tipPointer = { x: ev.clientX, y: ev.clientY };
+      if (wasHeld) showTip(ev.target.closest("[data-query-idx]"));
+    });
+    dots.addEventListener("focusin", (ev) => {
+      if (dotsTouching && tipHeld >= 0) return;
+      tipHeld = -1; tipPointer = null; startPrefetch(); showTip(ev.target.closest("[data-query-idx]"));
+    });
+    dots.addEventListener("wheel", () => { tipHeld = -1; dotsManualUntil = Date.now() + 1500; }, { passive: true });
     dots.addEventListener("pointerdown", () => { dotsTouching = true; dotsManualUntil = Date.now() + 1500; }, { passive: true });
     addEventListener("pointerup", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
     addEventListener("pointercancel", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
@@ -424,9 +464,13 @@ duomuApp.register(function* (shared) {
       if (lastAutoScrollTop >= 0 && Math.abs(dots.scrollTop - lastAutoScrollTop) <= 1) return;
       dotsManualUntil = Date.now() + 1500;
     }, { passive: true });
-    tip.addEventListener("pointerenter", () => clearTimeout(tipTimer));
-    rail.addEventListener("pointerleave", () => { tipTimer = setTimeout(() => { tip.hidden = true; }, 140); });
-    dots.addEventListener("click", (ev) => { const b = ev.target.closest("[data-query-idx]"); if (b) jump(Number(b.dataset.queryIdx)); });
+    tip.addEventListener("pointerenter", () => { clearTimeout(tipTimer); tipHeld = -1; tipPointer = null; });
+    rail.addEventListener("pointerleave", () => { tipHeld = -1; tipPointer = null; tipTimer = setTimeout(() => { tip.hidden = true; }, 140); });
+    dots.addEventListener("click", (ev) => {
+      if (tipHeld >= 0) { jump(tipHeld); return; }
+      const b = ev.target.closest("[data-query-idx]");
+      if (b) jump(Number(b.dataset.queryIdx));
+    });
     queryButton.addEventListener("click", (ev) => {
       ev.stopPropagation(); state.panelOpen = !state.panelOpen;
       cancelPendingRestore();
