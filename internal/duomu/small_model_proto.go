@@ -13,10 +13,30 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
+
+func parseSmallModelRetryAfter(raw string, now time.Time) (time.Duration, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(s); err == nil {
+		if secs > 0 {
+			return time.Duration(secs) * time.Second, true
+		}
+		return 0, false
+	}
+	if at, err := http.ParseTime(s); err == nil {
+		if d := at.Sub(now); d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
+}
 
 func validSmallModelProtocol(proto string) bool {
 	switch proto {
@@ -309,6 +329,9 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
+		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
+			upstream.retryAfter = d
+		}
 		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		if snippet != "" {
 			upstream.message += ": " + snippet
@@ -532,9 +555,20 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
+		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
+			upstream.retryAfter = d
+		}
 		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		if snippet != "" {
 			upstream.message += ": " + snippet
+		}
+		var details struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &details) == nil && details.Error.Code == "model_not_found" {
+			upstream.failure = smallModelCallModelNotFound
 		}
 		return "", upstream
 	}

@@ -49,6 +49,7 @@ type smallModelNodeHTTPOpts struct {
 type smallModelNodeResponse struct {
 	StatusCode  int    `json:"status_code"`
 	ContentType string `json:"content_type,omitempty"`
+	RetryAfter  string `json:"retry_after,omitempty"`
 	Body        []byte `json:"body,omitempty"`
 	Error       string `json:"error,omitempty"`
 	// Failure carries the node-side transport classification of Error.
@@ -79,6 +80,7 @@ const (
 type smallModelCallError struct {
 	message    string
 	httpStatus int
+	retryAfter time.Duration
 	failure    smallModelCallFailure
 	machine    string
 	cause      error
@@ -372,6 +374,9 @@ func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machin
 	header := make(http.Header)
 	if ct := strings.TrimSpace(out.ContentType); ct != "" {
 		header.Set("Content-Type", ct)
+	}
+	if ra := strings.TrimSpace(out.RetryAfter); ra != "" {
+		header.Set("Retry-After", ra)
 	}
 	return &http.Response{
 		StatusCode: out.StatusCode,
@@ -797,6 +802,7 @@ func (sm *smallModelHost) serveNodeHTTP(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, smallModelNodeResponse{
 		StatusCode:  resp.StatusCode,
 		ContentType: resp.Header.Get("Content-Type"),
+		RetryAfter:  resp.Header.Get("Retry-After"),
 		Body:        raw,
 	})
 }

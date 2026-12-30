@@ -100,6 +100,9 @@ type smallModelHost struct {
 	nodeDataDir        string
 	mu                 sync.Mutex
 	providers          []SmallModelProvider
+	failoverPolicy     SmallModelFailoverPolicy
+	failoverRuntime    smallModelFailoverRuntime
+	failoverNow        func() time.Time // optional test clock hook
 	httpClient         *http.Client
 	proxyClients       map[string]*http.Client
 	textOnlyModels     map[string]bool
@@ -108,6 +111,13 @@ type smallModelHost struct {
 	nodeLoadImagesHook func(context.Context, []string, int) ([]smallModelImage, bool, error)
 	classifyTO         time.Duration
 	nodePrepTO         time.Duration
+}
+
+func (sm *smallModelHost) now() time.Time {
+	if sm != nil && sm.failoverNow != nil {
+		return sm.failoverNow()
+	}
+	return time.Now()
 }
 
 func (sm *smallModelHost) isModelTextOnly(providerID, model string) bool {
@@ -147,6 +157,7 @@ func (sm *smallModelHost) secretsFile() string {
 }
 
 func (sm *smallModelHost) loadLocked() {
+	sm.loadFailoverLocked()
 	raw := sm.h.store.kv(smallModelKVKey)
 	if raw == "" {
 		return
@@ -349,9 +360,11 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 		UpdatedAt:    time.Now(),
 	}
 	idx := -1
+	var prev SmallModelProvider
 	for i := range sm.providers {
 		if sm.providers[i].ID == id {
 			idx = i
+			prev = sm.providers[i]
 			break
 		}
 	}
@@ -381,6 +394,17 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 	if secretsChanged {
 		if err := sm.writeSecretsLocked(secrets); err != nil {
 			return SmallModelProvider{}, err
+		}
+	}
+	runtimeChanged := false
+	if idx >= 0 && (prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || secretsChanged) {
+		runtimeChanged = sm.clearFailoverRuntimeForProviderLocked(id)
+	} else if idx >= 0 && len(p.Models) > 0 {
+		runtimeChanged = sm.pruneFailoverRuntimeForProviderModelsLocked(id, p.Models)
+	}
+	if runtimeChanged {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after provider upsert: %v", err)
 		}
 	}
 	p.HasAPIKey = strings.TrimSpace(secrets[id]) != ""
@@ -416,6 +440,11 @@ func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 		if err := sm.writeSecretsLocked(secrets); err != nil {
 			sm.mu.Unlock()
 			return false, err
+		}
+	}
+	if sm.clearFailoverRuntimeForProviderLocked(id) {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after provider delete: %v", err)
 		}
 	}
 	sm.mu.Unlock()
