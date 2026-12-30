@@ -281,7 +281,7 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(view["nodes"][1], {"kind": "image", "key": "img_v3_example", "text": "附件截图"})
 
     def test_card_v2_history_requests_supported_command_version(self):
-        with patch("requests.post") as post:
+        with patch("requests.post") as post, patch("feishu_reads.post", post):
             for cmd in (8, 43, 8108, 8109, 8111, 5):
                 with self.subTest(cmd=cmd):
                     headers = {"x-command": str(cmd), "x-command-version": "5.7.0", "x-web-version": "3.9.32"}

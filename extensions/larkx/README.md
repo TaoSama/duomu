@@ -15,6 +15,7 @@
 - `pkg/`：适配层，随 duomu 二进制打包，安装时和下载的文件放在同一个包目录（`extensions/README.md` 第 9 节）。
   - `bin/larkx`：找一个 ≥3.9 的 `python3` 启动 `adapter/main.py`。
   - `adapter/main.py`：协议和状态。只用标准库，所以 Duomu 立刻能握手；依赖在后台装进 `data/deps-<锁文件 hash>/`（`deps.py`，`pip --require-hashes`）。
+  - `adapter/feishu_reads.py`：读会话的网关请求（白名单里的命令）复用连接，最多闲置 30 秒、留 4 条，不收飞书回的 cookie；被断开时换新连接再试一次。发送和其他命令每次新建连接，绝不自动重发。
   - `adapter/lark.py`：调用上游的扫码登录（`QrLogin`），将推送转成 Duomu 消息，经网关（`_gateway_post`、`api`）发送帖子和表情。凭据由 `connector.secrets.*` 存取。
   - `adapter/lark_ws.py`：维护 WebSocket 连接，解码并分派推送。使用上游的地址、心跳、应答（`build_ws_url`、`heartbeat_loop`、`send_ack`）和消息解码。
   - `adapter/richtext.py`：Markdown 和飞书富文本互转。

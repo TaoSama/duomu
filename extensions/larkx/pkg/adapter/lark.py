@@ -21,6 +21,7 @@ from user_profile import (
     PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, is_profile_sender,
 )
 from lark_send import FeishuSending
+import feishu_reads
 import message_view
 import peer
 import reply_view
@@ -99,7 +100,8 @@ def gateway_post(url, *, headers, **kwargs):
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     if (timeout := PROFILE_ENRICH_TIMEOUT.get()) is not None:
         kwargs = {**kwargs, "timeout": timeout}
-    return requests.post(url, headers=headers, **kwargs)
+    send = feishu_reads.post if headers["x-command"] in feishu_reads.READ_COMMANDS else requests.post
+    return send(url, headers=headers, **kwargs)
 
 
 def packet_status(packet, raw):
@@ -350,6 +352,7 @@ class Feishu(FeishuConversations, FeishuSending):
             self._link_previews = LinkPreviews(self, client)
             self.history = history.History(self, self._link_previews)
             self.native_inbox = lark_inbox.Inbox(self)
+        feishu_reads.forget()
 
     def link_cards(self, urls):
         """Inbox link cards for standalone Feishu links (chat artifacts), by this sign-in."""

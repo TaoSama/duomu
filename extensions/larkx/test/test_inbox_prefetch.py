@@ -185,7 +185,7 @@ class PrefetchTest(unittest.TestCase):
                 client.api(method, params) if method == limited else api(method, params))
             self.adapter.history.invalidate(CHAT)
             self.adapter.native_inbox.invalidate(CHAT)
-            with patch.object(requests, "post", return_value=answer):
+            with patch("feishu_reads.post", return_value=answer):
                 return self.read(prefetch=ahead)
 
         by_http = requests.Response()

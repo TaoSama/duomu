@@ -116,7 +116,7 @@ class InboxLanguageTest(unittest.TestCase):
             return self.api(method, params)
 
         self.gateway.side_effect = gateway
-        with patch("requests.post") as request:
+        with patch("feishu_reads.post") as request, patch("requests.post", request):
             self.window("zh")
             self.window("en")
             self.window("zh")
