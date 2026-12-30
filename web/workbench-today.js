@@ -52,7 +52,7 @@
     let lastDisplaySig = "", lastMinuteKey = -1;
     let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
-    let pendingRestore = null, programmaticScrollActual = null;
+    let pendingRestore = null, programmaticScrollActual = null, stickyFrame = 0, scrollResizeObserver = null;
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
 
@@ -95,8 +95,14 @@
       const past = cut === -1 ? visible : visible.slice(0, cut);
       const future = cut === -1 ? [] : visible.slice(cut);
       const fold = hideDone && completed
-        ? `<button type="button" class="wb-agenda-row is-done wb-agenda-fold" data-wb-agenda-done aria-expanded="false">
+        ? `<button type="button" class="wb-agenda-row is-done wb-agenda-fold" data-wb-agenda-done aria-expanded="false" aria-controls="wb-agenda-timeline-list">
              <span></span><span class="wb-agenda-rail" aria-hidden="true"></span><span class="wb-agenda-row-body">${tx("wb.completedFold", "已完成 {n} 条", { n: completed })}</span>
+           </button>`
+        : "";
+      const hasFutureDone = !hideDone && future.some((row) => row.kind === "done");
+      const bottomFold = !hideDone && completed
+        ? `<button type="button" class="wb-agenda-row is-done wb-agenda-fold" data-wb-agenda-done="bottom" aria-expanded="true" aria-controls="wb-agenda-timeline-list">
+             <span></span><span class="wb-agenda-rail" aria-hidden="true"></span><span class="wb-agenda-row-body">${tx("wb.showLess", "收起")}</span>
            </button>`
         : "";
       const marker = day === 0 ? `<div class="wb-agenda-now">
@@ -104,9 +110,9 @@
       </div>` : "";
       return `<section aria-labelledby="wb-agenda-timeline">
         <div class="wb-agenda-section"><h2 id="wb-agenda-timeline">${tx("wb.timelineTitle", "时间线")}</h2>
-          ${completed ? `<button type="button" data-wb-agenda-done aria-expanded="${!hideDone}">${hideDone ? tx("wb.expandDone", "展开已完成") : tx("wb.collapseDone", "收起已完成")}</button>` : ""}
+          ${completed ? `<button type="button" data-wb-agenda-done aria-expanded="${!hideDone}" aria-controls="wb-agenda-timeline-list">${hideDone ? tx("wb.expandDone", "展开已完成") : tx("wb.collapseDone", "收起已完成")}</button>` : ""}
         </div>
-        <div class="wb-agenda-timeline">${past.map((row) => rowHTML(row, false, tz)).join("")}${fold}${marker}${future.map((row) => rowHTML(row, false, tz)).join("")}</div>
+        <div id="wb-agenda-timeline-list" class="wb-agenda-timeline">${past.map((row) => rowHTML(row, false, tz)).join("")}${fold}${!hasFutureDone ? bottomFold : ""}${marker}${future.map((row) => rowHTML(row, false, tz)).join("")}${hasFutureDone ? bottomFold : ""}</div>
         ${rows.length ? "" : `<p class="wb-agenda-empty">${tx("wb.emptyTimeline", "暂无这天的时间线条目")}</p>`}
       </section>`;
     }
@@ -328,11 +334,11 @@
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
               outcomes: outcomeItems(state, outcomeFiles, start, end), filesState, openPanels, tz }) : ""}
             ${timelineHTML(rows, now, tz)}
-            ${future.length ? `<section class="wb-agenda-later">
-              <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
-                ${tx("wb.laterCount", "明天及以后 {n} 项", { n: future.length })}${ico("chevron-right")}
-              </button>
+            ${future.length ? `<section class="wb-agenda-later"${futureOpen ? ' data-open="1"' : ""}>
               <div id="wb-agenda-upcoming" class="wb-agenda-timeline"${futureOpen ? "" : " hidden"}>${futureOpen ? future.map((row) => rowHTML(row, true, tz)).join("") : ""}</div>
+              <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
+                <span>${futureOpen ? tx("wb.showLess", "收起") : tx("wb.laterCount", "明天及以后 {n} 项", { n: future.length })}</span>${ico("chevron-right")}
+              </button>
             </section>` : ""}
           </div>`;
       return {
@@ -345,8 +351,68 @@
       };
     }
 
-    function updateMore() {
-      if (target) window.duomuWorkbenchTriage.sync(target);
+    function syncStickyFolds() {
+      const scroller = scrollEl || target?.querySelector(".wb-agenda-scroll");
+      if (!scroller || typeof scroller.getBoundingClientRect !== "function") return;
+      const toggles = [...scroller.querySelectorAll('.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]')];
+      if (!toggles.length) return;
+      const sr = scroller.getBoundingClientRect();
+      const vvH = window.visualViewport?.height;
+      const shortViewport = !sr || !Number.isFinite(sr.height) || sr.height <= 500
+        || (Number.isFinite(vvH) && vvH > 0 && vvH <= 500)
+        || (typeof window.matchMedia === "function" && window.matchMedia("(max-height: 500px)").matches);
+      if (shortViewport) {
+        for (const btn of toggles) {
+          btn.classList.remove("is-sticky");
+          btn.classList.remove("is-stuck");
+        }
+        return;
+      }
+      const candidates = [];
+      for (const btn of toggles) {
+        const container = btn.closest(".wb-today-more, .wb-agenda-later, .wb-agenda-timeline");
+        const groupScope = btn.closest(".wb-today-attention-group, .wb-today-activity, .wb-today-outcomes, .wb-agenda-later, .wb-agenda-timeline") || container;
+        if (!container || !groupScope) {
+          btn.classList.remove("is-sticky");
+          btn.classList.remove("is-stuck");
+          continue;
+        }
+        const cr = container.getBoundingClientRect();
+        const gr = groupScope.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const btnH = br && br.height > 0 ? br.height : 44;
+        const tall = gr.height > sr.height;
+        const wouldStick = tall && cr.top < sr.bottom - btnH && cr.bottom > sr.bottom + 1;
+        const visibleOverlap = Math.max(0, Math.min(cr.bottom, sr.bottom) - Math.max(cr.top, sr.top));
+        candidates.push({ btn, tall, wouldStick, visibleOverlap });
+      }
+      const stuckCandidates = candidates.filter((c) => c.wouldStick);
+      let activeStuck = null;
+      if (stuckCandidates.length) {
+        stuckCandidates.sort((a, b) => b.visibleOverlap - a.visibleOverlap);
+        activeStuck = stuckCandidates[0];
+      }
+      for (const c of candidates) {
+        const conflictsWithWinner = activeStuck && activeStuck !== c && c.wouldStick;
+        const enableSticky = c.tall && !conflictsWithWinner;
+        c.btn.classList.toggle("is-sticky", enableSticky);
+        c.btn.classList.toggle("is-stuck", enableSticky && c === activeStuck);
+      }
+    }
+
+    function scheduleStickySync() {
+      if (stickyFrame) return;
+      if (typeof window.requestAnimationFrame !== "function") {
+        syncStickyFolds();
+        return;
+      }
+      stickyFrame = window.requestAnimationFrame(() => {
+        stickyFrame = 0;
+        syncStickyFolds();
+      });
+    }
+
+    function syncInlineControls() {
       for (const row of target?.querySelectorAll("[data-wb-summary]") || []) {
         const open = openSummaries.has(row.dataset.wbSummary), text = row.lastElementChild;
         const cut = open || text.scrollWidth > text.clientWidth;
@@ -362,6 +428,17 @@
       button.hidden = briefOpen || text.scrollHeight <= text.clientHeight;
     }
 
+    function updateMore() {
+      if (target) window.duomuWorkbenchTriage.sync(target);
+      syncInlineControls();
+      syncStickyFolds();
+    }
+
+    function handleViewportResize() {
+      updateMore();
+      scheduleStickySync();
+    }
+
     function scrollState() {
       return [".wb-agenda-scroll", ".wb-agenda-glance", ".wb-triage", ".wb-agenda-mobile-glance"].map((selector) => {
         const node = target.querySelector(selector);
@@ -369,38 +446,84 @@
       });
     }
 
+    function stickyDaysOffset(scroller, sr) {
+      const days = scroller?.querySelector(".wb-agenda-mobile-days");
+      if (!days || typeof days.getBoundingClientRect !== "function") return 0;
+      const dr = days.getBoundingClientRect();
+      if (!dr || !Number.isFinite(dr.height) || dr.height <= 0) return 0;
+      return dr.top <= sr.top + 2 && dr.bottom > sr.top ? dr.bottom - sr.top : 0;
+    }
+
     function captureScrollAnchor(scroller) {
       if (!scroller || scroller.scrollTop <= 0 || typeof scroller.getBoundingClientRect !== "function") return null;
       const sr = scroller.getBoundingClientRect();
       if (!sr || !Number.isFinite(sr.top)) return null;
-      const rows = scroller.querySelectorAll(".wb-agenda-row[data-wb-row-key]");
+      const effectiveTop = sr.top + stickyDaysOffset(scroller, sr);
+      const rows = scroller.querySelectorAll("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]");
+      const anchors = [];
       for (const row of rows) {
         const rr = row.getBoundingClientRect();
-        if (rr && Number.isFinite(rr.top) && rr.bottom > sr.top + 1) {
-          return { key: row.dataset.wbRowKey, offset: rr.top - sr.top, oldScrollTop: scroller.scrollTop };
+        if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
+        if (rr.bottom > effectiveTop + 1 && rr.top < sr.bottom - 1) {
+          const isRowKey = row.hasAttribute("data-wb-row-key");
+          anchors.push({
+            attr: isRowKey ? "data-wb-row-key" : "data-wb-anchor-key",
+            key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
+            offset: rr.top - sr.top,
+          });
         }
       }
-      return null;
+      return anchors.length ? { anchors, oldScrollTop: scroller.scrollTop } : null;
     }
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {
       if (!scroller) return;
-      if (anchor && typeof scroller.getBoundingClientRect === "function") {
+      if (anchor?.anchors?.length && typeof scroller.getBoundingClientRect === "function") {
         scroller.scrollTop = anchor.oldScrollTop;
-        const match = scroller.querySelector(`.wb-agenda-row[data-wb-row-key="${CSS.escape(anchor.key)}"]`);
-        if (match) {
-          const sr = scroller.getBoundingClientRect();
+        const sr = scroller.getBoundingClientRect();
+        const deltas = [];
+        for (const item of anchor.anchors) {
+          const match = scroller.querySelector(`[${item.attr}="${CSS.escape(item.key)}"]`);
+          if (!match) continue;
           const rr = match.getBoundingClientRect();
-          const delta = (rr.top - sr.top) - anchor.offset;
+          if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
+          const d = (rr.top - sr.top) - item.offset;
+          if (Number.isFinite(d)) deltas.push(d);
+        }
+        if (deltas.length) {
+          deltas.sort((a, b) => a - b);
+          const mid = deltas.length >> 1;
+          const delta = deltas.length % 2 === 1
+            ? deltas[mid]
+            : (Math.abs(deltas[mid - 1]) <= Math.abs(deltas[mid]) ? deltas[mid - 1] : deltas[mid]);
           if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
             scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
-            programmaticScrollActual = scroller.scrollTop;
-            return;
           }
+          programmaticScrollActual = scroller.scrollTop;
+          return;
         }
       }
       scroller.scrollTop = fallbackTop;
       programmaticScrollActual = scroller.scrollTop;
+    }
+
+    function alignCollapsedToggle(scroller, selector, oldBtnTop) {
+      if (!scroller || !selector || typeof scroller.getBoundingClientRect !== "function") return;
+      const btn = scroller.querySelector(selector);
+      if (!btn || typeof btn.getBoundingClientRect !== "function") return;
+      const sr = scroller.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      if (!sr || !br || !Number.isFinite(br.top) || br.height <= 0) return;
+      const safeTop = sr.top + stickyDaysOffset(scroller, sr) + 12;
+      const safeBottom = sr.bottom - 12;
+      if (br.top >= safeTop && br.bottom <= safeBottom) return;
+      const maxTop = Math.max(safeTop, safeBottom - br.height);
+      const desiredTop = Math.min(Math.max(Number.isFinite(oldBtnTop) ? oldBtnTop : safeTop, safeTop), maxTop);
+      const delta = br.top - desiredTop;
+      if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+        scroller.scrollTop = Math.max(0, Math.round(scroller.scrollTop + delta));
+        programmaticScrollActual = scroller.scrollTop;
+      }
     }
 
     function preserveFocus(scope = target) {
@@ -413,12 +536,16 @@
       if (active.matches(".wb-agenda-search")) return () => scope.querySelector(".wb-agenda-search");
       if (active.id === "wb-agenda-task-heading") return () => scope.querySelector("#wb-agenda-task-heading");
       if (active.dataset.wbTaskFile) return () => scope.querySelector(`[data-wb-task-file="${CSS.escape(active.dataset.wbTaskFile)}"]`);
-      if (active.matches("[data-wb-agenda-done]")) return () => scope.querySelector("[data-wb-agenda-done]");
+      if (active.matches("[data-wb-agenda-done]")) {
+        const fromBottom = active.dataset.wbAgendaDone === "bottom" || active.classList.contains("wb-agenda-fold");
+        return () => scope.querySelector(fromBottom ? ".wb-agenda-fold[data-wb-agenda-done]" : ".wb-agenda-section [data-wb-agenda-done]")
+          || scope.querySelector("[data-wb-agenda-done]");
+      }
       if (active.dataset.wbSummary) return () => scope.querySelector(`[data-wb-summary="${CSS.escape(active.dataset.wbSummary)}"]`);
       if (active.matches("[data-wb-agenda-later]")) return () => scope.querySelector("[data-wb-agenda-later]");
-      if (active.matches("[data-wb-agenda-panel] > summary")) {
-        const panel = active.parentElement.dataset.wbAgendaPanel;
-        return () => scope.querySelector(`[data-wb-agenda-panel="${panel}"] > summary`);
+      if (active.dataset.wbMoreToggle) {
+        const panel = active.dataset.wbMoreToggle;
+        return () => scope.querySelector(`[data-wb-more-toggle="${CSS.escape(panel)}"]`);
       }
       if (!active.matches("a[href]")) return null;
       const href = active.getAttribute("href");
@@ -464,9 +591,14 @@
       lastScrollHTML = lastGlanceHTML = "";
       agendaRoot.append(scrollEl, glanceEl, statusEl);
       target.replaceChildren(agendaRoot);
+      if (typeof ResizeObserver === "function") {
+        scrollResizeObserver?.disconnect();
+        scrollResizeObserver = new ResizeObserver(() => scheduleStickySync());
+        scrollResizeObserver.observe(scrollEl);
+      }
     }
 
-    function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared } = {}) {
+    function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared, scrollAction = null } = {}) {
       if (!target) return;
       const prep = prepared || prepare();
       const { now, state, items: { ordered } } = prep;
@@ -499,18 +631,23 @@
         if (sections.scrollInner !== lastScrollHTML || resetDay) {
           const oldTop = scrollEl.scrollTop || 0;
           const oldMobileLeft = scrollEl.querySelector(".wb-agenda-mobile-glance")?.scrollLeft || 0;
-          const anchor = !resetDay && !pendingRestore ? captureScrollAnchor(scrollEl) : null;
+          const anchor = !resetDay && !pendingRestore && !scrollAction ? captureScrollAnchor(scrollEl) : null;
           const focused = preserveFocus(scrollEl);
           scrollEl.innerHTML = lastScrollHTML = sections.scrollInner;
-          for (const panel of scrollEl.querySelectorAll("[data-wb-agenda-panel]")) {
-            panel.open = openPanels.has(panel.dataset.wbAgendaPanel);
-          }
+          syncInlineControls();
           if (resetDay) {
             pendingRestore = null;
             scrollEl.scrollTop = 0;
             programmaticScrollActual = scrollEl.scrollTop;
           } else if (pendingRestore) {
             applyPendingRestore();
+          } else if (scrollAction?.kind === "expand") {
+            scrollEl.scrollTop = oldTop;
+            programmaticScrollActual = scrollEl.scrollTop;
+          } else if (scrollAction?.kind === "collapse") {
+            scrollEl.scrollTop = oldTop;
+            programmaticScrollActual = scrollEl.scrollTop;
+            alignCollapsedToggle(scrollEl, scrollAction.selector, scrollAction.oldBtnTop);
           } else {
             applyScrollAnchor(scrollEl, anchor, oldTop);
           }
@@ -583,9 +720,6 @@
         replacement.focus({ preventScroll: true });
         replacement.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
       }
-      for (const panel of target.querySelectorAll("[data-wb-agenda-panel]")) {
-        panel.open = openPanels.has(panel.dataset.wbAgendaPanel);
-      }
       for (const quote of target.querySelectorAll(".wb-triage details[data-wb-triage-quote]")) {
         quote.open = openQuotes.has(quote.dataset.wbTriageQuote);
       }
@@ -605,17 +739,10 @@
       } else focused?.()?.focus({ preventScroll: true });
     }
 
-    function handleToggle(event) {
-      const panel = event.target?.dataset?.wbAgendaPanel;
-      if (!panel) return;
-      if (event.target.open) openPanels.add(panel);
-      else openPanels.delete(panel);
-      paint();
-    }
-
     function handleScroll(event) {
       const scroller = scrollEl || target?.querySelector(".wb-agenda-scroll");
       if (!scroller || event.target !== scroller) return;
+      scheduleStickySync();
       if (programmaticScrollActual !== null && Math.abs((scroller.scrollTop || 0) - programmaticScrollActual) <= 2) {
         return;
       }
@@ -648,6 +775,20 @@
         openTaskFile(task.dataset.wbTaskFile);
         return;
       }
+      const moreBtn = event.target.closest("[data-wb-more-toggle]");
+      if (moreBtn) {
+        const key = moreBtn.dataset.wbMoreToggle;
+        const wasOpen = openPanels.has(key);
+        const oldBtnTop = typeof moreBtn.getBoundingClientRect === "function" ? moreBtn.getBoundingClientRect().top : NaN;
+        if (wasOpen) openPanels.delete(key);
+        else openPanels.add(key);
+        paint({
+          scrollAction: wasOpen
+            ? { kind: "collapse", selector: `[data-wb-more-toggle="${CSS.escape(key)}"]`, oldBtnTop }
+            : { kind: "expand" },
+        });
+        return;
+      }
       const nav = event.target.closest("[data-wb-agenda-day]");
       if (nav) {
         day = Number(nav.dataset.wbAgendaDay);
@@ -657,11 +798,26 @@
         loadDateAgenda();
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
+        const doneBtn = event.target.closest("[data-wb-agenda-done]");
+        const wasExpanded = !hideDone;
+        const fromBottom = doneBtn.dataset.wbAgendaDone === "bottom";
+        const oldBtnTop = typeof doneBtn.getBoundingClientRect === "function" ? doneBtn.getBoundingClientRect().top : NaN;
         hideDone = !hideDone;
-        paint();
+        paint({
+          scrollAction: wasExpanded
+            ? { kind: "collapse", selector: fromBottom ? ".wb-agenda-fold[data-wb-agenda-done]" : ".wb-agenda-section [data-wb-agenda-done]", oldBtnTop }
+            : { kind: "expand" },
+        });
       } else if (event.target.closest("[data-wb-agenda-later]")) {
+        const laterBtn = event.target.closest("[data-wb-agenda-later]");
+        const wasOpen = futureOpen;
+        const oldBtnTop = typeof laterBtn.getBoundingClientRect === "function" ? laterBtn.getBoundingClientRect().top : NaN;
         futureOpen = !futureOpen;
-        paint();
+        paint({
+          scrollAction: wasOpen
+            ? { kind: "collapse", selector: "[data-wb-agenda-later]", oldBtnTop }
+            : { kind: "expand" },
+        });
       } else if (event.target.closest("[data-wb-summary][role=button]")) {
         toggleSummary(event.target.closest("[data-wb-summary]"));
       } else if (event.target.closest("[data-wb-agenda-brief]")) {
@@ -804,12 +960,12 @@
         target = main;
         target.addEventListener("click", handleClick);
         target.addEventListener("keydown", handleKeydown);
-        target.addEventListener("toggle", handleToggle, true);
         target.addEventListener("scroll", handleScroll, { capture: true, passive: true });
         target.addEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
         target.addEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
         target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
-        window.addEventListener("resize", updateMore);
+        window.addEventListener("resize", handleViewportResize);
+        window.visualViewport?.addEventListener?.("resize", handleViewportResize);
         if (restore) applyRestoreState(restore);
         startClock();
       } else if (restore && !focusCompleted) {
@@ -844,12 +1000,16 @@
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
       target?.removeEventListener("keydown", handleKeydown);
-      target?.removeEventListener("toggle", handleToggle, true);
       target?.removeEventListener("scroll", handleScroll, { capture: true, passive: true });
       target?.removeEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
       target?.removeEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
       target?.removeEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
-      window.removeEventListener("resize", updateMore);
+      window.removeEventListener("resize", handleViewportResize);
+      window.visualViewport?.removeEventListener?.("resize", handleViewportResize);
+      scrollResizeObserver?.disconnect();
+      scrollResizeObserver = null;
+      if (stickyFrame && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(stickyFrame);
+      stickyFrame = 0;
       clearInterval(clock);
       clock = null;
       target = cfg = null;

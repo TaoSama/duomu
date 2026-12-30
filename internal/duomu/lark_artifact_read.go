@@ -6,20 +6,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
 	maxLarkArtifactOutput = 1 << 20
 	maxLarkSheetChars     = 100000
+	maxLarkTableMetaReads = 12
+	larkTableMetaTimeout  = 4 * time.Second
 )
 
 var larkArtifactBlockID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 var larkArtifactA1Range = regexp.MustCompile(`^\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?$`)
 var larkArtifactHTTPStatus = regexp.MustCompile(`\b(?:http(?:/[0-9.]+)?|status(?:[ _-]?code)?)\s*[:=]?\s*(401|403|404|429)\b`)
+var larkXMLTitleRe = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
+var larkXMLTagRe = regexp.MustCompile(`<[^>]+>`)
+var larkXMLTableIDRe = regexp.MustCompile(`<table\b[^>]*?\bid="([A-Za-z0-9_-]{1,160})"`)
+
+func larkXMLTitle(content string) string {
+	m := larkXMLTitleRe.FindStringSubmatch(content)
+	if len(m) < 2 {
+		return ""
+	}
+	plain := html.UnescapeString(larkXMLTagRe.ReplaceAllString(m[1], ""))
+	return strings.TrimSpace(plain)
+}
 
 type larkArtifactReadResult struct {
 	ArtifactID     string                   `json:"artifact"`
@@ -39,10 +55,18 @@ type larkArtifactReadResult struct {
 	ColIndices     []string                 `json:"col_indices,omitempty"`
 	Truncated      bool                     `json:"truncated,omitempty"`
 	HTMLBlocks     map[string]string        `json:"html_blocks,omitempty"`
+	TableMeta      map[string]larkTableMeta `json:"table_meta,omitempty"`
 	EmbeddedSheets []larkArtifactReadResult `json:"embedded_sheets,omitempty"`
 	Sheets         []larkSheetTab           `json:"sheets,omitempty"`
 	SheetStyle     *larkSheetStyle          `json:"sheet_style,omitempty"`
 	Parent         *larkArtifactReadParent  `json:"parent,omitempty"`
+}
+
+// larkTableMeta carries Feishu table header flags that docs +fetch XML omits
+// (notably header_column, which gives the first column a light-grey header fill).
+type larkTableMeta struct {
+	HeaderRow    bool `json:"header_row,omitempty"`
+	HeaderColumn bool `json:"header_column,omitempty"`
 }
 
 type larkArtifactReadParent struct {
@@ -283,7 +307,7 @@ func (s *Server) readLarkArtifact(ctx context.Context, ref larkArtifactRef) (lar
 	}
 	switch ref.kind {
 	case "docx":
-		return s.readLarkDocument(ctx, ref, ref.share.URL, ref.token)
+		return s.readLarkDocument(ctx, ref, ref.share.URL, ref.token, "")
 	case "sheet":
 		result, err := s.readLarkSheet(ctx, ref, ref.share.URL, ref.token)
 		return s.addLarkSheetStyle(ctx, ref.share.URL, result, err)
@@ -315,7 +339,7 @@ func (s *Server) readLarkWikiArtifact(ctx context.Context, ref larkArtifactRef) 
 	switch node.ObjectType {
 	case "docx":
 		u.Path = "/docx/" + node.ObjectToken
-		return s.readLarkDocument(ctx, ref, u.String(), node.ObjectToken)
+		return s.readLarkDocument(ctx, ref, u.String(), node.ObjectToken, node.Title)
 	case "sheet":
 		u.Path = "/sheets/" + node.ObjectToken
 		result, err := s.readLarkSheet(ctx, ref, u.String(), node.ObjectToken)
@@ -332,7 +356,7 @@ type larkWikiNode struct {
 	Title       string `json:"title"`
 }
 
-func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docURL, token string) (larkArtifactReadResult, error) {
+func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docURL, token, fallbackTitle string) (larkArtifactReadResult, error) {
 	u, err := url.Parse(docURL)
 	if err != nil {
 		return larkArtifactReadResult{}, larkReadError(http.StatusUnprocessableEntity, "文档分享链接无效")
@@ -361,10 +385,14 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 	if payload.Document.DocumentID != token {
 		return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "飞书返回了不一致的文档")
 	}
+	title := larkXMLTitle(payload.Document.Content)
+	if title == "" {
+		title = strings.TrimSpace(fallbackTitle)
+	}
 	result := larkArtifactReadResult{
 		ArtifactID: ref.id, ShareID: ref.share.ID, Kind: "docx", URL: ref.share.URL,
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
-		Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
+		Title: title, Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
 		Location: location, DocumentID: token,
 	}
 	remaining := maxLarkHTMLBlocksSize
@@ -376,9 +404,31 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		result.HTMLBlocks[ref] = resource.Data
 		remaining -= len(resource.Data)
 	}
-	s.larkMedia.grant(payload.Document.Content)
-	s.larkMedia.grantKeys("doc:" + token)
+	s.larkMedia.grantFor(larkReaderPrincipal(ctx), payload.Document.Content)
+	s.larkMedia.grantKeys(larkDocumentLookupKeys(token, payload.Document.Content)...)
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
+}
+
+func larkDocumentLookupKeys(docToken, content string) []string {
+	keys := []string{"doc:" + docToken}
+	if !larkObjectToken.MatchString(docToken) {
+		return keys
+	}
+	seen := map[string]bool{}
+	count := 0
+	for _, m := range larkXMLTableIDRe.FindAllStringSubmatch(content, -1) {
+		id := m[1]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		keys = append(keys, "table:"+docToken+":"+id)
+		count++
+		if count >= maxLarkTableMetaReads {
+			break
+		}
+	}
+	return keys
 }
 
 type larkWorkbookSheet struct {

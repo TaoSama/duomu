@@ -22,7 +22,7 @@
         return [tab.title, res?.title].find((title) => title && title !== loc?.sheet_id) ||
           readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
       }
-      return tab.title || res?.title || tx("larkReader.untitled", "飞书内容");
+      return tab.title || res?.title || C.docTitle?.(res?.content) || tx("larkReader.untitled", "飞书内容");
     }
 
     function tabSubtitle(tab) {
@@ -140,8 +140,10 @@
     // Owner and last change under the title, filled in by the lookup; the
     // row keeps its height while empty so the body does not move.
     function docMetaHTML(res) {
-      return /^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")
-        ? `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}"></div>` : "";
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")) return "";
+      const rev = Number.isFinite(Number(res.revision_id)) ? Math.max(0, Math.trunc(Number(res.revision_id))) : 0;
+      const revAttr = rev > 0 ? ` data-lk-doc-rev="${rev}"` : "";
+      return `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}"${revAttr}></div>`;
     }
 
     function docHTML(tab) {
@@ -161,6 +163,7 @@
           return child ? sheetHTML({ response: child }, block) : "";
         },
         htmlBlocks: res.html_blocks,
+        tableMeta: res.table_meta,
         host,
         docURL: res.browser_url || res.url || "",
         media: mediaURL,

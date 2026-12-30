@@ -26,6 +26,7 @@ var larkAPIReads = []larkAPIRead{
 	}},
 	{http.MethodGet, regexp.MustCompile(`^/open-apis/im/v1/chats/` + larkChatIDPattern + `$`), "", nil},
 	{http.MethodGet, regexp.MustCompile(`^/open-apis/im/v1/chats/` + larkChatIDPattern + `/members/is_in_chat$`), "", nil},
+	{http.MethodGet, regexp.MustCompile(`^/open-apis/docx/v1/documents/[A-Za-z0-9_-]{1,128}/blocks/[A-Za-z0-9_-]{1,160}$`), "", nil},
 	{http.MethodPost, regexp.MustCompile(`^/open-apis/drive/v1/metas/batch_query$`), "--data", func(b map[string]json.RawMessage) bool {
 		var docs []map[string]string
 		var withURL bool

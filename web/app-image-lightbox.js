@@ -69,10 +69,11 @@ duomuApp.register(function* (shared) {
     lbMeta.textContent = parts.join(" · ");
   }
   function setLbReady(ready, url = "", dlName = "") {
+    const previewOnly = Boolean(lbItems[lbIdx]?.previewOnly);
     // focus waits on Close while the edited picture loads, then goes back
     if (!ready && document.activeElement === lbEditBtn) { lbCloseBtn?.focus({ preventScroll: true }); lbEditRefocus = true; }
-    lbEditBtn.disabled = !ready;
-    if (ready && lbEditRefocus && document.activeElement === lbCloseBtn && !lbEditBtn.hidden) lbEditBtn.focus({ preventScroll: true });
+    lbEditBtn.disabled = !ready || previewOnly;
+    if (ready && !previewOnly && lbEditRefocus && document.activeElement === lbCloseBtn && !lbEditBtn.hidden) lbEditBtn.focus({ preventScroll: true });
     if (ready) lbEditRefocus = false;
     if (lbZoomBtn) {
       if (!ready && document.activeElement === lbZoomBtn) lbCloseBtn?.focus({ preventScroll: true });
@@ -80,7 +81,7 @@ duomuApp.register(function* (shared) {
     }
     for (const a of [lbOpenLink, lbDlLink]) {
       if (!a) continue;
-      if (ready && url) {
+      if (ready && url && !previewOnly) {
         a.href = url;
         a.removeAttribute("aria-disabled");
         a.tabIndex = 0;
@@ -91,7 +92,7 @@ duomuApp.register(function* (shared) {
       }
     }
     if (lbDlLink) {
-      if (ready && dlName) lbDlLink.setAttribute("download", dlName);
+      if (ready && dlName && !previewOnly) lbDlLink.setAttribute("download", dlName);
       else lbDlLink.removeAttribute("download");
     }
   }
@@ -162,7 +163,13 @@ duomuApp.register(function* (shared) {
   });
   function renderLbNavigation() {
     const item = lbItems[lbIdx], multi = lbItems.length > 1;
-    lbEditBtn.hidden = !item.edit;
+    const previewOnly = Boolean(item?.previewOnly);
+    lbEditBtn.hidden = previewOnly || !item?.edit;
+    if (lbOpenLink) lbOpenLink.hidden = previewOnly;
+    if (lbDlLink) lbDlLink.hidden = previewOnly;
+    lbImg.draggable = !previewOnly;
+    if (previewOnly) lbImg.dataset.lkPreviewOnly = "1";
+    else delete lbImg.dataset.lkPreviewOnly;
     lbPrevBtn.hidden = !multi;
     lbNextBtn.hidden = !multi;
     lbPrevBtn.setAttribute("aria-disabled", String(!lbHasSlide(lbIdx - 1)));
@@ -364,6 +371,8 @@ duomuApp.register(function* (shared) {
       releaseLbTempUrl();
       lbImg.onload = lbImg.onerror = null;
       lbImg.removeAttribute("src");
+      delete lbImg.dataset.lkPreviewOnly;
+      lbImg.draggable = true;
       lbImg.hidden = true;
       lbStatus.hidden = true;
       lbZoom.reset();
@@ -382,12 +391,15 @@ duomuApp.register(function* (shared) {
       Object.assign(item, shown);
       showLbSlide(lbItems.indexOf(item));
     });
+    lbImg?.addEventListener("contextmenu", (ev) => {
+      if (lbItems[lbIdx]?.previewOnly) ev.preventDefault();
+    });
     lbOpenLink?.addEventListener("click", (ev) => {
-      if (lbOpenLink.getAttribute("aria-disabled") === "true") { ev.preventDefault(); return; }
+      if (lbOpenLink.getAttribute("aria-disabled") === "true" || lbItems[lbIdx]?.previewOnly) { ev.preventDefault(); return; }
       if (lbTempUrl && lbOpenLink.href === lbTempUrl) lbTabProtected.add(lbTempUrl);
     });
     lbDlLink?.addEventListener("click", (ev) => {
-      if (lbDlLink.getAttribute("aria-disabled") === "true") ev.preventDefault();
+      if (lbDlLink.getAttribute("aria-disabled") === "true" || lbItems[lbIdx]?.previewOnly) ev.preventDefault();
     });
     lbPrevBtn?.addEventListener("click", () => showLbSlide(lbIdx - 1));
     lbNextBtn?.addEventListener("click", () => showLbSlide(lbIdx + 1));

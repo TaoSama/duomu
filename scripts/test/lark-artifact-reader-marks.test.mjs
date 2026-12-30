@@ -80,8 +80,9 @@ test("sheet look merges multi-range cell styles beyond row 200 for mentions, lin
 });
 
 test("a document's owner row is drawn empty under the title only for a real document id", () => {
-  const doc = (id) => view.docHTML({ key: "d", format: "xml", kind: "docx", response: {
-    kind: "docx", format: "xml", url: "https://team.feishu.cn/docx/D1", content: '<title id="t">T</title><p id="p">x</p>', document_id: id } });
+  const doc = (id, revision_id) => view.docHTML({ key: "d", format: "xml", kind: "docx", response: {
+    kind: "docx", format: "xml", url: "https://team.feishu.cn/docx/D1", content: '<title id="t">T</title><p id="p">x</p>', document_id: id, revision_id } });
   assert.match(doc("Doc_1-a"), /<h1 class="lk-doc-title">T<\/h1><div class="lk-doc-meta" data-lk-doc-meta="Doc_1-a"><\/div>/);
+  assert.match(doc("Doc_1-a", 42), /<h1 class="lk-doc-title">T<\/h1><div class="lk-doc-meta" data-lk-doc-meta="Doc_1-a" data-lk-doc-rev="42"><\/div>/);
   for (const bad of [undefined, "", 'x"><img', "a/b"]) assert.doesNotMatch(doc(bad), /lk-doc-meta/, String(bad));
 });

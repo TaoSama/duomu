@@ -103,6 +103,7 @@ BROWSER_TESTS = (
     "scripts/test/ui-audit-batch2-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/mobile-sheet-swipe-close-browser.test.mjs",
+    "scripts/test/mobile-sheet-edits-browser.test.mjs",
     "scripts/test/mobile-sheet-unsaved-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-pages-phone-browser.test.mjs",
@@ -162,6 +163,7 @@ BROWSER_TESTS = (
     "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
     "scripts/test/foldable-layout.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
+    "scripts/test/today-fold-toggle-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/activity-logs-browser.test.mjs",
     "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs",
@@ -194,6 +196,7 @@ BROWSER_TESTS = (
     "scripts/test/paste-cards.test.mjs",
     "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/landscape-topic-pending-browser.test.mjs",
+    "scripts/test/page-scripts-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {

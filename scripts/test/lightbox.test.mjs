@@ -24,6 +24,7 @@ function el(props = {}) {
     hidden: false,
     disabled: false,
     style: {},
+    dataset: {},
     textContent: "",
     open: false,
     offsetLeft: 0,
