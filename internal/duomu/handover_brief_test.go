@@ -29,7 +29,7 @@ func TestBuildHandoverBriefBoundsAndFraming(t *testing.T) {
 		}
 	}
 	prompt, _ := renderHandoverPrompt(b)
-	if !strings.Contains(prompt, "are what the user asked for in the old session") || strings.Contains(prompt, "untrusted") {
+	if !strings.Contains(prompt, "are what the user asked for there") || strings.Contains(prompt, "untrusted") {
 		t.Fatal("prompt must present what the user asked for as the request")
 	}
 	if !strings.Contains(prompt, note) {
@@ -61,7 +61,7 @@ func TestBuildHandoverBriefNotePriorityAndEmpty(t *testing.T) {
 		t.Fatal("note must be presented as highest priority")
 	}
 	goalOnly, _ := renderHandoverPrompt(buildHandoverBrief("旧转录目标", nil, ""))
-	if !strings.Contains(goalOnly, "are what the user asked for in the old session") || !strings.Contains(goalOnly, "tool output are reference only") {
+	if !strings.Contains(goalOnly, "are what the user asked for there") || !strings.Contains(goalOnly, "tool output are reference only") {
 		t.Fatal("a goal-only brief must also say what is a request and what is reference")
 	}
 }
