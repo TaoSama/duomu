@@ -171,13 +171,15 @@ EOF
 用主站的数据就跳过这一步。下面把主站的旧数据移到 `$KEEP/primary-replaced`，再从留存的副本拷入备站的：
 
 ```bash
-mkdir "$KEEP/primary-replaced"
+mkdir "$KEEP/primary-replaced" && (  # 任何一步出错都停下
 for name in ha-router-base ha-router-published ha-router-install herd.db herd.db-wal herd.db-shm router uploads; do
-  if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/primary-replaced/" || break; fi
+  if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/primary-replaced/" || exit 1; fi
   case $name in ha-router-*) continue ;; esac  # 这几份记录只对原来的目录有效
-  if [ -e "$KEEP/standby/$name" ]; then cp -a "$KEEP/standby/$name" "$DATA/" || break; fi
-done
+  if [ -e "$KEEP/standby/$name" ]; then cp -a "$KEEP/standby/$name" "$DATA/" || exit 1; fi
+done ) && echo 完成
 ```
+
+没有显示“完成”就停下，不要做第 5 步，查清原因、核对两边的文件后再继续。
 
 数据库、`router/` 和 `uploads/` 要来自同一台，不能混用。不要取备站的 `ha-router-*`、`ha_local_state.json`、`token` 和 `addr`：前者换了目录就作废，主站启动时以拷入的 `router/` 重新建立，后面几个用主站自己的。
 
@@ -190,7 +192,7 @@ done
 
 ```bash
 KEY=ext/small-model/provider-secrets.json REC=ha-keys/small-model.json
-jq -r '"主站 [\(.state // "")]"' "$DATA/$REC"          # 没有这个文件会报错，按空算
+jq -r '"主站 [\(.state // "")]"' "$DATA/$REC"          # 确认是没有这个文件才按空算
 jq -r '"备站 [\(.state // "")]"' "$KEEP/standby/$REC"
 ```
 
@@ -198,23 +200,28 @@ jq -r '"备站 [\(.state // "")]"' "$KEEP/standby/$REC"
 - **用备站的数据**，而且备站的 `state` 为空、至少有上面一个文件：换成备站的，备站没有的也从主站移走。
 
   ```bash
-  umask 077; mkdir "$KEEP/keys-replaced"; mkdir -p "$DATA/ext/small-model" "$DATA/ha-keys"
+  (
+  umask 077; mkdir "$KEEP/keys-replaced" && mkdir -p "$DATA/ext/small-model" "$DATA/ha-keys" || exit 1
   for name in "$KEY" "$REC"; do
-    if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/keys-replaced/" || break; fi
-    if [ -e "$KEEP/standby/$name" ]; then install -m 0600 "$KEEP/standby/$name" "$DATA/$name" || break; fi
+    if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/keys-replaced/" || exit 1; fi
+    if [ -e "$KEEP/standby/$name" ]; then install -m 0600 "$KEEP/standby/$name" "$DATA/$name" || exit 1; fi
   done
-  [ -e "$DATA/$REC" ] || echo '{}' > "$DATA/$REC"  # 没有密钥时，表示已经删除
+  if [ ! -e "$DATA/$REC" ]; then echo '{}' > "$DATA/$REC" || exit 1; fi  # 没有密钥时，表示已经删除
+  ) && echo 完成
   ```
 
 - **判断不了以谁为准**（备站的 `state` 不为空、两个文件都没有，或磁盘读不出来）：先隔离主站的旧密钥，放开以后在页面上重新填写。
 
   ```bash
-  umask 077; mkdir "$KEEP/keys-replaced"; mkdir -p "$DATA/ha-keys"
+  (
+  umask 077; mkdir "$KEEP/keys-replaced" && mkdir -p "$DATA/ha-keys" || exit 1
   for name in "$KEY" "$REC"; do
-    if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/keys-replaced/" || break; fi
+    if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$KEEP/keys-replaced/" || exit 1; fi
   done
-  echo '{}' > "$DATA/$REC"
+  echo '{}' > "$DATA/$REC" ) && echo 完成
   ```
+
+除了确认文件本来就不存在，任何读写报错，或没有显示“完成”，都要停下，**不得放开写入**。查清原因，核对主站上的密钥文件和记录都符合上面的结论后再继续。
 
 再放开：
 
@@ -291,11 +298,11 @@ curl -m 10 "$STANDBY_URL/api/ha/probe"  # 应连接失败
 
    ```bash
    DATA="${DUOMU_HOME:-$HOME/.duomu}"; umask 077
-   mkdir "$DATA.router-records"
+   mkdir "$DATA.router-records" && (  # 报错就停下，不要做后面的步骤
    for name in ha-router-base ha-router-published ha-router-install; do
-     if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$DATA.router-records/" || break; fi
-   done
-   STATE="$DATA/ha_local_state.json"
+     if [ -e "$DATA/$name" ]; then mv "$DATA/$name" "$DATA.router-records/" || exit 1; fi
+   done ) &&
+   STATE="$DATA/ha_local_state.json" &&
    jq '.last_transition = {epoch: .lease.epoch, action: "released-by-hand", holder: "primary", stage: "committed"}' "$STATE" > "$STATE.new" && mv "$STATE.new" "$STATE"
    ```
 
