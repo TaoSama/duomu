@@ -349,6 +349,24 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(self.fleet.versions["b"], NEW)
 
+    def test_the_primary_does_not_pass_a_standby_nobody_named(self):
+        def deploy():
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                return deploy_fleet.main([NEW, "--hub", self.urls["primary"], "--token-file", str(self.token),
+                                          "--public-url", self.urls["public"]]), output.getvalue()
+        self.fleet.warm[0].update(name="s1", version=OLD)
+        code, output = deploy()
+        self.assertEqual(code, 30, output)
+        self.assertIn("the standby s1 runs " + OLD, output)
+        self.assertEqual(self.fleet.events, [])
+
+        self.fleet.warm[0].update(version=NEW)
+        self.assertEqual(deploy()[0], 0)
+        self.fleet.__init__()
+        self.fleet.active_warm = ""  # none in use
+        self.assertEqual(deploy()[0], 0)
+
     def test_preflight_refuses_an_unfit_fleet(self):
         for name, prepare in (
             ("offline", lambda fleet: fleet.offline.add("b")),

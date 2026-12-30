@@ -50,6 +50,8 @@ type OutboxItem struct {
 	WatchOriginAt      time.Time             `json:"watch_origin_at,omitzero"`
 	WatchDeliveryGroup string                `json:"watch_delivery_group,omitempty"`
 	WatchLarkRequest   *larkRequest          `json:"watch_lark_request,omitempty"`
+	// ReminderEntry is the chat message whose draft this sends (draft_send.go).
+	ReminderEntry     string                `json:"reminder_entry,omitempty"`
 	WatchBotDedicated bool                  `json:"watch_bot_dedicated,omitempty"`
 	// Feedback stripped from a lark-bot reply, kept with the send so it is
 	// forwarded to chat:main only after the group reply is actually delivered.

@@ -162,6 +162,7 @@ function createHarness({
     send: (confirmDraft = true) => {
       const button = { hasAttribute: () => false, innerHTML: "发送", disabled: false, closest: () => null };
       ctx.inboxDraftSeq = 0;
+      ctx.reminderClaim = async (id) => ({ reminder_entry_id: id, draft_text_rev: 0 });
       ctx.markInboxReminderUsed = (id) => stored.set("usedInboxReminders", [...(stored.get("usedInboxReminders") || []), id]);
       return vm.runInNewContext("(async () => {\n" + sendCode + "\n})()", Object.assign(ctx, { testButton: button, testConfirmDraft: confirmDraft }));
     },

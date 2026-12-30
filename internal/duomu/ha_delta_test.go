@@ -622,7 +622,7 @@ func TestHADeltaAfterSwitching(t *testing.T) {
 	r.pull(t, "whole") // a new epoch
 	r.pull(t, "changes")
 
-	if err := r.primary.ha.DeleteWarmStandby(r.primary.ha.cfg.ActiveWarmID); err != nil {
+	if err := r.primary.ha.DeleteWarmStandby(r.primary.ha.cfg.ActiveWarmID, false); err != nil {
 		t.Fatal(err)
 	}
 	r.primary.ha.tidyDeltaBases()

@@ -170,10 +170,10 @@ func TestHAFailoverDrillRollbackArbiterFailureClearsSwitchingAndPreservesAerr(t 
 	}
 }
 
-// SE29-05 (R1 P1): Concurrent interleaving — when failover A rolls back to "idle"
-// and unlocks m.mu, and failover B starts "switching" before A returns, A's defer
-// MUST check failoverOpSeq so it never overwrites B's "switching" to "uncertain"
-// (which would allow a third concurrent failover C to re-enter).
+// SE29-05 (R1 P1): Concurrent interleaving — failover A rolls back to "idle" and
+// unlocks m.mu. Until A returns failover B MUST be refused, so that nothing A
+// still does overwrites B's "switching" to "uncertain" (which would allow a
+// third concurrent failover C to re-enter).
 func TestHAFailoverConcurrentRollbackDoesNotClobberNextSwitching(t *testing.T) {
 	const peerTok = "se29-05-concurrent-opseq"
 	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok})
@@ -219,43 +219,34 @@ func TestHAFailoverConcurrentRollbackDoesNotClobberNextSwitching(t *testing.T) {
 	}
 
 	bDone := make(chan error, 1)
-	bStarted := make(chan struct{})
 
 	// Wrap haRuntimeFactory synchronously invoked by A's startActiveRuntime() right
-	// AFTER A sets m.failover.State = "idle" & unlocks m.mu, and BEFORE A's defer runs.
+	// AFTER A sets m.failover.State = "idle" & unlocks m.mu, and BEFORE A returns.
 	origFactory := primary.srv.haRuntimeFactory
 	var interleaveOnce atomic.Bool
 	primary.srv.haRuntimeMu.Lock()
 	primary.srv.haRuntimeFactory = func() (context.CancelFunc, <-chan struct{}) {
 		cancel, done := origFactory()
 		if interleaveOnce.CompareAndSwap(false, true) {
-			go func() {
-				close(bStarted)
-				_, bErr := primary.ha.TriggerFailover(context.Background(), "drill")
-				bDone <- bErr
-			}()
-			<-bStarted
-			// Wait until B has acquired m.mu and transitioned m.failover.State to "switching"
-			// (B will then block in stopActiveRuntime on haRuntimeMu until we return).
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				if primary.ha.Status().Failover.State == "switching" {
-					break
-				}
-				time.Sleep(2 * time.Millisecond)
+			if _, bErr := primary.ha.TriggerFailover(context.Background(), "drill"); !errors.Is(bErr, errHASwitchBusy) {
+				t.Errorf("failover B before A returned = %v, want errHASwitchBusy", bErr)
 			}
 		}
 		return cancel, done
 	}
 	primary.srv.haRuntimeMu.Unlock()
 
-	// Run failover A: fails Step 2 push, rolls back to primary, starts B during
-	// startActiveRuntime(), then returns and runs A's defer while B is "switching".
+	// Run failover A: fails Step 2 push, rolls back to primary, tries B during
+	// startActiveRuntime(), then returns.
 	_, aErr := primary.ha.TriggerFailover(context.Background(), "drill")
 	if aErr == nil {
 		t.Fatal("expected failover A to fail at Step 2 snapshot push")
 	}
 
+	go func() {
+		_, bErr := primary.ha.TriggerFailover(context.Background(), "drill")
+		bDone <- bErr
+	}()
 	// Wait for B to reach its Step 2 push gate (confirming B is actively mid-switch).
 	select {
 	case <-bPushReached:

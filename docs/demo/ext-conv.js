@@ -232,7 +232,7 @@
           <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
             ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
             ${mentionPills("reply", inputText)}
-            <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
+            <textarea class="conv-input" rows="1" data-conv-input data-reminder="${esc(opts.inputReminder || "")}" placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
             ${composerBar(attachBtn + emojiBtn + mentionBtn("reply"), topicCancel + sendReply + sendPersonal, sendLabel)}
             <input type="file" multiple hidden></div>`;
       } else if (mode === "ai") {
@@ -256,7 +256,7 @@
               <div class="cbox conv-cbox" data-send-media="${sendMedia === "none" ? "draft" : esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
                 ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
                 ${mentionPills("aiDraft", draft.text)}
-                <textarea class="conv-draft-text" rows="3" data-conv-draft-text aria-label="${esc(tx("inbox.editAiDraftAria", null, "编辑 AI 起草的回复"))}" ${draft.loading ? "disabled" : ""}>${esc(draft.text)}</textarea>
+                <textarea class="conv-draft-text" rows="3" data-conv-draft-text data-reminder="${esc(draft.reminderId || "")}" aria-label="${esc(tx("inbox.editAiDraftAria", null, "编辑 AI 起草的回复"))}" ${draft.loading ? "disabled" : ""}>${esc(draft.text)}</textarea>
                 ${workbench ? composerBar(attachBtn + emojiBtn + mentionBtn("aiDraft", !!draft.loading) + footer, discard + confirm, sendLabel, " conv-draft-foot") : `<div class="cbar conv-cbar conv-draft-foot">${attachBtn}${emojiBtn}${mentionBtn("aiDraft", !!draft.loading)}${footer}<span class="spacer"></span><div class="conv-draft-acts">${shortcutHint(sendLabel)}${discard}${confirm}</div></div>`}
                 <input type="file" multiple hidden></div></div>`;
         } else {

@@ -507,6 +507,10 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "选择批量消息时必须用 --re 指定该批次事件"})
 			return
 		}
+		if reminder.Draft != "" {
+			reminder.DirectSend = true
+			reminder.Run, reminder.By = s.draftRun(r, ref)
+		}
 	}
 	cwd := ""
 	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {
