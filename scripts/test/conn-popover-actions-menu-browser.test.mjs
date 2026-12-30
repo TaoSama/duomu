@@ -39,8 +39,8 @@ async function open(t, view, { ha = "", lang = "zh", theme = "light", fastPoll =
   // Start from another page, so a Back too many shows.
   await page.goto(`${DEMO_URL}${ha ? `?ha=${ha}` : ""}#/changelog`, { waitUntil: "networkidle" });
   await page.waitForFunction(() => !document.querySelector("#app").hidden);
-  await page.evaluate(() => { location.hash = "#/collie"; });
-  await page.waitForFunction(() => location.hash === "#/collie");
+  await page.evaluate(() => { location.hash = "#/duomu"; });
+  await page.waitForFunction(() => location.hash === "#/duomu");
   await page.waitForTimeout(100);
   await page.evaluate(() => document.querySelector("#nav-devices").click());
   await page.locator("#ha-pop-sec-standby").waitFor({ state: "visible" });
@@ -133,7 +133,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await page.waitForTimeout(400);
     await page.evaluate(() => history.back());
     await page.locator("#ha-pop").waitFor({ state: "hidden" });
-    assert.equal(await page.evaluate(() => location.hash), "#/collie");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu");
     await page.waitForTimeout(400);
     for (let i = 0; i < 2; i++) { await page.evaluate(() => history.forward()); await page.waitForTimeout(200); }
     assert.equal(await page.evaluate(() => document.querySelector("#ha-pop-menu").hidden), true, "Forward does not bring back a menu without its popover");

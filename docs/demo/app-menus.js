@@ -38,6 +38,7 @@ duomuApp.register(function* (shared) {
   });
   for (const el of (0, shared.$$)("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
   const footMenu = (0, shared.$)("#foot-menu");
+  const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
     const menu = [haPopMenu, footMenu].find((m) => m && !m.hidden);
     if (!menu) return;
