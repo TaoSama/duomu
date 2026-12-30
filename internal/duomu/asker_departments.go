@@ -85,10 +85,7 @@ func (l askerDepartmentList) without(other askerDepartmentList) []string {
 func loadAskerDepartments(ctx context.Context, db *sql.DB, key string) (askerDepartmentList, error) {
 	var raw string
 	err := db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return askerDepartmentList{}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return askerDepartmentList{}, err
 	}
 	return decodeAskerDepartments(raw)

@@ -76,9 +76,13 @@ func TestKBGroupNeedsTheGroupsOwnName(t *testing.T) {
 	r.sp.s.ext.store.mu.Unlock()
 	r.chat("blank", "group", " \u3000")
 	r.conv("blank", "group", " \u3000", true)
+	r.chat("unseen", "group", "\u200b\u2060")
+	r.conv("unseen", "group", "\u200b\u2060", true)
+	r.chat("spaced", "group", "周会【保 \u200b密】")
+	r.conv("spaced", "group", "周会【保 \u200b密】", true)
 	r.chat("renamed", "group", "普通群")
 	r.conv("renamed", "group", "普通群（保密）", true)
-	for _, chat := range []string{"open", "sender", "number", "gone", "blank", "renamed"} {
+	for _, chat := range []string{"open", "sender", "number", "gone", "blank", "unseen", "spaced", "renamed"} {
 		r.project("p-"+chat, "压测"+chat, [2]string{kbGroupChatID(chat), "压测结论来自" + chat})
 	}
 	r.mark("")
@@ -531,6 +535,40 @@ func TestKBGroupLinksToDocumentsThatAreNotGiven(t *testing.T) {
 			}
 		})
 	}
+	// The same document is filed once for each host it was linked under.
+	for _, order := range [][]string{{"example", "other"}, {"other", "example"}} {
+		for _, why := range []string{"secret", "trashed"} {
+			t.Run(fmt.Sprintf("filed twice, %s, %v", why, order), func(t *testing.T) {
+				r := newKBGroupRig(t)
+				for _, host := range order {
+					r.doc(host, "压测方案", strings.Replace(kbGroupTestDoc, "example", host, 1), "压测方案摘要", "open")
+				}
+				if why == "trashed" {
+					r.exec(`UPDATE kb_objects SET status='trashed' WHERE object_id='other'`)
+				} else {
+					r.link("other", kbGroupChatID("secret"), "derived_from")
+				}
+				r.project("p", "压测", [2]string{kbGroupChatID("open"), "压测见 " + kbGroupTestDoc})
+				r.mark("")
+				if got := r.results("压测"); len(got) != 0 {
+					t.Errorf("given %v", got)
+				}
+			})
+		}
+	}
+	t.Run("a chain", func(t *testing.T) {
+		r := newKBGroupRig(t)
+		link := func(i int) string { return fmt.Sprintf("https://example.feishu.cn/docx/DocTokenChain%03d", i) }
+		const last = 12
+		for i := range last + 1 {
+			r.doc(fmt.Sprintf("d%02d", i), "压测报告", link(i), "压测见 "+link(i+1), "open")
+		}
+		r.link(fmt.Sprintf("d%02d", last), kbGroupChatID("secret"), "derived_from")
+		r.mark("")
+		if got := r.results("压测"); len(got) != 0 {
+			t.Errorf("given %v", got)
+		}
+	})
 	t.Run("not checked yet", func(t *testing.T) {
 		r := newKBGroupRig(t)
 		r.project("p", "压测", [2]string{kbGroupChatID("open"), "压测见 " + kbGroupTestDoc})

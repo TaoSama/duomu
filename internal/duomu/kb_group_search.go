@@ -91,6 +91,9 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 			hits = append(hits, hit{&units[i], score})
 		}
 	}
+	if len(hits) == 0 {
+		return reply, nil
+	}
 	slices.SortStableFunc(hits, func(a, b hit) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), strings.Compare(b.Day, a.Day), strings.Compare(a.ref, b.ref))
 	})

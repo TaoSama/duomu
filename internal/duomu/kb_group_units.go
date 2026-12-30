@@ -206,7 +206,7 @@ func (l *kbGroupLibrary) conversations(object *kbGroupObject) kbGroupOrigin {
 		case c.kind != chatGroup:
 			one.trouble = kbGroupPrivateChat
 		// Nobody knows whether a group without a name is confidential.
-		case name == "" || kbGroupNamelessRe.MatchString(name):
+		case kbNormName(name) == "" || kbGroupNamelessRe.MatchString(name):
 			one.trouble = kbGroupNameless
 		}
 		o.add(one)

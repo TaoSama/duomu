@@ -253,39 +253,63 @@ var (
 )
 
 // addDocuments has the policy withhold every text with a link to a document
-// that isn't given itself, whatever the reason, also one that isn't shown to
-// the owner any more. That can rule out further documents.
+// that verdict refuses or that isn't shown to the owner any more. That can rule
+// out further documents. A document filed under several hosts has one token, so
+// refusing one of them refuses all.
 func (p *kbGroupPolicy) addDocuments(ctx context.Context, db *sql.DB, units []kbGroupUnit, verdict func(*kbGroupUnit) string) error {
-	documents := map[string]*kbGroupUnit{} // by token; nil if not among the units
+	documents := map[string]*kbGroupUnit{} // by link, those not refused so far
+	for i := range units {
+		if units[i].URL != "" {
+			documents[units[i].URL] = &units[i]
+		}
+	}
+	var refused []string // tokens, since the last look at the documents left
+	refuse := func(link string) {
+		delete(documents, link)
+		if token, ok := strings.CutPrefix(kbGroupDocKey(link), kbGroupDocKeyPrefix); ok {
+			refused = append(refused, token)
+		}
+	}
 	err := kbGroupRows(ctx, db, `SELECT canonical_url FROM kb_items`, func(scan func(...any) error) error {
 		var link string
 		if err := scan(&link); err != nil {
 			return err
 		}
-		if token, ok := strings.CutPrefix(kbGroupDocKey(link), kbGroupDocKeyPrefix); ok {
-			documents[token] = nil
+		if documents[link] == nil {
+			refuse(link)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	for i := range units {
-		if token, ok := strings.CutPrefix(kbGroupDocKey(units[i].URL), kbGroupDocKeyPrefix); ok {
-			documents[token] = &units[i]
+	for link, u := range documents {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if verdict(u) != "" {
+			refuse(link)
 		}
 	}
-	for more := true; more; {
-		more = false
-		for token, u := range documents {
-			if u == nil || verdict(u) != "" {
-				p.tokens = append(p.tokens, token)
-				delete(documents, token)
-				more = true
+	for len(refused) > 0 {
+		tokens := refused
+		p.tokens, refused = append(p.tokens, tokens...), nil
+		for link, u := range documents {
+			if u.linksTo(tokens) {
+				refuse(link)
 			}
 		}
 	}
 	return nil
+}
+
+func (r kbGroupResult) given() string {
+	return strings.Join([]string{r.Title, r.Text, r.URL}, "\n")
+}
+
+func (r kbGroupResult) linksTo(tokens []string) bool {
+	given := r.given()
+	return slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(given, token) })
 }
 
 // withhold tells why the entry stays hidden, or "".
@@ -300,19 +324,18 @@ func (p *kbGroupPolicy) withhold(u *kbGroupUnit) string {
 	}
 	names := slices.Concat(u.names, u.current)
 	for _, name := range names {
-		if kbGroupSecretChatRe.MatchString(name) {
+		key := kbNormName(name) // "保 密" says the same
+		if kbGroupSecretChatRe.MatchString(name) || kbGroupSecretChatRe.MatchString(key) {
 			return kbGroupSecretName
 		}
-		if p.names[kbNormName(name)] {
+		if p.names[key] {
 			return kbGroupListed
 		}
 	}
-	given := strings.Join([]string{u.Title, u.Text, u.URL}, "\n")
-	for _, token := range p.tokens {
-		if strings.Contains(given, token) {
-			return kbGroupListed
-		}
+	if u.linksTo(p.tokens) {
+		return kbGroupListed
 	}
+	given := u.given()
 	text := kbGroupFold(strings.Join(names, "\n") + "\n" + given)
 	for _, re := range p.mentions {
 		if re.MatchString(text) {
