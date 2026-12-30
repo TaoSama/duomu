@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute, tapPickOption } from "./activity-log-browser-harness.mjs";
 
 const require = createRequire(import.meta.url);
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
@@ -32,6 +32,7 @@ async function open(t, route) {
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, [], "no page errors"));
   await page.goto(DEMO + route, { waitUntil: "networkidle" });
+  await appStarted(page);
   const cdp = await context.newCDPSession(page);
   const isOpen = (sel) => page.evaluate((s) => Boolean(document.querySelector(s)?.open), sel);
   const pull = async (sel) => {
@@ -95,7 +96,7 @@ async function openScope({ tap, shown }) {
 
 const pickScope = async ({ page, tap }, index) => {
   await tap("#scope-sheet-select + .pick");
-  await page.locator("#pick-pop [role=option]").nth(index).tap();
+  await tapPickOption(page, index);
   await page.waitForFunction((i) => document.querySelector("#scope-sheet-select")?.selectedIndex === i, index);
 };
 
@@ -181,7 +182,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
     await closes(dlg, "nothing picked");
     await openLarkMenu(ui, "forward");
     await tap("[data-lark-forward-target] + .pick");
-    await page.locator("#pick-pop [role=option]").nth(1).tap();
+    await tapPickOption(page, 1);
     await keeps(dlg, "a picked chat");
     await page.evaluate((s) => { document.querySelector(s).close(); location.hash = "#/wb/_/settings"; }, dlg);
     await tap("[data-wb-newgroup]");
@@ -308,7 +309,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
     await tap("#kb-add-override");
     await tap("#kb-override-mode + .pick");
-    await page.locator("#pick-pop [role=option]").nth(1).tap();
+    await tapPickOption(page, 1);
     await keeps("#kb-override-dialog", "a picked policy");
     const ha = await open(t, "?ha=outage&clean#/devices/connect");
     await ha.tap('[data-ha-act="rec-promote"]');
@@ -374,7 +375,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
       dlg.showModal();
     });
     await tap("#t-sel + .pick");
-    await page.locator("#pick-pop [role=option]").nth(1).tap();
+    await tapPickOption(page, 1);
     await keeps("dialog.prompt-result-sheet", "a picked recipient");
   });
 

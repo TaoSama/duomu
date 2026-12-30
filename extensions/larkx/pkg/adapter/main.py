@@ -30,6 +30,7 @@ RESTORE_RETRY = 60
 QR_RENEWALS = 3
 LOAD_WAIT = 40  # a sign-in started while the packages install waits this long (the host's is 50)
 SENT_KEEP = 7 * 86400
+SENDING_LIMIT = 0.8  # the most a send waits on channel.sending in all: queueing, writing and the answer
 QR_HINTS = {"waiting": "用飞书 App 扫码登录", "scanned": "已扫码，请在手机上确认"}
 
 log = logging.getLogger("larkx")
@@ -101,7 +102,9 @@ class Extension(PendingMessages):
             import agent_actions
 
             return agent_actions.execute(self, params.get("name") or "", params.get("args") or {},
-                                         params.get("request_id") or "")
+                                         params.get("request_id") or "", footer=params.get("footer"),
+                                         footer_prefix=params.get("footer_prefix"),
+                                         recorded_footer=params.get("recorded_footer"))
         if method == "connector.bot_dm.verify":
             return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
                                                             params.get("chat") or "", params.get("code") or "")}
@@ -334,7 +337,8 @@ class Extension(PendingMessages):
                 files = decode_files(files)
             except lark.NotSent as e:
                 raise peer.Error("cannot_send", str(e)) from e
-        done = self._claim_send(ref)
+        with self.mu:
+            done = self.sent.get(ref)
         if done and done.get("id"):
             return {"message_id": done["id"]}
         if done:
@@ -342,18 +346,25 @@ class Extension(PendingMessages):
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
         if footer and text.rstrip().endswith(footer):
             text = text.rstrip()[:-len(footer)].rstrip()
+
+        def before_submit(rendered):
+            # Tell the host first, claim second: a restart while the host is
+            # stuck must leave the ref free, since nothing has gone out yet.
+            self._announce_sending(ref, chat, rendered)
+            self._claim_send(ref)
+
         try:
             link = p.get("link") or ""
             if expected:
                 if images or files or footer or p.get("reply_to") or p.get("reply_mode"):
                     raise lark.NotSent("以本人身份只支持直接发送文字")
+                self._claim_send(ref)
                 mid = backend.post_bot_dm_text(expected, chat, text)
-            elif images or files or link:
-                mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
-                                   images=images, files=files, link=link)
             else:
-                args = (chat, text, footer, p.get("reply_to") or "")
-                mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
+                mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
+                                   images=images, files=files, link=link, before_submit=before_submit)
+        except peer.Error:  # from before_submit: nothing went out
+            raise
         except lark.NotSent as e:
             self._mark(ref, None)
             raise peer.Error("cannot_send", str(e))
@@ -366,6 +377,20 @@ class Extension(PendingMessages):
         except OSError as e:  # it went out: say so even if the record didn't stick
             log.error("recording send %s: %s", ref, e)
         return {"message_id": mid}
+
+    def _announce_sending(self, ref, chat, rendered):
+        """Gives the host the visible text so it can hold the echo; a slow or older host never stops the send."""
+        code = ""
+        if rendered and self.peer.serving:
+            try:
+                self.peer.call("channel.sending", {
+                    "contribution": ID, "ref": ref, "chat_id": chat, "text": rendered}, wait=SENDING_LIMIT)
+            except peer.Error as e:
+                code = e.code
+                log.debug("channel.sending %s: %s", ref, e)
+        if code == "closed" or self.peer.closed.is_set():
+            # The next process may be handed this ref: leave it unclaimed and unsent.
+            raise peer.Error("not_ready", "Duomu 正在重启，这条还没发")
 
     def send_status(self, p):
         """Strictly read-only receipt lookup for a prior send ref.
@@ -425,12 +450,9 @@ class Extension(PendingMessages):
         os.replace(tmp, path)
 
     def _claim_send(self, ref):
-        # The caller publishes the in-flight ref before this durable claim.
+        # The caller holds ref in _sending_refs and has found no earlier record of it.
         with self.write_mu:
             with self.mu:
-                done = self.sent.get(ref)
-                if done is not None:
-                    return done
                 snapshot = dict(self.sent)
                 snapshot[ref] = {"at": time.time()}
             try:
@@ -440,7 +462,6 @@ class Extension(PendingMessages):
                 raise peer.Error("not_ready", "飞书发送记录暂时无法保存") from e
             with self.mu:
                 self.sent[ref] = snapshot[ref]
-        return None
 
     def _mark(self, ref, rec):
         with self.mu:
