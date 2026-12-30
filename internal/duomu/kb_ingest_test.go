@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// startKBEngine turns the engine on without its background pass: tests drive
-// ingest, scheduling and jobs step by step, and a pass that happens to come due
-// on a slow machine would do some of that work in between.
 func startKBEngine(t *testing.T, sp *Super) {
 	t.Helper()
 	sp.kb.mu.Lock()
@@ -20,6 +17,14 @@ func startKBEngine(t *testing.T, sp *Super) {
 		t.Fatal("engine did not reach on state")
 	}
 	t.Cleanup(sp.kb.stop)
+}
+
+// startKBEngineByHand turns the engine on without its background pass, for a
+// test that runs scheduling and jobs itself. The pass comes due every two
+// seconds and would do some of that work in between on a slow computer.
+func startKBEngineByHand(t *testing.T, sp *Super) {
+	t.Helper()
+	startKBEngine(t, sp)
 	sp.kb.cancel()
 	sp.kb.wg.Wait()
 }

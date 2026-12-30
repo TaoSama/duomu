@@ -295,6 +295,9 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 			}
 
 			sp.deliverWithoutCompact(t.Context(), target, []*Trigger{tr})
+			if len(delayed) == 0 {
+				t.Fatal("the message was never sent")
+			}
 			down.Store(false)
 			sp.tick(t.Context())
 			if tr.Status != "queued" || countFakePaneProbe(f, p, tr.ID) != 0 {
@@ -306,6 +309,9 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer late.Close()
+			if err := late.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := late.Write(delayed); err != nil {
 				t.Fatal(err)
 			}

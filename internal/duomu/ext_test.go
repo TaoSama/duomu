@@ -82,16 +82,19 @@ func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
 	srv.ext = h
 	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan struct{})
+	// Separate steps, last one first: a step that gives up must not skip the others.
 	t.Cleanup(func() {
-		stopTestExtensions(t, h)
-		cancel()
-		<-ran
 		flush, stop := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
 		defer stop()
 		if err := h.store.closeRecallWriter(flush); err != nil {
 			t.Error(err)
 		}
 	})
+	t.Cleanup(func() {
+		cancel()
+		<-ran
+	})
+	t.Cleanup(func() { stopTestExtensions(t, h) })
 	go func() {
 		defer close(ran)
 		h.Run(ctx)
@@ -115,14 +118,18 @@ func stopTestExtensions(t *testing.T, h *extHost) {
 	}
 	h.mu.Unlock()
 	for _, r := range started {
-		waitFor(t, "extension "+r.man.ID+" connecting", func() bool {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			return r.peer != nil || r.dialErr != ""
+		t.Cleanup(func() {
+			if _, err := h.configure(r.man.ID, func(x *ExtSetting) { x.Enabled = false }); err != nil {
+				t.Error(err)
+			}
 		})
-		if _, err := h.configure(r.man.ID, func(x *ExtSetting) { x.Enabled = false }); err != nil {
-			t.Error(err)
-		}
+		t.Cleanup(func() {
+			waitFor(t, "extension "+r.man.ID+" connecting", func() bool {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				return r.peer != nil || r.dialErr != ""
+			})
+		})
 	}
 }
 

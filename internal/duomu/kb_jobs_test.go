@@ -58,7 +58,7 @@ func TestKBJobWithoutExecutorStaysPendingAndMakesNoCalls(t *testing.T) {
 
 func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	obj := kbJobObject(t, sp)
 	fake := &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"短摘要","one_line":"一句话","importance":"P2","relevance":40,"tags":["a"]}`)}}
 	sp.kb.executor = fake

@@ -635,10 +635,10 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 func waitRouterFilesAtEnd(t *testing.T, sp *Super) {
 	t.Helper()
 	t.Cleanup(func() {
-		waitRouterLaunch(t, sp)
 		sp.routerFilesWG.Wait()
 		stopRouterDeletionWatch(sp.routerDir())
 	})
+	t.Cleanup(func() { waitRouterLaunch(t, sp) }) // first, and its failure does not skip the rest
 }
 
 func launchRouter(t *testing.T, sp *Super) {
