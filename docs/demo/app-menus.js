@@ -6,12 +6,14 @@ duomuApp.register(function* (shared) {
   };
 
   // ───────────────────────────── menus
+  const haPopMenu = (0, shared.$)("#ha-pop-menu");
   function setMenu(menu, open) {
     if (menu.hidden !== open) return;
     menu.hidden = !open;
     const opener = (0, shared.$)(`[data-menu="${menu.id}"]`);
     opener?.setAttribute("aria-expanded", String(open));
-    if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
+    if (open && menu === haPopMenu) (0, shared.placeHaPopMenu)();
+    if (open) (0, shared.trackOverlay)(menu, () => menu.closest("dialog:not([open])") ? false : setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
   const closeMenus = () => (0, shared.$$)(".menu").forEach((menu) => setMenu(menu, false));
@@ -38,14 +40,15 @@ duomuApp.register(function* (shared) {
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
-    if (footMenu.hidden) return;
+    const menu = [haPopMenu, footMenu].find((m) => m && !m.hidden);
+    if (!menu) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      setMenu(footMenu, false);
-      footMore.focus({ preventScroll: true });
+      setMenu(menu, false);
+      (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
       return;
     }
-    const items = [...footMenu.querySelectorAll('[role="menuitem"]')].filter((el) => el.offsetParent !== null);
+    const items = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')].filter((el) => el.offsetParent !== null);
     if (!items.length) return;
     const current = items.indexOf(document.activeElement);
     let next;
@@ -59,6 +62,37 @@ duomuApp.register(function* (shared) {
   });
   document.addEventListener("click", (e) => {
     if (e.target.closest("#menu-hard-reload")) void (0, shared.hardReload)();
+  });
+  const sideFoot = (0, shared.$)(".side-foot");
+  let focusedChangelog = null;
+  const changelogFocusRO = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+    if (!focusedChangelog || focusedChangelog.offsetParent !== null) return;
+    const el = focusedChangelog;
+    focusedChangelog = null;
+    changelogFocusRO.disconnect();
+    if (el.id === "menu-fold-changelog" && footMenu.hidden) return;
+    const cur = document.activeElement;
+    if (cur && cur !== el && cur !== document.body && cur !== document.documentElement) return;
+    const target = el.id === "menu-fold-changelog"
+      ? [...footMenu.querySelectorAll('[role="menuitem"]')].find((item) => item.offsetParent !== null)
+      : footMore;
+    target?.focus({ preventScroll: true });
+  }) : null;
+  document.addEventListener("focusin", (e) => {
+    const el = e.target;
+    if ((el?.id === "menu-fold-changelog" || el?.id === "nav-changelog") && sideFoot && changelogFocusRO) {
+      focusedChangelog = el;
+      changelogFocusRO.observe(sideFoot);
+    } else if (focusedChangelog) {
+      focusedChangelog = null;
+      changelogFocusRO?.disconnect();
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    if (e.target === focusedChangelog && e.target.offsetParent !== null) {
+      focusedChangelog = null;
+      changelogFocusRO?.disconnect();
+    }
   });
 
   const routerPicker = (0, shared.$)("#router-picker");

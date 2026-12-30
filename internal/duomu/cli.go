@@ -29,6 +29,7 @@ var cliCommands = map[string]func([]string) error{
 	"topic": cliTopic, "outbox-gc": cliOutboxGC, "uploads-gc": cliUploadsGC,
 	"task": cliTask, "timer": cliTimer, "watch": cliWatch, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
 	"kb":       cliKB,
+	"memory":   cliMemory,
 	"worktree": cliWorktree, "command-family": cliCommandFamily,
 }
 

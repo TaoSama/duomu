@@ -931,6 +931,10 @@ class Feishu(FeishuConversations, FeishuSending):
         if parent_raw == "0":
             parent_raw = ""
         in_topic = bool(root and root != mid and self.group_topics)
+        parent = "" if recalled else reply_view.parent_id(
+            msg, {"threadMessageType": msg.get("thread_message_type"), "_thread": topic_mode, "_root": root}, M)
+        if parent:  # from the push itself: the quoted text below may be missing or recalled
+            out["quoted_id"] = parent
         if not recalled:
             quoted = None
             original = None
@@ -959,7 +963,6 @@ class Feishu(FeishuConversations, FeishuSending):
                 )
                 if verdict == "ok":
                     out["quote"] = quoted[1]
-                    parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, M)
                     if parent and original and original.get("chat_id") == chat:
                         quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
                         if quote:

@@ -1660,6 +1660,9 @@ func (sp *Super) workerSearchBlockedLocked(w *Worker) bool {
 	if w == nil || w.Ended {
 		return true
 	}
+	if sp.ownerFeishuRequestLocked(w) != nil {
+		return false
+	}
 	return sp.workerContentSearchExcludedLocked(w)
 }
 

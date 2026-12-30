@@ -85,7 +85,7 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 		}
 		return
 	}
-	w := h.sp.convWorkerLocked(c, topic)
+	w := h.sp.convWorkerForLocked(c, topic, servesOwner(c, t))
 	if w == nil || w.Ended || !workerMatchesAlias(w, t.Alias) {
 		t.Status = "queued"
 		if t.Action == "candidate" {
@@ -98,8 +98,27 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 	}
 }
 
+// servesOwner: in Feishu, the account owner's requests get a session of their
+// own. It holds what those turns read, so nobody else's request may ever run in
+// it. Sessions from before the split stay with everyone else.
+func servesOwner(c InboxConv, t *Trigger) bool {
+	return c.Ext == larkxID && c.Kind != "doc" && t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner
+}
+
 func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
-	w := sp.st.Workers[c.askOf(topic).Worker]
+	return sp.convWorkerForLocked(c, topic, false)
+}
+
+func (sp *Super) convWorkerForLocked(c InboxConv, topic string, owner bool) *Worker {
+	ask := c.askOf(topic)
+	name := ask.Worker
+	if owner {
+		name = ask.OwnerWorker
+	}
+	w := sp.st.Workers[name]
+	if w != nil && w.OwnerSession != owner {
+		w = nil
+	}
 	if w != nil && !w.Ended && !w.BotAgentRetiring {
 		return w
 	}
@@ -108,7 +127,7 @@ func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
 	key := c.convKey(topic)
 	var newest *Worker
 	for _, candidate := range sp.st.Workers {
-		if candidate.Conv != key || candidate.Ended || candidate.BotAgentRetiring {
+		if candidate.Conv != key || candidate.OwnerSession != owner || candidate.Ended || candidate.BotAgentRetiring {
 			continue
 		}
 		if w != nil && !candidate.CreatedAt.After(w.CreatedAt) {
@@ -147,7 +166,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	if _, starting := h.starting.Load(key); starting {
 		return false
 	}
-	w := sp.convWorkerLocked(c, topic)
+	w := sp.convWorkerForLocked(c, topic, servesOwner(c, t))
 	if w != nil && (w.stopping || sp.isPendingStartingRecoveryLocked(w)) {
 		return false // wait for the stop or startup recovery result before choosing a destination
 	}
@@ -227,12 +246,17 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		sameAlias = sameAlias && botRoute.matches(&old)
 	}
 	plan := h.planConvWorkerLaunch(conv, old, t, botRoute, sameAlias)
+	owner := servesOwner(conv, t)
 	spec := SpawnSpec{
-		Thread:    conv.threadOf(topic),
-		Name:      convWorkerName(conv, topic),
-		By:        "collie",
-		Subscribe: true,
-		Conv:      key,
+		Thread:       conv.threadOf(topic),
+		Name:         convWorkerName(conv, topic),
+		By:           "collie",
+		Subscribe:    !owner, // it only answers its own requests
+		Conv:         key,
+		OwnerSession: owner,
+	}
+	if owner {
+		spec.Name += "-me"
 	}
 	attempted := applyConvLaunchSpec(&spec, conv, &plan, old, sameAlias, extMachine)
 	if plan.botRoute.profile.Enabled && !h.s.validBotAgentMachine(spec.Machine) {
@@ -300,7 +324,15 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		}
 		h.sp.changed()
 	}
-	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk(topic, func(a *ConvAsk) { a.Worker = w.Name }) })
+	h.store.update(conv.ID, func(c *InboxConv) {
+		c.setAsk(topic, func(a *ConvAsk) {
+			if owner {
+				a.OwnerWorker = w.Name
+			} else {
+				a.Worker = w.Name
+			}
+		})
+	})
 }
 
 // The first queued request also carries the worker's instructions. Saving

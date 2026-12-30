@@ -36,6 +36,8 @@ func (sp *Super) resumeFrom(name string) (*Worker, error) {
 		return nil, launchError("configuration", fmt.Errorf("no worker named %s", name))
 	case !w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring:
 		return nil, launchError("configuration", fmt.Errorf("%s is still running: `send` it instead", name))
+	case w.OwnerSession:
+		return nil, launchError("configuration", fmt.Errorf("%s answers the owner in its own Feishu conversation; spawn a fresh worker", name))
 	case w.Session == "":
 		return nil, launchError("configuration", fmt.Errorf("%s left no conversation to resume; spawn a fresh worker", name))
 	}
@@ -54,6 +56,7 @@ type SpawnSpec struct {
 	Resume             string
 	LarkRequestTrigger string
 	Conv               string // extension conversation whose first request is already queued
+	OwnerSession       bool
 	FollowedFallback   bool
 	FallbackGen        uint64
 	BotAgentLaunch     string
@@ -367,7 +370,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
-	w.Conv = spec.Conv
+	w.Conv, w.OwnerSession = spec.Conv, spec.OwnerSession
 	w.FollowedFallback = spec.FollowedFallback
 	w.FallbackGen = spec.FallbackGen
 	w.SummaryTitle = spec.SummaryTitle

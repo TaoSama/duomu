@@ -553,7 +553,7 @@ func TestLarkxDedicatedAgentAllowsHub(t *testing.T) {
 		t.Fatalf("larkx hub worker failed: %+v", req)
 	}
 	c, _ = f.h.store.conv(convID(larkxID, "oc_dm"))
-	w := f.sp.st.Workers[c.Worker]
+	w := f.sp.st.Workers[c.OwnerWorker]
 	if w == nil || w.Machine != "" || workerAlias(w) != "cc" {
 		t.Fatalf("larkx hub worker = %+v", w)
 	}
@@ -573,7 +573,7 @@ func TestLarkxDedicatedAgentAllowsHub(t *testing.T) {
 		t.Fatalf("larkx hub resume failed: %+v", resumeReq)
 	}
 	c, _ = f.h.store.conv(convID(larkxID, "oc_dm"))
-	resumed := f.sp.st.Workers[c.Worker]
+	resumed := f.sp.st.Workers[c.OwnerWorker]
 	if resumed == nil || resumed.Machine != "" || resumed.Session != "sess-hub" {
 		t.Fatalf("resumed hub worker = %+v", resumed)
 	}

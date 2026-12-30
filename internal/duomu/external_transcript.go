@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,7 +65,8 @@ func explicitExternalSession(kind string, argv []string) string {
 
 // locateExternal ties a transcript to a process registration, an open log, or
 // an explicit resume argument. AGY also uses its open presence lock, or a
-// new conversation in an unshared workspace when process evidence is absent.
+// new conversation in an unshared workspace when process evidence is absent
+// and no CLI ever locked that conversation.
 func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 	launch := e.launch
 	if launch == nil && e.Kind == "agy" {
@@ -119,7 +122,7 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 			}
 			return id, path
 		}
-		if s, path, ambiguous := matchingWritableTranscript(p.pid, children, match); s != "" || ambiguous {
+		if s, path, ambiguous, _ := matchingWritableTranscript(p.pid, children, match); s != "" || ambiguous {
 			if s != "" {
 				e.Session, e.path, e.format = s, path, "codex"
 			}
@@ -134,7 +137,8 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 		}
 	case "agy":
 		match := s.agyTranscriptMatcher()
-		if session, path, ambiguous := matchingWritableTranscript(p.pid, children, match); session != "" || ambiguous {
+		session, path, ambiguous, complete := matchingWritableTranscript(p.pid, children, match)
+		if session != "" || ambiguous {
 			if session != "" && isFile(path) {
 				e.Session, e.path, e.format = session, path, "agy"
 			}
@@ -150,12 +154,29 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 		}
 		if !e.agySharedWorkspace && e.Cwd != "" && !e.Started.IsZero() {
 			started := e.Started.Truncate(time.Second) // ps reports elapsed time in whole seconds
-			if path := uniqueAgyTranscript(root, e.Cwd, started, agyWorkspaces(root), nil); path != "" {
+			var others map[string]bool
+			if complete { // otherwise the lock may be this process's own
+				others = agyPresenceTranscripts(root)
+			}
+			if path := uniqueAgyTranscript(root, e.Cwd, started, agyWorkspaces(root), others); path != "" {
 				e.agyCandidate = true
 				e.Session, e.path, e.format = agyLogID(path), path, "agy"
 			}
 		}
 	}
+}
+
+// agyPresenceTranscripts lists the conversations with a presence lock. The CLI
+// creates it along with the conversation and leaves it behind on exit, so a
+// process that does not hold one open is not in that conversation.
+func agyPresenceTranscripts(root string) map[string]bool {
+	locks, _ := filepath.Glob(filepath.Join(root, "presence", "*.lock")) // only a malformed pattern fails
+	transcripts := make(map[string]bool, len(locks))
+	for _, lock := range locks {
+		id := strings.TrimSuffix(filepath.Base(lock), ".lock")
+		transcripts[filepath.Join(root, "brain", id, agyTranscriptRelPath)] = true
+	}
+	return transcripts
 }
 
 func (s *Server) agyTranscriptMatcher() func(string) (string, string) {
@@ -240,37 +261,48 @@ func codexLogIdentity(path string) (id string, subagent bool) {
 	return m.Payload.ID, subagent
 }
 
-func matchingWritableTranscript(pid int, children []int, match func(string) (string, string)) (session, path string, ambiguous bool) {
+// matchingWritableTranscript finds the transcript these processes hold open.
+// complete reports whether all their open files could be read, so that finding
+// none means there is none.
+func matchingWritableTranscript(pid int, children []int, match func(string) (string, string)) (session, path string, ambiguous, complete bool) {
+	complete = true
 	for _, p := range append([]int{pid}, children...) {
-		for _, f := range writableSessionFiles(p) {
+		files, read := writableSessionFiles(p)
+		complete = complete && read
+		for _, f := range files {
 			if id, transcript := match(f); id != "" {
 				if path != "" && transcript != path {
-					return "", "", true
+					return "", "", true, complete
 				}
 				session, path = id, transcript
 			}
 		}
 	}
-	return session, path, false
+	return session, path, false, complete
 }
 
-func writableSessionFiles(pid int) []string {
-	var files []string
+func writableSessionFiles(pid int) (files []string, complete bool) {
 	switch runtime.GOOS {
 	case "linux":
 		root := filepath.Join("/proc", strconv.Itoa(pid))
 		dir := filepath.Join(root, "fd")
 		fds, err := os.ReadDir(dir)
 		if err != nil {
-			return nil
+			return nil, false
 		}
+		complete = true
 		for _, fd := range fds {
 			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
-			if err != nil || !isSessionFile(target) {
+			if err != nil {
+				complete = complete && errors.Is(err, fs.ErrNotExist) // closed meanwhile
+				continue
+			}
+			if !isSessionFile(target) {
 				continue
 			}
 			info, err := os.ReadFile(filepath.Join(root, "fdinfo", fd.Name()))
 			if err != nil {
+				complete = complete && errors.Is(err, fs.ErrNotExist)
 				continue
 			}
 			for _, line := range strings.Split(string(info), "\n") {
@@ -286,17 +318,16 @@ func writableSessionFiles(pid int) []string {
 	case "darwin":
 		return lsofWritableSessionFiles(pid)
 	}
-	return files
+	return files, complete
 }
 
-func lsofWritableSessionFiles(pid int) []string {
+func lsofWritableSessionFiles(pid int) (files []string, complete bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-p", strconv.Itoa(pid), "-Ffan").Output()
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var files []string
 	writable := false
 	for _, l := range strings.Split(string(out), "\n") {
 		switch {
@@ -308,7 +339,7 @@ func lsofWritableSessionFiles(pid int) []string {
 			files = append(files, decodeLsofPath(l[1:]))
 		}
 	}
-	return files
+	return files, true
 }
 
 func isSessionFile(path string) bool {

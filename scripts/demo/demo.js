@@ -781,7 +781,7 @@
       larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
-    workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
+    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1 }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1538,6 +1538,10 @@
     return lines.length ? `${text}\n\n[引用上下文]\n${lines.join("\n")}\n[/引用上下文]` : text;
   }
   function duomuSay(text, re, client_id, answer) {
+    if (client_id) {
+      const existing = entries.find((e) => e.role === "user" && e.client_id === client_id);
+      if (existing) return existing.id;
+    }
     const q = re && [...earlierEntries, ...entries].find((e) => e.id === re);
     const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Duomu", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
@@ -1548,14 +1552,15 @@
       mine.receipt = delivered(mine.at, "macbook", "w1:p1");
       routerStatus = "working";
       pushAll();
-      duomuAnswer(text);
+      duomuAnswer(text, mine);
     }, 650);
     return mine.id;
   }
-  async function duomuAnswer(text) {
+  async function duomuAnswer(text, mine) {
+    const replyQuote = mine ? { entry: mine.id, who: "你", text: mine.text } : undefined;
     await wait(1400);
     const name = "task-" + ["deps", "tests", "docs", "perf"][demoN++ % 4];
-    entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`));
+    entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`, replyQuote ? { re: replyQuote } : {}));
     const pane = "w" + (20 + demoN) + ":p1";
     agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name, kind: "codex", status: "working", cwd: "/home/alex/code/shop-api", run: ["gpt-6.1-sol", "medium"] }));
     const workerCreatedAt = new Date().toISOString();
@@ -1573,7 +1578,7 @@
     entries.push(entry("event", `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name, report_source: { title: text || name, agent: "Codex", machine: "devbox", worker: name, created_at: workerCreatedAt, pane_id: pane } }));
     routerStatus = "working"; pushAll();
     await wait(1200);
-    entries.push(entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, { options: ["开 PR", "先不用"] }));
+    entries.push(entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, { options: ["开 PR", "先不用"], ...(replyQuote ? { re: replyQuote } : {}) }));
     routerStatus = "idle"; pushAll();
   }
   async function promptPane(id, text) {
@@ -4186,6 +4191,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           },
         };
       };
+      if (p === "/api/ha/probe") return json({ ok: true, ready: true, role: ha.role });
       if (p === "/api/ha/status") return json(haStatus());
       if (p === "/api/ha/outage-promote" && method === "POST") {
         const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);

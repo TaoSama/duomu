@@ -25,7 +25,7 @@ def artifact_name(tree):
 def covers(earlier, needed):
     """Every check selected by needed was also selected by earlier."""
     return (
-        all(earlier[part] or not needed[part] for part in ("build", "internal_duomu", "frontend"))
+        all(earlier[part] or not needed[part] for part in ("build", "internal_duomu", "frontend", "larkx"))
         and set(needed["go_packages"]) <= set(earlier["go_packages"])
     )
 

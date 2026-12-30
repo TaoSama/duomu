@@ -16,6 +16,10 @@ type Entry struct {
 	// What a reply is about, when Duomu said (duomu reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`
+	// TurnReplyTo records the latest human chat entry delivered in the active
+	// Router turn when Duomu replies in the main thread without an explicit --re.
+	// Kept separate from Re so main-chat quote blocks and reminders stay unchanged.
+	TurnReplyTo string `json:"turn_reply_to,omitempty"`
 	// Answer marks a quoted human reply as settling an --opt card, even when
 	// its text is not one of the preset options (free-text reply or delegate).
 	Answer bool `json:"answer,omitempty"`

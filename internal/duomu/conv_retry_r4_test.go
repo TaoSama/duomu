@@ -115,6 +115,7 @@ func TestR4P2RetryPreservesFailedMarkerWhenDrainingTurnStartsDuringStop(t *testi
 			sp.mu.Lock()
 			wDrain := &Worker{
 				Name:             "larkx-drain-t2",
+				OwnerSession:     true,
 				Kind:             "claude",
 				Thread:           conv.threadOf(""),
 				Conv:             conv.ID,
@@ -151,6 +152,7 @@ func TestR4P2RetryPreservesFailedMarkerWhenDrainingTurnStartsDuringStop(t *testi
 	}
 	oldErr := &Worker{
 		Name:              "larkx-old-err",
+		OwnerSession:      true,
 		Kind:              "claude",
 		Thread:            conv.threadOf(""),
 		Conv:              conv.ID,
@@ -164,6 +166,7 @@ func TestR4P2RetryPreservesFailedMarkerWhenDrainingTurnStartsDuringStop(t *testi
 	}
 	histErr := &Worker{
 		Name:              "larkx-hist-err",
+		OwnerSession:      true,
 		Kind:              "claude",
 		Thread:            conv.threadOf(""),
 		Conv:              conv.ID,
@@ -176,7 +179,7 @@ func TestR4P2RetryPreservesFailedMarkerWhenDrainingTurnStartsDuringStop(t *testi
 	}
 	sp.st.Workers[oldErr.Name] = oldErr
 	sp.st.Workers[histErr.Name] = histErr
-	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.Worker = oldErr.Name }) })
+	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.OwnerWorker = oldErr.Name }) })
 	sp.mu.Unlock()
 	armed.Store(true)
 

@@ -66,8 +66,9 @@ const serveUsageHeader = "usage: duomu [serve] [flags]          run the hub\n" +
 	"       duomu pair [--computer]              new pairing code\n" +
 	"       duomu version|license                print version or MIT license\n" +
 	"       duomu search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
+	"       duomu memory [FILE]                  read the human's standing instructions (instructions.md) and notes, or list the files\n" +
 	"       duomu ext list | duomu ext do <extension> <action> [--arg k=v]…  list/run enabled extension actions\n" +
-	"       duomu reply|say|spawn|send|report|subscribe|stop|answer|show|context|list|search|task|timer|watch|thread|hook|ext|wb|kb|worktree|command-family|ledger|help …\n" +
+	"       duomu reply|say|spawn|send|report|subscribe|stop|answer|show|context|list|search|memory|task|timer|watch|thread|hook|ext|wb|kb|worktree|command-family|ledger|help …\n" +
 	"       duomu topic ls|mv|set …                 list, merge, or reclassify topics (use duomu topic --help)\n" +
 	"       duomu command-family ls|rm <lark-cli:<family>>  list/revoke granted lark-cli command families\n" +
 	"       duomu outbox-gc --instance ID --legacy-writers-stopped  reclaim an ended worker's empty outbox offline\n" +
