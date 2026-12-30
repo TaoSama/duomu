@@ -124,6 +124,9 @@ func serve() {
 	if *publicURL != "" {
 		srv.publicURLs = strings.Split(*publicURL, ",")
 	}
+	if *standby {
+		removeStandbyLeftovers(dir)
+	}
 	sup, err := newSuper(srv, dir)
 	if err != nil {
 		log.Fatalf("open %s: %v", dir, err)
