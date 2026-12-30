@@ -669,15 +669,20 @@ class DeployFleetTests(unittest.TestCase):
     def test_nodes_left_behind_keep_running_and_can_follow_later(self):
         self.fleet.kb["machine"] = "a"
         self.fleet.versions["b"] = "v2026.1211.9"
+        get = self.fleet.get
+
+        def synced(side, path):
+            state = get(side, path)
+            self.fleet.syncs += path == "/api/ha/status"  # the next look at the standby finds a new sync
+            return state
+        self.fleet.get = synced
         with mock.patch.object(deploy_fleet, "KB_STEADY_SECONDS", 0.05), mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01):
-            self.later("syncs", 1)
             code, output = self.deploy("--backup-done", "--leave", "a", "--leave", "b")
             self.assertEqual(code, 0, output)
             self.assertEqual({target for _, target in self.fleet.events}, {"r", "standby", "local"})
             self.assertEqual(self.switched(), ["r", "standby", "local"])
             self.assertEqual(output.count(f"a ({OLD}), b (v2026.1211.9)"), 2, output)
             self.fleet.events.clear()
-            self.later("syncs", 2)
             code, output = self.deploy("--backup-done")
         self.assertEqual(code, 0, output)
         self.assertCountEqual(self.switched(), ["a", "b"])
