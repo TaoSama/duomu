@@ -22,7 +22,7 @@ func TestHASuperReloadOutboxAndShutdown(t *testing.T) {
 	}
 	active := s.sup
 	defer active.releaseHubLiveLock()
-	waitSearchBackfillEnd(active)
+	waitSearchBackfillEnd(t, active)
 	if active == old || old.hubLiveLock != nil || !active.hubLiveLockReady.Load() {
 		t.Fatal("live lock did not transfer to the reloaded Super")
 	}

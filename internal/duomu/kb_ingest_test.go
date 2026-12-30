@@ -19,6 +19,16 @@ func startKBEngine(t *testing.T, sp *Super) {
 	t.Cleanup(sp.kb.stop)
 }
 
+// startKBEngineByHand turns the engine on without its background pass, for a
+// test that runs scheduling and jobs itself. The pass comes due every two
+// seconds and would do some of that work in between on a slow computer.
+func startKBEngineByHand(t *testing.T, sp *Super) {
+	t.Helper()
+	startKBEngine(t, sp)
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
+}
+
 func TestKBIngestStoresPrivateChatAndReplayIsIdempotent(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)

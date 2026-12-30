@@ -559,7 +559,7 @@ func TestLarkCredentialsBlockBeforeOutbox(t *testing.T) {
 func TestLarkInboxReplyChecksBeforeKeepingFiles(t *testing.T) {
 	sp, h, dir := newExtTestHub(t)
 	m := fakeManifest(larkxID, "receive")
-	h.cat[larkxID] = m
+	putTestManifest(h, m)
 	sp.s.token, sp.s.publicURLs = "test-token", []string{"https://hub.example"}
 	t.Cleanup(func() {
 		if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = false }); err != nil {

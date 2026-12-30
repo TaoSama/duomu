@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -861,102 +862,95 @@ func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *
 		extReadStatePostMarkBatchWait = origPostWait
 	})
 
-	sp, h, _ := newExtTestHub(t)
-	var (
-		mu          sync.Mutex
-		stateChunks [][]string
-		doneCh      = make(chan struct{})
-	)
-	run := attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-		if method != extproto.MReadState {
-			return nil, nil
-		}
-		var req extproto.ReadChats
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-		mu.Lock()
-		stateChunks = append(stateChunks, append([]string(nil), req.Chats...))
-		n := len(stateChunks)
-		mu.Unlock()
-
-		if n == 1 {
-			// Batch 1 exhausts its own per-batch timeout.
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		// Batches 2 & 3 take 25ms each (total > 90ms >> 40ms single-batch timeout),
-		// each completing within its own independent 40ms budget.
-		select {
-		case <-time.After(25 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		out := make(map[string]extproto.ChatRead, len(req.Chats))
+	// Fake time: each batch takes exactly as long as it says.
+	synctest.Test(t, func(t *testing.T) {
+		_, h, _ := newExtTestHub(t)
+		manifest := fakeManifest(larkxID, "receive")
+		now := time.Now()
+		const total = 401 // 3 MReadState chunks: 200 + 200 + 1
+		chats := make([]string, 0, total)
+		seed := make(map[string]extproto.ChatRead, total)
 		tail := int64(16)
-		for _, ch := range req.Chats {
-			out[ch] = extproto.ChatRead{
-				Unread: 0,
+		for i := 0; i < total; i++ {
+			ch := fmt.Sprintf("pm%03d", i)
+			if _, _, err := h.fileIncoming(manifest, incomingMsg{
+				Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			chats = append(chats, ch)
+			seed[ch] = extproto.ChatRead{
+				Unread: 1,
 				Boundary: &extproto.InboxReadBoundary{
-					Account: "feishu:u1", Stream: "m", Position: 16, LastPosition: &tail,
-					Badge: 16, LastBadge: 16, SampleSource: "proc1", SampledMS: 5000,
+					Account: "feishu:u1", Stream: "m", Position: 15, LastPosition: &tail,
+					Badge: 15, LastBadge: 16, SampleSource: "proc1", SampledMS: 1000,
 				},
 			}
 		}
-		if n == 3 {
-			close(doneCh)
-		}
-		return extproto.ReadStates{Chats: out}, nil
-	})
+		h.store.appRead(larkxID, seed)
 
-	manifest := h.manifest(larkxID)
-	now := time.Now()
-	const total = 401 // 3 MReadState chunks: 200 + 200 + 1
-	chats := make([]string, 0, total)
-	seed := make(map[string]extproto.ChatRead, total)
-	tail := int64(16)
-	for i := 0; i < total; i++ {
-		ch := fmt.Sprintf("pm%03d", i)
-		if _, _, err := h.fileIncoming(manifest, incomingMsg{
-			Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		chats = append(chats, ch)
-		seed[ch] = extproto.ChatRead{
-			Unread: 1,
-			Boundary: &extproto.InboxReadBoundary{
-				Account: "feishu:u1", Stream: "m", Position: 15, LastPosition: &tail,
-				Badge: 15, LastBadge: 16, SampleSource: "proc1", SampledMS: 1000,
-			},
-		}
-	}
-	h.store.appRead(larkxID, seed)
+		var (
+			mu          sync.Mutex
+			stateChunks [][]string
+		)
+		run := attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			if method != extproto.MReadState {
+				return nil, nil
+			}
+			var req extproto.ReadChats
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			stateChunks = append(stateChunks, append([]string(nil), req.Chats...))
+			n := len(stateChunks)
+			mu.Unlock()
 
-	run.syncReadChats(t.Context(), chats)
+			if n == 1 {
+				// Batch 1 exhausts its own per-batch timeout.
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			// Batches 2 & 3 take 25ms each (total > 90ms >> 40ms single-batch timeout),
+			// each completing within its own independent 40ms budget.
+			select {
+			case <-time.After(25 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			out := make(map[string]extproto.ChatRead, len(req.Chats))
+			tail := int64(16)
+			for _, ch := range req.Chats {
+				out[ch] = extproto.ChatRead{
+					Unread: 0,
+					Boundary: &extproto.InboxReadBoundary{
+						Account: "feishu:u1", Stream: "m", Position: 16, LastPosition: &tail,
+						Badge: 16, LastBadge: 16, SampleSource: "proc1", SampledMS: 5000,
+					},
+				}
+			}
+			return extproto.ReadStates{Chats: out}, nil
+		})
 
-	select {
-	case <-doneCh:
-	case <-time.After(2 * time.Second):
+		started := time.Now()
+		run.syncReadChats(t.Context(), chats)
+
 		mu.Lock()
-		got := len(stateChunks)
-		mu.Unlock()
-		t.Fatalf("expected all 3 MReadState batches to run independently, got %d", got)
-	}
-	mu.Lock()
-	gotChunks := len(stateChunks)
-	mu.Unlock()
-	if gotChunks != 3 {
-		t.Fatalf("expected 3 MReadState batches, got %d", gotChunks)
-	}
-	// Batch 2 and batch 3 chats must have reconciled to AppUnread=0 despite batch 1 timing out.
-	for _, idx := range []int{200, 400} {
-		c, _ := h.store.conv(convID(larkxID, fmt.Sprintf("pm%03d", idx)))
-		if c.AppUnread != 0 {
-			t.Fatalf("chat pm%03d was not refreshed after earlier batch failure: %+v", idx, c)
+		defer mu.Unlock()
+		if len(stateChunks) != 3 {
+			t.Fatalf("expected 3 MReadState batches, got %d", len(stateChunks))
 		}
-	}
-	_ = sp
+		if took := time.Since(started); took != 90*time.Millisecond {
+			t.Fatalf("sync took %s, want one timed-out batch and two answered ones, 90ms", took)
+		}
+		// Batch 2 and batch 3 chats must have reconciled to AppUnread=0 despite batch 1 timing out.
+		for _, idx := range []int{200, 400} {
+			c, _ := h.store.conv(convID(larkxID, fmt.Sprintf("pm%03d", idx)))
+			if c.AppUnread != 0 {
+				t.Fatalf("chat pm%03d was not refreshed after earlier batch failure: %+v", idx, c)
+			}
+		}
+	})
 }
 
 func TestInboxReadAllIfCurrentByIDPreservesNewMessagesAfterClick(t *testing.T) {

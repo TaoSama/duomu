@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,6 +98,14 @@ func TestSearchR3P1_1_LegacyAndV2IndexDedupUpgradeAndMixedTunnel(t *testing.T) {
 	waitMachineSearchReady(t, hubSrv, "m-r3-mig-a")
 	waitMachineSearchReady(t, hubSrv, "m-r3-mig-b")
 
+	// Searching a node also starts its background index pass, which rewrites the
+	// legacy row under test. Every pass takes this lock, so Node A stays in the
+	// pre-upgrade state until it is released below.
+	indexerA := nodeA.getSessionIndexer()
+	indexerA.mu.Lock()
+	unlockIndexerA := sync.OnceFunc(indexerA.mu.Unlock)
+	defer unlockIndexerA()
+
 	// (a) Simulate pre-upgrade persisted DB row on Node A: strip msg_ts & turn_fp
 	// from route_json and reset turn_id_ver = 0 (if column exists).
 	var rawRoute string
@@ -118,7 +127,7 @@ func TestSearchR3P1_1_LegacyAndV2IndexDedupUpgradeAndMixedTunnel(t *testing.T) {
 	if _, err := nodeA.sessionSearchDB.Exec(`UPDATE search_session_state SET turn_id_ver = 0`); err != nil {
 		t.Fatal(err)
 	}
-	nodeA.getSessionIndexer().invalidateStatsCache()
+	indexerA.invalidateStatsCache()
 
 	// Search BEFORE Node A runs its upgrade pass: Hub must still deduplicate cleanly!
 	resPre, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: "r3_legacy_upgrade_dedup_tok", Limit: 10})
@@ -131,6 +140,7 @@ func TestSearchR3P1_1_LegacyAndV2IndexDedupUpgradeAndMixedTunnel(t *testing.T) {
 	}
 
 	// (b) Running normal index pass on unchanged file must upgrade Node A's legacy row in-place.
+	unlockIndexerA()
 	nodeA.runSessionSearchIndexPass(2*time.Second, false)
 	var upgradedRoute string
 	if err := nodeA.sessionSearchDB.QueryRow(`SELECT route_json FROM search_docs WHERE doc_id = ?`, docID).Scan(&upgradedRoute); err != nil {

@@ -351,7 +351,9 @@ echo '{"type":"result","status":"SUCCESS"}'
 	}
 
 	// Now test cancellation via POST /api/external/{id}/stop.
-	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte("#!/bin/sh\ntrap 'exit 130' INT\nsleep 30\n"), 0o755); err != nil {
+	// exec, not a trap: a shell interrupted between its trap and its sleep only
+	// runs the trap once the sleep is over.
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.sendHeadless(context.Background(), e, "long-turn", ""); err != nil {
