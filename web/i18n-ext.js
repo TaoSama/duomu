@@ -449,6 +449,11 @@
       name: "Feishu Bot",
       description: "Connect one or more Feishu bot apps to chat with Duomu or a dedicated agent in DMs and groups.",
     },
+    homeassistant: {
+      props: {
+        web_url: { title: "Web page address", description: "Only used to open the page and merge the cards. Readings still come from the address above." },
+      },
+    },
     github: {
       label: "GitHub",
       name: "GitHub",

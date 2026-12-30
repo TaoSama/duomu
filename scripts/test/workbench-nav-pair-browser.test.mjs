@@ -82,6 +82,101 @@ for (const [name, setup] of [
   });
 }
 
+const go = (page, hash) => page.evaluate((h) => { location.hash = h; }, hash);
+const hash = (page) => page.evaluate(() => location.hash);
+
+for (const lang of ["zh", "en"]) test(`with a web address of its own the name opens the page and the link the data (${lang})`, async (t) => {
+  const { page, id } = await openPair(t, { lang, ext: { open_web_id: "home-web", open_web_first: true } });
+  assert.equal(await pair(page).count(), 1);
+  assert.equal(await rows(page).count(), 1);
+  const [tab] = await Promise.all([page.waitForEvent("popup"), rows(page).click()]);
+  await tab.waitForURL(site, { waitUntil: "commit" });
+  await tab.close();
+  const link = pair(page).locator(".wb-pair-open");
+  assert.equal(await link.getAttribute("aria-label"), lang === "en" ? "Data · Home Assistant" : "数据 · Home Assistant");
+  await link.click();
+  assert.equal(await hash(page), `#/wb/${id}`);
+  assert.equal(await page.locator("#wb-nav [aria-current]").getAttribute("class"), "wb-pair-open");
+  assert.equal((await page.locator("#wb-acts .wb-open-web").innerText()).trim(), lang === "en" ? "Open website" : "打开网页");
+  await go(page, "#/wb/home-web");
+  await page.locator("#wb-main [data-wb-open]").waitFor();
+  assert.match(await page.locator("#wb-nav [aria-current]").getAttribute("class"), /^wb-item on/);
+
+  await go(page, "#/wb/_/modules");
+  const card = page.locator(`[data-wb-tile="${id}"]`);
+  await card.waitFor();
+  assert.equal(await page.locator('[data-wb-tile="home-web"]').count(), 0, "one card");
+  assert.equal(await card.locator(".wb-tile-name").getAttribute("href"), "#/wb/home-web");
+  assert.equal(await card.locator("[data-wb-companion]").getAttribute("href"), "#/wb/home-web");
+  await card.locator("[data-wb-peek]").click();
+  assert.equal(await page.locator(".wb-peek-foot a").getAttribute("href"), `#/wb/${id}`, "the preview leads to the data");
+});
+
+test("a pair without a web address of its own keeps its names on the data", async (t) => {
+  const { page, id } = await openPair(t, { ext: { open_web_id: "home-web" } });
+  assert.equal(await page.locator(`[data-wb-tile="${id}"] .wb-tile-name`).getAttribute("href"), `#/wb/${id}`);
+  assert.equal(await rows(page).getAttribute("href"), `#/wb/${id}`);
+  assert.equal(await pair(page).locator(".wb-pair-open").getAttribute("href"), site);
+});
+
+test("saving the layout sends back neither half of the match", async (t) => {
+  const { page, id } = await openPair(t, { ext: { open_web_id: "home-web", open_web_first: true } });
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (url, init) => { if (String(url).endsWith("/api/wb") && init?.method === "POST") window.saved = JSON.parse(init.body); return real(url, init); };
+  });
+  await go(page, "#/wb/_/settings");
+  await page.locator('[data-wb-edit="home-web"]').click();
+  await page.locator('dialog[open] button[type="submit"], dialog[open] [data-wb-save]').first().click();
+  await page.waitForFunction(() => window.saved);
+  const sent = await page.evaluate((x) => window.saved.modules.find((m) => m.id === x), id);
+  assert.ok(sent && !("open_web_id" in sent) && !("open_web_first" in sent), JSON.stringify(sent));
+});
+
+for (const lang of ["zh", "en"]) test(`the web address is a plain setting: saved alone, and a refused one says why and stays (${lang})`, async (t) => {
+  const { page } = await openPair(t, { lang });
+  await page.evaluate(() => {
+    const real = window.fetch;
+    const text = (title, value, more) => ({ type: "string", title, default: value, ...more });
+    const home = { manifest: { id: "homeassistant", name: "Home Assistant", label: "Home Assistant", version: "0.1.8", description: "",
+      contributes: { connector: { id: "homeassistant", login: "secret", capabilities: ["status", "login"] } },
+      configuration: { type: "object", properties: { base_url: text("Home Assistant 地址", "http://127.0.0.1:8123"),
+        web_url: text("网页地址", "", { description: "只用于打开和合并卡片，读数仍走上面的地址。", "x-placeholder": "https://home.example.com" }) } } },
+      setting: { id: "homeassistant", enabled: true, config: {} }, state: "running", status: { state: "ok" } };
+    window.sent = [];
+    window.fetch = async (url, init) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === "/api/ext/homeassistant" && init?.method === "POST") {
+        const body = JSON.parse(init.body);
+        window.sent.push(body);
+        if (!body.config.web_url.startsWith("https:")) return new Response(JSON.stringify({ error: "网页地址要填 https 地址或本机地址，只填到域名，例如 https://home.example.com", code: "bad_web_url" }), { status: 400, headers: { "Content-Type": "application/json" } });
+        Object.assign(home.setting.config, body.config);
+        return new Response(JSON.stringify({ setting: home.setting, view: home }), { headers: { "Content-Type": "application/json" } });
+      }
+      const res = await real(url, init);
+      if (path !== "/api/ext") return res;
+      const data = await res.json();
+      data.extensions.push(home);
+      return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    };
+  });
+  await go(page, "#/auto/hooks/ext/homeassistant");
+  const field = page.locator('#auto-body [data-ext-config="web_url"]'), saveButton = page.locator("#auto-body [data-ext-save]");
+  await field.waitFor();
+  const label = await field.locator("xpath=..").innerText();
+  assert.match(label, lang === "en" ? /Web page address[^]*Only used to open the page/ : /网页地址[^]*只用于打开和合并卡片/);
+  if (lang === "en") assert.doesNotMatch(label, /[\u4e00-\u9fff]/);
+  assert.equal(await field.inputValue(), "");
+  await field.fill("http://home.example.com");
+  await saveButton.click();
+  await page.locator("#toasts").getByText(lang === "en" ? /Enter an https address/ : /网页地址要填 https 地址/).waitFor();
+  assert.equal(await field.inputValue(), "http://home.example.com");
+  await field.fill("https://home.example.com");
+  await saveButton.click();
+  await page.waitForFunction(() => window.sent.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.sent[1]), { config: { web_url: "https://home.example.com" }, merge_config: true });
+});
+
 test("only the very same title pairs", async (t) => {
   for (const title of ["home assistant", "Home Assistant ", "HomeAssistant", "Home  Assistant"]) {
     const { page } = await openPair(t, { web: { title } });
