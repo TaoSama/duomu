@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,6 @@ type capturedActionCall struct {
 	Args           map[string]any `json:"args"`
 	Footer         string         `json:"footer"`
 	FooterPrefix   string         `json:"footer_prefix"`
-	FooterTemplate string         `json:"footer_template"`
 	RecordedFooter string         `json:"recorded_footer"`
 	RequestID      string         `json:"request_id"`
 }
@@ -265,8 +265,8 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 			t.Fatalf("router direct send = %d %s", rec.Code, rec.Body)
 		}
 		want := "AI 规则尾标 · Codex · GPT-5.4 · 25秒"
-		if len(*calls) != 1 || (*calls)[0].Footer != want || (*calls)[0].FooterTemplate != "AI 规则尾标 · {agent} · {model} · {elapsed}" {
-			t.Fatalf("router footer = %q tpl=%q, want %q", (*calls)[0].Footer, (*calls)[0].FooterTemplate, want)
+		if len(*calls) != 1 || (*calls)[0].Footer != want {
+			t.Fatalf("router footer = %q, want %q", (*calls)[0].Footer, want)
 		}
 
 		// Subsequent edit_message on the sent message_id carries recorded_footer from ext_outbox.
@@ -277,8 +277,8 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("router edit_message = %d %s", rec.Code, rec.Body)
 		}
-		if len(*calls) != 2 || (*calls)[1].RecordedFooter != want || (*calls)[1].FooterTemplate != "AI 规则尾标 · {agent} · {model} · {elapsed}" {
-			t.Fatalf("edit_message missing recorded_footer/template: %+v", (*calls)[1])
+		if len(*calls) != 2 || (*calls)[1].RecordedFooter != want {
+			t.Fatalf("edit_message missing recorded_footer: %+v", (*calls)[1])
 		}
 	})
 
@@ -407,18 +407,21 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 	now := time.Now()
 	footerTpl := h.footer()
 
+	// Built-in fixed formats (and legacy action footers) are recognized without
+	// guessing from custom templates; arbitrary prose is never mistaken for echo.
 	for _, tc := range []struct {
 		name     string
 		text     string
 		wantEcho bool
 	}{
-		{"custom configured footer", "/ai 正文\n\n✨ 自定义尾标 · Codex · GPT-5.4 · 12秒", true},
-		{"custom footer with all vars omitted (no trailing dot)", "/ai 正文\n\n✨ 自定义尾标", true},
-		{"custom footer in blockquote", "/ai 正文\n\n> ✨ 自定义尾标 · Codex", true},
-		{"new default footer after template changed", "/ai 正文\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", true},
-		{"fallback default prefix", "/ai 正文\n\n🤖 AI 代答，仅供参考", true},
+		{"new default footer with engine model elapsed", "/ai 正文\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", true},
+		{"new default footer in blockquote", "/ai 正文\n\n> 🤖 AI 代答，仅供参考 · Claude Code · Opus 4.6", true},
+		{"fallback default head", "/ai 正文\n\n🤖 AI 代答，仅供参考", true},
+		{"doc echo marker exact", "/ai 正文\n\n🤖 AI 代答", true},
 		{"legacy Duomu action footer", "/ai 正文\n\nAI 代发（Duomu）", true},
 		{"legacy Collie action footer", "/ai 正文\n\nAI 代发（Collie）", true},
+		{"prose starting with built-in prefix", "变更说明\n🤖 AI 代答功能下周上线", false},
+		{"built-in head followed by prose segment", "/ai 说明\n\n🤖 AI 代答，仅供参考 · 周五前提交预算", false},
 		{"ordinary human message", "/ai 帮我看一下今天安排", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,56 +432,147 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			if ours != tc.wantEcho {
 				t.Fatalf("oursAt(%q) = %v, want %v", tc.text, ours, tc.wantEcho)
 			}
-			docEcho := docAIEcho("c1", extproto.LarkDocReply{ID: "r1", Text: tc.text}, nil, footerTpl)
+			docEcho := docAIEcho("c1", extproto.LarkDocReply{ID: "r1", Text: tc.text}, true, nil, footerTpl)
 			if docEcho != tc.wantEcho {
 				t.Fatalf("docAIEcho(%q) = %v, want %v", tc.text, docEcho, tc.wantEcho)
 			}
-
-			// End-to-end ingest check: self-sent messages with new or legacy AI footers
-			// must never create a new trigger.
-			no, yes := false, true
-			_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: "om_" + uuid.NewString()[:8],
-				Mine: true, Topic: "root_1", Text: tc.text, At: now, Live: true,
-				OtherMention: &no, HumanSender: &yes,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.wantEcho && trig != nil {
-				t.Fatalf("echo %q triggered new request %+v", tc.text, trig)
-			}
-			if !tc.wantEcho && trig == nil {
-				t.Fatalf("human message %q should trigger a request", tc.text)
+			if strings.HasPrefix(tc.text, "/ai ") {
+				no, yes := false, true
+				_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+					Chat: "group", ChatKind: chatGroup, ID: "om_" + uuid.NewString()[:8],
+					Mine: true, Topic: "root_1", Text: tc.text, At: now, Live: true,
+					OtherMention: &no, HumanSender: &yes,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.wantEcho && trig != nil {
+					t.Fatalf("echo %q triggered new request %+v", tc.text, trig)
+				}
+				if !tc.wantEcho && trig == nil {
+					t.Fatalf("human message %q should trigger a request", tc.text)
+				}
 			}
 		})
 	}
-	t.Run("custom template starting with placeholder still recognized on offline backfill", func(t *testing.T) {
+
+	t.Run("custom and pure-variable templates never guess echoes; only receipt ID or verbatim recorded footer matches", func(t *testing.T) {
+		no, yes := false, true
+
+		// Real human questions under custom / pure-variable templates MUST always trigger.
+		for _, tpl := range []string{"{agent} 为你代答", "{agent} · {model}", "备注 · {agent}"} {
+			sp.mu.Lock()
+			sp.st.Settings.ExtFooter = tpl
+			sp.mu.Unlock()
+			for _, humanText := range []string{
+				"/ai 请告诉我谁会为你代答",
+				"/ai 翻译下面这句话\n\n我可以为你代答",
+				"/ai 会议纪要\n周五前提交预算",
+				"/ai 周五前提交预算",
+				"/ai 安排\n\n备注：周五前提交预算",
+				"/ai 安排\n\n备注 · 周五前提交预算",
+				"/ai 变更说明\n🤖 AI 代答功能下周上线",
+			} {
+				if endsInAIFooter(humanText, tpl) {
+					t.Fatalf("endsInAIFooter(%q, %q) = true, want false", humanText, tpl)
+				}
+				_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+					Chat: "group", ChatKind: chatGroup, ID: "om_human_" + uuid.NewString()[:8],
+					Mine: true, Topic: "root_1", Text: humanText, At: now, Live: true,
+					OtherMention: &no, HumanSender: &yes,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if trig == nil {
+					t.Fatalf("human question %q was wrongly dropped as echo under %q", humanText, tpl)
+				}
+			}
+		}
+
+		// Verbatim recorded footer in ext_outbox IS recognized on offline backfill,
+		// while prose merely ending with a suffix of it is NOT.
 		varTpl := "{agent} 为你代答"
 		sp.mu.Lock()
 		sp.st.Settings.ExtFooter = varTpl
 		sp.mu.Unlock()
-		msg := "/ai hello\n\nCodex 为你代答"
-		if !endsInAIFooter(msg, varTpl) {
-			t.Fatalf("endsInAIFooter(%q, %q) = false, want true", msg, varTpl)
-		}
-		if !endsInAIFooter("/ai hello\n\n为你代答", varTpl) {
-			t.Fatalf("endsInAIFooter omitted-var fallback = false, want true")
-		}
-		if endsInAIFooter("/ai 聊聊为你代答这件事", varTpl) {
-			t.Fatalf("human sentence mentioning phrase mid-line wrongly matched varTpl")
-		}
-		no, yes := false, true
-		_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_offline_var_tpl",
-			Mine: true, Topic: "root_1", Text: msg, At: now, Live: true,
-			OtherMention: &no, HumanSender: &yes,
-		})
-		if err != nil {
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref_recorded_footer_custom", Conv: conv, Kind: extproto.KindAnswer,
+			Text: "旧消息\n\nCodex 为你代答", Footer: "Codex 为你代答", State: extproto.DeliverySent,
+			At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if trig != nil {
-			t.Fatalf("offline backfill with placeholder-leading custom footer triggered self-reply: %+v", trig)
+		if ours, err := h.oursAt(conv, "om_unrecorded_id", "离线回灌\n\nCodex 为你代答", varTpl, now); err != nil || !ours {
+			t.Fatalf("oursAt with exact recorded outbox footer = (%v, %v), want (true, nil)", ours, err)
+		}
+		if ours, err := h.oursAt(conv, "om_human_after_rec", "/ai 翻译下面这句话\n\n我可以为你代答", varTpl, now); err != nil || ours {
+			t.Fatalf("oursAt on human prose = (%v, %v), want (false, nil)", ours, err)
+		}
+
+		// Non-owner doc comments must NEVER be filtered out as our own echo, and
+		// owner doc comments with real questions must also trigger.
+		for _, tc := range []struct {
+			name  string
+			owner bool
+			text  string
+			want  bool
+		}{
+			{"other person prose ending in phrase", false, "/ai 翻译下面这句话\n\n我可以为你代答", false},
+			{"other person quoting custom footer", false, "/ai 请核对这段\n\nCodex 为你代答", false},
+			{"other person quoting built-in footer", false, "/ai 请核对这段\n\n🤖 AI 代答，仅供参考 · Codex", false},
+			{"owner question asking who replies", true, "/ai 请告诉我谁会为你代答", false},
+			{"owner translation ending in phrase", true, "/ai 翻译下面这句话\n\n我可以为你代答", false},
+			{"owner built-in echo", true, "已处理\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", true},
+		} {
+			if got := docAIEcho("c1", extproto.LarkDocReply{ID: "r_" + tc.name, Text: tc.text}, tc.owner, nil, varTpl); got != tc.want {
+				t.Fatalf("docAIEcho(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		// End-to-end docCandidates: non-owner comment and owner questions trigger
+		// normally, while confirmed receipt ID and verbatim recorded footer are skipped.
+		docConv := InboxConv{
+			ID: convID(larkxID, "doc:token_echo"), Ext: larkxID, Chat: "doc:token_echo", Kind: "doc",
+			On: true, Anyone: true, Handler: handlerAgent,
+			Doc:   &extproto.LarkDocSource{Account: "larkx:u_owner", URL: "https://example.invalid/docx/token_echo"},
+			DocAI: &larkDocWatch{Target: extproto.LarkDocTarget{Kind: "docx", Token: "token_echo"}},
+		}
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref_doc_receipt", Conv: docConv.ID, Kind: extproto.KindAnswer,
+			Text: "机器人回复", Footer: "Codex 为你代答", MessageID: "r_receipt_1",
+			DocReply: &larkDocReplyRoute{Comment: "c1"}, State: extproto.DeliverySent,
+			At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fresh := now.Unix()
+		unseen := map[docFloorKey]struct{}{
+			{comment: "c1", reply: "r_other_1"}:   {},
+			{comment: "c1", reply: "r_owner_q1"}:  {},
+			{comment: "c1", reply: "r_owner_q2"}:  {},
+			{comment: "c1", reply: "r_receipt_1"}: {},
+			{comment: "c1", reply: "r_rec_foot"}:  {},
+		}
+		res := extproto.LarkDocResult{
+			Target: &docConv.DocAI.Target,
+			Comments: []extproto.LarkDocComment{{
+				ID: "c1",
+				Replies: []extproto.LarkDocReply{
+					{ID: "r_other_1", AuthorID: "u_other", Author: "同事", Text: "/ai 翻译下面这句话\n\n我可以为你代答", At: fresh},
+					{ID: "r_owner_q1", AuthorID: "u_owner", Author: "本人", Text: "/ai 请告诉我谁会为你代答", At: fresh + 1},
+					{ID: "r_owner_q2", AuthorID: "u_owner", Author: "本人", Text: "/ai 翻译下面这句话\n\n我可以为你代答", At: fresh + 2},
+					{ID: "r_receipt_1", AuthorID: "u_owner", Author: "本人", Text: "/ai 任意内容", At: fresh + 3},
+					{ID: "r_rec_foot", AuthorID: "u_owner", Author: "本人", Text: "/ai 回灌\n\nCodex 为你代答", At: fresh + 4},
+				},
+			}},
+		}
+		cands, err := h.docCandidates(docConv, res, unseen, now.Add(-time.Minute), "")
+		if err != nil {
+			t.Fatalf("docCandidates: %v", err)
+		}
+		if len(cands) != 3 {
+			t.Fatalf("docCandidates returned %d candidates (%+v), want 3 (2 owner questions + 1 non-owner, excluding receipt & recorded footer)", len(cands), cands)
 		}
 	})
 
@@ -532,6 +626,32 @@ func TestInboxAIFooterUsesUnifiedRenderer(t *testing.T) {
 	gotCustom := h.inboxAIFooter(conv, runInfo{Agent: "Claude Code"})
 	if gotCustom != "AI 定制 · Claude Code · 你" {
 		t.Fatalf("inboxAIFooter custom = %q", gotCustom)
+	}
+
+	// Preserve exact custom separator spacing ("{agent}|{model}" -> "Codex|GPT-5.4",
+	// not "Codex | GPT-5.4") and drop only the separator adjacent to missing values.
+	sp.mu.Lock()
+	sp.st.Settings.ExtFooter = "{agent}|{model}"
+	sp.mu.Unlock()
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Model: "GPT-5.4"}); got != "Codex|GPT-5.4" {
+		t.Fatalf("inboxAIFooter pipe = %q, want %q", got, "Codex|GPT-5.4")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex"}); got != "Codex" {
+		t.Fatalf("inboxAIFooter pipe missing model = %q, want %q", got, "Codex")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Model: "GPT-5.4"}); got != "GPT-5.4" {
+		t.Fatalf("inboxAIFooter pipe missing agent = %q, want %q", got, "GPT-5.4")
+	}
+
+	// Preserve intentional double spaces inside user templates verbatim.
+	sp.mu.Lock()
+	sp.st.Settings.ExtFooter = "AI  定制  {agent}  {model}"
+	sp.mu.Unlock()
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Model: "GPT-5.4"}); got != "AI  定制  Codex  GPT-5.4" {
+		t.Fatalf("inboxAIFooter double space = %q, want %q", got, "AI  定制  Codex  GPT-5.4")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex"}); got != "AI  定制  Codex" {
+		t.Fatalf("inboxAIFooter double space missing tail = %q, want %q", got, "AI  定制  Codex")
 	}
 
 	h.cat[larkxID].Contributes.Channel.NoFooter = true

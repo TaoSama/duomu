@@ -256,12 +256,11 @@ def _send_media(ext, args, request_id, kind, footer=None):
     return _result("已发送 %d 个%s到会话 %s%s" % (len(blobs), noun, chat, ("（消息 %s）" % mid) if mid else ""),
                    items=[result])
 
-def _edit_message(ext, args, rid, footer=None, footer_prefix=None, footer_template=None, recorded_footer=None):
+def _edit_message(ext, args, rid, footer=None, footer_prefix=None, recorded_footer=None):
     chat, mid, text = (_require(args, key) for key in ("chat", "message_id", "text"))
     lark_edit.edit(
         ext._backend(), chat, mid, text, _ai_footer(args, footer),
         footer_prefix=footer_prefix or "",
-        footer_template=footer_template or "",
         recorded_footer=recorded_footer or "",
     )
     return _result("已编辑消息 %s" % mid, items=[{"message_id": mid}])
@@ -658,7 +657,7 @@ HANDLERS = {
 
 FOOTER_ACTIONS = frozenset(("send_message", "send_images", "send_files", "edit_message", "reply_doc_comment"))
 
-def execute(ext, name, args, request_id, footer=None, footer_prefix=None, footer_template=None, recorded_footer=None):
+def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None):
     """Run one action; ValueError/JSON problems become invalid_params.
 
     peer.Error is preserved (uncertain/not_signed_in/media errors...); other
@@ -673,7 +672,7 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, footer
         rid = str(request_id or "")
         if action == "edit_message":
             return handler(ext, parsed, rid, footer=footer, footer_prefix=footer_prefix,
-                           footer_template=footer_template, recorded_footer=recorded_footer)
+                           recorded_footer=recorded_footer)
         if action in FOOTER_ACTIONS:
             return handler(ext, parsed, rid, footer=footer)
         return handler(ext, parsed, rid)

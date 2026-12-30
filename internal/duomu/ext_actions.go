@@ -261,8 +261,6 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	callArgs := args
 	footer := ""
-	footerPref := ""
-	footerTpl := ""
 	recordedFooter := ""
 	var takenConfirm ownerConfirm
 	if confirmClaim != nil {
@@ -280,8 +278,6 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 				restoreConfirm()
 				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
 			}
-			footerTpl = h.footer()
-			footerPref = footerEchoPrimaryPrefix(footerTpl)
 			if name == "edit_message" {
 				recordedFooter = h.recordedFooterForMessage(id, actionString(callArgs, "chat"), actionString(callArgs, "message_id"))
 			}
@@ -296,8 +292,6 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		Name:           name,
 		Args:           callArgs,
 		Footer:         footer,
-		FooterPrefix:   footerPref,
-		FooterTemplate: footerTpl,
 		RecordedFooter: recordedFooter,
 		RequestID:      ref,
 	}, &out)

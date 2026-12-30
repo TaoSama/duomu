@@ -467,12 +467,22 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 	if checkAt.IsZero() {
 		checkAt = refNow
 	}
+	var recordedFooters []string
 	for _, o := range outs {
 		if id != "" && o.MessageID != "" && o.MessageID == id {
 			return true, nil
 		}
 		if o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired {
 			continue
+		}
+		if o.State != outPending {
+			if f := strings.TrimSpace(o.Footer); f != "" {
+				recordedFooters = append(recordedFooters, f)
+			}
+		} else if _, inFlight := h.sendAttempts.Load(o.Ref); inFlight {
+			if f := strings.TrimSpace(o.Footer); f != "" {
+				recordedFooters = append(recordedFooters, f)
+			}
 		}
 		if id != "" && o.MessageID != "" && o.MessageID != id {
 			continue
@@ -506,13 +516,7 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 		}
 		return true, nil
 	}
-	return endsInAIFooter(text, footer), nil
-}
-
-var knownAIFooterMarkers = []string{
-	docEchoMarker,
-	docActionEchoMarker,
-	"AI 代发（Collie）",
+	return endsInAIFooterWithRecorded(text, recordedFooters), nil
 }
 
 func plainFooterLine(line string) string {
@@ -524,42 +528,40 @@ func plainFooterLine(line string) string {
 	return strings.TrimSpace(s)
 }
 
-// endsInFooter: the text's last non-empty line matches the footer template's
-// static prefix (or static segment when the template begins with a placeholder).
-func endsInFooter(text, footer string) bool {
+func lastPlainFooterLine(text string) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return false
+		return ""
 	}
 	lines := strings.Split(trimmed, "\n")
-	last := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		if cand := plainFooterLine(lines[i]); cand != "" {
-			last = cand
-			break
+			return cand
 		}
 	}
+	return ""
+}
+
+// endsInAIFooter reports whether text ends with one of Duomu's built-in fixed
+// AI footers (never guessing from custom templates).
+func endsInAIFooter(text, _ string) bool {
+	return endsInAIFooterWithRecorded(text, nil)
+}
+
+// endsInAIFooterWithRecorded checks the last non-empty line against exact
+// verbatim footers recorded in ext_outbox, or Duomu's built-in fixed AI footer
+// format. Never infers or guesses from custom templates.
+func endsInAIFooterWithRecorded(text string, recorded []string) bool {
+	last := lastPlainFooterLine(text)
 	if last == "" {
 		return false
 	}
-	if prefix := footerEchoPrimaryPrefix(footer); prefix != "" {
-		return strings.HasPrefix(last, prefix)
-	}
-	return footerTemplateMatchesLine(last, footer)
-}
-
-// endsInAIFooter reports whether text ends with Duomu's configured footer
-// template, the default footer marker, or any legacy action AI footer.
-func endsInAIFooter(text, footer string) bool {
-	if endsInFooter(text, footer) {
-		return true
-	}
-	for _, marker := range knownAIFooterMarkers {
-		if endsInFooter(text, marker) {
+	for _, rf := range recorded {
+		if pf := lastPlainFooterLine(rf); len([]rune(pf)) >= 2 && last == pf {
 			return true
 		}
 	}
-	return false
+	return isBuiltinAIFooterLine(last)
 }
 
 func (h *extHost) trigger() string {
