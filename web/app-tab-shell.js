@@ -22,6 +22,7 @@ duomuApp.register(function* (shared) {
   const stale = new Map();     // id → when its data first changed since it was drawn
   const refreshAfter = new Map(); // id → earliest time of the next parked refresh
   const costs = new Map();        // id → how long the last round held the page, ms
+  const drawnFrom = new Map();    // id → { seen, data } it was last drawn from
   let active = "", epoch = 0, painted = true, warming = null;
   let idleHandle = 0, retryTimer = 0, lastInput = -QUIET_MS;
   let afterPaintQueue = [];
@@ -36,6 +37,16 @@ duomuApp.register(function* (shared) {
     if (view === "auto") return shared.autoTab === "inbox" && (!id || id === "inbox") ? "inbox" : "";
     return view === "today" || view === "tasks" || view === "more" ? view : "";
   }
+
+  // Whether a parked tab is still current is decided here and nowhere else: its
+  // inputs() lists the data it draws from, and the day and the language count for
+  // every tab. It is compared as the tab comes back, so data that changed without
+  // a parkedStale() is still drawn before the first frame.
+  const seenNow = () => [new Date().toDateString(), globalThis.DuomuI18n?.getLang?.()];
+  const dataOf = (id) => tabs.get(id)?.inputs?.() || [];
+  const same = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i]);
+  const isFresh = (id) => same(drawnFrom.get(id)?.seen, seenNow()) && same(drawnFrom.get(id)?.data, dataOf(id));
+  function noteDrawn(id) { drawnFrom.set(id, { seen: seenNow(), data: dataOf(id) }); }
 
   // Work that need not hold up the frame that shows the tab.
   function afterPaint(fn) {
@@ -102,6 +113,7 @@ duomuApp.register(function* (shared) {
       console.debug("tab refresh:", id, err?.message);
     }
     if (version !== epoch) return;
+    if (parked && nodes.has(id)) noteDrawn(id);
     refreshAfter.set(id, performance.now() + Math.max(PARKED_REFRESH_MS, (costs.get(id) || 0) * COST_RATIO));
     if (id !== active) layOut(id);
   }
@@ -111,10 +123,12 @@ duomuApp.register(function* (shared) {
     nodes.get(id)?.querySelector(":scope > .d-head ~ *, :scope > *")?.getBoundingClientRect();
   }
 
-  function park(id, node) {
+  // leaving: still on screen up to the next frame; the rest of hiding it waits.
+  function park(id, node, leaving = false) {
     if (!canPark || !node) return;
-    node.dataset.parked = "";
+    node.dataset.parked = leaving ? "" : "rest";
     nodes.set(id, node);
+    if (leaving) afterPaint(() => { if (nodes.get(id) === node) node.dataset.parked = "rest"; });
   }
   function unpark(id) {
     const node = nodes.get(id);
@@ -129,7 +143,9 @@ duomuApp.register(function* (shared) {
     active = "";
     if (!methods || !canPark || !shared.taskAuthenticated) return false;
     if (methods.hide?.() === false) return false;
-    park(tab, viewNode(view));
+    // On screen it follows its data by itself, but not the day or the language.
+    drawnFrom.set(tab, { seen: drawnFrom.get(tab)?.seen, data: dataOf(tab) });
+    park(tab, viewNode(view), true);
     return true;
   }
   // Called once the new view is visible. True: the parked DOM is on screen and
@@ -143,7 +159,8 @@ duomuApp.register(function* (shared) {
     painted = false;
     afterPaint(() => {});
     // Changes not drawn yet go in before the first frame, never after it.
-    const changed = stale.delete(tab);
+    const changed = [stale.delete(tab), kept && !isFresh(tab)].includes(true);
+    noteDrawn(tab);
     if (!kept || methods.show?.({ stale: changed }) === false) return false;
     afterPaint(() => {
       if (active !== tab) return;
@@ -158,22 +175,33 @@ duomuApp.register(function* (shared) {
     const version = epoch;
     warming = version;
     active = tabOf(shared.view, shared.current);
-    const idle = () => new Promise((resolve) => {
-      if (typeof requestIdleCallback === "function") requestIdleCallback(resolve, { timeout: IDLE_TIMEOUT_MS });
-      else setTimeout(resolve, 50);
-    });
+    // Between two pieces of work: a touch holds the next one back.
+    const idle = async () => {
+      for (let wait = 0; wait >= 0;) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        await new Promise((resolve) => {
+          if (typeof requestIdleCallback === "function") requestIdleCallback(resolve, { timeout: IDLE_TIMEOUT_MS });
+          else setTimeout(resolve, 50);
+        });
+        const left = lastInput + QUIET_MS - performance.now();
+        wait = left > 0 ? left : -1;
+      }
+    };
     for (const id of WARM_ORDER) {
       await idle();
       if (version !== epoch || !shared.isMobile5Tab()) break;
       const methods = tabs.get(id);
-      if (!methods?.warm || id === active || nodes.has(id)) continue;
+      if (!(methods?.warm || methods?.read) || id === active || nodes.has(id)) continue;
       try {
+        // Read only: each page kept behind slows the first switch to the chat.
+        if (methods.read) { await methods.read(); continue; }
         const node = viewNode(rootView(id));
         if (!node?.hidden) continue;
         park(id, node);
         const drawn = await methods.warm();
         if (version !== epoch || !nodes.has(id)) continue;
         if (drawn === false) { unpark(id); continue; }
+        noteDrawn(id);
         await idle();
         if (version === epoch) layOut(id);
       } catch (err) {
@@ -192,16 +220,20 @@ duomuApp.register(function* (shared) {
     stale.clear();
     refreshAfter.clear();
     costs.clear();
+    drawnFrom.clear();
     for (const id of [...nodes.keys()]) unpark(id);
     for (const methods of tabs.values()) methods.reset?.();
   }
 
   for (const type of ["pointerdown", "touchmove", "wheel", "keydown", "scroll"]) {
-    addEventListener(type, () => { lastInput = performance.now(); }, { capture: true, passive: true });
+    addEventListener(type, (e) => {
+      // Placing a parked list scrolls it; nobody touched that.
+      if (type !== "scroll" || !e.target.closest?.("[data-parked]")) lastInput = performance.now();
+    }, { capture: true, passive: true });
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancelIdle();
-    else schedule();
+    else { tabShell.recheck(); schedule(); }
   });
 
   // Switch as the finger lifts instead of on the click that follows: it comes
@@ -246,6 +278,8 @@ duomuApp.register(function* (shared) {
     },
     // For live updates whose visible view already redraws itself; no ids: all.
     parkedStale(...ids) { for (const id of ids.length ? ids : [...nodes.keys()]) if (nodes.has(id)) this.markStale(id); },
+    // Some data changed: the parked tabs drawn from it catch up in idle time.
+    recheck() { for (const id of nodes.keys()) if (drawnFrom.has(id) && !stale.has(id) && !isFresh(id)) this.markStale(id); },
     isActive: (id) => active === id,
     isParked: (id) => nodes.has(id),
     // Forget a parked tab whose DOM another page is about to reuse.

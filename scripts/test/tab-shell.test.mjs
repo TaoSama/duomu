@@ -27,7 +27,7 @@ function fixture({ cost = 0 } = {}) {
   shell.register("more", {});
   async function advance(ms, input) {
     for (const end = now + ms; now < end;) {
-      if (input) listeners.get("scroll")();
+      if (input) listeners.get("scroll")({ type: "scroll", target: {} });
       const step = Math.min(end, now + 50);
       for (;;) {
         const [id, next] = [...timers].filter(([, t]) => t.at <= step).sort((a, b) => a[1].at - b[1].at)[0] || [];
@@ -43,7 +43,12 @@ function fixture({ cost = 0 } = {}) {
   shell.enter("collie", "");
   shell.leave("collie", "");
   shell.enter("more", "");
-  return { shell, rounds, advance, now: () => now };
+  const link = { dataset: { mobTab: "chat" }, closest: () => link }, bar = new Map(), at = { clientX: 0, clientY: 0 };
+  const open = () => { shell.leave("more", ""); shell.enter("collie", ""); };
+  shell.tapOnLift({ contains: () => true, addEventListener: (type, fn) => bar.set(type, fn) }, open, () => false);
+  const press = () => listeners.get("touchstart")({ target: link, touches: [at], timeStamp: now });
+  const lift = () => bar.get("touchend")({ touches: [], changedTouches: [at], timeStamp: now });
+  return { shell, rounds, advance, press, lift, now: () => now };
 }
 
 test("a parked tab catches up after a quiet spell, longer when its last round was slow", async () => {
@@ -86,6 +91,26 @@ test("a change waiting to be drawn is handed to show() when the tab opens", () =
   f.shell.leave("collie", "");
   assert.equal(f.shell.enter("collie", ""), true);
   assert.deepEqual(shown, [true, false]);
+});
+
+test("a finger on the button draws nothing; the switch at the lift draws what changed, and nothing after signing out", () => {
+  const f = fixture(), shown = [];
+  f.shell.register("chat", { show: ({ stale }) => { shown.push(stale); } });
+  f.shell.markStale("chat");
+  f.press();
+  f.press();
+  assert.deepEqual(shown, [], "still on the other tab");
+  f.lift();
+  assert.deepEqual(shown, [true], "the change was not forgotten by the press");
+  assert.equal(f.shell.isActive("chat"), true);
+
+  const out = fixture(), after = [];
+  out.shell.register("chat", { show: ({ stale }) => { after.push(stale); } });
+  out.shell.markStale("chat");
+  out.shell.reset(); // signed out, or in as someone else
+  out.press();
+  out.lift();
+  assert.deepEqual(after, []);
 });
 
 test("a parked chat draws what it missed: in an older part too, and when no redraw was asked for", () => {
@@ -154,4 +179,36 @@ test("failed parked chat unread placement does not retry every 2 seconds in back
   f.shell.enter("collie", "");
   await f.advance(100);
   assert.equal(openCalls, 2, "switching to chat tab must retry unread placement once");
+});
+
+test("a parked tab is drawn as it opens when its data or the day changed, told or not", () => {
+  let now = new Date(2026, 0, 5, 23, 59), data = {};
+  const shown = [], view = () => ({ hidden: true, dataset: {}, querySelector: () => null });
+  const nodes = { "#v-duomu": view(), "#v-more": view() };
+  const shared = { $: (selector) => nodes[selector], isMobile5Tab: () => true, taskAuthenticated: true, autoTab: "" };
+  vm.runInNewContext(source, {
+    duomuApp: { register(init) { const module = init(shared), api = module.next().value; Object.defineProperty(shared, "tabShell", { get: () => api.tabShell }); module.next(); } },
+    CSS: { supports: () => true }, performance: { now: () => 0 }, console, Date: class { toDateString() { return now.toDateString(); } },
+    document: { hidden: false, addEventListener() {} }, addEventListener() {}, setTimeout() {}, clearTimeout() {}, requestAnimationFrame() {},
+  });
+  const shell = shared.tabShell;
+  shell.register("chat", { inputs: () => [data], show: ({ stale }) => { shown.push(stale); } });
+  shell.register("more", {});
+  const back = () => { shell.leave("more", ""); shell.enter("collie", ""); return shown.at(-1); };
+  const away = () => { shell.leave("collie", ""); shell.enter("more", ""); };
+  shell.enter("collie", "");
+  away();
+  assert.equal(back(), false, "nothing changed");
+  away();
+  data = {};
+  assert.equal(back(), true, "other data");
+  away();
+  now = new Date(2026, 0, 6, 0, 2);
+  assert.equal(back(), true, "another day");
+  // Midnight passed on screen: the page did not follow the day by itself.
+  now = new Date(2026, 0, 7, 0, 1);
+  away();
+  assert.equal(back(), true, "midnight while it was open");
+  away();
+  assert.equal(back(), false, "drawn since");
 });

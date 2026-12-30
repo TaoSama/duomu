@@ -296,6 +296,12 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 0 0 max(16px, env(safe-area-inset-bottom));
+    animation: none;
+  }
+
+  /* The parked page keeps its layout, like the view around it. */
+  #v-tasks[data-parked] .task-panel[hidden] {
+    display: block !important;
   }
 
   #v-tasks .task-panel .tp-header {
