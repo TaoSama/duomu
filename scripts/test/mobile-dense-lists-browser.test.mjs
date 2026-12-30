@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { openDemoPage } from "./activity-log-browser-harness.mjs";
+import { measureSettled, openDemoPage } from "./activity-log-browser-harness.mjs";
 
 // About one step up from the default text size.
 const LARGE_TEXT = ":root:root { --fs-micro: 11.5px; --fs-tiny: 12.5px; --fs-small: 14px; --fs-meta: 15px; --fs-body: 16px; --fs-row-title: 16px; --btn-fs: 15px; }";
@@ -30,7 +30,7 @@ function phone(title, hash, ready, run) {
       try {
         if (css) await page.addStyleTag({ content: css });
         await page.locator(ready).first().waitFor({ state: "visible" });
-        await page.locator(ready).first().evaluate((el) => el.scrollIntoView({ block: "nearest" }));
+        await measureSettled(page, ready, ([el]) => el.scrollIntoView({ block: "nearest" }));
         await run(page, Boolean(css));
       } finally { await context.close(); }
     });
@@ -38,11 +38,11 @@ function phone(title, hash, ready, run) {
 }
 
 // Every element matched inside one root sits on the same line as the first.
-const oneLine = (page, root, parts) => page.locator(root).evaluateAll((rows, selector) => rows.filter((row) => row.checkVisibility()).map((row) => {
+const oneLine = (page, root, parts) => measureSettled(page, root, (rows, selector) => rows.filter((row) => row.checkVisibility()).map((row) => {
   const middles = [...row.querySelectorAll(selector)].filter((el) => el.checkVisibility()).map((el) => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
   return middles.length > 1 && Math.max(...middles) - Math.min(...middles) < 8;
 }), parts);
-const textLines = (page, selector) => page.locator(selector).evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((el) => {
+const textLines = (page, selector) => measureSettled(page, selector, (list) => list.filter((el) => el.checkVisibility()).map((el) => {
   el.scrollIntoView({ block: "nearest" });
   const range = document.createRange(); range.selectNodeContents(el);
   const lines = [];
@@ -58,7 +58,7 @@ const single = (list, message) => all(list.map((lines) => lines === 1), `${messa
 
 phone("an event names its status, source and time on one line, the rest at full width", "#/auto/events", ".evt-row, #auto-body li.row", async (page) => {
   all(await oneLine(page, "#auto-body ul.rows > li.row", ".badge, .meta > b, .meta > .src, .right"), "first line");
-  all(await page.locator("#auto-body ul.rows > li.row .text").evaluateAll((list) => list.map((el) => el.clientWidth > el.closest("li").clientWidth * .8)), "text width");
+  all(await measureSettled(page, "#auto-body ul.rows > li.row .text", (list) => list.map((el) => el.clientWidth > el.closest("li").clientWidth * .8)), "text width");
 });
 
 phone("a thread shows its time beside its route", "#/auto/events/threads", ".thread-row", async (page) => {
@@ -66,7 +66,7 @@ phone("a thread shows its time beside its route", "#/auto/events/threads", ".thr
 });
 
 phone("the timer form stays inside its card with a long target name", "#/auto/timers", "#timer-form .tm-target .pv", async (page) => {
-  const inside = await page.locator("#timer-form").evaluate((form) => {
+  const inside = await measureSettled(page, "#timer-form", ([form]) => {
     for (const value of form.querySelectorAll(".tm-target .pv")) value.textContent = "Antigravity · release-notes-weekly-check · macpro";
     const { right } = form.getBoundingClientRect();
     return [...form.querySelectorAll(".pick, input, textarea, button")].filter((el) => el.checkVisibility()).map((el) => el.getBoundingClientRect().right <= right);
@@ -75,7 +75,7 @@ phone("the timer form stays inside its card with a long target name", "#/auto/ti
 });
 
 phone("a timer keeps its three actions beside its schedule", "#/auto/timers", ".tm-card", async (page) => {
-  const cards = await page.locator(".tm-card").evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((card) => {
+  const cards = await measureSettled(page, ".tm-card", (list) => list.filter((el) => el.checkVisibility()).map((card) => {
     const meta = card.querySelector(".tm-card-meta").getBoundingClientRect(), acts = card.querySelector(".tm-row-acts").getBoundingClientRect();
     const buttons = [...card.querySelectorAll(".tm-row-acts button")].map((button) => {
       const { left, right, top, bottom, height } = button.getBoundingClientRect(), hit = getComputedStyle(button, "::after");
@@ -104,7 +104,7 @@ phone("the token summary and versions take one line each, and the page subtitle 
 
 phone("the subtitle is never cut beside the way back to the chat", "#/devices/stats", "#v-devices .d-meta", async (page) => {
   await page.locator("#stats-return-chat").evaluate((el) => { el.hidden = false; });
-  const cut = await page.locator("#v-devices .d-meta").evaluate((el) => {
+  const cut = await measureSettled(page, "#v-devices .d-meta", ([el]) => {
     const range = document.createRange(); range.selectNodeContents(el);
     const words = range.getBoundingClientRect(), box = el.getBoundingClientRect();
     return words.right > box.right + .5 || words.bottom > box.bottom + 1;
@@ -114,7 +114,7 @@ phone("the subtitle is never cut beside the way back to the chat", "#/devices/st
 
 phone("captions of the statistics share their last line", "#/devices/stats", "#sec-token:not(.st-loading) .tu-pace-pill", async (page, large) => {
   if (!large && await page.evaluate(() => document.documentElement.lang !== "en")) {
-    assert.ok(await page.locator(".tu-hero-kpi").evaluate((el) => el.querySelector(".tu-pace-pill").getBoundingClientRect().top < el.querySelector(".tu-hero-nums").getBoundingClientRect().bottom), "today");
+    assert.ok(await measureSettled(page, ".tu-hero-kpi", ([el]) => el.querySelector(".tu-pace-pill").getBoundingClientRect().top < el.querySelector(".tu-hero-nums").getBoundingClientRect().bottom), "today");
   }
   assert.ok((await textLines(page, ".tu-chart-foot"))[0] <= (large ? 3 : 2));
   assert.ok((await textLines(page, ".att-foot"))[0] <= (large ? 3 : 2));

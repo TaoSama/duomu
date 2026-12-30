@@ -106,4 +106,28 @@ export async function openLogs(browser, options = {}) {
   return opened;
 }
 
+const SETTLE_LIMIT_MS = 8000;
+
+// Runs measure(elements, arg) on the elements a CSS selector finds, once the fonts are in and
+// the same elements have kept their place for three frames. It all happens inside the page, in
+// one step: locator.evaluate() takes the element first and measures it later, and a page that
+// draws again in between leaves it with an old element that has no size.
+// measure() sees nothing from outside but arg.
+export async function measureSettled(page, selector, measure, arg = null) {
+  return page.evaluate(`(async (selector, arg, limit) => {
+    await document.fonts.ready;
+    const deadline = performance.now() + limit;
+    for (let last = [], frames = 0; ; ) {
+      await new Promise(requestAnimationFrame);
+      const elements = [...document.querySelectorAll(selector)];
+      const now = elements.filter((el) => el.checkVisibility()).map((el) => ({ el, place: JSON.stringify(el.getBoundingClientRect()) }));
+      const same = now.length === last.length && now.every(({ el, place }, i) => el === last[i].el && place === last[i].place);
+      frames = same ? frames + 1 : 1;
+      last = now;
+      if (now.length && frames >= 3) return (${measure})(elements, arg);
+      if (performance.now() > deadline) throw new Error(selector + " did not settle: " + now.map(({ place }) => place));
+    }
+  })(${JSON.stringify(selector)}, ${JSON.stringify(arg)}, ${SETTLE_LIMIT_MS})`);
+}
+
 export const flush = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));

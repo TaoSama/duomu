@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { installDemoRoute, measureSettled } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -46,9 +46,8 @@ async function open(t, { width, height, mobile, lang = "zh", theme = "light" }, 
 }
 
 async function assertBannerButtons(page, barSelector, btnSelector, { label, expectBtnH, maxBarH, edgeOffset, checkHorizontalIcon = false }) {
-  const bar = page.locator(barSelector);
-  await bar.waitFor({ state: "visible" });
-  const result = await bar.evaluate((el, args) => {
+  await page.locator(barSelector).waitFor({ state: "visible" });
+  const result = await measureSettled(page, barSelector, ([el], args) => {
     const br = el.getBoundingClientRect();
     const btns = [...el.querySelectorAll(args.btnSelector)];
     const items = btns.map((b) => {
