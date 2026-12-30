@@ -43,6 +43,7 @@ const oneLine = (page, root, parts) => page.locator(root).evaluateAll((rows, sel
   return middles.length > 1 && Math.max(...middles) - Math.min(...middles) < 8;
 }), parts);
 const textLines = (page, selector) => page.locator(selector).evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((el) => {
+  el.scrollIntoView({ block: "nearest" });
   const range = document.createRange(); range.selectNodeContents(el);
   const lines = [];
   for (const { top, bottom, width } of range.getClientRects()) {
