@@ -171,11 +171,13 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
-	body.Task = s.localizeUploads(r.Context(), machine, body.Task)
-	actionScope := s.promiseActionScope(r)
-	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
+	spec := SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic,
-		Worktree: body.Worktree, WorktreeBranch: body.WorktreeBranch})
+		ExplicitMachine: body.Machine != nil, Worktree: body.Worktree, WorktreeBranch: body.WorktreeBranch}
+	s.sup.resolveDefaultDispatchSpec(&spec)
+	spec.Task = s.localizeUploads(r.Context(), spec.Machine, body.Task)
+	actionScope := s.promiseActionScope(r)
+	wk, started, err := s.sup.Spawn(spec)
 	if err != nil {
 		writeJSON(w, spawnErrorStatus(err), launchErrorResponse(err.Error(), err, ""))
 		return

@@ -859,7 +859,7 @@ func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
 	if err != nil || t == nil {
 		return false
 	}
-	if t.ConvFallbackTried || t.ConvRetried || t.ConvChannel != nil {
+	if t.ConvFallbackTried || len(t.ConvTriedChannels) > 0 || t.ConvRetried || t.ConvManualChannel || t.ConvSameChannelRetries > 0 || t.ConvChannel != nil {
 		return true
 	}
 	if t.WatchRuleID != "" || t.WatchOriginSource != "" {

@@ -1,21 +1,25 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
-    get routerFailoverPrimaryHTML() { return primaryHTML; },
-    get routerFailoverSettingsHTML() { return settingsHTML; },
-    get routerFailoverValues() { return values; },
-    get bindRouterFailoverSettings() { return bindSettings; },
-    get restoreRouterFailoverDraft() { return restoreDraft; },
+    get routerFailoverPrimaryHTML() { return routerSection.primaryHTML; },
+    get routerFailoverSettingsHTML() { return routerSection.settingsHTML; },
+    get routerFailoverValues() { return routerSection.values; },
+    get bindRouterFailoverSettings() { return routerSection.bindSettings; },
+    get restoreRouterFailoverDraft() { return routerSection.restoreDraft; },
+    get dispatchFailoverPrimaryHTML() { return dispatchSection.primaryHTML; },
+    get dispatchFailoverSettingsHTML() { return dispatchSection.settingsHTML; },
+    get dispatchFailoverValues() { return dispatchSection.values; },
+    get bindDispatchFailoverSettings() { return dispatchSection.bindSettings; },
+    get restoreDispatchFailoverDraft() { return dispatchSection.restoreDraft; },
     get renderRouterFailover() { return render; },
     get focusRouterFailoverSettings() { return focusSettings; },
+    get focusDispatchFailoverNext() { return focusDispatchNext; },
   };
 
   const MAX_SLOTS = 3, DEFAULT_POOL_RETRIES = 2, poolRetries = [1, 2, 3, -1];
   const t = (key, vars) => globalThis.DuomuI18n.t(`fallback.${key}`, vars);
   const esc = (value) => shared.esc(value);
   const icon = (name) => shared.ico(name);
-  const current = () => shared.sup.router?.fallback;
-  const sectionOf = (form) => form.querySelector("#router-failover-settings");
   const date = (value) => globalThis.duomuRouterRecovery.recoveryDate(value);
   const agentKinds = () => shared.AGENT_KINDS.map(([kind, label]) => [shared.aliasKind(kind), label]);
   const kindGlyph = (kind) => kind === "antigravity" ? "agy" : kind;
@@ -26,19 +30,11 @@ duomuApp.register(function* (shared) {
     `<option value="${esc(value)}" data-glyph="${esc(kindGlyph(value))}"${value === selected ? " selected" : ""}>${esc(label)}</option>`).join("");
   const checked = (state) => state ? " checked" : "";
   const retryValue = (retry, isPool) => isPool ? (poolRetries.includes(retry) ? retry : DEFAULT_POOL_RETRIES) : 0;
+  const getSlot = (row, field) => row.querySelector(`[data-slot-field="${field}"]`);
+  const focusControl = (el) => (el?._pick || el)?.focus();
 
   function retryOptions(n, choices) {
     return opts(choices.map((value) => [value, t(value === 0 ? "retryOff" : value === -1 ? "retryUnlimited" : "retryCount", { n: value })]), n);
-  }
-
-  function primaryHTML(policy = {}) {
-    const isPool = policy.primary_account_mode === "pool";
-    return `<div class="set-row-field-wrap"><label class="set-row-field"><span class="set-row-key">${esc(t("primaryAccount"))}</span><span class="set-row-val"><select data-fallback-primary-mode name="failover_primary_mode" data-title="${esc(t("primaryAccount"))}">
-        ${opts([["single", t("single")], ["pool", t("pool")]], isPool ? "pool" : "single")}
-      </select></span></label><small class="set-row-desc" data-fallback-primary-hint hidden>${esc(t("spotPool"))}</small></div>
-      <label class="set-row-field"><span class="set-row-key">${esc(t("retries"))}</span><span class="set-row-val"><select data-fallback-primary-retry name="failover_primary_retry" data-title="${esc(t("retries"))}"${isPool ? "" : " disabled"}>
-        ${retryOptions(retryValue(policy.primary_same_alias_retries, isPool), isPool ? poolRetries : [0])}
-      </select></span></label>`;
   }
 
   function slotHTML(slot, index) {
@@ -62,36 +58,6 @@ duomuApp.register(function* (shared) {
     </div>`;
   }
 
-  function settingsHTML(policy = {}) {
-    const base = policy.base_cooldown_minutes || 15;
-    const choices = [...new Set([15, 30, 60, base])].sort((a, b) => a - b);
-    const chain = policy.chain || [];
-    const headers = [t("order"), "Agent", "Alias", globalThis.DuomuI18n.t("set.computer"), t("retries"), t("status"), t("actions")];
-    return `<section class="card set-sec" id="router-failover-settings">
-      <header class="set-head fb-head set-row-head">
-        <label class="check"><input type="checkbox" name="failover_enabled"${checked(policy.enabled)}><span>${esc(t("title"))}</span></label>
-        <div class="fb-head-actions set-row-acts">
-          <button type="button" class="btn small" data-slot-action="check">${esc(t("check"))}</button>
-          <button type="button" class="btn small" data-slot-action="add"${chain.length >= MAX_SLOTS ? " disabled" : ""}>${icon("plus")}${esc(t("add"))}</button>
-        </div>
-      </header>
-      <div class="fb-cooldown" data-fallback-cooldown role="status" hidden></div>
-      <div class="fb-list">
-        <div class="fb-list-head" aria-hidden="true">${headers.map((header) => `<span>${esc(header)}</span>`).join("")}</div>
-        <div class="fb-chain">${chain.map(slotHTML).join("")}</div>
-        <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(t("empty"))}</div>
-      </div>
-      <div class="set-grid set-row-fields set-row-divided fb-policy">
-        <label class="set-row-field"><span class="set-row-key">${esc(t("backoff"))}</span><span class="set-row-val"><select name="failover_base_cooldown" data-title="${esc(t("backoff"))}">${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></span></label>
-        <label class="set-row-field"><span class="set-row-key">${esc(t("afterCooldown"))}</span><span class="set-row-val"><select name="failover_auto_restore" data-title="${esc(t("afterCooldown"))}">
-          ${opts([["prompt", t("prompt")], ["auto", t("auto")]], policy.auto_restore ? "auto" : "prompt")}
-        </select></span></label>
-      </div>
-    </section>`;
-  }
-
-  const getSlot = (row, field) => row.querySelector(`[data-slot-field="${field}"]`);
-  const focusControl = (el) => (el?._pick || el)?.focus();
   function slotValues(row) {
     const initial = JSON.parse(row.dataset.initial);
     const kind = getSlot(row, "kind").value;
@@ -105,217 +71,6 @@ duomuApp.register(function* (shared) {
       id: row.dataset.slotId, enabled: getSlot(row, "enabled").checked, kind, alias, machine,
       ...config, account_mode, same_alias_max_retries: retryValue(retries, account_mode === "pool"),
     };
-  }
-
-  function values(form, saved = {}) {
-    const section = sectionOf(form);
-    if (!section) return undefined;
-    const primaryMode = form.failover_primary_mode.value;
-    return {
-      enabled: form.failover_enabled.checked,
-      primary_account_mode: primaryMode,
-      primary_same_alias_retries: retryValue(+form.failover_primary_retry.value, primaryMode === "pool"),
-      base_cooldown_minutes: +form.failover_base_cooldown.value,
-      respect_reset: saved.respect_reset ?? true,
-      max_cooldown_hours: saved.max_cooldown_hours || 168,
-      auto_restore: form.failover_auto_restore.value === "auto",
-      chain: [...section.querySelectorAll(".fb-row")].map(slotValues),
-    };
-  }
-
-  function restoreDraft(form, draft) {
-    if (!draft) return;
-    const section = sectionOf(form);
-    const retry = form.failover_primary_retry;
-    form.failover_primary_mode.value = draft.primary_account_mode;
-    shared.syncPick?.(form.failover_primary_mode);
-    syncPrimaryRetry(form, draft.primary_same_alias_retries);
-    retry.value = draft.primary_same_alias_retries;
-    shared.syncPick?.(retry);
-    shared.syncPick?.(form.failover_base_cooldown);
-    shared.syncPick?.(form.failover_auto_restore);
-    section.querySelector(".fb-chain").innerHTML = draft.chain.map(slotHTML).join("");
-  }
-
-  function syncPrimaryRetry(form, preferred) {
-    const picker = form.failover_primary_retry;
-    const previous = +picker.value;
-    if (poolRetries.includes(previous)) picker.dataset.poolRetry = previous;
-    const isPool = form.failover_primary_mode.value === "pool";
-    picker.disabled = !isPool;
-    picker.innerHTML = retryOptions(retryValue(preferred ?? +picker.dataset.poolRetry, isPool), isPool ? poolRetries : [0]);
-    shared.syncPick?.(picker);
-  }
-
-  async function refreshSlotAliases(row, keep) {
-    const kind = getSlot(row, "kind").value;
-    const machine = getSlot(row, "machine").value;
-    const select = getSlot(row, "alias");
-    const selected = select.value;
-    const generation = select._aliasGen = (select._aliasGen || 0) + 1;
-    const list = await shared.aliasesOn(machine);
-    if (!row.isConnected || select._aliasGen !== generation) return;
-    const matching = shared.aliasesOfKind(list, kind);
-    const want = keep ? selected : shared.keptAlias(list, matching, selected);
-    select.innerHTML = shared.aliasOpts(matching, want);
-    select.value = want;
-    select.title = select.selectedOptions?.[0]?.textContent || "";
-    row._aliasSuggestsPool = matching.some((alias) => alias.name === want && alias.base_url);
-    shared.syncPick?.(select);
-    renderSlotStatus(row);
-  }
-
-  function renderSlotStatus(row) {
-    const slot = slotValues(row), fallback = current();
-    const run = fallback?.current;
-    const initial = JSON.parse(row.dataset.initial);
-    const configured = slot.kind === initial.kind && slot.alias === (initial.alias || "") && slot.machine === (initial.machine || "");
-    const poolStatus = configured && fallback?.slots?.find((item) => item.id === slot.id);
-    const probe = row._probe || poolStatus;
-    const matches = run && run.kind === slot.kind && (run.alias || "") === slot.alias && (run.machine || "") === slot.machine;
-    const state = !slot.enabled ? "disabled" : fallback?.current_slot_id === slot.id && matches && fallback.phase !== "exhausted"
-      ? "active" : probe?.status || "unknown";
-    const at = date(probe?.cooldown_end);
-    const label = {
-      active: t("enabled"), disabled: t("disabled"), healthy: t("healthy"), error: t("checkFailed"),
-      unsupported: t("skipProbe"),
-      limited: at ? t("slotLimited", { at }) : t("limited"), unknown: t("slotUnknown"),
-    }[state] || t("slotUnknown");
-    const tone = { active: "ok", healthy: "ok", limited: "attn", error: "bad", unsupported: "plain" }[state];
-    const suggest = slot.account_mode === "single" && (row._aliasSuggestsPool || probe?.suggest_pool);
-    const status = row.querySelector("[data-slot-status]");
-    const datedLimit = state === "limited" && at;
-    const html = `<span${tone ? ` class="pill ${tone}"` : ""}${datedLimit ? ` title="${esc(label)}" aria-label="${esc(label)}"` : ""}>${esc(datedLimit ? at : label)}</span>${suggest ? `<small>${esc(t("spotPool"))}</small>` : ""}`;
-    if (status._html !== html) status.innerHTML = status._html = html;
-  }
-
-  function syncRows(section) {
-    const rows = [...section.querySelectorAll(".fb-row")];
-    section.querySelector(".fb-empty").hidden = rows.length > 0;
-    section.querySelector(".fb-list-head").hidden = rows.length === 0;
-    section.querySelector('[data-slot-action="add"]').disabled = rows.length >= MAX_SLOTS;
-    rows.forEach((row, index) => {
-      const n = index + 1;
-      row.classList.toggle("off", !getSlot(row, "enabled").checked);
-      row.querySelector(".fb-idx span").textContent = `#${n}`;
-      getSlot(row, "enabled").setAttribute("aria-label", t("enable", { n }));
-      for (const action of ["up", "down", "remove"]) {
-        const button = row.querySelector(`[data-slot-action="${action}"]`);
-        button.setAttribute("aria-label", t(action, { n }));
-        button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
-      }
-      const fieldTitles = { kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") };
-      for (const name of ["kind", "alias", "machine", "retry"]) {
-        const sel = getSlot(row, name);
-        if (!sel) continue;
-        sel.setAttribute("aria-label", t("slotField", { n, field: fieldTitles[name] }));
-        if (sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
-        shared.syncPick?.(sel);
-      }
-      renderSlotStatus(row);
-    });
-    renderSettingsCooldown(section, rows);
-  }
-
-  function bindSettings(form, draft) {
-    const section = sectionOf(form);
-    if (!section) return;
-    const chain = section.querySelector(".fb-chain");
-    const primaryHint = form.querySelector("[data-fallback-primary-hint]");
-    let primarySuggest = false;
-    let primaryProbeSuggest = false;
-    const showPrimaryHint = () => {
-      const fallback = current();
-      const primary = fallback?.primary;
-      const bound = fallback?.suggest_pool && shared.aliasKind(primary?.kind) === form.router_kind.value &&
-        (primary.alias || "") === form.router_alias.value && (primary.machine || "") === (form.router_machine?.value || "");
-      primaryHint.hidden = form.failover_primary_mode.value === "pool" || !(primarySuggest || primaryProbeSuggest || bound);
-    };
-    section._showPrimaryHint = showPrimaryHint;
-    const refreshPrimary = async () => {
-      const machine = form.router_machine?.value || "", name = form.router_alias.value;
-      const all = await shared.aliasesOn(machine);
-      if (!form.isConnected || machine !== (form.router_machine?.value || "") || name !== form.router_alias.value) return;
-      primarySuggest = all.some((alias) => alias.name === name && alias.base_url);
-      showPrimaryHint();
-    };
-    form.failover_primary_mode.addEventListener("change", () => {
-      syncPrimaryRetry(form);
-      showPrimaryHint();
-    });
-    form.addEventListener("change", (event) => {
-      if (["router_kind", "router_machine", "router_alias"].includes(event.target.name)) {
-        primaryProbeSuggest = false;
-        refreshPrimary();
-      }
-      if (event.target === form.failover_enabled) render();
-    });
-    chain.addEventListener("change", (event) => {
-      const row = event.target.closest(".fb-row");
-      if (!row) return;
-      row._probe = null;
-      const field = event.target.dataset.slotField;
-      if (field === "kind" || field === "alias" || field === "machine") {
-        row._aliasSuggestsPool = false;
-        void refreshSlotAliases(row, field === "alias");
-      }
-      syncRows(section);
-    });
-    section.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-slot-action]");
-      if (!button || button.disabled || button.getAttribute("aria-busy") === "true") return;
-      const action = button.dataset.slotAction;
-      if (action === "check") {
-        if (!form.reportValidity()) return;
-        const settings = draft();
-        shared.busy(button);
-        try {
-          const result = await shared.api("/api/super/router/fallback/probe", { body: { settings } });
-          if (!form.isConnected || JSON.stringify(settings) !== JSON.stringify(draft())) return;
-          primaryProbeSuggest = !!result.primary?.suggest_pool;
-          showPrimaryHint();
-          const byID = new Map((result.chain || []).map((entry) => [entry.id, entry]));
-          chain.querySelectorAll(".fb-row").forEach((row) => {
-            row._probe = byID.get(row.dataset.slotId);
-          });
-          shared.toast(probeMessage(result.primary) || t("checked"), result.primary?.status === "error" ? "attn" : "");
-        } catch (err) {
-          shared.toast(err.message, "attn");
-        } finally {
-          shared.busy(button, false);
-          syncRows(section);
-        }
-        return;
-      }
-      let focusTarget = null;
-      if (action === "add") {
-        const id = "fb_" + crypto.getRandomValues(new Uint32Array(2)).join("_");
-        chain.insertAdjacentHTML("beforeend", slotHTML({ id, kind: form.router_kind.value === "codex" ? "claude" : "codex", enabled: true }, chain.children.length));
-        const row = chain.lastElementChild;
-        row.querySelectorAll("select").forEach((sel) => shared.enhance?.(sel));
-        void refreshSlotAliases(row, true);
-        focusTarget = getSlot(row, "kind");
-      } else {
-        const row = button.closest(".fb-row");
-        if (action === "remove") {
-          const n = [...chain.children].indexOf(row) + 1;
-          if (!await shared.ask({ title: t("remove", { n }), warn: true })) return;
-          const next = row.nextElementSibling || row.previousElementSibling;
-          row.remove();
-          focusTarget = next ? getSlot(next, "kind") : section.querySelector('[data-slot-action="add"]');
-        }
-        if (action === "up") chain.insertBefore(row, row.previousElementSibling);
-        if (action === "down") chain.insertBefore(row.nextElementSibling, row);
-        if (action !== "remove") focusTarget = getSlot(row, "enabled");
-      }
-      syncRows(section);
-      focusControl(focusTarget);
-      form._updateSettingsActions();
-    });
-    syncRows(section);
-    void refreshPrimary();
-    chain.querySelectorAll(".fb-row").forEach((row) => { void refreshSlotAliases(row, true); });
-    render();
   }
 
   function updateBar(el, view, settings = false) {
@@ -333,59 +88,355 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function render() {
-    shared.renderResourceAlerts?.();
-    const section = shared.$("#router-failover-settings");
-    if (!section) return;
-    section._showPrimaryHint?.();
-    renderSettingsCooldown(section);
-    section.querySelectorAll(".fb-row").forEach(renderSlotStatus);
-  }
-
-  function renderSettingsCooldown(section, rows = [...section.querySelectorAll(".fb-row")]) {
-    const fallback = current();
-    const localizedHint = fallback?.reset_hint ? (globalThis.DuomuI18n?.localizeAlertText?.(fallback.reset_hint) ?? fallback.reset_hint) : "";
-    const hint = localizedHint ? t("primaryResetHint", { hint: localizedHint }) : "";
-    const at = date(fallback?.primary_cooldown_end);
-    const cooling = fallback?.phase === "active" && (at || hint);
-    const index = cooling ? rows.findIndex((row) => row.dataset.slotId === fallback.current_slot_id && getSlot(row, "enabled").checked) : -1;
-    updateBar(section.querySelector("[data-fallback-cooldown]"), cooling ? {
-      tone: "active", dot: "quota-cooling", hint, at,
-      text: at ? t("coolingLabel", { at }) : t("cooling"),
-      detail: index >= 0
-        ? t("onBackup", { backup: backup({ ...fallback, current_slot_number: index + 1 }) })
-        : t("noSelectedBackup"),
-      actions: [fallback.primary_probe_unsupported
-        ? `<button type="button" class="btn small primary" data-fallback-action="restore" data-fallback-skip-probe="true">${esc(t("skipProbeRestore"))}</button>`
-        : `<button type="button" class="btn small" data-fallback-action="probe-primary">${esc(t("probe"))}</button>`],
-    } : null, true);
-  }
-
-  function probeMessage(result, { keepBackup = false } = {}) {
-    if (result?.status === "healthy") return t("primaryHealthy");
-    if (result?.status === "unsupported") return t("primarySkipProbe");
+  function probeMessage(result, { keepBackup = false, dispatch = false } = {}) {
+    if (result?.status === "healthy") return t(dispatch ? "dispatchPrimaryHealthy" : "primaryHealthy");
+    if (result?.status === "unsupported") return t(dispatch ? "dispatchPrimarySkipProbe" : "primarySkipProbe");
     if (result?.status === "error") {
       if (result.reason_code === "complex_alias") return t(keepBackup ? "complexAliasKeepBackup" : "complexAlias");
       return result.reason || t("checkFailed");
     }
     if (result?.status !== "limited") return "";
-    const at = date(result.cooldown_end);
+    const at = date(result.cooldown_end || result.cooldown_until);
+    if (dispatch) return at ? t("dispatchPrimaryLimitedUntil", { at }) : t("dispatchPrimaryLimited");
     return at ? t("primaryLimitedUntil", { at }) : t("primaryLimited");
   }
 
-  let actionInFlight = false;
-  let focusNext = false;
-  function focusSettings() {
-    if (!focusNext) return;
-    const section = shared.$("#router-failover-settings");
-    if (!section) return;
-    focusNext = false;
-    section.scrollIntoView({ block: "start" });
-    section.querySelector("input").focus({ preventScroll: true });
+  function createFailoverSection({ sectionId, fieldPrefix, titleKey, primaryAccountKey, primaryHintAttr, probePath, getSnapshot, primaryFields, hasAutoRestore, hasCooldownBar, slotIdPrefix, isDispatch = false }) {
+    const enabledName = `${fieldPrefix}_enabled`, modeName = `${fieldPrefix}_primary_mode`, retryName = `${fieldPrefix}_primary_retry`;
+    const cooldownName = `${fieldPrefix}_base_cooldown`, autoRestoreName = `${fieldPrefix}_auto_restore`;
+    const sectionOf = (form) => form.querySelector(`#${sectionId}`);
+
+    function primaryHTML(policy = {}) {
+      const isPool = policy.primary_account_mode === "pool";
+      return `<div class="set-row-field-wrap"><label class="set-row-field"><span class="set-row-key">${esc(t(primaryAccountKey))}</span><span class="set-row-val"><select data-fallback-primary-mode name="${modeName}" data-title="${esc(t(primaryAccountKey))}">
+        ${opts([["single", t("single")], ["pool", t("pool")]], isPool ? "pool" : "single")}
+      </select></span></label><small class="set-row-desc" ${primaryHintAttr} hidden>${esc(t("spotPool"))}</small></div>
+      <label class="set-row-field"><span class="set-row-key">${esc(t("retries"))}</span><span class="set-row-val"><select data-fallback-primary-retry name="${retryName}" data-title="${esc(t("retries"))}"${isPool ? "" : " disabled"}>
+        ${retryOptions(retryValue(policy.primary_same_alias_retries, isPool), isPool ? poolRetries : [0])}
+      </select></span></label>`;
+    }
+
+    function settingsHTML(policy = {}) {
+      const base = policy.base_cooldown_minutes || 15;
+      const choices = [...new Set([15, 30, 60, base])].sort((a, b) => a - b);
+      const chain = policy.chain || [];
+      const headers = [t("order"), "Agent", "Alias", globalThis.DuomuI18n.t("set.computer"), t("retries"), t("status"), t("actions")];
+      const cooldownBar = hasCooldownBar ? '<div class="fb-cooldown" data-fallback-cooldown role="status" hidden></div>' : "";
+      const autoRestoreField = hasAutoRestore
+        ? `<label class="set-row-field"><span class="set-row-key">${esc(t("afterCooldown"))}</span><span class="set-row-val"><select name="${autoRestoreName}" data-title="${esc(t("afterCooldown"))}">
+          ${opts([["prompt", t("prompt")], ["auto", t("auto")]], policy.auto_restore ? "auto" : "prompt")}
+        </select></span></label>`
+        : "";
+      return `<section class="card set-sec fb-section" id="${sectionId}">
+      <header class="set-head fb-head set-row-head">
+        <label class="check"><input type="checkbox" name="${enabledName}"${checked(policy.enabled)}><span>${esc(t(titleKey))}</span></label>
+        <div class="fb-head-actions set-row-acts">
+          <button type="button" class="btn small" data-slot-action="check">${esc(t("check"))}</button>
+          <button type="button" class="btn small" data-slot-action="add"${chain.length >= MAX_SLOTS ? " disabled" : ""}>${icon("plus")}${esc(t("add"))}</button>
+        </div>
+      </header>
+      ${cooldownBar}
+      <div class="fb-list">
+        <div class="fb-list-head" aria-hidden="true">${headers.map((header) => `<span>${esc(header)}</span>`).join("")}</div>
+        <div class="fb-chain">${chain.map(slotHTML).join("")}</div>
+        <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(t("empty"))}</div>
+      </div>
+      <div class="set-grid set-row-fields set-row-divided fb-policy">
+        <label class="set-row-field"><span class="set-row-key">${esc(t("backoff"))}</span><span class="set-row-val"><select name="${cooldownName}" data-title="${esc(t("backoff"))}">${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></span></label>
+        ${autoRestoreField}
+      </div>
+    </section>`;
+    }
+
+    function values(form, saved = {}) {
+      const section = sectionOf(form);
+      if (!section) return undefined;
+      const primaryMode = form[modeName].value;
+      const out = {
+        enabled: form[enabledName].checked,
+        primary_account_mode: primaryMode,
+        primary_same_alias_retries: retryValue(+form[retryName].value, primaryMode === "pool"),
+        base_cooldown_minutes: +form[cooldownName].value,
+        respect_reset: saved.respect_reset ?? true,
+        max_cooldown_hours: saved.max_cooldown_hours || 168,
+        chain: [...section.querySelectorAll(".fb-row")].map(slotValues),
+      };
+      if (hasAutoRestore) out.auto_restore = form[autoRestoreName].value === "auto";
+      return out;
+    }
+
+    function syncPrimaryRetry(form, preferred) {
+      const picker = form[retryName];
+      const previous = +picker.value;
+      if (poolRetries.includes(previous)) picker.dataset.poolRetry = previous;
+      const isPool = form[modeName].value === "pool";
+      picker.disabled = !isPool;
+      picker.innerHTML = retryOptions(retryValue(preferred ?? +picker.dataset.poolRetry, isPool), isPool ? poolRetries : [0]);
+      shared.syncPick?.(picker);
+    }
+
+    function restoreDraft(form, draft) {
+      if (!draft) return;
+      const section = sectionOf(form);
+      if (!section || !form[modeName] || !form[retryName]) return;
+      const retry = form[retryName];
+      form[modeName].value = draft.primary_account_mode;
+      shared.syncPick?.(form[modeName]);
+      syncPrimaryRetry(form, draft.primary_same_alias_retries);
+      retry.value = draft.primary_same_alias_retries;
+      shared.syncPick?.(retry);
+      shared.syncPick?.(form[cooldownName]);
+      if (hasAutoRestore && form[autoRestoreName]) shared.syncPick?.(form[autoRestoreName]);
+      section.querySelector(".fb-chain").innerHTML = draft.chain.map(slotHTML).join("");
+    }
+
+    async function refreshSlotAliases(row, keep) {
+      const kind = getSlot(row, "kind").value;
+      const machine = getSlot(row, "machine").value;
+      const select = getSlot(row, "alias");
+      const selected = select.value;
+      const generation = select._aliasGen = (select._aliasGen || 0) + 1;
+      const list = await shared.aliasesOn(machine);
+      if (!row.isConnected || select._aliasGen !== generation) return;
+      const matching = shared.aliasesOfKind(list, kind);
+      const want = keep ? selected : shared.keptAlias(list, matching, selected);
+      select.innerHTML = shared.aliasOpts(matching, want);
+      select.value = want;
+      select.title = select.selectedOptions?.[0]?.textContent || "";
+      row._aliasSuggestsPool = matching.some((alias) => alias.name === want && alias.base_url);
+      shared.syncPick?.(select);
+      renderSlotStatus(row);
+    }
+
+    function renderSlotStatus(row) {
+      const slot = slotValues(row), fallback = getSnapshot();
+      const run = fallback?.current;
+      const initial = JSON.parse(row.dataset.initial);
+      const configured = slot.kind === initial.kind && slot.alias === (initial.alias || "") && slot.machine === (initial.machine || "");
+      const poolStatus = configured && fallback?.slots?.find((item) => item.id === slot.id);
+      const probe = row._probe || poolStatus;
+      const matches = !isDispatch && run && run.kind === slot.kind && (run.alias || "") === slot.alias && (run.machine || "") === slot.machine;
+      const state = !slot.enabled ? "disabled"
+        : (!isDispatch && fallback?.current_slot_id === slot.id && matches && fallback.phase !== "exhausted")
+          ? "active"
+          : probe?.status || "unknown";
+      const at = date(probe?.cooldown_end || probe?.cooldown_until);
+      const label = {
+        active: t("enabled"), disabled: t("disabled"), healthy: t("healthy"), error: t("checkFailed"),
+        unsupported: t("skipProbe"),
+        limited: at ? t("slotLimited", { at }) : t("limited"), unknown: t("slotUnknown"),
+      }[state] || t("slotUnknown");
+      const tone = { active: "ok", healthy: "ok", limited: "attn", error: "bad", unsupported: "plain" }[state];
+      const suggest = slot.account_mode === "single" && (row._aliasSuggestsPool || probe?.suggest_pool);
+      const status = row.querySelector("[data-slot-status]");
+      const datedLimit = state === "limited" && at;
+      const html = `<span${tone ? ` class="pill ${tone}"` : ""}${datedLimit ? ` title="${esc(label)}" aria-label="${esc(label)}"` : ""}>${esc(datedLimit ? at : label)}</span>${suggest ? `<small>${esc(t("spotPool"))}</small>` : ""}`;
+      if (status._html !== html) status.innerHTML = status._html = html;
+    }
+
+    function renderCooldownBar(section, rows = [...section.querySelectorAll(".fb-row")]) {
+      if (!hasCooldownBar) return;
+      const fallback = getSnapshot();
+      const localizedHint = fallback?.reset_hint ? (globalThis.DuomuI18n?.localizeAlertText?.(fallback.reset_hint) ?? fallback.reset_hint) : "";
+      const hint = localizedHint ? t("primaryResetHint", { hint: localizedHint }) : "";
+      const at = date(fallback?.primary_cooldown_end);
+      const cooling = fallback?.phase === "active" && (at || hint);
+      const index = cooling ? rows.findIndex((row) => row.dataset.slotId === fallback.current_slot_id && getSlot(row, "enabled").checked) : -1;
+      updateBar(section.querySelector("[data-fallback-cooldown]"), cooling ? {
+        tone: "active", dot: "quota-cooling", hint, at,
+        text: at ? t("coolingLabel", { at }) : t("cooling"),
+        detail: index >= 0
+          ? t("onBackup", { backup: backup({ ...fallback, current_slot_number: index + 1 }) })
+          : t("noSelectedBackup"),
+        actions: [fallback.primary_probe_unsupported
+          ? `<button type="button" class="btn small primary" data-fallback-action="restore" data-fallback-skip-probe="true">${esc(t("skipProbeRestore"))}</button>`
+          : `<button type="button" class="btn small" data-fallback-action="probe-primary">${esc(t("probe"))}</button>`],
+      } : null, true);
+    }
+
+    function syncRows(section) {
+      const rows = [...section.querySelectorAll(".fb-row")];
+      section.querySelector(".fb-empty").hidden = rows.length > 0;
+      section.querySelector(".fb-list-head").hidden = rows.length === 0;
+      section.querySelector('[data-slot-action="add"]').disabled = rows.length >= MAX_SLOTS;
+      rows.forEach((row, index) => {
+        const n = index + 1;
+        row.classList.toggle("off", !getSlot(row, "enabled").checked);
+        row.querySelector(".fb-idx span").textContent = `#${n}`;
+        getSlot(row, "enabled").setAttribute("aria-label", t("enable", { n }));
+        for (const action of ["up", "down", "remove"]) {
+          const button = row.querySelector(`[data-slot-action="${action}"]`);
+          button.setAttribute("aria-label", t(action, { n }));
+          button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
+        }
+        const fieldTitles = { kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") };
+        for (const name of ["kind", "alias", "machine", "retry"]) {
+          const sel = getSlot(row, name);
+          if (!sel) continue;
+          sel.setAttribute("aria-label", t("slotField", { n, field: fieldTitles[name] }));
+          if (sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
+          shared.syncPick?.(sel);
+        }
+        renderSlotStatus(row);
+      });
+      renderCooldownBar(section, rows);
+    }
+
+    function bindSettings(form, draft) {
+      const section = sectionOf(form);
+      if (!section) return;
+      const chain = section.querySelector(".fb-chain");
+      const primaryHint = form.querySelector(`[${primaryHintAttr}]`);
+      let primarySuggest = false;
+      let primaryProbeSuggest = false;
+      const watchedPrimary = [primaryFields.kind, primaryFields.machine, primaryFields.alias];
+      const showPrimaryHint = () => {
+        if (!primaryHint) return;
+        const fallback = getSnapshot();
+        const primary = fallback?.primary;
+        const bound = !isDispatch && fallback?.suggest_pool && shared.aliasKind(primary?.kind) === form[primaryFields.kind]?.value &&
+          (primary.alias || "") === (form[primaryFields.alias]?.value || "") && (primary.machine || "") === (form[primaryFields.machine]?.value || "");
+        primaryHint.hidden = form[modeName].value === "pool" || !(primarySuggest || primaryProbeSuggest || bound);
+      };
+      section._showPrimaryHint = showPrimaryHint;
+      const refreshPrimary = async () => {
+        const machine = form[primaryFields.machine]?.value || "", name = form[primaryFields.alias]?.value || "";
+        const all = await shared.aliasesOn(machine);
+        if (!form.isConnected || machine !== (form[primaryFields.machine]?.value || "") || name !== (form[primaryFields.alias]?.value || "")) return;
+        primarySuggest = all.some((alias) => alias.name === name && alias.base_url);
+        showPrimaryHint();
+      };
+      form[modeName].addEventListener("change", () => {
+        syncPrimaryRetry(form);
+        showPrimaryHint();
+      });
+      form.addEventListener("change", (event) => {
+        if (watchedPrimary.includes(event.target.name)) {
+          primaryProbeSuggest = false;
+          refreshPrimary();
+        }
+        if (event.target === form[enabledName]) renderSection();
+      });
+      chain.addEventListener("change", (event) => {
+        const row = event.target.closest(".fb-row");
+        if (!row) return;
+        row._probe = null;
+        const field = event.target.dataset.slotField;
+        if (field === "kind" || field === "alias" || field === "machine") {
+          row._aliasSuggestsPool = false;
+          void refreshSlotAliases(row, field === "alias");
+        }
+        syncRows(section);
+      });
+      section.addEventListener("click", async (event) => {
+        const button = event.target.closest("[data-slot-action]");
+        if (!button || button.disabled || button.getAttribute("aria-busy") === "true") return;
+        const action = button.dataset.slotAction;
+        if (action === "check") {
+          if (!form.reportValidity()) return;
+          const settings = draft();
+          shared.busy(button);
+          try {
+            const result = await shared.api(probePath, { body: { settings } });
+            if (!form.isConnected || JSON.stringify(settings) !== JSON.stringify(draft())) return;
+            primaryProbeSuggest = !!result.primary?.suggest_pool;
+            showPrimaryHint();
+            const byID = new Map((result.chain || []).map((entry) => [entry.id, entry]));
+            chain.querySelectorAll(".fb-row").forEach((row) => {
+              row._probe = byID.get(row.dataset.slotId);
+            });
+            shared.toast(probeMessage(result.primary, { dispatch: isDispatch }) || t("checked"), result.primary?.status === "error" ? "attn" : "");
+          } catch (err) {
+            shared.toast(err.message, "attn");
+          } finally {
+            shared.busy(button, false);
+            syncRows(section);
+          }
+          return;
+        }
+        let focusTarget = null;
+        if (action === "add") {
+          const id = slotIdPrefix + crypto.getRandomValues(new Uint32Array(2)).join("_");
+          const defaultKind = form[primaryFields.kind]?.value === "codex" ? "claude" : "codex";
+          chain.insertAdjacentHTML("beforeend", slotHTML({ id, kind: defaultKind, enabled: true }, chain.children.length));
+          const row = chain.lastElementChild;
+          row.querySelectorAll("select").forEach((sel) => shared.enhance?.(sel));
+          void refreshSlotAliases(row, true);
+          focusTarget = getSlot(row, "kind");
+        } else {
+          const row = button.closest(".fb-row");
+          if (action === "remove") {
+            const n = [...chain.children].indexOf(row) + 1;
+            if (!await shared.ask({ title: t("remove", { n }), warn: true })) return;
+            const next = row.nextElementSibling || row.previousElementSibling;
+            row.remove();
+            focusTarget = next ? getSlot(next, "kind") : section.querySelector('[data-slot-action="add"]');
+          }
+          if (action === "up") chain.insertBefore(row, row.previousElementSibling);
+          if (action === "down") chain.insertBefore(row.nextElementSibling, row);
+          if (action !== "remove") focusTarget = getSlot(row, "enabled");
+        }
+        syncRows(section);
+        focusControl(focusTarget);
+        form._updateSettingsActions?.();
+      });
+      syncRows(section);
+      void refreshPrimary();
+      chain.querySelectorAll(".fb-row").forEach((row) => { void refreshSlotAliases(row, true); });
+      renderSection();
+    }
+
+    function renderSection() {
+      const section = shared.$(`#${sectionId}`);
+      if (!section) return;
+      section._showPrimaryHint?.();
+      renderCooldownBar(section);
+      section.querySelectorAll(".fb-row").forEach(renderSlotStatus);
+    }
+
+    return { primaryHTML, settingsHTML, values, bindSettings, restoreDraft, renderSection };
   }
 
+  const routerSection = createFailoverSection({
+    sectionId: "router-failover-settings", fieldPrefix: "failover", titleKey: "title", primaryAccountKey: "primaryAccount",
+    primaryHintAttr: "data-fallback-primary-hint", probePath: "/api/super/router/fallback/probe",
+    getSnapshot: () => shared.sup.router?.fallback,
+    primaryFields: { kind: "router_kind", alias: "router_alias", machine: "router_machine" },
+    hasAutoRestore: true, hasCooldownBar: true, slotIdPrefix: "fb_",
+  });
+
+  const dispatchSection = createFailoverSection({
+    sectionId: "dispatch-failover-settings", fieldPrefix: "dispatch_failover", titleKey: "dispatchTitle", primaryAccountKey: "dispatchAccount",
+    primaryHintAttr: "data-dispatch-fallback-primary-hint", probePath: "/api/super/dispatch/fallback/probe",
+    getSnapshot: () => shared.sup.dispatch_fallback,
+    primaryFields: { kind: "worker_kind", alias: "worker_alias", machine: "worker_machine" },
+    hasAutoRestore: false, hasCooldownBar: false, slotIdPrefix: "dfb_", isDispatch: true,
+  });
+
+  function render() {
+    shared.renderResourceAlerts?.();
+    routerSection.renderSection();
+    dispatchSection.renderSection();
+  }
+
+  let actionInFlight = false;
+  let focusTargetId = "";
+  function focusDispatchNext() {
+    focusTargetId = "dispatch-failover-settings";
+  }
+  function focusSettings() {
+    if (!focusTargetId) return;
+    const section = shared.$(`#${focusTargetId}`);
+    if (!section) return;
+    focusTargetId = "";
+    section.scrollIntoView({ block: "start" });
+    section.querySelector("input")?.focus({ preventScroll: true });
+  }
+
+  const current = () => shared.sup.router?.fallback;
   document.addEventListener("click", async (event) => {
-    if (event.target.closest("[data-fallback-settings-link]")) focusNext = true;
+    if (event.target.closest("[data-fallback-settings-link]")) focusTargetId = "router-failover-settings";
+    if (event.target.closest("[data-dispatch-fallback-settings-link]")) focusTargetId = "dispatch-failover-settings";
     const button = event.target.closest("[data-fallback-action]");
     if (!button || button.disabled || actionInFlight) return;
     let action = button.dataset.fallbackAction;

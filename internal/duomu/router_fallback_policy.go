@@ -49,11 +49,17 @@ func defaultRouterFailoverPolicy() RouterFailoverPolicy {
 	}
 }
 
+func defaultDispatchFailoverPolicy() RouterFailoverPolicy {
+	p := defaultRouterFailoverPolicy()
+	p.AutoRestore = false
+	return p
+}
+
 func (p *RouterFailoverPolicy) UnmarshalJSON(data []byte) error {
 	type policy RouterFailoverPolicy
 	decoded := policy(defaultRouterFailoverPolicy())
 	if string(data) == "null" {
-		return fmt.Errorf("router_failover must be an object")
+		return fmt.Errorf("failover policy must be an object")
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
@@ -106,6 +112,11 @@ func (p *RouterFailoverPolicy) validate() error {
 		}
 	}
 	return nil
+}
+
+func (p *RouterFailoverPolicy) validateDispatch() error {
+	p.AutoRestore = false
+	return p.validate()
 }
 
 func validRouterAccountMode(mode RouterAccountMode, retries int) bool {
