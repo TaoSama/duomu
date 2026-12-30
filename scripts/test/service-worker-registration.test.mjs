@@ -154,7 +154,7 @@ function loadCore({ controller = null, timers = false, registration = undefined,
     api, reloads, appended, globalListeners, deletedCaches, warnings, overlay,
     fireVisibility: () => (docListeners.visibilitychange || []).forEach((fn) => fn()),
     setHidden: (hidden) => { documentHidden = hidden; },
-    fireTimer: () => { timerFn?.(); },
+    fireTimer: () => { const fn = timerFn; timerFn = null; fn?.(); },
     get timerMs() { return timerMs; },
     get timerPending() { return timerFn != null; },
     get bar() { return bar; },
@@ -359,4 +359,115 @@ test("hard reload does not wait forever for a stalled service worker update", as
   core.fireTimer();
   await pending;
   assert.deepEqual(core.reloads, ["reload"]);
+});
+
+function makeFakeWorker(state = "installing") {
+  const listeners = [];
+  const messages = [];
+  const worker = {
+    state,
+    messages,
+    postMessage(msg) { messages.push(msg.type); },
+    addEventListener(type, fn) { if (type === "statechange") listeners.push(fn); },
+    setState(next) { worker.state = next; for (const fn of [...listeners]) fn(); },
+  };
+  return worker;
+}
+
+function makeFakeRegistration({ active = {}, installing = null, waiting = null } = {}) {
+  const listeners = [];
+  let updates = 0;
+  const registration = {
+    active,
+    installing,
+    waiting,
+    get updates() { return updates; },
+    async update() { updates += 1; },
+    addEventListener(type, fn) { if (type === "updatefound") listeners.push(fn); },
+    fireUpdateFound() { for (const fn of [...listeners]) fn(); },
+  };
+  return registration;
+}
+
+test("an already-waiting worker on registration is promoted immediately and retries until it leaves installed", () => {
+  const waiting = makeFakeWorker("installed");
+  const registration = makeFakeRegistration({ waiting });
+  const core = loadCore({ controller: registration.active, registration, timers: true });
+  assert.deepEqual(waiting.messages, ["skip-waiting"]);
+  assert.equal(core.timerPending, true);
+  assert.equal(core.timerMs, 200);
+
+  core.fireTimer();
+  assert.equal(waiting.messages.length, 2);
+  assert.equal(core.timerPending, true);
+
+  waiting.setState("activating");
+  assert.equal(core.timerPending, false, "activating cancels further waiting retries");
+});
+
+test("updatefound does not nudge a worker that activates before the grace window, and nudges one stuck in waiting", () => {
+  const registration = makeFakeRegistration();
+  const core = loadCore({ controller: registration.active, registration, timers: true });
+
+  // Normal case: transitions to activating before the 200ms timer fires -> 0 skip-waiting messages.
+  const fast = makeFakeWorker("installing");
+  registration.installing = fast;
+  registration.fireUpdateFound();
+  registration.waiting = fast;
+  registration.installing = null;
+  fast.setState("installed");
+  assert.deepEqual(fast.messages, []);
+  assert.equal(core.timerPending, true);
+  fast.setState("activating");
+  registration.waiting = null;
+  assert.deepEqual(fast.messages, []);
+  assert.equal(core.timerPending, false);
+
+  // Stuck case: remains waiting in installed past the 200ms grace window -> promoted by timer.
+  const stuck = makeFakeWorker("installing");
+  registration.installing = stuck;
+  registration.fireUpdateFound();
+  registration.waiting = stuck;
+  registration.installing = null;
+  stuck.setState("installed");
+  assert.deepEqual(stuck.messages, []);
+  core.fireTimer();
+  assert.deepEqual(stuck.messages, ["skip-waiting"]);
+  stuck.setState("activated");
+  registration.waiting = null;
+  assert.equal(core.timerPending, false);
+});
+
+test("noteBuild and visibilitychange promote a stuck waiting worker without restarting update() and coalesce while retrying", () => {
+  const waiting = makeFakeWorker("installed");
+  const registration = makeFakeRegistration({ waiting });
+  const core = loadCore({ controller: registration.active, registration, timers: true });
+  assert.equal(waiting.messages.length, 1);
+
+  // Exhaust retry budget so the timer stops.
+  for (let i = 0; i < 15; i++) core.fireTimer();
+  assert.equal(core.timerPending, false);
+  const countAtCap = waiting.messages.length;
+  assert.equal(countAtCap, 12);
+
+  // A new build header promotes immediately without calling registration.update(), and coalesces repeats.
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  core.api.noteBuild("build-2");
+  assert.equal(registration.updates, 0);
+  assert.equal(waiting.messages.length, countAtCap + 1);
+  assert.equal(core.timerPending, true);
+
+  // Exhaust again, then returning to the visible tab promotes immediately.
+  for (let i = 0; i < 15; i++) core.fireTimer();
+  assert.equal(core.timerPending, false);
+  const beforeVisible = waiting.messages.length;
+  core.setHidden(true);
+  core.fireVisibility();
+  assert.equal(waiting.messages.length, beforeVisible);
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.equal(waiting.messages.length, beforeVisible + 1);
+  waiting.setState("redundant");
+  assert.equal(core.timerPending, false);
 });
