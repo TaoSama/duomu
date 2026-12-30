@@ -168,6 +168,7 @@ test("workbench today and triage normalize legacy collie refs, tasks, quotes, an
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(readWeb("workbench-text.js"), ctx);
+  vm.runInNewContext(readWeb("workbench-snooze.js"), ctx);
   vm.runInNewContext(readWeb("workbench-today-data.js"), ctx);
   vm.runInNewContext(readWeb("workbench-triage.js"), ctx);
 

@@ -295,7 +295,7 @@
       <dialog class="wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
         <form class="wb-assistant-form">
           <header class="wb-assistant-head">
-            <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.pageAssistant">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="wb.assistantCloseAria" aria-label="关闭本页助手"></button></div>
+            <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.askDuomu">问 Duomu</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="common.close" aria-label="关闭"></button></div>
           </header>
           <div class="wb-assistant-context">
             <p><span data-i18n="wb.assistantCtx">正在看 · </span><b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
@@ -303,17 +303,17 @@
           </div>
           <div class="wb-assistant-body">
             <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
-            <button class="btn small ghost" id="wb-assistant-share" type="button" data-i18n="wb.assistantShare">把内容发给 Duomu</button>
+            <button class="btn small" id="wb-assistant-retry" type="button" data-i18n="common.retry" hidden>重试</button>
             <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
               <div id="wb-assistant-turns"></div>
               <a class="btn small ghost" href="#/duomu" data-wb-exit data-i18n="wb.assistantContinue">在 Duomu 里继续</a>
             </div>
-            <section class="wb-assistant-suggestions">
-              <h4 data-i18n="wb.assistantCanAsk">可以问</h4>
-              <button id="wb-assistant-suggestion" type="button"></button>
-            </section>
           </div>
           <footer class="wb-assistant-foot">
+            <fieldset class="wb-assistant-suggestions" id="wb-assistant-suggestions" aria-labelledby="wb-assistant-can-ask" disabled>
+              <span id="wb-assistant-can-ask" data-i18n="wb.assistantCanAsk">可以问</span>
+              <div id="wb-assistant-questions"></div>
+            </fieldset>
             <div class="wb-assistant-composer">
               <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Duomu 处理…" aria-label="问题" required></textarea>
               <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeDuomu" data-i18n-tip="inbox.modeDuomu" aria-label="发给 Duomu" data-tip="发给 Duomu"></button>
@@ -560,6 +560,7 @@
 <script src="ext-conv.js"></script>
 <script src="ext-inbox.js"></script>
 <script src="ext-small-model.js"></script>
+<script src="ext-small-model-failover.js"></script>
 <script src="ext-prompt-buttons.js"></script>
 <script src="ext-msg-triggers-chats.js"></script>
 <script src="ext-msg-triggers-view.js"></script>
@@ -584,6 +585,7 @@
 <script src="workbench-today.js"></script>
 <script src="workbench-text.js"></script>
 <script src="workbench-readouts.js"></script>
+<script src="workbench-snooze.js"></script>
 <script src="workbench-tools.js"></script>
 <script src="workbench-add.js"></script>
 <script src="workbench-messages.js"></script>

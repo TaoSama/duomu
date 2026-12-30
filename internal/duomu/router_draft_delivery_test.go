@@ -107,7 +107,7 @@ func TestRouterDraftScopesBeforeTerminalSubmission(t *testing.T) {
 			f.mu.Lock()
 			said := strings.Join(f.panes[pane].said, " ")
 			f.mu.Unlock()
-			if !strings.Contains(said, "reply --thread "+shellQuote(draftThreadPrefix+d.ID)) || strings.Contains(said, "回复到原飞书消息") {
+			if !strings.Contains(said, "reply --thread "+shellQuote(draftThreadPrefix+d.ID)) || strings.Contains(said, "reply to the original Feishu message") {
 				t.Fatalf("draft delivery did not give a single destination: %q", said)
 			}
 		})

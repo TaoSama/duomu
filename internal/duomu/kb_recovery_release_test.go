@@ -55,7 +55,7 @@ func TestKBRecoveryReleaseWithPendingAcrossRestart(t *testing.T) {
 	syncOwner()
 	id := p.record.Recovery.ID
 	for range 30 {
-		if err := node.engine.recovery.reserve(ctx, id); err != nil {
+		if err := node.engine.recovery.reserve(ctx, id, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +134,7 @@ func TestKBRecoveryRaiseLimitOnline(t *testing.T) {
 	rev = run(kbRecoveryRequest{Action: "advance", Revision: rev, Limit: 1})
 	stepKBPlacement(t, p)
 	id := p.record.Recovery.ID
-	if err := node.engine.recovery.reserve(t.Context(), id); err != nil {
+	if err := node.engine.recovery.reserve(t.Context(), id, nil); err != nil {
 		t.Fatal(err)
 	}
 	req := kbRecoveryRequest{Action: "advance", Revision: rev, Limit: 60}
@@ -150,7 +150,7 @@ func TestKBRecoveryRaiseLimitOnline(t *testing.T) {
 	if _, err := p.recoverOwnership(t.Context(), req); err == nil {
 		t.Fatal("accepted stale approval")
 	}
-	if err := node.engine.recovery.reserve(t.Context(), id); err != nil {
+	if err := node.engine.recovery.reserve(t.Context(), id, nil); err != nil {
 		t.Fatal(err)
 	}
 	meter, err := openKBRecoveryMeter(node.engine.db)

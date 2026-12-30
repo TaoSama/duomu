@@ -238,6 +238,8 @@
     "log.kind.node_reconnect": ["节点重连", "Node reconnected"],
     "log.kind.small_model_fail": ["小模型异常", "Small model error"],
     "log.kind.small_model_ok": ["小模型恢复", "Small model recovered"],
+    "log.kind.small_model_failover": ["小模型切备用", "Small model fallback"],
+    "log.kind.small_model_failover_ok": ["小模型切回主", "Small model restored"],
     "log.kind.small_model_tunnel": ["节点隧道异常", "Node tunnel error"],
     "log.kind.small_model_tunnel_ok": ["节点隧道恢复", "Node tunnel recovered"],
     "log.tunnel.source": ["小模型节点隧道监测", "Small-model node tunnel monitor"],

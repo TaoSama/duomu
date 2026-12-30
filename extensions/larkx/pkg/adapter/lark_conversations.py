@@ -645,8 +645,8 @@ class FeishuConversations:
             while len(self.own_cids) > RECENT_MOST:
                 self.own_cids.popitem(last=False)
 
-    def inbox_recent(self, chat, before="", lang=""):
-        return self.native_inbox.recent(chat, before, lang)
+    def inbox_recent(self, chat, before="", lang="", keep=True):
+        return self.native_inbox.recent(chat, before, lang, keep)
 
     def inbox_lark_action(self, params):
         return self.native_inbox.action(params)
@@ -825,6 +825,10 @@ class FeishuConversations:
     def _put(self, packet, client=None):
         import requests
 
+        # Last look before it leaves: a sign-out or another account since the
+        # send began must not go out as the old one.
+        if client is not None and self.client is not client:
+            raise NotSent("飞书登录会话已变更")
         try:
             # Upstream's own sender only knows plain text; its gateway call is what carries a post.
             content = (client if client is not None else self.client)._gateway_post(packet)

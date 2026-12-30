@@ -136,22 +136,7 @@ func (h *extHost) extNoFooter(ext string) bool {
 }
 
 func (h *extHost) inboxAIFooter(c InboxConv, ri runInfo) string {
-	if h.extNoFooter(c.Ext) {
-		return ""
-	}
-	vars := map[string]string{
-		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
-		"ctx": ri.Ctx, "time": time.Now().Format("15:04"), "by": "你", "elapsed": "—",
-	}
-	for k, v := range vars {
-		if v == "" {
-			vars[k] = "默认"
-			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
-				vars[k] = "—"
-			}
-		}
-	}
-	return renderFooter(h.footer(), vars)
+	return h.renderExtFooter(c.Ext, ri, "你", time.Time{})
 }
 
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
@@ -365,13 +350,14 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	watchMsgKey := strings.TrimSpace(body.WatchMsgKey)
 	watchNoAIFooter := false
 	if strings.TrimSpace(body.ReminderEntryID) != "" {
-		s.sup.mu.Lock()
-		if entry, _ := s.sup.entryLocked(strings.TrimSpace(body.ReminderEntryID)); entry != nil && entry.InboxReminder != nil {
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		if entry, _ := sup.entryLocked(strings.TrimSpace(body.ReminderEntryID)); entry != nil && entry.InboxReminder != nil {
 			// A watch draft answers the message it was drafted for; letting
 			// the request pick another key would send the same draft twice.
 			if rem := entry.InboxReminder; rem.WatchRuleID != "" {
 				if (watchRuleID != "" && watchRuleID != rem.WatchRuleID) || (watchMsgKey != "" && watchMsgKey != rem.WatchMsgKey) {
-					s.sup.mu.Unlock()
+					sup.mu.Unlock()
 					writeJSON(w, http.StatusConflict, map[string]any{"error": "回复对应的消息与草稿不一致"})
 					return
 				}
@@ -385,7 +371,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 			}
 			watchNoAIFooter = entry.InboxReminder.WatchNoAIFooter
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	watchNoAIFooter = s.sup.resolveWatchNoAIFooter(watchRuleID, watchNoAIFooter)
 	aiFooter := false

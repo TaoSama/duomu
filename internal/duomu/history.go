@@ -65,7 +65,7 @@ func (s *Server) loadHistory() {
 	}
 	history.loaded = true
 	var raw string
-	if s.sup != nil && s.sup.db.QueryRow(`SELECT v FROM kv WHERE k='ended_sessions'`).Scan(&raw) == nil {
+	if sup := s.currentSuper(); sup != nil && sup.db.QueryRow(`SELECT v FROM kv WHERE k='ended_sessions'`).Scan(&raw) == nil {
 		json.Unmarshal([]byte(raw), &history.list)
 	}
 }
@@ -77,14 +77,15 @@ func (s *Server) saveHistory() {
 }
 
 func (s *Server) writeHistory(list []*Ended) error {
-	if s.sup == nil {
+	sup := s.currentSuper()
+	if sup == nil {
 		return nil
 	}
 	b, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
-	_, err = s.sup.db.Exec(`INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+	_, err = sup.db.Exec(`INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
 	return err
 }
 
@@ -173,7 +174,8 @@ func (e *Ended) isRouter() bool {
 }
 
 func (s *Server) endedTranscriptRole(kind, session, machine string) string {
-	if s.sup == nil || session == "" {
+	sup := s.currentSuper()
+	if sup == nil || session == "" {
 		return ""
 	}
 	if kind == "antigravity" {
@@ -192,7 +194,7 @@ func (s *Server) endedTranscriptRole(kind, session, machine string) string {
 	if ended == nil {
 		return ""
 	}
-	if ended.isRouter() || s.herdr.samePath(machine, ended.Cwd, s.sup.routerCwd(machine)) {
+	if ended.isRouter() || s.herdr.samePath(machine, ended.Cwd, sup.routerCwd(machine)) {
 		return endedTranscriptRouter
 	}
 	return endedTranscriptOrdinary
@@ -233,9 +235,9 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 	owned := false
 	var workerCreatedAt time.Time
 	reason := ""
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		w := s.sup.st.Workers[a.Name]
+	if sup := s.currentSuper(); sup != nil {
+		sup.mu.Lock()
+		w := sup.st.Workers[a.Name]
 		owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
 		if owned {
 			workerCreatedAt = w.CreatedAt
@@ -243,7 +245,7 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 				reason = "runtime_error"
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	if workerCreatedAt.IsZero() && previous != nil && previous.Name == a.Name {
 		workerCreatedAt = previous.WorkerCreatedAt

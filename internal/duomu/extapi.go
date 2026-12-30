@@ -126,9 +126,10 @@ func (s *Server) extMachineViews() []extMachineView {
 }
 
 func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
-	s.sup.mu.Lock()
-	set := s.sup.st.Settings
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	set := sup.st.Settings
+	sup.mu.Unlock()
 	writeExtView(w, r, map[string]any{
 		"extensions": s.ext.views(), "machines": s.extMachineViews(),
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
@@ -323,9 +324,10 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			s.workbenchToggled()
 		}
 		if id == featurePromptButtons {
-			s.sup.mu.Lock()
-			s.sup.changed()
-			s.sup.mu.Unlock()
+			sup := s.currentSuper()
+			sup.mu.Lock()
+			sup.changed()
+			sup.mu.Unlock()
 		}
 	}
 	writeJSON(w, 200, map[string]any{"setting": set, "view": s.ext.view(id), "webhook_cleanup": s.ext.gitHubWebhookFailures(id)})

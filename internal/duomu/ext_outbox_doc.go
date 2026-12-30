@@ -17,18 +17,19 @@ const (
 	docEchoMarker = "🤖 AI 代答"
 )
 
-func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyRoute, text, footer string) (*OutboxItem, error) {
+// note is what must reach the reader whole: only text is cut to fit.
+func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyRoute, text, note, footer string, settle time.Duration) (*OutboxItem, error) {
 	o.DocReply, o.ReplyTo = route, route.Comment
-	o.Ref = "doc-" + o.Trigger
+	o.Ref = "doc-" + o.answers()
 	// Retain a recognizable marker even with a custom footer or uncertain receipt.
-	if !endsInFooter(footer, docEchoMarker) {
+	if !isBuiltinAIFooterLine(lastPlainFooterLine(footer)) {
 		footer = strings.TrimSpace(footer + "\n" + docEchoMarker)
 	}
 	o.Footer = footer
-	scanErr := h.checkLarkSend(c, o, true, text, footer)
+	scanErr := h.checkLarkSend(c, o, true, text, note, footer)
 	if scanErr != nil {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, scanErr.Error(), time.Now()
-	} else if full, err := docReplyText(text, footer); err != nil {
+	} else if full, err := docReplyText(text, strings.TrimSpace(note+"\n\n"+footer)); err != nil {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 	} else {
 		o.Text = full
@@ -42,7 +43,7 @@ func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyR
 	}
 	if current == o && o.State == outPending {
 		if r := h.run(c.Ext); r != nil {
-			go func(out OutboxItem) { h.trySend(r, &out) }(*o)
+			current = h.startSend(r, o, settle)
 		}
 	}
 	return current, nil
@@ -55,8 +56,13 @@ func (st *extStore) saveDocOutbox(o *OutboxItem) (*OutboxItem, error) {
 		return nil, err
 	}
 	defer rollbackLarkDoc(tx)
-	res, err := tx.Exec(`UPDATE lark_doc_floors SET outref=? WHERE doc=? AND comment=? AND reply=? AND trigger=? AND outref=''`,
-		o.Ref, route.Watch.key(route.Source.Account), route.Comment, route.Reply, o.Trigger)
+	// The floor keeps its own answer; a worker's report or a timer comes after it, once.
+	const floor = `doc=? AND comment=? AND reply=? AND trigger=?`
+	claim := `UPDATE lark_doc_floors SET outref=? WHERE outref='' AND ` + floor
+	if o.Report != "" {
+		claim = `UPDATE lark_doc_floors SET outref=outref WHERE NOT EXISTS (SELECT 1 FROM ext_outbox WHERE ref=?) AND ` + floor
+	}
+	res, err := tx.Exec(claim, o.Ref, route.Watch.key(route.Source.Account), route.Comment, route.Reply, o.Trigger)
 	if err != nil {
 		return nil, err
 	}

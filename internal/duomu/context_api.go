@@ -228,30 +228,31 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		anchorExcludeIDs []string
 	)
 	if reParam != "" {
-		s.sup.mu.Lock()
-		t := s.sup.lookupTriggerLocked(reParam)
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		t := sup.lookupTriggerLocked(reParam)
 		if t != nil {
 			orig := t
 			if !strings.HasPrefix(orig.effectiveExtThread(), extThreadPrefix) {
 				if orig.LarkRequestTrigger != "" {
-					if linked := s.sup.lookupTriggerLocked(orig.LarkRequestTrigger); linked != nil {
+					if linked := sup.lookupTriggerLocked(orig.LarkRequestTrigger); linked != nil {
 						orig = linked
 					}
 				} else if orig.DraftRequest != nil && orig.DraftRequest.ID != "" {
-					if linked := s.sup.lookupTriggerLocked(orig.DraftRequest.ID); linked != nil {
+					if linked := sup.lookupTriggerLocked(orig.DraftRequest.ID); linked != nil {
 						orig = linked
 					}
 				}
 			}
 			cp := *orig
 			anchorTrigger = &cp
-			if caller.enforceConvScope() && !s.sup.canScopeShowTriggerLocked(orig, caller) {
-				s.sup.mu.Unlock()
+			if caller.enforceConvScope() && !sup.canScopeShowTriggerLocked(orig, caller) {
+				sup.mu.Unlock()
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话无权读取该事件的上下文"})
 				return
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 
 		if anchorTrigger == nil {
 			if caller.Tier == callerTierScopedExt || (caller.Tier == callerTierOwnerExt && caller.IsWorker) {
@@ -319,7 +320,12 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if conv.Kind == "doc" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文档评论会话不支持聊天上下文深拉"})
+		msg := "文档评论会话不支持聊天上下文深拉"
+		if conv.Doc != nil {
+			msg += fmt.Sprintf("，请用 duomu ext do %s read_doc_comments --arg account=%s --arg token=%s --arg feed_id=%s 读取评论（加 --arg comment=ID 只读一条评论串）",
+				conv.Ext, shellQuote(conv.Doc.Account), shellQuote(conv.Doc.Token), shellQuote(conv.Doc.FeedID))
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 		return
 	}
 

@@ -279,7 +279,16 @@ type docCandidate struct {
 	owner, otherTrigger    bool
 }
 
-func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, error) {
+// docOwnerReply is what the account owner newly wrote in a comment thread,
+// whether or not it asks the AI for something.
+type docOwnerReply struct {
+	floor  docFloorKey
+	text   string
+	at     time.Time
+	agrees bool // to the calls waiting in that thread
+}
+
+func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, []docOwnerReply, error) {
 	_, account, _ := strings.Cut(c.Doc.Account, ":")
 	set := h.triggerSettings()
 	word, other := set.triggerWords()
@@ -290,18 +299,24 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 		target = c.DocAI.Target
 	}
 	footer := h.footer()
-	sends, err := h.store.recentOuts(c.ID, time.Now().Add(-outboxKeep))
+	sends, err := h.docRecentOuts(c, result.Target, time.Now().Add(-outboxKeep))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var candidates []docCandidate
+	var owned []docOwnerReply
 	for _, comment := range result.Comments {
 		for _, reply := range comment.Replies {
-			if _, fresh := unseen[docFloorKey{comment.ID, reply.ID}]; !fresh {
+			floor := docFloorKey{comment.ID, reply.ID}
+			owner := account != "" && reply.AuthorID == account
+			// Our own reply is neither a request nor the owner agreeing to anything.
+			if _, fresh := unseen[floor]; !fresh || docAIEcho(comment.ID, reply, owner, sends, footer) {
 				continue
 			}
-			owner := account != "" && reply.AuthorID == account
-			if reply.At <= cutoff.Unix() || docAIEcho(comment.ID, reply, sends, footer) {
+			if owner {
+				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: time.Unix(reply.At, 0)})
+			}
+			if reply.At <= cutoff.Unix() {
 				continue
 			}
 			mentions := docReplyMentions(reply)
@@ -360,6 +375,10 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 					request = rest
 				}
 			}
+			if owner {
+				// Media before the trigger is something the words may be about instead.
+				owned[len(owned)-1].agrees = trimLeadingLarkMedia(reply.Text) == reply.Text && ownerApproves(request)
+			}
 			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, target, comment, reply, request), request, alias, owner, otherTrigger})
 		}
 	}
@@ -370,7 +389,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 		}
 		return a.reply.At < b.reply.At
 	})
-	return candidates, nil
+	return candidates, owned, nil
 }
 
 func docPrompt(c InboxConv, target extproto.LarkDocTarget, comment extproto.LarkDocComment, reply extproto.LarkDocReply, request string) string {
@@ -404,15 +423,60 @@ func docPromptURL(raw string) string {
 	return u.String()
 }
 
-func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem, footer string) bool {
+func (h *extHost) docRecentOuts(c InboxConv, target *extproto.LarkDocTarget, since time.Time) ([]*OutboxItem, error) {
+	convs := append([]string{c.ID}, docActionConvs(c, target)...)
+	seen := make(map[string]bool)
+	var out []*OutboxItem
+	for _, conv := range convs {
+		if conv == "" {
+			continue
+		}
+		items, err := h.store.recentOuts(conv, since)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item == nil || seen[item.Ref] {
+				continue
+			}
+			seen[item.Ref] = true
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func docAIEcho(comment string, reply extproto.LarkDocReply, owner bool, sends []*OutboxItem, footer string) bool {
+	// 1. Confirmed receipt ID from our own outbox always identifies our reply.
 	for _, send := range sends {
 		if route := send.DocReply; route != nil && route.Comment == comment &&
-			(send.MessageID == reply.ID || strings.TrimSpace(send.Text) == strings.TrimSpace(reply.Text)) {
+			reply.ID != "" && send.MessageID != "" && send.MessageID == reply.ID {
 			return true
 		}
 	}
-	return endsInFooter(reply.Text, footer) ||
-		endsInFooter(reply.Text, docEchoMarker) ||
-		endsInFooter(reply.Text, docActionEchoMarker) ||
-		endsInFooter(reply.Text, "AI 代发（Collie）")
+	// 2. Text/footer fallback applies only to replies authored by the owner.
+	if !owner {
+		return false
+	}
+	replyNorm := normalizeActionEchoText(reply.Text)
+	sawDifferentID := false
+	for _, send := range sends {
+		if route := send.DocReply; route != nil && route.Comment == comment &&
+			send.State != extproto.DeliveryFailed && send.State != extproto.DeliveryExpired {
+			sendNorm := normalizeActionEchoText(send.Text)
+			if reply.ID != "" && send.MessageID != "" && send.MessageID != reply.ID {
+				if replyNorm != "" && sendNorm == replyNorm {
+					sawDifferentID = true
+				}
+				continue
+			}
+			if replyNorm != "" && sendNorm == replyNorm {
+				return true
+			}
+		}
+	}
+	if sawDifferentID {
+		return false
+	}
+	return endsInAIFooter(reply.Text, footer)
 }

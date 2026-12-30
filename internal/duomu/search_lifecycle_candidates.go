@@ -5,8 +5,11 @@ import (
 	"log"
 )
 
-func (s *Server) addLifecycleSearchCandidates(ctx context.Context, add func(sessionIndexCandidate, int)) {
-	rows, err := s.sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
+func (s *Server) addLifecycleSearchCandidates(ctx context.Context, sup *Super, add func(sessionIndexCandidate, int)) {
+	if sup == nil || sup.db == nil {
+		return
+	}
+	rows, err := sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
 		FROM session_lifecycle WHERE machine = '' ORDER BY max(stopped, archived, native) DESC`)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -48,7 +51,7 @@ func (s *Server) addLifecycleSearchCandidates(ctx context.Context, add func(sess
 			kind = canonical
 		}
 		cwd := s.expand(r.cwd)
-		if kind == "" || s.isRouterSessionDir(cwd) || s.workerBlockedForSessionIndex(r.name, "", r.session) {
+		if kind == "" || s.isRouterSessionDir(cwd) || sup.blockedForSessionIndex(r.name, "", r.session) {
 			continue
 		}
 		path, format := s.findTranscript(kind, "id", r.session, "", cwd)

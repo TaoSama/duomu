@@ -3,11 +3,9 @@ package duomu
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,22 +169,10 @@ func (f *draftWorkerTest) start(t *testing.T) string {
 	return d.ID
 }
 
-// tick runs one full tick. A tick only waits a moment for the agent list and
-// leaves a slower one to the next tick, so finish that list and tick again.
+// tick runs one tick including the work it leaves to the background.
 func (f *draftWorkerTest) tick(t *testing.T) {
 	t.Helper()
-	for {
-		f.sp.tick(t.Context())
-		f.sp.tickAgentPolls.mu.Lock()
-		pending := slices.Collect(maps.Values(f.sp.tickAgentPolls.poll))
-		f.sp.tickAgentPolls.mu.Unlock()
-		if len(pending) == 0 {
-			return
-		}
-		for _, poll := range pending {
-			<-poll.done
-		}
-	}
+	tickFully(t, f.sp)
 }
 
 func (f *draftWorkerTest) finish(t *testing.T, reply string) {
@@ -200,7 +186,7 @@ func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.log += string(line) + "\n"
+	f.log += string(line) + "\n" + codexTurnEnded
 	writeFiles(t, f.dir, map[string]string{draftWorkerLog: f.log})
 	f.pane.status = "done"
 	f.tick(t)

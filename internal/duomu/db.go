@@ -96,6 +96,14 @@ CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_watch_rule ON ext_outbox(json_extract(data, '$.watch_rule_id'), at) WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL;
+CREATE TABLE IF NOT EXISTS ext_action_echo_holds (
+    id      TEXT PRIMARY KEY,
+    conv    TEXT NOT NULL,
+    msg_id  TEXT NOT NULL,
+    held_at INTEGER NOT NULL,
+    data    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ext_action_echo_holds_at ON ext_action_echo_holds(held_at);
 CREATE TABLE IF NOT EXISTS ext_progress_recalls (
     conv       TEXT NOT NULL,
     msg_id     TEXT NOT NULL,
@@ -284,11 +292,15 @@ func openDB(path string) (*sql.DB, error) {
 	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
 		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
 	}
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema + reportReceiptSchema + reportInstanceSchema + dreamSkillSchema + bookmarksSchema + timerHistorySchema + daySummarySchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema + reportReceiptSchema + reportInstanceSchema + dreamSkillSchema + bookmarksSchema + timerHistorySchema + daySummarySchema + wbSnoozeSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
 	if err := migrateAutoPickReceipts(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateWbSnoozes(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -836,15 +848,8 @@ func walFileSize(dbPath string) int64 {
 }
 
 func (sp *Super) searchBackfillIdle() bool {
-	if sp == nil || sp.searchBackfillDone == nil {
-		return true
-	}
-	select {
-	case <-sp.searchBackfillDone:
-		return true
-	default:
-		return false
-	}
+	done, _ := sp.searchBackfillChans()
+	return chanClosed(done)
 }
 
 func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult, bool) {

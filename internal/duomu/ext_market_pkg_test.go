@@ -73,7 +73,7 @@ func TestExtractTarRefuses(t *testing.T) {
 		{"no files", []tarEntry{{name: "bin/", kind: tar.TypeDir}}},
 	} {
 		dst := t.TempDir()
-		err := extractTar(makeTgz(t, c.es...), dst, 32<<10, rootPick)
+		err := extractTar(bytes.NewReader(makeTgz(t, c.es...)), dst, 32<<10, rootPick)
 		if err == nil {
 			t.Errorf("%s: unpacked", c.name)
 		}
@@ -82,12 +82,12 @@ func TestExtractTarRefuses(t *testing.T) {
 			t.Fatalf("%s: wrote outside the package", c.name)
 		}
 	}
-	if err := extractTar([]byte("not gzip"), t.TempDir(), 1<<20, rootPick); err == nil {
+	if err := extractTar(strings.NewReader("not gzip"), t.TempDir(), 1<<20, rootPick); err == nil {
 		t.Fatal("not a gzip")
 	}
 	dst := t.TempDir()
 	ok := makeTgz(t, tarEntry{name: "./", kind: tar.TypeDir}, tarEntry{name: "./bin/run", body: "#!/bin/sh\n", mode: 0o755}, tarEntry{name: "a.json", body: "{}", mode: 0o644})
-	if err := extractTar(ok, dst, 1<<20, rootPick); err != nil {
+	if err := extractTar(bytes.NewReader(ok), dst, 1<<20, rootPick); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Stat(filepath.Join(dst, "bin", "run")); err != nil || st.Mode()&0o111 == 0 {

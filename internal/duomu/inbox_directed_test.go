@@ -173,7 +173,7 @@ func TestLarkDirectedIncomingAuthorizationAndThreads(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 			in := incomingMsg{Chat: "g", ChatName: "项目群", ChatKind: chatGroup, ID: "m1", Sender: "ou_other", SenderName: "同事", Text: tc.text, Topic: "root", At: time.Now(), Live: true, OtherMention: tc.otherMention}
 			if tc.structured {
@@ -314,7 +314,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			m := fakeManifest(larkxID, "receive")
 			m.Defaults.Conversations = "off"
 			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
-			h.cat[larkxID] = m
+			putTestManifest(h, m)
 			t.Cleanup(func() {
 				if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = false }); err != nil {
 					t.Error(err)
@@ -343,7 +343,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 
 			in := incomingMsg{
@@ -393,8 +393,9 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			var prompt strings.Builder
 			delivery.writePrompt(&prompt, tg, routerName, "collie")
 			if !strings.Contains(prompt.String(), "actor=member mode=restricted") ||
-				!strings.Contains(prompt.String(), "当前是受限请求") ||
-				strings.Contains(prompt.String(), "按本人原有权限处理请求") {
+				!strings.Contains(prompt.String(), "This request is restricted") ||
+				strings.Contains(prompt.String(), larkOwnerRequestRules) ||
+				strings.Contains(prompt.String(), "Use their usual permissions") {
 				t.Fatalf("prompt lost non-owner restriction: %q", prompt.String())
 			}
 

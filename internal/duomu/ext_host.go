@@ -88,6 +88,12 @@ type extHost struct {
 	deciding         sync.Map // cards whose terminal submission is in progress
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
+	actionEchoMu     sync.Mutex
+	inFlightActions  map[string]*inFlightActionSend // ref -> in-flight larkx action send
+	replayingEchoes  map[string]bool                // target -> its released messages are being replayed
+	heldEchoSeq      uint64
+	heldActionEchoes map[string]*heldActionEcho     // conv:msgID -> held incoming message
+	actionHoldTimeout time.Duration                 // defaults to actionEchoHoldTimeout (5s)
 	progressEdits     sync.Map // msgID -> true while an in-place progress edit RPC is running
 	progressRecalling sync.Map // conv\x00msgID -> true while a progress recall RPC is in flight
 	starting         sync.Map // conversation IDs with a dedicated worker launch in flight (key -> uint64 token)
@@ -159,6 +165,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h := &extHost{s: s, sp: sp, home: home, store: store, departments: larkDepartments{started: time.Now()},
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1), alertWake: make(chan struct{}, 1),
+		inFlightActions: map[string]*inFlightActionSend{}, heldActionEchoes: map[string]*heldActionEcho{},
 		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
 		updateStartWait: extUpdateStartWait, updateStableWait: extUpdateStableWait, updatePollWait: extUpdatePollWait}
 	h.lastPendingSig.Store("")
@@ -215,6 +222,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	h.smallModel = newSmallModelHost(h)
+	h.recoverActionEchoHolds()
 	return h
 }
 
@@ -283,6 +291,8 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	if h.smallModel != nil {
 		h.smallModel.reloadFromDB()
 	}
+	h.stopActionEchoTimers()
+	h.recoverActionEchoHolds()
 }
 
 // Run starts the enabled extensions and keeps their housekeeping going.
@@ -305,6 +315,7 @@ func (h *extHost) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			h.stopActionEchoTimers()
 			return
 		case <-t.C:
 			h.housekeep()
@@ -680,7 +691,7 @@ func (r *extRun) session(ctx context.Context) error {
 	if bundled, berr := bundledFiles(r.man); berr == nil && len(bundled) > 0 {
 		bundledHash = sourceKey(r.man, bundled)
 	}
-	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, BundledHash: bundledHash, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB})
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, BundledHash: bundledHash, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB, Gzip: isYamuxConn(conn)})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}
@@ -1004,6 +1015,13 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 		return r.respondDecision(ctx, params)
 	case extproto.MWebhookEndpoint:
 		return r.webhookEndpoint(params)
+	case extproto.MChannelSending:
+		var in extproto.ChannelSending
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad sending notice")
+		}
+		r.h.recordActionSendingRendered(r.man.ID, in.Ref, in.ChatID, in.Text)
+		return struct{}{}, nil
 	case extproto.MChannelReceive:
 		r.h.rememberActivity(r.man.ID)
 		if !r.man.has(capReceive) {

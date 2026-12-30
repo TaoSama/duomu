@@ -37,6 +37,8 @@ type Frame struct {
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *Error          `json:"error,omitempty"`
 	Event  string          `json:"event,omitempty"`
+	// ResultGzip is Result on its way from a node to a hub that asked for it.
+	ResultGzip []byte `json:"result_gzip,omitempty"`
 }
 
 // Error is an answer that failed. Message is for people and never carries a
@@ -139,7 +141,7 @@ func (p *Peer) Serve(ctx context.Context) error {
 			delete(p.calls, f.ID)
 			p.mu.Unlock()
 			if ch != nil {
-				ch <- f
+				ch <- f.expanded()
 			}
 		}
 	}

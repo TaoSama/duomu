@@ -23,6 +23,7 @@ type ownerConfirmFixture struct {
 	mux  *http.ServeMux
 	sent []extproto.ActionsDo
 
+	terminal *fakeHerdr
 	settled int // answers delivered, as messages sent_1, sent_2…
 }
 
@@ -30,7 +31,7 @@ const confirmThread = "ext:larkx:group#root_1"
 
 func newOwnerConfirmFixture(t *testing.T) *ownerConfirmFixture {
 	f := &ownerConfirmFixture{t: t}
-	f.sp, f.h, _, f.mux, _ = newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	f.sp, f.h, f.terminal, f.mux, _ = newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		if method == extproto.MActionsDo {
 			var req extproto.ActionsDo
 			if err := json.Unmarshal(raw, &req); err != nil {
@@ -168,6 +169,7 @@ func TestOwnerFeishuSendsElsewhereAfterConfirming(t *testing.T) {
 	agreed := f.says(true, "/ai 确认")
 	f.says(true, "/ai 再看下天气") // an unrelated request does not take the approval back
 	prompt := f.sp.deliveryPrompt("w", "duomu", []*Trigger{agreed}, larkDelivery{}, false, 1)
+	mustInclude(t, prompt, "The owner just confirmed the actions below. Run each one exactly as written.")
 	commands := confirmCommand.FindAllStringSubmatch(prompt, -1)
 	if len(commands) != 4 {
 		t.Fatalf("approved commands: %v in %s", commands, prompt)

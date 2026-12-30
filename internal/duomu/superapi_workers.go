@@ -140,6 +140,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Thread == "" {
 		body.Thread = mainThread
 	}
+	if !s.memberTurnMayUse(w, r, body.Thread) {
+		return
+	}
 	// Workers subscribe to their own thread unless it is the shared main chat,
 	// which always stays with the router.
 	sub := body.Thread != mainThread
@@ -151,10 +154,11 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		request = strings.TrimPrefix(strings.TrimSpace(*body.Re), "#")
 	}
 	if specifiedRequest && strings.TrimSpace(*body.Re) != "" {
-		s.sup.mu.Lock()
-		t, err := s.sup.deliveryTriggerLocked(request)
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		t, err := sup.deliveryTriggerLocked(request)
 		valid := t != nil && isLarkSource(t.Source) && t.Ref != ""
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"error": "无法核对派发引用"})
 			return
@@ -162,6 +166,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		if !valid {
 			spawnErr := launchError("configuration", fmt.Errorf("%s is not a Feishu request event", request))
 			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+			return
+		}
+		if !s.memberTurnMayUse(w, r, t.effectiveExtThread()) { // its result goes there
 			return
 		}
 	}
@@ -185,9 +192,10 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	// Most failures (the computer's herdr down, a bad directory) show in the
 	// first seconds: say them now, so nobody hears "started" first.
 	status, startErr := s.sup.waitWorkerStart(wk, started, workerStartResultWait)
-	s.sup.mu.Lock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
 	snap := cloneWorker(wk)
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if startErr != nil {
 		code := http.StatusBadGateway
 		var invalid *unsupportedModelEffort
@@ -383,6 +391,9 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if !body.Off && !s.memberTurnMayUse(w, r, body.Thread) {
+		return
+	}
 	sp := s.sup
 	owned, _ := s.ownerFeishuScope(r)
 	sp.mu.Lock()
@@ -550,7 +561,11 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 						tailText, tailLines = captured, capturedLines
 					}
 				}
-				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
+				stop := s.stopWorkerSessionGuarded
+				if reason == workerStopReasonRetry {
+					stop = s.stopWorkerSessionForRetry
+				}
+				session, err := stop(ctx, old, func() bool {
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})
 				sp.mu.Lock()

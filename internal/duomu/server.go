@@ -145,7 +145,6 @@ type Server struct {
 	fileDiffOnce          sync.Once
 	fileDiffSlots         chan struct{}
 	fileDiffIOSlots       chan struct{}
-	sessionIndexerOnce    sync.Once
 	sessionIndexer        *sessionSearchIndexer
 	sessionSearchDB       *sql.DB // node only (or tests): dedicated local FTS5 session search DB
 	sessionSearchInitErr  string  // node only: non-empty when local session_search.db failed to initialize
@@ -585,6 +584,12 @@ func (s *Server) auth(h http.Handler) http.Handler {
 			}
 			return
 		}
+		if bypassesOwnerConfirm(r) {
+			if _, ok := s.memberTurn(r); ok {
+				refuseMemberTurn(w, errMemberTurnOwner)
+				return
+			}
+		}
 		if cookieAllowed(r) {
 			if c, legacy, ok := requestTokenCookie(r); ok && legacy {
 				// Transparently upgrade browsers presenting legacy collie_token.
@@ -817,8 +822,10 @@ type serverRestartSignal struct {
 }
 
 func (s *Server) restartNow() time.Time {
-	if s != nil && s.sup != nil {
-		return s.sup.now()
+	if s != nil {
+		if sup := s.currentSuper(); sup != nil {
+			return sup.now()
+		}
 	}
 	return time.Now()
 }

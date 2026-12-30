@@ -63,6 +63,11 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	// Reopened fixtures must not start wall-clock scheduled dreams either.
 	restarted.st.Settings.DreamAt = "off"
 	sp.s.sup = restarted
+	// These tests use the state without its lock, so let the search backfill of
+	// the new hub finish reading it first.
+	if !searchBackfillEnded(restarted) {
+		t.Fatal("the search backfill of the reopened hub did not end")
+	}
 	return restarted
 }
 
@@ -84,7 +89,7 @@ func TestRouterTurnSurvivesLateChatErrorAndHubRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	initial := sp.routerTurn
 	if initial == nil || first.Status != "delivered" || sp.routerFresh || !strings.Contains(old.said[0], "Session start.") {
 		t.Fatalf("first delivery did not open a turn: %+v", initial)
@@ -94,7 +99,7 @@ func TestRouterTurnSurvivesLateChatErrorAndHubRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context()) // still working: the human's next message is inserted
+	tickFully(t, sp) // still working: the human's next message is inserted
 	turn := sp.routerTurn
 	if second.Status != "delivered" || !turn.StartedAt.Equal(initial.StartedAt) || !turn.LastAt.After(reply.At) ||
 		!slices.Equal(turn.Triggers, []string{first.ID, second.ID}) {
@@ -109,7 +114,7 @@ func TestRouterTurnSurvivesLateChatErrorAndHubRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	if !sp.routerTurn.Failed || sp.routerTurn.FailReason != "429" || sp.routerTurn.RetryAt.IsZero() ||
 		queued.Status != "queued" || len(old.said) != 2 {
 		t.Fatalf("failed Router received new work or lost the retry: %+v, %s", sp.routerTurn, queued.Status)
@@ -164,7 +169,7 @@ func TestRouterTurnCommitsWithDelivery(t *testing.T) {
 		WHEN NEW.k='router_turn' BEGIN SELECT RAISE(ABORT,'test write failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	saved, err := triggerByID(sp.db, event.ID)
 	if err != nil || saved == nil || saved.Status != "queued" || saved.Deliveries[routerName].Pane != pane || sp.routerTurn != nil || !sp.routerFresh {
 		t.Fatalf("a failed turn write split the transaction: %+v %v", saved, err)
@@ -173,7 +178,7 @@ func TestRouterTurnCommitsWithDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp = reopenRouterHub(t, sp)
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	waitFor(t, "journal read-back", func() bool {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
@@ -207,7 +212,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			if sp.routerTurn != nil || sp.st.trigger(private.Trigger).Status != "delivered" {
 				t.Fatal("private delivery entered the public turn")
 			}
@@ -216,7 +221,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			sp.addEntryLocked("collie", mainThread, "partially done", "", "")
 			sp.st.Workers["partly-started"] = &Worker{Name: "partly-started", Thread: mainThread, CreatedAt: time.Now()}
 
@@ -238,7 +243,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				if err := sp.s.herdr.Call(t.Context(), "workspace.close", map[string]any{"workspace_id": old.ws}, nil); err != nil {
 					t.Fatal(err)
 				}
-				sp.tick(t.Context())
+				tickFully(t, sp)
 			case "hard restart":
 				sp.routerNudged = true
 				if err := sp.RestartRouter(t.Context()); err != nil {
@@ -255,7 +260,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":false`) {
 					t.Fatalf("failed or unusable Router selection returned %d: %s", w.Code, w.Body)
 				}
-				sp.tick(t.Context())
+				tickFully(t, sp)
 			}
 			launchRouter(t, sp)
 			if len(old.said) != 2 || sp.routerNudged || !sp.routerFresh {
@@ -268,7 +273,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				}
 				replacement := f.panes[live[routerName].Pane]
 				replacement.status = "working"
-				sp.tick(t.Context()) // enqueue, but leave submission for the next tick
+				tickFully(t, sp) // enqueue, but leave submission for the next tick
 				handoffID := sp.routerTurn.Handoff
 				if handoffID == "" || sp.st.trigger(handoffID).Status != "queued" {
 					t.Fatal("replacement should have a pending handoff")
@@ -279,7 +284,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				}
 				replacement.status = "idle"
 			}
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			turn := sp.routerTurn
 			if turn == nil || turn.Pane == pane || turn.Failed || !slices.Equal(turn.Triggers, []string{event.ID}) {
 				t.Fatalf("replacement did not inherit the original event IDs: %+v", turn)
@@ -302,7 +307,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			launchRouter(t, sp)
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			second := sp.routerTurn
 			if second == nil || second.Pane == turn.Pane || !second.StartedAt.Equal(turn.StartedAt) ||
 				!slices.Equal(second.Triggers, []string{event.ID}) {
@@ -446,7 +451,7 @@ func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 			}
 			sp = reopenRouterHub(t, sp)
 			if mode == "upgrade failed handoff" {
-				sp.tick(t.Context())
+				tickFully(t, sp)
 			} else {
 				live := map[string]liveAgent{routerName: {Pane: pane, Kind: "claude"}}
 				sp.recoverDeliveries(t.Context(), nil, live)
@@ -469,7 +474,7 @@ func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			sp.routerSettled(t.Context(), pane)
 			if queued.Status != "queued" || sp.routerTurn == nil || sp.routerProblem == "" {
 				t.Fatal("an idle screen silently cleared uncertain work or its recovery action")
@@ -480,9 +485,9 @@ func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 			if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":false`) {
 				t.Fatalf("manual recovery is blocked: %d %s", w.Code, w.Body)
 			}
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			launchRouter(t, sp)
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			if next := sp.routerTurn; next == nil || next.Failed || next.Pane == pane ||
 				!slices.Equal(next.Triggers, []string{event.ID}) || !strings.Contains(f.panes[next.Pane].said[0], event.ID) {
 				t.Fatalf("replacement did not get the original work: %+v", next)
@@ -492,7 +497,7 @@ func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 			}
 			f.panes[sp.routerTurn.Pane].status = "idle"
 			ageRouterTurn(t, sp, false)
-			sp.tick(t.Context())
+			tickFully(t, sp)
 			if queued.Status != "delivered" {
 				t.Fatal("queued chat did not resume after the replacement accepted the handoff")
 			}
@@ -507,12 +512,12 @@ func TestRouterTurnRedactionAndTerminalAlertSurviveHubRestart(t *testing.T) {
 	p := f.panes[pane]
 	p.sim = true
 	ext := sp.Ingest("system", "ext:private:room", "fixture", "private work", "", routerName, "")
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	_, chat, err := sp.sayLocked("follow-up from the human", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	if chat.Status != "delivered" || ext.Status != "delivered" || sp.routerTurn == nil || !sp.routerTurn.RedactError {
 		t.Fatalf("interleaved public chat cleared redaction: %+v", sp.routerTurn)
 	}

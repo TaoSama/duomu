@@ -189,13 +189,7 @@ func (s *Server) sessionSearchIndexDB() *sql.DB {
 	if s == nil {
 		return nil
 	}
-	if s.sessionSearchDB != nil {
-		return s.sessionSearchDB
-	}
-	if s.sup != nil {
-		return s.sup.db
-	}
-	return nil
+	return s.sessionIndexDB(s.getSessionIndexer())
 }
 
 func (s *Server) startNodeSessionSearchIndexer(ctx context.Context) {
@@ -214,9 +208,7 @@ func (s *Server) stopSessionSearchIndexer() {
 	if s == nil {
 		return
 	}
-	idx := s.getSessionIndexer()
-	idx.stop()
-	idx.waitStop()
+	<-s.getSessionIndexer().stop()
 }
 
 // deleteLocalSessionSearchIndex persistently tombstones a session and removes
@@ -736,13 +728,13 @@ func readCodexDiskSessionMeta(path string, mod time.Time, size int64) (codexDisk
 	return m, true
 }
 
-func (s *Server) paceColdDiskRead(ctx context.Context, coldReads *int) {
+func (s *Server) paceColdDiskRead(ctx context.Context, idx *sessionSearchIndexer, coldReads *int) {
 	*coldReads++
 	if *coldReads%searchSessionColdReadPaceN != 0 {
 		return
 	}
 	delay := searchSessionColdReadDelay
-	if s != nil && s.sessionIndexer != nil && s.sessionIndexer.fgBusy() {
+	if idx.fgBusy() {
 		delay = 10 * time.Millisecond
 	}
 	select {
@@ -751,8 +743,7 @@ func (s *Server) paceColdDiskRead(ctx context.Context, coldReads *int) {
 	}
 }
 
-func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
-	idx := s.getSessionIndexer()
+func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, map[string]bool) {
 	now := time.Now()
 	idx.diskCacheMu.Lock()
 	if idx.diskCache != nil && now.Sub(idx.diskCacheAt) < searchSessionDiskCacheTTL {
@@ -766,7 +757,7 @@ func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context) ([
 	}
 	idx.diskCacheMu.Unlock()
 
-	cands, inc := s.collectLocalDiskSessionCandidates(ctx)
+	cands, inc := s.collectLocalDiskSessionCandidates(ctx, idx)
 	if ctx.Err() == nil {
 		idx.diskCacheMu.Lock()
 		idx.diskCache = append([]sessionIndexCandidate(nil), cands...)
@@ -784,11 +775,11 @@ func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context) ([
 // transcripts on this computer across Claude Code, Codex, and Antigravity
 // without 40-item or 30-day caps. incompleteKinds records any engine whose
 // scan encountered read errors or cancellation so reconciliation skips it.
-func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
+func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, map[string]bool) {
 	incomplete := map[string]bool{}
 	var out []sessionIndexCandidate
 	if ctx.Err() == nil {
-		c, ok := s.discoverClaudeDiskCandidates(ctx)
+		c, ok := s.discoverClaudeDiskCandidates(ctx, idx)
 		out = append(out, c...)
 		if !ok {
 			incomplete["claude"] = true
@@ -797,7 +788,7 @@ func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) ([]sessi
 		incomplete["claude"] = true
 	}
 	if ctx.Err() == nil {
-		c, ok := s.discoverCodexDiskCandidates(ctx)
+		c, ok := s.discoverCodexDiskCandidates(ctx, idx)
 		out = append(out, c...)
 		if !ok {
 			incomplete["codex"] = true
@@ -806,7 +797,7 @@ func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) ([]sessi
 		incomplete["codex"] = true
 	}
 	if ctx.Err() == nil {
-		c, ok := s.discoverAgyDiskCandidates(ctx)
+		c, ok := s.discoverAgyDiskCandidates(ctx, idx)
 		out = append(out, c...)
 		if !ok {
 			incomplete["agy"] = true
@@ -817,7 +808,7 @@ func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) ([]sessi
 	return out, incomplete
 }
 
-func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+func (s *Server) discoverClaudeDiskCandidates(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, bool) {
 	complete := true
 	type desktopMeta struct {
 		title    string
@@ -902,7 +893,7 @@ func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) ([]sessionInd
 				}
 				meta, cold := readClaudeDiskSessionMeta(f, fi.ModTime(), fi.Size())
 				if cold {
-					s.paceColdDiskRead(ctx, &coldReads)
+					s.paceColdDiskRead(ctx, idx, &coldReads)
 				}
 				if meta.nonInteractive {
 					continue
@@ -913,7 +904,7 @@ func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) ([]sessionInd
 				if s.isRouterSessionDir(cwd) || isWBAskPrompt(title) {
 					continue
 				}
-				if s.workerBlockedForSessionIndex("", "", id) {
+				if idx.sup.blockedForSessionIndex("", "", id) {
 					continue
 				}
 				seen[id] = true
@@ -942,7 +933,7 @@ func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) ([]sessionInd
 	return out, complete && ctx.Err() == nil
 }
 
-func (s *Server) discoverCodexDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+func (s *Server) discoverCodexDiskCandidates(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, bool) {
 	complete := true
 	type threadRow struct {
 		title    string
@@ -1016,7 +1007,7 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) ([]sessionInde
 		if id == "" || seen[id] || !validLifecycleSession(id) {
 			return
 		}
-		if s.workerBlockedForSessionIndex("", "", id) {
+		if idx.sup.blockedForSessionIndex("", "", id) {
 			return
 		}
 		tr, hasDB := byID[id]
@@ -1026,7 +1017,7 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) ([]sessionInde
 		if (!hasDB || cwd == "" || title == "") && !compressedCodex(path, "codex") {
 			meta, cold := readCodexDiskSessionMeta(path, mod, size)
 			if cold {
-				s.paceColdDiskRead(ctx, &coldReads)
+				s.paceColdDiskRead(ctx, idx, &coldReads)
 			}
 			cwd = firstNonEmpty(cwd, meta.cwd)
 			title = firstNonEmpty(title, meta.title)
@@ -1142,7 +1133,7 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) ([]sessionInde
 	return out, complete && ctx.Err() == nil
 }
 
-func (s *Server) discoverAgyDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+func (s *Server) discoverAgyDiskCandidates(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, bool) {
 	complete := true
 	type agyMeta struct {
 		title   string
@@ -1268,12 +1259,12 @@ func (s *Server) discoverAgyDiskCandidates(ctx context.Context) ([]sessionIndexC
 			title := meta.title
 			if title == "" {
 				title = firstUserLine(f, "agy")
-				s.paceColdDiskRead(ctx, &coldReads)
+				s.paceColdDiskRead(ctx, idx, &coldReads)
 			}
 			if s.isRouterSessionDir(meta.cwd) || isWBAskPrompt(title) {
 				continue
 			}
-			if s.workerBlockedForSessionIndex("", "", id) {
+			if idx.sup.blockedForSessionIndex("", "", id) {
 				continue
 			}
 			seen[id] = true

@@ -213,15 +213,16 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	if authScope != nil && authScope.TopicLocked {
 		draftTopic = authScope.TopicID
 	}
-	s.sup.mu.Lock()
-	cand := s.sup.convWorkerForLocked(c, draftTopic, authScope != nil && callerTier(authScope.CallerTier) == callerTierOwnerExt)
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	cand := sup.convWorkerForLocked(c, draftTopic, authScope != nil && callerTier(authScope.CallerTier) == callerTierOwnerExt)
 	var candName string
 	if cand != nil && !cand.Ended {
 		if body.continuation == nil || cand.Name != body.continuation.Target {
 			candName = cand.Name
 		}
 	}
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if candName != "" {
 		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		live, ok := s.sup.liveAgents(lctx)
@@ -258,10 +259,10 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	s.sup.mu.Lock()
-	t, th := s.sup.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
-	commitErr := s.sup.commitTriggerLocked(t, th, nil, nil)
-	s.sup.mu.Unlock()
+	sup.mu.Lock()
+	t, th := sup.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
+	commitErr := sup.commitTriggerLocked(t, th, nil, nil)
+	sup.mu.Unlock()
 	if commitErr != nil {
 		s.ext.completeDraft(d.ID, "", commitErr.Error())
 		return nil, http.StatusInternalServerError, commitErr
@@ -290,9 +291,10 @@ func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont
 
 	var anchorTrigger *Trigger
 	if cont.Request != nil && cont.Request.ID != "" && s.sup != nil {
-		s.sup.mu.Lock()
-		anchorTrigger = s.sup.callerTriggerLocked(cont.Request.ID)
-		s.sup.mu.Unlock()
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		anchorTrigger = sup.callerTriggerLocked(cont.Request.ID)
+		sup.mu.Unlock()
 	}
 
 	var hasEpoch bool
@@ -435,12 +437,13 @@ func (s *Server) inboxDraftGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeInboxDraft(w http.ResponseWriter, d *inboxDraft) {
 	if d.Status == "pending" && d.triggerID != "" {
-		s.sup.mu.Lock()
-		trigger, err := s.sup.deliveryTriggerLocked(d.triggerID)
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		trigger, err := sup.deliveryTriggerLocked(d.triggerID)
 		if trigger != nil {
 			d.DeliveryStatus = trigger.Status
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 		if err != nil {
 			log.Printf("inbox draft %s: read trigger %s: %v", d.ID, d.triggerID, err)
 		}

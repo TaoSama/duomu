@@ -116,7 +116,7 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 		docFloor("unknown", "", "/ask 不认识的作者", fresh),
 		docFloor("foreign", "2002", "/ask 其他协作者", fresh),
 		docFloor("old-online", "1001", "/ask 启动前已有", now.Add(-time.Second)),
-		docFloor("echo", "1001", "/ask 代答\n\n🤖 AI 代答，仅供参考 · 示例", fresh),
+		docFloor("echo", "1001", "/ask 代答\n\n🤖 AI 代答，仅供参考 · Codex", fresh),
 		docFloor("new", "1001", " /ASK：fast 核对阈值", fresh),
 		docFloor("followup", "1001", "/ask", fresh.Add(time.Second)),
 	)
@@ -431,7 +431,7 @@ func TestLarkDocAIFullPublicSettings(t *testing.T) {
 	var prompt strings.Builder
 	d, _ := sp.larkDeliveryLocked(router)
 	d.writePrompt(&prompt, router, routerName, "collie")
-	if !strings.Contains(prompt.String(), "原飞书文档评论串") || !strings.Contains(prompt.String(), router.ID) {
+	if !strings.Contains(prompt.String(), "the original Feishu document comment thread") || !strings.Contains(prompt.String(), router.ID) {
 		t.Fatal("router prompt lacks original reply destination")
 	}
 	if _, err := h.sendOut(router.Thread, "路由回评", extproto.KindAnswer, runInfo{}, router.ID); err != nil {

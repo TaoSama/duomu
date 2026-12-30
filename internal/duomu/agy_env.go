@@ -310,10 +310,10 @@ func (s *Server) agyAliasProxyEnv(_ context.Context) map[string]string {
 		return nil
 	}
 	preferred := ""
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		preferred = s.sup.st.Settings.RouterAlias
-		s.sup.mu.Unlock()
+	if sup := s.currentSuper(); sup != nil {
+		sup.mu.Lock()
+		preferred = sup.st.Settings.RouterAlias
+		sup.mu.Unlock()
 	}
 	var firstEndpoint, firstAny map[string]string
 	for i := range aliases {

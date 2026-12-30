@@ -32,8 +32,8 @@ test("workbench shortcuts share the palette and pass the query to the question e
   document.querySelector = () => dialog.open || anotherDialog;
   document.activeElement = { closest() { return editing; } };
   const ctx = { window: {}, document };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench-tools.js", import.meta.url), "utf8"), ctx);
-  const palette = ctx.window.duomuWorkbenchTools.bindSearch(dialog, {
+  vm.runInNewContext(readFileSync(new URL("../../web/workbench-shell.js", import.meta.url), "utf8"), ctx);
+  const palette = ctx.window.duomuWorkbenchShell.bindSearch(dialog, {
     enabled: () => active, open: () => palette.open("contents"), ask: (text) => questions.push(text),
     command: (row, query) => commands.push([row.dataset.wbSearchResult, query]),
   });

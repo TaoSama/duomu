@@ -15,6 +15,7 @@ import message_view
 import peer
 import richtext
 import user_profile
+from read_ahead import carried
 
 log = logging.getLogger("larkx")
 
@@ -379,7 +380,7 @@ class Inbox:
                     self.reads.popitem(last=False)
         return found
 
-    def recent(self, chat, before="", lang=""):
+    def recent(self, chat, before="", lang="", keep=True):
         adapter = self.adapter
         locale = inbox_locale(lang)
         require_client(adapter)
@@ -390,11 +391,11 @@ class Inbox:
                 messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
-        emojis = READ_POOL.submit(adapter.emojis)
-        mru = READ_POOL.submit(self._recent_emoji)
+        emojis = READ_POOL.submit(carried(adapter.emojis))
+        mru = READ_POOL.submit(carried(self._recent_emoji))
         try:
             with gateway_locale(locale):
-                messages, history, topic_mode = adapter.history.page(chat, locale=locale)
+                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)
             self.enrich_reactions(chat, messages)
             result = {"messages": messages, "history": history,
                       "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}

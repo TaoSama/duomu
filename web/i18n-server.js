@@ -173,6 +173,8 @@
     s = s.replace(/^定时触发：/, "Timer triggered: ");
     s = s.replace(/^「(.+?)」在回复前已停止，这条请求未发回外部会话。$/, "“$1” was stopped before replying, so this request was not sent back.");
     s = s.replace(/^该外部会话在回复前已停止，这条请求未发回外部会话。$/, "This external conversation was stopped before replying, so this request was not sent back.");
+    s = s.replace(/^「(.+?)」的旧会话还在运行，先停掉它再重试$/, "The previous session for “$1” is still running — stop it first, then retry");
+    s = s.replace(/^旧会话还在运行，先停掉它再重试$/, "The previous session is still running — stop it first, then retry");
     const partialRetry = s.match(/^已切至 (.+?) 只重试未办确认动作（([^）]+)）：(.+)$/);
     if (partialRetry) {
       return `Switched to ${partialRetry[1]} to retry pending confirmed actions only (${localizeConfirmCounts(partialRetry[2])}): ${localizeConfirmItems(partialRetry[3])}`;
@@ -273,6 +275,7 @@
       "所选备用通道已停用、修改或删除，请重新选择": "The selected backup channel was disabled, changed, or removed — please choose another",
       "所选备用通道已变更，请重新选择": "The selected backup channel changed — please choose another",
       "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",
+      "旧会话还在运行，先停掉它再重试": "The previous session is still running — stop it first, then retry",
       "这个确认动作已经办过了，无需再重试": "This confirmed action has already been completed — no need to retry",
       "这个确认动作结果不明，暂不重放，请先到飞书核对是否已发出": "Outcome of this confirmed action is uncertain — not replaying. Please check Feishu first.",
       "未知通道，请刷新后重试": "Unknown channel — refresh and try again",
@@ -529,6 +532,12 @@
   }
 
   const SERVER_ERROR_CODES = {
+    snooze_settled: ["已经处理过了", "Already resolved"],
+    snooze_time: ["稍后的时间要在将来，最多 30 天", "Pick a time within the next 30 days"],
+    snooze_local: ["这件事只能在当前设备上稍后", "This can only be snoozed on this device"],
+    snooze_changed: ["稍后的时间已在别处改过，没有撤销", "Snooze was changed elsewhere, so it was not undone"],
+    snooze_expires: ["到那时这件事已经过期，请选早一点的时间", "It will have expired by then. Pick an earlier time"],
+    snooze_save: ["没有保存成功，请稍后重试", "Not saved. Please try again later"],
     invalid_request: ["请求格式无效", "Invalid request format"],
     missing_pane_id: ["缺少会话窗格标识，请刷新后再试", "Missing session pane ID — refresh and try again"],
     terminal_unavailable: ["暂时无法连接终端服务，请稍后再试", "Terminal service unavailable — please try again later"],

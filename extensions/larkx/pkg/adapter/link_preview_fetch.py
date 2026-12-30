@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import message_view
 from card_view import DEFAULT_LOCALE, locale_key
+from read_ahead import carried
 from user_profile import _put_weak
 from link_preview import (
     BATCH_SIZE, CACHE_MAX, LinkCache, _cache_key, _extract_message_links, _fallback_info, _link_card_node,
@@ -78,7 +79,7 @@ class LinkPreviews:
             render_links(self._U, self.cache, found, include_fallback, locale)
             if keys and len(keys | self._pending) <= CACHE_MAX:
                 self._pending.update(keys)
-                self._pool.submit(self._lookup, self.client, work, keys, locale)
+                self._pool.submit(carried(self._lookup), self.client, work, keys, locale)
                 pending = True
             return pending
 

@@ -212,9 +212,10 @@ func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request)
 // saveAskerDepartmentsProposal waits for a confirmation in progress, which
 // removes the proposal it has read.
 func (s *Server) saveAskerDepartmentsProposal(l askerDepartmentList) error {
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	return kbPutKV(s.sup.db, askerDepartmentsProposedKey, l)
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	return kbPutKV(sup.db, askerDepartmentsProposedKey, l)
 }
 
 func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request) {

@@ -133,7 +133,7 @@ func TestLarkTaskTitle(t *testing.T) {
 func TestLarkTaskTitlePrefersRealRequestOverRoleBrief(t *testing.T) {
 	// The real dispatch path stores the role brief in Task and the extracted
 	// user request in SummaryTitle; the sidebar must show the request, never the
-	// role description ("你是飞书会话…").
+	// role description ("You are the dedicated assistant…").
 	brief := convBrief(larkxID, InboxConv{Ext: larkxID, Name: "市场对接群"})
 	w := &Worker{
 		Name: "larkx-poster", Conv: "larkx:oc_poster#发布会",
@@ -143,7 +143,7 @@ func TestLarkTaskTitlePrefersRealRequestOverRoleBrief(t *testing.T) {
 	if got != "生成发布会海报文案" {
 		t.Fatalf("title = %q, want the real request title", got)
 	}
-	if strings.Contains(got, convBriefStart) {
+	if strings.Contains(got, "You are the dedicated assistant") || strings.Contains(got, convBriefStart) {
 		t.Fatalf("title leaks the role brief: %q", got)
 	}
 	// Without SummaryTitle the brief's first line would otherwise win; the
@@ -184,7 +184,7 @@ func TestLarkConvBriefSummaryEndToEnd(t *testing.T) {
 		t.Fatalf("marshal summary: %v", err)
 	}
 	js := string(payload)
-	if strings.Contains(js, convBriefStart) || strings.Contains(js, "专属助手") {
+	if strings.Contains(js, "You are the dedicated assistant") || strings.Contains(js, convBriefStart) || strings.Contains(js, "专属助手") {
 		t.Fatalf("browser summary leaks the role brief: %s", js)
 	}
 	if strings.Contains(js, "\"task\"") {

@@ -64,7 +64,7 @@ test("the preview builds the same prompt as the hub's renderHandoverPrompt", () 
   const s = load("app-handover-preview.js");
   const cases = JSON.parse(readFileSync(new URL("./fixtures/handover-prompt.json", import.meta.url), "utf8"));
   assert.ok(cases.length >= 4);
-  for (const c of cases) assert.equal(s.handoverPromptText(c.goal, c.turns, c.note), c.want);
+  for (const c of cases) assert.equal(s.handoverPromptText(c.goal, c.turns, c.note, !!c.goal_edited), c.want);
   // Characters are code points, as len([]rune) counts them.
   const emoji = cases.find((c) => c.want.includes("🙂"));
   assert.equal([...emoji.want].length, emoji.want.length - 1);

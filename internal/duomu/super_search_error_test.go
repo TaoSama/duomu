@@ -193,7 +193,7 @@ func TestSearchBackfillRetriesAfterFailureAndConverges(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sp.runSearchBackfillLoop()
+		sp.runSearchBackfillLoop(sp.searchBackfillFirstDone)
 	}()
 	select {
 	case <-done:
@@ -241,7 +241,7 @@ func TestSearchBackfillLoopStopsOnShutdown(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sp.runSearchBackfillLoop()
+		sp.runSearchBackfillLoop(sp.searchBackfillFirstDone)
 	}()
 	select {
 	case <-done:

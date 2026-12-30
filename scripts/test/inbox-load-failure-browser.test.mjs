@@ -78,7 +78,7 @@ test("a failed read keeps the conversation open with its reason, and 重试 open
   if (typed) assert.equal(await input.inputValue(), typed);
 });
 
-test("a read whose body hangs says it is slow after 3 s, then times out; 重试 gives up the one under way", async (t) => {
+test("a read whose body hangs says it is slow after 5 s, then times out; 重试 gives up the one under way", async (t) => {
   const page = await openInbox(t);
   await page.evaluate(() => {
     const before = window.fetch;
@@ -99,11 +99,11 @@ test("a read whose body hangs says it is slow after 3 s, then times out; 重试 
   const banner = page.locator("#inbox-detail .conv-banner"), retry = page.locator("#inbox-detail [data-conv-retry]");
   await retry.waitFor({ state: "visible" });
   const slowAfter = Date.now() - started;
-  assert.ok(slowAfter >= 2500 && slowAfter < 5500, `the retry was offered after ${slowAfter} ms`);
+  assert.ok(slowAfter >= 4500 && slowAfter < 7500, `the retry was offered after ${slowAfter} ms`);
   assert.match(await banner.textContent(), /比平时慢，还在读取/);
-  await page.locator("#inbox-detail .conv-banner.warn").waitFor({ state: "visible", timeout: 12000 });
+  await page.locator("#inbox-detail .conv-banner.warn").waitFor({ state: "visible", timeout: 25_000 });
   const failedAfter = Date.now() - started;
-  assert.ok(failedAfter < 12500, `it took ${failedAfter} ms to fail`);
+  assert.ok(failedAfter > 14_000 && failedAfter < 24_500, `it took ${failedAfter} ms to fail`);
   assert.match(await banner.textContent(), /读取会话超时/);
   await page.evaluate(() => { window.hang = false; });
   await retry.click();
@@ -128,9 +128,9 @@ for (const late of ["answers", "times out"]) {
         const data = await (await before(input, { ...init, signal: undefined })).json();
         delete data.history; // no read boundary: opening it would mark all of it read
         // It ignores being cancelled, as one already answered does.
-        if (held && late === "answers") await new Promise((resolve) => setTimeout(resolve, 5500));
-        if (held && late === "times out") await new Promise((_, reject) => setTimeout(() => reject(new DOMException("timed out", "TimeoutError")), 6000));
-        if (held) window.firstDone = true;
+        if (held) setTimeout(() => { window.firstDone = true; }, 9100);
+        if (held && late === "answers") await new Promise((resolve) => setTimeout(resolve, 8500));
+        if (held && late === "times out") await new Promise((_, reject) => setTimeout(() => reject(new DOMException("timed out", "TimeoutError")), 9000));
         return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
       };
       addEventListener("unhandledrejection", (e) => window.writes.push("unhandled " + e.reason));
@@ -138,7 +138,8 @@ for (const late of ["answers", "times out"]) {
     await larkRow(page).click();
     await page.locator("#inbox-detail [data-conv-retry]").click();
     await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });
-    await page.waitForTimeout(4500); // past the first read's 6 s
+    await page.waitForFunction(() => window.firstDone || window.writes.length || performance.now() > 60_000);
+    await page.waitForTimeout(1000);
     assert.deepEqual(await page.evaluate(() => window.writes), []);
     assert.ok(await page.locator("#inbox-detail .conv-msgs [data-msg-id]").count());
   });

@@ -478,3 +478,26 @@ test("convRetryOptions consumes backend dispatch_fallback.retry_channels as sing
   assert.deepEqual(Array.from(cfgOpts, (o) => o.id), ["default", "dfb_1"]);
   assert.equal(cfgOpts[1].badge, "可用");
 });
+
+test("old_session_still_running copy is localized cleanly in ZH and EN", () => {
+  const { i18n: zh } = loadRecovery("zh");
+  const { i18n: en } = loadRecovery("en");
+  assert.equal(zh.t("conv.retryOldSessionRunning"), "旧会话还在运行，先停掉它再重试");
+  assert.equal(zh.t("conv.retryOpenOldSession"), "打开旧会话");
+  assert.equal(en.t("conv.retryOldSessionRunning"), "The previous session is still running — stop it first, then retry");
+  assert.equal(en.t("conv.retryOpenOldSession"), "Open session");
+  let localizers = null;
+  en.getLang = () => "en";
+  en.registerLocalizers = (l) => { localizers = l; };
+  const ctx = vm.createContext({ globalThis: { DuomuI18n: en }, Object, String });
+  vm.runInContext(readWeb("i18n-server.js"), ctx);
+  assert.equal(localizers.localizeServerText("旧会话还在运行，先停掉它再重试"), "The previous session is still running — stop it first, then retry");
+  assert.equal(
+    localizers.localizeEventText("「研发群」的旧会话还在运行，先停掉它再重试"),
+    "The previous session for “研发群” is still running — stop it first, then retry",
+  );
+  assert.equal(
+    localizers.localizeEventText("旧会话还在运行，先停掉它再重试"),
+    "The previous session is still running — stop it first, then retry",
+  );
+});

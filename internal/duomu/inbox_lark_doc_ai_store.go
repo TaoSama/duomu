@@ -20,7 +20,16 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 	return h.fileDocSnapshotAt(c, result, started, time.Time{}, hint, baseline, settings)
 }
 
+type docSnapshotOpts struct {
+	bypassEchoHold bool
+	onlyFloor      *docFloorKey
+}
+
 func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, started, freshAt time.Time, hint string, baseline bool, settings *docAISettings) error {
+	return h.fileDocSnapshotInternal(c, result, started, freshAt, hint, baseline, settings, docSnapshotOpts{})
+}
+
+func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocResult, started, freshAt time.Time, hint string, baseline bool, settings *docAISettings, opts docSnapshotOpts) error {
 	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
 		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
 	}
@@ -34,11 +43,20 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		}
 	}
 	key := (larkDocWatch{Target: *result.Target}).key(c.Doc.Account)
-	unseen, err := h.store.unseenDocFloors(key, result.Comments)
+	var (
+		unseen map[docFloorKey]struct{}
+		err    error
+	)
+	if opts.onlyFloor != nil {
+		unseen, err = h.store.unseenDocFloor(key, *opts.onlyFloor, result.Comments)
+	} else {
+		unseen, err = h.store.unseenDocFloors(key, result.Comments)
+	}
 	if err != nil {
 		return err
 	}
 	var candidates []docCandidate
+	var owned []docOwnerReply
 	if !baseline && len(unseen) != 0 {
 		cutoff := started
 		if c.DocAI != nil {
@@ -49,12 +67,33 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 			}
 			cutoff = maxTime(cutoff, freshAt.Add(-extFresh))
 		}
-		candidates, err = h.docCandidates(c, result, unseen, cutoff, hint)
+		if !opts.bypassEchoHold && c.Doc != nil {
+			_, account, _ := strings.Cut(c.Doc.Account, ":")
+			for _, comment := range result.Comments {
+				for _, reply := range comment.Replies {
+					floor := docFloorKey{comment.ID, reply.ID}
+					if _, fresh := unseen[floor]; !fresh {
+						continue
+					}
+					if reply.At <= cutoff.Unix() || account == "" || reply.AuthorID != account {
+						continue
+					}
+					if held, holdErr := h.holdDocEchoIfInFlight(c, result.Target, comment, reply, started, freshAt, hint); holdErr == nil && held {
+						delete(unseen, floor)
+					}
+				}
+			}
+		}
+		if len(unseen) == 0 {
+			return nil
+		}
+		candidates, owned, err = h.docCandidates(c, result, unseen, cutoff, hint)
 		if err != nil {
 			return err
 		}
 	}
-	if h.docAIAccount() != c.Doc.Account {
+	activeAccount := h.docAIAccount()
+	if activeAccount != c.Doc.Account && !(opts.bypassEchoHold && activeAccount == "") {
 		return extproto.Errorf("account_mismatch", "飞书扫码账号已变更")
 	}
 
@@ -111,6 +150,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 	if !baseline && len(unseen) == 0 {
 		return nil
 	}
+	approved := h.settleDocConfirms(&c, owned)
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
@@ -154,7 +194,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
 		t.LarkRequest.OtherTrigger = x.otherTrigger
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
-		t.LarkText, t.Alias = x.request, x.alias
+		t.LarkText, t.Alias, t.OwnerApproved = x.request, x.alias, approved[floor]
 		h.prepareConvDeliveryLocked(c, "", t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.
 		if len(tasks) != 0 {
@@ -173,7 +213,8 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 			return err
 		}
 	}
-	if baseline {
+	changed := baseline || len(approved) != 0
+	if changed {
 		if err := putInboxConv(tx, &c); err != nil {
 			return err
 		}
@@ -181,7 +222,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if baseline {
+	if changed {
 		st.convs[c.ID] = &c
 	}
 	for _, task := range tasks {
@@ -220,6 +261,44 @@ func (st *extStore) unseenDocFloors(key string, comments []extproto.LarkDocComme
 		delete(unseen, floor)
 	}
 	return unseen, rows.Err()
+}
+
+func (st *extStore) unseenDocFloor(key string, floor docFloorKey, comments []extproto.LarkDocComment) (map[docFloorKey]struct{}, error) {
+	unseen := make(map[docFloorKey]struct{})
+	if !larkInboxID.MatchString(floor.comment) || !larkInboxID.MatchString(floor.reply) {
+		return unseen, nil
+	}
+	present := false
+	for _, comment := range comments {
+		if comment.ID != floor.comment {
+			continue
+		}
+		for _, reply := range comment.Replies {
+			if reply.ID == floor.reply {
+				present = true
+				break
+			}
+		}
+		if present {
+			break
+		}
+	}
+	if !present {
+		return unseen, nil
+	}
+	var hit int
+	err := st.db.QueryRow(
+		`SELECT 1 FROM lark_doc_floors WHERE doc=? AND comment=? AND reply=? LIMIT 1`,
+		key, floor.comment, floor.reply,
+	).Scan(&hit)
+	if err == sql.ErrNoRows {
+		unseen[floor] = struct{}{}
+		return unseen, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return unseen, nil
 }
 
 func rememberDocFloor(tx *sql.Tx, key, comment, reply string) (bool, error) {

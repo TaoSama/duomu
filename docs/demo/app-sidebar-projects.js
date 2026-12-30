@@ -30,6 +30,7 @@ duomuApp.register(function* (shared) {
     get moreProjKey() { return moreProjKey; },
     get readProjectPins() { return readPrefs; },
     get readDerivedOpenMap() { return readDerivedMap; },
+    get projectAgentsHTML() { return projectAgentsHTML; },
     get pinnedCountHTML() { return pinnedCountHTML; },
   };
 

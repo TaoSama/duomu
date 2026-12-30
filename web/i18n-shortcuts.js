@@ -37,7 +37,7 @@
     "shortcuts.submit": ["直接提交内容", "Submit the form"],
     "shortcuts.submit.scope": ["长粘贴展开编辑框 / 反馈问题表单", "Expanded paste editor / feedback form"],
     "shortcuts.sendQuestion": ["直接发送提问", "Send the question"],
-    "shortcuts.sendQuestion.scope": ["划词侧边聊天（桌面端）/ 工作台本页助手", "Side chat (desktop) / Workbench page assistant"],
+    "shortcuts.sendQuestion.scope": ["划词侧边聊天（桌面端）/ 工作台「问 Duomu」", "Side chat (desktop) / Workbench Ask Duomu"],
 
     "shortcuts.terminalSend": ["立即发送排队中的消息", "Send the queued message now"],
     "shortcuts.terminalSend.scope": ["Agent 屏幕终端模式（有排队消息时）", "Agent terminal screen mode (when a message is queued)"],

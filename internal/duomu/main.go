@@ -43,6 +43,9 @@ func Main(v string) {
 			fmt.Print(licenseText)
 			return
 		}
+		if os.Args[1] == haDeltaCommand {
+			os.Exit(runHADelta())
+		}
 		if os.Args[1] == "node" {
 			runNode(os.Args[2:])
 			return
@@ -129,6 +132,9 @@ func serve() {
 	if *publicURL != "" {
 		srv.publicURLs = strings.Split(*publicURL, ",")
 	}
+	if *standby {
+		removeStandbyLeftovers(dir)
+	}
 	sup, err := newSuper(srv, dir)
 	if err != nil {
 		log.Fatalf("open %s: %v", dir, err)
@@ -137,7 +143,6 @@ func serve() {
 	srv.setSuper(sup)
 	startRouterDeletionWatch(sup.routerDir())
 	defer stopRouterDeletionWatch(sup.routerDir())
-	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
 	sup.wb.ext = srv.ext
 	sup.reconcileStaleConvErrors()
@@ -253,6 +258,9 @@ func (srv *Server) shutdownSuper(ephemeral bool) {
 	srv.haWriteMu.RLock()
 	defer srv.haWriteMu.RUnlock()
 	sup := srv.sup
+	srv.getSessionIndexer().stop()
+	sup.stopSearchBackfill()
+	sup.endLifetime()
 	if ephemeral {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))

@@ -109,6 +109,7 @@ func (sp *Super) tick(parent context.Context) {
 	if sp.s.ext != nil {
 		sp.s.ext.advanceActionDrafts(sp.now())
 	}
+	sp.sweepWbSnoozes()
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 		sp.checkDaySummary(parent)
@@ -238,7 +239,11 @@ func (sp *Super) tick(parent context.Context) {
 	sp.retryReadyHeldSelfMentionsLocked()
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
-	docTurns := map[string]bool{}
+	type docTurn struct {
+		thread string
+		owner  bool // the owner and everyone else have their own assistants
+	}
+	docTurns := map[docTurn]bool{}
 	var pendingMediaIDs, expiredMediaIDs, canceledDraftIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
@@ -333,10 +338,11 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
-			if docTurns[t.Thread] {
+			key := docTurn{t.Thread, req.Actor == larkOwner}
+			if docTurns[key] {
 				continue // an alias change applies in request order
 			}
-			docTurns[t.Thread] = true
+			docTurns[key] = true
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
 			continue
@@ -413,6 +419,8 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		case f.blocked:
 			dialogs.Go(func() { sp.workerSettled(ctx, f.w, true) })
+		case f.exited:
+			sp.settleExitedConvTurn(ctx, f.w)
 		case f.draft != "":
 			sp.finishDraftTurn(ctx, f.w, f.draft, f.interrupted)
 		default:

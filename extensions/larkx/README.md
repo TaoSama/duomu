@@ -60,7 +60,7 @@
 - 草稿：`draft_message` 复用 AI 帮回，只生成、不发送；`get_draft` 查询结果。`draft_doc_reply` 复用文档评论草稿。
 - 文档与其他：`read_doc_comments`、`reply_doc_comment`、`set_doc_comment_status`、`mark_doc_read`、`card_action`、`calendar_rsvp`。文档动作所需的账号、token 和 feed ID 可从 `list_chats` 的 `doc_source` 读取；卡片回调的副作用由卡片定义，必须按可能破坏性操作确认范围。
 
-`send_message`、`send_images`、`send_files`、`reply_doc_comment` 和 `edit_message` 默认附「AI 代发（Duomu）」。本人授权的调用可传 `--arg ai_footer=false`，沿用扫码账号，与在收件箱里手动直发一样省略尾标。外部会话依然只能调用只读动作。
+`send_message`、`send_images`、`send_files`、`reply_doc_comment` 和 `edit_message` 默认附 Duomu 的回复尾标（默认「🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}」，随接入设置里的尾标模板走）。本人授权的调用可传 `--arg ai_footer=false`，沿用扫码账号，与在收件箱里手动直发一样省略尾标。外部会话依然只能调用只读动作。
 
 编辑只针对 24 小时内由当前扫码账号发送的原消息。`chat` 和 `message_id` 可从消息读取结果取得，`text` 是完整的新正文，会替换原正文及其中的元素。原消息的 ID、类型、所在会话和富文本标题保留。文本消息按字面写入，富文本消息支持 Markdown 格式（如 `~~删除线~~`）。
 
@@ -74,7 +74,7 @@ duomu ext do larkx edit_message --arg chat=123 --arg message_id=456 --arg 'text=
 
 ## 收件箱的飞书操作
 
-- 在「接入 → 飞书 → 设置」可为发送到飞书聊天的富文本回复选择「回复尾标颜色 → 七彩」。
+- 在「接入 → 飞书 → 设置」可为发送到飞书聊天的富文本回复选择「回复尾标颜色 → 七彩」。带链接、行内代码或飞书表情的尾标行，在手机上仍显示为灰色。正文很短时，会话列表的预览会露出颜色标签。
 - 点消息下的表情可以加上或撤销自己的回应。手机长按或电脑右键打开常用表情、回复、转发、加急（仅本人可加急消息）、创建话题、复制和撤回。展开可看到当前账号可用的表情。表情和回应者由当前扫码账号从飞书读取，名单不齐时显示人数。
 - 群聊回复与 AI 草稿输入框支持输入 `@` 或点工具栏 `@` 选择群成员与 `@所有人`（按群权限）；发送时仅将选人绑定的片段序列化为 `<at user_id="...">`（支持 `user_id="all"`）。
 - CLI 扩展命令新增 `list_chat_members`（只读查群成员及 `@所有人` 权限）、`search_users`（仅本人授权可用的全员搜人，返回纯数字 `user_id`、邮箱、部门摘要与跨租户标记）、`add_chat_members`（仅本人且限定当前群的拉人进群，单次最多 20 人，超时或回执不明不自动重试）与 `urgent_message`（对本人消息发起应用内/短信/电话加急）：私聊可省略 `users` 直接加急对方；群聊可传逗号/换行分隔的成员 ID，或快捷词 `at`（消息中被 @ 成员）/ `unread`（已读回执完整时的未读成员），单次最多 200 人；`type=sms` 或 `phone` 会强打扰并消耗企业加急额度，必须显式传 `confirm_disturb=true`，超时或回执不明时不自动重试。

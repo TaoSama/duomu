@@ -211,6 +211,10 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	if errors.Is(err, context.Canceled) {
 		return smFailoverNone, "", 0
 	}
+	var remoteErr *smallModelRemoteError
+	if errors.As(err, &remoteErr) {
+		return remoteErr.fault.classify()
+	}
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
