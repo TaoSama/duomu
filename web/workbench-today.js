@@ -313,7 +313,7 @@
         attrs: ` data-wb-task-file="${esc(task.path)}"`,
       }, false, tz)).join("");
       const notice = summary.error ? tx("wb.readFail", "读取失败：{err}", { err: esc(summary.error) }) : summary.tasks ? tx("wb.completedEmpty", "今天还没有完成的任务") : tx("common.loading", "加载中…");
-      return `<section class="wb-agenda-task-results" aria-labelledby="wb-agenda-task-heading">
+      return `<section class="wb-agenda-task-results" data-wb-anchor-key="completed" aria-labelledby="wb-agenda-task-heading">
         <a class="btn small wb-completed-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>
         <div class="wb-agenda-section"><h2 id="wb-agenda-task-heading" tabindex="-1">${tx("wb.completedTitle", "今日完成的任务")}${summary.tasks ? " " + tasks.length : ""}</h2></div>
         ${rows ? `<div class="wb-agenda-timeline">${rows}</div>` : `<p class="wb-agenda-empty" role="status">${notice}</p>`}
@@ -482,8 +482,8 @@
     }
 
     function captureScrollAnchor(scroller) {
-      return globalThis.duomuListFold?.captureScrollAnchor(scroller, {
-        rowSelector: "[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]",
+      const capture = (rowSelector) => globalThis.duomuListFold?.captureScrollAnchor(scroller, {
+        rowSelector,
         topInset: stickyDaysOffset,
         getAttrAndKey: (row) => {
           const isRowKey = row.hasAttribute("data-wb-row-key");
@@ -492,7 +492,9 @@
             key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
           };
         },
-      }) || null;
+      });
+      // The finished tasks are what was opened: while in view, their own rows arriving move nothing above them.
+      return (completionsFirst && capture(".wb-agenda-task-results")) || capture("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]") || null;
     }
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {

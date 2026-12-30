@@ -87,6 +87,7 @@
 .wb-agenda-task-results { margin: 14px 0 20px; scroll-margin-top: 8px; }
 .wb-completed-back { margin-bottom: 6px; }
 .wb-agenda-task-results h2:focus { outline: none; }
+.wb-agenda-task-results h2:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
 .wb-agenda-task-results h2 { font-size: var(--fs-body); }
 
 .wb-agenda-row, .wb-agenda-now {
