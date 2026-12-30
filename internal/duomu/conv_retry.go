@@ -392,11 +392,15 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		}
 		return nil, false
 	}
-	if allExec, anyExec, remaining := sp.ownerConfirmExecutionStateLocked(c, topicOf(request.Thread), request); allExec {
+	if plan := sp.ownerConfirmRetryPlanLocked(c, topicOf(request.Thread), request); plan.allSucceeded() {
 		sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 		return nil, false
-	} else if anyExec {
-		sp.trimTriggerOwnerApprovedLocked(request, remaining)
+	} else if plan.Uncertain > 0 {
+		// Never auto-replay when any confirmed action has an uncertain outcome;
+		// preserve the card so the human can verify in Feishu first.
+		return nil, false
+	} else if plan.hasPartialHistory() {
+		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
 	}
 	target, ok := sp.pickDedicatedFallbackTargetLocked(failed, sp.now())
 	if !ok {

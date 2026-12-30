@@ -562,7 +562,7 @@ func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, 
 			}
 		}
 		var droppedConvTrigs []string
-		if wk.Conv != "" && !preserveRetryEntries && wk.ConvTrigger != "" {
+		if wk.Conv != "" && !preserveRetryEntries && wk.ConvTrigger != "" && sp.isPendingExternalConvReplyLocked(wk, wk.ConvTrigger) {
 			droppedConvTrigs = append(droppedConvTrigs, wk.ConvTrigger)
 		}
 		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
@@ -595,7 +595,8 @@ func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, 
 		for _, t := range sp.st.Triggers {
 			if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
 				t.cancelWorkerDelivery(name)
-				if wk.Conv != "" && !preserveRetryEntries && len(t.Targets) == 0 && !slices.Contains(droppedConvTrigs, t.ID) {
+				if wk.Conv != "" && !preserveRetryEntries && len(t.Targets) == 0 &&
+					sp.isPendingExternalConvReplyLocked(wk, t.ID) && !slices.Contains(droppedConvTrigs, t.ID) {
 					droppedConvTrigs = append(droppedConvTrigs, t.ID)
 				}
 				if t.Source == "timer" && len(t.Targets) == 0 {
@@ -604,11 +605,7 @@ func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, 
 			}
 		}
 		for _, trigID := range droppedConvTrigs {
-			label := wk.Conv
-			if s.ext != nil {
-				label = s.ext.convLabel(wk.Conv)
-			}
-			sp.notifyConvErrorLocked(wk, trigID, fmt.Sprintf("专属助手 %s（%s）在回复前已停止，未发回外部会话。请在 Duomu 里查看 %s。", wk.Name, label, wk.Name))
+			sp.notifyConvErrorLocked(wk, trigID, sp.convStoppedBeforeReplyMsgLocked(wk))
 		}
 		sp.settleTimerRunForWorkerLocked(name, "", timerRunStatusFailed, timerRunWorkerStoppedSummary, timerRunWorkerStoppedSummary, sp.now())
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")

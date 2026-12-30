@@ -96,6 +96,18 @@ async function mountStaleErrorDemo(context) {
     retry_conv: "larkx:oc_normal_fail",
     at: "2026-12-30T13:20:10Z",
   };
+  const stopBeforeReplyCard = {
+    id: "e-stop-before-reply",
+    role: "collie",
+    thread: "chat:main",
+    text: "「Self Chat」在回复前已停止，这条请求未发回外部会话。",
+    ref: "larkx-stopped-demo",
+    tone: "error",
+    retry_trigger: "t9804",
+    retry_ext: "larkx",
+    retry_conv: "larkx:oc_stopped_demo",
+    at: "2026-12-30T13:21:00Z",
+  };
   const keepCard = {
     id: "e-keep-fail",
     role: "collie",
@@ -116,7 +128,7 @@ async function mountStaleErrorDemo(context) {
       agent({ pane_id: "w-lark:p9803", workspace_id: "w-lark", name: "larkx-keep-fail", kind: "claude", status: "idle", is_agent: true, cwd: "/tmp/demo" }),
     );
     workers.unshift(${JSON.stringify(confirmWorker)}, ${JSON.stringify(normalWorker)}, ${JSON.stringify(keepWorker)});
-    entries.push(${JSON.stringify(confirmCard)}, ${JSON.stringify(normalCard)}, ${JSON.stringify(keepCard)});
+    entries.push(${JSON.stringify(confirmCard)}, ${JSON.stringify(normalCard)}, ${JSON.stringify(stopBeforeReplyCard)}, ${JSON.stringify(keepCard)});
     window.__staleRetryCalls = [];
     const pinnedIds`);
 
@@ -167,18 +179,20 @@ async function mountStaleErrorDemo(context) {
   });
 }
 
-async function pickRetryChannel(page, channelId) {
-  const legacyItem = page.locator(`#conv-retry-menu [data-conv-retry-pick="${channelId}"]`);
-  const pickerItem = page.locator(`.pick-pop [data-val="${channelId}"], .pick-pop button[data-value="${channelId}"]`);
+async function pickAnyRetryChannel(page) {
+  // Compatible with both #pick-pop .po[role="option"] (fix/conv-retry-actions-inline)
+  // and legacy #conv-retry-menu [data-conv-retry-pick], without hardcoding channel IDs or counts.
+  const pickerOption = page.locator('#pick-pop .po[role="option"]:not([disabled]):not(.disabled)');
+  const legacyOption = page.locator("#conv-retry-menu [data-conv-retry-pick]:not([disabled])");
   await Promise.race([
-    legacyItem.waitFor({ state: "visible" }).catch(() => {}),
-    pickerItem.first().waitFor({ state: "visible" }).catch(() => {}),
+    pickerOption.first().waitFor({ state: "visible" }).catch(() => {}),
+    legacyOption.first().waitFor({ state: "visible" }).catch(() => {}),
   ]);
-  if (await legacyItem.isVisible()) {
-    await legacyItem.click();
-  } else {
-    await pickerItem.first().click();
+  if (await pickerOption.first().isVisible()) {
+    await pickerOption.first().click();
+    return;
   }
+  await legacyOption.first().click();
 }
 
 async function openPage(t, { width, height, mobile, lang }) {
@@ -227,7 +241,7 @@ for (const vp of [
       await confirmCardRetry.waitFor({ state: "visible" });
 
       await confirmCrewRetry.click();
-      await pickRetryChannel(page, "backup2");
+      await pickAnyRetryChannel(page);
       await page.waitForFunction(() => window.__staleRetryCalls.length === 1);
 
       const toast = page.locator(".toast.attn").last();
@@ -257,7 +271,7 @@ for (const vp of [
 
       await normalCardRetry.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await normalCardRetry.click();
-      await pickRetryChannel(page, "backup2");
+      await pickAnyRetryChannel(page);
       await page.waitForFunction(() => window.__staleRetryCalls.length === 2);
 
       await normalChip.waitFor({ state: "detached" });
@@ -265,6 +279,21 @@ for (const vp of [
       // Unrelated failure must stay visible!
       assert.equal(await keepChip.isVisible(), true);
       assert.equal(await keepCardRetry.isVisible(), true);
+
+      // 3. Stop-before-reply card uses conversation display name (never internal worker name)
+      //    and renders fully localized English in EN UI.
+      const stopCard = page.locator('.say [data-id="e-stop-before-reply"]');
+      await stopCard.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await stopCard.waitFor({ state: "visible" });
+      const stopText = (await stopCard.locator(".chat-quote-body").textContent() || "").trim();
+      assert.equal(stopText.includes("larkx-stopped-demo"), false, `stop card leaked internal worker name: ${stopText}`);
+      assert.equal(stopText.includes("Self Chat"), true, `stop card missing display name: ${stopText}`);
+      if (lang === "en") {
+        assert.equal(hasChinese(stopText), false, `EN stop card leaked Chinese: ${stopText}`);
+        assert.match(stopText, /stopped before replying/i);
+      } else {
+        assert.match(stopText, /在回复前已停止/);
+      }
     });
   }
 }

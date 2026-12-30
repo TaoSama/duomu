@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -19,13 +20,68 @@ import (
 // answer, and runs what it kept once the owner's next message agrees.
 
 const (
-	confirmArg        = "confirm" // duomu ext do … --arg confirm=ID runs an approved call
-	errNeedsConfirm   = "needs_confirm"
-	ownerConfirmsMost        = 20
-	ownerConfirmHistoryMost  = 64
-	ownerConfirmRunes        = 4000 // what one answer can show in full
-	ownerConfirmKeep  = 24 * time.Hour
+	confirmArg              = "confirm" // duomu ext do … --arg confirm=ID runs an approved call
+	errNeedsConfirm         = "needs_confirm"
+	ownerConfirmsMost       = 20
+	ownerConfirmHistoryMost = 64
+	ownerConfirmRunes       = 4000 // what one answer can show in full
+	ownerConfirmKeep        = 24 * time.Hour
+
+	ownerConfirmStateClaimed   = "claimed"
+	ownerConfirmStateSucceeded = "succeeded"
+	ownerConfirmStateUncertain = "uncertain"
+	ownerConfirmStateCanceled  = "canceled"
 )
+
+type ownerConfirmState struct {
+	ID     string    `json:"id"`
+	State  string    `json:"state"` // claimed | succeeded | uncertain | canceled
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+}
+
+type claimedOwnerConfirm struct {
+	conv    string
+	topic   string
+	confirm ownerConfirm
+}
+
+func upsertConfirmState(list []ownerConfirmState, rec ownerConfirmState) []ownerConfirmState {
+	if rec.ID == "" {
+		return list
+	}
+	out := slices.Clone(list)
+	if i := slices.IndexFunc(out, func(p ownerConfirmState) bool { return p.ID == rec.ID }); i >= 0 {
+		out[i] = rec
+		return out
+	}
+	out = append(out, rec)
+	if len(out) > ownerConfirmHistoryMost {
+		out = out[len(out)-ownerConfirmHistoryMost:]
+	}
+	return out
+}
+
+func deleteConfirmState(list []ownerConfirmState, id string) []ownerConfirmState {
+	if id == "" || len(list) == 0 {
+		return list
+	}
+	i := slices.IndexFunc(list, func(p ownerConfirmState) bool { return p.ID == id })
+	if i < 0 {
+		return list
+	}
+	return slices.Delete(slices.Clone(list), i, i+1)
+}
+
+func findConfirmState(list []ownerConfirmState, id string) (ownerConfirmState, bool) {
+	if id == "" {
+		return ownerConfirmState{}, false
+	}
+	if i := slices.IndexFunc(list, func(p ownerConfirmState) bool { return p.ID == id }); i >= 0 {
+		return list[i], true
+	}
+	return ownerConfirmState{}, false
+}
 
 type ownerConfirm struct {
 	ID       string         `json:"id"`
@@ -84,7 +140,9 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time
 		case c.expired(now):
 			continue
 		case c.Approved && holds:
-			a.CanceledConfirms = appendBoundedConfirmID(a.CanceledConfirms, c.ID)
+			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
+				ID: c.ID, State: ownerConfirmStateCanceled, At: now,
+			})
 			continue
 		case !c.Approved && seen && !agrees:
 			continue
@@ -169,28 +227,128 @@ func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[stri
 	return true
 }
 
-// takeOwnerConfirm returns the kept call the owner approved, once, to the
-// assistant answering the owner there.
-func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCallerScope) (map[string]any, error) {
+// takeOwnerConfirm claims the kept call the owner approved, once, to the
+// assistant answering the owner there. It records the call as claimed (not
+// succeeded); the caller must finalize it with finishOwnerConfirm or
+// restoreOwnerConfirm once the action call completes.
+func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCallerScope) (map[string]any, *claimedOwnerConfirm, error) {
 	_, conv, _ := channelOf(scope.OwnerThread)
+	topic := topicOf(scope.OwnerThread)
 	now := h.sp.now()
-	var args map[string]any
+	var (
+		args  map[string]any
+		claim *claimedOwnerConfirm
+	)
 	_, saved := h.store.update(conv, func(c *InboxConv) {
-		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
+		c.setAsk(topic, func(a *ConvAsk) {
 			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
 				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
 			})
 			if i >= 0 {
-				args = a.Confirms[i].Args
+				kept := a.Confirms[i]
+				kept.Args = maps.Clone(kept.Args)
+				args = maps.Clone(kept.Args)
+				claim = &claimedOwnerConfirm{conv: conv, topic: topic, confirm: kept}
 				a.Confirms = slices.Delete(slices.Clone(a.Confirms), i, i+1)
-				a.ExecutedConfirms = appendBoundedConfirmID(a.ExecutedConfirms, confirm)
+				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
+					ID: confirm, State: ownerConfirmStateClaimed, At: now,
+				})
 			}
 		})
 	})
-	if args == nil || !saved {
-		return nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
+	if args == nil || claim == nil || !saved {
+		return nil, nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
 	}
-	return args, nil
+	return args, claim, nil
+}
+
+func (h *extHost) finishOwnerConfirm(claim *claimedOwnerConfirm, state, reason string) {
+	if h == nil || h.store == nil || claim == nil || claim.confirm.ID == "" {
+		return
+	}
+	now := time.Now()
+	if h.sp != nil {
+		now = h.sp.now()
+	}
+	h.store.update(claim.conv, func(c *InboxConv) {
+		c.setAsk(claim.topic, func(a *ConvAsk) {
+			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
+				ID: claim.confirm.ID, State: state, Reason: clip(reason, 200), At: now,
+			})
+		})
+	})
+}
+
+func (h *extHost) restoreOwnerConfirm(claim *claimedOwnerConfirm) {
+	if h == nil || h.store == nil || claim == nil || claim.confirm.ID == "" {
+		return
+	}
+	now := time.Now()
+	if h.sp != nil {
+		now = h.sp.now()
+	}
+	h.store.update(claim.conv, func(c *InboxConv) {
+		c.setAsk(claim.topic, func(a *ConvAsk) {
+			// Only restore if still in claimed state (not canceled concurrently).
+			if st, ok := findConfirmState(a.ConfirmStates, claim.confirm.ID); ok && st.State != ownerConfirmStateClaimed {
+				return
+			}
+			a.ConfirmStates = deleteConfirmState(a.ConfirmStates, claim.confirm.ID)
+			if claim.confirm.expired(now) {
+				return
+			}
+			if !slices.ContainsFunc(a.Confirms, func(p ownerConfirm) bool { return p.ID == claim.confirm.ID }) {
+				kept := claim.confirm
+				kept.Args = maps.Clone(kept.Args)
+				a.Confirms = append(slices.Clone(a.Confirms), kept)
+				if len(a.Confirms) > ownerConfirmsMost {
+					a.Confirms = a.Confirms[len(a.Confirms)-ownerConfirmsMost:]
+				}
+			}
+		})
+	})
+}
+
+// ownerConfirmErrIsDefiniteNotSent reports whether an action error guarantees
+// that no external side effect occurred, making it safe to restore the confirm.
+func ownerConfirmErrIsDefiniteNotSent(err error) bool {
+	if err == nil {
+		return false
+	}
+	var e *extproto.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code {
+	case extproto.ErrInvalidParams, errRefused, errScopeRefused, extproto.ErrMessageRecalled,
+		"cannot_send", "forbidden", "not_signed_in", "unknown_action", "disabled", "not_ready":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *extHost) shortConfirmLabel(c ownerConfirm) string {
+	title := c.Action
+	if h != nil {
+		if m := h.manifest(c.Ext); m != nil {
+			if a := m.action(c.Action); a != nil && a.Description != "" {
+				title, _, _ = strings.Cut(a.Description, "。")
+				title, _, _ = strings.Cut(title, "，")
+			}
+		}
+	}
+	for _, key := range []string{"chat", "target"} {
+		if raw := strings.TrimSpace(actionString(c.Args, key)); raw != "" {
+			if h != nil && h.store != nil {
+				if conv, ok := h.store.conv(convID(c.Ext, raw)); ok && conv.Name != "" {
+					return fmt.Sprintf("%s（%s）", title, conv.Name)
+				}
+			}
+			break
+		}
+	}
+	return title
 }
 
 // askOwnerConfirm keeps the call and refuses it for now.

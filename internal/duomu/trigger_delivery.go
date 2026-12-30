@@ -227,9 +227,7 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 	}
 	var worker *Worker
-	var prevConvFailed string
 	if w := sp.st.Workers[target]; w != nil {
-		prevConvFailed = w.LastFailedTrigger
 		next := *w
 		if retry && next.DraftTrigger == list[0].ID {
 			next.DraftTrigger = ""
@@ -239,7 +237,9 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 			next.clearConvProgressState()
 		}
 		if !retry && failure == "" {
-			next.clearResume()
+			if next.Conv == "" || next.LastFailedTrigger == "" || deliveryListContainsTrigger(list, next.LastFailedTrigger) {
+				next.clearResume()
+			}
 			if turnAt := deliveryTurnAt(list, target, sp.now()); turnAt.After(next.TurnAt) {
 				next.TurnAt = turnAt
 			}
@@ -412,9 +412,6 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	if !retry && failure == "" {
 		if w := sp.st.Workers[target]; w != nil {
 			if w.Conv != "" {
-				if prevConvFailed != "" {
-					w.LastFailedTrigger = prevConvFailed
-				}
 				sp.clearConvDeliveryErrorsLocked(w, list)
 			} else if len(staged) > 0 {
 				w.clearResume()

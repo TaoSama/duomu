@@ -185,12 +185,10 @@ func (h *extHost) clearConvLaunchFailureStateLocked(w *Worker, key string, t *Tr
 			continue
 		}
 		sameTrigger := t != nil && t.ID != "" && prev.LastFailedTrigger == t.ID
-		superseded := (t == nil || !t.ConvRetried) && (w == nil || prev.OwnerSession == w.OwnerSession)
-		if !sameTrigger && !superseded {
+		orphanedErr := prev.LastFailedTrigger == "" && (w == nil || prev.OwnerSession == w.OwnerSession) &&
+			(prev.RuntimeError || prev.LastError != "" || !prev.ResumeAt.IsZero() || prev.Resumed != 0)
+		if !sameTrigger && !orphanedErr {
 			continue
-		}
-		if prev.LastFailedTrigger != "" {
-			clearTrigs = append(clearTrigs, prev.LastFailedTrigger)
 		}
 		if prev.RuntimeError || prev.LastFailedTrigger != "" || prev.LastError != "" || !prev.ResumeAt.IsZero() || prev.Resumed != 0 {
 			prev.clearResume()

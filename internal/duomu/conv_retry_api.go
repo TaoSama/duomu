@@ -218,11 +218,21 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
 	}
-	if allExec, _, _ := sp.ownerConfirmExecutionStateLocked(conv, topic, trig); allExec {
+	if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() {
 		sp.clearConvTriggerFailureLocked(key, trig.ID)
 		_ = sp.flushLocked()
 		sp.mu.Unlock()
-		writeConvRetryError(w, http.StatusConflict, convRetryAlreadyExecutedMsg)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         convRetryAlreadyExecutedMsg,
+			"confirm_items": plan.Items,
+		})
+		return
+	} else if plan.blockedByUncertain() {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         formatOwnerConfirmBlockedMsg(plan),
+			"confirm_items": plan.Items,
+		})
 		return
 	}
 	old := sp.convWorkerForLocked(conv, topic, forOwner)
@@ -336,19 +346,37 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	if freshConv, ok := s.ext.store.conv(convID); ok {
 		conv = freshConv
 	}
-	if allExec, anyExec, remaining := sp.ownerConfirmExecutionStateLocked(conv, topic, reloaded); allExec {
+	confirmPlan := sp.ownerConfirmRetryPlanLocked(conv, topic, reloaded)
+	if confirmPlan.allSucceeded() {
 		sp.clearConvTriggerFailureLocked(key, trig.ID)
 		_ = sp.flushLocked()
 		sp.mu.Unlock()
-		writeConvRetryError(w, http.StatusConflict, convRetryAlreadyExecutedMsg)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         convRetryAlreadyExecutedMsg,
+			"confirm_items": confirmPlan.Items,
+		})
 		return
-	} else if anyExec {
-		sp.trimTriggerOwnerApprovedLocked(reloaded, remaining)
+	}
+	if confirmPlan.blockedByUncertain() {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         formatOwnerConfirmBlockedMsg(confirmPlan),
+			"confirm_items": confirmPlan.Items,
+		})
+		return
+	}
+	confirmSummary := ""
+	if confirmPlan.hasPartialHistory() {
+		sp.trimTriggerOwnerApprovedLocked(reloaded, confirmPlan.Pending)
+		confirmSummary = formatOwnerConfirmRetrySummary(confirmPlan, label)
 	}
 	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
 		return
+	}
+	if confirmSummary != "" {
+		sp.addEntryLocked("event", mainThread, confirmSummary, trig.ID, "info")
 	}
 	sp.clearConvTriggerFailureLocked(key, trig.ID)
 	var cleanupRef, cleanupMsgID string
@@ -369,10 +397,17 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 	sp.cleanupConvProgressAsync(convID, trig.ID, cleanupRef, cleanupMsgID)
 
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	resp := map[string]any{
 		"ok":         true,
 		"trigger_id": reloaded.ID,
 		"channel":    label,
 		"channel_id": body.ChannelID,
-	})
+	}
+	if len(confirmPlan.Items) > 0 {
+		resp["confirm_items"] = confirmPlan.Items
+	}
+	if confirmSummary != "" {
+		resp["confirm_summary"] = confirmSummary
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }

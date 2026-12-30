@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -128,7 +129,7 @@ func TestConvAutoFallbackClearsWorkerRuntimeErrorAndEntry(t *testing.T) {
 	}
 }
 
-func TestConvLaunchClearsPreviousRuntimeErrorWithoutClobberingOtherScope(t *testing.T) {
+func TestConvLaunchClearsOnlySameTriggerAndPreservesUnrelatedFailures(t *testing.T) {
 	sp, h, _ := newConvRetryTestEnv(t)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
@@ -164,23 +165,31 @@ func TestConvLaunchClearsPreviousRuntimeErrorWithoutClobberingOtherScope(t *test
 	sp.notifyConvErrorLocked(otherScope, tOther.ID, "other error")
 	eOther := sp.st.Entries[len(sp.st.Entries)-1]
 
+	// Launching a healthy worker for a DIFFERENT trigger t2 must NOT clear t1's real failure.
 	h.clearConvLaunchFailureStateLocked(nextOwner, conv.ID, t2)
+	if !prevOwner.RuntimeError || prevOwner.LastFailedTrigger != t1.ID || eOwner.RetryTrigger != t1.ID {
+		sp.mu.Unlock()
+		t.Fatalf("launching healthy worker for t2 wrongly cleared t1 failure: worker=%+v entry=%q", prevOwner, eOwner.RetryTrigger)
+	}
+
+	// Launching for the SAME trigger t1 MUST clear t1's failure without touching otherScope.
+	h.clearConvLaunchFailureStateLocked(nextOwner, conv.ID, t1)
 	sp.mu.Unlock()
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if prevOwner.RuntimeError || prevOwner.LastError != "" || prevOwner.LastFailedTrigger != "" {
-		t.Fatalf("previous owner worker still has stale error: %+v", prevOwner)
+		t.Fatalf("same-trigger launch did not clear previous worker error: %+v", prevOwner)
 	}
 	if eOwner.RetryTrigger != "" {
-		t.Fatalf("previous owner card still has retry_trigger=%q", eOwner.RetryTrigger)
+		t.Fatalf("same-trigger launch did not clear card retry_trigger=%q", eOwner.RetryTrigger)
 	}
 	if !otherScope.RuntimeError || otherScope.LastFailedTrigger != tOther.ID || eOther.RetryTrigger != tOther.ID {
 		t.Fatalf("different OwnerSession failure was wrongly cleared: worker=%+v entry=%q", otherScope, eOther.RetryTrigger)
 	}
 }
 
-func TestConvSuccessReplyClearsStaleWorkerAndCardErrors(t *testing.T) {
+func TestConvSuccessReplyClearsOnlyMatchingTriggerAndPreservesUnrelatedFailure(t *testing.T) {
 	oldRetries, oldWait := convReplyRetries, convReplyWait
 	convReplyRetries, convReplyWait = 0, time.Millisecond
 	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
@@ -194,9 +203,8 @@ func TestConvSuccessReplyClearsStaleWorkerAndCardErrors(t *testing.T) {
 	t1.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
 	t2 := f.sp.ingestLocked(larkSource, f.worker.Thread, "owner", "后来正常这轮", "", f.worker.Name, "")
 	t2.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
-	tOther := f.sp.ingestLocked(larkSource, f.worker.Thread, "other", "非本人失败", "", "", "")
-	tOther.LarkRequest = &larkRequest{Actor: larkRestricted, Sender: "u_other"}
 
+	// Suppose t1 failed earlier (still unhandled!) while t2 is now running and succeeds.
 	f.worker.OwnerSession = true
 	f.worker.RuntimeError = true
 	f.worker.LastError = "找不到会话记录"
@@ -207,16 +215,11 @@ func TestConvSuccessReplyClearsStaleWorkerAndCardErrors(t *testing.T) {
 		Name: "larkx-old-hq-me", Kind: "claude", Thread: f.worker.Thread, Conv: f.worker.Conv, OwnerSession: true,
 		Status: "error", Ended: true, RuntimeError: true, LastError: "额度耗尽", LastFailedTrigger: t1.ID, CreatedAt: now.Add(-time.Hour),
 	}
-	otherW := &Worker{
-		Name: "larkx-other-scope", Kind: "claude", Thread: f.worker.Thread, Conv: f.worker.Conv, OwnerSession: false,
-		Status: "idle", RuntimeError: true, LastError: "HTTP 500", LastFailedTrigger: tOther.ID, CreatedAt: now.Add(-time.Minute),
-	}
 	f.sp.st.Workers[oldEnded.Name] = oldEnded
-	f.sp.st.Workers[otherW.Name] = otherW
-	f.sp.notifyConvErrorLocked(f.worker, t1.ID, "先前出错")
+	f.sp.notifyConvErrorLocked(f.worker, t1.ID, "t1 真实未处理失败")
 	e1 := f.sp.st.Entries[len(f.sp.st.Entries)-1]
-	f.sp.notifyConvErrorLocked(otherW, tOther.ID, "非本人出错")
-	eOther := f.sp.st.Entries[len(f.sp.st.Entries)-1]
+	f.sp.notifyConvErrorLocked(f.worker, t2.ID, "t2 旧卡片")
+	e2 := f.sp.st.Entries[len(f.sp.st.Entries)-1]
 	f.sp.mu.Unlock()
 
 	f.pane.status, f.worker.Status = "done", "done"
@@ -229,21 +232,23 @@ func TestConvSuccessReplyClearsStaleWorkerAndCardErrors(t *testing.T) {
 
 	f.sp.mu.Lock()
 	defer f.sp.mu.Unlock()
-	if f.worker.RuntimeError || f.worker.LastFailedTrigger != "" || f.worker.LastError != "" {
-		t.Fatalf("live worker error not cleared after success: %+v", f.worker)
+	// t2 itself got a confirmed reply -> t2's card MUST clear.
+	if e2.RetryTrigger != "" {
+		t.Fatalf("succeeded trigger t2 card still has retry_trigger=%q", e2.RetryTrigger)
 	}
-	if oldEnded.RuntimeError || oldEnded.LastFailedTrigger != "" {
-		t.Fatalf("old ended worker error on same owner scope not cleared after later success: %+v", oldEnded)
+	// t1 NEVER got a reply -> t1's failure & card MUST be preserved!
+	if !f.worker.RuntimeError || f.worker.LastFailedTrigger != t1.ID {
+		t.Fatalf("unrelated t1 failure on worker was wrongly cleared by t2 success: %+v", f.worker)
 	}
-	if e1.RetryTrigger != "" {
-		t.Fatalf("prior error card still has retry_trigger=%q after later success", e1.RetryTrigger)
+	if !oldEnded.RuntimeError || oldEnded.LastFailedTrigger != t1.ID {
+		t.Fatalf("unrelated t1 failure on ended worker was wrongly cleared by t2 success: %+v", oldEnded)
 	}
-	if !otherW.RuntimeError || otherW.LastFailedTrigger != tOther.ID || eOther.RetryTrigger != tOther.ID {
-		t.Fatalf("different OwnerSession failure was wrongly cleared: worker=%+v entry=%q", otherW, eOther.RetryTrigger)
+	if e1.RetryTrigger != t1.ID {
+		t.Fatalf("unrelated t1 error card was wrongly cleared by t2 success: got %q want %q", e1.RetryTrigger, t1.ID)
 	}
 }
 
-func TestConvNewDeliveryClearsStaleCardOnlyOnSuccess(t *testing.T) {
+func TestConvDeliveryClearsOnlyMatchingNonTimerTrigger(t *testing.T) {
 	sp, h, _ := newConvRetryTestEnv(t)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
@@ -252,40 +257,57 @@ func TestConvNewDeliveryClearsStaleCardOnlyOnSuccess(t *testing.T) {
 	thread := conv.threadOf("")
 	sp.mu.Lock()
 	t1.Status = "delivered"
-	t2, th := sp.prepareTriggerLocked(larkSource, thread, "owner", "新消息", "om_new_deliv", "", "")
-	t2.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
-	t2.Targets = []string{"larkx-deliv"}
-	sp.publishTriggerLocked(t2, th)
 	w := &Worker{
 		Name: "larkx-deliv", Kind: "codex", Thread: thread, Conv: conv.ID, OwnerSession: true,
 		Status: "idle", RuntimeError: true, LastError: "找不到会话记录", LastFailedTrigger: t1.ID, CreatedAt: now,
 	}
 	sp.st.Workers[w.Name] = w
-	sp.notifyConvErrorLocked(w, t1.ID, "旧错误")
+	sp.notifyConvErrorLocked(w, t1.ID, "t1 真实错误")
 	e1 := sp.st.Entries[len(sp.st.Entries)-1]
 
-	// Failed delivery must NOT clear the prior error card.
-	sp.finishDeliveryLocked(w.Name, []*Trigger{t2}, false, "send failed")
-	if e1.RetryTrigger != t1.ID || !w.RuntimeError {
+	// 1. Timer trigger delivered to w must NOT clear t1's failure.
+	tTimer, thT := sp.prepareTriggerLocked("timer", thread, "timer", "定时检查", "", "", "")
+	tTimer.Targets = []string{w.Name}
+	sp.publishTriggerLocked(tTimer, thT)
+	sp.finishDeliveryLocked(w.Name, []*Trigger{tTimer}, false, "")
+	if e1.RetryTrigger != t1.ID || !w.RuntimeError || w.LastFailedTrigger != t1.ID {
 		sp.mu.Unlock()
-		t.Fatalf("failed delivery wrongly cleared error: worker=%+v entry=%q", w, e1.RetryTrigger)
+		t.Fatalf("timer delivery wrongly cleared t1 failure: worker=%+v entry=%q", w, e1.RetryTrigger)
 	}
 
-	// Clean delivery MUST clear both worker error and the prior card button.
-	t3, th3 := sp.prepareTriggerLocked(larkSource, thread, "owner", "再发一条", "om_new_deliv_2", "", "")
-	t3.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
-	t3.Targets = []string{w.Name}
-	sp.publishTriggerLocked(t3, th3)
-	sp.finishDeliveryLocked(w.Name, []*Trigger{t3}, false, "")
+	// 2. Clean delivery of a DIFFERENT request t2 must NOT clear t1's failure.
+	t2, th2 := sp.prepareTriggerLocked(larkSource, thread, "owner", "另一条新消息", "om_new_deliv", "", "")
+	t2.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
+	t2.Targets = []string{w.Name}
+	sp.publishTriggerLocked(t2, th2)
+	sp.finishDeliveryLocked(w.Name, []*Trigger{t2}, false, "")
+	if e1.RetryTrigger != t1.ID || !w.RuntimeError || w.LastFailedTrigger != t1.ID {
+		sp.mu.Unlock()
+		t.Fatalf("delivery of t2 wrongly cleared t1 failure: worker=%+v entry=%q", w, e1.RetryTrigger)
+	}
+
+	// 3. Failed delivery of t1 itself must NOT clear t1's failure.
+	t1.Status = "queued"
+	t1.Targets = []string{w.Name}
+	sp.finishDeliveryLocked(w.Name, []*Trigger{t1}, false, "send failed")
+	if e1.RetryTrigger != t1.ID || !w.RuntimeError {
+		sp.mu.Unlock()
+		t.Fatalf("failed delivery of t1 wrongly cleared error: worker=%+v entry=%q", w, e1.RetryTrigger)
+	}
+
+	// 4. Clean delivery of t1 ITSELF clears t1's stale error and card.
+	t1.Status = "queued"
+	t1.Targets = []string{w.Name}
+	sp.finishDeliveryLocked(w.Name, []*Trigger{t1}, false, "")
 	sp.mu.Unlock()
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if w.RuntimeError || w.LastFailedTrigger != "" || w.LastError != "" {
-		t.Fatalf("clean delivery did not clear worker error: %+v", w)
+		t.Fatalf("clean delivery of t1 did not clear worker error: %+v", w)
 	}
 	if e1.RetryTrigger != "" {
-		t.Fatalf("clean delivery did not clear prior card retry_trigger=%q", e1.RetryTrigger)
+		t.Fatalf("clean delivery of t1 did not clear card retry_trigger=%q", e1.RetryTrigger)
 	}
 }
 
@@ -349,7 +371,7 @@ func TestConvStopWorkerClearsErrorAndCardButton(t *testing.T) {
 	}
 }
 
-func TestConvStopWorkerWithInflightOrQueuedRequestNotifiesInsteadOfDropping(t *testing.T) {
+func TestConvStopWorkerNotifiesPendingExternalRequestsAndSkipsTimers(t *testing.T) {
 	f := newFakeHerdr(t)
 	hrd := newHerdr("", "test", t.TempDir())
 	hrd.local.Online = true
@@ -360,6 +382,7 @@ func TestConvStopWorkerWithInflightOrQueuedRequestNotifiesInsteadOfDropping(t *t
 	sp.nowFn = func() time.Time { return now }
 
 	conv, tInflight := seedDedicatedLarkConv(t, sp, h, "oc_stop_inflight", larkOwner)
+	h.store.update(conv.ID, func(c *InboxConv) { c.Name = "Self Chat" })
 	thread := conv.threadOf("")
 	pane := f.add("ws-stop-busy", "label", "larkx-stop-busy", "codex", t.TempDir())
 
@@ -371,6 +394,12 @@ func TestConvStopWorkerWithInflightOrQueuedRequestNotifiesInsteadOfDropping(t *t
 	tQueued.Targets = []string{"larkx-stop-busy"}
 	tQueued.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
 	sp.publishTriggerLocked(tQueued, th)
+
+	// A queued timer trigger targeted at this worker MUST NOT emit a stop-before-reply card.
+	tTimer, thTimer := sp.prepareTriggerLocked("timer", thread, "timer", "定时提醒", "", "", "")
+	tTimer.Status = "queued"
+	tTimer.Targets = []string{"larkx-stop-busy"}
+	sp.publishTriggerLocked(tTimer, thTimer)
 
 	w := &Worker{
 		Name: "larkx-stop-busy", Kind: "codex", Thread: thread, Conv: conv.ID, OwnerSession: true,
@@ -400,12 +429,18 @@ func TestConvStopWorkerWithInflightOrQueuedRequestNotifiesInsteadOfDropping(t *t
 	sp.mu.Lock()
 	eInflight := findCard(tInflight.ID)
 	eQueued := findCard(tQueued.ID)
+	eTimer := findCard(tTimer.ID)
 	sp.mu.Unlock()
-	if eInflight == nil || !strings.Contains(eInflight.Text, "已停止") {
-		t.Fatalf("in-flight conv trigger was silently dropped on stop: %+v", eInflight)
+
+	wantText := "「Self Chat」在回复前已停止，这条请求未发回外部会话。"
+	if eInflight == nil || eInflight.Text != wantText || strings.Contains(eInflight.Text, w.Name) {
+		t.Fatalf("in-flight stop card unexpected: %+v (want exact %q)", eInflight, wantText)
 	}
-	if eQueued == nil || !strings.Contains(eQueued.Text, "已停止") {
-		t.Fatalf("queued conv trigger was silently dropped on stop: %+v", eQueued)
+	if eQueued == nil || eQueued.Text != wantText {
+		t.Fatalf("queued stop card unexpected: %+v (want exact %q)", eQueued, wantText)
+	}
+	if eTimer != nil {
+		t.Fatalf("timer trigger wrongly emitted stop-before-reply card: %+v", eTimer)
 	}
 
 	// Reconciling on restart must NOT clear the newly emitted stop-before-reply cards.
@@ -433,8 +468,8 @@ func TestConvStopWorkerWithInflightOrQueuedRequestNotifiesInsteadOfDropping(t *t
 	}
 }
 
-func TestConvRetryExecutedOwnerConfirmSaysAlreadyDoneAndClears(t *testing.T) {
-	runCase := func(t *testing.T, legacyPreUpgrade bool) {
+func TestConvRetryOwnerConfirmThreeStatesAndMultiStep(t *testing.T) {
+	t.Run("confirmed succeeded says already done and clears", func(t *testing.T) {
 		sp, h, srv := newConvRetryTestEnv(t)
 		now := time.Now()
 		sp.nowFn = func() time.Time { return now }
@@ -445,17 +480,15 @@ func TestConvRetryExecutedOwnerConfirmSaysAlreadyDoneAndClears(t *testing.T) {
 			Args: map[string]any{"chat": "oc_target_group", "text": "test message"},
 			At:   now.Add(-2 * time.Minute), Approved: true,
 		}
-		if !legacyPreUpgrade {
-			h.store.update(conv.ID, func(c *InboxConv) {
-				c.setAsk("", func(a *ConvAsk) {
-					a.Confirms = []ownerConfirm{confirm}
-				})
-			})
-			scope := &extCallerScope{OwnerThread: conv.threadOf(""), OwnerRequest: trig.ID, OwnerTurn: true}
-			if _, err := h.takeOwnerConfirm(larkxID, "send_message", confirm.ID, scope); err != nil {
-				t.Fatalf("takeOwnerConfirm: %v", err)
-			}
+		h.store.update(conv.ID, func(c *InboxConv) {
+			c.setAsk("", func(a *ConvAsk) { a.Confirms = []ownerConfirm{confirm} })
+		})
+		scope := &extCallerScope{OwnerThread: conv.threadOf(""), OwnerRequest: trig.ID, OwnerTurn: true}
+		_, claim, err := h.takeOwnerConfirm(larkxID, "send_message", confirm.ID, scope)
+		if err != nil {
+			t.Fatalf("takeOwnerConfirm: %v", err)
 		}
+		h.finishOwnerConfirm(claim, ownerConfirmStateSucceeded, "")
 
 		sp.mu.Lock()
 		trig.Status = "delivered"
@@ -473,60 +506,89 @@ func TestConvRetryExecutedOwnerConfirmSaysAlreadyDoneAndClears(t *testing.T) {
 		}
 		sp.mu.Unlock()
 
-		body, _ := json.Marshal(map[string]string{
-			"trigger_id": trig.ID, "worker": w.Name, "channel_id": "default",
-		})
+		body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "default"})
 		rec := httptest.NewRecorder()
 		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("status=%d body=%s, want 409", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "已经办过了") {
+			t.Fatalf("status=%d body=%s, want 409 already done", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Body.String(), "已经办过了") {
-			t.Fatalf("body=%s, want message saying 已经办过了", rec.Body.String())
-		}
-
 		sp.mu.Lock()
-		if trig.Status == "queued" || trig.ConvChannel != nil {
-			sp.mu.Unlock()
-			t.Fatalf("executed confirm trigger must NOT be requeued: status=%q ch=%+v", trig.Status, trig.ConvChannel)
+		defer sp.mu.Unlock()
+		if trig.Status == "queued" || w.RuntimeError || w.LastFailedTrigger != "" || e1.RetryTrigger != "" {
+			t.Fatalf("succeeded confirm retry did not clear or wrongly requeued: trig=%q worker=%+v entry=%q", trig.Status, w, e1.RetryTrigger)
 		}
-		if w.RuntimeError || w.LastFailedTrigger != "" || w.LastError != "" {
-			sp.mu.Unlock()
-			t.Fatalf("worker error must be cleared on already-done retry: %+v", w)
-		}
-		if e1.RetryTrigger != "" {
-			sp.mu.Unlock()
-			t.Fatalf("card retry_trigger must be cleared on already-done retry: %q", e1.RetryTrigger)
-		}
-		sp.mu.Unlock()
-	}
+	})
 
-	t.Run("recorded execution", func(t *testing.T) { runCase(t, false) })
-	t.Run("legacy pre-upgrade consumed confirm", func(t *testing.T) { runCase(t, true) })
-
-	t.Run("unexecuted confirm still retries", func(t *testing.T) {
+	t.Run("legacy pre-upgrade consumed confirm says already done and clears", func(t *testing.T) {
 		sp, h, srv := newConvRetryTestEnv(t)
 		now := time.Now()
 		sp.nowFn = func() time.Time { return now }
 
-		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_pending", larkOwner)
+		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_leg", larkOwner)
 		confirm := ownerConfirm{
-			ID: "o_still_pending", Ext: larkxID, Action: "send_message",
-			Args: map[string]any{"chat": "oc_target_group", "text": "未执行"},
+			ID: "o_confirm_leg", Ext: larkxID, Action: "send_message",
+			Args: map[string]any{"chat": "oc_target_group", "text": "legacy"},
+			At:   now.Add(-2 * time.Minute), Approved: true,
+		}
+		sp.mu.Lock()
+		trig.Status = "delivered"
+		trig.OwnerApproved = []ownerConfirm{confirm}
+		w := &Worker{
+			Name: "larkx-confirm-leg", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
+			Status: "idle", RuntimeError: true, LastError: "找不到会话记录", LastFailedTrigger: trig.ID, CreatedAt: now,
+		}
+		sp.st.Workers[w.Name] = w
+		sp.notifyConvErrorLocked(w, trig.ID, "legacy card")
+		e1 := sp.st.Entries[len(sp.st.Entries)-1]
+		if err := sp.flushLocked(); err != nil {
+			sp.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp.mu.Unlock()
+
+		body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "default"})
+		rec := httptest.NewRecorder()
+		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "已经办过了") {
+			t.Fatalf("legacy status=%d body=%s, want 409 already done", rec.Code, rec.Body.String())
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if w.RuntimeError || e1.RetryTrigger != "" {
+			t.Fatalf("legacy already-done did not clear: worker=%+v entry=%q", w, e1.RetryTrigger)
+		}
+	})
+
+	t.Run("definite not-sent failure restores confirm so retry succeeds", func(t *testing.T) {
+		sp, h, srv := newConvRetryTestEnv(t)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+
+		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_restore", larkOwner)
+		confirm := ownerConfirm{
+			ID: "o_not_sent", Ext: larkxID, Action: "send_message",
+			Args: map[string]any{"chat": "oc_target_group", "text": "未发出"},
 			At:   now.Add(-2 * time.Minute), Approved: true,
 		}
 		h.store.update(conv.ID, func(c *InboxConv) {
-			c.setAsk("", func(a *ConvAsk) {
-				a.Confirms = []ownerConfirm{confirm}
-			})
+			c.setAsk("", func(a *ConvAsk) { a.Confirms = []ownerConfirm{confirm} })
 		})
+		scope := &extCallerScope{OwnerThread: conv.threadOf(""), OwnerRequest: trig.ID, OwnerTurn: true}
+		_, claim, err := h.takeOwnerConfirm(larkxID, "send_message", confirm.ID, scope)
+		if err != nil {
+			t.Fatalf("takeOwnerConfirm: %v", err)
+		}
+		if !ownerConfirmErrIsDefiniteNotSent(extproto.Errorf("cannot_send", "飞书未连接")) {
+			t.Fatal("cannot_send should be classified as definite not-sent")
+		}
+		h.restoreOwnerConfirm(claim)
 
 		sp.mu.Lock()
 		trig.Status = "delivered"
 		trig.OwnerApproved = []ownerConfirm{confirm}
 		w := &Worker{
-			Name: "larkx-confirm-pending-me", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
-			Status: "idle", RuntimeError: true, LastError: "429 quota", LastFailedTrigger: trig.ID, CreatedAt: now,
+			Name: "larkx-restore-me", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
+			Status: "idle", RuntimeError: true, LastError: "cannot_send", LastFailedTrigger: trig.ID, CreatedAt: now,
 		}
 		sp.st.Workers[w.Name] = w
 		if err := sp.flushLocked(); err != nil {
@@ -535,65 +597,114 @@ func TestConvRetryExecutedOwnerConfirmSaysAlreadyDoneAndClears(t *testing.T) {
 		}
 		sp.mu.Unlock()
 
-		body, _ := json.Marshal(map[string]string{
-			"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1",
-		})
+		body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1"})
 		rec := httptest.NewRecorder()
 		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 		if rec.Code != http.StatusAccepted {
-			t.Fatalf("unexecuted confirm must still retry: status=%d body=%s", rec.Code, rec.Body.String())
+			t.Fatalf("restored confirm must allow retry: status=%d body=%s", rec.Code, rec.Body.String())
 		}
 	})
 
-	t.Run("canceled confirm is not misclassified as executed", func(t *testing.T) {
-		sp, h, _ := newConvRetryTestEnv(t)
-		now := time.Now()
-		sp.nowFn = func() time.Time { return now }
+	t.Run("claimed or uncertain confirm blocks replay and preserves red card", func(t *testing.T) {
+		for _, state := range []string{ownerConfirmStateClaimed, ownerConfirmStateUncertain} {
+			t.Run(state, func(t *testing.T) {
+				sp, h, srv := newConvRetryTestEnv(t)
+				now := time.Now()
+				sp.nowFn = func() time.Time { return now }
 
-		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_canceled", larkOwner)
-		confirm := ownerConfirm{
-			ID: "o_canceled", Ext: larkxID, Action: "send_message",
-			At: now.Add(-2 * time.Minute), Approved: true,
-		}
-		h.store.update(conv.ID, func(c *InboxConv) {
-			c.setAsk("", func(a *ConvAsk) {
-				a.Confirms = []ownerConfirm{confirm}
-				a.settleOwnerConfirms(false, "", "取消，别发", now, map[string]string{})
+				conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_"+state, larkOwner)
+				confirm := ownerConfirm{
+					ID: "o_" + state, Ext: larkxID, Action: "send_message",
+					Args: map[string]any{"chat": "oc_target_group", "text": "可能发出"},
+					At:   now.Add(-2 * time.Minute), Approved: true,
+				}
+				h.store.update(conv.ID, func(c *InboxConv) {
+					c.setAsk("", func(a *ConvAsk) { a.Confirms = []ownerConfirm{confirm} })
+				})
+				scope := &extCallerScope{OwnerThread: conv.threadOf(""), OwnerRequest: trig.ID, OwnerTurn: true}
+				_, claim, err := h.takeOwnerConfirm(larkxID, "send_message", confirm.ID, scope)
+				if err != nil {
+					t.Fatalf("takeOwnerConfirm: %v", err)
+				}
+				if state == ownerConfirmStateUncertain {
+					if ownerConfirmErrIsDefiniteNotSent(errors.New("i/o timeout")) {
+						t.Fatal("timeout must not be definite not-sent")
+					}
+					h.finishOwnerConfirm(claim, ownerConfirmStateUncertain, "timeout")
+				}
+
+				sp.mu.Lock()
+				trig.Status = "delivered"
+				trig.OwnerApproved = []ownerConfirm{confirm}
+				w := &Worker{
+					Name: "larkx-uncertain-me", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
+					Status: "idle", RuntimeError: true, LastError: "timeout", LastFailedTrigger: trig.ID, CreatedAt: now,
+				}
+				sp.st.Workers[w.Name] = w
+				sp.notifyConvErrorLocked(w, trig.ID, "结果不明卡片")
+				e1 := sp.st.Entries[len(sp.st.Entries)-1]
+				if err := sp.flushLocked(); err != nil {
+					sp.mu.Unlock()
+					t.Fatal(err)
+				}
+				sp.mu.Unlock()
+
+				body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1"})
+				rec := httptest.NewRecorder()
+				srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
+				if rec.Code != http.StatusConflict {
+					t.Fatalf("status=%d body=%s, want 409", rec.Code, rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), "结果不明") || strings.Contains(rec.Body.String(), "已经办过了") {
+					t.Fatalf("body=%s, want 结果不明 (not 已经办过了)", rec.Body.String())
+				}
+
+				// Must NOT replay AND must KEEP the red card and worker error so the user can check!
+				sp.mu.Lock()
+				defer sp.mu.Unlock()
+				if trig.Status == "queued" {
+					t.Fatalf("uncertain confirm must NEVER be replayed")
+				}
+				if !w.RuntimeError || w.LastFailedTrigger != trig.ID || e1.RetryTrigger != trig.ID {
+					t.Fatalf("uncertain confirm wrongly cleared card/worker: worker=%+v entry=%q", w, e1.RetryTrigger)
+				}
 			})
-		})
-		freshConv, _ := h.store.conv(conv.ID)
-		sp.mu.Lock()
-		trig.OwnerApproved = []ownerConfirm{confirm}
-		allExec, anyExec, _ := sp.ownerConfirmExecutionStateLocked(freshConv, "", trig)
-		sp.mu.Unlock()
-		if allExec || anyExec {
-			t.Fatalf("owner-canceled confirm was misclassified as executed: all=%v any=%v", allExec, anyExec)
 		}
 	})
 
-	t.Run("partial multi-confirm strips executed call and retries remaining", func(t *testing.T) {
+	t.Run("multi-step confirm reports succeeded uncertain pending per item and only retries pending", func(t *testing.T) {
 		sp, h, srv := newConvRetryTestEnv(t)
 		now := time.Now()
 		sp.nowFn = func() time.Time { return now }
 
-		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_partial", larkOwner)
-		c1 := ownerConfirm{ID: "o_part_1", Ext: larkxID, Action: "send_message", Args: map[string]any{"chat": "g1", "text": "one"}, At: now.Add(-2 * time.Minute), Approved: true}
-		c2 := ownerConfirm{ID: "o_part_2", Ext: larkxID, Action: "send_message", Args: map[string]any{"chat": "g2", "text": "two"}, At: now.Add(-2 * time.Minute), Approved: true}
+		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_multi", larkOwner)
+		putLarkActionConv(t, sp, h, InboxConv{ID: convID(larkxID, "g1"), Ext: larkxID, Chat: "g1", Name: "一群", Kind: chatGroup})
+		putLarkActionConv(t, sp, h, InboxConv{ID: convID(larkxID, "g2"), Ext: larkxID, Chat: "g2", Name: "二群", Kind: chatGroup})
+		putLarkActionConv(t, sp, h, InboxConv{ID: convID(larkxID, "g3"), Ext: larkxID, Chat: "g3", Name: "三群", Kind: chatGroup})
+
+		c1 := ownerConfirm{ID: "o_m1", Ext: larkxID, Action: "send_message", Args: map[string]any{"chat": "g1", "text": "one"}, At: now.Add(-2 * time.Minute), Approved: true}
+		c2 := ownerConfirm{ID: "o_m2", Ext: larkxID, Action: "send_message", Args: map[string]any{"chat": "g2", "text": "two"}, At: now.Add(-2 * time.Minute), Approved: true}
+		c3 := ownerConfirm{ID: "o_m3", Ext: larkxID, Action: "send_message", Args: map[string]any{"chat": "g3", "text": "three"}, At: now.Add(-2 * time.Minute), Approved: true}
 		h.store.update(conv.ID, func(c *InboxConv) {
-			c.setAsk("", func(a *ConvAsk) {
-				a.Confirms = []ownerConfirm{c1, c2}
-			})
+			c.setAsk("", func(a *ConvAsk) { a.Confirms = []ownerConfirm{c1, c2, c3} })
 		})
 		scope := &extCallerScope{OwnerThread: conv.threadOf(""), OwnerRequest: trig.ID, OwnerTurn: true}
-		if _, err := h.takeOwnerConfirm(larkxID, "send_message", c1.ID, scope); err != nil {
-			t.Fatalf("takeOwnerConfirm c1: %v", err)
+		_, claim1, err := h.takeOwnerConfirm(larkxID, "send_message", c1.ID, scope)
+		if err != nil {
+			t.Fatal(err)
 		}
+		h.finishOwnerConfirm(claim1, ownerConfirmStateSucceeded, "")
+		_, claim2, err := h.takeOwnerConfirm(larkxID, "send_message", c2.ID, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.finishOwnerConfirm(claim2, ownerConfirmStateUncertain, "network drop")
 
 		sp.mu.Lock()
 		trig.Status = "delivered"
-		trig.OwnerApproved = []ownerConfirm{c1, c2}
+		trig.OwnerApproved = []ownerConfirm{c1, c2, c3}
 		w := &Worker{
-			Name: "larkx-partial-me", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
+			Name: "larkx-multi-me", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
 			Status: "idle", RuntimeError: true, LastError: "429", LastFailedTrigger: trig.ID, CreatedAt: now,
 		}
 		sp.st.Workers[w.Name] = w
@@ -603,19 +714,58 @@ func TestConvRetryExecutedOwnerConfirmSaysAlreadyDoneAndClears(t *testing.T) {
 		}
 		sp.mu.Unlock()
 
-		body, _ := json.Marshal(map[string]string{
-			"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1",
-		})
+		body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1"})
 		rec := httptest.NewRecorder()
 		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 		if rec.Code != http.StatusAccepted {
-			t.Fatalf("partial confirm must still retry remaining call: status=%d body=%s", rec.Code, rec.Body.String())
+			t.Fatalf("partial multi-step confirm must retry pending call: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			ConfirmItems   []ownerConfirmItemStatus `json:"confirm_items"`
+			ConfirmSummary string                   `json:"confirm_summary"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.ConfirmItems) != 3 ||
+			resp.ConfirmItems[0].Status != "succeeded" ||
+			resp.ConfirmItems[1].Status != "uncertain" ||
+			resp.ConfirmItems[2].Status != "pending" {
+			t.Fatalf("unexpected confirm_items: %+v", resp.ConfirmItems)
+		}
+		for _, want := range []string{"已办 1 项", "重试未办 1 项", "不确定 1 项未重放", "一群", "二群", "三群"} {
+			if !strings.Contains(resp.ConfirmSummary, want) {
+				t.Fatalf("confirm_summary missing %q: %q", want, resp.ConfirmSummary)
+			}
 		}
 
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		if len(trig.OwnerApproved) != 1 || trig.OwnerApproved[0].ID != c2.ID {
-			t.Fatalf("expected only unexecuted confirm %q on retried trigger, got %+v", c2.ID, trig.OwnerApproved)
+		if len(trig.OwnerApproved) != 1 || trig.OwnerApproved[0].ID != c3.ID {
+			t.Fatalf("expected ONLY pending %q on retried trigger (never succeeded/uncertain), got %+v", c3.ID, trig.OwnerApproved)
+		}
+	})
+
+	t.Run("canceled confirm is not misclassified as executed", func(t *testing.T) {
+		sp, h, _ := newConvRetryTestEnv(t)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+
+		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_confirm_canceled", larkOwner)
+		confirm := ownerConfirm{ID: "o_canceled", Ext: larkxID, Action: "send_message", At: now.Add(-2 * time.Minute), Approved: true}
+		h.store.update(conv.ID, func(c *InboxConv) {
+			c.setAsk("", func(a *ConvAsk) {
+				a.Confirms = []ownerConfirm{confirm}
+				a.settleOwnerConfirms(false, "", "取消，别发", now, map[string]string{})
+			})
+		})
+		freshConv, _ := h.store.conv(conv.ID)
+		sp.mu.Lock()
+		trig.OwnerApproved = []ownerConfirm{confirm}
+		plan := sp.ownerConfirmRetryPlanLocked(freshConv, "", trig)
+		sp.mu.Unlock()
+		if plan.allSucceeded() || plan.Succeeded != 0 || plan.Canceled != 1 {
+			t.Fatalf("owner-canceled confirm misclassified: %+v", plan)
 		}
 	})
 }
@@ -646,9 +796,7 @@ func TestConvRetryAlreadyAnsweredClearsStaleError(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	body, _ := json.Marshal(map[string]string{
-		"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1",
-	})
+	body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1"})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 	if rec.Code != http.StatusConflict {
@@ -662,108 +810,103 @@ func TestConvRetryAlreadyAnsweredClearsStaleError(t *testing.T) {
 	}
 }
 
-func TestReconcileStaleConvErrorsLegacyPreUpgradeData(t *testing.T) {
+func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.T) {
 	sp, h, _ := newConvRetryTestEnv(t)
+	// Enforce the exact production single-connection SQLite pool limit (db.go:277).
+	sp.db.SetMaxOpenConns(1)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
-	// (a) Legacy executed confirm + DB-only aged card.
-	convExec, tExec := seedDedicatedLarkConv(t, sp, h, "oc_leg_exec", larkOwner)
-	// (b) Legacy already-answered trigger.
-	convAns, tAns := seedDedicatedLarkConv(t, sp, h, "oc_leg_ans", larkOwner)
-	out := &OutboxItem{Ref: "leg-ans-1", Conv: convAns.ID, Kind: extproto.KindAnswer, Text: "已答", Trigger: tAns.ID, State: extproto.DeliverySent, At: now, DoneAt: now}
-	if err := h.saveThreadReply(out, convAns.threadOf(""), true); err != nil {
+	// (a) Aged DB-only card whose trigger is NOT in passes 1-2 (must query sp.db in Pass 3!)
+	//     and HAS a confirmed answer in outbox -> must clear without deadlocking!
+	convAgedResolved, tAgedResolved := seedDedicatedLarkConv(t, sp, h, "oc_aged_res", larkOwner)
+	outAged := &OutboxItem{Ref: "aged-ans-1", Conv: convAgedResolved.ID, Kind: extproto.KindAnswer, Text: "已答", Trigger: tAgedResolved.ID, State: extproto.DeliverySent, At: now, DoneAt: now}
+	if err := h.saveThreadReply(outAged, convAgedResolved.threadOf(""), true); err != nil {
 		t.Fatal(err)
 	}
-	// (c) Legacy already-stopped worker whose old card still has RetryTrigger.
+	// (b) Aged DB-only card whose trigger is genuinely UNRESOLVED -> must stay intact without deadlocking!
+	convAgedKeep, tAgedKeep := seedDedicatedLarkConv(t, sp, h, "oc_aged_keep", larkOwner)
+
+	// (c) Legacy executed confirm -> clears.
+	convExec, tExec := seedDedicatedLarkConv(t, sp, h, "oc_leg_exec", larkOwner)
+	// (d) Legacy already-stopped worker whose card was emitted BEFORE EndedAt -> clears.
 	convStop, tStop := seedDedicatedLarkConv(t, sp, h, "oc_leg_stop", larkOwner)
-	// (d) Legacy superseded error (newer trigger already delivered).
-	convSup, tSupOld := seedDedicatedLarkConv(t, sp, h, "oc_leg_sup", larkOwner)
-	// (e) Negative controls: genuine unhandled failures (live, ended hard-quota, launch failure).
-	convLive, tLive := seedDedicatedLarkConv(t, sp, h, "oc_leg_live", larkOwner)
-	convHQ, tHQ := seedDedicatedLarkConv(t, sp, h, "oc_leg_hq", larkOwner)
-	convStart, tStart := seedDedicatedLarkConv(t, sp, h, "oc_leg_start", larkOwner)
+	// (e) Negative control: newer trigger t2 delivered (or healthy new worker created),
+	//     but t1 NEVER answered -> MUST NOT clear t1!
+	convNewer, tOldUnanswered := seedDedicatedLarkConv(t, sp, h, "oc_leg_newer", larkOwner)
+	// (f) Negative control: uncertain confirm -> MUST NOT clear!
+	convUnc, tUnc := seedDedicatedLarkConv(t, sp, h, "oc_leg_unc", larkOwner)
+	h.store.update(convUnc.ID, func(c *InboxConv) {
+		c.setAsk("", func(a *ConvAsk) {
+			a.ConfirmStates = []ownerConfirmState{{ID: "o_unc_1", State: ownerConfirmStateUncertain, At: now}}
+		})
+	})
+
+	insertDBOnlyCard := func(id string, e Entry) {
+		raw, _ := json.Marshal(e)
+		if _, err := sp.db.Exec(`INSERT INTO entries(id,n,at,thread,data,topic_key) VALUES(?,?,?,?,?,?)`,
+			id, idNum(id), e.At.UnixNano(), mainThread, string(raw), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	sp.mu.Lock()
+	insertDBOnlyCard("e900101", Entry{
+		ID: "e900101", Role: "collie", Thread: mainThread, Text: "aged resolved",
+		Ref: "larkx-aged-res", Tone: "error", RetryTrigger: tAgedResolved.ID, RetryExt: larkxID, RetryConv: convAgedResolved.ID, At: now.Add(-2 * time.Hour),
+	})
+	insertDBOnlyCard("e900102", Entry{
+		ID: "e900102", Role: "collie", Thread: mainThread, Text: "aged unresolved",
+		Ref: "larkx-aged-keep", Tone: "error", RetryTrigger: tAgedKeep.ID, RetryExt: larkxID, RetryConv: convAgedKeep.ID, At: now.Add(-2 * time.Hour),
+	})
+
 	tExec.Status = "delivered"
-	tExec.OwnerApproved = []ownerConfirm{{
-		ID: "o_leg_consumed", Ext: larkxID, Action: "send_message",
-		At: now.Add(-10 * time.Minute), Approved: true,
-	}}
+	tExec.OwnerApproved = []ownerConfirm{{ID: "o_leg_consumed", Ext: larkxID, Action: "send_message", At: now.Add(-10 * time.Minute), Approved: true}}
 	wExec := &Worker{
 		Name: "larkx-leg-exec", Kind: "codex", Thread: convExec.threadOf(""), Conv: convExec.ID, OwnerSession: true,
 		Status: "idle", RuntimeError: true, LastError: "找不到会话记录", LastFailedTrigger: tExec.ID, CreatedAt: now,
 	}
 	sp.st.Workers[wExec.Name] = wExec
-	sp.notifyConvErrorLocked(wExec, tExec.ID, "exec card in memory")
-	eExecMem := sp.st.Entries[len(sp.st.Entries)-1]
-	// Insert an aged DB-only card (not in sp.st.Entries) for the same trigger.
-	agedEntry := Entry{
-		ID: "e900001", Role: "collie", Thread: mainThread, Text: "aged exec card",
-		Ref: wExec.Name, Tone: "error", RetryTrigger: tExec.ID, RetryExt: larkxID, RetryConv: convExec.ID, At: now.Add(-time.Hour),
-	}
-	agedJSON, _ := json.Marshal(agedEntry)
-	if _, err := sp.db.Exec(`INSERT INTO entries(id,n,at,thread,data,topic_key) VALUES(?,?,?,?,?,?)`,
-		agedEntry.ID, idNum(agedEntry.ID), agedEntry.At.UnixNano(), mainThread, string(agedJSON), ""); err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
-
-	tAns.Status = "delivered"
-	wAns := &Worker{
-		Name: "larkx-leg-ans", Kind: "claude", Thread: convAns.threadOf(""), Conv: convAns.ID, OwnerSession: true,
-		Status: "error", Ended: true, RuntimeError: true, LastError: "429", LastFailedTrigger: tAns.ID, CreatedAt: now,
-	}
-	sp.st.Workers[wAns.Name] = wAns
-	sp.notifyConvErrorLocked(wAns, tAns.ID, "ans card")
-	eAns := sp.st.Entries[len(sp.st.Entries)-1]
+	sp.notifyConvErrorLocked(wExec, tExec.ID, "exec card")
+	eExec := sp.st.Entries[len(sp.st.Entries)-1]
 
 	tStop.Status = "delivered"
 	wStop := &Worker{
 		Name: "larkx-leg-stop", Kind: "codex", Thread: convStop.threadOf(""), Conv: convStop.ID, OwnerSession: true,
-		Status: "gone", Ended: true, Stopped: true, CreatedAt: now,
+		Status: "gone", Ended: true, Stopped: true, CreatedAt: now.Add(-time.Hour), EndedAt: now.Add(-time.Minute),
 	}
 	sp.st.Workers[wStop.Name] = wStop
 	sp.notifyConvErrorLocked(wStop, tStop.ID, "stopped card")
 	eStop := sp.st.Entries[len(sp.st.Entries)-1]
+	eStop.At = now.Add(-5 * time.Minute) // emitted BEFORE worker stop
 
-	tSupOld.Status = "delivered"
-	tSupNew, thSup := sp.prepareTriggerLocked(larkSource, convSup.threadOf(""), "owner", "后续正常消息", "om_sup_new", "", "")
-	tSupNew.Status = "delivered"
-	tSupNew.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
-	sp.publishTriggerLocked(tSupNew, thSup)
-	wSup := &Worker{
-		Name: "larkx-leg-sup", Kind: "codex", Thread: convSup.threadOf(""), Conv: convSup.ID, OwnerSession: true,
-		Status: "idle", RuntimeError: true, LastError: "旧错", LastFailedTrigger: tSupOld.ID, CreatedAt: now.Add(-time.Minute),
+	tOldUnanswered.Status = "delivered"
+	tNewerDeliv, thNewer := sp.prepareTriggerLocked(larkSource, convNewer.threadOf(""), "owner", "后续消息", "om_newer", "", "")
+	tNewerDeliv.Status = "delivered"
+	tNewerDeliv.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
+	sp.publishTriggerLocked(tNewerDeliv, thNewer)
+	wOldFail := &Worker{
+		Name: "larkx-old-fail", Kind: "codex", Thread: convNewer.threadOf(""), Conv: convNewer.ID, OwnerSession: true,
+		Status: "error", Ended: true, RuntimeError: true, LastError: "真失败", LastFailedTrigger: tOldUnanswered.ID, CreatedAt: now.Add(-5 * time.Minute),
 	}
-	sp.st.Workers[wSup.Name] = wSup
-	sp.notifyConvErrorLocked(wSup, tSupOld.ID, "superseded card")
-	eSup := sp.st.Entries[len(sp.st.Entries)-1]
-
-	// Negative controls
-	tLive.Status = "delivered"
-	wLive := &Worker{
-		Name: "larkx-leg-live", Kind: "codex", Thread: convLive.threadOf(""), Conv: convLive.ID, OwnerSession: true,
-		Status: "idle", RuntimeError: true, LastError: "真失败", LastFailedTrigger: tLive.ID, CreatedAt: now,
+	wNewHealthy := &Worker{
+		Name: "larkx-new-healthy", Kind: "codex", Thread: convNewer.threadOf(""), Conv: convNewer.ID, OwnerSession: true,
+		Status: "idle", CreatedAt: now,
 	}
-	sp.st.Workers[wLive.Name] = wLive
-	sp.notifyConvErrorLocked(wLive, tLive.ID, "live real error")
-	eLive := sp.st.Entries[len(sp.st.Entries)-1]
+	sp.st.Workers[wOldFail.Name] = wOldFail
+	sp.st.Workers[wNewHealthy.Name] = wNewHealthy
+	sp.notifyConvErrorLocked(wOldFail, tOldUnanswered.ID, "t1 真失败，不能因 t2 送达或新会话就清")
+	eOldUnanswered := sp.st.Entries[len(sp.st.Entries)-1]
 
-	tHQ.Status = "delivered"
-	wHQ := &Worker{
-		Name: "larkx-leg-hq", Kind: "claude", Thread: convHQ.threadOf(""), Conv: convHQ.ID, OwnerSession: true,
-		Status: "error", Ended: true, RuntimeError: true, LastError: "额度耗尽", LastFailedTrigger: tHQ.ID, CreatedAt: now,
+	tUnc.Status = "delivered"
+	tUnc.OwnerApproved = []ownerConfirm{{ID: "o_unc_1", Ext: larkxID, Action: "send_message", At: now.Add(-5 * time.Minute), Approved: true}}
+	wUnc := &Worker{
+		Name: "larkx-leg-unc", Kind: "codex", Thread: convUnc.threadOf(""), Conv: convUnc.ID, OwnerSession: true,
+		Status: "idle", RuntimeError: true, LastError: "timeout", LastFailedTrigger: tUnc.ID, CreatedAt: now,
 	}
-	sp.st.Workers[wHQ.Name] = wHQ
-	sp.notifyConvErrorLocked(wHQ, tHQ.ID, "hq real error")
-	eHQ := sp.st.Entries[len(sp.st.Entries)-1]
-
-	tStart.Status = "failed"
-	eStart := sp.addEntryLocked("event", mainThread, "启动失败", tStart.ID, "error")
-	eStart.RetryTrigger = tStart.ID
-	eStart.RetryExt = larkxID
-	eStart.RetryConv = convStart.ID
+	sp.st.Workers[wUnc.Name] = wUnc
+	sp.notifyConvErrorLocked(wUnc, tUnc.ID, "uncertain card")
+	eUnc := sp.st.Entries[len(sp.st.Entries)-1]
 
 	if err := sp.flushLocked(); err != nil {
 		sp.mu.Unlock()
@@ -771,43 +914,106 @@ func TestReconcileStaleConvErrorsLegacyPreUpgradeData(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	sp.reconcileStaleConvErrors()
+	done := make(chan struct{})
+	go func() {
+		sp.reconcileStaleConvErrors()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconcileStaleConvErrors DEADLOCKED with db.SetMaxOpenConns(1)")
+	}
+
+	if got := loadEntryRetryTriggerFromDB(t, sp, "e900101"); got != "" {
+		t.Fatalf("aged resolved DB-only card was not cleared: %q", got)
+	}
+	if got := loadEntryRetryTriggerFromDB(t, sp, "e900102"); got != tAgedKeep.ID {
+		t.Fatalf("aged unresolved DB-only card was wrongly cleared: got %q want %q", got, tAgedKeep.ID)
+	}
 
 	sp.mu.Lock()
-	// Stale ones MUST be cleared:
-	if wExec.RuntimeError || wExec.LastFailedTrigger != "" || eExecMem.RetryTrigger != "" {
-		sp.mu.Unlock()
-		t.Fatalf("legacy executed confirm not reconciled: worker=%+v entry=%q", wExec, eExecMem.RetryTrigger)
-	}
-	if wAns.RuntimeError || wAns.LastFailedTrigger != "" || eAns.RetryTrigger != "" {
-		sp.mu.Unlock()
-		t.Fatalf("legacy answered error not reconciled: worker=%+v entry=%q", wAns, eAns.RetryTrigger)
+	defer sp.mu.Unlock()
+	if wExec.RuntimeError || eExec.RetryTrigger != "" {
+		t.Fatalf("legacy executed confirm not reconciled: worker=%+v entry=%q", wExec, eExec.RetryTrigger)
 	}
 	if eStop.RetryTrigger != "" {
-		sp.mu.Unlock()
-		t.Fatalf("legacy stopped worker card not reconciled: %q", eStop.RetryTrigger)
+		t.Fatalf("legacy pre-stop card not reconciled: %q", eStop.RetryTrigger)
 	}
-	if wSup.RuntimeError || wSup.LastFailedTrigger != "" || eSup.RetryTrigger != "" {
-		sp.mu.Unlock()
-		t.Fatalf("legacy superseded error not reconciled: worker=%+v entry=%q", wSup, eSup.RetryTrigger)
+	if !wOldFail.RuntimeError || wOldFail.LastFailedTrigger != tOldUnanswered.ID || eOldUnanswered.RetryTrigger != tOldUnanswered.ID {
+		t.Fatalf("unresolved t1 was wrongly cleared just because t2 delivered / healthy worker launched: worker=%+v entry=%q", wOldFail, eOldUnanswered.RetryTrigger)
 	}
-	// Genuine unhandled failures MUST be preserved:
-	if !wLive.RuntimeError || wLive.LastFailedTrigger != tLive.ID || eLive.RetryTrigger != tLive.ID {
-		sp.mu.Unlock()
-		t.Fatalf("genuine live failure was wrongly cleared: worker=%+v entry=%q", wLive, eLive.RetryTrigger)
+	if !wUnc.RuntimeError || wUnc.LastFailedTrigger != tUnc.ID || eUnc.RetryTrigger != tUnc.ID {
+		t.Fatalf("uncertain confirm was wrongly cleared on startup: worker=%+v entry=%q", wUnc, eUnc.RetryTrigger)
 	}
-	if !wHQ.RuntimeError || wHQ.LastFailedTrigger != tHQ.ID || eHQ.RetryTrigger != tHQ.ID {
-		sp.mu.Unlock()
-		t.Fatalf("genuine hard-quota failure was wrongly cleared: worker=%+v entry=%q", wHQ, eHQ.RetryTrigger)
-	}
-	if eStart.RetryTrigger != tStart.ID {
-		sp.mu.Unlock()
-		t.Fatalf("genuine launch failure was wrongly cleared: entry=%q", eStart.RetryTrigger)
-	}
-	sp.mu.Unlock()
+}
 
-	// Aged DB-only card must also be cleared in SQLite.
-	if got := loadEntryRetryTriggerFromDB(t, sp, agedEntry.ID); got != "" {
-		t.Fatalf("aged db-only entry %s still has retry_trigger=%q", agedEntry.ID, got)
+func TestOwnerConfirmDoActionFinalizesThreeStates(t *testing.T) {
+	run := func(t *testing.T, extErr error, wantPending bool, wantState string) {
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo && extErr != nil {
+				return nil, extErr
+			}
+			return extproto.ActionResult{Text: "ok"}, nil
+		})
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+		conv := InboxConv{ID: convID(larkxID, "group"), Ext: larkxID, Chat: "group", Name: "群", Kind: chatGroup, On: true, Anyone: true, LarkPublicEpoch: 1}
+		putLarkActionConv(t, sp, h, conv)
+		putLarkActionConv(t, sp, h, InboxConv{ID: convID(larkxID, "elsewhere"), Ext: larkxID, Chat: "elsewhere", Name: "目标群", Kind: chatGroup, On: true})
+
+		c := ownerConfirm{
+			ID: "o_doact_1", Ext: larkxID, Action: "send_message",
+			Args: map[string]any{"chat": "elsewhere", "text": "hello"},
+			At:   now.Add(-time.Minute), Approved: true,
+		}
+		h.store.update(conv.ID, func(ic *InboxConv) {
+			ic.setAsk("", func(a *ConvAsk) { a.Confirms = []ownerConfirm{c} })
+		})
+		sp.mu.Lock()
+		trig, th := sp.prepareTriggerLocked(larkSource, conv.threadOf(""), "owner", "/ai 确认", "om_c1", "", "")
+		trig.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
+		trig.OwnerApproved = []ownerConfirm{c}
+		sp.publishTriggerLocked(trig, th)
+		w := Worker{
+			Name: "w-act", PaneID: "w-act:p1", InstanceID: "inst-1",
+			Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, OwnerSession: true,
+		}
+		sp.st.Workers[w.Name] = &w
+		sp.mu.Unlock()
+
+		token := issueWorkerTokenForTest(t, sp, &w)
+		_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+			"action": "send_message",
+			"args":   map[string]any{confirmArg: c.ID},
+		})
+
+		fresh, _ := h.store.conv(conv.ID)
+		ask := fresh.askOf("")
+		hasPending := len(ask.Confirms) == 1 && ask.Confirms[0].ID == c.ID
+		st, hasState := findConfirmState(ask.ConfirmStates, c.ID)
+		if hasPending != wantPending {
+			t.Fatalf("pending=%v want %v (confirms=%+v states=%+v)", hasPending, wantPending, ask.Confirms, ask.ConfirmStates)
+		}
+		if wantState == "" {
+			if hasState {
+				t.Fatalf("expected no ConfirmStates entry after restore, got %+v", st)
+			}
+		} else if !hasState || st.State != wantState {
+			t.Fatalf("confirm state = (%v, %+v), want %q", hasState, st, wantState)
+		}
 	}
+
+	t.Run("success marks succeeded", func(t *testing.T) {
+		run(t, nil, false, ownerConfirmStateSucceeded)
+	})
+	t.Run("cannot_send restores pending", func(t *testing.T) {
+		run(t, extproto.Errorf("cannot_send", "offline"), true, "")
+	})
+	t.Run("uncertain marks uncertain", func(t *testing.T) {
+		run(t, extproto.Errorf("uncertain", "maybe sent"), false, ownerConfirmStateUncertain)
+	})
+	t.Run("transport error marks uncertain", func(t *testing.T) {
+		run(t, errors.New("connection reset"), false, ownerConfirmStateUncertain)
+	})
 }
