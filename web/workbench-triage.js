@@ -94,6 +94,10 @@
     const options = choices.map((choice) =>
       `<li><button type="button" class="btn" data-wb-triage-action="pick" data-wb-item="${esc(id)}" data-wb-choice="${esc(choice)}">${esc(choice)}</button></li>`).join("");
     const label = formatText.title(title) || tx("wb.briefSrcPending", "待确认");
+    // The original already opens with the title: say it once.
+    const flat = (text) => text.replace(/\s+/g, " ").trim();
+    const opening = flat(label.replace(/…$/, "")), whole = body && !dialog ? flat(formatText.preview(body)) : "";
+    const quoted = whole.startsWith(opening) && (label.endsWith("…") || !/^[\p{L}\p{N}_-]/u.test(whole.slice(opening.length)));
     const context = item.context.map(({ label, text }) => `<div class="wb-triage-fact">
       <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}</dd></div>`).join("");
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
@@ -110,7 +114,7 @@
       ${sourceLine || url ? `<div class="wb-triage-source">${sourceLine}
         ${url ? `<a class="wb-triage-original" href="${url}">${tx("wb.triageOpenOrig", "在原处打开")}${ico("external-link")}</a>` : ""}
       </div>` : ""}
-      <h2 id="wb-triage-title">${esc(label)}</h2>
+      <h2 id="wb-triage-title"${quoted ? ' class="visually-hidden"' : ""}>${esc(label)}</h2>
       ${item.unsent ? `<p class="wb-triage-dialog-note" role="status">${esc(tx("wb.triageUnsent", "已选「{choice}」，没有收到 Hub 的确认", { choice: item.unsent }))}</p>` : ""}
       ${original ? `<blockquote class="wb-triage-quote">
         <p id="wb-triage-quote-text">${original}</p>

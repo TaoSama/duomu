@@ -540,6 +540,18 @@ test("a triage answer goes to the shared decision, never to this browser's marks
   assert.deepEqual(writes, []);
 });
 
+test("triage says a question once when the original already opens with it", () => {
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const html = (item) => duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", context: [], href: "#/d/e1", ...item } });
+  const long = "旧脚本整理完了，那三个从没在生产环境跑过的回滚脚本要怎么处理才合适，是移走留档还是直接删掉，你来定一下就行？";
+  assert.match(html({ title: long, body: long }), /<h2 id="wb-triage-title" class="visually-hidden">/);
+  assert.match(html({ title: "发布说明", body: "写好了，要直接开 PR 吗？" }), /<h2 id="wb-triage-title">发布说明/);
+  assert.match(html({ title: "合并 PR #12", body: "合并 PR #123 前要先看测试" }), /<h2 id="wb-triage-title">合并 PR #12</);
+  assert.match(html({ title: "合并 PR #12", body: "合并 PR #12？测试都过了" }), /class="visually-hidden"/);
+  assert.match(html({ title: "发布说明", body: "" }), /<h2 id="wb-triage-title">发布说明/);
+  assert.match(html({ title: long, body: long }), /Duomu 的判断[^]*这项确认正在等你处理。/);
+});
+
 test("triage offers the same settling buttons as the chat card", () => {
   const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
   const actions = (extra) => {
