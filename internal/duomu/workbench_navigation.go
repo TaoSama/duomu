@@ -76,7 +76,7 @@ func wbHomeAssistantOrigin(config map[string]any) string {
 }
 
 // wbWebAt is the web module an address stands for, whatever its title: the only
-// one of that site, or the only one at that very path among several.
+// one at that very path or, for a site's root, the only one of that site.
 func wbWebAt(modules []wbModuleView, address string) *wbModuleView {
 	pagePath := func(raw string) string {
 		u, err := url.Parse(raw)
@@ -98,10 +98,10 @@ func wbWebAt(modules []wbModuleView, address string) *wbModuleView {
 		}
 	}
 	switch {
-	case len(site) == 1:
-		return site[0]
 	case len(exact) == 1:
 		return exact[0]
+	case want == "/" && len(site) == 1:
+		return site[0]
 	}
 	return nil
 }
