@@ -281,7 +281,7 @@ duomuApp.register(function* (shared) {
     const deep = location.hash;
     const delivery = duomuTaskDelivery.deliveryLink.test(deep);
     if ((delivery || (0, shared.narrow)()) && typeof history.state?.duomuIdx !== "number" && deep.length > 2) {
-      const parent = delivery ? "#/collie" : "#/";
+      const parent = delivery ? duomuMainRoute.home : "#/";
       history.replaceState({ duomuIdx: 0 }, "", parent);
       shared.navTrail.clear();
       shared.navTrail.set(0, parent);
@@ -419,10 +419,10 @@ duomuApp.register(function* (shared) {
   }
   const sharePicker = duomuShare.createPicker({
     dialog: (0, shared.$)("#share-sheet"), esc:shared.esc, ico:shared.ico, fmtSize:shared.fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: shared.sessionGroupTitle,
-    defaultTarget: "#/collie",
+    defaultTarget: duomuMainRoute.home,
     draftSession: () => shared.draftSession,
     recent: () => shared.store.get("share-recent", shared.store.get("last", "")),
-    openTarget: openShareTarget, toast:shared.toast, leave: () => { (0, shared.replaceHash)((0, shared.narrow)() ? "#/" : "#/collie"); if (!(0, shared.$)("#app").hidden) (0, shared.route)(); },
+    openTarget: openShareTarget, toast:shared.toast, leave: () => { (0, shared.replaceHash)((0, shared.narrow)() ? "#/" : duomuMainRoute.home); if (!(0, shared.$)("#app").hidden) (0, shared.route)(); },
   });
 
   (0, shared.onDraftChange)((change) => {
@@ -564,7 +564,7 @@ duomuApp.register(function* (shared) {
     }
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
     const initialHash = location.hash;
-    const compactStartup = !fromSnap && ["", "#/", "#/collie"].includes(initialHash);
+    const compactStartup = !fromSnap && ["", "#/", duomuMainRoute.home].includes(initialHash);
     const startingState = shared.localState;
     const startingFreshness = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     let startupContentShown = false;
@@ -671,7 +671,7 @@ duomuApp.register(function* (shared) {
         }
       });
     }
-    const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
+    const earlyChat = !fromSnap && initialHash === duomuMainRoute.home && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat || offlineSnap) showApp();
     if (fromSnap) {
       if (duomuTaskDelivery.deliveryLink.test(location.hash)) (0, shared.route)();
@@ -747,7 +747,7 @@ duomuApp.register(function* (shared) {
       try {
         // A one-time code signs the new address in, like scanning a QR code.
         const p = await (0, shared.api)("/api/pair/new", { body: { kind: "browser" } });
-        location.href = `${r.url}/?pair=${encodeURIComponent(p.code)}${location.hash}`;
+        location.href = `${r.url}/?pair=${encodeURIComponent(p.code)}${duomuMainRoute.compatible(location.hash)}`;
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
     };
     (0, shared.$)("#local-app-x").onclick = () => { shared.store.set("local-app-off", true); (0, shared.$)("#local-app").hidden = true; };

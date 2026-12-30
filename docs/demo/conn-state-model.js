@@ -350,7 +350,7 @@
     return { cls: "", text: tr("dev.online", null, "在线") };
   }
 
-  function renderConnRightHTML({ id, effective, ri, rolloutLatest, rolloutBusy, latencyMs, isPrimary, t, esc, ico }) {
+  function renderConnRightHTML({ id, effective, ri, rolloutLatest, rolloutBusy, latencyMs, latencyHTML, t, esc, ico }) {
     if (ri && ri.status !== "up_to_date") {
       if (ri.status === "done") {
         const tag = shortVerTag(rolloutLatest || ri.version);
@@ -384,8 +384,9 @@
     if (effective === "restarting") return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
     if (effective === "reconnecting") return `<span class="ha-upd-st attn">${ico("wifi")}<span>${esc(t("upd.stReconnecting", null, "重连中"))}</span></span>`;
     if (effective === "offline") return `<span class="ha-upd-st muted">${esc(t("dev.offline", null, "离线"))}</span>`;
+    if (latencyHTML) return latencyHTML;
     if (latencyMs > 0) return `${latencyMs}ms`;
-    return isPrimary ? "1ms" : esc(t("dev.online", null, "在线"));
+    return esc(t("dev.online", null, "在线"));
   }
 
   function renderConnSubErrorHTML(ri, t, esc) {

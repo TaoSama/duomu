@@ -162,7 +162,10 @@ func (h *extHost) requestTextWithPolicy(m *ExtManifest, conv InboxConv, in incom
 	// local ext_msgs only, never performing live RPCs under locks.
 	// Topic primary messages keep full lifecycle while chat and same-group
 	// timeline fallbacks stay bounded to 24h.
-	maxAge := 24 * time.Hour
+	maxMsgs, maxChars, maxAge := extContextMsgs, extContextChars, 24*time.Hour
+	if larkReq != nil && larkReq.Actor == larkOwner && conv.Ext == larkxID {
+		maxMsgs, maxChars, maxAge = extOwnerContextMsgs, extOwnerContextChars, extOwnerContextAge
+	}
 	if inTopic {
 		maxAge = 0
 	}
@@ -176,8 +179,8 @@ func (h *extHost) requestTextWithPolicy(m *ExtManifest, conv InboxConv, in incom
 		AnchorMsgID:      in.ID,
 		ExcludeIDs:       excludeIDs,
 		AnchorAt:         in.At,
-		MaxMsgs:          extContextMsgs,
-		MaxChars:         extContextChars,
+		MaxMsgs:          maxMsgs,
+		MaxChars:         maxChars,
 		RowRunes:         extContextRowRunes,
 		UnboundedPrimary: inTopic,
 		IncludeTimeline:  inTopic || topicRootFallback,

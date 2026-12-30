@@ -81,7 +81,7 @@ async function openLauncher(browser, viewport, { lang, agyModelResp }) {
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push("console.error: " + msg.text());
   });
-  await page.goto(origin + "/?clean#/collie", { waitUntil: "domcontentloaded" });
+  await page.goto(origin + "/?clean#/duomu", { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => [...(document.querySelector("#t-kind")?.options || [])].some((o) => o.dataset.kind === "agy"));
   // Switch dispatch picker (#t-kind) to Antigravity so setModelRetry attaches agy diagnostics.
   await page.evaluate(() => {

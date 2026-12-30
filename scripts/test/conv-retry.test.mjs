@@ -55,7 +55,7 @@ function loadCrew(workers, agents, lang = "zh") {
     window: null, globalThis: null, DuomuI18n: i18n,
     document: { hidden: false, addEventListener() {} },
     navigator: {},
-    location: { hash: "#/collie", origin: "https://conv.test" },
+    location: { hash: "#/duomu", origin: "https://conv.test" },
     addEventListener() {},
     setInterval: () => 0,
     duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },

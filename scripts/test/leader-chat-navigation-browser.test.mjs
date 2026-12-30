@@ -92,7 +92,7 @@ async function capture(page, cdp, output, label, steps) {
 }
 
 async function assertModifiedChatClick(page) {
-  const link = '#task-panel a[href="#/collie?entry=e109"]';
+  const link = '#task-panel a[href="#/duomu?entry=e109"]';
   const url = page.url();
   // The browser's own list of tabs: Playwright can miss one that opens in the background.
   const tabs = await page.context().browser().newBrowserCDPSession();
@@ -102,7 +102,7 @@ async function assertModifiedChatClick(page) {
     await page.click(link, { modifiers: ["Control"] });
     let opened;
     for (const end = Date.now() + 5000; !opened && Date.now() < end; await page.waitForTimeout(50)) {
-      opened = (await list()).find((tab) => !known.has(tab.targetId) && tab.url.includes("#/collie?entry=e109"));
+      opened = (await list()).find((tab) => !known.has(tab.targetId) && tab.url.includes("#/duomu?entry=e109"));
     }
     assert.ok(opened, "Ctrl+click opens the conversation in a new tab");
     assert.equal(page.url(), url, "Ctrl+click leaves the source Leader detail unchanged");
@@ -135,24 +135,24 @@ async function exerciseNestedTaskPanel(page, cdp, output, steps, chat) {
   await page.click("[data-leader-back]");
   await page.waitForFunction(() => !document.querySelector("#task-panel")?.hidden && !document.querySelector("[data-leader-back]"));
   await page.click("[data-leader-open=leader-nav-next]");
-  await page.click('#task-panel a[href="#/collie?entry=e110"]');
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e110" && document.querySelector("#task-panel")?.hidden);
+  await page.click('#task-panel a[href="#/duomu?entry=e110"]');
+  await page.waitForFunction(() => location.hash === "#/duomu?entry=e110" && document.querySelector("#task-panel")?.hidden);
   const switched = await capture(page, cdp, output, "nested-second-chat", steps);
   assert.equal(switched.state?.leaderChat, true);
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && document.querySelector("#task-panel")?.hidden);
+  await page.waitForFunction(() => location.hash === "#/duomu?entry=e109" && document.querySelector("#task-panel")?.hidden);
   const returned = await capture(page, cdp, output, "nested-original-chat", steps);
   assert.equal(returned.cdpIndex, chat.cdpIndex, "Back from the second conversation restores the original Leader chat");
 }
 
 async function exerciseLeaderScope(page, cdp, output, steps) {
   await page.locator("[data-fv-close]:visible").last().click();
-  await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#app")?.classList.contains("has-file"));
+  await page.waitForFunction(() => location.hash === "#/duomu" && !document.querySelector("#app")?.classList.contains("has-file"));
   await page.click("#task-btn");
   await page.click("#tp-tab-active");
   await page.click("[data-leader-open=leader-nav]");
-  await page.click('#task-panel a[href="#/collie?entry=e109"]');
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat);
+  await page.click('#task-panel a[href="#/duomu?entry=e109"]');
+  await page.waitForFunction(() => location.hash === "#/duomu?entry=e109" && history.state?.leaderChat);
   const chat = await capture(page, cdp, output, "scope-leader-chat", steps);
   await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
   await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
@@ -165,7 +165,7 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   assert.equal(native.cdpIndex, chat.cdpIndex + 1, "native sidebar/menu navigation keeps its own entry");
   assert.equal(native.state?.leaderChat, undefined, "native navigation leaves the Leader scope");
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+  await page.waitForFunction(() => location.hash === "#/duomu?entry=e109" && history.state?.leaderChat && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
 
   await page.evaluate(() => window.__leaderTestShared.followHash("#/auto"));
   await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
@@ -185,7 +185,7 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   await page.evaluate(() => history.back());
   await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => location.hash === "#/collie" && window.__leaderTestShared?.view === "collie");
+  await page.waitForFunction(() => location.hash === "#/duomu" && window.__leaderTestShared?.view === "collie");
   const returned = await capture(page, cdp, output, "scope-back-before-task", steps);
   assert.equal(returned.cdpIndex, chat.cdpIndex - 1, "Back from the replaced destination skips the Leader conversation");
 }
@@ -206,8 +206,8 @@ async function openLeaderPages(page, cdp, output) {
     }
     await capture(page, cdp, output, "modified-click-source", steps);
   }
-  await page.click('#task-panel a[href="#/collie?entry=e109"]');
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e109");
+  await page.click('#task-panel a[href="#/duomu?entry=e109"]');
+  await page.waitForFunction(() => location.hash === "#/duomu?entry=e109");
   const chat = await capture(page, cdp, output, "leader-chat", steps);
   await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
   await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
@@ -263,7 +263,7 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
         page.on("pageerror", (error) => pageErrors.push(error.message));
         await instrument(page);
         const cdp = await context.newCDPSession(page);
-        await page.goto(`${origin}/#/collie`, { waitUntil: "domcontentloaded" });
+        await page.goto(`${origin}/#/duomu`, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => window.__leaderTestShared?.sup?.leaders?.length === 2);
         const { steps, before, chat, first, second } = await openLeaderPages(page, cdp, output);
         const expectedLength = legacy ? chat.length + 2 : chat.length;
@@ -308,7 +308,7 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
 
 async function openReviewLeader(page, cdp, next = false, direct = false) {
   const id = next ? "leader-nav-next" : "leader-nav", entry = next ? "e110" : "e109";
-  const hash = `#/collie?entry=${entry}`;
+  const hash = `#/duomu?entry=${entry}`;
   if (direct) await page.evaluate((hash) => window.__leaderTestShared.openLeaderChat(hash), hash);
   else {
     const button = page.locator("#task-btn");
@@ -342,10 +342,10 @@ const reviewScenarios = {
     assertCleanChat(second.state);
     assert.equal(second.fileVisible, false, "the previous Leader file must not stay visible in the next chat");
     await page.evaluate(() => history.back());
-    await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    await page.waitForFunction(() => location.hash === "#/duomu?entry=e109" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
     assert.equal((await snapshot(page, cdp, "restore-first")).fileVisible, true);
     await page.evaluate(() => history.back());
-    await page.waitForFunction(() => location.hash === "#/collie" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    await page.waitForFunction(() => location.hash === "#/duomu" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
     assert.equal((await snapshot(page, cdp, "restore-source")).fileVisible, true);
   },
   "wide-file-links": async (page, cdp) => {
@@ -365,7 +365,7 @@ const reviewScenarios = {
     assert.equal(relative.cdpIndex, wide.cdpIndex, "relative file links stay on the replaced Leader entry");
     assert.equal(relative.state?.leaderChat, true);
     await page.evaluate(() => history.back());
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.waitForFunction(() => location.hash === "#/duomu");
     assert.equal((await snapshot(page, cdp, "wide-back")).cdpIndex, chat.cdpIndex - 1);
   },
   "topic-close": async (page, cdp) => {
@@ -403,7 +403,7 @@ const reviewScenarios = {
     await page.evaluate(() => document.querySelector("#ask").showModal());
     await page.waitForFunction(() => history.state?.overlays?.length === 1);
     await page.evaluate(() => history.back());
-    await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#ask").open);
+    await page.waitForFunction(() => location.hash === "#/duomu" && !document.querySelector("#ask").open);
     await page.evaluate(() => history.forward());
     await page.waitForTimeout(250);
     const restored = await snapshot(page, cdp, "one-shot-forward");
@@ -425,7 +425,7 @@ const reviewScenarios = {
     });
     await page.waitForFunction(() => history.state?.overlays?.length === 2);
     await page.evaluate(() => history.back());
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.waitForFunction(() => location.hash === "#/duomu");
     await page.evaluate(() => history.forward());
     await page.waitForTimeout(250);
     const restored = await snapshot(page, cdp, "stacked-forward");
@@ -450,7 +450,7 @@ test("Leader review boundaries", { skip: !playwrightPath, timeout: 300000 }, asy
           page.on("pageerror", (error) => pageErrors.push(error.message));
           await instrument(page);
           const cdp = await context.newCDPSession(page);
-          await page.goto(`${origin}/#/collie`, { waitUntil: "domcontentloaded" });
+          await page.goto(`${origin}/#/duomu`, { waitUntil: "domcontentloaded" });
           await page.waitForFunction(() => window.__leaderTestShared?.sup?.leaders?.length === 2);
           try {
             await scenario(page, cdp);

@@ -22,7 +22,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function withSearch({ hash = "#/collie", width = 1440, theme = "light", locale = "zh-CN", worker = false }, run) {
+async function withSearch({ hash = "#/duomu", width = 1440, theme = "light", locale = "zh-CN", worker = false }, run) {
   const mobile = width === 390;
   const context = await browser.newContext({
     viewport: { width, height: mobile ? 844 : 900 },

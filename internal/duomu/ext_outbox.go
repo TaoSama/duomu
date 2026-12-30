@@ -169,7 +169,8 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	var watchOriginRootID, watchOriginTopic string
 	var watchOriginAt time.Time
 	watchNoAIFooter := false
-	workerRequest := false
+	workerRequest := false // passes on a worker report or a timer
+	fromWorker := false
 	var t, report *Trigger
 	var lookupErr error
 	anchored := false
@@ -185,7 +186,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			trig = t.DraftRequest.ID
 			t, lookupErr = h.sp.deliveryTriggerLocked(trig)
 		}
-		if anchored && isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
+		if anchored && isLarkExtension(conv.Ext) && t != nil && (t.Source == "worker" || t.Source == "timer") && t.LarkRequestTrigger != "" {
 			report = t
 			trig = report.LarkRequestTrigger
 			t, lookupErr = h.sp.deliveryTriggerLocked(trig)
@@ -246,9 +247,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 				}
 			}
 			workerRequest = report != nil
+			fromWorker = workerRequest && report.Source == "worker"
 			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
 				kind = extproto.KindAnswer
-				if report != nil {
+				if fromWorker {
 					ri = runInfo{Worker: report.Ref}
 					if report.LarkReplyRun != nil {
 						ri = *report.LarkReplyRun
@@ -259,7 +261,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	m := h.manifest(conv.Ext)
 	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
-	if withFooter && resolveRun != nil && !workerRequest && anchorErr == nil {
+	if withFooter && resolveRun != nil && !fromWorker && anchorErr == nil {
 		ri = resolveRun()
 	}
 	imageOnly := conv.Ext == larkxID && len(files) > 0 && strings.TrimSpace(text) == ""
@@ -293,8 +295,15 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			vars["agent"] = "助手未知"
 		}
 	}
+	var confirmIDs []string
+	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
+		var note string
+		if note, confirmIDs = h.ownerConfirmText(conv.askOf(topic), trig); note != "" {
+			text = strings.TrimSpace(text + "\n\n" + note)
+		}
+	}
 	started := ask.AskAt
-	if conv.Ext == larkxID && !workerRequest && ri.StartedAt.After(started) {
+	if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
 		started = ri.StartedAt
 	}
 	if !started.IsZero() {
@@ -311,6 +320,9 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		WatchOriginRootID: watchOriginRootID, WatchOriginTopic: watchOriginTopic, WatchOriginAt: watchOriginAt,
 		WatchDeliveryGroup: watchDeliveryGroup,
 		Feedback:           feedbackItems, MalformedFeedback: malformedFeedback,
+	}
+	if workerRequest {
+		o.Report = report.ID
 	}
 	footer := ""
 	if withFooter {
@@ -400,6 +412,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
+	h.markOwnerConfirmsShown(convID, topic, saved.Ref, confirmIDs)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)

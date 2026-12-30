@@ -177,7 +177,7 @@ const LONG = Array.from({ length: 12 }, (_, i) => `card line ${i}`).join("\n");
 const staged = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("duomu.draft-staged.")).length);
 const submit = (page) => page.evaluate(() => document.querySelector("#super-composer").requestSubmit());
 
-async function openPage(context, server, hash = "#/collie", input = MAIN) {
+async function openPage(context, server, hash = "#/duomu", input = MAIN) {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   await answered(server, () => page.goto(`${ORIGIN}/${hash}`, { waitUntil: "domcontentloaded" }));
@@ -205,7 +205,7 @@ const saveSnapshot = (page) => page.waitForFunction(() => localStorage.getItem("
 const shows = (page, text, input = MAIN) => page.waitForFunction(([input, text]) => document.querySelector(input).value === text, [input, text])
   .catch(async () => assert.equal(await page.locator(input).inputValue(), text));
 
-for (const [name, hash, input] of [["main chat", "#/collie", MAIN], ["session", `#/p/${encodeURIComponent("w3:p1")}`, "#input"]]) {
+for (const [name, hash, input] of [["main chat", "#/duomu", MAIN], ["session", `#/p/${encodeURIComponent("w3:p1")}`, "#input"]]) {
   test(`${name}: text typed just before a reload or a close is kept once`, async (t) => {
     const { context, server } = await openContext(t);
     let page = await openPage(context, server, hash, input), text = "draft";

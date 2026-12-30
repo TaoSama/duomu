@@ -182,16 +182,17 @@ func TestDispatchMachineOfflineFallsBackToActiveOrBackup1(t *testing.T) {
 	sp.routerFallback.Current = sp.st.Settings.RouterFailover.Chain[0].target()
 	sp.routerFallback.CurrentSlotID = "backup1"
 	w := &Worker{
-		Name:      "larkx-offline",
-		Kind:      "claude",
-		Machine:   "node-offline",
-		Thread:    conv.threadOf(""),
-		Conv:      conv.ID,
-		Status:    "idle",
-		CreatedAt: now,
+		Name:         "larkx-offline",
+		OwnerSession: true,
+		Kind:         "claude",
+		Machine:      "node-offline",
+		Thread:       conv.threadOf(""),
+		Conv:         conv.ID,
+		Status:       "idle",
+		CreatedAt:    now,
 	}
 	sp.st.Workers[w.Name] = w
-	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.Worker = w.Name }) })
+	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.OwnerWorker = w.Name }) })
 
 	// Pass paused=true so routeExtensionLocked retires w without launching an async goroutine.
 	_ = sp.routeExtensionLocked(trig, map[string]liveAgent{}, map[string]bool{"node-offline": true}, true)

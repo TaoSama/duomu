@@ -444,7 +444,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 			key:       "worker:" + w.name,
 			title:     clip(w.name, 48),
 			reason:    w.status,
-			route:     "#/collie",
+			route:     mainChatHash,
 			updatedAt: w.updatedAt,
 		})
 	}
@@ -461,7 +461,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 			if lv.State == "uncertain" {
 				reason = "uncertain"
 			}
-			route := "#/collie"
+			route := mainChatHash
 			if lv.Card != "" {
 				route = "#/d/" + url.PathEscape(lv.Card)
 			}
@@ -592,7 +592,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		} else {
 			state.Summary = fmt.Sprintf("共 %d 个任务进行中", state.Running)
 		}
-		state.Route = "#/collie"
+		state.Route = mainChatHash
 	}
 	return state
 }
@@ -838,7 +838,7 @@ func (sp *Super) queueAPNSCompletionLocked(e *Entry) {
 			Title: pushTitle,
 			Body:  body,
 			Tag:   tag,
-			Hash:  "#/collie",
+			Hash:  mainChatHash,
 		})
 	case "error":
 		body := "任务运行异常，请查看"
@@ -853,7 +853,7 @@ func (sp *Super) queueAPNSCompletionLocked(e *Entry) {
 			Title: pushTitle,
 			Body:  body,
 			Tag:   tag,
-			Hash:  "#/collie",
+			Hash:  mainChatHash,
 		})
 	}
 }

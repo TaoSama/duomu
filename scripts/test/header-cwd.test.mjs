@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const source = readFileSync(new URL("../../web/app-session-cwd.js", import.meta.url), "utf8");
 const navigation = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
@@ -46,7 +46,7 @@ function fixture({ routing = false } = {}) {
     addEventListener: window.addEventListener.bind(window),
     history: { state: { duomuIdx: 0 } },
     duomuShare: { request: () => false },
-    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
+    duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/ },
     performance: { now: () => now },
     matchMedia(query) {
       assert.equal(query, "(hover: hover)");

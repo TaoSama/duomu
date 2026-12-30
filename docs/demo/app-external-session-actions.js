@@ -98,7 +98,7 @@ duomuApp.register(function* (shared) {
 
   function gotoDuomu() {
     if (shared.view !== "collie") {
-      location.hash = "#/collie";
+      location.hash = duomuMainRoute.home;
       (0, shared.route)();
     }
   }

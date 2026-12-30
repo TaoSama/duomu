@@ -47,8 +47,8 @@ type Trigger struct {
 	Action     string    `json:"action"` // respond | candidate | ignore (fast-path decision)
 	Status     string    `json:"status"` // queued | delivered | ignored | failed | held
 	// CancelReason records why a queued trigger was durably ignored (e.g. "access-revoked").
-	CancelReason string `json:"cancel_reason,omitempty"`
-	Targets    []string  `json:"targets,omitempty"`
+	CancelReason string   `json:"cancel_reason,omitempty"`
+	Targets      []string `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
 	Deliveries       map[string]deliveryAttempt `json:"deliveries,omitempty"`
 	Receipt          *deliveryReceipt           `json:"delivery_receipt,omitempty"`
@@ -59,6 +59,7 @@ type Trigger struct {
 	AutoPickTimerID        string              `json:"auto_pick_timer_id,omitempty"`
 	LarkText               string              `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest            *larkRequest        `json:"lark_request,omitempty"`
+	OwnerApproved          []ownerConfirm      `json:"owner_approved,omitempty"`         // calls this message agreed to, see owner_confirm.go
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media
@@ -78,8 +79,8 @@ type Trigger struct {
 	WatchOriginTopic    string              `json:"watch_origin_topic,omitempty"`
 	WatchOriginAt       time.Time           `json:"watch_origin_at,omitzero"`
 	WatchOriginSender   string              `json:"watch_origin_sender,omitempty"`
-	DraftRequest      *draftRequestAnchor `json:"draft_request,omitempty"`
-	DraftAuthScope    *draftAuthScope     `json:"draft_auth_scope,omitempty"`
+	DraftRequest        *draftRequestAnchor `json:"draft_request,omitempty"`
+	DraftAuthScope      *draftAuthScope     `json:"draft_auth_scope,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
@@ -97,13 +98,13 @@ type Trigger struct {
 	// worker for this trigger (auto-fallback or manual channel retry).
 	ConvChannel    *convChannelTarget `json:"conv_channel,omitempty"`
 	Immediate      bool               `json:"immediate,omitempty"`      // bypass router coalescing debounce (option picks, manual retries)
-	HoldForHuman   bool      `json:"hold_for_human,omitempty"` // ordinary background notice: deliver only with the next human chat batch
-	ActivityOnly   bool      `json:"activity_only,omitempty"`  // historical automatic facts shown only in activity logs
-	RetryCount     int       `json:"retry_count,omitempty"`
-	RetryAt        time.Time `json:"retry_at,omitempty"`
-	RetryHoldUntil time.Time `json:"retry_hold_until,omitempty"`
-	Key            string    `json:"key,omitempty"` // idempotency key
-	Ref            string    `json:"ref,omitempty"` // related object id (worker, timer…)
+	HoldForHuman   bool               `json:"hold_for_human,omitempty"` // ordinary background notice: deliver only with the next human chat batch
+	ActivityOnly   bool               `json:"activity_only,omitempty"`  // historical automatic facts shown only in activity logs
+	RetryCount     int                `json:"retry_count,omitempty"`
+	RetryAt        time.Time          `json:"retry_at,omitempty"`
+	RetryHoldUntil time.Time          `json:"retry_hold_until,omitempty"`
+	Key            string             `json:"key,omitempty"` // idempotency key
+	Ref            string             `json:"ref,omitempty"` // related object id (worker, timer…)
 	// Watch / message trigger attribution metadata.
 	WatchRuleID     string               `json:"watch_rule_id,omitempty"`
 	WatchMsgKey     string               `json:"watch_msg_key,omitempty"`

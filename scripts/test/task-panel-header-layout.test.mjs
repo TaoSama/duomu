@@ -48,7 +48,7 @@ async function openPanel({ width = 1440, height = 1000, mobile = false, locale =
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
-  await page.goto("http://collie-test.local/#/collie", { waitUntil: "networkidle" });
+  await page.goto("http://collie-test.local/#/duomu", { waitUntil: "networkidle" });
   await page.click("#task-btn");
   await page.waitForSelector("#task-panel:not([hidden]) .tp-h");
   if (fourStates) await page.waitForFunction(() => document.querySelectorAll(".tp-tally > span").length >= 4);

@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { openDemoPage } from "./activity-log-browser-harness.mjs";
 
-const CHAT = "#/collie";
+const CHAT = "#/duomu";
 const MENU = '#v-duomu [data-menu="duomu-menu"]';
 const PHONE = { name: "phone 360x800", width: 360, height: 800, mobile: true };
 const FOLDABLE = { name: "foldable 710x790", width: 710, height: 790, mobile: true };

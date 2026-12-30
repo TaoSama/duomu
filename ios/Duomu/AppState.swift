@@ -389,7 +389,7 @@ final class AppState: ObservableObject {
         } else if route.hasPrefix("#/d/") {
             highlightedDecisionId = String(route.dropFirst("#/d/".count))
             showSettings = false
-        } else if route == DuomuRoutes.home {
+        } else if DuomuRoutes.normalized(route) == DuomuRoutes.home {
             showSettings = false
         } else {
             openWebRoute(route)

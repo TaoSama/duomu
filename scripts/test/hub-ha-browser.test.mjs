@@ -97,13 +97,11 @@ test("3-section bottom-left popover, update note sibling, focus retention on hea
   assert.equal(popInfo.hasWorking, true);
   assert.ok(popInfo.btns.every((h) => h >= 28 && h <= 34), `desktop popover buttons stay 28-34px (${popInfo.btns})`);
 
-  // R1 P2-2: Focus stays on health-check button after clicking it
-  const hcBtn = page.locator('#ha-pop [data-ha-act="health-check"]');
-  await hcBtn.focus();
-  await hcBtn.click();
+  // Focus returns to the menu's opener and stays there while the check redraws the popover
+  await page.locator("#ha-pop-more").click();
+  await page.locator('#ha-pop-menu [data-ha-act="health-check"]').click();
   await page.waitForTimeout(150);
-  const activeAct = await page.evaluate(() => document.activeElement?.getAttribute("data-ha-act"));
-  assert.equal(activeAct, "health-check", "health check must preserve keyboard focus on its button");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "ha-pop-more", "health check must preserve keyboard focus");
 
   // Single-Hub mode: collapses Standby section + its divider in popover, keeps Warm & Cold pickers in Connect
   const singlePage = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=single&clean#/devices/connect");
@@ -554,7 +552,7 @@ test("Router standby verification, lag, read-only reason, and legacy status on m
 });
 
 test("single primary shows read-only Router in chat and Connect, confirms each archive before recovery", async (t) => {
-  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=single&clean#/collie");
+  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=single&clean#/duomu");
   const reason = "Missing <img src=x> " + "a".repeat(100);
   await page.evaluate((reason) => {
     const original = window.fetch;
@@ -584,7 +582,7 @@ test("single primary shows read-only Router in chat and Connect, confirms each a
   assert.ok((await card.innerText()).includes(reason));
   assert.equal(await card.locator("img").count(), 0);
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await page.evaluate(() => { location.hash = "#/collie"; });
+  await page.evaluate(() => { location.hash = "#/duomu"; });
   const banner = page.locator("#ha-router-alert");
   await banner.waitFor();
   assert.ok((await banner.innerText()).includes(reason));

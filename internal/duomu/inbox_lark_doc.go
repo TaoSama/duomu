@@ -444,7 +444,7 @@ func (s *Server) sendLarkDocHandoff(w http.ResponseWriter, c InboxConv, req extp
 		queuedWriteError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"entry": entry.ID, "trigger": trigger.ID, "href": "#/collie?entry=" + entry.ID})
+	writeJSON(w, http.StatusOK, map[string]string{"entry": entry.ID, "trigger": trigger.ID, "href": routerEntryHash(entry.ID)})
 }
 
 func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c InboxConv, req extproto.LarkDocRequest) {

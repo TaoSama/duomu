@@ -446,7 +446,7 @@ test("clicking the menu toggle closes #duomu-menu and invokes toggleCrewStrip", 
   const ctx = {
     window: null, globalThis: null,
     document: { addEventListener(type, fn) { if (type === "click") docListeners.push(fn); }, querySelectorAll: () => [] },
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     duomuApp: {
       register(fn) {
         const g = fn(shared);

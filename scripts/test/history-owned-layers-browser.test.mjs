@@ -168,11 +168,11 @@ for (const shape of [PHONE, DESKTOP]) {
 // 2. Archived forward-detail (same .lark-inbox-menu.im-forward-dialog class, NO inboxMenu)
 for (const shape of [PHONE, DESKTOP]) {
   test(`${shape.name}: archived forward-detail without inboxMenu closes cleanly`, async () => {
-    const { context, page } = await openAt(shape, "#/collie");
+    const { context, page } = await openAt(shape, "#/duomu");
     try {
       const layer = "dialog.lark-inbox-menu.im-forward-dialog[open]";
       await checkLifecycle(page, {
-        layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie",
+        layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/duomu",
         backForward: shape.mobile, forwardRestores: false,
         open: () => page.evaluate(() => {
           const btn = document.createElement("button");
@@ -221,8 +221,8 @@ for (const shape of [PHONE, DESKTOP]) {
 test("phone: quickview dialog owns 1 step across close, backdrop, Esc, Back, Forward", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t, { width: 390, height: 844, mobile: true, quickview: true }, "#/changelog");
   page.setDefaultTimeout(8000);
-  await page.evaluate(() => { location.hash = "#/collie"; });
-  await page.waitForFunction(() => location.hash === "#/collie");
+  await page.evaluate(() => { location.hash = "#/duomu"; });
+  await page.waitForFunction(() => location.hash === "#/duomu");
   await settle(page);
   // Open the sidebar drawer once so quickview is measured in isolation.
   await page.locator("#v-duomu > .d-head > .back").click();
@@ -231,7 +231,7 @@ test("phone: quickview dialog owns 1 step across close, backdrop, Esc, Back, For
   const overlaysBefore = await page.evaluate(() => history.state?.overlays || []);
   const layer = "#quickview-dialog[open]";
   await checkLifecycle(page, {
-    layer, expectedDelta: 1, stayHash: "#/collie", backForward: true,
+    layer, expectedDelta: 1, stayHash: "#/duomu", backForward: true,
     open: () => page.locator("#quickview-btn").click(),
     closeBtn: "#qv-close",
     backdrop: () => clickBackdrop(page, layer),
@@ -245,7 +245,7 @@ test("phone: quickview dialog owns 1 step across close, backdrop, Esc, Back, For
 // 5. Share target sheet (#share-sheet, #/share?id=...)
 for (const shape of [PHONE, DESKTOP]) {
   test(`${shape.name}: share-sheet owns its #/share? route across close, backdrop, Esc, Back`, async () => {
-    const { context, page } = await openAt(shape, "#/collie");
+    const { context, page } = await openAt(shape, "#/duomu");
     try {
       const layer = "#share-sheet[open]";
       const openShare = async (id) => {
@@ -282,11 +282,11 @@ for (const shape of [PHONE, DESKTOP]) {
 // 6. Header status panel (history.state.hs on phone; non-history on desktop)
 for (const shape of [PHONE, DESKTOP]) {
   test(`${shape.name}: header status panel closes cleanly`, async () => {
-    const { context, page } = await openAt(shape, "#/collie");
+    const { context, page } = await openAt(shape, "#/duomu");
     try {
       const layer = "#duomu-hdr-slots .hs-panel:not([hidden])";
       await checkLifecycle(page, {
-        layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie", backForward: shape.mobile,
+        layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/duomu", backForward: shape.mobile,
         open: () => page.locator("#duomu-hdr-slots .hs-trigger").first().click(),
         closeBtn: `${layer} [data-hs-close]`,
         backdrop: () => (shape.mobile
@@ -300,11 +300,11 @@ for (const shape of [PHONE, DESKTOP]) {
 // 7. Task panel (history.state.taskPanel) & task-delivery (#task-delivery, history.state.delivery)
 for (const shape of [PHONE, DESKTOP]) {
   test(`${shape.name}: task panel and task-delivery close cleanly`, async () => {
-    const { context, page } = await openAt(shape, "#/collie");
+    const { context, page } = await openAt(shape, "#/duomu");
     try {
       const panel = "#task-panel:not([hidden])";
       await checkLifecycle(page, {
-        layer: panel, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie", backForward: shape.mobile,
+        layer: panel, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/duomu", backForward: shape.mobile,
         open: () => page.locator("#task-btn").click(),
         closeBtn: shape.mobile ? "#task-btn" : '#task-panel [data-task-control="close"]',
       });
@@ -315,7 +315,7 @@ for (const shape of [PHONE, DESKTOP]) {
       if (await delivBtn.count()) {
         const dlg = "#task-delivery[open]";
         await checkLifecycle(page, {
-          layer: dlg, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie", backForward: shape.mobile,
+          layer: dlg, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/duomu", backForward: shape.mobile,
           open: () => delivBtn.click(),
           closeBtn: "#task-delivery .td-close, #task-delivery [data-close], #task-delivery header button",
           backdrop: () => clickBackdrop(page, dlg),
@@ -363,12 +363,12 @@ test("phone: inbox conversation owns 1 step across close, Back, Forward", async 
 // 10. File viewer drawer (history.state.file)
 for (const shape of [PHONE, DESKTOP]) {
   test(`${shape.name}: file drawer owns 1 step across close, Esc, Back, Forward`, async () => {
-    const { context, page } = await openAt(shape, "#/collie");
+    const { context, page } = await openAt(shape, "#/duomu");
     try {
       const link = page.locator("#super-thread .fpath").first();
       await link.waitFor({ state: "visible" });
       await checkLifecycle(page, {
-        layer: "#app.has-file #file-view", expectedDelta: 1, stayHash: "#/collie",
+        layer: "#app.has-file #file-view", expectedDelta: 1, stayHash: "#/duomu",
         backForward: true,
         open: () => link.evaluate((el) => el.click()),
         closeBtn: "#file-view [data-fv-close]:visible",

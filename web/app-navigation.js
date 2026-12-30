@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
   // Track in-app history depth on history.state so the header back button pops
   // back to the exact caller view when available, and falls back inside Duomu
   // on deep links or fresh standalone PWA launches without exiting the app.
-  const normHash = (h) => (!h || h === "#" ? "#/" : h === "#/wb/" ? "#/wb" : h);
+  const normHash = (h) => (!h || h === "#" ? "#/" : h === "#/wb/" ? "#/wb" : duomuMainRoute.canonical(h));
   const settingsAlias = (hash) => {
     if (hash === "#/prefs" || hash === "#/settings") return "#/settings/general";
     if (hash === "#/auto/settings") return "#/settings/duomu";
@@ -51,7 +51,23 @@ duomuApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), duomuIdx: navCur, ...(prev ? { duomuPrev: prev } : {}) }, "");
     }
   }
+  // An old address for the page already open: drop its entry, or Back would
+  // take a step that goes nowhere. popstate and hashchange both land here.
+  let droppingRepeat = false;
+  function dropRepeatedOldLink() {
+    const byOldLink = duomuMainRoute.takeOldLinkArrival();
+    if (typeof history.state?.duomuIdx === "number" || !booted || navHash !== normHash(location.hash)) {
+      droppingRepeat = false;
+      return false;
+    }
+    if (droppingRepeat) return true;
+    if (!byOldLink) return false;
+    droppingRepeat = true;
+    history.back();
+    return true;
+  }
   function replaceHash(hash, extraState = {}, dropKeys = [], clean = false) {
+    hash = duomuMainRoute.canonical(hash);
     const state = clean ? { ...extraState, duomuIdx: navCur } : { ...(history.state || {}), ...extraState, duomuIdx: navCur };
     for (const key of dropKeys) delete state[key];
     history.replaceState(state, "", hash);
@@ -73,6 +89,7 @@ duomuApp.register(function* (shared) {
     navTrail.set(navCur, navHash);
   }
   function followHash(hash) {
+    hash = duomuMainRoute.canonical(hash);
     if (location.hash === hash) return;
     if (!history.state?.leaderChat) { location.hash = hash; return; }
     replaceHash(hash);
@@ -103,13 +120,13 @@ duomuApp.register(function* (shared) {
       const mobDest = typeof shared.mobile5TabFallbackHash === "function" ? shared.mobile5TabFallbackHash() : "";
       if (mobDest) return mobDest;
     }
-    if (!(0, shared.narrow)()) return "#/collie";
+    if (!(0, shared.narrow)()) return duomuMainRoute.home;
     if (shared.view === "pane") {
       const v = (0, shared.find)(shared.current);
-      if (v && (0, shared.isDuomuOwned)(v)) return "#/collie";
+      if (v && (0, shared.isDuomuOwned)(v)) return duomuMainRoute.home;
     } else if (shared.view === "ext" && shared.extCur?.startsWith("h:")) {
       const h = shared.hist.find((x) => x.id === shared.extCur.slice(2));
-      if (h && ((0, shared.isRouterHistory)(h) || shared.sup.workers.some((w) => w.name === h.name || (h.session && w.session === h.session)))) return "#/collie";
+      if (h && ((0, shared.isRouterHistory)(h) || shared.sup.workers.some((w) => w.name === h.name || (h.session && w.session === h.session)))) return duomuMainRoute.home;
     }
     return "#/";
   }
@@ -172,7 +189,7 @@ duomuApp.register(function* (shared) {
     e.preventDefault();
     followHash(a.getAttribute("href"));
   });
-  const duomuEntryLink = /^#\/collie\?entry=(e\d+)$/;
+  const duomuEntryLink = duomuMainRoute.entryLink;
   const { deliveryLink, deliveryPath } = duomuTaskDelivery;
   let deliveryVisit = null;
   let deliveryLayer = null;
@@ -209,7 +226,7 @@ duomuApp.register(function* (shared) {
   function clearDeliveryLink(keepHash = false) {
     const visit = deliveryVisit;
     deliveryVisit = null;
-    if (!keepHash && visit?.hash === location.hash) replaceHash("#/collie");
+    if (!keepHash && visit?.hash === location.hash) replaceHash(duomuMainRoute.home);
   }
   async function syncDeliveryLink(hash) {
     if (deliveryVisit?.hash === hash) return;
@@ -224,8 +241,8 @@ duomuApp.register(function* (shared) {
         (0, shared.toggleTaskPanel)(true);
         (0, shared.toast)(error, "attn");
       }
-      if (history.state?.leaderChat) { deliveryVisit = null; replaceHash(history.state.leaderChatHash || "#/collie"); route(); return; }
-      const prev = prevHistoryHash(); if (prev === "#/collie" || (!error && prev && (0, shared.narrow)())) history.back();
+      if (history.state?.leaderChat) { deliveryVisit = null; replaceHash(history.state.leaderChatHash || duomuMainRoute.home); route(); return; }
+      const prev = prevHistoryHash(); if (prev === duomuMainRoute.home || (!error && prev && (0, shared.narrow)())) history.back();
       else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
@@ -251,7 +268,7 @@ duomuApp.register(function* (shared) {
   ];
   function route() { routeView(); shared.syncAsideEntries?.(); }
   function routeView() {
-    if ((0, shared.$)("#app").hidden) return;
+    if ((0, shared.$)("#app").hidden || dropRepeatedOldLink()) return;
     const prevView = shared.view, prevId = shared.view === "ext" ? shared.extCur : shared.current, prevIdx = navCur;
     const targetIdx = history.state?.duomuIdx;
     const wasExistingIdx = typeof targetIdx === "number";
@@ -278,13 +295,13 @@ duomuApp.register(function* (shared) {
     void shared.sharePicker.sync(h);
     if (sharing) {
       void (0, shared.loadTargetDefault)().then(shared.sharePicker.refresh);
-      h = (0, shared.narrow)() ? "#/" : "#/collie";
+      h = (0, shared.narrow)() ? "#/" : duomuMainRoute.home;
     }
     let next = null, id = null;
     const entry = duomuEntryLink.exec(h), delivery = deliveryLink.test(h), settings = settingsRoute.exec(h);
-    syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
+    syncDeliveryLayer(!delivery && (h === duomuMainRoute.home || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
-    if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
+    if (h !== duomuMainRoute.home && !entry && !delivery) shared.quietChatReveal = "";
     const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks"]), devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     // Replaced destinations start clean; only the wide reader retains Leader scope for its relative links.
@@ -293,7 +310,7 @@ duomuApp.register(function* (shared) {
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
-    else if (h === "#/collie" || entry || delivery) { next = "collie"; id = entry?.[1] || null; }
+    else if (h === duomuMainRoute.home || entry || delivery) { next = "collie"; id = entry?.[1] || null; }
     else if (h === "#/auto") next = "auto";
     else if ((0, shared.inboxLink)(h, { extension: true })) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
@@ -305,7 +322,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
         next = "tasks";
       } else {
-        replaceHash("#/collie");
+        replaceHash(duomuMainRoute.home);
         route();
         if (typeof shared.toggleTaskPanel === "function") shared.toggleTaskPanel(true);
         return;
@@ -315,7 +332,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
         next = "more";
       } else {
-        replaceHash("#/collie");
+        replaceHash(duomuMainRoute.home);
         route();
         return;
       }
@@ -329,14 +346,14 @@ duomuApp.register(function* (shared) {
       if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
         next = "today";
       } else {
-        replaceHash("#/collie");
+        replaceHash(duomuMainRoute.home);
         route();
         return;
       }
     }
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (!h && typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
-      const dest = "#/collie";
+      const dest = duomuMainRoute.home;
       replaceHash(dest);
       h = dest;
       next = "collie";
@@ -349,17 +366,17 @@ duomuApp.register(function* (shared) {
         route();
         return;
       }
-      replaceHash("#/collie");
+      replaceHash(duomuMainRoute.home);
       route();
       return;
     }
     else if (!(0, shared.narrow)()) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Duomu.
-      let dest = "#/collie";
+      let dest = duomuMainRoute.home;
       if (!booted && !h) {
-        let last = settingsAlias(shared.store.get("last", "#/collie"));
+        let last = settingsAlias(duomuMainRoute.canonical(shared.store.get("last", duomuMainRoute.home)));
         if (kbLegacySettings(last)) last = kbSettings;
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || settingsRoute.test(last) || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === duomuMainRoute.home || last === shared.legacyInboxPath || settingsRoute.test(last) || /^#\/(auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -370,7 +387,7 @@ duomuApp.register(function* (shared) {
       else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else if (settingsRoute.test(h)) { next = "settings"; id = settingsRoute.exec(h)[1]; }
-      else next = h.slice(2);
+      else next = h === duomuMainRoute.home ? "collie" : h.slice(2);
     }
     const activityRoute = next === "auto" ? (0, shared.activityLogsParseRoute)(id) : null;
     const requestedAutoTab = next === "auto"
@@ -387,7 +404,7 @@ duomuApp.register(function* (shared) {
       replaceHash("#/auto");
     }
     const requestedDevTab = next === "devices" && id && devTabs.has(id) ? id : "";
-    if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? "#/collie" : h);
+    if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? duomuMainRoute.home : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);
     if (shared.decidedAt && (shared.decidedAt.view !== next || shared.decidedAt.id !== id)) (0, shared.hideDecided)();
     const fromDrawer = next === "devices" && requestedDevTab === "stats" && !!(history.state?.fromDrawer || shared.statsFromDrawer);

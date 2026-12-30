@@ -135,7 +135,7 @@
         thread.solved = input.action === "resolve";
         return { solved: thread.solved };
       case "handoff":
-        return { trigger: "demo-task", href: "#/collie" };
+        return { trigger: "demo-task", href: "#/duomu" };
       default:
         return { error: "无效的文档评论操作" };
     }

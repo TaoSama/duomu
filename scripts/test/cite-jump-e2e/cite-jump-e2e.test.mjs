@@ -263,7 +263,7 @@ test("citation jump: cross-hub tagged machine ids render as links and keep their
     const h = await launch(chromium, { width: 1280, height: 900 });
     const page = h.page;
     try {
-      await page.goto(origin + "/?e2e_hubs=1#/collie", { waitUntil: "load" });
+      await page.goto(origin + "/?e2e_hubs=1#/duomu", { waitUntil: "load" });
       await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
       // The remote hub's EventSource connects and contributes its tagged machines.
       await page.waitForFunction(() => window.__e2eES.instances.length >= 2, { timeout: 5000 });

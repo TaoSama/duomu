@@ -465,7 +465,7 @@ duomuApp.register(function* (shared) {
         history.back();
         return;
       }
-      location.hash = "#/collie";
+      location.hash = duomuMainRoute.home;
     });
   }
 

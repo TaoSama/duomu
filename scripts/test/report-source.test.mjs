@@ -280,7 +280,7 @@ function createRenderHarness({ entries = [], agents = [], hist = [], receipts = 
     window: null, globalThis: null,
     document: { fonts: null, hidden: false, addEventListener() {}, documentElement: { dataset: {} } },
     navigator: {},
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     Notification: { permission: "denied" },
     setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     performance: { now: () => 0 },

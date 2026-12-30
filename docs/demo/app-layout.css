@@ -175,7 +175,7 @@
 .foot-actions { display: inline-flex; align-items: center; gap: 0; flex: none; }
 .side-foot .icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); }
 .side-foot .icon-btn svg { width: 17px; height: 17px; }
-#foot-more[aria-expanded="true"] { background: var(--bg-3); color: var(--fg); }
+#foot-more[aria-expanded="true"], #ha-pop-more[aria-expanded="true"] { background: var(--bg-3); color: var(--fg); }
 .conn { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
 .conn.on { background: var(--ok); }
 .conn.off { background: var(--attn); }

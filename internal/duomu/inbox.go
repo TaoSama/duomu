@@ -25,8 +25,12 @@ const (
 	extFresh        = 10 * time.Minute // older than this, history: it shows, it doesn't trigger
 	extContextMsgs  = 10
 	extContextChars = 4000
-	defaultTrigger  = "/ai"
-	defaultFooter   = "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}"
+	// The account owner's own request carries as much chat as a topic does.
+	extOwnerContextMsgs  = 50
+	extOwnerContextChars = 20000
+	extOwnerContextAge   = 7 * 24 * time.Hour
+	defaultTrigger       = "/ai"
+	defaultFooter        = "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}"
 	// defaultWorkingReaction is Feishu's 「在做了」 reaction.
 	defaultWorkingReaction = "OnIt"
 	handlerCollie          = "collie"
@@ -730,22 +734,25 @@ func (h *extHost) housekeep() {
 			asks = append(asks, *a)
 		}
 		for _, a := range asks {
-			if a.Worker == "" {
-				continue
-			}
-			h.sp.mu.Lock()
-			w := h.sp.st.Workers[a.Worker]
-			idle := w != nil && !w.Ended && (w.Status == "idle" || w.Status == "done") && time.Since(a.AskAt) > convWorkerIdle
-			h.sp.mu.Unlock()
-			if idle {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				err := h.s.stopWorker(ctx, w.Name)
-				cancel()
-				if err != nil {
-					log.Printf("ext: stop idle %s: %v", w.Name, err)
-				}
+			for _, name := range []string{a.Worker, a.OwnerWorker} {
+				h.stopIdleConvWorker(name, a.AskAt)
 			}
 		}
+	}
+}
+
+func (h *extHost) stopIdleConvWorker(name string, askedAt time.Time) {
+	h.sp.mu.Lock()
+	w := h.sp.st.Workers[name]
+	idle := w != nil && !w.Ended && (w.Status == "idle" || w.Status == "done") && time.Since(askedAt) > convWorkerIdle
+	h.sp.mu.Unlock()
+	if !idle {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := h.s.stopWorker(ctx, name); err != nil {
+		log.Printf("ext: stop idle %s: %v", name, err)
 	}
 }
 

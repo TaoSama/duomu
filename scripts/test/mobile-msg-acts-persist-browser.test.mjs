@@ -49,7 +49,7 @@ test("mobile expanded .msg-acts persists across background SSE in main, topic re
   page.on("pageerror", (err) => errors.push(err.message));
   await page.addInitScript(hookEventSource);
   try {
-    await page.goto("http://collie-test.local/#/collie", { waitUntil: "networkidle" });
+    await page.goto("http://collie-test.local/#/duomu", { waitUntil: "networkidle" });
     await page.waitForSelector("#super-thread .msg[data-id='e110']", { timeout: 20000 });
     await page.evaluate(() => {
       document.querySelector("#super-thread .msg[data-id='e110']")?.scrollIntoView({ block: "end", behavior: "instant" });

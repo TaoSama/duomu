@@ -149,7 +149,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     window: null, globalThis: null,
     document: { fonts: null, hidden: false, addEventListener() {} },
     navigator: {},
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     Notification: { permission: "denied" },
     setInterval: () => 0,
     clearInterval() {},

@@ -185,7 +185,7 @@ for (const vp of viewports) {
   for (const lang of ["zh", "en"]) {
     test(`conv retry menu, ended hard-quota entry, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
-      await page.goto(origin + "/#/collie", { waitUntil: "networkidle" });
+      await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
 
       // 1. Top crew-strip: both active error chip AND ended hard-quota error chip appear with retry buttons (P1-5).
       const errorChip = page.locator('#crew a.chip.tier-error[href="#/p/w-lark%3Ap1"]');

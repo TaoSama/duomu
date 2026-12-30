@@ -208,7 +208,7 @@ const calibrate = (page) => page.evaluate(() => {
   return performance.now() - start + (x === 1 ? 1 : 0);
 });
 
-const HASH = { today: "#/wb", tasks: "#/tasks", chat: "#/collie", inbox: "#/auto/inbox", more: "#/more" };
+const HASH = { today: "#/wb", tasks: "#/tasks", chat: "#/duomu", inbox: "#/auto/inbox", more: "#/more" };
 const startOf = (tab) => (tab !== opt.from ? opt.from : tab === "more" ? "chat" : "more");
 
 const measure = {
@@ -237,7 +237,7 @@ const measure = {
 };
 
 async function session(browser, hub, scenario, count, add) {
-  const view = await openPage(browser, hub, "#/collie");
+  const view = await openPage(browser, hub, "#/duomu");
   try {
     await usable(view, "chat");
     for (const tab of TABS) await tapTab(view, tab); // first visits are measured on their own
@@ -319,7 +319,7 @@ try {
   if (opt.trace && opt.browser === "chromium" && opt.out) {
     mkdirSync(opt.out, { recursive: true });
     for (const hub of hubs) {
-      const view = await openPage(browser, hub, "#/collie");
+      const view = await openPage(browser, hub, "#/duomu");
       await usable(view, "chat");
       await browser.startTracing(view.page, { path: path.join(opt.out, `trace-${hub.label}.json`), categories: ["devtools.timeline", "disabled-by-default-v8.cpu_profiler", "disabled-by-default-devtools.timeline", "blink.user_timing", "v8.execute"] });
       for (const tab of [...TABS, ...TABS]) { await view.page.evaluate((t) => performance.mark("tap " + t), tab); await tapTab(view, tab); }

@@ -54,7 +54,7 @@ async function openPage(label, viewport, mobile) {
       event.preventDefault();
     }, true);
   });
-  await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
   await page.locator("#super-input").waitFor({ state: "visible" });
   await page.locator("#login").waitFor({ state: "hidden" });
   await page.evaluate(() => document.fonts.ready);

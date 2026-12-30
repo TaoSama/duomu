@@ -34,7 +34,7 @@ test("conversation rails work on desktop, mobile, dark mode, and both session vi
   });
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   const shot = async (page, name) => { if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, name), fullPage: true }); };
-  async function openPage({ mobile = false, theme = "light", hash = "#/collie" } = {}) {
+  async function openPage({ mobile = false, theme = "light", hash = "#/duomu" } = {}) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, deviceScaleFactor: 2, isMobile: mobile, hasTouch: mobile });
     const errors = [];
     context.addInitScript((value) => {

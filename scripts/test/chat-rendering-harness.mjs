@@ -19,7 +19,7 @@ export async function launchChatPages() {
 }
 export async function closeChatPages() { await browser?.close(); }
 
-export async function openChat(t, viewport, hash = "#/collie") {
+export async function openChat(t, viewport, hash = "#/duomu") {
   const mobile = viewport.width <= 760;
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN" });
   t.after(() => context.close());

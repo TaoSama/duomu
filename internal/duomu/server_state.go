@@ -426,7 +426,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	omitEntries := r.URL.Query().Get("entries") == "0"
 	patches := r.URL.Query().Get("patch") == "1"
 	var superPatcher, statePatcher ssePatcher
-	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs, lastBookmarks, lastTimers []byte
+	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs, lastBookmarks, lastTimers, lastInbox []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
 	tick := time.NewTicker(1 * time.Second)
@@ -496,6 +496,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := sse.sendChangedJSON("timers-version", s.timersDigest(), &lastTimers); err != nil {
+			return err
+		}
+		if _, err := sse.sendChangedJSON("inbox-version", s.inboxVersion(), &lastInbox); err != nil {
 			return err
 		}
 		return nil

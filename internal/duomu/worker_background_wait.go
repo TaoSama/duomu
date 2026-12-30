@@ -63,6 +63,9 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 			// thread like other dedicated-agent failures.
 			log.Print(msg)
 			sp.addEntryLocked("event", mainThread, msg, w.Name, "error")
+			if sp.ownerFeishuRequestLocked(w) != nil {
+				sp.ingestLocked("worker", mainThread, w.Name, msg, "", "", w.Name)
+			}
 		} else {
 			sp.ingestLocked("worker", w.Thread, w.Name, msg, "", "", w.Name)
 		}

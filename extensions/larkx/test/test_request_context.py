@@ -77,6 +77,38 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn("92", [row["id"] for row in msg["context"]], "the full parent is kept once as quote")
         self.assertIn("尾部标记", msg["quote"])
 
+    def test_only_a_chosen_quote_sets_reply_quote_after_restart(self):
+        self.adapter.native_inbox.comments = lambda chat, tid, root: [
+            {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲", "text": "根帖", "at": "2026-12-10T15:00:00+08:00"},
+            {"id": "92", "root_id": "77", "sender": "u_b", "sender_name": "乙", "text": "聚餐你去吗", "at": "2026-12-10T15:04:00+08:00"},
+        ]
+        comment = self.adapter.normalize(self.msg("好的", mid="93", parent="77"))
+        self.assertEqual(comment["quote"], "根帖")
+        self.assertNotIn("reply_quote", comment)
+        self.assertEqual(self.adapter.normalize(self.msg("好的", mid="94", parent="92"))["reply_quote"]["message_id"], "92")
+        self.adapter._remember("95", "77", "只剩文字缓存")
+        self.assertEqual(self.adapter.normalize(self.msg("好的", mid="96", parent="95"))["reply_quote"]["message_id"], "95")
+
+    def test_quoted_id_does_not_depend_on_reading_the_quote(self):
+        def fail(*_):
+            raise TimeoutError("timeout")
+        self.adapter.native_inbox.comments = self.adapter.native_inbox.quote_message = fail
+        for mid, parent, want in (("93", "77", None), ("94", "92", "92")):
+            for enrich in (True, False):
+                out = self.adapter.normalize(self.msg("好的", mid=mid, parent=parent), enrich_context=enrich)
+                self.assertEqual(out.get("quoted_id"), want, (mid, enrich))
+        self.adapter.recalled_msgs[("31", "92")] = True
+        out = self.adapter.normalize(self.msg("好的", mid="97", parent="92"))
+        self.assertEqual(out.get("quoted_id"), "92")
+        self.assertNotIn("reply_quote", out)
+
+    def test_topic_group_comment_without_a_thread_type_quotes_nothing(self):
+        self.adapter.chat_info = lambda chat: {"name": "话题群", "isRemind": True, "chatMode": lark.CHAT_TOPICS}
+        for mid, parent, want in (("93", "77", None), ("94", "92", "92")):
+            msg = {**self.msg("好的", mid=mid, parent=parent), "position": 5}
+            del msg["thread_message_type"]
+            self.assertEqual(self.adapter.normalize(msg, enrich_context=False).get("quoted_id"), want, mid)
+
     def test_request_quote_is_recovered_without_memory_cache(self):
         self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
@@ -537,6 +569,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in msg["context"]], ["50", "51"])
 
     def test_chat_context_respects_count_and_rune_budgets(self):
+        self.adapter.me = "someone_else"
         self.adapter.chatters = lambda chat: {}
         # 15 messages, each 600 Chinese runes -> bounded by both count (<=10) and chars (<=4000).
         rows = [
@@ -555,6 +588,12 @@ class RequestContextTests(unittest.TestCase):
         # Newest message is kept last (chronological order).
         self.assertEqual(ctx[-1]["id"], "24")
         self.assertTrue(all(int(ctx[i]["id"]) < int(ctx[i + 1]["id"]) for i in range(len(ctx) - 1)))
+
+        # The account owner's own request carries more of the chat.
+        self.adapter.me = str(raw["from_id"])
+        ctx = self.adapter.normalize({**raw, "msg_id": "95"})["context"]
+        self.assertEqual(len(ctx), 15)
+        self.adapter.me = "someone_else"
 
         # Single oversized message must strictly stay within the per-row rune limit.
         self.adapter.history.recent = lambda chat: [
@@ -1281,6 +1320,8 @@ class RequestContextTests(unittest.TestCase):
 
         now = int(time.time())
         M = U.L.entities.Message
+
+        self.adapter.me = "someone_else"  # the owner's requests carry more
 
         # 1) 12 short rows exceed CHAT_CONTEXT_MSGS=10: clipped to 10 with context_has_more=True.
         twelve_rows = [

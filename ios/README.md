@@ -57,7 +57,7 @@ xcodebuild -project Duomu.xcodeproj \
 
 | Trigger | Result |
 | --- | --- |
-| Branch push or PR changing `ios/**` or the iOS workflow | Full `verify`: tests, simulator/device builds, and screenshots |
+| Push to `main`, `ship/**` or `ci/**`, or PR, changing `ios/**` or the iOS workflow | Full `verify`: tests, simulator/device builds, and screenshots |
 | `ios-vX.Y.Z` tag | Signed TestFlight release on `xcode-27`; no simulator wait |
 | Manual run with `upload_testflight=false` | Full `verify` |
 | Manual run with `upload_testflight=true` and `version=X.Y.Z` | Signed TestFlight release; optional `build_number` override |

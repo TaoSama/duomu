@@ -16,6 +16,18 @@ final class RoutesAndDemoTests: XCTestCase {
         XCTAssertEqual(webURL.absoluteString, "https://hub.example.org/#/d/e123")
     }
 
+    func testMainChatIsAcceptedUnderBothNames() {
+        for main in ["#/collie", "#/duomu"] {
+            for rest in ["", "?entry=e12", "?delivery=tasks%2Fa%20b.md"] {
+                XCTAssertTrue(DuomuRoutes.isValid(main + rest), main + rest)
+                XCTAssertEqual(DuomuRoutes.normalized(main + rest), DuomuRoutes.home + rest)
+            }
+            for rest in ["x", "/x", "?entry=x", "?entry=e1&delivery=a", "?delivery=tasks%2F..%2Fa.md"] {
+                XCTAssertFalse(DuomuRoutes.isValid(main + rest), main + rest)
+            }
+        }
+    }
+
     func testWorkbenchAndStandaloneInboxDeepLinksReachTheirPages() throws {
         let origin = "https://hub.example.org"
         let routes = [

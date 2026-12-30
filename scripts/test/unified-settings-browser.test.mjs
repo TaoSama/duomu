@@ -13,7 +13,7 @@ const demo = "http://collie-test.local/";
 const screen = (width, mobile = false) => ({ width, height: mobile ? 844 : 900, mobile });
 const cases = [screen(1440), screen(1080), screen(960), screen(390, true)];
 
-async function open(t, { width, height, mobile }, path = "#/collie", init) {
+async function open(t, { width, height, mobile }, path = "#/duomu", init) {
   const { chromium } = require(playwright);
   const browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM });
   t.after(() => browser.close());

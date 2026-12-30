@@ -14,7 +14,7 @@ function loadReturn(shared) {
     set state(value) { this._state = value; },
     replaceState(state) { this._state = state; },
   };
-  const location = { hash: "#/collie" };
+  const location = { hash: "#/duomu" };
   const context = {
     duomuApp: { register: (fn) => { factory = fn; } },
     history, location, console,
@@ -83,7 +83,7 @@ test("quickview source captures sidebar, rail and task state without draft snaps
   env.history.replaceState({ duomuIdx: 2 }, "");
   const snapshot = shared.captureQuickviewSource();
   assert.equal(snapshot.sourceIdx, 2);
-  assert.equal(snapshot.sourceHash, "#/collie");
+  assert.equal(snapshot.sourceHash, "#/duomu");
   assert.equal(snapshot.side.query, "");
   assert.deepEqual(snapshot.mainRail, { selectedKey: "q1", searchOpen: true, searchQuery: "发布" });
   assert.deepEqual(snapshot.globalSearch, { open: false, query: "验收", panelOpen: false });
@@ -98,12 +98,12 @@ test("Forward recapture refreshes source details while keeping the original sour
   const env = loadReturn(shared);
   shared.navCur = 3;
   shared.sideQuery = "shop-api";
-  const previous = { sourceIdx: 2, sourceHash: "#/collie", view: "collie" };
+  const previous = { sourceIdx: 2, sourceHash: "#/duomu", view: "collie" };
   env.history.state = { duomuIdx: 3, quickView: { at: 1 }, quickSource: previous };
 
   const snapshot = shared.recaptureQuickviewSource();
   assert.equal(snapshot.sourceIdx, 2);
-  assert.equal(snapshot.sourceHash, "#/collie");
+  assert.equal(snapshot.sourceHash, "#/duomu");
   assert.equal(snapshot.side.query, "shop-api");
   assert.equal(calls.find(([name]) => name === "scroll")[3], 2, "scroll snapshot is stored under the source history index");
   assert.equal(env.history.state.quickSource.sourceIdx, 2);
@@ -119,7 +119,7 @@ test("return restores once per history step and target replacement drops drawer 
     scrollTop: 120, rowKey: "w1:p1", rowOffset: 42, viewsLeft: 12, onlyLeft: 0,
   };
   const source = {
-    token: "qv-token", sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main",
+    token: "qv-token", sourceIdx: 2, sourceHash: "#/duomu", view: "collie", id: "chat:main",
     side, mainRail: { searchOpen: true, searchQuery: "订单" },
     globalSearch: { open: true, query: "验收", panelOpen: true },
     viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
@@ -163,7 +163,7 @@ test("return restores once per history step and target replacement drops drawer 
   shared.replaceQuickviewTarget("#/auto/hooks");
   const [, hash, extra, drop] = calls.at(-1);
   assert.equal(hash, "#/auto/hooks");
-  assert.equal(extra.duomuPrev, "#/collie");
+  assert.equal(extra.duomuPrev, "#/duomu");
   assert.equal("quickReturn" in extra, false);
   assert.ok(drop.includes("quickView") && drop.includes("quickSource") && drop.includes("taskPanel") && drop.includes("overlays"));
 });
@@ -172,13 +172,13 @@ test("Forward-reopened quickview can arm a return source after the original was 
   const { shared, calls } = fixture();
   const env = loadReturn(shared);
   const source = {
-    token: "qv-forward", sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main",
+    token: "qv-forward", sourceIdx: 2, sourceHash: "#/duomu", view: "collie", id: "chat:main",
     side: {}, globalSearch: { open: false, query: "", panelOpen: false },
     viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
   };
   shared.navCur = 3;
   env.history.state = { duomuIdx: 3, quickView: { at: 1 }, quickSource: source };
-  shared.replaceQuickviewTarget("#/collie");
+  shared.replaceQuickviewTarget("#/duomu");
 
   // The first Back from the drawer consumed the copy on history idx 0. Forward
   // reopening and choosing search must still carry the drawer's source home.
@@ -200,7 +200,7 @@ test("return waits until the source view can accept it without consuming the sna
   shared.current = null;
   env.history.state = {
     duomuIdx: 2,
-    quickSource: { sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main", side: {} },
+    quickSource: { sourceIdx: 2, sourceHash: "#/duomu", view: "collie", id: "chat:main", side: {} },
   };
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "render").length, 0);

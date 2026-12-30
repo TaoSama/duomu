@@ -167,6 +167,7 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 			memberIDs[i] = m.ID
 		}
 	}
+	writeApprovedConfirms(&b, list, bin)
 	for i, t := range list {
 		fmt.Fprintf(&b, "\n#%s · ", t.ID)
 		if lark.mode != "" {
@@ -374,6 +375,9 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 		if other, otherOK := sp.larkDeliveryLockedWithSnapshot(t, nil); !otherOK || other.mode != lark.mode || other.actor != lark.actor {
 			return larkDelivery{}, false, 0, false
 		}
+	}
+	if w := sp.st.Workers[target]; w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
+		return larkDelivery{}, false, 0, false // servesOwner
 	}
 	if policy.Source == larkSource && target != routerName {
 		w := sp.st.Workers[target]

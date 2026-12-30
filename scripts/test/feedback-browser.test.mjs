@@ -12,7 +12,7 @@ const preserveShots = !!process.env.COLLIE_FEEDBACK_SCREENSHOTS;
 let shots = "";
 const require = createRequire(import.meta.url);
 
-async function openDemo(browser, { mobile = false, hash = "#/collie" } = {}) {
+async function openDemo(browser, { mobile = false, hash = "#/duomu" } = {}) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
     isMobile: mobile, hasTouch: mobile, deviceScaleFactor: mobile ? 2 : 1,
@@ -119,7 +119,7 @@ async function desktopFlow(browser) {
     await page.waitForSelector("#feedback-dialog[open]");
     assert.match(await page.locator("#feedback-anchor-id").innerText(), /#e\d+/);
     await page.locator("#feedback-context-toggle").click();
-    assert.match(await page.locator("#feedback-page").innerText(), /#\/collie/);
+    assert.match(await page.locator("#feedback-page").innerText(), /#\/duomu/);
     await page.locator("#feedback-submit").click();
     assert.equal(await page.locator("#feedback-dialog").isVisible(), true, "native required validation must keep the sheet open");
     assert.equal(await page.evaluate(() => window.__feedbackRequests.filter((r) => r.path === "/api/super/feedback").length), 0);
@@ -167,7 +167,7 @@ async function desktopFlow(browser) {
     assert.ok(payload.client_id);
     assert.equal(payload.screenshot_machine, "macbook");
     assert.match(payload.screenshot, /^\/Users\/alex\/\.duomu\/uploads\//);
-    assert.equal(payload.diagnostics.route, "#/collie");
+    assert.equal(payload.diagnostics.route, "#/duomu");
     assert.ok(!JSON.stringify(payload).includes("automatic-secret"));
     assert.ok(!JSON.stringify(payload).includes("?token="));
 
@@ -227,7 +227,7 @@ async function mobileFlow(browser) {
     await checkScreenshotPreview(page);
     await page.locator("#feedback-submit").click();
     await page.waitForSelector("#feedback-dialog", { state: "hidden" });
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", "global feedback entry must reveal the dispatched conversation");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", "global feedback entry must reveal the dispatched conversation");
     const feedback = (await page.evaluate(() => window.__feedbackRequests)).find((r) => r.path === "/api/super/feedback");
     const payload = JSON.parse(feedback.body);
     assert.equal(payload.entry, "");

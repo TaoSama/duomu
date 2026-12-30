@@ -764,7 +764,7 @@ duomuApp.register(function* (shared) {
       if (cancelStartup) {
         await (0, shared.api)("/api/super/router/cancel-startup", { method: "POST", body: { pane_id: pane } });
         cancelled = true;
-        location.hash = "#/collie";
+        location.hash = duomuMainRoute.home;
       } else if (choice != null) await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => refreshChatAsk(pane));
       else await (0, shared.sendKeys)([key]);
     } catch (err) {
