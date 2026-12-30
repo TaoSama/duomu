@@ -229,6 +229,9 @@ duomuApp.register(function* (shared) {
     visible = !!ul; // drawn into an open inbox
     moveBack = false;
     if (!ul) return;
+    // Rows never drawn stand at the guessed height: give those on the screen their
+    // own before this frame is shown. Done right here it costs a second layout.
+    if (drawn) requestAnimationFrame(hold);
     guess();
     resize?.observe(ul);
   }

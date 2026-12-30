@@ -170,20 +170,27 @@ test("signing out leaves nothing of the list behind", async (t) => {
   assert.doesNotMatch(await page.locator("#auto-body").innerHTML(), /示例会话/);
 });
 
-test("the inbox is read before the first tap: its first frame has the rows, the rest follow in place, and coming back adds none", async (t) => {
+test("the inbox is read before the first tap: its rows stand in place from the first frame, the rest follow, and coming back adds none", async (t) => {
   const page = await (await openMobile5TabDemo(browser, t)).page;
   await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked")); // the last tab made ready
   assert.equal(await page.locator("#inbox-rows .inbox-item").count(), 0);
   const tops = await page.evaluate(() => new Promise((done) => {
-    const top = () => [...document.querySelectorAll("#inbox-rows .inbox-row")].slice(0, 6).map((row) => row.dataset.conv + "@" + Math.round(row.getBoundingClientRect().top));
-    addEventListener("hashchange", () => requestAnimationFrame(() => {
-      const first = top();
-      setTimeout(() => done([first, top()]), 1500);
-    }), { once: true });
+    const top = () => [...document.querySelectorAll("#inbox-rows .inbox-item")].slice(0, 6).map((li) => li.querySelector("[data-conv]").dataset.conv + "@" + Math.round(li.getBoundingClientRect().top));
+    // Every frame from the one that first shows the rows: a jump may last only one.
+    new MutationObserver((_, observer) => {
+      if (!top().length) return;
+      observer.disconnect();
+      const seen = [], end = performance.now() + 1500;
+      requestAnimationFrame(function next() {
+        seen.push(top());
+        if (performance.now() < end) requestAnimationFrame(next);
+        else done(seen);
+      });
+    }).observe(document.querySelector("#auto-body"), { childList: true, subtree: true });
     document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click();
   }));
   assert.equal(tops[0].length, 6);
-  assert.deepEqual(tops[1], tops[0]);
+  for (const [frame, at] of tops.entries()) assert.deepEqual(at, tops.at(-1), `frame ${frame}`);
   await tab(page, "chat");
   const added = await page.evaluate(async () => {
     let count = 0;

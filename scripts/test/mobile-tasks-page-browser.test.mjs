@@ -31,6 +31,7 @@ async function openLargeTasks(t) {
       if (T.signedOut && url.pathname.startsWith("/api/")) return new Response('{"error":"unauthorized"}', { status: 401, headers: { "Content-Type": "application/json" } });
       if (url.pathname === "/api/super/memory" && url.searchParams.get("area") === "tasks") {
         T.reads++;
+        if (T.failing) return new Response('{"error":"sample failure"}', { status: 500, headers: { "Content-Type": "application/json" } });
         return new Response(JSON.stringify({
           files: T.rows.map((r) => r.file), followup: Object.fromEntries(T.rows.map((r) => [r.file.name, r.followup])), followup_deliveries: {}, timezone: "UTC",
         }), { headers: { "Content-Type": "application/json" } });
@@ -215,6 +216,22 @@ test("a parked page with no changes does not work: no reads and no redraws", asy
   const added = await addedDuring(page, () => page.waitForTimeout(11000));
   assert.deepEqual(added, { rows: 0, groups: 0 });
   assert.equal(await page.evaluate(() => window.__tasks.reads), reads);
+});
+
+test("a page left after a failed read is read again as soon as it comes back", async (t) => {
+  const page = await openLargeTasks(t);
+  await openActive(page);
+  const reads = () => page.evaluate(() => window.__tasks.reads);
+  const before = await reads();
+  await page.evaluate(() => { window.__tasks.failing = true; window.__tasks.changed(); });
+  await page.waitForFunction((n) => window.__tasks.reads > n, before);
+  await page.waitForTimeout(300);
+  await tap(page, "more");
+  const failed = await reads();
+  await page.evaluate(() => { window.__tasks.failing = false; });
+  await tap(page, "tasks");
+  await page.waitForTimeout(500); // well before the ten seconds between two reads
+  assert.equal(await reads(), failed + 1);
 });
 
 test("signing out empties the page, and the next session starts from the default view", async (t) => {

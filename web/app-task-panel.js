@@ -820,6 +820,7 @@ duomuApp.register(function* (shared) {
     show({ stale }) {
       taskPanel.hidden = false;
       shared.taskDock.syncPanel();
+      if (taskErr) taskAt = 0; // read again at once, as when the panel opens
       // Never show rows known to be out of date, not even for one frame.
       if (stale || tasksPage.stale) renderTaskPanel();
       tasksPage.stale = false;

@@ -21,7 +21,7 @@ duomuApp.register(function* (shared) {
     async read() {
       // The names and icons drawn into the rows. The inbox has the last word on them.
       if (!shared.autoData.ext) await (0, shared.fetchAuto)("ext").catch((err) => console.debug("loading extension icons:", err.message));
-      await (0, shared.fetchAuto)("inbox");
+      if (!shared.autoData.inbox) await (0, shared.fetchAuto)("inbox");
     },
     hide() {
       drawnLanguage = language();
