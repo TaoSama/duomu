@@ -1,4 +1,5 @@
 """Build and submit Feishu chat posts, including optional images and files."""
+import hashlib
 import logging
 
 import richtext
@@ -12,10 +13,15 @@ MSG_FILE = 3  # entities.Message.Type.FILE
 log = logging.getLogger("larkx")
 
 
+def request_cid(ref):
+    """The Feishu client id of the message a ref sends: the same from every computer."""
+    return hashlib.sha256(("larkx:" + ref).encode()).hexdigest()[:10]
+
+
 class FeishuSending:
     rainbow_footer = False
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None, ref=""):
         """Sends the files as file messages and the text/images as one post.
 
         Uploads finish before any message goes out. If a later send fails, the
@@ -60,7 +66,8 @@ class FeishuSending:
                 if reply_mode == "publish" and not topic_root:
                     topic_root = mid
             if rich is not None:
-                sent_ids.append(self._post_rich(client, U, chat, rich, reply_to, reply_mode, topic_root))
+                sent_ids.append(self._post_rich(client, U, chat, rich, reply_to, reply_mode, topic_root,
+                                                 cid=request_cid(ref) if ref else ""))
         except (NotSent, Unsure):
             # Both outcomes need the confirmed messages recalled; the original
             # exception type still decides the delivery state upstream.
@@ -68,11 +75,11 @@ class FeishuSending:
             raise
         return sent_ids[-1]
 
-    def _new_post(self, client, U, chat, kind, reply_to, reply_mode, topic_root):
+    def _new_post(self, client, U, chat, kind, reply_to, reply_mode, topic_root, cid=""):
         req = U.L.messages.PutMessageRequest()
         req.type = kind
         req.chatId = str(chat)
-        req.cid = U.ids.generate_request_cid()
+        req.cid = cid or U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
         self._apply_reply(req, client, chat, reply_to, reply_mode, topic_root)
@@ -93,8 +100,8 @@ class FeishuSending:
         return richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
                               rainbow_footer=self.rainbow_footer)
 
-    def _post_rich(self, client, U, chat, rich, reply_to, reply_mode, topic_root):
-        req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)
+    def _post_rich(self, client, U, chat, rich, reply_to, reply_mode, topic_root, cid=""):
+        req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root, cid)
         req.content.richText.CopyFrom(rich)
         at_property = U.L.entities.RichTextElement.AtProperty
         req.atUserIdList.extend(dict.fromkeys(

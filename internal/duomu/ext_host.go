@@ -675,6 +675,10 @@ func (r *extRun) session(ctx context.Context) error {
 		cfg = map[string]any{}
 		maps.Copy(cfg, r.set.Config)
 	}
+	maps.DeleteFunc(cfg, func(k string, _ any) bool { // the hub's own, never sent
+		p, _ := r.man.Configuration.propertyOK(k)
+		return p.CollieOnly
+	})
 	if r.man.ID == larkxID {
 		delete(cfg, larkPersonalToneKey)
 		delete(cfg, larkInstructionsKey)

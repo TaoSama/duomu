@@ -32,7 +32,11 @@ duomuApp.register(function* (shared) {
     get inboxSearchMatches() { return inboxSearchMatches; }, set inboxSearchMatches(value) { inboxSearchMatches = value; },
     get inboxMode() { return inboxMode; }, set inboxMode(value) { inboxMode = value; },
     get inboxDraft() { return inboxDraft; },
+    get inboxWireText() { return inboxWireText; },
     set inboxDraft(value) {
+      if (value?.reminderId && !value.loading && value.reminderId === inboxDraft?.reminderId && value.text !== inboxDraft.text) {
+        if (typeof shared.editReminderDraft === "function") (0, shared.editReminderDraft)(value.reminderId, inboxWireText(value.conv, "aiDraft", value.text));
+      }
       inboxDraft = value;
       inboxEditorRevisions.aiDraft = ++inboxEditorRevision;
     },
@@ -131,6 +135,12 @@ duomuApp.register(function* (shared) {
   let inboxOlder = null;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
+  // What sending the editor's text would put on the wire: picked @mentions as tags.
+  function inboxWireText(id, editor, text) {
+    const conv = shared.inboxDetail?.conv;
+    return conv?.id === id && conv.ext === "larkx" && conv.kind === "group" && globalThis.duomuInboxMention?.serialize
+      ? globalThis.duomuInboxMention.serialize(id, editor, text) : text.trim();
+  }
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true, inboxAiFooterManual = false;
   let inboxEditorRevision = 0, inboxEditorRevisions = { reply: 0, aiDraft: 0 };
   let inboxModePicked = false;
@@ -304,6 +314,8 @@ duomuApp.register(function* (shared) {
     },
     leaveLink: shared.leaveInboxLink,
     useDraft: shared.markInboxReminderUsed,
+    editDraft: (id, text) => (0, shared.editReminderDraft)(id, text),
+    draftClaim: (id, text) => (0, shared.reminderClaim)(id, text),
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;

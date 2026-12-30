@@ -162,6 +162,9 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		Excerpts   []string      `json:"excerpts"`
 		SourceLink bool          `json:"source_link"`
 		Settings   docAISettings `json:"settings"`
+
+		draftClaim
+		DraftText string `json:"draft_text"` // the draft, without the footer Text may end in
 		extproto.LarkDocRequest
 	}
 	if !decode(w, r, &body) {
@@ -236,19 +239,16 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
 			return
 		}
-		if body.AIFooter {
-			if footer := s.ext.inboxAIFooter(c, s.sup.routerRunInfo()); footer != "" {
-				full, err := docReplyText(req.Text, footer)
-				if err != nil {
-					docError(w, http.StatusBadRequest, err.Error(), "")
-					return
-				}
-				if larkCredentialType(full) != "" {
-					docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
-					return
-				}
-				req.Text = full
-			}
+		footer := ""
+		switch {
+		case body.DraftDirect:
+			footer = s.directDraftFooter(body.ReminderEntryID, c.Ext)
+		case body.AIFooter:
+			footer = s.ext.inboxAIFooter(c, s.sup.routerRunInfo())
+		}
+		if req.Text = docDraftText(req.Text, footer); larkCredentialType(req.Text) != "" {
+			docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
+			return
 		}
 	case "reply":
 		if req.Comment == "" || req.Text == "" || !validDocReplyRef(req.Ref) ||
@@ -274,7 +274,35 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		docError(w, http.StatusBadRequest, "无效的文档评论操作", "")
 		return
 	}
-	res, err := s.callLarkDoc(r.Context(), c, req)
+	ctx, draftRef, draftFooter := r.Context(), "", ""
+	if req.Action == "reply" && strings.TrimSpace(body.ReminderEntryID) != "" {
+		text := orStr(strings.TrimSpace(body.DraftText), req.Text)
+		if body.DraftDirect { // the draft as the hub holds it, and the footer it carries now
+			req.Text = docDraftText(text, s.directDraftFooter(body.ReminderEntryID, c.Ext))
+			if larkCredentialType(req.Text) != "" {
+				docError(w, http.StatusForbidden, errLarkCredential.Error(), "")
+				return
+			}
+		} else if req.Text != text && req.Text != docDraftText(text, s.ext.inboxAIFooter(c, s.sup.routerRunInfo())) {
+			writeDraftError(w, errDraftChanged)
+			return
+		}
+		ref, err := s.claimDraft(ctx, body.draftClaim, text, draftDest{Conv: c.ID, Reply: req.Comment})
+		if err != nil {
+			writeDraftError(w, err)
+			return
+		}
+		if draftRef = ref; ref != "" {
+			ctx, req.Ref = context.WithoutCancel(ctx), ref
+			draftFooter = strings.TrimSpace(strings.TrimPrefix(req.Text, text))
+		}
+	}
+	res, err := s.callLarkDoc(ctx, c, req)
+	if draftRef != "" {
+		confirmed := err == nil && docReplyReadBack(res, req)
+		err = draftCallError(body.ReminderEntryID, err, confirmed, docReplyRefused)
+		s.settleDraftCall(body.ReminderEntryID, draftRef, draftFooter, err)
+	}
 	if err != nil {
 		s.clearLarkDocSearchOnRevocation(c, larkDocErrorCode(err))
 		s.writeLarkDocFailure(w, req.Action, err)
@@ -347,13 +375,22 @@ func (s *Server) larkDocReplyProof(c InboxConv, req extproto.LarkDocRequest) str
 	return s.inboxActionSig(c.ID, req.Comment, req.Ref, req.Text)
 }
 
+// larkDocWriteUncertain: a document write that ended this way may have happened.
+func larkDocWriteUncertain(code string) bool {
+	switch code {
+	case extproto.ErrTimeout, extproto.ErrClosed, extproto.ErrUncertain, "unavailable":
+		return true
+	}
+	return false
+}
+
 func (s *Server) writeLarkDocFailure(w http.ResponseWriter, action string, err error) {
 	var e *extproto.Error
 	code, msg := "unavailable", "暂时无法连接飞书文档"
 	if errors.As(err, &e) {
 		code, msg = e.Code, e.Message
 	}
-	if code == "timeout" || code == "closed" || code == "unavailable" {
+	if code != extproto.ErrUncertain && larkDocWriteUncertain(code) {
 		switch action {
 		case "reply", "read", "resolve", "reopen":
 			code, msg = "uncertain", "暂未确认操作结果，请到飞书查看"

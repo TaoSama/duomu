@@ -224,7 +224,7 @@
     const widths = spans(ordered.length);
     const tilesHTML = ordered.map((m, idx) => {
       const vis = semanticVisual(m, idx);
-      const card = cardOf(m), web = webOf(m);
+      const card = cardOf(m), web = webOf(m), named = m.open_web_first && web ? web : m;
       const isHero = idx === 0, isPeeked = peekId === m.id;
       const { firstAction } = rowsOf(m, options.moduleViews?.[m.id]);
       const acts = [
@@ -235,7 +235,7 @@
       ].join("");
       return `<article class="wb-tile${isHero ? " is-hero" : ""}${idx === ordered.length - 1 && idx % 2 === 1 ? " is-alone" : ""}${isPeeked ? " is-peeked" : ""}${card?.metrics?.length ? "" : " is-bare"}" style="${washStyle(vis.wash)};--span:${widths[idx]}" data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
         <div class="wb-tile-head">
-          <a class="wb-tile-name" href="${href(m)}"${linkAttr(m)}><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(modTitle(m))}</span></a>
+          <a class="wb-tile-name" href="${href(named)}"${linkAttr(named)}><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(modTitle(m))}</span></a>
           ${stateOf(m)}${m.snap_err || web?.snap_err ? `<span class="wb-tile-snap">${esc(tx("wb.snapFailed", "存档没成功"))}</span>` : ""}${acts ? `<div class="wb-tile-acts">${acts}</div>` : ""}
         </div>
         ${R.figuresHTML(card?.metrics, esc)}

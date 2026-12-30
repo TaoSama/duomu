@@ -99,6 +99,8 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/inbox/draft", s.inboxDraftStart)
 	api("GET /api/inbox/draft", s.inboxDraftGet)
 	api("GET /api/inbox/reminder", s.inboxReminderDraft)
+	api("POST /api/inbox/reminder", s.inboxReminderEdit)
+	api("GET /api/inbox/reminders", s.inboxReminderDrafts)
 	api("GET /api/inbox/avatar", s.inboxAvatar)
 	s.smallModelRoutes(api)
 }
@@ -267,6 +269,14 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if value, ok := body.Config[wbHomeAssistantWebURL]; ok && id == wbHomeAssistantExtension {
+		webURL, err := normalizeWBWebURL(value)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": codeBadWebURL})
+			return
+		}
+		body.Config[wbHomeAssistantWebURL] = webURL
 	}
 	lock := s.ext.updateLock(id)
 	if !lock.TryLock() {

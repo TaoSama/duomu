@@ -266,3 +266,24 @@ for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["e
     if (spacing !== "0.6px") assert.equal(new Set(bar.buttons.map((button) => button.top)).size, 1, `more than one row: ${seen}`);
   });
 }
+
+test("snooze sheet fills the phone width edge-to-edge while staying compact on wider screens", async (t) => {
+  for (const [width, height, mobile] of [[360, 780, true], [390, 844, true], [710, 800, false], [1440, 900, false]]) {
+    const page = await sharedHub().open(t, "zh", width, height);
+    await show(page, await firstItem(page));
+    await page.click('[data-wb-triage-action="snooze"]');
+    await page.locator("#wb-snooze[open] [data-wb-snooze-at]").first().waitFor();
+    const box = await page.evaluate(() => {
+      const r = document.querySelector("#wb-snooze").getBoundingClientRect();
+      return { left: r.left, right: r.right, width: r.width, viewport: window.innerWidth };
+    });
+    const seen = `${width}x${height}: ${JSON.stringify(box)}`;
+    if (mobile) {
+      assert.ok(Math.abs(box.left) <= 0.5, `phone sheet should touch the left edge (${seen})`);
+      assert.ok(Math.abs(box.right - box.viewport) <= 0.5, `phone sheet should touch the right edge (${seen})`);
+    } else {
+      assert.ok(Math.abs(box.width - 320) <= 1, `wider sheet should keep its compact width (${seen})`);
+      assert.ok(Math.abs((box.left + box.right) / 2 - box.viewport / 2) <= 1, `wider sheet should stay centered (${seen})`);
+    }
+  }
+});

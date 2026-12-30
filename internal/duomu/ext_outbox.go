@@ -301,6 +301,22 @@ func (h *extHost) rainbowFooter(ext string) bool {
 	return h.settingLocked(ext).Config["footer_color"] == "rainbow"
 }
 
+// askedBy is who asked for the answer to t: for a watched message, its sender.
+func (t *Trigger) askedBy() string {
+	if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+		return t.WatchOriginSender
+	}
+	return t.From
+}
+
+// workerReplyRun is the run behind a worker's report t.
+func (t *Trigger) workerReplyRun() runInfo {
+	if t.LarkReplyRun != nil {
+		return *t.LarkReplyRun
+	}
+	return runInfo{Worker: t.Ref}
+}
+
 func elapsedText(d time.Duration) string {
 	if d < 0 {
 		return "—"
@@ -355,6 +371,8 @@ const (
 	progressAuto
 	progressNoAnswer
 	progressOutcome // what came of the calls the owner approved, while the task goes on
+	progressCapacityWait
+	progressCapacityTerminal
 )
 
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
@@ -472,10 +490,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 				}
 				ask.AskMsg, ask.AskAt = askMsg, t.At
 				if conv.Ext == larkxID {
-					ask.AskBy = t.From
-					if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
-						ask.AskBy = t.WatchOriginSender
-					}
+					ask.AskBy = t.askedBy()
 				}
 				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
 				watchOriginRootID = t.WatchOriginRootID
@@ -501,26 +516,21 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			}
 			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
-				ask.AskBy = t.From
-				if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
-					ask.AskBy = t.WatchOriginSender
-				}
+				ask.AskBy = t.askedBy()
 			}
 			workerRequest = report != nil
 			fromWorker = workerRequest && report.Source == "worker"
 			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
 				kind = extproto.KindAnswer
 				if fromWorker {
-					ri = runInfo{Worker: report.Ref}
-					if report.LarkReplyRun != nil {
-						ri = *report.LarkReplyRun
-					}
+					ri = report.workerReplyRun()
 				}
 			}
 		}
 	}
 	m := h.manifest(conv.Ext)
-	withFooter := (kind != extproto.KindProgress || progress == progressOutcome) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
+	capacity := progress == progressCapacityWait || progress == progressCapacityTerminal
+	withFooter := (kind != extproto.KindProgress || progress == progressOutcome || capacity) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !fromWorker && anchorErr == nil {
 		ri = resolveRun()
 	}
@@ -553,7 +563,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 	}
 	started := ask.AskAt
-	if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
+	if capacity {
+		// Queue time is not model runtime. Omit elapsed from system notices.
+		started = time.Time{}
+	} else if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
 		started = ri.StartedAt
 	}
 	ref, err := newRef()
@@ -562,9 +575,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	o := &OutboxItem{
 		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
-		AutoProgress:       progress == progressAuto,
-		NoAnswer:           progress == progressNoAnswer,
-		WatchRuleID:        watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
+		AutoProgress:    progress == progressAuto,
+		NoAnswer:        progress == progressNoAnswer || progress == progressCapacityTerminal,
+		CapacityRequest: capacity,
+		WatchRuleID:     watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
 		WatchOriginRootID: watchOriginRootID, WatchOriginTopic: watchOriginTopic, WatchOriginAt: watchOriginAt,
 		WatchDeliveryGroup: watchDeliveryGroup,
 		Feedback:           feedbackItems, MalformedFeedback: malformedFeedback,
@@ -647,7 +661,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	if conv.Ext == larkxID && o.ReplyTo != "" {
 		switch {
-		case workerRequest && conv.Kind == chatGroup && topic != "":
+		case (workerRequest || progress == progressOutcome || capacity) && conv.Kind == chatGroup && topic != "":
 			o.ReplyMode = "comment"
 		case workerRequest || conv.Kind != chatGroup:
 			o.ReplyMode = "quote"

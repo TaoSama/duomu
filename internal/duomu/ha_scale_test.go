@@ -94,7 +94,7 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 	slowProbe.Store(false)
 
 	// 2. Initial AddWarmStandby (non-final push) succeeds despite 200ms > 80ms control timeout.
-	if _, err := primary.ha.AddWarmStandby(ctx, "standby-slow", standbyProxy.URL, peerTok, true); err != nil {
+	if _, err := primary.ha.AddWarmStandby(ctx, "standby-slow", standbyProxy.URL, peerTok, true, false); err != nil {
 		t.Fatalf("AddWarmStandby with slow push failed: %v", err)
 	}
 	if pushCount.Load() < 1 {
@@ -802,7 +802,7 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 		// to prove promoted lease renewal is completely decoupled from snapshot pulls.
 		standby.ha.standbySyncIntervalOverride = 30 * time.Second
 
-		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-manual", standby.ts.URL, peerTok, true); err != nil {
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-manual", standby.ts.URL, peerTok, true, false); err != nil {
 			t.Fatalf("AddWarmStandby: %v", err)
 		}
 		// Manual cutover mode (grace_min = 0)
@@ -875,7 +875,7 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 		standby.ha.leaseTTLOverride = 600 * time.Millisecond
 		standby.ha.standbySyncIntervalOverride = 30 * time.Second
 
-		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-blocked", standby.ts.URL, peerTok, true); err != nil {
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-blocked", standby.ts.URL, peerTok, true, false); err != nil {
 			t.Fatalf("AddWarmStandby: %v", err)
 		}
 		if err := primary.ha.SetGraceMin(0); err != nil {
@@ -983,7 +983,7 @@ func TestHAStandbyHealthProbeDecoupledFromHungAndSlowStreams(t *testing.T) {
 		standby.ha.standbyHealthIntervalOverride = 40 * time.Millisecond
 		standby.ha.standbySyncIntervalOverride = 30 * time.Second
 
-		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-hung", standby.ts.URL, peerTok, true); err != nil {
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-hung", standby.ts.URL, peerTok, true, false); err != nil {
 			t.Fatalf("AddWarmStandby: %v", err)
 		}
 		if err := primary.ha.SetGraceMin(5); err != nil {
@@ -1100,7 +1100,7 @@ func TestHAStandbyHealthProbeDecoupledFromHungAndSlowStreams(t *testing.T) {
 		standby.ha.standbyHealthIntervalOverride = 40 * time.Millisecond
 		standby.ha.standbySyncIntervalOverride = 30 * time.Second
 
-		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-healthy", standby.ts.URL, peerTok, true); err != nil {
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-healthy", standby.ts.URL, peerTok, true, false); err != nil {
 			t.Fatalf("AddWarmStandby: %v", err)
 		}
 		if err := primary.ha.SetGraceMin(5); err != nil {
@@ -1496,7 +1496,7 @@ func TestHAFailbackDemotionBlocksRePromoteAcrossHealthTicksAndFullGrace(t *testi
 	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
 		t.Fatalf("primary boot arbitration: %v", err)
 	}
-	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true); err != nil {
+	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true, false); err != nil {
 		t.Fatalf("AddWarmStandby: %v", err)
 	}
 	if err := primary.ha.SetGraceMin(5); err != nil {
@@ -1929,7 +1929,7 @@ func TestHAShrinkTTLLostRenewReplyPreventsSplitBrainDoubleWrite(t *testing.T) {
 	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
 		t.Fatalf("boot arbitration: %v", err)
 	}
-	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true); err != nil {
+	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true, false); err != nil {
 		t.Fatalf("AddWarmStandby: %v", err)
 	}
 	if err := primary.ha.SetGraceMin(15); err != nil {
@@ -2083,7 +2083,7 @@ func TestHAStaleRenew409AfterDemoteKeepsStandbyRoleAndSyncing(t *testing.T) {
 	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
 		t.Fatalf("primary boot arbitration: %v", err)
 	}
-	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true); err != nil {
+	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true, false); err != nil {
 		t.Fatalf("AddWarmStandby: %v", err)
 	}
 	if err := primary.ha.SetGraceMin(5); err != nil {

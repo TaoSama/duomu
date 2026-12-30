@@ -467,7 +467,7 @@ duomuApp.register(function* (shared) {
       (0, shared.fetchHeaderStatus)({ fresh: true });
       if (shared.view === "auto" && shared.autoTab === "hooks") (0, shared.drawAuto)(shared.autoData.settings);
       return true;
-    } catch (err) { (0, shared.toast)(err.message, "attn"); return false; }
+    } catch (err) { (0, shared.toast)(globalThis.DuomuI18n?.localizeServerError?.(err) ?? err.message, "attn"); return false; }
   }
   async function refreshExtAvatar(id) {
     clearInboxDetails(id);

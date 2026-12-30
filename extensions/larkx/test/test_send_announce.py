@@ -233,6 +233,44 @@ class SendAnnounce(unittest.TestCase):
                              {"message_id": "900"})
         self.assertEqual(len(self.packets), 1)
 
+    def test_a_ref_is_one_message_even_when_its_receipt_is_lost(self):
+        def client_ids():
+            ids = []
+            for packet in self.packets:
+                request = U.L.messages.PutMessageRequest()
+                request.ParseFromString(packet.payload)
+                ids.append(request.cid)
+            return ids
+
+        def lost(packet):
+            self.packets.append(packet)
+            raise ConnectionError("no answer")
+
+        host, ext = self.start()
+        host.read(lambda f: host.answer(f, result={}))
+        ext.backend.client._gateway_post = lost
+        t, out = self.send(host)
+        t.join(5)
+        self.assertEqual(getattr(out.get("error"), "code", out), "uncertain")
+        # Started again it knows the ref, and submits nothing more for it.
+        restarted, _ = self.start()
+        restarted.read(lambda f: restarted.answer(f, result={}))
+        t, out = self.send(restarted)
+        t.join(5)
+        self.assertEqual(getattr(out.get("error"), "code", out), "uncertain")
+        self.assertEqual(len(self.packets), 1)
+        # Another computer has no such record: Feishu tells by the client id.
+        with tempfile.TemporaryDirectory() as self.data:
+            other, _ = self.start()
+            other.read(lambda f: other.answer(f, result={}))
+            for ref in ("r1", "r2"):
+                t, out = self.send(other, ref)
+                t.join(5)
+                self.assertEqual(out.get("result"), {"message_id": "900"}, out)
+        first, again, another = client_ids()
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, another)
+
     def test_unanswered_notice_costs_no_more_than_the_limit(self):
         host, ext = self.start()
         host.read()

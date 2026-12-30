@@ -3,11 +3,11 @@ package duomu
 import (
 	"bytes"
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-const haLocalStateFileName = "ha_local_state.json"
+const (
+	haLocalStateFileName = "ha_local_state.json"
+	haLocalStateVersion  = 2 // 2 has the owner
+)
 
 var (
 	errHALeaseHeld        = errors.New("exclusive HA lease is currently held by another hub")
@@ -38,12 +41,14 @@ type HALocalState struct {
 	LeaseExpiresAt       time.Time             `json:"lease_expires_at,omitempty"`
 	Pending              *HATransition         `json:"pending,omitempty"`
 	LastTransition       *HATransition         `json:"last_transition,omitempty"`
+	Owner                *haOwner              `json:"owner,omitempty"`
 	PrimarySyncSeq       uint64                `json:"primary_sync_seq,omitempty"`
 	StandbySnapEpoch     uint64                `json:"standby_snap_epoch,omitempty"`
 	StandbySyncSeq       uint64                `json:"standby_sync_seq,omitempty"`
 	KBSnapshotOwner      *kbHAOwner            `json:"kb_snapshot_owner,omitempty"`
 	StandbySnapSHA       string                `json:"standby_snap_sha,omitempty"`
 	StandbySnapPath      string                `json:"standby_snap_path,omitempty"`
+	StandbySnapFrom      string                `json:"standby_snap_from,omitempty"`
 	StandbySyncAt        time.Time             `json:"standby_sync_at,omitempty"`
 	StandbySyncBytes     int64                 `json:"standby_sync_bytes,omitempty"`
 	WarmStandbys         []WarmStandby         `json:"warm_standbys,omitempty"`
@@ -73,12 +78,19 @@ func (m *haManager) loadLocalState() bool {
 	if p == "" {
 		return false
 	}
-	b, err := os.ReadFile(p)
-	if err != nil || len(b) == 0 {
-		return false
-	}
 	var st HALocalState
-	if err := json.Unmarshal(b, &st); err != nil {
+	b, err := os.ReadFile(p)
+	if err == nil {
+		err = json.Unmarshal(b, &st)
+	}
+	if err != nil {
+		m.configLost = !errors.Is(err, os.ErrNotExist)
+		if m.cfg.Owner != nil {
+			m.cfg.Owner = &haOwner{Lost: true}
+		}
+		if m.configLost {
+			log.Printf("ha: read %s: %v", p, err)
+		}
 		return false
 	}
 	if st.Role == "primary" || st.Role == "standby" || st.Role == "fenced" {
@@ -91,6 +103,11 @@ func (m *haManager) loadLocalState() bool {
 	m.leaseExpiresAt = st.LeaseExpiresAt
 	m.cfg.Pending = st.Pending
 	m.cfg.LastTransition = st.LastTransition
+	if st.Owner != nil || m.cfg.Owner == nil || st.Version < haLocalStateVersion { // an older version drops it
+		m.cfg.Owner = st.Owner
+	} else {
+		m.cfg.Owner = &haOwner{Lost: true} // the copy in the database has one
+	}
 	if st.PrimarySyncSeq > m.primarySyncSeq {
 		m.primarySyncSeq = st.PrimarySyncSeq
 	}
@@ -107,6 +124,7 @@ func (m *haManager) loadLocalState() bool {
 	if st.StandbySnapPath != "" {
 		m.standbySnapPath = st.StandbySnapPath
 	}
+	m.standbySnapFrom = st.StandbySnapFrom
 	if !st.StandbySyncAt.IsZero() {
 		m.standbySyncAt = st.StandbySyncAt
 	}
@@ -142,9 +160,11 @@ func (m *haManager) loadLocalState() bool {
 		m.bumpPolicyLocked()
 		active.PolicySyncPending = true
 	}
+	m.failover = HAFailoverState{State: "idle"} // not what the copy in the database says
 	if m.role == "fenced" {
 		if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" {
 			m.failover.State = "uncertain"
+			m.failover.Error = "unfinished failover transition: " + m.cfg.Pending.Stage
 			m.failover.Action = m.cfg.Pending.Action
 			m.failover.TargetID = m.cfg.Pending.TargetID
 		} else if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" {
@@ -164,18 +184,20 @@ func (m *haManager) saveLocalStateLocked() error {
 		return err
 	}
 	st := HALocalState{
-		Version:              1,
+		Version:              haLocalStateVersion,
 		Role:                 m.role,
 		Lease:                m.cfg.Lease,
 		LeaseExpiresAt:       m.leaseExpiresAt,
 		Pending:              m.cfg.Pending,
 		LastTransition:       m.cfg.LastTransition,
+		Owner:                m.cfg.Owner,
 		PrimarySyncSeq:       m.primarySyncSeq,
 		StandbySnapEpoch:     m.standbySnapEpoch,
 		StandbySyncSeq:       m.standbySyncSeq,
 		KBSnapshotOwner:      m.kbSnapshotOwner,
 		StandbySnapSHA:       m.standbySnapSHA,
 		StandbySnapPath:      m.standbySnapPath,
+		StandbySnapFrom:      m.standbySnapFrom,
 		StandbySyncAt:        m.standbySyncAt,
 		StandbySyncBytes:     m.standbySyncBytes,
 		WarmStandbys:         m.cfg.WarmStandbys,

@@ -531,6 +531,24 @@
 }
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
 
+/* A reply draft in the chat: where it goes, its text, and the row that sends it. */
+.draft-card.approval-preview { margin: 10px 0; }
+.draft-card.approval-preview > p { margin: 0; }
+.draft-card .approval-context-text { color: var(--fg); overflow-wrap: anywhere; -webkit-line-clamp: 10; }
+.draft-card .approval-context-actions { margin-top: 0; }
+.reply-opts.draft-acts { align-items: center; gap: 8px 12px; }
+.draft-acts > .reply-check { flex-wrap: nowrap; margin: 0; }
+@media (max-width: 480px) { /* dismiss and pin keep their icons; their names stay for screen readers */
+  .reply-opts.draft-acts { column-gap: 6px; }
+  .draft-acts > .reply-check { gap: 2px; }
+  .draft-acts > .reply-check > .reply-dismiss { justify-content: center; inline-size: var(--ctl-h); padding-inline: 0; }
+  .draft-acts > .reply-check > .reply-dismiss > span { display: none; }
+}
+.draft-send-btn { flex: none; gap: 6px; }
+.draft-send-btn svg { width: 14px; height: 14px; }
+.draft-acts .settled-pill, .draft-acts .settled-time { flex: none; }
+.draft-hint { margin: 0 0 6px; color: var(--t-desc); font-size: var(--fs-small); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+
 /* Settled decision record: in-place bottom row after a --opt / --check card is answered. */
 .settled-block {
   margin: 10px 0 6px;

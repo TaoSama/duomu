@@ -1,0 +1,334 @@
+package duomu
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Only one hub may take writes, also when a switch fails, is asked for twice, or
+// has requests that arrive late. The standby settles that in one place. It obeys
+// one primary, its owner, which claims it before each switch and when it starts.
+// For each claim the standby makes up a new ID and answers with it, its role and
+// its epoch. From then on it is promoted or demoted only by requests that have
+// the latest ID. So an answer "standby" stays true until this primary itself
+// asks for a change, and only on such an answer it starts to take writes.
+//
+// The one other way to change the standby is a person who has it take over. For
+// that the primary uses an answer only for haClaimValid after it sent the claim,
+// and the standby refuses to be taken over for longer than that. Each side only
+// measures time on its own clock, see sinceBoot.
+//
+// The ID is never saved, so a restart of the standby voids it too.
+const (
+	haSwitchPath = "/api/ha/switch"
+
+	haClaimTimeout = 10 * time.Second
+	haClaimValid   = 30 * time.Second
+	haClaimQuiet   = time.Minute
+)
+
+var (
+	errHAStaleSwitch = errors.New("this belongs to an earlier switch")
+	errHAPeerTooOld  = errors.New("the standby has an older version and cannot confirm that an earlier request is void: update the standby first")
+	errHAOwnerLost   = errors.New("this standby was paired before, but the record of its primary is gone: see the runbook")
+	errHAForeignSnap = errors.New("the snapshot here is not from the primary of this standby: sync with that first")
+	errHAConfigLost  = errors.New("the record of the standby is missing or unreadable")
+)
+
+// haOwner is the primary that a standby obeys. Without an ID a person has
+// released the standby, or, if Lost, its record went missing.
+type haOwner struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Lost bool   `json:"lost,omitempty"`
+}
+
+type haOwnedError struct{ owner string }
+
+func (e haOwnedError) Error() string {
+	return "this standby belongs to primary " + e.owner
+}
+
+// haClaim is the latest claim, on the standby with the time it came, on the
+// primary with the time it was sent.
+type haClaim struct {
+	id string
+	at time.Duration
+}
+
+// haSwitchState is a hub answering a claim, or the undoing of its demotion.
+type haSwitchState struct {
+	ID    string `json:"id"`
+	Role  string `json:"role"`
+	Epoch uint64 `json:"epoch"`
+	// It took writes until it was demoted, and nothing has replaced its data.
+	Latest bool   `json:"latest,omitempty"`
+	Hub    string `json:"hub,omitempty"` // which one it is, see identity
+}
+
+// HABootWait is why a primary does not take writes since its restart.
+type HABootWait struct {
+	Reason  string `json:"reason"` // "unreachable" | "old" | "owned" | "refused" | "config"
+	Standby string `json:"standby,omitempty"`
+	Owner   string `json:"owner,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// identity names this machine and data directory. It stays the same after a
+// restart and after a backup was restored in place, and a copy elsewhere has
+// another one.
+func (m *haManager) identity() (haOwner, error) {
+	dir, err := filepath.EvalSymlinks(m.dataDir)
+	if err == nil {
+		dir, err = filepath.Abs(dir)
+	}
+	if err != nil {
+		return haOwner{}, fmt.Errorf("identify the data directory: %w", err)
+	}
+	machine, err := machineID()
+	if err != nil {
+		return haOwner{}, fmt.Errorf("identify this machine: %w", err)
+	}
+	sum := sha256.Sum256([]byte(machine + "\x00" + dir))
+	return haOwner{ID: hex.EncodeToString(sum[:]), Name: m.primaryName()}, nil
+}
+
+func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
+	var primary haOwner
+	if !decode(w, r, &primary) {
+		return
+	}
+	out, err := s.ensureHA().claimSwitch(primary)
+	if err != nil {
+		writeHAError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// claimSwitch gives this hub to a new switch of its primary. The first primary
+// to claim it becomes its owner. What it answers is saved.
+func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
+	if primary.ID == "" {
+		return haSwitchState{}, errors.New("the primary did not say which it is")
+	}
+	m.syncCommitMu.Lock() // what an earlier switch started here ends first
+	defer m.syncCommitMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	self, err := m.identity()
+	if err != nil {
+		return haSwitchState{}, err
+	}
+	owner := m.cfg.Owner
+	switch {
+	case owner != nil && owner.Lost:
+		return haSwitchState{}, errHAOwnerLost
+	case owner != nil && owner.ID != "" && owner.ID != primary.ID:
+		return haSwitchState{}, haOwnedError{owner.Name}
+	}
+	m.cfg.Owner = &haOwner{ID: primary.ID, Name: primary.Name}
+	if err := m.saveConfigLocked(); err != nil {
+		m.cfg.Owner = owner
+		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
+	}
+	m.claim = haClaim{randomToken(), m.clock()}
+	return haSwitchState{ID: m.claim.id, Role: m.role, Epoch: m.cfg.Lease.Epoch, Latest: m.hasLatestLocked(), Hub: self.ID}, nil
+}
+
+func (m *haManager) hasLatestLocked() bool {
+	last := m.cfg.LastTransition
+	return m.role == "standby" && last != nil && last.Action == "failback" && last.WasActive && m.standbySnapSHA == ""
+}
+
+// forSwitch runs do for the switch that claimed this hub last. A primary of an
+// older version has no ID, and is refused once this hub has an owner.
+func (m *haManager) forSwitch(id string, do func() error) error {
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+	m.mu.RLock()
+	last, owner := m.claim.id, m.cfg.Owner
+	m.mu.RUnlock()
+	if id != last || id == "" && owner != nil {
+		return errHAStaleSwitch
+	}
+	return do()
+}
+
+// askAsPrimary tells the standby which hub it is that asks.
+func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path string, out any) error {
+	self, err := m.identity()
+	if err != nil {
+		return err
+	}
+	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, self, out)
+	if isPeerTooOld(err) {
+		return errHAPeerTooOld
+	}
+	return err
+}
+
+// claimStandby starts a switch, or a further part of one that may have requests
+// on the way. A standby of an older version cannot rule those out, so there is
+// no switch with it.
+func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer haSwitchState, err error) {
+	sent := m.clock()
+	if err := m.askAsPrimary(ctx, standby, haSwitchPath, &peer); err != nil {
+		return haSwitchState{}, err
+	}
+	if peer.ID == "" || peer.Epoch == 0 || peer.Role != "primary" && peer.Role != "standby" {
+		return haSwitchState{}, fmt.Errorf("unclear answer from %s", standby.Name)
+	}
+	m.mu.Lock()
+	m.standbyClaim = haClaim{peer.ID, sent}
+	if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
+		m.cfg.WarmStandbys[idx].HubID = peer.Hub // saved with the next change
+	}
+	m.mu.Unlock()
+	return peer, nil
+}
+
+// claimUntil is when the answer to the latest claim is too old to act on.
+func (m *haManager) claimUntil() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.standbyClaim.at + haClaimValid
+}
+
+// claimToEnable is for a standby that this primary is about to start using. It
+// makes sure that it is no other hub's before it gets any data.
+func (m *haManager) claimToEnable(ctx context.Context, standby *WarmStandby) error {
+	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
+	defer cancel()
+	peer, err := m.claimStandby(cctx, *standby)
+	standby.HubID = peer.Hub
+	if err != nil {
+		return err
+	}
+	if peer.Role != "standby" {
+		return fmt.Errorf("%s is not on standby, it takes writes", standby.Name)
+	}
+	m.mu.RLock()
+	epoch := m.cfg.Lease.Epoch
+	m.mu.RUnlock()
+	if peer.Epoch > epoch {
+		return fmt.Errorf("%s has data from a later epoch than this hub: see the runbook on how to set it up anew", standby.Name)
+	}
+	return nil
+}
+
+// takesDataFrom refuses the snapshot of a hub that this standby does not belong to.
+func (m *haManager) takesDataFrom(primary string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.takesDataFromLocked(primary)
+}
+
+func (m *haManager) takesDataFromLocked(primary string) error {
+	switch owner := m.cfg.Owner; {
+	case owner == nil || owner.ID == primary && primary != "" || owner.ID == "" && !owner.Lost:
+		return nil
+	case owner.Lost:
+		return errHAOwnerLost
+	default:
+		return haOwnedError{owner.Name}
+	}
+}
+
+// startAfterClaim has a restarted primary take writes. While it was off the
+// standby may have taken over, and a promotion may still be on its way there,
+// so it needs the standby to say that it is on standby.
+func (m *haManager) startAfterClaim(ctx context.Context) error {
+	if !m.switchMu.TryLock() {
+		return errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
+	m.mu.RLock()
+	active, configured, lost, epoch := m.activeWarmLocked(), m.cfg.ActiveWarmID != "", m.configLost, m.cfg.Lease.Epoch
+	var standby WarmStandby
+	if active != nil {
+		standby = *active
+	}
+	m.mu.RUnlock()
+
+	if lost || configured && active == nil {
+		m.waitAtBoot(HABootWait{Reason: "config", Error: errHAConfigLost.Error()})
+		return errHAConfigLost
+	}
+	var until time.Duration
+	if configured {
+		cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
+		peer, err := m.claimStandby(cctx, standby)
+		cancel()
+		if err != nil {
+			wait := HABootWait{Reason: "unreachable", Standby: standby.Name, Error: err.Error()}
+			var status haPeerStatusError
+			if errors.As(err, &status) && status.code == http.StatusConflict {
+				wait.Reason, wait.Owner = "refused", status.owner
+				if status.owner != "" {
+					wait.Reason = "owned"
+				}
+			} else if errors.Is(err, errHAPeerTooOld) {
+				wait.Reason = "old"
+			}
+			m.waitAtBoot(wait)
+			return fmt.Errorf("%s has not said that it is on standby: %w", standby.Name, err)
+		}
+		if peer.Role != "standby" || peer.Epoch > epoch {
+			m.fenceSelf(peer.Epoch, standby.ID, standby.Name, "standby already promoted at higher epoch")
+			return errHALeaseHeld
+		}
+		until = m.claimUntil()
+	}
+	m.mu.Lock()
+	err := m.saveLocalStateLocked()
+	if err == nil && (m.role != "primary" || until > 0 && m.clock() > until) {
+		err = errHASwitchChanged
+	}
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.needsBootArbitration, m.bootWait = false, nil
+	m.mu.Unlock()
+	if m.srv != nil {
+		m.srv.startActiveRuntime()
+	}
+	return nil
+}
+
+func (m *haManager) waitAtBoot(wait HABootWait) {
+	m.mu.Lock()
+	m.bootWait = &wait
+	m.mu.Unlock()
+}
+
+// standbyGoesFirst says why this primary must not go to tag yet, "" if it may.
+// After its restart it takes writes only once its standby answers a claim, and
+// only a standby that is not older is sure to be able to.
+func (s *Server) standbyGoesFirst(ctx context.Context, tag string) string {
+	m := s.ha
+	if s.node || m == nil || strings.TrimSpace(m.opts.LeaseURL) != "" {
+		return ""
+	}
+	standby, ok := m.activeWarm()
+	if !ok || !m.AcceptsBusinessWrites() { // nothing gets worse
+		return ""
+	}
+	const wayOut = "备站修不好时，先在「设备 → 连接」关闭温备，再升级主站。"
+	probe, err := m.ProbeStandby(ctx, standby.URL)
+	if err != nil || !probe.Reachable {
+		return fmt.Sprintf("主站没有升级：联系不上备站 %s。现在升级，主站重启后会停写，直到备站恢复。%s", standby.Name, wayOut)
+	}
+	if outdated(probe.Version, tag) {
+		return fmt.Sprintf("主站没有升级：请先把备站 %s 从 %s 升到 %s。否则主站重启后会停写，直到备站升级。%s", standby.Name, probe.Version, tag, wayOut)
+	}
+	return ""
+}
