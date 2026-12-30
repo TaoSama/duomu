@@ -133,6 +133,7 @@ class SelectionTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     def verdict(self, **changes):
         env = {
+            "LARKX_RESULT": "success", "LARKX_SELECTED": "true",
             "PLAN_RESULT": "success", "BUILD_RESULT": "success",
             "INTERNAL_RESULTS": "success skipped", "BROWSER_RESULTS": "success skipped",
             "INTERNAL_SELECTED": "true", "BROWSER_SELECTED": "true", **changes,
@@ -151,6 +152,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(self.verdict(**nothing))
         self.assertTrue(self.verdict(**nothing, INTERNAL_RESULTS="skipped skipped", BROWSER_RESULTS="skipped skipped"))
 
+    def test_larkx_runs_only_when_selected_and_must_then_succeed(self):
+        self.assertIn("    needs: plan\n    if: needs.plan.outputs.larkx == 'true'", job("larkx"))
+        self.assertIn("python3 scripts/check.py --component larkx", job("larkx"))
+        self.assertTrue(self.verdict(LARKX_SELECTED="false", LARKX_RESULT="skipped"))
+        for result in ("skipped", "failure", "cancelled"):
+            with self.subTest(result=result):
+                self.assertFalse(self.verdict(LARKX_RESULT=result))
+
     def test_verify_refuses_failed_and_missing_shards(self):
         for name in ("PLAN_RESULT", "BUILD_RESULT"):
             for result in ("failure", "cancelled"):
@@ -163,7 +172,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_verify_waits_for_every_job_with_shards(self):
         needed = re.search(r"needs: \[(.+)\]", job("verify")).group(1).split(", ")
-        self.assertEqual(needed, ["plan", "build", "internal-duomu", "internal-duomu-main", "browser", "browser-main"])
+        self.assertEqual(needed, ["plan", "build", "internal-duomu", "internal-duomu-main", "browser", "browser-main", "larkx"])
 
     def test_both_jobs_of_a_part_run_the_same_shards_and_steps(self):
         for name, anchor in (("internal-duomu", "go"), ("browser", "browser")):

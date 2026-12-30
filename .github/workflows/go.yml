@@ -28,6 +28,7 @@ jobs:
       internal_duomu: ${{ steps.select.outputs.internal_duomu }}
       go_other: ${{ steps.select.outputs.go_other }}
       frontend: ${{ steps.select.outputs.frontend }}
+      larkx: ${{ steps.select.outputs.larkx }}
       reused: ${{ steps.select.outputs.reused }}
       tree: ${{ steps.select.outputs.tree }}
     steps:
@@ -75,7 +76,7 @@ jobs:
           fi
           if [[ -n "$reused" ]]; then
             echo "This exact source tree already passed every selected check: $reused" | tee -a "$GITHUB_STEP_SUMMARY"
-            keep='.build = false | .internal_duomu = false | .frontend = false | .go_packages = []'
+            keep='.build = false | .internal_duomu = false | .frontend = false | .larkx = false | .go_packages = []'
           else
             keep='.'
           fi
@@ -88,6 +89,7 @@ jobs:
             printf 'internal_duomu=%s\n' "$(jq -r .internal_duomu "$RUNNER_TEMP/selected.json")"
             printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/selected.json")"
             printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/selected.json")"
+            printf 'larkx=%s\n' "$(jq -r .larkx "$RUNNER_TEMP/selected.json")"
           } >> "$GITHUB_OUTPUT"
       # scripts/ci_selection.py hands this to the shards that started meanwhile.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -318,8 +320,26 @@ jobs:
     strategy: *browser-shards
     steps: *browser-steps
 
+  larkx:
+    needs: plan
+    if: needs.plan.outputs.larkx == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/larkx-upstream
+          key: larkx-${{ hashFiles('extensions/larkx/duomu-extension.json') }}
+      - name: Test the Lark adapter
+        env:
+          LARKX_UPSTREAM: ${{ runner.temp }}/larkx-upstream
+        run: python3 scripts/check.py --component larkx
+
   verify:
-    needs: [plan, build, internal-duomu, internal-duomu-main, browser, browser-main]
+    needs: [plan, build, internal-duomu, internal-duomu-main, browser, browser-main, larkx]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -328,6 +348,8 @@ jobs:
         shell: bash
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
+          LARKX_RESULT: ${{ needs.larkx.result }}
+          LARKX_SELECTED: ${{ needs.plan.outputs.larkx }}
           BUILD_RESULT: ${{ needs.build.result }}
           INTERNAL_RESULTS: ${{ needs.internal-duomu.result }} ${{ needs.internal-duomu-main.result }}
           BROWSER_RESULTS: ${{ needs.browser.result }} ${{ needs.browser-main.result }}
@@ -336,9 +358,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PLAN_RESULT" == "success" ]]
-          for result in $BUILD_RESULT $INTERNAL_RESULTS $BROWSER_RESULTS; do
+          for result in $BUILD_RESULT $LARKX_RESULT $INTERNAL_RESULTS $BROWSER_RESULTS; do
             [[ "$result" == "success" || "$result" == "skipped" ]]
           done
+          [[ "$LARKX_SELECTED" != "true" || "$LARKX_RESULT" == "success" ]]
           # One of the two jobs with these shards has to have run.
           [[ "$INTERNAL_SELECTED" != "true" || "$INTERNAL_RESULTS" == *success* ]]
           [[ "$BROWSER_SELECTED" != "true" || "$BROWSER_RESULTS" == *success* ]]
