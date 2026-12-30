@@ -40,9 +40,37 @@ async function installFixture(context) {
   });
   const fetchDemo = window.fetch.bind(window);
   window.fetch = async (input, init) => {
+    const path = new URL(input, location.href).pathname;
+    if (init?.method === "POST") (window.sent ||= []).push(path);
+    if (path === "/api/prompt-buttons") window.buttonConfigLoads = (window.buttonConfigLoads || 0) + 1;
     const res = await fetchDemo(input, init);
-    return new URL(input, location.href).pathname === "/api/super"
-      ? Response.json(patch(await res.json())) : res;
+    if (path === "/api/prompt-buttons") {
+      await window.buttonConfigGate;
+      const json = res.json.bind(res);
+      res.json = async () => {
+        const cfg = await json();
+        // The page applies the config before this runs.
+        setTimeout(() => dispatchEvent(new CustomEvent("buttonsapplied", { detail: cfg.revision })), 0);
+        return cfg;
+      };
+    }
+    return path === "/api/super" ? Response.json(patch(await res.json())) : res;
+  };
+  // Another device saves the button config, and this page hears of the new revision.
+  const streams = [];
+  window.EventSource = class extends EventSource {
+    constructor(...args) { super(...args); streams.push(this); }
+  };
+  let appliedRevision = 0;
+  addEventListener("buttonsapplied", (ev) => { appliedRevision = ev.detail; });
+  window.saveButtonsElsewhere = async (body, notify = (send) => send()) => {
+    await fetchDemo("/api/prompt-buttons", { method: "POST", body: JSON.stringify(body) });
+    const { revision } = await (await fetchDemo("/api/prompt-buttons")).json();
+    const snapshot = await (await fetchDemo("/api/super")).json();
+    notify(() => streams.find((s) => s.path === "/api/events" && s.readyState === 1).emit("super", snapshot));
+    while (appliedRevision < revision) {
+      await new Promise((resolve) => addEventListener("buttonsapplied", resolve, { once: true }));
+    }
   };
   const emit = EventSource.prototype.emit;
   EventSource.prototype.emit = function (type, data) {
@@ -834,6 +862,317 @@ test("leftovers R1: #super-jump stage tooltip sync and non-popover modal dialog 
     "closing modal dialog must hide tooltip and move it back to document.body",
   );
 
+  assert.deepEqual(errors, []);
+});
+
+const dockButton = (page, id) => page.locator(`#super-composer .prompt-buttons-dock [data-prompt-button="${id}"]`);
+const centerOf = async (button) => {
+  const box = await button.boundingBox();
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+const saveElsewhere = (page, body) => page.evaluate((b) => window.saveButtonsElsewhere(b), body);
+const recordPromptClicks = (page) => page.evaluate(() => {
+  window.promptClicks = [];
+  document.addEventListener("click", (ev) => {
+    const id = ev.target.closest("[data-prompt-button]")?.dataset.promptButton;
+    if (id) window.promptClicks.push(id);
+  }, true);
+});
+const promptClicks = (page) => page.evaluate(() => window.promptClicks);
+
+test("a config that changes nothing leaves the mounted prompt buttons alone", async (t) => {
+  const { page, errors } = await openPage(t);
+  await page.locator('#super-thread .msg[data-id="e2"] .msg-acts [data-prompt-button]').first().waitFor({ state: "attached" });
+  await dockButton(page, "plan").waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  await recordPromptClicks(page);
+  await page.evaluate(() => { window.mounted = [...document.querySelectorAll("#app [data-prompt-button]")]; });
+  const at = await centerOf(dockButton(page, "plan"));
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await saveElsewhere(page, { action: "set_prefs" });
+  await page.mouse.up();
+  assert.deepEqual(await promptClicks(page), ["plan"]);
+  const kept = await page.evaluate(() => ({ all: window.mounted.length, kept: window.mounted.filter((b) => b.isConnected).length }));
+  assert.ok(kept.all >= 8, JSON.stringify(kept));
+  assert.equal(kept.kept, kept.all, "no button may be rebuilt");
+  assert.deepEqual(errors, []);
+});
+
+for (const touch of [false, true]) {
+  test(`a config change keeps the ${touch ? "tap" : "click"} it arrives under`, async (t) => {
+    const { page, errors } = await openPage(t, touch ? { width: 390, height: 844, mobile: true } : {});
+    const plan = dockButton(page, "plan"), summary = dockButton(page, "summary");
+    await plan.waitFor();
+    await saveElsewhere(page, { action: "set_prefs" });
+    await recordPromptClicks(page);
+
+    const at = await centerOf(plan);
+    if (touch) {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+      await saveElsewhere(page, { action: "toggle", id: "summary", enabled: false });
+      assert.equal(await summary.count(), 1, "the dock waits for the tap to end");
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } else {
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await saveElsewhere(page, { action: "toggle", id: "summary", enabled: false });
+      assert.equal(await summary.count(), 1, "the dock waits for the click to end");
+      await page.mouse.up();
+    }
+    await summary.waitFor({ state: "detached" });
+    assert.deepEqual(await promptClicks(page), ["plan"]);
+    assert.deepEqual(errors, []);
+  });
+}
+
+const pauseSummary = (page) => saveElsewhere(page, { action: "toggle", id: "summary", enabled: false });
+async function openDock(t) {
+  const { page, errors } = await openPage(t);
+  const plan = dockButton(page, "plan"), summary = dockButton(page, "summary");
+  await plan.waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  const at = await centerOf(plan);
+  await page.mouse.move(at.x, at.y);
+  return { page, errors, summary };
+}
+// A drag as the page sees one; the browser's own may end without a pointercancel.
+const dragPlan = (page, type) => page.evaluate((type) => {
+  const button = document.querySelector('#super-composer [data-prompt-button="plan"]');
+  button.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+}, type);
+const dropZones = (page) => page.locator("#super-composer .pb-drop-zone").count();
+
+for (const [away, leave] of [
+  ["in the background", () => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }],
+  ["without focus", () => window.dispatchEvent(new Event("blur"))],
+]) {
+  test(`a page put ${away} during a press or a drag draws the config that arrived`, async (t) => {
+    const { page, errors, summary } = await openDock(t);
+    await page.mouse.down();
+    await pauseSummary(page);
+    assert.equal(await summary.count(), 1, "held by the press");
+    await page.evaluate(leave);
+    await summary.waitFor({ state: "detached" });
+
+    await page.evaluate(() => { delete document.hidden; });
+    await dragPlan(page, "dragstart");
+    assert.ok(await dropZones(page) > 0);
+    await saveElsewhere(page, { action: "toggle", id: "summary", enabled: true });
+    assert.equal(await summary.count(), 0, "held by the drag");
+    await page.evaluate(leave);
+    await summary.waitFor();
+    assert.equal(await dropZones(page), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+const PLAN_FIRST = { action: "reorder", ids: ["plan", "continue", "summary"] };
+for (const { name, press, change, under } of [
+  { name: "moved away", press: "plan", change: PLAN_FIRST, under: "continue" },
+  { name: "paused", press: "continue", change: { action: "toggle", id: "continue", enabled: false }, under: "plan" },
+  { name: "deleted", press: "custom", change: { action: "delete" }, under: "plan" },
+  { name: "redrawn in place", press: "plan", change: "tone", under: "plan" },
+  { name: "left alone", press: "plan", change: { action: "set_prefs" }, under: "plan" },
+]) {
+  test(`a long touch on a prompt button that is ${name} meanwhile presses that button or none`, async (t) => {
+    const { page, errors } = await openPage(t, { width: 390, height: 844, mobile: true });
+    await dockButton(page, "plan").waitFor();
+    await saveElsewhere(page, { action: "set_prefs" });
+    if (press === "custom") {
+      await saveElsewhere(page, { action: "save", item: {
+        enabled: true, label: "临时", prompt: "临时", icon: "zap", tone: "analysis", mode: "send", rank: 15, mounts: { dock: "top" },
+      } });
+    }
+    const id = press !== "custom" ? press : await page.evaluate(() => window.duomuPromptButtons.listItems().find((it) => it.label === "临时").id);
+    const button = dockButton(page, id);
+    await button.waitFor();
+    const at = await centerOf(button);
+    const idUnder = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-prompt-button]")?.dataset.promptButton, at);
+    const did = () => page.evaluate(() => ({
+      sent: (window.sent || []).filter((path) => !path.endsWith("/read")),
+      open: [...document.querySelectorAll("dialog[open]")].map((d) => d.className),
+    }));
+    const quiet = await did();
+    assert.deepEqual(quiet.open, []);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+
+    await touch("touchStart", [at]);
+    await page.evaluate(({ change, id }) => {
+      const item = window.duomuPromptButtons.item(id);
+      return window.saveButtonsElsewhere(change === "tone" ? { action: "save", item: { ...item, tone: "review" } } : { id, ...change });
+    }, { change, id });
+    await page.waitForTimeout(1250); // longer than a press holds redraws
+    assert.equal(await idUnder(), under);
+    await recordPromptClicks(page);
+    await touch("touchEnd", []);
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    if (under === id) {
+      assert.deepEqual(await promptClicks(page), [id]);
+      assert.equal((await did()).open.length, 1);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+    } else {
+      assert.deepEqual(await did(), quiet, "nothing may be sent or opened");
+    }
+
+    const next = await centerOf(dockButton(page, under));
+    await page.touchscreen.tap(next.x, next.y);
+    if (under === "plan") await page.locator("dialog[open]").waitFor();
+    else await page.waitForFunction(() => window.sent?.includes("/api/super/say"));
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("a right button press on a prompt button holds nothing", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down({ button: "right" }); // a native menu takes the release
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a press whose release never reaches the page ends by itself", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down();
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the press");
+  await summary.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("a drag that ends without a pointercancel draws the config that arrived", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down();
+  await dragPlan(page, "dragstart");
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the drag");
+  await dragPlan(page, "dragend");
+  await summary.waitFor({ state: "detached" });
+  assert.equal(await dropZones(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("dragging a prompt button to another dock survives a config that arrives meanwhile", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  const at = await centerOf(dockButton(page, "plan"));
+  await page.mouse.down();
+  await page.mouse.move(at.x + 5, at.y + 5, { steps: 3 });
+  const zone = page.locator("#super-composer .pb-drop-zone.pb-drop-tools");
+  await zone.waitFor();
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the drag");
+  const to = await centerOf(zone);
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  await page.locator('#super-composer .prompt-buttons-tools [data-prompt-button="plan"]').waitFor();
+  await summary.waitFor({ state: "detached" });
+  assert.equal(await dropZones(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("snapshots of one revision ask for the prompt button config once", async (t) => {
+  const { page, errors } = await openPage(t);
+  await dockButton(page, "plan").waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  const loads = await page.evaluate(async () => {
+    const before = window.buttonConfigLoads;
+    let answer;
+    window.buttonConfigGate = new Promise((resolve) => { answer = resolve; });
+    // The second snapshot comes while the first one's request is under way.
+    await window.saveButtonsElsewhere({ action: "set_prefs" }, (send) => { send(); send(); answer(); });
+    return window.buttonConfigLoads - before;
+  });
+  assert.equal(loads, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("a config change keeps the focus on the same button or field", async (t) => {
+  const { page, errors } = await openPage(t);
+  const plan = dockButton(page, "plan"), summary = dockButton(page, "summary");
+  await plan.waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  await plan.focus();
+  await saveElsewhere(page, { action: "toggle", id: "summary", enabled: false });
+  await summary.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.promptButton), "plan");
+
+  // A button beside the input wraps the field, which must stay focused too.
+  const input = page.locator("#super-input");
+  await input.fill("写到一半的草稿");
+  await input.evaluate((el) => { el.focus(); el.setSelectionRange(2, 4); });
+  await page.evaluate(async () => {
+    const item = window.duomuPromptButtons.item("summary");
+    await window.saveButtonsElsewhere({ action: "save", item: { ...item, enabled: true, mounts: { ...item.mounts, dock: "left" } } });
+  });
+  await page.locator('#super-composer .prompt-buttons-left [data-prompt-button="summary"]').waitFor();
+  assert.deepEqual(await input.evaluate((el) => [document.activeElement === el, el.value, el.selectionStart, el.selectionEnd]),
+    [true, "写到一半的草稿", 2, 4]);
+  assert.deepEqual(errors, []);
+});
+
+test("a tooltip follows its button through a redraw and goes when it is removed", async (t) => {
+  const { page, errors } = await openPage(t);
+  await dockButton(page, "plan").waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  // The last one, so that no other button moves under the pointer.
+  const id = await page.locator("#super-composer .prompt-buttons-dock [data-prompt-button]").last().getAttribute("data-prompt-button");
+  const last = dockButton(page, id);
+  const at = await centerOf(last);
+  await page.mouse.move(at.x, at.y);
+  await assertTipInsideViewport(await inspectTip(page), await last.getAttribute("data-tip"));
+  const followed = await page.evaluate(async (id) => {
+    const old = document.querySelector(`#super-composer .prompt-buttons-dock [data-prompt-button="${id}"]`);
+    const item = window.duomuPromptButtons.item(id);
+    await window.saveButtonsElsewhere({ action: "save", item: { ...item, tone: item.tone === "review" ? "analysis" : "review" } });
+    return { replaced: !old.isConnected, hidden: document.getElementById("icon-hover-tip").hidden };
+  }, id);
+  assert.deepEqual(followed, { replaced: true, hidden: false }, "the tooltip moves on to the button that took its own's place");
+  await saveElsewhere(page, { action: "toggle", id, enabled: false });
+  await last.waitFor({ state: "detached" });
+  assert.equal((await inspectTip(page)).visible, false);
+  await page.mouse.move(at.x + 200, at.y);
+  assert.equal((await inspectTip(page)).visible, false);
+  assert.deepEqual(errors, []);
+});
+
+test("Escape keeps a tooltip away from the button that replaces its own", async (t) => {
+  const { page, errors } = await openPage(t);
+  const plan = dockButton(page, "plan");
+  await plan.waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  const at = await centerOf(plan);
+  await page.mouse.move(at.x, at.y);
+  await assertTipInsideViewport(await inspectTip(page), "拆方案");
+  await page.keyboard.press("Escape");
+  assert.equal((await inspectTip(page)).visible, false);
+  const moved = await page.evaluate(async ({ x, y }) => {
+    const mounted = () => document.querySelector('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]');
+    const old = mounted();
+    // The pointer moves on before the browser notices what is under it now.
+    const move = new Promise((resolve) => new MutationObserver((_, observer) => {
+      const button = mounted();
+      if (!button || button === old) return;
+      observer.disconnect();
+      for (const type of ["pointerover", "pointermove"]) {
+        button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", clientX: x + 6, clientY: y + 4 }));
+      }
+      resolve(document.elementFromPoint(x + 6, y + 4)?.closest("[data-prompt-button]") === button);
+    }).observe(document.querySelector("#super-composer"), { childList: true, subtree: true }));
+    const item = window.duomuPromptButtons.item("plan");
+    await window.saveButtonsElsewhere({ action: "save", item: { ...item, tone: item.tone === "review" ? "analysis" : "review" } });
+    return move;
+  }, at);
+  assert.equal(moved, true, "the replacement stands where the old button did");
+  assert.equal((await inspectTip(page)).visible, false, "moving on within the button must not bring the tooltip back");
+  await page.mouse.move(at.x, at.y - 200);
+  await page.mouse.move(at.x, at.y);
+  await assertTipInsideViewport(await inspectTip(page), "拆方案");
   assert.deepEqual(errors, []);
 });
 
