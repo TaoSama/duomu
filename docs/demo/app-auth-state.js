@@ -782,7 +782,7 @@ duomuApp.register(function* (shared) {
         (0, shared.$)("#conn").className = "conn on";
         if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       }
-      shared.inboxVersionChanged?.(e.data);
+      shared.inboxVersionChanged?.();
     });
     const reopen = () => { if (current()) connect(); };
     onPatchedEvent(ev, "super", (e) => {

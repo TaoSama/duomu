@@ -16,8 +16,36 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
+// Whether the inbox badge may count a row of ext_convs, before and after a change.
+const (
+	inboxCountedOld = `(COALESCE(json_extract(OLD.data,'$.unread'),0) > 0
+    AND NOT COALESCE(json_extract(OLD.data,'$.muted'),0) AND NOT COALESCE(json_extract(OLD.data,'$.folded'),0)
+    AND COALESCE(json_extract(OLD.data,'$.doc_alias'),'') = '')`
+	inboxCountedNew = `(COALESCE(json_extract(NEW.data,'$.unread'),0) > 0
+    AND NOT COALESCE(json_extract(NEW.data,'$.muted'),0) AND NOT COALESCE(json_extract(NEW.data,'$.folded'),0)
+    AND COALESCE(json_extract(NEW.data,'$.doc_alias'),'') = '')`
+)
+
+// Counts every time a chat becomes unread or read. Comparing the unread chats
+// from one look to the next would miss one read and unread again in between.
+const inboxUnreadChangeSchema = `
+INSERT OR IGNORE INTO inbox_list_revision VALUES (2, 0);
+CREATE TRIGGER IF NOT EXISTS inbox_unread_conv_insert AFTER INSERT ON ext_convs
+WHEN ` + inboxCountedNew + ` BEGIN
+    UPDATE inbox_list_revision SET rev = rev + 1 WHERE id = 2;
+END;
+CREATE TRIGGER IF NOT EXISTS inbox_unread_conv_update AFTER UPDATE ON ext_convs
+WHEN ` + inboxCountedOld + ` <> ` + inboxCountedNew + ` BEGIN
+    UPDATE inbox_list_revision SET rev = rev + 1 WHERE id = 2;
+END;
+CREATE TRIGGER IF NOT EXISTS inbox_unread_conv_delete AFTER DELETE ON ext_convs
+WHEN ` + inboxCountedOld + ` BEGIN
+    UPDATE inbox_list_revision SET rev = rev + 1 WHERE id = 2;
+END;
+`
+
 // Invalidate on committed changes, including batch intake, reply transactions
-// and retention deletes. Only one row is retained for the generation.
+// and retention deletes. Row 1 holds the generation.
 const inboxListChangeSchema = `
 CREATE TABLE IF NOT EXISTS inbox_list_revision (id INTEGER PRIMARY KEY, rev INTEGER NOT NULL);
 INSERT OR IGNORE INTO inbox_list_revision VALUES (1, 0);
@@ -142,22 +170,37 @@ func (a inboxListAppearance) lists(c InboxConv) bool {
 	return c.DocAlias == "" && (c.Doc == nil || (a.docConnected && a.docAccount == c.Doc.Account))
 }
 
-// inboxUnreadDigest names the set of chats an inbox badge counts: listed,
+const inboxVersionWait = 50 * time.Millisecond
+
+// inboxVersion changes whenever the chats an inbox badge counts do: listed,
 // unread, neither muted nor hidden. Open pages refetch the list when it
 // changes, so further messages in an already unread or muted chat cost nothing.
-func (s *Server) inboxUnreadDigest() string {
+// The count covers messages and reads, the hash settings that hide chats.
+func (s *Server) inboxVersion() string {
 	if s.ext == nil {
 		return "0"
 	}
-	s.inboxDigestMu.Lock()
-	defer s.inboxDigestMu.Unlock()
+	s.inboxVersionMu.Lock()
+	defer s.inboxVersionMu.Unlock()
 	now := time.Now()
-	if s.inboxDigestVal != "" && now.Sub(s.inboxDigestAt) < sharedSuperFrameTTL {
-		return s.inboxDigestVal
+	if s.inboxVersionVal != "" && now.Sub(s.inboxVersionAt) < sharedSuperFrameTTL {
+		return s.inboxVersionVal
+	}
+	s.inboxVersionAt = now
+	st := s.ext.store
+	// The database has one connection. A backup or VACUUM holding it must not
+	// hold up the chat as well; the count keeps, so the next look catches up.
+	ctx, cancel := context.WithTimeout(context.Background(), inboxVersionWait)
+	defer cancel()
+	var rev int64
+	if err := st.db.QueryRowContext(ctx, `SELECT rev FROM inbox_list_revision WHERE id = 2`).Scan(&rev); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("inbox version: %v", err)
+		}
+		return s.inboxVersionVal
 	}
 	appearance := s.ext.inboxListAppearance()
 	var ids []string
-	st := s.ext.store
 	st.mu.Lock()
 	for id, c := range st.convs {
 		if c.Unread > 0 && !c.Muted && appearance.lists(*c) && !hiddenInInbox(*c, appearance.config[c.Ext].hides) {
@@ -171,9 +214,8 @@ func (s *Server) inboxUnreadDigest() string {
 		_, _ = h.Write([]byte(id))
 		_, _ = h.Write([]byte{0})
 	}
-	s.inboxDigestAt = now
-	s.inboxDigestVal = fmt.Sprintf("%d:%016x", len(ids), h.Sum64())
-	return s.inboxDigestVal
+	s.inboxVersionVal = fmt.Sprintf("%d:%016x", rev, h.Sum64())
+	return s.inboxVersionVal
 }
 
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {

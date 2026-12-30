@@ -498,7 +498,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		if _, err := sse.sendChangedJSON("timers-version", s.timersDigest(), &lastTimers); err != nil {
 			return err
 		}
-		if _, err := sse.sendChangedJSON("inbox-version", s.inboxUnreadDigest(), &lastInbox); err != nil {
+		if _, err := sse.sendChangedJSON("inbox-version", s.inboxVersion(), &lastInbox); err != nil {
 			return err
 		}
 		return nil

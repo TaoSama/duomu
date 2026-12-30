@@ -13,6 +13,7 @@ async function open(t, hash = "#/collie", opts = {}) {
   const { page } = await openMobile5TabDemo(browser, t, opts, hash);
   await page.waitForFunction(() => window.__testEventsES?.readyState === 1);
   await page.evaluate(() => {
+    duomuApp.register((shared) => { window.__shared = shared; });
     const real = window.fetch;
     Object.assign(window, { __unread: 0, __gets: 0, __fail: 0, __hang: 0, __version: 100 });
     window.fetch = async (input, init) => {
@@ -49,9 +50,6 @@ test("the inbox badge goes up and down while another tab is open", async (t) => 
     await shows(page, n);
   }
   assert.equal(await page.evaluate(() => window.__gets), 3, "one request per change");
-  await page.evaluate(() => window.__testEventsES.emit("inbox-version", String(window.__version)));
-  await page.waitForTimeout(200);
-  assert.equal(await page.evaluate(() => window.__gets), 3, "the same version is not requested again");
   await tab(page, "today");
   await page.evaluate(() => window.__push(0));
   await shows(page, 0);
@@ -68,6 +66,23 @@ test("a change during a request is picked up after it", async (t) => {
   });
   await shows(page, 4);
   assert.equal(await page.evaluate(() => window.__gets), 2, "changes that pile up share one request");
+});
+
+test("a chat read here and unread again shows even under the version already loaded", async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => window.__push(1));
+  await shows(page, 1);
+  // Reading it takes it off the badge before the hub looks again.
+  await page.evaluate(async () => {
+    const chat = window.__shared.autoData.inbox.convs[0], real = window.fetch;
+    window.fetch = (input, init) => String(input).endsWith("/api/inbox/conv")
+      ? Promise.resolve(new Response(JSON.stringify({ conv: { ...chat, unread: 0 } }), { headers: { "Content-Type": "application/json" } }))
+      : real(input, init);
+    await window.__shared.inboxList.seen(chat.id);
+  });
+  await shows(page, 0);
+  await page.evaluate(() => window.__testEventsES.emit("inbox-version", String(window.__version)));
+  await shows(page, 1);
 });
 
 test("a failed request is retried without another change", async (t) => {

@@ -40,32 +40,32 @@ duomuApp.register(function* (shared) {
     </${tag}>`;
   }
 
-  const INBOX_RETRY_MS = 5000, INBOX_TIMEOUT_MS = 15000;
-  let inboxVersion, inboxLoadedVersion, inboxLoading = false, inboxRetry = 0;
+  const INBOX_RETRY_MS = 5000;
+  let inboxStale = false, inboxLoading = false, inboxRetry = 0;
 
-  // The hub names a new version whenever the set of unread chats changes, and
-  // on every (re)connect; fetchAuto redraws the badge once the list is in.
-  function inboxVersionChanged(version) {
-    inboxVersion = `${authEpoch()}:${version}`;
+  // The hub sends a version whenever a chat becomes unread or read, and on
+  // every (re)connect. Each one is loaded, even one seen before: chats read
+  // here have changed the list since, and another hub counts on its own.
+  function inboxVersionChanged() {
+    inboxStale = true;
     void refreshInboxBadge();
   }
 
   async function refreshInboxBadge() {
-    if (inboxLoading || !shared.isMobile5Tab() || !shared.taskAuthenticated) return;
+    if (inboxLoading) return;
     inboxLoading = true;
     clearTimeout(inboxRetry);
     try {
-      while (inboxLoadedVersion !== inboxVersion) {
-        const version = inboxVersion;
-        // A request already on its way may have been answered before the change;
-        // one sent down a dead connection would never be answered at all.
-        await shared.fetchAuto("inbox", { force: true, signal: AbortSignal.timeout(INBOX_TIMEOUT_MS) });
-        inboxLoadedVersion = version;
+      while (inboxStale && shared.isMobile5Tab() && shared.taskAuthenticated) {
+        inboxStale = false;
+        // A request already on its way may have been answered before the change.
+        await shared.fetchAuto("inbox", { force: true });
       }
     } catch (err) {
       console.debug("Inbox badge:", err.message);
+      inboxStale = true;
       // A dropped stream refreshes it on reconnect.
-      if (!shared.sseTransportDown) inboxRetry = setTimeout(refreshInboxBadge, INBOX_RETRY_MS);
+      if (!shared.sseTransportDown) inboxRetry = setTimeout(refreshInboxBadge, err.name === "TimeoutError" ? 0 : INBOX_RETRY_MS);
     } finally {
       inboxLoading = false;
     }
