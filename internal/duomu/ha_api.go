@@ -49,7 +49,8 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
 	peer("PUT /api/ha/promote", s.haPeerPromote)
 	peer("PUT /api/ha/demote", s.haPeerDemote)
-	peer("PUT "+haUndoPath, s.haPeerUndo)
+	peer("POST "+haSwitchPath, s.haPeerClaimSwitch)
+	peer("PUT "+haUndoPath, s.haPeerUndoDemotion)
 	peer("PUT /api/ha/policy", s.haPeerPolicy)
 	// Rollouts must still be able to revoke a legacy authorization.
 	peer("POST /api/ha/policy", s.haPeerPolicy)
@@ -605,12 +606,18 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		HolderURL       string `json:"holder_url"`
 		ExpectedSnapSHA string `json:"expected_snap_sha"`
 		ExpectedSnapSeq uint64 `json:"expected_snap_seq"`
+		KeysVersion     string `json:"keys_version"`
+		SwitchOp        uint64 `json:"switch_op"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	lease, err := ha.PromoteLocalWithExpect(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq)
+	var lease HALease
+	err := ha.forSwitch(body.SwitchOp, func() (err error) {
+		lease, err = ha.promoteLocalLocked(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion)
+		return err
+	})
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -645,12 +652,17 @@ func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 		Action      string `json:"action"`
 		Holder      string `json:"holder"`
 		KeysVersion string `json:"keys_version"`
+		SwitchOp    uint64 `json:"switch_op"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	lease, err := ha.demoteLocal(body.Epoch, body.Action, body.Holder, body.KeysVersion)
+	var lease HALease
+	err := ha.forSwitch(body.SwitchOp, func() (err error) {
+		lease, err = ha.demoteLocalLocked(body.Epoch, body.Action, body.Holder, body.KeysVersion)
+		return err
+	})
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return

@@ -647,7 +647,7 @@ func TestHADrillLostPromoteResponseStaysFenced(t *testing.T) {
 	var dropPromoteResp atomic.Bool
 	var failHealth atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/ha/health" && failHealth.Load() {
+		if (r.URL.Path == "/api/ha/health" || r.URL.Path == haSwitchPath && !dropPromoteResp.Load()) && failHealth.Load() {
 			http.Error(w, "transient network partition", http.StatusBadGateway)
 			return
 		}
@@ -1738,9 +1738,10 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	ws := primary.ha.Status().WarmStandbys[0]
 	nextEpoch := primary.ha.Status().Lease.Epoch + 1
 	if err := primary.ha.callPeerJSONWithClient(context.Background(), primary.ha.httpClient, ws, http.MethodPut, ws.URL+"/api/ha/demote", map[string]any{
-		"epoch":  nextEpoch,
-		"action": "failback",
-		"holder": "hub-primary",
+		"switch_op": standby.ha.cfg.SwitchOp,
+		"epoch":     nextEpoch,
+		"action":    "failback",
+		"holder":    "hub-primary",
 	}); err != nil {
 		t.Fatalf("demote standby: %v", err)
 	}

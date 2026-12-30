@@ -122,6 +122,11 @@ func cleanAtomicTemps(dir string) error {
 
 // checkWritable makes sure that useKeyRecord will be able to write file.
 func checkWritable(file string) error {
+	if fi, err := os.Lstat(file); err == nil && !fi.Mode().IsRegular() {
+		return errors.New("something else has the name of the file")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	dir := filepath.Dir(file)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -298,17 +303,18 @@ func removeIfThere(file string) error {
 	return nil
 }
 
-// useKeysLocked puts what was put aside into effect. The switch goes on without
-// it: keys can be entered again. Needs keysMu.
-func (m *haManager) useKeysLocked() {
+// useKeysLocked puts what was put aside into effect. Needs keysMu.
+func (m *haManager) useKeysLocked() error {
 	if m.dataDir == "" {
-		return
+		return nil
 	}
+	var errs error
 	for name, file := range haKeyFiles {
 		if err := m.useKeyRecord(name, file(m.dataDir)); err != nil {
-			log.Printf("ha: %s may lack its API keys here, check them: %v", name, err)
+			errs = errors.Join(errs, fmt.Errorf("use the API keys of %s: %w", name, err))
 		}
 	}
+	return errs
 }
 
 func (m *haManager) useKeyRecord(name, file string) error {

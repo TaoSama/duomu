@@ -38,6 +38,7 @@ type HALocalState struct {
 	LeaseExpiresAt       time.Time             `json:"lease_expires_at,omitempty"`
 	Pending              *HATransition         `json:"pending,omitempty"`
 	LastTransition       *HATransition         `json:"last_transition,omitempty"`
+	SwitchOp             uint64                `json:"switch_op,omitempty"`
 	PrimarySyncSeq       uint64                `json:"primary_sync_seq,omitempty"`
 	StandbySnapEpoch     uint64                `json:"standby_snap_epoch,omitempty"`
 	StandbySyncSeq       uint64                `json:"standby_sync_seq,omitempty"`
@@ -91,6 +92,7 @@ func (m *haManager) loadLocalState() bool {
 	m.leaseExpiresAt = st.LeaseExpiresAt
 	m.cfg.Pending = st.Pending
 	m.cfg.LastTransition = st.LastTransition
+	m.cfg.SwitchOp = max(m.cfg.SwitchOp, st.SwitchOp)
 	if st.PrimarySyncSeq > m.primarySyncSeq {
 		m.primarySyncSeq = st.PrimarySyncSeq
 	}
@@ -170,6 +172,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		LeaseExpiresAt:       m.leaseExpiresAt,
 		Pending:              m.cfg.Pending,
 		LastTransition:       m.cfg.LastTransition,
+		SwitchOp:             m.cfg.SwitchOp,
 		PrimarySyncSeq:       m.primarySyncSeq,
 		StandbySnapEpoch:     m.standbySnapEpoch,
 		StandbySyncSeq:       m.standbySyncSeq,

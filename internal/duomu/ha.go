@@ -142,6 +142,7 @@ type HAConfig struct {
 	PersistedRole  string                `json:"persisted_role,omitempty"` // "primary" | "standby" | "fenced"
 	LastTransition *HATransition         `json:"last_transition,omitempty"`
 	Pending        *HATransition         `json:"pending,omitempty"`
+	SwitchOp       uint64                `json:"switch_op,omitempty"` // the last switch started here or claimed by the other hub
 }
 
 type nodeLatencyStat struct {
@@ -274,7 +275,7 @@ type haManager struct {
 	opts                          HAOptions
 	cfg                           HAConfig
 	configVersion                 uint64
-	failoverOpSeq                 uint64
+	switchMu                      sync.Mutex // held for a whole switch, see TriggerFailover
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string

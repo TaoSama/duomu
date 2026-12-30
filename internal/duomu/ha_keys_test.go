@@ -289,6 +289,88 @@ func TestHAKeysTargetNotWritable(t *testing.T) {
 	wantKeys(t, p, "second", "")
 }
 
+// Something other than a file is in the place of the keys, seen before a hub
+// stops writing or only when they are put there.
+func TestHAKeysTargetIsADirectory(t *testing.T) {
+	r := newKeysRig(t)
+	p, s := r.primary, r.standby
+	setTestKeys(t, p, "first")
+	r.sync(t)
+	block := func(h *testHAHub) {
+		must(t, removeIfThere(smallModelKeysFile(h.dir)))
+		must(t, os.MkdirAll(filepath.Join(smallModelKeysFile(h.dir), "x"), 0o700))
+	}
+	for _, c := range []struct {
+		action         string
+		writing, other *testHAHub
+		late           string // a request after the keys were fetched
+	}{
+		{"drill", p, s, "/api/ha/sync/push"},
+		{"failback", s, p, "/api/ha/sync/snapshot"},
+	} {
+		for _, late := range []string{"", c.late} {
+			if late == "" {
+				block(c.other)
+			}
+			r.answer = func(_ http.ResponseWriter, req *http.Request) bool {
+				if req.URL.Path == late {
+					block(c.other)
+				}
+				return false
+			}
+			code, body := r.tryFailover(t, c.action)
+			if code == http.StatusOK || !strings.Contains(body, featureSmallModel) {
+				t.Fatalf("%s, %q: %d %s", c.action, late, code, body)
+			}
+			r.wantWritable(t, c.writing)
+			r.answer = nil
+			must(t, os.RemoveAll(smallModelKeysFile(c.other.dir)))
+			if c.writing == p {
+				r.sync(t)
+				p.ha.pollActiveStandbyOnce(t.Context())
+			}
+		}
+		r.failover(t, c.action)
+		wantKeys(t, c.other, "first", "")
+	}
+}
+
+// The standby takes writes, but its health check fails. That is no reason to go
+// on without its keys, or without looking whether they changed.
+func TestHAKeysWithoutAHealthCheck(t *testing.T) {
+	r := newKeysRig(t)
+	p, s := r.primary, r.standby
+	setTestKeys(t, p, "first")
+	r.sync(t)
+	r.failover(t, "drill")
+	for _, during := range []func(http.ResponseWriter, *http.Request) bool{noKeys, func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != haKeysPath {
+			return false
+		}
+		s.ts.Config.Handler.ServeHTTP(w, req)
+		must(t, removeIfThere(smallModelKeysFile(s.dir)))
+		return true
+	}} {
+		for _, older := range []bool{true, false} {
+			setTestKeys(t, s, "second")
+			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+				if req.URL.Path == "/api/ha/health" {
+					http.Error(w, "", http.StatusBadGateway)
+					return true
+				}
+				return during(w, req) || older && isOlderHub(w, req)
+			}
+			if code, body := r.tryFailover(t, "failback"); code == http.StatusOK || !strings.Contains(body, "not switched") {
+				t.Fatalf("%d %s", code, body)
+			}
+			r.wantWritable(t, s)
+		}
+	}
+	r.answer = nil
+	r.failover(t, "failback")
+	wantKeys(t, p, "", "")
+}
+
 func TestHAKeysUnfinishedFilesGoAtTheStart(t *testing.T) {
 	r := newKeysRig(t)
 	h := r.standby
@@ -398,7 +480,7 @@ func TestHAKeysMissingWithNoHubWriting(t *testing.T) {
 	setTestKeys(t, r.primary, "first")
 	r.sync(t)
 	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-		if req.URL.Path != "/api/ha/promote" && req.URL.Path != haUndoPath {
+		if req.URL.Path != "/api/ha/promote" && !(req.URL.Path == haSwitchPath && r.primary.ha.Role() == "fenced") {
 			return false
 		}
 		http.Error(w, "", http.StatusBadGateway)
