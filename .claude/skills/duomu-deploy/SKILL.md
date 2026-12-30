@@ -277,7 +277,7 @@ hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; una
 ```
 
 - 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；确认已有已验备份（手动路径或无自动冷备时先执行 `api /api/ha/cold/snapshot POST` 并确认返回 `ok:true`），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
-- 切换门禁分两级（升 Router 节点与升主站前均需复核），先存档 `/api/super` 快照再判定：
+- 切换门禁分两级（**仅用于第 3.2 节手动路径**；首选脚本默认等 Router 存活且空闲 `idle`/`done`，由脚本自动把关），先存档 `/api/super` 快照再判定：
   - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
   - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
   - 切换前再读一次快照做最终预检：两次快照之间出现任一硬阻塞条件就回到等待，条件仍满足才执行切换。
@@ -286,26 +286,34 @@ hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; una
 
 ### 3.1 首选：分批脚本（`scripts/deploy_fleet.py`，主站本机后台）
 
-把 `scripts/deploy_fleet.py` 传到主站本机后台执行（详见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。脚本按「预检 → 全机并行下载校验 + 在线冷备 → 非 Router 节点并行 → Router 节点 → 备站 → 主站 → 核对」经内置 API 原地 `exec`；切 Router 节点与主站前**默认等 Router 空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时可加 `--ignore-busy-router` 跳过“正在工作”检查，队列/交接/做梦仍会等待）；遇前一次单机升级或失败残留的 90 秒升级锁时，**主备两端都会自动等够（上限 100 秒）**，不用手动干等。已有已验备份时加 `--backup-done`（不加则由脚本触发在线冷备）；先 `git fetch --tags` 确认 `$V` 已拉取，先传 `--dry-run` 预检再正式执行：
+从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。脚本切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”），遇前一次单机升级或失败残留的 90 秒锁时**主备两端均自动等够（上限 100 秒）**；已有已验备份加 `--backup-done`（否则脚本自动触发在线冷备）。先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行：
 
 ```bash
-# 在部署机执行：先设 FLEET_EXTRA="--dry-run" 预检，正式跑改 FLEET_EXTRA=""（已有已验备份加 --backup-done，急切时加 --ignore-busy-router）
-run_dir=".duomu-release-ops/fleet-$V-$(date +%H%M%S)-$$"
-hub "set -euo pipefail; d=\"\$HOME/$run_dir\"; install -d -m 700 \"\$d\"
+# 在部署机仓库根目录执行（传参见上文）
+( set -euo pipefail
+  test -s scripts/deploy_fleet.py; b64=$(base64 < scripts/deploy_fleet.py); [ -n "$b64" ]
+  run_dir=".duomu-release-ops/fleet-$V-$(date +%H%M%S)-$$"; echo "run_dir=$run_dir"
+  hub "set -euo pipefail; d=\"\$HOME/$run_dir\"; install -d -m 700 \"\$d\"
 base64 -d > \"\$d/deploy_fleet.py\" <<'EOF_FLEET'
-$(base64 < scripts/deploy_fleet.py)
+$b64
 EOF_FLEET
 htok=\"${HUB_TOKEN_FILE:-\$HOME/.duomu/token}\"; stok=\"${STANDBY_TOKEN_FILE:-\$htok}\"
 hval=\$(cat \"\$htok\"); [ -n \"\$hval\" ]; sb=\"${STANDBY_URL:-}\"
 [ -n \"\$sb\" ] || sb=\$(printf 'Authorization: Bearer %s\n' \"\$hval\" | curl --noproxy '*' -fsS --max-time 15 -H @- 'http://$HUB_ADDR/api/ha/status' | jq -r '.active_warm_id as \$id | (.warm_standbys // [])[] | select(.id == \$id) | .url // empty')
 args=(\"$V\" --hub 'http://$HUB_ADDR' --token-file \"\$htok\" --public-url '$URL' ${FLEET_EXTRA:-})
-if [ -n \"\$sb\" ]; then sval=\$(cat \"\$stok\"); [ -n \"\$sval\" ]; args+=(--standby \"\$sb\" --standby-token-file \"\$stok\"); fi
+if [ -n \"\$sb\" ]; then sval=\$(cat \"\$stok\"); [ -n \"\$sval\" ]; args+=(--standby \"\$sb\" --standby-token-file \"\$stok\"); else echo 'no active warm standby; skipping standby upgrade (verify against 2.2 /api/ha/status)' >&2; fi
 setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\$d/log\" 2>&1; echo \$? >\"\$d/rc\"' _ \"\$d\" \"\${args[@]}\" </dev/null >/dev/null 2>&1 &"
-rc=; for _ in $(seq 1 450); do rc=$(hub "cat \"\$HOME/$run_dir/rc\"" 2>/dev/null) && break; hub_up || true; sleep 2; done
-hub "cat \"\$HOME/$run_dir/log\""; [ "$rc" = 0 ]
+  rc=; deadline=$(( $(date +%s) + 2400 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if rc=$(hub "cat \"\$HOME/$run_dir/rc\"" 2>/dev/null) && [ -n "$rc" ]; then break; fi
+    hub_up || true; sleep 2
+  done
+  hub "cat \"\$HOME/$run_dir/log\""
+  [ -n "$rc" ] || { echo "still running ($run_dir): keep watching log/rc, do NOT rerun or rollback" >&2; false; }
+  [ "$rc" = 0 ] )
 ```
 
-- 有备站时 `--standby` 与 `--standby-token-file` 必须成对传入（上段会自动从主站查在用备站，未配温备时自动省略）；退出码非 0（`10` Router 忙或已有进行中升级、`20` 网络/下载/备份失败、`30` 预检或终检不通过）先看 `/api/version` 与日志再决定重跑或按第 3.3 节退回，中途失败可原样重跑。
+- 轮询上限 40 分钟（覆盖两次最多 10 分钟的 Router 等待及全量升级）；若 **`rc` 为空**，说明脚本仍在主站运行，用上方打印的 `run_dir` 继续 `hub "cat \"\$HOME/$run_dir/log\"; cat \"\$HOME/$run_dir/rc\" 2>/dev/null || echo still-running"` 跟踪（断线或换终端亦同），**不要重跑或退回**。退出码非 0 先查 `/api/version` 与日志再决定原样重跑或按第 3.3 节退回。
 
 ### 3.2 备用：手动按顺序升级（节点 → 备站 → 主站）
 
@@ -365,7 +373,7 @@ hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tm
 
 ### 3.3 程序退回（逆序：主站 → 备站 → 节点）
 
-升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时按**升级逆序**，**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前须用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
+升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时按**升级逆序**，**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前先 `git fetch --tags` 并用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
 
 1. **先退主站**（仅当主站已升级；在主站本机以服务用户执行，`$OLD_BIN`/`$OLD_SHA`/`$OLD_V`/`$BIN` 取第 2.2 节记录，未预留可从 `$OLD_V` Release 下载校验）：
    ```bash
