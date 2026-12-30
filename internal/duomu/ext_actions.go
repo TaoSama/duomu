@@ -174,8 +174,12 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 			return nil, err
 		}
 	}
-	if isLarkExtension(id) && !a.Readonly && larkCredentialType(fmt.Sprint(args)) != "" {
-		return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
+	if isLarkExtension(id) && !a.Readonly {
+		for _, v := range args { // values only: a document id goes in a param named token
+			if larkCredentialType(fmt.Sprint(v)) != "" {
+				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
+			}
+		}
 	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
 		return nil, h.askOwnerConfirm(id, name, args, scope)

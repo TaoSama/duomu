@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -140,28 +141,28 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	now := sp.now()
 	keep := c.On || ((in.fromYou() || otherWake) && triggered)
-	checkedOurs := false
+	isOurs := sync.OnceValues(func() (bool, error) {
+		ours, err := h.oursAt(id, in.ID, in.Text, h.footerLocked(), in.At)
+		if err != nil {
+			return false, fmt.Errorf("check sent messages: %w", err)
+		}
+		return ours, nil
+	})
 	ours := false
 	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
-		ours, err = h.oursAt(id, in.ID, in.Text, h.footerLocked(), in.At)
-		if err != nil {
-			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
+		if ours, err = isOurs(); err != nil {
+			return InboxConv{}, nil, err
 		}
-		checkedOurs = true
 		if keep {
 			keep = !ours // Duomu's own answer is already shown as sent.
 		}
 	}
 	manualSelfReply := false
 	if in.Live && in.fromYou() && c.Ext != larkBotID && c.Kind != chatSelf && !in.AtMe && !in.Mention && !triggered {
-		selfEcho := ours
-		if !checkedOurs {
-			var err error
-			selfEcho, err = h.oursAt(id, in.ID, in.Text, h.footerLocked(), in.At)
-			if err != nil {
-				return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
-			}
+		selfEcho, err := isOurs()
+		if err != nil {
+			return InboxConv{}, nil, err
 		}
 		manualSelfReply = !selfEcho
 	}
@@ -209,7 +210,16 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkText = reqStr
 	}
 
-	ownerSaw := h.ownerSaw(c.askOf(topic).Confirms, in.At)
+	pendingConfirms := c.askOf(topic).Confirms
+	ownerSpoke := len(pendingConfirms) > 0 && larkReq != nil && larkReq.Actor == larkOwner
+	if ownerSpoke {
+		echo, err := isOurs()
+		if err != nil {
+			return InboxConv{}, nil, err
+		}
+		ownerSpoke = !echo
+	}
+	ownerSaw := h.ownerSaw(pendingConfirms, in.At)
 	prevSeq := sp.st.Seq
 	// Resolve classifier gates before opening the transaction: hook lookup
 	// takes extension/provider locks whose holders may need this DB connection.
@@ -293,8 +303,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
 			applyTriggerContextWindow(t, &ctxWin)
-			if c.Ext == larkxID && larkReq.Actor == larkOwner && t.Status != "ignored" {
-				c.setAsk(topic, func(a *ConvAsk) { t.OwnerApproved = a.settleOwnerConfirms(reqStr, now, ownerSaw) })
+			if ownerSpoke && t.Status != "ignored" {
+				c.setAsk(topic, func(a *ConvAsk) {
+					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.Text, now, ownerSaw)
+				})
+				ownerSpoke = false
 			}
 			if larkReq != nil {
 				reqCopy := *larkReq
@@ -328,6 +341,9 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				return InboxConv{}, nil, fmt.Errorf("save message trigger: %w", err)
 			}
 		}
+	}
+	if ownerSpoke { // not a request, so it agrees to nothing
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, in.Text, now, ownerSaw) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)

@@ -88,8 +88,8 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 				t.Fatalf("mode=%s hasExt=%v, want %v\nprompt:\n%s", tc.mode, hasExt, tc.wantHint, prompt)
 			}
 			if tc.wantHint {
-				if !strings.Contains(prompt, "要确认的会先被拦下") {
-					t.Fatalf("owner Feishu prompt must say that sending elsewhere is confirmed first:\n%s", prompt)
+				if !strings.Contains(prompt, "发飞书消息只用 `duomu ext do larkx` 的动作") {
+					t.Fatalf("owner Feishu prompt must say how to send Feishu messages:\n%s", prompt)
 				}
 			}
 			if tc.mode == larkRestricted && !strings.Contains(prompt, "当前是受限请求") {

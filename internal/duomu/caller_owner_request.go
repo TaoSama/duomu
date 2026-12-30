@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -51,4 +52,31 @@ func (s *Server) ownerMayAddress(w http.ResponseWriter, r *http.Request, thread 
 	}
 	writeJSON(w, http.StatusForbidden, map[string]any{"error": "发到别的会话请用 duomu ext do larkx send_message，由本人确认后发送"})
 	return false
+}
+
+const errOtherFeishuWorker = "这个 worker 在为别的飞书会话或别人的请求工作，不能把本人的内容交给它"
+
+// ownerMayDispatch reports whether the owner's assistant may hand work to w.
+// Whatever w learns can surface in the Feishu conversation it answers, so that
+// has to be the one sc is about. Anyone else's call passes.
+func (sp *Super) ownerMayDispatch(sc extCallerScope, w *Worker) bool {
+	if sc.OwnerRequest == "" {
+		return true
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if w.Restricted || w.Conv != "" || w.DraftTrigger != "" ||
+		strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix) {
+		return false
+	}
+	for id, th := range sp.st.Threads {
+		if strings.HasPrefix(id, extThreadPrefix) && slices.Contains(th.Subscribers, w.Name) {
+			return false
+		}
+	}
+	if w.LarkRequestTrigger == "" {
+		return true
+	}
+	t := sp.callerTriggerLocked(w.LarkRequestTrigger)
+	return sp.ownerLarkRequestLocked(t) && t.Thread == sc.OwnerThread
 }

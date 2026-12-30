@@ -223,6 +223,8 @@ type Timer struct {
 	WakeOn        *WatchFilter `json:"wake_on,omitempty"`
 	LinkedWatchID string       `json:"linked_watch_id,omitempty"`
 	WakeGen       int          `json:"wake_gen,omitempty"`
+	// LarkRequestTrigger is the owner's Feishu request whose assistant set it: the answer goes back there.
+	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
 
 	wakeOnRe *regexp.Regexp
 }

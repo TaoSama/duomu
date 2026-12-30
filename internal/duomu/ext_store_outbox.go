@@ -24,6 +24,7 @@ type OutboxItem struct {
 	ReplyTo           string                `json:"reply_to,omitempty"`
 	ReplyMode         string                `json:"reply_mode,omitempty"`
 	Trigger           string                `json:"trigger,omitempty"`
+	Report            string                `json:"report,omitempty"` // the worker report or timer it passes on, answered apart from Trigger
 	State             string                `json:"state"` // pending | sent | deferred | uncertain | failed | expired
 	MessageID         string                `json:"message_id,omitempty"`
 	Reason            string                `json:"reason,omitempty"`
@@ -793,6 +794,11 @@ func (e outboxCommitError) Unwrap() error { return e.err }
 
 var errDuplicateTriggerReply = errors.New("该请求已发出或正在发送答复，无法重复发送")
 
+// answers is the event this send answers; each gets one answer.
+func (o *OutboxItem) answers() string { return orStr(o.Report, o.Trigger) }
+
+const outboxAnswersSQL = `COALESCE(json_extract(data, '$.report'), json_extract(data, '$.trigger'))`
+
 func recordTriggerAnswerExec(w inboxWriter, o *OutboxItem) error {
 	if o == nil || o.Kind != extproto.KindAnswer || o.Conv == "" || o.Trigger == "" {
 		return nil
@@ -810,7 +816,7 @@ func recordTriggerAnswerExec(w inboxWriter, o *OutboxItem) error {
 	_, err := w.Exec(`INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
 		VALUES(?,?,?,?,?)
 		ON CONFLICT(conv, trigger_id) DO UPDATE SET ref=excluded.ref, state=excluded.state, at=excluded.at`,
-		o.Conv, o.Trigger, o.Ref, o.State, at.Unix())
+		o.Conv, o.answers(), o.Ref, o.State, at.Unix())
 	return err
 }
 
@@ -828,7 +834,7 @@ func hasActiveTriggerAnswerExec(q interface {
 		SELECT 1 FROM ext_outbox
 		WHERE conv = ?
 		  AND state IN (?, ?, ?, ?)
-		  AND json_extract(data, '$.trigger') = ?
+		  AND `+outboxAnswersSQL+` = ?
 		  AND json_extract(data, '$.kind') = ?
 		LIMIT 1`,
 		conv, triggerID,
@@ -975,7 +981,7 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		return nil, false, nil, commitWatchReplyRefusal(tx, err)
 	}
 	if sp.needsTriggerAnswerDedupLocked(o) {
-		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger); err != nil {
+		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.answers()); err != nil {
 			sp.st.Seq = prevSeq
 			return nil, false, nil, outboxCommitError{err}
 		} else if dup {
@@ -1173,7 +1179,7 @@ func (st *extStore) trimOutbox(now time.Time) {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
-		SELECT conv, json_extract(data, '$.trigger'), ref, state, at
+		SELECT conv, `+outboxAnswersSQL+`, ref, state, at
 		FROM ext_outbox
 		WHERE `+fmt.Sprintf(old, "<")+`
 		  AND state IN (?, ?)

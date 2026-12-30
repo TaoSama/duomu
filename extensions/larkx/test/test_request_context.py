@@ -77,6 +77,18 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn("92", [row["id"] for row in msg["context"]], "the full parent is kept once as quote")
         self.assertIn("尾部标记", msg["quote"])
 
+    def test_only_a_chosen_quote_sets_reply_quote_after_restart(self):
+        self.adapter.native_inbox.comments = lambda chat, tid, root: [
+            {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲", "text": "根帖", "at": "2026-12-10T15:00:00+08:00"},
+            {"id": "92", "root_id": "77", "sender": "u_b", "sender_name": "乙", "text": "聚餐你去吗", "at": "2026-12-10T15:04:00+08:00"},
+        ]
+        comment = self.adapter.normalize(self.msg("好的", mid="93", parent="77"))
+        self.assertEqual(comment["quote"], "根帖")
+        self.assertNotIn("reply_quote", comment)
+        self.assertEqual(self.adapter.normalize(self.msg("好的", mid="94", parent="92"))["reply_quote"]["message_id"], "92")
+        self.adapter._remember("95", "77", "只剩文字缓存")
+        self.assertEqual(self.adapter.normalize(self.msg("好的", mid="96", parent="95"))["reply_quote"]["message_id"], "95")
+
     def test_request_quote_is_recovered_without_memory_cache(self):
         self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [

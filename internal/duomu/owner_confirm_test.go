@@ -47,15 +47,27 @@ func newOwnerConfirmFixture(t *testing.T) *ownerConfirmFixture {
 // says files a message in the topic and returns the request it makes.
 func (f *ownerConfirmFixture) says(owner bool, text string) *Trigger {
 	f.t.Helper()
+	trigger := f.receives(owner, text, nil)
+	if trigger == nil {
+		f.t.Fatalf("%q made no request", text)
+	}
+	return trigger
+}
+
+func (f *ownerConfirmFixture) receives(owner bool, text string, with func(*incomingMsg)) *Trigger {
+	f.t.Helper()
 	no, yes := false, true
 	in := incomingMsg{Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: owner, Topic: "root_1", Text: text, At: time.Now(),
 		Live: true, OtherMention: &no, HumanSender: &yes}
 	if !owner {
 		in.Sender, in.SenderName = "member", "同事"
 	}
+	if with != nil {
+		with(&in)
+	}
 	_, trigger, err := f.h.fileIncoming(f.h.cat[larkxID], in)
-	if err != nil || trigger == nil {
-		f.t.Fatalf("file %q: %v %v", text, trigger, err)
+	if err != nil {
+		f.t.Fatalf("file %q: %v", text, err)
 	}
 	return trigger
 }
@@ -254,10 +266,6 @@ func TestOwnerFeishuRequestWriteRoutes(t *testing.T) {
 			t.Errorf("POST %s = %d, allowed should be %t", path, got, allowed)
 		}
 	}
-	rec := scopedCall(f.mux, http.MethodPost, "/api/super/timers", token, map[string]any{"at": "2099-01-01T10:00:00+08:00", "text": "发", "thread": "ext:larkx:elsewhere"})
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("timer into another chat = %d %s", rec.Code, rec.Body)
-	}
 }
 
 func TestFeishuSendsElsewhereStayClosedToOthers(t *testing.T) {
@@ -307,7 +315,7 @@ func TestFeishuSendsElsewhereStayClosedToOthers(t *testing.T) {
 
 func TestOwnerApproves(t *testing.T) {
 	for text, want := range map[string]bool{
-		"确认": true, "好的": true, "可以，发吧": true, "OK": true, "发吧": true, "同意！": true, "没问题": true, "好，确认": true, "确认发送": true,
+		"确认": true, "好的": true, "可以，发吧": true, "OK": true, "发吧": true, "同意！": true, "没问题": true, "confirm": true, "Approved!": true, "好，确认": true, "确认发送": true,
 		"确认 顺便建个会": false, "确认，发完告诉我": false,
 		"": false, "不行": false, "好奇怪": false, "先发第一条": false, "行程发我": false, "可以改一下吗": false, "发给谁？": false, "取消": false, "ok but wait": false,
 	} {
@@ -324,4 +332,148 @@ func (st *extStore) mustConv(t *testing.T, id string) *InboxConv {
 		t.Fatalf("no conversation %s", id)
 	}
 	return &c
+}
+
+// confirming leaves one call waiting for the owner, shown in the topic.
+func (f *ownerConfirmFixture) confirming() (*Trigger, ownerConfirm) {
+	f.t.Helper()
+	asked := f.says(true, "/ai 发到另一个群")
+	f.do(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": "你好"})
+	f.answer(asked)
+	pending := f.pending()
+	if len(pending) != 1 || pending[0].Answer == "" {
+		f.t.Fatalf("pending %+v", pending)
+	}
+	return asked, pending[0]
+}
+
+// Nothing goes out unless the owner agreed, there, to what was shown.
+func TestOwnerFeishuConfirmNeedsPlainAgreement(t *testing.T) {
+	agree := "/ai 好的"
+	for name, tc := range map[string]struct {
+		text string
+		with func(*incomingMsg)
+		want int
+	}{
+		"plain": {agree, nil, 1},
+		"comment under a root": {agree, func(in *incomingMsg) {
+			in.Quote = "话题首条"
+			in.MediaRefs = []extproto.MediaRef{{MessageID: "root_1"}}
+		}, 1},
+		"quotes a comment": {agree, func(in *incomingMsg) {
+			in.Quote, in.LarkMessage.ReplyQuote = "明天聚餐你去吗？", &extproto.LarkReplyQuote{MessageID: "other"}
+		}, 0},
+		"with a picture": {agree, func(in *incomingMsg) { in.MediaRefs = []extproto.MediaRef{{MessageID: in.ID}} }, 0},
+		"with a file":    {agree, func(in *incomingMsg) { in.Files = []string{"/tmp/a.txt"} }, 0},
+		"forwards":       {agree, func(in *incomingMsg) { in.View = &extproto.MessageView{Forward: &extproto.LarkForward{}} }, 0},
+	} {
+		f := newOwnerConfirmFixture(t)
+		f.confirming()
+		next := f.receives(true, tc.text, tc.with)
+		if next == nil || len(next.OwnerApproved) != tc.want {
+			t.Errorf("%s: %+v, want %d approved", name, next, tc.want)
+		}
+	}
+
+	// Talking without the trigger word also calls it off.
+	for _, text := range []string{"算了先别发", "好的"} {
+		f := newOwnerConfirmFixture(t)
+		f.confirming()
+		if request := f.receives(true, text, nil); request != nil {
+			t.Fatalf("%q became a request", text)
+		}
+		if next := f.says(true, agree); len(next.OwnerApproved) != 0 || len(f.pending()) != 0 {
+			t.Errorf("%q then %q approved %+v", text, agree, next.OwnerApproved)
+		}
+	}
+	// Approved already, but not sent yet.
+	f := newOwnerConfirmFixture(t)
+	_, c := f.confirming()
+	agreed := f.says(true, agree)
+	f.receives(true, "先别发", nil)
+	if rec := f.do(assistantFor(agreed), "send_message", map[string]any{confirmArg: c.ID}); rec.Code != http.StatusForbidden || len(f.sent) != 0 {
+		t.Errorf("sent after being called off: %d %s", rec.Code, rec.Body)
+	}
+	// Other people's messages do not.
+	f = newOwnerConfirmFixture(t)
+	f.confirming()
+	f.receives(false, "先别发", nil)
+	if next := f.says(true, agree); len(next.OwnerApproved) != 1 {
+		t.Errorf("a member called it off: %+v", next.OwnerApproved)
+	}
+}
+
+func TestOwnerFeishuConfirmRunsInTheOwnersTurn(t *testing.T) {
+	run := func(f *ownerConfirmFixture, w Worker, id string) int {
+		return f.do(w, "send_message", map[string]any{confirmArg: id}).Code
+	}
+	f := newOwnerConfirmFixture(t)
+	asked, c := f.confirming()
+	agreed := f.says(true, "/ai 确认")
+	if code := run(f, Worker{Thread: mainThread, LarkRequestTrigger: asked.ID}, c.ID); code != http.StatusForbidden || len(f.sent) != 0 {
+		t.Errorf("a dispatched worker used it: %d", code)
+	}
+	over := assistantFor(agreed)
+	over.ConvTrigger = ""
+	if code := run(f, over, c.ID); code == http.StatusOK || len(f.sent) != 0 {
+		t.Errorf("used after the turn ended: %d", code)
+	}
+	later := time.Now().Add(ownerConfirmKeep + time.Hour)
+	f.sp.nowFn = func() time.Time { return later }
+	if code := run(f, assistantFor(agreed), c.ID); code != http.StatusForbidden || len(f.sent) != 0 {
+		t.Errorf("used after it expired: %d", code)
+	}
+	f.sp.nowFn = time.Now
+	if code := run(f, assistantFor(agreed), c.ID); code != http.StatusOK || len(f.sent) != 1 {
+		t.Errorf("the owner's turn could not use it: %d", code)
+	}
+}
+
+func TestOwnerFeishuConfirmCoversGroupTimelineAndTone(t *testing.T) {
+	f := newOwnerConfirmFixture(t)
+	w := assistantFor(f.says(true, "/ai 处理一下"))
+	for _, mode := range []string{"quote", "create_topic", "publish"} {
+		args := map[string]any{"chat": "group", "reply_to": "root_1", "reply_mode": mode, "text": "你好"}
+		if rec := f.do(w, "send_message", args); rec.Code != http.StatusForbidden || len(f.sent) != 0 {
+			t.Errorf("%s = %d %s", mode, rec.Code, rec.Body)
+		}
+	}
+	if rec := f.do(w, "send_message", map[string]any{"chat": "group", "reply_to": "root_1", "reply_mode": "comment", "text": "你好"}); rec.Code != http.StatusOK {
+		t.Errorf("a comment in the topic = %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do(w, larkActionSetTone, map[string]any{"tone": "新口吻"}); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "等本人确认") {
+		t.Errorf("tone = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestOwnerFeishuConfirmsFitInOneAnswer(t *testing.T) {
+	f := newOwnerConfirmFixture(t)
+	asked := f.says(true, "/ai 发三条")
+	for i := range 3 {
+		f.do(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint(i) + strings.Repeat("字", 1500)})
+	}
+	if n := len(f.pending()); n != 2 {
+		t.Fatalf("kept %d calls, want the two that fit", n)
+	}
+	shown, _ := f.h.ownerConfirmText(f.h.store.mustConv(t, "larkx:group").askOf("root_1"), asked.ID)
+	if n := len([]rune(shown)); n > ownerConfirmRunes+200 {
+		t.Errorf("shows %d characters", n)
+	}
+}
+
+func TestLarkWriteActionsTakeDocumentTokens(t *testing.T) {
+	f := newOwnerConfirmFixture(t)
+	for action, args := range map[string]map[string]any{
+		"reply_doc_comment":      {"comment": "1", "text": "收到"},
+		"set_doc_comment_status": {"comment": "1", "solved": true},
+		"mark_doc_read":          {"notices": "1"},
+	} {
+		args["account"], args["feed_id"], args["token"] = "1", "1", "doxcnAbcDef1234567890"
+		if _, err := f.h.doAction(t.Context(), larkxID, action, args, false, nil, nil); err != nil {
+			t.Errorf("%s: %v", action, err)
+		}
+	}
+	if _, err := f.h.doAction(t.Context(), larkxID, "send_message", map[string]any{"chat": "group", "text": "token: abcDEF1234567890"}, false, nil, nil); err == nil {
+		t.Error("sent a credential")
+	}
 }

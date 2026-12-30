@@ -89,9 +89,10 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if sc, ok := s.ownerFeishuScope(r); ok {
-		// The result finds its way back to the message being answered.
-		body.By, body.Re = sc.Who, &sc.OwnerRequest
+	owned, _ := s.ownerFeishuScope(r)
+	if owned.OwnerRequest != "" {
+		// Re brings the result back to the message being answered.
+		body.By, body.Re, body.Thread = owned.Who, &owned.OwnerRequest, mainThread
 	}
 	if body.Parent != "" {
 		leaderHTTPError(w, http.StatusForbidden, "请在当前 Leader 会话内使用 --parent")
@@ -108,6 +109,10 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		old, err := s.sup.resumeFrom(body.Resume)
 		if err != nil {
 			writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
+			return
+		}
+		if !s.sup.ownerMayDispatch(owned, old) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": errOtherFeishuWorker})
 			return
 		}
 		session = body.carryOver(old)
@@ -236,6 +241,13 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	}
 	origWk, origCreatedAt, origMachine := wk, wk.CreatedAt, wk.Machine
 	sp.mu.Unlock()
+	if owned, ok := s.ownerFeishuScope(r); ok {
+		if !sp.ownerMayDispatch(owned, wk) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": errOtherFeishuWorker})
+			return
+		}
+		body.Thread = ""
+	}
 	body.Text = s.localizeUploads(r.Context(), origMachine, body.Text)
 	sp.mu.Lock()
 	wk = sp.st.Workers[body.To]

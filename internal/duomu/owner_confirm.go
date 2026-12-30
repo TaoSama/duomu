@@ -37,7 +37,7 @@ type ownerConfirm struct {
 	Approved bool           `json:"approved,omitempty"`
 }
 
-const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
+const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
 
 var (
 	// The whole message has to agree: one that adds or changes anything gets a new answer first.
@@ -45,21 +45,40 @@ var (
 	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
 )
 
+// expired reports whether the owner's word on c is too old to act on.
+func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
+
 func ownerApproves(text string) bool { return ownerAgrees.MatchString(strings.TrimSpace(text)) }
 
 func (c ownerConfirm) command(bin string) string {
 	return fmt.Sprintf("%s ext do %s %s --arg %s=%s", bin, c.Ext, c.Action, confirmArg, c.ID)
 }
 
-// settleOwnerConfirms applies the owner's next message to the calls its
-// predecessors showed. Agreement approves them; anything else drops them. An
-// approved call waits for its turn unless the owner holds back.
-func (a *ConvAsk) settleOwnerConfirms(text string, now time.Time, seen func(answer string) bool) (approved []ownerConfirm) {
-	agrees, holds := ownerApproves(text), ownerHoldsBack.MatchString(text)
+// agreesPlainly reports whether request, the text after the trigger word,
+// agrees and is all there is to the message. The connector also puts a topic's
+// root in Quote and earlier messages' attachments in MediaRefs, which the owner
+// did not choose to send: ReplyQuote and the message id tell them apart.
+func (in incomingMsg) agreesPlainly(request string) bool {
+	switch {
+	case !ownerApproves(request):
+		return false
+	case in.LarkMessage.ReplyQuote != nil, in.Quote != "" && (in.Topic == "" || in.Topic == in.ID):
+		return false
+	case in.View != nil && in.View.Forward != nil, len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0:
+		return false
+	}
+	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
+}
+
+// settleOwnerConfirms applies anything the owner says in the conversation to
+// the calls shown there before. Agreement approves them; the rest drops them.
+// An approved call waits for its turn unless the owner holds back.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, text string, now time.Time, seen func(answer string) bool) (approved []ownerConfirm) {
+	holds := ownerHoldsBack.MatchString(text)
 	var kept []ownerConfirm
 	for _, c := range a.Confirms {
 		switch {
-		case now.Sub(c.At) > ownerConfirmKeep, c.Approved && holds:
+		case c.expired(now), c.Approved && holds:
 			continue
 		case !c.Approved && c.Answer != "" && seen(c.Answer):
 			if !agrees {
@@ -110,7 +129,7 @@ func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[stri
 	if a.Readonly || a.Name == "download_media" { // it only replaces the extension's own copy of the file
 		return false
 	}
-	if a.Destructive == nil || *a.Destructive {
+	if a.Destructive == nil || *a.Destructive || a.Name == larkActionSetTone { // the tone applies to every conversation
 		return true
 	}
 	if !a.OpenWorld {
@@ -120,11 +139,14 @@ func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[stri
 	if id != larkxID || convID(larkxID, strings.TrimSpace(actionString(args, "chat"))) != origin {
 		return true
 	}
+	topic := topicOf(scope.OwnerThread)
+	if mode := actionString(args, "reply_mode"); mode != "" && mode != "comment" && topic != "" {
+		return true // lands in the group, outside the topic
+	}
 	switch a.Name {
 	case "react_message":
 		return false
 	case "send_message", "send_images", "send_files":
-		topic := topicOf(scope.OwnerThread)
 		if topic == "" {
 			return false
 		}
@@ -143,14 +165,16 @@ func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[stri
 	return true
 }
 
-// takeOwnerConfirm returns the kept call the owner approved, once.
+// takeOwnerConfirm returns the kept call the owner approved, once, to the
+// assistant answering the owner there.
 func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCallerScope) (map[string]any, error) {
 	_, conv, _ := channelOf(scope.OwnerThread)
+	now := h.sp.now()
 	var args map[string]any
 	_, saved := h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
 			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
-				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved
+				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
 			})
 			if i >= 0 {
 				args = a.Confirms[i].Args
@@ -176,14 +200,21 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 		return err
 	}
 	want := ownerConfirm{ID: ref, Ext: ext, Action: action, Args: maps.Clone(args), Request: scope.OwnerRequest, At: h.sp.now()}
-	if n := utf8.RuneCountInString(h.describeConfirm(want)); n > ownerConfirmRunes {
+	same := func(p ownerConfirm) bool {
+		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
+	}
+	n := utf8.RuneCountInString(h.describeConfirm(want))
+	for _, p := range c.askOf(topicOf(scope.OwnerThread)).Confirms {
+		if p.Request == want.Request && p.Answer == "" && !same(p) { // shown in the same answer
+			n += utf8.RuneCountInString(h.describeConfirm(p))
+		}
+	}
+	if n > ownerConfirmRunes {
 		return extproto.Errorf(errNeedsConfirm, "内容 %d 字，超过 %d 字就没法完整给本人看，不能确认。请缩短，或写成文档再发链接", n, ownerConfirmRunes)
 	}
 	h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
-			if slices.ContainsFunc(a.Confirms, func(p ownerConfirm) bool {
-				return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
-			}) {
+			if slices.ContainsFunc(a.Confirms, same) {
 				return // asked again in the same turn
 			}
 			a.Confirms = append(slices.Clone(a.Confirms), want)

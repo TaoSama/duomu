@@ -221,8 +221,11 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if !s.ownerMayAddress(w, r, body.Thread) {
-		return
+	owned, _ := s.ownerFeishuScope(r)
+	if owned.OwnerRequest != "" {
+		// Everyone else's assistant listens to the Feishu thread, so the main
+		// chat runs it and answers the original request.
+		body.Thread, body.Target = mainThread, ""
 	}
 	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
@@ -254,7 +257,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		wakeOn, wakeRe = &norm, re
 	}
 	actionScope := s.promiseActionScope(r)
-	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title)
+	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title, owned.OwnerRequest)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
