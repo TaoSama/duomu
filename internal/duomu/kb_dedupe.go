@@ -436,7 +436,7 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			if errors.Is(err, errKBModelUnbound) {
 				break
 			}
-			log.Printf("knowledge-base: dedupe %s: %v", key, err)
+			log.Printf("knowledge-base: dedupe %s: %s", key, summarizeSmallModelErrorForNotice(err, "", ""))
 			continue
 		}
 		// Re-check persisted verdict in case the pair was manually split while

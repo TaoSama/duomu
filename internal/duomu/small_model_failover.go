@@ -802,11 +802,124 @@ func (sm *smallModelHost) recordPrimarySuccessWithEpoch(providerID, model string
 		changed = true
 	}
 	if changed {
+		sm.bumpRestoreEpochLocked(key)
 		if err := sm.saveFailoverRuntimeLocked(); err != nil {
 			log.Printf("small-model: save failover runtime after recovery: %v", err)
 		}
 	}
 	return restored
+}
+
+func (sm *smallModelHost) bumpRestoreEpochLocked(key string) uint64 {
+	if sm == nil || key == "" {
+		return 0
+	}
+	ensureMap(&sm.restoreEpochs)
+	sm.restoreEpochs[key]++
+	return sm.restoreEpochs[key]
+}
+
+func (sm *smallModelHost) bumpRestoreEpoch(key string) uint64 {
+	if sm == nil || key == "" {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.bumpRestoreEpochLocked(key)
+}
+
+func (sm *smallModelHost) restoreEpochSnapshot(providerID, model string) uint64 {
+	if sm == nil {
+		return 0
+	}
+	key := smallModelTargetKey(strings.TrimSpace(providerID), strings.TrimSpace(model))
+	if key == "" {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.restoreEpochs[key]
+}
+
+func (sm *smallModelHost) remoteHubProviderEpoch(providerID string) uint64 {
+	if sm == nil {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if ep := sm.hubProviderEpochs[providerID]; ep != 0 {
+		return ep
+	}
+	return sm.currentProviderEpochLocked(providerID)
+}
+
+func (sm *smallModelHost) remoteRestoreEpoch(providerID, model string) uint64 {
+	if sm == nil {
+		return 0
+	}
+	key := smallModelTargetKey(strings.TrimSpace(providerID), strings.TrimSpace(model))
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.appliedRestoreEpochs[key]
+}
+
+// verifyCandidateLive atomically verifies under sm.mu that the policy version,
+// primary/candidate provider config epochs, secrets, and slot binding still
+// match the snapshot captured when the failover plan was built. Used right
+// before each KB upstream attempt so an in-flight config update removing a
+// backup slot or rotating/revoking a key never dispatches stale credentials.
+func (sm *smallModelHost) verifyCandidateLive(policyVersion uint64, primaryProviderID, primaryModel string, primaryEpoch uint64, cand smallModelCandidate) bool {
+	if sm == nil {
+		return false
+	}
+	primaryProviderID = strings.TrimSpace(primaryProviderID)
+	primaryModel = strings.TrimSpace(primaryModel)
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if policyVersion != 0 && sm.failoverPolicy.Version != policyVersion {
+		return false
+	}
+	if primaryEpoch != 0 && sm.currentProviderEpochLocked(primaryProviderID) != primaryEpoch {
+		return false
+	}
+	secrets := sm.readSecretsLocked()
+	var pFound, cFound bool
+	var pProv, cProv SmallModelProvider
+	for _, p := range sm.providers {
+		if p.ID == primaryProviderID {
+			pProv = p
+			pFound = true
+		}
+		if p.ID == cand.Provider.ID {
+			cProv = p
+			cFound = true
+		}
+	}
+	if !pFound || strings.TrimSpace(secrets[primaryProviderID]) == "" || !providerSupportsModel(pProv, primaryModel) {
+		return false
+	}
+	if !cFound || strings.TrimSpace(secrets[cand.Provider.ID]) == "" || secrets[cand.Provider.ID] != cand.APIKey || !providerSupportsModel(cProv, cand.Model) {
+		return false
+	}
+	if cand.ConfigEpoch != 0 && sm.currentProviderEpochLocked(cand.Provider.ID) != cand.ConfigEpoch {
+		return false
+	}
+	if !cand.IsPrimary {
+		if !sm.failoverPolicy.Enabled {
+			return false
+		}
+		matched := false
+		for _, slot := range sm.failoverPolicy.Chain {
+			if slot.Enabled && slot.ID == cand.SlotID && slot.ProviderID == cand.Provider.ID && slot.Model == cand.Model {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // recordBackupSuccess clears any stale failure counters on a backup target and
@@ -885,10 +998,11 @@ func (sm *smallModelHost) recordBackupSuccess(primaryProviderID, primaryModel st
 
 // applyRemoteFailoverEvent mirrors a remote KB owner's failover transition
 // into Hub's runtime state and quiet Activity Log without triggering alerts.
-// Stale events whose policy version or slot/provider bindings no longer match
-// Hub's current configuration are silently ignored.
+// All policy version, Hub-issued provider/restore epoch, and takeover identity
+// checks plus runtime mutations execute under a single sm.mu lock; version-0
+// and stale events are silently rejected.
 func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
-	if sm == nil || ev.PrimaryProviderID == "" || ev.PrimaryModel == "" {
+	if sm == nil || ev.PrimaryProviderID == "" || ev.PrimaryModel == "" || ev.PolicyVersion == 0 {
 		return
 	}
 	pKey := smallModelTargetKey(ev.PrimaryProviderID, ev.PrimaryModel)
@@ -896,7 +1010,19 @@ func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
 	case "switch":
 		now := sm.now()
 		sm.mu.Lock()
-		if ev.PolicyVersion != 0 && ev.PolicyVersion != sm.failoverPolicy.Version {
+		if !sm.failoverPolicy.Enabled || ev.PolicyVersion != sm.failoverPolicy.Version {
+			sm.mu.Unlock()
+			return
+		}
+		if ev.PrimaryEpoch == 0 || ev.PrimaryEpoch != sm.currentProviderEpochLocked(ev.PrimaryProviderID) {
+			sm.mu.Unlock()
+			return
+		}
+		if ev.BackupEpoch == 0 || ev.BackupEpoch != sm.currentProviderEpochLocked(ev.BackupProviderID) {
+			sm.mu.Unlock()
+			return
+		}
+		if ev.RestoreEpoch != sm.restoreEpochs[pKey] {
 			sm.mu.Unlock()
 			return
 		}
@@ -949,7 +1075,8 @@ func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
 		if cdEnd.After(now.Add(smallModelRetryAfterMax)) {
 			cdEnd = now.Add(smallModelRetryAfterMax)
 		}
-		if cdEnd.After(tEntry.CooldownEnd) && cdEnd.After(now) {
+		cooldownAdvanced := cdEnd.After(tEntry.CooldownEnd) && cdEnd.After(now)
+		if cooldownAdvanced {
 			tEntry.CooldownEnd = cdEnd
 			tEntry.FailedAt = now
 		}
@@ -961,8 +1088,10 @@ func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
 		if newly {
 			sm.failoverRuntime.Takeovers[pKey] = tk
 		}
-		if err := sm.saveFailoverRuntimeLocked(); err != nil {
-			log.Printf("small-model: save failover runtime after remote switch: %v", err)
+		if newly || cooldownAdvanced {
+			if err := sm.saveFailoverRuntimeLocked(); err != nil {
+				log.Printf("small-model: save failover runtime after remote switch: %v", err)
+			}
 		}
 		sm.mu.Unlock()
 		if newly {
@@ -980,16 +1109,52 @@ func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
 		}
 	case "restore":
 		sm.mu.Lock()
-		if ev.PolicyVersion != 0 && ev.PolicyVersion != sm.failoverPolicy.Version {
+		if ev.PolicyVersion != sm.failoverPolicy.Version {
 			sm.mu.Unlock()
 			return
 		}
+		if ev.PrimaryEpoch == 0 || ev.PrimaryEpoch != sm.currentProviderEpochLocked(ev.PrimaryProviderID) {
+			sm.mu.Unlock()
+			return
+		}
+		if ev.RestoreEpoch != sm.restoreEpochs[pKey] {
+			sm.mu.Unlock()
+			return
+		}
+		tk, hasTakeover := sm.failoverRuntime.Takeovers[pKey]
+		if !hasTakeover {
+			// Nothing active to restore; still reject mismatched slot claims.
+			if ev.SlotID != "" {
+				sm.mu.Unlock()
+				return
+			}
+			if _, hasTarget := sm.failoverRuntime.Targets[pKey]; !hasTarget {
+				sm.mu.Unlock()
+				return
+			}
+		} else {
+			if ev.SlotID == "" || tk.SlotID != ev.SlotID || tk.BackupProviderID != ev.BackupProviderID || tk.BackupModel != ev.BackupModel {
+				sm.mu.Unlock()
+				return
+			}
+		}
+		var pName string
+		for _, p := range sm.providers {
+			if p.ID == ev.PrimaryProviderID {
+				pName = p.Name
+				break
+			}
+		}
+		delete(sm.failoverRuntime.Takeovers, pKey)
+		delete(sm.failoverRuntime.Targets, pKey)
+		sm.bumpRestoreEpochLocked(pKey)
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after remote restore: %v", err)
+		}
 		sm.mu.Unlock()
-		restored := sm.recordPrimarySuccess(ev.PrimaryProviderID, ev.PrimaryModel)
-		if restored != nil {
-			prov, _, _ := sm.providerWithSecret(ev.PrimaryProviderID)
+		if hasTakeover {
 			sm.logFailoverActivity(smallModelFailoverLogRestore,
-				fmt.Sprintf("小模型主通道已恢复并切回：%s / %s", orStr(prov.Name, ev.PrimaryProviderID), ev.PrimaryModel),
+				fmt.Sprintf("小模型主通道已恢复并切回：%s / %s", orStr(pName, ev.PrimaryProviderID), ev.PrimaryModel),
 				map[string]string{
 					"provider_id": ev.PrimaryProviderID,
 					"model":       ev.PrimaryModel,
@@ -1541,6 +1706,11 @@ func (sm *smallModelHost) probePrimary(ctx context.Context, providerID, model st
 			return out, nil
 		}
 		restored := sm.recordPrimarySuccess(providerID, model)
+		if restored == nil {
+			// Always advance the Hub restore generation even if Hub itself had no
+			// local takeover entry, so remote KB owners still clear manual takeover.
+			sm.bumpRestoreEpoch(smallModelTargetKey(providerID, model))
+		}
 		out.Status = "healthy"
 		out.Restored = true
 		if restored != nil {
@@ -1563,6 +1733,9 @@ func (sm *smallModelHost) probePrimary(ctx context.Context, providerID, model st
 		restored := sm.recordPrimarySuccessWithEpoch(providerID, model, outcome.configEpoch)
 		// Only report restored=true if the provider config epoch is still current.
 		if sm.providerEpoch(providerID) == outcome.configEpoch {
+			if restored == nil {
+				sm.bumpRestoreEpoch(smallModelTargetKey(providerID, model))
+			}
 			out.Restored = true
 		}
 		if restored != nil {

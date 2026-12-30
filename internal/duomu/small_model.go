@@ -107,6 +107,9 @@ type smallModelHost struct {
 	epochSeq              uint64
 	globalEpoch           uint64
 	providerEpochs        map[string]uint64
+	restoreEpochs         map[string]uint64 // Hub-issued per-primary-target restore generation
+	hubProviderEpochs     map[string]uint64 // Hub-issued provider epochs mirrored on remote KB owner
+	appliedRestoreEpochs  map[string]uint64 // Hub restore generations already applied on remote KB owner
 	inFlightPrimaryProbes map[string]uint64
 	probeInFlight         map[string]*smallModelProbeFlight
 	probeSem              chan struct{}
@@ -172,6 +175,7 @@ func (sm *smallModelHost) reloadFromDB() {
 	defer sm.mu.Unlock()
 	sm.globalEpoch = sm.nextEpochLocked()
 	sm.providerEpochs = nil
+	sm.restoreEpochs = nil
 	sm.providers = nil
 	sm.textOnlyModels = nil
 	sm.inFlightPrimaryProbes = nil

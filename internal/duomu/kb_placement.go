@@ -66,6 +66,8 @@ type kbPlacement struct {
 	lastPrune       time.Time
 	outcomeInstance string
 	outcomeAck      uint64
+	configInstance  string
+	configRev       atomic.Uint64
 
 	lastGenerationAlert string
 }
@@ -87,7 +89,7 @@ func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
 		}
 	}
 	p := &kbPlacement{
-		host: s, record: record, sourceSecret: randomToken(), wake: make(chan struct{}, 1),
+		host: s, record: record, sourceSecret: randomToken(), configInstance: randomToken(), wake: make(chan struct{}, 1),
 		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.sup.readKBWorkbenchDocs},
 	}
 	if s.ha != nil {
@@ -140,13 +142,22 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 		settings.Machine = ""
 	}
 	cfg := kbOwnerConfig{
-		Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules(),
+		Epoch: epoch, ConfigInstance: p.configInstance, ConfigRevision: p.configRev.Add(1),
+		Settings: settings, Rules: p.host.sup.kb.currentRules(),
 		ModelOutcomeInstance: p.outcomeInstance, ModelOutcomeAck: p.outcomeAck,
 	}
 	if host := p.host.kbModelHost(); settings.Enabled && host != nil {
 		if provider, key, ok := host.providerWithSecret(settings.ProviderID); ok {
 			cfg.Provider = &provider
 			cfg.Key = key
+			ensureMap(&cfg.ProviderEpochs)
+			cfg.ProviderEpochs[provider.ID] = host.providerEpoch(provider.ID)
+		}
+		if settings.ProviderID != "" && settings.Model != "" {
+			if rev := host.restoreEpochSnapshot(settings.ProviderID, settings.Model); rev > 0 {
+				ensureMap(&cfg.RestoreEpochs)
+				cfg.RestoreEpochs[smallModelTargetKey(settings.ProviderID, settings.Model)] = rev
+			}
 		}
 		if pol := host.failoverPolicySnapshot(); pol.Enabled && len(pol.Chain) > 0 {
 			cfg.FallbackPolicy = &pol
@@ -160,6 +171,8 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 					cfg.FallbackProviders = append(cfg.FallbackProviders, fp)
 					ensureMap(&cfg.FallbackKeys)
 					cfg.FallbackKeys[fp.ID] = fkey
+					ensureMap(&cfg.ProviderEpochs)
+					cfg.ProviderEpochs[fp.ID] = host.providerEpoch(fp.ID)
 				}
 			}
 		}
@@ -267,6 +280,7 @@ func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
 			model:         ev.Model,
 			caller:        "知识库整理",
 			backupHandled: ev.BackupHandled,
+			primaryFailed: ev.PrimaryFailed,
 		}
 		if ev.Failed {
 			out.err = &smallModelRemoteError{safe: ev.SafeError, raw: ev.RawError}

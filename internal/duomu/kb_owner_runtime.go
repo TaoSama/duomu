@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,8 @@ var errKBOwnerMoving = errors.New("知识库正在迁移")
 type kbOwnerConfig struct {
 	Recovery             *kbRecoveryBudget         `json:"recovery,omitempty"`
 	Epoch                uint64                    `json:"epoch"`
+	ConfigInstance       string                    `json:"config_instance,omitempty"`
+	ConfigRevision       uint64                    `json:"config_revision,omitempty"`
 	Settings             kbSettings                `json:"settings"`
 	Rules                kbRules                   `json:"rules"`
 	Provider             *SmallModelProvider       `json:"provider,omitempty"`
@@ -32,6 +35,8 @@ type kbOwnerConfig struct {
 	FallbackPolicy       *SmallModelFailoverPolicy `json:"fallback_policy,omitempty"`
 	FallbackProviders    []SmallModelProvider      `json:"fallback_providers,omitempty"`
 	FallbackKeys         map[string]string         `json:"fallback_keys,omitempty"`
+	ProviderEpochs       map[string]uint64         `json:"provider_epochs,omitempty"`
+	RestoreEpochs        map[string]uint64         `json:"restore_epochs,omitempty"`
 	SourceGrant          string                    `json:"source_grant,omitempty"`
 	ModelOutcomeInstance string                    `json:"model_outcome_instance,omitempty"`
 	ModelOutcomeAck      uint64                    `json:"model_outcome_ack,omitempty"`
@@ -41,6 +46,9 @@ type kbFailoverEvent struct {
 	Seq               uint64    `json:"seq"`
 	Kind              string    `json:"kind"` // switch | restore
 	PolicyVersion     uint64    `json:"policy_version,omitempty"`
+	PrimaryEpoch      uint64    `json:"primary_epoch,omitempty"`
+	BackupEpoch       uint64    `json:"backup_epoch,omitempty"`
+	RestoreEpoch      uint64    `json:"restore_epoch,omitempty"`
 	PrimaryProviderID string    `json:"primary_provider_id"`
 	PrimaryModel      string    `json:"primary_model"`
 	SlotID            string    `json:"slot_id,omitempty"`
@@ -59,6 +67,7 @@ type kbModelOutcomeEvent struct {
 	Model         string `json:"model"`
 	Failed        bool   `json:"failed,omitempty"`
 	BackupHandled bool   `json:"backup_handled,omitempty"`
+	PrimaryFailed bool   `json:"primary_failed,omitempty"`
 	SafeError     string `json:"safe_error,omitempty"`
 	RawError      string `json:"raw_error,omitempty"`
 }
@@ -87,8 +96,10 @@ type kbOwnerRuntime struct {
 	engine      *kbEngine
 	model       *kbOwnerModel
 	resource    *http.ServeMux
-	configMu    sync.Mutex
-	leaseMu     sync.Mutex
+	configMu       sync.Mutex
+	configInstance string
+	configRevision uint64
+	leaseMu        sync.Mutex
 	applied     *kbOwnerConfig
 	view        kbOwnerView
 	viewPending bool
@@ -109,10 +120,12 @@ type kbOwnerModel struct {
 	mu       sync.RWMutex
 	provider SmallModelProvider
 	key      string
-	fbPolicy SmallModelFailoverPolicy
-	fbProvs  []SmallModelProvider
-	fbKeys   map[string]string
-	client   *smallModelHost
+	fbPolicy       SmallModelFailoverPolicy
+	fbProvs        []SmallModelProvider
+	fbKeys         map[string]string
+	providerEpochs map[string]uint64
+	restoreEpochs  map[string]uint64
+	client         *smallModelHost
 	hub      *smallModelHost
 
 	outcomeMu       sync.Mutex
@@ -164,6 +177,7 @@ func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
 		ProviderName:  out.providerName,
 		Model:         out.model,
 		BackupHandled: out.backupHandled,
+		PrimaryFailed: out.primaryFailed,
 	}
 	if out.err != nil {
 		ev.Failed = true
@@ -242,7 +256,7 @@ func (m *kbOwnerModel) failoverHost() *smallModelHost {
 	return m.client
 }
 
-func (m *kbOwnerModel) syncClientFailover(primary SmallModelProvider, key string, pol SmallModelFailoverPolicy, fbProvs []SmallModelProvider, fbKeys map[string]string) {
+func (m *kbOwnerModel) syncClientFailover(primary SmallModelProvider, key string, pol SmallModelFailoverPolicy, fbProvs []SmallModelProvider, fbKeys map[string]string, hubProvEpochs map[string]uint64, hubRestoreEpochs map[string]uint64) {
 	if m.client == nil {
 		return
 	}
@@ -277,12 +291,15 @@ func (m *kbOwnerModel) syncClientFailover(primary SmallModelProvider, key string
 		prevByID[p.ID] = p
 	}
 	prevSecrets := m.client.memSecrets
+	prevHubEpochs := m.client.hubProviderEpochs
 
 	m.client.providers = providers
 	m.client.memSecrets = secrets
+	m.client.hubProviderEpochs = maps.Clone(hubProvEpochs)
 	for _, p := range providers {
 		prev, existed := prevByID[p.ID]
-		if !existed || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || prevSecrets[p.ID] != secrets[p.ID] {
+		hubEpochChanged := hubProvEpochs[p.ID] != 0 && prevHubEpochs[p.ID] != 0 && hubProvEpochs[p.ID] != prevHubEpochs[p.ID]
+		if !existed || hubEpochChanged || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || prevSecrets[p.ID] != secrets[p.ID] {
 			m.client.bumpProviderEpochLocked(p.ID)
 			if existed {
 				m.client.clearFailoverRuntimeForProviderLocked(p.ID)
@@ -302,6 +319,28 @@ func (m *kbOwnerModel) syncClientFailover(primary SmallModelProvider, key string
 	if !pol.Enabled {
 		m.client.failoverRuntime.Takeovers = nil
 	}
+	// Idempotently apply Hub-issued per-primary restore generations so manual
+	// or automatic restores on Hub clear remote manual takeovers & cooldowns.
+	for pKey, rev := range hubRestoreEpochs {
+		if rev == 0 {
+			continue
+		}
+		if rev > m.client.appliedRestoreEpochs[pKey] {
+			delete(m.client.failoverRuntime.Takeovers, pKey)
+			delete(m.client.failoverRuntime.Targets, pKey)
+			ensureMap(&m.client.appliedRestoreEpochs)
+			m.client.appliedRestoreEpochs[pKey] = rev
+		}
+	}
+}
+
+func (m *kbOwnerModel) matchesPrimary(id, key string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return id != "" && m.provider.ID == id && m.key == key
 }
 
 func (m *kbOwnerModel) providerWithSecret(id string) (SmallModelProvider, string, bool) {
@@ -412,6 +451,10 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	mux := http.NewServeMux()
 	api.kbResourceRoutes(mux)
 	o.epoch, o.engine, o.model, o.resource = epoch, e, model, mux
+	o.configMu.Lock()
+	o.configInstance = ""
+	o.configRevision = 0
+	o.configMu.Unlock()
 	return nil
 }
 
@@ -473,6 +516,7 @@ func (m *kbOwnerModel) clear() {
 	m.provider, m.key = SmallModelProvider{}, ""
 	m.fbPolicy = defaultSmallModelFailoverPolicy()
 	m.fbProvs, m.fbKeys = nil, nil
+	m.providerEpochs, m.restoreEpochs = nil, nil
 	m.mu.Unlock()
 	if m.client == nil {
 		return
@@ -484,6 +528,8 @@ func (m *kbOwnerModel) clear() {
 	m.client.proxyClients = nil
 	m.client.providers = nil
 	m.client.memSecrets = nil
+	m.client.hubProviderEpochs = nil
+	m.client.appliedRestoreEpochs = nil
 	m.client.failoverPolicy = defaultSmallModelFailoverPolicy()
 	m.client.failoverRuntime = smallModelFailoverRuntime{}
 	m.client.mu.Unlock()

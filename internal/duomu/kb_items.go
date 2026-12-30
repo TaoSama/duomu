@@ -1149,7 +1149,8 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 	}
 
 	totalTagged := 0
-	for calls := 0; len(todo) > 0 && calls < maxCalls && ctx.Err() == nil; calls++ {
+	budgetCtx := withKBCallBudget(ctx, maxCalls)
+	for calls := 0; len(todo) > 0 && calls < maxCalls && budgetCtx.Err() == nil && kbCallBudgetRemaining(budgetCtx) > 0; calls++ {
 		n := min(kbItemsBatchSize, len(todo))
 		batch := todo[:n]
 		todo = todo[n:]
@@ -1165,7 +1166,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		if err != nil {
 			return totalTagged, err
 		}
-		cctx, cancel := context.WithTimeout(ctx, kbItemsModelTimeout)
+		cctx, cancel := context.WithTimeout(budgetCtx, kbItemsModelTimeout)
 		raw, callErr := e.executor.CompleteJSON(cctx, kbModelRequest{
 			Lane:            kbLaneItems,
 			System:          sys,
@@ -1175,10 +1176,10 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		})
 		cancel()
 		if callErr != nil {
-			if errors.Is(callErr, errKBModelUnbound) {
+			if errors.Is(callErr, errKBModelUnbound) || errors.Is(callErr, errKBCallBudgetExhausted) {
 				return totalTagged, nil
 			}
-			log.Printf("knowledge-base: tag items batch (%d): %v", len(batch), callErr)
+			log.Printf("knowledge-base: tag items batch (%d): %s", len(batch), summarizeSmallModelErrorForNotice(callErr, "", ""))
 			e.backoffItemsBatch(batch, now)
 			continue
 		}

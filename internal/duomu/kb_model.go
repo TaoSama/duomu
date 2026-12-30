@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,47 @@ type kbModelRequest struct {
 // pending and the deterministic features keep working; nothing is retried.
 var errKBModelUnbound = errors.New("knowledge-base model is not bound")
 var errKBInvalidJSON = errors.New("模型返回的不是合法 JSON")
+var errKBModelConfigChanged = errors.New("知识库模型或备用配置已更新")
+var errKBCallBudgetExhausted = errors.New("知识库本轮模型调用次数已达上限")
+
+type kbCallBudgetKey struct{}
+
+type kbCallBudget struct {
+	remaining atomic.Int64
+}
+
+func withKBCallBudget(ctx context.Context, limit int) context.Context {
+	if limit <= 0 {
+		return ctx
+	}
+	b := &kbCallBudget{}
+	b.remaining.Store(int64(limit))
+	return context.WithValue(ctx, kbCallBudgetKey{}, b)
+}
+
+func reserveKBCallBudget(ctx context.Context) bool {
+	b, _ := ctx.Value(kbCallBudgetKey{}).(*kbCallBudget)
+	if b == nil {
+		return true
+	}
+	for {
+		cur := b.remaining.Load()
+		if cur <= 0 {
+			return false
+		}
+		if b.remaining.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
+func kbCallBudgetRemaining(ctx context.Context) int {
+	b, _ := ctx.Value(kbCallBudgetKey{}).(*kbCallBudget)
+	if b == nil {
+		return 1
+	}
+	return int(b.remaining.Load())
+}
 
 // smallModelCaller is the subset of *smallModelHost the KB executor needs.
 type smallModelCaller interface {
@@ -45,8 +87,6 @@ type kbSmallModelExecutor struct {
 	host       smallModelCaller
 	settingsFn func() kbSettings
 }
-
-const kbFailoverMaxAttempts = 3 // at most 1 primary + 2 backups per CompleteJSON call
 
 func kbBuildSmallModelCall(prov SmallModelProvider, apiKey, model, machine string, req kbModelRequest) smallModelCall {
 	call := smallModelCall{
@@ -118,18 +158,21 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if !reserveKBCallBudget(ctx) {
+			return nil, errKBCallBudgetExhausted
+		}
 		call := kbBuildSmallModelCall(prov, apiKey, model, settings.Machine, req)
 		text, err := e.host.callProtocol(ctx, call)
 		if err == nil {
 			var raw json.RawMessage
 			raw, err = kbValidateSmallModelReply(text, req, call.responseDetails)
 			if err == nil {
-				e.observeOutcome(prov, model, apiKey, settings.Machine, nil, false)
+				e.observeOutcome(prov, model, apiKey, settings.Machine, nil, false, false)
 				return raw, nil
 			}
 		}
-		if !errors.Is(err, errKBModelUnbound) && ctx.Err() == nil {
-			e.observeOutcome(prov, model, apiKey, settings.Machine, err, false)
+		if !errors.Is(err, errKBModelUnbound) && !errors.Is(err, errKBRecoveryConflict) && !isContextCanceledOnly(ctx.Err()) {
+			e.observeOutcome(prov, model, apiKey, settings.Machine, err, false, false)
 		}
 		return nil, withKBModelResponse(err, call.responseDetails)
 	}
@@ -138,21 +181,21 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		return nil, ctx.Err()
 	}
 
+	planPolicyVersion := fm.failoverPolicySnapshot().Version
 	plan := fm.resolveFailoverPlan(providerID, model, false)
 	defer plan.Release()
 	candidates := plan.Candidates
 	if len(candidates) == 0 {
 		candidates = []smallModelCandidate{{
 			IsPrimary: true, Provider: prov, APIKey: apiKey, Model: model,
-			ConfigEpoch: fm.providerEpoch(providerID),
+			ConfigEpoch:        fm.providerEpoch(providerID),
+			PrimaryConfigEpoch: plan.PrimaryConfigEpoch,
 		}}
-	}
-	if len(candidates) > kbFailoverMaxAttempts {
-		candidates = candidates[:kbFailoverMaxAttempts]
 	}
 
 	primarySkipped := plan.PrimaryCooling || plan.PrimaryManual || plan.PrimaryProbeBusy
-	policyVersion := fm.failoverPolicySnapshot().Version
+	remotePrimaryEpoch := fm.remoteHubProviderEpoch(providerID)
+	remoteRestoreEpoch := fm.remoteRestoreEpoch(providerID, model)
 	var firstPrimaryErr error
 	var primaryCooldownEnd time.Time
 	var lastErr error
@@ -165,6 +208,25 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		if ctx.Err() != nil {
 			if lastErr == nil {
 				lastErr = ctx.Err()
+			}
+			break
+		}
+		// Re-verify live policy version, provider/key config epochs, and slot
+		// binding right before every upstream attempt so an in-flight config
+		// update removing a backup or rotating a key never sends stale secrets.
+		if !fm.verifyCandidateLive(planPolicyVersion, providerID, model, plan.PrimaryConfigEpoch, cand) ||
+			(ownerModel != nil && !ownerModel.matchesPrimary(providerID, apiKey)) {
+			if attempted == 0 {
+				return nil, errKBModelConfigChanged
+			}
+			if lastErr == nil {
+				lastErr = errKBModelConfigChanged
+			}
+			break
+		}
+		if !reserveKBCallBudget(ctx) {
+			if attempted == 0 {
+				return nil, errKBCallBudgetExhausted
 			}
 			break
 		}
@@ -188,23 +250,32 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 						if ownerModel != nil && ownerModel.hub == nil {
 							ownerModel.recordRemoteFailover(kbFailoverEvent{
 								Kind:              "restore",
-								PolicyVersion:     policyVersion,
+								PolicyVersion:     planPolicyVersion,
+								PrimaryEpoch:      remotePrimaryEpoch,
+								RestoreEpoch:      remoteRestoreEpoch,
 								PrimaryProviderID: cand.Provider.ID,
 								PrimaryModel:      cand.Model,
+								SlotID:            restored.SlotID,
+								BackupProviderID:  restored.BackupProviderID,
+								BackupModel:       restored.BackupModel,
 							})
 						} else {
 							fm.logPrimaryRestored(cand.Provider, cand.Model, restored)
 						}
 					}
-					e.observeOutcome(cand.Provider, cand.Model, cand.APIKey, settings.Machine, nil, false)
+					e.observeOutcome(cand.Provider, cand.Model, cand.APIKey, settings.Machine, nil, false, false)
 					return raw, nil
 				}
-				if fm.recordBackupSuccess(providerID, model, cand, firstPrimaryErr, apiKey, prov.ProxyURL) {
-					if ownerModel != nil && ownerModel.hub == nil {
+				newlySwitched := fm.recordBackupSuccess(providerID, model, cand, firstPrimaryErr, apiKey, prov.ProxyURL)
+				if ownerModel != nil && ownerModel.hub == nil {
+					if newlySwitched || !primaryCooldownEnd.IsZero() {
 						_, reason, _ := classifySmallModelFailoverError(firstPrimaryErr)
 						ownerModel.recordRemoteFailover(kbFailoverEvent{
 							Kind:              "switch",
-							PolicyVersion:     policyVersion,
+							PolicyVersion:     planPolicyVersion,
+							PrimaryEpoch:      remotePrimaryEpoch,
+							BackupEpoch:       fm.remoteHubProviderEpoch(cand.Provider.ID),
+							RestoreEpoch:      remoteRestoreEpoch,
 							PrimaryProviderID: providerID,
 							PrimaryModel:      model,
 							SlotID:            cand.SlotID,
@@ -215,15 +286,24 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 							ErrorSummary:      summarizeSmallModelErrorForNotice(firstPrimaryErr, apiKey, prov.ProxyURL),
 							CooldownEnd:       primaryCooldownEnd,
 						})
-					} else {
-						fm.logSwitchToBackup(prov, model, cand, firstPrimaryErr, apiKey)
 					}
+				} else if newlySwitched {
+					fm.logSwitchToBackup(prov, model, cand, firstPrimaryErr, apiKey)
 				}
 				// Backup caught the call cleanly: break failure streak silently without
 				// falsely marking a cooling primary itself as recovered.
-				e.observeOutcome(prov, model, apiKey, settings.Machine, nil, true)
+				e.observeOutcome(prov, model, apiKey, settings.Machine, nil, true, firstPrimaryErr != nil)
 				return raw, nil
 			}
+		}
+
+		// Recovery budget refusal / unbound model before send: return directly
+		// without counting an unsent backup as failed.
+		if errors.Is(err, errKBModelUnbound) || errors.Is(err, errKBRecoveryConflict) {
+			if firstPrimaryErr != nil && !isContextCanceledOnly(ctx.Err()) {
+				e.observeOutcome(prov, model, apiKey, settings.Machine, firstPrimaryErr, false, false)
+			}
+			return nil, withKBModelResponse(err, lastDetails)
 		}
 
 		lastErr = err
@@ -233,9 +313,6 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			backupFailed++
 		}
 		if ctx.Err() != nil {
-			break
-		}
-		if errors.Is(err, errKBModelUnbound) || errors.Is(err, errKBRecoveryConflict) {
 			break
 		}
 		if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
@@ -261,7 +338,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			reportErr = newSmallModelAllFailedError(lastErr, backupFailed, lastKey, lastProxy)
 		}
 	}
-	if attempted > 0 && ctx.Err() == nil && !errors.Is(lastErr, errKBModelUnbound) && !errors.Is(lastErr, errKBRecoveryConflict) {
+	if attempted > 0 && !isContextCanceledOnly(ctx.Err()) && !errors.Is(lastErr, errKBModelUnbound) && !errors.Is(lastErr, errKBRecoveryConflict) && !errors.Is(lastErr, errKBModelConfigChanged) {
 		alertErr := firstPrimaryErr
 		if _, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr); lastIsTunnel {
 			alertErr = lastErr
@@ -273,16 +350,16 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 				alertErr = newSmallModelAllFailedError(alertErr, backupFailed, apiKey, prov.ProxyURL)
 			}
 		}
-		e.observeOutcome(prov, model, apiKey, settings.Machine, alertErr, false)
+		e.observeOutcome(prov, model, apiKey, settings.Machine, alertErr, false, false)
 	}
 	return nil, withKBModelResponse(reportErr, lastDetails)
 }
 
-func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, apiKey, machine string, err error, backupHandled bool) {
+func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, apiKey, machine string, err error, backupHandled, primaryFailed bool) {
 	out := smallModelOutcome{
 		providerID: prov.ID, providerName: prov.Name, model: model, machine: machine,
 		caller: "知识库整理", apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
-		backupHandled: backupHandled,
+		backupHandled: backupHandled, primaryFailed: primaryFailed,
 	}
 	switch h := e.host.(type) {
 	case *smallModelHost:

@@ -103,11 +103,27 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Reject stale / out-of-order configs within the same Hub instance (or
+	// unnamed test instance) so an older config cannot roll back rotated keys,
+	// disabled failover, or removed slots. Old Hubs sending ConfigRevision==0
+	// remain accepted for backward compatibility.
+	if cfg.ConfigRevision > 0 {
+		if cfg.ConfigInstance != "" && o.configInstance != "" && cfg.ConfigInstance != o.configInstance {
+			o.configInstance = cfg.ConfigInstance
+			o.configRevision = 0
+		} else if cfg.ConfigRevision < o.configRevision {
+			o.leaseMu.Lock()
+			lease := o.leaseCtx
+			o.leaseMu.Unlock()
+			return lease, nil
+		}
+	}
 	if err := o.model.recovery.configure(ctx, cfg.Recovery); err != nil {
 		return nil, err
 	}
 	if !cfg.Settings.Enabled {
 		cfg.Provider, cfg.Key, cfg.SourceGrant = nil, "", ""
+		cfg.FallbackPolicy, cfg.FallbackProviders, cfg.FallbackKeys = nil, nil, nil
 	}
 	o.leaseMu.Lock()
 	applied := o.applied
@@ -116,12 +132,20 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 		!reflect.DeepEqual(applied.Provider, cfg.Provider) || applied.Key != cfg.Key ||
 		!reflect.DeepEqual(applied.FallbackPolicy, cfg.FallbackPolicy) ||
 		!reflect.DeepEqual(applied.FallbackProviders, cfg.FallbackProviders) ||
-		!maps.Equal(applied.FallbackKeys, cfg.FallbackKeys) {
+		!maps.Equal(applied.FallbackKeys, cfg.FallbackKeys) ||
+		!maps.Equal(applied.ProviderEpochs, cfg.ProviderEpochs) ||
+		!maps.Equal(applied.RestoreEpochs, cfg.RestoreEpochs) {
 		o.leaseMu.Lock()
 		o.applied = nil
 		o.leaseMu.Unlock()
 		if err := o.applyConfigLocked(cfg); err != nil {
 			return nil, err
+		}
+	}
+	if cfg.ConfigRevision > 0 {
+		o.configRevision = cfg.ConfigRevision
+		if cfg.ConfigInstance != "" {
+			o.configInstance = cfg.ConfigInstance
 		}
 	}
 	if !cfg.Settings.Enabled {
@@ -205,7 +229,9 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 	providerChanged := !reflect.DeepEqual(o.model.provider, provider) || o.model.key != cfg.Key
 	failoverChanged := !reflect.DeepEqual(o.model.fbPolicy, fbPolicy) ||
 		!reflect.DeepEqual(o.model.fbProvs, cfg.FallbackProviders) ||
-		!reflect.DeepEqual(o.model.fbKeys, cfg.FallbackKeys)
+		!maps.Equal(o.model.fbKeys, cfg.FallbackKeys) ||
+		!maps.Equal(o.model.providerEpochs, cfg.ProviderEpochs) ||
+		!maps.Equal(o.model.restoreEpochs, cfg.RestoreEpochs)
 	o.model.mu.RUnlock()
 	if e.settings == cfg.Settings && e.rules.Version == cfg.Rules.Version && !providerChanged && !failoverChanged {
 		return nil
@@ -246,9 +272,11 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 	o.model.fbPolicy = fbPolicy
 	o.model.fbProvs = slices.Clone(cfg.FallbackProviders)
 	o.model.fbKeys = maps.Clone(cfg.FallbackKeys)
+	o.model.providerEpochs = maps.Clone(cfg.ProviderEpochs)
+	o.model.restoreEpochs = maps.Clone(cfg.RestoreEpochs)
 	o.model.mu.Unlock()
 	if o.model.hub == nil {
-		o.model.syncClientFailover(provider, cfg.Key, fbPolicy, cfg.FallbackProviders, cfg.FallbackKeys)
+		o.model.syncClientFailover(provider, cfg.Key, fbPolicy, cfg.FallbackProviders, cfg.FallbackKeys, cfg.ProviderEpochs, cfg.RestoreEpochs)
 	}
 	return nil
 }
