@@ -482,6 +482,7 @@ duomuApp.register(function* (shared) {
         if (shared.autoData.inbox) shared.drawAuto?.(shared.autoData.inbox, null, false);
       }
     }
+    if (shared.hostedPage) shared.workbench?.refreshForLang?.();
     shared.sharePicker?.refresh?.();
     shared.githubInbox?.refreshSettingsLang?.();
     if (typeof shared.refreshMobile5TabForLang === "function") shared.refreshMobile5TabForLang();
