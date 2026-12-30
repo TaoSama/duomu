@@ -666,7 +666,14 @@ class DocumentReconcileRetryTest(unittest.TestCase):
         paused_once = [False]
         in_delivery = threading.Event()
         release_delivery = threading.Event()
+        threads = []
         orig_api = self.backend.api
+        orig_thread = doc_inbox.threading.Thread
+
+        def tracked_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            threads.append(t)
+            return t
 
         def dynamic_api(method, params):
             res = orig_api(method, params)
@@ -691,29 +698,39 @@ class DocumentReconcileRetryTest(unittest.TestCase):
             delivered.append(params["message"]["id"])
 
         self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
-        with patch.object(self.backend, "api", side_effect=dynamic_api):
-            # Initial reconcile fails on hub_unavailable.
-            self.inbox.reconcile(self.backend, self.ext.stop)
-            self.assertEqual(delivered, [])
+        with patch.object(self.backend, "api", side_effect=dynamic_api), \
+                patch.object(doc_inbox.threading, "Thread", side_effect=tracked_thread):
+            try:
+                # Initial reconcile fails on hub_unavailable.
+                self.inbox.reconcile(self.backend, self.ext.stop)
+                self.assertEqual(delivered, [])
 
-            # Hub recovers -> starts retry scan, fetches page 1 (without new_mid), and pauses mid-delivery holding scan_lock.
-            offline[0] = False
-            self.ext.handle("connector.status", {})
-            self.assertTrue(in_delivery.wait(2.0), "retry scan should reach delivery while holding scan_lock")
-            self.assertTrue(self.backend.doc_feed.scan_lock.locked())
+                # Hub recovers -> starts retry scan, fetches page 1 (without new_mid), and pauses mid-delivery holding scan_lock.
+                offline[0] = False
+                self.ext.handle("connector.status", {})
+                self.assertTrue(in_delivery.wait(2.0), "retry scan should reach delivery while holding scan_lock")
+                self.assertTrue(self.backend.doc_feed.scan_lock.locked())
 
-            # While retry scan holds scan_lock, a new comment arrives and Feishu reconnects (linked("up") -> reconcile).
-            include_new[0] = True
-            reconnect_thread = threading.Thread(target=self.inbox.reconcile, args=(self.backend, self.ext.stop))
-            reconnect_thread.start()
-            reconnect_thread.join(timeout=1.0)
+                # While retry scan holds scan_lock, a new comment arrives and Feishu reconnects (linked("up") -> reconcile).
+                include_new[0] = True
+                reconnect_thread = orig_thread(target=self.inbox.reconcile, args=(self.backend, self.ext.stop))
+                reconnect_thread.start()
+                reconnect_thread.join(timeout=1.0)
+                self.assertFalse(reconnect_thread.is_alive())
 
-            # Release active scan -> follow-up scan must run automatically and deliver new_mid.
-            release_delivery.set()
-            self.assertTrue(self._wait_until(lambda: ("doc:" + new_mid) in delivered, timeout=2.0),
-                            f"comment arriving during reconnect while reconcile held scan_lock was lost (delivered={delivered})")
-            self.assertIn("doc:" + MID, delivered)
-            self.assertIn("doc:" + OTHER, delivered)
+                # Release active scan -> follow-up scan must run automatically and deliver new_mid.
+                release_delivery.set()
+                self.assertTrue(self._wait_until(lambda: ("doc:" + new_mid) in delivered, timeout=2.0),
+                                f"comment arriving during reconnect while reconcile held scan_lock was lost (delivered={delivered})")
+                for t in list(threads):
+                    t.join(timeout=2.0)
+                    self.assertFalse(t.is_alive(), "background reconcile thread must finish before cleanup")
+                self.assertIn("doc:" + MID, delivered)
+                self.assertIn("doc:" + OTHER, delivered)
+            finally:
+                release_delivery.set()
+                for t in list(threads):
+                    t.join(timeout=2.0)
 
     def test_reconcile_retry_recovers_partial_page_without_duplicate_comment_reply(self):
         fail_other = [True]
