@@ -169,6 +169,7 @@ func TestOwnerFeishuSendsElsewhereAfterConfirming(t *testing.T) {
 	agreed := f.says(true, "/ai 确认")
 	f.says(true, "/ai 再看下天气") // an unrelated request does not take the approval back
 	prompt := f.sp.deliveryPrompt("w", "duomu", []*Trigger{agreed}, larkDelivery{}, false, 1)
+	mustInclude(t, prompt, "The owner just confirmed the actions below. Run each one exactly as written.")
 	commands := confirmCommand.FindAllStringSubmatch(prompt, -1)
 	if len(commands) != 4 {
 		t.Fatalf("approved commands: %v in %s", commands, prompt)

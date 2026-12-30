@@ -1016,9 +1016,9 @@ func (e *kbEngine) tagDueItemsIfDue(ctx context.Context, now time.Time) (int, er
 			}
 		}
 	}
-	tagged, err := e.tagDueItems(ctx, kbItemsMaxCallsPerTick)
-	if err != nil {
-		return tagged, err
+	tagged, waiting, err := e.tagPass(ctx, kbItemsMaxCallsPerTick)
+	if err != nil || waiting {
+		return tagged, err // a waiting pass resumes on the next channel
 	}
 	if err := kbPutKV(e.db, kbLastItemTagKey, now.Unix()); err != nil {
 		return tagged, err
@@ -1135,20 +1135,26 @@ func (e *kbEngine) visibleItemPrompt(q kbQuerier, batch []kbDueItem, now int64) 
 // Both incremental (tagged_at=0) and backfilled (tagged_at=-1) items are
 // tagged on the same bounded, rate-limited schedule.
 func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
+	tagged, _, err := e.tagPass(ctx, maxCalls)
+	return tagged, err
+}
+
+// tagPass also reports a pass cut short to wait for the hub's next channel.
+// The batch keeps its schedule, so it is the first one the next pass sends.
+func (e *kbEngine) tagPass(ctx context.Context, maxCalls int) (totalTagged int, waiting bool, err error) {
 	if !e.dedupeModelReady() || maxCalls <= 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	now := e.clock().Unix()
 	limit := kbItemsBatchSize * maxCalls
 	todo, err := kbDueItems(e.db, now, limit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if len(todo) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 
-	totalTagged := 0
 	for calls := 0; len(todo) > 0 && calls < maxCalls && ctx.Err() == nil; calls++ {
 		n := min(kbItemsBatchSize, len(todo))
 		batch := todo[:n]
@@ -1156,14 +1162,14 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 
 		user, byKey, err := e.visibleItemPrompt(e.db, batch, now)
 		if err != nil {
-			return totalTagged, err
+			return totalTagged, false, err
 		}
 		if len(byKey) == 0 {
 			continue
 		}
 		sys, err := RenderKBItemsSystem(kbLangChinese)
 		if err != nil {
-			return totalTagged, err
+			return totalTagged, false, err
 		}
 		cctx, cancel := context.WithTimeout(ctx, kbItemsModelTimeout)
 		raw, callErr := e.executor.CompleteJSON(cctx, kbModelRequest{
@@ -1175,10 +1181,16 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		})
 		cancel()
 		if callErr != nil {
-			if errors.Is(callErr, errKBModelUnbound) {
-				return totalTagged, nil
+			// After a channel failure the batch waits for the next channel
+			// instead of backing off.
+			if kbWaitsForChannel(callErr) {
+				waiting = true
+				break
 			}
-			log.Printf("knowledge-base: tag items batch (%d): %v", len(batch), callErr)
+			if errors.Is(callErr, errKBModelUnbound) {
+				break
+			}
+			log.Printf("knowledge-base: tag items batch (%d): %s", len(batch), summarizeSmallModelErrorForNotice(callErr, "", ""))
 			e.backoffItemsBatch(batch, now)
 			continue
 		}
@@ -1191,22 +1203,22 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 
 		tx, err := e.db.Begin()
 		if err != nil {
-			return totalTagged, err
+			return totalTagged, false, err
 		}
 		current, _, err := e.visibleItemPrompt(tx, batch, now)
 		if err != nil || current != user {
 			if rollbackErr := tx.Rollback(); rollbackErr != nil {
-				return totalTagged, errors.Join(err, rollbackErr)
+				return totalTagged, false, errors.Join(err, rollbackErr)
 			}
 			if err != nil {
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 			continue
 		}
 		genProjects, err := kbGenerationProjects(tx)
 		if err != nil {
 			tx.Rollback()
-			return totalTagged, err
+			return totalTagged, false, err
 		}
 		handled := map[string]bool{}
 		var updatedIDs []string
@@ -1228,7 +1240,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			meta, err := kbReadMeta(tx, &kbObject{ID: item.ObjectID, Kind: kbKindDoc})
 			if err != nil {
 				tx.Rollback()
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 			if !meta.isLocked("importance") {
 				meta.Importance = imp
@@ -1245,26 +1257,26 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			meta.UpdatedAt = now
 			if err := saveKBEntityMetaTx(tx, meta); err != nil {
 				tx.Rollback()
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 			// Link to a matching known project ONLY (never invent new projects).
 			if projName := strings.TrimSpace(res.Project); projName != "" {
 				if match, exists := genProjects.find(projName, nil); exists {
 					if err := kbLinkItemProjectTx(ctx, tx, match.ID, item.ObjectID, kbOneLine(res.Note), now); err != nil {
 						tx.Rollback()
-						return totalTagged, err
+						return totalTagged, false, err
 					}
 				}
 			}
 			if _, err := tx.Exec(`UPDATE kb_items SET tagged_at=?, tag_attempts=0, next_tag_at=0 WHERE object_id=?`,
 				now, item.ObjectID); err != nil {
 				tx.Rollback()
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 			// The labels are new, whatever had retired the old ones.
 			if _, err := tx.Exec(`UPDATE kb_objects SET output_hash='' WHERE object_id=? AND output_hash=?`, item.ObjectID, kbSummaryInvalidated); err != nil {
 				tx.Rollback()
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 			handled[strings.TrimSpace(res.ID)] = true
 			updatedIDs = append(updatedIDs, item.ObjectID)
@@ -1282,11 +1294,11 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			if _, err := tx.Exec(`UPDATE kb_items SET tag_attempts=?, next_tag_at=? WHERE object_id=?`,
 				attempts, nextAt, item.ObjectID); err != nil {
 				tx.Rollback()
-				return totalTagged, err
+				return totalTagged, false, err
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			return totalTagged, err
+			return totalTagged, false, err
 		}
 		for _, id := range updatedIDs {
 			if err := e.ingest.writeItemSummary(id); err != nil {
@@ -1297,7 +1309,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 	if totalTagged > 0 {
 		e.publishArchiveChange()
 	}
-	return totalTagged, nil
+	return totalTagged, waiting, nil
 }
 
 func (e *kbEngine) backoffItemsBatch(batch []kbDueItem, now int64) {

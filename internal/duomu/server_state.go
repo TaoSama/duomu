@@ -724,16 +724,8 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 			defer buildCancel()
 			var degraded atomic.Bool
 			buildCtx := withSnapshotDegradedTracker(baseCtx, &degraded)
-			if s.sup != nil {
-				stopCh := s.sup.searchStopNotify()
-				doneCh := baseCtx.Done()
-				go func() {
-					select {
-					case <-stopCh:
-						buildCancel()
-					case <-doneCh:
-					}
-				}()
+			if sup := s.currentSuper(); sup != nil {
+				defer context.AfterFunc(sup.lifetime(), buildCancel)()
 			}
 
 			var payload any

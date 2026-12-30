@@ -362,7 +362,7 @@ test("Feishu task fold keeps its count and unclipped chevron inside h2 across fo
     const det = document.querySelector("#side-groups > .group.lark-task-fold");
     const h2 = det?.querySelector("summary h2");
     const gname = h2?.querySelector(".gname");
-    const count = h2?.querySelector(".count");
+    const count = h2?.querySelector(".proj-agents");
     if (!det || !h2 || !gname || !count) return null;
     const as = getComputedStyle(h2, "::after");
     const h2R = h2.getBoundingClientRect().right;

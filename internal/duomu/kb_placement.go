@@ -66,6 +66,9 @@ type kbPlacement struct {
 	lastPrune       time.Time
 	outcomeInstance string
 	outcomeAck      uint64
+	router          kbModelRouter
+	issuer          string
+	issueSeq        uint64
 
 	lastGenerationAlert string
 }
@@ -90,6 +93,7 @@ func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
 		host: s, record: record, sourceSecret: randomToken(), wake: make(chan struct{}, 1),
 		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.sup.readKBWorkbenchDocs},
 	}
+	p.local.router = &p.router
 	if s.ha != nil {
 		p.verifyHAOwner = s.ha.kbNeedsVerification(record)
 	}
@@ -138,15 +142,27 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 	} else {
 		settings.Machine = ""
 	}
+	if p.issuer == "" {
+		p.issuer = randomToken()
+	}
+	p.issueSeq++
 	cfg := kbOwnerConfig{
 		Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules(),
+		Issuer: p.issuer, IssueSeq: p.issueSeq,
 		ModelOutcomeInstance: p.outcomeInstance, ModelOutcomeAck: p.outcomeAck,
 	}
 	if host := p.host.kbModelHost(); settings.Enabled && host != nil {
 		if provider, key, ok := host.providerWithSecret(settings.ProviderID); ok {
 			cfg.Provider = &provider
 			cfg.Key = key
+			// An older node cannot report which channel failed; it keeps the primary.
+			if p.record.Machine == "" || p.host.herdr.SupportsKBModelRoute(p.record.Machine) {
+				p.router.choose(host, &cfg)
+			}
 		}
+	}
+	if cfg.Route.ID == "" {
+		p.router.reset()
 	}
 	if recovery := p.record.Recovery; recovery != nil {
 		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Extended: recovery.Extended, Release: recovery.Releasing}
@@ -248,7 +264,16 @@ func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
 			caller:       "知识库整理",
 		}
 		if ev.Failed {
-			out.err = &smallModelRemoteError{safe: ev.SafeError, raw: ev.RawError}
+			out.err = &smallModelRemoteError{safe: ev.SafeError, raw: ev.RawError, fault: ev.Fault}
+		}
+		if ev.local != nil && ev.Fault == nil {
+			out = *ev.local
+		}
+		if ev.Fault != nil {
+			p.poke() // the owner waits for this answer
+		}
+		if ev.Route != "" && !p.router.settle(p.host.kbModelHost(), ev.Route, &out) {
+			continue
 		}
 		p.host.sup.observeSmallModelOutcome(out)
 	}

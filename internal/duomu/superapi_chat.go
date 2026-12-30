@@ -586,27 +586,28 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	s.sup.mu.Lock()
-	if e, _ := s.sup.entryLocked(id); e != nil && e.requiresChoice() {
-		s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	if e, _ := sup.entryLocked(id); e != nil && e.requiresChoice() {
+		sup.mu.Unlock()
 		leaderHTTPError(w, http.StatusConflict, "请从卡片上选择一项")
 		return
 	}
 	// Dismissing late must not erase an answer given meanwhile.
-	d, err := s.sup.decisionResultLocked(id)
+	d, err := sup.decisionResultLocked(id)
 	if err != nil {
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "决策状态暂时读取失败，请稍后重试"})
 		return
 	}
 	if d != nil && d.Status == decisionDone && (d.Answer == nil || !d.Answer.Dismissed) {
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了", "decision": d})
 		return
 	}
-	err = s.sup.dismissLocked(id)
-	syncTaskIndex := s.sup.takeTaskIndexSyncNeededLocked()
-	s.sup.mu.Unlock()
+	err = sup.dismissLocked(id)
+	syncTaskIndex := sup.takeTaskIndexSyncNeededLocked()
+	sup.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
 		return

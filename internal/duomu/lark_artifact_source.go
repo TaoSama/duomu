@@ -189,15 +189,16 @@ func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, 
 // reader only follows documents Duomu sent. Documents compare by canonical
 // URL: a token that merely prefixes a linked one does not match.
 func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
-	if s.sup == nil {
+	sup := s.currentSuper()
+	if sup == nil {
 		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
 	}
-	s.sup.mu.Lock()
+	sup.mu.Lock()
 	var text string
 	var links []string
-	e, _, err := s.sup.lookupEntryLocked(id)
+	e, _, err := sup.lookupEntryLocked(id)
 	if err != nil {
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 		log.Printf("lark reader: check entry %s: %v", id, err)
 		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
 	}
@@ -210,7 +211,7 @@ func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
 			}
 		}
 	}
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if found {
 		links = append(links, larkTextLinks(text)...)
 		found = slices.ContainsFunc(links, func(raw string) bool {

@@ -31,6 +31,10 @@ type kbOwnerConfig struct {
 	SourceGrant          string              `json:"source_grant,omitempty"`
 	ModelOutcomeInstance string              `json:"model_outcome_instance,omitempty"`
 	ModelOutcomeAck      uint64              `json:"model_outcome_ack,omitempty"`
+	Route                kbModelRoute        `json:"route,omitzero"`
+	// Issuer and IssueSeq order the configs one hub process has issued.
+	Issuer   string `json:"issuer,omitempty"`
+	IssueSeq uint64 `json:"issue_seq,omitempty"`
 }
 
 type kbModelOutcomeEvent struct {
@@ -41,6 +45,10 @@ type kbModelOutcomeEvent struct {
 	Failed       bool   `json:"failed,omitempty"`
 	SafeError    string `json:"safe_error,omitempty"`
 	RawError     string `json:"raw_error,omitempty"`
+
+	Route string             `json:"route,omitempty"`
+	Fault *kbModelFault      `json:"fault,omitempty"`
+	local *smallModelOutcome // the original result when the owner runs inside the hub
 }
 
 const kbModelOutcomeMaxQueued = 256
@@ -81,6 +89,10 @@ type kbOwnerRuntime struct {
 	workbench func(context.Context, func(kbEvent) error) error
 	host      *Server
 	sources   *kbRemoteSources
+	router    *kbModelRouter
+
+	issuer string
+	issued map[string]uint64
 }
 
 type kbOwnerModel struct {
@@ -90,6 +102,9 @@ type kbOwnerModel struct {
 	key      string
 	client   *smallModelHost
 	hub      *smallModelHost
+	model    string
+	route    kbModelRoute
+	router   *kbModelRouter
 
 	outcomeMu       sync.Mutex
 	outcomeInstance string
@@ -97,11 +112,11 @@ type kbOwnerModel struct {
 	outcomes        []kbModelOutcomeEvent
 }
 
-func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
+func (m *kbOwnerModel) observeOutcome(out smallModelOutcome, route string, fault *kbModelFault) {
 	if m == nil {
 		return
 	}
-	if m.hub != nil {
+	if m.hub != nil && route == "" {
 		m.hub.observeCallOutcome(out)
 		return
 	}
@@ -119,6 +134,11 @@ func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
 		ProviderID:   out.providerID,
 		ProviderName: out.providerName,
 		Model:        out.model,
+		Route:        route,
+		Fault:        fault,
+	}
+	if m.hub != nil {
+		ev.local = &out
 	}
 	if out.err != nil {
 		ev.Failed = true
@@ -182,7 +202,13 @@ func (m *kbOwnerModel) callProtocol(ctx context.Context, call smallModelCall) (s
 		if call.machine != "" {
 			return "", errKBModelUnbound
 		}
-		call.beforeSend = func() error { return m.recovery.reserve(ctx, budget.ID) }
+		check := call.beforeSend
+		call.beforeSend = func() error {
+			if err := m.recovery.reserve(ctx, budget.ID, check); err != nil || check == nil {
+				return err
+			}
+			return check()
+		}
 	}
 	if call.machine != "" && m.hub != nil {
 		return m.hub.callProtocol(ctx, call)
@@ -250,7 +276,7 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 		return errors.Join(err, db.Close())
 	}
 	e.recovery = meter
-	model := &kbOwnerModel{recovery: meter, client: &smallModelHost{httpClient: &http.Client{}}}
+	model := &kbOwnerModel{recovery: meter, router: o.router, client: &smallModelHost{httpClient: &http.Client{}}}
 	e.leaseValid = func() bool {
 		expiry := o.expiry.Load()
 		return expiry != nil && time.Now().Before(*expiry)
@@ -336,7 +362,7 @@ func (o *kbOwnerRuntime) liveLease() (context.Context, bool) {
 
 func (m *kbOwnerModel) clear() {
 	m.mu.Lock()
-	m.provider, m.key = SmallModelProvider{}, ""
+	m.provider, m.key, m.model, m.route = SmallModelProvider{}, "", "", kbModelRoute{}
 	m.mu.Unlock()
 	m.client.mu.Lock()
 	for _, client := range m.client.proxyClients {

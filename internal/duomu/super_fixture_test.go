@@ -26,11 +26,13 @@ func openTestSuper(t testing.TB, s *Server, dir string) (*Super, error) {
 	return sp, nil
 }
 
-// waitSearchBackfillEnd stops the search work of sp and returns once none of it
-// can touch the database any more. stopSearchBackfill by itself only tells the
-// backfill to stop.
+// waitSearchBackfillEnd stops the search work of sp, and of the server it
+// belongs to, and returns once none of it can touch the database any more.
 func waitSearchBackfillEnd(t testing.TB, sp *Super) {
 	t.Helper()
+	if sp.s != nil {
+		sp.s.stopSessionSearchIndexer()
+	}
 	sp.stopSearchBackfill()
 	if !searchBackfillEnded(sp) {
 		t.Error("the search backfill is still running after it was stopped")
@@ -40,13 +42,5 @@ func waitSearchBackfillEnd(t testing.TB, sp *Super) {
 // searchBackfillEnded waits for the search backfill of sp to end, which it does
 // on its own unless it was told to stop. False means it did not within 10 seconds.
 func searchBackfillEnded(sp *Super) bool {
-	if sp.searchBackfillDone == nil {
-		return true
-	}
-	select {
-	case <-sp.searchBackfillDone:
-		return true
-	case <-time.After(10 * time.Second):
-		return false
-	}
+	return waitWithTimeout(10*time.Second, sp.waitSearchBackfill)
 }

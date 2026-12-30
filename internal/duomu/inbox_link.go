@@ -111,14 +111,15 @@ func writeInboxHref(b *strings.Builder, thread string) {
 
 func (s *Server) inboxReminderDraft(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	s.sup.mu.Lock()
-	entry, _ := s.sup.entryLocked(id)
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	entry, _ := sup.entryLocked(id)
 	var reminder *inboxReminder
 	if entry != nil && !entry.Removed && entry.Role == "collie" && entry.Thread == mainThread && entry.InboxReminder != nil {
 		cp := *entry.InboxReminder
 		reminder = &cp
 	}
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if reminder == nil || reminder.Draft == "" {
 		writeJSON(w, 404, map[string]string{"error": "找不到这条草稿"})
 		return

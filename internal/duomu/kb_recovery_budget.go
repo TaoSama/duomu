@@ -99,10 +99,16 @@ func (m *kbRecoveryMeter) configure(ctx context.Context, cfg *kbRecoveryBudget) 
 }
 
 // Commit before sending. A crash or an uncertain transport failure may spend
-// a slot, but no retry can use that slot again.
-func (m *kbRecoveryMeter) reserve(ctx context.Context, id string) error {
+// a slot, but no retry can use that slot again. An optional check spends
+// nothing when the call stopped being wanted while it waited.
+func (m *kbRecoveryMeter) reserve(ctx context.Context, id string, check func() error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	prev := m.active()
 	if prev == nil || prev.ID != id || prev.Used >= prev.Limit {
 		return errKBModelUnbound

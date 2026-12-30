@@ -49,9 +49,13 @@ type Super struct {
 	hubLiveLockReady      atomic.Bool
 	startedAt             time.Time
 	shutdownDeadline      time.Time
+	life                  context.Context // see lifetime
+	endLife               context.CancelFunc
 	searchBackfillOnce    sync.Once
+	searchRunMu           sync.Mutex // guards the channels of the current backfill
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
+	searchResume          chan struct{} // done channel of a backfill still waiting for the one before it
 	searchStopOnce        sync.Once
 	stateSaveVersions     stateSaveVersions
 	searchHashes          map[string]string
@@ -285,8 +289,24 @@ const (
 )
 const mainThread = "chat:main"
 
+// lifetime is over when the hub shuts down or replaces sp. Stepping down does
+// not end it: sp still answers readers then, and may become active again.
+func (sp *Super) lifetime() context.Context {
+	if sp.life == nil {
+		return context.Background()
+	}
+	return sp.life
+}
+
+func (sp *Super) endLifetime() {
+	if sp.endLife != nil {
+		sp.endLife()
+	}
+}
+
 func newSuper(s *Server, dir string) (*Super, error) {
 	bin := agentCLIPath(dir)
+	life, endLife := context.WithCancel(context.Background())
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
 		subs:               map[chan struct{}]bool{},
@@ -300,6 +320,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		workerCallerTokens: map[string]workerCallerTokenRecord{},
 		noAgent:            map[string]time.Time{},
 		unanswered:         map[string]time.Time{},
+		life:               life,
+		endLife:            endLife,
 		searchStop:         make(chan struct{}),
 		searchHashes:       map[string]string{},
 
@@ -929,7 +951,6 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.notifications.stop()
 			sp.stopRouterViewProbe()
 			sp.stopRouterDebounceTimer()
-			sp.stopSearchBackfill()
 			if sp.kb != nil {
 				sp.kb.stop()
 			}

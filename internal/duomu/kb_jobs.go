@@ -139,7 +139,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		return err
 	}
 	for _, j := range jobs {
-		if in.engine.recoveryBudgetSpent() {
+		if in.engine.recoveryBudgetSpent() || in.engine.awaitingRoute() {
 			break
 		}
 		if ctx.Err() != nil {
@@ -252,6 +252,10 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	} else {
 		raw, batch, err = in.generate(jobCtx, j.Lane, obj)
 	}
+	if e.retryOnNextChannel(j.ID, err) {
+		in.deferJob(j.ID, kbChannelRetryWait)
+		return
+	}
 	if jobCtx.Err() != nil {
 		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 			in.backoffJob(j, jobCtx.Err())
@@ -320,6 +324,9 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
 	}
 	e.observeGeneration(j.ID, "")
+	e.mu.Lock()
+	delete(e.channelRetries, j.ID)
+	e.mu.Unlock()
 	e.publishArchiveChange()
 }
 

@@ -848,15 +848,8 @@ func walFileSize(dbPath string) int64 {
 }
 
 func (sp *Super) searchBackfillIdle() bool {
-	if sp == nil || sp.searchBackfillDone == nil {
-		return true
-	}
-	select {
-	case <-sp.searchBackfillDone:
-		return true
-	default:
-		return false
-	}
+	done, _ := sp.searchBackfillChans()
+	return chanClosed(done)
 }
 
 func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult, bool) {
