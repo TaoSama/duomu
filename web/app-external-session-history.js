@@ -507,14 +507,14 @@ duomuApp.register(function* (shared) {
     return best;
   };
   let lastHistSig = "", lastHistVersion = -1;
+  // Returns the error when this hub's list could not be read.
   async function loadHistory() {
     (0, shared.loadMarks)();
     const version = sessionListsVersion;
     let local;
-    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch {
-      if (version !== sessionListsVersion) return;
-      localHistReady = false;
-      return;
+    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch (err) {
+      if (version === sessionListsVersion) localHistReady = false;
+      return err;
     }
     const rows = local.concat(...await fromHubs("/api/history", "hist"));
     if (version !== sessionListsVersion) return;
@@ -553,7 +553,7 @@ duomuApp.register(function* (shared) {
     const cwdText = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
     (0, shared.renderSessionCwd)("x-cwd", cwdText, h?.cwd);
     const where = h?.machine ? (globalThis.DuomuI18n?.t("hist.continueWhere", { name: (0, shared.machineName)(h.machine) }) ?? ("在 " + (0, shared.machineName)(h.machine) + " 上")) : "";
-    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? (globalThis.DuomuI18n?.t("hist.missing") ?? "这条记录已经不在了。")
+    (0, shared.$)("#x-note").textContent = (cold ? h : !h && !localHistReady) ? "" : !h ? (globalThis.DuomuI18n?.t("hist.missing") ?? "这条记录已经不在了。")
       : on ? (globalThis.DuomuI18n?.t("hist.continueNote", { where, kind: shared.KIND_LABEL[h.kind] || h.kind }) ?? `继续会${where}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`)
       : (globalThis.DuomuI18n?.t("hist.offlineNote", { name: (0, shared.machineName)(h.machine) }) ?? `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`);
     const b = (0, shared.$)("#x-takeover");
@@ -596,7 +596,14 @@ duomuApp.register(function* (shared) {
         }
         return;
       }
-    } else if (!historyEntry(hid)) await loadHistory();
+    } else if (!historyEntry(hid)) {
+      const err = await loadHistory();
+      if (err && stillOpening() && !historyEntry(hid)) {
+        renderHistHead(hid);
+        histLoadError(el, hid, restore, err);
+        return;
+      }
+    }
     if (!stillOpening()) return;
     renderHistHead(hid);
     const h = historyEntry(hid);

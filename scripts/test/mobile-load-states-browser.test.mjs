@@ -51,14 +51,30 @@ test("the knowledge base shows that it is loading", () => withPage(PHONE, "#/aut
   await page.locator('#auto-body [role="status"]').first().waitFor({ state: "visible" });
 }));
 
-test("an ended session can be retried in place", () => withPage(PHONE, "#/h/h2", "lost", async (page) => {
-  const retry = page.locator("#x-thread .thread-empty button");
-  await retry.waitFor({ state: "visible" });
-  await page.evaluate(() => { window.apiMode = "up"; });
-  await retry.click();
-  await retry.waitFor({ state: "detached" });
-  assert.equal(await page.getByText(LOST["zh-CN"]).filter({ visible: true }).count(), 0);
-}));
+// The list of ended sessions says which transcript to read, so either one can fail to load.
+for (const lost of ["/api/history", "/api/transcript"]) {
+  test(`an ended session can be retried in place when ${lost} is lost`, () => withPage(PHONE, "#/changelog", "up", async (page) => {
+    // Lost from the first request of the page on: the list is asked for while it starts.
+    await page.addInitScript((path) => {
+      localStorage.removeItem("duomu.snap"); // it brings the list back
+      let real = window.fetch;
+      window.lost = path;
+      // The demo wraps fetch several times: each read is bound to what is there by then.
+      const lossy = (send) => (...args) => window.lost && String(args[0]?.url || args[0]).includes(window.lost)
+        ? Promise.reject(new TypeError("Failed to fetch")) : send(...args);
+      Object.defineProperty(window, "fetch", { get: () => lossy(real), set: (value) => { real = value; } });
+    }, lost);
+    await page.evaluate(() => { location.hash = "#/h/h2"; });
+    await page.reload();
+    await page.locator("#x-thread .thread-empty").getByText(LOST["zh-CN"], { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await page.getByText("这条记录已经不在了").filter({ visible: true }).count(), 0, "not reported as gone");
+    await page.evaluate(() => { window.lost = ""; });
+    const retry = page.locator("#x-thread .thread-empty button");
+    await retry.click();
+    await retry.waitFor({ state: "detached" });
+    assert.equal(await page.getByText(LOST["zh-CN"]).filter({ visible: true }).count(), 0);
+  }));
+}
 
 for (const shape of [PHONE, FOLDABLE]) {
   test(`${shape.width}px: the knowledge map uses the width it has`, () => withPage(shape, "#/auto/kb/map", "up", async (page) => {
