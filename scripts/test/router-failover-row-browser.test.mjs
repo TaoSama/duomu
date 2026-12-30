@@ -50,7 +50,7 @@ async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh"
   return page;
 }
 
-async function auditFailoverRows(page, { mobile, label }) {
+async function auditFailoverRows(page, { mobile, fillCell = true, expectFoldableMinWidth = false, label }) {
   const result = await page.evaluate(({ isMobile }) => {
     const section = document.querySelector("#router-failover-settings");
     const list = section.querySelector(".fb-list");
@@ -148,8 +148,16 @@ async function auditFailoverRows(page, { mobile, label }) {
     for (const c of row.cells) {
       assert.ok(c.pick.l >= c.cell.l - 0.5 && c.pick.r <= c.cell.r + 0.5,
         `${label}/#${row.rowIndex + 1}/${c.field}: pick [${c.pick.l.toFixed(1)}, ${c.pick.r.toFixed(1)}] must fit inside cell [${c.cell.l.toFixed(1)}, ${c.cell.r.toFixed(1)}]`);
-      assert.ok(Math.abs(c.pick.w - c.cell.w) <= 1,
-        `${label}/#${row.rowIndex + 1}/${c.field}: pick width ${c.pick.w.toFixed(1)} should fill cell width ${c.cell.w.toFixed(1)}`);
+      if (fillCell) {
+        assert.ok(Math.abs(c.pick.w - c.cell.w) <= 1,
+          `${label}/#${row.rowIndex + 1}/${c.field}: pick width ${c.pick.w.toFixed(1)} should fill cell width ${c.cell.w.toFixed(1)}`);
+      }
+      if (expectFoldableMinWidth) {
+        assert.ok(Math.abs(c.pick.l - c.cell.l) <= 1,
+          `${label}/#${row.rowIndex + 1}/${c.field}: foldable pick should stay start-aligned with cell`);
+        assert.ok(Math.abs(c.pick.w - 148) <= 1,
+          `${label}/#${row.rowIndex + 1}/${c.field}: foldable pick width should keep main 148px baseline (got ${c.pick.w.toFixed(1)}, cell ${c.cell.w.toFixed(1)})`);
+      }
       assert.ok(c.pick.l >= result.listInner.l - 0.5 && c.pick.r <= result.listInner.r + 0.5,
         `${label}/#${row.rowIndex + 1}/${c.field}: pick right ${c.pick.r.toFixed(1)} must stay inside card list right ${result.listInner.r.toFixed(1)}`);
       assert.ok(c.pick.r <= result.secR.r + 0.5,
@@ -187,13 +195,17 @@ async function auditFailoverRows(page, { mobile, label }) {
   return result;
 }
 
-test("failover backup rows keep non-overlapping 2-column pickers inside card across 360-430px mobile and desktop", async (t) => {
+test("failover backup rows keep non-overlapping 2-column pickers inside card across 360-430px mobile, 600/720px foldables, and desktop", async (t) => {
   for (const width of [360, 375, 390, 412, 430]) {
     const page = await open(t, { width, mobile: true, lang: "zh" }, "?failover=normal#/settings/duomu");
-    await auditFailoverRows(page, { mobile: true, label: `zh-${width}` });
+    await auditFailoverRows(page, { mobile: true, fillCell: true, label: `zh-${width}` });
+  }
+  for (const width of [600, 720]) {
+    const page = await open(t, { width, mobile: true, lang: "zh" }, "?failover=normal#/settings/duomu");
+    await auditFailoverRows(page, { mobile: true, fillCell: false, expectFoldableMinWidth: true, label: `zh-foldable-${width}` });
   }
   const desk = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?failover=normal#/settings/duomu");
-  await auditFailoverRows(desk, { mobile: false, label: "zh-desktop-1440" });
+  await auditFailoverRows(desk, { mobile: false, fillCell: true, label: "zh-desktop-1440" });
 });
 
 test("failover backup rows hold for English, larger font scale, longest real options, unchecked, healthy, and error states", async (t) => {
