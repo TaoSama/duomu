@@ -956,7 +956,6 @@ type Approval struct {
 	after           int              // lines of other text below the menu
 	cursors         int              // options marked with a selection cursor
 	width           int              // widest line on the captured screen, in terminal cells
-	edge            int              // width of the widest rule or border drawn on it
 	// idleBelow: the input box is under the menu, so the agent printed it.
 	idleBelow bool
 }
@@ -1169,12 +1168,9 @@ func parseApproval(screen string) Approval {
 	// reflow the dialog's text; a long rule marks where the dialog begins.
 	var lines []string
 	var rules []approvalRule
-	width, edge := 0, 0
+	width := 0
 	for _, l := range strings.Split(screen, "\n") {
 		width = max(width, cells(strings.TrimRight(l, " ")))
-		if frameRe.MatchString(l) {
-			edge = max(edge, cells(strings.TrimRight(l, " ")))
-		}
 		l = strings.TrimRight(strings.Trim(strings.TrimRight(l, " "), "│┃"), " ")
 		if frameRe.MatchString(l) {
 			// Indented like the dialog's text, it is part of the text.
@@ -1195,7 +1191,7 @@ func parseApproval(screen string) Approval {
 		}
 		lines = append(lines, l)
 	}
-	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width, edge: edge}
+	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
 	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can

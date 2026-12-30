@@ -459,11 +459,55 @@ func TestAnOldYesNeverFitsChangedWhitespace(t *testing.T) {
 	}
 }
 
-func TestAResizedDialogIsTheSameQuestion(t *testing.T) {
-	wide := parseApproval(strings.Repeat("─", 60) + "\n Bash command\n\n   go test ./internal/orders ./internal/users\n   核对订单\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No")
-	narrow := parseApproval(strings.Repeat("─", 34) + "\n Bash command\n\n   go test ./internal/orders\n   ./internal/users\n   核对订单\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No")
-	if wide.Truncated || narrow.Truncated || askSig(wide) != askSig(narrow) {
-		t.Fatalf("wide %q, narrow %q", signedQuestion(wide), signedQuestion(narrow))
+// The terminal's own wrapping cannot be told from a break in the command, so a
+// Yes only holds for the lines it was given on.
+func TestAnOldYesNeverFitsACommandMovedOntoOtherLines(t *testing.T) {
+	x := strings.Repeat("x", 23)
+	screen := func(width int, command string) string {
+		return strings.Repeat("─", width) + "\n Bash command\n\n   " + strings.ReplaceAll(command, "\n", "\n   ") +
+			"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+	}
+	python := func(indent string) string {
+		return "python - <<'PY'\nif False:\n    pass # 123456789012345678\n" + indent + "print('publish')\nPY"
+	}
+	entries := map[string]func(*testing.T, *Super, string, string) int{
+		"hub": func(t *testing.T, sp *Super, pane, sig string) int {
+			code, _ := decide(t, sp, map[string]any{"pane": pane, "sig": sig, "choice": "Yes"})
+			return code
+		},
+		"node": func(t *testing.T, sp *Super, pane, sig string) int {
+			b, _ := json.Marshal(map[string]any{"sig": sig, "choice": "Yes"})
+			req := httptest.NewRequest("POST", "/", bytes.NewReader(b))
+			req.SetPathValue("id", pane)
+			rec := httptest.NewRecorder()
+			sp.s.paneDecide(rec, req)
+			return rec.Code
+		},
+	}
+	for name, tc := range map[string]struct{ before, after string }{
+		"a statement leaves its block": {screen(34, python("    ")), screen(34, python(""))},
+		"an argument becomes a command": {screen(80, "echo "+x+" git push origin main"),
+			screen(34, "echo "+x+"\ngit push origin main")},
+	} {
+		for entry, answer := range entries {
+			t.Run(name+"/"+entry, func(t *testing.T) {
+				sp, f, w, _ := decisionTestSuper(t)
+				f.panes[w.PaneID].screen = tc.before
+				sig, a := readAsk(t, sp, w.PaneID)
+				if a.Truncated {
+					t.Fatal("reads as cut short")
+				}
+				f.panes[w.PaneID].screen = tc.after
+				if code := answer(t, sp, w.PaneID, sig); code != http.StatusConflict {
+					t.Errorf("old Yes = %d", code)
+				}
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if p := f.panes[w.PaneID]; len(p.sentKeys)+len(p.writes) != 0 {
+					t.Errorf("wrote %q %q", p.sentKeys, p.writes)
+				}
+			})
+		}
 	}
 }
 
