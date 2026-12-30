@@ -530,12 +530,17 @@
     };
     const openPalette = () => cfg && palette.open(layout.pickerHTML(cfg, cur, views.paletteActions()));
     const askDuomu = guard(review.openAssistant);
+    // A question typed in the palette goes on as the assistant's unsent text.
+    const askTyped = (query) => {
+      void askDuomu(query);
+      if (query) $("#wb-assistant-question").dispatchEvent(new Event("input", { bubbles: true }));
+    };
     const palette = window.duomuWorkbenchTools.bindSearch(switcher, {
       enabled: () => !!cfg && !!$("#v-wb:not([hidden])"), open: openPalette,
-      ask: askDuomu,
+      ask: askTyped,
       command(button, query) {
         const { wbCommand, wbCommandAction } = button.dataset;
-        if (wbCommand === "ask") askDuomu(query);
+        if (wbCommand === "ask") askTyped(query);
         else if (wbCommand === "add") add.open();
         else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
       },
@@ -702,6 +707,7 @@
       const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
       if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
+      if (t.getAttribute("aria-disabled") === "true") return;
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
       else if (t.hasAttribute("data-wb-exit")) app.exit();
       else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));

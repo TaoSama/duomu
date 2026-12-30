@@ -352,6 +352,8 @@
   function convCountText(total, on) {
     return on ? tx("ext.convsCountOn", { n: total, on }, `${total} 个会话，${on} 个已交给 AI`) : tx("ext.convsCount", { n: total }, `${total} 个会话`);
   }
+  const EXT_SKEL_ROWS = 8;
+
   function hooksList(r, inbox, markets, state = {}) {
     const list = [...(r?.extensions || [])].sort((a, b) => extRank(a.manifest) - extRank(b.manifest) || String(a.manifest?.id || "").localeCompare(String(b.manifest?.id || "")));
     const ms = r?.machines || [], convs = inbox?.convs || [];
@@ -370,16 +372,17 @@
     };
     const nav = (href, title, sub, iconURL) => extNavRow(href, title, extIcon({ label: title, icon_url: iconURL }), sub);
     const updates = updateModel.count;
+    const extLoading = !r && !state.extErr;
     const extBody = r
       ? (list.map(row).join("") || `<div class="empty-row with-ico">${ico("package")}<div>${esc(tx("ext.emptyList", null, "没有可用的扩展"))}</div></div>`)
-      : state.extErr ? errBox(tx("ext.loadListFail", { err: state.extErr }, "读取扩展列表失败：" + state.extErr), "ext") : skelRow() + skelRow() + skelRow() + loadStatus(tx("ext.loadingList", null, "正在读取扩展…"));
+      : state.extErr ? errBox(tx("ext.loadListFail", { err: state.extErr }, "读取扩展列表失败：" + state.extErr), "ext") : skelRow().repeat(EXT_SKEL_ROWS);
     const marketsSub = markets
       ? (updates ? tx("ext.marketsCountUp", { n: (markets.markets || []).length, u: updates }, `${(markets.markets || []).length} 个市场 · ${updates} 个可更新`)
         : tx("ext.marketsCountLatest", { n: (markets.markets || []).length }, `${(markets.markets || []).length} 个市场 · 均为最新`))
       : state.marketsErr ? tx("ext.marketsLoadFail", null, "读取市场失败，点进去重试") : tx("ext.marketsLoading", null, "正在读取市场…");
     return `<p class="panel-intro">${esc(tx("ext.hooksIntro", null, "接上飞书、微信，就能在那边和 Duomu 对话；有的扩展还能让 agent 多做些事。扩展默认都关着，点进去开启、登录后才生效。"))}</p>
       ${githubHookCleanup(r?.webhook_cleanup)}
-      <div class="card"${!r && !state.extErr ? ' aria-busy="true"' : ""}><div class="card-h">${cardTitle("package", tx("ext.sectionTitle", null, "扩展"))}</div><div class="rows">${extBody}</div></div>
+      <div class="card"${extLoading ? ' aria-busy="true"' : ""}><div class="card-h">${cardTitle("package", tx("ext.sectionTitle", null, "扩展"))}${extLoading ? `<span class="ext-detail" role="status">${esc(tx("ext.loadingList", null, "正在读取扩展…"))}</span>` : ""}</div><div class="rows${extLoading ? " ext-list-loading" : ""}">${extBody}</div></div>
       <div class="card"><div class="rows">
         ${nav("#/auto/hooks/reply", tx("ext.replyNav", null, "唤起与回复"), tx("ext.replyNavSub", { trigger: r?.trigger || r?.default_trigger || "/ai" }, `触发词 ${r?.trigger || r?.default_trigger || "/ai"} · 回复尾标`), "/nav-reply.svg")}
         ${nav("#/auto/hooks/markets", tx("ext.marketsNav", null, "扩展市场"), marketsSub, "/nav-market.svg")}

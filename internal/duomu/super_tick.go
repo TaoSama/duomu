@@ -355,7 +355,7 @@ func (sp *Super) tick(parent context.Context) {
 			if target != routerName && sp.isPendingStartingRecoveryLocked(sp.st.Workers[target]) {
 				continue
 			}
-			if _, pending := t.Deliveries[target]; !pending {
+			if _, pending := t.Deliveries[target]; !pending && !sp.deliveryBlockedLocked(target, "") {
 				deliveries[target] = append(deliveries[target], t)
 			}
 		}

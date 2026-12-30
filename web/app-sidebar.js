@@ -815,7 +815,7 @@ duomuApp.register(function* (shared) {
         document.body.classList.add("dragging"); grip.classList.add("on");
       }
       if (!touch) { e.preventDefault(); lock(); }
-      const apply = () => { raf = 0; if (!moved) shared.skipOffscreen(); moved = true; onMove(x, bounds); };
+      const apply = () => { raf = 0; moved = true; onMove(x, bounds); };
       function move(ev) {
         if (ev.pointerId !== e.pointerId) return;
         const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;

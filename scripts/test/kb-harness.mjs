@@ -95,5 +95,5 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   }
-  return { shared, calls, hosts, ext: sandbox.window.duomuExt, history: sandbox.history, historyBacks, dispatch, globals: sandbox.globalThis };
+  return { shared, calls, hosts, ext: sandbox.window.duomuExt, history: sandbox.history, historyBacks, dispatch, globals: sandbox.globalThis, document: sandbox.document };
 }

@@ -101,6 +101,13 @@ func bundleWebShell(fsys fs.FS, page []byte) ([]byte, map[string][]byte) {
 	return out.Bytes(), bundles
 }
 
+// prioritizeScripts asks for the page's scripts together with its stylesheets.
+// Chrome otherwise holds back scripts at the end of the body until the head's
+// stylesheets arrive, which costs a cold open one more round trip.
+func prioritizeScripts(page []byte) []byte {
+	return bytes.ReplaceAll(page, []byte(`<script src="/`), []byte(`<script fetchpriority="high" src="/`))
+}
+
 func serveWebBundle(w http.ResponseWriter, r *http.Request, name string, body []byte) {
 	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

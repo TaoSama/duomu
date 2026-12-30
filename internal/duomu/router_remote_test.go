@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -427,7 +428,13 @@ func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
 	sp.rsync.run.Unlock()
 }
 
+// On the wall clock a stall before the last trigger leaves room for one more sync,
+// which the bound counts as a broken throttle. The bubble's clock ignores stalls.
 func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
+	synctest.Test(t, testTriggerRouterSyncThrottlesSustainedBursts)
+}
+
+func testTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 	nodeHome := t.TempDir()
 	t.Setenv("COLLIE_HOME", nodeHome)
 	nodeDir := filepath.Join(nodeHome, "router")
@@ -449,11 +456,12 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 		node.getRouterFiles(w, r)
 	})
 	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-
-	target, _ := url.Parse(ts.URL)
-	client := &http.Client{Transport: rewriteHost{target.Host}}
+	// In process: waiting on a socket would stop the bubble's clock.
+	client := &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}
 	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
 		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
 	}}
@@ -472,6 +480,8 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 	sp.rsync.minGap = minGap
 	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
 	t.Cleanup(func() {
+		// Let a sync still under way finish: waiting for its lock would stop the clock.
+		time.Sleep(time.Second)
 		sp.rsync.mu.Lock()
 		sp.rsync.stopTimerLocked()
 		sp.rsync.mu.Unlock()

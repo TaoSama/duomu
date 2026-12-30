@@ -6,6 +6,7 @@ import concurrent.futures
 import glob
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -20,6 +21,9 @@ MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 TEST_PROCS = 4
 COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser")
+# The Chinese font every computer has to measure the pages with.
+CJK_FONT = "Noto Sans CJK"
+CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
@@ -39,6 +43,9 @@ BROWSER_TESTS = (
     "scripts/test/router-failover-banner-browser.test.mjs",
     "scripts/test/top-status-alert-banner-browser.test.mjs",
     "scripts/test/top-status-alert-sse-browser.test.mjs",
+    "scripts/test/state-patch-browser.test.mjs",
+    "scripts/test/state-patch-drafts-browser.test.mjs",
+    "scripts/test/state-patch-signout-browser.test.mjs",
     "scripts/test/dock-badge-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
@@ -53,12 +60,14 @@ BROWSER_TESTS = (
     "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/chat-press-hold-browser.test.mjs",
     "scripts/test/chat-row-patch-browser.test.mjs",
+    "scripts/test/composer-draft-flush-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/layout-reads-browser.test.mjs",
     "scripts/test/file-rows-browser.test.mjs",
     "scripts/test/offscreen-rows-browser.test.mjs",
+    "scripts/test/column-slide-place-browser.test.mjs",
     "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
@@ -68,9 +77,12 @@ BROWSER_TESTS = (
     "scripts/test/preview-inline-git-diff-browser.test.mjs",
     "scripts/test/multifile-sticky-diff-browser.test.mjs",
     "scripts/test/boot-logo-loader-browser.test.mjs",
+    "scripts/test/early-api-browser.test.mjs",
     "scripts/test/dir-quick-create-browser.test.mjs",
     "scripts/test/project-scope-browser.test.mjs",
     "scripts/test/overlay-dismiss-batch1-browser.test.mjs",
+    "scripts/test/mobile-back-layers-browser.test.mjs",
+    "scripts/test/history-owned-layers-browser.test.mjs",
     "scripts/test/mobile-tasks-pull-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
@@ -78,7 +90,17 @@ BROWSER_TESTS = (
     "scripts/test/ui-audit-batch3-browser.test.mjs",
     "scripts/test/ui-audit-batch2-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
+    "scripts/test/mobile-sheet-swipe-close-browser.test.mjs",
+    "scripts/test/mobile-sheet-unsaved-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
+    "scripts/test/ui-pages-phone-browser.test.mjs",
+    "scripts/test/ui-pages-landscape-browser.test.mjs",
+    "scripts/test/ui-pages-foldable-browser.test.mjs",
+    "scripts/test/ui-pages-desktop-browser.test.mjs",
+    "scripts/test/ui-probes-browser.test.mjs",
+    "scripts/test/ui-options-browser.test.mjs",
+    "scripts/test/ui-menus-phone-browser.test.mjs",
+    "scripts/test/ui-menus-foldable-browser.test.mjs",
     "scripts/test/query-rail-tooltip-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
@@ -88,11 +110,108 @@ BROWSER_TESTS = (
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/layout-shift-more-wb-browser.test.mjs",
+    "scripts/test/aside-handover-browser.test.mjs",
+    "scripts/test/clipboard-rich-browser.test.mjs",
+    "scripts/test/composer-shortcuts-browser.test.mjs",
+    "scripts/test/crew-strip-external.test.mjs",
+    "scripts/test/crew-strip-layout.test.mjs",
+    "scripts/test/ext-other-trigger-ui.test.mjs",
+    "scripts/test/ext-working-reaction-ui.test.mjs",
+    "scripts/test/handover-switch-browser.test.mjs",
+    "scripts/test/header-status-recovery-browser.test.mjs",
+    "scripts/test/html-multifile.test.mjs",
+    "scripts/test/html-multifile-phone-browser.test.mjs",
+    "scripts/test/input-groups.test.mjs",
+    "scripts/test/input-groups-phone-browser.test.mjs",
+    "scripts/test/kb-map-topics-browser.test.mjs",
+    "scripts/test/kb-placement-browser.test.mjs",
+    "scripts/test/leader-chat-navigation-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/mobile-chat-overflow.test.mjs",
+    "scripts/test/mobile-msg-acts-persist-browser.test.mjs",
+    "scripts/test/msg-trigger-chat-picker.test.mjs",
+    "scripts/test/page-refresh-browser.test.mjs",
+    "scripts/test/pending-pin-browser.test.mjs",
+    "scripts/test/prompt-buttons-browser.test.mjs",
+    "scripts/test/resource-alerts-browser.test.mjs",
+    "scripts/test/run-pane-readers-browser.test.mjs",
+    "scripts/test/share-card-appearance-browser.test.mjs",
+    "scripts/test/share-external-browser.test.mjs",
+    "scripts/test/sidebar-filter-row-browser.test.mjs",
+    "scripts/test/sidebar-fresh-pin-browser.test.mjs",
+    "scripts/test/sidebar-offline-browser.test.mjs",
+    "scripts/test/sidebar-search-browser.test.mjs",
+    "scripts/test/sidebar-sent-time-browser.test.mjs",
+    "scripts/test/task-panel-header-layout.test.mjs",
+    "scripts/test/topic-card-message-actions-browser.test.mjs",
+    "scripts/test/xfer-worker-fallback-browser.test.mjs",
+    "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
+    "scripts/test/activity-logs-browser.test.mjs",
+    "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs",
+    "scripts/test/cite-jump-e2e/lark-reader.test.mjs",
+    "scripts/test/cite-jump-e2e/new-tab.test.mjs",
+    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs",
+    "scripts/test/feedback-browser.test.mjs",
+    "scripts/test/header-status-cache-browser.test.mjs",
+    "scripts/test/header-status-cache-r4-browser.test.mjs",
+    "scripts/test/html-preview.test.mjs",
+    "scripts/test/inbox-filters.test.mjs",
+    "scripts/test/inbox-topic-feed.test.mjs",
+    "scripts/test/p0-headless-e2e.test.mjs",
+    "scripts/test/rich-text.test.mjs",
+    "scripts/test/unified-settings-browser.test.mjs",
+    "scripts/test/worker-search-ui.test.mjs",
+    "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/unread-window-browser.test.mjs",
+    "scripts/test/layout-shift-hooks-browser.test.mjs",
+    "scripts/test/layout-shift-devices-browser.test.mjs",
+    "scripts/test/conn-row-hit-browser.test.mjs",
+    "scripts/test/fold-sidebar-restore-browser.test.mjs",
+    "scripts/test/thread-rail-browser.test.mjs",
+    "scripts/test/touch-hit-browser.test.mjs",
 )
+# These connect to a running Chromium instead of starting one.
+CDP_BROWSER_TESTS = {
+    "scripts/test/aside-handover-browser.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
+    "scripts/test/handover-switch-browser.test.mjs",
+    "scripts/test/html-multifile.test.mjs",
+    "scripts/test/html-multifile-phone-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/mobile-chat-overflow.test.mjs",
+    "scripts/test/mobile-msg-acts-persist-browser.test.mjs",
+    "scripts/test/page-refresh-browser.test.mjs",
+    "scripts/test/resource-alerts-browser.test.mjs",
+    "scripts/test/share-external-browser.test.mjs",
+    "scripts/test/task-panel-header-layout.test.mjs",
+    "scripts/test/activity-logs-browser.test.mjs",
+    "scripts/test/html-preview.test.mjs",
+    "scripts/test/inbox-filters.test.mjs",
+    "scripts/test/inbox-topic-feed.test.mjs",
+    "scripts/test/rich-text.test.mjs",
+    "scripts/test/worker-search-ui.test.mjs",
+    "scripts/test/worker-startup-ui.test.mjs",
+}
+# Browser suites the gate leaves out on purpose, each with its reason.
+WEB_REPLAY = ".github/workflows/web-e2e.yml runs it"
+UNREGISTERED_BROWSER_TESTS = {
+    "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/paste-cards.test.mjs": "the app loses text typed just before a reload; fix/composer-draft-flush-v2 repairs it",
+    "scripts/test/topic-card-ui-overlaps.test.mjs": "the decided bar covers the task strip; fix/decided-crew-overlap repairs it. The sideways part is outdated",
+}
+# Suites that may skip a case here, each with its reason. Any other skip fails the gate.
+ALLOWED_BROWSER_SKIPS = {
+    "scripts/test/xfer-worker-fallback-browser.test.mjs": "WebKit is not installed for the gate",
+}
+BROWSER_MARKER = re.compile(r"""COLLIE_TEST_(?:PLAYWRIGHT|CDP|CHROMIUM)\b|["']@?playwright(?:-core|/test)?["']""")
+RELATIVE_IMPORT = re.compile(r"""(?:from|import)\s*\(?\s*["'](\.[^"']+\.mjs)["']""")
 
 
 class CheckError(RuntimeError):
@@ -108,10 +227,11 @@ def run(command, *, env=None):
     subprocess.run([str(part) for part in command], cwd=ROOT, check=True, env=env)
 
 
-def capture(command):
+def capture(command, *, env=None):
     result = subprocess.run(
         command,
         cwd=ROOT,
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -256,7 +376,33 @@ def demo_i18n_drift():
     )
 
 
+def uses_browser(path, seen=None):
+    """Whether a test, or a helper it imports, asks for the gate's browser."""
+    seen = set() if seen is None else seen
+    seen.add(path)
+    source = path.read_text(encoding="utf-8")
+    if BROWSER_MARKER.search(source):
+        return True
+    helpers = ((path.parent / name).resolve() for name in RELATIVE_IMPORT.findall(source))
+    return any(uses_browser(helper, seen) for helper in helpers if helper not in seen and helper.is_file())
+
+
+def check_browser_registration():
+    found = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "scripts" / "test").rglob("*.test.mjs")
+        if path.name.endswith("-browser.test.mjs") or uses_browser(path)
+    }
+    missing = sorted(found - set(BROWSER_TESTS) - set(UNREGISTERED_BROWSER_TESTS))
+    if missing:
+        raise CheckError(
+            "browser suites CI would never run. Add each to BROWSER_TESTS in scripts/check.py, "
+            "or to UNREGISTERED_BROWSER_TESTS with a reason: " + ", ".join(missing)
+        )
+
+
 def run_frontend_unit(*, env=None):
+    check_browser_registration()
     drift = demo_i18n_drift()
     if drift:
         raise CheckError("docs/demo i18n differs from web/, run sh scripts/demo.sh: " + ", ".join(drift))
@@ -296,11 +442,41 @@ def browser_shard(index, count):
     return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
 
 
+def browser_command(suite):
+    return ["node", *(["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test"]), suite]
+
+
+def idle_browser_suite(suite, output):
+    """A suite that skipped itself proves nothing, even though node exits with 0."""
+    counts = {name: int(count) for name, count in re.findall(r"^(?:#|ℹ) (pass|skipped) (\d+)$", output, re.M)}
+    if not counts.get("pass"):
+        return "ran no test"
+    if counts.get("skipped") and suite not in ALLOWED_BROWSER_SKIPS:
+        return f"skipped {counts['skipped']} test(s)"
+    return ""
+
+
+def check_cjk_font(env):
+    """Says which Chinese font the pages are measured with. CI must have the shared one."""
+    font = capture(["node", "scripts/test/cjk-font.mjs"], env=env).strip()
+    if font.startswith(CJK_FONT):
+        print(f"Chinese font: {font}")
+        return ""
+    notice = (
+        f"Chinese text is drawn with {font or 'no font'}, not {CJK_FONT}: sizes differ from CI, so a pass or a failure here may not repeat there. "
+        f"On Debian or Ubuntu, install {CJK_FONT_PACKAGE}."
+    )
+    if env.get("GITHUB_ACTIONS"):
+        raise CheckError(notice)
+    print(f"WARNING: {notice}", file=sys.stderr, flush=True)
+    return notice
+
+
 def run_browser_suites(suites, *, env):
     def run_suite(suite):
         started = time.monotonic()
         result = subprocess.run(
-            ["node", "--test", suite], cwd=ROOT, env=env, text=True,
+            browser_command(suite), cwd=ROOT, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         return suite, result, time.monotonic() - started
@@ -311,8 +487,11 @@ def run_browser_suites(suites, *, env):
             suite, result, seconds = future.result()
             print(f"--- {suite} ({seconds:.1f}s) ---")
             print(result.stdout, end="", flush=True)
+            idle = idle_browser_suite(suite, result.stdout)
             if result.returncode:
                 failures.append(suite)
+            elif idle:
+                failures.append(f"{suite} {idle}")
     if failures:
         raise CheckError(f"browser suite(s) failed: {', '.join(sorted(failures))}")
 
@@ -328,11 +507,14 @@ def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
             capture(["diff", "-qr", str(ROOT / "docs" / "demo"), demo])
         except CheckError as error:
             raise CheckError(f"docs/demo differs from the current web source. Run sh scripts/demo.sh.\n{error}") from error
-        run_browser_suites(browser_shard(shard_index, shard_count), env={
-            **env,
-            "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
-            "DUOMU_TEST_DEMO_DIR": demo,
-        })
+        env = {**env, "COLLIE_TEST_PLAYWRIGHT": playwright_module(), "DUOMU_TEST_DEMO_DIR": demo}
+        other_font = check_cjk_font(env)
+        try:
+            run_browser_suites(browser_shard(shard_index, shard_count), env=env)
+        except CheckError as error:
+            raise CheckError(f"{error}\n{other_font}" if other_font else str(error)) from error
+        if other_font:
+            print(f"WARNING: {other_font}", file=sys.stderr, flush=True)
 
 
 def shard_command(package, *extra):

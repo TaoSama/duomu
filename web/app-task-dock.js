@@ -77,6 +77,7 @@ duomuApp.register(function* (shared) {
     const frame = view.getBoundingClientRect();
     available = availableWidth(frame);
     pinned = preferredPinned && open && available >= MIN_WIDTH;
+    shared.syncTaskPopover?.();
     if (!pinned) collapsed = false;
     if (!pinned && drag && handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
     width = Math.min(preferredWidth, Math.max(MIN_WIDTH, available));
@@ -241,6 +242,7 @@ duomuApp.register(function* (shared) {
     else rootStyle?.removeProperty?.("--update-bar-h");
     if (decHeight > 0) rootStyle?.setProperty?.("--decided-h", decHeight + "px");
     else rootStyle?.removeProperty?.("--decided-h");
+    globalThis.document?.body?.classList?.toggle?.("has-decided", decHeight > 0);
   }
 
   // Menus and dialogs are appended to <body> too; only the update bar matters here.
@@ -258,7 +260,7 @@ duomuApp.register(function* (shared) {
   for (const el of [view, head, $(".crew-strip", view), $("#resource-alert-bar"), $("#super-search"), composer, decided]) if (el) observer.observe(el);
   if (typeof MutationObserver === "function") {
     if (globalThis.document?.body) new MutationObserver(onBodyChildren).observe(globalThis.document.body, { childList: true });
-    if (decided) new MutationObserver(syncLayoutMetrics).observe(decided, { attributes: true, attributeFilter: ["hidden"] });
+    if (decided) new MutationObserver(() => { syncLayoutMetrics(); shared.mainChatScroll?.reconcileNow(); }).observe(decided, { attributes: true, attributeFilter: ["hidden"] });
   }
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);

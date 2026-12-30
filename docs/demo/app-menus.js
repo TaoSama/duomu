@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openHandoverPicker() { return openHandoverPicker; },
+    get closeMenus() { return closeMenus; },
   };
 
   // ───────────────────────────── menus
@@ -13,6 +14,7 @@ duomuApp.register(function* (shared) {
     if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
+  const closeMenus = () => (0, shared.$$)(".menu").forEach((menu) => setMenu(menu, false));
   // Give focus back to the opener before the item runs, so a dialog it opens returns there on close.
   document.addEventListener("click", (e) => {
     const menu = e.target?.closest?.(".menu button, .menu a")?.closest(".menu[id]");
@@ -234,6 +236,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (routerPickerForm._handover === true) {
+      let restoreEdits;
       routerPickerSubmitting = true;
       try {
         await (0, shared.submitHandoverPicker)({
@@ -241,12 +244,13 @@ duomuApp.register(function* (shared) {
           selection,
           source: pickerHandover,
           errorEl: (0, shared.$)("#router-picker-error"),
-          setBusy(busy) { routerPickerGo.disabled = busy; },
-          close() { if (routerPicker.open) routerPicker.close(); },
-          reopen() { if (!routerPicker.open) routerPicker.showModal(); routerPickerGo.focus({ preventScroll: true }); },
+          setBusy(busy) { routerPickerGo.disabled = busy; (0, shared.busy)(routerPickerGo, busy); },
+          close() { if (routerPicker.open) { restoreEdits = (0, shared.holdSheetEdits)(routerPicker); routerPicker.close(); } },
+          reopen() { if (!routerPicker.open) { routerPicker.showModal(); restoreEdits?.(); } routerPickerGo.focus({ preventScroll: true }); },
         });
       } finally {
         routerPickerSubmitting = false;
+        (0, shared.busy)(routerPickerGo, false);
         routerPickerForm.onchange?.();
       }
       return;
@@ -254,6 +258,7 @@ duomuApp.register(function* (shared) {
     const body = { ...selection, confirm: true };
     routerPickerSubmitting = true;
     routerPickerGo.disabled = true;
+    (0, shared.busy)(routerPickerGo);
     try {
       const result = await (0, shared.api)("/api/super/router/switch-agent", { body });
       routerPicker.close();
@@ -264,6 +269,7 @@ duomuApp.register(function* (shared) {
       error.textContent = err.message;
     } finally {
       routerPickerSubmitting = false;
+      (0, shared.busy)(routerPickerGo, false);
       routerPickerForm.onchange();
     }
   });

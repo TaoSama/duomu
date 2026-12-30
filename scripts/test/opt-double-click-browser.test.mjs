@@ -37,7 +37,7 @@ const fixture = `
       auto_pick: {
         state: "scheduled",
         choice: "自动执行",
-        deadline: new Date(Date.now() + 300_000).toISOString(),
+        deadline: new Date(now + 300_000).toISOString(),
         rollback: "git revert HEAD",
       },
     }),
@@ -47,7 +47,7 @@ const fixture = `
     }),
   );
   if (typeof autoPickDeadlines !== "undefined") {
-    autoPickDeadlines.set("e77850", Date.now() + 300_000);
+    autoPickDeadlines.set("e77850", now + 300_000);
   }
   const blockedAgent = agents.find((a) => approvals[a.pane_id]);
   if (blockedAgent) blockedAgent.status = "blocked";
@@ -95,6 +95,7 @@ const slowSayPatch = `
 
 async function openFixture(browser, viewport, { lang = "zh" } = {}) {
   const mobile = viewport.width === 390;
+  const openedAt = Date.now();
   const context = await browser.newContext({
     viewport,
     colorScheme: "light",
@@ -127,6 +128,11 @@ async function openFixture(browser, viewport, { lang = "zh" } = {}) {
     const asset = new URL(url.pathname === "/" ? "index.html" : "." + url.pathname, demo);
     if (url.pathname === "/demo.js") {
       let source = await readFile(asset, "utf8");
+      // Entry times never change in a real hub. Left relative to each load,
+      // they can cross a minute on reload and redraw every cached row.
+      const clock = "const now = Date.now();";
+      assert.ok(source.includes(clock), "demo.js clock not found");
+      source = source.replace(clock, `const now = ${openedAt};`);
       const marker = "  // The demo opens light";
       assert.ok(source.includes(marker));
       source = source.replace(marker, fixture + marker);
@@ -152,6 +158,17 @@ async function openFixture(browser, viewport, { lang = "zh" } = {}) {
   await page.goto(origin + "/?clean#/collie", { waitUntil: "domcontentloaded" });
   await page.locator('#super-thread .reply-opts[data-entry="e77810"] .reply-opt').first().waitFor();
   return { page, context, errors, mobile };
+}
+
+// Clears the toasts, runs act and returns every toast once the expected one shows.
+async function toastsAfter(page, expected, act) {
+  await page.evaluate(() => document.querySelector("#toasts")?.replaceChildren());
+  await act();
+  const shown = await page.waitForFunction((text) => {
+    const texts = [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim());
+    return texts.includes(text) && texts;
+  }, expected, { timeout: 5000 });
+  return shown.jsonValue();
 }
 
 test("option buttons prevent double-click, handle slow-network unknown receipts and 409 conflicts on 1440px and 390px", { skip: !playwright, timeout: 120_000 }, async (t) => {
@@ -185,7 +202,8 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
 
       // Immediately after click 1, card must already be settled (no clickable .reply-opt for e77810).
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77810"]').count(), 0);
-      await page.waitForTimeout(420);
+      await page.locator("#super-thread .mine").filter({ hasText: "改脚本根治自动清理并配日志轮转（推荐）" })
+        .locator(".delivery-receipt.ok").first().waitFor({ timeout: 5000 });
 
       const e77810Reqs = await page.evaluate(() => window.__sayRequests.filter((r) => r.re === "e77810"));
       assert.equal(e77810Reqs.length, 1, `expected exactly 1 /api/super/say for e77810, got ${e77810Reqs.length}`);
@@ -202,9 +220,7 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       // clicking e77820 must NOT leave a duplicate/failed bubble and must settle the card.
       const conflictBtn = page.locator('#super-thread .reply-opts[data-entry="e77820"] .reply-opt[data-opt="继续"]');
       await conflictBtn.scrollIntoViewIfNeeded();
-      if (mobile) await conflictBtn.tap();
-      else await conflictBtn.click();
-      await page.waitForTimeout(420);
+      await toastsAfter(page, "已经处理过了", () => (mobile ? conflictBtn.tap() : conflictBtn.click()));
 
       const conflictBubbles = await page.evaluate(() => {
         const msgs = [...document.querySelectorAll("#super-thread .mine .msg.user")];
@@ -213,8 +229,6 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       assert.equal(conflictBubbles, 0, "409 Conflict must drop duplicate optimistic bubble");
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77820"]').count(), 0, "409 Conflict must not reopen option buttons");
       await page.locator('#super-thread [data-settled-record="e77820"]').waitFor();
-      const zhToast = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
-      assert.ok(zhToast.some((t) => t === "已经处理过了"), `expected zh 409 toast, got ${JSON.stringify(zhToast)}`);
 
       // 3. Network drop (unknown receipt) on e77830:
       // option buttons must stay closed/settled rather than reappearing to invite a new client_id click.
@@ -222,12 +236,12 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       await dropBtn.scrollIntoViewIfNeeded();
       if (mobile) await dropBtn.tap();
       else await dropBtn.click();
-      await page.waitForTimeout(420);
+      const dropBubble = page.locator("#super-thread .mine").filter({ hasText: "方案 A" });
+      const receiptDetails = dropBubble.locator('.delivery-receipt.warn [data-receipt-action="detail"]');
+      await receiptDetails.waitFor();
 
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77830"]').count(), 0, "unknown receipt must not reopen option buttons");
       await page.locator('#super-thread [data-settled-record="e77830"]').waitFor();
-      const dropBubble = page.locator("#super-thread .mine").filter({ hasText: "方案 A" });
-      const receiptDetails = dropBubble.locator('.delivery-receipt.warn [data-receipt-action="detail"]');
       const resend = page.locator('#receipt-dialog [data-receipt-action="resend"]');
       await page.evaluate(() => {
         window.__sayDropFor.delete("e77830");
@@ -258,8 +272,8 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       });
       await page.locator("#re-draft:not([hidden])").waitFor();
       await page.locator("#super-input").fill("保持现状");
-      await page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit());
-      await page.waitForTimeout(420);
+      await toastsAfter(page, "已经处理过了",
+        () => page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit()));
 
       const manualConflictBubbles = await page.evaluate(() => {
         const msgs = [...document.querySelectorAll("#super-thread .mine .msg.user")];
@@ -319,29 +333,20 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
 
       const enConflictBtn = page.locator('#super-thread .reply-opts[data-entry="e77820"] .reply-opt[data-opt="继续"]');
       await enConflictBtn.scrollIntoViewIfNeeded();
-      if (mobile) await enConflictBtn.tap();
-      else await enConflictBtn.click();
-      await page.waitForTimeout(420);
-
-      const enBtnToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
-      assert.ok(enBtnToasts.some((t) => t === "Already resolved"), `expected English 409 toast, got ${JSON.stringify(enBtnToasts)}`);
+      const enBtnToasts = await toastsAfter(page, "Already resolved",
+        () => (mobile ? enConflictBtn.tap() : enConflictBtn.click()));
       assert.ok(enBtnToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English 409 toast leaked Chinese: ${JSON.stringify(enBtnToasts)}`);
       assert.equal(await page.locator('#super-thread [data-settled-record="e77820"]').count(), 1);
 
       await page.evaluate(() => {
-        const toastsEl = document.querySelector("#toasts");
-        if (toastsEl) toastsEl.innerHTML = "";
         const btn = document.querySelector('#super-thread .re-btn[data-re="e77840"]');
         if (!btn) throw new Error("missing quote button for e77840 after reload");
         btn.click();
       });
       await page.locator("#re-draft:not([hidden])").waitFor();
       await page.locator("#super-input").fill("保持现状");
-      await page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit());
-      await page.waitForTimeout(420);
-
-      const enManualToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
-      assert.ok(enManualToasts.some((t) => t === "Already resolved"), `expected English manual-quote 409 toast, got ${JSON.stringify(enManualToasts)}`);
+      const enManualToasts = await toastsAfter(page, "Already resolved",
+        () => page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit()));
       assert.ok(enManualToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English manual-quote 409 toast leaked Chinese: ${JSON.stringify(enManualToasts)}`);
       const enManualBubbles = await page.evaluate(() => {
         const msgs = [...document.querySelectorAll("#super-thread .mine .msg.user")];
@@ -351,35 +356,19 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       await page.locator('#super-thread [data-settled-record="e77840"]').waitFor();
 
       // 5b. Auto-pick cancel 409 in English mode: toast must be localized with zero Chinese.
-      await page.evaluate(() => {
-        const toastsEl = document.querySelector("#toasts");
-        if (toastsEl) toastsEl.innerHTML = "";
-      });
       const cancelAutoBtn = page.locator('#super-thread [data-auto-pick-cancel="e77850"]');
       await cancelAutoBtn.waitFor();
       await cancelAutoBtn.scrollIntoViewIfNeeded();
-      if (mobile) await cancelAutoBtn.tap();
-      else await cancelAutoBtn.click();
-      await page.waitForTimeout(250);
-
-      const enCancelToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
-      assert.ok(enCancelToasts.some((t) => t === "Countdown has ended or does not exist"), `expected English cancel auto-pick 409 toast, got ${JSON.stringify(enCancelToasts)}`);
+      const enCancelToasts = await toastsAfter(page, "Countdown has ended or does not exist",
+        () => (mobile ? cancelAutoBtn.tap() : cancelAutoBtn.click()));
       assert.ok(enCancelToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English cancel auto-pick toast leaked Chinese: ${JSON.stringify(enCancelToasts)}`);
 
       // 5c. Terminal dialog conflict 409 in English mode: clicking a blocked agent's .ask choice must show English toast with zero Chinese.
-      await page.evaluate(() => {
-        const toastsEl = document.querySelector("#toasts");
-        if (toastsEl) toastsEl.innerHTML = "";
-      });
       const askChoice = page.locator("#super-thread .ask[data-pane] .choice").first();
       await askChoice.waitFor();
       await askChoice.scrollIntoViewIfNeeded();
-      if (mobile) await askChoice.tap();
-      else await askChoice.click();
-      await page.waitForTimeout(250);
-
-      const enDialogToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
-      assert.ok(enDialogToasts.some((t) => t === "The dialog has changed — review it again before choosing"), `expected English dialog conflict 409 toast, got ${JSON.stringify(enDialogToasts)}`);
+      const enDialogToasts = await toastsAfter(page, "The dialog has changed — review it again before choosing",
+        () => (mobile ? askChoice.tap() : askChoice.click()));
       assert.ok(enDialogToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English dialog conflict toast leaked Chinese: ${JSON.stringify(enDialogToasts)}`);
 
       // 6. Zero console/page errors and zero horizontal overflow.

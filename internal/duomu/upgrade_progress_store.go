@@ -227,7 +227,7 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 		loaded.UpdatedAt = now
 	}
 	// Delegate restarting/timeout/TTL reconciliation to the single shared pass.
-	recChanged, clearWave, recTimers := reconcileWaveLocked(loaded, live, now)
+	recChanged, clearWave, recTimers := reconcileWaveLocked(loaded, live, s.bootAt, now)
 	if clearWave {
 		savePersistedUpgradeState(db, nil)
 		return true, nil

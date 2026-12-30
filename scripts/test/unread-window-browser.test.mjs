@@ -568,8 +568,15 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       const latestNum = Number(latest.id.slice(1));
 
       await page.reload({ waitUntil: "load" });
-      // Wait for boot + any auto-bridging to settle
+      // Wait for boot + any in-flight auto-bridging page to settle
       await page.waitForTimeout(900);
+      await page.waitForFunction(
+        () => !document.querySelector('#super-thread .newer-row[role="status"]') &&
+          document.querySelectorAll("#super-thread .msg[data-id]").length > 0,
+        null,
+        { timeout: 6000 },
+      );
+      await page.waitForTimeout(150);
       const st = await domContiguity(page);
       assert.deepEqual(st.gaps, [], `${tc.label}: DOM must have zero silent gaps (got ${JSON.stringify(st.gaps)})`);
       assert.deepEqual(st.dups, [], `${tc.label}: DOM must have zero duplicate entries`);
@@ -734,7 +741,7 @@ test("switching principal in the same page without reload clears prior user's ma
           return;
         }
         res.setHeader("content-type", "application/json");
-        if (p === "/api/session") return res.end(JSON.stringify({ ok: true, principal: activePrincipal }));
+        if (p === "/api/session") return res.end(JSON.stringify({ ok: true, principal: activePrincipal, account: activePrincipal }));
         if (p === "/api/state") return res.end(JSON.stringify({ ok: true, agents: [], shells: [], machines: [] }));
         if (p === "/api/super") return res.end(JSON.stringify(superSnap(url.searchParams.get("startup") === "1")));
         if (p === "/api/super/earlier") {
@@ -773,10 +780,10 @@ test("switching principal in the same page without reload clears prior user's ma
       return el && !el.hidden;
     }, null, { timeout: 5000 });
 
-    // 3. Bob signs in on the same page without reload.
+    // 3. Bob signs in on the same page (account switch clears/reloads Alice's state).
     await page.fill("#login-token", "bob-token");
     await page.click('#login-form button[type="submit"]');
-    await page.waitForFunction(() => document.body.textContent.includes("BOB-ONLY-e7"), null, { timeout: 5000 });
+    await page.waitForFunction(() => !!document.body?.textContent?.includes("BOB-ONLY-e7"), null, { timeout: 8000 });
     await page.waitForTimeout(200);
     const bodyText = await page.evaluate(() => document.querySelector("#super-thread")?.textContent || "");
     assert.ok(bodyText.includes("BOB-ONLY-e7"), "Bob's messages must be displayed");
