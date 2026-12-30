@@ -915,10 +915,12 @@ class ProfileAction:
             M = adapter.U.L.entities.Message
             if (raw.get("status") == M.DELETED or raw.get("isRemoved")
                     or raw.get("type") in (None, M.SYSTEM) or message_view.is_anonymous(raw)):
+                log.warning("profile read rejected: message_ineligible")
                 raise ValueError(UNAVAILABLE)
             uid = user_id(raw.get("fromId"))
             from_type = raw.get("fromType")
             if not uid or from_type not in (None, "", 0, M.USER):
+                log.warning("profile read rejected: from_type")
                 raise ValueError(UNAVAILABLE)
             if from_type != M.USER:
                 people = _request(adapter, "chats.PullChatChattersByIDsRequest", {
@@ -928,6 +930,7 @@ class ProfileAction:
                 bot_info = {str(k): v for k, v in dictionary(people.get("botInfo")).items()}
                 person = dictionary(chatters.get(uid))
                 if not chatter_profile_eligible(person, is_bot=uid in bot_info):
+                    log.warning("profile read rejected: chatter_ineligible")
                     raise ValueError(UNAVAILABLE)
         else:
             people = _request(adapter, "chats.PullChatChattersRequest", {
@@ -937,10 +940,12 @@ class ProfileAction:
             me = str(client.auth.user_id)
             others = [(uid, dictionary(person)) for uid, person in chatters.items() if uid != me]
             if me not in chatters or len(others) != 1:
+                log.warning("profile read rejected: dm_roster")
                 raise ValueError(UNAVAILABLE)
             target, person = others[0]
             uid = user_id(target)
             if not uid or person.get("type") != CHATTER_USER or person.get("isAnonymous"):
+                log.warning("profile read rejected: dm_chatter")
                 raise ValueError(UNAVAILABLE)
 
         seen = {uid}
