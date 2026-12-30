@@ -117,6 +117,7 @@
 "top-status-alert-banner-browser.test.mjs": 25,
 "top-status-alert-sse-browser.test.mjs": 12,
 "topic-card-message-actions-browser.test.mjs": 14,
+"topic-card-ui-overlaps.test.mjs": 9,
 "touch-hit-browser.test.mjs": 2,
 "ui-audit-batch2-browser.test.mjs": 42,
 "ui-audit-batch3-browser.test.mjs": 88,

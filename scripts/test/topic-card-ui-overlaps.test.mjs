@@ -415,20 +415,23 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       return {
         headGap: ov.top - hd.bottom,
         ptxGap: ptx.top - ov.bottom,
+        height: ov.height,
         hitsTrigger: !!hit?.closest?.(".hs-trigger"),
       };
     }, sel);
+    // An overlay squeezed to less than one row shows nothing.
+    // The panel lies over the conversation there: opening it must not push the messages around.
     const vhBefore = await viewerH();
     await page.click("[data-ptx-bar-toggle]");
     await page.waitForSelector(".ptx-bar-panel");
     const tp1 = await checkOverlay(".ptx-bar-panel");
     const vhAfterTp1 = await viewerH();
-    assert.ok(tp1.headGap >= 4 && tp1.ptxGap >= 4 && tp1.hitsTrigger && vhAfterTp1 < vhBefore, JSON.stringify({ tp1, vhBefore, vhAfterTp1 }));
+    assert.ok(tp1.headGap >= 4 && tp1.ptxGap >= 4 && tp1.hitsTrigger && vhAfterTp1 === vhBefore, JSON.stringify({ tp1, vhBefore, vhAfterTp1 }));
     await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");
     const pl1 = await checkOverlay("#pending-list");
-    assert.ok(pl1.headGap >= 4 && pl1.ptxGap >= 4 && pl1.hitsTrigger, JSON.stringify(pl1));
+    assert.ok(pl1.headGap >= 4 && pl1.ptxGap >= 4 && pl1.height >= 44 && pl1.hitsTrigger, JSON.stringify(pl1));
     await page.click("[data-toggle-pending]");
     await page.click(".ptx-chip[data-ptx-filter='Topic A']");
     await page.waitForSelector(".ptx-bar-note");
@@ -437,12 +440,12 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
     await page.waitForSelector(".ptx-bar-panel");
     const tp2 = await checkOverlay(".ptx-bar-panel");
     const vhFilteredAfter = await viewerH();
-    assert.ok(tp2.headGap >= 4 && tp2.ptxGap >= 4 && tp2.hitsTrigger && vhFilteredAfter < vhFilteredBefore, JSON.stringify({ tp2, vhFilteredBefore, vhFilteredAfter }));
+    assert.ok(tp2.headGap >= 4 && tp2.ptxGap >= 4 && tp2.hitsTrigger && vhFilteredAfter === vhFilteredBefore, JSON.stringify({ tp2, vhFilteredBefore, vhFilteredAfter }));
     await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");
     const pl2 = await checkOverlay("#pending-list");
-    assert.ok(pl2.headGap >= 4 && pl2.ptxGap >= 4 && pl2.hitsTrigger, JSON.stringify(pl2));
+    assert.ok(pl2.headGap >= 4 && pl2.ptxGap >= 4 && pl2.height >= 44 && pl2.hitsTrigger, JSON.stringify(pl2));
   } finally { await ctx.close(); }
   });
 });
