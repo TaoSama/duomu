@@ -3,13 +3,18 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -1106,6 +1111,71 @@ func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.
 	if !wUnc.RuntimeError || wUnc.LastFailedTrigger != tUnc.ID || eUnc.RetryTrigger != tUnc.ID {
 		t.Fatalf("uncertain confirm was wrongly cleared on startup: worker=%+v entry=%q", wUnc, eUnc.RetryTrigger)
 	}
+}
+
+// The queries run under the configured timeout, not under the default one. This
+// looks at the deadline they get, so no time has to pass.
+func TestReconcileStaleConvErrorsUsesItsTimeout(t *testing.T) {
+	sp, h, _ := newConvRetryTestEnv(t)
+	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_timeout_deadline", larkOwner)
+	sp.st.Workers["larkx-deadline"] = &Worker{
+		Name: "larkx-deadline", Kind: "codex", Thread: conv.threadOf(""), Conv: conv.ID, OwnerSession: true,
+		Status: "idle", RuntimeError: true, LastError: "旧错误", LastFailedTrigger: trig.ID, CreatedAt: time.Now(),
+	}
+	if err := sp.flushLocked(); err != nil {
+		t.Fatal(err)
+	}
+	seen := &deadlineConnector{dsn: "file:" + filepath.Join(sp.dir, "herd.db") + "?_pragma=busy_timeout(5000)"}
+	own := sp.db
+	sp.db = sql.OpenDB(seen)
+	defer func() { sp.db.Close(); sp.db = own }()
+
+	const configured = 100 * reconcileStaleTimeout
+	sp.reconcileTimeout = configured
+	before := time.Now()
+	sp.reconcileStaleConvErrors()
+	after := time.Now()
+	if len(seen.deadlines) == 0 {
+		t.Fatal("no query was seen")
+	}
+	for _, d := range seen.deadlines {
+		if d.Before(before.Add(configured)) || d.After(after.Add(configured)) {
+			t.Fatalf("a query has %s left, want the configured %s", d.Sub(before), configured)
+		}
+	}
+}
+
+// deadlineConnector opens SQLite connections that note the deadline of each query.
+type deadlineConnector struct {
+	dsn       string
+	deadlines []time.Time
+}
+
+func (c *deadlineConnector) Driver() driver.Driver { return &sqlite.Driver{} }
+
+func (c *deadlineConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.Driver().Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return deadlineConn{conn, c}, nil
+}
+
+type deadlineConn struct {
+	driver.Conn
+	seen *deadlineConnector
+}
+
+func (c deadlineConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	d, _ := ctx.Deadline()
+	c.seen.deadlines = append(c.seen.deadlines, d)
+	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+}
+
+func (c deadlineConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	d, _ := ctx.Deadline()
+	c.seen.deadlines = append(c.seen.deadlines, d)
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 }
 
 func TestReconcileStaleConvErrorsSharedTimeoutAtomicNoSplitState(t *testing.T) {

@@ -690,7 +690,8 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	// Part B (P1-3): Hub forward to a remote node's selfUpdate; cancelling the
 	// client request cancels the node's download too (no silent install/restart).
 	inNodeDl := make(chan struct{})
-	releaseNodeDl, nodeDlAborted := make(chan struct{}), make(chan struct{})
+	releaseNodeDl := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseNodeDl) })
 	var relTs *httptest.Server
 	relTs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -701,7 +702,6 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 			select {
 			case <-releaseNodeDl:
 			case <-r.Context().Done():
-				close(nodeDlAborted)
 				return
 			}
 			w.Write([]byte(newScript))
@@ -710,21 +710,16 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 		}
 	}))
 	t.Cleanup(relTs.Close)
-	t.Cleanup(func() {
-		select {
-		case <-releaseNodeDl:
-		default:
-			close(releaseNodeDl)
-		}
-	})
 	releaseRepoURL = relTs.URL
 
-	nodeSrvObj, nodeDone := &Server{node: true}, make(chan struct{})
+	nodeSrvObj, nodeCanceled, nodeDone := &Server{node: true}, make(chan struct{}), make(chan struct{})
 	nodeHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(nodeDone)
+		context.AfterFunc(r.Context(), func() { close(nodeCanceled) })
 		nodeSrvObj.selfUpdate(w, r)
 	}))
 	t.Cleanup(nodeHTTP.Close)
+	t.Cleanup(release) // before both servers close: they wait for their handlers
 
 	hubSrv, _, _, ms := newUpgradeProgressTestServer(t, oldTag)
 	ms["node-a"].client = &http.Client{Transport: httpForwardTransport(nodeHTTP.URL)}
@@ -740,9 +735,9 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	cancelFwd()
 	waitClosed(t, fwdDone, "the forwarded update to end after the client canceled")
 	// The cancel reaches the node over two connections. Until it does, a finished
-	// download is installed, so release the stream only once the node let go of it.
-	waitClosed(t, nodeDlAborted, "the node to abort its download")
-	close(releaseNodeDl)
+	// download is installed. From then on it must not be, even if all of it arrives.
+	waitClosed(t, nodeCanceled, "the cancel to reach the node")
+	release()
 	waitClosed(t, nodeDone, "the node's update to end")
 	select {
 	case gotExe := <-restarted:
