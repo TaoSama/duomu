@@ -328,6 +328,9 @@ class HistoryModifiedTest(unittest.TestCase):
                 NORMAL=1, DELETED=2, MODIFIED=3, USER=1, BOT=2,
                 THREAD_ROOT_MESSAGE=1, THREAD_REPLY_MESSAGE=2,
             ),
+            GeneralCalendarContent=lambda: types.SimpleNamespace(ParseFromString=lambda b: None),
+            ShareCalendarEventContent=lambda: types.SimpleNamespace(ParseFromString=lambda b: None),
+            MergeForwardContent=lambda: types.SimpleNamespace(ParseFromString=lambda b: None),
         )
         fake_U = types.SimpleNamespace(
             decoders=fake_decoders,
@@ -384,6 +387,300 @@ class HistoryModifiedTest(unittest.TestCase):
         _, cached = f.history.topic_replies["99"]["702"]
         self.assertEqual((cached.get("view") or {}).get("kind"), "recalled")
         self.assertFalse(cached.get("profile_sender", False))
+
+    def test_group_history_without_from_type_and_chatter_type_marks_profile_sender(self):
+        import forward_view
+        import lark
+
+        fake_decoders = types.SimpleNamespace(
+            enum_to_int=lambda v: int(v or 0),
+            decode_message_content=lambda kind, body: ("", {"text": "群消息"}),
+            is_thread_chat=lambda info: False,
+            protobuf_to_dict=lambda parsed: {},
+        )
+        stub = lambda: types.SimpleNamespace(ParseFromString=lambda b: None)
+        fake_entities = types.SimpleNamespace(
+            Message=types.SimpleNamespace(
+                NORMAL=1, DELETED=2, MODIFIED=3, USER=1, BOT=2,
+                THREAD_ROOT_MESSAGE=1, THREAD_REPLY_MESSAGE=2,
+            ),
+            TextContent=stub,
+            PostContent=stub,
+            CardContent=stub,
+            FileContent=stub,
+            MediaContent=stub,
+            AudioContent=stub,
+            GeneralCalendarContent=stub,
+            ShareCalendarEventContent=stub,
+            MergeForwardContent=stub,
+        )
+        fake_U = types.SimpleNamespace(
+            decoders=fake_decoders,
+            L=types.SimpleNamespace(entities=fake_entities),
+        )
+        by_ids_reply = {
+            "chatters": {
+                11: {"id": "11", "name": "我自己", "tenantId": "1001", "avatar": {"thumbnail": {"urls": ["https://example.invalid/11.png"]}}},
+                41: {"id": "41", "name": "示例甲", "tenantId": "1001", "avatar": {"thumbnail": {"urls": ["https://example.invalid/41.png"]}}},
+                42: {"id": "42", "name": "示例机器人", "type": 2},
+                43: {"id": "43", "name": "配置机器人", "botConfig": {"appId": "app1"}},
+                44: {"id": "44", "name": "匿名成员", "isAnonymous": True},
+                46: {"id": "46", "name": "已离职成员", "isFrozen": True, "tenantId": "1001"},
+                47: {"id": "47", "name": "外部访客", "isGuest": True},
+                48: {"id": "48", "name": "跨租户外部", "tenantId": "2002"},
+                49: {"id": "49", "name": "信息机器人"},
+                # 45 intentionally absent (unconfirmed sender)
+            },
+            "botInfo": {
+                49: {"botId": 49},
+            },
+        }
+        by_ids_calls = []
+
+        def fake_api(method, params):
+            if method == "chats.PullChatChattersByIDsRequest":
+                by_ids_calls.append(params)
+                return by_ids_reply
+            return {}
+
+        f = lark.Feishu(fake_U, "feishu", lambda _: None)
+        f.me = "11"
+        f.client = types.SimpleNamespace(
+            api=fake_api,
+            get_user_name=lambda uid, chat: {
+                "11": "我自己", "41": "示例甲", "42": "示例机器人", "43": "配置机器人",
+                "44": "匿名成员", "45": "未知", "46": "已离职成员", "47": "外部访客",
+                "48": "跨租户外部", "49": "信息机器人",
+            }.get(uid, ""),
+        )
+        f.chat_info = lambda chat: {"name": "示例群", "type": 2}
+        f.group_picture = lambda info: ""
+        f.folded = lambda chat: None
+        f.describe_message = lambda msg, forwards=None, **kw: (None, "群消息")
+        f._written = lambda sender, data: ("群消息", False)
+        f._written_details = lambda sender, data, **kwargs: ("群消息", False, [])
+        f._at_me = lambda data: False
+        f.history.previews = types.SimpleNamespace(enrich=lambda pairs, **kw: False)
+
+        # PullMessagesByPositionsRequest omits deprecated fromType; cmd 5023 omits Chatter.type for humans.
+        # Multiple messages from the same sender (801 & 801b + topic reply 801t) must share a single batched lookup.
+        raws = [
+            {"id": "800", "chatId": "99", "fromId": "11", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_000},
+            {"id": "801", "chatId": "99", "fromId": "41", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_001},
+            {"id": "801b", "chatId": "99", "fromId": "41", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_002},
+            {"id": "801t", "chatId": "99", "fromId": "41", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_003,
+             "rootId": "801", "threadId": "900", "threadMessageType": fake_entities.Message.THREAD_REPLY_MESSAGE},
+            {"id": "802", "chatId": "99", "fromId": "42", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_004},
+            {"id": "803", "chatId": "99", "fromId": "43", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_005},
+            {"id": "804", "chatId": "99", "fromId": "44", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_006},
+            {"id": "805", "chatId": "99", "fromId": "45", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_007},
+            {"id": "806", "chatId": "99", "fromId": "46", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_008},
+            {"id": "807", "chatId": "99", "fromId": "47", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_009},
+            {"id": "808", "chatId": "99", "fromId": "48", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_010},
+            {"id": "809", "chatId": "99", "fromId": "49", "type": message_view.TEXT,
+             "status": fake_entities.Message.NORMAL, "content": b"", "createTime": 1_700_000_011},
+        ]
+        with patch.object(history.reply_view, "parent_id", return_value=""), \
+             patch.object(history.reply_view, "enrich", return_value=None), \
+             patch.object(history, "recallable", return_value=False), \
+             patch.object(history, "remember", return_value=None):
+            rendered = f.history.render_rows("99", raws)
+
+        # Single batched ByIDs call for the whole history window (no per-message requests).
+        self.assertEqual(len(by_ids_calls), 1)
+        by_id = {m["id"]: m for m in rendered}
+        # Same-tenant, frozen, guest, and cross-tenant external humans all stay clickable (matching read() & main DM header).
+        for mid in ("801", "801b", "801t", "806", "807", "808"):
+            with self.subTest(human_mid=mid):
+                self.assertTrue(by_id[mid].get("profile_sender"))
+        self.assertEqual(by_id["801"].get("sender_avatar"), "https://example.invalid/41.png")
+        # sender_type:41 must remain unset (strict) so human_sender/urgent checks stay fail-closed.
+        self.assertIsNone(f.names.peek("sender_type:41"))
+        # Bots (type=2, botConfig, botInfo-only), anonymous, and unconfirmed senders stay non-clickable.
+        for mid in ("802", "803", "804", "805", "809"):
+            with self.subTest(excluded_mid=mid):
+                self.assertFalse(by_id[mid].get("profile_sender", False))
+
+        # Re-rendering or live normalize for cached senders reuses the cache (0 extra ByIDs calls).
+        with patch.object(lark.richtext, "at_users", return_value=set()), \
+             patch.object(lark.request_context, "collect_own_media_refs", return_value=None), \
+             patch.object(lark.request_context, "enrich", return_value=None):
+            live_human = f.normalize({
+                "msg_id": "811", "chat_id": "99", "chat_type": 2, "from_id": "41",
+                "msg_type": message_view.TEXT, "status": fake_entities.Message.NORMAL,
+                "content_data": {"text": "你好"}, "create_time": 1_700_000_012,
+            })
+            live_bot_cfg = f.normalize({
+                "msg_id": "812", "chat_id": "99", "chat_type": 2, "from_id": "43",
+                "msg_type": message_view.TEXT, "status": fake_entities.Message.NORMAL,
+                "content_data": {"text": "通知"}, "create_time": 1_700_000_013,
+            })
+            live_ext = f.normalize({
+                "msg_id": "813", "chat_id": "99", "chat_type": 2, "from_id": "48",
+                "msg_type": message_view.TEXT, "status": fake_entities.Message.NORMAL,
+                "content_data": {"text": "外部"}, "create_time": 1_700_000_014,
+            })
+            live_bot_info = f.normalize({
+                "msg_id": "814", "chat_id": "99", "chat_type": 2, "from_id": "49",
+                "msg_type": message_view.TEXT, "status": fake_entities.Message.NORMAL,
+                "content_data": {"text": "机器人推送"}, "create_time": 1_700_000_015,
+            })
+            self.assertTrue(live_human.get("profile_sender"))
+            self.assertFalse(live_bot_cfg.get("profile_sender", False))
+            self.assertTrue(live_ext.get("profile_sender"))
+            self.assertFalse(live_bot_info.get("profile_sender", False))
+        self.assertEqual(len(by_ids_calls), 1)
+
+        # Forward author lookup warming pic: without Chatter.type also warms profile_sender cache and respects botInfo.
+        f2 = lark.Feishu(fake_U, "feishu", lambda _: None)
+        f2.client = f.client
+        entries = [
+            {"sender": "41", "sender_name": "", "sender_avatar": ""},
+            {"sender": "49", "sender_name": "", "sender_avatar": ""},
+        ]
+        forward_view.authors(f2, {"99": entries}, lark.picture_url)
+        self.assertTrue(f2.names.peek("profile_sender:41"))
+        self.assertFalse(f2.names.peek("profile_sender:49"))
+        self.assertIsNone(f2.names.peek("sender_type:41"))
+
+    def test_wire_format_type_matrix_for_history_and_live(self):
+        import os
+        import tempfile
+        import lark
+
+        upstream = os.environ.get("LARKX_UPSTREAM", "")
+        if not upstream:
+            self.skipTest("LARKX_UPSTREAM not set")
+
+        with tempfile.TemporaryDirectory() as scratch:
+            sdk = lark.load_upstream(upstream, scratch, "feishu")
+            _, _, pos_resp_cls = sdk.gateway.resolve_cmd("messages.PullMessagesByPositionsRequest")
+            _, _, by_ids_cls = sdk.gateway.resolve_cmd("chats.PullChatChattersByIDsRequest")
+
+            # Build real cmd 5023 protobuf response with absent, 0 (UNKNOWN_CHATTER), and explicit USER/BOT/AI chatters.
+            ch_pb = by_ids_cls()
+            specs = [
+                (41, "示例缺失", None, False, False, False),
+                (42, "示例零", 0, False, False, False),
+                (43, "示例用户", 1, False, False, False),
+                (44, "示例机器人", 2, False, False, False),
+                (45, "示例助手", 3, False, False, False),
+                (46, "零信息机器人", 0, True, False, False),
+                (47, "零配置机器人", 0, False, True, False),
+                (48, "零匿名成员", 0, False, False, True),
+            ]
+            for uid, name, ctype, in_bot_info, has_bot_config, anon in specs:
+                ch = ch_pb.chatters[uid]
+                ch.id = str(uid)
+                ch.name = name
+                if ctype is not None:
+                    ch.type = ctype
+                if has_bot_config:
+                    ch.botConfig.withBotTag = "bot"
+                if anon:
+                    ch.isAnonymous = True
+                if in_bot_info:
+                    ch_pb.botInfo[uid].botId = uid
+            by_ids_decoded = sdk.gateway.response_to_dict(by_ids_cls, ch_pb.SerializeToString())
+            self.assertNotIn("type", by_ids_decoded["chatters"][41])
+            self.assertEqual(by_ids_decoded["chatters"][42]["type"], 0)
+            self.assertEqual(by_ids_decoded["chatters"][43]["type"], 1)
+            self.assertEqual(by_ids_decoded["chatters"][44]["type"], 2)
+
+            # Build real cmd 43 protobuf response covering absent, 0 (FROMTYPE_UNSPECIFIED), and explicit USER/BOT/SYSTEM.
+            msg_pb = pos_resp_cls()
+            msg_specs = [
+                # (pos, mid, from_id, from_type, msg_type, expected_clickable)
+                (1, "901", "41", None, 4, True),   # absent fromType + absent Chatter.type
+                (2, "902", "42", 0, 4, True),      # 0 fromType + 0 Chatter.type
+                (3, "903", "43", 1, 4, True),      # explicit USER + explicit USER
+                (4, "904", "43", 0, 4, True),      # 0 fromType + explicit USER
+                (5, "905", "42", 2, 4, False),     # explicit BOT fromType + 0 Chatter.type
+                (6, "906", "44", 0, 4, False),     # 0 fromType + explicit BOT Chatter.type
+                (7, "907", "45", 0, 4, False),     # 0 fromType + explicit AI Chatter.type
+                (8, "908", "46", 0, 4, False),     # 0 fromType + 0 Chatter.type + botInfo
+                (9, "909", "47", 0, 4, False),     # 0 fromType + 0 Chatter.type + botConfig
+                (10, "910", "48", 0, 4, False),    # 0 fromType + 0 Chatter.type + isAnonymous
+                (11, "911", "43", 1, 6, False),    # explicit SYSTEM message
+            ]
+            for pos, mid, uid, ftype, mtype, _ in msg_specs:
+                m = msg_pb.messages[pos]
+                m.id = mid
+                m.chatId = "99"
+                m.fromId = uid
+                m.type = mtype
+                m.status = 1
+                m.chatType = 2
+                m.position = pos
+                m.createTime = 1_700_000_000 + pos
+                if ftype is not None:
+                    m.fromType = ftype
+            pos_decoded = sdk.gateway.response_to_dict(pos_resp_cls, msg_pb.SerializeToString())
+            raws = [pos_decoded["messages"][pos] for pos, *_ in msg_specs]
+            self.assertNotIn("fromType", raws[0])
+            self.assertEqual(raws[1]["fromType"], 0)
+            self.assertEqual(raws[2]["fromType"], 1)
+            self.assertEqual(raws[4]["fromType"], 2)
+
+            f = lark.Feishu(sdk, "feishu", lambda _: None)
+            f.me = "11"
+            f.client = types.SimpleNamespace(
+                api=lambda method, params: by_ids_decoded if method == "chats.PullChatChattersByIDsRequest" else {},
+                get_user_name=lambda uid, chat: {str(u): n for u, n, *_ in specs}.get(uid, ""),
+            )
+            f.chat_info = lambda chat: {"name": "示例群", "type": 2}
+            f.group_picture = lambda info: ""
+            f.folded = lambda chat: None
+            f.describe_message = lambda msg, forwards=None, **kw: (None, "群消息")
+            f._written = lambda sender, data: ("群消息", False)
+            f._written_details = lambda sender, data, **kwargs: ("群消息", False, [])
+            f._at_me = lambda data: False
+            f.history.previews = types.SimpleNamespace(enrich=lambda pairs, **kw: False)
+
+            with patch.object(history.reply_view, "parent_id", return_value=""), \
+                 patch.object(history.reply_view, "enrich", return_value=None), \
+                 patch.object(history, "recallable", return_value=False), \
+                 patch.object(history, "remember", return_value=None):
+                rendered = f.history.render_rows("99", raws)
+
+            by_id = {m["id"]: m for m in rendered}
+            for _, mid, _, _, _, expected in msg_specs:
+                with self.subTest(history_mid=mid):
+                    self.assertEqual(bool(by_id[mid].get("profile_sender")), expected)
+            # sender_type for type=0 chatter stays 0 (fail-closed for human_sender/urgent), while profile_sender is True.
+            self.assertEqual(f.names.peek("sender_type:42"), 0)
+            self.assertTrue(f.names.peek("profile_sender:42"))
+
+            # Live normalize also matches for from_type=0 / "" / None with cached type=0 human vs bot.
+            with patch.object(lark.richtext, "at_users", return_value=set()), \
+                 patch.object(lark.request_context, "collect_own_media_refs", return_value=None), \
+                 patch.object(lark.request_context, "enrich", return_value=None):
+                for mid, uid, ftype, expected in (
+                    ("921", "41", None, True),
+                    ("922", "42", 0, True),
+                    ("923", "42", "", True),
+                    ("924", "42", 2, False),
+                    ("925", "46", 0, False),
+                ):
+                    with self.subTest(live_mid=mid):
+                        out = f.normalize({
+                            "msg_id": mid, "chat_id": "99", "chat_type": 2, "from_id": uid,
+                            "from_type": ftype, "msg_type": message_view.TEXT,
+                            "status": sdk.L.entities.Message.NORMAL, "content_data": {"text": "你好"},
+                            "create_time": 1_700_000_100,
+                        })
+                        self.assertEqual(bool(out.get("profile_sender")), expected)
 
 
 if __name__ == "__main__":
