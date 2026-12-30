@@ -125,7 +125,10 @@ test("per-row mute, inline snooze capsule 4 presets, reload persistence, escalat
 
   // 4. Reload persistence: both snoozed rows stay hidden across page reload
   await page.reload({ waitUntil: "networkidle" });
-  await page.locator("#top-alert-recall-btn").waitFor({ state: "visible" });
+  // The page first draws a saved snapshot, which keeps the snoozed backup channel but
+  // no resource alerts. The rows and the second snooze come with the hub's answer.
+  for (const sev of ["fatal", "error"]) await page.locator(`#resource-alert-bar .ta-row[data-sev="${sev}"]`).waitFor({ state: "visible" });
+  await page.locator("#top-alert-recall-btn .ta-recall-badge").getByText("2", { exact: true }).waitFor({ state: "visible" });
   assert.equal(await page.locator("#resource-alert-bar .ta-row").count(), 2);
   const sevsAfterReload = await page.locator("#resource-alert-bar .ta-row").evaluateAll((els) => els.map((e) => e.dataset.sev));
   assert.deepEqual(sevsAfterReload, ["fatal", "error"]);
