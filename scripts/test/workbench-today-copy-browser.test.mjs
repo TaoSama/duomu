@@ -16,7 +16,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, width, height, lang) {
+async function open(t, width, height, lang, failFeed = false) {
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: width < 760, isMobile: width < 600, serviceWorkers: "block", reducedMotion: "reduce",
   });
@@ -25,6 +25,13 @@ async function open(t, width, height, lang) {
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
   await context.addInitScript((lg) => localStorage.setItem("duomu.lang", JSON.stringify(lg)), lang);
+  if (failFeed) await context.addInitScript(() => {
+    let current = window.fetch;
+    Object.defineProperty(window, "fetch", { get: () => current, set: (next) => {
+      current = (input, init) => String(input?.url || input).includes("/api/wb/home-summaries?source=feed")
+        ? Promise.resolve(new Response("{}", { status: 500 })) : next(input, init);
+    } });
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on("pageerror", (err) => errors.push(err.message));
@@ -54,3 +61,14 @@ for (const [width, height, lang] of [[1440, 900, "zh"], [390, 844, "en"]]) {
     }
   });
 }
+
+test("a module that failed says so even when others in its group were read", async (t) => {
+  const page = await open(t, 1440, 900, "zh", true);
+  await page.waitForFunction(() => {
+    const node = document.querySelector(".wb-agenda-glance");
+    return node?.querySelector(".is-module-summary") && !node.querySelector(".wb-agenda-wait");
+  });
+  const rows = await page.locator(".wb-agenda-glance .is-module-summary").allInnerTexts();
+  assert.deepEqual(rows.map((row) => row.split(/\s+/)).sort(), [["灵感速记", "暂时无法读取"], ["账本", "暂时无法读取"]].sort());
+  assert.ok(await page.locator(".wb-agenda-glance .wb-agenda-reading:not(.is-module-summary)").count() > 0, "the group's other readings are there");
+});
