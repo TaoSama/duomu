@@ -146,7 +146,7 @@ func TestOwnerConfirmWithdrawnBeforeTheAssistantRunsIt(t *testing.T) {
 	got := d.request(d.arrives("/ai 确认"))
 	d.recalls(got.Ref)
 	_, err := d.h.doAction(t.Context(), larkxID, edit.action, map[string]any{confirmArg: got.OwnerApproved[0].ID}, false,
-		&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTurn: true}, nil)
+		&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTopic: got.askTopic(), OwnerTurn: true}, nil)
 	if err == nil || len(d.calls) != 0 {
 		t.Fatalf("ran %+v, err %v", d.calls, err)
 	}

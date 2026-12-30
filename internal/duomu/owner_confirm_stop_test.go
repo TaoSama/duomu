@@ -99,7 +99,7 @@ func TestOwnerConfirmStopAcrossARestart(t *testing.T) {
 		d.asks("/ai 发给另一个群", sendElsewhere("一"))
 		approved := d.approves()
 		c := approved.OwnerApproved[0]
-		if _, _, err := d.h.takeOwnerConfirm(c.Ext, c.Action, c.ID, &extCallerScope{OwnerThread: approved.Thread, OwnerTurn: true}); err != nil {
+		if _, _, err := d.h.takeOwnerConfirm(c.Ext, c.Action, c.ID, &extCallerScope{OwnerThread: approved.Thread, OwnerTopic: approved.askTopic(), OwnerTurn: true}); err != nil {
 			t.Fatal(err)
 		}
 		d.says(true, "/ai 先别发")

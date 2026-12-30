@@ -227,7 +227,7 @@ var errConfirmWaits = errors.New("waits for the connector")
 // errConfirmWaits.
 func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 	_, convID, _ := channelOf(t.Thread)
-	topic := topicOf(t.Thread)
+	topic := t.askTopic()
 	claim := &claimedOwnerConfirm{conv: convID, topic: topic, confirm: c}
 	// The hub that took the message may have run the call without this one
 	// having seen it.
@@ -248,7 +248,7 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 		}
 		return h.confirmResult(c, h.confirmReceipt(claim, extproto.Errorf(extproto.ErrUncertain, "执行到一半时中断了"))), nil
 	}
-	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: t.ID, OwnerThread: t.Thread, OwnerTurn: true, Direct: true}
+	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: t.ID, OwnerThread: t.Thread, OwnerTopic: t.askTopic(), OwnerTurn: true, Direct: true}
 	if tookOver {
 		// Claim it, so nothing runs it later either.
 		if _, _, err := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); extproto.IsCode(err, errNeedsConfirm) {

@@ -37,7 +37,7 @@ func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 	d.asks("/ai 发给另一个群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"))
 	approved := d.approves()
 	// The hub stopped with the first call taken and received, the second taken and nothing known.
-	scope := &extCallerScope{OwnerThread: approved.Thread, OwnerTurn: true}
+	scope := &extCallerScope{OwnerThread: approved.Thread, OwnerTopic: approved.askTopic(), OwnerTurn: true}
 	for _, c := range approved.OwnerApproved[:2] {
 		if _, _, err := d.h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); err != nil {
 			t.Fatal(err)
@@ -221,7 +221,7 @@ func TestOwnerConfirmLeavesUncheckedCallsToTheAssistant(t *testing.T) {
 		// Its own run goes on as before.
 		file := got.OwnerApproved[1]
 		if _, err := d.h.doAction(t.Context(), larkxID, file.Action, map[string]any{confirmArg: file.ID}, false,
-			&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTurn: true}, nil); err != nil {
+			&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTopic: got.askTopic(), OwnerTurn: true}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if last := d.calls[len(d.calls)-1]; last.Name != "send_files" || len(last.Args) != 2 {

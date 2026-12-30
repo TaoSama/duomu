@@ -225,7 +225,7 @@ func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[doc
 		}
 		saw := h.ownerSaw(pending, reply.at)
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			approved[reply.floor] = a.settleOwnerConfirms(reply.agrees, "", reply.text, h.sp.now(), saw)
+			approved[reply.floor] = a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), saw) // a comment is not withdrawn by message
 		})
 	}
 	return approved
