@@ -36,25 +36,32 @@ func TestPromptGolden(t *testing.T) {
 		"leader-child":              leaderBrief(cmd, "run-1", true, false, true),
 	}
 	for name, got := range cases {
-		if strings.Contains(got, "{{") {
-			t.Errorf("%s: placeholder left in prompt:\n%s", name, got)
+		checkPromptGolden(t, name, got)
+	}
+}
+
+// checkPromptGolden compares got with testdata/prompts/NAME.golden, or rewrites
+// the file under -update-prompts.
+func checkPromptGolden(t *testing.T, name, got string) {
+	t.Helper()
+	if strings.Contains(got, "{{") {
+		t.Errorf("%s: placeholder left in prompt:\n%s", name, got)
+	}
+	path := filepath.Join("testdata", "prompts", name+".golden")
+	if *updatePrompts {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		path := filepath.Join("testdata", "prompts", name+".golden")
-		if *updatePrompts {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			continue
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		want, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("%s: %v (run with -update-prompts)", name, err)
-		} else if got != string(want) {
-			t.Errorf("%s changed; review the diff and run with -update-prompts\n--- want\n%s\n--- got\n%s", name, want, got)
-		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("%s: %v (run with -update-prompts)", name, err)
+	} else if got != string(want) {
+		t.Errorf("%s changed; review the diff and run with -update-prompts\n--- want\n%s\n--- got\n%s", name, want, got)
 	}
 }
 

@@ -378,6 +378,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	}
 	w := sp.st.Workers[target]
 	lark.toAssistant = w != nil && w.Conv != ""
+	lark.draftPassedOn = first.DraftRequest != nil && policy.WatchOriginSource != ""
 	if w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
 		return larkDelivery{}, false, 0, false // servesOwner
 	}

@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -10,12 +11,14 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
+var clockTime = regexp.MustCompile(`\b\d{2}:\d{2}\b`)
+
 // The owner writes in a chat and a rule or timer, not a request to the
 // assistant, hands that message on. The assistant then has none of the owner's
 // freedom to send or merge, and has to be told: its brief leaves both to the
 // rules in each delivery.
 func TestRuleDeliveryOfOwnerMessageForbidsSendingAndMerging(t *testing.T) {
-	check := func(t *testing.T, sp *Super, w *Worker) {
+	check := func(t *testing.T, sp *Super, w *Worker) string {
 		t.Helper()
 		sp.semanticWg.Wait()
 		sp.mu.Lock()
@@ -33,6 +36,29 @@ func TestRuleDeliveryOfOwnerMessageForbidsSendingAndMerging(t *testing.T) {
 		if got := strings.Count(prompt, fmt.Sprintf(larkNoActionRules, "duomu")); got != 1 {
 			t.Errorf("the rules on sending and merging appear %d times, want once:\n%s", got, prompt)
 		}
+		// The result of a draft the assistant asks for along the way counts as passed on too.
+		draft := &Trigger{ID: "t-draft", Source: inboxDraftResultSource, Thread: w.Thread, Status: "queued", At: trigger.At,
+			DraftRequest: &draftRequestAnchor{ID: trigger.ID, Source: trigger.effectiveExtSource()}}
+		sp.mu.Lock()
+		sp.finishDeliveryLocked(w.Name, []*Trigger{trigger}, false, "")
+		w.ConvTrigger = "" // the assistant's first turn is over
+		sp.st.Triggers = append(sp.st.Triggers, draft)
+		sp.mu.Unlock()
+		draftDelivery, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{draft})
+		if !ok || draftDelivery.mode != larkOwner {
+			t.Fatalf("draft result delivery ok=%v mode=%q status=%q", ok, draftDelivery.mode, draft.Status)
+		}
+		// The main assistant gets the same opening when it handles the message.
+		for _, prompt := range []string{
+			prompt,
+			sp.deliveryPrompt(routerName, "duomu", triggers, d, false, 0),
+			sp.deliveryPrompt(w.Name, "duomu", []*Trigger{draft}, draftDelivery, false, 0),
+		} {
+			if strings.Count(prompt, larkPassedOnRules) != 1 || strings.Contains(prompt, "The owner made this request") {
+				t.Errorf("a passed-on message must not read as the owner's request:\n%s", prompt)
+			}
+		}
+		return prompt
 	}
 	semanticRule := func(t *testing.T, sp *Super, h *extHost, w *Worker, channel, chat, mode string) {
 		t.Helper()
@@ -48,15 +74,16 @@ func TestRuleDeliveryOfOwnerMessageForbidsSendingAndMerging(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name  string
-		setUp func(*testing.T, *botTestFixture, *Worker)
+		name   string
+		golden string // the whole delivery, when set
+		setUp  func(*testing.T, *botTestFixture, *Worker)
 	}{
-		{"wake rule", func(t *testing.T, f *botTestFixture, w *Worker) {
+		{"wake rule", "lark-passed-on-rule", func(t *testing.T, f *botTestFixture, w *Worker) {
 			if _, _, err := f.sp.addWatch(watchCreateSpec{Name: "r", Filter: WatchFilter{Thread: w.Thread}, Action: watchActionWake, Target: w.Name, TargetThread: w.Thread}); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"timer woken early", func(t *testing.T, f *botTestFixture, w *Worker) {
+		{"timer woken early", "lark-passed-on-timer", func(t *testing.T, f *botTestFixture, w *Worker) {
 			filter, re, err := normalizeWatchFilter(WatchFilter{Thread: w.Thread})
 			if err != nil {
 				t.Fatal(err)
@@ -65,10 +92,10 @@ func TestRuleDeliveryOfOwnerMessageForbidsSendingAndMerging(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"reply rule needing approval", func(t *testing.T, f *botTestFixture, w *Worker) {
+		{"reply rule needing approval", "", func(t *testing.T, f *botTestFixture, w *Worker) {
 			semanticRule(t, f.sp, f.h, w, larkBotID, botGroup, watchReplyModeApproval)
 		}},
-		{"automatic reply rule", func(t *testing.T, f *botTestFixture, w *Worker) {
+		{"automatic reply rule", "", func(t *testing.T, f *botTestFixture, w *Worker) {
 			semanticRule(t, f.sp, f.h, w, larkBotID, botGroup, watchReplyModeAuto)
 		}},
 	} {
@@ -82,7 +109,10 @@ func TestRuleDeliveryOfOwnerMessageForbidsSendingAndMerging(t *testing.T) {
 			f.sp.mu.Unlock()
 			tc.setUp(t, f, w)
 			botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "om_1", Sender: botOwner, SenderName: "Owner", Text: "status: tell the product group"})
-			check(t, f.sp, w)
+			prompt := check(t, f.sp, w)
+			if tc.golden != "" {
+				checkPromptGolden(t, tc.golden, clockTime.ReplaceAllString(prompt, "HH:MM"))
+			}
 		})
 	}
 
@@ -107,7 +137,7 @@ func TestDirectOwnerRequestIsNotForbiddenToSend(t *testing.T) {
 			var b strings.Builder
 			larkDelivery{toAssistant: true, actor: larkOwner, mode: larkOwner}.writePrompt(&b,
 				&Trigger{ID: "t1", Source: source, Thread: thread, WaitForConvWorker: wait}, "w", "duomu")
-			if strings.Contains(b.String(), "Do not send messages yourself") || strings.Contains(b.String(), "Do not merge to main or release on your own") {
+			if strings.Contains(b.String(), "Do not send messages yourself") || strings.Contains(b.String(), "Do not merge to main or release on your own") || strings.Contains(b.String(), larkPassedOnRules) {
 				t.Errorf("%s wait=%v: a direct request got the rules for passed-on messages:\n%s", source, wait, b.String())
 			}
 		}
