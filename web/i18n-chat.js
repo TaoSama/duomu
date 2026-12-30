@@ -663,6 +663,7 @@ globalThis.DuomuI18n?.add({
     "larkReader.source": ["来源", "Source"],
     "larkReader.sourceMessage": ["来源消息", "Source message"],
     "larkReader.locateMessage": ["在会话中定位来源消息", "Locate the source message in the conversation"],
+    "larkReader.locateMessageShort": ["定位原消息", "Find in chat"],
     "larkReader.sourceUnavailable": ["来源消息未加载或暂不可定位，请在飞书收件箱打开对应会话后重试。", "The source message is not loaded or cannot be located. Open the conversation in the Feishu inbox and try again."],
     "larkReader.sourceMissing": ["找不到这条来源消息，可能已删除或不在当前会话。", "The source message was not found; it may have been deleted or moved."],
     "larkReader.loading": ["正在读取飞书内容…", "Reading Feishu content…"],

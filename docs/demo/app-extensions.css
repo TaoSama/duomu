@@ -97,6 +97,14 @@
 .spinner.small { width: 12px; height: 12px; border-width: 1.5px; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
+/* An icon can be the short form of a label. */
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  /* The page bar already goes back. */
+  .sub-back { display: none; }
+  .btn.small:has(> svg.narrow-only) { flex: none; width: var(--icon-btn-h); padding: 0; justify-content: center; }
+  svg.narrow-only { display: block; width: 15px; height: 15px; }
+}
+
 /* 飞书机器人 uses the shared extension controls in a list and detail layout. */
 .lark-bot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .lark-bot-head .sub-head { margin-bottom: 0; }
@@ -160,4 +168,8 @@
   .lark-bot-page:not(.detail-open) .lark-bot-detail,
   .lark-bot-page.detail-open :is(.lark-bot-list, .lark-bot-shared, .ext-update-card, [data-bot-add]) { display: none; }
   .lark-bot-page .lark-bot-back { display: inline-flex; margin: 4px 8px 0; }
+}
+@media (max-width: 599.98px) {
+  .sub-head .ext-head { gap: 10px; }
+  .sub-head .ext-icon.big { width: 40px; height: 40px; }
 }

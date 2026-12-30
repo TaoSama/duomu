@@ -95,6 +95,7 @@
 "mobile-quickview-browser.test.mjs": 44,
 "mobile-send-first-tap-browser.test.mjs": 115,
 "mobile-sheet-edits-browser.test.mjs": 129,
+"mobile-dense-settings-browser.test.mjs": 22,
 "mobile-sheet-swipe-close-browser.test.mjs": 100,
 "mobile-sheet-unsaved-browser.test.mjs": 51,
 "mobile-tab-fresh-browser.test.mjs": 74,
