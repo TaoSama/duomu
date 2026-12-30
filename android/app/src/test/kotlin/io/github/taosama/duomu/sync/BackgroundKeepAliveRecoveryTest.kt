@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -26,6 +27,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -36,6 +38,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -56,6 +59,8 @@ class BackgroundKeepAliveRecoveryTest {
     @Volatile private var inboxGate: CountDownLatch? = null
     private val inboxHeld = CountDownLatch(1)
     @Volatile private var onSessionFailureHook: (() -> Unit)? = null
+    /** The sync pool in use when each /api/session request started. */
+    private val sessionPools = CopyOnWriteArrayList<ConnectionPool>()
     private var stream = Pipe(1 shl 16)
     private var streamSink = stream.sink.buffer()
     private var runtime: CompanionRuntime? = null
@@ -82,6 +87,7 @@ class BackgroundKeepAliveRecoveryTest {
             fun json(body: JSONObject) = ok.body(body.toString().toResponseBody("application/json".toMediaType())).build()
             when (request.url.encodedPath) {
                 "/api/session" -> {
+                    runtime?.let { sessionPools.add(it.api.syncConnectionPool()) }
                     sessionCalls.incrementAndGet()
                     if (failNextSessionCount > 0) {
                         failNextSessionCount--
@@ -140,8 +146,9 @@ class BackgroundKeepAliveRecoveryTest {
 
     @Test
     fun streamIoExceptionRotatesTransportAndForegroundWakesBackoffImmediately() = runBlocking {
-        // Trigger 4 consecutive failures so backoff climbs past several seconds, then let reconnect succeed.
-        failNextSessionCount = 3
+        // Fail three times, so that the last wait lasts for seconds, then let reconnect succeed.
+        val failures = 3
+        failNextSessionCount = failures
         val (rt, session) = pairedRuntime()
         val initialPool = rt.api.syncConnectionPool()
 
@@ -149,20 +156,17 @@ class BackgroundKeepAliveRecoveryTest {
             rt.stayConnected(session, resyncCadence = DecisionResyncCadence.fixed(60_000))
         }
         try {
-            // Wait until the first failure has been handled: the status turns OFFLINE first, the transport rotates after it.
-            withTimeout(10_000) {
-                while (
-                    sessionCalls.get() < 1 ||
-                    rt.state.value.status != SyncStatus.OFFLINE ||
-                    rt.api.syncConnectionPool() === initialPool
-                ) {
-                    delay(20)
-                }
-            }
-            assertNotSame("IOException must rotate sync transport pool before retry", initialPool, rt.api.syncConnectionPool())
+            // Nothing else rotates the transport before a request succeeds, so what the first retry
+            // started with is what the first failure left behind.
+            withTimeout(10_000) { while (sessionCalls.get() < 2) delay(20) }
+            assertSame("the first request uses the initial pool", initialPool, sessionPools[0])
+            assertNotSame("IOException must rotate sync transport pool before the first retry", initialPool, sessionPools[1])
+
+            withTimeout(20_000) { while (sessionCalls.get() < failures || rt.backoffWakeup.get() == null) delay(20) }
+            assertEquals("still waiting after the last failure", failures, sessionCalls.get())
+            assertEquals("no stream before the foreground transition", 0, streamOpens.get())
 
             // Bring app to foreground while stayConnected is sleeping in backoff -> must wake immediately.
-            failNextSessionCount = 0
             val startedAt = System.nanoTime()
             rt.setForeground(true)
             withTimeout(2_000) { while (streamOpens.get() < 1) delay(20) }
