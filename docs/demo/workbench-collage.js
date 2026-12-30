@@ -113,113 +113,38 @@
     return `<svg class="wb-tile-art" viewBox="0 0 140 116" aria-hidden="true">${body}</svg>`;
   }
 
-  function sparkSvg(points) {
-    if (!Array.isArray(points) || points.length < 2) return "";
-    const nums = points.filter((n) => Number.isFinite(Number(n))).map(Number);
-    if (nums.length < 2) return "";
-    const min = Math.min(...nums), max = Math.max(...nums), span = Math.max(max - min, 1);
-    const pts = nums.map((n, i) => [
-      Number(((i * 62) / Math.max(1, nums.length - 1) + 3).toFixed(1)),
-      Number((19 - ((n - min) / span) * 14).toFixed(1)),
-    ]);
-    const coords = pts.map(([x, y]) => `${x},${y}`).join(" ");
-    const first = pts[0], last = pts[pts.length - 1];
-    const area = `${first[0]},22 ${coords} ${last[0]},22`;
-    return `<svg class="wb-spark" viewBox="0 0 70 24" aria-hidden="true">` +
-      `<polygon points="${area}" fill="currentColor" opacity="0.11"/>` +
-      `<polyline points="${coords}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `<circle cx="${last[0]}" cy="${last[1]}" r="2.3" fill="currentColor"/></svg>`;
+  // rowsOf gives a view's rows and its first action that can run now.
+  function rowsOf(m, view) {
+    const rows = (view?.sections || []).flatMap((sec) => sec.rows || []);
+    const acting = m.kind === "extension" && m.ext_view?.state === "ready" ? rows.find((r) => r?.action && !r.action.disabled) : null;
+    return { rows, firstAction: acting?.action || null };
   }
 
-  function parseProgress(text) {
-    const s = String(text || "");
-    const frac = s.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
-    if (frac) {
-      const a = Number(frac[1]), b = Number(frac[2]);
-      if (b > 0 && a >= 0) return Math.min(100, Math.max(6, Math.round((a / b) * 100)));
-    }
-    const pct = s.match(/(\d+(?:\.\d+)?)\s*%/);
-    if (pct) {
-      const p = Number(pct[1]);
-      if (Number.isFinite(p)) return Math.min(100, Math.max(6, Math.round(p)));
-    }
-    return null;
+  // spans lays n cards out on six columns with no gap at the end: a wide
+  // first card beside the second, then rows of three, two in the last ones.
+  function spans(n) {
+    if (n === 1) return [6];
+    if (n === 3) return [6, 3, 3];
+    const rest = n - 2, wide = (3 - rest % 3) % 3 * 2;
+    return [4, 2, ...Array.from({ length: rest }, (_, i) => i >= rest - wide ? 3 : 2)];
   }
 
-  function formatStamp(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (!Number.isFinite(d.getTime())) return "";
-    const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
-    try {
-      const now = new Date();
-      if (d.toDateString() === now.toDateString()) {
-        return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
-      }
-      return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(d);
-    } catch {
-      return "";
-    }
-  }
-
-  function extractModuleCardData(m, options) {
-    const view = options.moduleViews?.[m.id] || null;
-    const metric = options.moduleMetrics?.[m.id] || null;
-    const summary = options.moduleSummaries?.[m.id] || null;
-    const allRows = (view?.sections || []).flatMap((sec) => sec.rows || []);
-    const firstActionRow = m.kind === "extension" && m.ext_view?.state === "ready"
-      ? allRows.find((r) => r?.action && !r.action.disabled)
-      : null;
-    const trendRow = allRows.find((r) => Array.isArray(r?.trend) && r.trend.length >= 2);
-    const metricRow = allRows.find((r) => r?.kind === "metric" && r?.value) || allRows.find((r) => r?.value);
-
-    let headline = "";
-    let sub = "";
-    let countText = "";
-
-    if (view) {
-      headline = metricRow
-        ? (metricRow.label && !String(metricRow.value).includes(metricRow.label)
-          ? `${metricRow.label} · ${metricRow.value}`
-          : String(metricRow.value))
-        : (view.summary || metric?.value || "");
-      sub = view.summary && view.summary !== headline
-        ? view.summary
-        : (metricRow?.detail || (allRows[1]?.label ? `${allRows[1].label}${allRows[1].value ? " · " + allRows[1].value : ""}` : ""));
-      countText = metric?.value ? String(metric.value) : (metricRow?.value ? String(metricRow.value) : "");
-    } else if (metric?.value != null) {
-      headline = String(metric.value);
-      sub = summary?.text && summary.text !== headline ? summary.text : (m.kind === "web" ? options.host(m.url) : "");
-      countText = String(metric.value);
-    } else if (summary?.text && !summary.empty) {
-      headline = summary.text;
-      sub = m.kind === "web" ? options.host(m.url) : "";
-      countText = formatStamp(m.snap_at) || "";
-    } else {
-      headline = m.kind === "web"
-        ? (options.host(m.url) || tx("wb.srcWeb", "网页"))
-        : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || tx("wb.srcExt", "扩展视图"));
-      sub = summary?.text || (m.kind === "web"
-        ? (m.embed === "iframe" ? tx("wb.embedIframe", "嵌在工作台里") : tx("wb.embedTab", "新标签打开"))
-        : tx("wb.noStatusUpdate", "暂无状态更新"));
-      countText = formatStamp(m.snap_at) || "";
-    }
-
-    const updatedAt = formatStamp(view?.updated_at || m.snap_at);
-    const progress = parseProgress(countText) ?? parseProgress(headline) ?? parseProgress(sub);
-    return {
-      view,
-      rows: allRows,
-      headline,
-      sub,
-      countText,
-      updatedAt,
-      progress,
-      trend: trendRow?.trend || null,
-      firstAction: firstActionRow ? { id: firstActionRow.action.id, label: firstActionRow.action.label, rowLabel: firstActionRow.label } : null,
-      hasErr: !!(m.snap_err || (m.kind === "extension" && options.states?.[m.ext_view?.state])),
-      errLabel: m.snap_err ? tx("wb.snapFailed", "快照失败") : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || ""),
-    };
+  // visibleCards is what the overview shows, for drawing it and for stepping
+  // through it: every module with a card, the ones the filter leaves in their
+  // own order, and the main one of them.
+  function visibleCards(groups, state = {}, cardOf = () => undefined) {
+    const all = groups.flatMap((g) => g.modules.map((m) => ({ ...m, _groupId: g.id })));
+    const pairs = window.duomuWorkbenchCards.companions(all), paired = new Set(pairs.values());
+    const webOf = (m) => all.find((x) => x.id === pairs.get(m.id));
+    // A card with its web page also counts in that page's group.
+    const inGroup = (m, id) => m._groupId === id || webOf(m)?._groupId === id;
+    const shared = (m) => m.share !== "off" || (webOf(m)?.share ?? "off") !== "off";
+    const mods = all.filter((m) => m.kind !== "link" && !paired.has(m.id));
+    const wanted = state.groupFilter || "all";
+    const filter = wanted === "agent" || mods.some((m) => inGroup(m, wanted)) ? wanted : "all";
+    const shown = mods.filter((m) => filter === "all" || (filter === "agent" ? shared(m) : inGroup(m, filter)));
+    const hero = shown.find((m) => m.id === state.heroId) || shown.find((m) => cardOf(m.id)?.metrics?.length) || shown[0];
+    return { mods, links: all.filter((m) => m.kind === "link"), webOf, inGroup, shared, filter, shown, hero };
   }
 
   function renderOverview({
@@ -233,177 +158,107 @@
     icon,
     href,
     linkAttr,
-    host,
-    share,
-    links,
-    states,
     modTitle,
     grpTitle,
-    moduleReading,
     duomuStatusHTML,
   }) {
-    const allMods = groups.flatMap((g) => g.modules.map((m) => ({ ...m, _groupId: g.id, _groupTitle: grpTitle(g) })));
-    const primaryMods = allMods.filter((m) => m.kind !== "link");
-    const linkMods = allMods.filter((m) => m.kind === "link");
-
-    const activeFilter = state.groupFilter || "all";
-    const filterValid = activeFilter === "all" || activeFilter === "agent" ||
-      groups.some((g) => g.id === activeFilter && g.modules.some((m) => m.kind !== "link"));
-    const curFilter = filterValid ? activeFilter : "all";
-
-    const filtered = primaryMods.filter((m) => {
-      if (curFilter === "all") return true;
-      if (curFilter === "agent") return m.share !== "off";
-      return m._groupId === curFilter;
-    });
-
-    const heroId = state.heroId && filtered.some((m) => m.id === state.heroId)
-      ? state.heroId
-      : (filtered[0]?.id || "");
-
-    const ordered = heroId
-      ? [filtered.find((m) => m.id === heroId), ...filtered.filter((m) => m.id !== heroId)].filter(Boolean)
-      : filtered;
+    const C = window.duomuWorkbenchCards, R = window.duomuWorkbenchReading;
+    const { mods: primaryMods, links: linkMods, webOf, inGroup, shared, filter: curFilter, shown, hero } =
+      visibleCards(groups, state, options.cards);
+    const heroId = hero?.id || "";
+    const ordered = hero ? [hero, ...shown.filter((m) => m !== hero)] : shown;
 
     const peekId = state.peekModId && ordered.some((m) => m.id === state.peekModId) ? state.peekModId : "";
-    const agentCount = primaryMods.filter((m) => m.share !== "off").length;
-    const primaryGroups = groups.filter((g) => g.modules.some((m) => m.kind !== "link"));
+    const agentCount = primaryMods.filter(shared).length;
+    const primaryGroups = groups.filter((g) => primaryMods.some((m) => inGroup(m, g.id)));
 
     const filterChipsHTML = primaryMods.length > 0 ? `<div class="wb-filter-row" role="group" aria-label="${esc(tx("wb.filterGroupsAria", "按分组筛选"))}">
       <button type="button" class="wb-chip${curFilter === "all" ? " on" : ""}" data-wb-filter-group="all" aria-pressed="${curFilter === "all"}">${esc(tx("wb.filterAll", "全部"))} <span class="wb-chip-cnt">${primaryMods.length}</span></button>
       ${primaryGroups.map((g) => {
-        const cnt = g.modules.filter((m) => m.kind !== "link").length;
+        const cnt = primaryMods.filter((m) => inGroup(m, g.id)).length;
         const on = curFilter === g.id;
         return `<button type="button" class="wb-chip${on ? " on" : ""}" data-wb-filter-group="${esc(g.id)}" aria-pressed="${on}">${esc(grpTitle(g))} <span class="wb-chip-cnt">${cnt}</span></button>`;
       }).join("")}
-      ${agentCount > 0 ? `<button type="button" class="wb-chip${curFilter === "agent" ? " on" : ""}" data-wb-filter-group="agent" aria-pressed="${curFilter === "agent"}">${esc(tx("wb.agentReadable", "Agent 可读"))} <span class="wb-chip-cnt">${agentCount}</span></button>` : ""}
+      ${agentCount > 0 ? `<button type="button" class="wb-chip${curFilter === "agent" ? " on" : ""}" data-wb-filter-group="agent" aria-pressed="${curFilter === "agent"}">${esc(tx("wb.agentReadable", "Duomu 可查看"))} <span class="wb-chip-cnt">${agentCount}</span></button>` : ""}
     </div>` : "";
 
-    const ctxOpts = { ...options, host, states };
+    const cardOf = (m) => options.cards?.(m.id);
+    const stateOf = (m) => C.stateHTML(C.cardState(m, cardOf(m)), esc);
 
     let peekHTML = "";
-    if (peekId) {
-      const pm = ordered.find((x) => x.id === peekId);
-      if (pm) {
-        const vis = semanticVisual(pm, ordered.indexOf(pm));
-        const card = extractModuleCardData(pm, ctxOpts);
-        const pmTitle = modTitle(pm);
-        const canAct = pm.kind === "extension" && pm.ext_view?.state === "ready";
-        const peekRows = card.rows.length
-          ? card.rows.slice(0, 3).map((r) => `<div class="wb-peek-item">
+    const pm = ordered.find((x) => x.id === peekId);
+    if (pm) {
+      const vis = semanticVisual(pm, ordered.indexOf(pm));
+      const pmTitle = modTitle(pm);
+      const canAct = pm.kind === "extension" && pm.ext_view?.state === "ready";
+      const { rows } = rowsOf(pm, options.moduleViews?.[pm.id]);
+      const list = rows.length ? rows.slice(0, 6) : (cardOf(pm)?.metrics || []);
+      peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
+          <div class="wb-peek-head">
+            <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span></span>
+            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起"))}</span></button>
+          </div>
+          <div class="wb-peek-rows">${list.map((r) => {
+            const row = R.rowTime(r.detail), { detail } = row, at = row.at || r.at, date = row.date || r.date;
+            const value = r.value || date || r.kind === "metric" ? R.figureText(r.value) : "";
+            const sub = [detail, date && window.duomuTime.dayLabel(date), at && R.ago(at)].filter(Boolean).join(" · ");
+            return `<div class="wb-peek-item">
               <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(r.label)}</div>
-                ${r.detail ? `<div class="wb-peek-item-sub">${esc(r.detail)}</div>` : ""}
+                <div class="wb-peek-item-title">${esc(R.figureLabel({ ...r, date }))}</div>
+                ${sub ? `<div class="wb-peek-item-sub">${esc(sub)}</div>` : ""}
               </div>
               <div class="wb-peek-item-right">
-                ${r.value ? `<span class="wb-ext-reading" data-tone="${esc(r.tone || "")}">${esc(r.value)}</span>` : ""}
+                ${value ? `<span class="wb-ext-reading" data-tone="${esc(r.tone || "")}">${esc(value)}</span>` : ""}
                 ${r.action ? `<button type="button" class="btn small" data-wb-collage-action="${esc(r.action.id)}" data-wb-collage-mod="${esc(pm.id)}" ${!canAct || r.action.disabled ? "disabled" : ""}>${esc(r.action.label)}</button>` : ""}
               </div>
-            </div>`).join("")
-          : `<div class="wb-peek-item">
-              <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(card.headline || pmTitle)}</div>
-                ${card.sub ? `<div class="wb-peek-item-sub">${esc(card.sub)}</div>` : ""}
-              </div>
-              <div class="wb-peek-item-right">
-                <span class="wb-tile-badge sticker">${esc(share[pm.share] || "")}</span>
-              </div>
             </div>`;
-        peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
-          <div class="wb-peek-head">
-            <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span>${card.countText ? `<span class="wb-tile-badge sticker">${esc(card.countText)}</span>` : ""}</span>
-            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起快览"))}</span></button>
-          </div>
-          <div class="wb-peek-rows">${peekRows}</div>
+          }).join("") || stateOf(pm)}</div>
           <div class="wb-peek-foot">
-            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开详情"))}</span></a>
-            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "设为主卡"))}</span></button>` : ""}
+            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开"))}</span></a>
+            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "置顶"))}</span></button>` : ""}
             <button type="button" class="wb-sticker-btn" data-wb-collage-ask="${esc(pm.id)}">${PAW_SVG(14)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
           </div>
         </section>`;
-      }
     }
 
+    const widths = spans(ordered.length);
     const tilesHTML = ordered.map((m, idx) => {
       const vis = semanticVisual(m, idx);
-      const card = extractModuleCardData(m, ctxOpts);
-      const isHero = idx === 0;
-      const isRow1 = idx === 1;
-      const isTall = idx === 2 && ordered.length >= 4;
-      const isLastSpan = idx === ordered.length - 1 && ordered.length === 6;
-      const isPeeked = peekId === m.id;
-      const mTitle = modTitle(m);
-      const shareText = share[m.share] || "";
-      const badgeClass = m.share !== "off" ? "wb-tile-badge sticker" : "wb-tile-badge";
-      const badges = `${m.sensitive ? `<span class="wb-tile-badge lock" title="${esc(tx("wb.sensitiveShort", "敏感"))}">${ico("lock")}</span>` : ""}` +
-        `${card.hasErr ? `<span class="wb-tile-badge err">${esc(card.errLabel)}</span>` : `<span class="${badgeClass}">${esc(shareText)}</span>`}`;
-
-      if (isHero) {
-        return `<article class="wb-tile is-hero${isPeeked ? " is-peeked" : ""}" style="${washStyle(vis.wash)}" data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
-          <a class="wb-tile-hit" href="${href(m)}"${linkAttr(m)}>
-            <div class="wb-tile-top">
-              <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(mTitle)}</span></span>
-              <span class="wb-tile-badges">${badges}</span>
-            </div>
-            <div class="wb-tile-body">
-              <div class="wb-tile-headline">${esc(card.headline || mTitle)}</div>
-              ${card.sub ? `<div class="wb-tile-sub">${esc(card.sub)}</div>` : ""}
-            </div>
-            ${(card.progress !== null || card.countText || card.trend || card.updatedAt) ? `<div class="wb-tile-meter-row">
-              ${card.progress !== null ? `<span class="wb-meter"><i style="width:${card.progress}%"></i></span>` : ""}
-              ${card.countText ? `<span class="wb-tile-count">${esc(card.countText)}</span>` : (card.updatedAt ? `<span class="wb-tile-count">${esc(card.updatedAt)}</span>` : "")}
-              ${card.trend ? sparkSvg(card.trend) : ""}
-            </div>` : ""}
-          </a>
-          <div class="wb-tile-hero-acts">
-            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(m.id)}" aria-expanded="${isPeeked}">${ico(isPeeked ? "x" : "eye")}<span>${esc(isPeeked ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
-            ${card.firstAction
-              ? `<button type="button" class="wb-sticker-btn solid" data-wb-collage-action="${esc(card.firstAction.id)}" data-wb-collage-mod="${esc(m.id)}">${ico("check")}<span>${esc(card.firstAction.label)}</span></button>`
-              : (m.kind === "web" && m.embed !== "iframe"
-                ? `<button type="button" class="wb-sticker-btn solid" data-wb-open-mod="${esc(m.id)}">${ico("external-link")}<span>${esc(tx("wb.embedTab", "新标签打开"))}</span></button>`
-                : "")}
-          </div>
-          ${spotArt(vis.art)}
-        </article>${peekHTML}`;
-      }
-
-      return `<a class="wb-tile${isRow1 ? " is-row1" : ""}${isTall ? " is-tall" : ""}${isLastSpan ? " is-span-4" : ""}${isPeeked ? " is-peeked" : ""}" style="${washStyle(vis.wash)}" href="${href(m)}"${linkAttr(m)} data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
-        <div class="wb-tile-top">
-          <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(mTitle)}</span></span>
-          <span class="wb-tile-badges">${badges}</span>
+      const card = cardOf(m), web = webOf(m);
+      const isHero = idx === 0, isPeeked = peekId === m.id;
+      const { firstAction } = rowsOf(m, options.moduleViews?.[m.id]);
+      const acts = [
+        isHero ? `<button type="button" class="wb-sticker-btn wb-tile-peek" data-wb-peek="${esc(m.id)}" aria-expanded="${isPeeked}" title="${esc(isPeeked ? tx("wb.peekClose", "收起") : tx("wb.peekOpen", "预览"))}">${ico(isPeeked ? "x" : "eye")}<span>${esc(isPeeked ? tx("wb.peekClose", "收起") : tx("wb.peekOpen", "预览"))}</span></button>` : "",
+        isHero && firstAction ? `<button type="button" class="wb-sticker-btn solid" data-wb-collage-action="${esc(firstAction.id)}" data-wb-collage-mod="${esc(m.id)}">${ico("check")}<span>${esc(firstAction.label)}</span></button>` : "",
+        isHero && m.kind === "web" && m.embed !== "iframe" ? `<button type="button" class="wb-sticker-btn" data-wb-open-mod="${esc(m.id)}" title="${esc(tx("wb.embedTab", "在新标签打开"))}">${ico("external-link")}<span>${esc(tx("wb.embedTab", "在新标签打开"))}</span></button>` : "",
+        web ? `<a class="wb-sticker-btn" href="${href(web)}" data-wb-companion="${esc(web.id)}" title="${esc(tx("wb.openWeb", "打开网页"))}">${ico("globe")}<span>${esc(tx("wb.openWeb", "打开网页"))}</span></a>` : "",
+      ].join("");
+      return `<article class="wb-tile${isHero ? " is-hero" : ""}${idx === ordered.length - 1 && idx % 2 === 1 ? " is-alone" : ""}${isPeeked ? " is-peeked" : ""}${card?.metrics?.length ? "" : " is-bare"}" style="${washStyle(vis.wash)};--span:${widths[idx]}" data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
+        <div class="wb-tile-head">
+          <a class="wb-tile-name" href="${href(m)}"${linkAttr(m)}><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(modTitle(m))}</span></a>
+          ${stateOf(m)}${m.snap_err || web?.snap_err ? `<span class="wb-tile-snap">${esc(tx("wb.snapFailed", "存档没成功"))}</span>` : ""}${acts ? `<div class="wb-tile-acts">${acts}</div>` : ""}
         </div>
-        <div class="wb-tile-body">
-          <div class="wb-tile-headline">${esc(card.headline || mTitle)}</div>
-          ${card.sub ? `<div class="wb-tile-sub">${esc(card.sub)}</div>` : ""}
-        </div>
-        <div class="wb-tile-meter-row">
-          <span class="${badgeClass}">${esc(shareText)}</span>
-          ${card.updatedAt ? `<span class="wb-tile-count">${esc(card.updatedAt)}</span>` : ""}
-        </div>
+        ${R.figuresHTML(card?.metrics, esc)}
         ${spotArt(vis.art)}
-      </a>`;
+      </article>${isHero ? peekHTML : ""}`;
     }).join("");
 
     const dockHTML = ordered.length ? `<div class="wb-bento-dock">
-      ${ordered.length > 1 ? `<button type="button" class="wb-quick-btn" data-wb-cycle-hero>${ico("pin")}<span>${esc(tx("wb.pinHero", "置顶主卡"))}</span></button>` : ""}
-      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(peekId || ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
+      ${ordered.length > 1 ? `<button type="button" class="wb-quick-btn" data-wb-cycle-hero>${ico("pin")}<span>${esc(tx("wb.pinHero", "置顶下一个"))}</span></button>` : ""}
+      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(peekId || ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起") : tx("wb.peekOpen", "预览"))}</span></button>
       <button type="button" class="wb-quick-btn primary" data-wb-collage-ask="">${PAW_SVG(16)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
     </div>` : "";
 
     const shortcutHues = ["sand", "teal", "blue", "lavender", "mint", "rose"];
     const shortcutsHTML = linkMods.length ? `<div class="wb-shortcuts-row">
       ${linkMods.map((m, i) => {
-        const hue = shortcutHues[i % shortcutHues.length];
-        const metric = options.moduleMetrics?.[m.id];
-        const reading = metric?.value != null ? moduleReading(m, metric) : "";
-        const mTitle = modTitle(m);
-        const subLabel = links[m.url]?.[2] || tx("wb.srcLink", "Duomu 页面");
-        return `<a class="wb-shortcut-card" style="${washStyle(hue)}" href="${href(m)}"${linkAttr(m)} data-wb-shortcut="${esc(m.id)}">
-          <span class="wb-shortcut-l">
-            <span class="wb-shortcut-ico">${icon(m)}</span>
-            <span class="wb-shortcut-copy"><span class="wb-shortcut-title">${esc(mTitle)}</span><span class="wb-shortcut-meta">${esc(subLabel)}</span></span>
-          </span>
-          ${reading ? `<span class="wb-shortcut-val" data-tone="${esc(metric?.tone || "")}">${esc(reading)}</span>` : `<span class="wb-chevron">${ico("chevron-right")}</span>`}
+        const known = options.moduleMetrics?.[m.id];
+        const figures = options.linkFigures?.[m.url] || (known ? [known] : []);
+        return `<a class="wb-shortcut-card" style="${washStyle(shortcutHues[i % shortcutHues.length])}" href="${href(m)}"${linkAttr(m)} data-wb-shortcut="${esc(m.id)}">
+          <span class="wb-shortcut-ico">${icon(m)}</span>
+          <span class="wb-shortcut-title">${esc(modTitle(m))}</span>
+          ${figures.length ? R.figuresHTML(figures, esc) : ""}
+          <span class="wb-chevron">${ico("chevron-right")}</span>
         </a>`;
       }).join("")}
     </div>` : "";
@@ -442,8 +297,8 @@
     washName,
     washStyle,
     spotArt,
-    sparkSvg,
-    extractModuleCardData,
+    spans,
+    visibleCards,
     renderOverview,
   };
 })();

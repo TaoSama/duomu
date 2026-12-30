@@ -310,8 +310,8 @@
 
     function showSharing(current) {
       const manual = current.share === "off" ? tx("wb.assistantManual", "（你仍可手动发送）") : "";
-      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 敏感模块：只在你和 Duomu 的对话里可读") : "";
-      $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "给 Agent · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
+      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 隐私内容：只在你和 Duomu 的对话里使用") : "";
+      $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "允许 Duomu 查看 · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
     }
 
     // Everything in the panel that depends on the module and the language, not on the answers.
@@ -337,7 +337,7 @@
 
     function showSummary(request) {
       $("#wb-assistant-preview").textContent = request.error || request.text
-        || (request.loaded ? tx("wb.assistantEmpty", "模块没有返回可读摘要") : tx("wb.assistantLoading", "正在读取模块摘要…"));
+        || (request.loaded ? tx("wb.assistantEmpty", "没有可以发送的内容") : tx("wb.assistantLoading", "正在读取…"));
       $("#wb-assistant-retry").hidden = !request.error;
       $("#wb-assistant-suggestions").disabled = $("#wb-assistant-send").disabled = !request.text;
       const stamp = $("#wb-assistant-time");
@@ -346,7 +346,7 @@
       const time = stamp.querySelector("time");
       time.dateTime = request.at.toISOString();
       time.textContent = request.dated
-        ? tx("wb.assistantDataAt", "数据时间 {time}", { time: formatDate(request.at) })
+        ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(request.at) })
         : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(request.at) });
     }
 

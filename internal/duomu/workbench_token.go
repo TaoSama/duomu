@@ -238,6 +238,7 @@ func (wb *workbench) setToken(id, token string) error {
 		records[id] = wbTokenRecord{Site: wbFeedSite(m), Version: wbTokenSite(m) + " " + rand.Text()}
 		secrets[id], secrets[id+wbTokenVersion] = token, records[id].Version
 	}
+	wb.staleCard(id)
 	if err := wb.writeSecrets(secrets); err != nil {
 		return err
 	}

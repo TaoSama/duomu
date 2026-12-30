@@ -102,6 +102,7 @@ BROWSER_TESTS = (
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-nav-pair-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
+    "scripts/test/workbench-overview-browser.test.mjs",
     "scripts/test/workbench-daily-brief-browser.test.mjs",
     "scripts/test/workbench-newtab-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",

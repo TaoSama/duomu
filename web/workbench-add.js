@@ -24,14 +24,14 @@
         body.innerHTML = (cfg.extensions || []).filter((v) => !pinned.has(v.route_id)).map((v) =>
           row(v.title, [v.name, v.machine, v.state === "offline" && tx("wb.offline", "离线")].filter(Boolean).join(" · "),
             esc(v.icon) || ico("layout-dashboard"), "data-wb-pin", v.key)).join("") ||
-          `<p class="muted">${tx("wb.addNoExt", "暂无可添加的视图。可以在「接入」启用支持工作台的扩展。")}</p>`;
+          `<p class="muted">${tx("wb.addNoExt", "没有可添加的内容")}</p>`;
       } else {
         const pinned = new Set(cfg.modules.filter((m) => m.kind === "link").map((m) => m.url));
         body.innerHTML = Object.keys(links).filter((key) => key !== "auto:inbox" && !pinned.has(key)).map((key) => {
           const [, , label] = links[key];
           return row(label.split(" · ").at(-1), label, ico("layout-dashboard"), "data-wb-pin-link", key);
         }).join("") ||
-          `<p class="muted">${tx("wb.addNoLinks", "已有这几项 Duomu 页面。")}</p>`;
+          `<p class="muted">${tx("wb.addNoLinks", "都已经添加了")}</p>`;
       }
     }
 

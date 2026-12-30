@@ -619,7 +619,7 @@ test("the assistant reads this page and sends a common question in one tap", asy
   let current = source;
   let response = { text: "旧接口全文", summary: "**本周读完两本**", read_at: "2026-11-30T13:00:00Z" };
   const tools = duomuWorkbenchTools.mount({
-    $: select, viewport, share: { off: "不给" }, ico: () => "", esc: (value) => String(value ?? ""),
+    $: select, viewport, share: { off: "不允许" }, ico: () => "", esc: (value) => String(value ?? ""),
     storage: { read: () => ({}) },
     module: () => current,
     readable: (m) => !!m,
@@ -640,7 +640,7 @@ test("the assistant reads this page and sends a common question in one tap", asy
   assert.equal(trigger["aria-expanded"], "true");
   assert.equal(calls.length, 1);
   assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
-  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给（你仍可手动发送） · 敏感模块：只在你和 Duomu 的对话里可读");
+  assert.equal(select("#wb-assistant-sharing").textContent, "允许 Duomu 查看 · 不允许（你仍可手动发送） · 隐私内容：只在你和 Duomu 的对话里使用");
   assert.match(select("time").textContent, /^读取于 /);
   const suggestions = select("#wb-assistant-suggestions");
   const tapQuestion = (textContent, detail = 1) => suggestions.listeners.get("click")({ detail, target: { closest: () => ({ textContent }) } });
@@ -667,7 +667,7 @@ test("the assistant reads this page and sends a common question in one tap", asy
   assert.equal(select("#wb-assistant-question").value, "");
   assert.equal(select("#wb-assistant-send").disabled, true);
   assert.equal(suggestions.disabled, true, "nothing to ask about without a summary");
-  assert.match(select("time").textContent, /^数据时间 /);
+  assert.match(select("time").textContent, / 的数据$/);
   assert.equal(calls[0][2].aborted, true);
   assert.deepEqual(calls[2].slice(0, 2), ["read", "other"]);
   await tools.syncPage(current);
@@ -681,7 +681,7 @@ test("the assistant reads this page and sends a common question in one tap", asy
   response = { text: "旧接口全文", summary: "", data_at: "2026-11-30T08:00:00Z" };
   await tools.openAssistant();
   assert.equal(dialog.presentation, "modal");
-  assert.match(select("time").textContent, /^数据时间 /);
+  assert.match(select("time").textContent, / 的数据$/);
   assert.equal(select("#wb-assistant-send").disabled, true);
   current = { id: "other" };
   select("#wb-assistant-question").value = "继续";
