@@ -460,7 +460,10 @@ duomuApp.register(function* (shared) {
     // is ignored, matching project folder behavior.
     const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query);
     const title = globalThis.DuomuI18n?.t("side.lark.folder") ?? "飞书消息任务";
-    const summaryHTML = `<h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}<span class="count">${rows.length}</span></h2>`;
+    const countHTML = typeof shared.projectAgentsHTML === "function"
+      ? (0, shared.projectAgentsHTML)(rows)
+      : `<span class="count">${rows.length}</span>`;
+    const summaryHTML = `<h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}${countHTML}</h2>`;
     const listItems = rows.map((r) => ({ key: "row:" + r.id, sig: r.html, html: r.html }));
     const listSig = listItems.map((it) => it.key + ":" + it.sig).join("\0");
     const fullHTML = `<details class="group lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>

@@ -9,8 +9,8 @@
 /* Sidebar brand & soft pastel module swatches */
 .wb-brand .wb-paw { width: 20px; height: 20px; color: var(--fg); }
 .wb-nav-swatch {
-  width: 21px;
-  height: 21px;
+  width: var(--wb-nav-ico, 21px);
+  height: var(--wb-nav-ico, 21px);
   border-radius: calc(6px * var(--round));
   background: var(--tile-bg, var(--bg-2));
   color: var(--tile-ink, var(--fg-2));

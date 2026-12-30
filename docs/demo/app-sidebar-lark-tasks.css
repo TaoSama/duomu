@@ -3,14 +3,16 @@
    like 置顶 and 进行中; these rules only adjust the connector-specific bits. */
 
 /* The connector logo replaces the section glyph; match .grp-ico's 13px height
-   and center inside the rows' 26px glyph column with the 10px gap so every
-   section head shares one icon column and one text column. */
+   and center inside the shared --side-ico-col column with --side-ico-gap so
+   every section head shares one icon centerline and one text column. */
 .lark-task-fold .src-logo {
   width: 13px;
   height: 13px;
   flex: none;
   align-self: center;
-  margin: -2px 16.5px -2px 6.5px;
+  margin-block: -2px;
+  margin-inline-start: calc((var(--side-ico-col, 26px) - 13px) / 2);
+  margin-inline-end: calc((var(--side-ico-col, 26px) - 13px) / 2 + var(--side-ico-gap, 10px));
 }
 
 /* Reconnect state: amber means "recovering", not an error. It only appears

@@ -303,7 +303,7 @@
 .derived-group > summary {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--side-ico-gap, 10px);
   padding: 5px 8px 5px var(--row-px);
   border-radius: calc(7px * var(--round));
   list-style: none;
@@ -323,7 +323,7 @@
   .derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
 }
 .derived-group > summary svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
-.derived-group > summary > svg:first-child { width: 26px; }
+.derived-group > summary > svg:first-child { width: var(--side-ico-col, 26px); }
 .derived-group > .list { position: relative; }
 .derived-group > .list::before {
   content: "";
@@ -402,7 +402,7 @@
    project under pinned sessions keeps one line (the 13px state icons and the
    16px folder both center in that column). The column is only a wider box:
    the icons inside keep their own size. */
-#side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
+#side-groups .group > summary h2 > .gico { width: var(--side-ico-col, 26px); margin-right: var(--side-ico-gap, 10px); }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
 /* 置顶's pin has a half-filled body so it reads as a pushpin at 13px in the quiet group color */
 .group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 50%, transparent); }
