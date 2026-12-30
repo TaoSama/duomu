@@ -9,6 +9,7 @@ import sys
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 
 CALL_WAIT = 60
 
@@ -32,6 +33,10 @@ class Peer:
         self._waiting = {}
         self._wmu = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=workers)
+        # call_within hands its frame to this one thread. A blocked pipe write can
+        # neither be given up on nor cut short without leaving half a frame in
+        # front of the next one, so the caller stops waiting and the write goes on.
+        self._writer = ThreadPoolExecutor(max_workers=1)
         self._serving = False
         self.closed = threading.Event()
 
@@ -44,7 +49,9 @@ class Peer:
     def notify(self, event, params):
         self._write({"event": event, "params": params})
 
-    def call(self, method, params, wait=CALL_WAIT):
+    @contextmanager
+    def _pending(self, method):
+        """A frame id and the Future its answer lands in, forgotten on the way out."""
         fid = "p%d" % next(self._ids)
         fut = Future()
         with self._wmu:
@@ -52,8 +59,7 @@ class Peer:
                 raise Error("closed", "the host went away")
             self._waiting[fid] = fut
         try:
-            self._write({"id": fid, "method": method, "params": params})
-            return fut.result(timeout=wait)
+            yield fid, fut
         except FutureTimeout:
             raise Error("timeout", "the host did not answer %s" % method)
         except OSError as e:
@@ -64,6 +70,30 @@ class Peer:
         finally:
             with self._wmu:
                 self._waiting.pop(fid, None)
+
+    def call(self, method, params, wait=CALL_WAIT):
+        with self._pending(method) as (fid, fut):
+            self._write({"id": fid, "method": method, "params": params})
+            return fut.result(timeout=wait)
+
+    def call_within(self, method, params, limit):
+        """call(), giving up after limit seconds in all: queueing, writing and the answer."""
+        if not self._serving:
+            raise Error("not_ready", "nobody reads the answers yet")
+        with self._pending(method) as (fid, fut):
+            def write():
+                try:
+                    self._write({"id": fid, "method": method, "params": params})
+                except OSError:
+                    with self._wmu:
+                        if not fut.done():
+                            fut.set_exception(Error("closed", "the host went away"))
+
+            written = self._writer.submit(write)
+            try:
+                return fut.result(timeout=limit)
+            finally:
+                written.cancel()  # still queued behind a stuck write: nobody needs it any more
 
     def serve(self):
         """Reads frames until stdin closes."""

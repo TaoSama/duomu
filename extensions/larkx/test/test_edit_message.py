@@ -3,6 +3,7 @@ import base64
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -358,9 +359,24 @@ class ChannelSendingRenderedTests(unittest.TestCase):
         self.adapter.client = SimpleNamespace(auth=SimpleNamespace(user_id=OWNER))
 
     def test_channel_sending_reports_exact_rendered_markdown_before_submit(self):
+        self.check_rendered("Codex 为你代答")
+
+    def test_rainbow_footer_reports_the_text_its_echo_decodes_to(self):
+        # The host tells an echo by this text alone, so coloring each character
+        # must leave it as the plain footer's.
+        for footer in ("Codex 为你代答", "🤖 AI 代答 · Codex · 1分2秒"):
+            plain = self.check_rendered(footer)
+            self.adapter.rainbow_footer = True
+            self.assertEqual(self.check_rendered(footer, colored=True), plain)
+            self.adapter.rainbow_footer = False
+            self.assertEqual(plain[0], "/ai 请核对预算\n> " + footer)
+
+    def check_rendered(self, footer, colored=False):
+        """Sends each kind of Markdown and returns the texts announced."""
         import main as ext_main
 
-        footer = "Codex 为你代答"
+        ref_prefix = "%s_%s" % (footer, colored)
+        announced = []
         cases = [
             ("bold", "/ai **请核对预算**"),
             ("link_named", "/ai 查看[预算表](https://example.com/budget)"),
@@ -380,11 +396,11 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                 ext.account = "示例本人"
                 ext.loaded.set()
 
-                def fake_peer_call(method, params):
+                def fake_peer_call(method, params, limit):
                     events.append(("peer", method, params))
                     return {}
 
-                ext.peer = SimpleNamespace(call=fake_peer_call)
+                ext.peer = SimpleNamespace(call_within=fake_peer_call, closed=threading.Event())
 
                 def fake_submit(client, U, chat, req, reply_mode):
                     events.append(("submit", chat))
@@ -396,7 +412,7 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                         "name": "send_message",
                         "args": {"chat": CHAT, "text": md},
                         "footer": footer,
-                        "request_id": f"ref_md_{idx}",
+                        "request_id": f"{ref_prefix}_{idx}",
                     })
 
                 self.assertEqual(out["items"][0]["message_id"], f"m_md_{idx}")
@@ -406,8 +422,13 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                 self.assertEqual(events[0][1], "channel.sending")
                 self.assertEqual(events[1][0], "submit")
 
+                colors = {value for el in sent_reqs[0].content.richText.elements.dictionary.values()
+                          for key, value in el.style.items() if key == "color"}
+                self.assertEqual(len(colors) > 1, colored)
+
                 sending_params = events[0][2]
-                self.assertEqual(sending_params["ref"], f"ref_md_{idx}")
+                announced.append(sending_params["text"])
+                self.assertEqual(sending_params["ref"], f"{ref_prefix}_{idx}")
                 self.assertEqual(sending_params["chat_id"], CHAT)
 
                 # Decode the EXACT protobuf submitted to Feishu through the
@@ -423,3 +444,4 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                 decoded = lark.message_view.decode(self.U, raw_echo)
                 echoed_text, _ = self.adapter._written(OWNER, decoded["content_data"])
                 self.assertEqual(sending_params["text"], echoed_text)
+        return announced

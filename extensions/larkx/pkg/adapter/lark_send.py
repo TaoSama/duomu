@@ -15,13 +15,17 @@ log = logging.getLogger("larkx")
 class FeishuSending:
     rainbow_footer = False
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", on_rendered=None):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None):
         """Sends the files as file messages and the text/images as one post.
 
         Uploads finish before any message goes out. If a later send fails, the
         file messages already accepted by Feishu are recalled so a failed ref
         never leaves part of the reply behind. A download link (for a file too
         big to inline) is appended to the rich post. Returns the last message id.
+
+        before_submit(rendered) runs once, when all is ready and nothing has
+        gone out: rendered is the post's visible text, "" for files alone. What
+        it raises stops the send.
         """
         client = self.client
         if client is None:
@@ -33,6 +37,17 @@ class FeishuSending:
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
         body = (markdown + "\n\n" + link).strip() if link else markdown
+        rich, rendered = None, ""
+        if body or footer or images:
+            rich = self._build_rich(client, U, body, footer, images)
+            try:
+                rendered = richtext.rendered_text(U.L, rich, emojis=self.emojis)
+            except Exception as e:
+                log.warning("rendering a post's visible text: %s", e)
+        elif not uploaded_files:
+            raise NotSent("没有可发送的内容")
+        if before_submit is not None:
+            before_submit(rendered)
         sent_ids = []
         # In a topic group, "publish" opens one topic: the first message is the
         # topic root and every later message comments into that same topic.
@@ -44,17 +59,13 @@ class FeishuSending:
                 sent_ids.append(mid)
                 if reply_mode == "publish" and not topic_root:
                     topic_root = mid
-            if body or footer or images:
-                sent_ids.append(self._post_rich(client, U, chat, body, footer,
-                                                 reply_to, reply_mode, images, topic_root,
-                                                 on_rendered=on_rendered))
+            if rich is not None:
+                sent_ids.append(self._post_rich(client, U, chat, rich, reply_to, reply_mode, topic_root))
         except (NotSent, Unsure):
             # Both outcomes need the confirmed messages recalled; the original
             # exception type still decides the delivery state upstream.
             self._rollback(client, sent_ids)
             raise
-        if not sent_ids:
-            raise NotSent("没有可发送的内容")
         return sent_ids[-1]
 
     def _new_post(self, client, U, chat, kind, reply_to, reply_mode, topic_root):
@@ -75,20 +86,15 @@ class FeishuSending:
             self.history.invalidate(chat)
             self.native_inbox.invalidate(chat)
 
-    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root, *, on_rendered=None):
-        req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)
+    def _build_rich(self, client, U, markdown, footer, images):
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
-        rich = richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
+        return richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
                               rainbow_footer=self.rainbow_footer)
-        if callable(on_rendered):
-            try:
-                rendered = richtext.rendered_text(U.L, rich, emojis=self.emojis)
-                if rendered:
-                    on_rendered(rendered)
-            except Exception as e:
-                log.debug("report rendered post text: %s", e)
+
+    def _post_rich(self, client, U, chat, rich, reply_to, reply_mode, topic_root):
+        req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)
         req.content.richText.CopyFrom(rich)
         at_property = U.L.entities.RichTextElement.AtProperty
         req.atUserIdList.extend(dict.fromkeys(

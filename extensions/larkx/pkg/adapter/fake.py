@@ -341,28 +341,23 @@ class Fake:
             raise lark.NotSent("飞书本人账号已变更")
         return self.post(chat, text)
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", on_rendered=None):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None):
         if chat == "c_refuse":
             raise lark.NotSent("飞书拒收（status 1）")
-        if chat == "c_unsure":
-            raise lark.Unsure("没收到飞书的答复，可能已经发出")
         if link:
             markdown = (markdown + "\n\n" + link).strip() if markdown else link
+        uploaded = [(f"img_example_{i}", image.width, image.height)
+                    for i, image in enumerate(images, 1)]
+        rt = richtext.build(self.U.L, markdown, footer, images=uploaded)
+        if before_submit is not None:
+            before_submit(richtext.rendered_text(self.U.L, rt))
+        if chat == "c_unsure":
+            raise lark.Unsure("没收到飞书的答复，可能已经发出")
         with self.lock:
             for f in files:
                 self.posts.append({"file": f.name, "size": f.size})
             if not (markdown or footer or images):
                 return "m_sent_%d" % len(self.posts)
-        uploaded = [(f"img_example_{i}", image.width, image.height)
-                    for i, image in enumerate(images, 1)]
-        rt = richtext.build(self.U.L, markdown, footer, images=uploaded)
-        if callable(on_rendered):
-            try:
-                rendered = richtext.rendered_text(self.U.L, rt)
-                if rendered:
-                    on_rendered(rendered)
-            except Exception:
-                pass
         with self.lock:
             target = self._find(chat, reply_to) if reply_mode and reply_to else None
             if reply_mode == "publish" and chat != TOPICS:
