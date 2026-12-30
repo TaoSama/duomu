@@ -137,11 +137,7 @@ func fetchFeedBody(ctx context.Context, c *http.Client, feed, token string) ([]b
 		return nil, false, wbNetError(resp.Request.URL.String(), err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		hint := ""
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			hint = "（token 不对或已吊销）"
-		}
-		return nil, false, fmt.Errorf("HTTP %d%s", resp.StatusCode, hint)
+		return nil, false, wbHTTPError(resp.StatusCode)
 	}
 	if len(b) > wbMaxBody {
 		return nil, false, fmt.Errorf("数据超出读取上限")
@@ -155,6 +151,21 @@ func fetchFeedBody(ctx context.Context, c *http.Client, feed, token string) ([]b
 	default:
 		return nil, false, fmt.Errorf("不认识的内容类型 %q（要 markdown、文本或 JSON）", ct)
 	}
+}
+
+// wbHTTPError is a feed's answer other than 200.
+type wbHTTPError int
+
+func (e wbHTTPError) denied() bool {
+	return e == http.StatusUnauthorized || e == http.StatusForbidden
+}
+
+func (e wbHTTPError) Error() string {
+	hint := ""
+	if e.denied() {
+		hint = "（token 不对或已吊销）"
+	}
+	return fmt.Sprintf("HTTP %d%s", int(e), hint)
 }
 
 // clipBytes cuts s to at most n bytes on a line (or rune) boundary.

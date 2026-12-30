@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // The workbench (工作台) is a page of modules the human pins: web pages
@@ -107,6 +108,9 @@ type workbench struct {
 	tokensUnbound bool                     // it failed the first time ever: tokens are still in use as they were
 
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
+
+	cards     wbCards   // the figures on the overview (workbench_cards.go)
+	sampledAt time.Time // only the tick reads and sets it
 
 	snapping  atomic.Bool
 	lastCheck atomic.Int64 // unix seconds of the last due-check
@@ -254,6 +258,9 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 		return err
 	}
 	wb.dropTokens()
+	if err := wb.pruneCards(); err != nil {
+		return err
+	}
 	for _, id := range purge {
 		if err := wb.purge(id); err != nil {
 			return err
