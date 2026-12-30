@@ -41,7 +41,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
-  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture }) {
+  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture, dialogCard }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
@@ -327,6 +327,9 @@
       return out;
     }
 
+    // A terminal dialog is drawn from its screen, by the chat's own card.
+    const dialogItem = (item) => item?.isWorker ? { ...item, dialog: dialogCard?.(item.pane) || { missing: true } } : item;
+
     function displaySignature({ now, state, items }, rows, taskSummary, tz) {
       const visible = hideDone ? rows.filter((row) => row.kind !== "done") : rows;
       const cut = day === 0 ? visible.findIndex((row) => row.date > now) : -2;
@@ -338,6 +341,7 @@
         timerState, filesState, cut,
         dailyBrief ? dailyBrief.signature(currentBriefDateKey(now), day) : "",
         items.sig || "",
+        detail ? dialogItem(items.pending.get(detail))?.dialog : null,
         date ? [
           date.from,
           date.state,
@@ -402,7 +406,7 @@
         glanceAria: tx("wb.glanceAria", "一眼概览"),
         glanceFull: glanceHTML(glance),
         glanceWaiting: glance.some((group) => [...group.rows, ...group.summaries].some((row) => row.wait === "loading")),
-        triageItem: detail ? pending.get(detail) : null,
+        triageItem: dialogItem(detail ? pending.get(detail) : null),
       };
     }
 

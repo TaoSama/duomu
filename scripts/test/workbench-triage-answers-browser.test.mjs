@@ -19,7 +19,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, lang, width, height) {
+async function open(t, lang, width, height, query = "") {
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: width < 760, isMobile: width < 600,
     serviceWorkers: "block", reducedMotion: "reduce",
@@ -32,7 +32,7 @@ async function open(t, lang, width, height) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(`${DEMO}#/wb`, { waitUntil: "networkidle" });
+  await page.goto(`${DEMO}${query}#/wb`, { waitUntil: "networkidle" });
   await page.waitForSelector("#wb-today-attention");
   t.after(() => assert.deepEqual(errors, [], "unexpected page errors"));
   return page;
@@ -94,3 +94,39 @@ for (const [lang, width, height] of SIZES) {
     assert.equal(await page.evaluate(() => localStorage.getItem("duomu.wbReview")), null, "no per-browser answer is kept");
   });
 }
+
+for (const [lang, width, height] of [["zh", 1440, 900], ["en", 390, 844]]) {
+  test(`a terminal dialog shows what it will run before offering an answer (${width}px ${lang})`, async (t) => {
+    const page = await open(t, lang, width, height, "?worker-dialog");
+    await show(page, "e190");
+    const card = page.locator(".wb-triage .ask");
+    await card.waitFor();
+    assert.match(await card.innerText(), /go test \.\/internal\/orders\/\.\.\./, "the command itself");
+    assert.equal(await page.locator('[data-wb-triage-action="pick"]').count(), 0, "no answer apart from the card");
+    const fit = await page.evaluate(() => {
+      const ctx = document.querySelector(".wb-triage .ask .ctx");
+      return { cut: ctx.scrollHeight - ctx.clientHeight, doc: document.documentElement.scrollWidth - innerWidth };
+    });
+    assert.ok(fit.cut <= 1 && fit.doc <= 1, JSON.stringify(fit));
+
+    const sent = page.evaluate(() => new Promise((done) => {
+      const real = window.fetch;
+      window.fetch = (input, init) => {
+        if (String(input?.url || input).includes("/api/super/decide")) done(JSON.parse(init.body));
+        return real(input, init);
+      };
+    }));
+    await card.locator(".choice").first().click();
+    const body = await sent;
+    assert.deepEqual([body.pane, body.choice, Boolean(body.sig)], ["w3:p1", "允许", true], "bound to the dialog on screen");
+    await card.waitFor({ state: "detached" });
+  });
+}
+
+test("a dialog that cannot be read offers no answer, only its session", async (t) => {
+  const page = await open(t, "zh", 390, 844, "?worker-dialog=gone");
+  await show(page, "e190");
+  await page.waitForFunction(() => document.querySelector(".wb-triage-dialog-note")?.textContent === "这里读不到要确认的内容");
+  assert.equal(await page.locator('.wb-triage .choice, [data-wb-triage-action="pick"]').count(), 0);
+  assert.equal(await page.locator(".wb-triage-actions .btn.primary").innerText(), "去会话里看");
+});

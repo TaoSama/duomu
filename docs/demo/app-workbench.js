@@ -148,14 +148,10 @@ duomuApp.register(function* (shared) {
     return (0, shared.bindFiles)(form, getDraft, () => getDraft().files, onDraw, onSave);
   }
 
-  async function pickDecision({ id, isWorker }, choice) {
+  async function pickDecision({ id }, choice) {
     if (shared.optBusy.has(id)) return false;
     shared.optBusy.add(id);
     try {
-      if (isWorker) {
-        await (0, shared.api)("/api/super/decide", { body: { id, choice } });
-        return true;
-      }
       const entry = (0, shared.chatEntries)().find((e) => e.id === id);
       const sent = await (0, shared.sendSuper)(choice,
         { entry: id, who: "Duomu", text: entry?.text || "", ...(entry?.topic ? { topic: entry.topic } : {}) },
@@ -206,6 +202,7 @@ duomuApp.register(function* (shared) {
     // Drawn while another tab is on screen, it uses what is already loaded.
     load: (src) => shared.tabShell?.isParked("today") && shared.autoData[src] ? Promise.resolve(shared.autoData[src]) : (0, shared.fetchAuto)(src),
     // Answering here is answering the chat's card, so every device settles with it.
+    dialogCard: (pane) => (0, shared.dialogCard)(pane),
     decisions: {
       ack: (id) => (0, shared.dismissPending)(id),
       ignore: (id) => (0, shared.dismissReplyReminder)(id),

@@ -253,7 +253,7 @@
     const agenda = window.duomuWorkbenchToday.mount({
       api: agendaAPI, esc, ico, toast, snapshot, arrange, href, linkAttr,
       completedTasks: app.completedTasks, loadCompletedTasks: app.loadCompletedTasks, openTaskFile: app.openTaskFile,
-      capture: app.todayCapture || null,
+      capture: app.todayCapture || null, dialogCard: app.dialogCard,
     });
     const review = window.duomuWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,

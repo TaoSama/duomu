@@ -550,7 +550,11 @@ test("triage offers the same settling buttons as the chat card", () => {
   assert.deepEqual(actions({ check: true }), ["ack", "delegate", "snooze"]);
   assert.deepEqual(actions(choices), ["delegate", "ignore", "pick", "pick", "snooze"]);
   assert.deepEqual(actions({ ...choices, requireChoice: true }), ["delegate", "pick", "pick", "snooze"]);
-  assert.deepEqual(actions({ ...choices, isWorker: true }), ["delegate", "pick", "pick", "snooze"]);
+  // A terminal dialog is answered on its own card, and only next to what it asks.
+  const terminal = { ...choices, isWorker: true };
+  for (const dialog of [undefined, { loading: true }, { missing: true }, { html: "<div class=ask></div>" }]) {
+    assert.deepEqual(actions({ ...terminal, dialog }), ["delegate", "snooze"]);
+  }
 });
 
 test("the assistant reads this page, suggests a question and sends only after submission", async () => {
