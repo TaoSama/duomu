@@ -334,7 +334,7 @@ duomuApp.register(function* (shared) {
   }
 
   function section(title, id, count, content, action = "") {
-    return `<section class="qv-section" id="${id}"><header class="qv-sec-head"><h3>${esc(title)}</h3>${count ? `<span class="qv-sec-count">${count}</span>` : ""}${action}</header>${content}</section>`;
+    return `<section class="qv-section" id="${id}" data-list-fold-container><header class="qv-sec-head"><h3>${esc(title)}</h3>${count ? `<span class="qv-sec-count">${count}</span>` : ""}${action}</header>${content}</section>`;
   }
 
   function currentTaskReadError(done = shared.taskCompletions?.snapshot?.()) {
@@ -351,17 +351,23 @@ duomuApp.register(function* (shared) {
     const extensions = extensionRows();
     const shownPending = shared.quickviewModel.pendingPreview(pending, pendingExpanded);
     const hiddenPending = pendingExpanded ? 0 : Math.max(0, pending.length - 2);
+    const canFoldPending = pending.length > 2;
     const taskView = shared.quickviewModel.taskPreview(tasks, done, tasksExpanded);
     const hiddenTasks = taskView.hidden;
-    const more = (kind, count) => count > 0 ? `<button type="button" class="qv-more" data-qv-more="${kind}">${esc(t("quick.more", "还有 {n} 项", { n: count }))}</button>` : "";
+    const canFoldTasks = tasksExpanded ? shared.quickviewModel.taskPreview(tasks, done, false).hidden > 0 : hiddenTasks > 0;
+    const more = (kind, count, expanded, canFold) => count > 0
+      ? `<button type="button" class="qv-more" data-qv-more="${kind}" data-list-fold-toggle aria-expanded="false">${esc(t("quick.more", "还有 {n} 项", { n: count }))}</button>`
+      : (expanded && canFold
+        ? `<button type="button" class="qv-more" data-qv-more="${kind}" data-list-fold-toggle aria-expanded="true">${esc(t("common.collapse", "收起"))}</button>`
+        : "");
     const empty = (text) => `<p class="qv-empty">${esc(text)}</p>`;
     const pendingHTML = shownPending.map((item, index) => rowHTML(item,
       `qv-pending-item${index === 0 && (item.kind || "confirm") === "confirm" ? " qv-pending-primary" : ""}`)).join("")
-      + more("pending", hiddenPending)
+      + more("pending", hiddenPending, pendingExpanded, canFoldPending)
       + (!pending.length ? empty(t("quick.emptyPending", "暂无待处理事项")) : "");
     const taskHTML = taskView.tasks.map((item) => rowHTML(item, "qv-task-item")).join("")
       + taskView.done.map((item) => rowHTML(item, "qv-task-item done")).join("")
-      + more("tasks", hiddenTasks)
+      + more("tasks", hiddenTasks, tasksExpanded, canFoldTasks)
       + (readError || (!tasks.length && !done.length)
         ? empty(readError
           ? t("task.readErr", "读取失败：{err}", { err: readError })
@@ -380,6 +386,7 @@ duomuApp.register(function* (shared) {
     const focusHref = active?.hasAttribute?.("data-qv-link") ? active.getAttribute("href") : "";
     body._html = body.innerHTML = html;
     scroller.scrollTop = top;
+    globalThis.duomuListFold?.attach(scroller);
     const focusTarget = focusMore ? body.querySelector(`[data-qv-more="${focusMore}"]`)
       : focusHref ? [...body.querySelectorAll("a[data-qv-link]")].find((link) => link.getAttribute("href") === focusHref) : null;
     focusTarget?.focus({ preventScroll: true });
@@ -414,9 +421,15 @@ duomuApp.register(function* (shared) {
   dialog.addEventListener("click", (event) => {
     const more = event.target.closest("[data-qv-more]");
     if (more) {
-      if (more.dataset.qvMore === "pending") pendingExpanded = true;
-      else tasksExpanded = true;
+      const kind = more.dataset.qvMore;
+      const collapsing = kind === "pending" ? pendingExpanded : tasksExpanded;
+      const oldBtnTop = typeof more.getBoundingClientRect === "function" ? more.getBoundingClientRect().top : NaN;
+      if (kind === "pending") pendingExpanded = !pendingExpanded;
+      else tasksExpanded = !tasksExpanded;
       render();
+      if (collapsing) {
+        globalThis.duomuListFold?.alignCollapsedToggle(body, `[data-qv-more="${kind}"]`, oldBtnTop, { focus: true });
+      }
       return;
     }
     const link = event.target.closest("a[data-qv-link]");

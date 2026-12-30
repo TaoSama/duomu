@@ -130,6 +130,7 @@
 "settings-row-layout-browser.test.mjs": 85,
 "share-card-appearance-browser.test.mjs": 70,
 "share-external-browser.test.mjs": 8,
+"shared-list-fold-browser.test.mjs": 22,
 "side-message-toolbar-browser.test.mjs": 45,
 "sidebar-compact-followup-browser.test.mjs": 16,
 "sidebar-compact-leftovers-browser.test.mjs": 50,

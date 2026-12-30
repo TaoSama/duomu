@@ -740,7 +740,7 @@ test("desktop (1440px), unfolded foldable (768px), and short phone landscape (84
   });
   assert.equal(deskTwoCol.actText, "收起");
   assert.equal(deskTwoCol.outText, "收起");
-  assert.ok(deskTwoCol.stuckCount <= 1, `2-column desktop must stick at most 1 row, got ${deskTwoCol.stuckCount}`);
+  assert.equal(deskTwoCol.stuckCount, 2, `2-column desktop must stick both side-by-side columns independently, got ${deskTwoCol.stuckCount}`);
 
   // Unfolded foldable 768x820
   const foldable = await openToday(t, { width: 768, height: 820, isMobile: false, hasTouch: true });
@@ -1019,4 +1019,84 @@ test("P2 viewport height drop <= 500 and recovery restores sticky collapse immed
   assert.equal(stuckRecovered.isSticky, true, "sticky must restore immediately after height recovers > 500 without scrolling");
   assert.equal(stuckRecovered.isStuck, true, "stuck collapse bar must reappear immediately without scrolling");
   assert.ok(Math.abs(stuckRecovered.btnBottom - stuckRecovered.scrollerBottom) <= 4, "restored sticky bar must sit at bottom of scroll viewport");
+});
+
+test("Desktop 1440px 2-column side-by-side: activity and outcomes stick and collapse independently", async (t) => {
+  const page = await openToday(t, { width: 1440, height: 900, isMobile: false, hasTouch: false });
+
+  // Expand both side-by-side cards ("我正在做的" on left, "今天做了什么" on right)
+  await panelToggle(page, "activity").click();
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await panelToggle(page, "outcomes").click();
+  await page.waitForSelector('[data-wb-more-toggle="outcomes"][aria-expanded="true"]');
+  await waitFrames(page);
+
+  // Scroll to middle where both columns span across the bottom of the scroll viewport
+  const mid = await page.evaluate(() => {
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    const act = document.querySelector("#wb-today-activity");
+    const out = document.querySelector("#wb-today-outcomes");
+    scroller.scrollTop = Math.max(0, Math.min(act.offsetTop, out.offsetTop) + 260);
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const sr = scroller.getBoundingClientRect();
+      const actBtn = document.querySelector('[data-wb-more-toggle="activity"]');
+      const outBtn = document.querySelector('[data-wb-more-toggle="outcomes"]');
+      const ar = actBtn.getBoundingClientRect();
+      const or = outBtn.getBoundingClientRect();
+      resolve({
+        sideBySide: ar.right <= or.left - 8,
+        scrollerBottom: sr.bottom,
+        act: { sticky: actBtn.classList.contains("is-sticky"), stuck: actBtn.classList.contains("is-stuck"), bottom: ar.bottom, text: actBtn.innerText.trim() },
+        out: { sticky: outBtn.classList.contains("is-sticky"), stuck: outBtn.classList.contains("is-stuck"), bottom: or.bottom, text: outBtn.innerText.trim() },
+      });
+    })));
+  });
+
+  assert.equal(mid.sideBySide, true, "activity and outcomes must be side-by-side columns at 1440px");
+  assert.equal(mid.act.sticky, true, "left column collapse bar must be sticky");
+  assert.equal(mid.act.stuck, true, "left column collapse bar must stick while mid-scroll");
+  assert.equal(mid.out.sticky, true, "right column collapse bar must be sticky");
+  assert.equal(mid.out.stuck, true, "right column collapse bar must stick simultaneously with left column");
+  assert.ok(Math.abs(mid.act.bottom - mid.scrollerBottom) <= 4, `left bar must align to scroller bottom (${mid.act.bottom} vs ${mid.scrollerBottom})`);
+  assert.ok(Math.abs(mid.out.bottom - mid.scrollerBottom) <= 4, `right bar must align to scroller bottom (${mid.out.bottom} vs ${mid.scrollerBottom})`);
+
+  // Collapse left column -> left toggle stays in viewport, right column stays expanded
+  await panelToggle(page, "activity").click();
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="false"]');
+  await waitFrames(page);
+  const afterLeft = await page.evaluate(() => {
+    const sr = document.querySelector(".wb-agenda-scroll").getBoundingClientRect();
+    const actBtn = document.querySelector('[data-wb-more-toggle="activity"]');
+    const outBtn = document.querySelector('[data-wb-more-toggle="outcomes"]');
+    const ar = actBtn.getBoundingClientRect();
+    return {
+      actVisible: ar.top >= sr.top - 1 && ar.bottom <= sr.bottom + 1,
+      actText: actBtn.innerText.trim(),
+      outExpanded: outBtn.getAttribute("aria-expanded"),
+    };
+  });
+  assert.equal(afterLeft.actVisible, true, "collapsed left toggle must remain visible in viewport");
+  assert.match(afterLeft.actText, /另有 \d+ 项/);
+  assert.equal(afterLeft.outExpanded, "true", "collapsing left column must not collapse right column");
+
+  // Scroll back into middle of right column and collapse it too
+  await page.evaluate(() => {
+    const items = [...document.querySelectorAll('#wb-today-outcomes .wb-today-more-rows li.wb-today-item')];
+    items[Math.floor(items.length / 2)].scrollIntoView({ block: "center" });
+  });
+  await waitFrames(page);
+  await panelToggle(page, "outcomes").click();
+  await page.waitForSelector('[data-wb-more-toggle="outcomes"][aria-expanded="false"]');
+  await waitFrames(page);
+  const afterRight = await page.evaluate(() => {
+    const sr = document.querySelector(".wb-agenda-scroll").getBoundingClientRect();
+    const outBtn = document.querySelector('[data-wb-more-toggle="outcomes"]');
+    const or = outBtn.getBoundingClientRect();
+    return {
+      outVisible: or.top >= sr.top - 1 && or.bottom <= sr.bottom + 1,
+      outText: outBtn.innerText.trim(),
+    };
+  });
+  assert.equal(afterRight.outVisible, true, "collapsed right toggle must remain visible in viewport");
+  assert.match(afterRight.outText, /另有 \d+ 项/);
 });

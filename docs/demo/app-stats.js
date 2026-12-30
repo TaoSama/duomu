@@ -117,6 +117,7 @@ duomuApp.register(function* (shared) {
     if (body._html !== html) window.duomuStats.drawPage(body, html);
     if (keepScroll > 0) body.scrollTop = keepScroll;
     bindStatsContainer(body);
+    globalThis.duomuListFold?.attach(body);
     syncStatsReturnButton();
     if (prevFk) {
       const el = body.querySelector(`[data-fk="${CSS.escape(prevFk)}"]`);
@@ -352,9 +353,13 @@ duomuApp.register(function* (shared) {
       b.onclick = () => {
         const grp = b.dataset.tuGroup || "other";
         const expand = b.dataset.tuMore === "1";
+        const oldBtnTop = typeof b.getBoundingClientRect === "function" ? b.getBoundingClientRect().top : NaN;
         statsUI.expandedGroups = { ...statsUI.expandedGroups, [grp]: expand };
         if (grp === "other") statsUI.showAllOther = expand;
         redrawStats("more:" + grp);
+        if (!expand && typeof CSS !== "undefined" && CSS.escape) {
+          globalThis.duomuListFold?.alignCollapsedToggle(body, `[data-fk="more:${CSS.escape(grp)}"]`, oldBtnTop, { focus: true });
+        }
       };
     });
 

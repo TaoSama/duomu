@@ -382,15 +382,15 @@
         </button>${sel ? renderRowDetail(p) : ""}`;
       }).join("");
       const moreBtn = hiddenCount > 0
-        ? `<button type="button" class="tu-more-btn" data-tu-more="1" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="false">${esc(tx("stats.by.showMore", "显示其余 {n} 项", { n: hiddenCount }))}</button>`
+        ? `<button type="button" class="tu-more-btn" data-list-fold-toggle data-tu-more="1" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="false">${esc(tx("stats.by.showMore", "显示其余 {n} 项", { n: hiddenCount }))}</button>`
         : (expanded && list.length > PROJECT_TOP_LIMIT
-          ? `<button type="button" class="tu-more-btn" data-tu-more="0" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="true">${esc(tx("stats.by.showLess", "收起其余项"))}</button>`
+          ? `<button type="button" class="tu-more-btn" data-list-fold-toggle data-tu-more="0" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="true">${esc(tx("stats.by.showLess", "收起其余项"))}</button>`
           : "");
       return `<div class="tu-group-h">
           <span class="g-l"><span class="g-dot" style="background:${color}"></span>${esc(title)}</span>
           <span class="g-r"><span>${fmtTok(sum)}</span><span class="g-pct">${fmtPct(sum / total * 100)}</span></span>
         </div>
-        <div class="tu-rows">${rowsHtml}${moreBtn}</div>`;
+        <div class="tu-rows" data-list-fold-container>${rowsHtml}${moreBtn}</div>`;
     };
 
     const devLbl = tx("stats.by.dev", "开发");
