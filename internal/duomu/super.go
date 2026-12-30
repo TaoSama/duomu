@@ -176,6 +176,8 @@ type Super struct {
 	authWallConfirmDelay time.Duration                 // optional test override; zero uses the default
 	hardQuotaTailTimeout time.Duration                 // optional test override; zero uses workerHardQuotaTailTimeout
 	transcripts          map[string]*transcript
+	convAnswering        map[string]bool // requests whose answer is being queued; a replay must not commit meanwhile
+	turnProofFn          func(ctx context.Context, req turnProofRequest) turnProof // nil: ask the node
 	workerReportState    map[string]workerReportTrack // worker → latest report and subsequent activity
 	workerCallerTokens   map[string]workerCallerTokenRecord
 	routerCallerTokens   []routerCallerTokenRecord

@@ -129,6 +129,7 @@ func TestConvRetryStopFailureBlocksRequeueAndPreservesOldSession(t *testing.T) {
 		sp.st.Workers[old.Name] = old
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
 		if switched || !stopBlocked {
 			t.Fatalf("expected switched=false stopBlocked=true, got switched=%v stopBlocked=%v", switched, stopBlocked)
@@ -175,6 +176,7 @@ func TestConvRetryStopFailureBlocksRequeueAndPreservesOldSession(t *testing.T) {
 		sp.st.Workers[old.Name] = old
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		sp.failWorkerHardQuota(context.Background(), old, "API Error: 429 quota exceeded")
 
 		sp.mu.Lock()
@@ -236,6 +238,7 @@ func TestConvRetryStopTimeoutBlocksRequeueAndPreservesOldSession(t *testing.T) {
 		t.Fatalf("timeout manual retry: status=%d body=%s, want 409 %s", rec.Code, rec.Body.String(), convRetryOldSessionRunningCode)
 	}
 
+	proveConvTurn(sp, old, r)
 	switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
 	if switched || !stopBlocked {
 		t.Fatalf("timeout auto fallback: switched=%v stopBlocked=%v, want false/true", switched, stopBlocked)
@@ -289,6 +292,7 @@ func TestConvRetryOfflineMachineTreatedAsNotStopped(t *testing.T) {
 	}
 
 	// 2. Auto fallback -> blocked, no requeue.
+	proveConvTurn(sp, old, r)
 	switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
 	if switched || !stopBlocked {
 		t.Fatalf("offline auto fallback: switched=%v stopBlocked=%v, want false/true", switched, stopBlocked)

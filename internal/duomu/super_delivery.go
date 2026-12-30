@@ -235,6 +235,9 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 				}
 			}
 		}
+		if t.ConvPriorWork {
+			fmt.Fprintln(&b, convPriorWorkNote)
+		}
 		writeDeliveryText(&b, t, target, bin, text, lark.mode != "")
 		if t.ContextHasMore {
 			fmt.Fprintf(&b, "  （以上为近期上文；需查更早记录运行：`%s context --re %s`）\n", bin, t.ID)

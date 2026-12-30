@@ -1,0 +1,150 @@
+package duomu
+
+import (
+	"context"
+	"log"
+	"time"
+)
+
+// convTurnBinding pins the one turn a decision is about. It is taken before
+// any evidence is read; a decision whose turn has moved on is dropped.
+type convTurnBinding struct {
+	w         *Worker
+	createdAt time.Time
+	instance  string
+	pane      string
+	session   string
+	trigger   string
+	attempt   uint64
+}
+
+func (sp *Super) bindConvTurnLocked(w *Worker, t *Trigger) (convTurnBinding, bool) {
+	if w == nil || t == nil {
+		return convTurnBinding{}, false
+	}
+	b := convTurnBinding{w: w, createdAt: w.CreatedAt, instance: w.InstanceID, pane: w.PaneID, session: w.Session, trigger: t.ID, attempt: t.ConvAttempt}
+	return b, sp.convTurnCurrentLocked(b)
+}
+
+// convTurnCurrentLocked reports whether b's worker still holds the same turn.
+// A stop clears the pane and the turn anchor of the worker it ended.
+func (sp *Super) convTurnCurrentLocked(b convTurnBinding) bool {
+	w := b.w
+	if _, ok := sp.workerMatchesGenerationLocked(w.Name, w, b.createdAt); !ok ||
+		w.InstanceID != b.instance || w.Session != b.session || w.ConvAttempt != b.attempt {
+		return false
+	}
+	if w.PaneID != b.pane && !(w.Stopped && w.PaneID == "") {
+		return false
+	}
+	if w.ConvTrigger != b.trigger && (w.ConvTrigger != "" || !w.Stopped && w.LastFailedTrigger != b.trigger) {
+		return false
+	}
+	t, err := sp.deliveryTriggerLocked(b.trigger)
+	if err != nil {
+		log.Printf("conv replay %s: read request: %v", b.trigger, err)
+		return false
+	}
+	return t != nil && t.ConvAttempt == b.attempt && t.Status == "delivered" && len(t.Deliveries) == 0
+}
+
+// convReplacingLocked reports whether w is about to be stopped for a replay of
+// its request. A request handed to it now would be lost with it.
+func (sp *Super) convReplacingLocked(w *Worker) bool {
+	if w.Conv == "" {
+		return false
+	}
+	for id := range sp.convRetryInFlight {
+		if t := sp.st.trigger(id); t != nil && t.Thread == w.Thread {
+			return true
+		}
+	}
+	return false
+}
+
+// readConvTurn asks for what b's log shows about b's turn.
+func (sp *Super) readConvTurn(ctx context.Context, b convTurnBinding) turnProof {
+	read := sp.turnProofFn
+	if read == nil {
+		read = sp.s.readTurnProof
+	}
+	return read(ctx, turnProofRequest{machine: b.w.Machine, pane: b.pane, kind: kinds[b.w.Kind], session: b.session, trigger: b.trigger})
+}
+
+// proveConvTurn is readConvTurn, dropping a log that answers for another turn.
+func (sp *Super) proveConvTurn(ctx context.Context, b convTurnBinding) turnProof {
+	proof := sp.readConvTurn(ctx, b)
+	if !proof.matches(b.session, b.trigger) {
+		return turnProof{}
+	}
+	return proof
+}
+
+// convTurnLeftovers is what the turn a person wants to retry left behind: an
+// answer it finished but never sent, and whether it had used tools.
+func (sp *Super) convTurnLeftovers(ctx context.Context, w *Worker, t *Trigger) (answer string, worked bool) {
+	sp.mu.Lock()
+	answer = t.ConvUnsentAnswer
+	b, current := sp.bindConvTurnLocked(w, t)
+	var snapshot Worker
+	if current {
+		snapshot = *w
+	}
+	sp.mu.Unlock()
+	if answer != "" || !current {
+		return answer, false
+	}
+	proof := sp.readConvTurn(ctx, b)
+	worked = proof.matches(b.session, b.trigger) && proof.Tools > 0
+	// A node that sends no proof cannot tell an answer from narration.
+	if proof.Version == turnProofVersion && b.pane != "" {
+		trigger := ""
+		if t.LarkRequest != nil {
+			trigger = t.ID
+		}
+		answer, _ = sp.lastReplyDetails(ctx, &snapshot, 0, false, trigger, time.Time{}).finalAnswer()
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !sp.convTurnCurrentLocked(b) {
+		return "", false
+	}
+	return answer, worked
+}
+
+// keepUnsentConvAnswer saves an answer that could not be queued ("" once it
+// has been).
+func (sp *Super) keepUnsentConvAnswer(trigger, text string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t, err := sp.deliveryTriggerLocked(trigger)
+	if err != nil {
+		log.Printf("request %s: keep unsent answer: %v", trigger, err)
+		return
+	}
+	if t != nil && t.ConvUnsentAnswer != text {
+		sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) { tr.ConvUnsentAnswer = text })
+	}
+}
+
+// noteConvAutoSwitched leaves one quiet line once the channel an automatic
+// switch chose has answered. The mark and the line are saved together.
+func (sp *Super) noteConvAutoSwitched(conv, trigger string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t, err := sp.deliveryTriggerLocked(trigger)
+	if err != nil {
+		log.Printf("conv %s: read switched request %s: %v", conv, trigger, err)
+		return
+	}
+	if t == nil || t.ConvAutoSwitched == "" {
+		return
+	}
+	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: sp.now(), Tone: "info",
+		Text: "已自动换到 " + t.ConvAutoSwitched + " 答完 · 「" + sp.s.ext.convLabel(conv) + "」"}
+	if !sp.updateDeliveryLocked([]*Trigger{t}, notice, func(tr *Trigger) { tr.ConvAutoSwitched = "" }) {
+		return
+	}
+	sp.appendEntrySilentLocked(notice)
+	sp.changed()
+}

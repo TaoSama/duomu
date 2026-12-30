@@ -300,12 +300,21 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		cur := sp.st.Workers[snapshot.Name]
 		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
 			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session || cur.ConvTrigger != trigger)
+		if !staleness && trigger != "" {
+			ensureMap(&sp.convAnswering)
+			sp.convAnswering[trigger] = true
+		}
 		sp.mu.Unlock()
 		if staleness {
 			// A newer turn already owns the pane: publishing this transcript
 			// read would answer the wrong request. The new turn settles itself.
 			return
 		}
+		defer func() {
+			sp.mu.Lock()
+			delete(sp.convAnswering, trigger)
+			sp.mu.Unlock()
+		}()
 		if text == "" {
 			if reply.noReply {
 				sp.notifyLarkNoAnswer(request)
@@ -334,6 +343,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())
+			if out == nil && !errors.Is(err, errDuplicateTriggerReply) && !errors.Is(err, errLarkCredential) {
+				sp.keepUnsentConvAnswer(trigger, text)
+			}
 			if out == nil {
 				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 			}
@@ -344,6 +356,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			answerQueued = true
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
 			sp.clearWorkerConvSuccess(w, trigger)
+			sp.noteConvAutoSwitched(snapshot.Conv, trigger)
 		}
 		return
 	}

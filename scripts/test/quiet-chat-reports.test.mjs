@@ -58,6 +58,10 @@ test("quietChatEvent folds routine progress reports but keeps blocked reports vi
     false,
   );
 
+  // A finished automatic switch is one folded line; a failure is not.
+  assert.equal(quietChatEvent({ role: "event", tone: "info", text: "已自动换到 cc1 答完 · 「研发群」" }), true);
+  assert.equal(quietChatEvent({ role: "event", tone: "error", text: "已自动换到 cc1 答完 · 「研发群」" }), false);
+
   // Routine progress reports remain folded in quiet chat mode.
   assert.equal(
     quietChatEvent({ role: "event", tone: "done", ref: "worker-a", text: "worker-a 回报：已完成单测并提交" }),

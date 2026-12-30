@@ -99,6 +99,18 @@ type Trigger struct {
 	// ConvRetried records that this dedicated conversation trigger has been
 	// replayed via automatic fallback or manual channel retry.
 	ConvRetried bool `json:"conv_retried,omitempty"`
+	// ConvAttempt counts the replays, so evidence and answers from an earlier
+	// one are never applied to the current one.
+	ConvAttempt uint64 `json:"conv_attempt,omitempty"`
+	// ConvAutoSwitched labels the channel an automatic switch chose, until the
+	// answer from it has been noted in the main chat.
+	ConvAutoSwitched string `json:"conv_auto_switched,omitempty"`
+	// ConvPriorWork tells the session taking over a retry that an earlier one
+	// had already used tools, see convPriorWorkNote.
+	ConvPriorWork bool `json:"conv_prior_work,omitempty"`
+	// ConvUnsentAnswer is a finished answer that could not be queued. A retry
+	// sends it and never runs the request again.
+	ConvUnsentAnswer string `json:"conv_unsent_answer,omitempty"`
 	// ConvManualChannel records that the human explicitly chose a channel for
 	// this turn via manual retry; automatic failover must not override it.
 	ConvManualChannel bool `json:"conv_manual_channel,omitempty"`

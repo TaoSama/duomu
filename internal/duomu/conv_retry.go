@@ -311,6 +311,7 @@ type convChannelTarget struct {
 	Followed     bool   `json:"followed,omitempty"`
 	FromDispatch bool   `json:"from_dispatch,omitempty"`
 	FallbackGen  uint64 `json:"fallback_gen,omitempty"`
+	PriorWork    bool   `json:"prior_work,omitempty"` // the session being replaced had used tools
 }
 
 func cloneConvChannelTarget(in *convChannelTarget) *convChannelTarget {
@@ -689,7 +690,13 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		if len(triedKeys) > 0 {
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
+		tr.ConvPriorWork = target.Manual && (tr.ConvPriorWork || target.PriorWork)
+		tr.ConvAutoSwitched = ""
+		if !target.Manual {
+			tr.ConvAutoSwitched = routerFallbackLabel(target.targetRef())
+		}
 		tr.ConvRetried = true
+		tr.ConvAttempt++
 		if target.Manual {
 			tr.ConvManualChannel = true
 		}
@@ -730,6 +737,7 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.RetryAt = time.Time{}
 		tr.RetryHoldUntil = time.Time{}
 		tr.ConvRetried = true
+		tr.ConvAttempt++
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
 		tr.ConvRetryWorker = nil
@@ -811,6 +819,17 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		return nil, false
 	} else if plan.hasPartialHistory() {
 		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
+	}
+	if sp.convAnswering[request.ID] || request.ConvUnsentAnswer != "" {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		return nil, false
+	}
+	if acted, err := hasTriggerAction(sp.db, request.ID); err != nil || acted {
+		if err != nil {
+			log.Printf("conv replay %s: read action notes: %v", request.ID, err)
+		}
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		return nil, false
 	}
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
 	failedNorm := normalizedConvTarget(failed)
@@ -955,15 +974,23 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	}
 	topic := topicOf(request.Thread)
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Ended || w.Stopped || w.stopping {
-		sp.mu.Unlock()
-		return false, false
-	}
-	if sp.convRetryInFlight[request.ID] {
-		sp.mu.Unlock()
-		return false, false
-	}
 	failed := workerTargetRef(w)
+	turn, current := sp.bindConvTurnLocked(w, request)
+	sp.mu.Unlock()
+	if !current {
+		return false, false
+	}
+	unstarted := sp.proveConvTurn(ctx, turn).failedBeforeWork()
+	sp.mu.Lock()
+	if w.Ended || w.Stopped || w.stopping || sp.convRetryInFlight[request.ID] || !sp.convTurnCurrentLocked(turn) {
+		sp.mu.Unlock()
+		return false, false
+	}
+	if !unstarted {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
 	c, ok := sp.s.ext.store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
@@ -1048,6 +1075,12 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 		sp.notifyConvOldSessionStillRunningLocked(stillLive[0], convID, request.ID)
 		sp.mu.Unlock()
 		return false, true
+	}
+	// The lock is held from here through the requeue, so this is also the check
+	// at commit.
+	if !sp.convTurnCurrentLocked(turn) {
+		sp.mu.Unlock()
+		return false, false
 	}
 	liveReq := request
 	if reloaded, err := sp.deliveryTriggerLocked(request.ID); err == nil && reloaded != nil {
