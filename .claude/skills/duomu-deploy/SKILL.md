@@ -282,10 +282,10 @@ api /api/ha/status | jq '{role, active_warm_id, warm: [(.warm_standbys // [])[] 
 hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; uname -m; systemctl --user cat duomu-hub | grep ExecStart'
 ```
 
-- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；触发在线冷备 `api /api/ha/cold/snapshot POST`（或确认已有已验备份），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
+- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；触发在线冷备 `api /api/ha/cold/snapshot POST` 并确认返回 `ok:true`（或确认已有已验备份），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
 - 切换门禁分两级（升 Router 节点与升主站前均需复核），先存档 `/api/super` 快照再判定：
-  - **硬阻塞（命中就等）**：`router.alive != true`、`queued_router > 0`、`handover == true`、`dreaming == true`。这几种状态下重启会丢队列或打断交接/做梦，必须等清零。
-  - **允许放行**：`queued_router == 0` 且 `alive == true`、无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
+  - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
+  - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
   - 切换前再读一次快照做最终预检：两次快照之间出现任一硬阻塞条件就回到等待，条件仍满足才执行切换。
 
 ## 3. 按顺序升级与程序退回
@@ -358,7 +358,7 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
     printf 'Authorization: Bearer %s\n' \"\$sval\" | curl --noproxy '*' -sS --max-time 330 -H @- -X POST \"\$sb/api/update?tag=$V\""
   ```
 - **兜底换包（旧版 `/api/update` 返 503 或备站连不上 GitHub 时，在备站本机执行）**：按 `CLAUDE.local.md` 核对 `STANDBY_SERVICE_SCOPE`（备站可能是系统级 `/etc/systemd/system/duomu-hub.service`，用 `systemctl` 而非 `systemctl --user`，且可能无 `jq` 需用 `python3`；勿跑 `install.sh hub` 或 `duomu-node` 命令）。确认 `role == "standby"` 后，下载 `$V` 校验 SHA-256 与 `version`，同目录原子替换并单次重启 `duomu-hub.service`。
-- **双端验收（通过才切主站，在部署机执行）**：备站端 `GET "$STANDBY_URL/api/ha/probe"` 为 `ok:true`、`ready:true`、`role:"standby"`、`version:"$V"`（记下切版时刻）；主站端 `api /api/ha/status | jq '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | {reachable, synced, last_sync_at, policy_sync_pending}'` 确认 `reachable:true`、`synced:true`、`policy_sync_pending!=true` 且 `last_sync_at` 晚于切版时刻（最多等 90 秒）。
+- **双端验收（通过才切主站，在部署机执行）**：先取 `STANDBY_URL="${STANDBY_URL:-$(api /api/ha/status | jq -r '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | .url // empty')}"`；仍为空即未配温备，跳过探测不报错：`[ -z "$STANDBY_URL" ] || hub "curl --noproxy '*' -fsS --max-time 15 '${STANDBY_URL%/}/api/ha/probe'"` 确认备站端 `ok:true`、`ready:true`、`role:"standby"`、`version:"$V"`（记下切版时刻）；主站端 `api /api/ha/status | jq '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | {reachable, synced, last_sync_at, policy_sync_pending}'` 确认 `reachable:true`、`synced:true`、`policy_sync_pending!=true` 且 `last_sync_at` 晚于切版时刻（最多等 90 秒）。
 
 ### 3.3 最后升主站（全部节点与备站验收后）
 先确认全节点已到 `$V`、备站通过第 3.2 节双端验收、Router 门禁无硬阻塞（知识库在本次升级节点上时，按 `docs/runbook/fleet-upgrade.md` 确认稳定再切主站）。
@@ -389,7 +389,7 @@ hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tm
 
 ### 3.4 程序退回（逆序：主站 → 备站 → 节点）
 
-升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时按**升级逆序**，**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；若新版已改库结构导致旧程序无法读取，立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
+升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时按**升级逆序**，**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前须用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
 
 1. **先退主站**（仅当主站已升级；在主站本机以服务用户执行，`$OLD_BIN`/`$OLD_SHA`/`$OLD_V`/`$BIN` 取第 2.2 节记录，未预留可从 `$OLD_V` Release 下载校验）：
    ```bash
