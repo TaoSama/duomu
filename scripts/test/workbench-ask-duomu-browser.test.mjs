@@ -131,7 +131,8 @@ test("the notes for a sensitive module that is not shared keep their wording", a
     return sensitive.id;
   });
   await page.evaluate((value) => { location.hash = `#/wb/${value}`; }, id);
-  await page.waitForFunction((value) => location.hash.endsWith(value) && document.querySelector("[data-wb-assist]"), id);
+  // The page first draws the module from the settings it had. Ask only once it shows the new ones.
+  await page.locator("#wb-main").getByText("允许 Duomu 查看：不允许").waitFor();
   await page.locator("[data-wb-assist]").click();
   const notes = page.locator("#wb-assistant-sharing");
   await notes.waitFor({ state: "visible" });
