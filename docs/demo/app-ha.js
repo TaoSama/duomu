@@ -1148,7 +1148,7 @@ duomuApp.register(function* (shared) {
       outagePromoteErr = "";
     }
     renderHaRecoveryShell();
-    syncHaFooterStatus();
+    if (outageActive) syncHaFooterStatus(); else shared.renderSide?.();
   }
 
   function renderHaRecoveryShell() {

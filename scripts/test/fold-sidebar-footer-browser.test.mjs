@@ -681,3 +681,69 @@ test("R1 fixes (P1-1, P1-2, P2-1): 222px 2/3-digit counts never clip, lagging+up
     assertNoClipWith4Icons(m, "222-switching");
   }
 });
+
+test("R2 P1: outage recovery Retry restores footer text, dot, and pill on desktop (1440), phone (390), and foldable (673)", async (t) => {
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie", fold: false },
+    { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/", fold: false },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie", fold: true },
+  ]) {
+    const page = await openDemo(t, {
+      width: vp.width,
+      height: vp.height,
+      mobile: vp.mobile,
+      compactSideW: vp.compactSideW,
+      hash: vp.hash,
+      lang: "zh",
+      total: 8,
+      query: "ha=outage&clean",
+    });
+    await page.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
+    await page.locator('#ha-recovery-shell [data-ha-act="rec-retry"]').click();
+    await page.locator("#ha-recovery-shell").waitFor({ state: "hidden" });
+    if (vp.fold) {
+      const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
+      if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
+        await toggle.tap();
+      }
+      await page.locator("#nav-devices").waitFor({ state: "visible" });
+    }
+    const state = await page.evaluate(() => {
+      const dev = document.querySelector("#nav-devices");
+      const conn = document.querySelector("#conn");
+      const full = document.querySelector("#herdr-status");
+      const narrow = document.querySelector("#foot-pill-narrow");
+      const probe = (v) => {
+        const d = document.createElement("span");
+        d.style.backgroundColor = `var(${v})`;
+        document.body.appendChild(d);
+        const bg = getComputedStyle(d).backgroundColor;
+        d.remove();
+        return bg;
+      };
+      return {
+        isBad: dev.classList.contains("is-bad"),
+        connClass: conn.className,
+        connBg: getComputedStyle(conn).backgroundColor,
+        colorOk: probe("--ok"),
+        fullText: full?.textContent?.trim() || "",
+        pillText: narrow?.textContent?.trim() || "",
+        pillMode: dev.dataset.pillMode || "",
+        pillTone: dev.dataset.pillTone || "",
+        ariaLabel: dev.getAttribute("aria-label"),
+      };
+    });
+    assert.equal(state.isBad, false, `${vp.name}: #nav-devices must clear is-bad after retry`);
+    assert.equal(state.connBg, state.colorOk, `${vp.name}: #conn dot must return to green --ok (class="${state.connClass}")`);
+    assert.ok(!/失联|断开/.test(state.fullText), `${vp.name}: #herdr-status must not stay stuck on outage text (got "${state.fullText}")`);
+    assert.ok(state.fullText.includes("8/8"), `${vp.name}: #herdr-status restores 8/8 online (got "${state.fullText}")`);
+    if (vp.fold) {
+      assert.equal(state.pillMode, "normal", `${vp.name}: pill mode returns to normal`);
+      assert.equal(state.pillTone, "", `${vp.name}: pill tone clears`);
+      assert.equal(state.pillText, "8/8", `${vp.name}: pill text restores 8/8`);
+      assert.ok((state.ariaLabel || "").includes("8/8"), `${vp.name}: foldable aria-label restores 8/8`);
+    } else {
+      assert.equal(state.ariaLabel, null, `${vp.name}: non-foldable keeps main aria-label behavior (null)`);
+    }
+  }
+});
