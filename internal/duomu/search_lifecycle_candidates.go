@@ -5,8 +5,7 @@ import (
 	"log"
 )
 
-func (s *Server) addLifecycleSearchCandidates(ctx context.Context, add func(sessionIndexCandidate, int)) {
-	sup := s.currentSuper()
+func (s *Server) addLifecycleSearchCandidates(ctx context.Context, sup *Super, add func(sessionIndexCandidate, int)) {
 	if sup == nil || sup.db == nil {
 		return
 	}
@@ -52,7 +51,7 @@ func (s *Server) addLifecycleSearchCandidates(ctx context.Context, add func(sess
 			kind = canonical
 		}
 		cwd := s.expand(r.cwd)
-		if kind == "" || s.isRouterSessionDir(cwd) || s.workerBlockedForSessionIndex(r.name, "", r.session) {
+		if kind == "" || s.isRouterSessionDir(cwd) || sup.blockedForSessionIndex(r.name, "", r.session) {
 			continue
 		}
 		path, format := s.findTranscript(kind, "id", r.session, "", cwd)

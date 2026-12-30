@@ -29,7 +29,7 @@ func TestLifecycleSearchReleasesSQLiteBeforeWorkerLookup(t *testing.T) {
 		before := db.Stats().WaitCount
 		go func() {
 			var candidates []sessionIndexCandidate
-			s.addLifecycleSearchCandidates(t.Context(), func(c sessionIndexCandidate, _ int) {
+			s.addLifecycleSearchCandidates(t.Context(), s.sup, func(c sessionIndexCandidate, _ int) {
 				candidates = append(candidates, c)
 			})
 			done <- candidates

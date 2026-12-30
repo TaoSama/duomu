@@ -179,6 +179,14 @@ type smallModelCall struct {
 	responseDetails                      *smallModelResponseDetails
 }
 
+// sendOnce keeps redirects and transport retries from repeating a request.
+func sendOnce(client *http.Client, req *http.Request) *http.Client {
+	once := *client
+	once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req.GetBody = nil
+	return &once
+}
+
 func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall) (string, error) {
 	proto, baseURL, proxyURL, machine := call.proto, call.baseURL, call.proxyURL, call.machine
 	apiKey, model, sysPrompt, userPrompt, maxTokens := call.apiKey, call.model, call.sysPrompt, call.userPrompt, call.maxTokens
@@ -300,27 +308,32 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	}
 
 	var resp *http.Response
-	if call.beforeSend != nil {
-		client, clientErr := sm.httpClientForProxy(proxyURL)
-		if clientErr != nil {
-			return "", smallModelLocalRequestError(clientErr, apiKey, proxyURL)
+	switch {
+	case machine != "":
+		if call.beforeSend != nil {
+			if err := call.beforeSend(); err != nil {
+				return "", err
+			}
 		}
-		// A metered POST must not be replayed by redirects or transport retries.
-		once := *client
-		once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		req.GetBody = nil
-		if err := call.beforeSend(); err != nil {
-			return "", err
-		}
-		resp, err = once.Do(req)
-	} else if machine != "" {
 		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
 			proto:            proto,
 			localImagePaths:  call.localImagePaths,
 			localImageBudget: call.localImageBudget,
 			upstreamTimeout:  call.upstreamTimeout,
+			sendOnce:         call.beforeSend != nil,
 		})
-	} else {
+	case call.beforeSend != nil:
+		client, clientErr := sm.httpClientForProxy(proxyURL)
+		if clientErr != nil {
+			return "", smallModelLocalRequestError(clientErr, apiKey, proxyURL)
+		}
+		// A metered POST must not be replayed by redirects or transport retries.
+		once := sendOnce(client, req)
+		if err := call.beforeSend(); err != nil {
+			return "", err
+		}
+		resp, err = once.Do(req)
+	default:
 		resp, err = sm.doHTTP(req, proxyURL, machine)
 	}
 	if err != nil {

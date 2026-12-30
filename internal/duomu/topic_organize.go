@@ -225,7 +225,7 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 	}()
 	// Let the startup index finish before taking the search lock; otherwise a
 	// stale backfill snapshot could publish the old topic after this commit.
-	if done := sp.searchBackfillDone; done != nil {
+	if done, _ := sp.searchBackfillChans(); done != nil {
 		select {
 		case <-done:
 		case <-ctx.Done():

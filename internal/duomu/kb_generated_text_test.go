@@ -124,8 +124,9 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 			"deletes":                             "kbRestartGenerationTx storeKBCompressedProjects",
 		},
 		"kb_dedupe_verdicts": {
-			"the reason is never shown or sent": "dedupeProjects kbLoadDedupeVerdicts",
-			"deletes":                           "kbForgetSourceDerivedTx",
+			"the reason is never shown or sent":                              "kbLoadDedupeVerdicts",
+			"reads only the split flag people set, compares it and drops it": "dedupePass",
+			"deletes": "kbForgetSourceDerivedTx",
 		},
 	}
 	found, checks := kbGeneratedTextReaders(t)

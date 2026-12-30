@@ -93,6 +93,9 @@ func TestKBPlacementRealTunnelPreservesScopeAndOfflineState(t *testing.T) {
 		_, err := host.herdr.Client("test-node")
 		return err == nil
 	})
+	if !host.herdr.SupportsKBModelRoute("test-node") {
+		t.Fatal("node did not announce model channel reports")
+	}
 	stepKBPlacement(t, placement)
 	if err := placement.requestMove(t.Context(), "test-node"); err != nil {
 		t.Fatal(err)

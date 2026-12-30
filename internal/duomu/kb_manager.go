@@ -37,6 +37,7 @@ type kbEngine struct {
 	rev         uint64
 
 	generationFailures kbGenerationFailures
+	channelRetries     map[string]int // job ID -> failures not counted as attempts
 
 	// lifeMu serializes enable/disable/retry transitions. A generation
 	// counter identifies each transition so a slow bring-up cannot publish

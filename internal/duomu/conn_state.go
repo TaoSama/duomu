@@ -118,8 +118,8 @@ func (s *Server) onConnStateExpired(machineID string) {
 		return
 	}
 	now := s.restartNow()
-	if s.sup != nil && machineID != "" {
-		s.sup.maybeSurfaceOfflineAlerts(now)
+	if sup := s.currentSuper(); sup != nil && machineID != "" {
+		sup.maybeSurfaceOfflineAlerts(now)
 	}
 	if s.herdr != nil {
 		s.herdr.listsChanged()
@@ -159,14 +159,17 @@ func (s *Server) machineConnStatus(machineID string, online bool, now time.Time)
 		return MachineConnStatus{State: connStateOffline}
 	}
 
-	if s == nil || s.sup == nil {
+	var sup *Super
+	if s != nil {
+		sup = s.currentSuper()
+	}
+	if sup == nil {
 		if online {
 			return MachineConnStatus{State: connStateOnline}
 		}
 		return MachineConnStatus{State: connStateOffline}
 	}
 
-	sup := s.currentSuper()
 	sup.nodes.mu.Lock()
 	st := sup.nodes.machines[machineID]
 	if st == nil {
@@ -283,7 +286,11 @@ func (s *Server) reportNodePlannedRestart(machineID, reason string, now time.Tim
 	if !isPlannedRestartReason(reason) {
 		return 0, false, errInvalidRestartReason
 	}
-	if s == nil || s.sup == nil || machineID == "" {
+	if s == nil || machineID == "" {
+		return nodeUpgradeGrace, false, nil
+	}
+	sup := s.currentSuper()
+	if sup == nil {
 		return nodeUpgradeGrace, false, nil
 	}
 
@@ -291,7 +298,6 @@ func (s *Server) reportNodePlannedRestart(machineID, reason string, now time.Tim
 	var remaining time.Duration
 	deduplicated := false
 
-	sup := s.currentSuper()
 	sup.nodes.mu.Lock()
 	if sup.nodes.shuttingDown {
 		sup.nodes.mu.Unlock()
