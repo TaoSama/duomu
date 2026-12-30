@@ -41,7 +41,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
-  function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
+  function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
@@ -55,6 +55,21 @@
     let pendingRestore = null, programmaticScrollActual = null;
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
+
+    let deferredCapturePaint = false;
+    const inlineCapture = capture && typeof window !== "undefined" && window.duomuWorkbenchTodayCapture?.mount
+      ? window.duomuWorkbenchTodayCapture.mount({
+          ...capture,
+          esc,
+          ico,
+          onUpdate: () => paint(),
+          onCompositionEnd: () => {
+            if (!deferredCapturePaint) return;
+            deferredCapturePaint = false;
+            paint();
+          },
+        })
+      : null;
 
     function prepare(state = snapshot() || {}, timeline = true) {
       state = { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
@@ -322,7 +337,7 @@
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
             </header>
             <p class="wb-agenda-sub">${sub}</p>
-            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>` : ""}
+            ${day === 0 ? `${mobileGlanceHTML(glance)}${inlineCapture ? '<div class="wb-cap-slot" data-wb-cap-slot></div>' : `<a class="wb-agenda-capture" href="#/collie" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>`}` : ""}
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading", tz)}
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
@@ -479,6 +494,7 @@
       const sig = displaySignature(prep, rows, taskSummary, tz);
       const minuteKey = Math.floor(now.getTime() / 60_000);
       if (sig === lastDisplaySig && !resetDay && !focusDetail && !focusTasks) {
+        inlineCapture?.sync?.(state, tz);
         if (day !== 0 || minuteKey === lastMinuteKey) return;
         const nowLine = target.querySelector(".wb-agenda-now-line");
         if (nowLine) {
@@ -486,6 +502,11 @@
           lastMinuteKey = minuteKey;
           return;
         }
+      }
+      if (hasRealDOM() && inlineCapture?.isComposing?.() && !resetDay && !focusDetail && !focusTasks) {
+        deferredCapturePaint = true;
+        inlineCapture.sync?.(state, tz);
+        return;
       }
       lastDisplaySig = sig;
       lastMinuteKey = minuteKey;
@@ -501,10 +522,13 @@
           const oldMobileLeft = scrollEl.querySelector(".wb-agenda-mobile-glance")?.scrollLeft || 0;
           const anchor = !resetDay && !pendingRestore ? captureScrollAnchor(scrollEl) : null;
           const focused = preserveFocus(scrollEl);
+          inlineCapture?.beforeRepaint?.();
           scrollEl.innerHTML = lastScrollHTML = sections.scrollInner;
+          inlineCapture?.attach?.(scrollEl.querySelector("[data-wb-cap-slot]"), state, tz);
           for (const panel of scrollEl.querySelectorAll("[data-wb-agenda-panel]")) {
             panel.open = openPanels.has(panel.dataset.wbAgendaPanel);
           }
+          updateMore();
           if (resetDay) {
             pendingRestore = null;
             scrollEl.scrollTop = 0;
@@ -519,6 +543,9 @@
           if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
         } else if (pendingRestore) {
           applyPendingRestore();
+          inlineCapture?.sync?.(state, tz);
+        } else {
+          inlineCapture?.sync?.(state, tz);
         }
 
         // 2) Update .wb-agenda-glance independently
@@ -852,6 +879,7 @@
       window.removeEventListener("resize", updateMore);
       clearInterval(clock);
       clock = null;
+      inlineCapture?.detach?.();
       target = cfg = null;
       agendaRoot = scrollEl = glanceEl = statusEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
@@ -871,6 +899,9 @@
 
     return {
       show, hide, park, resume, prepare, captureState,
+      resetCapture() {
+        inlineCapture?.reset?.();
+      },
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);

@@ -127,6 +127,7 @@
 "task-panel-header-layout.test.mjs": 13,
 "thread-rail-browser.test.mjs": 22,
 "thread-rail-overlap-browser.test.mjs": 26,
+"today-inline-capture-browser.test.mjs": 15,
 "today-summary-shift-browser.test.mjs": 50,
 "top-status-alert-banner-browser.test.mjs": 21,
 "top-status-alert-sse-browser.test.mjs": 13,

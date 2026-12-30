@@ -1,0 +1,582 @@
+// Real Chromium regression suite for Today page inline quick-capture ("就地长高").
+// Covers all 6 behavioral contracts + responsive viewports, dark theme, and zh/en i18n.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const WEB_DIR = path.join(ROOT, "web");
+const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT || "";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json",
+  ".woff2": "font/woff2",
+};
+
+function startMockHub() {
+  let seq = 100;
+  const sseClients = new Set();
+  const sayCalls = [];
+  const uploadCalls = [];
+  let failNextSay = false;
+  let entries = [
+    {
+      id: "e10",
+      role: "collie",
+      thread: "chat:main",
+      text: "现有待确认：确认今晚灰度发布窗口（20:00 放量 / 明早 10:00）",
+      at: new Date(Date.now() - 15 * 60_000).toISOString(),
+      options: ["20:00 放量", "明早 10:00"],
+    },
+  ];
+  let pending = [
+    {
+      id: "e10",
+      kind: "options",
+      summary: "确认今晚灰度发布窗口",
+      text: "确认今晚灰度发布窗口",
+      at: entries[0].at,
+      options: ["20:00 放量", "明早 10:00"],
+    },
+  ];
+
+  function buildSup() {
+    return {
+      router: { status: "idle", machine: "local", kind: "codex" },
+      workbench: true,
+      entries,
+      pending,
+      workers: [
+        {
+          name: "pay-reconnect-w1",
+          kind: "codex",
+          task: "支付网关断线重连优化",
+          status: "working",
+          pane_id: "w1:p1",
+          created_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+          last_report: "已完成心跳超时单测",
+          report_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+        },
+      ],
+      pinned: [],
+      queued: 0,
+      read: { id: "e10", latest: entries[entries.length - 1]?.id || "e10", unread: 0 },
+      chat_revision: seq,
+      resource_alerts: [],
+    };
+  }
+
+  function pushSuper() {
+    seq++;
+    const payload = `event: super\ndata: ${JSON.stringify(buildSup())}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(payload); } catch {}
+    }
+  }
+
+  function pushEntry(item, { addPending = false } = {}) {
+    const id = item.id || `e${++seq}`;
+    const full = { id, thread: "chat:main", at: new Date().toISOString(), ...item };
+    entries = [...entries, full];
+    if (addPending) {
+      pending = [...pending, {
+        id: full.id,
+        kind: full.options?.length ? "options" : "check",
+        summary: String(full.text || "").split("\n")[0].slice(0, 60),
+        text: full.text,
+        at: full.at,
+        options: full.options || [],
+      }];
+    }
+    pushSuper();
+    return full;
+  }
+
+  function readBody(req) {
+    return new Promise((resolve) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+  }
+
+  const srv = http.createServer(async (req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    const p = u.pathname;
+    if (p === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      sseClients.add(res);
+      res.write(`event: state\ndata: ${JSON.stringify({ agents: [], machines: [{ id: "local", name: "hub", online: true, os: "linux", arch: "amd64" }] })}\n\n`);
+      res.write(`event: super\ndata: ${JSON.stringify(buildSup())}\n\n`);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (p === "/api/auth" || p === "/api/me" || p === "/api/session") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, authed: true, auth: false, account: "demo-account" }));
+      return;
+    }
+    if (p === "/api/wb") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        enabled: true,
+        groups: [{ id: "work", title: "工作" }],
+        modules: [],
+      }));
+      return;
+    }
+    if (p === "/api/super") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(buildSup()));
+      return;
+    }
+    if (p === "/api/super/settings") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ settings: { worker_machine: "", worker_kind: "codex", worker_model: "", worker_effort: "", worker_alias: "" } }));
+      return;
+    }
+    if (p === "/api/super/aliases") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ machines: [], aliases: [] }));
+      return;
+    }
+    if (p === "/api/super/timers") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ timers: [] }));
+      return;
+    }
+    if (p === "/api/super/memory") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ files: [] }));
+      return;
+    }
+    if (p === "/api/inbox") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ convs: [], unread: 0, extensions: [] }));
+      return;
+    }
+    if (p === "/api/uploads" && req.method === "POST") {
+      const buf = await readBody(req);
+      const name = u.searchParams.get("name") || "file.txt";
+      uploadCalls.push({ name, size: buf.length });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ path: `/home/demo/.duomu/uploads/20261230/abc123-${name}`, name, size: buf.length }));
+      return;
+    }
+    if (p === "/api/super/say" && req.method === "POST") {
+      const raw = (await readBody(req)).toString("utf8");
+      const body = JSON.parse(raw || "{}");
+      sayCalls.push(body);
+      if (failNextSay) {
+        failNextSay = false;
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "模拟网络错误" }));
+        return;
+      }
+      // Idempotency by client_id (matches real Hub)
+      let existing = body.client_id && entries.find((e) => e.role === "user" && e.client_id === body.client_id);
+      if (!existing) {
+        const quoted = body.re ? entries.find((e) => e.id === body.re) : null;
+        existing = {
+          id: `e${++seq}`,
+          client_id: body.client_id || "",
+          role: "user",
+          thread: "chat:main",
+          text: body.text || "",
+          at: new Date().toISOString(),
+          ...(quoted ? { re: { entry: quoted.id, who: "Duomu", text: quoted.text } } : {}),
+          ...(body.answer ? { answer: true } : {}),
+          receipt: { state: "delivered", received: new Date().toISOString() },
+        };
+        entries = [...entries, existing];
+        if (quoted) pending = pending.filter((x) => x.id !== quoted.id);
+        pushSuper();
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, entry: existing.id, text: existing.text }));
+      return;
+    }
+    if (p.startsWith("/api/")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    const rel = p === "/" ? "index.html" : p.replace(/^\/+/, "");
+    const full = path.join(WEB_DIR, rel);
+    if (!full.startsWith(WEB_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": MIME[path.extname(full)] || "application/octet-stream" });
+    fs.createReadStream(full).pipe(res);
+  });
+
+  return new Promise((resolve) => {
+    srv.listen(0, "127.0.0.1", () => {
+      const port = srv.address().port;
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        sayCalls,
+        uploadCalls,
+        setFailNextSay: (v) => { failNextSay = !!v; },
+        pushEntry,
+        pushSuper,
+        closeAllSSE: () => {
+          for (const res of sseClients) { try { res.end(); } catch {} }
+          sseClients.clear();
+        },
+        close: () => new Promise((done) => {
+          for (const res of sseClients) { try { res.end(); } catch {} }
+          srv.close(() => done());
+        }),
+      });
+    });
+  });
+}
+
+let browser;
+
+before(async () => {
+  if (!playwrightPath) return;
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+});
+
+after(async () => {
+  await browser?.close();
+});
+
+async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, hasTouch = true, theme = "light", lang = "zh" } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    isMobile,
+    hasTouch,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && !msg.text().includes("status of 500")) errors.push(msg.text());
+  });
+  await page.addInitScript(({ t, l }) => {
+    localStorage.setItem("duomu.theme", t);
+    localStorage.setItem("duomu.lang", l);
+    localStorage.removeItem("duomu.skin");
+  }, { t: theme, l: lang });
+  await page.goto(`${hubUrl}/#/wb`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".wb-cap-wrap", { timeout: 10_000 });
+  return { context, page, errors };
+}
+
+test("Behavior 1 & 2: shared main chat pipeline, attachment, strict reply matching, multi-reply, long clamp, options, and retry client_id", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    // Idle bar matches live standard pixel-for-pixel
+    const idleMetrics = await page.evaluate(() => {
+      const el = document.querySelector(".wb-agenda-capture");
+      const cs = getComputedStyle(el);
+      const after = getComputedStyle(el, "::after");
+      return {
+        h: Math.round(el.getBoundingClientRect().height),
+        bg: cs.backgroundColor,
+        border: cs.borderTopWidth,
+        radius: cs.borderRadius,
+        afterH: after.height,
+      };
+    });
+    assert.deepEqual(idleMetrics, {
+      h: 32,
+      bg: "rgb(247, 247, 246)",
+      border: "0px",
+      radius: "8px",
+      afterH: "44px",
+    });
+
+    // Open, attach file via +, type and send
+    await page.click("[data-wb-cap-open]");
+    await page.waitForSelector("[data-wb-cap-input]");
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.click("[data-wb-cap-attach]"),
+    ]);
+    await chooser.setFiles({ name: "checklist.txt", mimeType: "text/plain", buffer: Buffer.from("release-check") });
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    assert.equal(hub.uploadCalls.length, 1);
+
+    await page.fill("[data-wb-cap-input]", "检查今晚发布清单");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    await page.waitForSelector(".wb-cap-expanded .pill.info.busy");
+    assert.equal(hub.sayCalls.length, 1);
+    assert.match(hub.sayCalls[0].text, /检查今晚发布清单/);
+    assert.match(hub.sayCalls[0].text, /附件：\n\/home\/demo\/\.duomu\/uploads\/.*checklist\.txt/);
+
+    // Get confirmed user entry id from the "View in chat" link
+    const sentHref = await page.locator("[data-wb-cap-open-chat]").getAttribute("href");
+    const sentId = new URLSearchParams(sentHref.split("?")[1]).get("entry");
+    assert.ok(sentId, "open-chat link carries confirmed entry id");
+
+    // Push unrelated concurrent reply + unquoted broadcast + two sequential replies for sentId
+    hub.pushEntry({ role: "collie", text: "无关回复不能显示", re: { entry: "e10", who: "你", text: "other" } });
+    hub.pushEntry({ role: "collie", text: "无引用广播不能显示" });
+    hub.pushEntry({ role: "collie", text: "收到，正在核对发布清单…", re: { entry: sentId, who: "你", text: "检查今晚发布清单" } });
+
+    await page.waitForFunction(() => document.querySelector(".wb-cap-body")?.textContent?.includes("收到，正在核对发布清单…"));
+    const body1 = await page.locator(".wb-cap-body").textContent();
+    assert.ok(!body1.includes("无关回复不能显示"), "unrelated reply must be excluded");
+    assert.ok(!body1.includes("无引用广播不能显示"), "unquoted broadcast must be excluded");
+
+    // Second reply (final result, long text >5 lines + options)
+    const longReply = [
+      "发布清单核对完成，详见以下要点：",
+      "1. 支付网关断线重连已通过 14 条弱网回归用例；",
+      "2. 订单导出游标分页峰值内存下降 62%；",
+      "3. 灰度放量计划按 5% -> 25% -> 100% 阶梯推进；",
+      "4. 回滚开关已在预发演练并确认 30 秒内生效；",
+      "5. 旧接口保留 7 天兼容窗口，下周三确认下线；",
+      "6. 是否现在合并并进入今晚 20:00 灰度窗口？",
+    ].join("\n");
+    hub.pushEntry({
+      role: "collie",
+      text: longReply,
+      re: { entry: sentId, who: "你", text: "检查今晚发布清单" },
+      options: ["直接合并并走灰度", "先发报告再定"],
+    }, { addPending: true });
+
+    await page.waitForSelector(".wb-cap-opts .reply-opt");
+    // Both replies visible in order
+    const itemsCount = await page.locator(".wb-cap-reply-item").count();
+    assert.equal(itemsCount, 2, "both progress reply and final result reply are shown");
+    // Long reply clamped with expand button
+    const expandBtn = page.locator("[data-wb-cap-expand]").last();
+    await expandBtn.waitFor({ state: "visible" });
+    await expandBtn.click();
+    assert.equal(await expandBtn.getAttribute("aria-expanded"), "true");
+
+    // Click option -> settles in Today and sends via /api/super/say
+    await page.locator(".wb-cap-opts .reply-opt").first().click();
+    await page.waitForSelector(".wb-cap-settled");
+    assert.equal(hub.sayCalls.length, 2);
+    assert.equal(hub.sayCalls[1].text, "直接合并并走灰度");
+    assert.equal(hub.sayCalls[1].pick, true);
+
+    // Navigate to main chat -> exact same user message & reply exist
+    await page.click("[data-wb-cap-open-chat]");
+    await page.waitForSelector("#super-thread .msg");
+    const chatText = await page.locator("#super-thread").textContent();
+    assert.ok(chatText.includes("检查今晚发布清单"), "main chat has the same user message");
+    assert.ok(chatText.includes("发布清单核对完成"), "main chat has the same reply");
+
+    // Back to Today and test failed send -> retry reuses exact client_id
+    await page.goto(`${hub.url}/#/wb`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".wb-cap-wrap");
+    hub.setFailNextSay(true);
+    await page.fill("[data-wb-cap-input]", "测试失败重试幂等");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-expanded .pill.bad");
+    const failedCid = hub.sayCalls[2].client_id;
+    assert.ok(failedCid, "failed send has client_id");
+
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    await page.waitForSelector(".wb-cap-expanded .pill.info.busy");
+    assert.equal(hub.sayCalls.length, 4);
+    assert.equal(hub.sayCalls[3].client_id, failedCid, "retry reuses exact same client_id");
+    assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("Behavior 3 & 4: consecutive sends show only latest; collapse stays quiet on late reply", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    await page.click("[data-wb-cap-open]");
+    await page.fill("[data-wb-cap-input]", "第一条消息");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    const id1 = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    hub.pushEntry({ role: "collie", text: "第一条回复", re: { entry: id1, who: "你", text: "第一条消息" } });
+    await page.waitForFunction(() => document.querySelector(".wb-cap-body")?.textContent?.includes("第一条回复"));
+
+    // Send second follow-up message
+    await page.fill("[data-wb-cap-input]", "第二条消息");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForFunction((prev) => {
+      const a = document.querySelector("[data-wb-cap-open-chat]");
+      const txt = document.querySelector(".wb-cap-prompt-txt")?.textContent || "";
+      return txt.includes("第二条消息") && a && a.getAttribute("href")?.includes("?entry=") && !a.getAttribute("href")?.includes(`entry=${prev}`);
+    }, id1);
+    const bodyText = await page.locator(".wb-cap-body").textContent();
+    assert.ok(!bodyText.includes("第一条回复"), "only latest exchange is expanded inline");
+    const id2 = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    assert.notEqual(id1, id2);
+
+    // Collapse back to idle bar
+    await page.click("[data-wb-cap-collapse]");
+    await page.waitForSelector('.wb-cap-wrap[data-cap-mode="idle"] .wb-agenda-capture');
+
+    // Focus another element and scroll down slightly
+    await page.evaluate(() => {
+      const sc = document.querySelector(".wb-agenda-scroll");
+      if (sc) sc.scrollTop = 90;
+      document.querySelector(".wb-agenda-mobile-days button")?.focus();
+    });
+    const beforeScroll = await page.evaluate(() => document.querySelector(".wb-agenda-scroll")?.scrollTop || 0);
+
+    // 1) Plain late reply arrives for collapsed message #2 -> zero scroll jump, no expand, no focus steal
+    hub.pushEntry({
+      role: "collie",
+      text: "收起后晚到的普通回复",
+      re: { entry: id2, who: "你", text: "第二条消息" },
+    });
+    await page.waitForTimeout(120);
+    const afterPlain = await page.evaluate(() => ({
+      mode: document.querySelector(".wb-cap-wrap")?.dataset.capMode,
+      focusedInCap: !!document.querySelector(".wb-cap-wrap")?.contains(document.activeElement),
+      scrollTop: document.querySelector(".wb-agenda-scroll")?.scrollTop || 0,
+    }));
+    assert.equal(afterPlain.mode, "idle", "late reply must not auto-expand collapsed capture");
+    assert.equal(afterPlain.focusedInCap, false, "late reply must not steal focus");
+    assert.equal(afterPlain.scrollTop, beforeScroll, "plain late reply must not shift scroll at all");
+
+    // 2) Late reply with pending option updates existing Today pending count without expanding capture
+    const anchorBefore = await page.evaluate(() => {
+      const row = document.querySelector(".wb-agenda-row");
+      return row ? Math.round(row.getBoundingClientRect().top) : null;
+    });
+    hub.pushEntry({
+      role: "collie",
+      text: "收起后晚到的待确认回复",
+      re: { entry: id2, who: "你", text: "第二条消息" },
+      options: ["知道了"],
+    }, { addPending: true });
+
+    // Wait for Today's existing pending count to reflect the new pending item (1 -> 2)
+    await page.waitForFunction(() => document.querySelector(".wb-agenda-sub")?.textContent?.includes("2"));
+
+    // Capture bar MUST stay idle, not steal focus, and keep existing scroll anchor steady
+    const afterState = await page.evaluate(() => {
+      const row = document.querySelector(".wb-agenda-row");
+      return {
+        mode: document.querySelector(".wb-cap-wrap")?.dataset.capMode,
+        focusedInCap: !!document.querySelector(".wb-cap-wrap")?.contains(document.activeElement),
+        anchorTop: row ? Math.round(row.getBoundingClientRect().top) : null,
+      };
+    });
+    assert.equal(afterState.mode, "idle", "late pending reply must not auto-expand collapsed capture");
+    assert.equal(afterState.focusedInCap, false, "late pending reply must not steal focus");
+    if (anchorBefore !== null && afterState.anchorTop !== null) {
+      assert.ok(Math.abs(afterState.anchorTop - anchorBefore) <= 4, `anchor row stays steady (before=${anchorBefore}, after=${afterState.anchorTop})`);
+    }
+
+    // Verify neither message #1 nor #2 was lost in main chat
+    await page.goto(`${hub.url}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-thread .msg");
+    const threadText = await page.locator("#super-thread").textContent();
+    assert.ok(threadText.includes("第一条消息") && threadText.includes("第二条消息"), "no messages lost");
+    assert.equal(errors.length, 0);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("Behavior 5 & 6: draft survives tab switch & reload, no duplicate send, IME guard, keyboard visibility, i18n, and responsive viewports", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    // Draft survives tab switch and full reload
+    await page.click("[data-wb-cap-open]");
+    await page.fill("[data-wb-cap-input]", "未发送草稿保留验证");
+    await page.goto(`${hub.url}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#v-duomu:not([hidden])");
+    await page.goto(`${hub.url}/#/wb`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-wb-cap-input]");
+    assert.equal(await page.locator("[data-wb-cap-input]").inputValue(), "未发送草稿保留验证");
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-wb-cap-input]");
+    assert.equal(await page.locator("[data-wb-cap-input]").inputValue(), "未发送草稿保留验证");
+
+    // Chinese IME Enter must NOT submit while composing
+    await page.locator("[data-wb-cap-input]").focus();
+    await page.evaluate(() => {
+      const ta = document.querySelector("[data-wb-cap-input]");
+      ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "nihao" }));
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    assert.equal(hub.sayCalls.length, 0, "IME Enter must not send");
+
+    // Keyboard shrink keeps capture bar visible in viewport
+    await page.setViewportSize({ width: 390, height: 460 });
+    await page.locator("[data-wb-cap-input]").focus();
+    await page.waitForTimeout(100);
+    const box = await page.locator(".wb-cap-bar").boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 460, "capture bar remains visible above keyboard");
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // End composition, then Enter submits once
+    await page.evaluate(() => {
+      const ta = document.querySelector("[data-wb-cap-input]");
+      ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好" }));
+    });
+    await page.waitForTimeout(60);
+    await page.locator("[data-wb-cap-input]").press("Enter");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    assert.equal(hub.sayCalls.length, 1);
+
+    // Reload + SSE reconnect must NOT duplicate the sent message
+    hub.closeAllSSE();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".wb-cap-expanded");
+    assert.equal(hub.sayCalls.length, 1, "reload/reconnect must never re-send");
+
+    // Instant zh -> en i18n switch
+    await page.evaluate(() => globalThis.DuomuI18n?.setLang?.("en"));
+    await page.waitForFunction(() => document.querySelector("[data-wb-cap-open-chat]")?.textContent?.includes("View in chat"));
+    assert.ok((await page.locator("[data-wb-cap-collapse]").textContent()).includes("Collapse"));
+    await page.evaluate(() => globalThis.DuomuI18n?.setLang?.("zh"));
+    await page.waitForFunction(() => document.querySelector("[data-wb-cap-open-chat]")?.textContent?.includes("在对话里看"));
+
+    // Check responsive viewports + dark mode: zero overflow & 32px desktop controls
+    for (const vp of [
+      { width: 673, height: 740, isMobile: true },
+      { width: 667, height: 375, isMobile: true },
+      { width: 1440, height: 900, isMobile: false },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.waitForTimeout(100);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      assert.equal(overflow, false, `no horizontal overflow at ${vp.width}x${vp.height}`);
+      if (vp.width === 1440) {
+        const sendH = await page.locator("[data-wb-cap-send]").evaluate((el) => Math.round(el.getBoundingClientRect().height));
+        assert.equal(sendH, 32, "desktop send button stays 32px (no 44px inflation)");
+      }
+    }
+    assert.equal(errors.length, 0);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});

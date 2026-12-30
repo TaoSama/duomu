@@ -133,11 +133,60 @@ duomuApp.register(function* (shared) {
     };
   }
 
+  async function uploadTodayCaptureFile(file, { name, signal, onProgress } = {}) {
+    const t = typeof shared.targetNow === "function" ? (0, shared.targetNow)() : {};
+    const machine = t?.machine && t.machine !== "local" ? t.machine : "";
+    const hub = typeof shared.hubOf === "function" ? (0, shared.hubOf)(machine) : null;
+    const up = typeof shared.routeReq === "function" ? (0, shared.routeReq)("/api/uploads", undefined, hub) : { url: "/api/uploads", hub: null };
+    const node = hub && typeof shared.untag === "function" ? (0, shared.untag)(machine, hub) : machine;
+    const uploadName = name || file?.name || "file";
+    const headers = up.hub ? { Authorization: "Bearer " + up.hub.token } : {};
+    const credentials = up.hub ? "omit" : "same-origin";
+    if (globalThis.duomuXfer?.uploadFile) {
+      return globalThis.duomuXfer.uploadFile(file, {
+        baseURL: up.hub ? up.hub.url : "",
+        name: uploadName,
+        machine: node || "",
+        headers,
+        credentials,
+        signal,
+        onProgress,
+      });
+    }
+    const query = new URLSearchParams({ name: uploadName });
+    if (node) query.set("machine", node);
+    const res = await fetch(up.url + "?" + query, { method: "POST", body: file, signal, credentials, headers });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || res.statusText);
+    return d;
+  }
+
   // A shortcut module opens one of Duomu's pages on a given tab.
   const workbench = window.duomuWorkbench.mount({
     // The assistant needs room for a third column in addition to navigation and content.
     narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
     api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    todayCapture: {
+      toast: shared.toast,
+      sendSuper: (...args) => (0, shared.sendSuper)(...args),
+      submitSuperSay: (...args) => (0, shared.submitSuperSay)(...args),
+      pendingSays: () => shared.pendingSays || [],
+      chatEntries: () => (typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : shared.sup?.entries || []),
+      uploadFile: uploadTodayCaptureFile,
+      optBusy: {
+        has: (id) => !!shared.optBusy?.has?.(id),
+        add: (id) => shared.optBusy?.add?.(id),
+        delete: (id) => shared.optBusy?.delete?.(id),
+      },
+      optSettledLocal: {
+        get: (id) => shared.optSettledLocal?.get?.(id),
+        set: (id, val) => shared.optSettledLocal?.set?.(id, val),
+      },
+      markJustSettled: (id) => shared.markJustSettled?.(id),
+      cancelAutoPickOnDraft: (id) => (typeof shared.cancelAutoPickOnDraft === "function" ? (0, shared.cancelAutoPickOnDraft)(id) : true),
+      dismissPending: (id) => shared.dismissPending?.(id),
+      renderMarkdown: (text) => (typeof shared.md === "function" ? (0, shared.md)(text) : null),
+    },
     onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },
