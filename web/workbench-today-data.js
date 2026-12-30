@@ -9,7 +9,21 @@
     return !v ? fb : isDuomuActor(v) ? "Duomu" : v;
   };
 
-  function decisionItem(pending, entry) {
+  // Handing an item to Duomu is a chat message naming its id, so every device
+  // sees it from the shared history. The item itself stays open.
+  const handoffPrefix = "请接手工作台事项「";
+  const handoffText = (title, id, request) => `${handoffPrefix}${title}」（待确认 ${id}）。\n\n${request}`;
+  function handoffs(entries) {
+    const at = new Map();
+    for (const entry of entries) {
+      if (entry.role !== "user" || !entry.text?.startsWith(handoffPrefix)) continue;
+      const id = /」（待确认 ([a-z0-9-]+)）。/.exec(entry.text)?.[1];
+      if (id) at.set(id, entry.at);
+    }
+    return at;
+  }
+
+  function decisionItem(pending, entry, handedAt) {
     const id = pending.id;
     const terminal = !!entry?.ask;
     const task = displayActor(pending.task || entry?.ref);
@@ -20,6 +34,7 @@
     const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
       id, key: "decision:" + id, title, canonicalTitle, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
+      check: !!pending.check, requireChoice: !!pending.require_choice, handedAt,
       source: terminal ? tx("wb.srcSessionConfirm", "Duomu · 会话确认") : task ? tx("wb.srcTaskConfirm", "Duomu · 任务确认") : tx("wb.srcPending", "Duomu · 待确认"),
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
       tag: tx("wb.glancePending", "待你确认"),
@@ -92,7 +107,8 @@
 
     const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
     const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
-    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
+    const handed = handoffs(entries.values());
+    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id), handed.get(item.id))]));
     const terminalPanes = new Set();
     const handled = new Set();
     const rows = [];
@@ -106,7 +122,7 @@
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
-          pending.set(entry.id, decisionItem(entry, entry));
+          pending.set(entry.id, decisionItem(entry, entry, handed.get(entry.id)));
         }
       } else if (!timeline) {
         continue;
@@ -137,10 +153,7 @@
     let maxExpiredSnoozeAt = -Infinity;
     for (const item of pending.values()) {
       const review = snapshot.triageReview?.[item.id];
-      if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
-        item.review = review;
-        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: tx("wb.srcTriaged", "{source} · 已整理", { source: item.source }), href: itemPath(item.id) });
-      } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
+      if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > nowMs;
         if (later) {
           item.review = review;
@@ -241,5 +254,5 @@
     return result;
   }
 
-  window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
+  window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath, handoffText };
 })();

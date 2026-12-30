@@ -14,6 +14,7 @@ duomuApp.register(function* (shared) {
     get syncApprovalContexts() { return syncApprovalContexts; },
     get approvalDialogDisplay() { return approvalDialogDisplay; },
     get superAskHTML() { return superAskHTML; },
+    get dialogCard() { return dialogCard; },
   };
 
   // The dialogs agents are stuck on, read from their screens (pane → {at, a}).
@@ -45,12 +46,26 @@ duomuApp.register(function* (shared) {
     // mid-redraw) keeps the card; it goes once a second read agrees.
     if (!a && !force && prev?.a && !prev.missed) { a = prev.a; sig = prev.sig; missed = true; }
     superAsks.set(pane, { at: Date.now(), a, sig, missed });
-    if ((shared.view === "collie" || shared.tabShell?.isParked("chat")) && (force || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) {
+    if (!(force || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) return;
+    if (shared.view === "wb") shared.workbench?.refreshAgenda();
+    if (shared.view === "collie" || shared.tabShell?.isParked("chat")) {
       if (force && shared.view === "collie") (0, shared.renderSuper)({ force: true });
       else (0, shared.renderBackgroundChat)();
     }
   }
+  // The same card elsewhere: a dialog is only answered next to what it asks.
+  let dialogPane = "";
+  function dialogCard(pane) {
+    const agent = shared.state.agents.find((a) => a.pane_id === pane);
+    dialogPane = agent ? pane : "";
+    if (!agent) return { missing: true };
+    const read = superAsks.get(pane);
+    if (!read) loadSuperAsk(pane);
+    if (read?.a) return { html: superAskHTML(read.a, agent, read.sig) };
+    return read?.a === null ? { missing: true } : { loading: true };
+  }
   setInterval(() => {
+    if (shared.view === "wb" && dialogPane && shared.current?.startsWith("_/item/")) loadSuperAsk(dialogPane);
     if (shared.view !== "collie") return;
     for (const agent of shared.state.agents) {
       if (agent.status === "blocked" && !agent.quiet_ask && !agent.ask_muted && !shared.mutedAsksLocal?.has(agent.pane_id)) {
@@ -233,7 +248,10 @@ duomuApp.register(function* (shared) {
     </div>`;
   }
 
-  (0, shared.$)("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+  for (const root of ["#super-thread", "#v-wb"]) {
+    (0, shared.$)(root).addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+    (0, shared.$)(root).addEventListener("click", answerAsk);
+  }
   (0, shared.$)("#super-thread").addEventListener("click", async (e) => {
     if (e.target.closest("[data-load-older]")) return (0, shared.loadOlder)();
     if (e.target.closest("[data-load-newer]")) return (0, shared.loadNewer)(true);
@@ -241,7 +259,10 @@ duomuApp.register(function* (shared) {
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     const unmuteBtn = e.target.closest("[data-unmute-ask]");
     if (unmuteBtn) { e.preventDefault(); if (typeof shared.unmuteAsk === "function") (0, shared.unmuteAsk)(unmuteBtn.dataset.unmuteAsk); return; }
-    // Answering a stuck agent from here.
+  });
+
+  // Answering a stuck agent from its card.
+  async function answerAsk(e) {
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;
     const pane = card.dataset.pane, choice = b.dataset.label, key = b.dataset.k;
@@ -281,6 +302,6 @@ duomuApp.register(function* (shared) {
         card.querySelectorAll?.("button").forEach((x) => { x.disabled = false; });
       }
     }
-  });
+  }
 
 });
