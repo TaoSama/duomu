@@ -82,7 +82,7 @@ test("changelog entry highlights its internal route", () => {
 test("More uses the shared overlay lifecycle and exposes its expanded state", () => {
   assert.match(menus, /\(0, shared\.\$\)\(`\[data-menu="\$\{menu\.id\}"\]`\)/);
   assert.match(menus, /opener\?\.setAttribute\("aria-expanded", String\(open\)\)/);
-  assert.match(menus, /e\.key === "Escape"[\s\S]*?setMenu\(footMenu, false\)[\s\S]*?focus\(\{ preventScroll: true \}\)/);
+  assert.match(menus, /e\.key === "Escape"[\s\S]*?setMenu\(menu, false\)[\s\S]*?focus\(\{ preventScroll: true \}\)/);
   assert.match(menus, /e\.key === "ArrowDown"[\s\S]*?e\.key === "ArrowUp"[\s\S]*?items\[next\]\.focus\(\{ preventScroll: true \}\)/);
   assert.match(footer, /id="foot-menu"[^>]*role="menu"[^>]*data-i18n-aria="common.more"[^>]*aria-label="更多"/);
   assert.match(menus, /#menu-hard-reload[\s\S]*?shared\.hardReload/);

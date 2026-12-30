@@ -11,6 +11,7 @@
 "composer-draft-flush-browser.test.mjs": 189,
 "composer-shortcuts-browser.test.mjs": 25,
 "conn-device-latency-browser.test.mjs": 33,
+"conn-popover-actions-menu-browser.test.mjs": 22,
 "conn-popover-update-all-browser.test.mjs": 48,
 "conn-row-hit-browser.test.mjs": 5,
 "conv-retry-browser.test.mjs": 11,

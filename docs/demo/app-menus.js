@@ -6,12 +6,14 @@ duomuApp.register(function* (shared) {
   };
 
   // ───────────────────────────── menus
+  const haPopMenu = (0, shared.$)("#ha-pop-menu");
   function setMenu(menu, open) {
     if (menu.hidden !== open) return;
     menu.hidden = !open;
     const opener = (0, shared.$)(`[data-menu="${menu.id}"]`);
     opener?.setAttribute("aria-expanded", String(open));
-    if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
+    if (open && menu === haPopMenu) (0, shared.placeHaPopMenu)();
+    if (open) (0, shared.trackOverlay)(menu, () => menu.closest("dialog:not([open])") ? false : setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
   const closeMenus = () => (0, shared.$$)(".menu").forEach((menu) => setMenu(menu, false));
@@ -36,16 +38,16 @@ duomuApp.register(function* (shared) {
   });
   for (const el of (0, shared.$$)("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
   const footMenu = (0, shared.$)("#foot-menu");
-  const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
-    if (footMenu.hidden) return;
+    const menu = [haPopMenu, footMenu].find((m) => m && !m.hidden);
+    if (!menu) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      setMenu(footMenu, false);
-      footMore.focus({ preventScroll: true });
+      setMenu(menu, false);
+      (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
       return;
     }
-    const items = [...footMenu.querySelectorAll('[role="menuitem"]')].filter((el) => el.offsetParent !== null);
+    const items = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')].filter((el) => el.offsetParent !== null);
     if (!items.length) return;
     const current = items.indexOf(document.activeElement);
     let next;

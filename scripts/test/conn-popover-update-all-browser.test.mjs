@@ -349,7 +349,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
       // Unified mobile control spec: visible height ~32px, real elementFromPoint hit height >=44px
       const btnMetrics = await page.evaluate(() => {
         const vw = window.innerWidth, vh = window.innerHeight;
-        return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+        return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
           const r = b.getBoundingClientRect();
           const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
           const owns = (y) => {
@@ -363,7 +363,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
           return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
         });
       });
-      assert.ok(btnMetrics.length >= 3 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
+      assert.ok(btnMetrics.length >= 2 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
     }
   }
 });
@@ -380,7 +380,7 @@ test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry au
   // Unified mobile control spec on 390px: compact ~32px visible box + >=44px real hit height
   const mobileBtnM = await page.evaluate(() => {
     const vw = window.innerWidth, vh = window.innerHeight;
-    return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+    return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
       const r = b.getBoundingClientRect();
       const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
       const owns = (y) => {
@@ -394,7 +394,7 @@ test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry au
       return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
     });
   });
-  assert.ok(mobileBtnM.length >= 3 && mobileBtnM.every((m) => m.visH <= 34 && m.hitH >= 43), `390px popover buttons compact (~32px) with >=44px hit: ${JSON.stringify(mobileBtnM)}`);
+  assert.ok(mobileBtnM.length >= 2 && mobileBtnM.every((m) => m.visH <= 34 && m.hitH >= 43), `390px popover buttons compact (~32px) with >=44px hit: ${JSON.stringify(mobileBtnM)}`);
 
   // Start Update All -> Primary Hub fails first
   await page.locator('#ha-pop [data-ha-act="update-all"]').click();

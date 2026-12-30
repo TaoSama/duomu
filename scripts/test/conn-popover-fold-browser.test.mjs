@@ -461,7 +461,8 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, false, "starts as floating popover at 673px");
 
-    await page.locator('#ha-pop [data-ha-act="ask-drill"]').click();
+    await page.locator("#ha-pop-more").click();
+    await page.locator('#ha-pop-menu [data-ha-act="ask-drill"]').click();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(120);
     assert.equal((await hitTopDialogId(page, "#ask")).hitId, "ask", "#ask sits on top before folding");
@@ -497,7 +498,8 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, true, "starts as modal sheet at 599px");
 
-    await page.locator('#ha-pop [data-ha-act="ask-drill"]').click();
+    await page.locator("#ha-pop-more").click();
+    await page.locator('#ha-pop-menu [data-ha-act="ask-drill"]').click();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(120);
 

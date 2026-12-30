@@ -142,6 +142,7 @@ async function auditPopover(page) {
     const closeSvg = pop.querySelector("#ha-pop-close svg");
     const verEl = pop.querySelector("#ha-pop-ver");
     const linkSvg = pop.querySelector(".ha-pop-link svg");
+    const moreSvg = pop.querySelector("#ha-pop-more svg");
 
     const hitHeight = (el) => {
       const r = el.getBoundingClientRect();
@@ -169,6 +170,7 @@ async function auditPopover(page) {
       tags,
       secHeads,
       secMetas,
+      moreSvg: moreSvg ? styleOf(moreSvg) : null,
       dots,
       hubRows,
       mRows,
@@ -269,7 +271,8 @@ test("connection sheet has consistent fonts, sizes, edges, and row alignment acr
     }
     const rightEdgeRef = m.secMetas[0].right;
     const rightTargets = [
-      ...m.secMetas,
+      m.secMetas[0],
+      ...(m.moreSvg ? [m.moreSvg] : m.secMetas),
       ...m.hubRows.filter((r) => r.right).map((r) => r.right),
       ...m.mRows.map((r) => r.right),
       ...(m.linkSvg ? [m.linkSvg] : []),

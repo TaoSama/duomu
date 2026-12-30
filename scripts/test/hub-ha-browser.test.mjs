@@ -97,13 +97,11 @@ test("3-section bottom-left popover, update note sibling, focus retention on hea
   assert.equal(popInfo.hasWorking, true);
   assert.ok(popInfo.btns.every((h) => h >= 28 && h <= 34), `desktop popover buttons stay 28-34px (${popInfo.btns})`);
 
-  // R1 P2-2: Focus stays on health-check button after clicking it
-  const hcBtn = page.locator('#ha-pop [data-ha-act="health-check"]');
-  await hcBtn.focus();
-  await hcBtn.click();
+  // Focus returns to the menu's opener and stays there while the check redraws the popover
+  await page.locator("#ha-pop-more").click();
+  await page.locator('#ha-pop-menu [data-ha-act="health-check"]').click();
   await page.waitForTimeout(150);
-  const activeAct = await page.evaluate(() => document.activeElement?.getAttribute("data-ha-act"));
-  assert.equal(activeAct, "health-check", "health check must preserve keyboard focus on its button");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "ha-pop-more", "health check must preserve keyboard focus");
 
   // Single-Hub mode: collapses Standby section + its divider in popover, keeps Warm & Cold pickers in Connect
   const singlePage = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=single&clean#/devices/connect");
