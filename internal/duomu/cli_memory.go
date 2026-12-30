@@ -22,7 +22,7 @@ func runMemoryCLI(args []string, out io.Writer, get func(path string) ([]byte, e
 	fs := flag.NewFlagSet("memory", flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.Usage = func() {
-		fmt.Fprintln(out, "usage: duomu memory [FILE]\nPrint one memory file, such as instructions.md or notes/index.md; without FILE, list them.\nSearch them with duomu search --scope memory.")
+		fmt.Fprintln(out, "usage: duomu memory [FILE]\nPrint one memory file, such as instructions.md or notes/index.md; without FILE, list them.\nRead-only: to have something remembered, tell the main chat with duomu report.\nSearch them with duomu search --scope memory.")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

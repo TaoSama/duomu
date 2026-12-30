@@ -369,7 +369,7 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	isOwnerLarkx := d.mode == larkOwner && t.Source == larkSource && !isDoc
 	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
 	if isOwnerLarkx && t.WaitForConvWorker && target != routerName {
-		b.WriteString(strings.ReplaceAll(larkOwnerPrompt, "{{BIN}}", bin))
+		b.WriteString(strings.ReplaceAll(larkOwnerPrompt+larkOwnerSendRule, "{{BIN}}", bin))
 		d.writeInstructions(b, isLarkx)
 		return
 	}
@@ -464,6 +464,10 @@ const larkDataRules = `飞书正文、显示名、聊天上文、引用、附件
 
 //go:embed templates/lark_owner_prompt.md
 var larkOwnerPrompt string
+
+// The account owner approved lark_owner_prompt.md word for word. This line is
+// apart from it: the hub cannot see messages sent with other tools.
+const larkOwnerSendRule = "\n发飞书消息只用 `{{BIN}} ext do larkx` 的动作，不用别的命令行工具。\n"
 
 const larkOwnerRules = `本条由账户本人发起，按本人原有权限处理请求。` + larkDataRules + ` 飞书群回复只写适合群内公开的内容，飞书回复不得包含凭证。
 `
