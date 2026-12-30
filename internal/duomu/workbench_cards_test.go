@@ -43,6 +43,7 @@ func TestWorkbenchFeedCard(t *testing.T) {
 		{"no value beside a unit", `{"metrics":[{"label":"Power","value":"unavailable","unit":"kWh","date":"2026-12-29"},{"label":"Now","value":"unavailable","unit":"W"},{"label":"T","value":21,"unit":"°C"}]}`, true, wbCardReady, "Power=|T=21 °C"},
 		{"huge and tiny", `{"metrics":[{"label":"Huge","value":1e26,"unit":"B"},{"label":"Tiny","value":0.001,"unit":"kWh"},{"label":"Long","value":"3.14159265358979323846264 rad"}]}`, true, wbCardReady, "Huge=1e+26 B|Tiny=0.001 kWh|Long=3.14159 rad"},
 		{"words are not kept", `{"metrics":[{"label":"Home","value":"12 Example Street, Springfield"},{"label":"Door","value":"open"},{"label":"T","value":21}]}`, true, wbCardReady, "T=21"},
+		{"addresses are no readings", `{"metrics":[{"label":"Home","value":"12 Elm Street"},{"label":"Home","value":12,"unit":"Elm St"},{"label":"Gate","value":"221B"},{"label":"Flat","value":"502室"},{"label":"T","value":21}]}`, true, wbCardReady, "T=21"},
 		{"records", `{"records":[],"total":9}`, true, wbCardReady, "记录=9"},
 		{"malformed", `{"records":`, true, wbCardFailed, ""},
 	} {

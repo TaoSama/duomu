@@ -18,22 +18,11 @@ const (
 )
 
 var (
-	wbNumberHead   = regexp.MustCompile(`^[-+]?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?`)
 	wbTimestamp    = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
 	wbReadingDay   = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
 	wbCountDetail  = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
 	wbDetailFigure = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
 )
-
-// wbNumber is the number a figure starts with: "1,204 kWh" is 1204.
-func wbNumber(value string) (float64, bool) {
-	v, err := strconv.ParseFloat(strings.ReplaceAll(wbNumberHead.FindString(value), ",", ""), 64)
-	return v, err == nil
-}
-
-func wbUnit(value string) string {
-	return strings.TrimSpace(wbNumberHead.ReplaceAllString(value, ""))
-}
 
 // wbViewCard takes the figures of an extension's view. Its words (the state
 // of a switch, a summary) stay on its own page: the card shows none of them,
@@ -68,19 +57,19 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 	return card
 }
 
-// settle reports whether m belongs on a card: a number, or a day whose
-// number is still to come, which it leaves without a value. A number too long
-// for a card is rounded.
+// settle reports whether m belongs on a card: a number and a unit the card
+// knows, nothing else beside them, or a day whose number is still to come,
+// which it leaves without a value. A number too long for a card is rounded.
 func (m *wbCardMetric) settle() bool {
 	if m.Date != "" && wbNoValue(m.Value) {
 		m.Value = ""
 		return m.Label != ""
 	}
-	v, number := wbNumber(m.Value)
-	if number && len([]rune(m.Value)) > wbCardValueMax {
-		m.Value = strings.TrimSpace(strconv.FormatFloat(v, 'g', 6, 64) + " " + wbUnit(m.Value))
+	figure, ok := parseWBFigure(m.Value)
+	if ok && figure.of == "" && len([]rune(m.Value)) > wbCardValueMax {
+		m.Value = strings.TrimSpace(strconv.FormatFloat(figure.number, 'g', 6, 64) + " " + figure.unit)
 	}
-	return m.Label != "" && number && len([]rune(m.Value)) <= wbCardValueMax
+	return m.Label != "" && ok && len([]rune(m.Value)) <= wbCardValueMax
 }
 
 // wbPickMetrics chooses what fits on a card, in the source's order: one
@@ -93,12 +82,11 @@ func wbPickMetrics(all []wbCardMetric) []wbCardMetric {
 	picked, units, n := make([]bool, len(all)), map[string]bool{}, 0
 	for pass := range 4 { // new unit and not zero, new unit, not zero, the rest
 		for i, m := range all {
-			unit := wbUnit(m.Value)
-			v, ok := wbNumber(m.Value)
-			if n == wbCardMetricMax || picked[i] || pass < 2 && units[unit] || pass%2 == 0 && ok && v == 0 {
+			figure, ok := parseWBFigure(m.Value)
+			if n == wbCardMetricMax || picked[i] || pass < 2 && units[figure.unit] || pass%2 == 0 && ok && figure.number == 0 {
 				continue
 			}
-			picked[i], units[unit] = true, true
+			picked[i], units[figure.unit] = true, true
 			n++
 		}
 	}

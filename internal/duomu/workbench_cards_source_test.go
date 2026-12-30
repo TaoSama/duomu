@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,7 +114,7 @@ func TestWorkbenchOldCardsAreCleanedUp(t *testing.T) {
 	saveModules(t, wb, feed, other)
 	const at = "2026-12-30T08:00:00Z"
 	old := `{"books":{"card":{"state":"ready","metrics":[{"label":"Trips","value":"3"}],"at":"` + at + `"},"source":"feed ` + feed.Feed + `"},
-		"notes":{"card":{"state":"ready","note":"1 Example Street","metrics":[{"label":"Door","value":"open"},{"label":"Rows","value":"7"}],"at":"` + at + `"},
+		"notes":{"card":{"state":"ready","note":"1 Example Street","metrics":[{"label":"Door","value":"open"},{"label":"Home","value":"12 Elm Street"},{"label":"Flat","value":"3号楼 502 室"},{"label":"Gate","value":"221B"},{"label":"Rows","value":"7"}],"at":"` + at + `"},
 		"source":"` + wbCardSource{feed: other.Feed}.String() + `","samples":{"Door":[{"at":"` + at + `","v":1}]}}}`
 	if err := os.MkdirAll(wb.dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -128,7 +129,7 @@ func TestWorkbenchOldCardsAreCleanedUp(t *testing.T) {
 		t.Fatalf("cards %+v", cards)
 	}
 	storedCards(t, again, func(s string) bool {
-		for _, gone := range []string{wbFakeKey, "https://", "Example Street", "Door", "open"} {
+		for _, gone := range []string{wbFakeKey, "https://", "Example Street", "Door", "open", "Elm", "502", "221B"} {
 			if strings.Contains(s, gone) {
 				return false
 			}
@@ -187,6 +188,25 @@ func TestWorkbenchCardRefreshOne(t *testing.T) {
 	saveModules(t, wb, webModule("one", "https://one.example.com/f", wbShareOff), webModule("two", "https://two.example.com/f", wbShareOff))
 	readCards(t, wb, "")
 	web.take()
+	// one is due as well: it waits for the next plain ask.
+	wb.cards.mu.Lock()
+	wb.cards.entries["one"].tried = time.Now().Add(-time.Hour)
+	wb.cards.mu.Unlock()
+	wb.cardViews(time.Now(), "two")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, reading := wb.cardViews(time.Now(), "nothing"); len(reading) == 0 {
+			break
+		} else if slices.Contains(reading, "one") || time.Now().After(deadline) {
+			t.Fatalf("reading %v", reading)
+		}
+	}
+	if got := web.take(); got != "https://two.example.com:443 " {
+		t.Fatalf("with one due, read %q", got)
+	}
+	readCards(t, wb, "")
+	if got := web.take(); got != "https://one.example.com:443 " {
+		t.Fatalf("the next ask read %q", got)
+	}
 	ask := func(query string) string {
 		w := httptest.NewRecorder()
 		(&Server{sup: &Super{wb: wb}}).wbCards(w, httptest.NewRequest(http.MethodGet, "/api/wb/cards"+query, nil))

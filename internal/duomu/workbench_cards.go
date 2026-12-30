@@ -248,7 +248,7 @@ func (wb *workbench) staleCard(id string) {
 }
 
 // cardViews returns every module's last card, and starts reading the ones
-// that are due, or that refresh names (a module, or wbCardAll). reading lists
+// that are due, or just what refresh names (a module, or wbCardAll). reading lists
 // those under way.
 func (wb *workbench) cardViews(now time.Time, refresh string) (cards map[string]wbCard, reading []string) {
 	modules := wb.config().Modules
@@ -279,7 +279,11 @@ func (wb *workbench) cardViews(now time.Time, refresh string) (cards map[string]
 		if e.Card.State != wbCardReady && e.Card.State != wbCardEmpty {
 			wait = min(wait, wbCardRetry)
 		}
-		if !e.reading && (refresh == wbCardAll || refresh == m.ID || now.Sub(e.tried) >= wait) {
+		due := now.Sub(e.tried) >= wait
+		if refresh != "" {
+			due = refresh == wbCardAll || refresh == m.ID
+		}
+		if due && !e.reading {
 			e.reading, e.tried = true, now
 			jobs = append(jobs, job{m, s, e})
 		}
@@ -346,9 +350,9 @@ func (e *wbCardEntry) keep(card wbCard, now time.Time) {
 		for len(points) > 0 && now.Sub(points[0].At) > wbCardSampleKeep {
 			points = points[1:]
 		}
-		v, ok := wbNumber(m.Value)
+		figure, ok := parseWBFigure(m.Value)
 		if ok && (len(points) == 0 || now.Sub(points[len(points)-1].At) >= wbCardSampleEvery) {
-			points = append(points, wbCardSample{now, v})
+			points = append(points, wbCardSample{now, figure.number})
 			points = points[max(0, len(points)-wbCardSampleMax):]
 		}
 		if len(points) > 0 {
