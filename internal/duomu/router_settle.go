@@ -125,8 +125,6 @@ func routerScreenErrorFull(screen string, replied bool, enableQuota ...bool) (st
 		// An unindented CLI stop can follow an indented tool result.
 		topLevel := raw == line
 		switch {
-		case !replied && (!output || tool && topLevel || strings.HasPrefix(line, "⎿") || api) && claudeRefusal(body):
-			msg, last = body, 0
 		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "✗") || strings.HasPrefix(line, "✘"):
 			if (!output || topLevel) && (isRouterStopBody(body) || quota && classifyRouterQuotaError(body) != quotaNone) {
 				msg = line
@@ -181,11 +179,24 @@ func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...str
 		sp.mu.Unlock()
 		return
 	}
+	session := sp.routerQuotaSessionLocked(pane)
+	if len(sessions) > 0 {
+		session = sessions[0]
+	}
+	claude := kinds[sp.effectiveRouterSettingsLocked().Kind] == "claude"
 	sp.mu.Unlock()
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "recent_unwrapped", "text", 60)
 	if err != nil {
 		return // an unavailable screen can't settle this turn
+	}
+	var evidence claudeEvidence
+	if claude && session != "" && len(turn.Triggers) > 0 {
+		ids := turn.Triggers
+		if turn.HandoffTrigger != "" {
+			ids = []string{turn.HandoffTrigger}
+		}
+		evidence = sp.s.refusalEvidence(ctx, pane, session, ids)
 	}
 	private := turn.RedactError || sp.s.privateWorkbenchScrollback(ctx, pane)
 
@@ -202,15 +213,10 @@ func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...str
 		}
 	}
 	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied, sp.st.Settings.RouterFailover.Enabled)
-	session := sp.routerQuotaSessionLocked(pane)
-	if len(sessions) > 0 {
-		session = sessions[0]
-	}
-	if claudeRefusal(fullMsg) {
-		if sp.settleRefusalLocked(ctx, turn, session, fullMsg) {
+	if evidence.Stop == turnRefused || (evidence.Stop == turnCut || evidence.Empty) && noSpecificFailure(fullMsg, kind) {
+		if sp.settleRefusalLocked(turn, session, evidence) {
 			return
 		}
-		fullMsg = ""
 	}
 	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {

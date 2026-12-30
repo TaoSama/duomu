@@ -98,7 +98,8 @@ func TestCodexConversationWaitsForOpenTurn(t *testing.T) {
 			sp.workerSettled(t.Context(), w, false)
 			outs := h.store.outs("conv = ?", conv)
 			if tc.want == "" {
-				if len(outs) != 0 || errors() != 1 {
+				checkLarkNoAnswer(t, outs, request)
+				if errors() != 1 {
 					t.Fatalf("aborted turn: outs=%d errors=%d, want one notice", len(outs), errors())
 				}
 				return

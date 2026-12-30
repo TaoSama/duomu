@@ -93,9 +93,7 @@ func TestConvWorkerEmptyTurnReportsNoAnswer(t *testing.T) {
 	f.panes[pane].screen = "Worked for 3s\n❯"
 
 	sp.workerSettled(t.Context(), w, false)
-	if outs := h.store.outs("conv = ?", conv); len(outs) != 0 {
-		t.Fatalf("empty turn leaked %d message(s) to external chat: %+v", len(outs), outs)
-	}
+	checkLarkNoAnswer(t, h.store.outs("conv = ?", conv), request)
 	sp.mu.Lock()
 	entries := append([]*Entry(nil), sp.st.Entries...)
 	sp.mu.Unlock()

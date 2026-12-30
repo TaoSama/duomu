@@ -71,7 +71,7 @@ func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 
 func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, reason string) *ActivityLogInput {
 	now := sp.now()
-	if target == routerName && sp.handleRouterQuotaLocked(pane, sp.routerQuotaSessionLocked(pane), reason, list) {
+	if target == routerName && (sp.routerTurn == nil || !sp.routerTurn.RefusalRetried) && sp.handleRouterQuotaLocked(pane, sp.routerQuotaSessionLocked(pane), reason, list) {
 		return nil
 	}
 	var worker *Worker
@@ -100,7 +100,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			}
 		}
 		failClass := routerTurnFailClass(class, kind, private)
-		if len(waits) > 0 && next.Retries < len(waits) {
+		if !next.RefusalRetried && len(waits) > 0 && next.Retries < len(waits) {
 			wait := waits[next.Retries]
 			next.Retries++
 			next.RetryAt = now.Add(wait)
