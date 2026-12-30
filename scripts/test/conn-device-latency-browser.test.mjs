@@ -68,13 +68,13 @@ const setHidden = (page, hidden) => page.evaluate((value) => {
 // Each case waits out the refresh interval in its own context.
 describe("device latency", { concurrency: 3 }, () => {
   test("shows a placeholder, then the median without the first connection, and refreshes while open", async (t) => {
-    const page = await open(t, { delays: [1500, 40, 3000, 60, 200] });
+    const page = await open(t, { delays: [2400, 40, 3000, 60, 200] });
     assert.equal(await calls(page), 0, "nothing is measured while the popover is closed");
     await show(page);
     assert.equal(await text(page, PRIMARY), "…");
     await measured(page);
     const first = parseInt(await text(page, PRIMARY), 10);
-    // The average, the slowest and a count with the first connection are all above a second.
+    // The average, the slowest and the median with the first connection are above a second.
     assert.ok(first >= 59 && first < 1000, `expected the 60ms median, got ${first}`);
     assert.equal(await calls(page), 4);
     await page.waitForFunction(() => window.probe.urls.length >= 8 && parseInt(document.querySelector("[data-device-latency]").textContent, 10) >= 199);
