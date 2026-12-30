@@ -375,9 +375,9 @@ type kbGroupArchive struct {
 	err  error
 }
 
-// withhold tells whether the text is something a person wrote in one of the
+// quotedReason tells whether the text is something a person wrote in one of the
 // conversations it came from: some lines are stored word for word.
-func (a *kbGroupArchives) withhold(u *kbGroupUnit) string {
+func (a *kbGroupArchives) quotedReason(u *kbGroupUnit) string {
 	var written []string
 	for _, s := range append(slices.Clone(u.written), u.Text) {
 		if s = kbNormName(s); s != "" { // a document can be without a summary

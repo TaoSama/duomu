@@ -77,7 +77,7 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 	registry := map[string]map[string]string{
 		"file": {
 			checked:                      "usableSummary",
-			"compares, never returns it": "topicSummaryFileCurrent ensureObjectFileCurrent quoted",
+			"compares, never returns it": "topicSummaryFileCurrent ensureObjectFileCurrent quotedReason",
 			"written by people":          "readNote",
 			"not model text":             "readText readJSON appendText handlesKey readKBOwnerRecord",
 		},

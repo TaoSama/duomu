@@ -113,7 +113,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 		case mark.reason != "":
 			return kbGroupModelRefused
 		}
-		return archives.withhold(u) // last, as it reads files
+		return archives.quotedReason(u) // last, as it reads files
 	}
 	// Every reason belongs in judge: what refuses a document also refuses the
 	// entries that link to it. A refusal stands, with the reason it had first.
