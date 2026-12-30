@@ -507,14 +507,14 @@ duomuApp.register(function* (shared) {
     return best;
   };
   let lastHistSig = "", lastHistVersion = -1;
+  // Returns the error when this hub's list could not be read.
   async function loadHistory() {
     (0, shared.loadMarks)();
     const version = sessionListsVersion;
     let local;
-    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch {
-      if (version !== sessionListsVersion) return;
-      localHistReady = false;
-      return;
+    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch (err) {
+      if (version === sessionListsVersion) localHistReady = false;
+      return err;
     }
     const rows = local.concat(...await fromHubs("/api/history", "hist"));
     if (version !== sessionListsVersion) return;
@@ -522,12 +522,28 @@ duomuApp.register(function* (shared) {
     const sig = JSON.stringify(rows);
     hist = rows;
     localHistReady = true;
+    checkHistGone();
     if (wasReady && version === lastHistVersion && sig === lastHistSig) return;
     lastHistVersion = version;
     lastHistSig = sig;
     renderHist();
     if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
+  }
+  // The open session, once it is known to be gone. The list of its own computer says
+  // so: one that is offline or did not answer says nothing about its sessions.
+  let goneHist = "";
+  function checkHistGone() {
+    const hid = shared.view === "ext" && extCur?.startsWith("h:") ? extCur.slice(2) : "";
+    if (!hid || lifecycleID(hid)) return;
+    if (historyEntry(hid)) { goneHist = ""; return; }
+    const hub = (0, shared.hubSuffix)(hid).slice(1);
+    if (goneHist === hid || (hub && !shared.remote.get(hub)?.histReady)) return;
+    goneHist = hid;
+    renderHistHead(hid);
+    const el = (0, shared.$)("#x-thread");
+    if (el._histError) el.innerHTML = ""; // it is out of date now
+    el._histError = false;
   }
   const ago = (t) => {
     const ms = typeof t === "number" ? t : Date.parse(t);
@@ -553,7 +569,7 @@ duomuApp.register(function* (shared) {
     const cwdText = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
     (0, shared.renderSessionCwd)("x-cwd", cwdText, h?.cwd);
     const where = h?.machine ? (globalThis.DuomuI18n?.t("hist.continueWhere", { name: (0, shared.machineName)(h.machine) }) ?? ("在 " + (0, shared.machineName)(h.machine) + " 上")) : "";
-    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? (globalThis.DuomuI18n?.t("hist.missing") ?? "这条记录已经不在了。")
+    (0, shared.$)("#x-note").textContent = (cold && h) || (!h && goneHist !== hid) ? "" : !h ? (globalThis.DuomuI18n?.t("hist.missing") ?? "这条记录已经不在了。")
       : on ? (globalThis.DuomuI18n?.t("hist.continueNote", { where, kind: shared.KIND_LABEL[h.kind] || h.kind }) ?? `继续会${where}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`)
       : (globalThis.DuomuI18n?.t("hist.offlineNote", { name: (0, shared.machineName)(h.machine) }) ?? `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`);
     const b = (0, shared.$)("#x-takeover");
@@ -564,6 +580,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#x-forget").hidden = !h || cold;
   }
   function histLoadError(el, hid, restore, err) {
+    el._histError = true;
     el.innerHTML = `<div class="thread-empty"><p>${(0, shared.esc)(err.message)}</p><button type="button" class="btn small">${(0, shared.esc)(globalThis.DuomuI18n?.t("common.retry") ?? "重试")}</button></div>`;
     el.querySelector?.("button")?.addEventListener("click", () => void openHist(hid, restore));
   }
@@ -579,6 +596,8 @@ duomuApp.register(function* (shared) {
     el._historyWorker = isWorkerHistory(historyEntry(hid));
     el._extGone = false;
     el._extStatus = "";
+    el._histError = false;
+    goneHist = "";
     const mine = () => shared.view === "ext" && extCur === "h:" + hid;
     const stillOpening = () => mine() && el._earlier === opening;
     el._msgs = null;
@@ -591,12 +610,20 @@ duomuApp.register(function* (shared) {
     if (lifecycleID(hid)) {
       try { await loadLifecycleDetails(hid); } catch (err) {
         if (stillOpening()) {
+          if (err.status === 404) goneHist = hid;
           renderHistHead(hid);
           histLoadError(el, hid, restore, err);
         }
         return;
       }
-    } else if (!historyEntry(hid)) await loadHistory();
+    } else if (!historyEntry(hid)) {
+      const err = await loadHistory();
+      if (stillOpening() && !historyEntry(hid) && goneHist !== hid) {
+        renderHistHead(hid);
+        histLoadError(el, hid, restore, err || new Error(globalThis.DuomuI18n?.t("hub.unreachable") ?? "连不上 hub，请检查网络后重试"));
+        return;
+      }
+    }
     if (!stillOpening()) return;
     renderHistHead(hid);
     const h = historyEntry(hid);
