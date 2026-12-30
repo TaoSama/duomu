@@ -406,6 +406,36 @@ func TestConvReplay3UnconfirmedStopBlocks(t *testing.T) {
 			})
 		}
 	}
+	// Another path can mark the record stopped while the close itself fails. The
+	// record then shows nothing alive, and only the failed stop says otherwise.
+	for _, mode := range append([]string{"click"}, replayModes...) {
+		t.Run("marked stopped, close refused/"+mode, func(t *testing.T) {
+			e := newReplayEnv(t, "")
+			proveConvTurn(e.sp, e.w, e.trig)
+			fired := false
+			e.f.mu.Lock()
+			e.f.closeError = &HerdrError{Code: "worker_pane_in_use"}
+			e.f.beforeClose = func() {
+				e.sp.mu.Lock()
+				defer e.sp.mu.Unlock()
+				fired = true
+				e.w.Stopped, e.w.Ended, e.w.PaneID, e.w.WorkspaceID = true, true, "", ""
+			}
+			e.f.mu.Unlock()
+			if mode == "click" {
+				e.failed()
+				if code, body := e.click(); code != http.StatusConflict || !strings.Contains(body, convRetryOldSessionRunningCode) {
+					t.Fatalf("click = %d %s", code, body)
+				}
+			} else {
+				e.sp.failWorkerHardQuotaOrFallback(t.Context(), e.w, e.trig, mode)
+			}
+			if !fired || e.f.panes[e.pane] == nil {
+				t.Fatalf("want a close that was tried and refused, tried = %v", fired)
+			}
+			e.wantStay(mode)
+		})
+	}
 	t.Run("a new worker took the name", func(t *testing.T) {
 		e := newReplayEnv(t, "")
 		proveConvTurn(e.sp, e.w, e.trig)
