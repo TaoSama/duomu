@@ -146,7 +146,7 @@ test("XML rendering escapes all dynamic content and drops dangerous markup", () 
   assert.doesNotMatch(html, /<img/i);
   const withMedia = C.xmlToSafeHTML('<img id="i1" src="tok_1" onerror="x()" caption="c"/><img src="bad/../x"/>',
     { ...ctx, media: (t, k) => `/m?type=${k}&token=${t}` });
-  assert.match(withMedia, /<img src="\/m\?type=image&amp;token=tok_1"/);
+  assert.match(withMedia, /<img data-lk-src="\/m\?type=image&amp;token=tok_1"/);
   assert.equal((withMedia.match(/<img/g) || []).length, 1);
   assert.doesNotMatch(withMedia, /onerror/);
   assert.doesNotMatch(html, /href="javascript:/i);
@@ -574,8 +574,8 @@ test("doc XML renders Feishu blocks: tables, mentions, cards, todos, code, callo
   assert.match(html, /style="flex:0\.800 1 0"/);
   assert.match(html, /<details class="lk-fold"><summary>文字记录<\/summary><ul>/);
   assert.match(html, /class="lk-ph" data-lk-block="h5"[\s\S]*时间线摘要[\s\S]*href="https:\/\/team\.feishu\.cn\/docx\/D1#h5"/);
-  assert.match(html, /src="\/m\?type=whiteboard&amp;token=WB1"/);
-  assert.match(html, /data-lk-media><\/div><template data-lk-fallback><div class="lk-ph" data-lk-block="wb">[\s\S]*画板[\s\S]*#wb"/,
+  assert.match(html, /data-lk-src="\/m\?type=whiteboard&amp;token=WB1"/);
+  assert.match(html, /data-lk-media><\/div><template data-lk-fallback><div class="lk-ph" data-lk-block="wb">[\s\S]*画板[\s\S]*data-lk-media-retry[\s\S]*#wb"/,
     "a whiteboard that fails to load has Feishu's placeholder ready");
   assert.match(html, /<code>curl <a href="https:\/\/x\.example\/i\.sh"/);
   assert.match(html, /class="lk-ink" style="--lk-fg:rgb\(46,161,33\)"/);
@@ -645,4 +645,30 @@ test("unsupported embeds keep compact links while returned synced content render
   assert.match(html, /class="lk-ph" data-lk-block="base"[^>]*>.*#base/);
   assert.match(html, /data-lk-block="app"><p>Readable app text<\/p>/);
   assert.match(html, /class="lk-ph" data-lk-block="unavailable"[^>]*>.*#unavailable/);
+});
+
+test("tabTitle falls back to XML docTitle when response title is absent", () => {
+  const view = V.createLarkView({ tx: (k, zh) => zh, svg: () => "" });
+  const tab = {
+    key: "m", kind: "docx", format: "xml", title: "",
+    response: { kind: "docx", format: "xml", content: '<title id="d1">虚构方案文档</title><p>正文</p>' },
+  };
+  assert.equal(view.tabTitle(tab), "虚构方案文档");
+  const untitled = { key: "m2", kind: "docx", format: "xml", title: "", response: { kind: "docx", format: "xml", content: "<p>正文</p>" } };
+  assert.equal(view.tabTitle(untitled), "飞书内容");
+});
+
+test("captioned images in columns and callouts include captions and failure-reason placeholders", () => {
+  const ctx = { icon: () => "", t: (k, zh) => zh, host: "team.feishu.cn",
+    docURL: "https://team.feishu.cn/docx/D1", media: (t, k) => `/m?type=${k}&token=${t}` };
+  const xml = '<grid id="g1"><column id="c1" width-ratio="0.5"><img id="i1" src="TOK1" width="1170" height="2532" caption="通话独立页&#xA;"/></column>' +
+    '<column id="c2" width-ratio="0.5"><img id="i2" token="TOK2" width="1170" height="2532" caption="打开字幕"/></column></grid>' +
+    '<callout id="co1" emoji="📋"><h5 id="h1"><span text-color="rgb(143,149,158)">参考</span></h5><img id="i3" src="TOK3" width="600" height="400" caption="块内附图"/></callout>' +
+    '<img id="i4" caption="缺失图"/>';
+  const html = C.xmlToSafeHTML(xml, ctx);
+  assert.match(html, /data-lk-src="\/m\?type=image&amp;token=TOK1"[\s\S]*?<figcaption>通话独立页<\/figcaption>/);
+  assert.match(html, /data-lk-src="\/m\?type=image&amp;token=TOK2"[\s\S]*?<figcaption>打开字幕<\/figcaption>/);
+  assert.match(html, /class="lk-callout"[\s\S]*?data-lk-src="\/m\?type=image&amp;token=TOK3"[\s\S]*?<figcaption>块内附图<\/figcaption>/);
+  assert.match(html, /<template data-lk-fallback><div class="lk-ph" data-lk-block="i1"[\s\S]*?<p data-lk-ph-reason>[^<]+<\/p>[\s\S]*?data-lk-media-retry/);
+  assert.match(html, /class="lk-ph" data-lk-block="i4"[\s\S]*?缺失图[\s\S]*?<p data-lk-ph-reason>[^<]+<\/p>/);
 });

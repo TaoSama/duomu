@@ -22,7 +22,7 @@
         return [tab.title, res?.title].find((title) => title && title !== loc?.sheet_id) ||
           readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
       }
-      return tab.title || res?.title || tx("larkReader.untitled", "飞书内容");
+      return tab.title || res?.title || C.docTitle?.(res?.content) || tx("larkReader.untitled", "飞书内容");
     }
 
     function tabSubtitle(tab) {

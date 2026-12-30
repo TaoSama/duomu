@@ -184,15 +184,17 @@
 .lk-grid-cols { display: flex; gap: 16px; margin: 0 0 8px; }
 .lk-col { min-width: 0; }
 @container (max-width: 520px) {
-  .lk-grid-cols { flex-direction: column; gap: 0; }
+  .lk-grid-cols { display: block; }
 }
 
 /* Images and whiteboards, with the caption under them */
 .lk-figure { margin: 0 0 8px; text-align: center; }
 .lk-figure[data-align="left"] { text-align: left; }
 .lk-figure[data-align="right"] { text-align: right; }
-.lk-figure-box { display: inline-block; width: 100%; vertical-align: top; }
-.lk-figure img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--lark-bg-2); }
+.lk-figure-box { display: inline-block; width: 100%; max-width: 100%; vertical-align: top; }
+.lk-figure img { display: block; width: 100%; max-width: 100%; height: auto; border-radius: 4px; background: var(--lark-bg-2); cursor: zoom-in; }
+.lk-figure img:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.lk-figure img[data-lk-preview-only="1"], #lb-img[data-lk-preview-only="1"] { -webkit-touch-callout: none; user-select: none; -webkit-user-drag: none; }
 /* The hub crops a whiteboard to what is drawn; it fills the board's own box
    at the size Feishu gives it. */
 .lk-figure-whiteboard img { border: 1px solid var(--lark-line); object-fit: contain; background: var(--lark-board); }
@@ -211,10 +213,14 @@
   padding: 2px 12px;
   border: 1px solid var(--lark-line);
   border-radius: 6px;
+  background: none;
   color: var(--lark-fg);
+  font: inherit;
   font-size: 14px;
   line-height: 22px;
+  cursor: pointer;
 }
+.lk-ph-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
 .lk-ph .lk-open { display: inline-grid; place-items: center; min-height: var(--seg-h); max-width: 100%; }
 .lk-doc .lk-chat-open:hover, .lk-ph .lk-open:hover { background: var(--lark-bg-3); text-decoration: none; }
 

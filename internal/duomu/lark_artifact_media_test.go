@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeLarkMediaDownload answers +media-download like lark-cli: it writes the
@@ -47,6 +50,7 @@ func TestLarkMediaServesOnlyMediaFromDocumentsTheReaderRead(t *testing.T) {
 	sp.s.larkMedia.grant(`<p>x</p><img id="b1" src="IMG1" caption="c"/><whiteboard id="w" token="WB1" width="1"></whiteboard><img src="../etc"/>`)
 	code, body, header := get("image", "IMG1")
 	if code != http.StatusOK || body != string(png) || header.Get("Content-Type") != "image/png" ||
+		header.Get(larkMediaPreviewHeader) != "" ||
 		!strings.Contains(header.Get("Cache-Control"), "private") || header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("granted image = %d %q %v", code, body, header)
 	}
@@ -55,7 +59,7 @@ func TestLarkMediaServesOnlyMediaFromDocumentsTheReaderRead(t *testing.T) {
 		larkFlag(args, "--type") != "media" || larkFlag(args, "--as") != "user" {
 		t.Fatalf("download args = %v", args)
 	}
-	if code, _, _ := get("whiteboard", "WB1"); code != http.StatusOK || larkFlag((*calls)[1], "--type") != "whiteboard" {
+	if code, _, _ := get("whiteboard", "WB1"); code != http.StatusOK || (*calls)[1][1] != "+media-download" || larkFlag((*calls)[1], "--type") != "whiteboard" {
 		t.Fatalf("whiteboard = %d, args %v", code, (*calls)[1])
 	}
 	// A token granted as a whiteboard is not an image, and bad input never reaches lark-cli.
@@ -85,7 +89,7 @@ func TestLarkMediaRejectsNonImagesAndFilesOutsideItsDirectory(t *testing.T) {
 	} {
 		run, _ := fakeLarkMediaDownload(t, tc.contentType, []byte("data"), tc.saved)
 		s := &Server{larkArtifactRun: run}
-		if data, _, err := s.localLarkMedia(t.Context(), "image", "IMG1"); err == nil || larkErrorStatus(err) != http.StatusBadGateway {
+		if data, _, _, err := s.localLarkMedia(t.Context(), "image", "IMG1"); err == nil || larkErrorStatus(err) != http.StatusBadGateway {
 			t.Fatalf("%s: got %q, %v", name, data, err)
 		}
 	}
@@ -562,5 +566,373 @@ func TestReadLarkMediaFileResolvesSymlinksAndCapsSize(t *testing.T) {
 	}
 	if _, err := readLarkMediaFile(real, filepath.Join(real, "big.png")); larkErrorStatus(err) != http.StatusBadGateway {
 		t.Fatalf("oversized media: %v", err)
+	}
+}
+
+func TestLarkMediaDownloadFirstPreviewFallbackOn403Only(t *testing.T) {
+	sp, _, call := newLarkArtifactReadAPI(t)
+	png := []byte("\x89PNG\r\n\x1a\npreview-image")
+	var calls [][]string
+	mode := "download_403_preview_ok"
+	sp.s.larkArtifactRun = func(_ context.Context, args []string) ([]byte, error) {
+		calls = append(calls, slices.Clone(args))
+		out := larkFlag(args, "--output")
+		switch mode {
+		case "download_403_preview_ok":
+			if args[1] == "+media-download" {
+				return []byte(fakeLarkFailure("user", "authorization", "permission_denied", "export denied")), nil
+			}
+			if args[1] == "+media-preview" {
+				if err := os.WriteFile(out+".png", png, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png", "size_bytes": len(png)})), nil
+			}
+		case "both_403":
+			return []byte(fakeLarkFailure("user", "authorization", "permission_denied", "no permission to view media")), nil
+		case "download_404":
+			return []byte(fakeLarkFailure("user", "not_found", "not_found", "media missing")), nil
+		default:
+			t.Fatalf("unexpected mode %s", mode)
+		}
+		return nil, nil
+	}
+
+	// Both <img src="..."> and <img token="..."> are granted.
+	sp.s.larkMedia.grant(`<grid><column><img id="b1" src="IMG_SRC" caption="c1"/></column><column><img id="b2" token="IMG_TOK" caption="c2"/></column></grid><callout><img id="b3" src="IMG_DENY"/><img id="b4" src="IMG_404"/></callout>`)
+
+	// 1. Download 403 + preview 200 -> falls back to +media-preview, sets preview-only & no-store headers.
+	rec := call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_SRC", nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(png) {
+		t.Fatalf("preview fallback = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(larkMediaPreviewHeader) != "1" ||
+		rec.Header().Get("Cache-Control") != "private, no-store" ||
+		rec.Header().Get("Content-Disposition") != "inline" {
+		t.Fatalf("preview headers = %v", rec.Header())
+	}
+	if len(calls) != 2 || calls[0][1] != "+media-download" || calls[1][1] != "+media-preview" {
+		t.Fatalf("expected download then preview, got %v", calls)
+	}
+
+	// Second call for same principal hits short-term in-memory preview cache (0 extra lark-cli runs).
+	rec = call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_SRC", nil)
+	if rec.Code != http.StatusOK || rec.Header().Get(larkMediaPreviewHeader) != "1" || len(calls) != 2 {
+		t.Fatalf("cached preview = %d calls=%d headers=%v", rec.Code, len(calls), rec.Header())
+	}
+
+	// Token attribute image also works via 403 -> preview fallback.
+	calls = nil
+	rec = call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_TOK", nil)
+	if rec.Code != http.StatusOK || rec.Header().Get(larkMediaPreviewHeader) != "1" || len(calls) != 2 {
+		t.Fatalf("token attr image = %d calls=%v", rec.Code, calls)
+	}
+
+	// 2. Both download and preview return 403 -> returns 403 + 1-sentence reason, stops after 2 calls.
+	mode = "both_403"
+	calls = nil
+	rec = call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_DENY", nil)
+	if rec.Code != http.StatusForbidden || len(calls) != 2 || calls[0][1] != "+media-download" || calls[1][1] != "+media-preview" ||
+		!strings.Contains(rec.Body.String(), "无权查看") {
+		t.Fatalf("both 403 = %d %q, calls=%v", rec.Code, rec.Body.String(), calls)
+	}
+
+	// 3. Non-403 failure on download (e.g. 404) does NOT fall back to +media-preview.
+	mode = "download_404"
+	calls = nil
+	rec = call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_404", nil)
+	if rec.Code != http.StatusNotFound || len(calls) != 1 || calls[0][1] != "+media-download" {
+		t.Fatalf("download 404 = %d %q, calls=%v", rec.Code, rec.Body.String(), calls)
+	}
+}
+
+func TestLarkMediaPreviewFlagPreservedAcrossNodeTunnel(t *testing.T) {
+	sp, h, call := newLarkArtifactReadAPI(t)
+	sp.s.herdr = newHerdr("", "hub", sp.s.home)
+	png := []byte("\x89PNG\r\n\x1a\nnode-preview")
+	nodeRun := func(_ context.Context, args []string) ([]byte, error) {
+		if args[1] == "+media-download" {
+			return []byte(fakeLarkFailure("user", "authorization", "permission_denied", "export denied")), nil
+		}
+		out := larkFlag(args, "--output")
+		if err := os.WriteFile(out+".png", png, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png"})), nil
+	}
+	sp.s.herdr.attach(&Machine{ID: "node-pv", Online: true,
+		client: nodeThroughTunnel((&Server{larkArtifactRun: nodeRun}).NodeRoutes())})
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: "node-pv"}
+	h.mu.Unlock()
+	sp.s.larkMedia.grant(`<img src="IMG_NODE_PV"/>`)
+	rec := call("GET", "/api/super/lark-artifact/media?type=image&token=IMG_NODE_PV", nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(png) ||
+		rec.Header().Get(larkMediaPreviewHeader) != "1" ||
+		rec.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("node preview = %d %q headers=%v", rec.Code, rec.Body.String(), rec.Header())
+	}
+}
+
+func TestLarkMediaAuth401PerUserCacheIsolationAndTTL(t *testing.T) {
+	sp, _, _ := newLarkArtifactReadAPI(t)
+	sp.s.auths = &Auth{devices: map[string]*Device{
+		hashToken("user-a"): {ID: "browser-a", Kind: "browser", Hash: hashToken("user-a")},
+		hashToken("user-b"): {ID: "browser-b", Kind: "browser", Hash: hashToken("user-b")},
+	}}
+	routes := sp.s.Routes()
+	const docURL = "https://team.feishu.cn/docx/DOC_ISO"
+	putLarkArtifactMessage(t, sp, "larkx:chat1", "om_iso", "看文档 "+docURL, nil)
+
+	var previewCount atomic.Int32
+	sp.s.larkArtifactRun = func(_ context.Context, args []string) ([]byte, error) {
+		switch args[1] {
+		case "+fetch":
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+				"document": map[string]any{"document_id": "DOC_ISO", "content": `<title id="t">隔离测试</title><img id="i1" src="IMG_ISO"/>`},
+			})), nil
+		case "+media-download":
+			return []byte(fakeLarkFailure("user", "authorization", "permission_denied", "export disabled")), nil
+		case "+media-preview":
+			n := previewCount.Add(1)
+			out := larkFlag(args, "--output")
+			body := []byte(fmt.Sprintf("\x89PNG\r\n\x1a\npv-%d", n))
+			if err := os.WriteFile(out+".png", body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png"})), nil
+		default:
+			t.Fatalf("unexpected lark-cli call: %v", args)
+			return nil, nil
+		}
+	}
+
+	doReq := func(method, target, tok string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, target, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if tok != "" {
+			req.Header.Set("Cookie", cookieName+"="+tok)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Unauthenticated access to media URL MUST return 401.
+	if rec := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated media = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// 2. User A reads the document -> IMG_ISO is granted ONLY to User A.
+	readBody := map[string]any{"conv": "larkx:chat1", "message_id": "om_iso", "url": docURL}
+	if rec := doReq("POST", "/api/super/lark-artifact/read", "user-a", readBody); rec.Code != http.StatusOK {
+		t.Fatalf("user-a read = %d %s", rec.Code, rec.Body.String())
+	}
+	// User B cannot access User A's granted token.
+	if rec := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-b", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("user-b before reading = %d, want 404", rec.Code)
+	}
+	// User A fetches preview-only image -> CLI runs once, cached for User A.
+	recA1 := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-a", nil)
+	if recA1.Code != http.StatusOK || recA1.Header().Get(larkMediaPreviewHeader) != "1" || previewCount.Load() != 1 {
+		t.Fatalf("user-a first fetch = %d count=%d", recA1.Code, previewCount.Load())
+	}
+	recA2 := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-a", nil)
+	if recA2.Code != http.StatusOK || recA2.Body.String() != recA1.Body.String() || previewCount.Load() != 1 {
+		t.Fatalf("user-a cached fetch = %d count=%d", recA2.Code, previewCount.Load())
+	}
+
+	// 3. Even after User B reads the same doc, User B MUST NOT reuse User A's preview cache.
+	if rec := doReq("POST", "/api/super/lark-artifact/read", "user-b", readBody); rec.Code != http.StatusOK {
+		t.Fatalf("user-b read = %d %s", rec.Code, rec.Body.String())
+	}
+	recB := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-b", nil)
+	if recB.Code != http.StatusOK || previewCount.Load() != 2 || recB.Body.String() == recA1.Body.String() {
+		t.Fatalf("user-b reused user-a cache! code=%d count=%d bodyB=%q bodyA=%q", recB.Code, previewCount.Load(), recB.Body.String(), recA1.Body.String())
+	}
+
+	// 4. Revoking User A discards User A's cache and grants without affecting User B.
+	sp.s.revokeDevice(&Device{ID: "browser-a", Kind: "browser", Hash: hashToken("user-a")})
+	if rec := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-a", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("user-a after revoke = %d, want 404", rec.Code)
+	}
+	if rec := doReq("GET", "/api/super/lark-artifact/media?type=image&token=IMG_ISO", "user-b", nil); rec.Code != http.StatusOK || previewCount.Load() != 2 {
+		t.Fatalf("user-b affected by user-a revoke = %d count=%d", rec.Code, previewCount.Load())
+	}
+
+	// 5. Short-term preview cache expires at larkMediaPreviewCacheTTL (5m).
+	var g larkMediaGrants
+	now := time.Now()
+	key := larkMediaCacheKey{principal: "browser:x", kind: "image", token: "T1"}
+	g.putPreview(g.cacheEpoch(), key, []byte("img"), "image/png", now)
+	if _, ok := g.getPreview(key, now.Add(larkMediaPreviewCacheTTL-time.Nanosecond)); !ok {
+		t.Fatal("preview cache expired before TTL")
+	}
+	if _, ok := g.getPreview(key, now.Add(larkMediaPreviewCacheTTL)); ok {
+		t.Fatal("preview cache survived past TTL")
+	}
+}
+
+func TestLarkMediaBoundsConcurrentCLIRuns(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxSeen atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 16)
+	s := &Server{larkArtifactRun: func(_ context.Context, args []string) ([]byte, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		started <- struct{}{}
+		<-gate
+		inFlight.Add(-1)
+		out := larkFlag(args, "--output")
+		if err := os.WriteFile(out+".png", []byte("png"), 0o600); err != nil {
+			return nil, err
+		}
+		return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png"})), nil
+	}}
+	const total = larkMediaDownloadParallel * 2
+	var wg sync.WaitGroup
+	for i := range total {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if _, _, _, err := s.downloadLarkMedia(t.Context(), "image", fmt.Sprintf("IMG_%d", idx)); err != nil {
+				t.Errorf("download %d: %v", idx, err)
+			}
+		}(i)
+	}
+	for range larkMediaDownloadParallel {
+		<-started
+	}
+	time.Sleep(25 * time.Millisecond)
+	if got := maxSeen.Load(); got != larkMediaDownloadParallel {
+		close(gate)
+		wg.Wait()
+		t.Fatalf("concurrent media runs = %d, want %d", got, larkMediaDownloadParallel)
+	}
+	close(gate)
+	wg.Wait()
+	if got := maxSeen.Load(); got > larkMediaDownloadParallel {
+		t.Fatalf("max concurrent media runs = %d, exceeded cap %d", got, larkMediaDownloadParallel)
+	}
+}
+
+func TestLarkMediaPreviewRejectsDirectNavigationAndAllowsImageFetch(t *testing.T) {
+	sp, _, _ := newLarkArtifactReadAPI(t)
+	sp.s.auths = &Auth{devices: map[string]*Device{
+		hashToken("nav-user"): {ID: "browser-nav", Kind: "browser", Hash: hashToken("nav-user")},
+	}}
+	routes := sp.s.Routes()
+	pvPNG := []byte("\x89PNG\r\n\x1a\npreview-only-bytes")
+	dlPNG := []byte("\x89PNG\r\n\x1a\ndownloadable-bytes")
+	sp.s.larkArtifactRun = func(_ context.Context, args []string) ([]byte, error) {
+		tok := larkFlag(args, "--token")
+		out := larkFlag(args, "--output")
+		if tok == "IMG_PV_NAV" {
+			if args[1] == "+media-download" {
+				return []byte(fakeLarkFailure("user", "authorization", "permission_denied", "export disabled")), nil
+			}
+			if err := os.WriteFile(out+".png", pvPNG, 0o600); err != nil {
+				return nil, err
+			}
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png"})), nil
+		}
+		if err := os.WriteFile(out+".png", dlPNG, 0o600); err != nil {
+			return nil, err
+		}
+		return []byte(fakeLarkEnvelope(t, "user", map[string]any{"content_type": "image/png", "saved_path": out + ".png"})), nil
+	}
+	sp.s.larkMedia.grantFor("browser:"+hashToken("nav-user"), `<img src="IMG_PV_NAV"/><img src="IMG_DL_NAV"/>`)
+
+	doReq := func(target string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", target, nil)
+		req.Header.Set("Cookie", cookieName+"=nav-user")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Direct browser navigation (address bar / new tab) to a preview-only image must be rejected (403).
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"document+navigate", map[string]string{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}},
+		{"document-only", map[string]string{"Sec-Fetch-Dest": "document"}},
+		{"iframe", map[string]string{"Sec-Fetch-Dest": "iframe"}},
+		{"accept-html-fallback", map[string]string{"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}},
+	} {
+		rec := doReq("/api/super/lark-artifact/media?type=image&token=IMG_PV_NAV", tc.headers)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: direct open of preview-only image = %d, want 403 (body=%q)", tc.name, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "preview-only-bytes") {
+			t.Fatalf("%s: leaked preview bytes on 403 response", tc.name)
+		}
+	}
+
+	// Reader fetch (Sec-Fetch-Dest: empty) and <img> load (Sec-Fetch-Dest: image) succeed with inline no-filename no-store headers.
+	for _, dest := range []string{"empty", "image"} {
+		rec := doReq("/api/super/lark-artifact/media?type=image&token=IMG_PV_NAV", map[string]string{
+			"Sec-Fetch-Dest": dest,
+			"Sec-Fetch-Mode": "cors",
+		})
+		if rec.Code != http.StatusOK || rec.Body.String() != string(pvPNG) {
+			t.Fatalf("dest=%s: got %d %q", dest, rec.Code, rec.Body.String())
+		}
+		disp := rec.Header().Get("Content-Disposition")
+		if disp != "inline" || strings.Contains(strings.ToLower(disp), "filename") || strings.Contains(strings.ToLower(disp), "attachment") {
+			t.Fatalf("dest=%s: unexpected Content-Disposition %q", dest, disp)
+		}
+		if rec.Header().Get(larkMediaPreviewHeader) != "1" || rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("dest=%s: unexpected headers %v", dest, rec.Header())
+		}
+	}
+
+	// Normal downloadable image still allows direct open in new tab (Sec-Fetch-Dest: document).
+	rec := doReq("/api/super/lark-artifact/media?type=image&token=IMG_DL_NAV", map[string]string{
+		"Sec-Fetch-Dest": "document",
+		"Sec-Fetch-Mode": "navigate",
+	})
+	if rec.Code != http.StatusOK || rec.Body.String() != string(dlPNG) || rec.Header().Get(larkMediaPreviewHeader) != "" {
+		t.Fatalf("downloadable direct open = %d %q headers=%v", rec.Code, rec.Body.String(), rec.Header())
+	}
+
+	// LRU touch in preview cache keeps recently accessed entries over newer unused ones.
+	var g larkMediaGrants
+	now := time.Now()
+	ep := g.cacheEpoch()
+	for i := range maxLarkMediaCacheEntries {
+		g.putPreview(ep, larkMediaCacheKey{principal: "p", kind: "image", token: fmt.Sprintf("K%d", i)}, []byte("x"), "image/png", now.Add(time.Duration(i)*time.Millisecond))
+	}
+	// Touch K0 so K1 becomes the least-recently-used entry.
+	if _, ok := g.getPreview(larkMediaCacheKey{principal: "p", kind: "image", token: "K0"}, now.Add(time.Second)); !ok {
+		t.Fatal("expected K0 hit")
+	}
+	g.putPreview(ep, larkMediaCacheKey{principal: "p", kind: "image", token: "NEW"}, []byte("x"), "image/png", now.Add(2*time.Second))
+	if _, ok := g.getPreview(larkMediaCacheKey{principal: "p", kind: "image", token: "K0"}, now.Add(3*time.Second)); !ok {
+		t.Fatal("LRU touch should have kept K0 in cache")
+	}
+	if _, ok := g.getPreview(larkMediaCacheKey{principal: "p", kind: "image", token: "K1"}, now.Add(3*time.Second)); ok {
+		t.Fatal("expected K1 to be evicted as LRU")
 	}
 }

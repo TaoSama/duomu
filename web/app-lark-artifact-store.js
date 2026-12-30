@@ -58,7 +58,7 @@
         key,
         kind: res.kind || meta.kind || "",
         format: res.format || (res.content != null ? "xml" : ""),
-        title: res.title || meta.title || res.location?.sheet_title || "",
+        title: res.title || meta.title || (res.format === "xml" ? C.docTitle?.(res.content) : "") || res.location?.sheet_title || "",
         response: res,
         source: meta.source || existing?.source || null,
         shareMeta: meta.shareMeta || existing?.shareMeta || null,
@@ -151,6 +151,7 @@
         ...(p.lang && { lang: p.lang }) },
       source: { kind: "message", conv: p.conv, messageId: p.messageId, url: p.url },
       shareMeta: p.shareMeta || null,
+      title: p.title || "",
     });
 
     // A Feishu link in a chat message: the hub checks it against the Duomu

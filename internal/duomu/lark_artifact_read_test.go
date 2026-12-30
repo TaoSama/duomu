@@ -424,3 +424,29 @@ func larkErrorStatus(err error) int {
 	}
 	return 0
 }
+
+func TestLarkArtifactReadDocumentPopulatesTitleFromXMLAndWikiFallback(t *testing.T) {
+	// 1. Direct docx read extracts and unescapes <title>.
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1", "content": `<title id="doc1">语音 &amp; 交互设计</title><p id="p1">正文</p>`}})},
+	}}
+	s := &Server{larkArtifactRun: cli.run}
+	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	if err != nil || got.Title != "语音 & 交互设计" {
+		t.Fatalf("docx title = %q, err=%v", got.Title, err)
+	}
+
+	// 2. Wiki section read (no <title> in fragment) falls back to wiki node title.
+	wikiCLI := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"node": map[string]any{
+			"node_token": "wik9", "obj_type": "docx", "obj_token": "doc9", "title": "知识库文档标题"}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc9", "content": `<fragment><p id="blk1">片段正文</p></fragment>`}})},
+	}}
+	s = &Server{larkArtifactRun: wikiCLI.run}
+	got, err = s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/wiki/wik9#blk1"))
+	if err != nil || got.Title != "知识库文档标题" {
+		t.Fatalf("wiki fallback title = %q, err=%v", got.Title, err)
+	}
+}

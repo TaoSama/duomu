@@ -803,3 +803,121 @@ test("mountHTMLBlocks strips noscript along with script and navigation attribute
   assert.doesNotMatch(frame.srcdoc, /<noscript/i);
   assert.match(frame.srcdoc, /<p>ok<\/p>/);
 });
+
+test("media loader respects concurrency cap, marks preview-only images, shows failure reason, and retries", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  let inFlight = 0, maxInFlight = 0, attempts = 0;
+  const gates = [];
+  let failFirst = true;
+  h.context.URL.createObjectURL = () => `blob:test-${++attempts}`;
+  h.context.URL.revokeObjectURL = () => {};
+  const imgs = Array.from({ length: 6 }, (_, i) => {
+    const img = new FakeNode("img");
+    img.dataset = {};
+    img.isConnected = true;
+    img.setAttribute("data-lk-media", "");
+    img.setAttribute("data-lk-src", `/api/super/lark-artifact/media?type=image&token=T${i}`);
+    const reasonNode = new FakeNode("p");
+    reasonNode.textContent = "图片加载失败，可在飞书中查看。";
+    const retryBtn = new FakeNode("button");
+    retryBtn.setAttribute("data-lk-media-retry", "");
+    const ph = new FakeNode("div");
+    ph.querySelector = (sel) => (sel === "[data-lk-ph-reason]" ? reasonNode : null);
+    ph.replaceWith = () => { ph._restored = true; };
+    retryBtn.closest = (sel) => (sel === ".lk-ph" ? ph : sel.includes("[data-lk-media-retry]") ? retryBtn : null);
+    const frag = { firstElementChild: ph, querySelector: ph.querySelector };
+    const fig = new FakeNode("figure");
+    fig.dataset = {};
+    fig.querySelector = (sel) => (sel === "template[data-lk-fallback]" ? { content: { cloneNode: () => frag } } : null);
+    fig.replaceWith = (node) => { fig._replacedWith = node; };
+    img.closest = (sel) => (sel === "figure" ? fig : null);
+    return { img, fig, ph, reasonNode, retryBtn };
+  });
+  reader.configure({
+    api: async () => ({ artifact: "a", share: "s", kind: "docx", format: "xml", url: "https://team.feishu.cn/docx/D1", content: "<title>T</title><p>x</p>" }),
+    mediaFetch: (url) => new Promise((resolve) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      gates.push(() => {
+        inFlight--;
+        if (url.includes("token=T0") && failFirst) {
+          resolve({ ok: false, status: 403, json: async () => ({ error: "当前飞书用户无权查看此图片" }) });
+          return;
+        }
+        const previewOnly = url.includes("token=T1");
+        resolve({
+          ok: true,
+          status: 200,
+          headers: { get: (k) => (k === "X-Duomu-Lark-Preview-Only" && previewOnly ? "1" : null) },
+          blob: async () => ({ size: 10 }),
+        });
+      });
+    }),
+  });
+  // Hook body.querySelectorAll before open so mountBodyMedia sees our 6 image nodes.
+  const origAppend = h.document.body.appendChild.bind(h.document.body);
+  h.document.body.appendChild = (node) => {
+    const body = node.querySelector("[data-lk-body]");
+    const origQSA = body.querySelectorAll.bind(body);
+    body.querySelectorAll = (sel) => (sel === "img[data-lk-media][data-lk-src]" ? imgs.map((x) => x.img) : origQSA(sel));
+    return origAppend(node);
+  };
+  await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
+  assert.equal(maxInFlight, 4, "at most 4 media requests run concurrently");
+  assert.equal(gates.length, 4);
+  while (gates.length) {
+    gates.shift()();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(maxInFlight, 4, "concurrency never exceeded 4 across all 6 images");
+  assert.equal(imgs[0].reasonNode.textContent, "当前飞书用户无权查看此图片");
+  assert.equal(imgs[1].img.dataset.lkPreviewOnly, "1");
+  assert.equal(imgs[1].img.draggable, false);
+  assert.equal(imgs[2].img.dataset.lkPreviewOnly, undefined);
+  assert.equal(imgs[2].img.draggable, true);
+  // Clicking retry restores the figure and reloads when server recovers.
+  failFirst = false;
+  clickHandler(h.root, imgs[0].retryBtn);
+  assert.equal(imgs[0].ph._restored, true);
+  assert.equal(gates.length, 1);
+  gates.shift()();
+  await new Promise((r) => setImmediate(r));
+  assert.match(imgs[0].img.src, /^blob:test-/);
+});
+
+test("clicking a loaded reader image opens the lightbox gallery and preserves previewOnly flag", async () => {
+  const opened = [];
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  reader.configure({
+    api: async () => sheetResponse(),
+    onMediaOpen: (items, index) => opened.push({ items, index }),
+  });
+  await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
+  const mkImg = (src, caption, previewOnly = false) => {
+    const img = new FakeNode("img");
+    img.dataset = previewOnly ? { lkPreviewOnly: "1" } : {};
+    img.setAttribute("src", src);
+    img.setAttribute("alt", caption);
+    img.setAttribute("data-lk-media", "");
+    if (previewOnly) img.setAttribute("data-lk-preview-only", "1");
+    img.naturalWidth = 600;
+    img.currentSrc = src;
+    const cap = { textContent: caption };
+    const fig = { querySelector: (sel) => (sel === "figcaption" ? cap : null) };
+    img.closest = (sel) => (sel === "figure" ? fig : sel === ".lk-doc" ? docRoot : null);
+    return img;
+  };
+  const docRoot = new FakeNode("div");
+  const img1 = mkImg("blob:a", "图一", true);
+  const img2 = mkImg("blob:b", "图二", false);
+  docRoot.querySelectorAll = (sel) => (sel === "img[data-lk-media]" ? [img1, img2] : []);
+  clickHandler(h.root, img1);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].index, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened[0].items)), [
+    { url: "blob:a", alt: "图一", name: "图一.png", previewOnly: true },
+    { url: "blob:b", alt: "图二", name: "图二.png" },
+  ]);
+});

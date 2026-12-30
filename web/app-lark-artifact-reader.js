@@ -39,6 +39,17 @@
   }
   const defaultRequest = (body, opts) => postJSON(READ_ENDPOINT, body, opts);
   const defaultApplyPerm = (body, opts) => postJSON(APPLY_PERM_ENDPOINT, body, opts);
+  const defaultMediaFetch = (url, opts) => fetch(url, {
+    credentials: "same-origin",
+    signal: opts?.signal,
+  });
+  const MEDIA_CONCURRENCY = 4;
+  const MEDIA_ROOT_MARGIN = 200;
+  const MEDIA_SCROLL_SETTLE_MS = 50;
+  const PREVIEW_CACHE_MAX = 200;
+  // In-memory cache for preview-only blobs while the reader remains open;
+  // cleared and revoked as soon as the reader closes (never persisted to disk).
+  const previewBlobCache = new Map(); // src -> { url, mime }
 
   const store = C.createStore({
     request: (body, opts) => api(body, opts),
@@ -49,21 +60,25 @@
   });
   let api = defaultRequest;
   let applyPermApi = defaultApplyPerm;
+  let mediaFetchApi = defaultMediaFetch;
   let messageLocator = null; // (conv, messageId) => {el}|null|Promise
   let narrow = () => {
     try { return globalThis.matchMedia?.(MOBILE_QUERY).matches; } catch { return false; }
   };
   let root, scrollEl, launcher, lastReturnTo = null;
-  let onVisibility = null, onRender = null, renderedVisible = false;
+  let onVisibility = null, onRender = null, onMediaOpen = null, renderedVisible = false;
+  let mediaSession = null;
 
   function configure(deps = {}) {
     if (typeof deps.api === "function") api = deps.api;
     if (typeof deps.applyPerm === "function") applyPermApi = deps.applyPerm;
+    if (typeof deps.mediaFetch === "function") mediaFetchApi = deps.mediaFetch;
     if (typeof deps.locateMessage === "function") messageLocator = deps.locateMessage;
     if (typeof deps.narrow === "function") narrow = deps.narrow;
     if (typeof deps.onVisibility === "function") onVisibility = deps.onVisibility;
     // The host shows the title in its own header and quotes from the body.
     if (typeof deps.onRender === "function") onRender = deps.onRender;
+    if (typeof deps.onMediaOpen === "function") onMediaOpen = deps.onMediaOpen;
   }
 
   function ensureDom() {
@@ -86,10 +101,11 @@
     launcher = createLauncher({ tx, narrow: () => narrow() });
 
     root.addEventListener("click", onClick);
+    root.addEventListener("contextmenu", onContextMenu);
     root.addEventListener("input", onPermInput);
     root.addEventListener("change", onPermInput);
     root.addEventListener("scroll", onScroll, true);
-    // Capture: image errors do not bubble.
+    // Capture: image decode errors do not bubble.
     root.addEventListener("error", onMediaError, true);
     scrollEl.addEventListener("scroll", () => store.rememberView({ scrollY: scrollEl.scrollTop }), { passive: true });
     // Capture: a sheet opened from a document steps back before the hosting
@@ -98,14 +114,336 @@
     store.subscribe(render);
   }
 
-  // An image or whiteboard Feishu would not hand over (expired grant, offline
-  // computer, failed download) falls back to Feishu's grey block.
+  function onContextMenu(event) {
+    if (event.target?.closest?.('img[data-lk-preview-only="1"]')) event.preventDefault();
+  }
+
+  function clearPreviewBlobCache() {
+    for (const entry of previewBlobCache.values()) {
+      try { globalThis.URL?.revokeObjectURL?.(entry.url); } catch {}
+    }
+    previewBlobCache.clear();
+  }
+
+  function rememberPreviewBlob(src, url, mime) {
+    const existing = previewBlobCache.get(src);
+    if (existing) {
+      if (existing.url !== url) {
+        try { globalThis.URL?.revokeObjectURL?.(existing.url); } catch {}
+      }
+      previewBlobCache.delete(src);
+    }
+    while (previewBlobCache.size >= PREVIEW_CACHE_MAX) {
+      const oldestKey = previewBlobCache.keys().next().value;
+      const oldest = previewBlobCache.get(oldestKey);
+      previewBlobCache.delete(oldestKey);
+      if (oldest?.url) {
+        try { globalThis.URL?.revokeObjectURL?.(oldest.url); } catch {}
+      }
+    }
+    previewBlobCache.set(src, { url, mime: mime || "" });
+  }
+
+  function cleanupMediaSession() {
+    if (!mediaSession) return;
+    const prev = mediaSession;
+    mediaSession = null;
+    prev.abort.abort();
+    for (const ctrl of prev.inFlight.values()) ctrl.abort();
+    prev.inFlight.clear();
+    prev.pending.clear();
+    prev.observer?.disconnect?.();
+    if (prev.scrollSweep && scrollEl) {
+      scrollEl.removeEventListener("scroll", prev.scrollSweep);
+    }
+    if (prev.scrollTimer) {
+      clearTimeout(prev.scrollTimer);
+      prev.scrollTimer = 0;
+    }
+    for (const u of prev.blobURLs) {
+      try { globalThis.URL?.revokeObjectURL?.(u); } catch {}
+    }
+    prev.blobURLs.clear();
+  }
+
+  function failMedia(session, img, reason) {
+    if (session && mediaSession !== session) return;
+    if (session) {
+      session.loaded.add(img);
+      session.pending.delete(img);
+      session.inFlight.delete(img);
+      session.observer?.unobserve?.(img);
+    }
+    const fig = img.closest?.("figure");
+    const fallback = fig?.querySelector?.("template[data-lk-fallback]");
+    if (!fallback) return;
+    const frag = fallback.content.cloneNode(true);
+    const ph = frag?.firstElementChild || frag;
+    const reasonEl = ph?.querySelector?.("[data-lk-ph-reason]");
+    if (reasonEl && reason) reasonEl.textContent = reason;
+    if (session && ph) session.stashedFigures.set(ph, { figure: fig, img });
+    fig.replaceWith(frag);
+  }
+
   function onMediaError(event) {
     const img = event.target;
     if (!img?.matches?.("img[data-lk-media]")) return;
-    const fig = img.closest("figure");
-    const fallback = fig?.querySelector("template[data-lk-fallback]");
-    if (fallback) fig.replaceWith(fallback.content.cloneNode(true));
+    failMedia(mediaSession, img, "");
+  }
+
+  function isNearViewport(img) {
+    if (!scrollEl?.getBoundingClientRect || !img?.getBoundingClientRect) return true;
+    const vp = scrollEl.getBoundingClientRect();
+    if (!(vp.height > 0 && vp.width > 0)) return true;
+    const r = img.getBoundingClientRect();
+    return r.bottom >= vp.top - MEDIA_ROOT_MARGIN && r.top <= vp.bottom + MEDIA_ROOT_MARGIN;
+  }
+
+  function viewportDistance(img) {
+    if (!scrollEl?.getBoundingClientRect || !img?.getBoundingClientRect) return 0;
+    const vp = scrollEl.getBoundingClientRect();
+    if (!(vp.height > 0 && vp.width > 0)) return 0;
+    const r = img.getBoundingClientRect();
+    const inView = r.bottom >= vp.top && r.top <= vp.bottom;
+    const center = (vp.top + vp.bottom) / 2;
+    const imgCenter = (r.top + r.bottom) / 2;
+    return (inView ? 0 : 100000) + Math.abs(imgCenter - center);
+  }
+
+  function applyLoadedMedia(session, img, url, previewOnly, mime) {
+    const fig = img.closest?.("figure");
+    if (previewOnly) {
+      if (img.dataset) img.dataset.lkPreviewOnly = "1";
+      img.setAttribute?.("data-lk-preview-only", "1");
+      img.draggable = false;
+      if (fig?.dataset) fig.dataset.lkPreviewOnly = "1";
+    } else {
+      if (img.dataset) delete img.dataset.lkPreviewOnly;
+      img.removeAttribute?.("data-lk-preview-only");
+      img.draggable = true;
+      if (fig?.dataset) delete fig.dataset.lkPreviewOnly;
+    }
+    if (mime && img.dataset) img.dataset.lkMime = mime;
+    session.loaded.add(img);
+    session.pending.delete(img);
+    session.observer?.unobserve?.(img);
+    img.setAttribute?.("src", url);
+    img.src = url;
+  }
+
+  function cancelOffscreenMedia(session, img) {
+    session.pending.delete(img);
+    const ctrl = session.inFlight.get(img);
+    if (ctrl) {
+      session.inFlight.delete(img);
+      ctrl.abort();
+    }
+  }
+
+  function pruneOffscreenMedia(session) {
+    if (mediaSession !== session || session.abort.signal.aborted || !session.observer) return;
+    for (const [img] of [...session.inFlight.entries()]) {
+      if (img.isConnected === false || !isNearViewport(img)) cancelOffscreenMedia(session, img);
+    }
+    for (const img of [...session.pending]) {
+      if (img.isConnected === false || !isNearViewport(img)) session.pending.delete(img);
+    }
+  }
+
+  function sweepViewportMedia(session) {
+    if (mediaSession !== session || session.abort.signal.aborted || !session.observer) return;
+    pruneOffscreenMedia(session);
+    for (const img of session.imgs) {
+      if (session.loaded.has(img) || session.inFlight.has(img) || img.isConnected === false) continue;
+      if (isNearViewport(img)) session.pending.add(img);
+    }
+    pumpMedia(session);
+  }
+
+  function enqueueMedia(session, img) {
+    if (!session || mediaSession !== session || session.abort.signal.aborted) return;
+    if (session.loaded.has(img) || session.inFlight.has(img)) return;
+    session.pending.add(img);
+    pumpMedia(session);
+  }
+
+  function pickNextMedia(session) {
+    let best = null, bestDist = Infinity;
+    for (const img of [...session.pending]) {
+      if (!img || img.isConnected === false || session.loaded.has(img) || session.inFlight.has(img)) {
+        session.pending.delete(img);
+        continue;
+      }
+      if (session.observer && !isNearViewport(img)) {
+        session.pending.delete(img);
+        continue;
+      }
+      const d = session.observer ? viewportDistance(img) : 0;
+      if (d < bestDist) {
+        best = img;
+        bestDist = d;
+        if (d === 0) break;
+      }
+    }
+    if (best) session.pending.delete(best);
+    return best;
+  }
+
+  function pumpMedia(session) {
+    if (session.scrolling) return;
+    while (mediaSession === session && !session.abort.signal.aborted &&
+      session.inFlight.size < MEDIA_CONCURRENCY && session.pending.size > 0) {
+      const img = pickNextMedia(session);
+      if (!img) break;
+      const src = img.getAttribute?.("data-lk-src") || "";
+      if (!src) continue;
+      const cached = previewBlobCache.get(src);
+      if (cached) {
+        // Touch LRU order and reuse preview blob in memory while reader is open.
+        previewBlobCache.delete(src);
+        previewBlobCache.set(src, cached);
+        applyLoadedMedia(session, img, cached.url, true, cached.mime);
+        continue;
+      }
+      const ctrl = new AbortController();
+      session.inFlight.set(img, ctrl);
+      loadOneMedia(session, img, src, ctrl);
+    }
+  }
+
+  async function loadOneMedia(session, img, src, ctrl) {
+    try {
+      const res = await mediaFetchApi(src, { signal: ctrl.signal });
+      if (mediaSession !== session || session.abort.signal.aborted || ctrl.signal.aborted || img.isConnected === false) return;
+      if (!res?.ok) {
+        let msg = "";
+        try {
+          const data = await res.json();
+          msg = String(data?.error || "").trim();
+        } catch {}
+        failMedia(session, img, msg);
+        return;
+      }
+      const previewOnly = res.headers?.get?.("X-Duomu-Lark-Preview-Only") === "1";
+      const blob = await res.blob();
+      if (mediaSession !== session || session.abort.signal.aborted || ctrl.signal.aborted || img.isConnected === false) return;
+      const url = globalThis.URL?.createObjectURL ? globalThis.URL.createObjectURL(blob) : src;
+      if (previewOnly) {
+        if (url !== src) rememberPreviewBlob(src, url, blob?.type);
+      } else if (url !== src) {
+        session.blobURLs.add(url);
+      }
+      applyLoadedMedia(session, img, url, previewOnly, blob?.type || "");
+    } catch (err) {
+      if (mediaSession !== session || session.abort.signal.aborted || ctrl.signal.aborted || err?.name === "AbortError") return;
+      failMedia(session, img, tx("larkReader.mediaNetworkFailed", "网络连接异常，图片加载失败。"));
+    } finally {
+      if (session.inFlight.get(img) === ctrl) session.inFlight.delete(img);
+      pumpMedia(session);
+    }
+  }
+
+  function mountBodyMedia(body) {
+    cleanupMediaSession();
+    const imgs = body?.querySelectorAll ? [...body.querySelectorAll("img[data-lk-media][data-lk-src]")] : [];
+    if (!imgs.length) return;
+    const session = {
+      abort: new AbortController(),
+      observer: null,
+      scrollSweep: null,
+      scrollTimer: 0,
+      scrolling: false,
+      imgs,
+      blobURLs: new Set(),
+      pending: new Set(),
+      inFlight: new Map(),
+      loaded: new WeakSet(),
+      stashedFigures: new WeakMap(),
+    };
+    mediaSession = session;
+    if (typeof globalThis.IntersectionObserver === "function" && scrollEl) {
+      const obs = new globalThis.IntersectionObserver((entries) => {
+        if (mediaSession !== session) return;
+        for (const entry of entries) {
+          const img = entry.target;
+          if (session.loaded.has(img)) { obs.unobserve(img); continue; }
+          if (entry.isIntersecting) {
+            if (!session.inFlight.has(img)) session.pending.add(img);
+          } else {
+            cancelOffscreenMedia(session, img);
+          }
+        }
+        pumpMedia(session);
+      }, { root: scrollEl, rootMargin: `${MEDIA_ROOT_MARGIN}px 0px` });
+      session.observer = obs;
+      for (const img of imgs) obs.observe(img);
+      const onScrollMedia = () => {
+        if (mediaSession !== session) return;
+        session.scrolling = true;
+        pruneOffscreenMedia(session);
+        if (session.scrollTimer) clearTimeout(session.scrollTimer);
+        session.scrollTimer = setTimeout(() => {
+          session.scrollTimer = 0;
+          if (mediaSession !== session) return;
+          session.scrolling = false;
+          sweepViewportMedia(session);
+        }, MEDIA_SCROLL_SETTLE_MS);
+      };
+      session.scrollSweep = onScrollMedia;
+      scrollEl.addEventListener("scroll", onScrollMedia, { passive: true });
+    } else {
+      for (const img of imgs) enqueueMedia(session, img);
+    }
+  }
+
+  function retryMedia(button) {
+    const ph = button.closest?.(".lk-ph");
+    if (!ph || !mediaSession) return;
+    const entry = mediaSession.stashedFigures.get(ph);
+    if (!entry) return;
+    mediaSession.stashedFigures.delete(ph);
+    const { figure, img } = entry;
+    img.removeAttribute?.("src");
+    ph.replaceWith(figure);
+    mediaSession.loaded.delete(img);
+    mediaSession.scrolling = false;
+    mediaSession.observer?.observe?.(img);
+    enqueueMedia(mediaSession, img);
+  }
+
+  const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg", "image/avif": "avif" };
+  function mediaDisplayName(el) {
+    const rawName = (el.getAttribute?.("data-lk-name") || "").trim();
+    if (rawName) return rawName;
+    const cap = el.closest?.("figure")?.querySelector?.("figcaption")?.textContent?.trim() || "";
+    const alt = (el.getAttribute?.("alt") || "").trim();
+    const base = (cap || alt || (el.closest?.("figure")?.classList?.contains("lk-figure-whiteboard")
+      ? tx("larkReader.whiteboard", "画板") : tx("larkReader.image", "图片"))).replace(/[\\/:*?"<>|]+/g, "_");
+    const ext = MIME_EXT[(el.dataset?.lkMime || "").toLowerCase()] || "png";
+    return /\.[A-Za-z0-9]{1,8}$/.test(base) ? base : `${base}.${ext}`;
+  }
+
+  function openMediaLightbox(img) {
+    if (!onMediaOpen || !img || !(img.naturalWidth > 0)) return false;
+    const scope = img.closest?.(".lk-doc");
+    const nodes = scope?.querySelectorAll
+      ? [...scope.querySelectorAll("img[data-lk-media]")].filter((el) => el.naturalWidth > 0)
+      : [img];
+    if (!nodes.length) return false;
+    const index = Math.max(0, nodes.indexOf(img));
+    const items = nodes.map((el) => {
+      const previewOnly = el.dataset?.lkPreviewOnly === "1" || el.getAttribute?.("data-lk-preview-only") === "1";
+      const alt = el.closest?.("figure")?.querySelector?.("figcaption")?.textContent?.trim() || el.getAttribute?.("alt") || "";
+      const url = previewOnly
+        ? (el.currentSrc || el.getAttribute?.("src") || "")
+        : (el.getAttribute?.("data-lk-src") || el.currentSrc || el.getAttribute?.("src") || "");
+      const item = { url, alt, name: mediaDisplayName(el) };
+      if (previewOnly) item.previewOnly = true;
+      return item;
+    }).filter((item) => item.url);
+    if (!items.length) return false;
+    onMediaOpen(items, Math.min(index, items.length - 1));
+    return true;
   }
 
   function onScroll(event) {
@@ -125,7 +463,11 @@
       renderedVisible = state.visible;
       onVisibility?.(state.visible, root);
     }
-    if (!state.visible) return;
+    if (!state.visible) {
+      cleanupMediaSession();
+      clearPreviewBlobCache();
+      return;
+    }
     const tabsNav = root.querySelector("[data-lk-tabs]");
     const restoreTabs = globalThis.duomuViewState?.captureViewState(tabsNav, { focusAttrs: ["data-lk-tab"] });
     const focusedSheet = globalThis.duomuSheetGrid.hasSheetTabFocus(root);
@@ -137,6 +479,7 @@
     const actionsBar = root.querySelector(".lk-actions");
 
     if (!current) {
+      cleanupMediaSession();
       const errTarget = errorLaunchTarget(state.error);
       if (actionsBar) {
         actionsBar.hidden = !!(state.error && !errTarget);
@@ -159,13 +502,17 @@
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
+
+    // Restore per-tab scroll / cell before mounting media observers so lazy
+    // loading prioritizes the images actually visible at the restored position.
+    scrollEl.scrollTop = current.scrollY || 0;
     if (!isSheet) {
       C.mountHTMLBlocks(body);
+      mountBodyMedia(body);
       lookup?.fill();
+    } else {
+      cleanupMediaSession();
     }
-
-    // Restore per-tab scroll / cell after the new tree is attached.
-    scrollEl.scrollTop = current.scrollY || 0;
     const grid = isSheet && body.querySelector("[data-lk-grid]");
     if (grid) {
       grid.scrollLeft = current.scrollX || 0;
@@ -228,8 +575,10 @@
   }
 
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry],[data-lk-toc],[data-lk-sheet],[data-lk-perm-submit],[data-lk-perm-reapply]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry],[data-lk-media-retry],[data-lk-toc],[data-lk-sheet],[data-lk-perm-submit],[data-lk-perm-reapply],img[data-lk-media]");
     if (!hit || !root.contains(hit)) return;
+    if (hit.hasAttribute("data-lk-media-retry")) { retryMedia(hit); return; }
+    if (hit.hasAttribute("data-lk-media")) { openMediaLightbox(hit); return; }
     if (hit.hasAttribute("data-lk-sheet")) { store.openSheet(hit.getAttribute("data-lk-sheet")); return; }
     if (hit.hasAttribute("data-lk-toc")) {
       const target = root.querySelector(`[data-lk-body] .lk-doc [data-lk-block="${cssEscape(hit.getAttribute("data-lk-toc"))}"]`);
@@ -301,6 +650,12 @@
     if (cell && root.contains(cell)) {
       event.preventDefault();
       cell.click();
+      return;
+    }
+    const media = (event.key === "Enter" || event.key === " ") && event.target.matches?.("img[data-lk-media]") && event.target;
+    if (media && root.contains(media)) {
+      event.preventDefault();
+      openMediaLightbox(media);
       return;
     }
     if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -406,6 +761,7 @@
 
   function closeReader(restoreFocus = true) {
     const back = lastReturnTo;
+    clearPreviewBlobCache();
     store.closeReader();
     if (!restoreFocus) return;
     // Fill only the gap so the source button is fully visible; never scroll
@@ -436,6 +792,7 @@
   let extensionKnown = false;
   function setEnabled(on) {
     const enabled = !!on;
+    if (!enabled) clearPreviewBlobCache();
     if (store.isEnabled() !== enabled) {
       if (enabled) store.enable();
       else store.disable();
@@ -514,7 +871,9 @@
     const url = explicitUrl || el.dataset?.larkUrl || el.href || el.getAttribute?.("href") || "";
     const proofs = row?.dataset?.kbReaderLinks;
     const archiveProof = proofs ? JSON.parse(proofs)[C.larkDocRef(url)?.canonical] : undefined;
+    const cardTitle = el.querySelector?.(".im-link-title")?.textContent?.trim() || C.linkTitle?.(el.textContent) || "";
     const source = { conv: conv || "", messageId: messageId || "", url, archiveProof, lang: globalThis.DuomuI18n?.getLang?.() };
+    if (cardTitle) source.title = cardTitle;
     if (includeOpener) source.opener = el;
     return source;
   }

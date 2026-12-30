@@ -59,10 +59,17 @@
 
   // Placeholder for content the reader cannot draw: Feishu's grey block with
   // the title (or summary) and a way to open it in Feishu.
-  function placeholder(ctx, attrs, { icon, title, body }) {
+  function placeholder(ctx, attrs, { icon, title, body, reason = false, retry = false }) {
+    const bodyHTML = body ? `<p${reason ? " data-lk-ph-reason" : ""}>${esc(body)}</p>` : "";
+    const retryBtn = retry
+      ? `<button type="button" class="lk-open lk-ph-retry" data-lk-media-retry>${esc(ctx.t("common.retry", "重试"))}</button>`
+      : "";
+    const openBtn = openLink(ctx, attrs.id && BLOCK_ID.test(attrs.id) ? attrs.id : "");
+    const acts = retryBtn && openBtn
+      ? `<div class="lk-ph-acts">${retryBtn}${openBtn}</div>`
+      : (retryBtn || openBtn);
     return `<div class="lk-ph"${blockAttr(attrs)}><span class="lk-ph-ico">${ctx.icon(icon)}</span>` +
-      `<div class="lk-ph-main"><strong>${esc(title)}</strong>${body ? `<p>${esc(body)}</p>` : ""}</div>` +
-      `${openLink(ctx, attrs.id && BLOCK_ID.test(attrs.id) ? attrs.id : "")}</div>`;
+      `<div class="lk-ph-main"><strong>${esc(title)}</strong>${bodyHTML}</div>${acts}</div>`;
   }
 
   function mention(attrs, ctx) {
@@ -101,15 +108,35 @@
     const caption = String(attrs.caption || "").trim();
     const w = int(attrs.width, 1, 100000), h = int(attrs.height, 1, 100000);
     const src = MEDIA_TOKEN.test(token) && ctx.media ? ctx.media(token, type) : "";
-    const fallback = placeholder(ctx, attrs, { icon: type === "whiteboard" ? "presentation" : "image",
-      title: type === "whiteboard" ? ctx.t("larkReader.whiteboard", "画板") : (caption || ctx.t("larkReader.image", "图片")) });
-    if (!src) return fallback;
+    const isBoard = type === "whiteboard";
+    const phTitle = isBoard ? ctx.t("larkReader.whiteboard", "画板") : (caption || ctx.t("larkReader.image", "图片"));
+    if (!src) {
+      return placeholder(ctx, attrs, {
+        icon: isBoard ? "presentation" : "image",
+        title: phTitle,
+        body: isBoard
+          ? ctx.t("larkReader.whiteboardUnavailable", "缺少画板信息，可在飞书中查看。")
+          : ctx.t("larkReader.imageUnavailable", "缺少图片地址，可在飞书中查看。"),
+        reason: true,
+      });
+    }
+    const fallback = placeholder(ctx, attrs, {
+      icon: isBoard ? "presentation" : "image",
+      title: phTitle,
+      body: isBoard
+        ? ctx.t("larkReader.whiteboardLoadFailed", "画板加载失败，可在飞书中查看。")
+        : ctx.t("larkReader.imageLoadFailed", "图片加载失败，可在飞书中查看。"),
+      reason: true,
+      retry: true,
+    });
     const ratio = w && h ? ` style="aspect-ratio:${w}/${h}"` : "";
     const align = ["left", "right"].includes(attrs.align) ? ` data-align="${attrs.align}"` : "";
     // Feishu shows the image at its own width, never wider than the column.
-    const maxW = w ? ` style="max-width:${Math.round(w / (type === "whiteboard" ? 1 : 2))}px"` : "";
+    const maxW = w ? ` style="max-width:${Math.round(w / (isBoard ? 1 : 2))}px"` : "";
+    const fileName = String(attrs.name || "").trim();
+    const nameAttr = fileName ? ` data-lk-name="${esc(fileName)}"` : "";
     return `<figure class="lk-figure lk-figure-${type}"${blockAttr(attrs)}${align}><div class="lk-figure-box"${maxW}>` +
-      `<img src="${esc(src)}" alt="${esc(caption || attrs.name || "")}" loading="lazy" decoding="async"${ratio} data-lk-media></div>` +
+      `<img data-lk-src="${esc(src)}"${nameAttr} alt="${esc(caption || fileName || "")}" decoding="async"${ratio} tabindex="0" role="button" data-lk-media></div>` +
       `${caption ? `<figcaption>${esc(caption)}</figcaption>` : ""}<template data-lk-fallback>${fallback}</template></figure>`;
   }
 
