@@ -141,6 +141,17 @@
 .tm-card-foot .tm-row-acts .btn.ghost.small.danger { border-color: transparent; background: transparent; color: var(--danger); }
 .tm-card-foot .tm-row-acts .btn.ghost.small.danger:hover { border-color: transparent; background: color-mix(in srgb, var(--danger) 9%, var(--bg)); color: var(--danger); }
 .tm-card-foot .tm-row-acts .btn.ghost.small.is-active { background: color-mix(in srgb, var(--info) 10%, var(--bg)); border-color: transparent; color: var(--info); }
+.tm-card-foot :is([data-edit-timer], [data-del-timer]) > svg { display: none; }
+@media (max-width: 599.98px) {
+  #timer-form > * { min-width: 0; }
+  .form .tm-target { flex: 0 1 auto; min-width: 0; }
+  .row.tm-card > .tm-card-foot { flex-flow: row nowrap; align-items: center; gap: 8px; margin-top: 4px; }
+  .tm-card-title { max-width: calc(100% - 15px); }
+  .tm-card-foot > .tm-card-meta { flex: 1; }
+  .tm-card-foot .tm-act-t { display: none; }
+  .row.tm-card .tm-row-acts .btn.ghost.small { width: var(--icon-btn-h); padding: 0; --hit-inset-x: -2px; }
+  .tm-card-foot :is([data-edit-timer], [data-del-timer]) > svg { display: block; }
+}
 .form .tm-text { display: flex; align-items: flex-start; gap: 12px; }
 .tm-text .tm-lab { line-height: var(--lh-ui); padding-top: 7px; }
 .tm-text textarea { flex: 1; min-width: 0; }

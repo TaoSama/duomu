@@ -84,12 +84,34 @@
   .lark-thread-topic + .lark-thread-route { grid-column: 2; }
   .lark-thread-detail { grid-column: 1 / -1; }
 }
+@media (max-width: 599.98px) {
+  /* Where a thread goes and when it was last active share the line under its name. */
+  .row.thread-row { grid-template-columns: 42px auto minmax(0, 1fr) auto auto var(--thread-delete-size); min-height: 0; font-size: var(--fs-small); color: var(--t-meta); }
+  .thread-row > :is(.thread-info, .lark-thread-cell), .thread-row > :is(.thread-info, .lark-thread-cell) > .meta { display: contents; }
+  .thread-info > .meta > b, .lark-thread-name { grid-area: 1 / 2 / 2 / 5; }
+  .thread-info > .meta > span, .lark-thread-route { grid-area: 2 / 2 / 3 / 4; min-width: 0; overflow-wrap: anywhere; }
+  .lark-thread-topic { grid-area: 2 / 2; }
+  .lark-thread-topic + .lark-thread-route { grid-area: 2 / 3; }
+  .thread-row > .right { grid-area: 2 / 4; }
+  .lark-thread-toggle.icon-btn { grid-area: 1 / 5 / 3; }
+  .thread-delete.icon-btn { grid-area: 1 / 6 / 3; }
+}
 .row > .btn.ghost { margin-right: -10px; }
 .badge { font: var(--fw-medium) var(--fs-tiny)/1 var(--sans); padding: 4px 7px; border-radius: calc(6px * var(--round)); border: var(--bw) solid var(--line-2); color: var(--t-secondary); white-space: nowrap; }
 .badge.queued { border-color: var(--fg); color: var(--fg); }
 .badge.ignored { color: var(--t-meta); border-style: dashed; }
 .badge.candidate { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 40%, transparent); }
 .badge.failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.evt-route { display: contents; }
+@media (max-width: 599.98px) {
+  /* Status, number, source and time share the first line; the route follows on the next, at full width. */
+  .row.evt-row { grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; font-size: var(--fs-small); color: var(--t-meta); }
+  .evt-row > div, .evt-row > div > .meta { display: contents; }
+  .evt-row .src { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .evt-row > .right { grid-area: 1 / 4; }
+  .evt-row .evt-route { grid-area: 2 / 1 / 3 / -1; display: flex; flex-wrap: wrap; gap: 2px 8px; overflow-wrap: anywhere; }
+  .evt-row .text { grid-column: 1 / -1; margin-top: 0; -webkit-line-clamp: 2; }
+}
 .empty-row { padding: 22px 16px; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
 
 /* Activity facts: quiet filters, compact rows, details on demand. */

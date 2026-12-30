@@ -713,8 +713,8 @@ duomuApp.register(function* (shared) {
     const readErrors = (r.read_errors || []).map((e) => `<p class="ext-warn bad">${(0, shared.esc)(e.error)}</p>`).join("");
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Duomu 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Duomu 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
       ${readErrors}
-      <div class="card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
-        <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.DuomuI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.DuomuI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button></div>
+      <div class="card"><div class="mem-dream"><button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.DuomuI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.DuomuI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button>
+        <span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span></div>
         <div class="mem-load">
           <div class="mem-load-row">
             <span class="mem-load-main" id="mem-front-label">${globalThis.DuomuI18n?.t("mem.upFront") ?? "前置记忆"} <b class="${over ? "warn" : ""}">${kbNum(upFront)}</b> / ${kbCap(budget)}${over ? `<span class="mem-warn-note">${globalThis.DuomuI18n?.t("mem.overBudget") ?? "超出预算，做梦时会精简"}</span>` : ""}</span>
@@ -746,9 +746,9 @@ duomuApp.register(function* (shared) {
       return zh ? (globalThis.DuomuI18n?.t("evt.st." + s) ?? zh) : s;
     };
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("evt.intro") ?? "你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Duomu 判断。对方正忙时事件会先攒着，空闲后一次送过去。"}</p>
-      <div class="card"><ul class="rows">${ts.length ? ts.map((t) => `<li class="row">
+      <div class="card"><ul class="rows">${ts.length ? ts.map((t) => `<li class="row evt-row">
         <span class="badge ${(0, shared.esc)(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : (t.status === "failed" || t.status === "interrupted") ? "failed" : t.action === "candidate" ? "candidate" : "")}">${(0, shared.esc)(stLabel(t.status))}</span>
-        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(actor(t.from))}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => actor(x)).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
+        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src" title="${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}</span><span class="evt-route"><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(actor(t.from))}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => actor(x)).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</span></div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
         <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>${globalThis.DuomuI18n?.t("evt.empty") ?? "还没有事件"}</div></li>`}</ul></div>`;
   }

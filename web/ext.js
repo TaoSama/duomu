@@ -367,8 +367,8 @@
         (m.contributes?.connector?.actions || []).length ? tx("ext.actionsCount", { n: m.contributes.connector.actions.length }, `${m.contributes.connector.actions.length} 个动作`) : "",
         updateVer.has(m.id) ? tx("ext.upAvailableTo", { ver: updateVer.get(m.id) }, "可更新至 " + updateVer.get(m.id)) : ""].filter(Boolean).join(" · ");
       return `<a class="row ext-row" href="#/auto/hooks/ext/${encodeURIComponent(m.id)}">${extIcon(m, st)}
-        <div><div class="meta"><b>${esc(m.name)}</b></div><div class="text">${esc(sub)}</div></div>
-        <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && (!declarative(m) || m.id === "kb") ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
+        <div><div class="meta"><b title="${esc(m.name)}">${esc(m.name)}</b></div><div class="text">${esc(sub)}</div></div>
+        <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && (!declarative(m) || m.id === "kb") ? `<span class="ext-st-on" title="${esc(machineName(ms, v.setting.machine))}">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
     };
     const nav = (href, title, sub, iconURL) => extNavRow(href, title, extIcon({ label: title, icon_url: iconURL }), sub);
     const updates = updateModel.count;

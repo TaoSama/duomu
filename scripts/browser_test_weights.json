@@ -89,6 +89,7 @@
 "mobile-inbox-skipped-rows-browser.test.mjs": 36,
 "mobile-inbox-window-browser.test.mjs": 58,
 "mobile-load-states-browser.test.mjs": 12,
+"mobile-dense-lists-browser.test.mjs": 24,
 "mobile-more-timer-badge-browser.test.mjs": 11,
 "mobile-msg-acts-persist-browser.test.mjs": 5,
 "mobile-quickview-browser.test.mjs": 44,

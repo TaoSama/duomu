@@ -123,6 +123,7 @@ BROWSER_TESTS = (
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/mobile-load-states-browser.test.mjs",
+    "scripts/test/mobile-dense-lists-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
     "scripts/test/sidebar-compact-followup-browser.test.mjs",
     "scripts/test/fold-sidebar-footer-browser.test.mjs",

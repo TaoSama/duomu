@@ -326,6 +326,11 @@
 .skel-status:first-child { border-top: 0; }
 .skel-err { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: var(--card-py) var(--card-px); }
 .skel-err .ext-warn { flex: 1 1 220px; }
+@media (max-width: 599.98px) {
+  .skel-err { flex-wrap: nowrap; padding: 10px 14px; }
+  .skel-err .ext-warn { flex: 1; min-width: 0; padding: 0; background: none; color: var(--danger); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+  .skel-err > .btn { flex: none; }
+}
 @keyframes skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) {
   .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; }
