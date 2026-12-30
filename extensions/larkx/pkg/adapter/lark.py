@@ -805,9 +805,8 @@ class Feishu(FeishuConversations, FeishuSending):
     def _deliver_body(self, msg, on_message, enrich_context=True, release_slot=False, deadline=None,
                       allow_emoji_fetch=True, context_unavailable=False):
         try:
-            if enrich_context and (self._stopping.is_set() or (deadline is not None and time.monotonic() >= deadline)):
+            if self._stopping.is_set():
                 enrich_context = False
-                context_unavailable = not self._stopping.is_set()
             self.normalize(msg, enrich_context=enrich_context, deadline=deadline, _on_message=on_message,
                            allow_emoji_fetch=allow_emoji_fetch, context_unavailable=context_unavailable)
         except Exception as e:
@@ -830,7 +829,7 @@ class Feishu(FeishuConversations, FeishuSending):
         except Exception as e:
             log.warning("marking %s: %s", msg.get("msg_id"), e)
         is_candidate = request_context.may_enrich(self, msg)
-        if time.monotonic() < deadline and is_candidate:
+        if is_candidate and (time.monotonic() < deadline or lark_inbox.raw_id(msg.get("parent_id"))):
             future = None
             with self._mu:
                 if not self._stopping.is_set():

@@ -331,6 +331,7 @@ func (h *extHost) incoming(m *ExtManifest, in incomingMsg) error {
 	// Never read t.Status here directly — an async verdict flips it concurrently.
 	if t != nil {
 		h.flushPendingWorking()
+		h.startOwnerConfirms(t)
 	}
 	return nil
 }

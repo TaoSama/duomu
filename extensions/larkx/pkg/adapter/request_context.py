@@ -11,7 +11,9 @@ import lark_inbox
 import message_view
 import reply_view
 import richtext
-from lark_conversations import CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, defer_group_message, is_request
+from lark_conversations import (
+    CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, _is_rate_limited, defer_group_message, is_request,
+)
 
 log = logging.getLogger("larkx")
 REQUEST_IMAGES = 4
@@ -25,6 +27,7 @@ GROUP_TIMELINE_CHARS = 1500
 GROUP_TIMELINE_ROW_CHARS = 500
 GROUP_TIMELINE_MAX_AGE = 24 * 3600
 REQUEST_CONTEXT_TIMEOUT = 2.5
+QUOTE_RETRY_TIMEOUT = 0.5
 _IO_POOL = ThreadPoolExecutor(max_workers=8)
 _IO_SLOTS = threading.BoundedSemaphore(8)
 _UNSUPPORTED_IMAGES = "部分飞书图片未能读取"
@@ -272,10 +275,12 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         return
     if deadline is None:
         deadline = time.monotonic() + REQUEST_CONTEXT_TIMEOUT
-    if time.monotonic() >= deadline:
-        if str(msg.get("chat_id") or ""):
+    late = time.monotonic() >= deadline
+    if late:
+        if msg.get("chat_id"):
             out["context_unavailable"] = True
-        return
+        if not out.get("quoted_id") or out.get("quote"):
+            return
 
     M = adapter.U.L.entities.Message
     chat = str(msg.get("chat_id") or "")
@@ -300,7 +305,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         _clear_quote(adapter, out, chat, parent, forget_recalled=True)
         parent_seen = True
 
-    if in_topic:
+    if in_topic and not late:
         topic_fut = _submit_bounded(
             lambda: adapter.native_inbox.comments(chat, tid or root, root)
         )
@@ -322,7 +327,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                 chat_rows, chat_upstream_has_more = res_chat
             else:
                 chat_failed = True
-    elif chat:
+    elif chat and not late:
         chat_fut = _submit_bounded(lambda: _fetch_recent_chat(adapter, chat))
         ok_chat, res_chat = _await_bounded(chat_fut, deadline, "chat context", mid, stop_event=stop_event)
         if ok_chat and res_chat is not None:
@@ -335,9 +340,18 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         else:
             chat_failed = True
 
-    if parent and not parent_seen and time.monotonic() < deadline and not (stop_event and stop_event.is_set()):
+    retry = bool(out.get("quoted_id") and not out.get("quote"))
+    empty_hit = (retry and quoted is not None and not _row_text(quoted)
+                 and not _is_system(quoted) and not _is_recalled(quoted, M, adapter=adapter, chat=chat))
+    if parent and (not parent_seen or empty_hit):
         def fetch_quote():
-            raw = adapter.native_inbox.quote_message(chat, parent)
+            try:
+                raw = adapter.native_inbox.quote_message(chat, parent)
+            except Exception as exc:
+                if not _is_rate_limited(exc):
+                    raise
+                log.warning("request quote %s: rate limited", mid)
+                return "rate_limited", None, None
             if not raw:
                 return None, None, None
             if message_view.is_removed(M, raw):
@@ -348,26 +362,35 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
             rendered = next(iter(adapter.history.render_rows(chat, [raw])), None)
             return "ok", rendered, raw
 
-        quote_fut = _submit_bounded(fetch_quote)
-        try:
-            ok_quote, res_quote = _await_bounded(
-                quote_fut, deadline, "quote", mid, reraise_value_error=True, stop_event=stop_event,
-            )
-        except ValueError:
-            _clear_quote(adapter, out, chat, parent)
-            quoted = None
-        else:
-            if ok_quote and res_quote is not None:
-                status, rendered, raw = res_quote
-                if status in ("recalled", "no_trace"):
-                    _clear_quote(adapter, out, chat, parent, forget_recalled=True, no_trace=(status == "no_trace"))
-                    quoted = None
-                elif status == "invalid":
-                    _clear_quote(adapter, out, chat, parent, forget_recalled=False)
-                    quoted = None
-                else:
-                    quoted = rendered
-                    quoted_raw = raw
+        # Never reopen history. A chosen reply that missed the cache gets
+        # one short ID lookup even if the push arrived past its deadline.
+        for attempt in range(2 if retry else 1):
+            if stop_event and stop_event.is_set():
+                break
+            if not attempt and (parent_seen or time.monotonic() >= deadline):
+                continue
+            until = time.monotonic() + QUOTE_RETRY_TIMEOUT if attempt else deadline
+            try:
+                ok, result = _await_bounded(
+                    _submit_bounded(fetch_quote), until, "quote", mid,
+                    reraise_value_error=True, stop_event=stop_event,
+                )
+            except ValueError:
+                _clear_quote(adapter, out, chat, parent)
+                continue
+            if not ok or not result:
+                continue
+            status, row, raw = result
+            if status == "rate_limited":
+                break
+            quoted, quoted_raw = row, raw
+            quoted_from_comments = False
+            if status in ("recalled", "no_trace", "invalid"):
+                _clear_quote(adapter, out, chat, parent, forget_recalled=status != "invalid",
+                             no_trace=status == "no_trace")
+                break
+            if quoted and _row_text(quoted):
+                break
 
     cached_root = ""
     if parent:

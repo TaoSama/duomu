@@ -97,6 +97,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 		return extproto.Errorf("account_mismatch", "飞书扫码账号已变更")
 	}
 
+	manifest := h.manifest(c.Ext)
 	sp, st := h.sp, h.store
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -150,7 +151,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 	if !baseline && len(unseen) == 0 {
 		return nil
 	}
-	approved := h.settleDocConfirms(&c, owned)
+	settled := h.settleDocConfirms(&c, owned, manifest)
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
@@ -194,7 +195,8 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
 		t.LarkRequest.OtherTrigger = x.otherTrigger
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
-		t.LarkText, t.Alias, t.OwnerApproved = x.request, x.alias, approved[floor]
+		t.LarkText, t.Alias = x.request, x.alias
+		t.OwnerApproved, t.PromptNote = settled[floor].approved, settled[floor].note
 		h.prepareConvDeliveryLocked(c, "", t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.
 		if len(tasks) != 0 {
@@ -213,7 +215,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 			return err
 		}
 	}
-	changed := baseline || len(approved) != 0
+	changed := baseline || len(settled) != 0
 	if changed {
 		if err := putInboxConv(tx, &c); err != nil {
 			return err

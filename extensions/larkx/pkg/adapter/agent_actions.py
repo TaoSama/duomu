@@ -8,6 +8,7 @@ reuse the signed-in backend. Documents use ``DocumentInbox.action``.
 """
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import mimetypes
@@ -140,11 +141,19 @@ def _validate_local_path(path):
         raise ValueError("文件为空：%s" % path)
     return st.st_size
 
-def _read_blobs(paths, kind):
+def _digest_line(digest, path):
+    return "%s %s" % (digest.hexdigest(), path)
+
+def _read_blobs(paths, kind, digests=None):
+    """Read each file once. With digests, what _file_digests said of the same
+    paths, the very bytes returned are checked, so no other content can go out."""
+    expected = None if digests is None else digests.split("\n")
+    if expected is not None and len(expected) != len(paths):
+        raise ValueError(FILES_CHANGED)
     per_most, total_most = _image_limits() if kind == "images" else (_file_limit(), None)
     unit = "图片" if kind == "images" else "文件"
     blobs, total = [], 0
-    for path in paths:
+    for i, path in enumerate(paths):
         size = _validate_local_path(path)
         if size > per_most:
             raise ValueError("单个%s不能超过 %d MiB：%s" % (unit, per_most >> 20, os.path.basename(path)))
@@ -156,9 +165,26 @@ def _read_blobs(paths, kind):
                 content = handle.read()
         except OSError as exc:
             raise ValueError("文件无法读取：%s" % path) from exc
+        if expected is not None and _digest_line(hashlib.sha256(content), path) != expected[i]:
+            raise ValueError(FILES_CHANGED)
         blobs.append({"name": os.path.basename(path), "mime": mimetypes.guess_type(path)[0] or "",
                       "data": base64.b64encode(content).decode("ascii")})
     return blobs
+
+def _file_digests(args):
+    """For the host: fingerprints of the files a send names, in order."""
+    lines = []
+    for path in _split_paths(args.get("paths")):
+        _validate_local_path(path)
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError as exc:
+            raise ValueError("文件无法读取：%s" % path) from exc
+        lines.append(_digest_line(digest, path))
+    return _result("\n".join(lines))
 
 def _mime_ext(mime):
     mime = str(mime or "").split(";")[0].strip().lower()
@@ -243,9 +269,9 @@ def _send_message(ext, args, request_id, footer=None):
     mid = str(result.get("message_id") or "")
     return _result("已发送到会话 %s%s" % (chat, ("（消息 %s）" % mid) if mid else ""), items=[result])
 
-def _send_media(ext, args, request_id, kind, footer=None):
+def _send_media(ext, args, request_id, kind, footer=None, digests=None):
     chat, params = _send_params(args, request_id, footer=footer)
-    blobs = _read_blobs(_split_paths(args.get("paths")), kind)
+    blobs = _read_blobs(_split_paths(args.get("paths")), kind, digests)
     # Media-only sends keep the rendered AI footer in the body; ext.send dedups
     # it against params["footer"] so the mark is rendered once.
     params["text"] = _text(args, "text") or params["footer"]
@@ -641,8 +667,8 @@ def _mark_doc_read(ext, args, rid):
 HANDLERS = {
     "get_chat": _get_chat, "read_messages": _read_messages, "read_message": _read_message,
     "read_topic": _read_topic, "download_media": _download_media, "send_message": _send_message,
-    "send_images": lambda e, a, r, footer=None: _send_media(e, a, r, "images", footer=footer),
-    "send_files": lambda e, a, r, footer=None: _send_media(e, a, r, "files", footer=footer),
+    "send_images": lambda e, a, r, footer=None, digests=None: _send_media(e, a, r, "images", footer, digests),
+    "send_files": lambda e, a, r, footer=None, digests=None: _send_media(e, a, r, "files", footer, digests),
     "edit_message": _edit_message, "recall_message": _recall_message, "react_message": _react_message,
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
@@ -655,6 +681,29 @@ HANDLERS = {
     "mark_doc_read": _mark_doc_read,
 }
 
+FILES_CHANGED = "文件内容在确认之后变了"
+MEDIA_SENDS = ("send_images", "send_files")
+DOC_WRITES = ("reply_doc_comment", "set_doc_comment_status")
+
+def _run_confirmed(ext, call, rid, footer, footer_prefix):
+    """For the host: run an action the account's owner approved, as that account
+    and with the files it was approved with. not_connected and account_changed
+    mean nothing was done; past these checks errors are the action's own. A
+    version without this answers unknown_action, so the host knows it cannot check."""
+    name, args, account = _require(call, "action"), _as_args(call.get("args")), _require(call, "account")
+    with ext.account_kept():
+        try:
+            backend = ext._backend()
+            if name in DOC_WRITES:
+                _documents(ext)
+        except peer.Error as exc:
+            raise peer.Error("not_connected", exc.message) from exc
+        if backend.personal_account() != account:
+            raise peer.Error("account_changed", "飞书本人账号已变更")
+        if name in MEDIA_SENDS:
+            return HANDLERS[name](ext, args, rid, footer=footer, digests=_require(call, "digests"))
+        return execute(ext, name, args, rid, footer=footer, footer_prefix=footer_prefix)
+
 FOOTER_ACTIONS = frozenset(("send_message", "send_images", "send_files", "edit_message", "reply_doc_comment"))
 
 def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None):
@@ -665,6 +714,10 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, record
     """
     try:
         action = str(name or "")
+        if action == "file_digests":  # not in the manifest: agents cannot call it
+            return _file_digests(_as_args(args))
+        if action == "run_confirmed":  # nor this
+            return _run_confirmed(ext, _as_args(args), str(request_id or ""), footer, footer_prefix)
         handler = HANDLERS.get(action)
         if handler is None:
             raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)

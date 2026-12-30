@@ -454,6 +454,12 @@ func (m *haManager) Role() string {
 	return m.role
 }
 
+func (m *haManager) leaseEpoch() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.Lease.Epoch
+}
+
 // AcceptsBusinessWrites reports whether this Hub currently holds an unfenced,
 // arbitrated, unexpired primary lease and may accept mutating business requests
 // or node tunnels.

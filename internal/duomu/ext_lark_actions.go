@@ -165,6 +165,35 @@ func (h *extHost) getLarkDraft(args map[string]any, draftMachine string) (*actio
 	return larkActionJSON(d)
 }
 
+// normalizeLarkConfirmChatArgs checks the conversation arguments before saving
+// the action for approval. Sending to a topic requires a separate reply anchor.
+func (h *extHost) normalizeLarkConfirmChatArgs(args map[string]any) error {
+	for _, key := range []string{"chat", "target"} {
+		if _, present := args[key]; !present {
+			continue
+		}
+		raw := strings.TrimSpace(actionString(args, key))
+		chat := raw
+		if ext, conv, ok := channelOf(extThreadPrefix + raw); ok && ext == larkxID && conv == raw {
+			chat = strings.TrimPrefix(conv, convID(ext, ""))
+		}
+		var valid bool
+		switch {
+		case isDigitsASCII(chat):
+			valid = chat != "0" && len(chat) <= 20
+		case raw == chat && chat != "" && !strings.ContainsAny(chat, ":"+extTopicSep):
+			// Accept exact conversation IDs already supplied by the connector.
+			c, found := h.store.conv(convID(larkxID, chat))
+			valid = found && c.Chat == chat && c.Kind != "doc"
+		}
+		if !valid {
+			return extproto.Errorf(extproto.ErrInvalidParams, "%s 会话 ID 无效，请使用飞书会话 ID", key)
+		}
+		args[key] = chat
+	}
+	return nil
+}
+
 func actionString(args map[string]any, key string) string {
 	value, _ := args[key].(string)
 	return value

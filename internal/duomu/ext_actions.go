@@ -114,7 +114,10 @@ func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMa
 	writeJSON(w, 200, res)
 }
 
-const errRefused = "refused"
+const (
+	errRefused       = "refused"
+	errUnknownAction = "unknown_action" // from an extension older than the action
+)
 
 // actionOut is what `duomu ext do` prints: the result, and whether it is
 // someone else's content.
@@ -187,7 +190,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		switch {
 		case execErr == nil:
 			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateSucceeded, "")
-		case ownerConfirmErrIsDefiniteNotSent(execErr):
+		case scope.definitelyNotSent(execErr):
 			h.restoreOwnerConfirm(confirmClaim)
 		default:
 			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateUncertain, execErr.Error())
@@ -218,8 +221,23 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 			}
 		}
 	}
+	if !confirmed && id == larkxID && !a.Readonly && scope != nil && scope.OwnerRequest != "" {
+		if err := h.normalizeLarkConfirmChatArgs(args); err != nil {
+			return nil, err
+		}
+	}
+	if !confirmed && !a.Readonly && scope != nil && scope.OwnerRequest != "" && h.ranForRequest(id, name, args, scope.OwnerRequest) {
+		return nil, extproto.Errorf(errRefused, "这个动作已经按本人的确认执行过，不要再执行")
+	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
-		return nil, h.askOwnerConfirm(id, name, args, scope)
+		digests, err := h.confirmDigests(ctx, r, name, args)
+		if extproto.IsCode(err, errUnknownAction) { // an extension from before it could tell
+			err = nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, h.askOwnerConfirm(id, name, args, digests, scope)
 	}
 	if !confirmed && a.actsOutside() && scope != nil && scope.OwnerRequest != "" {
 		var err error
@@ -264,9 +282,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		out.Untrusted = a.Untrusted
 		return out, nil
 	}
-	ref, err := newRef()
-	if err != nil {
-		restoreConfirm()
+	var ref string
+	var err error
+	if confirmClaim != nil {
+		ref = confirmClaim.confirm.ID // the connector sends one ref once and keeps its receipt
+	} else if ref, err = newRef(); err != nil {
 		return nil, err
 	}
 	callArgs := args
@@ -301,14 +321,26 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	defer cancel()
 	started := time.Now()
 	var out extproto.ActionResult
-	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{
+	call := extproto.ActionsDo{
 		Contribution:   m.Contributes.Connector.ID,
 		Name:           name,
 		Args:           callArgs,
 		Footer:         footer,
 		RecordedFooter: recordedFooter,
 		RequestID:      ref,
-	}, &out)
+	}
+	if takenConfirm.runsDirectly() {
+		call = takenConfirm.checkedCall(call)
+	}
+	err = r.call(ctx, extproto.MActionsDo, call, &out)
+	if call.Name != name && extproto.IsCode(err, errUnknownAction) { // it did nothing: it cannot check
+		if scope.Direct {
+			restoreConfirm()
+			return nil, extproto.Errorf(errCannotCheck, "扩展还不能核对账号和文件")
+		}
+		call.Name, call.Args = name, callArgs
+		err = r.call(ctx, extproto.MActionsDo, call, &out)
+	}
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
 	if id == larkxID && larkActionSupportsFooter(name) {
@@ -490,6 +522,8 @@ func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope, c
 
 	var ri runInfo
 	switch {
+	case scope != nil && scope.Direct:
+		ri = confirm.Run
 	case wSnap != nil:
 		ri = sp.workerRunInfo(ctx, wSnap)
 	case isRtr:

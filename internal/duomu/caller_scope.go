@@ -51,6 +51,7 @@ type extCallerScope struct {
 	OwnerThread            string // the conversation OwnerRequest came from
 	OwnerTopic             string // the topic or document comment thread in it, see Trigger.askTopic
 	OwnerTurn              bool   // it is the assistant answering OwnerRequest
+	Direct                 bool   // it is the hub running what the owner approved, see owner_confirm_direct.go
 	draftMachine           string
 	draft                  *Trigger
 	AllowedConvs           map[string]bool            // conv IDs e.g. "larkx:chat_example_123"

@@ -22,9 +22,13 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	} else if held {
 		return InboxConv{}, nil, nil
 	}
+	if m.ID == larkxID && in.LarkMessage.QuotedID == "" && in.LarkMessage.ReplyQuote != nil {
+		in.LarkMessage.QuotedID = in.LarkMessage.ReplyQuote.MessageID
+	}
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
+	epoch := h.leaseEpoch()
 	var (
 		watchWake, watchNotify bool
 		watchSem               []watchSemanticDispatch
@@ -95,7 +99,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	if in.Updated {
 		if prev != nil {
-			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
+			if err := store.updateIncomingLocked(id, in); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}
 		}
@@ -219,8 +223,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkText = reqStr
 	}
 
-	pendingConfirms := c.askOf(topic).Confirms
-	ownerSpoke := len(pendingConfirms) > 0 && larkReq != nil && larkReq.Actor == larkOwner
+	ask := c.askOf(topic)
+	pendingConfirms := ask.Confirms
+	quoted := in.LarkMessage.QuotedID
+	ownerSpoke := (len(pendingConfirms) > 0 || ask.running() || ask.quotedConfirmState(quoted) != "") && larkReq != nil && larkReq.Actor == larkOwner
 	if ownerSpoke {
 		echo, err := isOurs()
 		if err != nil {
@@ -228,7 +234,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		ownerSpoke = !echo
 	}
-	ownerSaw := h.ownerSaw(pendingConfirms, in.At)
+	receipts := h.ownerSaw(pendingConfirms, in.At, quoted)
+	var goesOn map[string]bool
+	if ownerSpoke && in.agreesPlainly(reqStr) {
+		goesOn = h.confirmsGoOnLocked(pendingConfirms)
+	}
 	prevSeq := sp.st.Seq
 	// Resolve classifier gates before opening the transaction: hook lookup
 	// takes extension/provider locks whose holders may need this DB connection.
@@ -314,7 +324,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			applyTriggerContextWindow(t, &ctxWin)
 			if ownerSpoke && t.Status != "ignored" {
 				c.setAsk(topic, func(a *ConvAsk) {
-					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.LarkMessage.QuotedID, in.Text, now, ownerSaw)
+					t.OwnerApproved, t.PromptNote = a.settleOwnerConfirms(in.agreesPlainly(reqStr), quoted, in.ID, in.Text, now, receipts, store, m)
 				})
 				ownerSpoke = false
 			}
@@ -342,6 +352,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				t.Status = triggerStatusHeld
 				selfMention.triggerID = t.ID
 			}
+			if !holdLegacy && t.Status == "queued" && len(t.OwnerApproved) > 0 {
+				afterHub, afterAssistant := sp.runsAfterLocked(t.Thread, c.askOf(topic), t.OwnerApproved)
+				direct := !afterAssistant && runsDirectly(t.OwnerApproved)
+				if direct || afterHub {
+					t.Status, t.OwnerDirect, t.OwnerAfter, t.OwnerEpoch = triggerStatusHeld, true, !direct, epoch
+					t.OwnerGoesOn = slices.ContainsFunc(t.OwnerApproved, func(c ownerConfirm) bool { return goesOn[c.ID] })
+				}
+			}
 			sp.stageTriggerThreadLocked(stagedThreads, t, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("save message trigger seq: %w", err)
@@ -352,7 +370,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 	if ownerSpoke { // not a request, so it agrees to nothing
-		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.Text, now, ownerSaw) })
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, quoted, in.ID, in.Text, now, receipts, store, m) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)

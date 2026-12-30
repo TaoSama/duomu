@@ -370,6 +370,7 @@ const (
 	progressNone progressMode = iota
 	progressAuto
 	progressNoAnswer
+	progressOutcome // what came of the calls the owner approved, while the task goes on
 	progressCapacityWait
 	progressCapacityTerminal
 )
@@ -513,6 +514,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			if t.WatchOriginSource != "" {
 				askMsg = t.WatchOriginMsgID
 			}
+			watchNoAIFooter = t.OwnerNoFooter
+			if len(t.OwnerResults) > 0 && h.store.recalled(conv.ID, askMsg) {
+				askMsg = topic // nothing can answer it there any more, but the owner has to hear what ran
+			}
 			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
 				ask.AskBy = t.askedBy()
@@ -529,7 +534,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	m := h.manifest(conv.Ext)
 	capacity := progress == progressCapacityWait || progress == progressCapacityTerminal
-	withFooter := (kind != extproto.KindProgress || capacity) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
+	withFooter := (kind != extproto.KindProgress || progress == progressOutcome || capacity) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !fromWorker && anchorErr == nil {
 		ri = resolveRun()
 	}
@@ -552,6 +557,11 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
 		confirmNote, confirmIDs = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
+		told, said, err := h.toldAlready(t, text, confirmNote == "" && len(files) == 0 && wakePlan == nil)
+		if err != nil || told != nil {
+			return told, told != nil, nil, err
+		}
+		text = said
 		if confirmNote != "" && docRoute == nil {
 			text = strings.TrimSpace(text + "\n\n" + confirmNote)
 		}
@@ -596,7 +606,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer, settle)
 		if docErr == nil {
-			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, confirmIDs)
+			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, ri, confirmIDs)
 		}
 		return docOut, false, nil, docErr
 	}
@@ -655,7 +665,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	if conv.Ext == larkxID && o.ReplyTo != "" {
 		switch {
-		case (workerRequest || capacity) && conv.Kind == chatGroup && topic != "":
+		case (workerRequest || progress == progressOutcome || capacity) && conv.Kind == chatGroup && topic != "":
 			o.ReplyMode = "comment"
 		case workerRequest || conv.Kind != chatGroup:
 			o.ReplyMode = "quote"
@@ -671,7 +681,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
-	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, confirmIDs)
+	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, ri, confirmIDs)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)
@@ -1232,6 +1242,7 @@ func (h *extHost) handleLarkProgressOutboxTerminal(o *OutboxItem) {
 	if h == nil || o == nil || !strings.HasPrefix(o.Conv, larkxID+":") || o.Trigger == "" {
 		return
 	}
+	go h.retellOwnerConfirms(o.Trigger, o.Ref)
 	if o.Kind == extproto.KindAnswer || o.Kind == extproto.KindResult {
 		h.recallLarkProgressForTrigger(o.Conv, o.Trigger)
 	}

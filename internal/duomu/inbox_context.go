@@ -136,6 +136,8 @@ func (h *extHost) requestTextWithPolicy(m *ExtManifest, conv InboxConv, in incom
 	}
 	if quote := strings.TrimSpace(in.Quote); quote != "" {
 		fmt.Fprintf(&b, "引用：%s\n", quote)
+	} else if m.ID == larkxID && in.LarkMessage.QuotedID != "" {
+		b.WriteString("引用：这条带引用，但内容没读到。\n")
 	}
 	if m.ID != larkxID {
 		for _, f := range in.Files {

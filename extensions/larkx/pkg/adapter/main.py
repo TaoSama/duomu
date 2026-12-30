@@ -4,6 +4,7 @@ The protocol side needs only the standard library, so the host hears back at
 once; LarkAgentX and its packages load in the background on first start.
 """
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -53,6 +54,8 @@ class Extension(PendingMessages):
         self.lark = None  # the lark module, once loaded
         self.loading = "正在准备运行环境（第一次要装依赖，约一分钟）"
         self.account = ""
+        self.account_free = threading.Condition()  # see account_kept
+        self.account_users = 0
         self.link = ""
         self.expired = ""
         self.renewals = 0
@@ -269,10 +272,12 @@ class Extension(PendingMessages):
                 self.qr = ""
                 # Drain old pushes while rendering and delivery still use the old client.
                 previous = b.personal_account()
-                with self.listener_mu:
-                    self._stop_listener()
                 try:
-                    account = b.login_finish()
+                    with self.account_free:
+                        self.account_free.wait_for(lambda: not self.account_users)
+                        with self.listener_mu:
+                            self._stop_listener()
+                        account = b.login_finish()
                 except Exception:
                     if self.account:
                         self._signed_in(self.account)
@@ -433,6 +438,18 @@ class Extension(PendingMessages):
         if backend is None or not account:
             raise peer.Error("not_signed_in", "飞书没有登录")
         return backend
+
+    @contextlib.contextmanager
+    def account_kept(self):
+        """No other account signs in while this is held; it may be held several times over."""
+        with self.account_free:
+            self.account_users += 1
+        try:
+            yield
+        finally:
+            with self.account_free:
+                self.account_users -= 1
+                self.account_free.notify_all()
 
     def working(self, p):
         self._backend().mark_working(p.get("message_id") or "")  # once: your own request may be marked already

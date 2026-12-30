@@ -86,12 +86,17 @@ func (f *ownerConfirmFixture) do(w Worker, action string, args map[string]any) *
 
 func (f *ownerConfirmFixture) answer(request *Trigger) string {
 	f.t.Helper()
-	o, err := f.h.sendOut(confirmThread, "准备好了", extproto.KindAnswer, runInfo{}, request.ID)
+	return f.answers(request, "准备好了", runInfo{}).Text
+}
+
+func (f *ownerConfirmFixture) answers(request *Trigger, text string, run runInfo) *OutboxItem {
+	f.t.Helper()
+	o, err := f.h.sendOut(confirmThread, text, extproto.KindAnswer, run, request.ID)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.settle(o.Ref, extproto.DeliverySent)
-	return o.Text
+	return o
 }
 
 func (f *ownerConfirmFixture) settle(ref, state string) {

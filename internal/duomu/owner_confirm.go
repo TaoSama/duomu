@@ -3,6 +3,7 @@ package duomu
 import (
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"reflect"
 	"regexp"
@@ -34,10 +35,16 @@ const (
 )
 
 type ownerConfirmState struct {
-	ID     string    `json:"id"`
-	State  string    `json:"state"` // claimed | succeeded | uncertain | canceled
-	Reason string    `json:"reason,omitempty"`
-	At     time.Time `json:"at,omitzero"`
+	AnswerMessage string    `json:"answer_message,omitempty"` // native ID of the answer that showed this call
+	ID            string    `json:"id"`
+	State         string    `json:"state"` // claimed | succeeded | uncertain | canceled
+	Reason        string    `json:"reason,omitempty"`
+	What          string    `json:"what,omitempty"`  // of an uncertain one: which call it was
+	Where         string    `json:"where,omitempty"` // and where the owner can look
+	At            time.Time `json:"at,omitzero"`
+	// Of a claimed one: when the owner called it off while it ran. It is over
+	// unless the call goes out, see restoreOwnerConfirm.
+	StopAt time.Time `json:"stop_at,omitzero"`
 }
 
 type claimedOwnerConfirm struct {
@@ -52,6 +59,9 @@ func upsertConfirmState(list []ownerConfirmState, rec ownerConfirmState) []owner
 	}
 	out := slices.Clone(list)
 	if i := slices.IndexFunc(out, func(p ownerConfirmState) bool { return p.ID == rec.ID }); i >= 0 {
+		if rec.AnswerMessage == "" {
+			rec.AnswerMessage = out[i].AnswerMessage
+		}
 		out[i] = rec
 		return out
 	}
@@ -94,20 +104,38 @@ type ownerConfirm struct {
 	At              time.Time      `json:"at"`
 	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
 	Approved        bool           `json:"approved,omitempty"`
+	Digests         string         `json:"digests,omitempty"` // of the files it sends, see confirmDigests
+	Account         string         `json:"account,omitempty"` // the Feishu account it was asked for
+	Run             runInfo        `json:"run,omitzero"`      // what wrote the answer that shows it, for the footer
+	By              string         `json:"by,omitempty"`      // the message that approved it, see owner_confirm_withdraw.go
+	ByText          string         `json:"by_text,omitempty"` // what that message said
 }
 
-const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
+// ownerConfirmHeading starts what the hub adds below the assistant's own answer.
+const ownerConfirmHeading = "**等你确认，还没有执行：**"
 
 var (
-	// The whole message has to agree: one that adds or changes anything gets a new answer first.
-	ownerAgrees    = regexp.MustCompile(`(?i)^(?:` + agreeWord + `[\s，。,.!！、；;~～]*)+$`)
-	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
+	// The whole message has to be one of these, once punctuation and softeners
+	// are gone. Anything else, a word added or changed, gets a new answer first.
+	ownerYes = map[string]bool{
+		"确认": true, "确认发": true, "确认发送": true, "确认执行": true, "同意": true, "同意发送": true, "同意执行": true,
+		"好": true, "好的": true, "好发": true, "好的发": true, "好确认": true, "好的确认": true,
+		"可以": true, "可以发": true, "可以发送": true, "可以发了": true, "没问题": true, "行": true,
+		"发": true, "发送": true, "执行": true,
+		"ok": true, "okay": true, "yes": true, "confirm": true, "confirmed": true, "approve": true, "approved": true,
+	}
+	// Only spaces, softeners and these marks go; any other mark or emoji stays,
+	// and the message is no plain yes.
+	ownerYesNoise  = regexp.MustCompile(`[\s，,。.、！!；;～~吧啊呀哈啦哦]+`)
+	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|算了|作废|\b(?:no|stop|cancel|wait)\b`)
 )
 
 // expired reports whether the owner's word on c is too old to act on.
 func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
 
-func ownerApproves(text string) bool { return ownerAgrees.MatchString(strings.TrimSpace(text)) }
+func ownerApproves(text string) bool {
+	return ownerYes[strings.ToLower(ownerYesNoise.ReplaceAllString(text, ""))]
+}
 
 func (c ownerConfirm) command(bin string) string {
 	return fmt.Sprintf("%s ext do %s %s --arg %s=%s", bin, c.Ext, c.Action, confirmArg, c.ID)
@@ -118,75 +146,223 @@ func (c ownerConfirm) command(bin string) string {
 // messages' attachments in MediaRefs, which the owner did not choose to send.
 // settleOwnerConfirms looks at what it quotes.
 func (in incomingMsg) agreesPlainly(request string) bool {
-	switch {
-	case !ownerApproves(request):
-		return false
-	case in.View != nil && in.View.Forward != nil, len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0:
+	return ownerApproves(request) && in.nothingAttached()
+}
+
+func (in incomingMsg) nothingAttached() bool {
+	if in.View != nil && in.View.Forward != nil || len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
 }
 
-// settleOwnerConfirms applies anything the owner says in the conversation to
-// the calls shown there before. Agreement approves them; the rest drops them.
-// An approved call waits for its turn unless the owner holds back. Quoting an
-// answer agrees to that one only, and quoting any other message to none. saw
-// maps the answers the owner has seen to their messages.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
+// A batch can have several outcomes. Never report a definite result
+// while part of the batch is still running or unaccounted for.
+func (a ConvAsk) quotedConfirmState(quoted string) string {
+	if quoted == "" {
+		return ""
+	}
+	state := ""
+	for _, s := range a.ConfirmStates {
+		if s.AnswerMessage != quoted {
+			continue
+		}
+		if s.State == ownerConfirmStateClaimed {
+			return s.State
+		}
+		if state == "" || s.State == ownerConfirmStateUncertain || state == ownerConfirmStateCanceled {
+			state = s.State
+		}
+	}
+	return state
+}
+
+// A quoted yes can only approve the named answer. An unrelated yes must
+// never turn into a refusal of the answers that are still waiting.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt, store *extStore, m *ExtManifest) (approved []ownerConfirm, note string) {
 	holds := ownerHoldsBack.MatchString(text)
-	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
+	var matched, awaiting, alreadyApproved bool
+	if quoted != "" {
+		for _, c := range a.Confirms {
+			if r := receipts[c.Answer]; !c.expired(now) && r.message == quoted {
+				matched, awaiting, alreadyApproved = true, r.missing, c.Approved
+				break
+			}
+		}
+	}
+	history := a.quotedConfirmState(quoted)
+	if holds && !matched {
+		switch history {
+		case ownerConfirmStateSucceeded:
+			return nil, "请告诉本人，这一条已经执行过，撤不回了；其他待确认的没有动。"
+		case ownerConfirmStateUncertain:
+			return nil, "请告诉本人，这一条可能已经执行，请先到飞书核对；其他待确认的没有动。"
+		case ownerConfirmStateCanceled:
+			return nil, "请告诉本人，这一条已经处理过了，不会重复执行。"
+		}
+	}
+	if agrees {
+		n, late, missing := a.answersWaiting(now, receipts)
+		const retry = "刚才那条确认消息还没登记好，请过一会儿再回一次。一直不行的话，请重新提一次，再确认新的那条。"
+		switch {
+		case history != "" || alreadyApproved:
+			return nil, "请告诉本人，这一条已经处理过了，不会重复执行。"
+		case n == 0:
+			return nil, ""
+		case quoted == "" && n > 1:
+			note = "没有批准任何动作。请告诉本人，有多条待确认答复，请引用要确认的那一条再回复。"
+			if missing {
+				note += retry
+			}
+			return nil, note
+		case awaiting || !matched && missing:
+			return nil, "没有批准任何动作。请告诉本人，" + retry
+		case quoted != "" && !matched:
+			return nil, "请告诉本人，没有执行任何动作。没找到你引用的那条待确认消息，请引用要确认的那一条再回复。"
+		case quoted == "" && late:
+			return nil, "没有批准任何动作。请引用待确认的答复再回复，把这一步告知本人。"
+		}
+	}
 	var kept []ownerConfirm
+	var canceled []string
+	unresolved := quoted != "" && !matched && history == ""
+	// An unmatched refusal targets only answers without an ID, if any.
+	// Otherwise it has the same scope as an unquoted refusal.
+	all := quoted == ""
+	if unresolved {
+		quoted = ""
+		all = !slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool {
+			r, ok := receipts[c.Answer]
+			return (ok || c.Approved) && !c.expired(now) && r.message == ""
+		}) && !slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool {
+			return s.State == ownerConfirmStateClaimed && s.AnswerMessage == ""
+		})
+	}
+	selects := func(id string) bool { return all || id == quoted }
 	for _, c := range a.Confirms {
-		message, seen := saw[c.Answer]
+		receipt := receipts[c.Answer]
+		selected := selects(receipt.message)
 		switch {
 		case c.expired(now):
 			continue
-		case c.Approved && holds:
-			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-				ID: c.ID, State: ownerConfirmStateCanceled, At: now,
-			})
+		case holds && (c.Approved || c.Answer != "") && selected:
+			if c.Approved {
+				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now, AnswerMessage: receipt.message})
+			}
+			canceled = append(canceled, store.canceledConfirmLabel(m, c))
 			continue
-		case !c.Approved && seen && !agrees:
+		case !holds && !c.Approved && receipt.seen && !agrees:
 			continue
-		case !c.Approved && seen && (quoted == "" || quoted == message):
-			c.Approved = true
+		case agrees && !c.Approved && receipt.seen && selected:
+			c.Approved, c.By, c.ByText = true, message, text
 			approved = append(approved, c)
 		}
 		kept = append(kept, c)
 	}
 	a.Confirms = kept
-	return approved
-}
-
-// ownerSaw maps the answers holding confirmations that reached the chat before
-// at to their messages. Call it before opening a write transaction.
-func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]string {
-	saw := map[string]string{}
-	for _, c := range confirms {
-		if _, known := saw[c.Answer]; known || c.Answer == "" {
-			continue
-		}
-		// Feishu stamps messages by the second.
-		if o := h.store.out(c.Answer); o != nil && o.State == extproto.DeliverySent && !at.Before(o.DoneAt.Truncate(time.Second)) {
-			saw[c.Answer] = o.MessageID
+	if holds {
+		a.stopClaimed(now, selects)
+		if len(canceled) > 0 {
+			note = "请告诉本人，以下待确认动作已作废：" + strings.Join(canceled, "、") + "。"
+			if unresolved {
+				note += "分不清你引用的是哪一条，所以上面这几条都先作废了。还要发的话，请重新提一次。"
+			}
 		}
 	}
-	return saw
+	return approved, note
+}
+
+// answersWaiting counts distinct answers, including ones the owner may have
+// seen before the hub recorded their delivery. A batch still counts as one.
+func (a *ConvAsk) answersWaiting(now time.Time, receipts map[string]ownerReceipt) (count int, late, missing bool) {
+	answers := map[string]bool{}
+	for _, c := range a.Confirms {
+		if c.Approved || c.expired(now) {
+			continue
+		}
+		if receipt, ok := receipts[c.Answer]; ok {
+			answers[c.Answer] = true
+			late = late || !receipt.seen && !receipt.missing
+			missing = missing || receipt.missing
+		}
+	}
+	return len(answers), late, missing
+}
+
+// confirmCanceled is why a call the owner called off did not run.
+const confirmCanceled = "本人已取消"
+
+// stopClaimed marks the calls under way as called off. Whether one goes out
+// is up to the connector by now; one that does not is over.
+func (a *ConvAsk) stopClaimed(now time.Time, selects func(string) bool) {
+	states := slices.Clone(a.ConfirmStates)
+	for i, s := range states {
+		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() && selects(s.AnswerMessage) {
+			states[i].StopAt = now
+		}
+	}
+	a.ConfirmStates = states
+}
+
+// running reports whether a call is under way, so the owner may still call it off.
+func (a ConvAsk) running() bool {
+	return slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool { return s.State == ownerConfirmStateClaimed })
+}
+
+type ownerReceipt struct {
+	message string
+	missing bool
+	seen    bool
+}
+
+// Read the outbox before opening a write transaction. A missing receipt
+// counts towards ambiguity but cannot authorize a call. DoneAt is the hub's
+// bookkeeping time, so a matching native reply takes precedence over it.
+func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string) map[string]ownerReceipt {
+	receipts := make(map[string]ownerReceipt)
+	for _, c := range confirms {
+		if _, known := receipts[c.Answer]; known || c.Answer == "" {
+			continue
+		}
+		o := h.store.out(c.Answer)
+		switch {
+		case o != nil && (o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired):
+			continue
+		case o == nil || o.State != extproto.DeliverySent || (o.MessageID == "" && o.DocReply == nil):
+			r := ownerReceipt{missing: true}
+			if o != nil {
+				r.message = o.MessageID
+			}
+			receipts[c.Answer] = r
+		default:
+			receipts[c.Answer] = ownerReceipt{
+				message: o.MessageID,
+				seen:    quoted != "" && o.MessageID == quoted || !at.Before(o.DoneAt.Truncate(time.Second)),
+			}
+		}
+	}
+	return receipts
+}
+
+type docConfirmResult struct {
+	approved []ownerConfirm
+	note     string
 }
 
 // settleDocConfirms is settleOwnerConfirms for a document: what the owner newly
 // wrote in a comment thread decides the calls shown in that thread. It returns
 // the calls each reply agreed to, and changes c.
-func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[docFloorKey][]ownerConfirm {
-	approved := map[docFloorKey][]ownerConfirm{}
+func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply, m *ExtManifest) map[docFloorKey]docConfirmResult {
+	approved := map[docFloorKey]docConfirmResult{}
 	for _, reply := range owned {
 		pending := c.askOf(reply.floor.comment).Confirms
 		if len(pending) == 0 {
 			continue
 		}
-		saw := h.ownerSaw(pending, reply.at)
+		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			approved[reply.floor] = a.settleOwnerConfirms(reply.agrees, "", reply.text, h.sp.now(), saw)
+			calls, note := a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
+			approved[reply.floor] = docConfirmResult{calls, note}
 		})
 	}
 	return approved
@@ -262,26 +438,43 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 	topic := scope.OwnerTopic
 	now := h.sp.now()
 	var (
-		args  map[string]any
-		claim *claimedOwnerConfirm
+		args      map[string]any
+		claim     *claimedOwnerConfirm
+		withdrawn bool
 	)
+	approves := h.approvesAgain(ext)
 	_, saved := h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(topic, func(a *ConvAsk) {
 			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
 				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
 			})
 			if i >= 0 {
+				if stands, err := h.store.confirmStandsLocked(conv, a.Confirms[i], approves); err != nil || !stands {
+					if err != nil {
+						log.Printf("ext: check the message that approved %s: %v", confirm, err)
+					}
+					a.dropConfirm(i, confirmWithdrawn, now)
+					withdrawn = true
+					return
+				}
 				kept := a.Confirms[i]
 				kept.Args = maps.Clone(kept.Args)
 				args = maps.Clone(kept.Args)
 				claim = &claimedOwnerConfirm{conv: conv, topic: topic, confirm: kept}
+				var answerMessage string
+				if o := h.store.out(kept.Answer); o != nil {
+					answerMessage = o.MessageID
+				}
 				a.Confirms = slices.Delete(slices.Clone(a.Confirms), i, i+1)
 				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-					ID: confirm, State: ownerConfirmStateClaimed, At: now,
+					ID: confirm, State: ownerConfirmStateClaimed, At: now, AnswerMessage: answerMessage,
 				})
 			}
 		})
 	})
+	if withdrawn {
+		return nil, nil, extproto.Errorf(errRefused, confirmWithdrawn)
+	}
 	if args == nil || claim == nil || !saved {
 		return nil, nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
 	}
@@ -296,11 +489,13 @@ func (h *extHost) finishOwnerConfirm(claim *claimedOwnerConfirm, state, reason s
 	if h.sp != nil {
 		now = h.sp.now()
 	}
+	st := ownerConfirmState{ID: claim.confirm.ID, State: state, Reason: clip(reason, 200), At: now}
+	if state == ownerConfirmStateUncertain {
+		st.What, st.Where = h.confirmWhatWhere(claim.confirm)
+	}
 	h.store.update(claim.conv, func(c *InboxConv) {
 		c.setAsk(claim.topic, func(a *ConvAsk) {
-			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-				ID: claim.confirm.ID, State: state, Reason: clip(reason, 200), At: now,
-			})
+			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, st)
 		})
 	})
 }
@@ -316,7 +511,14 @@ func (h *extHost) restoreOwnerConfirm(claim *claimedOwnerConfirm) {
 	h.store.update(claim.conv, func(c *InboxConv) {
 		c.setAsk(claim.topic, func(a *ConvAsk) {
 			// Only restore if still in claimed state (not canceled concurrently).
-			if st, ok := findConfirmState(a.ConfirmStates, claim.confirm.ID); ok && st.State != ownerConfirmStateClaimed {
+			st, ok := findConfirmState(a.ConfirmStates, claim.confirm.ID)
+			if ok && st.State != ownerConfirmStateClaimed {
+				return
+			}
+			if ok && !st.StopAt.IsZero() { // the owner called it off meanwhile
+				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
+					ID: st.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now,
+				})
 				return
 			}
 			a.ConfirmStates = deleteConfirmState(a.ConfirmStates, claim.confirm.ID)
@@ -351,6 +553,8 @@ func ownerConfirmErrIsDefiniteNotSent(err error) bool {
 		extproto.ErrNoContribution, extproto.ErrNotRunning, extproto.ErrNotReady,
 		extproto.ErrNotSignedIn, extproto.ErrCannotSend,
 		extproto.ErrMessageNotFound, extproto.ErrMessageUnreadable,
+		extproto.ErrHubUnavailable, // it was never handed to the extension's program
+		errNotConnected, errAccountChanged,
 		errNeedsConfirm, "forbidden", "unknown_action", "disabled", "unsupported":
 		return true
 	default:
@@ -358,31 +562,8 @@ func ownerConfirmErrIsDefiniteNotSent(err error) bool {
 	}
 }
 
-func (h *extHost) shortConfirmLabel(c ownerConfirm) string {
-	title := c.Action
-	if h != nil {
-		if m := h.manifest(c.Ext); m != nil {
-			if a := m.action(c.Action); a != nil && a.Description != "" {
-				title, _, _ = strings.Cut(a.Description, "。")
-				title, _, _ = strings.Cut(title, "，")
-			}
-		}
-	}
-	for _, key := range []string{"chat", "target"} {
-		if raw := strings.TrimSpace(actionString(c.Args, key)); raw != "" {
-			if h != nil && h.store != nil {
-				if conv, ok := h.store.conv(convID(c.Ext, raw)); ok && conv.Name != "" {
-					return fmt.Sprintf("%s（%s）", title, conv.Name)
-				}
-			}
-			break
-		}
-	}
-	return title
-}
-
 // askOwnerConfirm keeps the call and refuses it for now.
-func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope *extCallerScope) error {
+func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, digests string, scope *extCallerScope) error {
 	_, conv, _ := channelOf(scope.OwnerThread)
 	c, ok := h.store.conv(conv)
 	if !ok {
@@ -405,7 +586,10 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 	want := ownerConfirm{
 		ID: ref, Ext: ext, Action: action, Args: maps.Clone(args),
 		Request: scope.OwnerRequest, WatchRuleID: watchRuleID, WatchNoAIFooter: watchNoAIFooter,
-		At: h.sp.now(),
+		At: h.sp.now(), Digests: digests,
+	}
+	if ext == larkxID {
+		want.Account = h.larkAccountID()
 	}
 	same := func(p ownerConfirm) bool {
 		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
@@ -425,10 +609,14 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 	}
 	h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(scope.OwnerTopic, func(a *ConvAsk) {
-			if slices.ContainsFunc(a.Confirms, same) {
-				return // asked again in the same turn
+			a.Confirms = slices.Clone(a.Confirms)
+			if i := slices.IndexFunc(a.Confirms, same); i >= 0 { // asked again in the same turn
+				if a.Confirms[i].Answer == "" {
+					a.Confirms[i].Digests, a.Confirms[i].Account = digests, want.Account
+				}
+				return
 			}
-			a.Confirms = append(slices.Clone(a.Confirms), want)
+			a.Confirms = append(a.Confirms, want)
 			a.Confirms = a.Confirms[max(0, len(a.Confirms)-ownerConfirmsMost):]
 		})
 	})
@@ -450,7 +638,7 @@ func (h *extHost) ownerConfirmText(ask ConvAsk, request string) (string, []strin
 		return "", nil
 	}
 	word, _ := h.sp.settings().triggerWords()
-	return fmt.Sprintf("**等你确认，还没有执行：**%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
+	return fmt.Sprintf(ownerConfirmHeading+"%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
 }
 
 // Shown, not sent: a mention in the text must not ping anyone yet.
@@ -477,8 +665,9 @@ func (h *extHost) describeConfirm(c ownerConfirm) string {
 	return strings.Join(lines, "\n")
 }
 
-// markOwnerConfirmsShown ties the listed calls to the send that shows them.
-func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, ids []string) {
+// markOwnerConfirmsShown ties the listed calls to the send that shows them, and
+// to what wrote it.
+func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, run runInfo, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -487,7 +676,7 @@ func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, ids []strin
 			a.Confirms = slices.Clone(a.Confirms)
 			for i := range a.Confirms {
 				if slices.Contains(ids, a.Confirms[i].ID) {
-					a.Confirms[i].Answer = answer
+					a.Confirms[i].Answer, a.Confirms[i].Run = answer, run
 				}
 			}
 		})
