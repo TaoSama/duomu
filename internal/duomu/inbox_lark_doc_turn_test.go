@@ -86,13 +86,17 @@ func docTurnWorker(t *testing.T, sp *Super, h *extHost, node *fakeAliasNode, c I
 	t.Helper()
 	waitFor(t, "document worker routing", func() bool { return routeDocTurn(sp, node, task) })
 	current, _ := h.store.conv(c.ID)
-	if current.Worker == "" || len(task.Targets) != 1 || task.Targets[0] != current.Worker {
-		t.Fatalf("document association = %q, targets = %v", current.Worker, task.Targets)
+	name := current.Worker
+	if task.LarkRequest.Actor == larkOwner {
+		name = current.OwnerWorker
+	}
+	if name == "" || len(task.Targets) != 1 || task.Targets[0] != name {
+		t.Fatalf("document association = %q, targets = %v", name, task.Targets)
 	}
 	if len(current.Topics) != 0 {
 		t.Fatalf("document created topic workers: %v", current.Topics)
 	}
-	return sp.st.Workers[current.Worker]
+	return sp.st.Workers[name]
 }
 
 func deliverDocTurn(t *testing.T, sp *Super, worker *Worker, task *Trigger) {
@@ -190,7 +194,7 @@ func TestLarkDocAIWorkerReusesOrdinaryLaunch(t *testing.T) {
 	fileDocTurns(t, h, c,
 		docTurnComment("owner", docFloor("one", "1001", "/ai 本人请求", now)),
 		docTurnComment("member", docFloor("two", "2002", "/ai fast 受限请求", now.Add(time.Second))),
-		docTurnComment("owner-again", docFloor("three", "1001", "/ai 本人继续", now.Add(2*time.Second))))
+		docTurnComment("member-again", docFloor("three", "2002", "/ai 继续", now.Add(2*time.Second))))
 	first, second, third := sp.st.Triggers[0], sp.st.Triggers[1], sp.st.Triggers[2]
 	owner := docTurnWorker(t, sp, h, node, c, first)
 	owner.Session = "owner-session"
@@ -198,15 +202,15 @@ func TestLarkDocAIWorkerReusesOrdinaryLaunch(t *testing.T) {
 	sp.workerSettled(t.Context(), owner, false)
 	expectDocTurn(t, sent, first, "答复 "+first.ID)
 
-	// Non-owner document turn reuses the ordinary document worker (without
+	// Everyone else's turns get an ordinary worker of their own (without
 	// consuming alias from message text or entering an ext-sandbox) while
 	// preserving prompt-level restricted mode.
 	if second.Alias != "" {
 		t.Fatalf("non-owner doc turn consumed alias: %q", second.Alias)
 	}
 	member := docTurnWorker(t, sp, h, node, c, second)
-	if member != owner || member.Restricted || member.RestrictedLaunch || member.AskPermissions {
-		t.Fatalf("non-owner doc turn did not reuse ordinary worker: member=%+v owner=%+v", member, owner)
+	if member == owner || member.Session == owner.Session || member.Restricted || member.RestrictedLaunch || member.AskPermissions {
+		t.Fatalf("non-owner doc turn did not get an ordinary worker: member=%+v owner=%+v", member, owner)
 	}
 	if strings.Contains(member.Cwd, "ext-sandbox") {
 		t.Fatalf("doc worker unexpectedly used ext-sandbox cwd: %q", member.Cwd)

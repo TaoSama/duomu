@@ -295,11 +295,16 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			vars["agent"] = "助手未知"
 		}
 	}
+	var confirmNote string
 	var confirmIDs []string
+	confirmTopic := topic
+	if docRoute != nil {
+		confirmTopic = docRoute.Comment
+	}
 	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
-		var note string
-		if note, confirmIDs = h.ownerConfirmText(conv.askOf(topic), trig); note != "" {
-			text = strings.TrimSpace(text + "\n\n" + note)
+		confirmNote, confirmIDs = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
+		if confirmNote != "" && docRoute == nil {
+			text = strings.TrimSpace(text + "\n\n" + confirmNote)
 		}
 	}
 	started := ask.AskAt
@@ -338,7 +343,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		if docRoute == nil || (topic != "" && docRoute.Comment != topic) || kind != extproto.KindAnswer || len(files) != 0 {
 			return nil, false, nil, fmt.Errorf("文档评论只接受原请求的纯文字回答")
 		}
-		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, footer)
+		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer)
+		if docErr == nil {
+			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, confirmIDs)
+		}
 		return docOut, false, nil, docErr
 	}
 	if err := h.checkLarkSend(conv, o, true, text, footer); err != nil {
@@ -412,7 +420,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
-	h.markOwnerConfirmsShown(convID, topic, saved.Ref, confirmIDs)
+	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, confirmIDs)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)

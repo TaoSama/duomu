@@ -410,12 +410,18 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			d.writePromptForAnchor(&b, tr, tr.ID, nil, target, "duomu")
 			return b.String()
 		}
-		// Owner larkx (worker & Router) get concise search/invite/@ guidance; lark-bot, doc, and non-owner /aiq do not.
+		// Owner larkx (worker & Router) get concise search/invite/@ guidance; lark-bot and non-owner /aiq do not.
 		ownerWorker := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
 			ID: "t-ow-wk", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true,
 		})
 		if !strings.Contains(ownerWorker, "@ 人写 `<at user_id=\"数字ID\">名字</at>`") || !strings.Contains(ownerWorker, "`duomu spawn`") || strings.Contains(ownerWorker, "执行只读动作") {
 			t.Fatalf("unexpected owner larkx worker prompt:\n%s", ownerWorker)
+		}
+		ownerDoc := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner, isDoc: true}, &Trigger{
+			ID: "t-ow-wk", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true,
+		})
+		if ownerDoc != ownerWorker {
+			t.Fatalf("the owner's document prompt differs from the chat one:\n%s", ownerDoc)
 		}
 		ownerRouter := render(routerName, larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
 			ID: "t-ow-rt", Source: larkSource, Thread: "ext:larkx:chat1",
@@ -429,7 +435,6 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			tr   *Trigger
 		}{
 			{"owner_bot", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{ID: "t-bot", Source: larkBotSource, Thread: "ext:lark-bot:c1", WaitForConvWorker: true}},
-			{"owner_doc", larkDelivery{actor: larkOwner, mode: larkOwner, isDoc: true}, &Trigger{ID: "t-doc", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true}},
 			{"restricted_aiq", larkDelivery{actor: larkMember, mode: larkRestricted}, &Trigger{ID: "t-aiq", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true}},
 			{"allowed_member", larkDelivery{actor: larkMember, mode: larkAllowed}, &Trigger{ID: "t-alw", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true}},
 		} {
