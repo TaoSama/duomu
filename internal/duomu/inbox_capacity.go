@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	convNoticeMaxFailures   = 3
 	convCapacityRetry       = 5 * time.Second
 	convCapacityTimeout     = 30 * time.Minute
 	convCapacityNoticeDelay = 10 * time.Second
@@ -154,6 +155,13 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 	if t.ConvCapacitySince.IsZero() {
 		return false
 	}
+	if expired && t.ConvTerminalFailures >= convNoticeMaxFailures {
+		sp.cancelCapacityWaitLocked(t, "capacity-timeout")
+		return true
+	}
+	if !expired && t.ConvNoticeFailures >= convNoticeMaxFailures {
+		return false
+	}
 	if sp.now().Before(t.convCapacityNoticeRetryAt) {
 		return expired
 	}
@@ -179,6 +187,7 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 		}
 		if err != nil {
 			log.Printf("ext: queue capacity notice for %s: %v", id, err)
+			sp.noteCapacityNoticeFailureLocked(t, expired)
 			t.convCapacityNoticeRetryAt = sp.now().Add(convCapacityRetry)
 			sp.wakeRouterLoop()
 			return
@@ -193,13 +202,18 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 }
 
 func (sp *Super) notifyCapacityFailureLocked(t *Trigger) {
-	if t == nil || !t.ConvCapacityNotified || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
+	if t == nil || !t.ConvCapacityNotified || t.ConvTerminalFailures >= convNoticeMaxFailures || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
 		return
 	}
 	t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
 	go func(thread, id string) {
 		if err := sp.s.ext.sendLarkNoAnswer(thread, id); err != nil {
 			log.Printf("ext: queue failure notice for %s: %v", id, err)
+			sp.mu.Lock()
+			if sp.st.trigger(id) == t {
+				sp.noteCapacityNoticeFailureLocked(t, true)
+			}
+			sp.mu.Unlock()
 			return
 		}
 		sp.mu.Lock()
@@ -217,4 +231,14 @@ func (sp *Super) cancelCapacityWaitLocked(t *Trigger, reason string) {
 	}) {
 		sp.changed()
 	}
+}
+
+func (sp *Super) noteCapacityNoticeFailureLocked(t *Trigger, terminal bool) {
+	sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) {
+		if terminal {
+			cur.ConvTerminalFailures++
+		} else {
+			cur.ConvNoticeFailures++
+		}
+	})
 }

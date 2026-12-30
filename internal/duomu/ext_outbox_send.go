@@ -297,6 +297,10 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 			res.MessageID = sentIDOf(out.Text)
 		}
 	}
+	if o.CapacityRequest && o.Kind == extproto.KindProgress && err != nil &&
+		(extproto.IsCode(err, extproto.ErrNotReady) || unreachable(err)) {
+		return h.retryCapacityNotice(o, err)
+	}
 	switch {
 	case err == nil && res.Deferred:
 		o.State, o.Reason = extproto.DeliveryDeferred, res.Reason

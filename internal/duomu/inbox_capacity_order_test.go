@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"testing"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -54,5 +55,45 @@ func TestConvCapacityOlderWaiterGetsFreeSlot(t *testing.T) {
 	old, _ = f.h.store.conv(old.ID)
 	if f.terminal.count("agent.start") != 1 || old.OwnerWorker == "" || second.Status != "queued" {
 		t.Fatal("restart broke FIFO")
+	}
+}
+
+func TestConvCapacityNoticeBudget(t *testing.T) {
+	f, req, _, msg := capacityNoticeFixture(t)
+	now := req.ConvCapacitySince.Add(convCapacityNoticeDelay)
+	f.sp.nowFn = func() time.Time { return now }
+	c, _ := f.h.store.conv(convID(larkxID, msg.ChatID))
+	key := c.convKey(msg.Thread)
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	for range convNoticeMaxFailures {
+		f.sp.noteCapacityNoticeFailureLocked(req, false)
+	}
+	if f.sp.startCapacityNoticeLocked(req, key, false) || req.Status != "queued" {
+		t.Fatal("failed notice blocked dispatch")
+	}
+	for range convNoticeMaxFailures {
+		f.sp.noteCapacityNoticeFailureLocked(req, true)
+	}
+	now = now.Add(convCapacityTimeout)
+	if !f.sp.startCapacityNoticeLocked(req, key, true) || req.CancelReason != "capacity-timeout" {
+		t.Fatal("failed notice blocked timeout")
+	}
+}
+
+func TestCapacityNoticeOutboxAttemptLimit(t *testing.T) {
+	f, req, _, _ := capacityNoticeFixture(t)
+	if err := f.h.sendCapacityNotice(req.Thread, req.ID, convCapacityWaitingText, false); err != nil {
+		t.Fatal(err)
+	}
+	items := f.h.store.pendingOutsFor(larkxID)
+	if len(items) != 1 {
+		t.Fatal("missing notice")
+	}
+	for range convNoticeMaxFailures {
+		f.h.retryCapacityNotice(items[0], extproto.Errorf(extproto.ErrNotReady, "not ready"))
+	}
+	if n := len(f.h.store.pendingOutsFor(larkxID)); n != 0 || req.Status != "queued" {
+		t.Fatal("retry budget did not settle just the notice")
 	}
 }
