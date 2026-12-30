@@ -272,6 +272,8 @@
     "alert.dismissLabel": ["关闭告警：{summary}", "Dismiss alert: {summary}"],
     "alert.dismissNotice": ["关闭提示", "Dismiss notice"],
     "alert.dismissNoticeLabel": ["关闭提示：{summary}", "Dismiss notice: {summary}"],
+    "alert.modelShort": ["换模型", "Model"],
+    "alert.logsShort": ["日志", "Logs"],
     "alert.switchModel": ["去换模型", "Switch model"],
     "alert.extensionTitle": ["{summary}，点击查看设置", "{summary}. View settings"],
     "alert.viewSettings": ["点击查看设置", "View settings"],

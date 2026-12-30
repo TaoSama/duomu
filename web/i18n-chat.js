@@ -1,5 +1,17 @@
 /* Duomu i18n dictionary — main chat, composer, opt-reply, decisions, search, tasks, topics, receipts, leader. */
 globalThis.DuomuI18n?.add({
+    "fallback.rotatedShort": ["新会话已接续 {count}", "Resumed {count}"],
+    "fallback.rotatingShort": ["额度已满，换新会话中 {count}…", "Quota reached. Restarting {count}…"],
+    "fallback.useBackupShort": ["切至备用 #{n}", "Backup #{n}"],
+    "fallback.probeShort": ["试探", "Probe"],
+    "fallback.restoreShort": ["切回主通道", "Restore"],
+    "fallback.probeRestoreShort": ["试探并切回", "Test & restore"],
+    "fallback.skipProbeRestoreShort": ["直接切回", "Restore now"],
+    "fallback.continueShort": ["继续备用", "Keep"],
+    "fallback.settingsShort": ["备用设置", "Settings"],
+    "fallback.readyShort": ["主通道已就绪", "Ready"],
+    "fallback.noQuota": ["额度已耗尽", "No quota"],
+    "conv.retryChannelShort": ["换通道重试", "Switch & retry"],
     "fallback.backup": ["备用 #{n}", "Backup #{n}"],
     "fallback.backupChannel": ["{backup}（{name}）", "{backup} ({name})"],
     "fallback.rotating": ["额度已满，正在同通道换新会话（{count}）…", "Quota reached. Starting a new session in this channel ({count})…"],

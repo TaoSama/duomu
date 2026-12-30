@@ -329,3 +329,13 @@
 }
 .hard-reload-row { display: inline-flex; align-items: center; gap: 10px; font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .hard-reload-sub { color: var(--t-meta); font-size: var(--fs-small); text-align: center; }
+
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .worker-error-head, .worker-error-acts { flex-wrap: nowrap; gap: 6px; }
+  .worker-error-acts { flex: none; }
+  .banner-detail { min-width: 0; height: var(--ctl-h); padding: 0; border: 0; background: none; text-align: start; }
+  .banner-detail > .banner-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #worker-error-title { min-width: 0; }
+  #worker-error-title .banner-detail { display: block; max-width: 100%; }
+  .worker-error-acts .btn.small { padding-inline: 6px; }
+}

@@ -1104,17 +1104,19 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncFoldFooterPill === "function") shared.syncFoldFooterPill();
   }
 
+  shared.narrowMQ?.addEventListener("change", renderHaTopAlert);
   function renderHaTopAlert() {
     const st = haStatus;
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
       alert.hidden = !canVerifyRouter(st);
+      const narrow = shared.narrow?.();
       alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
-        <div class="ha-ta-main">
+        ${narrow ? '<button type="button" class="ha-ta-main banner-detail touch-hit"><span class="banner-label">' : '<div class="ha-ta-main">'}
           <span class="ha-ta-title">${esc(t(st.router.read_only ? "ha.routerAlert" : "ha.routerSyncAlert"))}</span>
           ${st.router.error ? `<span class="ha-ta-reason">${esc(st.router.error)}</span>` : ""}
-        </div>
+        ${narrow ? "</span></button>" : "</div>"}
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="pop-goto-connect">${esc(t("haBanner.gotoConnect"))}</button>
         </div>

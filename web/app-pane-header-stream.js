@@ -46,6 +46,9 @@ duomuApp.register(function* (shared) {
   // ───────────────────────────── one agent: header
   // CTX_WARN_PCT: a session this full is close to compacting.
   const CTX_WARN_PCT = 80;
+  shared.narrowMQ?.addEventListener?.("change", () => {
+    if (!(0, shared.$)("#worker-error").hidden) renderHead();
+  });
   function renderHead() {
     typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     const pane = (0, shared.find)(shared.current);
@@ -90,7 +93,11 @@ duomuApp.register(function* (shared) {
       const retryLabel = retries === 1
         ? (globalThis.DuomuI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
         : retries > 1 ? (globalThis.DuomuI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
-      (0, shared.$)("#worker-error-title").textContent = [shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · ");
+      const title = (0, shared.esc)([shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · "));
+      const narrow = shared.narrow();
+      (0, shared.$)("#worker-error-title").innerHTML = narrow
+        ? `<button type="button" class="banner-detail touch-hit"><span class="banner-label">${title}</span></button>`
+        : title;
       const errPre = (0, shared.$)("#worker-error-text");
       errPre.textContent = errorText;
       errPre.hidden = !errorText;
@@ -105,7 +112,9 @@ duomuApp.register(function* (shared) {
           retryBtn.dataset.ext = worker.conv ? String(worker.conv).split(":")[0] : "";
           retryBtn.dataset.conv = worker.conv || "";
           const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
-          retryBtn.innerHTML = `${(0, shared.esc)(label)}${(0, shared.ico)("chevron-down")}`;
+          const visibleLabel = narrow ? globalThis.DuomuI18n?.t("conv.retryChannelShort") ?? label : label;
+          retryBtn.setAttribute("aria-label", label);
+          retryBtn.innerHTML = `${(0, shared.esc)(visibleLabel)}${(0, shared.ico)("chevron-down")}`;
         }
       }
     }
