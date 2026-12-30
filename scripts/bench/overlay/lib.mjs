@@ -76,7 +76,8 @@ function installProbe() {
         const seen = new MutationObserver((list) => { for (const m of list) nodes.n += m.addedNodes.length; });
         seen.observe(document.documentElement, { childList: true, subtree: true });
         let feedbackAt = null;
-        const after = (fn) => { const c = new MessageChannel(); c.port1.onmessage = fn; c.port2.postMessage(0); };
+        // A busy page starts the next frame before it hands out the message.
+        const after = (fn) => { let ran = false; const once = () => { if (!ran) { ran = true; fn(); } }; const c = new MessageChannel(); c.port1.onmessage = once; c.port2.postMessage(0); requestAnimationFrame(once); };
         const frame = () => {
           const now = performance.now();
           if (feedbackAt === null && isFeedback?.()) { feedbackAt = -1; after(() => { feedbackAt = performance.now() - start; }); }
@@ -107,6 +108,7 @@ export async function sample(bench, scenario) {
   const { page, cdp } = bench;
   await scenario.reset?.(page);
   await page.waitForTimeout(scenario.settle ?? 250);
+  await scenario.point?.(page); // the pointer is there before the click
   await page.evaluate(([e, r, f]) => window.__benchArm(e, r, f), [scenario.event || "click", scenario.ready, scenario.feedback || ""]);
   const before = await metrics(cdp);
   await scenario.act(page);

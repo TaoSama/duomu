@@ -21,6 +21,13 @@ const (
 	xferHashHeader = "X-Duomu-Chunk-SHA256"
 )
 
+var errXferChecksumMismatch = errors.New("checksum mismatch")
+
+type xferChecksumError struct{ msg string }
+
+func (e xferChecksumError) Error() string        { return e.msg }
+func (e xferChecksumError) Is(target error) bool { return target == errXferChecksumMismatch }
+
 type xferReader struct {
 	ctx context.Context
 	src io.Reader
@@ -152,7 +159,7 @@ func (p xferPart) appendChunk(ctx context.Context, off int64, sum string, r io.R
 		return err
 	}
 	if written != n || hex.EncodeToString(h.Sum(nil)) != sum {
-		return fmt.Errorf("chunk size or checksum mismatch at %d", off)
+		return xferChecksumError{fmt.Sprintf("chunk size or checksum mismatch at %d", off)}
 	}
 	if duplicate {
 		prev, e := xferDigest(ctx, io.NewSectionReader(f, off, n))
@@ -188,7 +195,7 @@ func (p xferPart) verifyFile(ctx context.Context, f *os.File) error {
 		return err
 	}
 	if sum != p.sha {
-		return errors.Join(errors.New("file checksum mismatch, restarting transfer"), f.Truncate(0))
+		return errors.Join(xferChecksumError{"file checksum mismatch, restarting transfer"}, f.Truncate(0))
 	}
 	return f.Sync()
 }
