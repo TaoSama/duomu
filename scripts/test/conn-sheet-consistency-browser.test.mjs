@@ -309,8 +309,10 @@ test("connection sheet stays aligned without overflow across EN/dark, long names
     assert.equal(m.popOverflowX, false, `EN dark long-name ${vp.width}px: zero popover overflow`);
     assert.equal(m.bodyOverflowX, false, `EN dark long-name ${vp.width}px: zero body overflow`);
     assert.equal(m.docOverflowX, false, `EN dark long-name ${vp.width}px: zero document overflow`);
-    assert.ok(m.title && Math.abs(m.title.left - m.secHeads[0].left) <= 1, `EN dark ${vp.width}px: title left aligns`);
-    assert.ok(m.closeSvg && Math.abs(m.closeSvg.right - m.secMetas[0].right) <= 1, `EN dark ${vp.width}px: close icon right aligns`);
+    if (m.isSheet) {
+      assert.ok(m.title && Math.abs(m.title.left - m.secHeads[0].left) <= 1, `EN dark ${vp.width}px: title left aligns`);
+      assert.ok(m.closeSvg && Math.abs(m.closeSvg.right - m.secMetas[0].right) <= 1, `EN dark ${vp.width}px: close icon right aligns`);
+    }
     assert.ok(m.linkSvg && Math.abs(m.linkSvg.right - m.secMetas[0].right) <= 1, `EN dark ${vp.width}px: Connect link right aligns`);
     // Update All stays in footer
     const updateAll = await pEn.locator('#ha-pop-foot [data-ha-act="update-all"]').isVisible();
@@ -327,6 +329,8 @@ test("connection sheet stays aligned without overflow across EN/dark, long names
   assert.equal(mSingle.popOverflowX, false, "single-hub 673px: zero overflow");
   assert.equal(mSingle.secHeads.length, 2, "single-hub renders 2 sections");
   assert.equal(mSingle.hubNames[0].fontFamily, mSingle.machineNames[0].fontFamily, "single-hub: primary & machine name fonts match");
-  assert.ok(Math.abs(mSingle.title.left - mSingle.secHeads[0].left) <= 1, "single-hub: title left aligns");
+  if (mSingle.isSheet) {
+    assert.ok(Math.abs(mSingle.title.left - mSingle.secHeads[0].left) <= 1, "single-hub: title left aligns");
+  }
   assert.ok(Math.abs(mSingle.secToFirstNameGap[0] - mSingle.secToFirstNameGap[1]) <= 1, "single-hub: section header gaps match");
 });

@@ -337,9 +337,6 @@ html[lang="en"] .ha-pop-hub-r {
     min-width: var(--ctl-h);
     padding: 0 10px;
   }
-  .ha-pop-foot.is-progress {
-    padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom));
-  }
 }
 
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {

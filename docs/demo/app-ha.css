@@ -692,20 +692,13 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 
 /* ─── Touch & sheet connection popover consistency (desktop fine-pointer stays pixel-unchanged) ─── */
 @media (max-width: 760px), (pointer: coarse) {
-  .ha-pop .ha-pop-sec { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0; }
+  .ha-pop .ha-pop-sec { grid-template-columns: minmax(0, 1fr); padding: 0; }
   .ha-pop .ha-pop-sec > * { min-width: 0; }
-  .ha-pop .ha-pop-sec-head { padding-bottom: 2px; }
   .ha-pop .ha-pop-hub-row {
     align-items: flex-start;
     padding: 3px 0;
   }
   .ha-pop .ha-pop-hub-text { flex: 1; min-width: 0; }
-  .ha-pop .ha-pop-hub-title b {
-    font-family: var(--sans);
-    font-size: var(--fs-meta);
-    font-weight: var(--fw-medium);
-    line-height: var(--lh-ui);
-  }
   .ha-pop .ha-pop-hub-l small,
   .ha-pop .ha-pop-hub-l small.mono {
     font-family: var(--sans);
@@ -745,6 +738,9 @@ html[lang="zh-CN"] .ha-pop-sec-head {
     font-size: var(--fs-small);
     line-height: var(--lh-ui);
   }
+  .ha-pop .ha-pop-hub-r:has(.btn) {
+    margin-block: calc((var(--fs-meta) * var(--lh-ui) - var(--ctl-h)) / 2);
+  }
   .ha-pop .ha-pop-hub-r.bad { font-family: var(--sans); }
   .ha-pop .ha-pop-hub-r.off { font-family: var(--sans); color: var(--fg-4); }
   .ha-pop .ha-upd-st {
@@ -758,10 +754,8 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-pop .ha-pop-link { margin-inline-end: -4px; }
 }
 
-/* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .ha-form-grid { grid-template-columns: 1fr; }
-  .ha-form input { font-size: var(--fs-lead); }
+/* ─── Phone portrait & short touch landscape bottom-sheet mode for #ha-pop ─── */
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .ha-pop-scrim { background: var(--scrim); backdrop-filter: blur(2px); }
   .ha-pop {
     position: fixed;
@@ -797,6 +791,12 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-pop-foot { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
   .ha-pop .ha-pop-foot.is-progress { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
   .ha-pop .ha-pop-link { margin-inline-end: -8px; }
+}
+
+/* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .ha-form-grid { grid-template-columns: 1fr; }
+  .ha-form input { font-size: var(--fs-lead); }
   .ha-ta-row { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
   .ha-ta-acts { margin-inline-start: auto; }
   .ha-recovery-row { flex-wrap: wrap; }

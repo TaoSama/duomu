@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
   let lastPopTrigger = null;
   let popRestoreBodyAction = false;
   const haSheetMQ = typeof matchMedia === "function"
-    ? matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)")
+    ? matchMedia("(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)")
     : { matches: false };
   let probingHealth = false;
   let verifyingRouter = false;
