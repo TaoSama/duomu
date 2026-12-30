@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,9 +30,23 @@ func writeDeleteClaudeFixture(t *testing.T, home, session string) string {
 	return path
 }
 
+// fakeProcessList makes ps print line and nothing else.
+func fakeProcessList(t *testing.T, line string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho '" + line + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+}
+
 func TestArchiveDeleteAcrossNodes(t *testing.T) {
 	s := lifecycleFixture(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// Deleting refuses while a claude process it cannot place is running, so
+	// the ones on this computer must stay out of the test.
+	fakeProcessList(t, "")
 	s.auths = newAuth(s.sup.db, "master-test-token")
 	s.token = "master-test-token"
 	s.web = os.DirFS(s.home)
@@ -243,6 +259,39 @@ func TestArchiveDeleteRejectsStalePlan(t *testing.T) {
 	}
 	if err := s.currentDeleteArchive(t.Context(), entry); !errors.Is(err, errArchiveVersion) {
 		t.Fatalf("re-archived target accepted: %v", err)
+	}
+}
+
+func TestArchiveDeleteRefusesWhileAnUnplacedClaudeRuns(t *testing.T) {
+	s := lifecycleFixture(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	s.herdr = newHerdr("", "test", s.home)
+	s.herdr.local.conn.dial = newFakeHerdr(t).dial
+	const id = "3f1c2b58-7a49-4a0c-9d0e-5b7f7f0c6a21"
+	entry := sessionLifecycle{Ended: Ended{Session: id, Kind: "claude"}, ArchivedAt: time.Now()}
+	path := writeDeleteClaudeFixture(t, s.home, id)
+
+	// An empty environment names no config directory, and nothing registered
+	// the process, so it may be the one writing this session.
+	stray := exec.Command("sleep", "60")
+	stray.Env = []string{}
+	if err := stray.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() { _ = stray.Process.Kill(); _ = stray.Wait() })
+	t.Cleanup(stop)
+	fakeProcessList(t, fmt.Sprintf("%d 1 ? 00:01 claude", stray.Process.Pid))
+
+	if got := s.deleteLocalArchive(t.Context(), entry); got.Status != "occupied" {
+		t.Fatalf("deleted beside a claude that may own the session: %+v", got)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("transcript is gone after a refusal: %v", err)
+	}
+
+	stop()
+	if got := s.deleteLocalArchive(t.Context(), entry); got.Status != "deleted" {
+		t.Fatalf("still refused after that claude ended: %+v", got)
 	}
 }
 
