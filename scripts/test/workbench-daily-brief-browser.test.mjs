@@ -543,3 +543,57 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     assert.match(roState.toast, expectedRe, `${lang}: toast must explain read-only hub`);
   }
 });
+
+// Pushes closer than 30 seconds do not retry a failed read, and nothing queues
+// the skipped one: only the workbench's own periodic refresh picks it up. This
+// runs the whole workbench, so changing that refresh cannot drop it unnoticed.
+test("an update skipped inside the 30s retry gap is still read later without another push", async (t) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+    locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(() => {
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+    window.__brief = { failing: true, reads: 0 };
+    const seen = new WeakSet(); // the demo wraps fetch several times: one request passes here more than once
+    let current = window.fetch.bind(window);
+    const wrap = (fn) => async (input, init) => {
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (url.includes("/api/wb/day-summary?")) {
+        if (!seen.has(init.signal)) { seen.add(init.signal); window.__brief.reads++; }
+        if (window.__brief.failing) throw new TypeError("Failed to fetch");
+      }
+      return fn(input, init);
+    };
+    current = wrap(current);
+    Object.defineProperty(window, "fetch", { configurable: true, get: () => current, set: (fn) => { current = wrap(fn); } });
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(`${DEMO}#/wb`, { waitUntil: "networkidle" });
+  await page.waitForSelector(".wb-agenda-brief-label");
+  const reads = () => page.evaluate(() => window.__brief.reads);
+  const push = async () => {
+    await page.evaluate(() => window.demoSSEReconnect());
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  await push(); // uses up the retry this gap allows, if loading has not already
+  const before = await reads();
+  assert.ok(before >= 2, `the failed first read should have been retried once, got ${before} reads`);
+
+  await page.evaluate(() => { window.__brief.failing = false; });
+  await push();
+  assert.equal(await reads(), before, "a push inside the gap must not read again");
+  assert.equal(await page.locator(".wb-brief-list").count(), 0);
+
+  // No push from here on. A minute in one leap would run into request timeouts.
+  for (let passed = 0; passed < 65; passed += 5) {
+    await page.clock.runFor(5000);
+    await page.waitForLoadState("networkidle");
+  }
+  await page.waitForSelector(".wb-brief-list", { timeout: 5000 });
+  assert.equal(await reads(), before + 1, "one read is enough once the gap is over");
+});
