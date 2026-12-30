@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -21,8 +22,12 @@ func TestUpdateUsesTheLocalPackage(t *testing.T) {
 	p.publish(data)
 	local := p.localPath(t)
 	must(t, os.WriteFile(local, data, 0o600))
+	said := captureUsageLogs(t)
 	must(t, p.fetch(t.Context()))
 	p.check(t, data)
+	if !strings.Contains(said.String(), "v2026.1216.99 comes from the local package "+local) {
+		t.Errorf("the log does not say so: %s", said.String())
+	}
 	if n := p.host.requests.Load(); n != 0 {
 		t.Errorf("%d downloads", n)
 	}
