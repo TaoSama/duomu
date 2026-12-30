@@ -207,7 +207,7 @@ func TestHASnapshotNoChangeSkipsVacuumWith304AndSingleFlight(t *testing.T) {
 		t.Fatalf("after first pull snapshotBuilds=%d, want 1", got)
 	}
 
-	// Advance clock by 90s (< haLagThresholdSec=180): standby still healthy, and
+	// Advance clock by 90s (< haLagThresholdSec): standby still healthy, and
 	// next unchanged pull returns 304 Not Modified without running VACUUM INTO,
 	// refreshing standbySyncAt so lag returns to 0.
 	standby.nowVal = standby.nowVal.Add(90 * time.Second)

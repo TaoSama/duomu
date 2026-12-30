@@ -3589,6 +3589,37 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 	}
 }
 
+// standbyPullPlan says when a standby pulls the database again.
+type standbyPullPlan struct {
+	next  time.Time
+	epoch uint64
+	retry time.Duration // the last wait after a failure
+}
+
+// due is also true after a switch, which starts a new epoch.
+func (p *standbyPullPlan) due(now time.Time, epoch uint64) bool {
+	return epoch != p.epoch || !now.Before(p.next)
+}
+
+// done plans the next pull. After failures it waits longer each time, up to
+// interval, since a pull that breaks has cost as much as one that did not.
+func (p *standbyPullPlan) done(now time.Time, epoch uint64, synced bool, interval time.Duration) {
+	wait := interval
+	if synced {
+		p.retry = 0
+	} else {
+		p.retry = min(max(2*p.retry, haStandbyRetryInterval), interval)
+		wait = p.retry
+	}
+	p.next, p.epoch = now.Add(wait), epoch
+}
+
+func (m *haManager) standbySyncState() (epoch uint64, syncedAt time.Time) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.Lease.Epoch, m.standbySyncAt
+}
+
 func (m *haManager) runStandbyLoop(ctx context.Context) {
 	if strings.TrimSpace(m.opts.PrimaryURL) == "" {
 		return
@@ -3607,11 +3638,17 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 	go m.runLeaseLoop(ctx)
 	go m.runStandbyHealthLoop(ctx, primaryURL)
 	go m.runUploadLoop(ctx, primaryURL)
+	var plan standbyPullPlan
 	for {
+		interval := m.effectiveStandbySyncInterval()
 		if m.Role() == "standby" {
-			m.standbyPullOnce(ctx, primaryURL)
+			if epoch, before := m.standbySyncState(); plan.due(time.Now(), epoch) {
+				m.standbyPullOnce(ctx, primaryURL)
+				epoch, after := m.standbySyncState()
+				plan.done(time.Now(), epoch, after.After(before), interval)
+			}
 		}
-		timer := time.NewTimer(m.effectiveStandbySyncInterval())
+		timer := time.NewTimer(min(interval, haStandbyRetryInterval))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
