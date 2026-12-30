@@ -143,7 +143,7 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed bool, err error) {
 	takeover := s.ha.takeover()
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	raw, err := kbKVString(sp.db, kbGroupSettingsKey)
@@ -207,9 +207,10 @@ func (sp *Super) kbGroupGrantLocked(bc boundCaller, takeover uint64) (g kbGroupG
 
 func (s *Server) kbGroupGrant(bc boundCaller) (kbGroupGrant, error) {
 	takeover := s.ha.takeover()
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	return s.sup.kbGroupGrantLocked(bc, takeover)
+	sp := s.currentSuper()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.kbGroupGrantLocked(bc, takeover)
 }
 
 func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +274,7 @@ func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
 // is worth nothing then. A change made from here on comes after the answer.
 func (s *Server) settleKBGroupSearch(bc boundCaller, grant kbGroupGrant, query, refused string, reply kbGroupReply) (kbGroupReply, error) {
 	takeover := s.ha.takeover()
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if refused == "" {
