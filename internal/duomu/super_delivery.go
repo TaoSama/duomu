@@ -376,11 +376,12 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			return larkDelivery{}, false, 0, false
 		}
 	}
-	if w := sp.st.Workers[target]; w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
+	w := sp.st.Workers[target]
+	lark.toAssistant = w != nil && w.Conv != ""
+	if w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
 		return larkDelivery{}, false, 0, false // servesOwner
 	}
 	if policy.Source == larkSource && target != routerName {
-		w := sp.st.Workers[target]
 		if w != nil && w.Restricted {
 			return larkDelivery{}, false, 0, false
 		}

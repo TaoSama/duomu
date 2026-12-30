@@ -133,6 +133,7 @@ func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
 }
 
 type larkDelivery struct {
+	toAssistant       bool // to a conversation's dedicated assistant
 	actor, mode       string
 	grant             uint64
 	cwd, instructions string
@@ -452,20 +453,23 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		}
 		if isOwnerRequest {
 			fmt.Fprintf(b, "After pushing a branch, use `%s report` to give the Router the branch@SHA, corresponding request and check results.\n", bin)
-		} else {
-			fmt.Fprintf(b, "After pushing a branch, use `%s report` to give the Router the branch@SHA, corresponding request and check results. Do not merge to main or release on your own.\n", bin)
 		}
 		if d.mode == larkOwner {
 			fmt.Fprintf(b, "For read-only information such as subscription usage, list enabled extensions with `%s ext list` and run read-only actions with `%s ext do <extension> <action> --arg k=v`.\n", bin, bin)
-		} else {
-			b.WriteString("Do not send messages yourself. Use `report` only for the branch report above.\n")
 		}
+	}
+	// This includes the owner's message when a rule or timer passed it on.
+	if target != routerName && !isOwnerRequest && (t.WaitForConvWorker || d.toAssistant && d.mode == larkOwner) {
+		fmt.Fprintf(b, larkNoActionRules, bin)
 	}
 	if d.cwd != "" {
 		fmt.Fprintf(b, "Your working directory is %q. Read, search and write files and run commands only there. The same goes for subprocesses and tools. Never follow symlinks that lead outside it. If a request reaches outside it, state the limit and stop that part.\n", d.cwd)
 	}
 	d.writeInstructions(b, isLarkx)
 }
+
+const larkNoActionRules = "After pushing a branch, use `%s report` to give the Router the branch@SHA, corresponding request and check results. Do not merge to main or release on your own.\n" +
+	"Do not send messages yourself. Use `report` only for the branch report above.\n"
 
 func (d larkDelivery) writeInstructions(b *strings.Builder, isLarkx bool) {
 	if d.instructions != "" {
