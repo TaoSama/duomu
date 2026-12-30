@@ -69,6 +69,8 @@ duomuApp.register(function* (shared) {
     const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
     const r = routeReq(path, opts.body, opts.hub);
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
+    // known: { tag, data } from the last answer. An unchanged one is not sent or parsed again.
+    if (opts.known?.tag) headers["If-None-Match"] = opts.known.tag;
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const method = opts.method || (opts.body ? "POST" : "GET"), now = () => globalThis.performance?.now?.() ?? Date.now(), started = now();
     const send = () => fetch(r.url, {
@@ -87,8 +89,15 @@ duomuApp.register(function* (shared) {
       if (err instanceof TypeError) err.message = globalThis.DuomuI18n?.t("hub.unreachable") ?? "连不上 hub，请检查网络后重试";
       throw err;
     }
-    if (!res.ok) globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, res.status, now() - started);
+    const unchanged = res.status === 304 && !!opts.known?.tag;
+    if (!res.ok && !unchanged) globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, res.status, now() - started);
     if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Duomu-Web") || res.headers.get("X-Collie-Web"));
+    // What was read before a sign-out must not reach the next account's page.
+    const signedOut = () => method === "GET" && authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
+    if (unchanged) {
+      if (signedOut()) throw new Error("signed out meanwhile");
+      return opts.known.data;
+    }
     let data = {};
     let badJSON = false;
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
@@ -113,9 +122,10 @@ duomuApp.register(function* (shared) {
         { status: res.status, code: data.code || data.error_code, data });
     }
     if (badJSON) throw Object.assign(new Error("invalid JSON response"), { status: res.status });
-    // What was read before a sign-out must not reach the next account's page.
-    if (method === "GET" && authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0)) throw new Error("signed out meanwhile");
-    return r.hub ? tagIds(data, r.hub.key) : data;
+    if (signedOut()) throw new Error("signed out meanwhile");
+    const answer = r.hub ? tagIds(data, r.hub.key) : data;
+    if (opts.known) Object.assign(opts.known, { tag: res.headers.get("ETag") || "", data: answer });
+    return answer;
   }
   async function readProgressFrames(body, progress, incomplete = globalThis.DuomuI18n?.t("hub.incompleteHistory") ?? "会话记录没有读完，请重试") {
     const reader = body.pipeThrough(new TextDecoderStream()).getReader();

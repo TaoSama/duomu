@@ -193,6 +193,227 @@ class ProfileSourceTest(unittest.TestCase):
                         action.read("12", "501", [])
         action.profiles.get.assert_not_called()
 
+    def test_group_message_without_from_type_handles_int_keyed_chatter_without_type(self):
+        client = SimpleNamespace(auth=SimpleNamespace(user_id="11", region=SimpleNamespace(locale="zh_CN")))
+        M = SimpleNamespace(DELETED=2, SYSTEM=6, USER=1, BOT=2)
+        adapter = SimpleNamespace(client=client, U=SimpleNamespace(L=SimpleNamespace(entities=SimpleNamespace(Message=M))))
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+        action.profiles.get = Mock(return_value={"name": "示例甲", "department": "示例部门"})
+
+        # PullMessagesByIdsRequest (cmd 8) omits deprecated fromType, and
+        # PullChatChattersByIDsResponse (cmd 5023) decodes map<int64, Chatter> with int keys and no type.
+        raw = {"id": "501", "chatId": "12", "fromId": "41", "type": 4, "status": 1}
+        by_ids = {"chatters": {41: {"id": "41", "name": "示例甲", "avatar": {"thumbnail": {"urls": ["https://example.invalid/a.png"]}}}}}
+        with patch.object(lark_inbox, "pull_message", return_value=raw), \
+             patch.object(lark_inbox, "_request", side_effect=[by_ids, {"chatterChatMap": {"41": "21"}}]):
+            res = action.read("12", "501", [])
+        self.assertEqual(res["profile"]["name"], "示例甲")
+        self.assertEqual(res["profile"]["dm_id"], "21")
+        action.profiles.get.assert_called_once_with("41", "zh_cn")
+
+        # Real protobuf wire check when LARKX_UPSTREAM is available:
+        # decodes both PullMessagesByIdsResponse (cmd 8, no fromType) and PullChatChattersByIDsResponse (cmd 5023, int64 keys, no type).
+        upstream = os.environ.get("LARKX_UPSTREAM", "")
+        if upstream:
+            with tempfile.TemporaryDirectory() as scratch:
+                sdk = lark.load_upstream(upstream, scratch, "feishu")
+                _, _, msg_resp_cls = sdk.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
+                msg_pb = msg_resp_cls()
+                pb_msg = msg_pb.messages["501"]
+                pb_msg.id = "501"
+                pb_msg.chatId = "12"
+                pb_msg.fromId = "41"
+                pb_msg.type = 4
+                pb_msg.status = 1
+                pb_msg.chatType = 2
+                pb_msg.position = 12
+                wire_raw = sdk.gateway.response_to_dict(msg_resp_cls, msg_pb.SerializeToString())["messages"]["501"]
+                self.assertNotIn("fromType", wire_raw)
+
+                _, _, resp_cls = sdk.gateway.resolve_cmd("chats.PullChatChattersByIDsRequest")
+                pb = resp_cls()
+                ch = pb.chatters[41]
+                ch.id = "41"
+                ch.name = "示例甲"
+                ch.tenantId = "1001"
+                decoded = sdk.gateway.response_to_dict(resp_cls, pb.SerializeToString())
+                self.assertIn(41, decoded["chatters"])
+                self.assertNotIn("type", decoded["chatters"][41])
+                action.profiles.get.reset_mock()
+                with patch.object(lark_inbox, "pull_message", return_value=wire_raw), \
+                     patch.object(lark_inbox, "_request", side_effect=[decoded, {}]):
+                    wire_res = action.read("12", "501", [])
+                self.assertEqual(wire_res["profile"]["name"], "示例甲")
+                action.profiles.get.assert_called_once_with("41", "zh_cn")
+
+        # Absent, 0, and empty fromType / Chatter.type are treated as unknown and allowed for non-bot chatters.
+        for msg_from_type, chatter_type in (
+            (None, None),
+            (0, 0),
+            ("", ""),
+            (0, None),
+            (None, 0),
+            (0, 1),
+        ):
+            with self.subTest(fromType=msg_from_type, chatter_type=chatter_type):
+                msg_raw = {"id": "501", "chatId": "12", "fromId": "41", "type": 4, "status": 1}
+                if msg_from_type is not None:
+                    msg_raw["fromType"] = msg_from_type
+                chatter = {"id": "41", "name": "示例甲"}
+                if chatter_type is not None:
+                    chatter["type"] = chatter_type
+                action.profiles.get.reset_mock()
+                with patch.object(lark_inbox, "pull_message", return_value=msg_raw), \
+                     patch.object(lark_inbox, "_request", side_effect=[{"chatters": {41: chatter}}, {}]):
+                    self.assertEqual(action.read("12", "501", [])["profile"]["name"], "示例甲")
+                action.profiles.get.assert_called_once_with("41", "zh_cn")
+
+        # Bots, AI, anonymous, system messages, and missing chatters must be rejected (including when type=0).
+        rejected_replies = [
+            {"chatters": {}},
+            {"chatters": {41: {"id": "41", "name": "机器人", "type": 2}}},
+            {"chatters": {41: {"id": "41", "name": "助手", "type": 3}}},
+            {"chatters": {41: {"id": "41", "name": "匿名", "isAnonymous": True}}},
+            {"chatters": {41: {"id": "41", "name": "匿名零", "type": 0, "isAnonymous": True}}},
+            {"chatters": {41: {"id": "41", "name": "配置机器人", "type": 0, "botConfig": {"appId": "a"}}}},
+            {"chatters": {41: {"id": "41", "name": "信息机器人", "type": 0}}, "botInfo": {41: {"botId": 41}}},
+        ]
+        for reply in rejected_replies:
+            action.profiles.get.reset_mock()
+            with self.subTest(reply=reply):
+                with patch.object(lark_inbox, "pull_message", return_value=raw), \
+                     patch.object(lark_inbox, "_request", return_value=reply):
+                    with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                        action.read("12", "501", [])
+                action.profiles.get.assert_not_called()
+
+        # Explicit non-user fromType (BOT or unexpected enum) and SYSTEM messages are rejected even if chatter has type=0.
+        for bad_raw in (
+            {"id": "501", "chatId": "12", "fromId": "41", "fromType": M.BOT, "type": 4, "status": 1},
+            {"id": "501", "chatId": "12", "fromId": "41", "fromType": 3, "type": 4, "status": 1},
+            {"id": "501", "chatId": "12", "fromId": "41", "fromType": M.USER, "type": M.SYSTEM, "status": 1},
+        ):
+            action.profiles.get.reset_mock()
+            with self.subTest(bad_raw=bad_raw):
+                with patch.object(lark_inbox, "pull_message", return_value=bad_raw), \
+                     patch.object(lark_inbox, "_request", return_value={"chatters": {41: {"id": "41", "type": 0}}}):
+                    with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                        action.read("12", "501", [])
+                action.profiles.get.assert_not_called()
+
+        # P1 #1: Cross-tenant external contacts must not depend on cached me_tenant and remain openable.
+        adapter.names = SimpleNamespace(peek=lambda k: "1001" if k == "tenant:11" else None)
+        ext_reply = {"chatters": {41: {"id": "41", "name": "外部联系人", "tenantId": "2002"}}}
+        action.profiles.get.reset_mock()
+        with patch.object(lark_inbox, "pull_message", return_value=raw), \
+             patch.object(lark_inbox, "_request", side_effect=[ext_reply, {}]):
+            self.assertEqual(action.read("12", "501", [])["profile"]["name"], "示例甲")
+        action.profiles.get.assert_called_once_with("41", "zh_cn")
+
+        # P1 #2: Frozen/resigned and guest chatters keep main's DM header and group behavior.
+        for special in (
+            {"id": "41", "name": "已离职成员", "isFrozen": True},
+            {"id": "41", "name": "访客成员", "isGuest": True},
+            {"id": "41", "name": "未注册成员", "isRegistered": False},
+        ):
+            with self.subTest(special=special):
+                projected = project_profile({"chatter": {**special, "type": 1}}, "41", "zh_cn", lambda _: "", 0)
+                self.assertEqual(projected["name"], special["name"])
+                action.profiles.get.reset_mock()
+                with patch.object(lark_inbox, "pull_message", return_value=raw), \
+                     patch.object(lark_inbox, "_request", side_effect=[{"chatters": {41: special}}, {}]):
+                    self.assertEqual(action.read("12", "501", [])["profile"]["name"], "示例甲")
+                action.profiles.get.assert_called_once_with("41", "zh_cn")
+                dm_roster = {"chatters": {"11": {"type": 1}, "41": {**special, "type": 1}}}
+                action.profiles.get.reset_mock()
+                with patch.object(lark_inbox, "_request", return_value=dm_roster):
+                    self.assertEqual(action.read("12", "", [])["profile"]["name"], "示例甲")
+                action.profiles.get.assert_called_once_with("41", "zh_cn")
+
+    def test_wire_format_type_matrix_for_profile_read(self):
+        upstream = os.environ.get("LARKX_UPSTREAM", "")
+        if not upstream:
+            self.skipTest("LARKX_UPSTREAM not set")
+        with tempfile.TemporaryDirectory() as scratch:
+            sdk = lark.load_upstream(upstream, scratch, "feishu")
+            _, _, msg_resp_cls = sdk.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
+            _, _, by_ids_cls = sdk.gateway.resolve_cmd("chats.PullChatChattersByIDsRequest")
+
+            def wire_msg(*, from_type=None, msg_type=4):
+                pb = msg_resp_cls()
+                m = pb.messages["501"]
+                m.id = "501"
+                m.chatId = "12"
+                m.fromId = "41"
+                m.type = msg_type
+                m.status = 1
+                m.chatType = 2
+                if from_type is not None:
+                    m.fromType = from_type
+                return sdk.gateway.response_to_dict(msg_resp_cls, pb.SerializeToString())["messages"]["501"]
+
+            def wire_by_ids(*, chatter_type=None, in_bot_info=False, has_bot_config=False, anonymous=False):
+                pb = by_ids_cls()
+                ch = pb.chatters[41]
+                ch.id = "41"
+                ch.name = "示例甲"
+                if chatter_type is not None:
+                    ch.type = chatter_type
+                if anonymous:
+                    ch.isAnonymous = True
+                if has_bot_config:
+                    ch.botConfig.withBotTag = "bot"
+                if in_bot_info:
+                    pb.botInfo[41].botId = 41
+                return sdk.gateway.response_to_dict(by_ids_cls, pb.SerializeToString())
+
+            client = SimpleNamespace(auth=SimpleNamespace(user_id="11", region=SimpleNamespace(locale="zh_CN")))
+            adapter = SimpleNamespace(client=client, U=sdk)
+            inbox = SimpleNamespace(adapter=adapter)
+            adapter.native_inbox = inbox
+            action = ProfileAction(inbox)
+            action.profiles.get = Mock(return_value={"name": "示例甲"})
+
+            # Verify wire decoding preserves absent vs explicit 0.
+            self.assertNotIn("fromType", wire_msg(from_type=None))
+            self.assertEqual(wire_msg(from_type=0)["fromType"], 0)
+            self.assertNotIn("type", wire_by_ids(chatter_type=None)["chatters"][41])
+            self.assertEqual(wire_by_ids(chatter_type=0)["chatters"][41]["type"], 0)
+
+            cases = [
+                # Group 1: absent fromType & Chatter.type
+                ("absent-human", wire_msg(from_type=None), wire_by_ids(chatter_type=None), True),
+                ("absent-botInfo", wire_msg(from_type=None), wire_by_ids(chatter_type=None, in_bot_info=True), False),
+                ("absent-botConfig", wire_msg(from_type=None), wire_by_ids(chatter_type=None, has_bot_config=True), False),
+                ("absent-anon", wire_msg(from_type=None), wire_by_ids(chatter_type=None, anonymous=True), False),
+                # Group 2: explicit 0 (FROMTYPE_UNSPECIFIED / UNKNOWN_CHATTER)
+                ("zero-human", wire_msg(from_type=0), wire_by_ids(chatter_type=0), True),
+                ("zero-botInfo", wire_msg(from_type=0), wire_by_ids(chatter_type=0, in_bot_info=True), False),
+                ("zero-botConfig", wire_msg(from_type=0), wire_by_ids(chatter_type=0, has_bot_config=True), False),
+                ("zero-anon", wire_msg(from_type=0), wire_by_ids(chatter_type=0, anonymous=True), False),
+                # Group 3: explicit USER / BOT / AI / SYSTEM
+                ("explicit-user-msg", wire_msg(from_type=1), wire_by_ids(chatter_type=1), True),
+                ("explicit-user-chatter", wire_msg(from_type=0), wire_by_ids(chatter_type=1), True),
+                ("explicit-bot-msg", wire_msg(from_type=2), wire_by_ids(chatter_type=0), False),
+                ("explicit-bot-chatter", wire_msg(from_type=0), wire_by_ids(chatter_type=2), False),
+                ("explicit-ai-chatter", wire_msg(from_type=0), wire_by_ids(chatter_type=3), False),
+                ("explicit-system-msg", wire_msg(from_type=1, msg_type=6), wire_by_ids(chatter_type=1), False),
+            ]
+            for label, raw_msg, by_ids_resp, allowed in cases:
+                action.profiles.get.reset_mock()
+                with self.subTest(case=label):
+                    with patch.object(lark_inbox, "pull_message", return_value=raw_msg), \
+                         patch.object(lark_inbox, "_request", side_effect=[by_ids_resp, {}]):
+                        if allowed:
+                            self.assertEqual(action.read("12", "501", [])["profile"]["name"], "示例甲")
+                            action.profiles.get.assert_called_once_with("41", "zh_cn")
+                        else:
+                            with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                                action.read("12", "501", [])
+                            action.profiles.get.assert_not_called()
+
 
 class ProfileLayoutTest(unittest.TestCase):
     def test_new_layout_wire_switches(self):

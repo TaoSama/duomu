@@ -70,6 +70,46 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 	return nil
 }
 
+// cp -a and tar restore an old mtime while ctime and birth time are new. Saves
+// set mtime and ctime together, and a rename keeps the inode. All comparisons
+// stay on the local clock: file mtimes may have come from the other computer.
+func checkHARouterRollback(dataDir string, m haRouterManifest, files map[string]routerFile) error {
+	published, err := routerPollStamp(filepath.Join(dataDir, haRouterPublishedName))
+	if err != nil {
+		return err
+	}
+	moved := map[string]bool{}
+	for name, f := range m.Files {
+		if _, ok := files[name]; !ok {
+			moved[f.SHA] = true
+		}
+	}
+	gap := int64(haTimestampWindow)
+	for name, f := range files {
+		prior, known := m.Files[name]
+		if hash := hashOf(f, true); m.Deleted[name] == "" && (!known || hash == prior.SHA || moved[hash]) {
+			continue
+		}
+		full := filepath.Join(dataDir, "router", name)
+		st, err := routerPollStamp(full)
+		if err != nil {
+			return err
+		}
+		restored := st.mtime > st.ctime && (!known || f.Mod.Before(prior.Mod)) || st.mtime < published.ctime && st.ctime-st.mtime > gap
+		if restored && !known {
+			born, err := routerFileBirth(full)
+			if err != nil {
+				return err
+			}
+			restored = born > published.ctime
+		}
+		if restored {
+			return fmt.Errorf("Router file %q was restored from an older copy; save it again to keep this version", name)
+		}
+	}
+	return nil
+}
+
 func saveHARouterState(dir, name string, data []byte) error {
 	if err := writeAtomicVerifiedFile(dir, name, data, 0600, nil); err != nil {
 		return err

@@ -11,7 +11,7 @@ import history
 import lark_inbox
 import message_view
 import richtext
-from user_profile import locale_key, translated_text
+from user_profile import chatter_profile_eligible, locale_key, translated_text
 
 log = logging.getLogger("larkx")
 
@@ -157,6 +157,7 @@ class FeishuConversations:
                 names.put("user-i18n:" + uid, people[uid][3])
                 if kind is not None:
                     names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else kind)
+                names.put("profile_sender:" + uid, chatter_profile_eligible(person))
             return people
 
         return names.get("chatters:" + chat, look) or {}
@@ -566,14 +567,20 @@ class FeishuConversations:
             names, client = self.names, self.client
         if client is None:
             return
-        for batch, people in self.chat_profile_batches(client, chat, uids, required=required):
+        for batch, people, bot_ids in self._chat_profile_batches(client, chat, uids, required=required):
             for uid in batch:
+                is_bot = uid in bot_ids
+                if is_bot:
+                    names.put("sender_type:" + uid, CHATTER_BOT)
+                    names.put("profile_sender:" + uid, False)
                 person = people.get(uid)
                 if not person:
                     continue
                 names.put("user-i18n:" + uid, chatter_translations(person))
-                if "type" in person:
-                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
+                if not is_bot:
+                    if "type" in person:
+                        names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
+                    names.put("profile_sender:" + uid, chatter_profile_eligible(person))
                 picture = picture_url(person.get("avatar") or {})
                 if picture or names.peek("pic:" + uid) is None:
                     names.put("pic:" + uid, picture)
@@ -581,7 +588,7 @@ class FeishuConversations:
                 if name and not names.peek("user:" + uid):
                     names.put("user:" + uid, name)
 
-    def chat_profile_batches(self, client, chat, uids, *, required=False):
+    def _chat_profile_batches(self, client, chat, uids, *, required=False):
         want = sorted({uid for uid in uids if lark_inbox.raw_id(uid)}, key=int)
         for i in range(0, len(want), CHATTER_BATCH):
             with self._mu:
@@ -602,7 +609,13 @@ class FeishuConversations:
                             self._chat_profiles_retry_at = time.monotonic() + CHAT_PROFILE_COOLDOWN
                     return
                 continue
-            yield batch, {str(uid): person for uid, person in (result.get("chatters") or {}).items()}
+            chatters = {str(uid): person for uid, person in (result.get("chatters") or {}).items()}
+            bot_ids = {str(uid) for uid in (result.get("botInfo") or {}).keys()}
+            yield batch, chatters, bot_ids
+
+    def chat_profile_batches(self, client, chat, uids, *, required=False):
+        for batch, chatters, _ in self._chat_profile_batches(client, chat, uids, required=required):
+            yield batch, chatters
 
     def _lookup_user_name(self, client, uid, chat):
         lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)

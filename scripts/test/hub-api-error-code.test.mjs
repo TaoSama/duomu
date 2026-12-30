@@ -91,3 +91,20 @@ test("a gateway error without status text still says what failed", async () => {
   const api = loadApi(async () => ({ ...jsonResponse(504, null, "text/html"), json: async () => { throw new SyntaxError("<html>"); } }));
   await assert.rejects(api("/api/super/aside", { body: {} }), (err) => err.status === 504 && err.message === "HTTP 504");
 });
+
+test("an unchanged answer that lands after a sign-out does not hand over the old account's data", async () => {
+  const auth = { version: 0, loginCalls: 0 }, sent = [];
+  let signOutMeanwhile = false;
+  const api = loadApi(async (_url, opts) => {
+    sent.push(opts.headers["If-None-Match"]);
+    if (signOutMeanwhile) auth.version++;
+    const res = jsonResponse(sent.length === 1 ? 200 : 304, { items: ["old account"] });
+    return { ...res, headers: { get: (name) => name === "ETag" ? '"v1"' : res.headers.get(name) } };
+  }, auth);
+  const known = {};
+  const first = await api("/api/super/inbox", { known });
+  assert.equal(await api("/api/super/inbox", { known }), first);
+  signOutMeanwhile = true;
+  await assert.rejects(api("/api/super/inbox", { known }), /signed out meanwhile/);
+  assert.deepEqual(sent, [undefined, '"v1"', '"v1"']);
+});

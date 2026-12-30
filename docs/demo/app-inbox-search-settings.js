@@ -11,9 +11,13 @@ duomuApp.register(function* (shared) {
     if (!ul || !r) return;
     const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
     const workbench = (0, shared.workbenchInbox)();
-    const html = duomuExt.inboxListRowsHTML(r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches, workbench);
+    const part = shared.inboxWindow?.draw(r, channel, sub);
+    const html = duomuExt.inboxListRowsHTML(r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches, workbench, part);
     if (syncFilters && !workbench) duomuInboxHistory.patchConversationSearchRows(ul, html);
-    else ul.innerHTML = html;
+    else {
+      ul.innerHTML = html;
+      if (part) ul.closest(".inbox-list").scrollTop = part.top;
+    }
     const shown = (0, shared.shownInboxConvs)(r);
     const root = (0, shared.inboxControls)();
     root.querySelector(".inbox-search-cnt").textContent = String(shown.length);

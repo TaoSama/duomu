@@ -144,9 +144,20 @@ func fetchAvatar(m *ExtManifest, raw, path string) error {
 }
 
 // inboxAvatar serves a conversation's picture (GET /api/inbox/avatar?id=…),
-// or with u and its sig the picture of someone who wrote in it.
+// an extension-scoped emoji asset (GET /api/inbox/avatar?ext=…&u=…&sig=…),
+// or with u and its sig the picture of someone who wrote in a conversation.
 func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if ext := q.Get("ext"); ext != "" {
+		u := q.Get("u")
+		m := s.ext.manifest(ext)
+		if u == "" || m == nil || !hmac.Equal([]byte(q.Get("sig")), []byte(s.emojiAssetSig(ext, u))) {
+			http.NotFound(w, r)
+			return
+		}
+		serveEmojiAsset(w, r, m, u, q.Get("v"))
+		return
+	}
 	c, ok := s.ext.store.conv(q.Get("id"))
 	m := s.ext.manifest(c.Ext)
 	if sealed := q.Get("icon"); sealed != "" {
@@ -418,6 +429,10 @@ func serveProfileIcon(w http.ResponseWriter, r *http.Request, m *ExtManifest, sp
 }
 
 func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic string) {
+	serveInboxPictureCache(w, r, m, pic, avatarClientCache)
+}
+
+func serveInboxPictureCache(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic, cacheControl string) {
 	raw, err := avatarURL(m, pic)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -428,7 +443,27 @@ func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, p
 		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
 		return
 	}
-	cacheExtResponse(w.Header(), avatarClientCache)
+	cacheExtResponse(w.Header(), cacheControl)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeFile(w, r, path)
+}
+
+func serveEmojiAsset(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic, reqVer string) {
+	raw, err := avatarURL(m, pic)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	path, err := avatarFile(m, raw)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+		return
+	}
+	cc := avatarClientCache
+	if reqVer != "" && reqVer == emojiFileVersion(path) {
+		cc = privateImmutable
+	}
+	cacheExtResponse(w.Header(), cc)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, path)
 }
@@ -508,6 +543,27 @@ func (s *Server) openDocAvatar(conv, encoded string) string {
 func (s *Server) senderAvatarSig(conv, raw string) string {
 	mac := hmac.New(sha256.New, []byte("collie-inbox-avatar\n"+s.token))
 	fmt.Fprintf(mac, "%q %q", conv, raw)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// emojiAssetPath returns an extension-scoped hub proxy URL for static emoji
+// artwork so every conversation shares the same long-lived browser cache entry.
+// When the image is already cached on disk, its content version is appended as v
+// so replacing artwork at the same CDN URL busts the immutable browser cache.
+func (s *Server) emojiAssetPath(ext, raw string) string {
+	if ext == "" || raw == "" {
+		return ""
+	}
+	vals := url.Values{"ext": {ext}, "u": {raw}, "sig": {s.emojiAssetSig(ext, raw)}}
+	if v := emojiAssetVersion(raw); v != "" {
+		vals.Set("v", v)
+	}
+	return "/api/inbox/avatar?" + vals.Encode()
+}
+
+func (s *Server) emojiAssetSig(ext, raw string) string {
+	mac := hmac.New(sha256.New, []byte("collie-inbox-emoji\n"+s.token))
+	fmt.Fprintf(mac, "%q %q", ext, raw)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

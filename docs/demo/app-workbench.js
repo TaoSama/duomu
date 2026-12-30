@@ -121,9 +121,12 @@ duomuApp.register(function* (shared) {
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
       machines: shared.localState.machines, inbox: shared.autoData.inbox,
       alerts: workbenchAlerts(), alertInlineSnoozeId: shared.view === "wb" ? (shared.topAlertInlineSnoozeId || "") : "" };
-    if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
+    // Drawn behind another phone tab it needs all of this too, or its cards would only appear once it opens.
+    const today = shared.view === "wb" ? !shared.current || shared.current === window.duomuWorkbenchShell.completedTasksPage || shared.current.startsWith("_/item/")
+      : !!shared.tabShell?.isParked("today");
+    if (!today) return snapshot;
     return {
-      ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
+      ...snapshot, timers: shared.autoData.timers?.timers, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
       inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
       sessionReplies: (0, shared.panePrompts)({ includeMachine: false }).map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
         tag: (globalThis.DuomuI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),

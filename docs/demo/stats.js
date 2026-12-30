@@ -511,7 +511,7 @@
     return `${lbl} ${String(h).padStart(2, "0")}:00 · ${fmtTok(v || 0)}`;
   }
 
-  function renderHeatmap(summaryData, todayData, ui, opts) {
+  function renderHeatmap(summaryData, todayData, ui, opts, hold) {
     const days = Array.isArray(summaryData?.heatmap_7d) ? summaryData.heatmap_7d : [];
     if (!days.length) {
       return `<div class="tu-pane"><div class="tu-panel-bar"><span class="tu-panel-title">${esc(tx("stats.hm.title", "最近 7 天 · 每小时"))}</span></div><div class="st-empty-box"><b>${esc(tx("stats.hm.empty", "暂无热力图数据"))}</b>${esc(tx("stats.hm.emptySub", "产生用量后将按小时展示近 7 天活跃分布。"))}</div></div>`;
@@ -587,7 +587,7 @@
       return `<option value="${h}"${h === pickH ? " selected" : ""}>${String(h).padStart(2, "0")}:00 · ${days[pickD].recorded === false ? esc(noRecText) : fmtTok(v || 0)}</option>`;
     }).join("");
 
-    return `<div class="tu-pane">
+    return `<div class="tu-pane"${hold}>
       <div class="tu-panel-bar">
         <span class="tu-panel-title">${esc(tx("stats.hm.title", "最近 7 天 · 每小时"))}</span>
         <span class="tu-sel-readout" id="tu-hm-readout" aria-live="polite" aria-atomic="true">${esc(readoutText)}</span>
@@ -670,6 +670,9 @@
       ui = { ...ui, selectedRow: null, selectedCell: null, hmFocus: null, chartTipOpen: false };
     }
 
+    // Placeholder figures are out of reach. What to show them by can be chosen already.
+    const hold = loading ? " inert" : "";
+
     const pace = todayData.pace || {};
     const pm = paceMeta(pace);
     const baselineDays = Number(pace.baseline_days) || 0;
@@ -717,8 +720,8 @@
         ${tx("stats.tok.methodProjected", "<b>预计全天</b>：今日已用 + 基线剩余时段均值。跨机若存在离线节点致今日与历史覆盖电脑范围不一致，则隐藏偏差与全量预计，待上线补齐后恢复。")}
       </div>
 
-      ${loading ? `<span class="visually-hidden" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</span>` : ""}<div class="st-card"${loading ? " inert" : ""}>
-        <div class="tu-hero">
+      ${loading ? `<span class="visually-hidden" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</span>` : ""}<div class="st-card">
+        <div class="tu-hero"${hold}>
           ${pm.partial ? `<div class="tu-coverage-warn" role="status">${icon("triangle-alert", icoFn)}<span>${tx("stats.tok.warnPartial", "当前仅 <b>{on}/{total}</b> 台在线（{note}）。因覆盖范围与全量历史不一致，已隐藏同刻偏差与全量预计。", { on: pm.online, total: pm.total, note: esc(offlineNote) })}</span></div>` : ""}
 
           <div class="tu-hero-kpi">
@@ -759,7 +762,7 @@
           </div>
         </div>
 
-        <div class="tu-sub-bar">
+        <div class="tu-sub-bar"${hold}>
           <div class="tu-sub-totals">
             <span>${esc(tx("stats.lastDays", "近 {n} 天", { n: 7 }))} <b>${fmtTok(summaryData.total_7d || 0)}</b></span>
             <span>${esc(tx("stats.lastDays", "近 {n} 天", { n: 30 }))} <b>${fmtTok(summaryData.total_30d || 0)}</b></span>
@@ -780,10 +783,10 @@
                 <button type="button" role="tab" tabindex="${ui.range === "7d" ? "0" : "-1"}" aria-selected="${ui.range === "7d"}" class="${ui.range === "7d" ? "on" : ""}" data-tu-range="7d" data-fk="range:7d">${esc(tx("stats.lastDays", "近 {n} 天", { n: 7 }))}</button>
               </div>
             </div>
-            ${ui.dim === "projects" ? renderProjectsTab(rg, ui, icoFn) : renderModelsTab(summaryData, rg, ui, opts)}
+            <div${hold}>${ui.dim === "projects" ? renderProjectsTab(rg, ui, icoFn) : renderModelsTab(summaryData, rg, ui, opts)}</div>
           </div>
 
-          ${renderHeatmap(summaryData, todayData, ui, opts)}
+          ${renderHeatmap(summaryData, todayData, ui, opts, hold)}
         </div>
       </div>
     </section>`;
@@ -928,8 +931,41 @@
     </div>`;
   }
 
+  // New figures arrive on their own, also between a press and its release, and a
+  // press is only a click if its button is still there. So a redraw leaves the
+  // tab buttons and what holds them in the page, and replaces everything else.
+  const KEPT = ".seg, .seg > button";
+  const isKept = (node) => node.nodeType === 1 && (node.matches(KEPT) || !!node.querySelector(KEPT));
+  const keptKey = (el) => el.id || el.dataset.fk || el.dataset.tablist || el.classList[0];
+  function patchKept(live, next) {
+    for (const { name } of [...live.attributes]) if (!next.hasAttribute(name)) live.removeAttribute(name);
+    for (const { name, value } of next.attributes) if (live.getAttribute(name) !== value) live.setAttribute(name, value);
+    if (live.isEqualNode(next)) return;
+    const kept = new Map([...live.children].filter(isKept).map((el) => [keptKey(el), el]));
+    let at = live.firstChild;
+    const dropUntil = (end) => { while (at !== end) { const node = at; at = at.nextSibling; node.remove(); } };
+    for (const node of [...next.childNodes]) {
+      const mine = isKept(node) && kept.get(keptKey(node));
+      if (!mine) { live.insertBefore(node, at); continue; }
+      dropUntil(mine);
+      patchKept(mine, node);
+      at = mine.nextSibling;
+    }
+    dropUntil(null);
+  }
+  // Puts html in body; bindStatsContainer has to run after it.
+  function drawPage(body, html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const live = body.querySelector(".st-page"), next = template.content.querySelector(".st-page");
+    if (live && next) { patchKept(live, next); live._statsBound = false; }
+    else body.innerHTML = html;
+    body._html = html;
+  }
+
   window.duomuStats = {
     renderPage,
+    drawPage,
     renderTodayShortcut,
     formatCellReadout,
     recordedDayIndices,

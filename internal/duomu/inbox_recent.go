@@ -267,11 +267,17 @@ func (s *Server) syncRecentInboxList(c *InboxConv, messages []extproto.Message, 
 }
 
 func (s *Server) inboxEmojiURLs(c InboxConv, lark *extproto.LarkInbox) {
+	ext := c.Ext
+	if ext == "" {
+		ext, _, _ = strings.Cut(c.ID, ":")
+	}
 	for i := range lark.Emoji {
 		e := &lark.Emoji[i]
 		switch {
 		case c.Kind == "doc":
 			e.URL = s.docAvatarPath(c.ID, e.URL)
+		case ext != "" && strings.HasPrefix(e.URL, "https://"):
+			e.URL = s.emojiAssetPath(ext, e.URL)
 		case strings.HasPrefix(e.URL, "https://"):
 			e.URL = s.senderAvatarPath(c.ID, e.URL)
 		default:
@@ -474,7 +480,9 @@ func (s *Server) inboxViewURLs(conv string, m *InboxMsg, interactive bool) {
 				}
 				n.Key = ""
 			case "emoji":
-				if conv != "" && strings.HasPrefix(n.URL, "https://") {
+				if ext, _, ok := strings.Cut(conv, ":"); ok && ext != "" && strings.HasPrefix(n.URL, "https://") {
+					n.URL = s.emojiAssetPath(ext, n.URL)
+				} else if conv != "" && strings.HasPrefix(n.URL, "https://") {
 					n.URL = s.senderAvatarPath(conv, n.URL)
 				} else {
 					n.URL = ""

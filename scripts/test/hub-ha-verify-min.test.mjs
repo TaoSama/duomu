@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
+  const storage = new Map();
+  const docListeners = new Map();
+  const toasts = [];
+  const elements = new Map();
+
+  function makeEl(id, extra = {}) {
+    const el = {
+      id,
+      hidden: true,
+      disabled: false,
+      isConnected: true,
+      innerHTML: "",
+      textContent: "",
+      value: "",
+      dataset: {},
+      classList: {
+        _set: new Set(),
+        add(...cs) { cs.forEach((c) => this._set.add(c)); },
+        remove(...cs) { cs.forEach((c) => this._set.delete(c)); },
+        toggle(c, on) { if (on) this._set.add(c); else this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      setAttribute() {},
+      getAttribute() { return null; },
+      removeAttribute() {},
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest(sel) { return extra.closest ? extra.closest(sel) : null; },
+      replaceWith(next) { if (next && next.id) elements.set("#" + next.id, next); },
+      ...extra,
+    };
+    if (id) elements.set("#" + id, el);
+    return el;
+  }
+
+  const routerAlert = makeEl("ha-router-alert");
+  makeEl("ha-connect-card", { hidden: false });
+
+  const document = {
+    hidden: false,
+    activeElement: null,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    querySelector(sel) { return elements.get(sel) || null; },
+    createElement(tag) {
+      const node = makeEl("", { tagName: tag.toUpperCase() });
+      if (tag === "template") {
+        let html = "";
+        return {
+          set innerHTML(v) { html = v; },
+          get innerHTML() { return html; },
+          get content() {
+            return { firstElementChild: makeEl("ha-connect-card", { hidden: false, innerHTML: html }) };
+          },
+        };
+      }
+      return node;
+    },
+  };
+
+  let currentApi = apiImpl || (async () => ({}));
+  const shared = {
+    api: (p, opts) => currentApi(p, opts),
+    toast: (msg, tone) => toasts.push({ msg, tone: tone || "ok" }),
+    ask: async () => true,
+    cardTitle: (icon, title) => `<h3>${icon}${title}</h3>`,
+    esc: (v) => String(v ?? ""),
+    ico: (name) => `<i data-ico="${name}"></i>`,
+    $: (sel) => elements.get(sel) || null,
+    view: "devices",
+    devTab: "connect",
+    lastDevices: [],
+    state: {},
+    store: { set() {} },
+    trackOverlay() {},
+    untrackOverlay() {},
+    enhance() {},
+  };
+
+  let exportsObj = null;
+  const ctx = {
+    console, URL, AbortController, Date, Math, JSON, Object, Array, String, Number, Boolean, Promise, Error, RegExp, Map, Set,
+    document,
+    location: { host: "primary.example.com", origin: "https://primary.example.com" },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    setInterval() { return 1; },
+    clearInterval() {},
+    duomuApp: {
+      register(gen) {
+        const it = gen(shared);
+        exportsObj = it.next().value;
+        it.next();
+      },
+    },
+    addEventListener() {},
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  for (const name of ["i18n.js", "i18n-core.js", "i18n-settings.js", "i18n-ha.js"]) {
+    vm.runInNewContext(readFileSync(path.join(root, "web", name), "utf8"), ctx);
+  }
+  ctx.DuomuI18n.setLang(lang, { persist: false });
+  vm.runInNewContext(readFileSync(path.join(root, "web/app-ha.js"), "utf8"), ctx);
+
+  async function clickAct(act) {
+    const actEl = makeEl("", {
+      dataset: { haAct: act },
+      closest(sel) { return sel === "[data-ha-act]" ? actEl : null; },
+    });
+    for (const h of docListeners.get("click") || []) {
+      await h({ target: actEl, preventDefault() {}, stopPropagation() {} });
+    }
+  }
+
+  return {
+    exports: exportsObj,
+    i18n: ctx.DuomuI18n,
+    toasts,
+    routerAlert,
+    get haCard() { return elements.get("#ha-connect-card"); },
+    setApi(fn) { currentApi = fn; },
+    clickAct,
+  };
+}
+
+test("writable primary with router sync error shows verify button without claiming read-only", async () => {
+  const writableErrStatus = {
+    mode: "ha",
+    sys: "lagging",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: false }],
+    active_warm_id: "ws-1",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      error: "capture router: Router file \"memory/tasks/t1.md\" missing without a deletion record",
+    },
+    machines: [],
+  };
+  const cleanStatus = {
+    ...writableErrStatus,
+    sys: "healthy",
+    router: { supported: true, verified: true, read_only: false, error: "" },
+  };
+
+  let verifyCalls = 0;
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async (p, opts) => {
+      if (p === "/api/ha/status") return writableErrStatus;
+      if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+        verifyCalls += 1;
+        return { ok: true, status: cleanStatus };
+      }
+      throw new Error("unexpected " + p);
+    },
+  });
+
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false, "router alert must be visible on writable primary with sync error");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /只读/, "writable primary alert must not claim read-only");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /请重新核验/, "writable primary alert must not promise verify will resolve it");
+  assert.match(h.routerAlert.innerHTML, /Router 目录同步已暂停/, "zh alert must truthfully state sync is paused");
+  assert.match(h.routerAlert.innerHTML, /missing without a deletion record/, "zh alert must include existing error reason");
+  assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "verify button must be rendered on writable primary with sync error");
+
+  // EN parity check without read-only wording or verify-to-resume promise.
+  h.i18n.setLang("en", { persist: false });
+  h.exports.renderHaTopAlert();
+  assert.equal(/[\u4e00-\u9fff]/.test(h.routerAlert.innerHTML), false, "EN router alert leaked CJK");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /read-only/i, "EN writable primary alert must not claim read-only");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /verify again to resume/i, "EN alert must not promise verify will resolve it");
+  assert.match(h.routerAlert.innerHTML, /Router directory sync is paused\./, "EN alert must truthfully state sync is paused");
+  assert.match(h.routerAlert.innerHTML, /missing without a deletion record/, "EN alert must include existing error reason");
+
+  // Clicking verify-router triggers POST /api/ha/router/verify and clears the alert.
+  h.i18n.setLang("zh", { persist: false });
+  await h.clickAct("verify-router");
+  assert.equal(verifyCalls, 1, "clicking verify-router must call /api/ha/router/verify on writable primary");
+  assert.equal(h.routerAlert.hidden, true, "router alert must hide after successful verify");
+  assert.doesNotMatch(h.toasts.at(-1).msg, /恢复写入/, "writable verify toast should not falsely say writable again");
+  assert.equal(h.toasts.at(-1).msg, "Router 核验通过，目录同步可以恢复", "zh toast must match EN 'can resume' meaning");
+});
+
+test("writable single primary without warm standby hides top router sync alert after standby removal", async () => {
+  const singleErrStatus = {
+    mode: "single",
+    sys: "single",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [],
+    active_warm_id: "",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      error: "capture router: Router file \"memory/notes/lost.md\" missing without a deletion record",
+    },
+    machines: [],
+  };
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async () => singleErrStatus,
+  });
+
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, true, "single writable primary without standby must not show top router sync alert");
+  assert.equal(h.routerAlert.innerHTML, "", "hidden top alert must stay empty");
+  assert.doesNotMatch(h.haCard.innerHTML, /data-ha-act="verify-router"/, "single writable primary without standby must not show verify button");
+
+  // Read-only single primary must still show the alert and verify button so it can unlock.
+  h.setApi(async () => ({
+    ...singleErrStatus,
+    router: { ...singleErrStatus.router, read_only: true },
+  }));
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false, "read-only single primary must still show top alert");
+  assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "read-only single primary must still show verify button");
+});
+
+test("writable primary with disabled warm standby keeps verify button and recovers on click", async () => {
+  const disabledWarmErrStatus = {
+    mode: "single",
+    sys: "single",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: false }],
+    active_warm_id: "",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      error: "capture router: Router file \"memory/tasks/t1.md\" missing without a deletion record",
+    },
+    machines: [],
+  };
+  const recoveredStatus = {
+    ...disabledWarmErrStatus,
+    router: { supported: true, verified: true, read_only: false, error: "" },
+  };
+  let verifyCalls = 0;
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async (p, opts) => {
+      if (p === "/api/ha/status") return disabledWarmErrStatus;
+      if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+        verifyCalls += 1;
+        return { ok: true, status: recoveredStatus };
+      }
+      throw new Error("unexpected " + p);
+    },
+  });
+
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false, "disabled warm standby must still surface router sync alert");
+  assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "disabled warm standby must keep verify button");
+
+  await h.clickAct("verify-router");
+  assert.equal(verifyCalls, 1, "clicking verify-router with disabled warm standby must call /api/ha/router/verify");
+  assert.equal(h.routerAlert.hidden, true, "router alert must hide after recovery");
+  assert.equal(h.toasts.at(-1).msg, "Router 核验通过，目录同步可以恢复");
+});
+
+test("read-only primary keeps read-only alert copy in zh and en", async () => {
+  const roStatus = {
+    mode: "ha",
+    sys: "lagging",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: false }],
+    active_warm_id: "ws-1",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: true,
+      error: "missing file",
+    },
+    machines: [],
+  };
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async () => roStatus,
+  });
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false);
+  assert.match(h.routerAlert.innerHTML, /只读/);
+  h.i18n.setLang("en", { persist: false });
+  h.exports.renderHaTopAlert();
+  assert.match(h.routerAlert.innerHTML, /read-only/i);
+});

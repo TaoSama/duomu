@@ -405,11 +405,12 @@ duomuApp.register(function* (shared) {
   }
 
   function canVerifyRouter(st) {
-    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && st.router?.read_only;
+    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && Boolean(st.router?.read_only || (st.router?.error && st.warm_standbys?.length));
   }
 
   async function verifyRouter() {
     if (verifyingRouter || !canVerifyRouter(haStatus)) return;
+    const wasReadOnly = Boolean(haStatus?.router?.read_only);
     verifyingRouter = true;
     syncHaUI();
     const verify = body => (0, shared.api)("/api/ha/router/verify", { method: "POST", body });
@@ -428,7 +429,7 @@ duomuApp.register(function* (shared) {
         result = await verify({ confirm_archive: archive });
       }
       applyHAStatus(result.status);
-      (0, shared.toast)(t("ha.routerRestored"));
+      (0, shared.toast)(t(wasReadOnly ? "ha.routerRestored" : "ha.routerSyncRestored"));
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
       await loadHAStatus({ force: true });
@@ -1096,7 +1097,7 @@ duomuApp.register(function* (shared) {
       alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("ha.routerAlert"))}</span>
+          <span class="ha-ta-title">${esc(t(st.router.read_only ? "ha.routerAlert" : "ha.routerSyncAlert"))}</span>
           ${st.router.error ? `<span class="ha-ta-reason">${esc(st.router.error)}</span>` : ""}
         </div>
         <div class="ha-ta-acts">

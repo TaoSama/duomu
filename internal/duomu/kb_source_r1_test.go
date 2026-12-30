@@ -228,7 +228,7 @@ func TestKBRemoteWorkbenchPagesOnlyKeepNonsensitiveSnapshots(t *testing.T) {
 	}
 	view.LeaseUntil = time.Now().Add(-time.Second)
 	rig.placement.view.Store(&view)
-	workbenchPage("", http.StatusNotFound)
+	workbenchPage("", http.StatusServiceUnavailable)
 }
 
 func TestKBIngressRetainedReferenceDoesNotArchiveEditedContent(t *testing.T) {

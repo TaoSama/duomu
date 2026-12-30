@@ -41,14 +41,15 @@ func (m *haManager) recheckRouter(ctx context.Context, request *routerRecheck) e
 	unlock := m.lockRouterSnapshot()
 	defer unlock()
 	m.mu.RLock()
-	active := m.acceptsBusinessWritesLocked() && m.routerStatus.ReadOnly
+	active := m.acceptsBusinessWritesLocked() && (m.routerStatus.ReadOnly || m.routerStatus.Error != "")
 	epoch := m.cfg.Lease.Epoch
+	requireBase := m.opts.Standby
 	m.mu.RUnlock()
 	if !active {
-		return errors.New("Router verification requires an active primary with a read-only Router")
+		return errors.New("Router verification requires an active primary with a read-only or errored Router")
 	}
 	var status HARouterStatus
-	err := m.verifyActiveRouter(ctx, &status, true, request)
+	err := m.verifyActiveRouter(ctx, &status, requireBase, request)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.acceptsBusinessWritesLocked() || m.cfg.Lease.Epoch != epoch {
@@ -99,6 +100,9 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		}
 		if request.ConfirmArchive != name {
 			request.archive = name
+			return err
+		}
+		if err := checkHARouterRollback(dataDir, inventory, files); err != nil {
 			return err
 		}
 		if err := checkRouterPrior(dir, dest, prior); err != nil {

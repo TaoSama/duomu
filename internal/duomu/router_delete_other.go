@@ -19,3 +19,11 @@ func routerDirectoryIdentity(dir string) (routerDirectoryID, error) {
 	}
 	return routerDirectoryID{Dev: uint64(st.Dev), Ino: uint64(st.Ino), Birth: birthTime(info).UnixNano()}, nil
 }
+
+func routerFileBirth(path string) (int64, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, err
+	}
+	return birthTime(info).UnixNano(), nil
+}

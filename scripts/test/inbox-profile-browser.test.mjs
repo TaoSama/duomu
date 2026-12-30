@@ -320,3 +320,138 @@ test("desktop 1440px: unconfirmed DM sender stays inert, live recall closes card
   await sheet.waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
 });
+
+test("desktop 1440px and mobile 390px: group avatar API failure shows localized error hint and retry recovers", { skip: !playwright, timeout: 60000 }, async (t) => {
+  for (const mode of [
+    { name: "1440", width: 1440, height: 900, touch: false },
+    { name: "390", width: 390, height: 844, touch: true },
+  ]) {
+    const { page, errors } = await openInbox(t, mode);
+    await page.evaluate(() => {
+      const origFetch = window.fetch.bind(window);
+      window.__failProfile = true;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.startsWith("/api/inbox/lark-action") && init?.body) {
+          const body = JSON.parse(init.body);
+          if (body.action === "get_user_profile" && window.__failProfile) {
+            return new Response(JSON.stringify({ error: "飞书名片暂不可用" }), {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    await openConv(page, "larkx:oc_5");
+    const groupTrigger = page.locator('#inbox-detail [data-msg-id="r13"] [data-inbox-profile]');
+    await groupTrigger.scrollIntoViewIfNeeded();
+    if (mode.touch) await groupTrigger.tap();
+    else await groupTrigger.click();
+
+    const sheet = page.locator("dialog.inbox-profile[open]");
+    await sheet.waitFor({ state: "visible" });
+    const errEl = sheet.locator(".profile-error");
+    await errEl.waitFor({ state: "visible" });
+    assert.equal(await sheet.locator(".profile-name").textContent(), "林悦");
+    assert.equal(await errEl.textContent(), "个人信息暂时无法加载");
+    const retryBtn = sheet.locator('[data-profile-action="retry"]');
+    await retryBtn.waitFor({ state: "visible" });
+    assert.ok((await retryBtn.textContent()).includes("重试"));
+
+    if (mode.touch) {
+      const retryMetrics = await page.evaluate(() => {
+        const el = document.querySelector('dialog.inbox-profile [data-profile-action="retry"]');
+        const r = el.getBoundingClientRect();
+        const af = getComputedStyle(el, "::after");
+        const hasAf = af.content && af.content !== "none" && af.position === "absolute";
+        const afRect = hasAf ? { h: parseFloat(af.height) || 0, top: parseFloat(af.top) || 0, bottom: parseFloat(af.bottom) || 0 } : null;
+        return {
+          h: r.height,
+          hitH: afRect ? Math.max(r.height, afRect.h || (r.height - afRect.top - afRect.bottom)) : r.height,
+        };
+      });
+      assert.ok(retryMetrics.h <= 34 && retryMetrics.hitH >= 44,
+        `mobile retry button compact + >=44px hit: ${JSON.stringify(retryMetrics)}`);
+    }
+    await assertNoOverflow(page);
+    if (screenshots) await page.screenshot({ path: join(screenshots, `group-error-${mode.name}.png`) });
+
+    // Switching language refreshes the error state into English.
+    await page.evaluate(() => window.DuomuI18n.setLang("en"));
+    await page.waitForFunction(() => document.querySelector("dialog.inbox-profile .profile-error")?.textContent === "Profile unavailable");
+    assert.ok((await retryBtn.textContent()).includes("Retry"));
+
+    // Retry recovers cleanly once the API succeeds.
+    await page.evaluate(() => { window.__failProfile = false; });
+    if (mode.touch) await retryBtn.tap();
+    else await retryBtn.click();
+    await page.waitForSelector("dialog.inbox-profile .profile-fields");
+    assert.equal(await sheet.locator(".profile-error").count(), 0);
+    await assertNoOverflow(page);
+    if (mode.touch) await sheet.locator('[data-profile-action="close"]').tap();
+    else await sheet.locator('[data-profile-action="close"]').click();
+    await sheet.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  }
+});
+
+test("mobile 390px: topic reply avatar opens bottom profile sheet cleanly", { skip: !playwright, timeout: 60000 }, async (t) => {
+  const { page, errors } = await openInbox(t, { width: 390, height: 844, touch: true });
+  await page.evaluate(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (url.startsWith("/api/inbox/lark-action") && init?.body) {
+        const body = JSON.parse(init.body);
+        if (body.action === "get_user_profile" && body.id === "larkx:oc_5" && body.message_id === "topic-reply-m1") {
+          return new Response(JSON.stringify({
+            profile: { name: "陈敏", department: "平台工程", email: "chen@example.invalid" },
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        if (body.action === "topic" && body.id === "larkx:oc_5") {
+          return new Response(JSON.stringify({
+            msgs: [
+              {
+                id: "r13", conv: "larkx:oc_5", at: new Date(Date.now() - 38 * 60000).toISOString(),
+                profile_sender: true, sender_name: "林悦", thread_id: "th_r13", reply_count: 1,
+                text: "刚刚发现一个边界情况：已取消订单目前仍计入列表页眉 total_count，这个本次灰度先不动吧？",
+              },
+              {
+                id: "topic-reply-m1", conv: "larkx:oc_5", at: new Date(Date.now() - 15 * 60000).toISOString(),
+                profile_sender: true, sender_name: "陈敏", thread_id: "th_r13", root_id: "r13",
+                text: "收到，话题回复确认留给下个版本。",
+              },
+            ],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+      }
+      const res = await origFetch(input, init);
+      if (url.startsWith("/api/inbox/conv?id=larkx%3Aoc_5") || url.startsWith("/api/inbox/conv/open?id=larkx%3Aoc_5")) {
+        const data = await res.json();
+        const msgs = (data.msgs || []).map((m) => m.id === "r13" ? { ...m, thread_id: "th_r13", reply_count: 1 } : m);
+        return new Response(JSON.stringify({ ...data, msgs }), { headers: { "Content-Type": "application/json" } });
+      }
+      return res;
+    };
+  });
+
+  await openConv(page, "larkx:oc_5");
+  const openTopicBtn = page.locator('#inbox-detail [data-msg-id="r13"] [data-lark-open-topic]');
+  await openTopicBtn.scrollIntoViewIfNeeded();
+  await openTopicBtn.tap();
+  const replyTrigger = page.locator('#inbox-detail [data-msg-id="topic-reply-m1"] [data-inbox-profile]');
+  await replyTrigger.waitFor({ state: "visible" });
+  await replyTrigger.scrollIntoViewIfNeeded();
+  await replyTrigger.tap();
+  const sheet = page.locator("dialog.inbox-profile[open]");
+  await sheet.waitFor({ state: "visible" });
+  await page.waitForSelector("dialog.inbox-profile .profile-fields");
+  assert.equal(await sheet.locator(".profile-name").textContent(), "陈敏");
+  await assertNoOverflow(page);
+  await sheet.locator('[data-profile-action="close"]').tap();
+  await sheet.waitFor({ state: "hidden" });
+  assert.deepEqual(errors, []);
+});

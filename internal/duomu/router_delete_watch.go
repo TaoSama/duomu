@@ -131,7 +131,8 @@ func stopRouterDeletionWatch(dir string) {
 	routerDeletionWatches.Lock()
 	defer routerDeletionWatches.Unlock()
 	if w := routerDeletionWatches.watches[routerWatchKey(dir)]; w != nil {
-		// Drain removals already delivered by the OS before graceful shutdown.
+		// Drain removals already delivered by the OS before graceful shutdown,
+		// and invalidate tombstones for any paths recreated on disk.
 		w.mu.Lock()
 		if w.err != nil {
 			w.err = w.save()
@@ -139,11 +140,28 @@ func stopRouterDeletionWatch(dir string) {
 		if err := w.waitForRemovals(nil); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
+		if w.pruneRecreated() && w.err == nil {
+			if err := w.save(); err != nil {
+				w.err = err
+				log.Printf("router deletion watcher: %v", err)
+			}
+		}
 		w.mu.Unlock()
 		if err := closeRouterDeletionWatch(w); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
 	}
+}
+
+func (w *routerDeletionWatch) pruneRecreated() bool {
+	dirty := false
+	for p := range w.journal.Deleted {
+		if _, err := os.Lstat(filepath.Join(w.dir, p)); err == nil {
+			delete(w.journal.Deleted, p)
+			dirty = true
+		}
+	}
+	return dirty
 }
 
 func (w *routerDeletionWatch) run() {
@@ -156,7 +174,7 @@ func (w *routerDeletionWatch) run() {
 				events = nil
 				continue
 			}
-			if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) {
+			if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) && !event.Has(fsnotify.Create) && !event.Has(fsnotify.Write) {
 				continue
 			}
 			if w.handleRemovals(event) {
@@ -205,6 +223,14 @@ func (w *routerDeletionWatch) handleRemovals(first fsnotify.Event) bool {
 			}
 			dirty = dirty || changed
 		}
+		if event.Has(fsnotify.Create) || event.Has(fsnotify.Write) {
+			changed, err := w.recreated(event.Name)
+			if err != nil {
+				w.err = err
+				break
+			}
+			dirty = dirty || changed
+		}
 		if n == 0 {
 			break
 		}
@@ -227,6 +253,37 @@ func (w *routerDeletionWatch) handleRemovals(first fsnotify.Event) bool {
 		}
 	}
 	return rootRemoved
+}
+
+func (w *routerDeletionWatch) recreated(full string) (bool, error) {
+	p, err := filepath.Rel(w.dir, full)
+	if err != nil {
+		return false, err
+	}
+	p = filepath.ToSlash(p)
+	d, ok := w.journal.Deleted[p]
+	if !ok {
+		return false, nil
+	}
+	fi, err := os.Lstat(full)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	delete(w.journal.Deleted, p)
+	if fi.Mode().IsRegular() {
+		if f, err := readRouterEntry(full, p, fi); err == nil && !f.Big && len(f.Data) > 0 {
+			w.known[p] = hashOf(f, true)
+		} else {
+			w.known[p] = d.Previous
+		}
+		if pin := w.pins[filepath.Dir(full)]; pin != nil {
+			rememberRouterDeleteEntry(w.watch, pin, filepath.Base(full))
+		}
+	}
+	return true, nil
 }
 
 func (w *routerDeletionWatch) removed(full string) (bool, error) {

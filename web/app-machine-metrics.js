@@ -370,7 +370,8 @@ duomuApp.register(function* (shared) {
     const changed = body._html !== html;
     if (changed) {
       const restore = globalThis.duomuViewState?.captureViewState(body, { focusAttrs: DEVICES_FOCUS_ATTRS });
-      body.innerHTML = body._html = html;
+      if (shared.devTab === "stats") window.duomuStats.drawPage(body, html);
+      else body.innerHTML = body._html = html;
       restore?.();
     }
     const diskPanel = body.querySelector('[data-machine-panel="disk"]');
