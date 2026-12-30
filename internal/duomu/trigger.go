@@ -114,7 +114,11 @@ type Trigger struct {
 	ConvSameChannelRetries int    `json:"conv_same_channel_retries,omitempty"`
 	// ConvChannel overrides the channel used when spawning a fresh dedicated
 	// worker for this trigger (auto-fallback or manual channel retry).
-	ConvChannel    *convChannelTarget `json:"conv_channel,omitempty"`
+	ConvChannel *convChannelTarget `json:"conv_channel,omitempty"`
+	// ConvRetryWorker durably binds a retried/fallback trigger to the specific
+	// replacement worker instance launched for it so routeExtensionLocked only
+	// delivers the replayed request to that instance (including after restart).
+	ConvRetryWorker *convRetryWorkerBinding `json:"conv_retry_worker,omitempty"`
 	Immediate      bool               `json:"immediate,omitempty"`      // bypass router coalescing debounce (option picks, manual retries)
 	HoldForHuman   bool               `json:"hold_for_human,omitempty"` // ordinary background notice: deliver only with the next human chat batch
 	ActivityOnly   bool               `json:"activity_only,omitempty"`  // historical automatic facts shown only in activity logs

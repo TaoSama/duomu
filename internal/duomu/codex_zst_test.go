@@ -21,6 +21,7 @@ import (
 const zstRollout = `{"type":"session_meta","payload":{}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"list files"}]}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Two files."}]}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"1","last_agent_message":"Two files."}}
 `
 
 // compressRollout leaves only path.zst, the way Codex compresses a cold

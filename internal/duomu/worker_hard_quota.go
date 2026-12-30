@@ -311,44 +311,163 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		sp.mu.Unlock()
 		return
 	}
-	createdAt, pane, kind, name, thread := w.CreatedAt, w.PaneID, w.Kind, w.Name, w.Thread
+	createdAt, pane, workspace, kind, name, thread := w.CreatedAt, w.PaneID, w.WorkspaceID, w.Kind, w.Name, w.Thread
 	machine, session, instance := w.Machine, w.Session, w.InstanceID
+	convKey, convTrigger, ownerSession := w.Conv, w.ConvTrigger, w.OwnerSession
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	errMsg := "额度已耗尽：" + clip(msg, 200)
+	if convKey != "" {
+		// Dedicated conversation workers MUST confirm the old session/pane/workspace
+		// is stopped before requeuing any fallback, so two sessions never run in
+		// parallel when teardown fails, times out, or the machine is offline.
+		w.stopping = true
+		snapshot := *w
+		sp.mu.Unlock()
+
+		var (
+			tailText  string
+			tailLines int
+			stopErr   error
+		)
+		targetPane := pane
+		if targetPane == "" && workspace != "" {
+			targetPane = joinRootPane(workspace)
+		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), workerHardQuotaCloseBudget)
+		switch {
+		case workspace != "" && targetPane == "":
+			stopErr = fmt.Errorf("cannot resolve pane for workspace %q", workspace)
+		case targetPane != "":
+			if sp.s == nil || sp.s.herdr == nil {
+				stopErr = fmt.Errorf("herdr unavailable")
+			} else if _, merr := sp.s.herdr.machine(machine); merr != nil {
+				stopErr = fmt.Errorf("machine %s offline: %w", machine, merr)
+			} else if sp.workerMatchesGeneration(name, w, createdAt) {
+				tailTimeout := workerHardQuotaTailTimeout
+				if sp.hardQuotaTailTimeout > 0 {
+					tailTimeout = sp.hardQuotaTailTimeout
+				}
+				tailCtx, tailCancel := context.WithTimeout(closeCtx, tailTimeout)
+				captured, capturedLines, tailErr := sp.s.captureTerminalTail(tailCtx, targetPane)
+				tailCancel()
+				if tailErr != nil {
+					log.Printf("worker %s: capture terminal tail after hard quota: %v", name, tailErr)
+				} else {
+					tailText, tailLines = captured, capturedLines
+				}
+				// In the worker's workspace, the check below decides which panes
+				// are its own before touching any.
+				if pane != "" && workspaceOfPane(pane) != workspace {
+					closable, err := sp.s.paneClosableFor(closeCtx, snapshot, pane, workspace == "")
+					if err == nil && closable && sp.workerMatchesGeneration(name, w, createdAt) {
+						err = sp.s.interruptAndClosePane(closeCtx, snapshot, pane)
+					}
+					if err != nil {
+						log.Printf("worker %s: close pane after hard quota: %v", name, err)
+						stopErr = err
+					}
+				}
+				if stopErr == nil && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {
+					if werr := sp.s.closeRemainingWorkspacePanes(closeCtx, snapshot); werr != nil {
+						log.Printf("worker %s: close workspace %s panes after hard quota: %v", name, workspace, werr)
+						stopErr = werr
+					}
+				}
+			}
+		case machine != "" && sp.s != nil && sp.s.herdr != nil:
+			if _, merr := sp.s.herdr.machine(machine); merr != nil {
+				stopErr = fmt.Errorf("machine %s offline: %w", machine, merr)
+			}
+		}
+		cancel()
+
+		sp.mu.Lock()
+		w.stopping = false
+		if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Stopped {
+			sp.mu.Unlock()
+			return
+		}
+		_, convID, _ := channelOf(thread)
+		if convID == "" {
+			convID = convKey
+		}
+		topic := topicOf(thread)
+		if stopErr != nil {
+			// Old session could not be confirmed stopped: keep it alive and
+			// linked, record quota cooldown, do NOT requeue, and hand to human.
+			w.Status = "error"
+			w.RuntimeError = true
+			w.LastError = errMsg
+			w.Note = errMsg
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			sp.notifyConvOldSessionStillRunningLocked(w, convID, convTrigger)
+			sp.changed()
+			sp.mu.Unlock()
+			return
+		}
+
+		w.Status = "error"
+		w.markEnded(sp.now())
+		w.RuntimeError = true
+		w.LastError = errMsg
+		w.Note = errMsg
+		w.PaneID, w.WorkspaceID = "", ""
+		w.Stopped, w.StopReason = true, workerStopReasonRetry
+		w.BotAgentRetiring = false
+		var otherLive []*Worker
+		if sp.s != nil && sp.s.ext != nil {
+			if c, ok := sp.s.ext.store.conv(convID); ok {
+				for _, lw := range sp.convLiveWorkersForRetryLocked(c, topic, ownerSession) {
+					if lw != w {
+						otherLive = append(otherLive, lw)
+					}
+				}
+			}
+		}
+		var fallbackActivity *ActivityLogInput
+		switched := false
+		switch {
+		case len(otherLive) > 0:
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			sp.notifyConvOldSessionStillRunningLocked(otherLive[0], convID, convTrigger)
+		default:
+			fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
+		}
+		if !switched && len(otherLive) == 0 {
+			w.LastFailedTrigger = convTrigger
+			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+			label := convKey
+			if sp.s != nil && sp.s.ext != nil {
+				label = sp.s.ext.convLabel(convKey)
+			}
+			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+		}
+		sp.changed()
+		sp.mu.Unlock()
+		sp.recordWorkerStopActivity(fallbackActivity)
+		if tailText != "" && sp.s != nil {
+			if key, ok := terminalTailKey(machine, kind, session); ok {
+				if err := sp.s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, sp.now()); err != nil {
+					log.Printf("worker %s: save terminal tail after hard quota: %v", name, err)
+				}
+			}
+		}
+		return
+	}
+
 	w.Status = "error"
 	w.markEnded(sp.now())
 	w.RuntimeError = true
 	w.LastError = errMsg
 	w.Note = errMsg
-	var fallbackActivity *ActivityLogInput
-	if w.Conv != "" {
-		// Dedicated conversation workers stay strictly isolated from the main
-		// Router: never ingest a worker trigger back to chat:main. Try one
-		// automatic fallback to the active/backup channel; otherwise surface a
-		// human-visible error entry with retry_trigger for manual switching.
-		convTrigger := w.ConvTrigger
-		var switched bool
-		fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
-		if !switched {
-			w.LastFailedTrigger = convTrigger
-			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
-			label := w.Conv
-			if sp.s != nil && sp.s.ext != nil {
-				label = sp.s.ext.convLabel(w.Conv)
-			}
-			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
-		}
-	} else {
-		sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
-		// A dedicated document worker must settle its pending extension turn so
-		// the external conversation is not left waiting forever.
-		sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
-		sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
-	}
+	sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+	// A dedicated document worker must settle its pending extension turn so
+	// the external conversation is not left waiting forever.
+	sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+	sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
 	sp.changed()
 	sp.mu.Unlock()
-	sp.recordWorkerStopActivity(fallbackActivity)
 
 	if sp.s == nil || sp.s.herdr == nil || pane == "" {
 		return

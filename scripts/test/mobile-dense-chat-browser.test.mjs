@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { openDemoPage } from "./activity-log-browser-harness.mjs";
+import { measureSettled, openDemoPage } from "./activity-log-browser-harness.mjs";
 
 const LARGER_TEXT = ":root:root { --fs-micro: 11.5px; --fs-tiny: 12.5px; --fs-small: 14px; --fs-meta: 15px; --fs-body: 16px; --fs-lead: 18px; --fs-msg-m: 18px; --btn-fs: 15px; }";
 const PHONES = [
@@ -126,8 +126,9 @@ for (const phone of PHONES) {
   }));
 
   test(`${phone.name}: the buttons of an ended session share one line`, () => withPage(phone, "#/h/h2", async (page) => {
-    await page.locator("#x-takeover").waitFor({ state: "visible" });
-    const tops = await page.locator(".ext-bar > .btn").evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((el) => Math.round(el.getBoundingClientRect().top)));
+    // #x-takeover is there from the start; #x-forget comes with the record of the session.
+    await page.locator("#x-forget").waitFor({ state: "visible" });
+    const tops = await measureSettled(page, ".ext-bar > .btn", (list) => list.filter((el) => el.checkVisibility()).map((el) => Math.round(el.getBoundingClientRect().top)));
     assert.ok(tops.length > 1);
     assert.equal(new Set(tops).size, 1);
   }));

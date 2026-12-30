@@ -231,19 +231,24 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 			return Agent{}, "", err // unknown yet: retry, do not give up on it
 		}
 	}
-	stopSession := w.StopSession
-	if stopSession == "" {
-		stopSession = w.Session
-		if !w.needsSessionConfirmation() && w.FirstSession != "" {
-			stopSession = w.FirstSession
-		}
-	}
+	stopSession := w.stopSessionID()
 	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || !nameOK ||
 		deref(agent.Agent) != kinds[w.Kind] ||
 		(id != "" && stopSession != "" && id != stopSession) {
 		return Agent{}, "", workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return agent, screen.Text, nil
+}
+
+// stopSessionID is the conversation w may interrupt or close.
+func (w Worker) stopSessionID() string {
+	if w.StopSession != "" {
+		return w.StopSession
+	}
+	if !w.needsSessionConfirmation() && w.FirstSession != "" {
+		return w.FirstSession
+	}
+	return w.Session
 }
 
 func (s *Server) interruptWorkerTurn(ctx context.Context, w Worker, pane string) error {
@@ -516,6 +521,155 @@ func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name, instance string
 	h.forgetLiveName(pane, name)
 	h.reapWorkerOrphans(ctx, pane, instance)
 	return nil
+}
+
+type workspacePaneStopError struct {
+	pane string
+	err  error
+}
+
+func (e *workspacePaneStopError) Error() string { return e.err.Error() }
+func (e *workspacePaneStopError) Unwrap() error { return e.err }
+
+// stopWorkerSessionForRetry is the guarded stop for callers about to start a
+// replacement: nothing is closed unless everything w runs can be, and success
+// means no session of w is left anywhere in its workspace.
+func (s *Server) stopWorkerSessionForRetry(ctx context.Context, w Worker, stillCurrent func() bool) (string, error) {
+	if _, err := s.workspacePanesToClose(ctx, w); err != nil {
+		return w.Session, err
+	}
+	guarded := w
+	if root := w.workerRootPane(); root != "" && w.PaneID != "" && w.PaneID != root && workspaceOfPane(w.PaneID) == w.WorkspaceID {
+		// The session was followed to another pane, which the guarded stop
+		// refuses. Guard the root, where an idle shell is expected now, and
+		// leave the followed pane to the workspace check.
+		guarded.PaneID, guarded.Status = root, "gone"
+	}
+	session, err := s.stopWorkerSessionGuarded(ctx, guarded, stillCurrent)
+	if err != nil || !stillCurrent() {
+		return session, err
+	}
+	return session, s.closeRemainingWorkspacePanes(ctx, w)
+}
+
+// closeRemainingWorkspacePanes closes what w may still have running in its
+// workspace, as decided by workspacePanesToClose. Any failure means w may still
+// be running, so callers keep its record and never start a second session.
+func (s *Server) closeRemainingWorkspacePanes(ctx context.Context, w Worker) error {
+	panes, err := s.workspacePanesToClose(ctx, w)
+	if err != nil {
+		return err
+	}
+	for _, pane := range panes {
+		if err := s.interruptAndClosePane(ctx, w, pane); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) interruptAndClosePane(ctx context.Context, w Worker, pane string) error {
+	_ = s.herdr.SendKeys(ctx, pane, "esc") // the close below ends the turn anyway
+	if err := s.herdr.closeWorkerPane(ctx, pane, w.Name, w.InstanceID); err != nil {
+		return &workspacePaneStopError{pane: pane, err: err}
+	}
+	return nil
+}
+
+// workspacePanesToClose lists the panes of w's workspace that are w's own: the
+// root pane Duomu opened and any pane running w's session (such as :p2 when the
+// root is already gone). It touches nothing, so a refused stop closes nothing.
+func (s *Server) workspacePanesToClose(ctx context.Context, w Worker) ([]string, error) {
+	if w.WorkspaceID == "" {
+		return nil, nil
+	}
+	root := w.workerRootPane()
+	if root == "" {
+		return nil, &workspacePaneStopError{err: fmt.Errorf("cannot resolve pane for workspace %q", w.WorkspaceID)}
+	}
+	if s == nil || s.herdr == nil {
+		return nil, &workspacePaneStopError{pane: root, err: errors.New("herdr unavailable")}
+	}
+	panes, answered, err := s.herdr.PanesListed(ctx, w.Machine)
+	if err != nil {
+		return nil, &workspacePaneStopError{pane: root, err: fmt.Errorf("verify workspace %s panes: %w", w.WorkspaceID, err)}
+	}
+	if !answered[w.Machine] {
+		return nil, &workspacePaneStopError{pane: root, err: fmt.Errorf("machine %q did not answer pane.list for workspace %s", w.Machine, w.WorkspaceID)}
+	}
+	var own []string
+	for _, p := range panes {
+		if p.WorkspaceID != w.WorkspaceID {
+			continue
+		}
+		closable, err := s.paneClosableFor(ctx, w, p.ID, p.ID == root)
+		if err != nil {
+			return nil, &workspacePaneStopError{pane: p.ID, err: err}
+		}
+		if closable {
+			own = append(own, p.ID)
+		}
+	}
+	return own, nil
+}
+
+// paneClosableFor reports whether pane is w's own. A plain terminal a person
+// opened is not, and does not block the stop. An agent that may or may not be
+// w's session, a draft or any unknown state is an error. opened says Duomu
+// opened the pane for w.
+//
+// The agent's name must come from herdr itself: the name remembered for a pane
+// outlives the agent, and a person may have started another one there.
+func (s *Server) paneClosableFor(ctx context.Context, w Worker, pane string, opened bool) (bool, error) {
+	ctx = withRawAgentNames(ctx)
+	var info struct{ Agent Agent }
+	err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info)
+	if notFound(err) {
+		if !opened {
+			return false, nil
+		}
+		if err := s.shellOnlyPane(ctx, pane); err != nil {
+			if _, perr := s.herdr.Pane(ctx, pane); notFound(perr) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect pane %s: %w", pane, err)
+	}
+	if opened {
+		if w.runsIn(info.Agent) {
+			return true, nil
+		}
+		// A launch that is starting or failed may not have named its agent yet.
+		agent, _, err := s.workerStopView(ctx, w, pane)
+		return err == nil && agent.PaneID != "", err
+	}
+	if !w.runsIn(info.Agent) {
+		return false, workerPaneInUse(pane, "无法确认窗格里的会话是否属于该 worker")
+	}
+	screen, err := s.herdr.Read(ctx, pane, "visible", "ansi", 0)
+	if err != nil {
+		return false, fmt.Errorf("read pane %s: %w", pane, err)
+	}
+	if workerHasDraft(screen.Text, kinds[w.Kind], info.Agent.AgentStatus) {
+		return false, workerPaneInUse(pane, "存在未发送草稿")
+	}
+	return true, nil
+}
+
+// runsIn reports whether agent is provably w's session: the same conversation,
+// or w's own name when either conversation is not known yet.
+func (w Worker) runsIn(agent Agent) bool {
+	if deref(agent.Agent) != kinds[w.Kind] {
+		return false
+	}
+	if id, want := workerAgentSession(agent), w.stopSessionID(); id != "" && want != "" {
+		return id == want
+	}
+	return w.Name != "" && deref(agent.Name) == w.Name
 }
 
 var (
