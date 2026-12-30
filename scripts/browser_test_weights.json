@@ -182,6 +182,7 @@
 "workbench-shell-browser.test.mjs": 12,
 "memory-cards-browser.test.mjs": 9,
 "workbench-newtab-browser.test.mjs": 20,
+"workbench-today-copy-browser.test.mjs": 12,
 "worker-search-ui.test.mjs": 15,
 "worker-startup-ui.test.mjs": 63,
 "xfer-worker-fallback-browser.test.mjs": 12
