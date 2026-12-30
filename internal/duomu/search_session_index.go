@@ -26,6 +26,7 @@ const (
 	searchScopeSession            = "session"
 	searchSessionTurnMaxBodyBytes = 8192
 	searchSessionSmallRescanBytes = 2 << 20 // 2 MiB: cheap to rescan cleanly on update
+	searchSessionBgFirstDelay     = 2 * time.Second
 	searchSessionBgInterval       = 20 * time.Second
 	searchSessionBgSliceBudget    = 40 * time.Millisecond
 	searchSessionQuickSyncBudget  = 250 * time.Millisecond
@@ -224,10 +225,8 @@ type sessionSearchIndexer struct {
 	bgStarted        atomic.Bool
 	remotePurgeDone  atomic.Bool
 	pendingBackfill  atomic.Int64
-	started          sync.Once
-	stopOnce         sync.Once
-	stopCh           chan struct{}
-	bgWG             sync.WaitGroup
+	runMu            sync.Mutex
+	run              *sessionIndexRun // guarded by runMu
 	deletedMu        sync.Mutex
 	deleted          map[string]time.Time
 	candCacheMu      sync.Mutex
@@ -245,11 +244,26 @@ type sessionSearchIndexer struct {
 	refreshMu        sync.Mutex
 	refreshLastAt    time.Time
 	refreshInFly     bool
-	refreshWG        sync.WaitGroup
 	recoveryMu         sync.Mutex
 	recoveryNodes      map[string]*searchRecoveryNode
 	recoveryLRU        *list.List
 	recoveryTotalTurns int
+}
+
+// sessionIndexRun is one lifetime of the indexing work: a hub that steps down
+// ends it, and becoming active again begins another. The caches and deletion
+// marks around it outlive the run, so readers may keep their indexer.
+type sessionIndexRun struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	prev    *sessionIndexRun
+	looping bool           // guarded by runMu
+	wg      sync.WaitGroup // Add only under runMu, before cancel
+}
+
+func newSessionIndexRun(prev *sessionIndexRun) *sessionIndexRun {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &sessionIndexRun{ctx: ctx, cancel: cancel, prev: prev}
 }
 
 const (
@@ -485,45 +499,82 @@ func (idx *sessionSearchIndexer) isBackfilling() bool {
 	return idx.bgStarted.Load() && !idx.initialPassDone.Load()
 }
 
-func (idx *sessionSearchIndexer) stop() {
+// stop ends the current run without waiting for it.
+func (idx *sessionSearchIndexer) stop() *sessionIndexRun {
 	if idx == nil {
-		return
+		return nil
 	}
-	idx.stopOnce.Do(func() {
-		if idx.stopCh != nil {
-			close(idx.stopCh)
-		}
-	})
-}
-
-func (idx *sessionSearchIndexer) stopped() bool {
-	if idx == nil || idx.stopCh == nil {
-		return false
-	}
-	select {
-	case <-idx.stopCh:
-		return true
-	default:
-		return false
-	}
+	idx.runMu.Lock()
+	defer idx.runMu.Unlock()
+	idx.run.cancel()
+	return idx.run
 }
 
 func (idx *sessionSearchIndexer) waitStop() {
 	if idx == nil {
 		return
 	}
-	idx.stop()
-	idx.bgWG.Wait()
-	idx.refreshWG.Wait()
+	idx.stop().wait()
+}
+
+// wait returns once nothing of a stopped run, or of one before it, is left.
+func (r *sessionIndexRun) wait() {
+	for ; r != nil; r = r.prev {
+		r.wg.Wait()
+	}
+}
+
+func (idx *sessionSearchIndexer) runContext() context.Context {
+	idx.runMu.Lock()
+	defer idx.runMu.Unlock()
+	return idx.run.ctx
+}
+
+func (idx *sessionSearchIndexer) stopped() bool {
+	return idx != nil && idx.runContext().Err() != nil
+}
+
+// launch runs fn in the background as part of the current run. It reports
+// false when that run has been stopped.
+func (idx *sessionSearchIndexer) launch(fn func(context.Context)) bool {
+	idx.runMu.Lock()
+	defer idx.runMu.Unlock()
+	return idx.launchLocked(fn)
+}
+
+func (idx *sessionSearchIndexer) launchLocked(fn func(context.Context)) bool {
+	run := idx.run
+	if run.ctx.Err() != nil {
+		return false
+	}
+	run.wg.Add(1)
+	go func() {
+		defer run.wg.Done()
+		run.prev.wait() // the run before may still be finishing a write
+		fn(run.ctx)
+	}()
+	return true
+}
+
+// startLoop launches the index loop unless it is already running, in a new run
+// when the current one has been stopped.
+func (idx *sessionSearchIndexer) startLoop(loop func(context.Context)) {
+	idx.runMu.Lock()
+	defer idx.runMu.Unlock()
+	if idx.run.ctx.Err() != nil {
+		idx.run = newSessionIndexRun(idx.run)
+	}
+	if idx.run.looping {
+		return
+	}
+	idx.run.looping = true
+	idx.bgStarted.Store(true)
+	idx.launchLocked(loop)
 }
 
 func (s *Server) getSessionIndexer() *sessionSearchIndexer {
 	s.sessionIndexerOnce.Do(func() {
-		if s.sessionIndexer == nil {
-			s.sessionIndexer = &sessionSearchIndexer{stopCh: make(chan struct{})}
-		} else if s.sessionIndexer.stopCh == nil {
-			s.sessionIndexer.stopCh = make(chan struct{})
-		}
+		s.sessionIndexer = &sessionSearchIndexer{run: newSessionIndexRun(nil)}
 	})
 	return s.sessionIndexer
 }
@@ -532,13 +583,7 @@ func (s *Server) searchSessionStopped() bool {
 	if s == nil {
 		return true
 	}
-	if s.sup != nil && s.sup.searchStopped() {
-		return true
-	}
-	if s.sessionIndexer != nil && s.sessionIndexer.stopped() {
-		return true
-	}
-	return false
+	return s.getSessionIndexer().stopped()
 }
 
 func (idx *sessionSearchIndexer) beginForeground() func() {
@@ -1870,45 +1915,24 @@ func (s *Server) startSessionSearchIndexer() {
 		return
 	}
 	idx := s.getSessionIndexer()
-	idx.started.Do(func() {
-		idx.bgStarted.Store(true)
-		idx.bgWG.Add(1)
-		go func() {
-			defer idx.bgWG.Done()
-			stopCh := idx.stopCh
-			var supStop <-chan struct{}
-			if s.sup != nil {
-				supStop = s.sup.searchStopNotify()
+	idx.startLoop(func(ctx context.Context) {
+		wait := func(d time.Duration) bool {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-timer.C:
+				return true
 			}
-			wait := func(d time.Duration) bool {
-				timer := time.NewTimer(d)
-				defer timer.Stop()
-				select {
-				case <-stopCh:
-					return false
-				case <-supStop:
-					return false
-				case <-timer.C:
-					return true
-				}
+		}
+		for delay := searchSessionBgFirstDelay; wait(delay); {
+			more := s.runSessionSearchIndexPassCtx(ctx, searchSessionBgSliceBudget, true, searchSessionBgCatchupBatch)
+			delay = searchSessionBgInterval
+			if more {
+				delay = searchSessionBgCatchupDelay
 			}
-			if !wait(2 * time.Second) {
-				return
-			}
-			for {
-				if s.searchSessionStopped() {
-					return
-				}
-				more := s.runSessionSearchIndexPassBatch(searchSessionBgSliceBudget, true, searchSessionBgCatchupBatch)
-				delay := searchSessionBgInterval
-				if more {
-					delay = searchSessionBgCatchupDelay
-				}
-				if !wait(delay) {
-					return
-				}
-			}
-		}()
+		}
 	})
 }
 
@@ -1921,8 +1945,18 @@ func (s *Server) runSessionSearchIndexPass(sliceBudget time.Duration, respectFG 
 // sessions per pass and returns true if more unindexed historical sessions
 // remain for low-priority background catch-up.
 func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respectFG bool, maxIndexed int) bool {
+	if s == nil {
+		return false
+	}
+	return s.runSessionSearchIndexPassCtx(s.getSessionIndexer().runContext(), sliceBudget, respectFG, maxIndexed)
+}
+
+// runSessionSearchIndexPassCtx is one pass as part of the run ctx belongs to.
+func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget time.Duration, respectFG bool, maxIndexed int) bool {
 	db := s.sessionSearchIndexDB()
-	if s == nil || db == nil || s.searchSessionStopped() {
+	// ctx after db: a run that was stopped must not pick up the database that
+	// replaced its own.
+	if db == nil || ctx.Err() != nil {
 		return false
 	}
 	idx := s.getSessionIndexer()
@@ -1938,23 +1972,6 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	defer idx.indexing.Store(false)
 
 	s.retryPurgeRemoteSessionSearchDocs(db)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stopCh := idx.stopCh
-	var supStop <-chan struct{}
-	if s.sup != nil {
-		supStop = s.sup.searchStopNotify()
-	}
-	go func() {
-		select {
-		case <-stopCh:
-			cancel()
-		case <-supStop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 
 	candidates, incompleteKinds := s.collectLocalSessionCandidatesCached(ctx)
 	progressed := 0
@@ -2166,43 +2183,30 @@ func (s *Server) triggerSessionSearchRefresh() {
 	}
 	idx.refreshInFly = true
 	idx.refreshLastAt = now
-	idx.refreshWG.Add(1)
 	idx.refreshMu.Unlock()
 
-	go func() {
-		defer idx.refreshWG.Done()
+	launched := idx.launch(func(ctx context.Context) {
 		defer func() {
 			idx.refreshMu.Lock()
 			idx.refreshInFly = false
 			idx.refreshMu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		stopDone := make(chan struct{})
-		defer close(stopDone)
-		stopCh := idx.stopCh
-		var supStop <-chan struct{}
-		if s.sup != nil {
-			supStop = s.sup.searchStopNotify()
-		}
-		go func() {
-			select {
-			case <-stopCh:
-				cancel()
-			case <-supStop:
-				cancel()
-			case <-stopDone:
-			}
-		}()
 		s.syncSessionSearchQuick(ctx, searchSessionQuickSyncBudget)
-	}()
+	})
+	if !launched {
+		idx.refreshMu.Lock()
+		idx.refreshInFly, idx.refreshLastAt = false, time.Time{}
+		idx.refreshMu.Unlock()
+	}
 }
 
 // syncSessionSearchQuick performs a bounded pass over local sessions so recent
 // messages become searchable promptly.
 func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duration) {
 	db := s.sessionSearchIndexDB()
-	if s == nil || db == nil || s.searchSessionStopped() {
+	if s == nil || db == nil || ctx.Err() != nil || s.searchSessionStopped() {
 		return
 	}
 	idx := s.getSessionIndexer()

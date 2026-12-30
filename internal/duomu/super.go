@@ -49,8 +49,10 @@ type Super struct {
 	startedAt             time.Time
 	shutdownDeadline      time.Time
 	searchBackfillOnce    sync.Once
+	searchRunMu           sync.Mutex // guards the channels of the current backfill
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
+	searchResume          chan struct{} // done channel of a backfill still waiting for the one before it
 	searchStopOnce        sync.Once
 	stateSaveVersions     stateSaveVersions
 	searchHashes          map[string]string
@@ -924,7 +926,6 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.notifications.stop()
 			sp.stopRouterViewProbe()
 			sp.stopRouterDebounceTimer()
-			sp.stopSearchBackfill()
 			if sp.kb != nil {
 				sp.kb.stop()
 			}

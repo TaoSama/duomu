@@ -99,6 +99,8 @@ func (s *Server) setHARuntimeFactory(parent context.Context, fn func(context.Con
 	}
 }
 
+const activeRuntimeStopWait = 5 * time.Second
+
 func (s *Server) startActiveRuntime() {
 	if s == nil {
 		return
@@ -108,6 +110,8 @@ func (s *Server) startActiveRuntime() {
 	if s.haRuntimeCancel != nil || s.haRuntimeFactory == nil {
 		return
 	}
+	s.currentSuper().resumeSearchBackfill()
+	s.startSessionSearchIndexer()
 	s.haRuntimeCancel, s.haRuntimeDone = s.haRuntimeFactory()
 }
 
@@ -119,6 +123,9 @@ func (s *Server) stopActiveRuntime() {
 	cancel := s.haRuntimeCancel
 	done := s.haRuntimeDone
 	s.haRuntimeCancel = nil
+	// Under the lock, so that this never ends the work of a later activation.
+	sup, sessionRun := s.currentSuper(), s.getSessionIndexer().stop()
+	sup.stopSearchBackfill()
 	s.haRuntimeMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -135,11 +142,15 @@ func (s *Server) stopActiveRuntime() {
 			r.stop(false)
 		}
 	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+	// One deadline for all of it: a demotion must not take longer for search.
+	waitWithTimeout(activeRuntimeStopWait, func() {
+		if done != nil {
+			<-done
 		}
+		sup.waitSearchBackfill()
+		sessionRun.wait()
+	})
+	if done != nil {
 		s.haRuntimeMu.Lock()
 		if s.haRuntimeDone == done {
 			s.haRuntimeDone = nil
@@ -176,6 +187,13 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 
 	// Stop active background loops and drain in-flight HTTP business writes.
 	s.stopActiveRuntime()
+	// A switch never fails because of search. A backfill that has not ended by now
+	// is left behind with its database: closing that ends all but a transaction
+	// already open, which goes on in the replaced file. The new Super indexes
+	// whatever its own database still lacks.
+	if !s.currentSuper().searchBackfillIdle() {
+		log.Printf("search: the backfill of the old database did not stop in time; going on without it")
+	}
 	s.haWriteMu.Lock()
 	defer s.haWriteMu.Unlock()
 

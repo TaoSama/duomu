@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -1523,8 +1524,10 @@ func (sp *Super) startSearchBackfill() {
 	sp.searchBackfillOnce.Do(func() {
 		done := make(chan struct{})
 		firstDone := make(chan struct{})
+		sp.searchRunMu.Lock()
 		sp.searchBackfillDone = done
 		sp.searchBackfillFirstDone = firstDone
+		sp.searchRunMu.Unlock()
 		if searchBackfillMarkersComplete(sp.db) {
 			close(done)
 			close(firstDone)
@@ -1537,20 +1540,20 @@ func (sp *Super) startSearchBackfill() {
 		// done and giving up for the whole Hub lifetime.
 		go func() {
 			defer close(done)
-			sp.runSearchBackfillLoop()
+			sp.runSearchBackfillLoop(firstDone)
 		}()
 	})
 }
 
 // runSearchBackfillLoop runs runSearchBackfill until it completes or shutdown
 // is requested. Failed attempts are retried with exponential backoff that is
-// interruptible by stopSearchBackfill.
-func (sp *Super) runSearchBackfillLoop() {
+// interruptible by stopSearchBackfill. firstDone, if any, is closed after the
+// first attempt.
+func (sp *Super) runSearchBackfillLoop(firstDone chan struct{}) {
 	delay := sp.searchBackfillRetryBase
 	if delay <= 0 {
 		delay = searchBackfillRetryDefault
 	}
-	firstDone := sp.searchBackfillFirstDone
 	defer func() {
 		if firstDone != nil {
 			close(firstDone)
@@ -1591,9 +1594,9 @@ func (sp *Super) waitForSearchBackfill() {
 }
 
 func (sp *Super) waitForSearchBackfillMax(maxWait time.Duration) {
-	ch := sp.searchBackfillFirstDone
+	done, ch := sp.searchBackfillChans()
 	if ch == nil {
-		ch = sp.searchBackfillDone
+		ch = done
 	}
 	if ch == nil {
 		return
@@ -1612,7 +1615,18 @@ func (sp *Super) searchStopNotify() <-chan struct{} {
 	if sp == nil {
 		return nil
 	}
+	sp.searchRunMu.Lock()
+	defer sp.searchRunMu.Unlock()
 	return sp.searchStop
+}
+
+func (sp *Super) searchBackfillChans() (done, firstDone chan struct{}) {
+	if sp == nil {
+		return nil, nil
+	}
+	sp.searchRunMu.Lock()
+	defer sp.searchRunMu.Unlock()
+	return sp.searchBackfillDone, sp.searchBackfillFirstDone
 }
 
 func (sp *Super) searchStopped() bool {
@@ -1634,13 +1648,81 @@ func (sp *Super) stopSearchBackfill() {
 	if sp == nil {
 		return
 	}
+	sp.searchRunMu.Lock()
+	defer sp.searchRunMu.Unlock()
+	sp.searchResume = nil // calls off a backfill that has not begun yet
 	sp.searchStopOnce.Do(func() {
 		if sp.searchStop != nil {
 			close(sp.searchStop)
 		}
 	})
-	if sp.s != nil && sp.s.sessionIndexer != nil {
-		sp.s.sessionIndexer.waitStop()
+}
+
+// waitSearchBackfill returns once a stopped backfill has made its last write.
+func (sp *Super) waitSearchBackfill() {
+	if done, _ := sp.searchBackfillChans(); done != nil {
+		<-done
+	}
+}
+
+// resumeSearchBackfill undoes stopSearchBackfill for a hub that becomes active
+// again on the same Super; an unfinished backfill starts over. It never blocks:
+// if the stopped backfill is still finishing a write, the new one waits for it
+// in the background, and until then the search work stays marked as stopped so
+// that the old one cannot carry on.
+func (sp *Super) resumeSearchBackfill() {
+	if !sp.searchStopped() {
+		return
+	}
+	sp.searchRunMu.Lock()
+	defer sp.searchRunMu.Unlock()
+	if sp.searchResume != nil {
+		return // already on its way
+	}
+	prev, done, firstDone := sp.searchBackfillDone, make(chan struct{}), make(chan struct{})
+	sp.searchResume, sp.searchBackfillDone, sp.searchBackfillFirstDone = done, done, firstDone
+	resumed := false
+	if chanClosed(prev) {
+		resumed = sp.takeSearchResumeLocked(done)
+	}
+	go func() {
+		defer close(done)
+		if !resumed {
+			<-prev
+			sp.searchRunMu.Lock()
+			resumed = sp.takeSearchResumeLocked(done)
+			sp.searchRunMu.Unlock()
+		}
+		if !resumed || searchBackfillMarkersComplete(sp.db) {
+			close(firstDone)
+			return
+		}
+		sp.runSearchBackfillLoop(firstDone)
+	}()
+}
+
+// takeSearchResumeLocked lifts the stop for the backfill that owns done,
+// unless the hub stepped down again meanwhile. Requires searchRunMu.
+func (sp *Super) takeSearchResumeLocked(done chan struct{}) bool {
+	if sp.searchResume != done {
+		return false
+	}
+	sp.searchResume = nil
+	sp.searchStop = make(chan struct{})
+	sp.searchStopOnce = sync.Once{}
+	return true
+}
+
+// chanClosed reports whether nothing is left to wait for; nil means never begun.
+func chanClosed(ch chan struct{}) bool {
+	if ch == nil {
+		return true
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
