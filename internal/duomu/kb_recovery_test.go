@@ -85,7 +85,7 @@ func TestKBPlacementRecoverySourcesFollowAcknowledgedLease(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("activation did not reach the node")
 	}
-	source(cfg, http.StatusNotFound)
+	source(cfg, http.StatusServiceUnavailable)
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestKBPlacementRecoverySourcesFollowAcknowledgedLease(t *testing.T) {
 			if _, err := p.refreshReady(ctx); err == nil || p.view.Load().Status != want {
 				t.Fatalf("%s: err=%v view=%+v, want %s", failure, err, p.view.Load(), want)
 			}
-			source(cfg, http.StatusNotFound)
+			source(cfg, http.StatusServiceUnavailable)
 		})
 	}
 }
