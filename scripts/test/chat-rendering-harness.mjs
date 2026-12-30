@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 import { demoScript } from "../bench/chat-fixture.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
@@ -28,7 +29,7 @@ export async function openChat(t, viewport, hash = "#/collie") {
     if (url.origin !== ORIGIN) return route.abort();
     const file = path.resolve(demoDir, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
     if (!file.startsWith(demoDir + path.sep) || !existsSync(file) || statSync(file).isDirectory()) return route.fulfill({ status: 404, body: "" });
-    let body = url.pathname === "/demo.js" ? script : readFileSync(file);
+    let body = url.pathname === "/demo.js" ? script : url.pathname === "/" ? pageWithScripts(demoDir) : readFileSync(file);
     if (url.pathname === "/app-thread-keep.js") body += "\nduomuApp.register(function* (shared) { yield {}; window.testShared = shared; });";
     return route.fulfill({ contentType: MIME[path.extname(file)] || "application/octet-stream", body });
   });

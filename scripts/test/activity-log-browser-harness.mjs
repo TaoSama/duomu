@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 export const cdpEndpoint = process.env.COLLIE_TEST_CDP || "";
 export const demoDir = process.env.DUOMU_TEST_DEMO_DIR
@@ -40,7 +41,8 @@ const UNSERVED_PICTURES = new Set(["agent.webp", "architecture-light.svg", "hero
 export const isPageError = (message) => message.type() === "error"
   && !(message.text().startsWith("Failed to load resource") && UNSERVED_PICTURES.has(message.location().url));
 
-export function installDemoRoute(context) {
+// separateScripts is for suites that watch the page while it loads.
+export function installDemoRoute(context, { separateScripts = false } = {}) {
   return context.route("http://collie-test.local/**", (route) => {
     const url = new URL(route.request().url());
     const rel = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -51,7 +53,7 @@ export function installDemoRoute(context) {
     return route.fulfill({
       status: 200,
       contentType: MIME[path.extname(full)] || "application/octet-stream",
-      body: readFileSync(full),
+      body: rel === "/index.html" && !separateScripts ? pageWithScripts(demoDir) : readFileSync(full),
     });
   });
 }

@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const skip = !playwrightPath;
@@ -263,7 +264,7 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
       return res.end("not found");
     }
     res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
-    res.end(readFileSync(file));
+    res.end(rel === "index.html" ? pageWithScripts(webRoot) : readFileSync(file));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -804,7 +805,7 @@ test("switching principal in the same page without reload clears prior user's ma
       const rel = decodeURIComponent(p.slice(1)) || "index.html";
       const file = normalize(join(webRoot, rel));
       res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
-      res.end(readFileSync(file));
+      res.end(rel === "index.html" ? pageWithScripts(webRoot) : readFileSync(file));
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     t.after(() => new Promise((r) => { for (const c of sse) c.end(); server.closeAllConnections?.(); server.close(r); }));

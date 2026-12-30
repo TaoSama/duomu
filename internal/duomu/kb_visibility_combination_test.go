@@ -3,6 +3,7 @@ package duomu
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -259,34 +260,48 @@ func (c kbCombo) counts() string {
 	return out.String()
 }
 
-func TestKBCombinationNeverRevealsHiddenArchive(t *testing.T) {
+// One test for each way, because CI can only spread whole tests over its runners.
+func TestKBCombinationNeverRevealsTrashed(t *testing.T)   { comboNeverReveals(t, "trashed") }
+func TestKBCombinationNeverRevealsSensitive(t *testing.T) { comboNeverReveals(t, "sensitive") }
+func TestKBCombinationNeverRevealsExpired(t *testing.T)   { comboNeverReveals(t, "expired") }
+func TestKBCombinationNeverRevealsPurged(t *testing.T)    { comboNeverReveals(t, "purged") }
+func TestKBCombinationNeverRevealsForgotten(t *testing.T) { comboNeverReveals(t, "forgotten") }
+func TestKBCombinationNeverRevealsExcluded(t *testing.T)  { comboNeverReveals(t, "excluded") }
+
+func TestKBCombinationTestsEveryWay(t *testing.T) {
+	tested := []string{"excluded", "expired", "forgotten", "purged", "sensitive", "trashed"}
+	if ways := slices.Sorted(maps.Keys(comboWays)); !slices.Equal(ways, tested) {
+		t.Fatalf("ways to hide an archive are %v, tests cover %v", ways, tested)
+	}
+}
+
+func comboNeverReveals(t *testing.T, way string) {
+	hide := comboWays[way]
 	for name, scene := range comboScenes {
-		for way, hide := range comboWays {
-			t.Run(strings.ReplaceAll(name, " ", "_")+"/"+way, func(t *testing.T) {
-				t.Parallel()
-				c := newKBCombo(t, scene)
-				before := c.counts()
-				hide(c)
-				// Removing one link leaves the archive itself readable, and with it
-				// everything that does not run through the removed link.
-				if way == "excluded" {
-					c.excludedChecks()
-					return
+		t.Run(strings.ReplaceAll(name, " ", "_")+"/"+way, func(t *testing.T) {
+			t.Parallel()
+			c := newKBCombo(t, scene)
+			before := c.counts()
+			hide(c)
+			// Removing one link leaves the archive itself readable, and with it
+			// everything that does not run through the removed link.
+			if way == "excluded" {
+				c.excludedChecks()
+				return
+			}
+			if (way == "trashed" || way == "sensitive" || way == "expired") && c.counts() != before {
+				t.Errorf("hiding changed stored data: %s -> %s", before, c.counts())
+			}
+			c.checkHidden("hidden", "/trash")
+			for _, project := range []string{"work", "side"} {
+				// Only a project in use is ever regenerated, not a folded shell.
+				if obj, err := (&kbObjectStore{db: c.db}).get(project); err == nil && obj.readable() {
+					c.refresh(project)
 				}
-				if (way == "trashed" || way == "sensitive" || way == "expired") && c.counts() != before {
-					t.Errorf("hiding changed stored data: %s -> %s", before, c.counts())
-				}
-				c.checkHidden("hidden", "/trash")
-				for _, project := range []string{"work", "side"} {
-					// Only a project in use is ever regenerated, not a folded shell.
-					if obj, err := (&kbObjectStore{db: c.db}).get(project); err == nil && obj.readable() {
-						c.refresh(project)
-					}
-				}
-				c.check(c.kb.ingest.reconcileDerivedTopics())
-				c.checkHidden("after regeneration and upkeep", "/trash")
-			})
-		}
+			}
+			c.check(c.kb.ingest.reconcileDerivedTopics())
+			c.checkHidden("after regeneration and upkeep", "/trash")
+		})
 	}
 }
 

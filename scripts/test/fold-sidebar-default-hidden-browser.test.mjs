@@ -42,7 +42,7 @@ async function openApp(t, {
   t.after(() => context.close());
   const errors = [];
   await context.route("**/*", (route) => route.abort());
-  await installDemoRoute(context);
+  await installDemoRoute(context, { separateScripts: true });
   await context.addInitScript(({ entries, enableFlashProbe }) => {
     // Only seed on the first load of a context; subsequent reload() calls keep
     // whatever the app persisted in localStorage.

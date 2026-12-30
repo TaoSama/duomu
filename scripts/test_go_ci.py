@@ -320,7 +320,7 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual([count for _, count in matrices], ["2", "8"], "more runners make a release wait for a free one")
+        self.assertEqual([count for _, count in matrices], ["3", "11"], "more runners make a release wait for a free one")
 
     def test_the_short_checks_share_the_build_runner(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
