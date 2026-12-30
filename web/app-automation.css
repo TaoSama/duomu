@@ -7,7 +7,11 @@
 .auto-body { flex: 1; overflow: auto; padding: 20px max(16px, calc((100% - 820px) / 2)) 40px; }
 /* Computer cards fill a wide window, as many to a row as fit. */
 .auto-body:has(> .mc-list) { padding-inline: max(16px, calc((100% - 1720px) / 2)); }
-#tm-list-region > .tm-filter-bar { margin-top: 0; }
+#tm-list-region > .tm-filter-bar { flex-wrap: wrap; margin-top: 0; }
+.tm-filter-bar > [data-new-timer] { margin-left: auto; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .tm-filter-bar > .seg.tm-filter-seg { flex: 1 1 auto; width: auto; }
+}
 .panel-intro { margin: 0 0 16px; color: var(--t-desc); font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.2); }
 .card { border: var(--bw) solid var(--line); border-radius: calc(14px * var(--round)); background: var(--bg); overflow: hidden; margin-bottom: 16px; }
 .card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: var(--card-py) var(--card-px); border-bottom: var(--bw) solid var(--line); font-weight: var(--fw-card-h); font-size: var(--fs-card-h); }

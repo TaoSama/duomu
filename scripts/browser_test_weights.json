@@ -177,7 +177,7 @@
 "workbench-daily-brief-browser.test.mjs": 55,
 "workbench-fused-v3-browser.test.mjs": 63,
 "workbench-hosted-pages-browser.test.mjs": 28,
-"workbench-pages-layout-browser.test.mjs": 20,
+"workbench-pages-layout-browser.test.mjs": 32,
 "workbench-messages-foldable-browser.test.mjs": 6,
 "workbench-triage-answers-browser.test.mjs": 19,
 "workbench-shell-browser.test.mjs": 12,

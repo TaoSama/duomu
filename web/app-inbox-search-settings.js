@@ -244,6 +244,8 @@ duomuApp.register(function* (shared) {
       (0, shared.toggleTimerHistory)(t.dataset.openHistory);
     } else if (t.dataset.editTimer) {
       (0, shared.editTimer)(t.dataset.editTimer);
+    } else if (t.dataset.newTimer !== undefined) {
+      (0, shared.newTimer)();
     } else if (t.dataset.delTimer) {
       const id = t.dataset.delTimer;
       const item = shared.timerById?.(id);

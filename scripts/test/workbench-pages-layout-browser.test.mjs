@@ -18,7 +18,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openAt(t, hash, { width = 360, height = 800, lang = "zh" } = {}) {
+async function openAt(t, hash, { width = 360, height = 800, lang = "zh", setup } = {}) {
   const touch = width <= 1000;
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: touch, isMobile: touch,
@@ -28,6 +28,7 @@ async function openAt(t, hash, { width = 360, height = 800, lang = "zh" } = {}) 
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
   await context.addInitScript((value) => localStorage.setItem("duomu.lang", JSON.stringify(value)), lang);
+  await setup?.(context);
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   await page.goto("http://collie-test.local/" + hash, { waitUntil: "load" });
@@ -60,6 +61,95 @@ test("timers lead with the list, and Edit brings the form into view", async (t) 
       return box.top > 0 && box.bottom < innerHeight;
     });
     assert.ok(await page.locator("#timer-form").getAttribute("data-edit-id"));
+  }
+});
+
+// Answers are changed from the first request on, since pages are fetched ahead.
+const openWith = (t, hash, lang, rewrite) => openAt(t, hash, { lang, setup: (context) => context.addInitScript((source) => {
+  const change = new Function("path", "data", source);
+  const wrap = (answer) => async (input, init) => {
+    const res = await answer(input, init);
+    const { pathname } = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (!["/api/super/timers", "/api/super/memory"].includes(pathname) || (init?.method || "GET") !== "GET") return res;
+    return Response.json(change(pathname, await res.json()), { status: res.status });
+  };
+  let current = wrap(window.fetch.bind(window));
+  Object.defineProperty(window, "fetch", { configurable: true, get: () => current, set: (answer) => { current = wrap(answer); } });
+}, rewrite) });
+const switchTo = async (page, lang, sample) => {
+  await page.evaluate((value) => globalThis.DuomuI18n.setLang(value), lang);
+  await page.waitForFunction(([selector, text]) => document.querySelector(selector)?.textContent.trim() === text, sample);
+};
+const fitsWidth = (page) => page.evaluate(() => {
+  const body = document.querySelector("#auto-body");
+  return body.scrollWidth <= body.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+});
+const NEW_TIMER = { zh: "新建定时", en: "New Timer" };
+const other = (lang) => lang === "zh" ? "en" : "zh";
+
+test("New timer above the list goes to an empty form, in either language", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const page = await openAt(t, "#/wb/_/timers", { lang });
+    const button = page.locator("[data-new-timer]");
+    for (const now of [lang, other(lang)]) {
+      if (now !== lang) await switchTo(page, now, ["[data-new-timer]", NEW_TIMER[now]]);
+      await button.waitFor();
+      assert.equal((await button.textContent()).trim(), NEW_TIMER[now]);
+      assert.ok(await inOrder(page, [".tm-filter-seg", ".row.tm-card", "#timer-form"]));
+      assert.ok((await button.boundingBox()).y < (await page.locator(".row.tm-card").first().boundingBox()).y);
+      assert.ok(await hitHeight(button) >= HIT_MIN);
+      assert.ok(await fitsWidth(page), now);
+    }
+    // An edit left open gives way; a new timer half typed does not.
+    await page.locator("[data-edit-timer]").first().click();
+    assert.ok(await page.locator("#timer-form").getAttribute("data-edit-id"));
+    await button.click();
+    assert.equal(await page.locator("#timer-form").getAttribute("data-edit-id"), null);
+    await page.waitForFunction(() => {
+      const field = document.querySelector("#timer-form [name=title_text]"), box = field.getBoundingClientRect();
+      return document.activeElement === field && box.top > 0 && box.bottom < innerHeight;
+    });
+    await page.keyboard.type("draft");
+    await button.click();
+    assert.equal(await page.locator("#timer-form [name=title_text]").inputValue(), "draft");
+    await page.context().close();
+  }
+});
+
+test("without timers the form leads and needs no button; the first one puts the list ahead", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const page = await openWith(t, "#/wb/_/timers", lang, "return path.endsWith('timers') && !window.withTimers ? { ...data, timers: [] } : data;");
+    await page.locator("#timer-form").waitFor();
+    for (const now of [lang, other(lang)]) {
+      if (now !== lang) await switchTo(page, now, ["#auto-body .card-h", NEW_TIMER[now]]);
+      assert.ok(await inOrder(page, ["#auto-body > .panel-intro", "#timer-form", "#tm-list-region"]));
+      assert.equal(await page.locator("[data-new-timer]").count(), 0);
+      assert.ok(await fitsWidth(page), now);
+    }
+    await page.evaluate(() => { window.withTimers = true; });
+    await page.locator("#timer-form textarea").fill("first");
+    await page.locator("#timer-form button[type=submit]").click();
+    await page.locator("[data-new-timer]").waitFor();
+    assert.ok(await inOrder(page, ["[data-new-timer]", ".row.tm-card", "#timer-form"]));
+    await page.context().close();
+  }
+});
+
+test("memory over its budget says so ahead of the contents", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    for (const over of [true, false]) {
+      const page = await openWith(t, "#/wb/_/memory", lang, `return path.endsWith('memory') ? { ...data, up_front: data.budget ${over ? "+" : "-"} 1024 } : data;`);
+      await page.locator(".mem-meter").waitFor();
+      for (const now of [lang, other(lang)]) {
+        if (now !== lang) await switchTo(page, now, ['[data-act="dream-now"]', { zh: "现在整理", en: "Dream now" }[now]]);
+        const contents = ['[data-path^="tasks/"]', '[data-path="instructions.md"]'];
+        assert.ok(await inOrder(page, over ? [".mem-search-bar", ".mem-meter", ...contents] : [".mem-search-bar", ...contents, ".mem-meter"]), `${now} over=${over}`);
+        assert.equal(await page.locator(".mem-meter").count(), 1);
+        assert.equal(await page.locator(".mem-warn-note").count(), over ? 1 : 0);
+        assert.ok(await fitsWidth(page), now);
+      }
+      await page.context().close();
+    }
   }
 });
 

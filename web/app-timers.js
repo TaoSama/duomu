@@ -8,6 +8,7 @@ duomuApp.register(function* (shared) {
     get resetTimerForm() { return resetTimerForm; },
     get timerEditing() { return timerEditing; }, set timerEditing(value) { timerEditing = value; },
     get editTimer() { return editTimer; },
+    get newTimer() { return newTimer; },
     get renderCustomClocks() { return renderCustomClocks; },
     get setDayButtons() { return setDayButtons; },
     get setTimerSelect() { return setTimerSelect; },
@@ -405,7 +406,19 @@ duomuApp.register(function* (shared) {
     if (submit) submit.textContent = globalThis.DuomuI18n?.t("set.save") ?? "保存";
     (0, shared.$$)("#auto-body li.row[data-timer-id]").forEach((el) => el.classList.toggle("is-editing", el.dataset.timerId === t.id));
     syncTimerForm(f);
+    revealTimerForm(f);
+  }
+  function revealTimerForm(f) {
     f.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  // A half-typed new timer stays as it is; an open edit gives way to a new one.
+  function newTimer() {
+    const f = (0, shared.$)("#timer-form");
+    if (!f) return;
+    if (timerEditing) resetTimerForm(f);
+    // Phones raise the keyboard only for a focus made during the tap itself.
+    f.title_text.focus({ preventScroll: true });
+    revealTimerForm(f);
   }
 
   function updateTimerChannels() {
@@ -528,6 +541,7 @@ duomuApp.register(function* (shared) {
         <div class="seg tm-filter-seg" role="tablist" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.filterAria") ?? "按状态筛选定时")}">
           ${segs.map(([k, label, n]) => `<button type="button" role="tab" class="${filter === k ? "on" : ""}" data-timer-filter="${k}" aria-selected="${filter === k ? "true" : "false"}" tabindex="${filter === k ? "0" : "-1"}">${(0, shared.esc)(label)}<span class="tm-seg-n">${n}</span></button>`).join("")}
         </div>
+        ${ts.length ? `<button type="button" class="btn small" data-new-timer>${(0, shared.ico)("plus")}${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</button>` : ""}
       </div>
       <div class="card"><ul class="rows">${mainList.length ? mainList.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${(0, shared.esc)(emptyText)}</div></li>`}</ul></div>
       ${filter === "all" && closed.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h touch-hit">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.closedFold") ?? "已关闭")}<span class="muted tnum">${closed.length}</span></summary>
@@ -548,6 +562,7 @@ duomuApp.register(function* (shared) {
       else if (activeEl.dataset?.toggleTimerPause) restoreSelector = `[data-toggle-timer-pause="${escAttr(activeEl.dataset.toggleTimerPause)}"]`;
       else if (activeEl.dataset?.openHistory) restoreSelector = `[data-open-history="${escAttr(activeEl.dataset.openHistory)}"]`;
       else if (activeEl.dataset?.editTimer) restoreSelector = `[data-edit-timer="${escAttr(activeEl.dataset.editTimer)}"]`;
+      else if (activeEl.dataset?.newTimer !== undefined) restoreSelector = "[data-new-timer]";
       else if (activeEl.dataset?.delTimer) restoreSelector = `[data-del-timer="${escAttr(activeEl.dataset.delTimer)}"]`;
     }
     region.innerHTML = timerListRegionHTML(timerList);
@@ -582,9 +597,21 @@ duomuApp.register(function* (shared) {
     }
     const ok = renderTimerListRegion();
     if (!ok) return false;
+    placeTimerList();
     syncEditPausedHint();
     if (historyState.openTimerId) renderTimerHistoryDrawer();
     return true;
+  }
+
+  // The list leads once there is a timer; until then the form does. The list is
+  // the one that moves, so the form keeps its focus and what was typed.
+  function placeTimerList() {
+    const region = (0, shared.$)("#tm-list-region");
+    const formCard = (0, shared.$)("#timer-form")?.closest?.(".card");
+    if (!formCard) return;
+    if (timerList.length) {
+      if (region.nextElementSibling !== formCard) formCard.before(region);
+    } else if (region.previousElementSibling !== formCard) formCard.after(region);
   }
 
   function normalizeAuthoritativeTimer(updated) {
@@ -636,8 +663,9 @@ duomuApp.register(function* (shared) {
       if (f) syncTimerForm(f);
       if (historyState.openTimerId) renderTimerHistoryDrawer();
     });
+    const list = `<div id="tm-list-region">${timerListRegionHTML(ts)}</div>`;
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
-      <div id="tm-list-region">${timerListRegionHTML(ts)}</div>
+      ${ts.length ? list : ""}
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
           <div class="tm-field set-row set-row-flush set-row-has-seg">
@@ -673,7 +701,8 @@ duomuApp.register(function* (shared) {
               <button type="submit" class="btn primary small">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button>
             </span>
           </div>
-        </form></div>`;
+        </form></div>
+      ${ts.length ? "" : list}`;
   }
   // Timer form: mode, days, multi-clocks and quick times are buttons; everything re-describes the spec.
   (0, shared.$)("#auto-body").addEventListener("click", (e) => {
