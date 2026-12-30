@@ -46,6 +46,8 @@
   const MEDIA_CONCURRENCY = 4;
   const MEDIA_ROOT_MARGIN = 200;
   const MEDIA_SCROLL_SETTLE_MS = 50;
+  const MEDIA_FAST_SCROLL_PX_S = 2400;
+  const MEDIA_SWEEP_INTERVAL_MS = 100;
   const PREVIEW_CACHE_MAX = 200;
   // In-memory cache for preview-only blobs while the reader remains open;
   // cleared and revoked as soon as the reader closes (never persisted to disk).
@@ -353,6 +355,10 @@
       scrollSweep: null,
       scrollTimer: 0,
       scrolling: false,
+      lastScrollY: scrollEl?.scrollTop || 0,
+      lastScrollAt: 0,
+      scrollSpeed: 0,
+      lastSweepAt: 0,
       imgs,
       blobURLs: new Set(),
       pending: new Set(),
@@ -379,13 +385,37 @@
       for (const img of imgs) obs.observe(img);
       const onScrollMedia = () => {
         if (mediaSession !== session) return;
-        session.scrolling = true;
+        const now = globalThis.performance?.now ? globalThis.performance.now() : Date.now();
+        const y = scrollEl.scrollTop || 0;
+        const vpH = scrollEl.clientHeight || scrollEl.getBoundingClientRect?.().height || 800;
+        const dy = Math.abs(y - session.lastScrollY);
+        const dt = session.lastScrollAt ? now - session.lastScrollAt : Infinity;
+        session.lastScrollY = y;
+        session.lastScrollAt = now;
+        if (dt > 160) {
+          session.scrollSpeed = 0;
+        } else {
+          const inst = (dy * 1000) / Math.max(dt, 16);
+          session.scrollSpeed = session.scrollSpeed ? session.scrollSpeed * 0.5 + inst * 0.5 : inst;
+        }
+        const fast = dy >= vpH || session.scrollSpeed >= MEDIA_FAST_SCROLL_PX_S;
+        session.scrolling = fast;
         pruneOffscreenMedia(session);
+        if (!fast) {
+          if (now - session.lastSweepAt >= MEDIA_SWEEP_INTERVAL_MS) {
+            session.lastSweepAt = now;
+            sweepViewportMedia(session);
+          } else {
+            pumpMedia(session);
+          }
+        }
         if (session.scrollTimer) clearTimeout(session.scrollTimer);
         session.scrollTimer = setTimeout(() => {
           session.scrollTimer = 0;
           if (mediaSession !== session) return;
           session.scrolling = false;
+          session.scrollSpeed = 0;
+          session.lastSweepAt = globalThis.performance?.now ? globalThis.performance.now() : Date.now();
           sweepViewportMedia(session);
         }, MEDIA_SCROLL_SETTLE_MS);
       };
