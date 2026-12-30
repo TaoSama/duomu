@@ -63,7 +63,8 @@ func explicitExternalSession(kind string, argv []string) string {
 
 // locateExternal ties a transcript to a process registration, an open log, or
 // an explicit resume argument. AGY also uses its open presence lock, or a
-// new conversation in an unshared workspace when process evidence is absent.
+// new conversation in an unshared workspace when process evidence is absent
+// and no CLI ever locked that conversation.
 func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 	launch := e.launch
 	if launch == nil && e.Kind == "agy" {
@@ -150,12 +151,25 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 		}
 		if !e.agySharedWorkspace && e.Cwd != "" && !e.Started.IsZero() {
 			started := e.Started.Truncate(time.Second) // ps reports elapsed time in whole seconds
-			if path := uniqueAgyTranscript(root, e.Cwd, started, agyWorkspaces(root), nil); path != "" {
+			if path := uniqueAgyTranscript(root, e.Cwd, started, agyWorkspaces(root), agyPresenceTranscripts(root)); path != "" {
 				e.agyCandidate = true
 				e.Session, e.path, e.format = agyLogID(path), path, "agy"
 			}
 		}
 	}
+}
+
+// agyPresenceTranscripts lists the conversations with a presence lock. The CLI
+// creates it along with the conversation and leaves it behind on exit, so a
+// process that does not hold one open is not in that conversation.
+func agyPresenceTranscripts(root string) map[string]bool {
+	locks, _ := filepath.Glob(filepath.Join(root, "presence", "*.lock")) // only a malformed pattern fails
+	transcripts := make(map[string]bool, len(locks))
+	for _, lock := range locks {
+		id := strings.TrimSuffix(filepath.Base(lock), ".lock")
+		transcripts[filepath.Join(root, "brain", id, agyTranscriptRelPath)] = true
+	}
+	return transcripts
 }
 
 func (s *Server) agyTranscriptMatcher() func(string) (string, string) {

@@ -42,6 +42,8 @@ Antigravity 桌面 App 的 `conversation_summaries.db` 也列出 agy CLI 起的�
 
 交互式 `agy` 可能只持续打开 `presence/<id>.lock`，尤其是通过 `/resume` 切换会话后。会话列表和接管复核都检查该进程打开的可写 presence 文件和转录，解析 CLI 目录的软链。即使多个进程共用工作目录，每个进程仍按自己的句柄定位转录。句柄指向不同会话时跳过绑定。
 
+锁文件与会话同时创建，进程退出后仍留在磁盘上。没有句柄的进程按目录和时间猜会话时，要排除已有锁文件的会话：它属于别的进程。否则同一目录开两个 `agy`，关掉聊过的那个，剩下还没发过消息的会被显示成刚关掉的会话。
+
 ## Antigravity 只有 CLI 起的会话能在 herdr 里继续
 
 `agy --conversation <id>` 只认 CLI 自己的会话。桌面 App 起的会话，CLI 报 `not found in any store`，CLI 也没有指定数据目录的参数或环境变量。所以 `desktopSessions`（`internal/duomu/desktop.go`）只给 App 索引里 `source` 是 CLI 的行开放接管，App 自己的会话要在 App 里继续。反过来，桌面 App 的语言服务（`SendUserCascadeMessage`）也只认 App 自己的 `~/.gemini/antigravity/conversations/`，加载不到 CLI 的会话（会报 `trajectory not found`），所以 `desktopSessions` 不把 `surface == surfaceCLI` 的行标成 `via = "app"`。herdr 外 CLI 会话默认原地发、不自动迁入 herdr：Codex 活/已退出走共享 `app-server` 的 `thread/queue/add`（`send_via = "queue-cli"`，`wakeApp = false` 不唤桌面 App）；Claude Code 活会话只走 Peer Inbox，已退出确认无活 PID 占该 `sessionId` 后走节点串行无头 `claude -p --resume <id>`（`send_via = "headless"`，沿用原 cwd/alias）；Antigravity 活会话（含 `presence/<id>.lock` 持锁）保持只读，已退出经非阻塞 `flock` 确认未锁后走节点串行无头 `agy --conversation <id> --output-format stream-json -p=<text>`（`send_via = "headless"`）。不能原地发或被安全策略拦截时如实提示，并保留手动「在 herdr 里继续 / 接管」按钮。接管和其他启动一样走 `startAgentAs`：只有带 `--dangerously-skip-permissions` 启动时，才预先信任目录（`trustForStart`）。否则新目录会停在 agy 的目录信任提示，在 Duomu 里显示成等你确认（`agy -p` 不问信任，所以它用过的目录可能还没被信任）。

@@ -98,7 +98,8 @@ func TestLocateExternalDoesNotBindAgyBySharedDirectory(t *testing.T) {
 	}
 	s := &Server{home: home}
 	for _, pid := range []int{4242, 4243} {
-		e := &External{Kind: "agy", PID: pid, Cwd: "/project", Started: time.Now()}
+		// Older than both logs, so only the shared directory keeps them apart.
+		e := &External{Kind: "agy", PID: pid, Cwd: "/project", Started: time.Now().Add(-time.Minute), agySharedWorkspace: true}
 		s.locateExternal(e, &proc{pid: pid})
 		if e.Session != "" || e.path != "" {
 			t.Errorf("pid %d bound to session %q at %q without process evidence", pid, e.Session, e.path)

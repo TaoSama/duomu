@@ -19,6 +19,7 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 		earlierLog   bool
 		resumeAbsent bool
 		shared       bool
+		locked       string // conversation whose presence lock another process left behind
 		wantSession  string
 	}{
 		{name: "one new log", wantSession: externalFirstID},
@@ -26,6 +27,8 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 		{name: "log predates process", earlierLog: true},
 		{name: "explicit resume waits for its log", resumeAbsent: true},
 		{name: "another AGY process shares the workspace", shared: true},
+		{name: "log of an AGY process that has exited", locked: externalFirstID},
+		{name: "only the other log belongs to an exited process", secondLog: true, locked: externalOtherID, wantSession: externalFirstID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
@@ -34,6 +37,9 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 			logs := map[string]string{first: "{}\n"}
 			if tc.secondLog {
 				logs[filepath.Join("brain", externalOtherID, ".system_generated", "logs", "transcript.jsonl")] = "{}\n"
+			}
+			if tc.locked != "" {
+				logs[filepath.Join("presence", tc.locked+".lock")] = ""
 			}
 			writeFiles(t, root, logs)
 			db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
