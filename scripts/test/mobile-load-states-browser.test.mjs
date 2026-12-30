@@ -67,6 +67,8 @@ async function openLossy(page, hash, lost) {
     // The demo wraps fetch several times: each read is bound to what is there by then.
     const lossy = (send) => async (...args) => {
       const url = String(args[0]?.url || args[0]);
+      if (window.xyz && url.endsWith("/api/hubs")) return Response.json({ hubs: [{ key: "xyz", name: "xyz", url: "https://xyz.test", token: "t" }] });
+      if (url.startsWith("https://xyz.test/api/history")) return window.xyz.sessions ? Response.json({ sessions: window.xyz.sessions }) : Response.json({ error: "busy" }, { status: 503 });
       const drop = () => {
         if (!window.lost || !url.includes(window.lost)) return;
         window.failures = (window.failures || 0) + 1;
@@ -153,6 +155,66 @@ for (const [name, lists] of [
     assert.equal(await lost.count(), 0, "the connection error is gone too");
   }));
 }
+
+// Another computer's sessions are in the list only while that computer answers: "a!xyz"
+// is session a of computer xyz. Without its list nobody knows whether a is gone.
+async function addComputer(page) {
+  await page.addInitScript(() => {
+    window.xyz = { online: true, sessions: [] }; // sessions: null refuses the list
+    let Stream = window.EventSource;
+    Object.defineProperty(window, "EventSource", {
+      set: (value) => { Stream = value; },
+      get: () => class extends Stream {
+        constructor(url) { super(url); if (String(url).includes("xyz.test")) window.xyz.stream = this; }
+        // Streams without a word from it leave the computer offline.
+        prime() { if (window.xyz.online || window.xyz.stream !== this) super.prime(); }
+      },
+    });
+    // An offline computer is given a few seconds to come back.
+    const later = window.setTimeout;
+    window.setTimeout = (run, ms, ...args) => later(run, ms === 8000 ? 200 : ms, ...args);
+  });
+}
+
+for (const [name, broken, fixed] of [
+  ["is offline", { online: false }, { online: true }],
+  ["refuses its list", { sessions: null }, { sessions: [] }],
+]) {
+  test(`a session is not reported gone while its computer ${name}`, () => withPage(PHONE, "#/changelog", "up", async (page) => {
+    await refreshSooner(page);
+    await addComputer(page);
+    await page.addInitScript((state) => Object.assign(window.xyz, state), broken);
+    await openLossy(page, "#/h/a!xyz", "/api/history");
+    const lost = page.locator("#x-thread").getByText(LOST["zh-CN"], { exact: true }), gone = page.locator("#x-note").getByText(GONE);
+    const listed = () => page.evaluate(() => { window.asked = []; }).then(() =>
+      page.waitForFunction(() => window.asked.filter((path) => path === "/api/history").length > 1));
+    await lost.waitFor({ state: "visible" });
+    // This hub is back, the session's own computer is not.
+    await page.evaluate(() => { window.lost = ""; });
+    await listed();
+    assert.equal(await gone.count(), 0, "not reported as gone");
+    await page.locator("#x-thread .thread-empty button").click();
+    await listed();
+    assert.equal(await gone.count(), 0, "not reported as gone after a retry");
+    await lost.waitFor({ state: "visible" });
+    // Its computer answers, and does not have it.
+    await page.evaluate((state) => { Object.assign(window.xyz, state); window.xyz.stream.prime(); }, fixed);
+    await gone.waitFor({ state: "visible" });
+    assert.equal(await lost.count(), 0, "the connection error is gone too");
+  }));
+}
+
+test("an open session is not reported gone when its computer goes offline", () => withPage(PHONE, "#/changelog", "up", async (page) => {
+  await refreshSooner(page);
+  await addComputer(page);
+  await page.addInitScript((row) => { window.xyz.sessions = [row]; }, ENDED("a"));
+  await openLossy(page, "#/h/a!xyz", "");
+  await page.locator("#x-thread").getByText("图片懒加载做好了吗").waitFor({ state: "visible" });
+  await page.evaluate(() => { window.xyz.online = false; window.xyz.stream.onerror(); });
+  await page.waitForFunction(() => document.querySelector("#x-name").textContent !== "a");
+  assert.equal(await page.locator("#x-note").getByText(GONE).count(), 0, "not reported as gone");
+  assert.equal(await page.locator("#x-thread").getByText("图片懒加载做好了吗").isVisible(), true, "its messages stay");
+}));
 
 for (const shape of [PHONE, FOLDABLE]) {
   test(`${shape.width}px: the knowledge map uses the width it has`, () => withPage(shape, "#/auto/kb/map", "up", async (page) => {
