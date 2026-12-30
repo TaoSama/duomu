@@ -140,8 +140,9 @@
     // Owner and last change under the title, filled in by the lookup; the
     // row keeps its height while empty so the body does not move.
     function docMetaHTML(res) {
-      return /^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")
-        ? `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}"></div>` : "";
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")) return "";
+      const rev = Number.isFinite(Number(res.revision_id)) ? Math.max(0, Math.trunc(Number(res.revision_id))) : 0;
+      return `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}" data-lk-doc-rev="${rev}"></div>`;
     }
 
     function docHTML(tab) {

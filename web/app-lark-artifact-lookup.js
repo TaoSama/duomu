@@ -12,8 +12,9 @@
   if (!C) return;
 
   const ENDPOINT = "/api/super/lark-artifact/lookup";
-  // The hub's batch limit for people and for groups (lark_artifact_people.go).
+  // The hub's batch limit for people, groups, and table meta (lark_artifact_people.go).
   const MAX_BATCH = 30;
+  const MAX_TABLES = 12;
   const DAY_MS = 864e5;
 
   const chunks = (list, size) => {
@@ -40,7 +41,7 @@
 
     function cache() {
       const key = langKey();
-      if (!known.has(key)) known.set(key, { users: new Map(), chats: new Map(), docs: new Map(), pictured: new Set(), asked: new Set() });
+      if (!known.has(key)) known.set(key, { users: new Map(), chats: new Map(), docs: new Map(), tables: new Map(), pictured: new Set(), asked: new Set() });
       return known.get(key);
     }
 
@@ -114,7 +115,9 @@
         if (label && g.joined) label.textContent = tx("larkReader.groupCardJoined", "群名片（已加入）");
       }
       const meta = body.querySelector("[data-lk-doc-meta]");
-      const m = meta && c.docs.get(meta.dataset.lkDocMeta);
+      const docId = meta?.dataset.lkDocMeta || "";
+      const docRev = meta?.dataset.lkDocRev || "0";
+      const m = meta && c.docs.get(docId);
       if (m && !meta.childElementCount) {
         const doc = meta.ownerDocument;
         // Someone contact search cannot find (left, or hidden) gets no empty chip.
@@ -127,6 +130,22 @@
           when.className = "lk-meta-time";
           when.textContent = modified(m.modified_at);
           meta.append(when);
+        }
+      }
+      if (docId) {
+        for (const box of body.querySelectorAll("[data-lk-table]")) {
+          const t = c.tables.get(`${docId}:${docRev}:${box.dataset.lkTable}`);
+          if (!t) continue;
+          if (t.header_column) {
+            for (const td of box.querySelectorAll("td[data-lk-col0]")) {
+              if (!td.closest || td.closest("[data-lk-table]") === box) td.classList.add("lk-th-col");
+            }
+          }
+          if (t.header_row) {
+            for (const td of box.querySelectorAll("td[data-lk-row0]")) {
+              if (!td.closest || td.closest("[data-lk-table]") === box) td.classList.add("lk-th-row");
+            }
+          }
         }
       }
       return renamed;
@@ -176,23 +195,42 @@
       };
       const users = [...new Set([...body.querySelectorAll("[data-lk-user]")].map((el) => el.dataset.lkUser))];
       const chats = [...new Set([...body.querySelectorAll("[data-lk-chat]")].map((el) => el.dataset.lkChat))];
-      const docId = body.querySelector("[data-lk-doc-meta]")?.dataset.lkDocMeta || "";
+      const metaEl = body.querySelector("[data-lk-doc-meta]");
+      const docId = metaEl?.dataset.lkDocMeta || "";
+      const docRev = metaEl?.dataset.lkDocRev || "0";
+      const tables = docId
+        ? [...new Set([...body.querySelectorAll("[data-lk-table]")].map((el) => el.dataset.lkTable).filter(Boolean))].slice(0, MAX_TABLES)
+        : [];
       const unnamed = users.filter((id) => !c.users.has(id) && fresh("name", id));
       const unknownChats = chats.filter((id) => !c.chats.has(id) && fresh("chat", id));
+      const unknownTables = tables.filter((id) => !c.tables.has(`${docId}:${docRev}:${id}`) && fresh("table", `${docId}:${docRev}:${id}`));
       const doc = docId && !c.docs.has(docId) && fresh("doc", docId) ? docId : "";
-      queue = queue.then(() => lookUp(c, language, { users, unnamed, unknownChats, doc, docId, fresh, mine }));
+      queue = queue.then(() => lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }));
     }
 
-    async function lookUp(c, language, { users, unnamed, unknownChats, doc, docId, fresh, mine }) {
+    async function lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }) {
       try {
-        // Names (with the owner) and groups, then one pass over the page.
+        // Names (with the owner), groups, and table header metadata, then one pass over the page.
         const nameBatches = chunks(unnamed, MAX_BATCH), chatBatches = chunks(unknownChats, MAX_BATCH);
-        const rounds = Math.max(nameBatches.length, chatBatches.length, doc ? 1 : 0);
+        const rounds = Math.max(nameBatches.length, chatBatches.length, doc || unknownTables.length ? 1 : 0);
         for (let i = 0; i < rounds; i++) {
-          const res = await post({ users: nameBatches[i] || [], chats: chatBatches[i] || [], doc: i === 0 ? doc : "", lang: language });
+          const payload = { users: nameBatches[i] || [], chats: chatBatches[i] || [], doc: i === 0 ? (doc || (unknownTables.length ? docId : "")) : "", lang: language };
+          if (i === 0 && unknownTables.length) {
+            payload.tables = unknownTables;
+            payload.doc_rev = Number(docRev) || 0;
+          }
+          const res = await post(payload);
           const retry = store(c, res);
           if (res?.doc && doc) c.docs.set(doc, res.doc);
           if (retry.doc && doc) c.asked.delete(`doc:${doc}`);
+          if (i === 0 && unknownTables.length) {
+            const retryTables = new Set(retry.tables || []);
+            for (const id of unknownTables) {
+              const key = `${docId}:${docRev}:${id}`;
+              if (retryTables.has(id)) c.asked.delete(`table:${key}`);
+              else c.tables.set(key, res?.tables?.[id] || {});
+            }
+          }
         }
         if (rounds) {
           const body = currentBody();

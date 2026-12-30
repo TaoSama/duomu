@@ -18,7 +18,7 @@ const pwPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const browserTest = pwPath ? test : test.skip;
 const web = (name) => readFileSync(new URL("../../web/" + name, import.meta.url));
 
-const SCRIPTS = ["icons.js", "lark-doc-icons.js", "app-sheet-grid.js", "app-lark-artifact-core.js", "app-lark-artifact-doc.js",
+const SCRIPTS = ["markdown.js", "icons.js", "lark-doc-icons.js", "app-sheet-grid.js", "app-lark-artifact-core.js", "app-lark-artifact-doc.js",
   "app-lark-artifact-sheet.js", "app-lark-artifact-store.js", "app-lark-artifact-lookup.js",
   "app-lark-artifact-view.js", "app-lark-artifact-launch.js", "app-lark-artifact-reader.js"];
 const STYLES = ["app.css", "app-lark-artifact.css", "app-lark-artifact-doc.css"];
@@ -1163,7 +1163,7 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
       '<tr><td><p>更新</p></td><td><p>2026.12.30</p></td></tr>' +
     '</tbody></table>' +
     '<h1 id="sec1" seq="auto" seq-marker="1.">录像与附件</h1>' +
-    '<p id="pUrl">原型：https://example.com/design/abc?node=1&amp;t=2。</p>' +
+    '<p id="pUrl">访问https://example.com/design/abc?node=1&amp;t=2即可，见https://example.com/ell……与https://example.com/dash——完</p>' +
     '<figure id="vidBlk" view-type="Preview"><source id="vidSrc" name="demo-run.mp4" mime="video/mp4" size="46792" token="TOK_V"/></figure>' +
     '<figure id="fileBlk" view-type="Preview"><source id="fileSrc" name="actions.jsonl" mime="application/octet-stream" size="5771" token="TOK_F"/></figure>' +
     '<h1 id="sec2" seq="auto" seq-marker="2.">结构说明</h1>' +
@@ -1186,12 +1186,20 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
       return send(200, "application/json", JSON.stringify({
         artifact: "a", share: "s", kind: "docx", format: "xml",
         url: "https://team.feishu.cn/docx/D4", browser_url: "https://team.feishu.cn/docx/D4",
-        document_id: "D4", title: "内容补齐验证文档",
-        table_meta: { tblMeta: { header_column: true } },
+        document_id: "D4", revision_id: 7, title: "内容补齐验证文档",
         content: xml,
       }));
     }
-    if (url.pathname === "/api/super/lark-artifact/lookup") return send(200, "application/json", JSON.stringify({ users: {}, chats: {} }));
+    if (url.pathname === "/api/super/lark-artifact/lookup") {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const b = JSON.parse(raw || "{}");
+        const tables = (b.tables || []).includes("tblMeta") ? { tblMeta: { header_column: true } } : undefined;
+        setTimeout(() => send(200, "application/json", JSON.stringify({ users: {}, chats: {}, tables })), 40);
+      });
+      return;
+    }
     if (url.pathname === "/api/super/lark-artifact/media") {
       mediaHits++;
       return send(403, "application/json", JSON.stringify({ error: "unexpected" }));
@@ -1220,6 +1228,12 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
     await page.evaluate(async () => {
       await globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D4" });
     });
+    const scrollBeforeLookup = await page.evaluate(() => {
+      const sc = document.querySelector(".lk-scroll");
+      sc.scrollTop = 12;
+      return sc.scrollTop;
+    });
+    await page.waitForSelector('[data-lk-block="tblMeta"] td.lk-th-col', { timeout: 3000 });
     const m = await page.evaluate(() => {
       const sc = document.querySelector(".lk-scroll");
       const h1 = document.querySelector('[data-lk-block="sec1"]');
@@ -1227,12 +1241,14 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
       const tocBtns = [...document.querySelectorAll(".lk-toc-fold button")].map((b) => b.textContent);
       const vid = document.querySelector('[data-lk-block="vidBlk"]');
       const file = document.querySelector('[data-lk-block="fileBlk"]');
+      const urlLinks = [...document.querySelectorAll('[data-lk-block="pUrl"] a')].map((a) => a.getAttribute("href"));
       const urlA = document.querySelector('[data-lk-block="pUrl"] a');
       const codeLinks = document.querySelectorAll('[data-lk-block="codeBlk"] a').length;
       const thCol = document.querySelector('[data-lk-block="tblMeta"] td.lk-th-col');
       const valCell = document.querySelector('[data-lk-block="tblMeta"] td:not(.lk-th-col)');
       return {
         overflow: sc.scrollWidth - sc.clientWidth,
+        scrollTop: sc.scrollTop,
         h1Text: h1.textContent,
         seqColor: getComputedStyle(seq).color,
         linkColor: getComputedStyle(urlA).color,
@@ -1241,7 +1257,7 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
         vidHref: vid?.querySelector("a.lk-open")?.getAttribute("href"),
         fileText: file?.textContent,
         fileHref: file?.querySelector("a.lk-open")?.getAttribute("href"),
-        urlHref: urlA?.getAttribute("href"),
+        urlLinks,
         pUrlText: document.querySelector('[data-lk-block="pUrl"]').textContent,
         codeLinks,
         thColBg: getComputedStyle(thCol).backgroundColor,
@@ -1249,6 +1265,7 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
       };
     });
     assert.equal(m.overflow, 0, `${width}/${theme} overflow=${m.overflow}`);
+    assert.equal(m.scrollTop, scrollBeforeLookup, "async table header_column fill must not jump scroll position");
     assert.equal(m.h1Text, "1. 录像与附件");
     assert.equal(m.seqColor, m.linkColor, "heading marker should use Feishu blue link token");
     assert.deepEqual(m.tocBtns, ["1. 录像与附件", "2. 结构说明"]);
@@ -1256,8 +1273,12 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
     assert.equal(m.vidHref, "https://team.feishu.cn/docx/D4#vidBlk");
     assert.match(m.fileText, /actions\.jsonl[\s\S]*文件附件 · JSONL · 5\.6 KB/);
     assert.equal(m.fileHref, "https://team.feishu.cn/docx/D4#fileBlk");
-    assert.equal(m.urlHref, "https://example.com/design/abc?node=1&t=2");
-    assert.equal(m.pUrlText, "原型：https://example.com/design/abc?node=1&t=2。");
+    assert.deepEqual(m.urlLinks, [
+      "https://example.com/design/abc?node=1&t=2",
+      "https://example.com/ell",
+      "https://example.com/dash",
+    ]);
+    assert.equal(m.pUrlText, "访问https://example.com/design/abc?node=1&t=2即可，见https://example.com/ell……与https://example.com/dash——完");
     assert.equal(m.codeLinks, 0);
     assert.equal(m.thColBg, expectedColBg);
     assert.notEqual(m.valBg, expectedColBg);
@@ -1272,8 +1293,18 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
   const xml = '<title id="D5">样式对齐验证文档</title>' +
     '<callout id="co1" background-color="rgb(245,246,247)" border-color="rgb(239,240,241)" emoji="📋">' +
       '<h5 id="h5in"><span text-color="rgb(143,149,158)">参考资料</span></h5>' +
-      '<ol><li id="l1"><span text-color="rgb(143,149,158)">第一条说明</span></li></ol>' +
+      '<ol><li id="l1"><span text-color="rgb(143,149,158)">一级</span>' +
+        '<ol><li id="l2">二级<ol><li id="l3">三级末项</li></ol></li></ol>' +
+      '</li></ol>' +
     '</callout>' +
+    '<callout id="coTbl" background-color="rgb(240,244,255)" border-color="rgb(186,206,253)" emoji="💡">' +
+      '<table id="calloutWideTbl"><colgroup><col width="300"/><col width="300"/><col width="300"/></colgroup><tbody>' +
+        '<tr><td><p>框内一</p></td><td><p>框内二</p></td><td><p>框内三</p></td></tr>' +
+      '</tbody></table>' +
+    '</callout>' +
+    '<p id="hlRow"><span id="hlBlack" text-color="rgb(31,35,41)" background-color="rgb(255,245,157)">黄底黑字高对比</span></p>' +
+    '<grid id="gCols"><column id="gc1" width-ratio="0.5"><p id="col1p">第一栏内容</p></column>' +
+      '<column id="gc2" width-ratio="0.5"><h2 id="col2h2">第二栏标题</h2><p>第二栏正文</p></column></grid>' +
     '<h1 id="topH1">一级标题</h1>' +
     '<h4 id="topH4">四级标题</h4><h5 id="topH5">五级标题</h5><h7 id="topH7">七级标题</h7>' +
     '<table id="wideTbl"><colgroup><col width="300"/><col width="300"/><col width="300"/></colgroup><tbody>' +
@@ -1323,14 +1354,15 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
       const co = document.querySelector('[data-lk-block="co1"]');
       const em = co.querySelector(".lk-callout-emoji");
       const h5 = co.querySelector("h5");
-      const li = co.querySelector(".lk-li");
+      const lastLi = co.querySelector('[data-lk-block="l3"] > .lk-li');
       const muted = h5.querySelector(".lk-ink-muted");
-      const coR = co.getBoundingClientRect(), emR = em.getBoundingClientRect(), h5R = h5.getBoundingClientRect(), liR = li.getBoundingClientRect();
+      const coR = co.getBoundingClientRect(), emR = em.getBoundingClientRect(), h5R = h5.getBoundingClientRect(), liR = lastLi.getBoundingClientRect();
       const wideBox = document.querySelector('[data-lk-block="wideTbl"]');
       const wideWrap = wideBox.querySelector(".lk-table-wrap");
       const wideTblW = wideBox.querySelector("table").getBoundingClientRect().width;
       const startLeft = wideBox.classList.contains("more-left");
       const startRight = wideBox.classList.contains("more-right");
+      const startMask = getComputedStyle(wideWrap).maskImage || getComputedStyle(wideWrap).webkitMaskImage || "";
       wideWrap.scrollLeft = 200;
       wideWrap.dispatchEvent(new Event("scroll"));
       const midLeft = wideBox.classList.contains("more-left");
@@ -1340,6 +1372,15 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
       const endLeft = wideBox.classList.contains("more-left");
       const endRight = wideBox.classList.contains("more-right");
       const narrowBox = document.querySelector('[data-lk-block="narrowTbl"]');
+      const coTblBox = document.querySelector('[data-lk-block="calloutWideTbl"]');
+      const coTblWrap = coTblBox.querySelector(".lk-table-wrap");
+      const coTblMask = getComputedStyle(coTblWrap).maskImage || getComputedStyle(coTblWrap).webkitMaskImage || "";
+      const coTblAfterContent = getComputedStyle(coTblBox, "::after").content;
+      const hlEl = document.querySelector('[data-lk-block="hlRow"] .lk-tint');
+      const hlFg = getComputedStyle(hlEl).color;
+      const hlBg = getComputedStyle(hlEl).backgroundColor;
+      const col1P = document.querySelector('[data-lk-block="col1p"]').getBoundingClientRect();
+      const col2H2 = document.querySelector('[data-lk-block="col2h2"]').getBoundingClientRect();
       return {
         titleFs: parseFloat(getComputedStyle(document.querySelector(".lk-doc-title")).fontSize),
         h1Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH1"]')).fontSize),
@@ -1352,10 +1393,30 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
         bottomGap: Math.round(coR.bottom - liR.bottom),
         emojiDelta: Math.round(Math.abs((emR.top + emR.bottom) / 2 - (h5R.top + h5R.bottom) / 2)),
         wideTblW: Math.round(wideTblW),
+        startMask,
+        coTblMask,
+        coTblAfterContent,
+        hlFg,
+        hlBg,
+        colGapY: Math.round(col2H2.top - col1P.bottom),
+        colTopDelta: Math.round(Math.abs(col2H2.top - col1P.top)),
         fades: { startLeft, startRight, midLeft, midRight, endLeft, endRight },
         narrowFades: [narrowBox.classList.contains("more-left"), narrowBox.classList.contains("more-right")],
       };
     });
+    const parseRGB = (str) => {
+      const m1 = str.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+      if (m1) return [+m1[1] / 255, +m1[2] / 255, +m1[3] / 255];
+      const m2 = str.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\)/);
+      if (m2) return [+m2[1], +m2[2], +m2[3]];
+      throw new Error(`unparsed color: ${str}`);
+    };
+    const lum = ([r, g, b]) => [r, g, b].map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      .reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const contrast = (c1, c2) => {
+      const l1 = lum(parseRGB(c1)), l2 = lum(parseRGB(c2));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
     assert.equal(m.titleFs, width <= 600 ? 28 : 34, `${width} titleFs=${m.titleFs}`);
     assert.ok(m.titleFs > m.h1Fs, `${width} title (${m.titleFs}) must be larger than H1 (${m.h1Fs})`);
     assert.equal(m.h4Fs, 18);
@@ -1363,16 +1424,26 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
     assert.equal(m.h7Fs, 16);
     assert.equal(m.mutedColor, theme === "dark" ? "rgb(180, 185, 194)" : "rgb(100, 106, 115)");
     assert.equal(m.coBg, theme === "dark" ? "rgb(35, 36, 39)" : "rgb(245, 246, 247)");
-    assert.ok(Math.abs(m.topGap - m.bottomGap) <= 2, `${width} topGap=${m.topGap} bottomGap=${m.bottomGap}`);
+    assert.ok(Math.abs(m.topGap - m.bottomGap) <= 2, `${width} 3-level list callout topGap=${m.topGap} bottomGap=${m.bottomGap}`);
     assert.ok(m.emojiDelta <= 3, `${width} emojiDelta=${m.emojiDelta}`);
     assert.ok(m.wideTblW >= 900 && m.wideTblW <= 902, `wide table must not be scaled down (${m.wideTblW})`);
     assert.deepEqual(m.narrowFades, [false, false]);
+    const hlCR = contrast(m.hlFg, m.hlBg);
+    assert.ok(hlCR >= 4.5, `${width}/${theme} black-on-yellow contrast=${hlCR.toFixed(2)} fg=${m.hlFg} bg=${m.hlBg}`);
+    assert.equal(m.coTblAfterContent, "none", "table fade must use alpha mask, not surface-colored ::after bar");
     if (width < 900) {
+      assert.match(m.startMask, /linear-gradient/, `${width} wide table should fade via alpha mask`);
+      assert.match(m.coTblMask, /linear-gradient/, `${width} wide table inside callout should fade via alpha mask`);
       assert.equal(m.fades.startLeft, false);
       assert.equal(m.fades.startRight, true, `${width} wide table should show right edge fade`);
       assert.equal(m.fades.midLeft, true);
       assert.equal(m.fades.endLeft, true);
       assert.equal(m.fades.endRight, false, `${width} right edge fade should vanish at scroll end`);
+    }
+    if (width <= 520) {
+      assert.ok(m.colGapY >= 20, `${width} stacked column heading gap=${m.colGapY}px (must keep heading margin-top)`);
+    } else {
+      assert.ok(m.colTopDelta <= 2, `${width} side-by-side columns should align tops (delta=${m.colTopDelta}px)`);
     }
     await page.close();
   }

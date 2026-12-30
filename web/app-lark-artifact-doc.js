@@ -65,50 +65,19 @@
     return `${text} ${units[unit]}`;
   }
 
-  // Bare http(s) URLs in prose become clickable links; trailing punctuation
-  // stays outside the anchor while balanced parentheses stay in the URL.
-  const PROSE_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2018-\u201F]+/gi;
-  const TRAIL_CLOSE = { ")": "(", "]": "[", "}": "{" };
-  function splitTrailingURLPunct(raw) {
-    let url = raw, trail = "";
-    while (url.length > 0) {
-      const last = url[url.length - 1];
-      if (/[.,;:!?]/.test(last)) {
-        trail = last + trail;
-        url = url.slice(0, -1);
-        continue;
-      }
-      const open = TRAIL_CLOSE[last];
-      if (open) {
-        let opens = 0, closes = 0;
-        for (const ch of url) {
-          if (ch === open) opens++;
-          else if (ch === last) closes++;
-        }
-        if (closes > opens) {
-          trail = last + trail;
-          url = url.slice(0, -1);
-          continue;
-        }
-      }
-      break;
-    }
-    return [url, trail];
-  }
+  // Reuse markdown.js's bare URL scanner so Chinese text, ellipses (……), and
+  // dashes (——) never glue onto a prose URL.
   function linkifyText(text) {
-    const s = String(text);
-    if (!/https?:\/\//i.test(s)) return esc(s);
-    let out = "", last = 0;
-    for (const m of s.matchAll(PROSE_URL_RE)) {
-      const [candidate, trail] = splitTrailingURLPunct(m[0]);
-      const href = safeHref(candidate);
-      out += esc(s.slice(last, m.index));
-      out += href
-        ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(candidate)}</a>${esc(trail)}`
-        : esc(m[0]);
-      last = m.index + m[0].length;
-    }
-    return out + esc(s.slice(last));
+    const escaped = esc(text);
+    if (!/https?:\/\//i.test(escaped)) return escaped;
+    const replace = globalThis.duomuMarkdown?.replaceBareURLs;
+    if (typeof replace !== "function") return escaped;
+    return replace(escaped, (url) => {
+      const href = safeHref(url);
+      return href
+        ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`
+        : esc(url);
+    });
   }
 
   // Bare https URLs inside inline code read as links, as Feishu shows them.
@@ -297,14 +266,17 @@
             headerCol && c === 0 && cell.tag !== "th" && "lk-th-col",
           ].filter(Boolean).join(" ");
           const style = [bg && `--lk-bg:${bg}`, va && `vertical-align:${va}`].filter(Boolean).join(";");
-          return `<${cell.tag}${span}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(cell, ctx)}</${cell.tag}>`;
+          const dataPos = (cell.tag !== "th" && !hasThead && r === 0 ? ' data-lk-row0="1"' : "") +
+            (cell.tag !== "th" && c === 0 ? ' data-lk-col0="1"' : "");
+          return `<${cell.tag}${span}${dataPos}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(cell, ctx)}</${cell.tag}>`;
         }).join("");
         return `<tr>${cells}</tr>`;
       }).join("");
       return sec.tag === "thead" ? `<thead>${body}</thead>` : `<tbody>${body}</tbody>`;
     }).join("");
     const width = cols.length ? ` style="width:${total}px"` : "";
-    return `<div class="lk-table-box"${blockAttr(attrs)}><div class="lk-table-wrap"><table class="lk-table"${width}>${colgroup}${sections}</table></div></div>`;
+    const tableAttr = attrs.id && BLOCK_ID.test(attrs.id) ? ` data-lk-table="${esc(attrs.id)}"` : "";
+    return `<div class="lk-table-box"${blockAttr(attrs)}${tableAttr}><div class="lk-table-wrap"><table class="lk-table"${width}>${colgroup}${sections}</table></div></div>`;
   }
 
   // A list item: its own line, then nested blocks; a folded item hides them.
@@ -361,7 +333,7 @@
       case "code": return `<code>${inLink ? esc(textOf(node)) : linkifyCode(textOf(node))}</code>`;
       case "span": {
         const fg = color(attrs["text-color"]), bg = color(attrs["background-color"]);
-        const muted = fg && isLarkMutedGray(fg);
+        const muted = fg && !bg && isLarkMutedGray(fg);
         const style = [!muted && fg && `--lk-fg:${fg}`, bg && `--lk-bg:${bg}`].filter(Boolean).join(";");
         const cls = [muted ? "lk-ink-muted" : (fg && "lk-ink"), bg && "lk-tint"].filter(Boolean).join(" ");
         return `<span${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(node, ctx, inLink)}</span>`;

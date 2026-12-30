@@ -68,18 +68,20 @@ type larkDocMeta struct {
 }
 
 type larkLookupResult struct {
-	Users map[string]larkPerson   `json:"users"`
-	Chats map[string]larkChatInfo `json:"chats"`
-	Doc   *larkDocMeta            `json:"doc,omitempty"`
+	Users  map[string]larkPerson    `json:"users"`
+	Chats  map[string]larkChatInfo  `json:"chats"`
+	Doc    *larkDocMeta             `json:"doc,omitempty"`
+	Tables map[string]larkTableMeta `json:"tables,omitempty"`
 	// Retry names what Feishu could not answer this time: the reader asks
 	// for it again. Anything asked for and not here is settled, found or not.
 	Retry larkLookupRetry `json:"retry"`
 }
 
 type larkLookupRetry struct {
-	Users []string `json:"users,omitempty"` // names, or pictures when they were asked for
-	Chats []string `json:"chats,omitempty"`
-	Doc   bool     `json:"doc,omitempty"`
+	Users  []string `json:"users,omitempty"` // names, or pictures when they were asked for
+	Chats  []string `json:"chats,omitempty"`
+	Doc    bool     `json:"doc,omitempty"`
+	Tables []string `json:"tables,omitempty"`
 }
 
 type larkLookupCache struct {
@@ -151,19 +153,21 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Users []string `json:"users"`
-		Chats []string `json:"chats"`
-		Doc   string   `json:"doc"`
-		Lang  string   `json:"lang"`
+		Users  []string `json:"users"`
+		Chats  []string `json:"chats"`
+		Tables []string `json:"tables"`
+		Doc    string   `json:"doc"`
+		DocRev int64    `json:"doc_rev"`
+		Lang   string   `json:"lang"`
 		// Pictures are looked up one person at a time; the reader asks for them after names.
 		Pictures bool `json:"pictures"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if len(body.Users) > maxLarkLookupUsers || len(body.Chats) > maxLarkLookupChats {
+	if len(body.Users) > maxLarkLookupUsers || len(body.Chats) > maxLarkLookupChats || len(body.Tables) > maxLarkTableMetaReads {
 		writeLarkArtifactReadError(w, larkReadError(http.StatusBadRequest,
-			fmt.Sprintf("一次最多查 %d 人、%d 个群", maxLarkLookupUsers, maxLarkLookupChats)))
+			fmt.Sprintf("一次最多查 %d 人、%d 个群、%d 张表", maxLarkLookupUsers, maxLarkLookupChats, maxLarkTableMetaReads)))
 		return
 	}
 	// Only what a document the reader read recently names.
@@ -175,6 +179,8 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 	if doc != "" && !s.larkMedia.allowed("doc", doc) {
 		doc = ""
 	}
+	tables := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(body.Tables))),
+		func(id string) bool { return doc == "" || !s.larkMedia.allowed("table", doc+":"+id) })
 	ctx, cancel := context.WithTimeout(r.Context(), larkArtifactReadTimeout)
 	defer cancel()
 	out := larkLookupResult{Users: map[string]larkPerson{}}
@@ -183,6 +189,11 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 	go func() {
 		out.Chats, out.Retry.Chats = s.larkChats(ctx, chats)
 		close(chatsDone)
+	}()
+	tablesDone := make(chan struct{})
+	go func() {
+		out.Tables, out.Retry.Tables = s.larkTables(ctx, doc, body.DocRev, tables)
+		close(tablesDone)
 	}()
 	if doc != "" {
 		out.Doc = s.larkDocMeta(ctx, doc)
@@ -198,7 +209,67 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 	}
 	out.Users, out.Retry.Users = s.larkPeople(ctx, users, locale, body.Pictures)
 	<-chatsDone
+	<-tablesDone
 	writeJSON(w, http.StatusOK, out)
+}
+
+// larkTables looks up Docx table header_row / header_column properties
+// asynchronously after the document body is drawn, cached per doc + revision.
+func (s *Server) larkTables(ctx context.Context, docToken string, docRev int64, ids []string) (_ map[string]larkTableMeta, retry []string) {
+	if len(ids) == 0 || !larkObjectToken.MatchString(docToken) {
+		return nil, nil
+	}
+	subCtx, cancel := context.WithTimeout(ctx, larkTableMetaTimeout)
+	defer cancel()
+	var mu sync.Mutex
+	var out map[string]larkTableMeta
+	larkEach(ids, func(tableID string) {
+		cacheKey := fmt.Sprintf("table:%s:%d:%s", docToken, docRev, tableID)
+		if v, ok := s.larkLookups.get(cacheKey); ok {
+			meta := v.(larkTableMeta)
+			if meta.HeaderRow || meta.HeaderColumn {
+				mu.Lock()
+				ensureMap(&out)
+				out[tableID] = meta
+				mu.Unlock()
+			}
+			return
+		}
+		path := fmt.Sprintf("/open-apis/docx/v1/documents/%s/blocks/%s", docToken, tableID)
+		data, err := s.larkLookupRead(subCtx, "api", http.MethodGet, path)
+		if err != nil {
+			mu.Lock()
+			retry = append(retry, tableID)
+			mu.Unlock()
+			return
+		}
+		var payload struct {
+			Block struct {
+				Table struct {
+					Property struct {
+						HeaderRow    bool `json:"header_row"`
+						HeaderColumn bool `json:"header_column"`
+					} `json:"property"`
+				} `json:"table"`
+			} `json:"block"`
+		}
+		if json.Unmarshal(data, &payload) != nil {
+			mu.Lock()
+			retry = append(retry, tableID)
+			mu.Unlock()
+			return
+		}
+		prop := payload.Block.Table.Property
+		meta := larkTableMeta{HeaderRow: prop.HeaderRow, HeaderColumn: prop.HeaderColumn}
+		s.larkLookups.put(cacheKey, meta)
+		if meta.HeaderRow || meta.HeaderColumn {
+			mu.Lock()
+			ensureMap(&out)
+			out[tableID] = meta
+			mu.Unlock()
+		}
+	})
+	return out, retry
 }
 
 // larkEach runs fn for each item at once; the reads inside share

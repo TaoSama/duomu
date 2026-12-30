@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -451,7 +452,7 @@ func TestLarkArtifactReadDocumentPopulatesTitleFromXMLAndWikiFallback(t *testing
 	}
 }
 
-func TestLarkArtifactReadDocumentEnrichesTableHeaderColumnAndDegradesGracefully(t *testing.T) {
+func TestLarkArtifactReadDocumentTableMetaAsyncAndCachedByRevision(t *testing.T) {
 	// 1. larkAPIReadAllowed permits reading a docx block and rejects traversal.
 	if !larkAPIReadAllowed([]string{"api", "GET", "/open-apis/docx/v1/documents/doc1/blocks/tbl1", "--as", "user", "--format", "json"}) {
 		t.Fatal("docx block read should be allowed")
@@ -460,40 +461,92 @@ func TestLarkArtifactReadDocumentEnrichesTableHeaderColumnAndDegradesGracefully(
 		t.Fatal("path traversal must be rejected")
 	}
 
-	// 2. Document with a table populates TableMeta from the block property.
-	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
-		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
-			"document_id": "doc1",
-			"content":     `<title id="doc1">信息表测试</title><table id="tbl1"><tbody><tr><td><p>PRD</p></td><td><p>值</p></td></tr></tbody></table>`,
-		}})},
-		{raw: fakeLarkEnvelope(t, "user", map[string]any{"block": map[string]any{
-			"block_id": "tbl1",
-			"table": map[string]any{
-				"property": map[string]any{"header_column": true, "header_row": false},
-			},
-		}})},
-	}}
-	s := &Server{larkArtifactRun: cli.run}
-	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	// 2. Opening a doc with tables MUST NOT block on per-table API calls; only docs +fetch runs.
+	var fetchCalls, blockCalls atomic.Int32
+	sp, _, call := newLarkArtifactReadAPI(t)
+	sp.s.larkArtifactRun = func(_ context.Context, args []string) ([]byte, error) {
+		switch {
+		case len(args) >= 2 && args[0] == "docs" && args[1] == "+fetch":
+			fetchCalls.Add(1)
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+				"document_id": "doc1",
+				"revision_id": 5,
+				"content": `<title id="doc1">信息表测试</title>` +
+					`<table id="tbl1"><tbody><tr><td><p>PRD</p></td><td><p>值</p></td></tr></tbody></table>` +
+					`<table id="tbl2"><tbody><tr><td><p>普通</p></td><td><p>值</p></td></tr></tbody></table>` +
+					`<table id="tblFail"><tbody><tr><td><p>失败</p></td></tr></tbody></table>`,
+			}})), nil
+		case len(args) >= 3 && args[0] == "api" && args[2] == "/open-apis/docx/v1/documents/doc1/blocks/tbl1":
+			blockCalls.Add(1)
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"block": map[string]any{
+				"block_id": "tbl1",
+				"table":    map[string]any{"property": map[string]any{"header_column": true, "header_row": false}},
+			}})), nil
+		case len(args) >= 3 && args[0] == "api" && args[2] == "/open-apis/docx/v1/documents/doc1/blocks/tbl2":
+			blockCalls.Add(1)
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"block": map[string]any{
+				"block_id": "tbl2",
+				"table":    map[string]any{"property": map[string]any{"header_column": false, "header_row": false}},
+			}})), nil
+		case len(args) >= 3 && args[0] == "api" && args[2] == "/open-apis/docx/v1/documents/doc1/blocks/tblFail":
+			blockCalls.Add(1)
+			return []byte(fakeLarkFailure("user", "api", "forbidden", "unsupported")), nil
+		case len(args) >= 3 && args[0] == "api" && args[2] == "/open-apis/drive/v1/metas/batch_query":
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"metas": []map[string]any{{}}})), nil
+		default:
+			t.Fatalf("unexpected lark-cli call: %v", args)
+			return nil, nil
+		}
+	}
+	got, err := sp.s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
 	if err != nil {
 		t.Fatalf("read failed: %v", err)
 	}
-	meta, ok := got.TableMeta["tbl1"]
-	if !ok || !meta.HeaderColumn || meta.HeaderRow {
-		t.Fatalf("table_meta = %+v", got.TableMeta)
+	if fetchCalls.Load() != 1 || blockCalls.Load() != 0 || len(got.TableMeta) != 0 {
+		t.Fatalf("read must not block on table metadata: fetch=%d blocks=%d meta=%+v", fetchCalls.Load(), blockCalls.Load(), got.TableMeta)
 	}
 
-	// 3. Failure reading block metadata degrades gracefully without failing the doc read.
-	failCLI := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
-		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
-			"document_id": "doc1",
-			"content":     `<title id="doc1">降级测试</title><table id="tbl2"><tbody><tr><td><p>A</p></td></tr></tbody></table>`,
-		}})},
-		{raw: fakeLarkFailure("user", "api", "forbidden", "unsupported")},
-	}}
-	s = &Server{larkArtifactRun: failCLI.run}
-	got, err = s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
-	if err != nil || len(got.TableMeta) != 0 || got.Title != "降级测试" {
-		t.Fatalf("degraded read = %+v, err=%v", got.TableMeta, err)
+	// 3. Async /lookup fetches granted table metadata, caches results by (doc, revision), and reports failed tables in retry.
+	rec := call("POST", "/api/super/lark-artifact/lookup", map[string]any{
+		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2", "tblFail", "tblUngranted"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lookup = %d %s", rec.Code, rec.Body.String())
+	}
+	var out larkLookupResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Tables["tbl1"].HeaderColumn || out.Tables["tbl1"].HeaderRow {
+		t.Fatalf("tbl1 meta = %+v", out.Tables)
+	}
+	if _, exists := out.Tables["tbl2"]; exists {
+		t.Fatalf("plain tbl2 should not emit header meta: %+v", out.Tables)
+	}
+	if !slices.Equal(out.Retry.Tables, []string{"tblFail"}) {
+		t.Fatalf("retry.tables = %v, want [tblFail]", out.Retry.Tables)
+	}
+	if blockCalls.Load() != 3 {
+		t.Fatalf("blockCalls = %d, want 3 (ungranted table must be ignored)", blockCalls.Load())
+	}
+
+	// 4. Same revision hits cache for both tbl1 and plain tbl2 (0 extra API calls).
+	rec = call("POST", "/api/super/lark-artifact/lookup", map[string]any{
+		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2"},
+	})
+	if rec.Code != http.StatusOK || blockCalls.Load() != 3 {
+		t.Fatalf("cached lookup = %d blockCalls=%d", rec.Code, blockCalls.Load())
+	}
+	var cachedOut larkLookupResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &cachedOut); err != nil || !cachedOut.Tables["tbl1"].HeaderColumn {
+		t.Fatalf("cached tables = %+v, err=%v", cachedOut.Tables, err)
+	}
+
+	// 5. New document revision invalidates cache and refreshes from Feishu.
+	rec = call("POST", "/api/super/lark-artifact/lookup", map[string]any{
+		"doc": "doc1", "doc_rev": 6, "tables": []string{"tbl1"},
+	})
+	if rec.Code != http.StatusOK || blockCalls.Load() != 4 {
+		t.Fatalf("new revision lookup = %d blockCalls=%d (want 4)", rec.Code, blockCalls.Load())
 	}
 }

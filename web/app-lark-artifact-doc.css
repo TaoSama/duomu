@@ -53,7 +53,7 @@
 .lk-doc a { color: var(--lark-link); text-decoration: none; }
 .lk-doc a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .lk-doc hr { border: 0; border-top: 1px solid var(--lark-line); margin: 16px 0; }
-.lk-ink { color: color-mix(in srgb, var(--lk-fg) var(--lark-ink-mix), var(--lark-fg)); }
+.lk-ink { color: color-mix(in srgb, var(--lk-fg) var(--lark-tint-mix), var(--lark-fg)); }
 .lk-ink-muted { color: var(--lark-fg-muted); }
 .lk-tint { background-color: color-mix(in srgb, var(--lk-bg) var(--lark-tint-mix), var(--bg)); }
 
@@ -136,32 +136,35 @@
 .lk-callout:has(> .lk-callout-body > :is(h5, h6, .lk-h):first-child) > .lk-callout-emoji { line-height: 22.4px; }
 .lk-callout-body { min-width: 0; }
 /* Shared container edge collapse: headings at the top of a container do not
-   add an extra top gap, and trailing lists do not leave dangling .lk-li margin. */
-:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th, .lk-col) > :first-child { margin-top: 0; }
+   add an extra top gap, and trailing lists (up to 4 levels deep) do not leave
+   dangling .lk-li margin. Stacked mobile columns keep headings spaced apart. */
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th, .lk-col:first-child) > :first-child { margin-top: 0; }
 :is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :last-child,
 :is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
 :is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
 :is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > .lk-fold:not([open]):last-child > summary {
   margin-bottom: 0;
 }
 
-/* Tables: fixed column widths, scroll sideways when wider than the page */
+/* Tables: fixed column widths, scroll sideways when wider than the page.
+   Alpha mask fades the overflowing edge regardless of surface color (page,
+   grey callout, or tinted callout) and vanishes once scrolled to the end. */
 .lk-table-box { position: relative; margin: 0 0 8px; }
-.lk-table-box::before, .lk-table-box::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 1;
-  width: 24px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .12s;
-}
-.lk-table-box::before { left: 0; background: linear-gradient(to right, var(--bg), transparent); }
-.lk-table-box::after { right: 0; background: linear-gradient(to left, var(--bg), transparent); }
-.lk-table-box.more-left::before, .lk-table-box.more-right::after { opacity: 1; }
 .lk-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
+.lk-table-box.more-right:not(.more-left) > .lk-table-wrap {
+  -webkit-mask-image: linear-gradient(to right, var(--fg) calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, var(--fg) calc(100% - 24px), transparent);
+}
+.lk-table-box.more-left:not(.more-right) > .lk-table-wrap {
+  -webkit-mask-image: linear-gradient(to right, transparent, var(--fg) 24px);
+  mask-image: linear-gradient(to right, transparent, var(--fg) 24px);
+}
+.lk-table-box.more-left.more-right > .lk-table-wrap {
+  -webkit-mask-image: linear-gradient(to right, transparent, var(--fg) 24px, var(--fg) calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, transparent, var(--fg) 24px, var(--fg) calc(100% - 24px), transparent);
+}
 .lk-table { border-collapse: collapse; table-layout: fixed; max-width: none; font-size: 14px; line-height: 23px; }
 .lk-table th, .lk-table td { padding: 8px; border: 1px solid var(--lark-line); vertical-align: top; text-align: left; font-weight: inherit; }
 .lk-table :is(th, .lk-th-row, .lk-th-col):not(.lk-tint) { background: var(--lark-bg-2); }
@@ -219,6 +222,9 @@
 /* Columns */
 .lk-grid-cols { display: flex; gap: 16px; margin: 0 0 8px; }
 .lk-col { min-width: 0; }
+@container (min-width: 520.01px) {
+  .lk-col > :first-child { margin-top: 0; }
+}
 @container (max-width: 520px) {
   .lk-grid-cols { display: block; }
 }

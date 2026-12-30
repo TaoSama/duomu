@@ -10,10 +10,13 @@ const require = createRequire(import.meta.url);
 
 function loadCore() {
   // Loaded in the test realm so strict deep-equal sees identical prototypes.
+  const mdPath = path.join(web, "markdown.js");
   const corePath = path.join(web, "app-lark-artifact-core.js");
   const storePath = path.join(web, "app-lark-artifact-store.js");
+  delete require.cache[require.resolve(mdPath)];
   delete require.cache[require.resolve(corePath)];
   delete require.cache[require.resolve(storePath)];
+  require(mdPath);
   const core = require(corePath);
   require(storePath); // attaches createStore to the same core namespace
   for (const name of ["app-lark-artifact-doc.js", "app-lark-artifact-sheet.js", "app-lark-artifact-lookup.js"]) {
@@ -561,7 +564,7 @@ test("doc XML renders Feishu blocks: tables, mentions, cards, todos, code, callo
   assert.doesNotMatch(html, /文档标题/, "the title renders once, in the header");
   assert.equal(C.docTitle(xml), "文档标题");
   assert.match(html, /<table class="lk-table" style="width:350px"><colgroup><col style="width:170px">/);
-  assert.match(html, /<td rowspan="2" style="vertical-align:top"><p>一期<\/p><\/td>/);
+  assert.match(html, /<td rowspan="2" data-lk-col0="1" style="vertical-align:top"><p>一期<\/p><\/td>/);
   assert.match(html, /<th class="lk-tint" style="--lk-bg:rgba\(245,246,247,0.9\)">/);
   assert.match(html, /class="lk-chat"[^>]*data-lk-block="c1"[\s\S]*项目群[\s\S]*openChatId=oc_abc/);
   assert.match(html, /class="lk-mention"[^>]*>.*成员甲<\/span>/);
@@ -706,20 +709,22 @@ test("auto-numbered headings preserve seq-marker in both body and outline", () =
   ]);
 });
 
-test("plain-text http(s) URLs become clickable links while skipping existing links, code blocks, and non-http schemes", () => {
+test("plain-text http(s) URLs reuse markdown.js rules: stop before Chinese text, ellipses, dashes, and skip links/code", () => {
   const xml = '<p id="p1">设计稿：https://example.com/design/abc?node=1&amp;t=2，参考 (https://example.com/wiki/Foo_(bar))。</p>' +
+    '<p id="p1b">访问https://a.com即可，见https://b.com/p……以及https://c.com/q——结束</p>' +
     '<p id="p2">忽略 ftp://example.com/a、javascript:alert(1) 和 www.example.com。</p>' +
     '<p id="p3">已有链接：<a href="https://example.com/keep">https://example.com/keep</a> 与 <a href="https://example.com/c"><code>https://example.com/c</code></a></p>' +
     '<pre id="c1" lang="json"><code>{"url": "https://example.com/in-code"}</code></pre>';
   const html = C.xmlToSafeHTML(xml, { icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1" });
   assert.match(html, /设计稿：<a href="https:\/\/example\.com\/design\/abc\?node=1&amp;t=2" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/design\/abc\?node=1&amp;t=2<\/a>，参考 \(<a href="https:\/\/example\.com\/wiki\/Foo_\(bar\)" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/wiki\/Foo_\(bar\)<\/a>\)。/);
+  assert.match(html, /访问<a href="https:\/\/a\.com\/" target="_blank" rel="noopener noreferrer">https:\/\/a\.com<\/a>即可，见<a href="https:\/\/b\.com\/p" target="_blank" rel="noopener noreferrer">https:\/\/b\.com\/p<\/a>……以及<a href="https:\/\/c\.com\/q" target="_blank" rel="noopener noreferrer">https:\/\/c\.com\/q<\/a>——结束/);
   assert.doesNotMatch(html, /href="ftp:|href="javascript:|href="http:\/\/www\.example\.com/);
   assert.match(html, /<a href="https:\/\/example\.com\/keep" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/keep<\/a>/);
   assert.match(html, /<a href="https:\/\/example\.com\/c" target="_blank" rel="noopener noreferrer"><code>https:\/\/example\.com\/c<\/code><\/a>/);
   assert.doesNotMatch(html, /lk-code-line[^>]*>[\s\S]*?<a /);
 });
 
-test("table header_column marks only true column-0 cells even with rowspan", () => {
+test("table header_column marks only true column-0 cells even with rowspan and emits async lookup hooks", () => {
   const xml = '<table id="tbl1"><colgroup><col width="120"/><col width="240"/></colgroup><tbody>' +
     '<tr><td rowspan="2"><p>PRD</p></td><td><p>第一行</p></td></tr>' +
     '<tr><td><p>第二行</p></td></tr>' +
@@ -729,22 +734,25 @@ test("table header_column marks only true column-0 cells even with rowspan", () 
     icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1",
     tableMeta: { tbl1: { header_column: true } },
   });
-  assert.match(html, /<td rowspan="2" class="lk-th-col"><p>PRD<\/p><\/td><td><p>第一行<\/p><\/td>/);
+  assert.match(html, /<td rowspan="2" data-lk-row0="1" data-lk-col0="1" class="lk-th-col"><p>PRD<\/p><\/td><td data-lk-row0="1"><p>第一行<\/p><\/td>/);
   assert.match(html, /<tr><td><p>第二行<\/p><\/td><\/tr>/);
-  assert.match(html, /<td class="lk-tint lk-th-col" style="--lk-bg:rgb\(255,245,157\)"><p>备注<\/p><\/td>/);
-  assert.match(html, /<div class="lk-table-box" data-lk-block="tbl1"><div class="lk-table-wrap"><table class="lk-table"/);
+  assert.match(html, /<td data-lk-col0="1" class="lk-tint lk-th-col" style="--lk-bg:rgb\(255,245,157\)"><p>备注<\/p><\/td>/);
+  assert.match(html, /<div class="lk-table-box" data-lk-block="tbl1" data-lk-table="tbl1"><div class="lk-table-wrap"><table class="lk-table"/);
 });
 
-test("neutral gray text and callout map to semantic classes while h7-h9 keep headings and outline", () => {
+test("neutral gray text and callout map to semantic classes while authored fg/bg combos stay intact", () => {
   const xml = '<callout id="co1" background-color="rgb(245,246,247)" border-color="rgb(239,240,241)" emoji="📋">' +
     '<h5 id="h5"><span text-color="rgb(143,149,158)">灰字标题</span></h5>' +
-    '<p><span text-color="rgb(216,57,49)">红字</span></p></callout>' +
+    '<p><span text-color="rgb(216,57,49)">红字</span><span text-color="rgb(31,35,41)" background-color="rgb(255,245,157)">黄底黑字</span>' +
+    '<span text-color="rgb(143,149,158)" background-color="rgb(255,245,157)">黄底灰字</span></p></callout>' +
     '<callout id="co2" background-color="rgb(240,244,255)" border-color="rgb(186,206,253)" emoji="💡"><p>蓝框</p></callout>' +
     '<h7 id="h7" seq="auto" seq-marker="1.1.1.">七级标题</h7><h9 id="h9">九级标题</h9>';
   const html = C.xmlToSafeHTML(xml, { icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1" });
   assert.match(html, /<div class="lk-callout" data-lk-block="co1">/);
   assert.match(html, /<span class="lk-ink-muted">灰字标题<\/span>/);
   assert.match(html, /<span class="lk-ink" style="--lk-fg:rgb\(216,57,49\)">红字<\/span>/);
+  assert.match(html, /<span class="lk-ink lk-tint" style="--lk-fg:rgb\(31,35,41\);--lk-bg:rgb\(255,245,157\)">黄底黑字<\/span>/);
+  assert.match(html, /<span class="lk-ink lk-tint" style="--lk-fg:rgb\(143,149,158\);--lk-bg:rgb\(255,245,157\)">黄底灰字<\/span>/);
   assert.match(html, /<div class="lk-callout" data-lk-block="co2" style="--lk-bg:rgb\(240,244,255\);--lk-line:rgb\(186,206,253\)">/);
   assert.match(html, /<div class="lk-h lk-h7" role="heading" aria-level="7" data-lk-block="h7"><span class="lk-h-seq">1\.1\.1\.<\/span> 七级标题<\/div>/);
   assert.match(html, /<div class="lk-h lk-h9" role="heading" aria-level="9" data-lk-block="h9">九级标题<\/div>/);

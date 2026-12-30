@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -406,61 +405,30 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		remaining -= len(resource.Data)
 	}
 	s.larkMedia.grantFor(larkReaderPrincipal(ctx), payload.Document.Content)
-	s.larkMedia.grantKeys("doc:" + token)
-	result.TableMeta = s.readLarkTableMeta(ctx, token, payload.Document.Content)
+	s.larkMedia.grantKeys(larkDocumentLookupKeys(token, payload.Document.Content)...)
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
 }
 
-// readLarkTableMeta best-effort inspects Docx table block properties so tables
-// with header_column=true (or header_row=true without <thead>) preserve their
-// grey header cell fill. Any failure or older node silently degrades.
-func (s *Server) readLarkTableMeta(ctx context.Context, docToken, content string) map[string]larkTableMeta {
-	matches := larkXMLTableIDRe.FindAllStringSubmatch(content, -1)
-	if len(matches) == 0 || !larkObjectToken.MatchString(docToken) {
-		return nil
+func larkDocumentLookupKeys(docToken, content string) []string {
+	keys := []string{"doc:" + docToken}
+	if !larkObjectToken.MatchString(docToken) {
+		return keys
 	}
-	var ids []string
 	seen := map[string]bool{}
-	for _, m := range matches {
+	count := 0
+	for _, m := range larkXMLTableIDRe.FindAllStringSubmatch(content, -1) {
 		id := m[1]
-		if !seen[id] && len(ids) < maxLarkTableMetaReads {
-			seen[id] = true
-			ids = append(ids, id)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		keys = append(keys, "table:"+docToken+":"+id)
+		count++
+		if count >= maxLarkTableMetaReads {
+			break
 		}
 	}
-	subCtx, cancel := context.WithTimeout(ctx, larkTableMetaTimeout)
-	defer cancel()
-	var mu sync.Mutex
-	var out map[string]larkTableMeta
-	larkEach(ids, func(tableID string) {
-		path := fmt.Sprintf("/open-apis/docx/v1/documents/%s/blocks/%s", docToken, tableID)
-		data, err := s.larkLookupRead(subCtx, "api", "GET", path)
-		if err != nil {
-			return
-		}
-		var payload struct {
-			Block struct {
-				Table struct {
-					Property struct {
-						HeaderRow    bool `json:"header_row"`
-						HeaderColumn bool `json:"header_column"`
-					} `json:"property"`
-				} `json:"table"`
-			} `json:"block"`
-		}
-		if json.Unmarshal(data, &payload) != nil {
-			return
-		}
-		prop := payload.Block.Table.Property
-		if !prop.HeaderRow && !prop.HeaderColumn {
-			return
-		}
-		mu.Lock()
-		ensureMap(&out)
-		out[tableID] = larkTableMeta{HeaderRow: prop.HeaderRow, HeaderColumn: prop.HeaderColumn}
-		mu.Unlock()
-	})
-	return out
+	return keys
 }
 
 type larkWorkbookSheet struct {
