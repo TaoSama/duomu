@@ -40,6 +40,9 @@ func TestWorkbenchFeedCard(t *testing.T) {
 		{"table counted", emptyFeedFixture + "| 第一条 | 2026-11-01 |", false, wbCardReady, "记录=1"},
 		{"named figures", `{"metrics":[{"label":"Requests","value":1204},{"label":"Cost","value":3.5,"unit":"USD"},{"label":"Bad","value":null}]}`, true, wbCardReady, "Requests=1204|Cost=3.5 USD"},
 		{"a day still to come", `{"metrics":[{"label":"Power","value":null,"unit":"kWh","date":"2026-12-29"},{"label":"Power","value":0,"unit":"kWh","date":"2026-12-28"}]}`, true, wbCardReady, "Power=|Power=0 kWh"},
+		{"no value beside a unit", `{"metrics":[{"label":"Power","value":"unavailable","unit":"kWh","date":"2026-12-29"},{"label":"Now","value":"unavailable","unit":"W"},{"label":"T","value":21,"unit":"°C"}]}`, true, wbCardReady, "Power=|T=21 °C"},
+		{"huge and tiny", `{"metrics":[{"label":"Huge","value":1e26,"unit":"B"},{"label":"Tiny","value":0.001,"unit":"kWh"},{"label":"Long","value":"3.14159265358979323846264 rad"}]}`, true, wbCardReady, "Huge=1e+26 B|Tiny=0.001 kWh|Long=3.14159 rad"},
+		{"words are not kept", `{"metrics":[{"label":"Home","value":"12 Example Street, Springfield"},{"label":"Door","value":"open"},{"label":"T","value":21}]}`, true, wbCardReady, "T=21"},
 		{"records", `{"records":[],"total":9}`, true, wbCardReady, "记录=9"},
 		{"malformed", `{"records":`, true, wbCardFailed, ""},
 	} {
@@ -70,8 +73,8 @@ func TestWorkbenchViewCard(t *testing.T) {
 		t.Fatalf("source time %v", full.Metrics[0].At)
 	}
 	lights := wbViewCard(view("", extproto.WorkbenchRow{Kind: "text", Label: "台灯", Value: "开启"}, extproto.WorkbenchRow{Kind: "text", Label: "场景"}, row("温度", "暂无数据")))
-	if got := cardFigures(lights); got != "台灯=开启" {
-		t.Fatalf("text rows gave %s", got)
+	if got := cardFigures(lights); lights.State != wbCardReady || got != "" {
+		t.Fatalf("the card kept words: %s %q", lights.State, got)
 	}
 	day := func(value, detail string) extproto.WorkbenchRow {
 		return extproto.WorkbenchRow{Kind: "metric", Label: "用电", Value: value, Detail: detail}
@@ -130,6 +133,23 @@ func TestWorkbenchCardTrend(t *testing.T) {
 	}
 }
 
+// runFakeView has manifest's extension running, with render as its answer.
+func runFakeView(t *testing.T, host *extHost, manifest *ExtManifest, render func() (any, error)) {
+	t.Helper()
+	client, program := net.Pipe()
+	peer := extproto.NewPeer(client, client, "h", nil, nil)
+	fixture := extproto.NewPeer(program, program, "p", func(context.Context, string, json.RawMessage) (any, error) { return render() }, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); client.Close(); program.Close() })
+	go fixture.Serve(ctx)
+	go peer.Serve(ctx)
+	host.mu.Lock()
+	host.cat[manifest.ID], host.sets[manifest.ID] = manifest, ExtSetting{ID: manifest.ID, Enabled: true}
+	host.runs[manifest.ID] = &extRun{man: manifest, peer: peer, proc: extProcState{State: extRunning}}
+	host.mu.Unlock()
+	t.Cleanup(func() { host.mu.Lock(); delete(host.runs, manifest.ID); host.mu.Unlock() })
+}
+
 func TestWorkbenchCards(t *testing.T) {
 	sp, host, dir := newExtTestHub(t)
 	turnOnWorkbench(t, host)
@@ -173,20 +193,9 @@ func TestWorkbenchCards(t *testing.T) {
 	manifest := fakeManifest("sensors", "actions")
 	manifest.Name = "Sensors"
 	manifest.Contributes.Workbench = []json.RawMessage{json.RawMessage(`{"id":"overview","title":"Sensors","capabilities":["render","read"],"sensitive":true}`)}
-	client, program := net.Pipe()
-	peer := extproto.NewPeer(client, client, "h", nil, nil)
-	fixture := extproto.NewPeer(program, program, "p", func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+	runFakeView(t, host, manifest, func() (any, error) {
 		return extproto.WorkbenchView{Version: 1, Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "温度", Value: "22 °C"}}}}}, nil
-	}, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); client.Close(); program.Close() })
-	go fixture.Serve(ctx)
-	go peer.Serve(ctx)
-	host.mu.Lock()
-	host.cat[manifest.ID], host.sets[manifest.ID] = manifest, ExtSetting{ID: manifest.ID, Enabled: true}
-	host.runs[manifest.ID] = &extRun{man: manifest, peer: peer, proc: extProcState{State: extRunning}}
-	host.mu.Unlock()
-	t.Cleanup(func() { host.mu.Lock(); delete(host.runs, manifest.ID); host.mu.Unlock() })
+	})
 
 	viewKey := manifest.ID + ":overview"
 	view := WBModule{ID: wbExtensionID(viewKey), Group: "fav", Kind: wbKindExtension, Extension: viewKey, Share: wbShareRead}
@@ -263,7 +272,7 @@ func TestWorkbenchCards(t *testing.T) {
 	}
 
 	denied.Store(true)
-	ask("?refresh=1")
+	ask("?refresh=all")
 	got = until("signed out", func(r reply) bool { return r.Cards["trips"].State == wbCardSignIn })
 	if cardFigures(got.Cards["trips"]) != "Trips=3" || got.Cards[view.ID].State != wbCardReady {
 		t.Fatalf("a refused read lost figures: %+v", got)
@@ -289,9 +298,16 @@ func TestWorkbenchCards(t *testing.T) {
 		t.Fatalf("mode %v %v", fi.Mode(), err)
 	}
 	// A restart shows the last figures before anything is read.
-	again := newWorkbench(sp.db, dir, filepath.Join(dir, "router"))
+	restarted := t.TempDir() // its own copy: this hub still writes the first
+	again := newWorkbench(sp.db, restarted, filepath.Join(restarted, "router"))
+	if err := os.MkdirAll(filepath.Dir(again.cardsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(again.cardsPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	again.ext = host
-	cards, _ := again.cardViews(time.Now(), false)
+	cards, _ := again.cardViews(time.Now(), "")
 	if cardFigures(cards["trips"]) != "Trips=3" {
 		t.Fatalf("after a restart: %+v", cards["trips"])
 	}

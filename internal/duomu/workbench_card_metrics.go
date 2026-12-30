@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	wbNumberHead   = regexp.MustCompile(`^[-+]?\d[\d,]*(?:\.\d+)?`)
+	wbNumberHead   = regexp.MustCompile(`^[-+]?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?`)
 	wbTimestamp    = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
 	wbReadingDay   = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
 	wbCountDetail  = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
@@ -35,8 +35,9 @@ func wbUnit(value string) string {
 	return strings.TrimSpace(wbNumberHead.ReplaceAllString(value, ""))
 }
 
-// wbViewCard takes the figures of an extension's view: its metrics, then
-// the short values of its other rows while there is room.
+// wbViewCard takes the figures of an extension's view. Its words (the state
+// of a switch, a summary) stay on its own page: the card shows none of them,
+// so none are kept.
 func wbViewCard(view extproto.WorkbenchView) wbCard {
 	if wbViewDisconnected(view.Status) {
 		if strings.Contains(view.Status, "授权") {
@@ -44,38 +45,42 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 		}
 		return wbCard{State: wbCardFailed}
 	}
-	var metrics, others []wbCardMetric
+	card := wbCard{State: wbCardEmpty, Source: view.UpdatedAt}
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
+			card.State = wbCardReady
+			if row.Kind != "metric" {
+				continue
+			}
 			m := wbCardMetric{Label: clip(oneLine(row.Label), wbCardLabelMax), Value: oneLine(row.Value), Tone: row.Tone, Trend: row.Trend}
 			if day := wbReadingDay.FindStringSubmatch(row.Detail); day != nil {
 				m.Date = day[1]
 			}
-			if m.Date != "" && wbNoValue(m.Value) {
-				m.Value = "" // that day's figure is still to come: the card says so
-			} else if wbNoValue(m.Value) || len([]rune(m.Value)) > wbCardValueMax {
-				continue
-			}
-			if m.Label == "" {
-				continue
-			}
 			if at, err := time.Parse(time.RFC3339Nano, wbTimestamp.FindString(row.Detail)); err == nil {
 				m.At = at
 			}
-			if row.Kind == "metric" {
-				metrics = append(metrics, m)
-			} else {
-				others = append(others, m)
+			if m.settle() {
+				card.Metrics = append(card.Metrics, m)
 			}
 		}
 	}
-	metrics = wbPickMetrics(metrics)
-	metrics = append(metrics, others[:min(len(others), wbCardMetricMax-len(metrics))]...)
-	card := wbCard{State: wbCardReady, Note: wbHomeLine(view.Summary), Metrics: metrics}
-	if len(metrics) == 0 && card.Note == "" {
-		card.State = wbCardEmpty
-	}
+	card.Metrics = wbPickMetrics(card.Metrics)
 	return card
+}
+
+// settle reports whether m belongs on a card: a number, or a day whose
+// number is still to come, which it leaves without a value. A number too long
+// for a card is rounded.
+func (m *wbCardMetric) settle() bool {
+	if m.Date != "" && wbNoValue(m.Value) {
+		m.Value = ""
+		return m.Label != ""
+	}
+	v, number := wbNumber(m.Value)
+	if number && len([]rune(m.Value)) > wbCardValueMax {
+		m.Value = strings.TrimSpace(strconv.FormatFloat(v, 'g', 6, 64) + " " + wbUnit(m.Value))
+	}
+	return m.Label != "" && number && len([]rune(m.Value)) <= wbCardValueMax
 }
 
 // wbPickMetrics chooses what fits on a card, in the source's order: one
@@ -130,7 +135,7 @@ func wbFeedCard(body []byte, isJSON bool) wbCard {
 	if len(metrics) == 0 && summary.counted {
 		metrics = []wbCardMetric{{Key: "records", Label: "记录", Value: strconv.FormatUint(summary.total, 10)}}
 	}
-	card := wbCard{State: wbCardReady, Note: summary.label, Metrics: wbPickMetrics(metrics)}
+	card := wbCard{State: wbCardReady, Metrics: wbPickMetrics(metrics)}
 	for i := range card.Metrics {
 		card.Metrics[i].At = summary.latest
 	}
@@ -151,14 +156,8 @@ func wbJSONMetrics(root any) []wbCardMetric {
 		if n, ok := fields["value"].(float64); ok {
 			m.Value = strconv.FormatFloat(n, 'f', -1, 64)
 		}
-		if m.Label == "" || wbNoValue(m.Value) && text("date") == "" {
-			continue
-		}
-		if unit := text("unit"); unit != "" && m.Value != "" {
+		if unit := text("unit"); unit != "" && !wbNoValue(m.Value) {
 			m.Value += " " + unit
-		}
-		if len([]rune(m.Value)) > wbCardValueMax {
-			continue
 		}
 		switch tone := text("tone"); tone {
 		case "ok", "warn", "bad":
@@ -169,6 +168,9 @@ func wbJSONMetrics(root any) []wbCardMetric {
 		}
 		if day, err := time.Parse(time.DateOnly, text("date")); err == nil {
 			m.Date = day.Format(time.DateOnly)
+		}
+		if !m.settle() {
+			continue
 		}
 		points, _ := fields["trend"].([]any)
 		for _, p := range points[max(0, len(points)-extproto.WorkbenchMaxTrend):] {

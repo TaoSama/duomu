@@ -2,13 +2,17 @@ package duomu
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,6 +31,7 @@ const (
 	wbCardEveryView = time.Minute
 	wbCardEveryFeed = 10 * time.Minute
 	wbCardRetry     = time.Minute
+	wbCardAll       = "all" // refresh every card
 
 	// Trends the source does not give are drawn from what the hub has read.
 	wbCardSampleEvery = 30 * time.Minute
@@ -58,9 +63,9 @@ type wbCardMetric struct {
 
 type wbCard struct {
 	State   string         `json:"state"`
-	Note    string         `json:"note,omitempty"`
 	Metrics []wbCardMetric `json:"metrics,omitempty"`
-	At      time.Time      `json:"at,omitzero"` // when Metrics were read
+	At      time.Time      `json:"at,omitzero"`        // when Metrics were read
+	Source  time.Time      `json:"source_at,omitzero"` // when the source says it last changed as a whole
 }
 
 type wbCardSample struct {
@@ -97,8 +102,8 @@ func (s wbCardSource) String() string {
 	switch {
 	case s.view != "":
 		return "view " + s.view
-	case s.feed != "":
-		return "feed " + s.feed
+	case s.feed != "": // stored with the card: an address can hold a key
+		return fmt.Sprintf("feed %x", sha256.Sum256([]byte(s.feed)))
 	}
 	return ""
 }
@@ -112,30 +117,53 @@ func (s wbCardSource) every() time.Duration {
 
 func (wb *workbench) cardsPath() string { return filepath.Join(wb.dir, "cards.json") }
 
-func (wb *workbench) cardSources(modules []WBModule) map[string]wbCardSource {
-	var views []wbExtensionView
-	if wb.ext != nil {
-		views = wb.ext.wbAvailable()
-	}
-	webViews, _ := wbWebViews(views, modules)
-	out := map[string]wbCardSource{}
+// cardSources returns where each module's figures come from. A web page and
+// the extension view confirmed to be of the same site share one read: shared
+// is page ID → extension module ID.
+func (wb *workbench) cardSources(modules []WBModule) (sources map[string]wbCardSource, shared map[string]string) {
+	sources, shared = map[string]wbCardSource{}, wb.companionPages(modules)
 	for _, m := range modules {
 		switch {
 		case m.Kind == wbKindExtension:
-			out[m.ID] = wbCardSource{view: m.Extension}
-		case m.Kind == wbKindWeb && webViews[m.ID] != "":
-			out[m.ID] = wbCardSource{view: webViews[m.ID]}
-		case m.Kind == wbKindWeb && m.Feed != "":
-			out[m.ID] = wbCardSource{feed: m.Feed}
-		case m.Kind == wbKindWeb:
-			out[m.ID] = wbCardSource{}
+			sources[m.ID] = wbCardSource{view: m.Extension}
+		case m.Kind != wbKindWeb:
+		case m.Feed != "": // its own address goes first
+			sources[m.ID] = wbCardSource{feed: m.Feed}
+			delete(shared, m.ID)
+		case shared[m.ID] == "":
+			sources[m.ID] = wbCardSource{}
+		}
+	}
+	return sources, shared
+}
+
+// companionPages asks setWBHomeAssistantWeb, as the layout does: a name alone
+// does not make two modules one site.
+func (wb *workbench) companionPages(modules []WBModule) map[string]string {
+	out := map[string]string{}
+	if wb.ext == nil {
+		return out
+	}
+	views := make([]wbModuleView, len(modules))
+	for i, m := range modules {
+		views[i].WBModule = m
+		if m.Kind == wbKindExtension {
+			target := wb.ext.wbTarget(m.Extension)
+			views[i].ExtView = &target.wbExtensionView
+		}
+	}
+	setWBHomeAssistantWeb(views, wb.ext.setting(wbHomeAssistantExtension).Config["base_url"])
+	for _, v := range views {
+		if v.OpenWebID != "" {
+			out[v.OpenWebID] = v.ID
 		}
 	}
 	return out
 }
 
-// syncCardsLocked matches the entries to the modules' sources.
-func (wb *workbench) syncCardsLocked(sources map[string]wbCardSource) (dropped bool) {
+// syncCardsLocked matches the entries to the modules' sources. changed: the
+// file holds something it no longer should.
+func (wb *workbench) syncCardsLocked(sources map[string]wbCardSource) (changed bool) {
 	c := &wb.cards
 	if !c.loaded {
 		c.loaded = true
@@ -149,11 +177,17 @@ func (wb *workbench) syncCardsLocked(sources map[string]wbCardSource) (dropped b
 			log.Printf("workbench: cards: %v", err) // a cache: read again below
 			c.entries = map[string]*wbCardEntry{}
 		}
+		changed = err == nil // write it again as it is read here: an older one can hold more
+		for _, e := range c.entries {
+			if e != nil {
+				e.settle()
+			}
+		}
 	}
 	for id, e := range c.entries {
 		if s, ok := sources[id]; e == nil || !ok || s.String() == "" || s.String() != e.Source {
 			delete(c.entries, id)
-			dropped = true
+			changed = true
 		}
 	}
 	for id, s := range sources {
@@ -161,17 +195,25 @@ func (wb *workbench) syncCardsLocked(sources map[string]wbCardSource) (dropped b
 			c.entries[id] = &wbCardEntry{Source: s.String(), Card: wbCard{State: wbCardLoading}}
 		}
 	}
-	return dropped
+	return changed
+}
+
+// settle leaves only what a card would take in today.
+func (e *wbCardEntry) settle() {
+	e.Card.Metrics = slices.DeleteFunc(e.Card.Metrics, func(m wbCardMetric) bool { return !m.settle() })
+	maps.DeleteFunc(e.Samples, func(label string, _ []wbCardSample) bool {
+		return !slices.ContainsFunc(e.Card.Metrics, func(m wbCardMetric) bool { return m.Label == label })
+	})
 }
 
 // pruneCards forgets the figures of modules that are gone or read from
 // elsewhere, on disk too.
 func (wb *workbench) pruneCards() error {
-	sources := wb.cardSources(wb.config().Modules)
+	sources, _ := wb.cardSources(wb.config().Modules)
 	wb.cards.mu.Lock()
-	dropped := wb.syncCardsLocked(sources)
+	changed := wb.syncCardsLocked(sources)
 	wb.cards.mu.Unlock()
-	if !dropped {
+	if !changed {
 		return nil
 	}
 	return wb.writeCards()
@@ -190,6 +232,12 @@ func (wb *workbench) writeCards() error {
 	return writePrivate(wb.cardsPath(), json.RawMessage(b))
 }
 
+func (wb *workbench) saveCards() {
+	if err := wb.writeCards(); err != nil {
+		log.Printf("workbench: cards: %v", err)
+	}
+}
+
 // staleCard: a new token is worth a read right away.
 func (wb *workbench) staleCard(id string) {
 	wb.cards.mu.Lock()
@@ -200,10 +248,14 @@ func (wb *workbench) staleCard(id string) {
 }
 
 // cardViews returns every module's last card, and starts reading the ones
-// that are due (all of them when force). reading lists those under way.
-func (wb *workbench) cardViews(now time.Time, force bool) (cards map[string]wbCard, reading []string) {
+// that are due, or that refresh names (a module, or wbCardAll). reading lists
+// those under way.
+func (wb *workbench) cardViews(now time.Time, refresh string) (cards map[string]wbCard, reading []string) {
 	modules := wb.config().Modules
-	sources := wb.cardSources(modules)
+	sources, shared := wb.cardSources(modules)
+	if view := shared[refresh]; view != "" {
+		refresh = view
+	}
 	cards, reading = map[string]wbCard{}, []string{}
 	type job struct {
 		m WBModule
@@ -212,7 +264,7 @@ func (wb *workbench) cardViews(now time.Time, force bool) (cards map[string]wbCa
 	}
 	var jobs []job
 	wb.cards.mu.Lock()
-	wb.syncCardsLocked(sources)
+	changed := wb.syncCardsLocked(sources)
 	for _, m := range modules {
 		s, ok := sources[m.ID]
 		if !ok {
@@ -227,7 +279,7 @@ func (wb *workbench) cardViews(now time.Time, force bool) (cards map[string]wbCa
 		if e.Card.State != wbCardReady && e.Card.State != wbCardEmpty {
 			wait = min(wait, wbCardRetry)
 		}
-		if !e.reading && (force || now.Sub(e.tried) >= wait) {
+		if !e.reading && (refresh == wbCardAll || refresh == m.ID || now.Sub(e.tried) >= wait) {
 			e.reading, e.tried = true, now
 			jobs = append(jobs, job{m, s, e})
 		}
@@ -236,11 +288,23 @@ func (wb *workbench) cardViews(now time.Time, force bool) (cards map[string]wbCa
 		}
 		cards[m.ID] = e.view(now)
 	}
+	for page, view := range shared {
+		cards[page] = cards[view]
+		if slices.Contains(reading, view) {
+			reading = append(reading, page)
+		}
+	}
 	wb.cards.mu.Unlock()
-	if len(jobs) == 0 {
+	if len(jobs) == 0 && !changed {
 		return cards, reading
 	}
 	go func() {
+		if changed { // before the sources, which can take a while
+			wb.saveCards()
+		}
+		if len(jobs) == 0 {
+			return
+		}
 		var wg sync.WaitGroup
 		for _, j := range jobs {
 			wg.Go(func() {
@@ -255,9 +319,7 @@ func (wb *workbench) cardViews(now time.Time, force bool) (cards map[string]wbCa
 			})
 		}
 		wg.Wait()
-		if err := wb.writeCards(); err != nil {
-			log.Printf("workbench: cards: %v", err)
-		}
+		wb.saveCards()
 	}()
 	return cards, reading
 }
@@ -339,30 +401,40 @@ func (wb *workbench) readCard(ctx context.Context, m WBModule, s wbCardSource) w
 	return wbFeedCard(body, isJSON)
 }
 
+// wbCallErrorKind leaves out the extension's own words, which can quote an
+// address or what it read.
+func wbCallErrorKind(err error) string {
+	var answer *extproto.Error
+	if errors.As(err, &answer) && answer.Code != "" {
+		return answer.Code
+	}
+	return "error"
+}
+
 func wbReadViewCard(ctx context.Context, t wbExtensionTarget) wbCard {
 	if t.State != "ready" || !t.supports(wbCapRender) {
 		return wbCard{State: t.State}
 	}
 	var view extproto.WorkbenchView
 	if err := t.call(ctx, extproto.MWorkbenchRender, t.request(), &view, extproto.WorkbenchMaxView); err != nil {
-		log.Printf("workbench: card %s: %v", t.Key, err)
+		log.Printf("workbench: card %s: no view (%s)", t.Key, wbCallErrorKind(err))
 		return wbCard{State: wbCardFailed}
 	}
 	if view.Version != extproto.WorkbenchVersion {
 		return wbCard{State: "incompatible"}
 	}
 	if err := validateWBView(&view, false); err != nil {
-		log.Printf("workbench: card %s: %v", t.Key, err)
+		log.Printf("workbench: card %s: invalid view", t.Key)
 		return wbCard{State: wbCardFailed}
 	}
 	return wbViewCard(view)
 }
 
 // wbCards answers the overview. It never waits for a source: the page asks
-// again while some are being read.
+// again while some are being read. ?refresh= names a module, or "all".
 func (s *Server) wbCards(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	cards, reading := s.sup.wb.cardViews(time.Now(), r.URL.Query().Get("refresh") == "1")
+	cards, reading := s.sup.wb.cardViews(time.Now(), r.URL.Query().Get("refresh"))
 	writeJSON(w, http.StatusOK, map[string]any{"cards": cards, "reading": reading})
 }
 
@@ -375,5 +447,5 @@ func (wb *workbench) sampleCards(now time.Time) {
 		return
 	}
 	wb.sampledAt = now
-	wb.cardViews(now, false)
+	wb.cardViews(now, "")
 }

@@ -32,7 +32,7 @@ type wbReadResult struct {
 // from and that it is data, and the body, together at most wbMaxRead.
 func (wb *workbench) read(ctx context.Context, m WBModule) (wbReadResult, error) {
 	if m.Feed == "" {
-		return wbReadResult{}, fmt.Errorf("「%s」没有给 Agent 的数据地址", m.Title)
+		return wbReadResult{}, fmt.Errorf("「%s」没有填数据地址", m.Title)
 	}
 	tok, err := wb.token(m)
 	if err != nil {
