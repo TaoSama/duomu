@@ -3,10 +3,13 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"log"
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -134,6 +137,45 @@ func (h *extHost) inboxListAppearance() inboxListAppearance {
 	return a
 }
 
+// lists reports whether the inbox has a row for c.
+func (a inboxListAppearance) lists(c InboxConv) bool {
+	return c.DocAlias == "" && (c.Doc == nil || (a.docConnected && a.docAccount == c.Doc.Account))
+}
+
+// inboxUnreadDigest names the set of chats an inbox badge counts: listed,
+// unread, neither muted nor hidden. Open pages refetch the list when it
+// changes, so further messages in an already unread or muted chat cost nothing.
+func (s *Server) inboxUnreadDigest() string {
+	if s.ext == nil {
+		return "0"
+	}
+	s.inboxDigestMu.Lock()
+	defer s.inboxDigestMu.Unlock()
+	now := time.Now()
+	if s.inboxDigestVal != "" && now.Sub(s.inboxDigestAt) < sharedSuperFrameTTL {
+		return s.inboxDigestVal
+	}
+	appearance := s.ext.inboxListAppearance()
+	var ids []string
+	st := s.ext.store
+	st.mu.Lock()
+	for id, c := range st.convs {
+		if c.Unread > 0 && !c.Muted && appearance.lists(*c) && !hiddenInInbox(*c, appearance.config[c.Ext].hides) {
+			ids = append(ids, id)
+		}
+	}
+	st.mu.Unlock()
+	slices.Sort(ids)
+	h := fnv.New64a()
+	for _, id := range ids {
+		_, _ = h.Write([]byte(id))
+		_, _ = h.Write([]byte{0})
+	}
+	s.inboxDigestAt = now
+	s.inboxDigestVal = fmt.Sprintf("%d:%016x", len(ids), h.Sum64())
+	return s.inboxDigestVal
+}
+
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	body, tag, err := s.inboxListBody(r.Context(), r.URL.Query().Get("ext"))
 	if err != nil {
@@ -199,7 +241,7 @@ func (s *Server) projectInboxList(ctx context.Context, ext string, appearance in
 	seen := map[string]bool{}
 	var open []string
 	for _, c := range convs {
-		if c.DocAlias != "" || (c.Doc != nil && (!appearance.docConnected || appearance.docAccount != c.Doc.Account)) {
+		if !appearance.lists(c) {
 			continue
 		}
 		v := s.convView(c)

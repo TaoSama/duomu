@@ -350,7 +350,7 @@ duomuApp.register(function* (shared) {
     autoStartedVersion[src] = Math.max(autoStartedVersion[src] || 0, reqVersion);
     if (src === "inbox" && inboxKnown.authVersion !== authVersion) inboxKnown = { authVersion };
     const request = src === "settings" ? (0, shared.readSuperSettings)()
-      : src === "inbox" ? (0, shared.api)(AUTO_PATH.inbox, { known: inboxKnown }) : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
+      : src === "inbox" ? (0, shared.api)(AUTO_PATH.inbox, { known: inboxKnown, signal: opts.signal }) : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const authChanged = () => authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
     const superseded = () => (autoVersion[src] || 0) !== reqVersion || autoInflight[src] !== p;
     const p = request.then((r) => {

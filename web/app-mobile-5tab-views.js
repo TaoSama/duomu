@@ -2,6 +2,8 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get inboxVersionChanged() { return inboxVersionChanged; },
+    get refreshInboxBadge() { return refreshInboxBadge; },
     get renderMoreView() { return renderMoreView; },
     get renderTodayFallback() { return renderTodayFallback; },
     get ensureMoreCounts() { return ensureMoreCounts; },
@@ -36,6 +38,37 @@ duomuApp.register(function* (shared) {
       <span class="mob-row-body"><span class="mob-row-title">${esc(title)}</span>${sub ? `<span class="mob-row-sub">${esc(sub)}</span>` : ""}</span>
       ${trail}${chev}
     </${tag}>`;
+  }
+
+  const INBOX_RETRY_MS = 5000, INBOX_TIMEOUT_MS = 15000;
+  let inboxVersion, inboxLoadedVersion, inboxLoading = false, inboxRetry = 0;
+
+  // The hub names a new version whenever the set of unread chats changes, and
+  // on every (re)connect; fetchAuto redraws the badge once the list is in.
+  function inboxVersionChanged(version) {
+    inboxVersion = `${authEpoch()}:${version}`;
+    void refreshInboxBadge();
+  }
+
+  async function refreshInboxBadge() {
+    if (inboxLoading || !shared.isMobile5Tab() || !shared.taskAuthenticated) return;
+    inboxLoading = true;
+    clearTimeout(inboxRetry);
+    try {
+      while (inboxLoadedVersion !== inboxVersion) {
+        const version = inboxVersion;
+        // A request already on its way may have been answered before the change;
+        // one sent down a dead connection would never be answered at all.
+        await shared.fetchAuto("inbox", { force: true, signal: AbortSignal.timeout(INBOX_TIMEOUT_MS) });
+        inboxLoadedVersion = version;
+      }
+    } catch (err) {
+      console.debug("Inbox badge:", err.message);
+      // A dropped stream refreshes it on reconnect.
+      if (!shared.sseTransportDown) inboxRetry = setTimeout(refreshInboxBadge, INBOX_RETRY_MS);
+    } finally {
+      inboxLoading = false;
+    }
   }
 
   function ensureMoreCounts({ retry = false } = {}) {
