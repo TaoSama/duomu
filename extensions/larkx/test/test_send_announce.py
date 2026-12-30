@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,6 +66,9 @@ class Host:
     def answer(self, frame, **body):
         os.write(self.to_ext, (json.dumps({"id": frame["id"], **body}) + "\n").encode())
 
+    def request(self, fid, method, **params):
+        os.write(self.to_ext, (json.dumps({"id": fid, "method": method, "params": params}) + "\n").encode())
+
     def wait_frames(self, n):
         with self.got:
             return self.got.wait_for(lambda: len(self.frames) >= n, 5)
@@ -82,7 +86,6 @@ class Host:
         for t in self.sends:
             t.join(5)
         self.ext.peer._pool.shutdown(True)
-        self.ext.peer._writer.shutdown(True)
         self.ext_wr.close()
         self.reader.join(5)
         self.ext_rd.close()
@@ -117,7 +120,7 @@ class SendAnnounce(unittest.TestCase):
         host.ext = ext
         host.serving = threading.Thread(target=ext.peer.serve, daemon=True)
         host.serving.start()
-        while not ext.peer._serving:
+        while not ext.peer.serving:
             time.sleep(0.001)
         return host, ext
 
@@ -147,14 +150,71 @@ class SendAnnounce(unittest.TestCase):
             self.assertEqual(out.get("result"), {"message_id": "900"}, out)
             self.assertLessEqual(out["took"], LIMIT)
         self.assertEqual(len(self.packets), 3)
-        # The host comes back: every line it reads is one whole frame.
-        host.read()
+        # The host comes back: every line it reads is one whole frame, and no
+        # notice is lost, so it can still tell each echo.
         ext.peer.notify("connector.changed", {"scope": "status"})
-        self.assertTrue(host.wait_frames(2))
+        host.read()
+        self.assertTrue(host.wait_frames(4))
         self.assertEqual([f.get("method") or f.get("event") for f in host.frames],
-                         ["channel.sending", "connector.changed"])
+                         ["channel.sending"] * 3 + ["connector.changed"])
+        self.assertEqual({f["params"]["ref"] for f in host.frames[:3]}, {"r0", "r1", "r2"})
         self.assertEqual(ext.send({"ref": "r0", "chat": CHAT, "text": long}), {"message_id": "900"})
         self.assertEqual(len(self.packets), 3)
+
+    def test_half_written_notice_blocks_neither_pings_nor_later_sends(self):
+        host, ext = self.start()
+        host.fill()
+        t, _ = self.send(host, "r0", "长" * 60000)
+        time.sleep(0.1)
+        host.request("$1", "ping")
+        for i in range(12):  # more than the pool has threads
+            host.request("s%d" % i, "channel.send", ref="s%d" % i, chat=CHAT, text="第 %d 条" % i)
+        deadline = time.monotonic() + 10
+        while len(self.packets) < 13 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.packets), 13)
+        host.read()
+        self.assertTrue(host.wait_frames(1 + 13 + 12))
+        answers = {f["id"]: f.get("result") for f in host.frames if "method" not in f}
+        self.assertEqual(answers.pop("$1"), {})
+        self.assertEqual(answers, {"s%d" % i: {"message_id": "900"} for i in range(12)})
+        t.join(5)
+
+    def test_closing_on_a_full_pipe_stops_and_reclaims_the_writer(self):
+        host, ext = self.start()
+        host.fill()
+        t, _ = self.send(host, "r0", "长" * 60000)
+        t.join(5)
+        began = time.monotonic()
+        host.hang_up()
+        host.serving.join(4)
+        self.assertFalse(host.serving.is_alive())
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertFalse(ext.peer._writer.is_alive())
+
+    def test_process_exits_when_stdin_closes_on_a_full_pipe(self):
+        main_py = Path(__file__).resolve().parents[1] / "pkg" / "adapter" / "main.py"
+        proc = subprocess.Popen([sys.executable, str(main_py)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+
+        def ask():
+            try:
+                for i in range(3000):  # the answers overflow the unread pipe
+                    proc.stdin.write(b'{"id":"q%d","method":"no.such"}\n' % i)
+                proc.stdin.flush()
+            except OSError:
+                pass
+
+        asking = threading.Thread(target=ask, daemon=True)
+        asking.start()
+        asking.join(5)
+        self.assertFalse(asking.is_alive())
+        time.sleep(0.5)
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=4), 0)  # the host kills after 5
 
     def test_restart_while_pipe_is_full_sends_the_ref_exactly_once(self):
         host, ext = self.start()

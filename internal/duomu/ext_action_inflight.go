@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +30,7 @@ type inFlightActionSend struct {
 	normTexts    []string
 	footer       string
 	startedAt    time.Time
+	markup       bool // a chat message whose rendered text is not known up front
 }
 
 func (f *inFlightActionSend) matchesNorm(normText string) bool {
@@ -40,6 +43,18 @@ func (f *inFlightActionSend) matchesNorm(normText string) bool {
 		}
 	}
 	return false
+}
+
+// larkMarkupRE matches what larkx may render differently from the source text:
+// emphasis, code, links, emoji, mentions, quotes, headings and list bullets.
+var larkMarkupRE = regexp.MustCompile("(?m)[*_`~\\[\\]<>#]|^\\s*[-+]")
+
+// mayEcho reports whether a self-sent message could be this send's echo. A chat
+// message with markup reads back differently, so until the connector says how it
+// renders, any message there could be it: the notice may come late or not at
+// all, and then only the receipt's ID can tell.
+func (f *inFlightActionSend) mayEcho(normText string) bool {
+	return f.matchesNorm(normText) || (f.markup && f.renderedText == "")
 }
 
 // isSelfActionEchoCandidate reports whether an incoming message was sent by the
@@ -60,6 +75,10 @@ func quoteFooterLines(footer string) string {
 		quoted = append(quoted, "> "+line)
 	}
 	return strings.Join(quoted, "\n")
+}
+
+func bodyWithoutFooter(text, footer string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), strings.TrimSpace(footer)))
 }
 
 func actionImageCount(action string, args map[string]any) int {
@@ -115,11 +134,8 @@ func actionEchoNormTexts(action string, args map[string]any, footer string) []st
 		out = append(out, n)
 	}
 	if action != "reply_doc_comment" {
-		body := strings.TrimSpace(actionString(args, "text"))
 		f := strings.TrimSpace(footer)
-		if f != "" && strings.HasSuffix(body, f) {
-			body = strings.TrimSpace(strings.TrimSuffix(body, f))
-		}
+		body := bodyWithoutFooter(actionString(args, "text"), f)
 		var parts []string
 		if body != "" {
 			parts = append(parts, body)
@@ -157,10 +173,7 @@ func outboxMatchesNorm(o *OutboxItem, norm string) bool {
 	if f == "" {
 		return false
 	}
-	body := strings.TrimSpace(o.Text)
-	if strings.HasSuffix(body, f) {
-		body = strings.TrimSpace(strings.TrimSuffix(body, f))
-	}
+	body := bodyWithoutFooter(o.Text, f)
 	qFooter := quoteFooterLines(f)
 	rendered := qFooter
 	plain := f
@@ -190,9 +203,12 @@ type heldActionEcho struct {
 	msgID    string
 	normText string
 	in       incomingMsg
+	edit     *incomingMsg // the latest edit made while it was held
 	docHold  *persistedDocEchoHold
 	heldAt   time.Time
 	timer    *time.Timer
+	seq      uint64 // arrival order
+	settled  bool   // its receipt or its deadline came
 }
 
 type persistedActionEchoHold struct {
@@ -202,6 +218,7 @@ type persistedActionEchoHold struct {
 	MsgID     string                `json:"msg_id"`
 	NormText  string                `json:"norm_text"`
 	In        incomingMsg           `json:"in"`
+	Edit      *incomingMsg          `json:"edit,omitempty"`
 	RawImages []extproto.Blob       `json:"raw_images,omitempty"`
 	RawFiles  []extproto.Blob       `json:"raw_files,omitempty"`
 	DocHold   *persistedDocEchoHold `json:"doc_hold,omitempty"`
@@ -389,6 +406,7 @@ func (h *extHost) beginActionSend(ext, action, ref string, args map[string]any, 
 		normTexts: normTexts,
 		footer:    strings.TrimSpace(footer),
 		startedAt: now,
+		markup:    comment == "" && larkMarkupRE.MatchString(fullText),
 	}
 	h.actionEchoMu.Lock()
 	if h.inFlightActions == nil {
@@ -417,18 +435,87 @@ func (h *extHost) recordActionSendingRendered(ext, ref, chatID, renderedText str
 	chatID = strings.TrimSpace(chatID)
 	conv := convID(ext, chatID)
 	h.actionEchoMu.Lock()
-	defer h.actionEchoMu.Unlock()
 	entry := h.inFlightActions[ref]
-	if entry == nil {
-		return
-	}
-	if chatID != "" && entry.conv != conv {
+	if entry == nil || (chatID != "" && entry.conv != conv) {
+		h.actionEchoMu.Unlock()
 		return
 	}
 	entry.renderedText = renderedText
 	if !entry.matchesNorm(norm) {
 		entry.normTexts = append(entry.normTexts, norm)
 	}
+	h.actionEchoMu.Unlock()
+	// Not on the connector's time: it submits only once this is answered.
+	go h.settleHeldEchoes(entry.conv, entry.comment, nil)
+}
+
+// settleHeldEchoes replays, in arrival order, the held messages of one target
+// that no in-flight send can account for any more, plus those a receipt
+// confirmed. One caller at a time replays a target; what arrives meanwhile is
+// held behind it (chatEchoBusyLocked) and picked up here.
+func (h *extHost) settleHeldEchoes(conv, comment string, confirmedIDs map[string]bool) {
+	target := conv + "\x00" + comment
+	h.actionEchoMu.Lock()
+	defer h.actionEchoMu.Unlock()
+	for _, held := range h.heldActionEchoes {
+		if held.conv == conv && held.comment == comment && confirmedIDs[held.msgID] {
+			held.settled = true
+		}
+	}
+	if h.replayingEchoes[target] {
+		return // that caller looks again before it leaves
+	}
+	if h.replayingEchoes == nil {
+		h.replayingEchoes = map[string]bool{}
+	}
+	h.replayingEchoes[target] = true
+	defer delete(h.replayingEchoes, target)
+	for {
+		held := h.nextSettledEchoLocked(conv, comment)
+		if held == nil {
+			return
+		}
+		held.timer.Stop()
+		delete(h.heldActionEchoes, held.id)
+		h.actionEchoMu.Unlock()
+		if err := h.releaseHeldActionEcho(held); err == nil {
+			h.deleteActionEchoHoldDB(held.id)
+		}
+		h.actionEchoMu.Lock()
+	}
+}
+
+// nextSettledEchoLocked picks the message to replay next: a settled one (its
+// receipt or its deadline came) at once, any other only from the head, so a
+// chat's messages keep their order.
+func (h *extHost) nextSettledEchoLocked(conv, comment string) *heldActionEcho {
+	var queue []*heldActionEcho
+	for _, held := range h.heldActionEchoes {
+		if held.conv == conv && held.comment == comment {
+			queue = append(queue, held)
+		}
+	}
+	sort.Slice(queue, func(i, j int) bool { return queue[i].seq < queue[j].seq })
+	for i, held := range queue {
+		if held.settled || ((i == 0 || comment != "") && !h.hasInFlightActionLocked(conv, comment, held.normText)) {
+			return held
+		}
+	}
+	return nil
+}
+
+// chatEchoBusyLocked reports whether a self-sent chat message has to wait: a
+// send may account for it, or an earlier one of the same chat is still waiting.
+func (h *extHost) chatEchoBusyLocked(conv, normText string) bool {
+	if h.hasInFlightActionLocked(conv, "", normText) || h.replayingEchoes[conv+"\x00"] {
+		return true
+	}
+	for _, held := range h.heldActionEchoes {
+		if held.conv == conv && held.comment == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // finishActionSend records any confirmed receipt message/reply ID(s) into
@@ -440,12 +527,7 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 	}
 	// 1. Persist confirmed receipt ID(s) BEFORE releasing any held echoes
 	// so oursAt / docAIEcho sees the authoritative ID immediately.
-	renderedText := ""
-	if inFlight != nil {
-		h.actionEchoMu.Lock()
-		renderedText = inFlight.renderedText
-		h.actionEchoMu.Unlock()
-	}
+	renderedText := h.renderedTextOf(inFlight)
 	confirmedIDs := map[string]bool{}
 	if callErr == nil && ref != "" && h.store != nil {
 		now := time.Now()
@@ -547,49 +629,56 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 		}
 	}
 
+	// 2. Remove this in-flight send and replay the held echoes that settles.
+	h.endInFlightSend(inFlight, confirmedIDs)
+}
+
+func (h *extHost) endInFlightSend(inFlight *inFlightActionSend, confirmedIDs map[string]bool) {
 	if inFlight == nil {
 		return
 	}
-
-	// 2. Remove this in-flight send and decide which held echoes can settle now.
-	var toRelease []*heldActionEcho
 	h.actionEchoMu.Lock()
 	delete(h.inFlightActions, inFlight.ref)
-	for key, held := range h.heldActionEchoes {
-		if held.conv != inFlight.conv || held.comment != inFlight.comment || !inFlight.matchesNorm(held.normText) {
-			continue
-		}
-		if confirmedIDs[held.msgID] || !h.hasInFlightActionLocked(held.conv, held.comment, held.normText) {
-			if held.timer != nil {
-				held.timer.Stop()
-			}
-			delete(h.heldActionEchoes, key)
-			toRelease = append(toRelease, held)
-		}
-	}
 	h.actionEchoMu.Unlock()
+	h.settleHeldEchoes(inFlight.conv, inFlight.comment, confirmedIDs)
+}
 
-	// 3. Replay released holds and delete their SQLite rows only after replay succeeds.
-	for _, held := range toRelease {
-		if err := h.releaseHeldActionEcho(held); err == nil {
-			h.deleteActionEchoHoldDB(held.id)
+// beginOutboxSend is beginActionSend for a reply or draft leaving through the outbox.
+func (h *extHost) beginOutboxSend(ext string, send extproto.Send) *inFlightActionSend {
+	action, text := "send_message", send.Text
+	args := map[string]any{"chat": send.Chat}
+	if len(send.Images) > 0 {
+		action = "send_images"
+		paths := make([]string, len(send.Images))
+		for i, image := range send.Images {
+			paths[i] = image.Name
 		}
+		args["paths"] = paths
 	}
+	if send.Link != "" { // larkx puts it between the text and the footer
+		text = bodyWithoutFooter(text, send.Footer) + "\n\n" + send.Link
+	}
+	args["text"] = text
+	return h.beginActionSend(ext, action, send.Ref, args, send.Footer)
+}
+
+// renderedTextOf is what the connector announced for a send, if it has.
+func (h *extHost) renderedTextOf(inFlight *inFlightActionSend) string {
+	if inFlight == nil {
+		return ""
+	}
+	h.actionEchoMu.Lock()
+	defer h.actionEchoMu.Unlock()
+	return inFlight.renderedText
 }
 
 func (h *extHost) hasInFlightActionLocked(conv, comment, normText string) bool {
 	for _, f := range h.inFlightActions {
-		if f.conv == conv && f.comment == comment && f.matchesNorm(normText) {
+		if f.conv == conv && f.comment == comment && f.mayEcho(normText) {
 			return true
 		}
 	}
 	return false
-}
-
-func (h *extHost) hasInFlightAction(conv, comment, normText string) bool {
-	h.actionEchoMu.Lock()
-	defer h.actionEchoMu.Unlock()
-	return h.hasInFlightActionLocked(conv, comment, normText)
 }
 
 func (h *extHost) findInFlightDocConv(convs []string, comment, normText string) string {
@@ -635,11 +724,17 @@ func (h *extHost) hasOutboxDocReplyID(convs []string, comment, replyID string) b
 	return false
 }
 
-// holdActionEchoIfInFlight holds an incoming self-sent larkx message whose full
-// text verbatim-matches an active in-flight action send until the receipt's
+// holdActionEchoIfInFlight holds an incoming self-sent larkx message that an
+// in-flight action send could account for (see mayEcho) until the receipt's
 // message_id arrives, the hold timeout expires, or the process restarts.
 func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool, error) {
-	if h == nil || m == nil || m.ID != larkxID || !in.Live || !isSelfActionEchoCandidate(m.ID, in) || in.Updated || in.bypassActionEchoHold || in.ID == "" {
+	if h == nil || m == nil || m.ID != larkxID || in.bypassActionEchoHold || in.ID == "" {
+		return false, nil
+	}
+	if in.Updated {
+		return h.holdEditOfHeldEcho(m.ID, in)
+	}
+	if !in.Live || !isSelfActionEchoCandidate(m.ID, in) {
 		return false, nil
 	}
 	conv := convID(m.ID, in.Chat)
@@ -647,8 +742,11 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 	if normText == "" {
 		return false, nil
 	}
-	// Fast path: no matching in-flight action send.
-	if !h.hasInFlightAction(conv, "", normText) {
+	// Fast path: nothing in flight this could echo, nothing held before it.
+	h.actionEchoMu.Lock()
+	busy := h.chatEchoBusyLocked(conv, normText)
+	h.actionEchoMu.Unlock()
+	if !busy {
 		return false, nil
 	}
 	// If the receipt already landed in ext_outbox, let oursAt reconcile directly.
@@ -687,7 +785,7 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 
 	timeout := h.actionEchoHoldDuration()
 	h.actionEchoMu.Lock()
-	if !h.hasInFlightActionLocked(conv, "", normText) {
+	if !h.chatEchoBusyLocked(conv, normText) {
 		// In-flight send settled while we wrote to SQLite; remove hold and run now.
 		h.actionEchoMu.Unlock()
 		h.deleteActionEchoHoldDB(holdKey)
@@ -701,6 +799,8 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 		h.actionEchoMu.Unlock()
 		return true, nil
 	}
+	h.heldEchoSeq++
+	held.seq = h.heldEchoSeq
 	held.timer = time.AfterFunc(timeout, func() {
 		h.releaseHeldActionEchoByTimeout(holdKey)
 	})
@@ -786,6 +886,8 @@ func (h *extHost) holdDocEchoIfInFlight(c InboxConv, target *extproto.LarkDocTar
 		h.actionEchoMu.Unlock()
 		return true, nil
 	}
+	h.heldEchoSeq++
+	held.seq = h.heldEchoSeq
 	held.timer = time.AfterFunc(timeout, func() {
 		h.releaseHeldActionEchoByTimeout(holdKey)
 	})
@@ -801,12 +903,14 @@ func (h *extHost) releaseHeldActionEchoByTimeout(holdKey string) {
 		h.actionEchoMu.Unlock()
 		return
 	}
-	delete(h.heldActionEchoes, holdKey)
-	h.actionEchoMu.Unlock()
-
-	if err := h.releaseHeldActionEcho(held); err == nil {
-		h.deleteActionEchoHoldDB(holdKey)
+	// Timers a moment apart may fire out of order; whatever came before is due too.
+	for _, other := range h.heldActionEchoes {
+		if other.conv == held.conv && other.comment == held.comment && other.seq <= held.seq {
+			other.settled = true
+		}
 	}
+	h.actionEchoMu.Unlock()
+	h.settleHeldEchoes(held.conv, held.comment, nil)
 }
 
 func (h *extHost) releaseHeldActionEcho(held *heldActionEcho) error {
@@ -826,7 +930,22 @@ func (h *extHost) releaseHeldActionEcho(held *heldActionEcho) error {
 		log.Printf("ext %s: release held action echo %s: %v", held.ext, held.id, err)
 		return err
 	}
+	if held.edit != nil {
+		return h.incoming(m, *held.edit)
+	}
 	return nil
+}
+
+// holdEditOfHeldEcho keeps an edit behind the held message it changes.
+func (h *extHost) holdEditOfHeldEcho(ext string, in incomingMsg) (bool, error) {
+	h.actionEchoMu.Lock()
+	defer h.actionEchoMu.Unlock()
+	held := h.heldActionEchoes[convID(ext, in.Chat)+":"+in.ID]
+	if held == nil {
+		return false, nil
+	}
+	held.edit = &in
+	return true, h.saveActionEchoHoldDB(held)
 }
 
 func (h *extHost) releaseHeldDocEcho(docHold *persistedDocEchoHold) error {
@@ -865,6 +984,7 @@ func (h *extHost) saveActionEchoHoldDB(held *heldActionEcho) error {
 		MsgID:     held.msgID,
 		NormText:  held.normText,
 		In:        held.in,
+		Edit:      held.edit,
 		RawImages: held.in.rawImages,
 		RawFiles:  held.in.rawFiles,
 		DocHold:   held.docHold,
@@ -915,7 +1035,7 @@ func (h *extHost) recoverActionEchoHolds() {
 	if h == nil || h.sp == nil || h.store == nil || h.store.db == nil {
 		return
 	}
-	rows, err := h.store.db.Query(`SELECT id, data FROM ext_action_echo_holds ORDER BY held_at ASC`)
+	rows, err := h.store.db.Query(`SELECT id, data FROM ext_action_echo_holds ORDER BY rowid`)
 	if err != nil {
 		if err != sql.ErrNoRows {
 			log.Printf("ext: query action echo holds: %v", err)
@@ -955,6 +1075,7 @@ func (h *extHost) recoverActionEchoHolds() {
 			msgID:    rec.MsgID,
 			normText: rec.NormText,
 			in:       rec.In,
+			edit:     rec.Edit,
 			docHold:  rec.DocHold,
 			heldAt:   rec.HeldAt,
 		}); err == nil {

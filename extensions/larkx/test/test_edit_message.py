@@ -396,11 +396,11 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                 ext.account = "示例本人"
                 ext.loaded.set()
 
-                def fake_peer_call(method, params, limit):
+                def fake_peer_call(method, params, wait):
                     events.append(("peer", method, params))
                     return {}
 
-                ext.peer = SimpleNamespace(call_within=fake_peer_call, closed=threading.Event())
+                ext.peer = SimpleNamespace(call=fake_peer_call, serving=True, closed=threading.Event())
 
                 def fake_submit(client, U, chat, req, reply_mode):
                     events.append(("submit", chat))

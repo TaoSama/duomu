@@ -88,6 +88,8 @@ type extHost struct {
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex
 	inFlightActions  map[string]*inFlightActionSend // ref -> in-flight larkx action send
+	replayingEchoes  map[string]bool                // target -> its released messages are being replayed
+	heldEchoSeq      uint64
 	heldActionEchoes map[string]*heldActionEcho     // conv:msgID -> held incoming message
 	actionHoldTimeout time.Duration                 // defaults to actionEchoHoldTimeout (5s)
 	progressEdits     sync.Map // msgID -> true while an in-place progress edit RPC is running

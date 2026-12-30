@@ -381,10 +381,10 @@ class Extension(PendingMessages):
     def _announce_sending(self, ref, chat, rendered):
         """Gives the host the visible text so it can hold the echo; a slow or older host never stops the send."""
         code = ""
-        if rendered:
+        if rendered and self.peer.serving:
             try:
-                self.peer.call_within("channel.sending", {
-                    "contribution": ID, "ref": ref, "chat_id": chat, "text": rendered}, SENDING_LIMIT)
+                self.peer.call("channel.sending", {
+                    "contribution": ID, "ref": ref, "chat_id": chat, "text": rendered}, wait=SENDING_LIMIT)
             except peer.Error as e:
                 code = e.code
                 log.debug("channel.sending %s: %s", ref, e)

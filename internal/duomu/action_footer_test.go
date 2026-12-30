@@ -646,7 +646,7 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 				},
 			}},
 		}
-		cands, err := h.docCandidates(docConv, res, unseen, now.Add(-time.Minute), "")
+		cands, _, err := h.docCandidates(docConv, res, unseen, now.Add(-time.Minute), "")
 		if err != nil {
 			t.Fatalf("docCandidates: %v", err)
 		}
