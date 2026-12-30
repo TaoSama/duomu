@@ -211,6 +211,13 @@ CREATE TABLE IF NOT EXISTS ext_trigger_answers (
     at         INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conv, trigger_id)
 );
+CREATE TABLE IF NOT EXISTS trigger_actions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger_id TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    at         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS trigger_actions_trigger ON trigger_actions(trigger_id);
 `
 
 const searchDocumentSchema = `

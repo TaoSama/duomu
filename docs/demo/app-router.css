@@ -44,6 +44,14 @@ body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bott
 body:has(.doc-card) .demo-badge { bottom: auto; top: 16px; }
 body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { top: auto; bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
 body:has(#v-wb:not([hidden]) :is(.menu:not([hidden]), .wb-frame-page.wb-fullscreen)) .demo-badge { display: none; }
+/* On touch and narrow screens a chat's input card and the tab bar reach the bottom edge: sit at the top of the
+   messages, below whatever bars the header shows, and give way to what opens there. */
+@media (pointer: coarse), (max-width: 760px) {
+  :is(#v-duomu, #detail) > .viewer { anchor-name: --demo-messages; }
+  body:has(:is(#v-duomu, #detail):not([hidden])) .demo-badge { bottom: auto; top: calc(104px + env(safe-area-inset-top)); top: calc(anchor(--demo-messages top, 100px) + 4px); }
+  body.mob-drawer-open .demo-badge,
+  body:has(:is(#v-duomu, #detail):not([hidden]) .d-head :is(.menu:not([hidden]), .task-panel:not([hidden]), .hs-wrap.is-open)) .demo-badge { display: none; }
+}
 body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-inset-bottom)); }
 body:has(#transcript-view[open]) .demo-badge { bottom: calc(64px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

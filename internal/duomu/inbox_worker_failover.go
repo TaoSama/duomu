@@ -124,8 +124,12 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			if convCh.FromDispatch {
 				slotInvalid = !h.sp.st.Settings.DispatchFailover.Enabled || !matchesChain(h.sp.st.Settings.DispatchFailover.Chain)
 			} else {
+				// An automatic pick from the main chain needs its switch still on,
+				// unless the main channel is on that row itself.
+				mainAllowed := convCh.Manual || h.sp.st.Settings.RouterFailover.Enabled ||
+					wantRef.key() == normalizedConvTarget(h.sp.currentRouterTargetLocked()).key()
 				matched := (h.sp.st.Settings.DispatchFailover.Enabled && matchesChain(h.sp.st.Settings.DispatchFailover.Chain)) ||
-					(!dispatchConfigured && matchesChain(h.sp.st.Settings.RouterFailover.Chain))
+					(!dispatchConfigured && mainAllowed && matchesChain(h.sp.st.Settings.RouterFailover.Chain))
 				slotInvalid = !matched
 			}
 		}
@@ -138,6 +142,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			clearUpdate := func(tr *Trigger) {
 				tr.ConvChannel = nil
 				tr.ConvRetryWorker = nil
+				tr.ConvAutoSwitched = "" // the switch it announces no longer happens
 				if !convCh.Manual && slotInvalid && len(tr.ConvTriedChannels) == 0 {
 					tr.ConvFallbackTried = false
 				}

@@ -255,6 +255,7 @@ func TestOutboxTriggerDedupPersistsPast7DayTrimAndBlocksReplay(t *testing.T) {
 	w := &Worker{Name: "larkx-dedup", Kind: "claude", Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: time.Now()}
 	sp.st.Workers[w.Name] = w
 	sp.mu.Unlock()
+	proveConvTurn(sp, w, trig)
 	if sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
 		t.Fatal("auto-fallback must refuse even after 7-day outbox trim")
 	}
