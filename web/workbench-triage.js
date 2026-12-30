@@ -72,7 +72,7 @@
     const sourceName = shownSource ? `${ico(shownSource.startsWith("Duomu") ? "wb-duomu" : "message-square-text")}<span>${esc(shownSource)}</span>` : "";
     const review = item.review?.state === "snoozed" ? tx("wb.triageSnoozed", "已稍后") : "";
     const handed = Date.parse(item.handedAt || "");
-    const handedText = Number.isFinite(handed) ? `${tx("wb.triageHanded", "已转交 Duomu")} ${formatTime(handed, activeTz)}` : "";
+    const handedText = Number.isFinite(handed) ? `${tx("wb.triageDelegated", "已交给 Duomu")} ${formatTime(handed, activeTz)}` : "";
     const sourceLine = [sourceName, stamp, handedText && `<span>${handedText}</span>`, review && `<span>${review}</span>`].filter(Boolean)
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
     // Without what it asks on screen, a dialog offers no answer.
@@ -80,7 +80,7 @@
     const choices = dialog || item.unsent ? [] : (item.options || []).filter(Boolean);
     const worker = item.isWorker || /worker|会话确认|Session prompt/i.test(source || "");
     const sourceRole = worker ? tx("wb.triageWorker", "这是 worker 发起的确认。") : tx("wb.triageNormal", "这项确认正在等你处理。");
-    const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
+    const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项，请在原决策里选择。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
     const judgment = sourceRole + nextStep;
     const draft = choices.length
       ? `请帮我比较这 ${choices.length} 个选项，说明你的建议和依据，等我确认。`

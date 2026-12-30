@@ -216,7 +216,7 @@
             const text = window.duomuWorkbenchTodayData.handoffText(current.canonicalTitle || current.title, id, request);
             if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Duomu？"), text, ok: tx("inbox.handoffBtn", "交给 Duomu") })) || !active(id) || !item(id)) return;
             await api("/api/super/say", { body: { text } });
-            toast(tx("wb.triageHanded", "已转交 Duomu"));
+            toast(tx("wb.triageDelegated", "已交给 Duomu"));
             if (active(id)) goHome();
           } finally { acting.delete(id); busy(button, false); }
           break;
