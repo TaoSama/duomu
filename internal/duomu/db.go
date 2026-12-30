@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS ext_progress_receipts (
 );
 CREATE INDEX IF NOT EXISTS ext_progress_receipts_at ON ext_progress_receipts(created_at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
-` + inboxSearchChangeSchema + inboxListChangeSchema + `
+` + inboxSearchChangeSchema + inboxListChangeSchema + inboxUnreadChangeSchema + `
 CREATE TABLE IF NOT EXISTS inbox_drafts (
   id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL,
   receipt TEXT NOT NULL, data TEXT NOT NULL

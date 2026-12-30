@@ -39,11 +39,9 @@ duomuApp.register(function* (shared) {
   let drawerRouteHash = "";
   let lastChatHash = duomuMainRoute.home;
   let lastActiveTab = "";
-  let inboxPrimedAuth = null;
 
   const isMobile5Tab = () => !!mobile5TabMQ.matches;
   const isMobileDrawerOpen = () => drawerOpen;
-  const authEpoch = () => (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
 
   // ── Mount 5-Tab bar, drawer scrim, and drawer close button ──
   const TAB_DEFS = [
@@ -421,13 +419,7 @@ duomuApp.register(function* (shared) {
     syncDuomuHeaderButton();
     syncAutoHeader();
     syncWorkbenchRootMarker();
-    const epoch = authEpoch();
-    if (isMobile5Tab() && shared.taskAuthenticated && inboxPrimedAuth !== epoch && !shared.autoData?.inbox && typeof shared.fetchAuto === "function") {
-      inboxPrimedAuth = epoch;
-      void shared.fetchAuto("inbox").then(() => updateMobileBadges()).catch(() => {
-        if (inboxPrimedAuth === epoch) inboxPrimedAuth = null;
-      });
-    }
+    shared.refreshInboxBadge?.();
     if (isMobile5Tab() && shared.view === "more") shared.ensureMoreCounts?.();
     updateMobileBadges();
     // Measuring forces a layout; without a toast on screen it can wait a frame.

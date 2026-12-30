@@ -68,6 +68,7 @@ BROWSER_TESTS = (
     "scripts/test/chat-press-hold-browser.test.mjs",
     "scripts/test/chat-row-patch-browser.test.mjs",
     "scripts/test/composer-draft-flush-browser.test.mjs",
+    "scripts/test/mobile-inbox-badge-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",

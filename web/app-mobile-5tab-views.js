@@ -2,6 +2,8 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get inboxVersionChanged() { return inboxVersionChanged; },
+    get refreshInboxBadge() { return refreshInboxBadge; },
     get renderMoreView() { return renderMoreView; },
     get renderTodayFallback() { return renderTodayFallback; },
     get ensureMoreCounts() { return ensureMoreCounts; },
@@ -36,6 +38,37 @@ duomuApp.register(function* (shared) {
       <span class="mob-row-body"><span class="mob-row-title">${esc(title)}</span>${sub ? `<span class="mob-row-sub">${esc(sub)}</span>` : ""}</span>
       ${trail}${chev}
     </${tag}>`;
+  }
+
+  const INBOX_RETRY_MS = 5000;
+  let inboxStale = false, inboxLoading = false, inboxRetry = 0;
+
+  // The hub sends a version whenever a chat becomes unread or read, and on
+  // every (re)connect. Each one is loaded, even one seen before: chats read
+  // here have changed the list since, and another hub counts on its own.
+  function inboxVersionChanged() {
+    inboxStale = true;
+    void refreshInboxBadge();
+  }
+
+  async function refreshInboxBadge() {
+    if (inboxLoading) return;
+    inboxLoading = true;
+    clearTimeout(inboxRetry);
+    try {
+      while (inboxStale && shared.isMobile5Tab() && shared.taskAuthenticated) {
+        inboxStale = false;
+        // A request already on its way may have been answered before the change.
+        await shared.fetchAuto("inbox", { force: true });
+      }
+    } catch (err) {
+      console.debug("Inbox badge:", err.message);
+      inboxStale = true;
+      // A dropped stream refreshes it on reconnect.
+      if (!shared.sseTransportDown) inboxRetry = setTimeout(refreshInboxBadge, err.name === "TimeoutError" ? 0 : INBOX_RETRY_MS);
+    } finally {
+      inboxLoading = false;
+    }
   }
 
   function ensureMoreCounts({ retry = false } = {}) {

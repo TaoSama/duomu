@@ -1469,7 +1469,7 @@
     get path() { return new URL(this.url, location.href).pathname.replace(/^.*?\/api\//, "/api/"); }
     prime() {
       const p = this.path, m = /^\/api\/(panes|external)\/([^/]+)\/(chat|stream)$/.exec(p);
-      if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
+      if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); this.emit("inbox-version", inboxVersion()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
       const prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {};
@@ -1487,9 +1487,10 @@
     if (a?.status === "blocked" && approvals[id]) return { status: "blocked", approval: approvals[id], approval_sig: approvals[id].sig };
     return { status: a?.status || "idle", ...(a?.status === "working" ? lives[id] || {} : {}) };
   };
+  const inboxVersion = () => inboxConvs.map(demoConv).filter((c) => c.unread > 0 && !c.muted && !c.hidden).map((c) => c.id).sort().join();
   const pushAll = () => {
     for (const s of streams) {
-      if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
+      if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); s.emit("inbox-version", inboxVersion()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
       if (m) { const id = decodeURIComponent(m[1]), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(chats[id]), ...prior }); s.emit("live", liveOf(id)); }
       const x = /^\/api\/external\/([^/]+)\/chat$/.exec(s.path);
