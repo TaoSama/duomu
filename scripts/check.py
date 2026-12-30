@@ -29,6 +29,8 @@ CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
+# One test may take this many seconds, plus three times its whole suite, before it counts as stuck.
+BROWSER_TEST_SLACK = 60
 # Each suite drives its own Chromium. More of them starve a four-core runner.
 BROWSER_PROCS = 3
 BROWSER_TESTS = (
@@ -516,8 +518,12 @@ def browser_shard(index, count):
     )
 
 
-def browser_command(suite):
-    return ["node", *(["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test"]), suite]
+def browser_command(suite, seconds=DEFAULT_BROWSER_WEIGHT):
+    """Runs a suite that usually takes this many seconds. It ends even when a failed test
+    left a server listening, and a test that hangs fails by name before the job is canceled."""
+    limit = f"--test-timeout={round(1000 * (BROWSER_TEST_SLACK + 3 * seconds))}"
+    launcher = ["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test", "--test-force-exit"]
+    return ["node", *launcher, limit, suite]
 
 
 def idle_browser_suite(suite, output):
@@ -547,16 +553,17 @@ def check_cjk_font(env):
 
 
 def run_browser_suites(suites, *, env):
+    weights, unrecorded = browser_weights()
+
     def run_suite(suite):
         started = time.monotonic()
         result = subprocess.run(
-            browser_command(suite), cwd=ROOT, env=env, text=True,
+            browser_command(suite, weights.get(suite, DEFAULT_BROWSER_WEIGHT)), cwd=ROOT, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         return suite, result, time.monotonic() - started
 
     failures = []
-    _, unrecorded = browser_weights()
     with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
         for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
             suite, result, seconds = future.result()

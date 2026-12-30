@@ -345,6 +345,19 @@ class ShardTests(unittest.TestCase):
         with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5, "short.mjs": 10}):
             self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["long", "mid", "short", "new"])
 
+    def test_a_browser_suite_ends_when_a_test_leaks_or_hangs(self):
+        leaks = 'test("leaks", async () => { await new Promise((r) => createServer().listen(0, r)); throw new Error("no page"); });'
+        hangs = 'test("hangs", () => new Promise((r) => createServer().listen(0)));'
+        with tempfile.TemporaryDirectory(prefix="browser-hang-") as directory, mock.patch.object(check, "BROWSER_TEST_SLACK", 1):
+            for name, body, reason in (("leaks", leaks, "no page"), ("hangs", hangs, "timed out after 1000ms")):
+                with self.subTest(name):
+                    suite = Path(directory, f"{name}.test.mjs")
+                    suite.write_text(f'import {{ createServer }} from "node:http";\nimport {{ test }} from "node:test";\n{body}\n')
+                    result = subprocess.run(check.browser_command(str(suite), 0), text=True, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(reason, result.stdout)
+                    self.assertRegex(result.stdout, rf"(?m)^(not ok|✖).*{name}")
+
     def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
         result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
         with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "short.mjs": 10}):
