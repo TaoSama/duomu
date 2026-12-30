@@ -98,8 +98,8 @@
 .choice:hover { background: var(--bg-2); }
 .choice:active { background: var(--bg-3); }
 .choice .n { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: calc(6px * var(--round)); border: var(--bw) solid var(--line-2); font: var(--fw-medium) var(--fs-tiny) var(--mono); color: var(--t-secondary); }
-.choice .l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.choice .l .d { display: block; margin-top: 2px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-desc); font-weight: var(--fw-normal); }
+.choice .l { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.choice .l .d { display: block; margin-top: 2px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-desc); font-weight: var(--fw-normal); white-space: pre-wrap; }
 .choice .hint { font-size: var(--fs-tiny); color: var(--t-meta); }
 .choice.current .n { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .choice.current .l { font-weight: var(--fw-medium); }

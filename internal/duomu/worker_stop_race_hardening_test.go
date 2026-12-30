@@ -325,7 +325,7 @@ func TestDetachedCodexStopSkipsInterruptWhenSupersededDuringProbe(t *testing.T) 
 	remote := newFakeHerdr(t)
 	h, m := remoteNode(t, remote, nodeMux, true)
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

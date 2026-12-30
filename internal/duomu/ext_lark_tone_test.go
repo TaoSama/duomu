@@ -34,6 +34,18 @@ func loadBuiltinLarkxManifest(t *testing.T, h *extHost) *ExtManifest {
 	return nil
 }
 
+// enableLarkxWithoutProgram turns larkx on, placed on a computer that is not
+// connected. On this computer the real extension would be downloaded and started
+// in the background, still writing when the temporary directory is removed.
+func enableLarkxWithoutProgram(t *testing.T, h *extHost) {
+	t.Helper()
+	if _, err := h.configure(larkxID, func(x *ExtSetting) {
+		x.Enabled, x.Machine, x.Chosen = true, "offline-node", true
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLarkPersonalToneManifestAndNoRestart(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := loadBuiltinLarkxManifest(t, h)
@@ -184,9 +196,7 @@ func TestLarkPersonalToneActionsAndPermissions(t *testing.T) {
 	}
 
 	// Enable larkx (hub action works even without a live subprocess).
-	if _, err := h.configure(larkxID, func(x *ExtSetting) { x.Enabled = true }); err != nil {
-		t.Fatal(err)
-	}
+	enableLarkxWithoutProgram(t, h)
 
 	var listOut bytes.Buffer
 	if err := cliExtList(&listOut); err != nil {
@@ -354,8 +364,8 @@ func TestLarkPersonalToneActionsAndPermissions(t *testing.T) {
 func TestLarkPersonalToneMergeSaveAndEmojiLimitParity(t *testing.T) {
 	sp, h, _ := newExtActionCLITest(t)
 	loadBuiltinLarkxManifest(t, h)
+	enableLarkxWithoutProgram(t, h)
 	if _, err := h.configure(larkxID, func(x *ExtSetting) {
-		x.Enabled = true
 		x.Config = map[string]any{"region": "feishu", "self_mention": true, larkPersonalToneKey: ""}
 	}); err != nil {
 		t.Fatal(err)

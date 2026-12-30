@@ -83,7 +83,7 @@ func TestReportReceiptReplaysAcrossReplacementAndRestart(t *testing.T) {
 		t.Fatalf("after replays: triggers=%d entries=%d receipts=%d", triggers, entries, receipts)
 	}
 
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

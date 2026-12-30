@@ -323,6 +323,17 @@ class MessageViewTest(unittest.TestCase):
             ]),
         ])])
 
+    def test_rainbow_footer_shares_view_budget_across_color_changes(self):
+        footer = "代答" * (message_view.VIEW_NODES // 2)
+        rt = richtext.build(U.L, "正文", footer + " **AI**", rainbow_footer=True)
+        view, _ = message_view.describe(U, {"msg_type": 2, "content_data": {"richText": protobuf_to_dict(rt)}})
+        quote = view["nodes"][-1]
+        self.assertEqual(quote["kind"], "quote")
+        self.assertEqual(quote["children"][0]["children"], [
+            {"kind": "text", "text": footer + " "},
+            {"kind": "text", "text": "AI", "tone": "bold"},
+        ])
+
     def test_rich_text_marks_links_and_media(self):
         rt = richtext.build(U.L, "**处理结果**\n[记录](https://example.com/ticket)")
         rt.elementIds.append("pic")
