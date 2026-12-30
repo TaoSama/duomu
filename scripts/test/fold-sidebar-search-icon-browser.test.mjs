@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -300,4 +301,70 @@ test("boundary transitions, desktop, narrow phone, landscape phone, and >1000px 
   await page.locator("body.mob-drawer-open .side-head-actions #side-search-fulltext").waitFor({ state: "visible" });
   assert.deepEqual((await readSidebarHeaderGeometry(page)).visibleHeadBtns,
     ["new-btn", "side-search-fulltext", "mob-drawer-close"], "844x390 landscape phone: unchanged drawer header");
+});
+
+test("drawer keeps project actions under sticky filters and moves the same search trigger on unfold", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t, { width: 390, height: 844, quickview: true });
+  await page.locator("#v-duomu .back").tap();
+  const search = page.locator("#side-search-fulltext");
+  const head = page.locator(".side-head-actions button:visible");
+  assert.deepEqual(await head.evaluateAll(nodes => nodes.slice(-3).map(b => b.id)),
+    ["new-btn", "side-search-fulltext", "mob-drawer-close"]);
+  assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
+  const filtersFit = await page.evaluate(() => {
+    const counts = document.querySelectorAll("#side-only .k");
+    counts[0].textContent = "16";
+    counts[1].textContent = "38";
+    return [".side-scroll", ".side-head", ".side-tools", ".side-filter-row"].every(selector => {
+      const el = document.querySelector(selector);
+      return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
+    });
+  });
+  assert.ok(filtersFit, "two-digit counts scroll inside the strips without widening the drawer");
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".side-scroll");
+    const more = document.querySelector("[data-proj-more]");
+    const batch = document.querySelector("#side-batch-read");
+    scroller.scrollTop += more.getBoundingClientRect().top - batch.getBoundingClientRect().top;
+  });
+  assert.ok(await page.evaluate(() => {
+    const tools = document.querySelector(".side-tools");
+    const rect = tools.getBoundingClientRect();
+    const buttons = [...document.querySelectorAll("[data-proj-more]")];
+    return buttons.some(button => {
+      const b = button.getBoundingClientRect();
+      const x = b.x + b.width / 2, y = b.y + b.height / 2;
+      return y > rect.top && y < rect.bottom && tools.contains(document.elementFromPoint(x, y));
+    });
+  }), "a project scrolled behind the toolbar cannot intercept a tap");
+  for (const lang of ["zh", "en"]) {
+    await page.evaluate(lang => window.DuomuI18n.setLang(lang), lang);
+    const label = await search.getAttribute("aria-label");
+    assert.equal(label, lang === "zh" ? "搜全文" : "Full text");
+    assert.equal(await page.locator("#side-search-fulltext-tip strong").textContent(), label);
+    await search.tap();
+    await page.locator("#super-search[open]").waitFor();
+    await page.keyboard.press("Escape");
+  }
+  let openedOnUnfold = false;
+  for (const [width, height] of [[600, 800], [680, 800], [712, 790], [800, 680]]) {
+    await page.setViewportSize({ width, height });
+    if (!openedOnUnfold) {
+      await page.locator("#v-duomu .sidebar-toggle").tap();
+      openedOnUnfold = true;
+    }
+    await page.locator(".side-head-actions #side-search-fulltext").waitFor();
+    assert.deepEqual(await head.evaluateAll(nodes => nodes.slice(-2).map(b => b.id)),
+      ["new-btn", "side-search-fulltext"]);
+    assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
+    assert.ok(await page.locator("[data-proj-more]").first().isVisible());
+    assert.equal(await page.locator("#mob-tabbar").isVisible(), false);
+    assert.ok(await page.evaluate(() => document.querySelector(".side").offsetWidth >= 220
+      && document.querySelector(".main").offsetWidth >= 370 && document.documentElement.scrollWidth === innerWidth));
+  }
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.locator(".side-search-row #side-search-fulltext").waitFor();
+  await page.setViewportSize({ width: 599, height: 844 });
+  await page.locator("#v-duomu .back").tap();
+  await page.locator(".side-head-actions #side-search-fulltext").waitFor();
 });
