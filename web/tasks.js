@@ -387,7 +387,8 @@
       onChange();
       return followUp;
     }
-    return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
+    const current = () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null;
+    return { clear, invalidate, refresh, snapshot: current, due: () => at === -Infinity || !current() }; // due: never read, or changed since
   }
 
   window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, indexWorkers, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupParts, groupsHTML, listRows, listHTML, bindList, patchList, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };

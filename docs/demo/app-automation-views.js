@@ -340,6 +340,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.workbench?.refreshTimers === "function") shared.workbench.refreshTimers();
       else shared.workbench?.refreshAgenda?.();
     }
+    shared.tabShell?.recheck();
     if (shared.view === "auto" && (0, shared.shownAutoTab)() === "timers") {
       void loadAuto(null, { background: true });
     }

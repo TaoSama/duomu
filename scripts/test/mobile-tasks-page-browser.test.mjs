@@ -15,6 +15,8 @@ const TASKS = 240, PROJECTS = 8;
 // the reads, and announces changes over the event stream like the hub does.
 async function openLargeTasks(t) {
   const { page } = await openMobile5TabDemo(browser, t);
+  await tap(page, "tasks");
+  await tap(page, "chat");
   await page.waitForFunction(() => document.querySelector("#v-tasks")?.hasAttribute("data-parked"));
   await page.evaluate(({ tasks, projects }) => {
     const at = (i) => new Date(Date.UTC(2026, 0, 1) - i * 60e3).toISOString();

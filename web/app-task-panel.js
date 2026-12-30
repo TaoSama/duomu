@@ -630,6 +630,7 @@ duomuApp.register(function* (shared) {
     if (workbenchCompletionsVisible()) taskCompletions.refresh(true, { coalesce: true });
     else taskCompletions.invalidate?.();
     if (tasksParked()) markTasksStale();
+    shared.tabShell?.parkedStale("today");
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
@@ -812,17 +813,15 @@ duomuApp.register(function* (shared) {
   }
   const tasksPage = {
     left: null, stale: false, drawing: false, readAt: 0, retry: 0,
-    async warm() {
-      if (!taskPanel.hidden) return false; // open beside the chat
-      shared.hostTaskPanel();
+    inputs: () => [shared.sup, shared.state, taskFiles, taskFollowup, taskCompletions.snapshot(), shared.topicFilter],
+    async read() {
       await Promise.all([Date.now() - taskAt >= TASK_REFRESH_MS ? loadTasks() : null, taskCompletions.refresh()]);
-      if (tasksParked()) drawParkedTasks();
     },
-    show() {
+    show({ stale }) {
       taskPanel.hidden = false;
       shared.taskDock.syncPanel();
       // Never show rows known to be out of date, not even for one frame.
-      if (tasksPage.stale) renderTaskPanel();
+      if (stale || tasksPage.stale) renderTaskPanel();
       tasksPage.stale = false;
     },
     async refresh({ parked }) {

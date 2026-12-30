@@ -138,3 +138,35 @@ test("a parked chat draws what it missed: in an older part too, and when no redr
   shared.readingHistory = true;
   assert.deepEqual(back(true), ["redraw in place"], "the reader stays in the older part, with its cards up to date");
 });
+
+test("a parked tab is drawn as it opens when its data or the day changed, told or not", () => {
+  let now = new Date(2026, 0, 5, 23, 59), data = {};
+  const shown = [], view = () => ({ hidden: true, dataset: {}, querySelector: () => null });
+  const nodes = { "#v-duomu": view(), "#v-more": view() };
+  const shared = { $: (selector) => nodes[selector], isMobile5Tab: () => true, taskAuthenticated: true, autoTab: "" };
+  vm.runInNewContext(source, {
+    duomuApp: { register(init) { const module = init(shared), api = module.next().value; Object.defineProperty(shared, "tabShell", { get: () => api.tabShell }); module.next(); } },
+    CSS: { supports: () => true }, performance: { now: () => 0 }, console, Date: class { toDateString() { return now.toDateString(); } },
+    document: { hidden: false, addEventListener() {} }, addEventListener() {}, setTimeout() {}, clearTimeout() {}, requestAnimationFrame() {},
+  });
+  const shell = shared.tabShell;
+  shell.register("chat", { inputs: () => [data], show: ({ stale }) => { shown.push(stale); } });
+  shell.register("more", {});
+  const back = () => { shell.leave("more", ""); shell.enter("collie", ""); return shown.at(-1); };
+  const away = () => { shell.leave("collie", ""); shell.enter("more", ""); };
+  shell.enter("collie", "");
+  away();
+  assert.equal(back(), false, "nothing changed");
+  away();
+  data = {};
+  assert.equal(back(), true, "other data");
+  away();
+  now = new Date(2026, 0, 6, 0, 2);
+  assert.equal(back(), true, "another day");
+  // Midnight passed on screen: the page did not follow the day by itself.
+  now = new Date(2026, 0, 7, 0, 1);
+  away();
+  assert.equal(back(), true, "midnight while it was open");
+  away();
+  assert.equal(back(), false, "drawn since");
+});

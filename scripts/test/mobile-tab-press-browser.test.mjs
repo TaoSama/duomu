@@ -16,7 +16,8 @@ for (const [name, launch] of Object.entries(engines)) {
   before(async () => { browser = await launch(); });
   after(async () => { await browser?.close(); });
 
-  // A demo page with every tab parked, a clock to run by hand, a list of the
+  const tap = async (page, tab) => { await page.locator(`[data-mob-tab="${tab}"]`).tap(); await page.waitForTimeout(400); };
+  // A demo page with the tasks and the pages drawn ahead parked, a clock to run by hand, a list of the
   // requests made, and a tasks file the test can change.
   async function open(t) {
     const { context, page } = await openMobile5TabDemo(browser, t);
@@ -26,7 +27,8 @@ for (const [name, launch] of Object.entries(engines)) {
       window.setInterval = (fn, ms, ...args) => { if (ms === clock) window.__clocks.push(fn); return every(fn, ms, ...args); };
     }, CLOCK_MS);
     await page.reload();
-    await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 4);
+    await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 2);
+    for (const tab of ["tasks", "chat"]) await tap(page, tab); // kept from here on
     await page.evaluate(() => {
       const real = window.fetch;
       window.__calls = [];
@@ -47,7 +49,6 @@ for (const [name, launch] of Object.entries(engines)) {
     });
     return page;
   }
-  const tap = async (page, tab) => { await page.locator(`[data-mob-tab="${tab}"]`).tap(); await page.waitForTimeout(400); };
   const tick = (page) => page.evaluate(() => { for (const fn of window.__clocks) fn(); });
   const busy = (page) => page.evaluate(() => { const touch = () => dispatchEvent(new Event("scroll")); touch(); setInterval(touch, 100); });
   async function pressAndSlideOff(page, tab) {

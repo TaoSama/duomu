@@ -9,7 +9,7 @@ duomuApp.register(function* (shared) {
   const HEIGHT_SLACK = 0.1;
   const SAME_HEIGHT = 1; // px: rows of one kind differ by less, the guess need not follow
   const SAME_PLACE = 2; // px: a correction made while sliding is not the reader scrolling
-  const IDLE_MS = 250, FILL_GAP_MS = 16;
+  const IDLE_MS = 250;
   // In screens beyond the visible one. Any change to the page has a high fixed
   // cost, so rows come rarely and many at once: when fewer than LOW are left,
   // up to AROUND are mounted, and those further than FAR are dropped with it.
@@ -18,7 +18,7 @@ duomuApp.register(function* (shared) {
   let rowHeight = FIRST_ROW_HEIGHT, line = 1; // line: the border above every row but the first
   const odd = new Map(); // rows of another height, e.g. with a send state under them
   let place = "", drawn = null; // what the list was last drawn from, and the rows mounted
-  let top = 0, forward = true, idle, frame = 0, filling = false;
+  let top = 0, forward = true, idle, frame = 0;
   let list = null, ul = null, width = 0, visible = false, moveBack = false;
   const heights = new WeakMap(); // of the mounted rows, by element
 
@@ -72,6 +72,7 @@ duomuApp.register(function* (shared) {
     top = Math.max(0, span(rows, 0, places.get(old[anchor].id)) + offset);
   }
 
+  const parked = () => !!list?.closest("[data-parked]");
   // The part of this answer to draw, or undefined to draw all of it. The list
   // stays in place while it shows the same channel, filter and query.
   function draw(r, channel, sub) {
@@ -81,7 +82,7 @@ duomuApp.register(function* (shared) {
     const next = JSON.stringify([channel, sub, shared.inboxQuery]);
     if (ul?.isConnected && place === next) {
       follow(rows);
-      if (drawn) screens = AROUND;
+      if (drawn && !parked()) screens = AROUND;
       if (!visible && top) moveBack = true;
     } else top = 0;
     place = next;
@@ -146,28 +147,15 @@ duomuApp.register(function* (shared) {
     if (!frame) grow();
     settle();
   }
-  // Behind another tab the rows come a screen at a time, so no step holds the
-  // page for long. On screen they come at once: each step may move the list a bit.
-  function fill() {
-    if (!list.closest("[data-parked]")) filling = false;
-    else filling ||= lacks(around(drawn.all, LOW, LOW));
-    if (!filling) {
-      if (lacks(around(drawn.all, LOW, LOW))) extend(AROUND, AROUND);
-      return;
-    }
-    let screens = 1;
-    while (screens < AROUND && !lacks(around(drawn.all, screens, screens))) screens++;
-    extend(screens, screens);
-    filling = screens < AROUND;
-  }
-  function settle(wait = IDLE_MS) {
+  // Behind another tab nothing is added: every element parked there makes the
+  // other tabs slower to switch to. The rest comes once the list is on screen.
+  function settle() {
     clearTimeout(idle);
     idle = setTimeout(() => {
       if (!drawn || !ul?.isConnected || shared.inboxList.tracking()) return;
-      fill();
+      if (!parked() && lacks(around(drawn.all, LOW, LOW))) extend(AROUND, AROUND);
       hold(); // also lays a parked list out now, not in the frame of the tap
-      if (filling) settle(FILL_GAP_MS);
-    }, wait);
+    }, IDLE_MS);
   }
 
   const guess = () => ul?.style.setProperty("--inbox-row-height", `${rowHeight - line}px`);
@@ -217,6 +205,7 @@ duomuApp.register(function* (shared) {
       if (Math.abs(grown) > HEIGHT_SLACK) list.scrollTop += grown;
       return;
     }
+    settle();
     // Redrawn while hidden, the list could not be moved then.
     if (moveBack && Math.abs(list.scrollTop - top) > SAME_PLACE) list.scrollTop = top;
     moveBack = false;
@@ -250,7 +239,6 @@ duomuApp.register(function* (shared) {
     clearTimeout(idle);
     cancelAnimationFrame(frame);
     frame = top = 0;
-    filling = false;
     drawn = null;
     place = "";
     odd.clear();

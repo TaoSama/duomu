@@ -60,7 +60,9 @@ DUOMU_PERF_ADDR=127.0.0.1:18911 DUOMU_PERF_WEB=$PWD/web /tmp/perfhub.test -test.
 
 ```js
 shared.tabShell.register("inbox", {
+  inputs()  {},  // 画它用到的数据，返回数组。切回来时逐项比对，不同就算变旧
   warm()    {},  // 启动后空闲时取数，把首屏画进自己的（停放着的）视图。可返回 Promise；false 表示没画成
+  read()    {},  // 代替 warm：启动后空闲时只取数，不画也不停放。收件箱和任务用它，多停放一页，首次切「对话」就慢约 0.5–1ms
   show({ stale }) {},  // 点按当帧同步执行。stale：停放期间的改动还没画，这里要画好，不能先露出旧内容；false 表示现有 DOM 不能用，走完整打开流程
   refresh({ parked, entered }) {}, // entered：刚显示，首帧之后；parked：停放期间数据变了，空闲时。可返回 Promise
   hide()    {},  // 离开时停掉轮询和计时器；false 表示这次不停放，按原来的方式关闭
@@ -68,6 +70,7 @@ shared.tabShell.register("inbox", {
 });
 shared.tabShell.markStale("inbox");   // 数据变了（SSE、写操作之后）
 shared.tabShell.parkedStale("inbox"); // 同上，但只管停放着的：显示时已有自己的实时更新
+shared.tabShell.recheck();            // 有数据变了：inputs 变了的停放页空闲时更新
 shared.tabShell.isActive("inbox");    // 当前是否在屏幕上
 shared.tabShell.isParked("inbox");    // 当前是否停放着
 shared.tabShell.afterPaint(fn);       // 不影响首帧内容的活，放到首帧之后
@@ -75,12 +78,13 @@ shared.tabShell.afterPaint(fn);       // 不影响首帧内容的活，放到首
 
 底部 tab 在手指抬起时就切换（`tapOnLift`），不等随后的 `click`：点按若同时停住了惯性滑动，浏览器不会再发 `click`。只认停放着的 tab 上单指、短促、没有滑动的点按，其余情况和鼠标、键盘、读屏仍走 `click`。手指按下时什么都不做：`show()` 会改可见状态、清「变旧」标记、发请求，提前调用而手指又滑走，就会留下错误状态。
 
-`id` 是 `today`、`tasks`、`chat`、`inbox`、`more`。五个方法都可省略。
+`id` 是 `today`、`tasks`、`chat`、`inbox`、`more`。七个方法都可省略。
 
 - **停放代替隐藏**。离开的视图不加 `display: none`，改为 `content-visibility: hidden` 的停放状态，样式和布局结果留着，再显示时不必整棵重算。停放的视图不可见、不可聚焦、不响应点按、读屏读不到。自己的代码判断「是否可见」用 `isActive`，不要看 `hidden` 或 `offsetParent`。
 - **滚动位置跟着 DOM 走**。停放不清 `scrollTop`，`show` 里不要再恢复一次。
+- **新不新鲜只在框架里判断**。停放时记下 `inputs()`、本地日期和界面语言，切回来时比对，有一项不同就给 `show` 传 `stale`。所以漏调 `parkedStale` 只会少一次空闲时的更新，不会露出旧内容。加了新的数据来源就写进 `inputs`；会定期重读、内容却常常不变的，返回序列化后的文本，免得每次都算变旧。
 - **`show` 里不发请求、不等请求**。`stale` 时只画变了的部分，其余交给 `refresh`。
 - **`refresh` 只改变了的行**。列表按 key 增量更新，内容没变就不碰 DOM；视口上方插入行时保持当前行的位置。
 - **`markStale` 可以随便调**。同一 tab 会合并：在屏幕上就尽快 `refresh`，停放着就等用户停手一会儿再更新（至少 1 秒，且不少于上次耗时的 20 倍），两次之间至少隔 2 秒；一直有人滑动或打字时，最晚在数据变化后约 30 秒更新，页面在后台则等回到前台。没等到就打开，由 `show` 补上。停放的 tab 没被标记就不更新，不轮询。
-- **节点要有上限**。停放的 DOM 一直占内存，长列表只渲染首屏加一段缓冲，其余滚动到再补。
+- **节点要有上限**。停放的 DOM 一直占内存，长列表只渲染首屏加一段缓冲，其余滚动到再补。停放的页越多，切到别的 tab 也越慢（浏览器每帧都要顾到它们），停放期间不要再往里加行。
 - **归属**。框架在登录状态变化时先调 `reset` 再允许 `warm`。`warm` 和 `refresh` 里的请求返回后，若期间 `reset` 过，丢弃结果。

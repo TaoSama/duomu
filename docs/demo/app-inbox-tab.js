@@ -1,4 +1,4 @@
-// The inbox as a root tab of the phone: how it is drawn ahead of time, parked
+// The inbox as a root tab of the phone: how it is read ahead of time, parked
 // and brought back (app-tab-shell.js).
 duomuApp.register(function* (shared) {
   "use strict";
@@ -16,11 +16,12 @@ duomuApp.register(function* (shared) {
   const isList = () => shared.inboxWindow.drawn() && !shared.inboxCur && (0, shared.selectedInboxChannel)() !== "github";
 
   shared.tabShell.register("inbox", {
-    async warm() {
+    // Unread marks still on their way to the hub are laid over the answer: a new object each time.
+    inputs: () => [shared.inboxList.present(shared.autoData.inbox), duomuExt.learned?.()],
+    async read() {
       // The names and icons drawn into the rows. The inbox has the last word on them.
       if (!shared.autoData.ext) await (0, shared.fetchAuto)("ext").catch((err) => console.debug("loading extension icons:", err.message));
       await (0, shared.fetchAuto)("inbox");
-      return shared.tabShell.isParked("inbox") && draw();
     },
     hide() {
       drawnLanguage = language();

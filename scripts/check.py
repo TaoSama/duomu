@@ -57,6 +57,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
+    "scripts/test/mobile-tab-fresh-browser.test.mjs",
     "scripts/test/mobile-tab-press-browser.test.mjs",
     "scripts/test/mobile-inbox-perf-browser.test.mjs",
     "scripts/test/mobile-inbox-window-browser.test.mjs",

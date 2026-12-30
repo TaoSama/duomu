@@ -170,10 +170,21 @@ test("signing out leaves nothing of the list behind", async (t) => {
   assert.doesNotMatch(await page.locator("#auto-body").innerHTML(), /示例会话/);
 });
 
-test("the inbox is drawn before the first tap, and a tap adds no rows", async (t) => {
+test("the inbox is read before the first tap: its first frame has the rows, the rest follow in place, and coming back adds none", async (t) => {
   const page = await (await openMobile5TabDemo(browser, t)).page;
-  await page.waitForFunction(() => document.querySelector("#v-auto").hasAttribute("data-parked") && document.querySelector("#inbox-rows .inbox-row"));
-  await page.waitForTimeout(1500); // names and icons of the extensions
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked")); // the last tab made ready
+  assert.equal(await page.locator("#inbox-rows .inbox-item").count(), 0);
+  const tops = await page.evaluate(() => new Promise((done) => {
+    const top = () => [...document.querySelectorAll("#inbox-rows .inbox-row")].slice(0, 6).map((row) => row.dataset.conv + "@" + Math.round(row.getBoundingClientRect().top));
+    addEventListener("hashchange", () => requestAnimationFrame(() => {
+      const first = top();
+      setTimeout(() => done([first, top()]), 1500);
+    }), { once: true });
+    document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click();
+  }));
+  assert.equal(tops[0].length, 6);
+  assert.deepEqual(tops[1], tops[0]);
+  await tab(page, "chat");
   const added = await page.evaluate(async () => {
     let count = 0;
     new MutationObserver((list) => { for (const m of list) count += m.addedNodes.length; }).observe(document.querySelector("#auto-body"), { childList: true, subtree: true });

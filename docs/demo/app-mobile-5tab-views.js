@@ -311,6 +311,15 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // Reads again only what a change threw away, then draws Today behind the open tab.
+  async function catchUpToday() {
+    await Promise.all([
+      shared.autoData.timers ? null : (0, shared.fetchAuto)("timers").catch((err) => console.debug("Today's timers:", err.message)),
+      shared.taskCompletions.due() ? shared.taskCompletions.refresh() : null,
+    ]);
+    if (shared.tabShell.isParked("today")) shared.workbench.redraw();
+  }
+
   // ── Root tabs drawn here or in modules shared with the desktop ──
   shared.tabShell.register("more", {
     warm() { renderMoreView(); },
@@ -318,6 +327,9 @@ duomuApp.register(function* (shared) {
     refresh({ entered }) { if (entered) ensureMoreCounts({ retry: true }); },
   });
   shared.tabShell.register("today", {
+    // The timers and the finished tasks are read again now and then; only new contents count.
+    inputs: () => [shared.sup, shared.state, shared.localState, shared.inboxList.present(shared.autoData.inbox), shared.autoErr.inbox,
+      JSON.stringify([shared.autoData.timers, shared.taskCompletions.snapshot()])],
     async warm() {
       if (!shared.wbOn?.()) { renderTodayFallback(); return; }
       await shared.workbench.open("");
@@ -333,7 +345,7 @@ duomuApp.register(function* (shared) {
       const fallback = !shared.wbOn?.();
       if (entered) (0, shared.prefetchTasks)();
       if (fallback) return renderTodayFallback();
-      if (parked) return shared.workbench.redraw();
+      if (parked) return catchUpToday();
       return entered ? shared.workbench.resume() : undefined;
     },
     reset() { if (shared.view !== "wb") shared.workbench.close(); },

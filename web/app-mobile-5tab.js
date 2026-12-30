@@ -12,7 +12,6 @@ duomuApp.register(function* (shared) {
     get isMobileDrawerOpen() { return isMobileDrawerOpen; },
     get mountTasksView() { return mountTasksView; },
     get unmountTasksView() { return unmountTasksView; },
-    get hostTaskPanel() { return hostTaskPanel; },
     get homeTaskPanel() { return homeTaskPanel; },
     get mobile5TabFallbackHash() { return mobile5TabFallbackHash; },
     get refreshMobile5TabForLang() { return refreshMobile5TabForLang; },
@@ -313,7 +312,7 @@ duomuApp.register(function* (shared) {
   // ── Tab 2: Mount / Unmount real #task-panel into #v-tasks ──
   function mountTasksView() {
     if (!taskPanel || !tasksHost) return;
-    hostTaskPanel();
+    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
     // Opening draws the panel once and reads the tasks again if they are stale.
     shared.toggleTaskPanel?.(true);
   }
@@ -324,9 +323,6 @@ duomuApp.register(function* (shared) {
     if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
     if (shared.view !== "collie" || !shared.taskDock?.pinned) shared.toggleTaskPanel?.(false);
     if (!isMobile5Tab()) homeTaskPanel();
-  }
-  function hostTaskPanel() {
-    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
   }
   function homeTaskPanel() {
     if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
