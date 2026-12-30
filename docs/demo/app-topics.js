@@ -264,6 +264,19 @@ duomuApp.register(function* (shared) {
     if (el.hasAttribute?.("data-ptx-bar-toggle")) return { kind: "toggle" };
     return el.hasAttribute?.("data-ptx-filter") ? { kind: "filter", val: el.dataset?.ptxFilter || "", prevFilter } : null;
   }
+  const CHIP_SHIFT_GUARD_MS = 450, CHIP_SHIFT_GUARD_PX = 28;
+  let chipShiftGuard = null;
+  const isPointerClick = (ev) => (ev.detail || 0) > 0 || (ev.clientX || 0) !== 0 || (ev.clientY || 0) !== 0;
+  function isShiftedChipMisclick(ev, chip) {
+    if (!chipShiftGuard || !isPointerClick(ev)) return false;
+    const now = Date.now(), dt = now - chipShiftGuard.at;
+    const near = Math.hypot((ev.clientX || 0) - chipShiftGuard.x, (ev.clientY || 0) - chipShiftGuard.y) <= CHIP_SHIFT_GUARD_PX;
+    const maxDt = (ev.detail || 0) >= 2 ? CHIP_SHIFT_GUARD_MS * 2 : CHIP_SHIFT_GUARD_MS;
+    if (!near || dt > maxDt) { if (dt > CHIP_SHIFT_GUARD_MS * 2) chipShiftGuard = null; return false; }
+    if (!chipShiftGuard.moved && (chip.dataset?.ptxFilter || "") === chipShiftGuard.name) return false;
+    chipShiftGuard.at = now;
+    return true;
+  }
   function renderBar({ reveal = false, prevFilter = filter, skipFocus = false } = {}) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
@@ -274,6 +287,10 @@ duomuApp.register(function* (shared) {
     }
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
     if (bar._html === html) {
+      if (reveal) {
+        const chips = bar.querySelector?.(".ptx-chips");
+        if (chips?.querySelector?.(".ptx-chip.on")) { chips.scrollLeft = 0; syncChipsMask(chips); }
+      }
       if (typeof window !== "undefined") window.duomuTime?.syncTimers?.();
       return;
     }
@@ -281,24 +298,20 @@ duomuApp.register(function* (shared) {
     bar.innerHTML = bar._html = html;
     if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(barOpen ? (bar.querySelector?.(".ptx-bar-panel") || null) : null);
     const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
-    // Preserve horizontal scroll across redraws; only reveal when filter changed.
+    // Preserve horizontal scroll across redraws; reset to leftmost chip when revealing a selected topic.
     const chips = bar.querySelector?.(".ptx-chips");
     if (chips) {
-      if (prevScroll) chips.scrollLeft = prevScroll;
-      const onChip = reveal ? chips.querySelector?.(".ptx-chip.on") : null;
-      const c = onChip && chips.getBoundingClientRect?.(), b = onChip?.getBoundingClientRect?.();
-      if (c && b && c.width > 0) {
-        if (b.left < c.left) chips.scrollLeft -= (c.left - b.left) + 4;
-        else if (b.right > c.right) chips.scrollLeft += (b.right - c.right) + 8;
-      } else onChip?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      if (reveal && chips.querySelector?.(".ptx-chip.on")) chips.scrollLeft = 0;
+      else if (prevScroll) chips.scrollLeft = prevScroll;
       syncChipsMask(chips);
     }
     if (focusKey && !runCoversBar()) {
       const name = focusKey.kind === "filter" ? (focusKey.val || focusKey.prevFilter) : "";
       const chip = name && bar.querySelector?.(`.ptx-chip[data-ptx-filter="${cssEsc(name)}"]`);
+      const keepSelected = !!(chip?.classList?.contains?.("on") && chips && (chips.scrollLeft || 0) <= 1);
       const target = focusKey.kind === "eye" ? bar.querySelector?.("[data-ptx-eye]")
         : focusKey.kind === "toggle" ? bar.querySelector?.("[data-ptx-bar-toggle]")
-        : chipVisible(chips, chip) ? chip : bar.querySelector?.("[data-ptx-bar-toggle]");
+        : (keepSelected || chipVisible(chips, chip)) ? chip : bar.querySelector?.("[data-ptx-bar-toggle]");
       target?.focus?.({ preventScroll: true });
     }
   }
@@ -360,7 +373,7 @@ duomuApp.register(function* (shared) {
     if (name && !pendId && !inWindow(name)) { renderBar(); if (typeof shared.openTopic === "function") shared.openTopic(name); return; }
     shared.readPlacement = (shared.readPlacement || 0) + 1;
     const prev = filter; filter = name;
-    renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev, skipFocus: !!pendId });
+    renderBar({ reveal: !!filter && (filter !== prev || fromPanel), prevFilter: prev, skipFocus: !!pendId });
     if (shared.taskPanel && !shared.taskPanel.hidden && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: !pendId });
@@ -440,7 +453,25 @@ duomuApp.register(function* (shared) {
   document.addEventListener("click", (ev) => {
     if (!ev.target.closest?.("#ptx-bar")) return;
     const f = ev.target.closest("[data-ptx-filter]");
-    if (f) { setFilter(f.dataset.ptxFilter, !!f.closest(".ptx-bar-panel")); return; }
+    if (f) {
+      const fromPanel = !!f.closest(".ptx-bar-panel");
+      const inChips = !fromPanel && (!!f.closest?.(".ptx-chips") || !!f.classList?.contains?.("ptx-chip"));
+      if (inChips && isShiftedChipMisclick(ev, f)) { ev.preventDefault(); ev.stopPropagation(); return; }
+      const name = f.dataset.ptxFilter, prevFilter = filter;
+      const beforeScroll = inChips ? (bar?.querySelector?.(".ptx-chips")?.scrollLeft || 0) : 0;
+      const beforeRect = inChips ? f.getBoundingClientRect?.() : null;
+      setFilter(name, fromPanel);
+      if (inChips && isPointerClick(ev) && filter !== prevFilter) {
+        const afterScroll = bar?.querySelector?.(".ptx-chips")?.scrollLeft || 0;
+        const afterRect = name ? bar?.querySelector?.(`.ptx-chip[data-ptx-filter="${cssEsc(name)}"]`)?.getBoundingClientRect?.() : null;
+        const moved = !beforeRect || !afterRect || beforeRect.width <= 0
+          || Math.abs(afterRect.left - beforeRect.left) > 1 || Math.abs(afterScroll - beforeScroll) > 1;
+        const resized = !moved && Math.abs(afterRect.right - beforeRect.right) > 1;
+        chipShiftGuard = (moved || resized) ? { name, x: ev.clientX || 0, y: ev.clientY || 0, at: Date.now(), moved } : null;
+      } else chipShiftGuard = null;
+      return;
+    }
+    chipShiftGuard = null;
     if (ev.target.closest("[data-ptx-eye]")) { toggleWashes(); return; }
     if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; if (barOpen) closePending(); renderBar(); }
   });

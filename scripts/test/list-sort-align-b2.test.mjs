@@ -368,7 +368,7 @@ test("topic chips (.ptx-chip) never show 在做 or Working while preserving name
       assert.doesNotMatch(chip, /在做|Working/, `topic chip (${lang}) must never show 在做/Working`);
       assert.match(chip, /style="--tc:var\(--topic-\d\)"/, "topic chip preserves color token");
     }
-    assert.match(chips[0], /待确认话题/);
-    assert.match(chips[1], /class="ptx-chip on"[\s\S]*进行中话题[\s\S]*ptx-chip-x/, "selected doing chip preserves name and × toggle");
+    assert.match(chips[0], /class="ptx-chip on"[\s\S]*进行中话题[\s\S]*ptx-chip-x/, "selected doing chip moves first and preserves name and × toggle");
+    assert.match(chips[1], /待确认话题/);
   }
 });
