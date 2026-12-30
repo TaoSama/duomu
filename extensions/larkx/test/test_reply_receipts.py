@@ -88,6 +88,14 @@ class ReplyReceiptsTest(unittest.TestCase):
         row, = self.history.render_rows("31", [self.raw("82", parentId="70")])
         self.assertEqual(row["reply_quote"]["summary"], text)
 
+    def test_known_names_of_quoted_authors_are_not_looked_up_again(self):
+        self.api.return_value = {"messages": {"70": self.raw("70"), "71": self.raw("71", sender="20")}}
+        self.adapter.names.put("user:19", "乙")
+        self.history.render_rows("31", [self.raw("80", parentId="70"), self.raw("81", parentId="71")])
+        asked = [set(call.args[1]) for call in self.adapter.cache_chat_profiles.call_args_list]
+        self.assertIn({"20"}, asked)
+        self.assertNotIn({"19", "20"}, asked)
+
     def test_lookup_failure_leaves_reply_body_intact(self):
         self.api.side_effect = OSError("gateway unavailable")
         with self.assertLogs("larkx", "WARNING"):

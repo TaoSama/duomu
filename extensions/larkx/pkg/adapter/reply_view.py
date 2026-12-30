@@ -45,7 +45,7 @@ def originals(adapter, chat, links, shown, *, locale=""):
                 found[mid] = {"preview": preview, "text": text}
                 authors[mid] = sender
             if authors:
-                adapter.cache_chat_profiles(chat, set(authors.values()))
+                adapter.cache_chat_profiles(chat, {uid for uid in authors.values() if not adapter.names.peek("user:" + uid)})
                 names = {uid: adapter.user_name(uid, chat) for uid in set(authors.values())}
                 for mid, uid in authors.items():
                     found[mid]["sender_name"] = names[uid]
