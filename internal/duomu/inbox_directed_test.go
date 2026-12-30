@@ -387,6 +387,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			delivery.writePrompt(&prompt, tg, routerName, "collie")
 			if !strings.Contains(prompt.String(), "actor=member mode=restricted") ||
 				!strings.Contains(prompt.String(), "当前是受限请求") ||
+				strings.Contains(prompt.String(), larkOwnerRequestRules) ||
 				strings.Contains(prompt.String(), "按本人原有权限处理请求") {
 				t.Fatalf("prompt lost non-owner restriction: %q", prompt.String())
 			}

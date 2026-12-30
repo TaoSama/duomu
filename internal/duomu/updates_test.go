@@ -470,6 +470,7 @@ func TestRoutedUpdateTagInjection(t *testing.T) {
 // running; the update that follows only renames it and restarts.
 func TestStagedUpdateSwitchesWithoutDownloadingAgain(t *testing.T) {
 	const oldTag, newTag = "v2026.1208.15", "v2026.1208.16"
+	t.Setenv("DUOMU_HOME", t.TempDir())
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "duomu")
 	script := func(tag string) string { return "#!/bin/sh\necho duomu " + tag + "\n" }

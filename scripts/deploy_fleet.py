@@ -38,7 +38,8 @@ VERSION = re.compile(r"v\d{4}\.\d{4}\.[1-9]\d*")
 STATIC = ("app.js", "app.css", "skins.css", "", "sw.js")
 POLL_SECONDS = 0.5
 BACKUP_RUNNING = "cold snapshot already running"  # ha_sync.go
-STAGE_TIMEOUT = 300
+STAGE_TIMEOUT = 1800  # a computer gives up by itself once its download stands still
+BACKUP_TIMEOUT = 300
 SWITCH_TIMEOUT = 330  # a node that lost its hub retries for up to five minutes
 HUB_TIMEOUT = 90
 # A program that crashes at start comes back every few seconds (RestartSec=5),
@@ -434,11 +435,11 @@ class Deployment:
             cold = self.hub.json("/api/ha/status")["cold"]
             if not cold["machine_id"]:
                 return "backup: cold backup is off. Turn it on, or pass --backup-done after making one"
-            deadline = time.monotonic() + STAGE_TIMEOUT
+            deadline = time.monotonic() + BACKUP_TIMEOUT
             while True:
                 try:
                     # Answers after the backup node verified the files and the database.
-                    self.hub.call("/api/ha/cold/snapshot", method="POST", timeout=STAGE_TIMEOUT)
+                    self.hub.call("/api/ha/cold/snapshot", method="POST", timeout=BACKUP_TIMEOUT)
                     return ""
                 except urllib.error.HTTPError as error:
                     problem = explain(error)

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,10 +26,7 @@ import (
 // file of the package from its pinned address, check its sha256, then move
 // the whole package into place. One file off and nothing is left behind.
 
-const (
-	extFileMost     = 96 << 20 // a program built for one platform fits
-	extDownloadWait = 5 * time.Minute
-)
+const extFileMost = 96 << 20 // a program built for one platform fits
 
 func extDir(home, id string) string { return filepath.Join(home, "ext", id) }
 
@@ -157,7 +155,7 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 			return nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, extDownloadWait)
+	ctx, cancel := context.WithTimeout(ctx, packagePullWait)
 	defer cancel()
 	if err := os.MkdirAll(filepath.Join(extDir(home, m.ID), "pkg"), 0o700); err != nil {
 		return err
@@ -169,16 +167,21 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 	defer os.RemoveAll(tmp)
 	base, files := pinned(m)
 	files = platformPinnedFiles(m, files, runtime.GOOS, runtime.GOARCH)
+	var parts []string // kept until all are installed: another attempt needs them again
 	for rel, want := range files {
-		if err := fetchPinned(ctx, home, base+rel, want, filepath.Join(tmp, filepath.FromSlash(rel))); err != nil {
-			return fmt.Errorf("%s: %v", rel, err)
+		part, err := fetchPinned(ctx, home, base+rel, want, filepath.Join(tmp, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		if part != "" {
+			parts = append(parts, part)
 		}
 	}
 	for rel, b := range bundled {
 		if _, dup := files[rel]; dup {
 			return fmt.Errorf("%s is both pinned and bundled", rel)
 		}
-		if err := writePkgFile(filepath.Join(tmp, filepath.FromSlash(rel)), b); err != nil {
+		if err := writePkgFile(filepath.Join(tmp, filepath.FromSlash(rel)), bytes.NewReader(b)); err != nil {
 			return err
 		}
 	}
@@ -222,6 +225,9 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 		}
 		return err
 	}
+	for _, part := range parts {
+		dropXferPull(part)
+	}
 	if backup != "" {
 		if err := os.RemoveAll(backup); err != nil {
 			return fmt.Errorf("remove replaced package: %v", err)
@@ -230,63 +236,45 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 	return nil
 }
 
-// fetchPinned downloads url into dst when its sha256 is want. A
-// collie-hub: url is a marketplace package: read from the hub's copy when
-// this is the hub, otherwise downloaded from the hub with this node's token.
-func fetchPinned(ctx context.Context, home, url, want, dst string) error {
+// fetchPinned downloads url into dst when its sha256 is want, and returns the
+// staged download, if any. A collie-hub: url is a marketplace package: read
+// from the hub's copy when this is the hub, otherwise downloaded from the hub
+// with this node's token.
+func fetchPinned(ctx context.Context, home, url, want, dst string) (part string, err error) {
 	if rest, ok := strings.CutPrefix(url, marketSourceHub); ok {
 		local := filepath.Join(marketPackagesDir(home), filepath.FromSlash(rest))
-		if b, err := os.ReadFile(local); err == nil {
-			return writePinned(b, want, dst)
+		if f, err := os.Open(local); err == nil {
+			defer f.Close()
+			return "", useVerified(f, want, func(r io.Reader) error { return writePkgFile(dst, r) })
 		}
 		cfg, ok := loadNodeConfig()
 		if !ok {
-			return fmt.Errorf("not the hub, and not joined to one")
+			return "", fmt.Errorf("not the hub, and not joined to one")
 		}
 		url = strings.TrimRight(cfg.Hub, "/") + "/api/super/ext-pkg/" + rest
-		return fetchURL(ctx, url, "Bearer "+cfg.Token, want, dst)
+		return fetchURL(ctx, home, xferPullSource{url: url, sha: want, header: http.Header{"Authorization": {"Bearer " + cfg.Token}}}, dst)
 	}
-	return fetchURL(ctx, url, "", want, dst)
+	return fetchURL(ctx, home, xferPullSource{url: url, sha: want}, dst)
 }
 
-func fetchURL(ctx context.Context, url, auth, want, dst string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+func fetchURL(ctx context.Context, home string, src xferPullSource, dst string) (string, error) {
+	part, err := pullPackage(ctx, home, src, extFileMost, func(r io.Reader) error { return writePkgFile(dst, r) })
 	if err != nil {
-		return err
+		return "", fmt.Errorf("download: %w", err)
 	}
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("download: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("download: %s", resp.Status)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, extFileMost+1))
-	if err != nil {
-		return fmt.Errorf("download: %v", err)
-	}
-	if len(b) > extFileMost {
-		return fmt.Errorf("larger than %d MB", extFileMost>>20)
-	}
-	return writePinned(b, want, dst)
+	return part, nil
 }
 
-func writePinned(b []byte, want, dst string) error {
-	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != strings.ToLower(want) {
-		return fmt.Errorf("does not match its pinned sha256")
-	}
-	return writePkgFile(dst, b)
-}
-
-func writePkgFile(dst string, b []byte) error {
+func writePkgFile(dst string, r io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(dst, b, 0o644)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, r)
+	return errors.Join(err, f.Close())
 }
 
 // findRequires looks for the commands m needs, where an agent's would be

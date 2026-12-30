@@ -49,6 +49,7 @@ type extCallerScope struct {
 	HasNonOwnerLarkRequest bool
 	OwnerRequest           string // the owner's own Feishu request it works on, see ownerFeishuRequestLocked
 	OwnerThread            string // the conversation OwnerRequest came from
+	OwnerTopic             string // the topic or document comment thread in it, see Trigger.askTopic
 	OwnerTurn              bool   // it is the assistant answering OwnerRequest
 	draftMachine           string
 	draft                  *Trigger
@@ -335,7 +336,7 @@ func (sp *Super) workerCallerScopeLocked(w *Worker) extCallerScope {
 		}
 	}
 	if t := sp.ownerFeishuRequestLocked(w); t != nil {
-		sc.Tier, sc.OwnerRequest, sc.OwnerThread, sc.OwnerTurn = callerTierOwner, t.ID, t.Thread, w.ConvTrigger != ""
+		sc.Tier, sc.OwnerRequest, sc.OwnerThread, sc.OwnerTopic, sc.OwnerTurn = callerTierOwner, t.ID, t.Thread, t.askTopic(), w.ConvTrigger != ""
 	}
 	return sc
 }

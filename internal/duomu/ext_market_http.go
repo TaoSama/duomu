@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -37,6 +38,13 @@ func marketGET(ctx context.Context, endpoint, accept, token string, maxBytes int
 }
 
 func marketGETConditional(ctx context.Context, endpoint, accept, token string, maxBytes int64, ifNoneMatch string) (marketFetchResult, error) {
+	var b bytes.Buffer
+	result, err := marketGETTo(ctx, endpoint, accept, token, maxBytes, ifNoneMatch, &b)
+	result.body = b.Bytes()
+	return result, err
+}
+
+func marketGETTo(ctx context.Context, endpoint, accept, token string, maxBytes int64, ifNoneMatch string, dst io.Writer) (marketFetchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, marketWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -71,8 +79,8 @@ func marketGETConditional(ctx context.Context, endpoint, accept, token string, m
 	if resp.StatusCode != http.StatusOK {
 		return result, marketHTTPError(resp, token == "")
 	}
-	result.body, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err == nil && int64(len(result.body)) > maxBytes {
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err == nil && n > maxBytes {
 		err = fmt.Errorf("超过 %d 字节", maxBytes)
 	}
 	return result, err
