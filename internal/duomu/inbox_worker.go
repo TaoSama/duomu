@@ -173,11 +173,11 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		// Once a replacement worker has been launched and durably bound on t,
 		// allow delivery ONLY to that exact bound worker instance.
 		liveWorkers := sp.convLiveWorkersForRetryLocked(c, topic, forOwner)
-		if t.ConvRetryWorker == nil {
-			if len(liveWorkers) > 0 {
-				return false
-			}
-		} else {
+		if t.ConvRetryWorker == nil && len(liveWorkers) > 0 &&
+			(paused || !sp.reconcileLegacyUnboundConvRetryLocked(c, topic, forOwner, t, liveWorkers)) {
+			return false
+		}
+		if t.ConvRetryWorker != nil {
 			var bound *Worker
 			for _, lw := range liveWorkers {
 				if t.ConvRetryWorker.matches(lw) {
@@ -204,11 +204,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			}
 			if c.Ext == larkBotID {
 				botRoute := h.larkBotRoute(c, h.setting(larkBotID))
-				targetMachine := botRoute.machine
-				if bound.FollowedFallback {
-					targetMachine = bound.Machine
-				}
-				if !botRoute.matches(bound) || (botRoute.profile.Enabled && !h.s.validBotAgentMachine(targetMachine)) {
+				if !h.s.botRouteAccepts(botRoute, bound) {
 					return false
 				}
 			}
@@ -241,12 +237,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
-		targetMachine := botRoute.machine
-		if w != nil && w.FollowedFallback {
-			targetMachine = w.Machine
-		}
-		canUseWorker = w != nil && botRoute.matches(w) &&
-			(!botRoute.profile.Enabled || h.s.validBotAgentMachine(targetMachine))
+		canUseWorker = w != nil && h.s.botRouteAccepts(botRoute, w)
 	}
 	if canUseWorker && sp.retireConvWorkerForChannelSwitchLocked(w, c, t, botRoute) {
 		canUseWorker = false
@@ -380,20 +371,7 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		h.sp.mu.Lock()
 		liveWorkers := h.sp.convLiveWorkersForRetryLocked(conv, topic, owner)
 		if len(liveWorkers) > 0 {
-			if cur := h.sp.st.trigger(t.ID); cur != nil {
-				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {
-					tr.Status = "failed"
-					tr.Targets = nil
-					tr.ConvChannel = nil
-					tr.ConvRetryWorker = nil
-				})
-			} else {
-				t.Status = "failed"
-				t.Targets = nil
-				t.ConvChannel = nil
-				t.ConvRetryWorker = nil
-			}
-			h.sp.notifyConvOldSessionStillRunningLocked(liveWorkers[0], conv.ID, t.ID)
+			h.sp.failConvRetryOldSessionLocked(t, liveWorkers[0], conv.ID)
 			h.sp.mu.Unlock()
 			return
 		}

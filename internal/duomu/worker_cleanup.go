@@ -518,6 +518,50 @@ func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name, instance string
 	return nil
 }
 
+type workspacePaneStopError struct {
+	pane string
+	err  error
+}
+
+func (e *workspacePaneStopError) Error() string { return e.err.Error() }
+func (e *workspacePaneStopError) Unwrap() error { return e.err }
+
+// closeRemainingWorkspacePanes verifies via PanesListed on machine that every
+// remaining pane in workspace (such as :p2/:p3 when the root :p1 is already
+// gone) is closed. Any unknown state (nil herdr, invalid workspace, pane.list
+// error, unanswered machine) or close error fails closed with a
+// *workspacePaneStopError so retry/fallback callers keep the old worker
+// association and never spawn a duplicate session.
+func (s *Server) closeRemainingWorkspacePanes(ctx context.Context, machine, workspace, name, instance string) error {
+	if workspace == "" {
+		return nil
+	}
+	root := joinRootPane(workspace)
+	if root == "" {
+		return &workspacePaneStopError{err: fmt.Errorf("cannot resolve pane for workspace %q", workspace)}
+	}
+	if s == nil || s.herdr == nil {
+		return &workspacePaneStopError{pane: root, err: errors.New("herdr unavailable")}
+	}
+	panes, answered, perr := s.herdr.PanesListed(ctx, machine)
+	if perr != nil {
+		return &workspacePaneStopError{pane: root, err: fmt.Errorf("verify workspace %s panes: %w", workspace, perr)}
+	}
+	if !answered[machine] {
+		return &workspacePaneStopError{pane: root, err: fmt.Errorf("machine %q did not answer pane.list for workspace %s", machine, workspace)}
+	}
+	for _, p := range panes {
+		if p.WorkspaceID != workspace {
+			continue
+		}
+		_ = s.herdr.SendKeys(ctx, p.ID, "esc")
+		if cerr := s.herdr.closeWorkerPane(ctx, p.ID, name, instance); cerr != nil && !notFound(cerr) {
+			return &workspacePaneStopError{pane: p.ID, err: cerr}
+		}
+	}
+	return nil
+}
+
 var (
 	codexPromptLineRe = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[›»][\s\x{a0}]`)
 	codexEmptyBoxRe   = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[›»]\s*$`)
