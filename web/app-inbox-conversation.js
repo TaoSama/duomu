@@ -106,6 +106,13 @@ duomuApp.register(function* (shared) {
     (0, shared.drawAuto)(autoData.inbox);
     if (switching && typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
     const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
+    // Only what this opening itself read, and with the page in view. Coming
+    // back to the page reads again: newer messages may be there by then.
+    const markRead = (read) => {
+      if (!active() || shared.inboxPreviewSelection || legacySeen || !(0, shared.openingReadsAll)(read)) return;
+      if (!document.hidden) { shared.inboxList.seen(id); return; }
+      document.addEventListener("visibilitychange", () => { if (active()) void (0, shared.loadConv)().then(markRead); }, { once: true });
+    };
     return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async (loaded) => {
       if (!active()) return;
       if (loaded === false) {
@@ -113,7 +120,7 @@ duomuApp.register(function* (shared) {
         return;
       }
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
-      if (!shared.inboxPreviewSelection && !legacySeen && (0, shared.openingReadsAll)(shared.inboxDetail)) shared.inboxList.seen(id);
+      markRead(loaded);
       if (openDoc && shared.inboxDetail?.conv.kind === "doc") {
         void fetchAuto("inbox").then(() => {
           if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);

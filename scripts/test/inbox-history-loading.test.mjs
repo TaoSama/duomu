@@ -26,7 +26,7 @@ function fixture() {
   const context = vm.createContext({
     window: {}, AbortController, console,
     DuomuI18n: { getLang: () => lang, t: (_key, _vars, fallback) => fallback, onChange: (listener) => { onLanguage = listener; } }, setTimeout: setTimer, clearTimeout: (timer) => timers.delete(timer),
-    AbortSignal: { timeout() {
+    AbortController, AbortSignal: { timeout() {
       const controller = new AbortController();
       setTimer(() => controller.abort(new DOMException("Timed out", "TimeoutError")));
       return controller.signal;

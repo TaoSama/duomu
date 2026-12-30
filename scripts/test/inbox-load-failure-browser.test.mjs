@@ -108,3 +108,36 @@ test("a read whose body hangs says it is slow after 3 s, then times out; 重试 
   await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });
   assert.deepEqual(await page.evaluate(() => window.writes.filter((p) => p.startsWith("/api/inbox"))), []);
 });
+
+// The first read is given up at 重试 and still answers, or times out, seconds later.
+for (const late of ["answers", "times out"]) {
+  test(`after 重试 the first read ${late} late and nothing is marked read`, async (t) => {
+    const page = await openInbox(t);
+    await page.evaluate((late) => {
+      const before = window.fetch;
+      let first = true;
+      window.writes = [];
+      window.fetch = async (input, init) => {
+        const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
+        if (method !== "GET") window.writes.push(`${method} ${url.pathname}`);
+        if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+        const held = first;
+        first = false;
+        const data = await (await before(input, { ...init, signal: undefined })).json();
+        delete data.history; // no read boundary: opening it would mark all of it read
+        // It ignores being cancelled, as one already answered does.
+        if (held && late === "answers") await new Promise((resolve) => setTimeout(resolve, 5500));
+        if (held && late === "times out") await new Promise((_, reject) => setTimeout(() => reject(new DOMException("timed out", "TimeoutError")), 6000));
+        if (held) window.firstDone = true;
+        return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+      };
+      addEventListener("unhandledrejection", (e) => window.writes.push("unhandled " + e.reason));
+    }, late);
+    await larkRow(page).click();
+    await page.locator("#inbox-detail [data-conv-retry]").click();
+    await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });
+    await page.waitForTimeout(4500); // past the first read's 6 s
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
+    assert.ok(await page.locator("#inbox-detail .conv-msgs [data-msg-id]").count());
+  });
+}

@@ -13,6 +13,7 @@ duomuApp.register(function* (shared) {
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
     get openingReadsAll() { return openingReadsAll; },
+    get retryInboxConv() { return retryInboxConv; },
     get setConv() { return setConv; },
     get extConfigure() { return extConfigure; },
     get refreshExtAvatar() { return refreshExtAvatar; },
@@ -217,9 +218,10 @@ duomuApp.register(function* (shared) {
   // Nothing of the conversation is on screen. One that is really empty was read, and stays.
   const inboxConvBlank = () => !shared.inboxDetail || !!shared.inboxDetail.history_unavailable && !shared.inboxDetail.msgs?.length;
   async function readConv(url, options, retry, tries = [INBOX_CONV_REFRESH_MS]) {
+    const limit = AbortSignal.timeout(tries[0]);
     const started = Date.now();
     try {
-      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.timeout(tries[0]) });
+      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.any?.([options.signal, limit]) ?? limit });
       const elapsed = Date.now() - started;
       if (elapsed >= INBOX_CONV_SLOW_MS) globalThis.duomuFeedbackDiagnostics?.recordAPI(url, options.method || "GET", "slow", elapsed);
       if (d.history_unavailable && !d.history_connecting && !d.msgs?.length && inboxConvBlank()) {
@@ -254,16 +256,28 @@ duomuApp.register(function* (shared) {
     }
     return invalidatedLoadingCur;
   }
-  // Resolves to false when the conversation could not be read. What is already
-  // on screen stays there; with nothing to show, the page says why and offers a retry.
-  function loadConv(preview = false, openDoc = false) {
+  // 重试: the read under way is given up, and what the new one brings came of a second try.
+  function retryInboxConv() {
+    const given = inboxLoading;
+    inboxLoading = null;
+    given?.controller?.abort();
+    shared.inboxLoadError = "";
+    shared.inboxLoadSlow = false;
+    (0, shared.drawAuto)(shared.autoData.inbox);
+    return loadConv(true, false, true);
+  }
+  // Resolves to what this read brought, or to false when it failed or another
+  // took its place. What is already on screen stays there; with nothing to
+  // show, the page says why and offers a retry.
+  function loadConv(preview = false, openDoc = false, retried = false) {
     const id = shared.inboxCur;
-    if (!id) return Promise.resolve();
+    if (!id) return Promise.resolve(false);
     const lang = localizedLarkConv(id) ? inboxLang() : "";
     const version = inboxConvVersions.get(id) || 0;
     if (inboxLoading?.id === id && inboxLoading.lang === lang && inboxLoading.version === version && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
     const sourceName = lang ? shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name : undefined;
-    const request = { id, openDoc, lang, version };
+    const request = { id, openDoc, lang, version, controller: new AbortController() };
+    const { signal } = request.controller;
     const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
     inboxLoading = request;
     const url = inboxConvURL(id, lang);
@@ -274,8 +288,8 @@ duomuApp.register(function* (shared) {
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
     }, INBOX_CONV_SLOW_MS);
     const fresh = openDoc
-      ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST" }, () => false, waiting ? INBOX_CONV_TRY_MS.slice(0, 1) : undefined)
-      : readConv(url, {}, () => !stale(), waiting ? INBOX_CONV_TRY_MS : undefined);
+      ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST", signal }, () => false, waiting ? INBOX_CONV_TRY_MS.slice(0, 1) : undefined)
+      : readConv(url, { signal }, () => !stale(), waiting ? INBOX_CONV_TRY_MS : undefined);
     // The list preview paints immediately. A small local window can arrive
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
@@ -286,7 +300,8 @@ duomuApp.register(function* (shared) {
       }).catch((err) => console.debug("loading local inbox preview:", err.message));
     }
     request.promise = fresh.then(async (d) => {
-      if (stale()) return;
+      if (stale()) return false;
+      if (retried) d.retried = true;
       if (d.conv?.id !== id) {
         if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error((globalThis.DuomuI18n?.t("inbox.loadConvFail") ?? "读取会话失败"));
         d.conv = { ...d.conv, id };
@@ -329,8 +344,9 @@ duomuApp.register(function* (shared) {
       resolveInboxUnread(d);
       await shared.inboxLark.refreshTopic();
       await shared.inboxLark.refreshReply?.();
+      return stale() ? false : d;
     }).catch((err) => {
-      if (stale()) return;
+      if (stale()) return false;
       if (err.status === 404) {
         shared.inboxDetails.delete(id);
         shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxLark.reset(); (0, shared.toast)(err.message, "attn");
