@@ -106,7 +106,9 @@ globalThis.DuomuI18n?.add({
 
     // Main chat rendering & opt-reply
     "chat.delegate": ["交给 Duomu", "Leave to Duomu"],
+    "chat.delegateShort": ["给 Duomu", "To Duomu"],
     "chat.writeOwn": ["自己写", "Write reply"],
+    "chat.writeOwnShort": ["自己写", "Reply"],
     "chat.writePlaceholder": ["回复这条…", "Reply to this…"],
     "chat.optLinkLabel": ["回复选项", "Option reply"],
     "chat.optLinkJumpTitle": ["定位到正在回复的选项卡片", "Scroll to linked option card"],
