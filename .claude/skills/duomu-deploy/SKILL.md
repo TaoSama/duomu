@@ -1,7 +1,7 @@
 ---
 name: duomu-deploy
 description: |
-  把已推送到 origin/main 的 Duomu 部署上线：构建并发布 Release，按「先各台节点（Router 节点最后）→ 再备站 → 最后主站」的顺序经内置 API 原地升级，核对线上版本、备站同步、静态文件和 Router；退回程序时顺序相反（主站 → 备站 → 节点）。
+  把已推送到 origin/main 的 Duomu 部署上线：构建并发布 Release，按「先分批各台节点（每批 3 台，Router 节点最后）→ 再备站 → 最后主站」的顺序经内置 API 原地升级，核对线上版本、备站同步、静态文件和 Router；退回程序时顺序相反（主站 → 备站 → 节点）。
   用户说“部署”“上线”“发版”“升级 hub / 备站 / node”“退回程序”“把 main 推到线上”“让所有电脑跑最新版”，或改动合并后需要让线上生效时，都用这个技能，即使只提到其中一步（只升备站、只升主站、只升某台 node、只做线上核对）。
   纯文档、skill 或 docs/ 站点的改动不需要部署，不用触发。
 ---
@@ -12,7 +12,7 @@ description: |
 
 切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 Linux 部署机上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，合入 `main` 不会自动发版。发版时把 `release` 分支快进到选定的 `main` 提交（`git push origin "$TARGET":refs/heads/release`），它的 Go workflow 通过后，由 Publish desktop release 核对该提交已在 `main` 上检查通过，再串行构建、签名、装包核验并发布。`release` 上的新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，仅当该提交仍是 `release` 的最新提交时，重跑原作业才会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
 
-**先选部署路径**。**首选**第 3.1 节分批脚本 `scripts/deploy_fleet.py`（在主站本机后台按「非 Router 节点 → Router 节点 → 备站 → 主站」经内置 API 原地升级），**备用**第 3.2 节手动顺序，跳过下方 SSH 部署脚本。禁止修改 hub 的 `sshd_config`，严禁读取 hub 的 `journalctl`。下文发布说明定时任务的日志命令仅限独立部署机。
+**先选部署路径**。**首选**第 3.1 节分批脚本 `scripts/deploy_fleet.py`（在主站本机后台按「非 Router 节点每批 3 台 → Router 节点 → 备站 → 主站」经内置 API 原地升级），**备用**第 3.2 节手动顺序，跳过下方 SSH 部署脚本。禁止修改 hub 的 `sshd_config`，严禁读取 hub 的 `journalctl`。下文发布说明定时任务的日志命令仅限独立部署机。
 
 有备站时不用下方 `scripts/deploy.sh`，它会先切主站且不升备站。需要通过 SSH 替换并重启 hub 时，从部署机仓库目录执行。预置 `DUOMU_DEPLOY_SSH`、`DUOMU_DEPLOY_HUB_ADDR` 和 `DUOMU_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
 
@@ -286,7 +286,7 @@ hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; una
 
 ### 3.1 首选：分批脚本（`scripts/deploy_fleet.py`，主站本机后台）
 
-从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。脚本切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”），遇前一次单机升级或失败残留的 90 秒锁时**主备两端均自动等够（上限 100 秒）**；已有已验备份加 `--backup-done`（否则脚本自动触发在线冷备）。先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行：
+从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。非 Router 节点默认**每批 3 台**（`--batch-size` 可改），**第一批就是试水，不要先单独升一台**；一批全部在线、版本正确、稳定 10 秒且会话都在才升下一批，有一台不对就停，后续批次、Router 节点、备站与主站均不动（隔离环境推算 7 节点 3+3 分批约 90 秒，非线上实测）。切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”）。**不再固定等 90 秒**：正常失败会立刻释放登记，查明原因可马上原样重跑（已升好的跳过，备站同版直接沿用）；**仅脚本被强杀或刚单独升过一台**才需等待，脚本会自动等满（上限 100 秒）。已有已验备份加 `--backup-done`（否则自动触发在线冷备）；先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行：
 
 ```bash
 # 在部署机仓库根目录执行（传参见上文）
