@@ -132,7 +132,8 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 		}
 	}
 	if prev, err := readXferMeta(stageDir, id); err == nil &&
-		prev.Scope == cfg.scope && prev.Owner == owner && prev.Name == name && prev.Size == body.Size && prev.SHA256 == body.SHA256 {
+		prev.Scope == cfg.scope && prev.Owner == owner && prev.Name == name && prev.Size == body.Size &&
+		(prev.SHA256 == body.SHA256 || (prev.Committed && body.SHA256 == "" && xferCommittedSHA(prev) != "")) {
 		if xferSessionExpired(prev, now) {
 			removeXferSessionFiles(stageDir, prev, limit)
 		} else if prev.Committed {
