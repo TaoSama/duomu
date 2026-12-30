@@ -1510,3 +1510,73 @@ test("no loss · a refused own answer is there again after collapsing the card a
     await hub.close();
   }
 });
+
+// Send tapped while a word is still being composed. The keyboard commits it some time after the box loses focus.
+const SPELLING = "nihao", WORD = "你好";
+const tapOn = async (page, selector) => {
+  const at = await page.locator(selector).boundingBox();
+  await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+};
+async function composeWord(page, selector, { commitAfter, order }) {
+  await page.locator(selector).tap();
+  await page.locator(selector).evaluate((ta, { spelling, word, commitAfter, order }) => {
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    ta.value = spelling;
+    ta.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    if (commitAfter == null) return;
+    const fire = {
+      input: () => { ta.value = word; ta.dispatchEvent(new InputEvent("input", { bubbles: true })); },
+      compositionend: () => ta.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: word })),
+    };
+    ta.addEventListener("blur", () => setTimeout(() => { for (const step of order.split(", ")) fire[step](); }, commitAfter), { once: true });
+  }, { spelling: SPELLING, word: WORD, commitAfter, order });
+}
+const arrived = async (hub, count) => {
+  const until = Date.now() + 8000;
+  while (received(hub).length < count && Date.now() < until) await pause(20);
+  await pause(300); // a second copy would show up here
+  return received(hub).map((m) => m.text);
+};
+const COMPOSED_SENDS = {
+  "one tap": { commitAfter: 45 },
+  "two quick taps": { commitAfter: 175, then: (page) => tapOn(page, SEND) },
+  "tap, then Enter": { commitAfter: 175, then: async (page) => { await page.locator(SEND).focus(); await page.keyboard.press("Enter"); } },
+  "slow commit": { commitAfter: 600 },
+  "no commit": { commitAfter: null },
+};
+for (const order of ["input, compositionend", "compositionend, input"]) {
+  test(`a word still being composed is sent once, as committed · ${order}`, { skip: !playwrightPath }, async () => {
+    const hub = await startMockHub();
+    const { context, page } = await lossPage(hub);
+    try {
+      await page.click("[data-wb-cap-open]");
+      const expected = [];
+      for (const [name, { commitAfter, then }] of Object.entries(COMPOSED_SENDS)) {
+        await composeWord(page, INPUT, { commitAfter, order });
+        await tapOn(page, SEND);
+        await then?.(page);
+        if (commitAfter == null) {
+          await pause(1500);
+          assert.deepEqual(received(hub).map((m) => m.text), expected, `${name}: the spelling is not sent by itself`);
+          assert.deepEqual(await box(page), { text: SPELLING, files: [] }, `${name}: the text stays`);
+          await tapOn(page, SEND);
+        }
+        expected.push(commitAfter == null ? SPELLING : WORD);
+        assert.deepEqual(await arrived(hub, expected.length), expected, name);
+        await page.waitForSelector(DELIVERED);
+        assert.deepEqual(await box(page), empty, name);
+      }
+
+      const id = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+      hub.pushEntry({ role: "collie", text: "选哪个", turn_reply_to: id, options: ["甲", "乙"] }, { addPending: true });
+      await page.click("[data-wb-cap-write]");
+      await composeWord(page, "[data-wb-cap-custom-input]", { commitAfter: 300, order });
+      await tapOn(page, "[data-wb-cap-custom-send]");
+      expected.push(WORD);
+      assert.deepEqual(await arrived(hub, expected.length), expected, "an own answer");
+    } finally {
+      await context.close();
+      await hub.close();
+    }
+  });
+}

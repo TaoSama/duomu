@@ -419,14 +419,16 @@ test("P1-2: delayed IME compositionend waits for final text; unconfirmed IME tim
   h.advance(300);
   assert.deepEqual(sent, ["你好"], "unconfirmed IME must not send raw spelling on timeout");
   assert.equal(input.value, "pinyin", "draft preserved for retry");
-  assert.equal(h.exports.mobileSendTapActive(form), true, "a redraw would drop the word, so none until it is committed");
+  assert.equal(h.exports.mobileSendTapActive(form), true, "a redraw would drop the word, so none for now");
+  h.advance(700);
+  assert.equal(h.exports.mobileSendTapActive(form), false, "without a commit redraws go on");
 
   // A commit that comes later still sends, with the committed text.
   input.value = "拼音";
   input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "拼音" }));
   h.advance(0);
   assert.deepEqual(sent, ["你好", "拼音"], "a slow commit still sends once");
-  assert.equal(h.exports.mobileSendTapActive(form), false, "lock released after the commit");
+  assert.equal(h.exports.mobileSendTapActive(form), false, "no lock after the commit");
 });
 
 test("the wait for the IME starts once the keyboard has closed, however long that takes", () => {

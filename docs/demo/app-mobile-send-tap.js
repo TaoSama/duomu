@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
   const SEND_BUTTON_SELECTOR = [
     "form.composer button.send",
     "form.wb-assistant-form #wb-assistant-send",
+    "form:is(.wb-cap-bar, .wb-cap-custom-form) button.send",
     ".conv-cbox [data-conv-send-reply]",
     ".conv-cbox [data-conv-draft-send]",
     ".conv-cbox [data-conv-send-collie]",
@@ -21,7 +22,7 @@ duomuApp.register(function* (shared) {
   const TAP_SLOP_PX = 14;
   const RECT_TOLERANCE_PX = 0.5;
   const LONG_PRESS_MS = 500;
-  const IME_RETRY_MS = 950; // without a commit by then, another tap sends the text as shown
+  const IME_RETRY_MS = 950; // without a commit by then, redraws go on and another tap sends the text as shown
   const GHOST_CLICK_RADIUS_PX = 28;
   const CLICK_SUPPRESS_MS = 700;
   const TOUCHEND_SUPPRESS_MS = 300;
@@ -63,7 +64,8 @@ duomuApp.register(function* (shared) {
         return activeTap;
       }
     }
-    return currentImeSend();
+    const op = currentImeSend();
+    return op && now() < op.retryAt ? op : null; // an IME that never commits must not hold up redraws
   }
 
   const mobileSendTapActive = (scope) => {
@@ -374,7 +376,7 @@ duomuApp.register(function* (shared) {
   }
 
   function hasAttachments(container) {
-    return !!container?.querySelector?.(".files .file, .pastes .paste-card, .qd .qd-it");
+    return !!container?.querySelector?.(".files .file, .wb-cap-files .file, .pastes .paste-card, .qd .qd-it");
   }
 
   function hasSendableContent(btn, input, container) {

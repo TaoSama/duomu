@@ -1234,7 +1234,7 @@ test("mobile R4 P1: GitHub PR comment and dispatch drafts isolate unconfirmed IM
 });
 
 // The word being composed when Send is tapped, across composers, commit times and event orders.
-const IME_SPELLING = "nihao", IME_WORD = "你好", IME_SLOW_MS = 900;
+const IME_SPELLING = "nihao", IME_WORD = "你好", IME_SLOW_MS = 600;
 const IME_COMPOSERS = {
   "main chat": { hash: "#/duomu", input: "#super-input", send: "#super-composer .send" },
   session: { hash: "#/p/w5%3Ap1", input: "#input", send: "#composer .send" },
@@ -1303,5 +1303,34 @@ test("a word composed through the browser's own IME is sent once", { skip: !play
   await page.waitForTimeout(300);
   assert.deepEqual(await page.evaluate(() => window.__mobileSendTest.sent.map((s) => s.body.text)), [IME_WORD]);
   assert.equal(await input.inputValue(), "");
+  assert.deepEqual(errors, []);
+});
+
+test("a word that is never committed does not hold up new inbox messages", { skip: !playwright }, async (t) => {
+  const NEWS = "等落词时收到的新消息";
+  const { page, errors } = await openMobile(t, "#/auto");
+  await page.locator('[data-conv="larkx:oc_2"]').first().tap();
+  const input = page.locator("#inbox-detail [data-conv-input]"), send = page.locator("#inbox-detail [data-conv-send-reply]").first();
+  await input.tap();
+  await input.evaluate((ta, { spelling, news }) => {
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    ta.value = spelling;
+    ta.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    const real = window.fetch;
+    window.fetch = async (url, init) => {
+      const res = await real(url, init);
+      if (new URL(url.url || url, location.href).pathname !== "/api/inbox/conv") return res;
+      const data = await res.json();
+      data.msgs = [...(data.msgs || []), { id: "while-waiting", at: new Date().toISOString(), sender_name: "同事", text: news, mine: false }];
+      return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+  }, { spelling: IME_SPELLING, news: NEWS });
+  await realTouchTap(page, send);
+  await page.locator("#inbox-detail .conv-msgs", { hasText: NEWS }).waitFor();
+  assert.equal(await input.inputValue(), IME_SPELLING, "the text stays");
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0);
+  await realTouchTap(page, send);
+  await waitForSends(page, 1);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent[0].body.text), IME_SPELLING);
   assert.deepEqual(errors, []);
 });
