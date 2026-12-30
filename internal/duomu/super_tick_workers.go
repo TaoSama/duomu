@@ -10,6 +10,7 @@ type workerTickResult struct {
 	blocked     bool
 	draft       string
 	interrupted bool
+	exited      bool // it left before the turn it was answering settled
 	evidence    []deliveryEvidenceJob
 }
 
@@ -174,6 +175,9 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 				if w.ConvTrigger != "" && isDocWorker(w) {
 					dead = append(dead, w)
 					continue
+				}
+				if w.ConvTrigger != "" {
+					fin = append(fin, workerTickResult{w: w, exited: true})
 				}
 				sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), w.Name+" 已退出", "info")
 			}

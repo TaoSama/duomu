@@ -332,7 +332,7 @@ func TestExtWatchFixedReplySecurityBoundaries(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	pid := addTestSmallModelProvider(t, h)
 	larkM := fakeManifest(larkxID, "archive")
-	h.cat[larkxID] = larkM
+	putTestManifest(h, larkM)
 	authorizeLarkGroupForTest(t, h, "oc_sec_group", "Sec Group")
 	h.configure(larkxID, func(x *ExtSetting) { x.NoWrites = false })
 

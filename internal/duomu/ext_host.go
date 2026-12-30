@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"sort"
 	"sync"
@@ -57,6 +58,8 @@ type extHost struct {
 	home       string
 	store      *extStore
 	smallModel *smallModelHost
+
+	departments larkDepartments
 
 	cfgMu            sync.Mutex // one configure at a time: an old program stops before a new one starts
 	marketMu         sync.Mutex // the marketplaces' list and tokens
@@ -153,7 +156,7 @@ type extRun struct {
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
 	store := newExtStore(sp.db)
-	h := &extHost{s: s, sp: sp, home: home, store: store,
+	h := &extHost{s: s, sp: sp, home: home, store: store, departments: larkDepartments{started: time.Now()},
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1), alertWake: make(chan struct{}, 1),
 		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
@@ -652,12 +655,17 @@ func (r *extRun) session(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
-	cfg := map[string]any{}
-	for k, v := range r.set.Config {
-		if r.man.ID == larkxID && (k == larkPersonalToneKey || k == larkInstructionsKey) {
-			continue
-		}
-		cfg[k] = v
+	var cfg map[string]any
+	if r.man.Configuration != nil {
+		// Upgrades preserve saved settings. Apply the current defaults just as programConfig does.
+		cfg = r.man.configWithDefaults(r.set.Config)
+	} else {
+		cfg = map[string]any{}
+		maps.Copy(cfg, r.set.Config)
+	}
+	if r.man.ID == larkxID {
+		delete(cfg, larkPersonalToneKey)
+		delete(cfg, larkInstructionsKey)
 	}
 	secrets := r.h.configSecrets(r.man.ID)
 	if r.man.hasManagedWebhook() {

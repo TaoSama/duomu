@@ -1,0 +1,245 @@
+package duomu
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The departments whose members may be answered from the owner's own material.
+// The list lives in the hub's database only, so a standby gets it with the
+// rest. A new one is a proposal until the owner confirms it on the page.
+const (
+	askerDepartmentsPath        = "/api/super/asker-departments"
+	askerDepartmentsKey         = "asker_departments"
+	askerDepartmentsProposedKey = "asker_departments_proposed"
+	askerDepartmentsLimit       = 1000
+	askerDepartmentNameRunes    = 200
+)
+
+type askerDepartment struct {
+	ID   string `json:"id"`   // in the company's register, where Feishu's profiles use others
+	Name string `json:"name"` // the full one from the top down; it decides
+}
+
+type askerDepartmentList struct {
+	At          time.Time         `json:"at"`
+	Departments []askerDepartment `json:"departments"`
+}
+
+func (l askerDepartmentList) check() error {
+	if len(l.Departments) == 0 || len(l.Departments) > askerDepartmentsLimit {
+		return fmt.Errorf("名单要有 1 到 %d 个部门", askerDepartmentsLimit)
+	}
+	seen := map[string]bool{}
+	for i, d := range l.Departments {
+		switch {
+		case !larkInboxNumericID.MatchString(d.ID):
+			return fmt.Errorf("第 %d 个部门的 ID 不对", i+1)
+		case seen[d.ID] || seen[d.Name]:
+			return fmt.Errorf("第 %d 个部门重复了", i+1)
+		case d.Name == "" || strings.TrimSpace(d.Name) != d.Name || utf8.RuneCountInString(d.Name) > askerDepartmentNameRunes || strings.ContainsFunc(d.Name, unicode.IsControl):
+			return fmt.Errorf("第 %d 个部门的名字不对", i+1)
+		}
+		seen[d.ID], seen[d.Name] = true, true
+	}
+	return nil
+}
+
+// digest ties the owner's confirmation to the very list they were shown.
+func (l askerDepartmentList) digest() (string, error) {
+	b, err := json.Marshal(l)
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(b), nil
+}
+
+func (l askerDepartmentList) names() []string {
+	names := make([]string, len(l.Departments))
+	for i, d := range l.Departments {
+		names[i] = d.Name
+	}
+	return names
+}
+
+// without names the departments of l that other doesn't have.
+func (l askerDepartmentList) without(other askerDepartmentList) []string {
+	known := map[string]bool{}
+	for _, name := range other.names() {
+		known[name] = true
+	}
+	return slices.DeleteFunc(l.names(), func(name string) bool { return known[name] })
+}
+
+// loadAskerDepartments reads a stored list; one that isn't there is empty, and
+// one that is damaged in any part is an error as a whole.
+func loadAskerDepartments(ctx context.Context, db *sql.DB, key string) (askerDepartmentList, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return askerDepartmentList{}, nil
+	}
+	if err != nil {
+		return askerDepartmentList{}, err
+	}
+	var l askerDepartmentList
+	if json.Unmarshal([]byte(raw), &l) != nil || l.check() != nil || l.At.IsZero() {
+		return askerDepartmentList{}, errors.New("the stored department list is damaged")
+	}
+	return l, nil
+}
+
+type askerDepartmentsProposal struct {
+	At      time.Time `json:"at"`
+	Count   int       `json:"count"`
+	Added   []string  `json:"added"`
+	Removed []string  `json:"removed"`
+	Digest  string    `json:"digest"`
+}
+
+type askerDepartmentsView struct {
+	At       *time.Time                `json:"at,omitempty"`
+	Count    int                       `json:"count"`
+	Problem  string                    `json:"problem,omitempty"` // why nobody is let through
+	Proposed *askerDepartmentsProposal `json:"proposed,omitempty"`
+}
+
+func (s *Server) askerDepartmentsRoutes(mux *http.ServeMux) {
+	mux.Handle("GET "+askerDepartmentsPath, s.auth(http.HandlerFunc(s.getAskerDepartments)))
+	mux.Handle("POST "+askerDepartmentsPath+"/proposal", s.auth(http.HandlerFunc(s.proposeAskerDepartments)))
+	mux.Handle("POST "+askerDepartmentsPath, s.auth(http.HandlerFunc(s.confirmAskerDepartments)))
+}
+
+func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView, error) {
+	var v askerDepartmentsView
+	current, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsKey)
+	switch {
+	case ctx.Err() != nil:
+		return v, ctx.Err()
+	case err != nil:
+		v.Problem = "名单读不出来，现在谁都不放行"
+	case len(current.Departments) == 0:
+		v.Problem = "还没有名单，现在谁都不放行"
+	default:
+		v.At, v.Count = &current.At, len(current.Departments)
+	}
+	proposed, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsProposedKey)
+	if err != nil || len(proposed.Departments) == 0 {
+		return v, err
+	}
+	digest, err := proposed.digest()
+	if err != nil {
+		return v, err
+	}
+	v.Proposed = &askerDepartmentsProposal{At: proposed.At, Count: len(proposed.Departments),
+		Added: proposed.without(current), Removed: current.without(proposed), Digest: digest}
+	return v, nil
+}
+
+func (s *Server) writeAskerDepartments(w http.ResponseWriter, r *http.Request) {
+	view, err := s.askerDepartmentsView(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) getAskerDepartments(w http.ResponseWriter, r *http.Request) {
+	if s.humanLeaderAction(w, r) {
+		s.writeAskerDepartments(w, r)
+	}
+}
+
+// proposeAskerDepartments is open to agents: it changes nothing for anyone who
+// asks, and what it tells is only how the caller's own list compares.
+func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request) {
+	var in askerDepartmentList
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := in.check(); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		return
+	}
+	in.At = s.sup.now().UTC()
+	slices.SortFunc(in.Departments, func(a, b askerDepartment) int { return strings.Compare(a.Name, b.Name) })
+	if err := s.saveAskerDepartmentsProposal(in); err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	current, err := loadAskerDepartments(r.Context(), s.sup.db, askerDepartmentsKey)
+	if err != nil {
+		current = askerDepartmentList{} // damaged counts as none; the page says so
+	}
+	writeJSON(w, http.StatusOK, map[string]int{
+		"count": len(in.Departments), "added": len(in.without(current)), "removed": len(current.without(in)),
+	})
+}
+
+// saveAskerDepartmentsProposal waits for a confirmation in progress, which
+// removes the proposal it has read.
+func (s *Server) saveAskerDepartmentsProposal(l askerDepartmentList) error {
+	s.sup.mu.Lock()
+	defer s.sup.mu.Unlock()
+	return kbPutKV(s.sup.db, askerDepartmentsProposedKey, l)
+}
+
+func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	var in struct {
+		Digest string `json:"digest"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	proposed, err := loadAskerDepartments(r.Context(), sp.db, askerDepartmentsProposedKey)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	digest, err := proposed.digest()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if len(proposed.Departments) == 0 || in.Digest != digest {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "名单又变了，请重新看一遍再确认"})
+		return
+	}
+	proposed.At = sp.now().UTC()
+	tx, err := sp.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := kbPutKV(tx, askerDepartmentsKey, proposed); err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM kv WHERE k=?`, askerDepartmentsProposedKey); err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	s.writeAskerDepartments(w, r)
+}

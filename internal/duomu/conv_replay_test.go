@@ -831,42 +831,48 @@ func TestConvReplay4FinishedAnswerIsOnlySent(t *testing.T) {
 			t.Fatal("a finished turn was cut off before its answer went out")
 		}
 	})
-	t.Run("queue failed, then the hub restarted without the old session", func(t *testing.T) {
-		e := newReplayEnv(t, "")
-		e.log(answered(e))
-		e.f.mu.Lock()
-		e.f.panes[e.pane].screen = "$ "
-		e.f.mu.Unlock()
-		block := func(q string) {
-			if _, err := e.sp.db.Exec(q); err != nil {
-				t.Fatal(err)
+	for _, how := range []string{"settled", "exited"} {
+		t.Run("queue failed, then the hub restarted without the old session/"+how, func(t *testing.T) {
+			e := newReplayEnv(t, "")
+			e.log(answered(e))
+			e.f.mu.Lock()
+			e.f.panes[e.pane].screen = "$ "
+			e.f.mu.Unlock()
+			block := func(q string) {
+				if _, err := e.sp.db.Exec(q); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		block(`CREATE TRIGGER no_out BEFORE INSERT ON ext_outbox BEGIN SELECT RAISE(FAIL,'disk full'); END`)
-		e.auto("settle")
-		if n := e.retryCards(); n != 1 {
-			t.Fatalf("want a failure card, got %d", n)
-		}
-		if code, body := e.click(); code != http.StatusBadGateway || !strings.Contains(body, convRetryAnswerUnsentMsg) {
-			t.Fatalf("click while the queue is broken = %d %s", code, body)
-		}
-		block(`DROP TRIGGER no_out`)
-		saved, err := triggerByID(e.sp.db, e.trig.ID)
-		if err != nil || saved == nil || !strings.Contains(saved.ConvUnsentAnswer, "FINAL") {
-			t.Fatalf("answer not kept: %+v, %v", saved, err)
-		}
-		e.sp.mu.Lock()
-		*e.trig = *saved
-		delete(e.sp.st.Workers, e.w.Name)
-		e.sp.mu.Unlock()
-		if code, body := e.click(); code != http.StatusAccepted || !strings.Contains(body, "answer_sent") {
-			t.Fatalf("click after restart = %d %s", code, body)
-		}
-		e.wantStay("kept answer")
-		if n := sent(e); n != 1 {
-			t.Fatalf("sent %d times", n)
-		}
-	})
+			block(`CREATE TRIGGER no_out BEFORE INSERT ON ext_outbox BEGIN SELECT RAISE(FAIL,'disk full'); END`)
+			if how == "exited" {
+				e.sp.settleExitedConvTurn(t.Context(), e.w)
+			} else {
+				e.auto("settle")
+			}
+			if n := e.retryCards(); n != 1 {
+				t.Fatalf("want a failure card, got %d", n)
+			}
+			if code, body := e.click(); code != http.StatusBadGateway || !strings.Contains(body, convRetryAnswerUnsentMsg) {
+				t.Fatalf("click while the queue is broken = %d %s", code, body)
+			}
+			block(`DROP TRIGGER no_out`)
+			saved, err := triggerByID(e.sp.db, e.trig.ID)
+			if err != nil || saved == nil || !strings.Contains(saved.ConvUnsentAnswer, "FINAL") {
+				t.Fatalf("answer not kept: %+v, %v", saved, err)
+			}
+			e.sp.mu.Lock()
+			*e.trig = *saved
+			delete(e.sp.st.Workers, e.w.Name)
+			e.sp.mu.Unlock()
+			if code, body := e.click(); code != http.StatusAccepted || !strings.Contains(body, "answer_sent") {
+				t.Fatalf("click after restart = %d %s", code, body)
+			}
+			e.wantStay("kept answer")
+			if n := sent(e); n != 1 {
+				t.Fatalf("sent %d times", n)
+			}
+		})
+	}
 }
 
 // The notes go with the request, never before it.

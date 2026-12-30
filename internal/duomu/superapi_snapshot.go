@@ -81,6 +81,8 @@ type superView struct {
 	DaySummaryRev    uint64 `json:"day_summary_rev"` // changes when a day summary does
 	PromptButtons    bool   `json:"prompt_buttons"`
 	PromptButtonsRev uint64 `json:"prompt_buttons_rev,omitempty"`
+	// WbSnoozes: decisions put off in the workbench, the same on every device.
+	WbSnoozes wbSnoozeView `json:"wb_snoozes"`
 	// Knowledge-base experiment. KB is only true while the experiment is
 	// fully on; the browser gates the whole entry on this strict equality so
 	// starting/error/stopping states never leak the archive.
@@ -340,6 +342,7 @@ type superCompactView struct {
 	ResourceAlerts      []resourceAlertView     `json:"resource_alerts"`
 	Workbench           bool                    `json:"workbench"`
 	DaySummaryRev       uint64                  `json:"day_summary_rev"`
+	WbSnoozes           wbSnoozeView            `json:"wb_snoozes"`
 	PromptButtons       bool                    `json:"prompt_buttons"`
 	PromptButtonsRev    uint64                  `json:"prompt_buttons_rev,omitempty"`
 	KB                  bool                    `json:"kb"`
@@ -408,7 +411,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		})
 	}
 	effective := sp.effectiveRouterSettingsLocked()
-	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, DaySummaryRev: sp.daySummary.rev.Load(), PromptButtons: promptButtons, PromptButtonsRev: promptButtonsRev, ResourceAlerts: resourceAlerts, StrictProjects: sp.strictProjectsLocked()}
+	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, DaySummaryRev: sp.daySummary.rev.Load(), WbSnoozes: sp.wbSnoozeViewLocked(), PromptButtons: promptButtons, PromptButtonsRev: promptButtonsRev, ResourceAlerts: resourceAlerts, StrictProjects: sp.strictProjectsLocked()}
 	if routerAlive {
 		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
 		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
@@ -686,6 +689,7 @@ func (s *Server) superCompactStateCtx(ctx context.Context, allWorkers bool) supe
 		ResourceAlerts:      resourceAlerts,
 		Workbench:           wb,
 		DaySummaryRev:       sp.daySummary.rev.Load(),
+		WbSnoozes:           sp.wbSnoozeViewLocked(),
 		PromptButtons:       promptButtons,
 		PromptButtonsRev:    promptButtonsRev,
 		KB:                  kbOn,

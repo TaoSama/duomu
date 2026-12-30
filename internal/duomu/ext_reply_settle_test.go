@@ -18,7 +18,7 @@ func replySettleHub(t *testing.T, answer func() (any, error)) (*Super, *extHost,
 	t.Helper()
 	sp, h, _ := newExtTestHub(t)
 	m := fakeManifest("wechat", "receive")
-	h.cat["wechat"] = m
+	putTestManifest(h, m)
 	r := &extRun{h: h, man: m, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
 	h.mu.Lock()
 	h.runs["wechat"] = r

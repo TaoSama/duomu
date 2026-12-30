@@ -227,6 +227,9 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		// chat runs it and answers the original request.
 		body.Thread, body.Target = mainThread, ""
 	}
+	if !s.memberTurnMayUse(w, r, body.Thread) {
+		return
+	}
 	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
@@ -324,11 +327,17 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		thread, target := mainThread, ""
 		body.Thread, body.Target = &thread, &target
 	}
+	turn, memberTurn := s.memberTurn(r)
 	sp := s.sup
 	now := sp.now()
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id && t.DecisionID == "" {
+			if memberTurn && !turn.inTurn(orStr(deref(body.Thread), t.Thread)) {
+				sp.mu.Unlock()
+				refuseMemberTurn(w, errMemberTurnThread)
+				return
+			}
 			if fields := body.IfMatch.changed(t); len(fields) > 0 {
 				current := *t
 				sp.mu.Unlock()

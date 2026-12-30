@@ -544,3 +544,30 @@
   .fb-cell { grid-template-columns: minmax(0, 1fr); }
   .set-sec .fb-cell .pick:not(.compact) { width: 100%; min-width: 0; max-width: 100%; justify-self: stretch; height: var(--input-h); }
 }
+
+/* Small-model fallback channels: the .fb-* list with two pickers a row. */
+#sm-failover-settings { margin: 0 0 16px; container-type: inline-size; container-name: sm-failover; }
+#sm-failover-settings [data-sm-fb-part][hidden] { display: none; }
+#sm-failover-settings .fb-list { --fb-columns: minmax(48px, auto) minmax(150px, 1.3fr) minmax(150px, 1.4fr) minmax(180px, 1.1fr) auto; }
+#sm-failover-settings .fb-status .pill { max-width: none; white-space: nowrap; }
+#sm-failover-settings .fb-list-head > span { white-space: nowrap; }
+.fb-cooldown-stack { display: grid; gap: 8px; }
+#sm-failover-settings .fb-cooldown .fb-bar-text { flex: 1 1 200px; min-width: 0; }
+#sm-failover-settings .fb-cooldown .fb-bar-actions .btn.small { height: var(--ctl-h); }
+#sm-failover-settings :is(.fb-cell, .fb-policy) .pick { width: 100%; min-width: 0; height: var(--input-h); }
+.fb-note { margin: 0; font-size: var(--fs-small); line-height: var(--lh-ui); color: var(--t-desc); }
+.sm-ext-takeover-note { display: block; margin-top: 2px; font-size: var(--fs-small); color: var(--t-meta); line-height: var(--lh-ui); }
+@container sm-failover (max-width: 680px) {
+  #sm-failover-settings .fb-list-head { display: none; }
+  #sm-failover-settings .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 10px; }
+  #sm-failover-settings .fb-row:first-child { border-top: 0; }
+  #sm-failover-settings .fb-idx { grid-column: 1; grid-row: 1; }
+  #sm-failover-settings .fb-status { grid-column: 2; grid-row: 1; justify-self: end; width: max-content; align-content: center; }
+  #sm-failover-settings .fb-ops { grid-column: 1 / -1; grid-row: auto; border-top: var(--bw) solid var(--line); padding-top: 8px; }
+  #sm-failover-settings .fb-cell > span { display: block; }
+  #sm-failover-settings .fb-policy { grid-template-columns: minmax(0, 1fr); }
+  #sm-failover-settings .fb-policy .set-row-field { display: flex; align-items: center; justify-content: space-between; }
+  #sm-failover-settings .fb-policy .set-row-key { flex: 0 0 auto; white-space: nowrap; }
+  #sm-failover-settings .fb-policy .set-row-val { flex: 1 1 auto; min-width: 0; max-width: none; display: flex; justify-content: flex-end; }
+  #sm-failover-settings .fb-policy .pick { width: auto; max-width: 100%; }
+}

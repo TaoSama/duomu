@@ -215,7 +215,7 @@
             <label class="mt-field">
               <span>${esc(tx("sm.keyLabel", null, "API Key"))}</span>
               <div class="mt-inline-row">
-                <input type="password" autocomplete="new-password" data-sm-field="api_key" value="${esc(d.api_key || "")}" placeholder="${esc(keyPh)}">
+                <input type="password" autocomplete="new-password" data-sm-field="api_key" placeholder="${esc(keyPh)}">
                 ${d.has_api_key && !d.clear_api_key ? `<button type="button" class="btn small danger" data-sm-clear-key>${esc(tx("sm.clearKey", null, "清除密钥"))}</button>` : ""}
               </div>
             </label>
@@ -269,6 +269,7 @@
       loading: false,
       providers: [],
       refCounts: {},
+      failoverRefCounts: {},
       draft: null,
       fetchedModelsByKey: {},
       modelPickerOpen: false,
@@ -304,14 +305,32 @@
     function draw() {
       if (!hostEl || !hostEl.isConnected) return;
       const html = renderPanel(state);
-      if (hostEl._smHtml === html) return;
+      // A key that is typed but not saved counts as a change, but stays out of the markup.
+      const typedKey = state.draft?.api_key || "", drawn = `${html}\0${typedKey}`;
+      if (hostEl._smHtml === drawn) return;
       const restore = globalThis.duomuViewState?.captureViewState(hostEl, {
         scroll: [".mt-msel-list"],
         focusAttrs: SM_FOCUS_ATTRS,
       });
-      hostEl._smHtml = html;
+      hostEl._smHtml = drawn;
       hostEl.innerHTML = html;
+      const keyEl = hostEl.querySelector('[data-sm-field="api_key"]');
+      if (keyEl) keyEl.value = typedKey;
       restore?.();
+    }
+
+    function adoptProviders(res) {
+      state.providers = res.providers || [];
+      state.refCounts = res.ref_counts || {};
+      state.failoverRefCounts = res.failover_ref_counts || {};
+    }
+    // Reads the list again for the other cards. The form and what is typed in it stay.
+    async function reloadProviders() {
+      if (!state.loaded) return;
+      const before = state.providers;
+      const res = await deps.api("/api/ext/small-model/providers");
+      // A save or removal made here meanwhile is newer than this answer.
+      if (state.providers === before) adoptProviders(res);
     }
 
     async function refresh(force = false) {
@@ -323,8 +342,7 @@
       state.loading = true;
       try {
         const res = await deps.api("/api/ext/small-model/providers");
-        state.providers = res.providers || [];
-        state.refCounts = res.ref_counts || {};
+        adoptProviders(res);
         state.machines = Array.isArray(res.machines) ? res.machines : [];
         state.defaultMachine = typeof res.default_machine === "string" ? res.default_machine : "";
         state.machine = resolveMachineOnLoad(state.machine, state.defaultMachine, state.machines, state.machineInitialized);
@@ -341,6 +359,7 @@
       } finally {
         state.loading = false;
         draw();
+        deps.onProviders?.();
       }
     }
 
@@ -467,8 +486,8 @@
                 state.modelSearch = "";
                 state.fetchError = "";
                 state.testResult = null;
-                draw();
               }
+              draw();
             }
             return;
           }
@@ -593,8 +612,7 @@
                   clear_api_key: state.draft.clear_api_key,
                 },
               });
-              state.providers = res.providers || [];
-              state.refCounts = res.ref_counts || {};
+              adoptProviders(res);
               state.draft = makeDraftProvider(res.provider);
               state.modelPickerOpen = false;
               state.modelSearch = "";
@@ -602,6 +620,7 @@
               state.testResult = null;
               deps.toast(tx("sm.savedToast", null, "提供方已保存"));
               deps.onChange?.();
+              deps.onProviders?.({ changed: true });
               draw();
             } catch (err) {
               deps.toast(err.message, "attn");
@@ -613,11 +632,17 @@
           if (btn.hasAttribute("data-sm-del") && state.draft && !state.draft.isNew && state.draft.id) {
             const p = state.draft;
             const refs = Number(state.refCounts[p.id] || 0);
+            const fbRefs = Number(state.failoverRefCounts[p.id] || 0);
+            const delText = refs > 0 && fbRefs > 0
+              ? tx("sm.delAskTextRefsAndFb", { rules: refs, fb: fbRefs }, `当前有 ${refs} 条消息回复规则和 ${fbRefs} 条备用通道引用此提供方。删除后它们将标为「未绑定」，不会静默切换其他网关。`)
+              : refs > 0
+                ? tx("sm.delAskTextRefs", { n: refs }, `当前有 ${refs} 条消息回复规则引用此提供方。删除后这些规则将显式标为「未绑定」并暂停判别，不会静默切换其他网关。`)
+                : fbRefs > 0
+                  ? tx("sm.delAskTextFb", { fb: fbRefs }, `当前有 ${fbRefs} 条备用通道引用此提供方。删除后对应备用槽位将标为「未绑定」，不会静默切换其他网关。`)
+                  : tx("sm.delAskText", null, "将删除该提供方及其本地密钥。");
             const ok = await deps.ask({
               title: tx("sm.delAskTitle", { name: p.name || p.id }, `删除提供方「${p.name || p.id}」？`),
-              text: refs > 0
-                ? tx("sm.delAskTextRefs", { n: refs }, `当前有 ${refs} 条消息回复规则引用此提供方。删除后这些规则将显式标为「未绑定」并暂停判别，不会静默切换其他网关。`)
-                : tx("sm.delAskText", null, "将删除该提供方及其本地密钥。"),
+              text: delText,
               ok: tx("sm.delBtn", null, "删除提供方"),
               warn: true,
             });
@@ -625,14 +650,21 @@
             deps.busy(btn);
             try {
               const res = await deps.api(`/api/ext/small-model/providers/${encodeURIComponent(p.id)}/delete`, { body: {} });
-              state.providers = res.providers || [];
-              state.refCounts = res.ref_counts || {};
+              adoptProviders(res);
               state.draft = state.providers[0] ? makeDraftProvider(state.providers[0]) : null;
               state.testResult = null;
-              deps.toast(res.affected_rules > 0
-                ? tx("sm.deletedRefsToast", { n: res.affected_rules }, `已删除提供方：${res.affected_rules} 条引用规则已标为未绑定`)
-                : tx("sm.deletedToast", null, "已删除提供方"));
+              const affRules = Number(res.affected_rules || 0);
+              const affFb = Number(res.affected_failover_slots || 0);
+              const delToast = affRules > 0 && affFb > 0
+                ? tx("sm.deletedRefsAndFbToast", { rules: affRules, fb: affFb }, `已删除提供方：${affRules} 条规则、${affFb} 条备用通道已标为未绑定`)
+                : affRules > 0
+                  ? tx("sm.deletedRefsToast", { n: affRules }, `已删除提供方：${affRules} 条引用规则已标为未绑定`)
+                  : affFb > 0
+                    ? tx("sm.deletedFbToast", { fb: affFb }, `已删除提供方：${affFb} 条备用通道已标为未绑定`)
+                    : tx("sm.deletedToast", null, "已删除提供方");
+              deps.toast(delToast);
               deps.onChange?.();
+              deps.onProviders?.({ changed: true });
               draw();
             } catch (err) {
               deps.toast(err.message, "attn");
@@ -645,7 +677,7 @@
       if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh(!state.loaded);
     }
 
-    return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };
+    return { bind, refresh, reloadProviders, draw, syncDraft: syncDraftFromDOM, state };
   }
 
   window.duomuSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, providerDisplayName, renderPanel, createController, machineOptionsHTML, resolveMachineOnLoad };

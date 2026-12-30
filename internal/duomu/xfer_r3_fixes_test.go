@@ -217,7 +217,7 @@ func TestR3_PullResumedAfterRestartAndLegacyCompat(t *testing.T) {
 
 		getsBefore := getCalls.Load()
 		headsBefore := headCalls.Load()
-		gotPart, gotSize, gotSHA, err := xferPullToFileManaged(context.Background(), &xferUploadManager{}, newClient(), pullURL, stageDir, "restart-ok", xferUploadMax)
+		gotPart, gotSize, gotSHA, err := xferPullToFile(context.Background(), newClient(), pullURL, stageDir, "restart-ok", xferUploadMax)
 		if err != nil {
 			t.Fatalf("restart verify failed: %v", err)
 		}

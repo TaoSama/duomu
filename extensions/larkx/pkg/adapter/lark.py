@@ -866,6 +866,8 @@ class Feishu(FeishuConversations, FeishuSending):
         root = message_view.topic_root(M, mid, lark_inbox.raw_id(msg.get("root_id")),
                                        msg.get("thread_message_type"), topic_mode=topic_mode, position=msg.get("position"))
         out = {"id": mid, "chat_id": chat, "sender": sender, "owner": bool(self.me) and sender == self.me}
+        if anonymous or msg.get("from_type") not in (None, "", 0, M.USER):
+            out["not_person"] = True
         if root:
             out["root_id"] = root
             out["thread_id"] = lark_inbox.raw_id(msg.get("thread_id")) or root

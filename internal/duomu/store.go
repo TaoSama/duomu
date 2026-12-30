@@ -90,6 +90,9 @@ type Worker struct {
 	ConvProgressAt    time.Time `json:"conv_progress_at,omitzero"`
 	ConvProgressRef   string    `json:"conv_progress_ref,omitempty"`
 	ConvProgressMsgID string    `json:"conv_progress_msg_id,omitempty"`
+	// BackgroundLog is how long its log was when background work was last seen
+	// on its screen during the current request: 0 for never.
+	BackgroundLog     int64     `json:"background_log,omitempty"`
 	FollowedFallback  bool      `json:"followed_fallback,omitempty"`
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`

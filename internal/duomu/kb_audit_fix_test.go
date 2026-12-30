@@ -755,20 +755,6 @@ func TestKBR2ReviewFixes_RestoreRebuildsPersonAsyncResolverAndErrors(t *testing.
 		t.Fatalf("person with unreadable note must NOT be trashed, got (%+v, %v)", o, err)
 	}
 
-	// P2-1: independent title-resolver goroutine starts when resolveDocTitle is
-	// configured and exits cleanly when engine stops without blocking ingest.
-	sp2, _ := newKBTestEnv(t)
-	sp2.kb.resolveDocTitle = func(rctx context.Context, _ string) (string, error) {
-		select {
-		case <-rctx.Done():
-			return "", rctx.Err()
-		case <-time.After(50 * time.Millisecond):
-			return "Async Resolved Title", nil
-		}
-	}
-	startKBEngine(t, sp2)
-	sp2.kb.stop()
-
 	// Remote KB owner runtime wires resolveDocTitle when sources is set.
 	owner := &kbOwnerRuntime{root: t.TempDir(), sources: &kbRemoteSources{}}
 	if err := owner.createStage(t.Context(), ""); err != nil {
@@ -787,5 +773,29 @@ func TestKBR2ReviewFixes_RestoreRebuildsPersonAsyncResolverAndErrors(t *testing.
 	}()
 	if owner.engine == nil || owner.engine.resolveDocTitle == nil {
 		t.Fatalf("expected remote kbOwnerRuntime to wire resolveDocTitle")
+	}
+}
+
+// Switching the engine off has to end its pass and the title resolver, which
+// starts when resolveDocTitle is configured.
+func TestKBStopEndsBackgroundWork(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	sp.kb.resolveDocTitle = func(context.Context, string) (string, error) { return "Title", nil }
+	startKBEngine(t, sp)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		sp.kb.stop()
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		sp.kb.mu.Lock()
+		sp.kb.cancel() // or the cleanup waits forever as well
+		sp.kb.mu.Unlock()
+		t.Fatal("the background work is still running after stop")
+	}
+	if sp.kbOn() {
+		t.Fatal("the engine is still on after stop")
 	}
 }

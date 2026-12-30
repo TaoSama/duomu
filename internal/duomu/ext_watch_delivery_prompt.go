@@ -66,6 +66,10 @@ func formatCompactWatchDeliveryText(t *Trigger, bin, text string, limit int) str
 	if t.WatchReplyMode == watchReplyModeAuto {
 		modeHint = "回复策略：允许自动回复（常规可直发，高风险转 --draft）"
 	}
+	// A draft goes to the conversation of the message it is attributed to, the latest one in a batch.
+	if href := inboxHrefForThread(t.WatchOriginThread); href != "" {
+		modeHint += "；inbox: " + href
+	}
 	var tail string
 	if hasUserInstr {
 		tail = fmt.Sprintf("\n[%s；原文或处理指令已裁切，运行 `%s show %s` 读完整原文与处理指令]", modeHint, bin, t.ID)

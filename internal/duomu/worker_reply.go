@@ -1,12 +1,14 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -74,6 +76,7 @@ type workerReplyDetails struct {
 	turn             turnState
 	readErr          string
 	postReportWork   bool
+	past             bool // see turnAnswer
 }
 
 // finalAnswer is the text to send as this turn's answer. ok is false when the
@@ -104,6 +107,11 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 		}
 		return s
 	}
+	after := "" // where an unchecked request was delivered
+	if trigger == "" && !screen {
+		after = cmp.Or(w.DraftTrigger, w.ConvTrigger)
+	}
+	exited := w.Ended && trigger != "" && w.Session != ""
 	if pane, machine := split(w.PaneID); machine != "" {
 		// Its transcript lives on that computer: ask its node. Older nodes only
 		// return text, so settlement also observes the live screen for work.
@@ -118,6 +126,14 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 			if trigger != "" {
 				q.Set("trigger", trigger)
 			}
+			if after != "" {
+				q.Set("after", after)
+			}
+			if exited {
+				q.Set("exited", canonicalKind(w.Kind))
+				q.Set("cwd", w.Cwd)
+				q.Set("since", strconv.FormatInt(w.BackgroundLog, 10))
+			}
 			u := "http://node/api/panes/" + url.PathEscape(pane) + "/last"
 			if encoded := q.Encode(); encoded != "" {
 				u += "?" + encoded
@@ -128,11 +144,16 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					Text    string          `json:"text"`
 					Trigger json.RawMessage `json:"trigger"`
 					NoReply bool            `json:"no_reply"`
+					Exited  bool            `json:"exited"`
+					Past    bool            `json:"past"`
 					Error   string          `json:"error"`
 					Detail  string          `json:"detail"`
 				}
 				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
+				if exited && !out.Exited {
+					return workerReplyDetails{} // an older node can't tell what an exited agent finished
+				}
 				turn := turnState(resp.Header.Get(nodeTurnHeader))
 				if turn != turnUnmarked && trigger == "" && (out.Text == "" || decodeErr != nil) {
 					return workerReplyDetails{hasTranscript: true, turn: turn}
@@ -165,6 +186,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 							text:             cut(out.Text),
 							terminalFallback: getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1",
 							turn:             turn,
+							past:             out.Past,
 						}
 					}
 					if out.Trigger == nil {
@@ -175,7 +197,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 						return workerReplyDetails{noReply: true} // may be an earlier turn's
 					}
 					if triggerConfirmed {
-						return workerReplyDetails{text: cut(out.Text)}
+						return workerReplyDetails{text: cut(out.Text), past: out.Past}
 					}
 				}
 				if validReply && out.NoReply && (trigger == "" || triggerConfirmed) {
@@ -191,7 +213,14 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
-		if err := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info); err == nil {
+		var err error
+		if exited {
+			kind := canonicalKind(w.Kind)
+			info.Agent = agentDetail{Agent: &kind, Cwd: &w.Cwd}
+		} else {
+			err = sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info)
+		}
+		if err == nil {
 			if info.Agent.Session == nil && w.Session != "" {
 				info.Agent.Session = &agentSession{Kind: "id", Value: w.Session}
 			}
@@ -206,16 +235,19 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					hasTranscript:  true,
 					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
-				details.turn = tr.loadedTurnState(trigger, !screen, turn)
-				switch {
-				case trigger == "" && screen:
-					details.text = cut(latestAssistant(msgs))
-				case trigger == "":
-					text, noReply := tr.currentReply()
-					details.text, details.noReply = cut(text), noReply
-				case details.turn != turnOpen:
-					text, noReply := tr.replyStateForTrigger(trigger)
-					details.text, details.noReply = cut(text), noReply
+				if screen && trigger == "" {
+					details.turn, details.text = turn, cut(latestAssistant(msgs))
+					return details
+				}
+				var reply turnAnswer
+				if exited {
+					reply = tr.exitedAnswer(trigger, w.BackgroundLog, turn)
+				} else {
+					reply = tr.answerFor(trigger, after, turn)
+				}
+				details.turn, details.past = reply.turn, reply.past
+				if trigger == "" || reply.turn != turnOpen {
+					details.text, details.noReply = cut(reply.text), reply.noReply
 				}
 				return details
 			}

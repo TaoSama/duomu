@@ -51,6 +51,18 @@ func (sp *Super) convTurnCurrentLocked(b convTurnBinding) bool {
 	return t != nil && t.ConvAttempt == b.attempt && t.Status == "delivered" && len(t.Deliveries) == 0
 }
 
+// convAnsweringLocked keeps trigger from being replayed while its answer is
+// queued. The returned func, called without the lock, ends that.
+func (sp *Super) convAnsweringLocked(trigger string) func() {
+	ensureMap(&sp.convAnswering)
+	sp.convAnswering[trigger] = true
+	return func() {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		delete(sp.convAnswering, trigger)
+	}
+}
+
 // convReplayBlockLocked says why a request must not run again: its answer is
 // going out, or it already acted outside. "" lets it.
 func (sp *Super) convReplayBlockLocked(trigger string) (string, error) {
