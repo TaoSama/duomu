@@ -461,6 +461,7 @@ func TestConvReplay4ChangedTurnDropsDecision(t *testing.T) {
 		},
 		"being answered": func(e *replayEnv) { e.sp.convAnswering = map[string]bool{e.trig.ID: true} },
 	}
+	turnMoved := map[string]bool{"next request": true, "next attempt": true, "worker attempt": true, "other session": true, "other instance": true}
 	for name, change := range changes {
 		for _, stage := range []string{"read", "stop"} {
 			for _, mode := range append([]string{"click"}, replayModes...) {
@@ -501,6 +502,10 @@ func TestConvReplay4ChangedTurnDropsDecision(t *testing.T) {
 					}
 					if e.queued() {
 						t.Fatalf("an outdated decision replayed the request: %+v", e.trig)
+					}
+					// A session that moved on to another turn is left running.
+					if stage == "read" && mode != "click" && turnMoved[name] && (e.w.Stopped || e.f.panes[e.pane] == nil) {
+						t.Fatalf("stopped a session that moved on: %+v", e.w)
 					}
 				})
 			}
@@ -906,5 +911,25 @@ func TestConvReplayActionNotesGoWithRequest(t *testing.T) {
 	}
 	if prune() {
 		t.Fatal("notes outlived their request")
+	}
+}
+
+// A node gives no proof for a pane that now runs another session, even one
+// resumed from the session asked about, whose log repeats the failed turn.
+func TestTurnProofPaneRunsAnotherSession(t *testing.T) {
+	e := newReplayEnv(t, "")
+	e.log(e.turn() + codexFailedLine)
+	writeCodexRolloutFixture(t, e.home, "sess-new", e.turn()+codexFailedLine)
+	read := func(paneSession string) turnProof {
+		e.f.mu.Lock()
+		e.f.panes[e.pane].session = paneSession
+		e.f.mu.Unlock()
+		return e.srv.readTurnProof(t.Context(), turnProofRequest{pane: e.pane, kind: "codex", session: "sess-old", trigger: e.trig.ID})
+	}
+	if p := read("sess-old"); !p.matches("sess-old", e.trig.ID) || !p.failedBeforeWork() {
+		t.Fatalf("same session: %+v", p)
+	}
+	if p := read("sess-new"); p.Outcome != "" || p.failedBeforeWork() {
+		t.Fatalf("another session in the pane gave %+v", p)
 	}
 }
