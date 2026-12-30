@@ -165,3 +165,31 @@ test("a saved snooze always returns to Today on a phone", async (t) => {
     assert.equal(await page.evaluate(() => location.hash), "#/wb", `left Today again after ${delay} ms`);
   }
 });
+
+for (const [lang, width] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390]]) {
+  test(`every action under an item shows its whole label (${width}px ${lang})`, async (t) => {
+    const page = await sharedHub().open(t, lang, width, 844);
+    await show(page, await firstItem(page));
+    const bar = await page.evaluate(() => {
+      const box = document.querySelector(".wb-triage-actions").getBoundingClientRect();
+      const buttons = [...document.querySelectorAll(".wb-triage-actions .btn")].map((button) => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const { left, right, top, bottom } = button.getBoundingClientRect(), text = range.getBoundingClientRect();
+        const tap = getComputedStyle(button, "::after");
+        return { label: button.textContent, left, right, font: getComputedStyle(button).fontSize, textWidth: text.width,
+          room: Math.min(text.left - left, right - text.right), tap: bottom - top - parseFloat(tap.top) - parseFloat(tap.bottom) };
+      });
+      return { left: box.left, right: box.right, buttons };
+    });
+    const seen = JSON.stringify(bar);
+    assert.equal(bar.buttons.length, 4, seen);
+    bar.buttons.forEach((button, i) => {
+      assert.ok(button.room >= 3, `${button.label} touches its edge: ${seen}`);
+      assert.ok(button.tap >= 44, `${button.label} is too low to tap: ${seen}`);
+      assert.ok(button.left >= (bar.buttons[i - 1]?.right ?? bar.left) - 0.01, `${button.label} overlaps: ${seen}`);
+    });
+    assert.ok(bar.buttons[0].room >= 6, `the filled button is cramped: ${seen}`);
+    assert.ok(bar.buttons.at(-1).right <= bar.right, seen);
+  });
+}
