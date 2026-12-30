@@ -114,6 +114,9 @@ type Super struct {
 	routerFresh                   bool
 	routerTurn                    *routerTurn
 	routerFallback                routerFallbackRuntime
+	dispatchFailover              dispatchFailoverRuntime
+	dispatchCooldownSeq           uint64
+	dispatchCooldownVer           map[string]uint64
 	routerProbeCache              *routerPrimaryProbeCache
 	routerProbeRunning            bool
 	routerCascadeRunning          bool
@@ -346,6 +349,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadRouterFallback(); err != nil {
 		return nil, fmt.Errorf("load Router failover: %w", err)
+	}
+	if err := sp.loadDispatchFailover(); err != nil {
+		return nil, fmt.Errorf("load dispatch failover: %w", err)
 	}
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
