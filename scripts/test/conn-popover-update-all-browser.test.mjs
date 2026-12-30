@@ -637,6 +637,8 @@ test("R1 P1-1/P1-3/P1-4 + Standby: gap stays updating (hides Update All), no pha
   };
   const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light", initScript: gapInit }, "?ha=update&clean#/devices/machines");
   await page.locator("#update-note.is-updating").waitFor({ state: "visible" });
+  // The page draws its banner on its own, sometimes after the sidebar.
+  await page.locator(".fleet-up").waitFor({ state: "visible" });
 
   // P1-4: Devices > Machines top banner shows Hub progress and zero second Update All button
   const devBanner = await page.evaluate(() => ({
