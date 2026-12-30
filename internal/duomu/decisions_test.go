@@ -317,3 +317,113 @@ func TestWorkbenchAnswerSettlesOnEveryDevice(t *testing.T) {
 		})
 	}
 }
+
+const dialogRule = "────────────────────────"
+
+// longDialog is testDialog under a rule, with lines echoed after the command.
+func longDialog(command string, lines int) string {
+	body := "│   " + command + "\n" + strings.Repeat("│   echo ok\n", lines)
+	return strings.Replace(strings.Replace(testDialog, "╭────╮", dialogRule, 1), "│   git push origin main\n", body, 1)
+}
+
+func readAsk(t *testing.T, sp *Super, pane string) (sig string, a Approval) {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/panes/"+pane+"/ask", nil)
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	sp.s.paneAsk(rec, req)
+	var out struct {
+		Sig      string
+		Approval Approval
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Sig == "" {
+		t.Fatalf("ask = %s (%v)", rec.Body, err)
+	}
+	return out.Sig, out.Approval
+}
+
+func TestLongDialogIsAnsweredOnlyWhenReadInFull(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		truncated bool
+	}{{"bounded by its rule", false}, {"its top is off the screen", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = longDialog("git push origin main", 55)
+			if tc.truncated {
+				_, f.panes[w.PaneID].screen, _ = strings.Cut(f.panes[w.PaneID].screen, "main\n")
+			}
+			sig, a := readAsk(t, sp, w.PaneID)
+			if a.Truncated != tc.truncated || strings.Contains(a.Question, "git push origin main") == tc.truncated {
+				t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+			}
+			yes := map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}
+			if tc.truncated {
+				code, out := decide(t, sp, yes)
+				if code != http.StatusConflict || out["truncated"] != true {
+					t.Fatalf("answering a dialog cut short = %d %v", code, out)
+				}
+				return
+			}
+			f.panes[w.PaneID].screen = longDialog("git push origin other", 55)
+			if code, out := decide(t, sp, yes); code != http.StatusConflict {
+				t.Fatalf("an old Yes on another command = %d %v", code, out)
+			}
+			f.panes[w.PaneID].screen = longDialog("git push origin main", 55)
+			if code, out := decide(t, sp, yes); code != http.StatusOK {
+				t.Fatalf("Yes on the dialog that was read = %d %v", code, out)
+			}
+		})
+	}
+}
+
+func TestApprovalKnowsWhereItBegins(t *testing.T) {
+	menu := "\n❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel"
+	history := strings.Repeat("an earlier reply\n", 40)
+	for _, tc := range []struct {
+		name, screen string
+		truncated    bool
+	}{
+		{"scrolled off a short terminal", "  && rm -rf build\n  && git push\nProceed?" + menu, true},
+		{"whole on a short screen", "Run it?\n  git push\nProceed?" + menu, false},
+		{"Antigravity below a long reply", history + "\nRequesting permission for:\n  git push\n\nRun this command?" + menu, false},
+		{"unknown dialog below a long reply", history + "\nSomething new\n  git push\nProceed?" + menu, true},
+	} {
+		if a := parseApproval(tc.screen); a.Truncated != tc.truncated || len(a.Choices) != 2 {
+			t.Errorf("%s: truncated = %v, question = %q", tc.name, a.Truncated, a.Question)
+		}
+	}
+}
+
+func TestApprovalKeepsARuleInsideTheCommand(t *testing.T) {
+	a := parseApproval(longDialog("git push origin main\n│   ────────────────────────", 3))
+	if a.Truncated || !strings.Contains(a.Question, "git push origin main") {
+		t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+	}
+}
+
+func TestCodexApprovalWithoutARuleStartsAtItsHeading(t *testing.T) {
+	screen := strings.Repeat("• Ran git status\n", 30) + "\n  Would you like to run the following command?\n\n  $ git push origin main\n" +
+		strings.Repeat("    echo ok\n", 40) + "\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel"
+	a := parseApproval(screen)
+	if a.Truncated || !strings.HasPrefix(strings.TrimSpace(a.Question), "Would you like to run") || !strings.Contains(a.Question, "git push") {
+		t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+	}
+}
+
+func TestLateDismissKeepsTheAnswer(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	e, problem := sp.Reply(mainThread, "选部署方式", "", []string{"是", "否"}, false)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if rec := call(http.MethodPost, "/api/super/say", map[string]any{"text": "否", "re": e.ID, "pick": true}); rec.Code != http.StatusOK {
+		t.Fatalf("answer = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := call(http.MethodPost, "/api/super/dismiss", map[string]any{"id": e.ID}); rec.Code != http.StatusConflict {
+		t.Fatalf("late dismiss = %d: %s", rec.Code, rec.Body)
+	}
+	if d := decisionOf(t, sp, "id="+e.ID); d.Answer == nil || d.Answer.Choice != "否" || d.Answer.Dismissed {
+		t.Fatalf("answer after a late dismiss = %+v", d.Answer)
+	}
+}

@@ -203,6 +203,7 @@
       "无法确认原会话属于当前 Duomu": "Could not confirm the session belongs to this Duomu",
       "未能关闭原会话": "Could not close the session",
       "已经处理过了": "Already resolved",
+      "内容没有显示完整，请在终端里确认": "Not shown in full. Confirm in the terminal.",
       "这条确认已经处理": "This confirmation has already been resolved",
       "请从卡片上选择一项": "Please select an option from the card",
       "没有这个选项": "Option not found",

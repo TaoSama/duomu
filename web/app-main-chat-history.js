@@ -892,7 +892,7 @@ duomuApp.register(function* (shared) {
       }
       (0, shared.renderSide)();
       if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
-      (0, shared.toast)(err.message, "attn");
+      (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn");
       return false;
     }
   }

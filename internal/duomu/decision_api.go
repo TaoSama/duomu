@@ -144,7 +144,7 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var none noChoiceError
 		if errors.Is(err, errDialogNeedsHuman) {
-			writeDialogNeedsHuman(w)
+			writeDialogNeedsHuman(w, err)
 		} else if errors.Is(err, errNotAsking) || errors.As(err, &none) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "对话框已经变化，请重新查看后再选"})
 		} else {

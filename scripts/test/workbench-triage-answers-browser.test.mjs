@@ -130,3 +130,96 @@ test("a dialog that cannot be read offers no answer, only its session", async (t
   assert.equal(await page.locator('.wb-triage .choice, [data-wb-triage-action="pick"]').count(), 0);
   assert.equal(await page.locator(".wb-triage-actions .btn.primary").innerText(), "去会话里看");
 });
+
+const choices = (page) => page.locator(".wb-triage .ask .choice");
+// Rewrites what the hub answers when asked for the dialog: a value, or a function of the real one.
+const answerAsk = (page, how) => page.evaluate((mode) => {
+  window.__ask = mode;
+  if (window.__askPatched) return;
+  window.__askPatched = true;
+  const real = window.fetch;
+  window.fetch = async (input, init) => {
+    if (!/\/panes\/[^/]+\/ask/.test(String(input?.url || input)) || window.__ask === "real") return real(input, init);
+    if (window.__ask === "offline") throw new TypeError("network down");
+    if (window.__ask === "gone") return new Response(JSON.stringify({ asking: false }), { headers: { "content-type": "application/json" } });
+    const body = await (await real(input, init)).json();
+    body.approval.truncated = true;
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  };
+}, how);
+
+for (const how of ["offline", "gone"]) {
+  test(`choices close at the first read that finds no dialog, and come back with it (${how})`, async (t) => {
+    const page = await open(t, "zh", 390, 844, "?worker-dialog");
+    await show(page, "e190");
+    await choices(page).first().waitFor();
+    await answerAsk(page, how);
+    await page.waitForFunction(() => !document.querySelector(".wb-triage .ask .choice"));
+    assert.match(await page.locator(".wb-triage .ask").innerText(), /go test/, "what it asked stays readable");
+    await answerAsk(page, "real");
+    await choices(page).first().waitFor();
+  });
+}
+
+test("a dialog cut short is only answered in its session", async (t) => {
+  const page = await open(t, "en", 390, 844, "?worker-dialog");
+  await answerAsk(page, "cut");
+  await show(page, "e190");
+  const link = page.locator(".wb-triage .ask-keys a");
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), "#/p/w3%3Ap1");
+  assert.equal(await choices(page).count(), 0);
+  assert.equal(await page.locator(".wb-triage .ask-keys button").count(), 0);
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.waitForFunction(() => document.querySelector(".wb-triage .ask-keys")?.textContent.includes("内容没有显示完整"));
+  await page.evaluate(() => { location.hash = "#/collie"; });
+  await page.waitForSelector("#super-thread .ask");
+  assert.equal(await page.locator("#super-thread .ask .choice").count(), 0, "nor from the chat");
+});
+
+test("an unconfirmed answer says so and can only be sent again as it was", async (t) => {
+  const page = await open(t, "zh", 390, 844);
+  const item = (await pending(page)).find((p) => p.options?.length && !p.require_choice);
+  await show(page, item.id);
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.__says = [];
+    window.__down = true;
+    window.fetch = async (input, init) => {
+      if (String(input?.url || input).includes("/api/super/say")) {
+        window.__says.push(JSON.parse(init.body));
+        if (window.__down) throw new TypeError("network down");
+      }
+      return real(input, init);
+    };
+  });
+  await page.locator('[data-wb-triage-action="pick"]').first().click();
+  const retry = page.locator('[data-wb-triage-action="resend"]');
+  await retry.waitFor();
+  assert.match(await page.locator(".wb-triage").innerText(), new RegExp(`已选「${item.options[0]}」，没有收到 Hub 的确认`));
+  assert.deepEqual(await names(page), ["resend"], "nothing else can answer it meanwhile");
+  await page.evaluate(() => { window.__down = false; });
+  await retry.click();
+  await home(page);
+  const says = await page.evaluate(() => window.__says);
+  assert.equal(says.length, 2);
+  assert.equal(says[0].client_id, says[1].client_id, "the hub can tell it is the same answer");
+});
+
+test("wrapped options do not share their touch area", async (t) => {
+  const page = await open(t, "zh", 390, 844);
+  const item = (await pending(page)).find((p) => p.options?.length);
+  await show(page, item.id);
+  const wrong = await page.evaluate(() => {
+    const list = document.querySelector(".wb-triage-options");
+    const again = list.firstElementChild.cloneNode(true);
+    list.style.width = "1px"; // every option on its own line
+    list.append(again);
+    const [a, b] = [...list.querySelectorAll(".btn")].slice(-2);
+    a.scrollIntoView({ block: "center" });
+    const top = a.getBoundingClientRect(), below = b.getBoundingClientRect(), x = top.left + top.width / 2;
+    const at = (y) => document.elementFromPoint(x, y)?.closest("button");
+    return [at(top.bottom + 2.5) !== a && "just under the first", at(below.top - 2.5) !== b && "just above the second"].filter(Boolean);
+  });
+  assert.deepEqual(wrong, []);
+});

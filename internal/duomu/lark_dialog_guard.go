@@ -2,14 +2,26 @@ package duomu
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 )
 
 var errDialogNeedsHuman = errors.New("this command needs a human decision")
 
-const dialogNeedsHumanText = "这条命令需要你逐次确认"
+// errDialogTruncated: what the dialog asks can't be read in full, so only
+// someone looking at the terminal may answer it.
+var errDialogTruncated = fmt.Errorf("the dialog is not fully readable: %w", errDialogNeedsHuman)
 
-func writeDialogNeedsHuman(w http.ResponseWriter) {
+const (
+	dialogNeedsHumanText = "这条命令需要你逐次确认"
+	dialogTruncatedText  = "内容没有显示完整，请在终端里确认"
+)
+
+func writeDialogNeedsHuman(w http.ResponseWriter, err error) {
+	if errors.Is(err, errDialogTruncated) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": dialogTruncatedText, "needs_human": true, "truncated": true})
+		return
+	}
 	writeJSON(w, http.StatusConflict, map[string]any{"error": dialogNeedsHumanText, "needs_human": true})
 }
 

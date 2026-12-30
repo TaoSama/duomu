@@ -178,11 +178,13 @@
     async function handleReview(button) {
       const id = button.dataset.wbItem;
       const current = validID(id) ? item(id) : null;
-      if (!current || !active(id) || acting.has(id)) return;
+      if (!active(id) || acting.has(id)) return;
+      if (!current) { toast(tx("wb.triageGone", "这条待处理事项已不可用"), "attn"); refresh(); return; }
       const act = button.dataset.wbTriageAction;
       switch (act) {
         case "ack":
         case "ignore":
+        case "resend":
         case "pick": {
           const choice = button.dataset.wbChoice;
           if (act === "pick" && !current.options?.includes(choice)) return;
@@ -191,7 +193,7 @@
           try {
             const settled = await (act === "pick" ? decisions.pick(current, choice) : decisions[act](id));
             if (settled && active(id)) goHome();
-          } finally { acting.delete(id); busy(button, false); }
+          } finally { acting.delete(id); busy(button, false); refresh(); }
           break;
         }
         case "snooze": {

@@ -77,7 +77,7 @@
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
     // Without what it asks on screen, a dialog offers no answer.
     const dialog = item.isWorker ? item.dialog || { missing: true } : null;
-    const choices = dialog ? [] : (item.options || []).filter(Boolean);
+    const choices = dialog || item.unsent ? [] : (item.options || []).filter(Boolean);
     const worker = item.isWorker || /worker|会话确认|Session prompt/i.test(source || "");
     const sourceRole = worker ? tx("wb.triageWorker", "这是 worker 发起的确认。") : tx("wb.triageNormal", "这项确认正在等你处理。");
     const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
@@ -99,7 +99,7 @@
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
     // The chat card's own buttons: a report is acknowledged, a question without
     // a required choice can be ignored, a terminal dialog only takes a choice.
-    const settle = dialog ? "" : choices.length
+    const settle = item.unsent ? action("resend", tx("wb.capRetry", "重试")) : dialog ? "" : choices.length
       ? (item.requireChoice ? "" : action("ignore", tx("chat.dismiss", "忽略")))
       : item.check ? action("ack", tx("chat.ack", "已看")) : "";
     const draftLabel = tx("wb.triageDraftLabel", "交给 Duomu 的草稿");
@@ -111,6 +111,7 @@
         ${url ? `<a class="wb-triage-original" href="${url}">${tx("wb.triageOpenOrig", "在原处打开")}${ico("external-link")}</a>` : ""}
       </div>` : ""}
       <h2 id="wb-triage-title">${esc(label)}</h2>
+      ${item.unsent ? `<p class="wb-triage-dialog-note" role="status">${esc(tx("wb.triageUnsent", "已选「{choice}」，没有收到 Hub 的确认", { choice: item.unsent }))}</p>` : ""}
       ${original ? `<blockquote class="wb-triage-quote">
         <p id="wb-triage-quote-text">${original}</p>
         <details data-wb-triage-quote="${esc(id)}" hidden><summary aria-controls="wb-triage-quote-text">
@@ -126,9 +127,9 @@
       </div>`;
     const afterDraft = `${url ? `<div class="wb-triage-actions" role="group" aria-label="${esc(tx("wb.triageActsAria", "待处理操作"))}">
         <a class="btn primary" href="${url}">${dialog && !dialog.html ? tx("wb.triageOpenSession", "去会话里看") : tx("wb.triageOpenDecision", "打开决策")}</a>
-        ${action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
+        ${item.unsent ? "" : action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
         <span class="wb-triage-actions-spacer"></span>
-        ${action("snooze", tx("wb.tagSnoozed", "稍后"))}${settle}
+        ${item.unsent ? "" : action("snooze", tx("wb.tagSnoozed", "稍后"))}${settle}
       </div>` : ""}
       ${context || options ? `<section class="wb-triage-context"><h3>${tx("wb.triageContext", "上下文")}</h3>
         ${options ? `<div class="wb-triage-fact"><span>${tx("wb.triageOptions", "选项")}</span><ul class="wb-triage-options" aria-label="${esc(tx("wb.triageOptionsAria", "决策选项"))}">${options}</ul></div>` : ""}
