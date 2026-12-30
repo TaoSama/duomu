@@ -91,10 +91,13 @@
   /* Narrower than default (<=265px sidebar): shrink Feishu capsule to count-only first so
      the title (including EN "FEISHU TASKS") stays complete, and keep project floor readable. */
   @container compact-groups (max-width: 248px) {
-    #side-groups .group.lark-task-fold > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
+    #side-groups .group.lark-task-fold:not(:has(.lark-conn-down)) > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
     #side-groups .group.lark-task-fold > summary .proj-agents .pa-marks { display: none; }
     #side-groups .group.proj > summary h2 .gname { flex-basis: clamp(44px, calc(100cqi - 161px), 5em); }
   }
+  /* Match .list's 2px right-gutter reclaim while reconnecting so the wider 26px icon
+     column never leaves less title/status room than main at any sidebar width. */
+  #side-groups .group.lark-task-fold > summary:has(.lark-conn-down) { margin-right: -2px; }
   @container compact-groups (max-width: 224px) {
     #side-groups .group.proj > summary .proj-lock-ico { margin-left: 2px; }
   }

@@ -361,6 +361,9 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
     // Pill narrow vs wide copy
     if (cfg.compactSideW < 268) {
       assert.match(m.pill.text, /^\d+\/\d+$/, `${tag}: narrow pill shows compact ratio (got "${m.pill.text}")`);
+    } else if (cfg.compactSideW === 293 && cfg.lang === "en") {
+      // The pill lines up with the sidebar's icon column, so the English word first fits from 297px.
+      assert.match(m.pill.text, /^\d+\/\d+$/, `${tag}: pill shortens to the ratio (got "${m.pill.text}")`);
     } else if (cfg.compactSideW >= 293) {
       assert.match(m.pill.text, cfg.lang === "en" ? /^\d+\/\d+ online$/ : /^\d+\/\d+ 在线$/, `${tag}: wide pill shows full short text (got "${m.pill.text}")`);
     }

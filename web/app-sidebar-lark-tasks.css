@@ -39,11 +39,14 @@
   background: var(--attn);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
 }
-/* While reconnecting, shrink the count capsule to count-only first (same narrow
-   pattern as project rows) so the title and "Reconnecting" stay complete. */
-.lark-task-fold:has(.lark-conn-down) > summary .lark-conn-label { margin-left: 4px; }
+/* While reconnecting, reclaim summary right padding and shrink the count capsule
+   to count-only first (same narrow pattern as project rows) so the title and
+   "Reconnecting" never clip more than a plain text count. */
+.lark-task-fold > summary:has(.lark-conn-down) { padding-right: 0; }
+.lark-task-fold > summary h2:has(> .lark-conn-down)::after { margin-left: 3px; }
+.lark-task-fold:has(.lark-conn-down) > summary .lark-conn-label { margin-left: 3px; }
 .lark-task-fold:has(.lark-conn-down) > summary .dot.lark-conn-down { margin: 0 0 0 4px; }
-.lark-task-fold:has(.lark-conn-down) > summary .proj-agents { padding: 0 5px; margin-left: 4px; }
+.lark-task-fold:has(.lark-conn-down) > summary .proj-agents { padding: 0 4px; margin-left: 4px; }
 .lark-task-fold:has(.lark-conn-down) > summary .proj-agents .pa-marks { display: none; }
 /* On very narrow fine-pointer windows, drop the word and keep the dot + its
    tooltip so the header never pushes past the sidebar. */
