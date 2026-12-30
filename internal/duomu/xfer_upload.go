@@ -550,7 +550,7 @@ func verifyAndSyncXferPart(ctx context.Context, part xferPart, expectedSHA strin
 			return "", err
 		}
 		if copied != n || hex.EncodeToString(chunkHash.Sum(nil)) != chunkHashes[idx] {
-			return "", errors.Join(errors.New("chunk verification failed, restarting transfer"), f.Truncate(0))
+			return "", errors.Join(xferChecksumError{"chunk verification failed, restarting transfer"}, f.Truncate(0))
 		}
 	}
 	if err := f.Sync(); err != nil {
