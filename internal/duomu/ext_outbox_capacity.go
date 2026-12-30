@@ -24,7 +24,7 @@ func (h *extHost) sendCapacityNotice(thread, trigger, text string, terminal bool
 // A timeout is persisted after the notification is enqueued, so its final
 // state is valid when the connector becomes available again.
 func (h *extHost) checkCapacitySendLocked(o *OutboxItem, t *Trigger) (bool, error) {
-	if o.Kind == extproto.KindAnswer && t != nil && !t.ConvCapacitySince.IsZero() {
+	if (o.Kind == extproto.KindAnswer || o.NoAnswer) && t != nil && !t.ConvCapacitySince.IsZero() {
 		o.CapacityRequest = true
 	}
 	if !o.CapacityRequest {

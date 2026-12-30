@@ -142,7 +142,7 @@ func TestCapacityNoticeThenAnswer(t *testing.T) {
 	if len(f.sends) != 1 || (<-f.sends).Kind != extproto.KindAnswer {
 		t.Fatal("expected one real answer")
 	}
-	if err := f.h.sendCapacityNotice(req.Thread, req.ID, convCapacityFailedText, true); err != nil {
+	if err := f.h.sendLarkNoAnswer(req.Thread, req.ID); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.h.store.pendingOutsFor(larkxID)) != 0 {

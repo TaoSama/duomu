@@ -123,7 +123,7 @@ func TestConvCapacityFailureAfterNotice(t *testing.T) {
 			})
 			f.h.retryPendingSends(run)
 			f.h.retryPendingSends(run)
-			if len(f.sends) != 1 || !strings.HasPrefix((<-f.sends).Text, convCapacityFailedText) {
+			if len(f.sends) != 1 || (<-f.sends).Text != "这次模型没有回答，可以换个说法再试。" {
 				t.Fatal("missing or duplicate failure notice")
 			}
 		})

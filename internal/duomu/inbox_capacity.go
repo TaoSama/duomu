@@ -13,7 +13,6 @@ const (
 	convCapacityNoticeDelay = 10 * time.Second
 	convCapacityWaitingText = "正在排队，有空位后会自动处理，无需重发。"
 	convCapacityExpiredText = "排队已超时，这次请求没有执行。如仍需要，请重新发送。"
-	convCapacityFailedText  = "这次请求未能完成，请稍后重试。"
 )
 
 // Keep the original durable trigger. Retrying through the router rechecks
@@ -132,7 +131,7 @@ func (sp *Super) notifyCapacityFailureLocked(t *Trigger) {
 	}
 	t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
 	go func(thread, id string) {
-		if err := sp.s.ext.sendCapacityNotice(thread, id, convCapacityFailedText, true); err != nil {
+		if err := sp.s.ext.sendLarkNoAnswer(thread, id); err != nil {
 			log.Printf("ext: queue failure notice for %s: %v", id, err)
 			return
 		}
