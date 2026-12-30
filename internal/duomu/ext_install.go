@@ -171,7 +171,7 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 	for rel, want := range files {
 		part, err := fetchPinned(ctx, home, base+rel, want, filepath.Join(tmp, filepath.FromSlash(rel)))
 		if err != nil {
-			return fmt.Errorf("%s: %v", rel, err)
+			return fmt.Errorf("%s: %w", rel, err)
 		}
 		if part != "" {
 			parts = append(parts, part)

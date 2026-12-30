@@ -142,12 +142,10 @@ func TestPackageAndOtherTransfersKeepTheirFiles(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // the last bytes are written
 	must(t, os.Chtimes(part, old, old))
 
-	quota := xferStageQuota
-	xferStageQuota = 1
-	defer func() { xferStageQuota = quota }()
+	const quota = 1
 	var server Server
 	root := filepath.Join(home, ".xfer")
-	server.xferUploads.maybeClean(root, true)
+	server.xferUploads.cleanRoot(root, time.Now(), quota)
 	if _, err := os.Stat(part); err != nil {
 		t.Errorf("the package being downloaded: %v", err)
 	}
@@ -159,7 +157,7 @@ func TestPackageAndOtherTransfersKeepTheirFiles(t *testing.T) {
 	release, err := server.xferUploads.acquire(t.Context(), filepath.Dir(copied)+"\x00"+strings.Repeat("a", 64))
 	must(t, err)
 	defer release()
-	packagePulls.maybeClean(filepath.Dir(part), true)
+	packagePulls.cleanRoot(filepath.Dir(part), time.Now(), quota)
 	if _, err := os.Stat(copied); err != nil {
 		t.Errorf("the file being copied: %v", err)
 	}
