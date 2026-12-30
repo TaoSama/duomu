@@ -366,6 +366,7 @@
     "wb.triageJudgment": ["Duomu 的判断", "Duomu's assessment"],
     "wb.triageDraftLabel": ["交给 Duomu 的草稿", "Draft to hand off to Duomu"],
     "wb.triageActsAria": ["待处理操作", "Triage actions"],
+    "wb.triageUnsent": ["已选「{choice}」，没有收到 Hub 的确认", "Picked “{choice}”, not confirmed by Hub"],
     "wb.triageDialogGone": ["这里读不到要确认的内容", "Couldn't read what it is asking"],
     "wb.triageOpenSession": ["去会话里看", "Open session"],
     "wb.triageOpenDecision": ["打开决策", "Open decision"],

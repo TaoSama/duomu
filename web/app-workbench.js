@@ -113,8 +113,18 @@ duomuApp.register(function* (shared) {
       .visible.filter((item) => item && item.sev !== "info");
   }
 
+  // An answer the hub never confirmed: it may have arrived, so it can only be sent again as it was.
+  const unsentPick = (id) => (shared.pendingSays || []).find((m) => m.body?.pick && m.re?.entry === id && m.receipt?.state === "unknown");
+  function workbenchPending() {
+    const open = new Set((0, shared.activePending)());
+    return (shared.sup.pending || []).flatMap((item) => {
+      const unsent = open.has(item) ? null : unsentPick(item.id);
+      return open.has(item) ? [item] : unsent ? [{ ...item, unsent: unsent.text }] : [];
+    });
+  }
+
   const workbenchAgendaInputs = () => ({
-    pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
+    pending: workbenchPending(), entries: shared.sup.entries, workers: shared.sup.workers,
     day_summary_rev: shared.sup.day_summary_rev,
   });
 
@@ -148,19 +158,28 @@ duomuApp.register(function* (shared) {
     return (0, shared.bindFiles)(form, getDraft, () => getDraft().files, onDraw, onSave);
   }
 
-  async function pickDecision({ id }, choice) {
+  async function answerDecision(id, send) {
     if (shared.optBusy.has(id)) return false;
     shared.optBusy.add(id);
     try {
-      const entry = (0, shared.chatEntries)().find((e) => e.id === id);
-      const sent = await (0, shared.sendSuper)(choice,
-        { entry: id, who: "Duomu", text: entry?.text || "", ...(entry?.topic ? { topic: entry.topic } : {}) },
-        choice, null, { pick: true });
-      if (sent.receipt.state === "conflict") return true; // answered elsewhere; sendSuper said so
+      const sent = await send();
+      if (sent.receipt.state === "conflict") return true; // answered elsewhere; the send said so
       if (sent.receipt.state !== "queued") throw new Error(sent.receipt.reason);
       shared.markJustSettled(id);
       return true;
     } finally { shared.optBusy.delete(id); }
+  }
+  function pickDecision({ id }, choice) {
+    return answerDecision(id, () => {
+      const entry = (0, shared.chatEntries)().find((e) => e.id === id);
+      return (0, shared.sendSuper)(choice,
+        { entry: id, who: "Duomu", text: entry?.text || "", ...(entry?.topic ? { topic: entry.topic } : {}) },
+        choice, null, { pick: true });
+    });
+  }
+  function resendDecision(id) {
+    const say = unsentPick(id);
+    return say ? answerDecision(id, async () => { await (0, shared.submitSuperSay)(say); return say; }) : false;
   }
 
   // A shortcut module opens one of Duomu's pages on a given tab.
@@ -207,6 +226,7 @@ duomuApp.register(function* (shared) {
       ack: (id) => (0, shared.dismissPending)(id),
       ignore: (id) => (0, shared.dismissReplyReminder)(id),
       pick: pickDecision,
+      resend: resendDecision,
     },
     review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
     exit() {

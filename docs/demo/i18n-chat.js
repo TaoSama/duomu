@@ -193,6 +193,7 @@ globalThis.DuomuI18n?.add({
     "chat.authCompleteInTerminal": ["在终端完成登录", "Complete login in terminal"],
     "chat.startupPausedBar": ["自动拉起已暂停", "Auto-relaunch paused"],
     "chat.restartStartup": ["重新启动", "Restart"],
+    "chat.askCut": ["内容没有显示完整，请在终端里确认", "Not shown in full. Confirm in the terminal."],
     "chat.askChecking": ["正在核对选项…", "Verifying choices…"],
     "chat.askEnter": ["确认 ↵", "Confirm ↵"],
 

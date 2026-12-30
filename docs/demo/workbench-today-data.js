@@ -34,7 +34,7 @@
     const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
       id, key: "decision:" + id, title, canonicalTitle, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
-      check: !!pending.check, requireChoice: !!pending.require_choice, handedAt,
+      check: !!pending.check, requireChoice: !!pending.require_choice, unsent: pending.unsent || "", handedAt,
       source: terminal ? tx("wb.srcSessionConfirm", "Duomu · 会话确认") : task ? tx("wb.srcTaskConfirm", "Duomu · 任务确认") : tx("wb.srcPending", "Duomu · 待确认"),
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
       tag: tx("wb.glancePending", "待你确认"),
@@ -76,7 +76,7 @@
     return s.length + ":" + (h >>> 0).toString(36);
   }
   const listHash = (arr) => (Array.isArray(arr) && arr.length ? arrayFingerprint(arr, textTag) : "0");
-  const pendingSigOf = (list) => arrayFingerprint(list, (p) => `${p?.id || ""}|${p?.at || ""}|${p?.task || ""}|${textTag(p?.summary)}|${listHash(p?.options)}`);
+  const pendingSigOf = (list) => arrayFingerprint(list, (p) => `${p?.id || ""}|${p?.at || ""}|${p?.task || ""}|${textTag(p?.summary)}|${listHash(p?.options)}|${p?.unsent || ""}`);
   const entriesSigOf = (list) => arrayFingerprint(list, (e) => `${e?.id || ""}|${e?.removed ? 1 : 0}|${e?.role || ""}|${e?.tone || ""}|${e?.ref || ""}|${e?.at || ""}|${e?.ask?.pane || ""}|${e?.ask?.done?.at || ""}|${listHash(e?.ask?.choices)}|${e?.re?.entry || ""}|${textTag(e?.re?.who)}|${textTag(e?.re?.text)}|${listHash(e?.options)}|${e?.check ? 1 : 0}|${textTag(e?.text)}`);
   const workersSigOf = (list) => arrayFingerprint(list, (w) => `${w?.name || ""}|${w?.ended ? 1 : 0}|${w?.status || ""}|${w?.created_at || ""}`);
   const timersSigOf = (list) => arrayFingerprint(list, (t) => `${t?.id || ""}|${t?.enabled ? 1 : 0}|${t?.paused ? 1 : 0}|${t?.last_run || ""}|${t?.next_run || ""}|${t?.title || ""}|${textTag(t?.text)}`);

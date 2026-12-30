@@ -715,7 +715,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	var none noChoiceError
 	switch {
 	case errors.Is(err, errDialogNeedsHuman):
-		writeDialogNeedsHuman(w)
+		writeDialogNeedsHuman(w, err)
 		return
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})

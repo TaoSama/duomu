@@ -13,12 +13,14 @@ duomuApp.register(function* (shared) {
     get approvalPreviewHTML() { return approvalPreviewHTML; },
     get syncApprovalContexts() { return syncApprovalContexts; },
     get approvalDialogDisplay() { return approvalDialogDisplay; },
+    get askCutHTML() { return askCutHTML; },
     get superAskHTML() { return superAskHTML; },
     get dialogCard() { return dialogCard; },
   };
 
   // The dialogs agents are stuck on, read from their screens (pane → {at, a}).
   const superAsks = new Map();
+  const ASK_POLL_MS = 4000, ASK_FRESH_MS = 3 * ASK_POLL_MS;
   function pruneSuperAsks(agents) {
     const blocked = new Set();
     for (const a of agents || []) {
@@ -33,10 +35,10 @@ duomuApp.register(function* (shared) {
     if ((prev?.loading || prev?.sending) && !force) return;
     const request = { ...prev, at: Date.now(), loading: true, sending: false };
     superAsks.set(pane, request);
-    let a = null, sig = "", missed = false;
+    let a = null, sig = "", missed = false, seenAt = 0;
     try {
       const r = await (0, shared.api)((0, shared.paneURL)(pane, "ask"));
-      if (r.asking) { a = r.approval; sig = r.sig; }
+      if (r.asking) { a = r.approval; sig = r.sig; seenAt = Date.now(); }
     } catch (err) {
       console.warn("reading the dialog:", err);
       if (!force) { a = prev?.a || null; sig = prev?.sig; missed = !!prev?.missed; }
@@ -45,34 +47,43 @@ duomuApp.register(function* (shared) {
     // One read that finds no dialog while the agent still waits (its screen
     // mid-redraw) keeps the card; it goes once a second read agrees.
     if (!a && !force && prev?.a && !prev.missed) { a = prev.a; sig = prev.sig; missed = true; }
-    superAsks.set(pane, { at: Date.now(), a, sig, missed });
-    if (!(force || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) return;
+    superAsks.set(pane, { at: Date.now(), a, sig, missed, seenAt });
+    if (!(force || shownFresh.has(pane) && shownFresh.get(pane) !== !!seenAt || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) return;
     if (shared.view === "wb") shared.workbench?.refreshAgenda();
     if (shared.view === "collie" || shared.tabShell?.isParked("chat")) {
       if (force && shared.view === "collie") (0, shared.renderSuper)({ force: true });
       else (0, shared.renderBackgroundChat)();
     }
   }
-  // The same card elsewhere: a dialog is only answered next to what it asks.
+  // The same card elsewhere: a dialog is only answered next to what it asks,
+  // and only while the last read still found it there.
   let dialogPane = "";
+  const shownFresh = new Map(); // pane → whether its card was drawn answerable
+  const askFresh = (read) => !!read?.seenAt && Date.now() - read.seenAt < ASK_FRESH_MS;
   function dialogCard(pane) {
     const agent = shared.state.agents.find((a) => a.pane_id === pane);
     dialogPane = agent ? pane : "";
     if (!agent) return { missing: true };
     const read = superAsks.get(pane);
-    if (!read) loadSuperAsk(pane);
-    if (read?.a) return { html: superAskHTML(read.a, agent, read.sig) };
+    const fresh = askFresh(read);
+    shownFresh.clear();
+    shownFresh.set(pane, fresh);
+    if (!fresh && !(read && Date.now() - read.at < ASK_POLL_MS)) loadSuperAsk(pane);
+    if (read?.a) return { html: superAskHTML(read.a, agent, fresh ? read.sig : "") };
     return read?.a === null ? { missing: true } : { loading: true };
   }
   setInterval(() => {
-    if (shared.view === "wb" && dialogPane && shared.current?.startsWith("_/item/")) loadSuperAsk(dialogPane);
+    if (shared.view === "wb" && dialogPane && shared.current?.startsWith("_/item/")) {
+      if (shownFresh.get(dialogPane) && !askFresh(superAsks.get(dialogPane))) shared.workbench?.refreshAgenda();
+      loadSuperAsk(dialogPane);
+    }
     if (shared.view !== "collie") return;
     for (const agent of shared.state.agents) {
       if (agent.status === "blocked" && !agent.quiet_ask && !agent.ask_muted && !shared.mutedAsksLocal?.has(agent.pane_id)) {
         loadSuperAsk(agent.pane_id);
       }
     }
-  }, 4000);
+  }, ASK_POLL_MS);
   function approvalMarkHTML(mark) {
     const { label, tone } = mark || { label: globalThis.DuomuI18n?.t("chat.approvalUnknown") ?? "需要确认 · 类型不明", tone: "attn" };
     return `<span class="pill approval-mark ${(0, shared.esc)(tone === "danger" ? "bad" : tone)}">${(0, shared.esc)(mark ? (globalThis.DuomuI18n?.localizeServerText?.(label) ?? label) : label)}</span>`;
@@ -217,6 +228,9 @@ duomuApp.register(function* (shared) {
     return (0, shared.readDialog)(a.question);
   }
 
+  // Part of what it asks is missing, so it is answered in the terminal.
+  const askCutHTML = (link = "") => `<div class="ask-keys" role="status"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askCut") ?? "内容没有显示完整，请在终端里确认")}</span>${link}</div>`;
+
   function superAskHTML(a, agent, sig) {
     const { q, blocks } = typeof shared.approvalDialogDisplay === "function"
       ? (0, shared.approvalDialogDisplay)(a, agent)
@@ -233,6 +247,7 @@ duomuApp.register(function* (shared) {
     const escBtn = `<button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button>`;
     const footerHTML = a.terminal_only
       ? (isRouterLogin ? `<div class="ask-keys">${cancelBtn}</div>` : "")
+      : a.truncated ? askCutHTML(`<a class="btn small" href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("wb.triageOpenSession") ?? "去会话里看")}</a>`)
       : choices.length
         ? (0, shared.approvalChoicesHTML)(a, choices) + `<div class="ask-keys">${isRouterLogin ? cancelBtn : escBtn}</div>`
         : needsSignature

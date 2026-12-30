@@ -583,7 +583,19 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 		leaderHTTPError(w, http.StatusConflict, "请从卡片上选择一项")
 		return
 	}
-	err := s.sup.dismissLocked(id)
+	// Dismissing late must not erase an answer given meanwhile.
+	d, err := s.sup.decisionResultLocked(id)
+	if err != nil {
+		s.sup.mu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "决策状态暂时读取失败，请稍后重试"})
+		return
+	}
+	if d != nil && d.Status == decisionDone && (d.Answer == nil || !d.Answer.Dismissed) {
+		s.sup.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了", "decision": d})
+		return
+	}
+	err = s.sup.dismissLocked(id)
 	syncTaskIndex := s.sup.takeTaskIndexSyncNeededLocked()
 	s.sup.mu.Unlock()
 	if err != nil {
