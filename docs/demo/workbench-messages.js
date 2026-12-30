@@ -433,17 +433,33 @@
     return `<div class="wb-messages-sync" role="group" aria-label="${esc(tx("wb.syncStatusAria", "渠道同步状态"))}">${rows.join("")}</div>`;
   }
 
-  function header(r, key, format, { scope = channel, query = "", matches, helpOpen = false, searchOpen = false } = {}) {
+  const MAIN_FILTERS = ["need", "unread", "all"];
+  // Phones and foldables keep the main filters in reach; the rest open from one button, named after the chosen one.
+  function compactFilters(filters, scope, toolbar, esc) {
+    const main = MAIN_FILTERS.map((key) => filters.find(([id]) => id === key));
+    const rest = filters.filter(([id]) => !MAIN_FILTERS.includes(id)), picked = rest.find((f) => f[4]);
+    const count = ([, , n, , , tone]) => `<span class="inbox-nav-n${tone}">${n}</span>`;
+    const more = tx("wb.msgMoreFilters", "更多筛选");
+    return `<div class="wb-messages-filters">${rail(scope, toolbar(main.map(([id, label, n, , ...state]) => chip(id, label, n, "", ...state, true))))}
+        <div class="menu-wrap">
+          <button type="button" class="inbox-chip${picked ? " on" : ""}" data-menu="wb-messages-filter-menu" aria-controls="wb-messages-filter-menu" aria-expanded="false"${picked ? "" : ` aria-label="${esc(more)}"`}><span>${esc(picked ? picked[1] : tx("common.more", "更多"))}</span>${picked ? count(picked) : ""}${ico("chevron-down")}</button>
+          <div class="menu wb-messages-menu" id="wb-messages-filter-menu" role="group" aria-label="${esc(more)}" data-escape-menu hidden>${rest.map((f) =>
+            `<button type="button" data-wb-inbox-filter="${esc(f[0])}"${f === picked ? ' class="on" aria-current="true"' : ""}>${ico(f[3])}<span>${esc(f[1])}</span>${count(f)}</button>`).join("")}</div>
+        </div></div>`;
+  }
+
+  function header(r, key, format, { scope = channel, query = "", matches, helpOpen = false, searchOpen = false, compact = false } = {}) {
     const convs = scopeConvs(r, scope);
     const hasAlerts = convs.some(alert);
     const active = filterFor(r, key, scope);
     const icons = { need: "eye", all: "message-square-text", pinned: "pin", unread: "message-square-dot", at: "at-sign", dm: "user", group: "users", doc: "file-text", alarm: "triangle-alert" };
-    const buttons = getFilters()
+    const filters = getFilters()
       .filter(([id]) => (id !== "alarm" || hasAlerts) && (id !== "pinned" || hasPinnedFilter(scope)) && (id !== "doc" || scope === channel || scope === "larkx"))
       .map(([id, label, pick]) => {
         const n = filterCount(convs, id, pick);
-        return chip(id, label, n, icons[id], id === active, n && id === "at" ? " attn" : n && !["all", "pinned"].includes(id) ? " info" : "", true);
+        return [id, label, n, icons[id], id === active, n && id === "at" ? " attn" : n && !["all", "pinned"].includes(id) ? " info" : ""];
       });
+    const toolbar = (buttons) => chips(tx("wb.msgFilterAria", "筛选消息"), buttons.join(""));
     const place = inboxPlace(r, scope, active, true);
     const shown = place.github ? [] : filterShown(r, scope, active, query, matches);
     const scopeLabel = place.github ? r?.channels?.github?.label || "GitHub"
@@ -457,15 +473,15 @@
     const toolsAria = scopeLabel ? tx("wb.msgToolsScopedAria", "{scope}，渠道和消息操作", { scope: scopeLabel }) : toolsTitle;
     return `<div class="wb-messages-head">
       <div class="wb-messages-toolbar">
-        ${place.github ? "" : rail(scope, chips(tx("wb.msgFilterAria", "筛选消息"), buttons.join("")))}
-        ${place.github ? "" : searchButton}
+        ${place.github ? "" : compact ? compactFilters(filters, scope, toolbar, format.esc) : rail(scope, toolbar(filters.map((f) => chip(...f, true))))}
+        <div class="wb-messages-actions">${place.github ? "" : searchButton}
         <div class="menu-wrap wb-messages-tools">
           <button type="button" class="icon-btn" data-menu="wb-messages-menu" aria-controls="wb-messages-menu" aria-expanded="false" data-tip="${esc(toolsTitle)}" data-tip-icon-only aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</button>
           <div class="menu wb-messages-menu" id="wb-messages-menu" data-escape-menu hidden>${channelMenu(place, r, helpOpen)}${place.github ? "" : readAll(shown.some(unread))}
             <hr>
             <button type="button" data-wb-refresh-messages>${tx("wb.refreshMsgs", "刷新消息")}</button>
             <button type="button" data-wb-switch>${esc(tx("wb.searchWorkbench", "搜索工作台"))}</button></div>
-        </div>
+        </div></div>
         ${place.github ? "" : searchPanel}
       </div>
       ${channelSync(r?.channel_sync, format)}</div>`;

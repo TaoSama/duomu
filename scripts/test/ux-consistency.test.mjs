@@ -204,6 +204,7 @@ for (const locale of ["en-US", "en-GB"]) {
       $: () => header, document: { activeElement: null }, esc: String, wbMessages, wbInboxFilter: "all", wbInboxChannel: wbMessages.channel,
       inboxQuery: "", inboxSearchMatches: new Set(), inboxHelpOpen: false, wbInboxSearchOpen: false,
       wbInboxFilters: { dragging: () => false, capture: noop, mount: noop },
+      wbFilterMenu: { compact: () => false },
       data: { convs: [], channel_sync: { larkx: { state: "healthy", checked_at: lastYear.toISOString() } } },
     });
     vm.runInContext(section("  function updateWorkbenchInboxHeader(", "  function selectWorkbenchInboxFirst(") +

@@ -148,5 +148,26 @@
     return { capture, mount, dragging: () => !!current?.rail.isConnected && current.dragging() };
   }
 
-  window.duomuInboxFilters = { bind };
+  // Phones and foldables: too little room for every filter in one row.
+  const compact = matchMedia("(max-width: 599.98px), (pointer: coarse) and (max-width: 960px), (pointer: coarse) and (max-height: 500px)");
+
+  // The menu holding the filters left out of a compact row.
+  function bindMenu(root, id, relayout) {
+    const menu = () => root.querySelector(`#${id}:not([hidden])`);
+    const opener = () => root.querySelector(`[data-menu="${id}"]`);
+    const close = () => { if (menu()) opener().click(); };
+    root.addEventListener("keydown", (e) => {
+      const open = menu();
+      if (!open || !open.parentElement.contains(e.target)) return;
+      const items = [...open.querySelectorAll("button")], at = items.indexOf(document.activeElement);
+      const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at < 1 ? items.length : at) - 1, Home: 0, End: items.length - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      items[next].focus({ preventScroll: true });
+    });
+    compact.addEventListener("change", () => { close(); relayout(); });
+    return { close, compact: () => compact.matches };
+  }
+
+  window.duomuInboxFilters = { bind, bindMenu };
 })();
