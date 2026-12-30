@@ -188,9 +188,10 @@ a.pending-jump { padding-right: 10px; }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-item { min-height: 44px; }
   .pending-jump { min-height: 44px; padding: 10px 0 10px 10px; margin-right: 12px; font-size: calc(var(--fs-meta) + 0.5px); }
+  .pending-jump:last-child { margin-right: 0; padding-inline-end: 12px; }
   .pending-item .pending-x { position: relative; width: var(--icon-btn-h, 32px); height: var(--icon-btn-h, 32px); }
   .pending-item .pending-x::after { content: ""; position: absolute; inset: -6px 0 -6px -12px; }
-  .pending-item .pending-x + .pending-defer::after { inset: -6px 0; }
+  .pending-item .pending-x + .pending-defer::after { inset: -6px -7px -6px -2px; }
   .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
@@ -503,11 +504,12 @@ a.pending-jump { padding-right: 10px; }
 @media (pointer: coarse), (max-width: 760px) {
   .pending-wrap .pending-item { min-height: 44px; }
   .pending-wrap .pending-item .pending-jump { min-height: 44px; padding-inline-end: 0; margin-right: 12px; }
+  .pending-wrap .pending-item .pending-jump:last-child { margin-right: 0; padding-inline-end: 12px; }
   .pending-wrap .pending-item :is(button, a).pending-jump { position: relative; }
   .pending-wrap .pending-item :is(button, a).pending-jump::after { content: ""; position: absolute; inset: calc((var(--seg-h) - var(--hit-min)) / 2) 0; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { position: relative; }
   .pending-wrap .pending-item .pending-x::after { content: ""; position: absolute; inset: calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) 0 calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) -12px; width: auto; height: auto; transform: none; }
-  .pending-wrap .pending-item .pending-x + .pending-defer::after { inset: calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) 0; }
+  .pending-wrap .pending-item .pending-x + .pending-defer::after { inset: calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) -7px calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) -2px; }
   .pending-wrap .pending-defer::after { content: ""; position: absolute; inset: calc((var(--seg-h, 32px) - var(--hit-min, 44px)) / 2) 0; width: auto; height: auto; transform: none; }
 }
 @media (max-width: 760px), (pointer: coarse) {

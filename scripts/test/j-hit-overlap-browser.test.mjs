@@ -862,6 +862,16 @@ test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge nei
           jumpStolen: checkPts(jump, (r) => [["R-1", r.right - 1], ["R-3", r.right - 3], ["R-6", r.right - 6], ["R-8", r.right - 8]]),
           dismissHit: measure(dismiss),
           deferHit: measure(defer),
+          listOverflow: Math.max(0, document.querySelector("#pending-list").scrollWidth - document.querySelector("#pending-list").clientWidth),
+          noBtnJumpRightHit: (() => {
+            const j = document.querySelector("#pending-list .pending-item > .pending-jump:last-child");
+            if (!j) return null;
+            j.scrollIntoView({ block: "nearest" });
+            const rowR = j.parentElement.getBoundingClientRect().right;
+            const r = j.getBoundingClientRect();
+            const h = document.elementFromPoint(rowR - 2, r.top + r.height / 2);
+            return Math.abs(rowR - r.right) <= 1 && !!h && (h === j || j.contains(h));
+          })(),
         };
       }, measureTouchHit.toString());
       assert.deepEqual(res.dismissStolen, [], `${vp.label}: dismiss right edge stolen by defer: ${JSON.stringify(res.dismissStolen)}`);
@@ -869,6 +879,9 @@ test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge nei
       assert.deepEqual(res.jumpStolen, [], `${vp.label}: pending-jump right edge stolen by dismiss: ${JSON.stringify(res.jumpStolen)}`);
       assert.ok(res.dismissHit.hitH >= 43.5, `${vp.label}: dismiss hitH ${res.dismissHit.hitH} >= 44`);
       assert.ok(res.deferHit.hitH >= 43.5, `${vp.label}: defer hitH ${res.deferHit.hitH} >= 44`);
+      assert.ok(res.deferHit.hitW >= 41, `${vp.label}: defer hitW ${res.deferHit.hitW} >= 41`);
+      assert.ok(res.listOverflow <= 1, `${vp.label}: #pending-list horizontal overflow ${res.listOverflow} <= 1`);
+      assert.equal(res.noBtnJumpRightHit, true, `${vp.label}: buttonless .pending-jump:last-child right edge must be clickable`);
     });
   }
 
@@ -892,11 +905,21 @@ test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge nei
           const h = document.elementFromPoint(x, cy);
           if (h && (h === rm || rm.contains(h))) inputStolen.push(label);
         }
-        return { inputStolen, inputHit: measure(input), rmHit: measure(rm) };
+        const addBtn = document.querySelector("#timer-form [data-add-clock]");
+        const ar = addBtn.getBoundingClientRect();
+        const addBtnLeftHit = document.elementFromPoint(ar.left + 1, ar.top + ar.height / 2);
+        return {
+          inputStolen,
+          inputHit: measure(input),
+          rmHit: measure(rm),
+          addBtnLeftStolen: !addBtnLeftHit || !(addBtnLeftHit === addBtn || addBtn.contains(addBtnLeftHit)),
+        };
       }, measureTouchHit.toString());
       assert.deepEqual(res.inputStolen, [], `${vp.label}: timer clock right edge stolen by .tm-clock-rm: ${JSON.stringify(res.inputStolen)}`);
+      assert.equal(res.addBtnLeftStolen, false, `${vp.label}: add-clock button left edge stolen by .tm-clock-rm`);
       assert.ok(res.inputHit.hitH >= 43.5, `${vp.label}: timer clock hitH ${res.inputHit.hitH} >= 44`);
       assert.ok(res.rmHit.hitH >= 43.5, `${vp.label}: .tm-clock-rm hitH ${res.rmHit.hitH} >= 44`);
+      assert.ok(res.rmHit.hitW >= 42, `${vp.label}: .tm-clock-rm hitW ${res.rmHit.hitW} >= 42`);
     });
   }
 
