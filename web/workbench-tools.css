@@ -151,6 +151,7 @@
   }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .wb-snooze { width: 100vw; max-width: 100vw; }
   .wb-assistant[open] {
     position: fixed;
     inset: auto 0 max(0px, calc(100dvh - var(--vh) - var(--vtop, 0px)));
