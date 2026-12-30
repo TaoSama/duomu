@@ -221,11 +221,14 @@ duomuApp.register(function* (shared) {
 
   const repeatableDialogs = ["router-picker", "launch", "receipt-dialog", "github-settings"];
   const oneShotDialogs = ["ask", "task-reminder", "imgedit", "cam"];
-  // These dialogs already follow a history step or a route of their own.
-  const routedDialogs = "#quickview-dialog, #share-sheet, .lark-inbox-menu:not(.im-forward-dialog)";
-  const routed = (dialog) => {
+  // A dialog that already owns the current history state or route step must not
+  // receive a second overlay step when MutationObserver sees it open.
+  const ownsHistoryStep = (dialog) => {
     if (dialog.id === "task-delivery") return !!history.state?.delivery || duomuTaskDelivery.deliveryLink.test(location.hash);
-    return dialog.matches(routedDialogs);
+    if (dialog.id === "quickview-dialog") return !!history.state?.quickView;
+    if (dialog.id === "share-sheet") return !!globalThis.duomuShare?.request?.(location.hash);
+    if (dialog.matches(".lark-inbox-menu")) return !!history.state?.inboxMenu;
+    return false;
   };
   const namedDialog = (dialog) => repeatableDialogs.includes(dialog.id) || oneShotDialogs.includes(dialog.id);
   const steppedDialogs = new Set();
@@ -233,7 +236,7 @@ duomuApp.register(function* (shared) {
   function stepsBack(dialog) {
     if (!dialog.open || !dialog.isConnected) return false;
     if (namedDialog(dialog)) return true;
-    return backCloses() && dialog.matches(":modal") && !routed(dialog);
+    return backCloses() && dialog.matches(":modal") && !ownsHistoryStep(dialog);
   }
   function trackDialog(dialog) {
     trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => backDialog(dialog));

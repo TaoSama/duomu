@@ -44,6 +44,8 @@ BROWSER_TESTS = (
     "scripts/test/top-status-alert-banner-browser.test.mjs",
     "scripts/test/top-status-alert-sse-browser.test.mjs",
     "scripts/test/state-patch-browser.test.mjs",
+    "scripts/test/state-patch-drafts-browser.test.mjs",
+    "scripts/test/state-patch-signout-browser.test.mjs",
     "scripts/test/dock-badge-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
@@ -81,6 +83,7 @@ BROWSER_TESTS = (
     "scripts/test/project-scope-browser.test.mjs",
     "scripts/test/overlay-dismiss-batch1-browser.test.mjs",
     "scripts/test/mobile-back-layers-browser.test.mjs",
+    "scripts/test/history-owned-layers-browser.test.mjs",
     "scripts/test/mobile-tasks-pull-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
@@ -171,6 +174,7 @@ BROWSER_TESTS = (
     "scripts/test/fold-sidebar-restore-browser.test.mjs",
     "scripts/test/thread-rail-browser.test.mjs",
     "scripts/test/touch-hit-browser.test.mjs",
+    "scripts/test/demo-midnight-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
