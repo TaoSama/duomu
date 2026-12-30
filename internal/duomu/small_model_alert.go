@@ -268,8 +268,9 @@ func isSmallModelCapabilityError(err error) bool {
 }
 
 type smallModelRemoteError struct {
-	safe string
-	raw  string
+	safe  string
+	raw   string
+	fault *kbModelFault
 }
 
 func (e *smallModelRemoteError) Error() string {
