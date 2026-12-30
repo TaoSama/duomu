@@ -114,7 +114,10 @@ func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMa
 	writeJSON(w, 200, res)
 }
 
-const errRefused = "refused"
+const (
+	errRefused       = "refused"
+	errUnknownAction = "unknown_action" // from an extension older than the action
+)
 
 // actionOut is what `duomu ext do` prints: the result, and whether it is
 // someone else's content.
@@ -216,17 +219,13 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
 		digests, err := h.confirmDigests(ctx, r, name, args)
-		if extproto.IsCode(err, "unknown_action") { // an extension from before it could tell
+		if extproto.IsCode(err, errUnknownAction) { // an extension from before it could tell
 			err = nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		return nil, h.askOwnerConfirm(id, name, args, digests, scope)
-	}
-	if err := h.checkConfirmDigests(ctx, r, confirmClaim); err != nil {
-		restoreConfirm()
-		return nil, err
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
@@ -304,14 +303,27 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	defer cancel()
 	started := time.Now()
 	var out extproto.ActionResult
-	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{
+	call := extproto.ActionsDo{
 		Contribution:   m.Contributes.Connector.ID,
 		Name:           name,
 		Args:           callArgs,
 		Footer:         footer,
 		RecordedFooter: recordedFooter,
 		RequestID:      ref,
-	}, &out)
+	}
+	if checked := checkedSendActions[name]; checked != "" && takenConfirm.Digests != "" {
+		call.Name, call.Args = checked, maps.Clone(callArgs)
+		call.Args["digests"] = takenConfirm.Digests
+	}
+	err = r.call(ctx, extproto.MActionsDo, call, &out)
+	if call.Name != name && extproto.IsCode(err, errUnknownAction) { // it sent nothing: it cannot check files
+		if scope.Direct {
+			restoreConfirm()
+			return nil, extproto.Errorf(errCannotCheck, "扩展还不能核对要发的文件")
+		}
+		call.Name, call.Args = name, callArgs
+		err = r.call(ctx, extproto.MActionsDo, call, &out)
+	}
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
 	if id == larkxID && larkActionSupportsFooter(name) {

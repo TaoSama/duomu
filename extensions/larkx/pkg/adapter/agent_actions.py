@@ -141,11 +141,19 @@ def _validate_local_path(path):
         raise ValueError("文件为空：%s" % path)
     return st.st_size
 
-def _read_blobs(paths, kind):
+def _digest_line(digest, path):
+    return "%s %s" % (digest.hexdigest(), path)
+
+def _read_blobs(paths, kind, digests=None):
+    """Read each file once. With digests, what _file_digests said of the same
+    paths, the very bytes returned are checked, so no other content can go out."""
+    expected = None if digests is None else digests.split("\n")
+    if expected is not None and len(expected) != len(paths):
+        raise ValueError(FILES_CHANGED)
     per_most, total_most = _image_limits() if kind == "images" else (_file_limit(), None)
     unit = "图片" if kind == "images" else "文件"
     blobs, total = [], 0
-    for path in paths:
+    for i, path in enumerate(paths):
         size = _validate_local_path(path)
         if size > per_most:
             raise ValueError("单个%s不能超过 %d MiB：%s" % (unit, per_most >> 20, os.path.basename(path)))
@@ -157,6 +165,8 @@ def _read_blobs(paths, kind):
                 content = handle.read()
         except OSError as exc:
             raise ValueError("文件无法读取：%s" % path) from exc
+        if expected is not None and _digest_line(hashlib.sha256(content), path) != expected[i]:
+            raise ValueError(FILES_CHANGED)
         blobs.append({"name": os.path.basename(path), "mime": mimetypes.guess_type(path)[0] or "",
                       "data": base64.b64encode(content).decode("ascii")})
     return blobs
@@ -173,7 +183,7 @@ def _file_digests(args):
                     digest.update(chunk)
         except OSError as exc:
             raise ValueError("文件无法读取：%s" % path) from exc
-        lines.append("%s %s" % (digest.hexdigest(), path))
+        lines.append(_digest_line(digest, path))
     return _result("\n".join(lines))
 
 def _mime_ext(mime):
@@ -259,9 +269,9 @@ def _send_message(ext, args, request_id, footer=None):
     mid = str(result.get("message_id") or "")
     return _result("已发送到会话 %s%s" % (chat, ("（消息 %s）" % mid) if mid else ""), items=[result])
 
-def _send_media(ext, args, request_id, kind, footer=None):
+def _send_media(ext, args, request_id, kind, footer=None, digests=None):
     chat, params = _send_params(args, request_id, footer=footer)
-    blobs = _read_blobs(_split_paths(args.get("paths")), kind)
+    blobs = _read_blobs(_split_paths(args.get("paths")), kind, digests)
     # Media-only sends keep the rendered AI footer in the body; ext.send dedups
     # it against params["footer"] so the mark is rendered once.
     params["text"] = _text(args, "text") or params["footer"]
@@ -671,6 +681,12 @@ HANDLERS = {
     "mark_doc_read": _mark_doc_read,
 }
 
+# For the host only, and not in the manifest: a confirmed send names the digests
+# it was approved with. A version without these answers unknown_action and sends
+# nothing, which is how the host learns it cannot check.
+CHECKED_SENDS = {"send_checked_images": "images", "send_checked_files": "files"}
+FILES_CHANGED = "文件内容在确认之后变了"
+
 FOOTER_ACTIONS = frozenset(("send_message", "send_images", "send_files", "edit_message", "reply_doc_comment"))
 
 def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None):
@@ -683,6 +699,10 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, record
         action = str(name or "")
         if action == "file_digests":  # not in the manifest: agents cannot call it
             return _file_digests(_as_args(args))
+        if action in CHECKED_SENDS:
+            parsed = _as_args(args)
+            return _send_media(ext, parsed, str(request_id or ""), CHECKED_SENDS[action], footer=footer,
+                               digests=_require(parsed, "digests"))
         handler = HANDLERS.get(action)
         if handler is None:
             raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)

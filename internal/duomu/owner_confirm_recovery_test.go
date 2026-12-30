@@ -108,17 +108,57 @@ func TestOwnerConfirmCalledOffBeforeItRuns(t *testing.T) {
 }
 
 func TestOwnerConfirmSendsTheFilesTheOwnerSaw(t *testing.T) {
-	files := directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}}
-	for _, changed := range []bool{false, true} {
-		d := newDirectConfirm(t)
-		d.asks("/ai 把文件发给另一个群", files)
-		if changed {
-			d.digest = "d2"
+	for _, action := range []string{"send_images", "send_files"} {
+		for _, changed := range []bool{false, true} {
+			d := newDirectConfirm(t)
+			d.asks("/ai 把文件发给另一个群", directCall{action, map[string]any{"chat": "elsewhere", "paths": "/tmp/a.png"}})
+			if changed {
+				d.digest = "d2"
+			}
+			d.arrives("/ai 确认")
+			reply := d.waitReply()
+			if changed {
+				if !strings.Contains(reply, "没有执行。原因：文件内容在确认之后变了") || len(d.calls) != 0 {
+					t.Errorf("%s changed: told %q, ran %+v", action, reply, d.calls)
+				}
+				continue
+			}
+			// The send itself carries the digests: nothing is checked apart from it.
+			if len(d.calls) != 1 || d.calls[0].Name != checkedSendActions[action] || d.calls[0].Args["digests"] != "d1" {
+				t.Errorf("%s: ran %+v", action, d.calls)
+			}
 		}
-		d.arrives("/ai 确认")
-		reply := d.waitReply()
-		if changed != strings.Contains(reply, "文件内容在确认之后变了") || changed != (len(d.texts()) == 0) {
-			t.Errorf("changed=%v: told %q, ran %v", changed, reply, d.texts())
+	}
+}
+
+// A connector that cannot check files, when asked or by the time it is
+// approved, gets nothing from the hub: the assistant runs what is left.
+func TestOwnerConfirmLeavesUncheckedFilesToTheAssistant(t *testing.T) {
+	for _, oldWhenAsked := range []bool{true, false} {
+		d := newDirectConfirm(t)
+		d.old = oldWhenAsked
+		d.asks("/ai 发给另一个群", sendElsewhere("你好"), directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}})
+		d.old = true
+		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
+		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
+		left, ran := 2, 0
+		if !oldWhenAsked { // the text went out before the files were turned down
+			left, ran = 1, 1
+			if reply := d.waitReply(); !strings.Contains(reply, "已成功") || !strings.Contains(prompt, reply) {
+				t.Errorf("told %q, the assistant got\n%s", reply, prompt)
+			}
+		}
+		if strings.Count(prompt, confirmArg+"=") != left || len(d.texts()) != ran || len(d.pending()) != left {
+			t.Fatalf("old when asked %v: ran %v, still approved %d:\n%s", oldWhenAsked, d.texts(), len(d.pending()), prompt)
+		}
+		// Its own run goes on as before.
+		file := got.OwnerApproved[left-1]
+		if _, err := d.h.doAction(t.Context(), larkxID, file.Action, map[string]any{confirmArg: file.ID}, false,
+			&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTurn: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if last := d.calls[len(d.calls)-1]; last.Name != "send_files" || last.Args["digests"] != nil {
+			t.Errorf("the assistant's run sent %+v", last)
 		}
 	}
 }
@@ -133,4 +173,36 @@ func TestOwnerConfirmRefusedCallDoesNotRunLater(t *testing.T) {
 	if left := d.pending(); len(left) != 0 {
 		t.Fatalf("still approved after it failed: %+v", left)
 	}
+}
+
+// Another version of the hub may have filed calls this one leaves to the
+// assistant. They do not run, and nobody runs them later either.
+func TestOwnerConfirmChecksTheListAgainAfterARestart(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.asks("/ai 发给另一个群", sendElsewhere("一"),
+		directCall{"edit_message", map[string]any{"chat": "elsewhere", "message_id": "m1", "text": "改后"}},
+		directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}},
+		sendElsewhere("二"))
+	approved := d.says(true, "/ai 确认")
+	d.sp.mu.Lock()
+	approved.Status, approved.OwnerDirect = triggerStatusHeld, true
+	approved.OwnerApproved[2].Digests = ""
+	err := d.sp.persistTriggerOnlyLocked(approved)
+	d.sp.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.restarts()
+	reply := d.waitReply()
+	if got := strings.Join(d.texts(), ""); got != "一二" {
+		t.Fatalf("ran %q", got)
+	}
+	if lines := strings.Split(reply, "\n"); !strings.Contains(lines[2], "已成功") || !strings.Contains(lines[3], "没有执行") ||
+		!strings.Contains(lines[4], "没有执行") || !strings.Contains(lines[5], "已成功") {
+		t.Errorf("told %q", reply)
+	}
+	if left := d.pending(); len(left) != 0 {
+		t.Errorf("still approved: %+v", left)
+	}
+	d.waitStatus(approved.Ref, "delivered")
 }

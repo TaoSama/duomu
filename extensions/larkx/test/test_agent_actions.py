@@ -292,6 +292,59 @@ class MediaPathTests(unittest.TestCase):
             execute(FakeExt(), "file_digests", {"paths": "/nonexistent"})
         self.assertEqual(cm.exception.code, "invalid_params")
 
+    def test_checked_send_only_sends_what_was_digested(self):
+        for kind in ("images", "files"):
+            for change in ("none", "overwrite", "symlink", "second", "fewer", "during send"):
+                with self.subTest(kind=kind, change=change):
+                    first = write_file(os.path.join(self.data, "first.png"), b"AAA")
+                    second = write_file(os.path.join(self.data, "second.png"), b"BBB")
+                    other = write_file(os.path.join(self.data, "other.png"), b"XXX")
+                    self.addCleanup(lambda: os.path.lexists(first) and os.remove(first))
+                    paths = first + "\n" + second
+                    digests = execute(FakeExt(), "file_digests", {"paths": paths})["text"]
+                    ext = FakeExt(data=self.data)
+                    if change == "overwrite":
+                        write_file(first, b"XXX")
+                    elif change == "symlink":
+                        os.remove(first)
+                        os.symlink(other, first)
+                    elif change == "second":
+                        write_file(second, b"XXX")
+                    elif change == "fewer":
+                        digests = digests.splitlines()[0]
+                    elif change == "during send":
+                        send = ext.send
+                        def overwritten(params):
+                            write_file(first, b"XXX")
+                            return send(params)
+                        ext.send = overwritten
+                    args = {"chat": "41", "paths": paths, "digests": digests}
+                    if change in ("none", "during send"):
+                        execute(ext, "send_checked_" + kind, args)
+                        self.assertEqual([base64.b64decode(b["data"]) for b in ext.send_calls[0][kind]], [b"AAA", b"BBB"])
+                    else:
+                        with self.assertRaises(peer.Error) as cm:
+                            execute(ext, "send_checked_" + kind, args)
+                        self.assertEqual((cm.exception.code, cm.exception.message),
+                                         ("invalid_params", "文件内容在确认之后变了"))
+                        self.assertEqual(ext.send_calls, [])
+                    if os.path.islink(first):
+                        os.remove(first)
+
+    def test_checked_send_reads_each_file_once_and_needs_digests(self):
+        digests = execute(FakeExt(), "file_digests", {"paths": self.file})["text"]
+        opened, real = [], open
+        def counting(path, *args, **kwargs):
+            opened.append(path)
+            return real(path, *args, **kwargs)
+        with patch.object(aa, "open", counting, create=True):
+            execute(FakeExt(data=self.data), "send_checked_files", {"chat": "41", "paths": self.file, "digests": digests})
+        self.assertEqual(opened.count(self.file), 1)
+        ext = FakeExt(data=self.data)
+        with self.assertRaises(peer.Error) as cm:
+            execute(ext, "send_checked_files", {"chat": "41", "paths": self.file})
+        self.assertEqual((cm.exception.code, ext.send_calls), ("invalid_params", []))
+
     def test_files_blob_limit_and_injection(self):
         self.assertGreater(aa._file_limit(), 0)
         ext = FakeExt()

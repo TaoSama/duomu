@@ -35,10 +35,24 @@ var directConfirmActions = map[string]string{
 	"set_doc_comment_status": "更新文档评论状态",
 }
 
+// checkedSendActions maps the sends that read files to the connector's own
+// version that sends only the content the owner approved. It checks the bytes it
+// has read against the digests and sends those, never reading the path again.
+var checkedSendActions = map[string]string{
+	"send_images": "send_checked_images",
+	"send_files":  "send_checked_files",
+}
+
+// errCannotCheck: the extension is too old to check files. Nothing was sent.
+const errCannotCheck = "cannot_check"
+
+func (c ownerConfirm) runsDirectly() bool {
+	return c.Ext == larkxID && directConfirmActions[c.Action] != "" &&
+		(checkedSendActions[c.Action] == "" || c.Digests != "")
+}
+
 func runsDirectly(approved []ownerConfirm) bool {
-	return len(approved) > 0 && !slices.ContainsFunc(approved, func(c ownerConfirm) bool {
-		return c.Ext != larkxID || directConfirmActions[c.Action] == ""
-	})
+	return len(approved) > 0 && !slices.ContainsFunc(approved, func(c ownerConfirm) bool { return !c.runsDirectly() })
 }
 
 // resumeOwnerConfirms runs every approved batch still waiting, including those
@@ -90,7 +104,12 @@ func (h *extHost) runOwnerConfirms(id string) {
 			return
 		}
 		c := t.OwnerApproved[0]
-		result := h.runOwnerConfirm(&t, c)
+		result, err := h.runOwnerConfirm(&t, c)
+		if err != nil {
+			log.Printf("ext %s: confirmed %s %s goes to the assistant: %v", c.Ext, c.Action, c.ID, err)
+			h.wakeForOwnerConfirms(&t, strings.Join(t.OwnerResults, "\n"), true)
+			return
+		}
 		if err := h.saveOwnerConfirms(id, func(t *Trigger) {
 			t.OwnerApproved = slices.Clone(t.OwnerApproved[1:])
 			t.OwnerResults = append(slices.Clone(t.OwnerResults), result)
@@ -121,8 +140,9 @@ func (h *extHost) saveOwnerConfirms(id string, change func(*Trigger)) error {
 	return nil
 }
 
-// runOwnerConfirm runs one approved call, unless it may have run already.
-func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) string {
+// runOwnerConfirm runs one approved call, unless it may have run already. An
+// error means it did not run and stays approved for the assistant.
+func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 	_, convID, _ := channelOf(t.Thread)
 	topic := topicOf(t.Thread)
 	conv, _ := h.store.conv(convID)
@@ -131,16 +151,16 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) string {
 	if past, ok := findConfirmState(ask.ConfirmStates, c.ID); ok {
 		switch past.State {
 		case ownerConfirmStateSucceeded:
-			return h.confirmResult(c, nil)
+			return h.confirmResult(c, nil), nil
 		case ownerConfirmStateCanceled:
 			if past.Reason != "" { // it failed just before the hub stopped
-				return h.confirmResult(c, extproto.Errorf(errRefused, "%s", past.Reason))
+				return h.confirmResult(c, extproto.Errorf(errRefused, "%s", past.Reason)), nil
 			}
-			return h.confirmResult(c, extproto.Errorf(errNeedsConfirm, "canceled"))
+			return h.confirmResult(c, extproto.Errorf(errNeedsConfirm, "canceled")), nil
 		}
-		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("执行到一半时中断了")))
+		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("执行到一半时中断了"))), nil
 	}
-	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: t.ID, OwnerThread: t.Thread, OwnerTurn: true}
+	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: t.ID, OwnerThread: t.Thread, OwnerTurn: true, Direct: true}
 	// The footer names who wrote what goes out: the assistant that asked.
 	if scope.Who, scope.IsWorker = ask.OwnerWorker, true; scope.Who == "" {
 		scope.Who, scope.IsWorker = routerName, false
@@ -149,23 +169,30 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) string {
 		// The hub that took the message may have run the call without this one
 		// having seen it. Claim it, so nothing runs it later either.
 		if _, _, err := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); err != nil {
-			return h.confirmResult(c, err)
+			return h.confirmResult(c, err), nil
 		}
-		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("主备刚切换过，切换前可能已经执行")))
+		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("主备刚切换过，切换前可能已经执行"))), nil
 	}
-	_, err := h.doAction(context.Background(), c.Ext, c.Action, map[string]any{confirmArg: c.ID}, false, scope, nil)
+	var err error
+	if c.runsDirectly() {
+		_, err = h.doAction(context.Background(), c.Ext, c.Action, map[string]any{confirmArg: c.ID}, false, scope, nil)
+	} else { // filed by another version of the hub, which ran more than this one
+		err = extproto.Errorf(errRefused, "这个动作现在不能直接执行，还要做的话请重新提")
+	}
 	switch {
+	case extproto.IsCode(err, errCannotCheck):
+		return "", err
 	case err == nil, extproto.IsCode(err, errNeedsConfirm):
 	case !ownerConfirmErrIsDefiniteNotSent(err):
 		err = h.confirmReceipt(claim, err)
 	default:
-		// doAction left it approved for another try, but the owner is about to
-		// hear that it failed: it must not run after that.
+		// It is still approved, but the owner is about to hear that it did not
+		// run: nobody may run it after that.
 		if _, dropped, takeErr := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); takeErr == nil {
 			h.finishOwnerConfirm(dropped, ownerConfirmStateCanceled, err.Error())
 		}
 	}
-	return h.confirmResult(c, err)
+	return h.confirmResult(c, err), nil
 }
 
 // uncertainConfirm marks an outcome nobody can tell.
@@ -194,7 +221,7 @@ func (h *extHost) confirmReceipt(claim *claimedOwnerConfirm, cause error) error 
 }
 
 func (h *extHost) confirmResult(c ownerConfirm, err error) string {
-	what := directConfirmActions[c.Action]
+	what := cmp.Or(directConfirmActions[c.Action], c.Action)
 	if to := cmp.Or(actionString(c.Args, "target"), actionString(c.Args, "chat")); to != "" {
 		what += "（" + h.convLabel(convID(c.Ext, to)) + "）"
 	}
@@ -245,13 +272,20 @@ func (h *extHost) finishOwnerConfirms(t *Trigger) {
 		// The owner has to hear it: let the assistant tell them.
 		log.Printf("ext: tell the owner about %s: %v", t.ID, err)
 	}
+	h.wakeForOwnerConfirms(t, summary, t.OwnerGoesOn)
+}
+
+// wakeForOwnerConfirms hands the request to the assistant with what came of the
+// calls so far, and with those still approved. tell also shows that to the owner,
+// since the assistant's answer is still to come.
+func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) {
 	if err := h.saveOwnerConfirms(t.ID, func(t *Trigger) {
 		t.Status, t.OwnerDirect, t.PromptNote = "queued", false, summary
 	}); err != nil {
 		log.Printf("ext: continue confirmed request %s: %v", t.ID, err)
 		return
 	}
-	if t.OwnerGoesOn { // the assistant's answer is still to come
+	if tell && summary != "" {
 		if _, err := h.sendOut(t.Thread, summary, extproto.KindProgress, runInfo{}, t.ID); err != nil {
 			log.Printf("ext: tell the owner about %s: %v", t.ID, err)
 		}
@@ -331,26 +365,11 @@ func (h *extHost) leaseEpoch() uint64 {
 // confirmDigests fingerprints the files a call sends, on the computer that
 // holds them, so what the owner approved is what goes out.
 func (h *extHost) confirmDigests(ctx context.Context, r *extRun, action string, args map[string]any) (string, error) {
-	if action != "send_images" && action != "send_files" {
+	if checkedSendActions[action] == "" {
 		return "", nil
 	}
 	var out extproto.ActionResult
 	err := r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,
 		Name: "file_digests", Args: map[string]any{"paths": args["paths"]}}, &out)
 	return out.Text, err
-}
-
-// checkConfirmDigests refuses a call whose files are not the ones the owner approved.
-func (h *extHost) checkConfirmDigests(ctx context.Context, r *extRun, claim *claimedOwnerConfirm) error {
-	if claim == nil || claim.confirm.Digests == "" {
-		return nil
-	}
-	now, err := h.confirmDigests(ctx, r, claim.confirm.Action, claim.confirm.Args)
-	if err != nil {
-		return extproto.Errorf(errRefused, "核对不了要发的文件：%v", err)
-	}
-	if now != claim.confirm.Digests {
-		return extproto.Errorf(errRefused, "文件内容在确认之后变了")
-	}
-	return nil
 }

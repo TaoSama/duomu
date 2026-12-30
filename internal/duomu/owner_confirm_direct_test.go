@@ -23,6 +23,7 @@ type directConfirm struct {
 	fail    map[string]error // by the text sent
 	sent    map[string]bool  // refs the connector holds a receipt for
 	digest  string
+	old     bool // the connector knows nothing of digests
 }
 
 func newDirectConfirm(t *testing.T) *directConfirm {
@@ -36,6 +37,13 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 			var req extproto.ActionsDo
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
+			}
+			hidden := req.Name == "file_digests" || strings.HasPrefix(req.Name, "send_checked_")
+			if hidden && d.old {
+				return nil, extproto.Errorf(errUnknownAction, "未知的飞书动作：%s", req.Name)
+			}
+			if hidden && req.Name != "file_digests" && req.Args["digests"] != d.digest {
+				return nil, extproto.Errorf(extproto.ErrInvalidParams, "文件内容在确认之后变了")
 			}
 			if req.Name == "file_digests" {
 				return extproto.ActionResult{Text: d.digest}, nil
