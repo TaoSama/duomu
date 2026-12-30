@@ -74,11 +74,11 @@ func TestHandoverPreviewThenSwitchCarriesOnlySelection(t *testing.T) {
 		t.Fatalf("switch = %d %v %+v", status, body, he)
 	}
 	prompt := strings.Join(f.panes[body["pane_id"].(string)].said, "\n")
-	want, _ := renderHandoverPrompt(handoverBrief{Goal: "只做后端，图表不改", Turns: []handoverTurn{prev.Brief.Turns[keep]}, Note: "先补测试"})
+	want, _ := renderHandoverPrompt(handoverBrief{Goal: "只做后端，图表不改", GoalEdited: true, Turns: []handoverTurn{prev.Brief.Turns[keep]}, Note: "先补测试"})
 	if strings.TrimSpace(prompt) != strings.TrimSpace(want) {
 		t.Fatalf("prompt =\n%s\nwant\n%s", prompt, want)
 	}
-	if strings.Contains(prompt, "用户：把交接功能的后端做完") {
+	if strings.Contains(prompt, "把交接功能的后端做完") {
 		t.Fatal("unselected turn leaked into the prompt")
 	}
 }
@@ -135,7 +135,7 @@ func TestHandoverSelectionNoteOnlyIsAllowed(t *testing.T) {
 		t.Fatalf("switch = %d %+v", status, he)
 	}
 	prompt := strings.Join(f.panes[body["pane_id"].(string)].said, "\n")
-	if !strings.Contains(prompt, "只看补充说明") || strings.Contains(prompt, "【原会话首轮目标】") {
+	if !strings.Contains(prompt, "只看补充说明") || strings.Contains(prompt, "## First goal in the old session") {
 		t.Fatalf("note-only prompt = %s", prompt)
 	}
 }
@@ -167,16 +167,17 @@ func TestHandoverPromptMatchesWebFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Goal  string         `json:"goal"`
-		Turns []handoverTurn `json:"turns"`
-		Note  string         `json:"note"`
-		Want  string         `json:"want"`
+		Goal   string         `json:"goal"`
+		Edited bool           `json:"goal_edited"`
+		Turns  []handoverTurn `json:"turns"`
+		Note   string         `json:"note"`
+		Want   string         `json:"want"`
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
 	for i, c := range cases {
-		got, _ := renderHandoverPrompt(handoverBrief{Goal: compactHandoverText(c.Goal), Turns: c.Turns, Note: compactHandoverText(c.Note)})
+		got, _ := renderHandoverPrompt(handoverBrief{Goal: compactHandoverText(c.Goal), GoalEdited: c.Edited, Turns: c.Turns, Note: compactHandoverText(c.Note)})
 		if got != c.Want {
 			t.Fatalf("case %d drifted from the web fixture:\n%q\nwant\n%q", i, got, c.Want)
 		}
