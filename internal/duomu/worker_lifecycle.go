@@ -571,13 +571,14 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	decision := entry.ID
 	if last == entry {
+		sp.restoreWorkerDecisionLocked(w, decision)
 		sp.surfaceWorkerAskLocked(w, entry, time.Now())
 		return // a redraw reopened the existing decision
 	}
 	if dialog != nil && dialog.TerminalOnly {
-		sp.ingestLocked("worker", w.Thread, w.Name,
+		sp.ingestWorkerDecisionLocked(w, decision,
 			fmt.Sprintf("worker %s is BLOCKED on Antigravity %s in pane %s (decision entry %s). Ask the human to review the terms and any data-use options in that terminal, then select [Done] to continue the queued task or run `duomu stop %s` to stop the worker.",
-				w.Name, dialog.Title, pane, decision, w.Name), "", "", w.Name)
+				w.Name, dialog.Title, pane, decision, w.Name))
 		return
 	}
 	if sp.larkBotDMWorkerLocked(w) {
@@ -595,8 +596,8 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	if entry.quietAsk() {
 		audience = fmt.Sprintf("you have %ds to handle this quietly before it is shown to the human", int(bypassDialogGrace.Seconds()))
 	}
-	sp.ingestLocked("worker", w.Thread, w.Name,
-		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; %s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, audience, summary, choicesText(dialog), bin, w.Name), "", "", w.Name)
+	sp.ingestWorkerDecisionLocked(w, decision,
+		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; %s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, audience, summary, choicesText(dialog), bin, w.Name))
 }
 
 func (sp *Super) workerDialogCurrentLocked(w *Worker, pane string) bool {
