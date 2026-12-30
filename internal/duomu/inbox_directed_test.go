@@ -529,7 +529,7 @@ func TestLarkOtherWakeReusesOrdinaryWorkerLaunch(t *testing.T) {
 			}
 			sp.workerSettled(t.Context(), w, false)
 
-			// 2. Owner /ai in the same conversation reuses the ordinary worker.
+			// 2. Owner /ai in the same conversation gets a session of its own.
 			_, second, err := h.fileIncoming(m, incomingMsg{
 				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
 				Topic: topic, Context: context,
@@ -540,15 +540,18 @@ func TestLarkOtherWakeReusesOrdinaryWorkerLaunch(t *testing.T) {
 				t.Fatalf("owner ingest = %+v %v", second, err)
 			}
 			assertContext(second)
-			reused := route(second)
-			if reused != w {
-				t.Fatalf("owner turn rotated instead of reusing ordinary worker: got %+v want %+v", reused, w)
+			own := route(second)
+			if own == w || !own.OwnerSession || own.Session != "" || w.OwnerSession || w.Ended || w.BotAgentRetiring {
+				t.Fatalf("owner turn must start beside the others' worker: got %+v, others %+v", own, w)
 			}
-			d2, _, _, ok := sp.prepareDelivery(reused.Name, reused.PaneID, []*Trigger{second})
+			if _, _, _, ok := sp.prepareDelivery(own.Name, own.PaneID, []*Trigger{first}); ok {
+				t.Fatal("the owner's session accepted someone else's request")
+			}
+			d2, _, _, ok := sp.prepareDelivery(own.Name, own.PaneID, []*Trigger{second})
 			if !ok || d2.mode != larkOwner {
 				t.Fatalf("owner prepareDelivery = %+v, %t", d2, ok)
 			}
-			sp.workerSettled(t.Context(), reused, false)
+			sp.workerSettled(t.Context(), own, false)
 
 			// 3. A pre-upgrade legacy restricted sandbox worker must be rejected
 			// at both routing and submission boundaries and replaced cleanly.

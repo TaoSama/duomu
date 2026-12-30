@@ -55,6 +55,7 @@ type LarkReplyQuote struct {
 type LarkMessage struct {
 	ProfileSender   bool               `json:"profile_sender,omitempty"` // Verified personal account in native Lark chats.
 	ReplyQuote      *LarkReplyQuote    `json:"reply_quote,omitempty"`
+	QuotedID        string             `json:"quoted_id,omitempty"` // The message the sender chose to quote, even when ReplyQuote could not be read.
 	InboxPosition   *InboxPosition     `json:"inbox_position,omitempty"`
 	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`
 	UnreadComments  bool               `json:"unread_comments,omitempty"`

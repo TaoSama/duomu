@@ -221,6 +221,12 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	owned, _ := s.ownerFeishuScope(r)
+	if owned.OwnerRequest != "" {
+		// Everyone else's assistant listens to the Feishu thread, so the main
+		// chat runs it and answers the original request.
+		body.Thread, body.Target = mainThread, ""
+	}
 	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
@@ -251,7 +257,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		wakeOn, wakeRe = &norm, re
 	}
 	actionScope := s.promiseActionScope(r)
-	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title)
+	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title, owned.OwnerRequest)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
@@ -312,6 +318,11 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		normWake, wakeRe = &norm, re
+	}
+	if owned, _ := s.ownerFeishuScope(r); owned.OwnerRequest != "" && (body.Thread != nil || body.Target != nil || body.Text != nil || body.Title != nil) {
+		// As in superAddTimer. Only a new schedule leaves it where it goes.
+		thread, target := mainThread, ""
+		body.Thread, body.Target = &thread, &target
 	}
 	sp := s.sup
 	now := sp.now()

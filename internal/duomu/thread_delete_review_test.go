@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -286,8 +287,8 @@ func TestDeleteThreadsClearsOnlyAffectedInboxTopicLinks(t *testing.T) {
 	for _, store := range []*extStore{sp.s.ext.store, newExtStore(db)} {
 		got, ok := store.conv(conv.ID)
 		if !ok || got.Name != conv.Name || !got.On || got.Topics["deleted"] != nil ||
-			got.askOf("sibling") != (ConvAsk{AskMsg: "keep-message", AskBy: "another user"}) ||
-			got.askOf("other") != (ConvAsk{Worker: "other-worker", AskMsg: "unrelated"}) {
+			!reflect.DeepEqual(got.askOf("sibling"), ConvAsk{AskMsg: "keep-message", AskBy: "another user"}) ||
+			!reflect.DeepEqual(got.askOf("other"), ConvAsk{Worker: "other-worker", AskMsg: "unrelated"}) {
 			t.Fatalf("unexpected inbox topic links after deletion: %+v", got)
 		}
 	}

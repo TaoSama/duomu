@@ -20,6 +20,8 @@ const watchPaneHeader = "X-Duomu-Pane"
 //   - Paired machine ONLY when X-Collie-Pane resolves to the live Router pane
 //     on the Router's assigned machine and the Router is NOT handling an
 //     external/restricted turn.
+//   - The owner's Feishu assistant while it answers the owner. The rules
+//     themselves are read-only to it, see bypassesOwnerConfirm.
 //
 // Any other paired machine or worker receives 403 Forbidden; unauthenticated
 // callers receive 401 Unauthorized.
@@ -27,6 +29,11 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	if bc, isBound, valid := s.boundCaller(r); isBound {
 		if !valid {
 			return "", http.StatusUnauthorized
+		}
+		if bc.Kind == "worker" {
+			if sc, ok := s.ownerFeishuScope(r); ok && sc.OwnerTurn {
+				return sc.Who, http.StatusOK
+			}
 		}
 		if bc.Kind != "router" || s.sup == nil {
 			return "", http.StatusForbidden
@@ -683,10 +690,10 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 
 // addTimerDurable persists a timer atomically to SQLite and appends it to sp.st.Timers.
 func (sp *Super) addTimerDurable(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp) (*Timer, error) {
-	return sp.addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID, next, wakeOn, wakeRe, "", "")
+	return sp.addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID, next, wakeOn, wakeRe, "", "", "")
 }
 
-func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp, topic, title string) (*Timer, error) {
+func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp, topic, title, larkRequest string) (*Timer, error) {
 	now := sp.now()
 	if thread == "" {
 		thread = mainThread
@@ -709,6 +716,8 @@ func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zon
 		CreatedAt: now,
 		WakeOn:    wakeOn,
 		wakeOnRe:  wakeRe,
+
+		LarkRequestTrigger: larkRequest,
 	}
 	tx, err := sp.db.Begin()
 	if err != nil {
@@ -747,6 +756,8 @@ type replyWakePlan struct {
 	text     string
 	wakeOn   WatchFilter
 	wakeOnRe *regexp.Regexp
+
+	larkRequest string // see Timer.LarkRequestTrigger
 }
 
 func prepareReplyWakePlan(extThread, timeoutRaw string, senders, keywords []string, regex, note, target, targetThread string, now time.Time) (*replyWakePlan, error) {
