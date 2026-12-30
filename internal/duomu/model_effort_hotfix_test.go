@@ -189,6 +189,11 @@ func TestRemoteAgentLaunchOverridesIncompatibleCodexAliasEffort(t *testing.T) {
 		"models_cache.json": codexDiskLevelsFixture,
 	})
 	fakeAgentBin(t, "codex", "exit 1")
+	// A launch waits only briefly for this probe. Finish it here, so a slow
+	// computer does not launch without a catalog.
+	if _, err := node.models.get(t.Context(), "codex", false, node.modelProbe("codex")); err != nil {
+		t.Fatal(err)
+	}
 	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
 	if !ok {
 		t.Fatal("invalid test alias")
