@@ -146,7 +146,7 @@
           ${completed ? `<button type="button" data-wb-agenda-done aria-expanded="${!hideDone}" aria-controls="wb-agenda-timeline-list">${hideDone ? tx("wb.expandDone", "展开已完成") : tx("wb.collapseDone", "收起已完成")}</button>` : ""}
         </div>
         <div id="wb-agenda-timeline-list" class="wb-agenda-timeline">${past.map((row) => rowHTML(row, false, tz)).join("")}${fold}${!hasFutureDone ? bottomFold : ""}${marker}${future.map((row) => rowHTML(row, false, tz)).join("")}${hasFutureDone ? bottomFold : ""}</div>
-        ${rows.length ? "" : `<p class="wb-agenda-empty">${tx("wb.emptyTimeline", "没有记录")}</p>`}
+        ${rows.length ? "" : `<p class="wb-agenda-empty">${tx("wb.emptyTimeline", "暂无这天的时间线条目")}</p>`}
       </section>`;
     }
 
@@ -249,8 +249,7 @@
       const next = scheduled[0] || future.find((row) => row.kind === "event");
       const scheduleState = day === 1 ? agendaState : timerState;
       let scheduleSentence = scheduleState === "loading" ? tx("wb.briefTimersLoading", "正在读取定时安排。") : tx("wb.briefTimersErr", "暂时无法读取定时安排。");
-      if (day === -1) scheduleSentence = "";
-      else if (scheduleState === "ready") {
+      if (scheduleState === "ready") {
         if (scheduled.length) {
           scheduleSentence = day === 1
             ? tx("wb.briefTimersTomorrow", "明天有 {n} 项定时，第一项 {time} {link}。", { n: scheduled.length, time: timeFormat(next.date, tz), link: shortLink(next) })
@@ -259,8 +258,8 @@
           scheduleSentence = tx("wb.briefNextTimer", "下一项定时：{date} {time} {link}。", { date: shortDate(next.date, tz), time: timeFormat(next.date, tz), link: shortLink(next) });
         } else {
           scheduleSentence = rows.some((row) => row.sourceKind === "timer_done" || row.source === "定时 · 已触发")
-            ? tx("wb.briefTimerRan", "今天的定时都跑完了。")
-            : tx("wb.briefNoTimers", "没有定时安排。");
+            ? tx("wb.briefTimerRan", "已有定时触发，时间线里可以查看记录。")
+            : tx("wb.briefNoTimers", "这天的时间线暂无后续定时安排。");
         }
       }
 
@@ -273,7 +272,7 @@
       const daySummary = day === -1
         ? (agendaState === "loading" ? tx("wb.briefYestLoading", "正在读取昨日完成记录") : agendaState === "error" ? tx("wb.briefYestErr", "暂时无法读取昨日完成记录") : tx("wb.briefYestDone", "完成 {n} 项任务或确认", { n: done }))
         : day === 1 && followups ? tx("wb.briefFollowups", "另有 {n} 项任务跟进", { n: followups }) : "";
-      const activitySentence = [daySummary, currentWork, alerts ? tx("wb.briefAlerts", "有 {n} 条异常", { n: alerts }) : ""].filter(Boolean).join(comma);
+      const activitySentence = [daySummary, currentWork, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
       const briefPaw = window.duomuWorkbenchCollage?.PAW_SVG ? window.duomuWorkbenchCollage.PAW_SVG(15) : "";
       const fallbackHTML = `<p tabindex="-1">${[pendingSentence, scheduleSentence, activitySentence && activitySentence + end].filter(Boolean).join("<br>")}</p>
