@@ -90,9 +90,33 @@
     return "";
   }
 
+  const DECISION_TITLE_MAX = 56; // as in the "waiting for you" list
+  const SENTENCE_END_RE = /[。！？]|[!?](?=\s|\p{Script=Han})/gu;
+  const CLAUSE_END_RE = /[，、；;]|,(?=\s)/gu;
+  const BRACKETS = ["()", "（）", "「」", "《》", "【】", "“”"];
+  const readsWhole = (s) => /[\p{L}\p{N}]/u.test(s) && BRACKETS.every(([open, close]) => s.split(open).length === s.split(close).length);
+
+  // The name the "waiting for you" list gives it. One too long for that list
+  // ends with a whole sentence, or after a clause and "…", so that "no, unless…"
+  // never reads as a plain no.
+  function decisionTitle(raw) {
+    const text = window.duomuWorkbenchText;
+    const short = text.title(raw, DECISION_TITLE_MAX);
+    if (!short) return tx("wb.waitConfirm", "等待确认");
+    const clipped = short !== text.title(raw, Infinity) || short.endsWith(" …"); // by the list, or by the hub
+    if (!clipped) return short;
+    const room = short.slice(0, -1).trimEnd();
+    const heads = (re) => [...room.matchAll(re)].map((m) => room.slice(0, m.index + 1)).filter((s) => readsWhole(s));
+    const sentence = heads(SENTENCE_END_RE)[0];
+    if (sentence) return sentence.replace(/。$/, "");
+    const clause = heads(CLAUSE_END_RE).at(-1);
+    return clause ? clause.slice(0, -1) + "…" : short;
+  }
+
   function renderPointHTML(point, esc) {
     if (!point || typeof point !== "object") return "";
-    const title = String(point.title || "").trim();
+    const raw = String(point.title || "").trim();
+    const title = point.kind === "decide" ? decisionTitle(raw) : raw;
     const href = safePointHref(point.href);
     const tail = String(point.text || "").trim();
     if (!title && !tail) return "";

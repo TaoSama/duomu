@@ -156,6 +156,7 @@
 "top-status-alert-sse-browser.test.mjs": 12,
 "topic-card-message-actions-browser.test.mjs": 15,
 "topic-card-ui-overlaps.test.mjs": 13,
+"topic-selected-first-browser.test.mjs": 18,
 "touch-hit-browser.test.mjs": 1,
 "ui-audit-batch2-browser.test.mjs": 45,
 "ui-audit-batch3-browser.test.mjs": 58,

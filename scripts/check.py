@@ -205,6 +205,7 @@ BROWSER_TESTS = (
     "scripts/test/demo-midnight-browser.test.mjs",
     "scripts/test/paste-cards.test.mjs",
     "scripts/test/topic-card-ui-overlaps.test.mjs",
+    "scripts/test/topic-selected-first-browser.test.mjs",
     "scripts/test/landscape-topic-pending-browser.test.mjs",
     "scripts/test/page-scripts-browser.test.mjs",
     "scripts/test/today-inline-capture-browser.test.mjs",

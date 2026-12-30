@@ -167,7 +167,6 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 			memberIDs[i] = m.ID
 		}
 	}
-	writeApprovedConfirms(&b, list, bin)
 	for i, t := range list {
 		fmt.Fprintf(&b, "\n#%s · ", t.ID)
 		if lark.mode != "" {
@@ -196,6 +195,7 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 			fmt.Fprintf(&b, " · %s", retryMarker(nonce))
 		}
 		b.WriteByte('\n')
+		writeApprovedConfirms(&b, t, bin)
 		if t.LarkRequestTrigger != "" {
 			fmt.Fprintf(&b, "Original Feishu request: #%s\n", t.LarkRequestTrigger)
 			if target == routerName {
