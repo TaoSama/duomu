@@ -6,7 +6,6 @@
 
   I.add({
     // Workbench shell, brand, navigation & dialogs
-    "wb.mark": ["工", "W"],
     "wb.title": ["工作台", "Workbench"],
     "wb.backDuomu": ["回到 Duomu", "Back to Duomu"],
     "wb.navAria": ["工作台", "Workbench"],

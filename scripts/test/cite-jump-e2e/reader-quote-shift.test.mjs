@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { launch, withServer } from "./harness-server.mjs";
+import { launch, readerSettled, withServer } from "./harness-server.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const canRunBrowser = !!playwrightPath;
@@ -24,7 +24,7 @@ async function openReader(h, origin, scenario) {
   await page.waitForSelector("#app.has-file #fv-body .fv-line", { timeout: 5000 });
   await page.waitForSelector("#fv-path .fv-ver", { timeout: 5000 });
   // The panel slides in; measure only once it has settled.
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+  await readerSettled(page);
   await page.evaluate(() => window.__e2e.nextFrame());
 }
 

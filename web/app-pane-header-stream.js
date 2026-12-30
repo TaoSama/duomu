@@ -114,7 +114,7 @@ duomuApp.register(function* (shared) {
           const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
           const visibleLabel = narrow ? globalThis.DuomuI18n?.t("conv.retryChannelShort") ?? label : label;
           retryBtn.setAttribute("aria-label", label);
-          retryBtn.innerHTML = `${(0, shared.esc)(visibleLabel)}${(0, shared.ico)("chevron-down")}`;
+          retryBtn.innerHTML = `${(0, shared.ico)("arrow-left-right")}<span>${(0, shared.esc)(visibleLabel)}</span>${(0, shared.ico)("chevron-down")}`;
         }
       }
     }

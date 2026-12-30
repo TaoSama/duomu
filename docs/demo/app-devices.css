@@ -91,6 +91,12 @@
 @container (max-width: 380px) {
   .mc-stat { flex-basis: 100%; }
 }
+@media (max-width: 599.98px) {
+  /* One line of versions; the rest is under Details. */
+  .mc-ver { display: block; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+  .mc-ver > span::after { margin-right: 0; }
+  .mc-ver > .skel-line { margin-bottom: 3px; }
+}
 .mc-tags .tag { text-transform: none; letter-spacing: 0; font-size: var(--fs-tiny); }
 .mc-tg { display: inline-flex; align-items: center; gap: 1px; flex: none; margin-left: auto; border: 0; background: none; padding: 0; color: var(--t-secondary); font-size: calc(var(--fs-small) + 0.5px); cursor: pointer; }
 .mc-tg:hover { color: var(--fg); }

@@ -556,3 +556,26 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-hm-pick-row:last-child .pick { --hit-inset-top: -4px; --hit-inset-bottom: -11px; }
 }
 .st-page .skel-err b { display: block; }
+
+@media (max-width: 599.98px) {
+  /* The page bar and the tab above already say this. */
+  .st-page-head { display: none; }
+  .mc-tok-summary { gap: 6px; }
+  .mc-tok-main { gap: 8px; }
+  .mc-tok-ic { width: 28px; height: 28px; }
+  .mc-tok-top { gap: 2px 6px; }
+  .mc-tok-sub { white-space: nowrap; }
+  .mc-tok-go > span { display: none; }
+  .tu-hero-kpi { align-items: flex-end; gap: 6px; }
+  .tu-hero-nums { flex-wrap: nowrap; gap: 8px; }
+  .tu-stat-lbl { white-space: nowrap; }
+  .tu-pace-pill { padding-inline: 7px; }
+  /* Captions run on, so that the last line is shared. */
+  .tu-chart-foot, .att-foot { display: block; }
+  .tu-chart-foot > span:first-child { margin-inline-end: 8px; }
+  .tu-chart-foot > span:last-child { white-space: nowrap; }
+  .att-foot-l { display: inline; margin-inline-end: 6px; }
+  .att-foot-link { min-height: 0; }
+  /* The card ends just below the last line, so the reach goes up into the text. */
+  .att-foot-link::after { inset: -24px 0 -4px; }
+}

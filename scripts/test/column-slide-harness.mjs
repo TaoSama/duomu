@@ -1,7 +1,7 @@
 // Resolves once window.__view, the scroller being read, has not moved for a
 // while. The main chat corrects its place one frame after its width changes, and
 // for a moment after each scroll leaves it to the reader's hand.
-export const still = (page) => page.evaluate(() => new Promise((done) => {
+export const still = (page) => page.waitForFunction(() => new Promise((done) => {
   let last = "", same = 0;
   const look = () => {
     const now = [window.__view.clientWidth, window.__view.scrollTop, window.__view.scrollHeight].join();
@@ -9,7 +9,7 @@ export const still = (page) => page.evaluate(() => new Promise((done) => {
       window.__app.mainChatScroll.userInteracting;
     same = now === last && !busy ? same + 1 : 0;
     last = now;
-    if (same >= 12) done(); else requestAnimationFrame(look);
+    if (same >= 12) done(true); else requestAnimationFrame(look);
   };
   look();
 }));

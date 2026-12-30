@@ -151,3 +151,6 @@
     y: min(-15px, -22px / var(--kbm-zoom, 1)); height: max(30px, 44px / var(--kbm-zoom, 1));
   }
 }
+@media (max-width: 599.98px) {
+  .kb-map-bar { flex-wrap: nowrap; gap: 6px; }
+}

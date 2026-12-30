@@ -74,9 +74,10 @@ async function mountConvRetryDemo(context) {
     id: "e-conv-err-1",
     role: "collie",
     thread: "chat:main",
-    text: "Dedicated agent larkx-dev-chat hit quota limit.",
+    text: "Dedicated agent larkx-dev-chat had no reply in this turn.",
     ref: "larkx-dev-chat",
     tone: "error",
+    check: true,
     retry_trigger: "t9001",
     retry_ext: "larkx",
     at: "2026-12-23T08:01:00Z",
@@ -103,11 +104,27 @@ async function mountConvRetryDemo(context) {
     retry_ext: "larkx",
     at: "2026-12-23T08:03:00Z",
   };
+  const injectedOrdinaryOpt = {
+    id: "e-ord-opt-1",
+    role: "collie",
+    thread: "chat:main",
+    text: "Pick an option for ordinary card regression check.",
+    options: ["Continue", "Cancel"],
+    at: "2026-12-23T08:04:00Z",
+  };
+  const injectedOrdinaryCheck = {
+    id: "e-ord-check-1",
+    role: "collie",
+    thread: "chat:main",
+    text: "Ordinary check card without retry button.",
+    check: true,
+    at: "2026-12-23T08:05:00Z",
+  };
 
   let fixture = demo.replace("  const pinnedIds", `
     agents.push(agent(${JSON.stringify(injectedAgent)}));
     workers.unshift(${JSON.stringify(injectedWorker)}, ${JSON.stringify(injectedEndedHardQuotaWorker)});
-    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)});
+    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)}, ${JSON.stringify(injectedOrdinaryOpt)}, ${JSON.stringify(injectedOrdinaryCheck)});
     window.__convRetryCalls = [];
     const pinnedIds`);
   fixture = fixture.replace(
@@ -120,7 +137,8 @@ async function mountConvRetryDemo(context) {
   );
   fixture = fixture.replace(
     "router: { alive: true,",
-    `router: { fallback: {
+    `worker_default: { kind: "codex", machine: "", alias: "cx" },
+    router: { fallback: {
       phase: "active",
       current_slot_id: "backup1",
       current_slot_number: 1,
@@ -173,18 +191,27 @@ async function openPage(t, { width, height, mobile, lang }) {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = ".demo-badge { display: none !important; }";
+      document.head.appendChild(style);
+    });
+  });
   t.after(() => assert.deepEqual(errors, [], `${width}/${lang}: page errors`));
   return page;
 }
 
 const viewports = [
-  { name: "desktop-1440", width: 1440, height: 900, mobile: false },
-  { name: "mobile-390", width: 390, height: 844, mobile: true },
+  { name: "desktop-1440", width: 1440, height: 900, mobile: false, narrowBtns: false },
+  { name: "fold-768", width: 768, height: 1024, mobile: false, narrowBtns: false },
+  { name: "mobile-390", width: 390, height: 844, mobile: true, narrowBtns: true },
+  { name: "mobile-360", width: 360, height: 800, mobile: true, narrowBtns: true },
 ];
 
 for (const vp of viewports) {
   for (const lang of ["zh", "en"]) {
-    test(`conv retry menu, ended hard-quota entry, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
+    test(`conv retry inline check row, dispatch-only menu, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
 
@@ -210,19 +237,32 @@ for (const vp of viewports) {
         assert.equal(crewBtnText, "换通道重试");
       }
 
-      // Open popover from crew chip and verify geometry + i18n + mobile touch targets.
+      // Open native .pick-pop picker from crew chip and verify dispatch-only items + Agent glyph + sheet on mobile.
       await crewRetryBtn.click();
-      const menu = page.locator("#conv-retry-menu");
+      const menu = page.locator("#pick-pop");
       await menu.waitFor({ state: "visible" });
       const menuGeom = await page.evaluate(() => {
-        const m = document.getElementById("conv-retry-menu");
+        const m = document.getElementById("pick-pop");
+        const sel = document.getElementById("conv-retry-select");
         const r = m.getBoundingClientRect();
-        const items = [...m.querySelectorAll('[role="menuitem"]')].map((b) => ({
-          id: b.dataset.convRetryPick,
-          text: b.textContent.trim(),
-          h: b.getBoundingClientRect().height,
-        }));
+        const items = [...m.querySelectorAll('.po[role="option"]')].map((b) => {
+          const opt = sel?.options?.[+b.dataset.i];
+          const subEl = b.querySelector(".pl > small");
+          const subRect = subEl?.getBoundingClientRect();
+          const subLH = subEl ? (parseFloat(getComputedStyle(subEl).lineHeight) || 18) : 0;
+          return {
+            id: opt?.value || "",
+            isSettings: opt?.dataset?.settings === "1",
+            hasGlyph: !!b.querySelector(".pi svg"),
+            title: b.querySelector(".pl > span")?.textContent?.trim() || "",
+            sub: subEl?.textContent?.trim() || "",
+            subSingleLine: !subEl || (subRect.height <= subLH * 1.45 && subEl.scrollWidth <= subEl.clientWidth + 1),
+            text: b.textContent.trim(),
+            h: b.getBoundingClientRect().height,
+          };
+        });
         return {
+          isSheet: m.classList.contains("sheet"),
           left: r.left,
           right: r.right,
           bottom: r.bottom,
@@ -232,31 +272,80 @@ for (const vp of viewports) {
           items,
         };
       });
-      assert.equal(menuGeom.overflowX, false, `${vp.name}/${lang}: no horizontal overflow with menu open`);
-      assert.ok(menuGeom.left >= 0 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: menu fits viewport horizontally`);
-      assert.ok(menuGeom.items.length >= 3, `${vp.name}/${lang}: expected active/default/backup options`);
+      assert.equal(menuGeom.overflowX, false, `${vp.name}/${lang}: no horizontal overflow with picker open`);
+      assert.ok(menuGeom.left >= -1 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: picker fits viewport horizontally`);
+      assert.equal(menuGeom.isSheet, vp.mobile, `${vp.name}/${lang}: mobile uses bottom sheet .pick-pop.sheet, desktop uses popover`);
+      assert.deepEqual(menuGeom.items.map((it) => it.id), ["active", "default", "primary", "backup2"], `${vp.name}/${lang}: without dispatch_fallback, picker must preserve main option order`);
+      assert.equal(menuGeom.items[0].hasGlyph, true, `${vp.name}/${lang}: option must show agent glyph`);
+      for (const it of menuGeom.items) {
+        assert.equal(it.subSingleLine, true, `${vp.name}/${lang}: subtitle must stay on one line without truncation (${it.sub})`);
+      }
+      assert.equal(menuGeom.items.some((it) => it.isSettings), false, `${vp.name}/${lang}: settings entry omitted when main backups exist`);
       if (lang === "en") {
         for (const it of menuGeom.items) {
-          assert.equal(hasChinese(it.text), false, `EN menu item leaked Chinese: ${it.text}`);
+          assert.equal(hasChinese(it.text), false, `EN picker item leaked Chinese: ${it.text}`);
         }
       }
       if (vp.mobile) {
         for (const it of menuGeom.items) {
-          assert.ok(it.h >= 43.5, `mobile menu item height ${it.h} >= 44`);
+          assert.ok(it.h >= 43.5, `mobile picker item height ${it.h} >= 44`);
         }
       }
 
-      // Close menu via Escape, then verify main-chat rows + mobile >=44px height (P1-9).
+      // Close menu via Escape, then verify inline check row (single row at 360/390/fold/desktop, same pill style, zero bold).
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "hidden" });
 
-      const collieRetry = page.locator('.say [data-id="e-conv-err-1"] button[data-conv-retry-menu][data-trigger="t9001"]');
+      const checkRow = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+      await checkRow.waitFor({ state: "visible" });
+      await checkRow.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      const rowCheck = await page.evaluate(() => {
+        const msg = document.querySelector('.say [data-id="e-conv-err-1"]');
+        const row = msg.querySelector(".reply-opts.reply-check.has-retry");
+        const extraBlock = msg.querySelector(".conv-retry-actions");
+        const btns = [...row.querySelectorAll("button")];
+        const rects = btns.map((b) => {
+          const r = b.getBoundingClientRect();
+          const cs = getComputedStyle(b);
+          return {
+            cls: b.className,
+            text: b.innerText.trim(),
+            y: Math.round(r.y),
+            h: Math.round(r.height),
+            w: Math.round(r.width),
+            fw: cs.fontWeight,
+            hasSwap: !!b.querySelector("svg"),
+          };
+        });
+        return {
+          hasExtraBlock: !!extraBlock,
+          btnCount: btns.length,
+          rows: new Set(rects.map((r) => r.y)).size,
+          overflowX: row.scrollWidth > row.clientWidth + 1,
+          rects,
+        };
+      });
+      assert.equal(rowCheck.hasExtraBlock, false, `${vp.name}/${lang}: must not render separate second-line .conv-retry-actions`);
+      assert.equal(rowCheck.btnCount, 4, `${vp.name}/${lang}: expected 4 buttons in check row`);
+      assert.equal(rowCheck.rows, 1, `${vp.name}/${lang}: all 4 buttons must stay on 1 row, got ${JSON.stringify(rowCheck.rects)}`);
+      assert.equal(rowCheck.overflowX, false, `${vp.name}/${lang}: check row must not overflow`);
+      assert.equal(rowCheck.rects[1].fw, rowCheck.rects[0].fw, `${vp.name}/${lang}: retry button must match ack font-weight`);
+      assert.equal(rowCheck.rects[1].h, rowCheck.rects[0].h, `${vp.name}/${lang}: retry button must match ack height`);
+      if (vp.narrowBtns || (vp.width <= 900 && lang === "en")) {
+        assert.equal(rowCheck.rects[1].text, lang === "en" ? "Switch" : "换通道", `${vp.name}/${lang}: short retry label`);
+        assert.equal(rowCheck.rects[3].text, lang === "en" ? "Mute" : "免扰", `${vp.name}/${lang}: short defer label`);
+      } else {
+        assert.equal(rowCheck.rects[1].text, lang === "en" ? "Switch channel & retry" : "换通道重试", `${vp.name}/${lang}: full retry label`);
+        assert.equal(rowCheck.rects[3].text, lang === "en" ? "Pin & mute" : "钉住免扰", `${vp.name}/${lang}: full defer label`);
+      }
+
+      const collieRetry = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check button[data-conv-retry-menu][data-trigger="t9001"]');
       await collieRetry.waitFor({ state: "visible" });
       const eventRetry = page.locator('.event[data-id="e-conv-err-2"] button[data-conv-retry-menu][data-trigger="t9002"]');
       await eventRetry.waitFor({ state: "visible" });
       if (lang === "en") {
-        assert.equal(hasChinese(await collieRetry.textContent()), false);
-        assert.equal(hasChinese(await eventRetry.textContent()), false);
+        assert.equal(hasChinese(await collieRetry.innerText()), false);
+        assert.equal(hasChinese(await eventRetry.innerText()), false);
       }
       if (vp.mobile) {
         const crewHit = await crewRetryBtn.evaluate(measureTouchHit);
@@ -274,7 +363,7 @@ for (const vp of viewports) {
       await conflictRetry.waitFor({ state: "visible" });
       await conflictRetry.click();
       await menu.waitFor({ state: "visible" });
-      await menu.locator('[data-conv-retry-pick="backup2"]').click();
+      await menu.locator('.po[role="option"]').nth(3).click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 1);
       const toastEl = page.locator(".toast.attn").last();
@@ -322,7 +411,7 @@ for (const vp of viewports) {
 
       await paneRetry.click();
       await menu.waitFor({ state: "visible" });
-      await menu.locator('[data-conv-retry-pick="active"]').click();
+      await menu.locator('.po[role="option"]').nth(1).click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 2);
       // P1-10: Error banner MUST disappear immediately after retry succeeds!
@@ -331,7 +420,223 @@ for (const vp of viewports) {
       const calls = await page.evaluate(() => window.__convRetryCalls);
       assert.equal(calls.length, 2, `${vp.name}/${lang}: expected 2 retry POST calls`);
       assert.deepEqual(calls[0], { trigger_id: "t9409", worker: "", channel_id: "backup2" });
-      assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "active" });
+      assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "default" });
     });
   }
 }
+
+test("runtime zh <-> en language switch re-renders inline retry row without wrapping at 360px", async (t) => {
+  const page = await openPage(t, { width: 360, height: 800, mobile: true, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const checkRow = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+  await checkRow.waitFor({ state: "visible" });
+
+  const readRow = () => page.evaluate(() => {
+    const row = document.querySelector('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+    const btns = [...row.querySelectorAll("button")];
+    const ys = new Set(btns.map((b) => Math.round(b.getBoundingClientRect().y)));
+    return { rows: ys.size, texts: btns.map((b) => b.innerText.trim()) };
+  });
+
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["已看", "换通道", "忽略", "免扰"] });
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('.say [data-id="e-conv-err-1"] .reply-retry');
+    return btn && btn.innerText.trim() === "Switch";
+  });
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["Got it", "Switch", "Dismiss", "Mute"] });
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('.say [data-id="e-conv-err-1"] .reply-retry');
+    return btn && btn.innerText.trim() === "换通道";
+  });
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["已看", "换通道", "忽略", "免扰"] });
+});
+
+test("ordinary option and check cards keep exact single pin label without duplicate short text", async (t) => {
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false },
+    { name: "mobile-390", width: 390, height: 844, mobile: true },
+  ]) {
+    for (const lang of ["zh", "en"]) {
+      const page = await openPage(t, { ...vp, lang });
+      await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+      const optDefer = page.locator('.say [data-id="e-ord-opt-1"] .reply-opts .reply-defer');
+      const chkDefer = page.locator('.say [data-id="e-ord-check-1"] .reply-opts.reply-check .reply-defer');
+      await optDefer.waitFor({ state: "visible" });
+      await chkDefer.waitFor({ state: "visible" });
+      const expected = lang === "en" ? "Pin & mute" : "钉住免扰";
+      for (const [kind, loc] of [["ordinary-opt", optDefer], ["ordinary-check", chkDefer]]) {
+        const info = await loc.evaluate((el) => ({
+          text: el.innerText.trim(),
+          hasShort: !!el.querySelector(".lbl-short"),
+          hasFull: !!el.querySelector(".lbl-full"),
+        }));
+        assert.equal(info.text, expected, `${vp.name}/${lang}/${kind}: expected exact "${expected}", got "${info.text}"`);
+        assert.equal(info.hasShort, false, `${vp.name}/${lang}/${kind}: must not contain .lbl-short`);
+        assert.equal(info.hasFull, false, `${vp.name}/${lang}/${kind}: must not contain .lbl-full`);
+      }
+    }
+  }
+});
+
+test("switching language while crew or inline retry picker is open rebinds opener, updates text, and keeps anchor position", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const crewBtn = page.locator('#crew button.chip.tier-error-act[data-trigger="t9001"]');
+  const menu = page.locator("#pick-pop");
+  await crewBtn.waitFor({ state: "visible" });
+  await crewBtn.click();
+  await menu.waitFor({ state: "visible" });
+
+  const readSnap = (selQuery) => page.evaluate((q) => {
+    const pop = document.getElementById("pick-pop");
+    const sel = document.getElementById("conv-retry-select");
+    const liveBtn = document.querySelector(q);
+    const pr = pop.getBoundingClientRect();
+    const br = liveBtn ? liveBtn.getBoundingClientRect() : null;
+    return {
+      hidden: pop.hidden,
+      pickConnected: Boolean(sel?._pick?.isConnected),
+      sameAsLive: sel?._pick === liveBtn,
+      header: pop.querySelector(".ph")?.textContent?.trim() || "",
+      text: pop.innerText.trim(),
+      popLeft: Math.round(pr.left),
+      popTop: Math.round(pr.top),
+      btnLeft: br ? Math.round(br.left) : -1,
+      btnBottom: br ? Math.round(br.bottom) : -1,
+    };
+  }, selQuery);
+
+  const crewQuery = '#crew button.chip.tier-error-act[data-trigger="t9001"]';
+  const before = await readSnap(crewQuery);
+  assert.equal(before.header, "换通道重试");
+  assert.ok(before.popTop > 30, `initial crew picker should anchor below crew strip, got top=${before.popTop}`);
+
+  // Switch ZH -> EN while picker is open
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  const afterEn = await readSnap(crewQuery);
+  assert.equal(afterEn.hidden, false, "crew picker should remain open after language switch");
+  assert.equal(afterEn.pickConnected, true, "sel._pick must rebind to the live re-rendered crew button");
+  assert.equal(afterEn.sameAsLive, true, "sel._pick must point to the matching live crew button");
+  assert.equal(afterEn.header, "Switch channel & retry", "picker header must update to English");
+  assert.equal(hasChinese(afterEn.text), false, `picker text leaked Chinese after switch: ${afterEn.text}`);
+  assert.ok(afterEn.popTop > 30 && Math.abs(afterEn.popTop - (afterEn.btnBottom + 6)) <= 10,
+    `picker jumped off anchor after ZH->EN: pop=(${afterEn.popLeft},${afterEn.popTop}) btn=(${afterEn.btnLeft},${afterEn.btnBottom})`);
+
+  // Switch EN -> ZH while picker is open
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); });
+  const afterZh = await readSnap(crewQuery);
+  assert.equal(afterZh.hidden, false);
+  assert.equal(afterZh.pickConnected, true);
+  assert.equal(afterZh.sameAsLive, true);
+  assert.equal(afterZh.header, "换通道重试");
+  assert.ok(afterZh.popTop > 30 && Math.abs(afterZh.popTop - (afterZh.btnBottom + 6)) <= 10,
+    `picker jumped off anchor after EN->ZH: pop=(${afterZh.popLeft},${afterZh.popTop}) btn=(${afterZh.btnLeft},${afterZh.btnBottom})`);
+
+  // Selecting an option after language switches must still submit the right trigger & worker
+  await menu.locator('.po[role="option"]').nth(1).click();
+  await menu.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => window.__convRetryCalls.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.__convRetryCalls[0]), {
+    trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "default",
+  });
+
+  // Also test inline event-row retry button when switching language while open
+  const inlineQuery = '.event[data-id="e-conv-err-2"] button[data-conv-retry-menu][data-trigger="t9002"]';
+  const inlineBtn = page.locator(inlineQuery);
+  await inlineBtn.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await inlineBtn.click();
+  await menu.waitFor({ state: "visible" });
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  const inlineAfterEn = await readSnap(inlineQuery);
+  assert.equal(inlineAfterEn.hidden, false, "inline retry picker should remain open after language switch");
+  assert.equal(inlineAfterEn.pickConnected, true, "inline retry sel._pick must stay bound to live button");
+  assert.equal(inlineAfterEn.sameAsLive, true, "inline retry sel._pick must point to the live inline button");
+  assert.equal(inlineAfterEn.header, "Switch channel & retry");
+  assert.equal(hasChinese(inlineAfterEn.text), false, `inline picker leaked Chinese: ${inlineAfterEn.text}`);
+  assert.ok(inlineAfterEn.popLeft > 20 && inlineAfterEn.popTop > 30,
+    `inline picker must stay anchored instead of jumping to (8,8): pop=(${inlineAfterEn.popLeft},${inlineAfterEn.popTop})`);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+});
+
+test("original Agent picker still closes immediately on scroll while retry picker keeps its own open-scroll grace", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const menu = page.locator("#pick-pop");
+
+  // 1. Original Agent dropdown (#t-kind): scrolling immediately (<30ms) MUST close it (exact origin/main behavior).
+  const kindBtn = page.locator("#t-kind + button.pick");
+  await kindBtn.waitFor({ state: "visible" });
+  await kindBtn.click();
+  await menu.waitFor({ state: "visible" });
+  const closedImmediately = await page.evaluate(() => {
+    const scroller = document.querySelector("#s-thread") || document.body;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+    return document.getElementById("pick-pop").hidden;
+  });
+  assert.equal(closedImmediately, true, "original Agent picker (#t-kind) must close immediately on scroll without 150ms delay");
+
+  // 2. Retry picker: scrolling immediately (<30ms) stays open; scrolling after 180ms closes it.
+  const crewBtn = page.locator('#crew button.chip.tier-error-act[data-trigger="t9001"]');
+  await crewBtn.click();
+  await menu.waitFor({ state: "visible" });
+  const stayedOpenDuringGrace = await page.evaluate(() => {
+    const scroller = document.querySelector("#s-thread") || document.body;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+    return !document.getElementById("pick-pop").hidden;
+  });
+  assert.equal(stayedOpenDuringGrace, true, "retry picker should tolerate immediate open-time scroll");
+  await page.waitForTimeout(180);
+  const closedAfterGrace = await page.evaluate(() => {
+    const scroller = document.querySelector("#s-thread") || document.body;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+    return document.getElementById("pick-pop").hidden;
+  });
+  assert.equal(closedAfterGrace, true, "retry picker must close on scroll after its open grace window");
+});
+
+test("when no backups are configured, settings entry appears in picker and navigates to #/auto/settings", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  // Clear router.fallback.slots in demo runtime to simulate a user without any backup channels.
+  await page.evaluate(() => {
+    const crewBtn = document.querySelector('#crew button.chip.tier-error-act[data-trigger="t9001"]');
+    if (!crewBtn) throw new Error("missing crew retry button");
+  });
+  // Inject a clean no-backup state by overriding the demo fixture on a second route or checking direct picker flow:
+  const ctx2 = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  t.after(() => ctx2.close());
+  const demo = await readFile(new URL("demo.js", assets), "utf8");
+  const noBackupFixture = demo.replace("  const pinnedIds", `
+    workers.unshift({ name: "larkx-nobk", kind: "claude", machine: "", status: "idle", recovery: "error", last_error: "429", failed_trigger: "t9999", conv: "larkx:oc_nobk", conv_name: "NoBk", thread: "ext:larkx:oc_nobk", pane_id: "w-nb:p1", created_at: "2026-12-23T08:00:00Z" });
+    const pinnedIds`).replace(/router:\s*\{\s*alive:\s*true,/, 'worker_default: { kind: "claude" }, router: { kind: "claude", alive: true,');
+  await ctx2.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const rel = url.pathname.slice(1) || "index.html";
+    if (rel === "demo.js") return route.fulfill({ contentType: types.js, body: noBackupFixture });
+    const contentType = types[rel.split(".").pop()];
+    if (!contentType) return route.fulfill({ status: 404 });
+    try { return route.fulfill({ contentType, body: await readFile(new URL(rel, assets)) }); }
+    catch { return route.fulfill({ status: 404 }); }
+  });
+  await ctx2.addInitScript(() => { localStorage.setItem("duomu.lang", JSON.stringify("zh")); });
+  const page2 = await ctx2.newPage();
+  await page2.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  await page2.locator('#crew button.chip.tier-error-act[data-trigger="t9999"]').click();
+  const pop2 = page2.locator("#pick-pop");
+  await pop2.waitFor({ state: "visible" });
+  const ids = await page2.evaluate(() => {
+    const sel = document.getElementById("conv-retry-select");
+    return [...sel.options].map((o) => ({ id: o.value, settings: o.dataset.settings === "1" }));
+  });
+  assert.deepEqual(ids, [
+    { id: "default", settings: false },
+    { id: "primary", settings: false },
+    { id: "__settings__", settings: true },
+  ]);
+  await pop2.locator('.po[role="option"]').last().click();
+  await page2.waitForFunction(() => location.hash.includes("#/auto/settings") || location.hash.includes("#/settings"));
+});

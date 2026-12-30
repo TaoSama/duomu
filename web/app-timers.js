@@ -466,6 +466,11 @@ duomuApp.register(function* (shared) {
       ["closed", globalThis.DuomuI18n?.t("tm.filterClosed") ?? "已关", counts.closed],
     ];
 
+    const labels = {
+      history: (0, shared.esc)(globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"),
+      edit: (0, shared.esc)(globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"),
+      del: (0, shared.esc)(globalThis.DuomuI18n?.t("mem.del") ?? "删除"),
+    };
     const timerRow = (t) => {
       const st = timerStatus(t);
       const isSelected = historyState.openTimerId === t.id;
@@ -505,9 +510,9 @@ duomuApp.register(function* (shared) {
         <div class="tm-card-foot">
           <div class="tm-card-meta">${metaParts.join("")}</div>
           <div class="tm-row-acts">
-            <button type="button" class="btn ghost small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}">${(0, shared.ico)("history")}${globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"}</button>
-            ${st !== "closed" ? `<button type="button" class="btn ghost small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}
-            <button type="button" class="btn ghost small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button>
+            <button type="button" class="btn ghost small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}" aria-label="${labels.history}" data-tip="${labels.history}" data-tip-icon-only>${(0, shared.ico)("history")}<span class="tm-act-t">${labels.history}</span></button>
+            ${st !== "closed" ? `<button type="button" class="btn ghost small" data-edit-timer="${(0, shared.esc)(t.id)}" aria-label="${labels.edit}" data-tip="${labels.edit}" data-tip-icon-only>${(0, shared.ico)("pencil")}<span class="tm-act-t">${labels.edit}</span></button>` : ""}
+            <button type="button" class="btn ghost small danger" data-del-timer="${(0, shared.esc)(t.id)}" aria-label="${labels.del}" data-tip="${labels.del}" data-tip-icon-only>${(0, shared.ico)("trash-2")}<span class="tm-act-t">${labels.del}</span></button>
           </div>
         </div>
       </li>`;

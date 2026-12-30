@@ -3,7 +3,6 @@ package duomu
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -153,7 +151,7 @@ func (h *Herdr) localReconnectDialer(dial func(ctx context.Context) (net.Conn, e
 	return func(ctx context.Context) (net.Conn, error) {
 		c, err := dial(ctx)
 		if err != nil {
-			if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			if herdrNotListening(err) {
 				down.Store(true)
 			}
 			return c, err

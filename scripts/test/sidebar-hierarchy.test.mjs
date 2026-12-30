@@ -144,7 +144,7 @@ test("group heads sit on the rows' grid and unread rows carry no rail", () => {
   assert.match(projects, /#side-groups \.group > summary h2 > \.gico \{ width: 26px; margin-right: 10px; \}/);
   assert.match(projects, /\.group h2 \.grp-ico \.pin-body \{ fill:/, "置顶's pin is filled like a pinned row's");
   assert.match(readWeb("app-layout.css"), /padding: 0 var\(--row-px\) 6px; list-style: none;/);
-  assert.match(readWeb("app-sidebar-lark-tasks.css"), /\.lark-task-fold \.src-logo \{[^}]*margin: 0 9px 0 5px;/);
+  assert.match(readWeb("app-sidebar-lark-tasks.css"), /\.lark-task-fold \.src-logo \{[^}]*margin: -2px 16\.5px -2px 6\.5px;/);
   const states = readWeb("app-session-states.css");
   assert.match(states, /\.list \.status-sublabel \{[^}]*padding: 8px var\(--row-px\) 3px calc\(var\(--row-px\) \+ 36px\)/);
   assert.doesNotMatch(states, /\.status-unread::before/);

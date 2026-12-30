@@ -149,7 +149,7 @@ test("selected filter topic stays in bottom chips when its worker finishes, with
   const chipMatch = filteredHTML.match(/<div class="ptx-chips">([\s\S]*?)<\/div>/);
   assert.ok(chipMatch);
   const chipNames = [...chipMatch[1].matchAll(/data-ptx-filter="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(chipNames, ["待拍板话题", "刚结束话题", "进行中话题"]);
+  assert.deepEqual(chipNames, ["刚结束话题", "待拍板话题", "进行中话题"]);
   assert.match(chipMatch[1], /class="ptx-chip on" data-ptx-filter="刚结束话题"/);
 
   // Inside the expanded panel, the finished topic remains under 已完成, not 进行中.
@@ -339,6 +339,62 @@ test("shared RFC 3339 comparator handles offsets, sub-ms precision, short fracti
     { name: "zero", state: "doing", count: 1, last_chat_at: "0001-01-01T00:00:00Z" },
   ], []);
   assert.deepEqual(Array.from(T.activeTopics(topics), (t) => t.name), ["a", "z", "zero"]);
+});
+
+test("selected topic chip moves to leftmost while preserving relative order, switching restores previous slot, and SSE updates stay stable", () => {
+  const baseViews = [
+    { name: "待拍板甲", state: "pending", count: 1, last_chat_at: "2026-12-08T10:10:00Z" },
+    { name: "进行中甲", state: "doing", count: 1, last_chat_at: "2026-12-08T10:08:00Z" },
+    { name: "进行中乙", state: "doing", count: 1, last_chat_at: "2026-12-08T10:06:00Z" },
+    { name: "进行中丙", state: "doing", count: 1, last_chat_at: "2026-12-08T10:04:00Z" },
+    { name: "进行中丁", state: "doing", count: 1, last_chat_at: "2026-12-08T10:02:00Z" },
+  ];
+  const chipNamesOf = (html) => {
+    const m = html.match(/<div class="ptx-chips">([\s\S]*?)<\/div>/);
+    return m ? [...m[1].matchAll(/data-ptx-filter="([^"]+)"/g)].map((x) => x[1]) : [];
+  };
+  const topics = T.buildTopics(baseViews, []);
+
+  // Unselected: original order (pending first, then last_chat_at desc).
+  assert.deepEqual(chipNamesOf(T.barHTML(topics, { filter: "" }, esc)), [
+    "待拍板甲", "进行中甲", "进行中乙", "进行中丙", "进行中丁",
+  ]);
+
+  // Selecting 进行中丙 moves it to index 0; others preserve exact relative order.
+  assert.deepEqual(chipNamesOf(T.barHTML(topics, { filter: "进行中丙" }, esc)), [
+    "进行中丙", "待拍板甲", "进行中甲", "进行中乙", "进行中丁",
+  ]);
+
+  // Switching to 进行中丁 moves 进行中丁 to index 0 and returns 进行中丙 to its original slot.
+  assert.deepEqual(chipNamesOf(T.barHTML(topics, { filter: "进行中丁" }, esc)), [
+    "进行中丁", "待拍板甲", "进行中甲", "进行中乙", "进行中丙",
+  ]);
+
+  // Clearing filter restores original order.
+  assert.deepEqual(chipNamesOf(T.barHTML(topics, { filter: "" }, esc)), [
+    "待拍板甲", "进行中甲", "进行中乙", "进行中丙", "进行中丁",
+  ]);
+
+  // While 进行中丙 is selected, a new message in another topic or adding/removing other topics keeps 进行中丙 first.
+  const updatedTopics = T.buildTopics([
+    ...baseViews.filter((v) => v.name !== "进行中乙"),
+    { name: "新话题戊", state: "pending", count: 1, last_chat_at: "2026-12-08T10:20:00Z" },
+  ], [
+    { id: "e-new", role: "user", topic: "进行中丁", text: "最新消息", at: "2026-12-08T10:25:00Z" },
+  ]);
+  assert.deepEqual(chipNamesOf(T.barHTML(updatedTopics, { filter: "进行中丙" }, esc)), [
+    "进行中丙", "新话题戊", "待拍板甲", "进行中丁", "进行中甲",
+  ]);
+
+  // Done-only bar also moves selected done topic to index 0.
+  const doneOnly = T.buildTopics([
+    { name: "已完成甲", state: "done", count: 1, last_chat_at: "2026-12-08T10:10:00Z" },
+    { name: "已完成乙", state: "done", count: 1, last_chat_at: "2026-12-08T10:05:00Z" },
+    { name: "已完成丙", state: "done", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
+  ], []);
+  assert.deepEqual(chipNamesOf(T.barHTML(doneOnly, { filter: "已完成丙" }, esc)), [
+    "已完成丙", "已完成甲", "已完成乙",
+  ]);
 });
 
 test("recurring topics share one section across states, sorted by latest conversation", () => {

@@ -123,6 +123,8 @@
       ]) + results("jumps", tx("wb.cmdJumps", "跳转"), [
         jump(homePath, tx("wb.cmdHome", "工作台首页"), tx("wb.pageToday", "今天"), currentAttr(cur === "") + " data-wb-home"),
         jump(messagesPath, tx("wb.pageMessages", "消息"), "", currentAttr(cur === messagesPage)),
+        jump(modulesPath, tx("wb.pageOverview", "概览"), "", currentAttr(isOverview(cur))),
+        jump(settingsPath, tx("wb.pageSettings", "设置"), "", currentAttr(cur === "_/settings")),
         ...groups.flatMap((g) => {
           const gTitle = grpTitle(g);
           return g.modules.map((m) => {

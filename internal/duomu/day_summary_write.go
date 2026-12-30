@@ -434,7 +434,8 @@ func (t daySummaryText) withDecisions(decisions []daySummaryPoint) *daySummaryTe
 }
 
 // daySummaryDecisions is what still waits on the human, oldest first. It comes
-// from the hub's own list, never from the model.
+// from the hub's own list, never from the model. The title is that list's
+// summary as it is: the page shortens both with the same function.
 func (sp *Super) daySummaryDecisions(day daySummaryDay) (points []daySummaryPoint) {
 	sp.mu.Lock()
 	pending := sp.pendingLocked(sp.now())
@@ -442,7 +443,7 @@ func (sp *Super) daySummaryDecisions(day daySummaryDay) (points []daySummaryPoin
 	slices.SortStableFunc(pending, func(a, b PendingItem) int { return a.At.Compare(b.At) })
 	for _, p := range pending {
 		if p.At.Before(day.to) {
-			points = append(points, daySummaryPoint{Kind: "decide", Title: clipSearchRunes(p.Summary, daySummaryTitleRunes),
+			points = append(points, daySummaryPoint{Kind: "decide", Title: p.Summary,
 				Href: "#/d/" + url.PathEscape(p.ID)})
 		}
 	}

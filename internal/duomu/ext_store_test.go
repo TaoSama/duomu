@@ -430,7 +430,7 @@ func TestConvLastReplyRetriesUntilCodexIndexAppears(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(s.home, "session_index.jsonl"), []byte(`{"id":"id","thread_name":"Topic"}`+"\n"), 0o600)
 	}()
 
-	if got := sp.convLastReply(t.Context(), w, ""); got != "Two files." {
+	if got := sp.convLastReplyDetails(t.Context(), w, "").text; got != "Two files." {
 		t.Fatalf("convLastReply = %q, want Two files.", got)
 	}
 }

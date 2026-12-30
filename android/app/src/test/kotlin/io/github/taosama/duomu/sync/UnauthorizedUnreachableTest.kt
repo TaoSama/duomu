@@ -8,7 +8,7 @@ import io.github.taosama.duomu.data.HubApi
 import io.github.taosama.duomu.data.HubCredentials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -70,7 +70,7 @@ class UnauthorizedUnreachableTest {
     @After
     fun tearDown() {
         streamSink.close()
-        runtime?.appScope?.cancel()
+        runtime?.shutDown()
     }
 
     private fun superPayload(ids: List<String>) = JSONObject().put(
@@ -213,7 +213,7 @@ class UnauthorizedUnreachableTest {
             assertEquals(1, streamOpens.get())
             assertTrue(connection.isActive)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -247,7 +247,7 @@ class UnauthorizedUnreachableTest {
             assertSame(session, rt.paired.value)
             assertEquals(SyncStatus.OFFLINE, rt.state.value.status)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 

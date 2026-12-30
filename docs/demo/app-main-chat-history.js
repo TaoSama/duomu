@@ -646,14 +646,19 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
     }
   }
-  function deferPinButton(id, restore = false, list = false) {
+  function deferPinButton(id, restore = false, list = false, compact = false) {
     const t = globalThis.DuomuI18n?.t;
     const pin = t?.("chat.deferPin") ?? "钉住免扰";
     const label = restore ? (t?.("chat.pendingPinned") ?? "已钉住") : pin;
     const action = restore ? (t?.("chat.deferRestore") ?? "恢复提醒") : pin;
     const cls = list ? "pending-x pending-defer" : "reply-dismiss reply-defer";
     const aria = list ? `aria-label="${shared.esc(action)}"` : `aria-pressed="${restore}"`;
-    return `<button type="button" class="${cls}" data-${restore ? "resume-pending" : "defer-pending"}="${shared.esc(id)}" title="${shared.esc(action)}" ${aria}>${ICON_PIN}${list ? "" : `<span>${shared.esc(label)}</span>`}</button>`;
+    const body = list
+      ? ""
+      : compact && !restore
+        ? `<span class="lbl-full">${shared.esc(label)}</span><span class="lbl-short" aria-hidden="true">${shared.esc(t?.("chat.deferPinShort") ?? "免扰")}</span>`
+        : `<span>${shared.esc(label)}</span>`;
+    return `<button type="button" class="${cls}" data-${restore ? "resume-pending" : "defer-pending"}="${shared.esc(id)}" title="${shared.esc(action)}" ${aria}>${ICON_PIN}${body}</button>`;
   }
 
   const deferRequests = new Set();

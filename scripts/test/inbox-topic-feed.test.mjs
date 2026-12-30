@@ -286,9 +286,10 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         cardY: el.querySelector(`[data-msg-id="${id}"]`).getBoundingClientRect().top - el.getBoundingClientRect().top,
       }), id);
       // Opening a conversation animates the page padding, which rewraps the cards while it runs.
-      const settle = () => page.evaluate(async () => {
+      const settle = () => page.waitForFunction(async () => {
         await Promise.allSettled(document.querySelector("#auto-body").getAnimations().map((a) => a.finished));
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return true;
       });
       const centerTopic = async (id) => {
         await page.waitForFunction((id) => {

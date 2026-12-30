@@ -69,7 +69,7 @@
 }
 
 .side-scroll { flex: 1; overflow: auto; padding: 0 8px 16px; border-top: var(--bw) solid var(--line); margin-top: 4px; }
-.group { margin-top: 14px; }
+.group { --group-gap-top: 14px; margin-top: var(--group-gap-top); }
 .group h2, .group > summary, .group-label {
   font-size: var(--fs-group); font-weight: var(--fw-group); text-transform: var(--tt-group); letter-spacing: calc(var(--ls-caps) * 2);
   color: var(--t-group); margin: 0; padding: 0 var(--row-px) 6px; list-style: none;
@@ -127,7 +127,17 @@
 /* The count: figures all one width. */
 .side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
-#side-groups > .group:first-child { margin-top: 10px; }
+#side-groups > .group:first-child { --group-gap-top: 10px; }
+/* Expand each section heading's click target across the blank gap above it so
+   fine pointers get ~36.5px height without changing the 36.5px visual pitch or
+   overlapping adjacent rows. Coarse pointers get 44px directly on summary. */
+#side-groups > .group:not(.proj) > summary { position: relative; }
+#side-groups > .group:not(.proj) > summary::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--group-gap-top)) 0 0;
+}
+#side-groups > .group:not(.proj) > summary > h2 { position: relative; }
 /* Rows off screen behind a dialog (app-offscreen.js), at the size they last
    had. The length is for a row that has never been laid out. */
 :where(#side-groups, .thread, .inbox-list) > * { contain-intrinsic-size: auto 80px; }
@@ -266,13 +276,11 @@
 .worker-error { flex: none; margin: 12px 16px 0; padding: 10px 12px; border: var(--bw) solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-left: 3px solid var(--danger); border-radius: calc(8px * var(--round)); background: color-mix(in srgb, var(--danger) 6%, var(--bg)); }
 .worker-error-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--danger); font-size: var(--fs-meta); }
 .worker-error-acts { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-#worker-error-retry { display: inline-flex; align-items: center; gap: 4px; }
-#worker-error-retry svg { width: 12px; height: 12px; flex: none; }
+#worker-error-retry { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; font-weight: var(--fw-normal); border-radius: 999px; }
+#worker-error-retry svg { width: 13px; height: 13px; flex: none; }
+#worker-error-retry svg:last-child { width: 12px; height: 12px; opacity: .72; }
 #worker-error-copy[data-copied] + .fv-copy-tip, #worker-error-copy[data-failed] + .fv-copy-tip { opacity: 1; }
 .worker-error pre { max-height: 160px; margin: 8px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--t-secondary); font: var(--fs-small)/var(--lh-code) var(--mono); }
-@media (max-width: 760px), (pointer: coarse) {
-  .menu.conv-retry-pop button { min-height: 44px; }
-}
 @media (forced-colors: active) { .worker-error { border-color: CanvasText; background: Canvas; } .worker-error-head { color: CanvasText; } }
 
 .seg { display: inline-flex; align-items: center; height: var(--seg-h); padding: 2px; border-radius: var(--seg-radius); background: var(--bg-3); flex: none; }
