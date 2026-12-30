@@ -12,7 +12,7 @@ import (
 const agyTaskFooter = "? for shortcuts      auto · Gemini 4 Neon · xhigh · 1 task(s) · /tasks"
 
 // appendCodexAssistant appends an assistant turn to the worker's rollout so
-// the next transcript read returns it as the current turn's reply.
+// the next transcript read returns it as the current turn's finished reply.
 func appendCodexAssistant(t *testing.T, path, text string) {
 	t.Helper()
 	line, err := json.Marshal(map[string]any{
@@ -28,7 +28,7 @@ func appendCodexAssistant(t *testing.T, path, text string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	if _, err := f.WriteString(string(line) + "\n" + codexTurnEnded); err != nil {
 		t.Fatal(err)
 	}
 }

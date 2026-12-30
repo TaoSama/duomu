@@ -422,6 +422,8 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		case f.blocked:
 			dialogs.Go(func() { sp.workerSettled(ctx, f.w, true) })
+		case f.exited:
+			sp.settleExitedConvTurn(ctx, f.w)
 		case f.draft != "":
 			sp.finishDraftTurn(ctx, f.w, f.draft, f.interrupted)
 		default:

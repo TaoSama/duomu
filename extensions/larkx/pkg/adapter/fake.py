@@ -136,7 +136,7 @@ class Fake:
         return {"emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
                 "recent_emoji": list(EMOJI)[:6]}
 
-    def inbox_recent(self, chat, before="", lang=""):
+    def inbox_recent(self, chat, before="", lang="", keep=True):
         messages = self.recent(chat)
         history = {}
         if chat == DM:

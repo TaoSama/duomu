@@ -115,6 +115,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
 	name, pane, createdAt := w.Name, w.PaneID, w.CreatedAt
 	sp.mu.Unlock()
+	sp.settleExitedConvTurn(ctx, w)
 	tail := sp.paneTail(ctx, pane)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -204,9 +205,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			replyTrigger = request.ID
 		}
 		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
-		text := reply.text
+		text, _ := reply.finalAnswer()
 		label := sp.s.ext.convLabel(snapshot.Conv)
-		msg := sp.workerAgentError(ctx, &snapshot, text)
+		msg := ""
+		if !reply.past { // the screen belongs to the turn that followed
+			msg = sp.workerAgentError(ctx, &snapshot, text)
+		}
 		// A structured refusal is final. A generic API error over an
 		// empty Lark turn does not establish a transient failure.
 		if (reply.turn == turnRefused || reply.noReply && larkChatRequest(request)) && noSpecificFailure(msg, classifyStop(msg)) {
@@ -314,22 +318,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		if out, err := sp.s.ext.sendOutMessage(snapshot.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
-			return sp.workerRunInfo(ctx, &snapshot)
-		}); err != nil {
-			log.Printf("worker %s: send the answer back: %v", w.Name, err)
-			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())
-			if out == nil {
-				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
-			}
-			if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
-				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
-			}
-		} else {
-			answerQueued = true
-			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
-			sp.clearWorkerConvSuccess(w, trigger)
-		}
+		answerQueued = sp.sendConvAnswer(ctx, w, &snapshot, request, text)
 		return
 	}
 	sp.mu.Unlock()
@@ -399,6 +388,61 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.publishTriggerLocked(t, th)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+}
+
+// sendConvAnswer queues text as the answer to the request seen holds, and
+// reports whether it was queued.
+func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *Trigger, text string) bool {
+	trigger := seen.ConvTrigger
+	out, err := sp.s.ext.sendOutMessage(seen.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
+		return sp.workerRunInfo(ctx, seen)
+	})
+	if err != nil {
+		log.Printf("worker %s: send the answer back: %v", seen.Name, err)
+		sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())
+		if out == nil {
+			sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
+		}
+		if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
+			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", seen.Name))
+		}
+		return false
+	}
+	sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusOK, text, "")
+	sp.clearWorkerConvSuccess(w, trigger)
+	return true
+}
+
+// settleExitedConvTurn sends the answer an agent finished before it exited.
+// Nothing else can confirm it any more, so the log must name the request.
+// Anything short of that leaves the request to the caller.
+func (sp *Super) settleExitedConvTurn(ctx context.Context, w *Worker) {
+	sp.mu.Lock()
+	seen := *w
+	if sp.st.Workers[w.Name] != w || w.Stopped || w.stopping || w.Conv == "" || w.ConvTrigger == "" || w.Session == "" ||
+		w.BackgroundLog == backgroundLogUnknown || sp.s.ext == nil {
+		sp.mu.Unlock()
+		return
+	}
+	request, err := sp.deliveryTriggerLocked(seen.ConvTrigger)
+	sp.mu.Unlock()
+	if err != nil {
+		log.Printf("worker %s: read the request it exited on: %v", seen.Name, err)
+		return
+	}
+	seen.Ended = true
+	text, ok := sp.lastReplyDetails(ctx, &seen, 0, false, seen.ConvTrigger, time.Time{}).finalAnswer()
+	if !ok {
+		return
+	}
+	sp.mu.Lock()
+	_, current := sp.workerMatchesGenerationLocked(seen.Name, w, seen.CreatedAt)
+	current = current && w.ConvTrigger == seen.ConvTrigger && w.Session == seen.Session
+	sp.mu.Unlock()
+	if current {
+		queued := sp.sendConvAnswer(ctx, w, &seen, request, text)
+		sp.clearConvTriggerWithCleanup(w, seen.ConvTrigger, !queued)
+	}
 }
 
 // awaitOpenTurnLocked puts off settling a turn whose log is still open though
