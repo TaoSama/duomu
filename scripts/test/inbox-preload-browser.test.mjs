@@ -124,13 +124,38 @@ test("a copy read ahead never reports a read position; the real answer does once
   assert.ok(answered && reported - answered >= 290, `reported ${Math.round(reported - answered)} ms after the real answer`);
 });
 
-test("a chat Duomu does not handle is not read ahead, and one the reader opened stays in memory only", async (t) => {
+test("chats in view that Duomu does not handle are read ahead: nothing is written, and the copy is in memory only", async (t) => {
+  const page = await openInbox(t, () => {
+    // Everything the page sends that is not a plain read, wherever it goes.
+    const { fetch } = window, beacon = navigator.sendBeacon?.bind(navigator);
+    window.sent = [];
+    window.fetch = (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || input.method || "GET";
+      if (method !== "GET" || /read|seen|open/.test(url.pathname + url.search)) window.sent.push(`${method} ${url.pathname}`);
+      return fetch(input, init);
+    };
+    navigator.sendBeacon = (url, data) => { window.sent.push(`beacon ${url}`); return beacon(url, data); };
+  });
+  const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc" && c.ext === "larkx").map((c) => c.id)));
+  const before = await badges(page), shown = before.slice(0, 4).map(([id]) => id).filter((id) => closed.includes(id));
+  assert.ok(shown.length, "the demo shows such chats first");
+  await page.waitForFunction((ids) => ids.every((id) => window.ahead.includes(id)), shown);
+  await page.waitForTimeout(1500);
+  assert.deepEqual(await page.evaluate(() => window.sent.filter((line) => line.includes("/api/inbox"))), []);
+  assert.deepEqual(await badges(page), before);
+
+  // It opens at once while the network is busy, and only then is anything marked read.
+  await page.evaluate(() => { window.held = new Promise(() => {}); });
+  await page.locator(`#inbox-rows .inbox-row[data-conv="${shown[0]}"]`).tap();
+  await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible", timeout: 1000 });
+  await page.waitForTimeout(700);
+  assert.deepEqual(await page.evaluate(() => window.sent.filter((line) => line.includes("/api/inbox"))), [], "a copy read ahead marks nothing even when opened");
+});
+
+test("a chat Duomu does not handle that the reader opened stays in memory only", async (t) => {
   const page = await openInbox(t);
   const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc").map((c) => c.id)));
   assert.ok(closed.length, "the demo has such chats");
-  await page.waitForTimeout(2500);
-  const ahead = await page.evaluate(() => window.ahead);
-  assert.deepEqual(ahead.filter((id) => closed.includes(id)), []);
 
   // One the reader opened shows at once on return, while the network is still busy.
   const row = page.locator(`#inbox-rows .inbox-row[data-conv="${closed.find((id) => id.startsWith("larkx:"))}"]`), messages = page.locator("#inbox-detail .conv-msgs [data-msg-id]");
@@ -163,9 +188,10 @@ function twoAccounts() {
       return json({ ...list, channel_sync: { ...list.channel_sync, larkx: { ...list.channel_sync?.larkx, state: "ok", account_key: window.account } } });
     }
     if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+    if (url.searchParams.has("prefetch")) (window.asked ||= []).push(url.searchParams.get("id"));
     const text = `${url.searchParams.has("prefetch") ? "kept" : "real"} of ${window.account}`;
     if (!url.searchParams.has("prefetch")) await new Promise((resolve) => window.answers.push(resolve));
-    else if (window.slowAhead) await new Promise((resolve) => setTimeout(resolve, 4500)); // cancelled or not, it answers
+    else if (window.slowAhead && url.searchParams.get("id") === "larkx:oc_1") await new Promise((resolve) => setTimeout(resolve, 4500)); // cancelled or not, it answers
     const data = await (await before(input, init)).json();
     delete data.history;
     if (data.msgs) data.msgs = data.msgs.slice(0, 1).map((m) => ({ ...m, view: undefined, text }));
@@ -212,7 +238,7 @@ test("typing over the kept copy: the new messages are not marked read until they
 
 test("a read ahead that answers after the real one does not bring the old messages back", async (t) => {
   const page = await openInbox(t, `(${twoAccounts})(); window.slowAhead = true;`);
-  await page.waitForTimeout(700); // the read ahead is out
+  await page.waitForFunction(() => window.asked?.includes("larkx:oc_1"));
   const row = page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]'), list = page.locator("#inbox-detail .conv-msgs");
   const release = setInterval(() => page.evaluate(() => { for (const answer of window.answers.splice(0)) answer(); }).catch(() => {}), 100);
   t.after(() => clearInterval(release));
@@ -225,4 +251,98 @@ test("a read ahead that answers after the real one does not bring the old messag
   await row.tap();
   await list.locator("[data-msg-id]").first().waitFor();
   assert.match(await list.textContent(), /real of A/);
+});
+
+// Chats nobody handles: larkx:… rows are read ahead, then what the network does is up to window.line.
+function lineDown() {
+  const before = window.fetch;
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
+    if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("prefetch")) return before(input, init);
+    if (window.line === "504") return new Response("{}", { status: 504, headers: { "Content-Type": "application/json" } });
+    if (window.line === "offline") throw new TypeError("Failed to fetch");
+    const res = await before(input, init);
+    if (url.searchParams.has("preview")) return res;
+    const data = await res.json();
+    data.msgs = data.msgs.map((m, i) => i ? m : { ...m, view: undefined, text: "改过的旧消息" }); // the last line is the same
+    return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+  };
+}
+async function openCopy(t, line) {
+  const page = await openInbox(t, lineDown);
+  const id = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json())
+    .then((d) => d.convs.find((c) => !c.on && c.kind !== "doc" && c.ext === "larkx").id));
+  await page.waitForFunction((x) => window.ahead.includes(x), id);
+  await page.waitForTimeout(300);
+  await page.evaluate((x) => { window.line = x; }, line);
+  await page.locator(`#inbox-rows .inbox-row[data-conv="${id}"]`).tap();
+  await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor();
+  return page;
+}
+const notRead = "暂时无法从飞书读取最近消息";
+for (const line of ["504", "offline"]) {
+  test(`a chat opened from its copy says so when it cannot be read (${line}), and marks nothing`, async (t) => {
+    const page = await openCopy(t, line);
+    const banner = page.locator("#inbox-detail .conv-banner.warn");
+    await banner.waitFor({ timeout: 3000 });
+    assert.match(await banner.textContent(), new RegExp(notRead));
+    assert.ok(await banner.locator("[data-conv-retry]").isVisible());
+    assert.ok(await page.locator("#inbox-detail .conv-msgs [data-msg-id]").count(), "the copy stays");
+    await page.waitForTimeout(1000);
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
+  });
+}
+
+test("once the line is back, 重试 on such a copy brings the messages as they are now", async (t) => {
+  const page = await openCopy(t, "504");
+  await page.addStyleTag({ content: ".demo-badge { display: none; }" }); // only the demo has it
+  const retry = page.locator("#inbox-detail .conv-banner.warn [data-conv-retry]");
+  await retry.waitFor({ timeout: 3000 });
+  await retry.tap(); // still down
+  await page.waitForTimeout(300);
+  assert.equal(await retry.count(), 1);
+  await page.evaluate(() => { window.line = ""; });
+  await retry.tap();
+  await page.locator("#inbox-detail .conv-msgs").getByText("改过的旧消息").waitFor();
+  assert.equal(await page.locator("#inbox-detail .conv-banner.warn").count(), 0);
+});
+
+// Reads ahead that never answer, and a list whose last lines change with every poll, or never.
+function slowAhead() {
+  const before = window.fetch;
+  window.began = [];
+  window.cancelled = [];
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
+    if (url.pathname === "/api/inbox/conv" && url.searchParams.has("prefetch")) {
+      const id = url.searchParams.get("id");
+      window.began.push(id);
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => { window.cancelled.push(id); reject(init.signal.reason); }));
+    }
+    if (url.pathname !== "/api/inbox" || method !== "GET") return before(input, init);
+    if (window.still && window.polls) return new Response(null, { status: 304 });
+    const res = await before(input, init);
+    if (!res.ok) return res;
+    window.polls = (window.polls || 0) + 1;
+    const list = await res.json();
+    list.convs = list.convs.map((c) => ({ ...c, preview: `${c.preview} ${window.polls}` }));
+    return new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json", ETag: '"list"' } });
+  };
+}
+
+test("new messages in the list neither cancel a read ahead nor send it again", async (t) => {
+  const page = await openInbox(t, slowAhead);
+  await page.waitForFunction(() => window.began.length > 0);
+  const polls = await page.evaluate(() => window.polls);
+  await page.waitForFunction((n) => window.polls >= n + 2, polls, { timeout: 20_000 });
+  await page.waitForTimeout(600);
+  assert.deepEqual(await page.evaluate(() => [window.began.length, window.cancelled.length]), [1, 0]);
+});
+
+test("on a wide screen another tab of the page cancels what is read ahead, though the list did not change", async (t) => {
+  const page = await openInbox(t, `(${slowAhead})(); window.still = true;`);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForFunction(() => window.began.length > window.cancelled.length);
+  await page.evaluate(() => document.querySelector('#auto-tabs [data-tab="timers"]').click());
+  await page.waitForFunction(() => window.began.length === window.cancelled.length, null, { timeout: 2000 });
 });

@@ -491,6 +491,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		updated[i].DeliveryFailures = cloneDeliveryFailures(t.DeliveryFailures)
 		updated[i].ConvTriedChannels = slices.Clone(t.ConvTriedChannels)
 		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
+		updated[i].ConvRetryWorker = cloneConvRetryWorkerBinding(t.ConvRetryWorker)
 		update(&updated[i])
 	}
 	recall := sp.nextRouterRecallState(list, updated)
@@ -517,6 +518,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.ConvSameChannelKey = updated[i].ConvSameChannelKey
 		t.ConvSameChannelRetries = updated[i].ConvSameChannelRetries
 		t.ConvChannel = cloneConvChannelTarget(updated[i].ConvChannel)
+		t.ConvRetryWorker = cloneConvRetryWorkerBinding(updated[i].ConvRetryWorker)
 	}
 	if recall != nil {
 		sp.routerRecall = *recall

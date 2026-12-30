@@ -186,7 +186,7 @@ func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.log += string(line) + "\n"
+	f.log += string(line) + "\n" + codexTurnEnded
 	writeFiles(t, f.dir, map[string]string{draftWorkerLog: f.log})
 	f.pane.status = "done"
 	f.tick(t)

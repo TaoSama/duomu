@@ -143,6 +143,7 @@ duomuApp.register(function* (shared) {
   }
   function closeWorkbenchInbox() {
     clearInterval(shared.autoTimer);
+    shared.inboxPreload.stop();
     shared.inboxJumpBack = null;
     shared.wbInboxSelectFirst = false;
     if (shared.inboxPreviewSelection) (0, shared.closeInboxConv)(true, false);
