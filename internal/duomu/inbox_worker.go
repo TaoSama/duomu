@@ -395,6 +395,9 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		}
 		h.sp.mu.Unlock()
 	}
+	if capacityQueueEligible(t) && h.sp.yieldToCapacityWaiter(t, spec.Machine) {
+		return
+	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started

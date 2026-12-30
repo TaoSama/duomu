@@ -27,20 +27,9 @@ func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool)
 		sp.mu.Unlock()
 		return true, false
 	}
-	now := sp.now()
-	t.convCapacityRetryAt = now.Add(convCapacityRetry)
-	if !t.ConvCapacityNotified && !t.ConvCapacitySince.IsZero() {
-		due := t.ConvCapacitySince.Add(convCapacityNoticeDelay)
-		if now.Before(due) && t.convCapacityRetryAt.After(due) {
-			t.convCapacityRetryAt = due
-		}
-	}
-	if t.ConvCapacitySince.IsZero() {
-		if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) { cur.ConvCapacitySince = now }) {
-			sp.mu.Unlock()
-			return true, false
-		}
-		log.Printf("ext: trigger %s waiting for worker slot on %q", t.ID, full.machine)
+	if !sp.recordCapacityWaitLocked(t, full.machine) {
+		sp.mu.Unlock()
+		return true, false
 	}
 	sp.mu.Unlock()
 
@@ -55,7 +44,75 @@ func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool)
 	return true, true
 }
 
+func (sp *Super) recordCapacityWaitLocked(t *Trigger, machine string) bool {
+	now := sp.now()
+	t.convCapacityRetryAt = now.Add(convCapacityRetry)
+	if !t.ConvCapacityNotified && !t.ConvCapacitySince.IsZero() {
+		due := t.ConvCapacitySince.Add(convCapacityNoticeDelay)
+		if now.Before(due) && t.convCapacityRetryAt.After(due) {
+			t.convCapacityRetryAt = due
+		}
+	}
+	if t.ConvCapacitySince.IsZero() || t.ConvCapacityMachine != machine {
+		if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) {
+			if cur.ConvCapacitySince.IsZero() {
+				cur.ConvCapacitySince = now
+			}
+			cur.ConvCapacityMachine = machine
+		}) {
+			return false
+		}
+		log.Printf("ext: trigger %s waiting for worker slot on %q", t.ID, machine)
+	}
+	return true
+}
+
+// A new launch must not take a slot while an older request on this machine
+// is backing off. Reusing an existing worker never needs a slot.
+func (sp *Super) yieldToCapacityWaiter(t *Trigger, machine string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	before := true
+	for _, prior := range sp.st.Triggers {
+		if prior == t {
+			before = false
+			continue
+		}
+		if prior.ConvCapacitySince.IsZero() || prior.ConvCapacityMachine != machine || prior.Status != "queued" ||
+			!prior.WaitForConvWorker || len(prior.Deliveries) != 0 || sp.now().Sub(prior.ConvCapacitySince) >= convCapacityTimeout {
+			continue
+		}
+		if prior.Thread == t.Thread {
+			if !before {
+				continue
+			}
+		} else if !t.ConvCapacitySince.IsZero() && (prior.ConvCapacitySince.After(t.ConvCapacitySince) ||
+			prior.ConvCapacitySince.Equal(t.ConvCapacitySince) && !before) {
+			continue
+		}
+		_, id, _ := channelOf(prior.Thread)
+		c, ok := sp.s.ext.store.conv(id)
+		if !ok {
+			continue
+		}
+		w := sp.convWorkerForLocked(c, topicOf(prior.Thread), servesOwner(c, prior))
+		if w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, prior.Alias) {
+			continue
+		}
+		if t.Status == "queued" && t.WaitForConvWorker && sp.st.trigger(t.ID) == t {
+			if !sp.recordCapacityWaitLocked(t, machine) {
+				return true
+			}
+			prior.convCapacityRetryAt = time.Time{}
+			sp.wakeRouterLoop()
+		}
+		return true
+	}
+	return false
+}
+
 func (t *Trigger) resetCapacityWait() {
+	t.ConvCapacityMachine = ""
 	t.ConvCapacityReplayed = t.hasWaitedForCapacity()
 	t.ConvCapacitySince, t.ConvCapacityNotified = time.Time{}, false
 	t.convCapacityRetryAt, t.convCapacityNoticeRetryAt = time.Time{}, time.Time{}
