@@ -797,10 +797,10 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 }
 
 func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried, priorWork bool) bool {
-	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil, priorWork)
+	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil, priorWork, false)
 }
 
-func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, priorWork bool) bool {
+func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, priorWork, quotaFallback bool) bool {
 	if t == nil {
 		return false
 	}
@@ -827,6 +827,7 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
 		tr.ConvPriorWork = tr.ConvPriorWork || priorWork // only a click passes priorWork
+		tr.ConvQuotaFallback = quotaFallback
 		tr.ConvAutoSwitched = ""
 		if !target.Manual {
 			tr.ConvAutoSwitched = routerFallbackLabel(target.targetRef())
@@ -875,6 +876,7 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.RetryHoldUntil = time.Time{}
 		tr.ConvRetried = true
 		tr.ConvAttempt++
+		tr.ConvQuotaFallback = true // fresh session on a quota-limited pool
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
 		tr.ConvRetryWorker = nil
@@ -1060,7 +1062,12 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	if !ok {
 		return nil, false
 	}
-	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried, false) {
+	// A failed launch may advance the same retry through several backups.
+	quotaFallback := request.ConvQuotaFallback
+	if w != nil {
+		quotaFallback = isQuotaErr || classifyStop(msg) == stopQuota
+	}
+	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried, false, quotaFallback) {
 		return nil, false
 	}
 	if w != nil {

@@ -509,7 +509,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		}
 		if reminder.Draft != "" {
 			reminder.DirectSend = true
-			reminder.Run, reminder.By = s.draftRun(r, ref)
+			reminder.Run, reminder.By, reminder.DraftFor = s.draftRun(r, ref)
 		}
 	}
 	cwd := ""

@@ -474,7 +474,8 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		default:
 			fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
 		}
-		if !switched && answer == "" && len(otherLive) == 0 {
+		terminal := !switched && answer == "" && len(otherLive) == 0
+		if terminal {
 			w.LastFailedTrigger = convTrigger
 			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
 			label := convKey
@@ -485,6 +486,9 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		}
 		sp.changed()
 		sp.mu.Unlock()
+		if terminal {
+			sp.notifyLarkQuota(w, &snapshot)
+		}
 		sp.recordWorkerStopActivity(fallbackActivity)
 		if answer != "" {
 			queued := sp.sendConvAnswer(ctx, w, &snapshot, request, answer)

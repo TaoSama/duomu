@@ -714,7 +714,7 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			sp.mu.Unlock()
 			return nil, "", err
 		}
-	} else if sp.db != nil && (e.TailSourceTrigger != "" || (reminder != nil && (reminder.WatchBatchID != "" || reminder.WatchDeliveryGroup != ""))) {
+	} else if sp.db != nil && (e.TailSourceTrigger != "" || (reminder != nil && (reminder.DraftFor != "" || reminder.WatchBatchID != "" || reminder.WatchDeliveryGroup != ""))) {
 		if err := sp.commitTriggerLocked(nil, nil, e, nil); err != nil {
 			sp.st.Seq = prevSeq
 			sp.mu.Unlock()
