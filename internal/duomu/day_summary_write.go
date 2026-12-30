@@ -23,8 +23,6 @@ const (
 
 	daySummaryInputRunes = 60000 // all the material of one call
 	daySummaryItemRunes  = 300
-	daySummaryTaskHead   = 200 // of a task file: how it began and how it ended
-	daySummaryTaskTail   = 250
 
 	daySummaryMaxPoints     = 4
 	daySummaryMaxDecisions  = 2 // of those, unless there is nothing else
@@ -36,6 +34,7 @@ const (
 var (
 	errDaySummaryReply = errors.New("小模型返回的内容用不了")
 	daySummaryNumber   = regexp.MustCompile(`\d+(?:[.:]\d+)*`)
+	daySummarySource   = regexp.MustCompile(`^\[?[a-z]?(\d+)\]?$`)
 	daySummarySentence = regexp.MustCompile(`[^。！？!?\n]+?(?:[。！？!?\n]+|\.(?:\s+|$)|$)`)
 )
 
@@ -82,7 +81,9 @@ func (sp *Super) daySummaryDone(day daySummaryDay) (done []time.Time) {
 	return done
 }
 
-// daySummaryItems collects the day: tasks first, then the main conversation in order.
+// daySummaryItems collects the day: tasks first, then the main conversation in
+// order. Of a task only its title and state go to the model's service, never
+// what its file or report says.
 func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]daySummaryItem, error) {
 	entries, err := sp.daySummaryEntries(ctx, day)
 	if err != nil {
@@ -105,8 +106,7 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 			if run.Card != "" {
 				href += "?entry=" + url.QueryEscape(run.Card)
 			}
-			items = append(items, daySummaryItem{kind: "done", label: "已结案", title: run.Title, href: href,
-				text: clipSearchRunes(oneLine(run.Report), daySummaryItemRunes), at: run.FinishedAt})
+			items = append(items, daySummaryItem{kind: "done", label: "已结案", title: run.Title, href: href, at: run.FinishedAt})
 		}
 	}
 	sp.mu.Unlock()
@@ -122,10 +122,9 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 				body, _ = wbAgendaTaskFile(root, path)
 			}
 			item := daySummaryItem{kind: "done", label: "已结案", title: completedTaskTitle(task.Path, body),
-				href: wbTaskMemoryLink(path), at: task.ClosedAt, text: daySummaryTaskText(body)}
+				href: wbTaskMemoryLink(path), at: task.ClosedAt}
 			if task.ClosedAt.IsZero() {
 				item.kind, item.label, item.at = "doing", "未结案", task.LastProgressAt
-				item.text = strings.TrimSpace(clipSearchRunes(oneLine(task.Detail), daySummaryItemRunes) + " " + item.text)
 			}
 			items = append(items, item)
 		}
@@ -155,17 +154,6 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 		}
 	}
 	return items, nil
-}
-
-func daySummaryTaskText(body string) string {
-	if title, rest, _ := strings.Cut(strings.TrimSpace(body), "\n"); strings.HasPrefix(title, "# ") {
-		body = rest
-	}
-	text := []rune(oneLine(body))
-	if len(text) <= daySummaryTaskHead+daySummaryTaskTail {
-		return string(text)
-	}
-	return string(text[:daySummaryTaskHead]) + " …… " + string(text[len(text)-daySummaryTaskTail:])
 }
 
 // daySummaryEntries is what the human and Duomu said that day in the main
@@ -305,7 +293,7 @@ func daySummaryFromReply(reply, input string, given map[string]daySummaryItem) (
 	}
 	used := map[string]bool{}
 	for _, p := range out.Points {
-		item, ok := given[strings.Trim(strings.TrimSpace(p.Source), "[]")]
+		item, ok := daySummaryCited(given, p.Source)
 		if !ok || used[item.id] {
 			continue
 		}
@@ -331,6 +319,24 @@ func daySummaryFromReply(reply, input string, given map[string]daySummaryItem) (
 	}
 	summary.Points = daySummaryPick(summary.Points, daySummaryMaxPoints)
 	return summary, nil
+}
+
+// daySummaryCited finds the record a point cites. Models mix up the letter
+// (t169 for c169), so the number decides, as long as it names one record.
+func daySummaryCited(given map[string]daySummaryItem, source string) (daySummaryItem, bool) {
+	m := daySummarySource.FindStringSubmatch(strings.ToLower(strings.TrimSpace(source)))
+	if m == nil {
+		return daySummaryItem{}, false
+	}
+	task, isTask := given["t"+m[1]]
+	talk, isTalk := given["c"+m[1]]
+	if isTask == isTalk { // neither, or no telling which
+		return daySummaryItem{}, false
+	}
+	if isTask {
+		return task, true
+	}
+	return talk, true
 }
 
 // daySummaryPick keeps the n most important points, in the order they are shown.

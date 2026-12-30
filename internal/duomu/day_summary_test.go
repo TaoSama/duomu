@@ -582,10 +582,10 @@ func TestDaySummaryPaused(t *testing.T) {
 
 func TestDaySummaryMaterialAndLinks(t *testing.T) {
 	d := newDaySummaryHub(t)
-	writeTaskProjectFixture(t, d.Super, "tasks/done/export.md", "# export · 导出修复\n分页改完，耗时从 42 秒降到 11 秒。\n")
-	writeTaskProjectFixture(t, d.Super, "tasks/retry.md", "# 重连压测\n还在跑。\n")
+	writeTaskProjectFixture(t, d.Super, "tasks/done/export.md", "# export · 导出修复\n文件正文第一段。\n\n文件正文最后一段。\n")
+	writeTaskProjectFixture(t, d.Super, "tasks/retry.md", "# 重连压测\n文件正文里的进展。\n")
 	d.st.TaskFollowups["tasks/export.md"] = &TaskFollowup{Path: "tasks/export.md", ClosedAt: daySummaryAt(9, 9, 0), Outcome: taskOutcomeDone}
-	d.st.TaskFollowups["tasks/retry.md"] = &TaskFollowup{Path: "tasks/retry.md", LastProgressAt: daySummaryAt(9, 10, 0), Detail: "弱网下第 3 轮"}
+	d.st.TaskFollowups["tasks/retry.md"] = &TaskFollowup{Path: "tasks/retry.md", LastProgressAt: daySummaryAt(9, 10, 0), Detail: "任务说明里的进展", Evidence: "任务证据"}
 	d.st.TaskFollowups["tasks/drop.md"] = &TaskFollowup{Path: "tasks/drop.md", ClosedAt: daySummaryAt(9, 9, 0), Outcome: "abandoned"}
 	d.st.Entries = []*Entry{
 		{ID: "e1", Role: "user", Thread: mainThread, Text: "看看 导出\n为什么慢", At: daySummaryAt(9, 8, 0)},
@@ -595,15 +595,18 @@ func TestDaySummaryMaterialAndLinks(t *testing.T) {
 		{ID: "e5", Role: "event", Thread: mainThread, Text: "后台事件", At: daySummaryAt(9, 11, 0)},
 		{ID: "e6", Role: "user", Thread: mainThread, Text: "昨天的话", At: daySummaryAt(8, 23, 59)},
 	}
+	d.leaders.runs = map[string]leaderRun{"r": {Title: "核对回归", State: "completed", Report: "汇报原文", Evidence: "任务证据", FinishedAt: daySummaryAt(9, 10, 30)}}
 	d.set(func() {
 		d.reply = "```json\n" + `{"overview":"导出修好了，压测还在跑。总共省了 99 小时。","points":[
-			{"source":"t1","kind":"doing","title":"别的叫法","text":"耗时从 42 秒降到 11 秒。"},
-			{"source":"[t2]","kind":"done","title":"压测","text":"第 7 轮通过。"},
-			{"source":"c3","kind":"done","title":"导出为什么慢","text":""},
+			{"source":"t1","kind":"doing","title":"别的叫法","text":"已经改好。"},
+			{"source":" [T2]","kind":"done","title":"压测","text":"第 7 轮通过。"},
+			{"source":"t4","kind":"done","title":"导出为什么慢","text":""},
+			{"source":"t1,t2","kind":"done","title":"说不清是哪条","text":""},
 			{"source":"t9","kind":"done","title":"编出来的","text":"没有这件事"}]}` + "\n```"
 	})
 	d.expect(daySummaryAt(9, 12, 0), 1)
-	for text, want := range map[string]bool{"导出修复": true, "弱网下第 3 轮": true, "看看 导出 为什么慢": true, "已结案：1 件": true, `"model":"chosen-model"`: true,
+	for text, want := range map[string]bool{"已结案《导出修复》": true, "未结案《重连压测》": true, "已结案《核对回归》": true,
+		"文件正文": false, "任务说明": false, "任务证据": false, "汇报原文": false, "看看 导出 为什么慢": true, "已结案：2 件": true, `"model":"chosen-model"`: true,
 		"外部会话": false, "hunter2": false, "后台事件": false, "昨天的话": false, "tasks/drop": false, "{{": false} {
 		if strings.Contains(d.asked[0], text) != want {
 			t.Errorf("the model's input: contains %q = %v", text, !want)
@@ -614,13 +617,23 @@ func TestDaySummaryMaterialAndLinks(t *testing.T) {
 		t.Errorf("overview %q", v.Summary.Text)
 	}
 	want := []daySummaryPoint{
-		{"done", "导出修复", "#/auto/memory?file=tasks%2Fdone%2Fexport.md", "耗时从 42 秒降到 11 秒。"},
+		{"done", "导出修复", "#/auto/memory?file=tasks%2Fdone%2Fexport.md", "已经改好。"},
 		{"done", "导出为什么慢", "#/collie?entry=e1", ""},
 		{"doing", "重连压测", "#/auto/memory?file=tasks%2Fretry.md", ""}, // 7 is in no record
 		{"decide", "灰度窗口选哪个？", "#/d/e2", ""},
 	}
 	if !slices.Equal(v.Summary.Points, want) {
 		t.Errorf("got %+v\nwant %+v", v.Summary.Points, want)
+	}
+}
+
+func TestDaySummaryCited(t *testing.T) {
+	given := map[string]daySummaryItem{"t1": {id: "t1"}, "c2": {id: "c2"}, "t7": {id: "t7"}, "c7": {id: "c7"}}
+	for source, want := range map[string]string{"t1": "t1", "c1": "t1", "t2": "c2", "[c2]": "c2", "2": "c2",
+		"c3": "", "t7": "", "t1,c2": "", "": "", "t": "", "t12": "", "x-2": ""} {
+		if got, ok := daySummaryCited(given, source); got.id != want || ok != (want != "") {
+			t.Errorf("%q cites %q, want %q", source, got.id, want)
+		}
 	}
 }
 
