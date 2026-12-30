@@ -781,7 +781,7 @@
       larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
-    workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
+    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1 }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
