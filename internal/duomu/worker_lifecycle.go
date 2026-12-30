@@ -162,11 +162,17 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if trigger != "" {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
-		if w.Background != nil {
+		endWait := func() {
+			if w.Background != nil {
+				w.Background = nil
+				sp.changed()
+			}
+		}
+		if err != nil || trigger == "" || w.Background == nil || !w.Background.Open {
 			// workerWaiting let this completion through: the background wait
-			// is over, so drop it before the turn settles and persists.
-			w.Background = nil
-			sp.changed()
+			// is over, so drop it before the turn settles and persists. An open
+			// turn's wait stays until its log has been read again.
+			endWait()
 		}
 		sp.mu.Unlock()
 		keepTrigger := false
@@ -200,7 +206,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
 		text := reply.text
 		label := sp.s.ext.convLabel(snapshot.Conv)
-		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
+		msg := sp.workerAgentError(ctx, &snapshot, text)
+		if reply.turn != turnOpen || msg != "" {
+			sp.mu.Lock()
+			endWait()
+			sp.mu.Unlock()
+		}
+		if msg != "" {
 			// A dedicated conversation turn is synchronous: its external chat is
 			// waiting on this answer. Retry in place only what can clear by itself:
 			// transient blips and a generic 429/rate bump carrying no deterministic
@@ -248,6 +260,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.markWorkerConvError(w, msg, trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+			return
+		}
+		if reply.turn == turnOpen {
+			keepTrigger = true
+			sp.mu.Lock()
+			sp.awaitOpenTurnLocked(w, &snapshot)
+			sp.mu.Unlock()
 			return
 		}
 		if text == "" {
@@ -341,6 +360,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
 	}
+	if stop == "" && reply.turn == turnOpen {
+		sp.awaitOpenTurnLocked(w, &snapshot)
+		return
+	}
 	defer delete(sp.workerReportState, w.Name)
 	var occurredAt time.Time
 	if w.Background != nil {
@@ -370,6 +393,23 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.publishTriggerLocked(t, th)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+}
+
+// awaitOpenTurnLocked puts off settling a turn whose log is still open though
+// its screen rests, as when a new session shows its prompt while starting up.
+func (sp *Super) awaitOpenTurnLocked(w, seen *Worker) {
+	if _, ok := sp.workerMatchesGenerationLocked(seen.Name, w, seen.CreatedAt); !ok || w.Ended ||
+		w.Status == "working" || w.ConvTrigger != seen.ConvTrigger {
+		return
+	}
+	now := sp.now()
+	if w.Background != nil && w.Background.Open {
+		w.Background.clearAt = now
+		return
+	}
+	w.Background = newWorkerBackgroundWait(w, now)
+	w.Background.Open = true
+	sp.changed()
 }
 
 const docWorkerExited = "专属助手已退出，请在 Duomu 查看会话"

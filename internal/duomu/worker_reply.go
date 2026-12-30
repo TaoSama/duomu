@@ -35,17 +35,16 @@ func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
 	}
 }
 
-// convLastReply reads a dedicated worker's last message, retrying briefly
+// convLastReplyDetails reads a dedicated worker's last message, retrying briefly
 // when the transcript isn't indexed yet (e.g. Codex writing session_index.jsonl
 // right after task_complete).
-func (sp *Super) convLastReply(ctx context.Context, w *Worker, trigger string) string {
-	return sp.convLastReplyDetails(ctx, w, trigger).text
-}
-
 func (sp *Super) convLastReplyDetails(ctx context.Context, w *Worker, trigger string) workerReplyDetails {
 	for i := 0; ; i++ {
 		details := sp.lastReplyDetails(ctx, w, 0, false, trigger, time.Time{})
-		if details.text != "" {
+		if details.turn == turnCut {
+			details.text, details.noReply = "", true
+		}
+		if details.text != "" || details.turn == turnOpen {
 			return details
 		}
 		if i >= convReplyRetries || sp.workerAgentError(ctx, w, "") != "" {
@@ -59,11 +58,16 @@ func (sp *Super) convLastReplyDetails(ctx context.Context, w *Worker, trigger st
 	}
 }
 
+// nodeTurnHeader carries the turnState behind a last message.
+// The body stays as it was, so either side may be the older one.
+const nodeTurnHeader = "X-Duomu-Turn"
+
 type workerReplyDetails struct {
 	text             string
 	terminalFallback bool
 	hasTranscript    bool
 	noReply          bool
+	turn             turnState // text is an answer only when unmarked
 	readErr          string
 	postReportWork   bool
 }
@@ -115,6 +119,10 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				}
 				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
+				turn := turnState(resp.Header.Get(nodeTurnHeader))
+				if turn != turnUnmarked && trigger == "" && (out.Text == "" || decodeErr != nil) {
+					return workerReplyDetails{hasTranscript: true, turn: turn}
+				}
 				validReply := resp.StatusCode == http.StatusOK && decodeErr == nil
 				if !validReply && !screen && resp.StatusCode != http.StatusNotFound {
 					if decodeErr != nil {
@@ -134,11 +142,15 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					var confirmed string
 					triggerConfirmed = json.Unmarshal(out.Trigger, &confirmed) == nil && confirmed == trigger
 				}
+				if validReply && turn != turnUnmarked && triggerConfirmed {
+					return workerReplyDetails{hasTranscript: true, turn: turn}
+				}
 				if validReply && out.Text != "" {
 					if trigger == "" {
 						return workerReplyDetails{
 							text:             cut(out.Text),
 							terminalFallback: getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1",
+							turn:             turn,
 						}
 					}
 					if out.Trigger == nil {
@@ -170,6 +182,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				info.Agent.Session = &agentSession{Kind: "id", Value: w.Session}
 			}
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
+				turn := tr.turnState()
 				_, updateErr := tr.updateWithError()
 				if updateErr != nil && !screen {
 					return workerReplyDetails{readErr: updateErr.Error()}
@@ -179,11 +192,15 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					hasTranscript:  true,
 					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
-				if trigger != "" {
+				if trigger == "" || tr.replyTrigger == trigger {
+					details.turn = turn
+				}
+				switch {
+				case trigger == "":
+					details.text = cut(latestAssistant(msgs))
+				case details.turn != turnOpen:
 					text, noReply := tr.replyStateForTrigger(trigger)
 					details.text, details.noReply = cut(text), noReply
-				} else {
-					details.text = cut(latestAssistant(msgs))
 				}
 				return details
 			}

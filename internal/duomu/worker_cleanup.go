@@ -83,7 +83,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		return session, workerPaneInUse(pane, "存在未发送草稿")
 	case background != "":
 		return session, workerPaneInUse(pane, background)
-	case footer == "" && w.Background != nil && w.Background.Hash != "":
+	case footer == "" && w.Background != nil && (w.Background.Hash != "" || w.Background.Open):
 		// Only a footer seen earlier counts: every finished turn parks a short
 		// settle wait before any footer is observed.
 		return session, workerPaneInUse(pane, "存在后台任务")
