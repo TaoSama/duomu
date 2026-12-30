@@ -1761,6 +1761,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			actualSession = reqSession
 		}
 		if tr := s.transcriptFor("last:"+id, id, info.Agent, map[string]*transcript{}); tr != nil {
+			open := tr.turnOpen()
 			loadErr := tr.load(r.Context(), nil, false)
 			if loadErr != nil {
 				log.Printf("duomu: read latest message: %v", loadErr)
@@ -1770,6 +1771,9 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					})
 					return
 				}
+			}
+			if open && loadErr == nil {
+				w.Header().Set(nodeTurnOpenHeader, "1")
 			}
 			text, noReply := "", false
 			toolErr := false

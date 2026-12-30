@@ -327,6 +327,13 @@ func (t *transcript) replyStateForTrigger(trigger string) (text string, noReply 
 	return t.turnReply.Text, false
 }
 
+// turnOpen: the log itself says its last turn is still being answered. Only
+// Codex marks turns. Ask before loading the messages, so that a turn ending in
+// between is read whole.
+func (t *transcript) turnOpen() bool {
+	return t.format == "codex" && codexTurnRunning(t.path)
+}
+
 func (t *transcript) publicMessages() []*Message {
 	view := append([]*Message{}, t.visibleOlder...)
 	for _, m := range t.msgs {

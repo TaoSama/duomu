@@ -44,6 +44,27 @@ func TestLastMessageMarksCurrentTurnWithoutReply(t *testing.T) {
 	}
 }
 
+func TestLastMessageMarksOpenCodexTurn(t *testing.T) {
+	s, _, pane := chatServer(t, 0, "codex")
+	s.home = t.TempDir()
+	t.Setenv("CODEX_HOME", s.home)
+	for body, want := range map[string]string{
+		codexTurnStarted + emptyTurnRollout:                    "1",
+		codexTurnStarted + emptyTurnRollout + codexTurnEnded:   "",
+		codexTurnStarted + emptyTurnRollout + codexTurnAborted: "",
+	} {
+		writeFiles(t, s.home, map[string]string{"sessions/2026/12/12/rollout-fixture-empty-turn.jsonl": body})
+		req := httptest.NewRequest(http.MethodGet, "/api/panes/"+pane+"/last?screen=0&session=empty-turn&trigger=t2", nil)
+		req.SetPathValue("id", pane)
+		rec := httptest.NewRecorder()
+		s.lastMessage(rec, req)
+		// An older hub reads only the body, which is the same either way.
+		if got := rec.Header().Get(nodeTurnOpenHeader); got != want || !strings.Contains(rec.Body.String(), `"no_reply":true`) {
+			t.Errorf("open header = %q, want %q; body %s", got, want, rec.Body.String())
+		}
+	}
+}
+
 func TestConvWorkerEmptyTurnReportsNoAnswer(t *testing.T) {
 	oldRetries, oldWait := convReplyRetries, convReplyWait
 	convReplyRetries, convReplyWait = 1, time.Millisecond
