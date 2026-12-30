@@ -83,6 +83,9 @@
 .mem-h .muted { font-weight: var(--fw-normal); margin-left: 8px; }
 .mem-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 0 16px 12px; font-size: var(--fs-small); }
 .mem-tools .grow { flex: 1 1 120px; white-space: nowrap; }
+.mem-file { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
+.mem-file > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mem-file > .mono { flex-shrink: 999; }
 .mem-actions { display: flex; flex: none; gap: 8px; }
 .mem-body { padding: 14px 18px 16px; font-size: var(--fs-body); line-height: calc(var(--lh-ui) + 0.2); }
 .mem-body h1 { font-size: var(--fs-lead); font-weight: var(--fw-strong); margin: 0 0 .6em; }
@@ -98,6 +101,8 @@
 .mem-fold + .mem-fold { border-top: var(--bw) solid var(--line); }
 .mem-fold > summary { display: flex; align-items: center; gap: 12px; padding: 11px 16px; cursor: pointer; font-size: var(--fs-meta); list-style: none; min-width: 0; }
 .mem-fold > summary::-webkit-details-marker { display: none; }
+.mem-fold > summary > .mem-name:not(.mono) { color: var(--fg); font-size: inherit; }
+.mem-fold > summary > .mem-name:not(.mono) + .mem-sub { color: var(--t-secondary); }
 .mem-fold > summary .mem-sub { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mem-fold > .mem-body { border-top: var(--bw) solid var(--line); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

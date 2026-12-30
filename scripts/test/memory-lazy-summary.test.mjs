@@ -148,6 +148,18 @@ test("summary-only memory files render slim lazy cards without bodies", () => {
   assert.match(doneBox, /2/);
 });
 
+test("a memory file is named by its heading, with the file name kept for when it is open", () => {
+  const mod = "2026-12-09T08:00:00Z";
+  const html = loadModule().memHTML({ dir: "/router", files: [
+    { name: "tasks/v1.4-release.md", title: "v1.4 发布", text: "# v1.4 发布\n目标：写发布说明", size: 20, mod },
+    { name: "notes/meeting.md", title: "会议笔记", preview: "要点", summary_only: true, size: 50, mod },
+    { name: "notes/plain.md", text: "没有标题\n```sh\n# restart hub\n```", size: 12, mod },
+  ] });
+  const names = Array.from(html.matchAll(/<span class="mem-name" title="([^"]*)">([^<]*)</g), (m) => m[2]);
+  assert.deepEqual(names, ["v1.4 发布", "会议笔记", "notes/plain.md"]);
+  assert.match(html, /<div class="mem-tools">[\s\S]*?<span class="mono" title="tasks\/v1.4-release.md">tasks\/v1\.4-release\.md<\/span>/);
+});
+
 test("the lazy loader wires the single-file and full-listing endpoints", () => {
   const shared = loadModule();
   const html = shared.memHTML({

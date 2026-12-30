@@ -678,21 +678,22 @@ duomuApp.register(function* (shared) {
       const lbl = globalThis.DuomuI18n?.t("topic.config") ?? "配置";
       return `<button type="button" class="btn small" data-scope-sheet-open="project:${(0, shared.esc)(slug.toLowerCase())}">${(0, shared.esc)(lbl)}</button>`;
     };
+    const memTitle = (f) => f.title || f.name;
     const card = (f, o = {}) => {
       const edit = !f.legacy && o.edit !== false;
       const noteTag = projectNoteTag(f);
       if (f.summary_only) {
-        const label = o.label || f.name;
-        const sub = f.preview || f.title || "";
+        const label = o.label || memTitle(f);
+        const sub = f.preview || "";
         return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(f.name)}" data-lazy="1"><summary>
-          <span class="mono mem-name">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
+          <span class="mem-name" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.DuomuI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
       }
       const sub = o.sub ?? firstLine(f.text, "");
       return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
-          <span class="mono mem-name">${(0, shared.esc)(o.label || f.name)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
+          <span class="mem-name" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(o.label || memTitle(f))}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body msg assistant" data-view>${(0, shared.md)(f.text)}</div>
-        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow">${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span>${projectNoteCfgBtn(f)}<div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></div>
+        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow mem-file"><span class="mono" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(f.name)}</span><span>· ${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span></span>${projectNoteCfgBtn(f)}<div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></div>
         <form class="mem-edit" hidden><textarea name="text" spellcheck="false">${(0, shared.esc)(f.text)}</textarea>
           <div class="form-actions"><span class="muted grow">${globalThis.DuomuI18n?.t("mem.editHint") ?? "Duomu 下次读这个文件时生效。"}</span><button type="button" class="btn small" data-act="mem-cancel">${globalThis.DuomuI18n?.t("common.cancel") ?? "取消"}</button><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div></form>` : ""}
       </details>`;
@@ -726,7 +727,7 @@ duomuApp.register(function* (shared) {
       ${legacy.length ? group(globalThis.DuomuI18n?.t("mem.grpLegacy") ?? "旧版记忆", globalThis.DuomuI18n?.t("mem.grpLegacyNote") ?? "等下次做梦或换会话时拆进 memory/", legacy, { card: { open: true } }) : ""}
       ${group(globalThis.DuomuI18n?.t("mem.grpTasks") ?? "进行中的任务", globalThis.DuomuI18n?.t("mem.grpTasksNote") ?? "一件事一个文件，每次都读", tasks, { card: { label: undefined, crew: true }, always: true, empty: globalThis.DuomuI18n?.t("mem.noTasks") ?? "没有进行中的任务" })}
       ${group(globalThis.DuomuI18n?.t("mem.grpIns") ?? "指令", globalThis.DuomuI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.DuomuI18n?.t("mem.notYet") ?? "还没有" })}
-      ${group(globalThis.DuomuI18n?.t("mem.grpNotes") ?? "笔记", globalThis.DuomuI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
+      ${group(globalThis.DuomuI18n?.t("mem.grpNotes") ?? "笔记", globalThis.DuomuI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md" }) })}
       ${group(globalThis.DuomuI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.DuomuI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
       ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.DuomuI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
         const d = hydrateMemFile({ ...rawDream, name: memDreamKey(rawDream.name) });
@@ -736,7 +737,7 @@ duomuApp.register(function* (shared) {
         return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
       }).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.DuomuI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
+        <div class="card">${done.map((f) => card(f)).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.DuomuI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
   }
 
   function inboxHTML(ts) {
