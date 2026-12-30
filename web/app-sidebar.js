@@ -14,6 +14,8 @@ duomuApp.register(function* (shared) {
     get scheduleRouteSidebar() { return scheduleRouteSidebar; },
     get replaceSessionGroups() { return replaceSessionGroups; },
     get patchSessionGroups() { return patchSessionGroups; },
+    get renderTypedSearch() { return renderTypedSearch; },
+    get flipGroup() { return flipGroup; },
     get sideHashSig() { return sideHashSig; },
     get dragGrip() { return dragGrip; },
     get besideW() { return besideW; },
@@ -416,6 +418,7 @@ duomuApp.register(function* (shared) {
       else if (child.tagName === "DETAILS" && child.classList.contains("derived-group") && d.derived) {
         child._summarySig = d.derived.summaryHTML;
         child._listSig = d.derived.listSig;
+        child._drawnOpen = d.derived.open;
         const ul = directChildrenByTag(child, "UL")[0];
         if (ul) stampListRows(ul, d.derived.items);
       }
@@ -428,7 +431,32 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function patchRowList(ul, items, doc) {
+  // A typed query replaces most of a long list. The part on screen is drawn at
+  // once and complete; what is below it keeps its old rows for one more frame.
+  // `room` counts down the pixels still to fill, by the least a row can take.
+  const ROW_MIN = 48, LINE_MIN = 20;
+  const whole = () => ({ left: Infinity });
+  const fits = (room, items) => {
+    let n = 0;
+    for (; n < items.length && room.left > 0; n++) room.left -= items[n].key.startsWith("row:") ? ROW_MIN : LINE_MIN;
+    return n;
+  };
+  // Puts the wanted nodes first, in order, and drops what stood between them.
+  function placeFirst(parent, nodes, cursor, wanted) {
+    for (const node of nodes) {
+      while (cursor && cursor !== node && !wanted.has(cursor)) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+      if (cursor === node) cursor = cursor.nextSibling;
+      else parent.insertBefore(node, cursor);
+    }
+  }
+
+  // False when only the rows that fit were drawn.
+  function patchRowList(ul, all, doc, room = whole()) {
+    const count = fits(room, all), items = count < all.length ? all.slice(0, count) : all;
     const previous = new Map();
     for (const li of ul.children) {
       const k = li._rowKey;
@@ -453,9 +481,9 @@ duomuApp.register(function* (shared) {
       tpl.innerHTML = dirty.map((it) => it.html).join("");
       const parsed = [...tpl.content.children];
       if (parsed.length !== dirty.length) {
-        ul.innerHTML = items.map((it) => it.html).join("");
-        stampListRows(ul, items);
-        return;
+        ul.innerHTML = all.map((it) => it.html).join("");
+        stampListRows(ul, all);
+        return true;
       }
       freshByIdx = new Map();
       for (let d = 0; d < dirty.length; d++) {
@@ -466,6 +494,11 @@ duomuApp.register(function* (shared) {
         if (existing) migrateSessionPrOpen(existing, fresh);
         freshByIdx.set(dirtyIdx[d], fresh);
       }
+    }
+    if (items !== all) {
+      const later = all.slice(count).map((item) => previous.get(item.key));
+      placeFirst(ul, items.map((item, i) => freshByIdx?.get(i) || previous.get(item.key)), ul.firstElementChild, new Set([...kept, ...later]));
+      return false;
     }
     for (const li of [...ul.children]) {
       if (!kept.has(li)) li.remove();
@@ -482,9 +515,17 @@ duomuApp.register(function* (shared) {
         ul.insertBefore(fresh, cursor);
       }
     }
+    return true;
   }
 
-  function patchGroupNode(el, d, doc) {
+  // Clears what says a group is up to date, for one that is not all drawn.
+  function markPartial(el) {
+    el._groupSig = el._listSig = el._projectsSig = null;
+    return false;
+  }
+
+  function patchGroupNode(el, d, doc, room = whole()) {
+    room.left -= LINE_MIN;
     if (el.className !== d.cls) el.className = d.cls;
     if (el.dataset.dflt !== d.dflt) el.dataset.dflt = d.dflt;
     if (el.open !== d.open) el.open = d.open;
@@ -539,8 +580,10 @@ duomuApp.register(function* (shared) {
       } else if (ul.className !== d.listClass) {
         ul.className = d.listClass;
       }
-      patchRowList(ul, d.listItems, doc);
+      if (!patchRowList(ul, d.listItems, doc, d.open ? room : undefined)) return markPartial(el);
       el._listSig = wantListSig;
+    } else if (d.open) {
+      fits(room, d.listItems);
     }
     const wantDerivedSig = d.derived ? d.derived.sig : "";
     if (!d.derived) {
@@ -549,6 +592,7 @@ duomuApp.register(function* (shared) {
     } else if (el._derivedSig !== wantDerivedSig || !derivedEl) {
       if (derivedEl && derivedEl.dataset.derived === d.derived.key) {
         if (derivedEl.open !== d.derived.open) derivedEl.open = d.derived.open;
+        derivedEl._drawnOpen = d.derived.open;
         const dSum = directChildrenByTag(derivedEl, "SUMMARY")[0];
         if (dSum && derivedEl._summarySig !== d.derived.summaryHTML) {
           dSum.innerHTML = d.derived.summaryHTML;
@@ -566,6 +610,7 @@ duomuApp.register(function* (shared) {
         if (freshDerived) {
           freshDerived._summarySig = d.derived.summaryHTML;
           freshDerived._listSig = d.derived.listSig;
+          freshDerived._drawnOpen = d.derived.open;
           const dUl = directChildrenByTag(freshDerived, "UL")[0];
           if (dUl) stampListRows(dUl, d.derived.items);
           if (derivedEl) derivedEl.replaceWith(freshDerived);
@@ -577,13 +622,14 @@ duomuApp.register(function* (shared) {
     }
     const wantProjectsSig = d.projects ? d.projects.map((p) => p.fold + ":" + p.sig).join("\0") : "";
     if (el._projectsSig !== wantProjectsSig) {
-      patchGroupChildren(el, d.projects || [], doc, { nested: true });
+      if (!patchGroupChildren(el, d.projects || [], doc, { nested: true, room })) return markPartial(el);
       el._projectsSig = wantProjectsSig;
     }
     el._groupSig = d.sig;
+    return true;
   }
 
-  function patchGroupChildren(parent, descriptors, doc, { nested = false } = {}) {
+  function patchGroupChildren(parent, descriptors, doc, { nested = false, room = whole() } = {}) {
     const prevByFold = new Map();
     for (const child of parent.children) {
       if (child.tagName === "DETAILS" && child.classList.contains("group") && child.dataset?.fold) {
@@ -591,25 +637,35 @@ duomuApp.register(function* (shared) {
       }
     }
     const kept = new Set();
-    const resolved = new Array(descriptors.length);
+    const resolved = [];
+    let complete = true;
     for (let i = 0; i < descriptors.length; i++) {
       const d = descriptors[i];
+      if (room.left <= 0) { complete = false; break; }
       const existing = prevByFold.get(d.fold);
       if (existing) {
         kept.add(existing);
-        if (existing._groupSig !== d.sig) patchGroupNode(existing, d, doc);
+        if (existing._groupSig !== d.sig) complete = patchGroupNode(existing, d, doc, room);
+        else useRoom(room, d);
         resolved[i] = existing;
       } else {
         const tpl = doc.createElement("template");
         tpl.innerHTML = d.html();
         const fresh = tpl.content.firstElementChild;
         if (fresh) stampGroupNode(fresh, d);
+        useRoom(room, d);
         resolved[i] = fresh;
       }
     }
+    const isGroup = (child) => child.tagName === "DETAILS" && child.classList.contains("group");
+    if (!complete) {
+      const later = descriptors.slice(resolved.length).map((d) => prevByFold.get(d.fold));
+      placeFirst(parent, resolved.filter(Boolean), [...parent.children].find((child) => !nested || isGroup(child)) || null, new Set([...kept, ...later]));
+      return false;
+    }
     for (const child of [...parent.children]) {
       if (nested) {
-        if (child.tagName === "DETAILS" && child.classList.contains("group") && !kept.has(child)) child.remove();
+        if (isGroup(child) && !kept.has(child)) child.remove();
       } else if (!kept.has(child)) {
         child.remove();
       }
@@ -618,7 +674,7 @@ duomuApp.register(function* (shared) {
     if (nested) {
       // Nested pinned projects sit after summary / archive button / list.
       for (const child of parent.children) {
-        if (child.tagName === "DETAILS" && child.classList.contains("group")) { cursor = child; break; }
+        if (isGroup(child)) { cursor = child; break; }
       }
     }
     for (let i = 0; i < resolved.length; i++) {
@@ -627,25 +683,81 @@ duomuApp.register(function* (shared) {
       if (node !== cursor) parent.insertBefore(node, cursor);
       cursor = node.nextSibling;
     }
+    return true;
   }
 
+  function useRoom(room, d) {
+    room.left -= LINE_MIN;
+    if (!d.open) return;
+    fits(room, d.listItems);
+    for (const project of d.projects || []) useRoom(room, project);
+  }
+
+  // After typing in the search box: what shows first, then, once the typing
+  // pauses, the rest in short pieces, so that no key waits for more than one.
+  // Scrolling needs all of it at once. Until the end the list keeps its height,
+  // so the scrollbar moves once.
+  const PAUSE_MS = 200, PIECE_MS = 5;
+  let rest = null, typed = false;
+  function renderTypedSearch() {
+    typed = true;
+    try { (0, shared.renderSessions)(); } finally { typed = false; }
+  }
   function patchSessionGroups(box, descriptors) {
+    if (typed) patchShownGroups(box, descriptors); else patchGroups(box, descriptors);
+  }
+  function patchShownGroups(box, descriptors) {
+    const view = box.closest(".side-scroll");
+    const left = view.getBoundingClientRect().bottom - box.getBoundingClientRect().top;
+    // Multi-select acts on the rows that are in the list.
+    if (view.scrollTop || document.hidden || left <= 0 || view.closest(".selecting")) { patchGroups(box, descriptors); return; }
+    // One pixel to scroll at least, so that a swipe or the wheel gets hold of it.
+    const was = rest?.was ?? Math.max(box.offsetHeight, left - parseFloat(getComputedStyle(view).paddingBottom) + 1), height = Math.max(was, left);
+    if (patchGroups(box, descriptors, { left })) return;
+    box.style.cssText = `height: ${height}px; margin-bottom: ${was - height}px; overflow-y: clip`;
+    const mine = rest = { box, view, descriptors, was, step: left, left };
+    view.addEventListener("scroll", drawAllRest, { once: true });
+    requestAnimationFrame(() => setTimeout(drawRest, PAUSE_MS, mine));
+  }
+  function drawRest(mine) {
+    if (mine !== rest) return;
+    const until = performance.now() + PIECE_MS;
+    do {
+      mine.left += mine.step;
+      if (patchGroupChildren(mine.box, mine.descriptors, mine.box.ownerDocument, { room: { left: mine.left } })) { drawAllRest(); return; }
+    } while (performance.now() < until);
+    setTimeout(drawRest, 0, mine);
+  }
+  function drawAllRest() {
+    if (!rest) return;
+    const { box, view, descriptors } = rest, top = view.scrollTop;
+    patchGroups(box, descriptors);
+    if (view.scrollTop !== top) view.scrollTop = top;
+  }
+
+  // False when only the groups that fit in `room` were drawn.
+  function patchGroups(box, descriptors, room = undefined) {
+    if (rest) {
+      rest.view.removeEventListener("scroll", drawAllRest);
+      rest = null;
+      box.style.cssText = "";
+    }
     const doc = box.ownerDocument;
     if (!doc) {
       box.innerHTML = descriptors.map((d) => d.html()).join("");
-      return;
+      return true;
     }
     const isEmpty = descriptors.length === 1 && descriptors[0].kind === "empty";
     if (isEmpty) {
-      if (box._emptySig === descriptors[0].sig) return;
+      if (box._emptySig === descriptors[0].sig) return true;
       box._emptySig = descriptors[0].sig;
       box._groupsSig = "";
       box.innerHTML = descriptors[0].html();
-      return;
+      return true;
     }
     box._emptySig = "";
     const topSig = descriptors.map((d) => d.fold + ":" + d.sig).join("\0");
-    if (box._groupsSig === topSig) return;
+    if (box._groupsSig === topSig) return true;
     if (!box.childElementCount || !box.firstElementChild?.classList?.contains("group")) {
       box.innerHTML = descriptors.map((d) => d.html()).join("");
       const kids = box.children;
@@ -653,15 +765,26 @@ duomuApp.register(function* (shared) {
         stampGroupNode(kids[i], descriptors[i]);
       }
       box._groupsSig = topSig;
-      return;
+      return true;
     }
     const active = doc.activeElement;
     const restore = active && box.contains?.(active)
       ? globalThis.duomuViewState?.captureViewState(box, { focusAttrs: SIDE_FOCUS_ATTRS })
       : null;
-    patchGroupChildren(box, descriptors, doc, { nested: false });
-    box._groupsSig = topSig;
+    const complete = patchGroupChildren(box, descriptors, doc, { nested: false, room });
+    box._groupsSig = complete ? topSig : null;
     if (restore && (!doc.activeElement || !box.contains?.(doc.activeElement))) restore();
+    return complete;
+  }
+
+  // Folds or unfolds one group whose content is the same either way. The next
+  // full render compares it again, not with what was drawn before the flip.
+  function flipGroup(det) {
+    drawAllRest();
+    det.open = !det.open;
+    const box = det.closest("#side-groups");
+    for (let el = det; el !== box; el = el.parentElement) el._groupSig = el._projectsSig = null;
+    box._groupsSig = null;
   }
 
   function replaceSessionGroups(box, html) {
