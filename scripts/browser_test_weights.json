@@ -147,6 +147,7 @@
 "sidebar-offline-browser.test.mjs": 11,
 "sidebar-search-browser.test.mjs": 17,
 "sidebar-sent-time-browser.test.mjs": 5,
+"small-model-failover-browser.test.mjs": 16,
 "state-patch-browser.test.mjs": 106,
 "state-patch-drafts-browser.test.mjs": 71,
 "state-patch-signout-browser.test.mjs": 44,
