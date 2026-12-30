@@ -17,6 +17,8 @@ log = logging.getLogger("larkx")
 READ_BACK = "doc_read_back"
 REF_TTL = 7 * 86400
 RECONCILE_DEBOUNCE = 10.0
+RECONCILE_BACKOFF = (10.0, 20.0, 40.0, 80.0, 160.0, 300.0)
+RECONCILE_MAX_RETRIES = 8
 
 
 class DocumentInbox:
@@ -29,6 +31,9 @@ class DocumentInbox:
         self.needs_reconcile = False
         self._reconciling = False
         self._reconcile_after = 0.0
+        self._reconcile_attempts = 0
+        self._scan_active = False
+        self._rescan_pending = None
         self.reconcile_debounce = RECONCILE_DEBOUNCE
         self.claims = self._read("doc-actions.json")
         self.checkpoints = self._read("doc-checkpoints.json")
@@ -60,6 +65,8 @@ class DocumentInbox:
             self._web_session = None
             self.needs_reconcile = False
             self._reconcile_after = 0.0
+            self._reconcile_attempts = 0
+            self._rescan_pending = None
 
     def _csrf_scope(self, backend, account, client):
         from requests.cookies import RequestsCookieJar
@@ -81,17 +88,26 @@ class DocumentInbox:
 
         return csrf_for_host
 
-    def reconcile(self, backend, stop):
+    @staticmethod
+    def _reconcile_delay(attempts):
+        idx = min(max(attempts - 1, 0), len(RECONCILE_BACKOFF) - 1)
+        return RECONCILE_BACKOFF[idx]
+
+    def _run_reconcile_once(self, backend, stop):
         try:
             self._csrf_scope(backend, backend.personal_account(), backend.client)
         except peer.Error:
             # A newer sign-in owns the next reconciliation.
-            return
+            return "stale", ""
+
+        if backend.doc_feed.scan_lock.locked():
+            return "busy", ""
 
         retryable_failed = [""]
+        rejected = [False]
 
         def receive(event):
-            if stop.is_set() or retryable_failed[0]:
+            if stop.is_set() or retryable_failed[0] or rejected[0]:
                 return False
             try:
                 self.ext.peer.call("channel.receive", {"contribution": "larkx", "message": event})
@@ -99,20 +115,104 @@ class DocumentInbox:
             except peer.Error as exc:
                 if exc.code in RETRYABLE_RECEIVE:
                     retryable_failed[0] = exc.code
+                else:
+                    rejected[0] = True
                 log.info("could not deliver document scan page: %s", exc.code)
                 return False
 
         completed = backend.doc_feed.scan(
             receive, self.checkpoints, lambda data: self._write("doc-checkpoints.json", data), stop
         )
+        if retryable_failed[0]:
+            return "retryable", retryable_failed[0]
+        if rejected[0]:
+            return "rejected", ""
+        if completed:
+            return "completed", ""
+        return "incomplete", ""
+
+    def reconcile(self, backend, stop, *, _from_retry=False):
         with self.mu:
-            if retryable_failed[0]:
-                self.needs_reconcile = True
-                if retryable_failed[0] == "timeout":
-                    self._reconcile_after = max(self._reconcile_after, time.monotonic() + self.reconcile_debounce)
-            elif completed and not stop.is_set():
-                self.needs_reconcile = False
-                self._reconcile_after = 0.0
+            if self._scan_active:
+                if not _from_retry and not stop.is_set():
+                    self._rescan_pending = (backend, stop)
+                    self._reconcile_attempts = 0
+                return
+            self._scan_active = True
+
+        try:
+            current_backend, current_stop, from_retry = backend, stop, _from_retry
+            while True:
+                outcome, code = self._run_reconcile_once(current_backend, current_stop)
+                with self.mu:
+                    follow_up = self._rescan_pending
+                    self._rescan_pending = None
+
+                    if current_stop.is_set() or outcome == "stale":
+                        if follow_up is not None and not follow_up[1].is_set():
+                            current_backend, current_stop, from_retry = follow_up[0], follow_up[1], False
+                            continue
+                        break
+
+                    if outcome == "busy":
+                        if not from_retry or self.needs_reconcile:
+                            self.needs_reconcile = True
+                        break
+
+                    if outcome == "retryable":
+                        self.needs_reconcile = True
+                        if follow_up is not None and not follow_up[1].is_set():
+                            from_retry = False
+                        if from_retry:
+                            self._reconcile_attempts += 1
+                            if self._reconcile_attempts >= RECONCILE_MAX_RETRIES:
+                                log.warning("document reconcile retry limit reached (%d); pausing until reconnect",
+                                            self._reconcile_attempts)
+                                self.needs_reconcile = False
+                                self._reconcile_after = 0.0
+                            else:
+                                self._reconcile_after = max(
+                                    self._reconcile_after,
+                                    time.monotonic() + self._reconcile_delay(self._reconcile_attempts),
+                                )
+                        else:
+                            self._reconcile_attempts = 0
+                            if code == "timeout":
+                                self._reconcile_after = max(
+                                    self._reconcile_after,
+                                    time.monotonic() + self.reconcile_debounce,
+                                )
+                            else:
+                                self._reconcile_after = 0.0
+                        break
+
+                    if follow_up is not None and not follow_up[1].is_set():
+                        current_backend, current_stop, from_retry = follow_up[0], follow_up[1], False
+                        continue
+
+                    if outcome in ("rejected", "completed"):
+                        self.needs_reconcile = False
+                        self._reconcile_after = 0.0
+                        self._reconcile_attempts = 0
+                        break
+
+                    # Incomplete due to Feishu fetch error: apply exponential backoff + cap on retries.
+                    if from_retry and self.needs_reconcile:
+                        self._reconcile_attempts += 1
+                        if self._reconcile_attempts >= RECONCILE_MAX_RETRIES:
+                            log.warning("document reconcile retry limit reached (%d); pausing until reconnect",
+                                        self._reconcile_attempts)
+                            self.needs_reconcile = False
+                            self._reconcile_after = 0.0
+                        else:
+                            self._reconcile_after = max(
+                                self._reconcile_after,
+                                time.monotonic() + self._reconcile_delay(self._reconcile_attempts),
+                            )
+                    break
+        finally:
+            with self.mu:
+                self._scan_active = False
 
     def maybe_reconcile(self, backend, stop):
         if backend is None or not hasattr(backend, "doc_feed") or stop.is_set():
@@ -121,14 +221,14 @@ class DocumentInbox:
             return False
         now = time.monotonic()
         with self.mu:
-            if not self.needs_reconcile or self._reconciling or now < self._reconcile_after:
+            if not self.needs_reconcile or self._reconciling or self._scan_active or now < self._reconcile_after:
                 return False
             self._reconciling = True
             self._reconcile_after = now + self.reconcile_debounce
 
         def run():
             try:
-                self.reconcile(backend, stop)
+                self.reconcile(backend, stop, _from_retry=True)
             finally:
                 with self.mu:
                     self._reconciling = False

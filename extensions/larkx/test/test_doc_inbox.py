@@ -6,9 +6,12 @@ import pathlib
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
+
+REAL_MONOTONIC = time.monotonic
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "pkg" / "adapter"))
 
@@ -505,24 +508,27 @@ class DocumentReconcileRetryTest(unittest.TestCase):
         self.ext.documents = self.inbox
 
     def _wait_until(self, predicate, timeout=2.0):
-        import time
-
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        deadline = REAL_MONOTONIC() + timeout
+        while REAL_MONOTONIC() < deadline:
             if predicate():
                 return True
             time.sleep(0.01)
         return predicate()
 
-    def test_reconcile_marks_pending_on_hub_unavailable_and_retries_debounced_on_recovery(self):
+    def test_reconcile_recovers_missed_notices_after_hub_unavailable_with_debounce(self):
         offline = [True]
         delivered = []
         scan_runs = []
+        scan_done = threading.Event()
         orig_scan = self.backend.doc_feed.scan
 
         def tracked_scan(*args, **kwargs):
             scan_runs.append(1)
-            return orig_scan(*args, **kwargs)
+            try:
+                return orig_scan(*args, **kwargs)
+            finally:
+                if len(scan_runs) >= 2:
+                    scan_done.set()
 
         def call(method, params):
             self.assertEqual(method, "channel.receive")
@@ -535,7 +541,7 @@ class DocumentReconcileRetryTest(unittest.TestCase):
             with self.assertLogs("larkx", level="INFO") as logs:
                 self.inbox.reconcile(self.backend, self.ext.stop)
             self.assertTrue(any("hub_unavailable" in line for line in logs.output))
-            self.assertTrue(self.inbox.needs_reconcile)
+            self.assertEqual(delivered, [])
             self.assertEqual(self.inbox.checkpoints, {})
             self.assertEqual(len(scan_runs), 1)
 
@@ -546,16 +552,16 @@ class DocumentReconcileRetryTest(unittest.TestCase):
             self.ext.link = "up"
             self.ext.handle("ping", {})
             self.assertEqual(len(scan_runs), 1)
-            self.assertTrue(self.inbox.needs_reconcile)
+            self.assertEqual(delivered, [])
 
-            # Hub recovers and sends a burst of RPCs: debounce to a single async retry.
+            # Hub recovers and sends a burst of RPCs: debounce to a single async retry that delivers missed notices.
             self.ext.handle("connector.status", {})
             self.ext.handle("channel.interest", {})
             self.ext.handle("connector.status", {})
-            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile),
-                            "debounced retry should finish and clear needs_reconcile")
+            self.assertTrue(scan_done.wait(2.0), "missed notices were not retried after hub recovery")
+            self.assertTrue(self._wait_until(lambda: {ev["id"] for ev in delivered} == {"doc:" + MID, "doc:" + OTHER}),
+                            "hub recovery must deliver missed document notices")
             self.assertEqual(len(scan_runs), 2)
-            self.assertEqual({ev["id"] for ev in delivered}, {"doc:" + MID, "doc:" + OTHER})
             self.assertTrue(all("live" not in ev["doc"] for ev in delivered),
                             "scan events must never carry live=True")
             self.assertTrue(self.inbox.checkpoints[ACCOUNT + ":done"]["complete"])
@@ -565,66 +571,149 @@ class DocumentReconcileRetryTest(unittest.TestCase):
             self.ext.handle("channel.interest", {})
             self.assertEqual(len(scan_runs), 2)
 
-    def test_reconcile_retry_debounce_blocks_burst_failures_and_timeout_and_logout(self):
-        fail_code = ["hub_unavailable"]
-        scan_runs = []
+    def test_reconcile_exponential_backoff_cap_and_stop_on_hub_rejection(self):
+        # 1. Persistent Feishu gateway failure (429) after hub recovery must back off exponentially and hit a retry cap.
+        fail_hub = ["hub_unavailable"]
+        scan_times = []
+        active = threading.Event()
+        active.set()
         orig_scan = self.backend.doc_feed.scan
+        clock = [100.0]
 
         def tracked_scan(*args, **kwargs):
-            scan_runs.append(1)
-            return orig_scan(*args, **kwargs)
+            active.clear()
+            scan_times.append(clock[0])
+            try:
+                return orig_scan(*args, **kwargs)
+            finally:
+                active.set()
 
         def call(method, params):
-            if method == "channel.receive" and fail_code[0]:
-                raise peer.Error(fail_code[0], "busy")
+            if method == "channel.receive" and fail_hub[0]:
+                raise peer.Error(fail_hub[0], "hub error")
 
         self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
-        clock = [100.0]
         with patch.object(self.backend.doc_feed, "scan", side_effect=tracked_scan), \
                 patch.object(doc_inbox.time, "monotonic", side_effect=lambda: clock[0]):
-            # 1. Initial failure on hub_unavailable -> retry triggers once, fails again -> debounced for 10s.
             self.inbox.reconcile(self.backend, self.ext.stop)
-            self.assertTrue(self.inbox.needs_reconcile)
-            self.ext.handle("connector.status", {})
-            self.assertTrue(self._wait_until(lambda: len(scan_runs) == 2 and not self.inbox._reconciling))
-            self.assertTrue(self.inbox.needs_reconcile)
-            # Within 10s debounce window, further RPCs do not retry.
-            clock[0] = 105.0
-            self.ext.handle("connector.status", {})
-            self.assertEqual(len(scan_runs), 2)
-            # After 10s debounce elapses and hub recovers, next RPC retries and succeeds.
-            clock[0] = 110.5
-            fail_code[0] = None
-            self.ext.handle("connector.status", {})
-            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
-            self.assertEqual(len(scan_runs), 3)
+            self.assertEqual(len(scan_times), 1)
 
-            # 2. Timeout failure enforces debounce before retrying.
-            fail_code[0] = "timeout"
-            clock[0] = 200.0
+            # Hub recovers, but Feishu starts failing with 429 for an entire simulated hour (RPC every 30s).
+            fail_hub[0] = None
+            self.backend.gateway_failure = "feed.PullFeedCardsRequest"
+            for step in range(1, 121):
+                clock[0] = 100.0 + step * 30.0
+                before = len(scan_times)
+                self.ext.handle("connector.status", {})
+                # Wait briefly if a retry thread was started.
+                self._wait_until(lambda b=before: len(scan_times) > b, timeout=0.05)
+                self.assertTrue(active.wait(2.0))
+
+            retry_times = scan_times[1:]
+            self.assertGreaterEqual(len(retry_times), 4, "should retry several times with backoff")
+            self.assertLessEqual(len(retry_times), 8,
+                                 f"persistent Feishu errors over 1h must stop at retry cap (got {len(retry_times)} retries)")
+            gaps = [b - a for a, b in zip(retry_times, retry_times[1:])]
+            self.assertGreater(gaps[-1], gaps[0],
+                               f"retry intervals must grow exponentially instead of flat 10s (gaps={gaps})")
+
+            # 2. Non-retryable hub rejection (invalid_params) must stop rescanning immediately (no 1h retry loop).
+            self.backend.gateway_failure = None
+            fail_hub[0] = "hub_unavailable"
+            clock[0] = 5000.0
             self.inbox.reconcile(self.backend, self.ext.stop)
-            self.assertTrue(self.inbox.needs_reconcile)
-            clock[0] = 205.0
-            fail_code[0] = None
-            self.ext.handle("connector.status", {})
-            self.assertEqual(len(scan_runs), 4)
-            clock[0] = 210.5
-            self.ext.handle("connector.status", {})
-            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
-            self.assertEqual(len(scan_runs), 5)
+            before_reject = len(scan_times)
+            fail_hub[0] = "invalid_params"
+            for step in range(1, 121):
+                clock[0] = 5000.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                self._wait_until(lambda b=before_reject: len(scan_times) > b, timeout=0.05)
+                self.assertTrue(active.wait(2.0))
+            self.assertEqual(len(scan_times) - before_reject, 1,
+                             "non-retryable hub rejection must not trigger repeated rescans")
 
-            # 3. Busy scan_lock must not clear needs_reconcile.
-            fail_code[0] = "hub_unavailable"
+            # 3. Timeout failure enforces backoff before retrying, and logout cancels pending retries.
+            fail_hub[0] = "timeout"
+            clock[0] = 10000.0
             self.inbox.reconcile(self.backend, self.ext.stop)
-            self.assertTrue(self.inbox.needs_reconcile)
-            with self.backend.doc_feed.scan_lock:
-                self.inbox.reconcile(self.backend, self.ext.stop)
-                self.assertTrue(self.inbox.needs_reconcile)
+            after_timeout = len(scan_times)
+            fail_hub[0] = None
+            clock[0] = 10005.0
+            self.ext.handle("connector.status", {})
+            self.assertEqual(len(scan_times), after_timeout, "must wait backoff after timeout")
+            clock[0] = 10010.5
+            self.ext.handle("connector.status", {})
+            self.assertTrue(self._wait_until(lambda: len(scan_times) == after_timeout + 1))
+            self.assertTrue(active.wait(2.0))
 
-            # 4. Logout clears needs_reconcile and does not trigger retry.
+            fail_hub[0] = "hub_unavailable"
+            clock[0] = 11000.0
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            after_logout_prep = len(scan_times)
             self.backend.logout = lambda: None
             self.ext.handle("connector.logout", {})
-            self.assertFalse(self.inbox.needs_reconcile)
+            self.ext.link = "up"
+            fail_hub[0] = None
+            clock[0] = 11030.0
+            self.ext.handle("connector.status", {})
+            self.assertEqual(len(scan_times), after_logout_prep, "logout must stop any pending reconcile retries")
+
+    def test_reconnect_during_active_reconcile_runs_followup_scan_without_losing_comments(self):
+        new_mid = "7000000000000000015"
+        offline = [True]
+        include_new = [False]
+        delivered = []
+        paused_once = [False]
+        in_delivery = threading.Event()
+        release_delivery = threading.Event()
+        orig_api = self.backend.api
+
+        def dynamic_api(method, params):
+            res = orig_api(method, params)
+            if include_new[0] and method == "feed.PullFeedCardsRequest" and params.get("type") == 1 and not params.get("cursor"):
+                feed = res["docFeeds"][FEED]
+                if new_mid not in feed["unreadMessageIds"]:
+                    feed["unreadMessageIds"].append(new_mid)
+                res["docMessages"][new_mid] = {
+                    "type": 2, "id": new_mid, "docFeedId": FEED,
+                    "content": "断线重连期间的新评论", "fromId": "1009", "isAtMe": True,
+                }
+            return res
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            if offline[0]:
+                raise peer.Error("hub_unavailable", "restarting")
+            if not paused_once[0]:
+                paused_once[0] = True
+                in_delivery.set()
+                release_delivery.wait(2.0)
+            delivered.append(params["message"]["id"])
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        with patch.object(self.backend, "api", side_effect=dynamic_api):
+            # Initial reconcile fails on hub_unavailable.
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertEqual(delivered, [])
+
+            # Hub recovers -> starts retry scan, fetches page 1 (without new_mid), and pauses mid-delivery holding scan_lock.
+            offline[0] = False
+            self.ext.handle("connector.status", {})
+            self.assertTrue(in_delivery.wait(2.0), "retry scan should reach delivery while holding scan_lock")
+            self.assertTrue(self.backend.doc_feed.scan_lock.locked())
+
+            # While retry scan holds scan_lock, a new comment arrives and Feishu reconnects (linked("up") -> reconcile).
+            include_new[0] = True
+            reconnect_thread = threading.Thread(target=self.inbox.reconcile, args=(self.backend, self.ext.stop))
+            reconnect_thread.start()
+            reconnect_thread.join(timeout=1.0)
+
+            # Release active scan -> follow-up scan must run automatically and deliver new_mid.
+            release_delivery.set()
+            self.assertTrue(self._wait_until(lambda: ("doc:" + new_mid) in delivered, timeout=2.0),
+                            f"comment arriving during reconnect while reconcile held scan_lock was lost (delivered={delivered})")
+            self.assertIn("doc:" + MID, delivered)
+            self.assertIn("doc:" + OTHER, delivered)
 
     def test_reconcile_retry_recovers_partial_page_without_duplicate_comment_reply(self):
         fail_other = [True]
@@ -639,15 +728,14 @@ class DocumentReconcileRetryTest(unittest.TestCase):
 
         self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
         self.inbox.reconcile(self.backend, self.ext.stop)
-        self.assertTrue(self.inbox.needs_reconcile)
         self.assertIn("doc:" + MID, received_ids)
         self.assertNotIn("doc:" + OTHER, received_ids)
 
         # Hub recovers -> retry delivers missed OTHER notice and completes checkpoints.
         fail_other[0] = False
         self.ext.handle("connector.status", {})
-        self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
-        self.assertIn("doc:" + OTHER, received_ids)
+        self.assertTrue(self._wait_until(lambda: ("doc:" + OTHER) in received_ids and self.inbox.checkpoints.get(ACCOUNT + ":done", {}).get("complete")),
+                        "hub recovery must deliver missed OTHER notice from partial page")
 
         # Comment reply ledger still guarantees at-most-once reply for the same ref.
         docs = MockDocs()
