@@ -31,6 +31,13 @@ func writeDeleteClaudeFixture(t *testing.T, home, session string) string {
 func TestArchiveDeleteAcrossNodes(t *testing.T) {
 	s := lifecycleFixture(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// Deleting refuses while a claude process it cannot place is running, so
+	// the ones on this computer must stay out of the test.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
 	s.auths = newAuth(s.sup.db, "master-test-token")
 	s.token = "master-test-token"
 	s.web = os.DirFS(s.home)
