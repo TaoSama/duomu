@@ -70,7 +70,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
         "custom-site": { text: "运行正常 · 99.9%" },
         ledger: { text: "共 12 条记录" },
       },
-      collie: { running: 2, pending: 1, href: "#/collie" },
+      collie: { running: 2, pending: 1, href: "#/duomu" },
     },
     state: { groupFilter: "all", peekModId: "ext-reading", heroId: "ext-reading" },
     esc: (s) => String(s ?? ""),

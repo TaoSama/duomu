@@ -327,7 +327,7 @@ test("long-press timing: 450ms opens, release after 550ms or 1500ms both suppres
   row.emit("pointerup", { pointerType: "touch", ...preventSpy().ev });
   const click1500 = preventSpy();
   row.emit("click", click1500.ev);
-  assert.equal(click1500.calls.count, 1, "release after 1500ms must not navigate to #/collie");
+  assert.equal(click1500.calls.count, 1, "release after 1500ms must not navigate to #/duomu");
   assert.equal(f.tipEl.hidden, false);
 
   // ── contextmenu while the card is open is suppressed (Android browsers).

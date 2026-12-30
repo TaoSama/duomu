@@ -143,7 +143,7 @@ duomuApp.register(function* (shared) {
     return "collie";
   }
   const mainChatTarget = () => ({
-    id: "collie", name: globalThis.DuomuI18n?.t("qt.mainChatName") ?? "和 Duomu 对话", sub: globalThis.DuomuI18n?.t("qt.mainChatSub") ?? "Duomu 主聊天", hash: "#/collie",
+    id: "collie", name: globalThis.DuomuI18n?.t("qt.mainChatName") ?? "和 Duomu 对话", sub: globalThis.DuomuI18n?.t("qt.mainChatSub") ?? "Duomu 主聊天", hash: duomuMainRoute.home,
     form: (0, shared.$)("#super-composer"), scope: "", node: shared.sup?.router?.machine || "",
   });
   function describeFeedback(id) {
@@ -151,7 +151,7 @@ duomuApp.register(function* (shared) {
     const key = id.slice(id.indexOf(":") + 1);
     if (id.startsWith("run:")) {
       const run = shared.runs.threads.get(key);
-      if (run) return { id, name: globalThis.DuomuI18n?.t("qt.thisRun") ?? "这串回复", sub: globalThis.DuomuI18n?.t("qt.mainChatName") ?? "和 Duomu 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: shared.sup?.router?.machine || "" };
+      if (run) return { id, name: globalThis.DuomuI18n?.t("qt.thisRun") ?? "这串回复", sub: globalThis.DuomuI18n?.t("qt.mainChatName") ?? "和 Duomu 对话", hash: duomuMainRoute.home, form: (0, shared.$)("#run-composer"), scope: key, node: shared.sup?.router?.machine || "" };
     }
     if (id.startsWith("p:")) {
       const agent = (0, shared.find)(key);

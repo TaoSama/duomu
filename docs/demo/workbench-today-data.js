@@ -121,7 +121,7 @@
         }
       } else if (entry.role === "event" && entry.tone === "error") {
         const refLabel = isDuomuActor(entry.ref) ? "" : compact(entry.ref, 28);
-        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
+        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: duomuMainRoute.entry(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
@@ -234,7 +234,7 @@
       const outcomeKind = released ? "release" : concluded ? "conclusion" : "report";
       items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, outcomeKind, tag,
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
-        href: "#/collie?entry=" + encodeURIComponent(entry.id) });
+        href: duomuMainRoute.entry(entry.id) });
     }
     const result = items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
     outcomeCache = { sig, result };
@@ -269,7 +269,7 @@
     const history = url.searchParams.get("mode") === "history";
     const rows = history ? [
       { title: isEn ? "Verify light and dark themes" : "验收浅色与深色主题", kind: "done", source: isEn ? "Task · Done" : "任务 · 已结案", at: at(10), href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md" },
-      { title: isEn ? "Review order list regression" : "核对订单列表回归结果", kind: "done", source: isEn ? "Leader · Done" : "Leader · 已完成", at: at(14), href: "#/collie" },
+      { title: isEn ? "Review order list regression" : "核对订单列表回归结果", kind: "done", source: isEn ? "Leader · Done" : "Leader · 已完成", at: at(14), href: "#/duomu" },
     ] : [
       { title: isEn ? "Recheck order pagination regression" : "复查订单分页回归结果", kind: "event", source: isEn ? "Timer" : "定时", link: "auto:timers", at: at(9), href: "#/auto" },
       { title: isEn ? "Follow up on build cache check" : "跟进构建缓存验证", kind: "event", source: isEn ? "Task follow-up" : "任务跟进", at: at(15), href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md" },

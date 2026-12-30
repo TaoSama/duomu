@@ -221,7 +221,7 @@ test("existing IndexedDB drafts keep files and pastes across text-only writes an
         open.onerror = () => reject(open.error);
         open.onsuccess = () => { open.result.close(); resolve(); };
       }), key);
-      await page.goto("http://collie-test.local/#/collie");
+      await page.goto("http://collie-test.local/#/duomu");
       const result = await page.evaluate(async (id) => {
         const storage = window.duomuShareStorage;
         const session = await storage.epoch(), before = await storage.getDraft(id, session);

@@ -24,7 +24,7 @@ for (const [hour, minute] of [[0, 0], [0, 2], [23, 58]]) {
     await installDemoRoute(context);
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
-    await page.goto("http://collie-test.local/#/collie");
+    await page.goto("http://collie-test.local/#/duomu");
     await page.locator("#task-btn").click();
     await page.locator("#task-panel .tp-tally > .done", { hasText: /^2 / }).waitFor();
     const times = await page.evaluate(async (dayStart) => {

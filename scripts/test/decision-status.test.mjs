@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const source = readFileSync(new URL("../../web/app-decisions.js", import.meta.url), "utf8");
 
@@ -10,7 +10,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
   const message = { textContent: "" };
   const button = new EventTarget();
   const elements = { "#decided": bar, ".t": message, "#decided button": button, "#live": { hidden: true } };
-  const location = { hash: "#/collie" };
+  const location = { hash: "#/duomu" };
   const timers = new Map();
   const jumps = [], pushes = [], replacements = [], requests = [], toasts = [], openToasts = [];
   let now = 0, nextTimer = 0;
@@ -73,7 +73,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
       return shared.openDecision(id);
     },
     back() {
-      location.hash = "#/collie";
+      location.hash = "#/duomu";
       shared.navCur--;
     },
     close: () => button.dispatchEvent(new Event("click")),
@@ -123,24 +123,24 @@ test("opening another settled decision gives it a fresh five seconds", async () 
 test("following a task's decision in the current chat leaves its history entry intact", async () => {
   const status = decisionStatus();
   await status.follow("e21");
-  assert.equal(status.location.hash, "#/collie");
+  assert.equal(status.location.hash, "#/duomu");
   assert.deepEqual(status.pushes, []);
   assert.deepEqual(status.replacements, []);
   assert.deepEqual(status.jumps, ["e21"]);
 });
 
 test("a decision hash opened from chat records its target for Forward", async () => {
-  const status = decisionStatus({ previous: "#/collie" });
+  const status = decisionStatus({ previous: "#/duomu" });
   await status.open("e21");
-  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.replacements, ["#/duomu?entry=e21"]);
   assert.deepEqual(status.jumps, []); // The chat entry route jumps to the target.
 });
 
 test("reopening the decision for the current entry jumps to it again", async () => {
   const status = decisionStatus({ current: "e21" });
-  status.location.hash = "#/collie?entry=e21";
+  status.location.hash = "#/duomu?entry=e21";
   await status.open("e21");
-  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.replacements, ["#/duomu?entry=e21"]);
   assert.deepEqual(status.jumps, ["e21"]);
 });
 
@@ -154,14 +154,14 @@ test("a decision opened on launch skips the chat read position while resolving",
   assert.deepEqual(status.requests, ["e21"]);
   respond();
   await Promise.all([first, duplicate]);
-  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.replacements, ["#/duomu?entry=e21"]);
   assert.deepEqual(status.jumps, []);
 });
 
 test("duplicate route events make one decision request and its response leaves Back intact", async () => {
   let respond;
   const waitForDecision = new Promise((resolve) => { respond = resolve; });
-  const status = decisionStatus({ previous: "#/collie", waitForDecision });
+  const status = decisionStatus({ previous: "#/duomu", waitForDecision });
   const first = status.open("e21");
   const duplicate = status.open("e21");
   status.back();
@@ -169,7 +169,7 @@ test("duplicate route events make one decision request and its response leaves B
   await Promise.all([first, duplicate]);
   assert.deepEqual(status.requests, ["e21"]);
   assert.deepEqual(status.replacements, []);
-  assert.equal(status.location.hash, "#/collie");
+  assert.equal(status.location.hash, "#/duomu");
 });
 
 test("a decision opened from a different route keeps the normal hash navigation", async () => {
@@ -216,7 +216,7 @@ test("transient decision lookup failures retain either kind of deep link", async
 test("a 404 entry falls back to chat with the missing decision message", async () => {
   const status = decisionStatus({ decisionError: httpError(404) });
   await status.open("e21");
-  assert.deepEqual(status.replacements, ["#/collie"]);
+  assert.deepEqual(status.replacements, ["#/duomu"]);
   assert.deepEqual(status.toasts, ["找不到这个决策"]);
 });
 
@@ -252,7 +252,7 @@ test("a missing live pane shows an ended banner for recorded and unrecorded dial
   ]) {
     const status = decisionStatus({ ...source, ask: async () => { throw httpError(404); } });
     await status.open(id);
-    assert.deepEqual(status.replacements, ["#/collie"]);
+    assert.deepEqual(status.replacements, ["#/duomu"]);
     assert.deepEqual(status.toasts, []);
     assert.equal(status.bar.hidden, false);
     assert.equal(status.message.textContent, task + "已处理：它已经结束了");

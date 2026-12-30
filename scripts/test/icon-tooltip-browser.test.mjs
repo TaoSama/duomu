@@ -81,7 +81,7 @@ async function installFixture(context) {
   }));
 }
 
-async function openPage(t, { width = 1440, height = 900, theme = "light", lang = "zh", mobile = false, hash = "#/collie" } = {}) {
+async function openPage(t, { width = 1440, height = 900, theme = "light", lang = "zh", mobile = false, hash = "#/duomu" } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,

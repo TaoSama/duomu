@@ -366,7 +366,7 @@
       $("#wb-tabs").innerHTML = routeLink(homePath, tx("wb.pageToday", "今天"), "sun", isToday(cur), "data-wb-home") +
         messageEntry(cur, options.inboxUnread) +
         routeLink(modulesPath, tx("wb.pageModules", "模块"), "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings") +
-        routeLink("#/collie", "Duomu", "wb-duomu", false, "data-wb-exit");
+        routeLink(duomuMainRoute.home, "Duomu", "wb-duomu", false, "data-wb-exit");
       head(m, cur, !!cfg);
     }
 

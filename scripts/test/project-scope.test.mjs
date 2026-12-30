@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const readWeb = (name) => readFileSync(new URL(`../../web/${name}`, import.meta.url), "utf8");
 
@@ -104,7 +104,7 @@ test("app-navigation routes #/settings/scopes and restores it on reload", () => 
   vm.runInNewContext(navSource, {
     duomuApp: { register(gen) { const it = gen(shared); api = it.next().value; it.next(); } },
     duomuShare: { request: () => false },
-    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/, deliveryPath: () => "" },
     location, history,
     document: { body: { classList: { toggle() {} } }, addEventListener() {} },
     performance: { now: () => 1000 }, matchMedia: () => ({ matches: false }),

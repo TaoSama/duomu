@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { demoDir } from "../activity-log-browser-harness.mjs";
 import { pinLatinFonts } from "../latin-fonts.mjs";
+import { duomuMainRoute } from "../page-vm.mjs";
 
 const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
@@ -16,8 +17,8 @@ const QUIET_MS = 120;
 const SETTLE_MAX_MS = 2500;
 // Every fixed route written anywhere in the web source; links found on the way add the rest.
 const WEB = new URL("../../../web/", import.meta.url);
-const ENTRIES = [...new Set(["#/collie", ...readdirSync(WEB).filter((f) => /\.(js|html)$/.test(f))
-  .flatMap((f) => [...readFileSync(new URL(f, WEB), "utf8").matchAll(/["'`](#\/[a-z0-9/_-]*[a-z0-9])["'`?]/g)].map((m) => m[1]))])];
+const ENTRIES = [...new Set([duomuMainRoute.home, ...readdirSync(WEB).filter((f) => /\.(js|html)$/.test(f))
+  .flatMap((f) => [...readFileSync(new URL(f, WEB), "utf8").matchAll(/["'`](#\/[a-z0-9/_-]*[a-z0-9])["'`?]/g)].map((m) => duomuMainRoute.canonical(m[1])))])];
 
 export const SCREENS = {
   phone: { width: 390, height: 844, touch: true },
@@ -54,7 +55,7 @@ export async function launch({ rewrite } = {}) {
   };
 }
 
-export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/collie", storage = {} }) {
+export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/duomu", storage = {} }) {
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
     locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: theme, serviceWorkers: "block", reducedMotion: "reduce",
@@ -105,13 +106,13 @@ export function settle(page) {
 // Addresses that open another page on purpose. Anything else has to stay where it
 // was sent, or nobody would notice a page that is no longer connected.
 const ALIASES = [
-  { from: /^#\/d\/./, to: /^#\/collie\?entry=/ },
+  { from: /^#\/d\/./, to: /^#\/duomu\?entry=/ },
   { from: /^#\/today$/, to: /^#\/wb$/ },
   { from: /^#\/kb$/, to: /^#\/auto\/kb$/ },
   { from: /^#\/(prefs|settings)$/, to: /^#\/settings\/general$/ },
   { from: /^#\/auto\/settings$/, to: /^#\/settings\/duomu$/ },
   // Pages of the phone's bottom bar, which wider screens do not have.
-  { from: /^#\/(tasks|more|share)$/, to: /^#\/collie$/, on: /^(foldable|desktop)/ },
+  { from: /^#\/(tasks|more|share)$/, to: /^#\/duomu$/, on: /^(foldable|desktop)/ },
 ];
 // A phone shows its session list at one address, and for every address it does not know.
 const SESSION_LIST = { el: "#session-sidebar", route: "#/share" };
@@ -125,7 +126,7 @@ export async function visit(page, route) {
 
 // One sample stands for all conversations, items and documents of the same kind.
 export const kind = (route) => route.split("?")[0]
-  .replace(/^#\/(p|x|h|d|collie)\/.+/, "#/$1/*")
+  .replace(/^#\/(p|x|h|d|duomu)\/.+/, "#/$1/*")
   .replace(/^#\/inbox\/([^/]+)\/(doc(?=%3A))?.+/, "#/inbox/$1/$2*")
   .replace(/\/item\/.+/, "/item/*");
 

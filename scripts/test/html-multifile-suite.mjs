@@ -211,7 +211,7 @@ export const htmlMultifileSuite = (mobile) => describe(`the live Duomu HTML read
         }
       });
     });
-    await page.goto(hub.origin + "/#/collie");
+    await page.goto(hub.origin + "/#/duomu");
     const openFile = (path) => page.locator("a.fpath").filter({ hasText: path }).last().click();
     return { context, page, errors, outside, openFile, modal: page.frameLocator(`#fv-body > ${sandboxed}`) };
   }

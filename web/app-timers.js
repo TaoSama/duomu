@@ -851,7 +851,7 @@ duomuApp.register(function* (shared) {
     const displayLabel = displayActor(label || targetRef, "Duomu");
     if (!targetRef || targetRef === "chat:main" || (targetRef.startsWith("worker:") && isDuomuActor(targetRef.slice("worker:".length)))) {
       closeTimerHistory();
-      location.hash = "#/collie";
+      location.hash = duomuMainRoute.home;
       return;
     }
     if (targetRef.startsWith("worker:")) {

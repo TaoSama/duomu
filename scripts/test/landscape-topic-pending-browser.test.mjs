@@ -222,7 +222,7 @@ async function openMobileChat({
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: safeAreaInsets });
   }
-  await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "networkidle" });
+  await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "networkidle" });
   await page.waitForSelector("#app:not([hidden])");
   await page.waitForSelector("#ptx-bar:not([hidden])");
   if (pendingMode !== "zero") await page.waitForSelector("#pending-wrap:not([hidden])");
@@ -793,7 +793,7 @@ test("visible #notify-stash-wrap keeps topic panel and pending list identical to
       const page = await context.newPage();
       page.setDefaultTimeout(8000);
       page.on("pageerror", (err) => errors.push(err.message));
-      await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "networkidle" });
+      await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "networkidle" });
       await page.waitForSelector("#ptx-bar:not([hidden])");
       if (tc.filter) {
         await page.locator("#ptx-bar .ptx-chip").first().click();

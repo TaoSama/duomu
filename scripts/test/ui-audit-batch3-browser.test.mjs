@@ -42,7 +42,7 @@ async function withDemo({
   safe = null,
   lang = "zh",
   theme = "light",
-  hash = "#/collie",
+  hash = "#/duomu",
 } = {}, run) {
   const mobile = Boolean(os);
   const context = await browser.newContext({
@@ -133,7 +133,7 @@ test("item 13: iOS mobile fields and .composer-link-preview compute >= 16px whil
     assert.ok(doc.sel >= 16, `iOS doc thread filter select >= 16px (got ${doc.sel})`);
   });
 
-  await withDemo({ width: 390, height: 844, os: "ios", safe, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", safe, hash: "#/duomu" }, async (page) => {
     await page.locator("#super-input").waitFor({ state: "visible" });
     const main = await page.evaluate(() => {
       const ids = ["t-machine", "t-kind", "t-effort", "super-input"];
@@ -206,7 +206,7 @@ test("item 16: landscape safe areas for timer history, wb assistant, markdown fi
     assert.ok(m.closeR <= 797, `wb assistant close button clears right notch: ${JSON.stringify(m)}`);
   });
 
-  await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/duomu" }, async (page) => {
     await page.locator("#super-thread a.fpath:not(.img-link)").first().waitFor({ state: "visible" });
     await page.evaluate(() => {
       const a = [...document.querySelectorAll("#super-thread a.fpath:not(.img-link)")].find((el) =>
@@ -233,7 +233,7 @@ test("item 16: landscape safe areas for timer history, wb assistant, markdown fi
     assert.ok(m.firstL >= 47 && m.firstR <= 797.5, `markdown content inside safe area: ${JSON.stringify(m)}`);
   });
 
-  await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/duomu" }, async (page) => {
     await page.locator(".pt-badge").first().click();
     await page.locator(".runpane .composer .cbox").waitFor({ state: "visible" });
     const cbox = await page.evaluate(() => {
@@ -244,7 +244,7 @@ test("item 16: landscape safe areas for timer history, wb assistant, markdown fi
     assert.ok(cbox.b <= 390 - 21 + 0.5, `landscape topic composer clears bottom bar: ${JSON.stringify(cbox)}`);
   });
 
-  await withDemo({ width: 390, height: 844, os: "ios", safe: { top: 59, bottom: 34 }, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", safe: { top: 59, bottom: 34 }, hash: "#/duomu" }, async (page) => {
     await page.locator(".pt-badge").first().click();
     await page.locator(".runpane .composer .cbox").waitFor({ state: "visible" });
     const cboxB = await page.evaluate(() => document.querySelector(".runpane .composer .cbox").getBoundingClientRect().bottom);
@@ -300,7 +300,7 @@ async function openDrawerCodeFile(page, pattern = /list\.go/) {
 }
 
 test("item 16 / file viewer code: drawer (landscape/portrait, wrap on/off, scroll) and standalone page gutter width", async () => {
-  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const code = await page.evaluate(() => {
       const textLeft = (el) => {
@@ -342,7 +342,7 @@ test("item 16 / file viewer code: drawer (landscape/portrait, wrap on/off, scrol
     assert.ok(code.wrappedL >= 47 && code.wrappedR <= 797.5, `landscape wrap-on code inside [47, 797]: ${JSON.stringify(code)}`);
   });
 
-  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const port = await page.evaluate(() => {
       const body = document.querySelector("#fv-body.is-code");
@@ -383,7 +383,7 @@ test("item 16 / file viewer code: drawer (landscape/portrait, wrap on/off, scrol
 });
 
 test("item 16 / file viewer diff: drawer & standalone page clear left notch without scroll leak (wrap on/off)", async () => {
-  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const diff = await page.evaluate((html) => {
       const textLeft = (el) => {
@@ -436,7 +436,7 @@ test("item 16 / file viewer diff: drawer & standalone page clear left notch with
 });
 
 test("item 16 / file viewer large file & notice: drawer & standalone page clear left notch (wrap on/off)", async () => {
-  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const large = await page.evaluate((html) => {
       const textLeft = (el) => {
@@ -492,7 +492,7 @@ test("item 16 / file viewer markdown & image: drawer & standalone page clear not
     assert.ok(md.imgL >= 47 && md.imgR <= 797.5, `standalone image clears notches: ${JSON.stringify(md)}`);
   });
 
-  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const img = await page.evaluate((html) => {
       const body = document.querySelector("#fv-body");
@@ -506,7 +506,7 @@ test("item 16 / file viewer markdown & image: drawer & standalone page clear not
     assert.ok(img.zoomR <= 797.5 && img.zoomB <= 390 - 21 + 0.5, `landscape drawer zoom pill clears notches & home bar: ${JSON.stringify(img)}`);
   });
 
-  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/duomu" }, async (page) => {
     await openDrawerCodeFile(page);
     const zoomB = await page.evaluate((html) => {
       const body = document.querySelector("#fv-body");
@@ -520,7 +520,7 @@ test("item 16 / file viewer markdown & image: drawer & standalone page clear not
 
 test("item 16 / P1-3: project scope dialog respects landscape & portrait safe areas and drops bottom safe-area when keyboard opens", async () => {
   // Landscape 844x390 with L/R=47px, bottom=21px.
-  await withDemo({ width: 844, height: 390, os: "ios", safe: { left: 47, right: 47, bottom: 21 }, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: { left: 47, right: 47, bottom: 21 }, hash: "#/duomu" }, async (page) => {
     await page.locator('[data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("dialog.scope-sheet[open] [data-scope-save]").waitFor({ state: "visible" });
@@ -575,7 +575,7 @@ test("item 16 / P1-3: project scope dialog respects landscape & portrait safe ar
   });
 
   // Portrait 390x844 with top=59px, bottom=34px.
-  await withDemo({ width: 390, height: 844, os: "ios", safe: { top: 59, bottom: 34 }, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", safe: { top: 59, bottom: 34 }, hash: "#/duomu" }, async (page) => {
     await page.locator('[data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("dialog.scope-sheet[open] [data-scope-save]").waitFor({ state: "visible" });

@@ -42,7 +42,7 @@ before(async () => {
     }
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  address = `http://127.0.0.1:${server.address().port}/demo/#/collie`;
+  address = `http://127.0.0.1:${server.address().port}/demo/#/duomu`;
   if (screenshotRoot) await mkdir(screenshotRoot, { recursive: true });
 });
 after(async () => {

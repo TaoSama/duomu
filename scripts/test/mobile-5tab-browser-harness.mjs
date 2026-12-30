@@ -24,7 +24,7 @@ export async function openMobile5TabDemo(browser, t, {
   theme = "light",
   quickview = false,
   safeBottom = 0,
-} = {}, hash = "#/collie") {
+} = {}, hash = "#/duomu") {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: mobile ? 2 : 1,

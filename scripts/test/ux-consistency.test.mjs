@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { readAppSource } from "./app-source.cjs";
 import { tabShellStub } from "./tab-shell-stub.mjs";
 
@@ -137,9 +137,9 @@ test("back and forward restore the scroll snapshot for the destination pane mode
   const opened = [];
   const ctx = paneContext({ paneModes: [["A", "screen"]] }, {
     current: "B", history, location, navCur: 0, navTrail: new Map(), normHash: (hash) => hash,
-    takeQuickviewScroll: () => null,
+    takeQuickviewScroll: () => null, dropRepeatedOldLink: () => false,
     duomuShare: { request: () => false }, sharePicker: { sync: noop }, decidedAt: null, inboxLink: () => false,
-    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
+    duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/ },
     keepFeedbackFile: false, activeInboxLink: false, lastSideRow: "", workbenchInbox: () => false,
     taskDelivery: { reset: noop }, readPlacement: 0, readOpenPending: false, pendingOpen: false,
     document: { body: { classList: { toggle: noop } } }, renderSide: noop, narrow: () => true,

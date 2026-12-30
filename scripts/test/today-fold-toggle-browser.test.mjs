@@ -287,7 +287,7 @@ function installDemoFixture({ lang = "zh", theme = "light", largeFont = false } 
           title: mode === "history" ? `昨日已完成事项 ${i + 1}` : `明日已完成预演 ${i + 1}`,
           source: mode === "history" ? "任务已结案" : "定时 · 已触发",
           kind: "done",
-          href: "#/collie",
+          href: "#/duomu",
         });
       }
       return new Response(JSON.stringify({ rows }), { status: 200, headers: { "Content-Type": "application/json" } });

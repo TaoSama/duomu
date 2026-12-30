@@ -401,7 +401,7 @@ test("global search dialog exposes retry continuation when has_more=false with r
   let dialogEl;
   const ctx = {
     navigator: { platform: "Linux" },
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
     addEventListener() {},
     setTimeout,

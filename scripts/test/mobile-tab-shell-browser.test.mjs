@@ -174,7 +174,7 @@ test("leaving the chat drops its selection and quote bar; text picked on the new
   }
   // There and back before the check has run: the old selection still goes.
   await pick(body);
-  await page.evaluate(async () => { location.hash = "#/more"; await null; location.hash = "#/collie"; });
+  await page.evaluate(async () => { location.hash = "#/more"; await null; location.hash = "#/duomu"; });
   await page.waitForTimeout(400);
   assert.equal(await picked(), 0);
   // Picked on the new page before the check has run.
@@ -322,7 +322,7 @@ test("a tap that closes an open menu does not also switch tabs", async (t) => {
     return { open, closed, hash: location.hash };
   }, tracked);
   for (const tracked of [true, false]) {
-    assert.deepEqual(await tap(tracked), { open: true, closed: true, hash: "#/collie" }, tracked ? "menu with a history step" : "menu without one");
+    assert.deepEqual(await tap(tracked), { open: true, closed: true, hash: "#/duomu" }, tracked ? "menu with a history step" : "menu without one");
     await page.waitForFunction(() => !history.state?.overlays?.length);
   }
 });
@@ -332,9 +332,9 @@ test("real taps: the first closes the menu and stays, the second switches", asyn
   await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
   const state = () => page.evaluate(() => ({ menu: !document.querySelector("#duomu-menu").hidden, hash: location.hash }));
   await page.locator('[data-menu="duomu-menu"]').tap();
-  assert.deepEqual(await state(), { menu: true, hash: "#/collie" });
+  assert.deepEqual(await state(), { menu: true, hash: "#/duomu" });
   await tap(page, "more", 800); // past the click that follows and the step back
-  assert.deepEqual(await state(), { menu: false, hash: "#/collie" });
+  assert.deepEqual(await state(), { menu: false, hash: "#/duomu" });
   assert.deepEqual(await visible(page), ["v-duomu"]);
   await tap(page, "more");
   assert.deepEqual(await state(), { menu: false, hash: "#/more" });
@@ -348,7 +348,7 @@ test("a press without a touch switches too: mouse, keyboard, screen reader", asy
   assert.deepEqual(await visible(page), ["v-more"]);
   await page.locator('[data-mob-tab="chat"]').focus();
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => location.hash === "#/collie");
+  await page.waitForFunction(() => location.hash === "#/duomu");
   assert.deepEqual(await visible(page), ["v-duomu"]);
 });
 
@@ -364,12 +364,12 @@ test("a tap switches once as the finger lifts, but not a slide off and back, a l
   await send("touchStart", [x, y]);
   for (const d of [30, 70, 110, 70, 30, 0]) await send("touchMove", [x - d, y]);
   await send("touchEnd");
-  assert.equal(await hash(), "#/collie", "slid 110px along the bar and back");
+  assert.equal(await hash(), "#/duomu", "slid 110px along the bar and back");
 
   await send("touchStart", [x, y]);
   for (const d of [30, 70, 110, 70, 30, 0]) await send("touchMove", [x, y - d]);
   await send("touchEnd");
-  assert.equal(await hash(), "#/collie", "slid 110px off the bar and back");
+  assert.equal(await hash(), "#/duomu", "slid 110px off the bar and back");
 
   for (const first of ["bar", "page"]) {
     const tab = [x, y, 1], other = [150, 300, 2];
@@ -377,7 +377,7 @@ test("a tap switches once as the finger lifts, but not a slide off and back, a l
     await send("touchStart", tab, other);
     await send("touchEnd", tab); // the finger on the page lifts first
     await send("touchEnd");
-    assert.equal(await hash(), "#/collie", `second finger outside the bar, ${first} touched first`);
+    assert.equal(await hash(), "#/duomu", `second finger outside the bar, ${first} touched first`);
   }
 
   await page.evaluate(() => {
@@ -389,9 +389,9 @@ test("a tap switches once as the finger lifts, but not a slide off and back, a l
   await page.waitForTimeout(700);
   await send("touchEnd");
   await hash();
-  assert.equal(await page.evaluate(() => window.__atLift), "#/collie", "a long press is left to the browser");
-  await page.evaluate(() => { location.hash = "#/collie"; });
-  assert.equal(await hash(), "#/collie");
+  assert.equal(await page.evaluate(() => window.__atLift), "#/duomu", "a long press is left to the browser");
+  await page.evaluate(() => { location.hash = "#/duomu"; });
+  assert.equal(await hash(), "#/duomu");
 
   const before = await page.evaluate(() => { window.__clicks = 0; return history.length; });
   await send("touchStart", [x, y]);

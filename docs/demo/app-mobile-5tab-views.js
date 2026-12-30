@@ -242,7 +242,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.panePrompts === "function") {
       for (const p of shared.panePrompts()) {
         pending.push({
-          href: shared.replyHref?.(p) || "#/collie",
+          href: shared.replyHref?.(p) || duomuMainRoute.home,
           title: p.summary || p.context || p.pane,
           sub: p.context || "",
         });
@@ -278,7 +278,7 @@ duomuApp.register(function* (shared) {
         pillAttn: unread > 0,
       }),
       rowHTML({
-        href: "#/collie",
+        href: duomuMainRoute.home,
         icon: "message-circle",
         title: t("mob.todayOpenChat", "和 Duomu 对话"),
       }),

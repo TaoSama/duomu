@@ -58,7 +58,7 @@ test("4-tier ordering, visuals without text pills, light/dark themes, and 3 view
     { name: "half-960-light", width: 960, height: 900, mobile: false, theme: "light" },
     { name: "mobile-390-light", width: 390, height: 844, mobile: true, theme: "light" },
   ]) {
-    const page = await open(t, vp, "?failover=active&resource-alert=all#/collie");
+    const page = await open(t, vp, "?failover=active&resource-alert=all#/duomu");
     await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
     const info = await page.evaluate(() => {
       const rows = [...document.querySelectorAll("#resource-alert-bar .ta-row")];
@@ -90,7 +90,7 @@ test("4-tier ordering, visuals without text pills, light/dark themes, and 3 view
 });
 
 test("per-row mute, inline snooze capsule 4 presets, reload persistence, escalation auto-restore, and 0px full-snooze header recall", async (t) => {
-  const page = await open(t, { width: 1440, height: 900, keepStorage: true }, "?failover=active&resource-alert=all#/collie");
+  const page = await open(t, { width: 1440, height: 900, keepStorage: true }, "?failover=active&resource-alert=all#/duomu");
   await page.evaluate(() => localStorage.removeItem("duomu.topAlerts.snoozed.v1"));
   await page.reload({ waitUntil: "networkidle" });
   await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
@@ -166,7 +166,7 @@ test("per-row mute, inline snooze capsule 4 presets, reload persistence, escalat
 });
 
 test("English mode shows zero Chinese leakage in real-format small-model reasons, Chinese reset_hint, SSE disconnect, inline snooze, and recall sheet", async (t) => {
-  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "en" }, "?failover=active&resource-alert=all#/collie");
+  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "en" }, "?failover=active&resource-alert=all#/duomu");
   await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
   for (const resetHint of ["等待配额明天 09:00 重置", "12月24日 09:00", "今日 21:00", "明日 01:08"]) {
     await page.evaluate((hint) => {
@@ -227,7 +227,7 @@ test("English mode shows zero Chinese leakage in real-format small-model reasons
 
 test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change restores 'change' snooze, open recall live-syncs, and 12 alerts keep composer in viewport", async (t) => {
   // Part A: Desktop 1440 — SSE disconnect grace + banner, snooze survival across disconnect/reconnect, reason-only restore, open recall live-sync
-  const page = await open(t, { width: 1440, height: 900, keepStorage: true }, "?failover=active&resource-alert=all#/collie");
+  const page = await open(t, { width: 1440, height: 900, keepStorage: true }, "?failover=active&resource-alert=all#/duomu");
   await page.clock.install();
   await page.evaluate(() => localStorage.removeItem("duomu.topAlerts.snoozed.v1"));
   await page.reload({ waitUntil: "networkidle" });
@@ -342,7 +342,7 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), false, "recovered + re-triggered alert is not masked by old 1h snooze");
 
   // Part B: Mobile 390x844 — 12 alerts + failover keeps composer inside viewport AND 390px inline snooze buttons >=44x44
-  const mobile = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?failover=active&resource-alert=all#/collie");
+  const mobile = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?failover=active&resource-alert=all#/duomu");
   await mobile.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
 
   // 2 regular alerts trigger zero unnecessary scrollbar
@@ -390,7 +390,7 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
 
   // 390px Chinese inline snooze capsule buttons stay compact with >=44px vertical ::after hit.
   // Even when mobile 5-tab prewarms/parks Today (#v-wb) in the background, #v-wb must never
-  // render a duplicate .ta-inline-snooze capsule for the banner snooze opened on #/collie.
+  // render a duplicate .ta-inline-snooze capsule for the banner snooze opened on #/duomu.
   await mobile.locator('#resource-alert-bar [data-ta-snooze-open]').first().click();
   await mobile.waitForFunction(() => document.querySelector("#v-wb")?.hasAttribute("data-parked") || document.querySelectorAll("#resource-alert-bar .ta-inline-snooze .ta-dur-btn").length === 5);
   assert.equal(await mobile.locator("#v-wb .ta-inline-snooze").count(), 0, "parked Today (#v-wb) must never render a duplicate inline snooze capsule");
@@ -407,7 +407,7 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
     assert.ok(b.h <= 32 && b.hitH >= 43.9, `mobile zh inline snooze "${b.text}" compact + >=44px vertical hit, got ${b.w}x${b.h} (hitH=${b.hitH})`);
   }
 
-  // Committing 1h snooze on #/collie syncs cleanly to parked Today (#v-wb) without stale inline capsules or snoozed rows.
+  // Committing 1h snooze on #/duomu syncs cleanly to parked Today (#v-wb) without stale inline capsules or snoozed rows.
   await mobile.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
   await mobile.locator('#mob-tabbar [data-mob-tab="today"]').click();
   await mobile.locator("#v-wb:not([hidden])").waitFor({ state: "visible" });

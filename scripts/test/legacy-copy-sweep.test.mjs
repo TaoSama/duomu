@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, "web", name), "utf8");

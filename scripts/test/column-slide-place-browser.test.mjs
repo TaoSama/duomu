@@ -26,7 +26,7 @@ async function openPage(t) {
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.goto(DEMO_URL + "?clean#/duomu");
   await page.locator("#super-thread .msg").first().waitFor();
   return page;
 }

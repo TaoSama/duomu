@@ -183,7 +183,7 @@ for (const failing of [false, true]) {
     if (failing) { account.failing = ["/api/super", "/api/super/memory", "/api/super/tasks/completed", "/api/external/s1/chat"]; account.quiet = true; }
     await signIn(page, account);
     await until(() => streams.length === 2, "the second account has its own stream");
-    for (const hash of ["#/x/s1", "#/tasks", "#/collie", "#/more", "#/x/s1"]) {
+    for (const hash of ["#/x/s1", "#/tasks", "#/duomu", "#/more", "#/x/s1"]) {
       const all = hash === "#/tasks" ? await tasksPage() : (await visit(hash), await text());
       assert.equal(all.includes("first account"), false, `${hash}: ${all.slice(Math.max(0, all.indexOf("first account") - 80), all.indexOf("first account") + 60)}`);
     }

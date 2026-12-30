@@ -7,8 +7,8 @@ import { readAppSource } from "./app-source.cjs";
 const source = readFileSync(new URL("../../web/app-overlay-navigation.js", import.meta.url), "utf8");
 
 function fixture(leaderChat = false) {
-  const entries = [{ duomuIdx: 0 }, ...(leaderChat ? [{ duomuIdx: 1, leaderChat: true, leaderChatHash: "#/collie?entry=e1" }] : [])];
-  const hashes = leaderChat ? ["#/collie", "#/collie?entry=e1"] : ["#/collie"];
+  const entries = [{ duomuIdx: 0 }, ...(leaderChat ? [{ duomuIdx: 1, leaderChat: true, leaderChatHash: "#/duomu?entry=e1" }] : [])];
+  const hashes = leaderChat ? ["#/duomu", "#/duomu?entry=e1"] : ["#/duomu"];
   const location = { hash: hashes.at(-1) };
   const timers = [];
   let api, index = leaderChat ? 1 : 0;
@@ -228,7 +228,7 @@ function tasksFixture() {
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     layerStep(state) { entries.splice(++env.navCur, entries.length, { ...state, duomuIdx: env.navCur }); },
     pushHash(hash, extra, clean = false) { entries.splice(++env.navCur, entries.length, { ...(clean ? {} : env.history.state), ...extra, duomuIdx: env.navCur }); env.location.hash = hash; },
     replaceHash(hash, extra, _dropKeys, clean = false) { entries[env.navCur] = { ...(clean ? {} : env.history.state), ...extra, duomuIdx: env.navCur }; env.location.hash = hash; },
@@ -302,10 +302,10 @@ test("Leader chat replaces the mobile task steps and returns before the panel", 
   const { env } = tasksFixture();
   env.openTaskLeader("run-1");
   assert.equal(env.navCur, 2);
-  env.openLeaderChat("#/collie?entry=e1");
+  env.openLeaderChat("#/duomu?entry=e1");
   assert.equal(env.navCur, 1);
   assert.equal(env.history.state.leaderChat, true);
-  assert.equal(env.history.state.leaderChatHash, "#/collie?entry=e1");
+  assert.equal(env.history.state.leaderChatHash, "#/duomu?entry=e1");
   assert.equal(env.history.state.taskPanel, undefined);
   assert.equal(env.taskPanel.hidden, true);
   env.history.go(-1);
@@ -317,7 +317,7 @@ test("Leader chat has one new history entry on desktop", () => {
   env.narrow = () => false;
   env.openTaskLeader("run-1");
   assert.equal(env.navCur, 0);
-  env.openLeaderChat("#/collie?entry=e1");
+  env.openLeaderChat("#/duomu?entry=e1");
   assert.equal(env.navCur, 1);
   assert.equal(env.history.state.leaderChat, true);
   env.history.go(-1);
@@ -327,12 +327,12 @@ test("Leader chat has one new history entry on desktop", () => {
 test("reopening the current Leader chat does not push a duplicate entry", () => {
   const { env } = tasksFixture();
   env.narrow = () => false;
-  env.location.hash = "#/collie?entry=e1";
-  Object.assign(env.history.state, { leaderChat: true, leaderChatHash: env.location.hash, duomuPrev: "#/collie", file: { path: "old.md" } });
+  env.location.hash = "#/duomu?entry=e1";
+  Object.assign(env.history.state, { leaderChat: true, leaderChatHash: env.location.hash, duomuPrev: "#/duomu", file: { path: "old.md" } });
   env.openLeaderChat(env.location.hash);
   assert.equal(env.navCur, 0);
   assert.equal(env.history.state.leaderChat, true);
-  assert.equal(env.history.state.duomuPrev, "#/collie");
+  assert.equal(env.history.state.duomuPrev, "#/duomu");
   assert.equal(env.history.state.file, undefined);
 });
 
@@ -388,7 +388,7 @@ test("a click counts as inside a dialog while any dialog is open", () => {
       context.api = module.next().value;
       module.next();
     } },
-    location: { hash: "#/collie" }, history: { state: null }, window: {},
+    location: { hash: "#/duomu" }, history: { state: null }, window: {},
     document: { documentElement: {}, querySelector: (selector) => (selector === "dialog[open]" ? open : null) },
     MutationObserver: class { observe() {} },
   };
@@ -468,7 +468,7 @@ test("modal dialogs get an overlay step only when they do not already own a hist
   assert.equal(index, 5, "share-sheet on #/share? route does not get a second step");
 
   // #task-delivery with history.state.delivery -> no duplicate step; without -> gets one step.
-  location.hash = "#/collie";
+  location.hash = "#/duomu";
   entries.splice(++index, entries.length, { duomuIdx: index, delivery: { start: index } });
   observerCb([{ type: "attributes", target: makeDialog({ id: "task-delivery" }) }]);
   assert.equal(index, 6, "task-delivery with delivery state does not get a second step");

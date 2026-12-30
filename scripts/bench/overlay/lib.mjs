@@ -30,7 +30,7 @@ function scaledDemo(source) {
 // recalculation and do not exist in the real app.
 const withoutDemoCSS = (css) => css.split("/* demo only */")[0] + "\n.demo-badge { display: none; }\n";
 
-export async function openBench({ demo, profile, rtt, cpu, hash = "#/collie", scale }) {
+export async function openBench({ demo, profile, rtt, cpu, hash = "#/duomu", scale }) {
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
   const browser = await chromium.launch();
   const context = await browser.newContext({ ...PROFILES[profile], serviceWorkers: "block", locale: "zh-CN" });

@@ -29,7 +29,7 @@ function strip({ pending = [], pinned = [], agents = [], open = false } = {}) {
     sepTime: (at) => at, pinDisplaySummary: (p) => p.summary,
     ICON_PIN: "", ICON_X: "", updateSuperJump() {},
     trackOverlay() {}, untrackOverlay() {},
-    jumpToEntry: (id) => jumps.push(id), location: { hash: "#/collie" },
+    jumpToEntry: (id) => jumps.push(id), location: { hash: "#/duomu" },
     followHash: (hash) => { ctx.location.hash = hash; },
   });
   vm.runInContext(section("  function deferPinButton(", "  async function dismissPending("), ctx);
@@ -71,7 +71,7 @@ test("the only approval links to the original pane in one click", () => {
   assert.equal(list.hidden, true);
   for (const modifier of ["ctrlKey", "metaKey"]) {
     assert.equal(act("a[data-goto-reply]", { hash }, { [modifier]: true }), false);
-    assert.equal(ctx.location.hash, "#/collie");
+    assert.equal(ctx.location.hash, "#/duomu");
   }
   act("a[data-goto-reply]", { hash });
   assert.equal(ctx.location.hash, hash);

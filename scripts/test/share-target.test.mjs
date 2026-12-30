@@ -98,8 +98,8 @@ function picker(items, expires = Date.now() + 30 * 60_000, { session = 1 } = {})
     renderRow: (row, { selected, nameHTML, sub, end }) =>
       `<button data-share-target="${row.href}" aria-pressed="${selected}">${nameHTML} ${sub}${end}</button>`,
     groupTitle: ({ label }) => `<h2>${label}</h2>`,
-    groups: () => [{ rows: [{ href: "#/collie", name: "和 Duomu 对话", sub: "Duomu 主聊天", draft: {} }] }, { label: "Projects", rows }],
-    recent: () => rows[0].href, defaultTarget: "#/collie",
+    groups: () => [{ rows: [{ href: "#/duomu", name: "和 Duomu 对话", sub: "Duomu 主聊天", draft: {} }] }, { label: "Projects", rows }],
+    recent: () => rows[0].href, defaultTarget: "#/duomu",
     openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },
     toast: (message) => messages.push(message),
     draftSession: async () => session,
@@ -132,7 +132,7 @@ test("the picker saves removals while signed out and consumes only remaining ite
   p.act("login");
   assert.equal(p.dialog.open, false);
   await p.auth(true);
-  assert.match(p.el("share-list").innerHTML, /^<button[^>]*data-share-target="#\/collie" aria-pressed="true"/);
+  assert.match(p.el("share-list").innerHTML, /^<button[^>]*data-share-target="#\/duomu" aria-pressed="true"/);
   assert.match(p.el("share-list").innerHTML, /Duomu 主聊天[\s\S]*刚才打开/);
   assert.match(p.el("share-list").innerHTML, /class="sh-tag draft">草稿里有字/);
   assert.equal([...p.el("share-list").innerHTML.matchAll(/class="sh-radio" aria-hidden="true"/g)].length, 2);

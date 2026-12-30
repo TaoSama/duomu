@@ -473,7 +473,7 @@ test("#ha-pop 390px/599px swipe, unclipped 44x44 close hit target, breakpoint cr
   // Part C (P1-4 & P1-2): Desktop 1440 keyboard Enter on #nav-devices preserves focus & toggles closed,
   // and shrinking 1440->599 keeps #ha-pop open.
   {
-    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
+    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/duomu");
     await page.locator("#nav-devices").focus();
     await page.keyboard.press("Enter");
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
@@ -506,7 +506,7 @@ test("#ha-pop 390px/599px swipe, unclipped 44x44 close hit target, breakpoint cr
 });
 
 test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved bookmark edits protected on swipe", async (t) => {
-  // Helper to open real #bm-edit-sheet from the bookmark panel in #/collie
+  // Helper to open real #bm-edit-sheet from the bookmark panel in #/duomu
   async function openRealBookmarkEdit(page, mobile = false) {
     if (await page.locator("#task-panel:not([hidden])").count() === 0) {
       await page.locator("#task-btn").click();
@@ -537,7 +537,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
   //    5 desktop dialogs (#task-reminder, #wb-confirm, #wb-snooze, #router-picker, #github-settings)
   //    do NOT close on outside click (matching main).
   {
-    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
+    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/duomu");
     await openRealBookmarkEdit(page);
     await page.locator("#bm-ed-note").fill("unsaved desktop note");
     const box = await page.locator("#bm-edit-sheet").boundingBox();
@@ -579,7 +579,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
   // 2. Mobile 390px: #bm-edit-sheet with unsaved note stays open on outside tap AND springs back on swipe-down;
   //    clean #bm-edit-sheet (unedited) closes on swipe-down!
   {
-    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/duomu");
     await openRealBookmarkEdit(page, true);
     const origNote = await page.locator("#bm-ed-note").inputValue();
     await page.locator("#bm-ed-note").fill("unsaved mobile note");
@@ -691,7 +691,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
 
     // 3c. #task-reminder with JS-populated #task-reminder-at.value (exact app-task-panel.js:616 pattern):
     //     untouched closes; edited springs back; also after putting the value back
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#v-duomu:not([hidden])").waitFor({ state: "visible" });
     await page.evaluate(() => {
       const dlg = document.getElementById("task-reminder");
@@ -726,7 +726,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
 test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch swipe (390px + 710px)", async (t) => {
   // 1. All static mounted <dialog class="sheet"> + brand-new synthetic <dialog class="sheet"> at 390px
   {
-    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?ha=update&clean#/collie");
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?ha=update&clean#/duomu");
     const sheetIds = await page.evaluate(() =>
       [...document.querySelectorAll("dialog.sheet")].map((d) => d.id).filter(Boolean));
     assert.ok(sheetIds.length >= 12, `expected >= 12 mounted dialog.sheet elements, got ${sheetIds.length}`);
@@ -798,7 +798,7 @@ test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch 
     }
 
     // 2. Real #pick-pop.sheet (390px)
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     const pickBtn = page.locator("#v-duomu .composer #t-machine + button.pick");
     await pickBtn.waitFor({ state: "visible" });
     await pickBtn.tap();
@@ -867,7 +867,7 @@ test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch 
 
   // 6. Real .ta-pop.sheet (top alert snooze recall sheet) at 390px
   {
-    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?resource-alert=all&clean#/collie");
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?resource-alert=all&clean#/duomu");
     const snoozeBtn = page.locator("#resource-alert-bar [data-ta-snooze-open]").first();
     await snoozeBtn.waitFor({ state: "visible" });
     await snoozeBtn.tap();
@@ -902,7 +902,7 @@ test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch 
 
   // 8. Real dialog.sheet.mem-cite-sheet at 390px (at 710px app-memory-cite uses floating #mem-cite-pop)
   {
-    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?clean#/collie");
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?clean#/duomu");
     const citeBtn = page.locator(".mem-cite").first();
     await citeBtn.waitFor({ state: "visible" });
     await citeBtn.tap();

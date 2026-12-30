@@ -111,7 +111,7 @@ for (const scenario of cases) {
       localStorage.setItem("duomu.theme", JSON.stringify(theme));
       localStorage.setItem("duomu.topicWashes", JSON.stringify(washes));
     }, { theme, washes });
-    await page.goto("http://collie-test.local/#/collie");
+    await page.goto("http://collie-test.local/#/duomu");
     const row = page.locator('#super-thread > [data-pt-end]:has([data-id="e2"])');
     const msg = row.locator('[data-id="e2"]');
     const body = msg.getByText("The release checklist is ready for review.", { exact: true });

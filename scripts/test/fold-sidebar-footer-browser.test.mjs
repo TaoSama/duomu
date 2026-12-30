@@ -132,7 +132,7 @@ async function openDemo(
     theme = "light",
     textScale = "",
     compactSideW = 222,
-    hash = "#/collie",
+    hash = "#/duomu",
     query = "clean",
     total = 8,
     offlineCount = 0,
@@ -195,7 +195,7 @@ async function openDemo(
   const fullUrl = `${origin}/?${effectiveQuery}${hash}`;
   await page.goto(fullUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#app").waitFor();
-  if (hash === "#/collie" && (!mobile || width >= 600)) {
+  if (hash === "#/duomu" && (!mobile || width >= 600)) {
     const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
     if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
       await toggle.click();
@@ -389,7 +389,7 @@ test("foldable unfolded: 3 targeted fixes (sticky hover gray bg, partial-offline
     await page.waitForFunction(() => location.hash === "#/changelog");
 
     // Keyboard focus on pill
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#nav-devices").focus();
     const activeId = await page.evaluate(() => document.activeElement?.id || "");
     assert.equal(activeId, "nav-devices", "status pill must be keyboard focusable");
@@ -684,9 +684,9 @@ test("R1 fixes (P1-1, P1-2, P2-1): 222px 2/3-digit counts never clip, lagging+up
 
 test("R2 P1: outage recovery Retry restores footer text, dot, and pill on desktop (1440), phone (390), and foldable (673)", async (t) => {
   for (const vp of [
-    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie", fold: false },
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/duomu", fold: false },
     { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/", fold: false },
-    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie", fold: true },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/duomu", fold: true },
   ]) {
     const page = await openDemo(t, {
       width: vp.width,

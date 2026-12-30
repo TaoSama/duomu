@@ -15,7 +15,12 @@ object Routes {
     private val taskFile = Regex("tasks/(?:done/)?[^/\\\\]+\\.md")
     private val componentLimit = 512
 
-    fun home() = "#/collie"
+    // Every Hub page opens MAIN; pages since the rename also open MAIN_RENAMED and
+    // show it in the address bar. See docs/runbook/main-chat-route.md.
+    private const val MAIN = "#/collie"
+    private const val MAIN_RENAMED = "#/duomu"
+
+    fun home() = MAIN
     fun inbox() = "#/auto/inbox"
     fun devices() = "#/devices/machines"
     fun timers() = "#/auto/timers"
@@ -24,12 +29,12 @@ object Routes {
     fun completed() = "#/wb/_/completed/all"
 
     fun decision(id: String) = id.takeIf(entryId::matches)?.let { "#/d/$it" }
-    fun entry(id: String) = id.takeIf(entryId::matches)?.let { "#/collie?entry=$it" }
+    fun entry(id: String) = id.takeIf(entryId::matches)?.let { "$MAIN?entry=$it" }
     fun pane(id: String) = component(id)?.let { "#/p/$it" }
     fun paneDecision(id: String) = component(id)?.let { "#/d/pane/$it" }
     fun task(path: String) = taskPath(path)?.let { "#/auto/memory?file=$it" }
     fun delivery(path: String) =
-        path.takeUnless { it.startsWith("tasks/done/") }?.let(::taskPath)?.let { "#/collie?delivery=$it" }
+        path.takeUnless { it.startsWith("tasks/done/") }?.let(::taskPath)?.let { "$MAIN?delivery=$it" }
 
     internal fun deliveryFor(task: TaskItem): String? = task.delivery
         ?.takeIf { it.summary.isNotBlank() || it.artifacts.isNotEmpty() }
@@ -58,8 +63,11 @@ object Routes {
     internal fun expectedScope(intent: Intent): String? =
         intent.data?.getQueryParameter(SCOPE)?.takeIf(String::isNotEmpty)
 
-    internal fun valid(route: String): Boolean {
-        if (route.length > 6200) return false
+    internal fun valid(address: String): Boolean {
+        if (address.length > 6200) return false
+        val route = if (address == MAIN_RENAMED || address.startsWith("$MAIN_RENAMED?")) {
+            MAIN + address.removePrefix(MAIN_RENAMED)
+        } else address
         val canonical = when {
             route in setOf(
                 home(), inbox(), devices(), timers(), workbench(), workbenchMessages(), completed(),
@@ -69,8 +77,8 @@ object Routes {
             route.startsWith("#/d/pane/") -> decode(route.removePrefix("#/d/pane/"))?.let(::paneDecision)
             route.startsWith("#/d/") -> decision(route.removePrefix("#/d/"))
             route.startsWith("#/auto/memory?file=") -> decode(route.substringAfter("="))?.let(::task)
-            route.startsWith("#/collie?delivery=") -> decode(route.substringAfter("="))?.let(::delivery)
-            route.startsWith("#/collie?entry=") -> entry(route.substringAfter("="))
+            route.startsWith("$MAIN?delivery=") -> decode(route.substringAfter("="))?.let(::delivery)
+            route.startsWith("$MAIN?entry=") -> entry(route.substringAfter("="))
             route.startsWith("#/inbox/") -> {
                 val parts = route.removePrefix("#/inbox/").split('/').map(::decode)
                 if (parts.size !in 2..3 || parts.any { it == null }) return false

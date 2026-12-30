@@ -79,7 +79,7 @@ const appShown = (page) => page.waitForFunction(() => document.querySelector("#a
 const loginShown = (page) => page.waitForFunction(() => document.querySelector("#login")?.hidden === false);
 
 test("boot reuses every early answer, with or without a snapshot and on any route", async (t) => {
-  for (const [hash, snap, startup] of [["", null, true], ["#/collie", null, true], ["#/settings", null, false], ["", SNAP, false]]) {
+  for (const [hash, snap, startup] of [["", null, true], ["#/duomu", null, true], ["#/collie", null, true], ["#/settings", null, false], ["", SNAP, false]]) {
     const run = await open(t, { hash, snap });
     await appShown(run.page);
     await run.page.waitForFunction(() => globalThis.duomuEarlyAPI === null);
@@ -238,7 +238,7 @@ test("signing in to another account in one tab shows only that account in a load
   await appShown(run.page);
   gated = true;
   const loading = await run.context.newPage();
-  await loading.goto(`${origin}/#/collie`, { waitUntil: "commit" });
+  await loading.goto(`${origin}/#/duomu`, { waitUntil: "commit" });
   await earlyArrived(loading);
   await run.page.evaluate(() => dispatchEvent(new Event("pagehide"))); // leaves a snapshot of the first account
   assert.ok(await run.page.evaluate((text) => localStorage.getItem("duomu.snap")?.includes(text), OLD_TEXT));
@@ -261,7 +261,7 @@ test("signing in to another account in one tab shows only that account in a load
 // Another tab signs in with a link, no sign-out first, while this one boots.
 async function signInElsewhere(run) {
   const other = await run.context.newPage();
-  await other.goto(`${origin}/?t=other#/collie`);
+  await other.goto(`${origin}/?t=other#/duomu`);
   await other.locator("#super-thread", { hasText: "the second account" }).waitFor();
   return other;
 }
@@ -278,7 +278,7 @@ for (const status of [401, 200]) {
     let settle, body = chat(OLD_TEXT), first = true;
     const session = new Promise((resolve) => { settle = resolve; }), seen = [];
     const run = await open(t, {
-      hash: "#/collie", superBody: () => body, prepare: (context) => watchForOld(context, seen), account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"),
+      hash: "#/duomu", superBody: () => body, prepare: (context) => watchForOld(context, seen), account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"),
       answer: (path) => { if (path === "/api/session" && first) { first = false; return session; } },
     });
     await run.page.waitForFunction(() => globalThis.duomuEarlyAPI === null); // boot has the chat and waits for the session
@@ -297,7 +297,7 @@ for (const status of [401, 200]) {
 test("a chat whose body ends after another tab signed in is not shown", async (t) => {
   let body = chat(OLD_TEXT);
   const seen = [];
-  const run = await open(t, { hash: "#/collie", superBody: () => body, account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"), prepare: async (context) => {
+  const run = await open(t, { hash: "#/duomu", superBody: () => body, account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"), prepare: async (context) => {
     await watchForOld(context, seen);
     // The first tab's first chat: headers at once, the body when let go.
     await context.addInitScript(() => {
@@ -340,7 +340,7 @@ test("a sign-in that finds the storage full still voids another tab's early answ
   await appShown(run.page);
   gated = true;
   const loading = await run.context.newPage();
-  await loading.goto(`${origin}/#/collie`, { waitUntil: "commit" });
+  await loading.goto(`${origin}/#/duomu`, { waitUntil: "commit" });
   await earlyArrived(loading);
   await run.page.evaluate(() => dispatchEvent(new Event("pagehide"))); // leaves a snapshot
   assert.ok(await run.page.evaluate(() => localStorage.getItem("duomu.snap")));
@@ -356,19 +356,19 @@ test("a sign-in that finds the storage full still voids another tab's early answ
 test("a snapshot on screen goes away when another tab signs in before boot is done", async (t) => {
   let body = chat("the second account");
   const old = { ...SNAP, sup: chat(OLD_TEXT) };
-  const run = await open(t, { hash: "#/collie", snap: old, superBody: () => body, answer: (path, nth) => (path === "/api/session" && nth === 0 ? "hang" : undefined) });
+  const run = await open(t, { hash: "#/duomu", snap: old, superBody: () => body, answer: (path, nth) => (path === "/api/session" && nth === 0 ? "hang" : undefined) });
   await run.page.locator("#super-thread", { hasText: OLD_TEXT }).waitFor();
   await run.page.evaluate(() => sessionStorage.setItem("stays", "1"));
   const other = await run.context.newPage();
   await other.addInitScript(() => sessionStorage.setItem("seeded", "1"));
-  await other.goto(`${origin}/?t=other#/collie`);
+  await other.goto(`${origin}/?t=other#/duomu`);
   await run.page.locator("#super-thread", { hasText: "the second account" }).waitFor();
   assert.equal((await run.page.evaluate(() => document.body.textContent + JSON.stringify({ ...localStorage }))).includes(OLD_TEXT), false);
 });
 
 test("a page still showing the previous account leaves no snapshot for the next one", async (t) => {
   let body = chat(OLD_TEXT);
-  const run = await open(t, { hash: "#/collie", superBody: () => body });
+  const run = await open(t, { hash: "#/duomu", superBody: () => body });
   await run.page.locator("#super-thread", { hasText: OLD_TEXT }).waitFor();
   await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
   assert.ok(await run.page.evaluate((text) => localStorage.getItem("duomu.snap")?.includes(text), OLD_TEXT));
@@ -393,7 +393,7 @@ const storages = {
 // A page drawn from its snapshot takes text while its session is still on the way.
 async function typeWhileStarting(t, prepare) {
   const now = { account: "first", body: chat("the first account's chat"), hold: null };
-  const run = await open(t, { hash: "#/collie", prepare, superBody: () => now.body, account: () => now.account, answer: (path) => (path === "/api/session" && now.hold) || undefined });
+  const run = await open(t, { hash: "#/duomu", prepare, superBody: () => now.body, account: () => now.account, answer: (path) => (path === "/api/session" && now.hold) || undefined });
   await run.page.locator("#super-thread", { hasText: "the first account's chat" }).waitFor();
   await run.page.waitForTimeout(300);
   await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
@@ -409,7 +409,7 @@ async function typeWhileStarting(t, prepare) {
 }
 const signInWithLink = async (run, text) => {
   const other = await run.context.newPage();
-  await other.goto(`${origin}/?t=token#/collie`);
+  await other.goto(`${origin}/?t=token#/duomu`);
   await other.locator("#super-thread", { hasText: text }).waitFor();
   return other;
 };
@@ -470,7 +470,7 @@ describe("stored drafts", { concurrency: 4 }, () => {
   ]) {
     test(`somebody else signing in by a link does not get stored drafts: ${name}`, async (t) => {
       const now = { account: "first", body: chat("the first account's chat") };
-      const { page, errors } = await open(t, { hash: "#/collie", prepare: failing, superBody: () => now.body, account: () => now.account });
+      const { page, errors } = await open(t, { hash: "#/duomu", prepare: failing, superBody: () => now.body, account: () => now.account });
       const see = (text) => page.locator("#super-thread", { hasText: text }).waitFor();
       await see("the first account's chat");
       await page.waitForTimeout(300);
@@ -483,7 +483,7 @@ describe("stored drafts", { concurrency: 4 }, () => {
         if (flags.includes("test.fail-account")) localStorage.removeItem("duomu.account");
       }, flags);
       Object.assign(now, { account, body: chat("the second account") });
-      await page.goto(`${origin}/?t=token#/collie`);
+      await page.goto(`${origin}/?t=token#/duomu`);
       for (let load = 0; load < 3; load++) {
         await see("the second account");
         await page.waitForTimeout(700);
@@ -496,7 +496,7 @@ describe("stored drafts", { concurrency: 4 }, () => {
 
   test("an older build's draft stays with the signed-in account and is cleared for the next one", async (t) => {
     const now = { account: "first", body: chat("the first account's chat") };
-    const { page, errors } = await open(t, { hash: "#/collie", superBody: () => now.body, account: () => now.account });
+    const { page, errors } = await open(t, { hash: "#/duomu", superBody: () => now.body, account: () => now.account });
     await page.locator("#super-thread", { hasText: now.body.entries[0].text }).waitFor();
     await page.waitForTimeout(300);
     await page.locator("#super-input").fill("from the older build");
@@ -516,7 +516,7 @@ describe("stored drafts", { concurrency: 4 }, () => {
       await page.waitForFunction(() => document.querySelector("#super-input")?.value === "from the older build");
     }
     Object.assign(now, { account: "second", body: chat("the second account") });
-    await page.goto(`${origin}/?t=token#/collie`);
+    await page.goto(`${origin}/?t=token#/duomu`);
     await page.locator("#super-thread", { hasText: "the second account" }).waitFor();
     await page.waitForTimeout(700);
     assert.equal(await page.locator("#super-input").inputValue(), "");

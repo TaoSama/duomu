@@ -212,9 +212,9 @@ func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgen
 	}
 	for _, run := range sp.leaders.runs {
 		if run.Parent == "" && run.State == "completed" && day.includes(run.FinishedAt) {
-			href := "#/collie"
+			href := mainChatHash
 			if run.Card != "" {
-				href += "?entry=" + url.QueryEscape(run.Card)
+				href = routerEntryHash(run.Card)
 			}
 			rows = append(rows, wbAgendaRow{Title: run.Title, At: run.FinishedAt, Kind: "done", Source: "Leader · 已完成", Href: href})
 		}

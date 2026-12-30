@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const coreURL = new URL("../../web/prompt-library.js", import.meta.url);
 const indexURL = new URL("../../web/index.html", import.meta.url);
@@ -1101,7 +1101,7 @@ test("openPromptLibrary resolves #super-composer fallback when ctx is omitted an
   assert.match(superInput.value, /当前主对话草稿/);
   assert.match(superInput.value, /请按结论、依据、下一步复盘/);
 
-  // 4. Verify app-automation-hooks.js passes { form, input, owner } after routing to #/collie.
+  // 4. Verify app-automation-hooks.js passes { form, input, owner } after routing to #/duomu.
   const hookModules = [];
   let pbOpts = null;
   let routed = 0;
@@ -1137,7 +1137,7 @@ test("openPromptLibrary resolves #super-composer fallback when ctx is omitted an
   hookShared.openPromptButtonEditor("nonexistent");
   assert.ok(pbOpts && typeof pbOpts.openPromptLibrary === "function");
   pbOpts.openPromptLibrary();
-  assert.equal(hookEnv.location.hash, "#/collie");
+  assert.equal(hookEnv.location.hash, "#/duomu");
   assert.equal(routed, 1);
   assert.equal(scheduled.length, 1);
   scheduled[0]();

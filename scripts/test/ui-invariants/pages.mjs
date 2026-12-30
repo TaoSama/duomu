@@ -134,7 +134,7 @@ export function menuSuite(screen) {
     await page.locator(".pin-only [data-toggle-pending]").click();
     await settle(page);
     assert.equal(await page.locator("#pending-list .pending-item.is-pin").count(), 2);
-    const found = (await page.evaluate(() => __ui.taps())).map((v) => ({ ...v, where: "#/collie with the tray open" }));
+    const found = (await page.evaluate(() => __ui.taps())).map((v) => ({ ...v, where: "#/duomu with the tray open" }));
     judge(screen, found, "tray");
     assert.deepEqual(errors, []);
   });

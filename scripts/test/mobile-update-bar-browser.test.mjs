@@ -22,7 +22,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openApp(t, { width, height, mobile = false, lang = "zh", theme = "light" }, route = "?clean#/collie") {
+async function openApp(t, { width, height, mobile = false, lang = "zh", theme = "light" }, route = "?clean#/duomu") {
   const ctx = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -76,7 +76,7 @@ test("390px 5-tab in-flow #update-bar (ZH & EN): zero control occlusion across a
     { lang: "zh", theme: "light" },
     { lang: "en", theme: "dark" },
   ]) {
-    const page = await openApp(t, { width: 390, height: 844, mobile: true, ...cfg }, "?clean#/collie");
+    const page = await openApp(t, { width: 390, height: 844, mobile: true, ...cfg }, "?clean#/duomu");
     await showRealUpdateBar(page);
 
     for (const tab of FIVE_TABS) {
@@ -224,7 +224,7 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
       { name: `568x390-en-light-${withBar ? "on" : "off"}`, width: 568, height: 390, mobile: true, lang: "en", theme: "light" },
       { name: `568x390-zh-dark-${withBar ? "on" : "off"}`, width: 568, height: 390, mobile: true, lang: "zh", theme: "dark" },
     ]) {
-      const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/collie");
+      const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/duomu");
       await page.locator("#duomu-hdr-slots .hs-trigger").waitFor({ state: "visible", timeout: 5000 });
       if (withBar) await showRealUpdateBar(page);
       await page.setViewportSize({ width: cfg.width, height: cfg.height });
@@ -381,7 +381,7 @@ test("Devices secondary tabs (#/devices/machines & #/devices/connect), subpages,
   }
 
   // Open session drawer on 390x844 must sit below #update-bar so #mob-drawer-close remains clickable
-  const drawerPage = await openApp(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/collie");
+  const drawerPage = await openApp(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/duomu");
   await showRealUpdateBar(drawerPage);
   await drawerPage.locator("#v-duomu > .d-head > .back:visible").click({ timeout: 3000 });
   await drawerPage.locator("#mob-drawer-close").waitFor({ state: "visible", timeout: 3000 });
@@ -406,7 +406,7 @@ test("Foldable (760x900) and Desktop (1440x900) #update-bar stay floating, compa
     { name: "foldable-760", width: 760, height: 900, mobile: true, lang: "zh", theme: "light" },
     { name: "desktop-1440", width: 1440, height: 900, mobile: false, lang: "en", theme: "dark" },
   ]) {
-    const page = await openApp(t, vp, "?clean#/collie");
+    const page = await openApp(t, vp, "?clean#/duomu");
     await showRealUpdateBar(page);
     const box = await page.evaluate(() => {
       const bar = document.getElementById("update-bar");

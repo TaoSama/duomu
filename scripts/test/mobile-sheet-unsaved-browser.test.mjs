@@ -120,7 +120,7 @@ async function openUrgent(ui) {
 
 describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   test("prompt library: variables behind the raw template", async (t) => {
-    const ui = await open(t, "?clean#/collie"), { page, tap, shown, keeps, closes } = ui, dlg = "#prompt-library";
+    const ui = await open(t, "?clean#/duomu"), { page, tap, shown, keeps, closes } = ui, dlg = "#prompt-library";
     await openPrompts(ui);
     await tap(`${dlg} [data-action="new"]`);
     await page.locator("#prompt-text").fill("看 {{?file}}");
@@ -194,7 +194,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   });
 
   test("project scope: switching the object is not an edit, typing is", async (t) => {
-    const ui = await open(t, "?clean#/collie"), { page, keeps, closes } = ui, dlg = "#scope-sheet";
+    const ui = await open(t, "?clean#/duomu"), { page, keeps, closes } = ui, dlg = "#scope-sheet";
     await openScope(ui);
     await pickScope(ui, 1);
     await closes(dlg, "only looking at another object");
@@ -209,7 +209,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   for (const [name, route, path, dlg, go, prepare] of [
     ["new session", "?clean#/", "/api/agents", "#launch", "#launch-go", (ui) => ui.tap("#new-btn")],
     ["handover", "?clean#/p/w8%3Ap1", "/api/handover/switch", "#router-picker", "#router-picker-go", openHandover],
-    ["project scope", "?clean#/collie", "/api/super/project-scopes", "#scope-sheet", "#scope-sheet [data-scope-save]", openScope],
+    ["project scope", "?clean#/duomu", "/api/super/project-scopes", "#scope-sheet", "#scope-sheet [data-scope-save]", openScope],
   ]) test(`${name}: untouched, but being submitted`, async (t) => {
     const ui = await open(t, route), { page, tap, shown, keeps, closes } = ui;
     await prepare(ui);
@@ -224,7 +224,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   });
 
   test("paste, autofill and input-method text count without a focus event first", async (t) => {
-    const { page, tap, shown, keeps } = await open(t, "?clean#/collie");
+    const { page, tap, shown, keeps } = await open(t, "?clean#/duomu");
     await page.locator("#super-input").fill("pasted text");
     await page.locator("#super-input").press("Control+a");
     await page.locator("#super-input").press("Control+c");
@@ -273,7 +273,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   });
 
   test("bookmark, reminder, GitHub and clear-pending", async (t) => {
-    const { page, tap, shown, keeps } = await open(t, "#/collie");
+    const { page, tap, shown, keeps } = await open(t, "#/duomu");
     await tap("[data-toggle-pending]").catch(() => {});
     await tap("[data-clear-all]");
     await tap("#clear-pending-sheet .sheet-item");
@@ -357,7 +357,7 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
   // The demo has no task with a delivery and no result to forward: these two
   // use the panel's own markup, filled in as its script does.
   test("task delivery link and prompt result recipient", async (t) => {
-    const { page, tap, keeps } = await open(t, "?clean#/collie");
+    const { page, tap, keeps } = await open(t, "?clean#/duomu");
     await page.evaluate(() => {
       const dlg = document.getElementById("task-delivery");
       dlg.insertAdjacentHTML("beforeend", '<form id="t-form"><input type="url" id="t-url"><button class="btn">添加</button></form>');

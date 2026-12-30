@@ -108,7 +108,7 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
-  await page.goto(origin + "/#/collie");
+  await page.goto(origin + "/#/duomu");
   const toggle = page.locator('#duomu-menu [data-act="crew-strip"]');
   await page.locator("#crew .chip").first().waitFor({ state: "attached" });
   assert.equal(await page.locator(".crew-strip").isHidden(), true);
@@ -260,7 +260,7 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
 
   // Open second tab for cross-tab storage sync verification
   const page2 = await context.newPage();
-  await page2.goto(origin + "/#/collie");
+  await page2.goto(origin + "/#/duomu");
   await page2.locator("#crew .chip").first().waitFor();
 
   // Toggle off on tab 1 -> menu closes, strip hides, mobile key saved, desktop key untouched, tab 2 syncs
@@ -298,7 +298,7 @@ test("desktop 1280px and narrow 175%-zoom viewport read only desktop key and upd
   });
 
   const page = await context.newPage();
-  await page.goto(origin + "/#/collie");
+  await page.goto(origin + "/#/duomu");
   await page.locator("#crew .chip").first().waitFor();
   assert.equal(await page.locator(".crew-strip").isVisible(), true, "desktop ignores mobile=false");
 

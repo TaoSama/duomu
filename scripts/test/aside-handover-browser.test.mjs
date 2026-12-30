@@ -54,7 +54,7 @@ async function sendAside(page, question) {
 }
 
 test("desktop: the side chat docks beside the main chat and carries back as a quote", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
@@ -87,7 +87,7 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
 });
 
 test("a mid-width window: the side chat is modal, then docks once the window widens", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 840, height: 900, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 840, height: 900, hash: "#/duomu" });
   try {
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
@@ -111,7 +111,7 @@ test("a mid-width window: the side chat is modal, then docks once the window wid
 });
 
 test("mobile: the side chat is a bottom sheet with 44px targets", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/duomu" });
   try {
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await page.evaluate(() => {
@@ -155,7 +155,7 @@ test("a pane side chat folds away on leaving and carries into that pane's compos
     assert.match(await page.evaluate(() => document.querySelector("#detail form")?.textContent || ""), /侧边聊天/);
     await page.click("#detail [data-aside-resume]");
     await page.waitForSelector("dialog.aside-sheet[open]");
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForFunction(() => !document.querySelector("dialog.aside-sheet"));
     assert.equal(await page.evaluate(() => document.querySelector("#v-duomu [data-aside-resume]").hidden), true,
       "another session does not show this pane's side chat");
@@ -178,7 +178,7 @@ async function openPreview(page, id, beforeNext = async () => {}) {
 }
 
 test("handover preview: edit, keep turns, block an empty selection and go back", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await openPreview(page, "w6:p1@macbook");
     const step2 = await page.evaluate(() => ({
@@ -217,7 +217,7 @@ test("handover preview: edit, keep turns, block an empty selection and go back",
 });
 
 test("handover preview: a changed source shows a refresh that asks before dropping edits", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await openPreview(page, "w6:p1@macbook");
     await page.fill("textarea[name='handover_goal']", "改过的目标");
@@ -315,7 +315,7 @@ test("a writable pane keeps 带回对话 even before its thread has drawn a mess
 });
 
 test("the docked side chat takes the pinned task panel's place instead of squeezing the chat twice", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 900, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 900, hash: "#/duomu" });
   try {
     await page.evaluate(() => localStorage.setItem("duomu.taskDockPinned", "true"));
     await page.reload({ waitUntil: "networkidle" });
@@ -342,7 +342,7 @@ test("the docked side chat takes the pinned task panel's place instead of squeez
 });
 
 test("handover preview counts the real prompt and blocks one over the limit", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     // A long session: the hub keeps every recent turn but its prompt only fits some.
     await openPreview(page, "w6:p1@macbook", () => page.evaluate(() => {
@@ -385,7 +385,7 @@ test("a read-only session's answer lands in the main chat labelled as a side cha
     await askAside(page, "读一下");
     assert.match(await page.textContent("dialog.aside-sheet [data-aside-carry]"), /带回 Duomu 主会话/);
     await page.click("dialog.aside-sheet [data-aside-carry]");
-    await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#re-draft").hidden);
+    await page.waitForFunction(() => location.hash === "#/duomu" && !document.querySelector("#re-draft").hidden);
     assert.match(await page.textContent("#re-draft .re-who"), /^侧边聊天 · /);
   } finally {
     await context.close();

@@ -156,7 +156,7 @@
       return {
         metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers, readings, summaryWaits,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
-          context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
+          context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: duomuMainRoute.home },
         inbox: { unread },
       };
     }

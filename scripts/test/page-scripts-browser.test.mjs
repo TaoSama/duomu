@@ -15,7 +15,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { separateScripts, hash = "#/collie", prepare } = {}) {
+async function open(t, { separateScripts, hash = "#/duomu", prepare } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce" });
   t.after(() => context.close());
   await installDemoRoute(context, { separateScripts });

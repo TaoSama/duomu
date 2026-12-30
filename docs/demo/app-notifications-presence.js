@@ -172,7 +172,7 @@ duomuApp.register(function* (shared) {
   // A click on a notification while a page is open comes here (sw.js).
   navigator.serviceWorker?.addEventListener("message", (e) => {
     if (e.data?.type !== "open") return;
-    const h = new URL(e.data.url, location.origin).hash;
+    const h = duomuMainRoute.canonical(new URL(e.data.url, location.origin).hash);
     if (h.startsWith("#/d/") && h !== location.hash) void (0, shared.followDecision)(h.slice(4));
     else if (h && h !== location.hash) location.hash = h;
     else if (h) (0, shared.route)();
@@ -214,7 +214,7 @@ duomuApp.register(function* (shared) {
     else if ((0, shared.workbenchInbox)()) {
       (0, shared.replaceHash)(shared.legacyInboxPath);
       (0, shared.route)();
-    } else location.hash = (0, shared.narrow)() ? "" : "#/collie";
+    } else location.hash = (0, shared.narrow)() ? "" : duomuMainRoute.home;
   }
 
   function normSup(s, { live = true, reconcileHistory = true } = {}) {
