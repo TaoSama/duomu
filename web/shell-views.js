@@ -172,7 +172,7 @@
     <section class="view" id="v-devices" hidden>
       <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <div class="d-title"><div class="d-name" data-i18n="dev.title">设备</div><div class="d-meta muted" data-i18n="dev.subtitle">这台 hub 管着哪些电脑，谁能连进来</div></div>
+        <div class="d-title"><div class="d-name" data-i18n="dev.title">设备</div></div>
         <button type="button" class="d-return-btn" id="stats-return-chat" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span data-i18n="dev.returnChat">返回对话</span></button>
       </header>
       <div class="tabs" id="dev-tabs">

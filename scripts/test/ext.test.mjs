@@ -304,7 +304,7 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   assert.match(html, /data-conv-jump-unread[^>]*>.*2 条未读/);
   assert.match(html, /data-conv-jump-bottom/);
   assert.match(html, /我直接回复/);
-  assert.match(html, /以你本人身份直接发送到飞书，不带 AI 尾标/);
+  assert.match(html, /<span>以你的身份发送<\/span>/);
   assert.doesNotMatch(html, /class="form conv-settings"/);
 
   // Direct human reply (human: true) has "你" and NOT "AI 代答"; AI reply (m3) has "AI 代答".
