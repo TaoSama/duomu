@@ -46,17 +46,32 @@
       if (stored && stored.until > Date.now()) return stored.view;
       cache.delete(id);
     };
-    let current = null, actionPending = false;
+    let current = null, actionPending = false, summaryOpen = false, relabelConfirm;
     const dialog = document.querySelector("#wb-confirm");
 
-    function confirm(title, text, label) {
+    // wording returns [title, button label]; it is asked again when the language changes.
+    function confirmWith(wording, text) {
       if (dialog.open) return Promise.resolve(false);
-      dialog.querySelector("h3").textContent = title;
+      relabelConfirm = () => {
+        [dialog.querySelector("h3").textContent, dialog.querySelector('[value="ok"]').textContent] = wording();
+      };
+      relabelConfirm();
       dialog.querySelector(".wb-confirm-detail").textContent = text;
-      dialog.querySelector('[value="ok"]').textContent = label;
       dialog.returnValue = "";
       dialog.showModal();
       return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+    }
+    const confirm = (title, text, label) => confirmWith(() => [title, label], text);
+
+    // Shows the summary that will be sent; an aborted signal closes the question unanswered.
+    async function confirmSummary(text, signal) {
+      if (signal.aborted || dialog.open) return false;
+      const answer = confirmWith(() => [tx("wb.sendSummaryAsk", "发送摘要给 Duomu？"), tx("wb.assistantShare", "发送摘要")], text);
+      const cancel = () => dialog.close("cancel");
+      signal.addEventListener("abort", cancel, { once: true });
+      summaryOpen = true;
+      try { return await answer && !signal.aborted; }
+      finally { summaryOpen = false; signal.removeEventListener("abort", cancel); }
     }
 
     function rowHTML(row, ready) {
@@ -239,7 +254,7 @@
     }
 
     function hideExtension() {
-      if (dialog.open) dialog.close();
+      if (dialog.open && !summaryOpen) dialog.close(); // a redraw hides the view too; the panel closes its own question
       if (!current) return;
       const old = current;
       current = null;
@@ -422,13 +437,14 @@
     }
 
     function refreshLang() {
+      if (dialog?.open) relabelConfirm?.();
       if (!current) return;
       const st = current.state === "ready" ? (current.view?.status || tx("wb.extOnline", "扩展在线")) : (states[current.m.ext_view?.state] || tx("wb.extLoading", "正在加载扩展视图…"));
       current.html = "";
       draw(current, current.view, current.state, st);
     }
 
-    return { states, confirm, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView,
+    return { states, confirm, confirmSummary, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView,
       action, paletteActions: () => actionPending ? [] : current?.actions || [], paletteAction, frameHTML, mountFrame, refreshLang };
   }
 

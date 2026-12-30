@@ -158,8 +158,8 @@
     } };
   }
 
-  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, item, module, readable, route, read, active, goHome, refresh }) {
-    let records = storage.read() || {}, snoozing = "", assisting, sending = false;
+  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, item, module, readable, route, read, confirmSummary, active, goHome, refresh }) {
+    let records = storage.read() || {}, snoozing = "", assisting, confirming, sending = false;
     const delegating = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
@@ -249,8 +249,13 @@
       markAssistant(true);
     }
 
-    function closeAssistant() {
+    function dropRequest() {
+      confirming?.abort();
       assisting?.controller.abort();
+    }
+
+    function closeAssistant() {
+      dropRequest();
       assisting = null;
       if (assistant().open) assistant().close();
       markAssistant(false);
@@ -300,22 +305,12 @@
     function showContext(request, current) {
       $("#wb-assistant-title").innerHTML = ico("sparkles") + tx("wb.askDuomu", "问 Duomu");
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
-      const ctxEl = $(".wb-assistant-context");
-      if (ctxEl?.setAttribute) {
-        const collage = window.duomuWorkbenchCollage;
-        if (current && collage?.washName) {
-          const w = collage.washName(current);
-          ctxEl.setAttribute("data-wb-wash", w);
-          if (ctxEl.style?.setProperty) {
-            ctxEl.style.setProperty("--tile-bg", `var(--wb-wash-${w})`);
-            ctxEl.style.setProperty("--tile-ink", `var(--wb-wash-${w}-ink)`);
-          }
-        } else {
-          ctxEl.removeAttribute?.("data-wb-wash");
-          ctxEl.style?.removeProperty?.("--tile-bg");
-          ctxEl.style?.removeProperty?.("--tile-ink");
-        }
-      }
+      const context = $(".wb-assistant-context"), wash = current && window.duomuWorkbenchCollage?.washName?.(current);
+      if (wash) {
+        context.setAttribute("data-wb-wash", wash);
+        context.style.setProperty("--tile-bg", `var(--wb-wash-${wash})`);
+        context.style.setProperty("--tile-ink", `var(--wb-wash-${wash}-ink)`);
+      } else context.removeAttribute?.("data-wb-wash");
       questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
       if (!current) return;
       showSharing(current);
@@ -343,8 +338,8 @@
     }
 
     async function loadAssistant(current, question = "") {
-      assisting?.controller.abort();
-      const request = { id: current?.id ?? null, route: route(), controller: new AbortController() };
+      dropRequest();
+      const request = { id: current?.id ?? null, extension: current?.kind === "extension", route: route(), controller: new AbortController() };
       assisting = request;
       for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-suggestions"]) {
         $(selector).hidden = !current;
@@ -394,6 +389,22 @@
       finally { sending = false; busy(button, false); }
     }
 
+    // Sends at once and leaves a half-written question alone. An extension's summary is shown for approval first.
+    async function askCommon(button) {
+      const request = assisting, question = button.textContent;
+      if (sending || !request?.text || !currentRequest(request)) return;
+      if (request.extension) {
+        const index = [...$("#wb-assistant-questions").children].indexOf(button);
+        const approval = confirming = new AbortController();
+        const approved = await confirmSummary(request.text, approval.signal);
+        if (confirming === approval) confirming = null;
+        if (!currentRequest(request)) return;
+        // The buttons are rebuilt when the language changes, so find it again by position.
+        if (!approved) { $("#wb-assistant-questions").children[index]?.focus({ preventScroll: true }); return; }
+      }
+      return submitQuestion(question);
+    }
+
     snooze().addEventListener("click", chooseSnooze);
     $("#wb-assistant-close").addEventListener("click", closeAssistant);
     questionField().addEventListener("keydown", (e) => {
@@ -401,10 +412,10 @@
       e.preventDefault();
       if (!$("#wb-assistant-send").disabled) e.currentTarget.form.requestSubmit();
     });
-    // Sends at once and leaves a half-written question alone; the second click of a double click is not another question.
+    // The second click of a double click is not another question.
     $("#wb-assistant-suggestions").addEventListener("click", (e) => {
       const button = e.target.closest("button");
-      if (button && !(e.detail > 1)) void submitQuestion(button.textContent);
+      if (button && !(e.detail > 1)) void askCommon(button);
     });
     $("#wb-assistant-retry").addEventListener("click", () => {
       if (!assisting) return;
@@ -425,7 +436,10 @@
       return submitQuestion(questionField().value.trim());
     });
     viewport.addEventListener("change", () => {
-      if (assistant().open) { assistant().close(); showAssistant(); }
+      if (!assistant().open) return;
+      confirming?.abort(); // the panel is about to be shown above it
+      assistant().close();
+      showAssistant();
     });
     function closeSnooze() { snoozing = ""; if (snooze().open) snooze().close(); }
     function refreshLang() {
@@ -434,67 +448,5 @@
     return { state, handleReview, openAssistant, toggleAssistant, syncPage, closeSnooze, refreshLang,
       clearAnswers() { closeAssistant(); answers.clear(); }, close() { closeAssistant(); closeSnooze(); } };
   }
-  function bindSearch(switcher, { enabled, open, ask, command }) {
-    const query = switcher.querySelector("#wb-module-query"), body = switcher.querySelector("#wb-mobile-nav");
-    let visible = [], selected = 0;
-    function highlight(index, scroll = false) {
-      visible[selected]?.classList.remove("is-current");
-      selected = index;
-      visible[selected]?.classList.add("is-current");
-      if (scroll) visible[selected]?.scrollIntoView({ block: "nearest" });
-    }
-    function filter() {
-      const text = query.value.trim().toLocaleLowerCase();
-      for (const result of visible) result.classList.remove("is-current");
-      visible = [];
-      for (const result of body.querySelectorAll("[data-wb-search-result]")) {
-        result.hidden = !result.dataset.wbSearchResult.toLocaleLowerCase().includes(text);
-        if (!result.hidden) visible.push(result);
-      }
-      for (const group of switcher.querySelectorAll("[data-wb-search-group]")) {
-        group.hidden = !group.querySelector("[data-wb-search-result]:not([hidden])");
-      }
-      body.querySelector("[data-wb-search-empty]").hidden = visible.length > 0;
-      highlight(0);
-      body.scrollTop = 0;
-    }
-    query.addEventListener("input", filter);
-    query.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (!visible.length) return;
-        e.preventDefault();
-        highlight((selected + (e.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length, true);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (visible.length) visible[selected].click();
-        else if (query.value.trim()) {
-          switcher.close();
-          ask(query.value.trim());
-        }
-      }
-    });
-    switcher.addEventListener("click", (e) => {
-      if (e.target === switcher || e.target.closest("[data-wb-close-switcher]")) { switcher.close(); return; }
-      const row = e.target.closest("[data-wb-search-result]");
-      if (!row || e.button || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      switcher.close();
-      if (row.hasAttribute("data-wb-command")) command(row, query.value.trim());
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.altKey || !enabled()) return;
-      const cmd = !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
-      if (cmd && switcher.open) { e.preventDefault(); switcher.close(); return; }
-      if (document.querySelector("dialog:modal")) return;
-      const typing = document.activeElement?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
-      if (!cmd && (e.key !== "/" || e.metaKey || e.ctrlKey || typing)) return;
-      e.preventDefault();
-      open();
-    });
-    return {
-      open(html) { if (switcher.open) return; body.innerHTML = html; query.value = ""; filter(); switcher.showModal(); query.focus(); },
-      refreshLang(html) { if (!switcher.open) return; body.innerHTML = html; filter(); },
-    };
-  }
-  window.duomuWorkbenchTools = { mount, mountAnswers, bindSearch, snoozeOptions };
+  window.duomuWorkbenchTools = { mount, mountAnswers, snoozeOptions };
 })();

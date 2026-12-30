@@ -387,5 +387,69 @@
     return { update, updateTodayCount, updateInboxCount, pickerHTML, pageHTML };
   }
 
-  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
+  // Finds rows in the search dialog that pickerHTML draws.
+  function bindSearch(switcher, { enabled, open, ask, command }) {
+    const query = switcher.querySelector("#wb-module-query"), body = switcher.querySelector("#wb-mobile-nav");
+    let visible = [], selected = 0;
+    function highlight(index, scroll = false) {
+      visible[selected]?.classList.remove("is-current");
+      selected = index;
+      visible[selected]?.classList.add("is-current");
+      if (scroll) visible[selected]?.scrollIntoView({ block: "nearest" });
+    }
+    function filter() {
+      const text = query.value.trim().toLocaleLowerCase();
+      for (const result of visible) result.classList.remove("is-current");
+      visible = [];
+      for (const result of body.querySelectorAll("[data-wb-search-result]")) {
+        result.hidden = !result.dataset.wbSearchResult.toLocaleLowerCase().includes(text);
+        if (!result.hidden) visible.push(result);
+      }
+      for (const group of switcher.querySelectorAll("[data-wb-search-group]")) {
+        group.hidden = !group.querySelector("[data-wb-search-result]:not([hidden])");
+      }
+      body.querySelector("[data-wb-search-empty]").hidden = visible.length > 0;
+      highlight(0);
+      body.scrollTop = 0;
+    }
+    query.addEventListener("input", filter);
+    query.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (!visible.length) return;
+        e.preventDefault();
+        highlight((selected + (e.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length, true);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (visible.length) visible[selected].click();
+        else if (query.value.trim()) {
+          switcher.close();
+          ask(query.value.trim());
+        }
+      }
+    });
+    switcher.addEventListener("click", (e) => {
+      if (e.target === switcher || e.target.closest("[data-wb-close-switcher]")) { switcher.close(); return; }
+      const row = e.target.closest("[data-wb-search-result]");
+      if (!row || e.button || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      switcher.close();
+      if (row.hasAttribute("data-wb-command")) command(row, query.value.trim());
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.altKey || !enabled()) return;
+      const cmd = !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
+      if (cmd && switcher.open) { e.preventDefault(); switcher.close(); return; }
+      if (document.querySelector("dialog:modal")) return;
+      const typing = document.activeElement?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
+      if (!cmd && (e.key !== "/" || e.metaKey || e.ctrlKey || typing)) return;
+      e.preventDefault();
+      open();
+    });
+    return {
+      open(html) { if (switcher.open) return; body.innerHTML = html; query.value = ""; filter(); switcher.showModal(); query.focus(); },
+      refreshLang(html) { if (!switcher.open) return; body.innerHTML = html; filter(); },
+    };
+  }
+
+  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell, bindSearch };
 })();

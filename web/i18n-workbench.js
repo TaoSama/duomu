@@ -131,6 +131,7 @@
     "wb.settingsDesc": ["模块、分组和给 Agent 的数据", "Modules, groups, and agent data access"],
     "wb.askDuomu": ["问 Duomu", "Ask Duomu"],
     "wb.assistantCtx": ["上下文 · ", "Context · "],
+    "wb.assistantShare": ["发送摘要", "Send summary"],
     "wb.assistantContinue": ["在 Duomu 里继续", "Continue in Duomu"],
     "wb.assistantCanAsk": ["可以问", "Suggested"],
     "wb.assistantPhMod": ["问这个模块，或让 Duomu 处理…", "Ask about this module or assign to Duomu…"],
@@ -389,6 +390,7 @@
     "wb.askReadFail": ["暂时无法读取回复…", "Couldn't load reply…"],
     "wb.askLoading": ["正在读取问题…", "Loading question…"],
     "wb.askUncertainErr": ["发送结果未确认，可再次发送同一问题以核对。", "Delivery unconfirmed—send again to verify."],
+    "wb.sendSummaryAsk": ["发送摘要给 Duomu？", "Send summary to Duomu?"],
     "wb.fileFallback": ["文件", "file"],
 
     // Workbench Messages overview

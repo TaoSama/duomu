@@ -23,8 +23,9 @@ const SHAPES = [
 ];
 const questions = "#wb-assistant-questions button";
 
-async function openModule(t, shape) {
-  const { context, page } = await openDemoPage(browser, { ...shape, hash: "#/wb/books" });
+const EXTENSION = "ext-11a0b2c3d4e5f60718293a4b5c6d";
+async function openModule(t, shape, id = "books") {
+  const { context, page } = await openDemoPage(browser, { ...shape, hash: `#/wb/${id}` });
   t.after(() => context.close());
   page.setDefaultTimeout(8000);
   await page.locator("[data-wb-assist]").waitFor({ state: "visible" });
@@ -77,6 +78,7 @@ for (const shape of SHAPES) {
     assert.equal(await page.locator("#wb-assistant-turns .msg.user").innerText(), "有没有异常");
     const asked = await page.evaluate(() => window.asked);
     assert.equal(asked.length, 1);
+    assert.equal(await page.locator("#wb-confirm").isVisible(), false, "only an extension asks first");
     assert.equal(asked[0].module, "books");
     assert.ok(asked[0].summary, "the summary goes with the question");
     assert.equal(await page.locator("#wb-assistant-question").inputValue(), "写到一半");
@@ -136,4 +138,108 @@ test("the notes for a sensitive module that is not shared keep their wording", a
   assert.match(await notes.innerText(), /（你仍可手动发送）.*敏感模块：只在你和 Duomu 的对话里可读/);
   await setLang(page, "en");
   assert.match(await notes.innerText(), /you can still send manually.*Sensitive: readable only in your Duomu chat/);
+});
+
+const confirmBox = "#wb-confirm[open]";
+const WORDING = {
+  "zh-CN": ["发送摘要给 Duomu？", "发送摘要", "取消"],
+  "en-US": ["Send summary to Duomu?", "Send summary", "Cancel"],
+};
+const wording = async (page) => [await page.locator("#wb-confirm h3").innerText(),
+  ...(await page.locator("#wb-confirm .sheet-foot button").allInnerTexts()).reverse()];
+const asked = (page) => page.evaluate(() => window.asked);
+
+async function openExtension(t, shape) {
+  const page = await openModule(t, shape, EXTENSION);
+  await page.locator("[data-wb-assist]").click();
+  await page.locator(`${questions}:enabled`).first().waitFor();
+  return page;
+}
+
+for (const locale of ["zh-CN", "en-US"]) {
+  for (const shape of [{ width: 360, height: 800, mobile: true }, { width: 1440, height: 900 }]) {
+    test(`${shape.width}px ${locale}: an extension's summary is shown before it is sent`, async (t) => {
+      const page = await openExtension(t, { ...shape, locale });
+      const button = page.locator(questions).nth(1), question = await button.innerText();
+      const preview = await page.locator("#wb-assistant-preview").innerText();
+      await page.locator("#wb-assistant-question").fill("draft");
+      await button.click();
+      await page.locator(confirmBox).waitFor();
+      assert.deepEqual(await wording(page), WORDING[locale]);
+      assert.equal(await page.locator("#wb-confirm-detail").innerText(), preview);
+
+      await page.locator('#wb-confirm [value="cancel"]').click();
+      await page.locator(confirmBox).waitFor({ state: "detached" });
+      await page.waitForFunction((text) => document.activeElement.textContent === text, question);
+      assert.deepEqual(await asked(page), []);
+      assert.equal(await page.locator("#wb-assistant").isVisible(), true);
+      assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
+
+      await button.click();
+      await page.locator('#wb-confirm [value="ok"]').dblclick();
+      await page.locator("#wb-assistant-turns .msg.user").waitFor();
+      const sent = await asked(page);
+      assert.deepEqual(sent.map((ask) => [ask.module, ask.question, ask.summary]), [[EXTENSION, question, preview]]);
+      assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
+    });
+  }
+}
+
+test("a typed question about an extension goes out without the confirmation", async (t) => {
+  const page = await openExtension(t, { width: 360, height: 800, mobile: true });
+  await page.locator("#wb-assistant-question").fill("打字的问题");
+  await page.locator("#wb-assistant-send").click();
+  await page.locator("#wb-assistant-turns .msg.user").waitFor();
+  assert.equal(await page.locator(confirmBox).count(), 0);
+  assert.deepEqual((await asked(page)).map((ask) => ask.question), ["打字的问题"]);
+});
+
+test("the confirmation follows the language and a refresh, and still sends the summary it lists once", async (t) => {
+  const page = await openExtension(t, { width: 1440, height: 900 });
+  await page.locator(questions).nth(1).dblclick();
+  await page.locator(confirmBox).waitFor();
+  const listed = await page.locator("#wb-confirm-detail").innerText();
+  await setLang(page, "en");
+  assert.deepEqual(await wording(page), WORDING["en-US"]);
+  // New data arrives and the module is renamed while the question is open.
+  await page.evaluate(async (id) => {
+    const real = window.fetch;
+    window.fetch = (input, init) => String(input?.url ?? input).includes("/wb/read/")
+      ? Promise.resolve(new Response(JSON.stringify({ summary: "newer", text: "newer", read_at: new Date().toISOString() }), { headers: { "Content-Type": "application/json" } }))
+      : real(input, init);
+    const { groups, modules } = await (await fetch("/api/wb")).json();
+    modules.find((m) => m.id === id).title = "Renamed";
+    await fetch("/api/wb", { method: "POST", body: JSON.stringify({ groups, modules }) });
+  }, EXTENSION);
+  await setLang(page, "zh");
+  await page.waitForFunction(() => document.querySelector("#wb-assistant-source").textContent === "Renamed");
+  assert.deepEqual(await wording(page), WORDING["zh-CN"]);
+  assert.equal(await page.locator("#wb-confirm-detail").innerText(), listed);
+  await page.keyboard.press("Escape");
+  await page.locator(confirmBox).waitFor({ state: "detached" });
+  await page.waitForFunction((selector) => document.activeElement === document.querySelectorAll(selector)[1], questions);
+  assert.deepEqual(await asked(page), []);
+  await page.locator(questions).nth(1).click();
+  await page.locator('#wb-confirm [value="ok"]').click();
+  await page.locator("#wb-assistant-turns .msg.user").waitFor();
+  assert.deepEqual((await asked(page)).map((ask) => ask.summary), [listed]);
+});
+
+test("leaving the module, or folding the screen, closes the confirmation and sends nothing", async (t) => {
+  const page = await openExtension(t, { width: 1440, height: 900 });
+  await page.locator(questions).first().click();
+  await page.locator(confirmBox).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(confirmBox).waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator(questions).first().click();
+  await page.locator(confirmBox).waitFor();
+  await page.evaluate(() => { location.hash = "#/wb/books"; });
+  await page.locator(confirmBox).waitFor({ state: "detached" });
+  await page.waitForFunction(() => /灵感速记/.test(document.querySelector("#wb-assistant-source").textContent));
+  await page.locator(`${questions}:enabled`).first().waitFor();
+  assert.deepEqual(await asked(page), []);
+  await page.locator(questions).nth(1).click();
+  await page.locator("#wb-assistant-turns .msg.user").waitFor();
+  assert.deepEqual((await asked(page)).map((ask) => ask.module), ["books"]);
 });

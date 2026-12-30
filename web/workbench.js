@@ -260,6 +260,7 @@
       storage: app.review, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
       module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
+      confirmSummary: views.confirmSummary,
     });
     function updateShell(m, todayCount, unread) {
       review.syncPage(readable(m) ? m : null);
@@ -574,7 +575,7 @@
       void askDuomu(query);
       if (query) $("#wb-assistant-question").dispatchEvent(new Event("input", { bubbles: true }));
     };
-    const palette = window.duomuWorkbenchTools.bindSearch(switcher, {
+    const palette = window.duomuWorkbenchShell.bindSearch(switcher, {
       enabled: () => !!cfg && !!$("#v-wb:not([hidden])"), open: openPalette,
       ask: askTyped,
       command(button, query) {
