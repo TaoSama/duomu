@@ -10,6 +10,7 @@ from unittest import mock
 
 import check
 import ci_selection
+import find_candidate
 
 WORKFLOW = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
 
@@ -121,6 +122,23 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertRegex(job(name), rf"--part {part} >> \"\$GITHUB_OUTPUT\"\n      - name: Test .*\n        if: steps\.selection\.outputs\.selected == 'true'\n")
         self.assertNotIn("needs.", job("internal-duomu") + job("browser"))
+
+    def test_only_integration_branches_start_the_checks_by_themselves(self):
+        shared = ["main", f"{find_candidate.SHIP_PREFIX}**", "ci/**"]
+        for path in sorted((check.ROOT / ".github/workflows").glob("*.yml")):
+            triggers = re.search(r"^on:\n(.*?)^\S", path.read_text(encoding="utf-8"), re.M | re.S).group(1)
+            self.assertIn("  workflow_dispatch:\n", triggers, path.name)
+            pushes = re.search(r"^  push:\n(.*?)(?=^  \S|\Z)", triggers, re.M | re.S)
+            if not pushes:
+                continue
+            with self.subTest(path.name):
+                branches = re.search(r"^    branches: \[(.+)\]$", pushes.group(1), re.M).group(1)
+                self.assertEqual(
+                    sorted(name.strip("'") for name in branches.split(", ")),
+                    # The Go run on release is what starts the publication.
+                    sorted(shared + ["release"] * (path.name == "go.yml")),
+                )
+        self.assertIn("\n  pull_request:\n", WORKFLOW)
 
 
 if __name__ == "__main__":

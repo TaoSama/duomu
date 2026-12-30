@@ -2,7 +2,8 @@ name: Go
 
 on:
   push:
-    branches: ['**']
+    # Other branches run on request (gh workflow run) or through a pull request.
+    branches: [main, release, 'ship/**', 'ci/**']
   pull_request:
   workflow_dispatch:
 

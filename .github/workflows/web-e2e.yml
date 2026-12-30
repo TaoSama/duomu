@@ -2,7 +2,7 @@ name: Web replay
 
 on:
   push:
-    branches: ['**', '!release']
+    branches: [main, 'ship/**', 'ci/**']
     paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
   pull_request:
     paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
