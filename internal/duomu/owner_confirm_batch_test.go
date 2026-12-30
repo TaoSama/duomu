@@ -89,4 +89,30 @@ func TestOwnerConfirmReadsOneDestination(t *testing.T) {
 			t.Errorf("%q: goes on %v, want %v", text, got, goesOn)
 		}
 	}
+	// Named exactly, the second target still shows.
+	for text, goesOn := range map[string]bool{"发给项目群后通知财务群": true, "发给项目群和财务群": true, "发给项目群": false} {
+		if got := confirmRequestGoesOn("send_message", text, []string{"oc_p", "项目群"}); got != goesOn {
+			t.Errorf("to 项目群, %q: goes on %v, want %v", text, got, goesOn)
+		}
+	}
+}
+
+// How the owner may answer one list, and whether the hub runs it then.
+func TestOwnerConfirmReplies(t *testing.T) {
+	for reply, direct := range map[string]bool{
+		"确认": true, "发吧": true, "好的": true, "好，发吧": true, "可以": true, "没问题": true,
+		"确认发送": true, "同意执行": true, "行": true, "OK": true, "发": true, "发送吧": true,
+		"可以发了": true, "确认，发吧！": true,
+		"好的发给某某群": false, "好的，发出去吧": false, "确认，但第2条别发": false, "不要发": false,
+		"先别发": false, "确认改成明天": false, "发给乙群": false, "确认后把工单关闭": false,
+		"确认？": false, "确认一下": false, "确定": false,
+		"发了": false, "好了": false, "已经发了": false, "执行了": false, "发送了。": false,
+	} {
+		d := newDirectConfirm(t)
+		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		got := d.request(d.arrives("/ai " + reply))
+		if got.OwnerDirect != direct {
+			t.Errorf("%q: run by the hub %v, want %v", reply, got.OwnerDirect, direct)
+		}
+	}
 }

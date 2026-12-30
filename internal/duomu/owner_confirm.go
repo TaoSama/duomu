@@ -116,12 +116,17 @@ var (
 	// The whole message has to agree: one that adds or changes anything gets a new answer first.
 	ownerAgrees    = regexp.MustCompile(`(?i)^(?:` + agreeWord + `[\s，。,.!！、；;~～]*)+$`)
 	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
+	// "Sent" or "done" alone tells of something, rather than asking for it.
+	ownerTellsDone = regexp.MustCompile(`^(?:已经?)?(?:发送?|发出去?|好|执行)了[\s。.!！~～]*$`)
 )
 
 // expired reports whether the owner's word on c is too old to act on.
 func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
 
-func ownerApproves(text string) bool { return ownerAgrees.MatchString(strings.TrimSpace(text)) }
+func ownerApproves(text string) bool {
+	text = strings.TrimSpace(text)
+	return ownerAgrees.MatchString(text) && !ownerTellsDone.MatchString(text)
+}
 
 func (c ownerConfirm) command(bin string) string {
 	return fmt.Sprintf("%s ext do %s %s --arg %s=%s", bin, c.Ext, c.Action, confirmArg, c.ID)
