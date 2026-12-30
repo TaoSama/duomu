@@ -37,16 +37,18 @@ async function open(t, name, hash) {
 const settle = (page) => page.waitForTimeout(400);
 const at = (page) => page.evaluate(() => ({
   hash: location.hash, length: history.length, idx: history.state?.duomuIdx, chat: !document.querySelector("#v-duomu").hidden,
+  delivery: document.querySelector("#task-delivery")?.open ? document.querySelector("#task-delivery").innerText.slice(0, 80) : "",
 }));
 const go = async (page, hash) => { await page.evaluate((h) => { location.hash = h; }, hash); await settle(page); };
 const back = async (page) => { await page.evaluate(() => history.back()); await settle(page); };
 
 for (const view of Object.keys(VIEWS)) describe(view, () => {
   test("opening an old address equals opening the new one, and a refresh keeps it", async (t) => {
-    for (const rest of ["", "?entry=e62", "?entry=e999999", "?delivery=tasks%2Fmissing.md"]) {
+    for (const rest of ["", "?entry=e62", "?entry=e999999", "?delivery=tasks%2Fmissing.md", "?delivery=tasks%2Fe2e-linux.md"]) {
       const fresh = await open(t, view, "#/duomu" + rest), old = await open(t, view, "#/collie" + rest);
       assert.deepEqual(await at(old), await at(fresh), rest);
       assert.equal((await at(old)).chat, true, rest);
+      if (rest.includes("e2e-linux")) assert.ok((await at(old)).delivery, "the delivery opens");
       if (rest.startsWith("?entry")) assert.equal((await at(old)).hash, "#/duomu" + rest);
       assert.ok((await old.evaluate(() => [...window.__seen])).every((h) => !h.includes("collie")), "the old name shows");
       const before = await at(old);
