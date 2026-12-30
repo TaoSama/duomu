@@ -8,6 +8,7 @@
   const TURN_KEY = "duomu.wbTodayCaptureTurn";
   const CLAMP_THRESHOLD_PX = 118; // ~5 lines at 14px * 1.6 line-height
   const IME_POST_GUARD_MS = 40;
+  const REPLY_REDRAW_RETRY_MS = 100;
   const DRAFT_RESTORE_WAIT_MS = 5000; // same bound as the main composer's submit
   const UPLOAD_TRUST_MS = 12 * 3600 * 1000; // older uploads may be gone from the hub
 
@@ -192,7 +193,7 @@
       optBusy, optSettledLocal, markJustSettled,
       cancelAutoPickOnDraft, dismissPending, renderMarkdown,
       draftStorage: draftStorageDirect, getDraftStorage, getDraftSession,
-      onUpdate, onCompositionEnd,
+      onUpdate, onCompositionEnd, sendTapActive,
     } = deps;
 
     const getStorage = () => (typeof getDraftStorage === "function" ? getDraftStorage() : draftStorageDirect) || globalThis.duomuShareStorage || null;
@@ -684,8 +685,18 @@
         deferredReplyRender = true;
         return;
       }
-      deferredReplyRender = false;
       const region = root.querySelector("[data-wb-cap-reply-region]");
+      if (sendTapActive?.(region)) {
+        // Send was tapped in this box and its word is still to come: redraw after that.
+        if (!deferredReplyRender) setTimeout(() => {
+          if (!deferredReplyRender) return;
+          deferredReplyRender = false;
+          renderReplyRegion(latestState, latestTz);
+        }, REPLY_REDRAW_RETRY_MS);
+        deferredReplyRender = true;
+        return;
+      }
+      deferredReplyRender = false;
       if (!region) return;
 
       const entries = currentEntries(state);

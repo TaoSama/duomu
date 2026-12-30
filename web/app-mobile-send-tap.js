@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
   const SEND_BUTTON_SELECTOR = [
     "form.composer button.send",
     "form.wb-assistant-form #wb-assistant-send",
+    "form:is(.wb-cap-bar, .wb-cap-custom-form) button.send",
     ".conv-cbox [data-conv-send-reply]",
     ".conv-cbox [data-conv-draft-send]",
     ".conv-cbox [data-conv-send-collie]",
@@ -21,7 +22,7 @@ duomuApp.register(function* (shared) {
   const TAP_SLOP_PX = 14;
   const RECT_TOLERANCE_PX = 0.5;
   const LONG_PRESS_MS = 500;
-  const IME_COMMIT_TIMEOUT_MS = 250;
+  const IME_RETRY_MS = 950; // without a commit by then, redraws go on and another tap sends the text as shown
   const GHOST_CLICK_RADIUS_PX = 28;
   const CLICK_SUPPRESS_MS = 700;
   const TOUCHEND_SUPPRESS_MS = 300;
@@ -31,9 +32,6 @@ duomuApp.register(function* (shared) {
   const KEYBOARD_ACTIVATE_WINDOW_MS = 120;
 
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-  const scheduleMicrotask = typeof queueMicrotask === "function"
-    ? (fn) => queueMicrotask(fn)
-    : (fn) => Promise.resolve().then(fn);
 
   const composingInputs = new WeakSet();
   const unconfirmedInputs = new WeakMap();
@@ -51,6 +49,13 @@ duomuApp.register(function* (shared) {
   let lastKeyboardActivateAt = 0;
   let dispatchingSyntheticSend = false;
 
+  // A redraw can replace the composer; the wait ends with it.
+  function currentImeSend() {
+    const op = pendingImeSend;
+    if (op && !(op.btn.isConnected && op.input.isConnected && op.container.isConnected)) op.cancel();
+    return pendingImeSend;
+  }
+
   function activeOperation() {
     if (activeTap) {
       if (!activeTap.btn?.isConnected || !activeTap.container?.isConnected) {
@@ -59,14 +64,8 @@ duomuApp.register(function* (shared) {
         return activeTap;
       }
     }
-    if (pendingImeSend) {
-      if (!pendingImeSend.btn?.isConnected || !pendingImeSend.container?.isConnected) {
-        pendingImeSend.cancel();
-      } else {
-        return pendingImeSend;
-      }
-    }
-    return null;
+    const op = currentImeSend();
+    return op && now() < op.retryAt ? op : null; // an IME that never commits must not hold up redraws
   }
 
   const mobileSendTapActive = (scope) => {
@@ -181,20 +180,19 @@ duomuApp.register(function* (shared) {
     return "";
   }
 
-  function markUnconfirmed(input, container, forcedKey = "") {
+  function markUnconfirmed(input, container, key, until) {
     if (!input) return;
     const val = input.value || "";
-    const key = forcedKey || logicalDraftKey(input, container);
     if (!val) {
       clearUnconfirmed(input, container, key);
       return;
     }
     if (key) {
-      unconfirmedDrafts.set(key, val);
+      unconfirmedDrafts.set(key, { val, until });
       unconfirmedInputs.delete(input);
       return;
     }
-    unconfirmedInputs.set(input, val);
+    unconfirmedInputs.set(input, { val, until });
   }
 
   function clearUnconfirmed(input, container, forcedKey = "") {
@@ -204,29 +202,33 @@ duomuApp.register(function* (shared) {
     if (key) unconfirmedDrafts.delete(key);
   }
 
+  // Some IMEs never commit, so this ends by itself and the button works again.
+  const stillUnconfirmed = (mark, val) => !!val && val === mark.val && now() < mark.until;
+
   function isUnconfirmedInput(input, container) {
     if (!input) return false;
     const curVal = input.value || "";
     const key = logicalDraftKey(input, container);
     if (key) {
       if (!unconfirmedDrafts.has(key)) return false;
-      if (curVal && curVal === unconfirmedDrafts.get(key)) return true;
+      if (stillUnconfirmed(unconfirmedDrafts.get(key), curVal)) return true;
       unconfirmedDrafts.delete(key);
       return false;
     }
     if (!unconfirmedInputs.has(input)) return false;
-    if (curVal && curVal === unconfirmedInputs.get(input)) return true;
+    if (stillUnconfirmed(unconfirmedInputs.get(input), curVal)) return true;
     unconfirmedInputs.delete(input);
     return false;
   }
 
   function hasPendingImeFor(container, input) {
-    if (!pendingImeSend) return false;
-    if ((container && pendingImeSend.container === container) || (input && pendingImeSend.input === input)) {
+    const op = currentImeSend();
+    if (!op || now() >= op.retryAt) return false;
+    if ((container && op.container === container) || (input && op.input === input)) {
       return true;
     }
     const key = logicalDraftKey(input, container);
-    return !!(key && pendingImeSend.draftKey && pendingImeSend.draftKey === key);
+    return !!(key && op.draftKey && op.draftKey === key);
   }
 
   function isImeBlocked(container, input) {
@@ -374,7 +376,7 @@ duomuApp.register(function* (shared) {
   }
 
   function hasAttachments(container) {
-    return !!container?.querySelector?.(".files .file, .pastes .paste-card, .qd .qd-it");
+    return !!container?.querySelector?.(".files .file, .wb-cap-files .file, .pastes .paste-card, .qd .qd-it");
   }
 
   function hasSendableContent(btn, input, container) {
@@ -426,16 +428,12 @@ duomuApp.register(function* (shared) {
     const draftKey = logicalDraftKey(tap.input, tap.container);
     let done = false;
     let sawInput = false;
-    let timerId = null;
 
     const cleanup = () => {
-      if (timerId != null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
+      done = true;
       tap.input.removeEventListener("compositionend", onCompositionEnd);
       tap.input.removeEventListener("input", onInput);
-      tap.input.removeEventListener("focusin", onCancel);
+      composingInputs.delete(tap.input);
       if (pendingImeSend === entry) pendingImeSend = null;
     };
 
@@ -445,23 +443,15 @@ duomuApp.register(function* (shared) {
 
     const onCancel = () => {
       if (done) return;
-      done = true;
       cleanup();
-      composingInputs.delete(tap.input);
-      markUnconfirmed(tap.input, tap.container, draftKey);
+      if (now() < entry.retryAt) markUnconfirmed(tap.input, tap.container, draftKey, entry.retryAt);
     };
 
     const onCompositionEnd = () => {
-      if (done) return;
-      if (timerId != null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      scheduleMicrotask(() => {
+      // Browsers differ on whether the last input event comes before or after this one.
+      setTimeout(() => {
         if (done) return;
-        done = true;
         cleanup();
-        composingInputs.delete(tap.input);
         clearUnconfirmed(tap.input, tap.container, draftKey);
         if (!tap.btn.isConnected) return;
         if (!sawInput && tap.input.value !== valueBefore) {
@@ -470,7 +460,7 @@ duomuApp.register(function* (shared) {
         if (tap.btn.disabled) return;
         if (!tap.input.value?.trim() && !hasAttachments(tap.container)) return;
         invokeSend(tap.btn);
-      });
+      }, 0);
     };
 
     const entry = {
@@ -478,16 +468,17 @@ duomuApp.register(function* (shared) {
       input: tap.input,
       container: tap.container,
       draftKey,
+      retryAt: now() + IME_RETRY_MS,
       cancel: onCancel,
     };
     pendingImeSend = entry;
 
     tap.input.addEventListener("input", onInput);
     tap.input.addEventListener("compositionend", onCompositionEnd, { once: true });
-    tap.input.addEventListener("focusin", onCancel, { once: true });
-    timerId = setTimeout(onCancel, IME_COMMIT_TIMEOUT_MS);
 
+    // Closing the keyboard relays out the page inside blur(), so the wait counts from after it.
     blurComposer(tap.input, tap.container, tap.focusEl);
+    entry.retryAt = now() + IME_RETRY_MS;
   }
 
   document.addEventListener("compositionstart", (e) => {
@@ -704,7 +695,9 @@ duomuApp.register(function* (shared) {
     if (isImeBlocked(form, input)) {
       e.preventDefault();
       e.stopImmediatePropagation();
+      return;
     }
+    cancelPendingImeSend(); // this submit sends the text instead
   }, true);
 
   document.addEventListener("click", (e) => {
@@ -718,6 +711,7 @@ duomuApp.register(function* (shared) {
         e.stopImmediatePropagation();
         return;
       }
+      cancelPendingImeSend(); // this click sends the text instead
     }
     if (!suppressedClicks.length) return;
     if (isNonPointerClick(e) || e.pointerType === "mouse") return;
@@ -733,6 +727,7 @@ duomuApp.register(function* (shared) {
     if (!e || e.target === window) resetActiveGestures();
   });
   window.addEventListener?.("pagehide", resetActiveGestures);
+  window.addEventListener?.("hashchange", cancelPendingImeSend); // the box may now belong to another chat
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") resetActiveGestures();
   });

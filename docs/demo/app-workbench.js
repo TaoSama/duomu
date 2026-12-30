@@ -177,6 +177,7 @@ duomuApp.register(function* (shared) {
       renderMarkdown: (text) => (typeof shared.md === "function" ? (0, shared.md)(text) : null),
       getDraftStorage: () => shared.draftStorage || globalThis.duomuShareStorage || null,
       getDraftSession: () => shared.draftSession,
+      sendTapActive: (scope) => !!shared.mobileSendTapActive?.(scope),
     },
     onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
