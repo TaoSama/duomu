@@ -1,3 +1,4 @@
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -39,6 +40,7 @@ class FakeFleet:
         self.standby_claim = None  # the standby keeps its own
         self.standby_role = "standby"
         self.public_body = b"page"
+        self.public_errors = 0  # requests the public proxy fails before it works
         self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1}
         self.since = {}
         self.syncs = 0
@@ -118,6 +120,10 @@ class FakeFleet:
                 elif path.startswith("/api/"):
                     with fleet.lock:
                         self.answer(200, json.dumps(fleet.get(side, path)).encode())
+                elif side == "public" and fleet.public_errors > 0:
+                    with fleet.lock:
+                        fleet.public_errors -= 1
+                    self.answer(502, b"")
                 else:
                     self.answer(200, fleet.public_body if side == "public" else b"page")
 
@@ -154,7 +160,7 @@ class DeployFleetTests(unittest.TestCase):
         self.token = Path(directory.name, "token")
         self.token.write_text("secret\n", encoding="utf-8")
         for name, value in (("POLL_SECONDS", 0.01), ("KB_POLL_SECONDS", 0.02), ("KB_STEADY_SECONDS", 0.3), ("KB_TIMEOUT", 1.5),
-                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SESSION_TIMEOUT", 0.2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
+                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SESSION_TIMEOUT", 0.2), ("PAGE_TIMEOUT", 2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
             patch = mock.patch.object(deploy_fleet, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -249,6 +255,8 @@ class DeployFleetTests(unittest.TestCase):
         for name, worker, expected in (
             ("a person's session", [], 20), ("a worker that disappeared", [gone], 20),
             ("stopped", [{**gone, "stopped": True}], 0), ("asleep", [{**gone, "pane_id": "", "hibernated": True}], 0),
+            ("a worker whose agent died", [{**gone, "pane_id": "", "status": "failed"}], 20),
+            ("the same without the field", [{"name": "task", "ended": True, "status": "failed"}], 20),
             ("resumed elsewhere", [{**gone, "pane_id": "p10@b"}], 0),
         ):
             with self.subTest(name):
@@ -627,6 +635,36 @@ class DeployFleetTests(unittest.TestCase):
         self.fleet.public_body = b"old page"
         code, output = self.deploy()
         self.assertEqual(code, 30, output)
+
+    def test_a_public_proxy_may_fail_briefly_but_not_for_good(self):
+        self.fleet.public_errors = 8
+        code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.fleet.public_errors = 10 ** 6
+        with mock.patch.object(deploy_fleet, "PAGE_TIMEOUT", 0.1):
+            code, output = self.deploy()
+        self.assertEqual(code, 20, output)
+        self.assertIn("HTTP 502", output)
+
+    def test_no_watcher_outlives_or_precedes_an_upgrade(self):
+        self.fleet.kb["machine"] = "a"
+        self.fleet.on_kb_read = lambda count: setattr(self.fleet, "syncs", count)
+        pools = []
+
+        class Pool(concurrent.futures.ThreadPoolExecutor):
+            def __init__(self, *args, **options):
+                super().__init__(*args, **options)
+                pools.append(self)
+        with mock.patch.object(concurrent.futures, "ThreadPoolExecutor", Pool):
+            self.assertEqual(self.deploy("--dry-run")[0], 0)
+            self.fleet.claim = "someone else"
+            self.assertEqual(self.deploy()[0], 10)
+            self.assertEqual(pools, [])
+            self.fleet.claim = None
+            code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertTrue(pools)
+        self.assertTrue(all(pool._shutdown for pool in pools))
 
     def test_dry_run_and_repeat_write_nothing_more_than_needed(self):
         self.assertEqual(self.deploy("--dry-run")[0], 0)

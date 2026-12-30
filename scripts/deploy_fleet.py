@@ -21,6 +21,7 @@ import argparse
 import collections
 import concurrent.futures
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -45,6 +46,7 @@ HUB_TIMEOUT = 90
 STEADY_SECONDS = 10
 MAX_RESTARTS = 3
 BATCH_SIZE = 3  # a bad release reaches this many computers at most
+PAGE_TIMEOUT = 20  # the public proxy may fail briefly after the primary restarted
 SESSION_TIMEOUT = 60  # a computer that is back may list its sessions a little later
 CLAIM_PATH = "/api/update/run"
 CLAIM_RENEW_SECONDS = 20  # the hub keeps a claim for 90 s after the last request
@@ -217,8 +219,7 @@ class Deployment:
         self.router_machine = self.router_pane = ""
         self.kb = None
         self.claim = Claim(hub, version, allow_direct)
-        self.watcher = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self.kb_watch = None  # runs kb_steady
+        self.watcher = self.kb_watch = None  # run kb_steady during an upgrade
         self.kb_node_back = threading.Event()
         self.stopping = threading.Event()
 
@@ -511,8 +512,9 @@ class Deployment:
         return {row["pane_id"]: row["name"] for row in state["agents"] if row["machine"] in nodes and not row["is_router"]}
 
     def lost_sessions(self, nodes, before):
-        """Names the sessions that are gone, except those somebody stopped or that
-        went to sleep: a worker that just disappeared keeps its pane."""
+        """Names the sessions that are gone, except those somebody stopped, that
+        went to sleep or that moved. The hub clears the pane of a worker whose
+        agent died, so a row without a pane explains nothing by itself."""
         now = self.sessions(nodes)
         gone = {pane: name for pane, name in before.items() if pane not in now}
         if not gone:
@@ -521,7 +523,7 @@ class Deployment:
 
         def ended(pane, name):
             row = workers.get(name)
-            return row and (row.get("stopped") or row.get("hibernated") or row.get("pane_id") != pane)
+            return row and (row.get("stopped") or row.get("hibernated") or row.get("pane_id") not in (None, "", pane))
         lost = [f"{name} ({pane})" for pane, name in gone.items() if not ended(pane, name)]
         return "sessions are gone: " + ", ".join(lost) if lost else ""
 
@@ -592,9 +594,20 @@ class Deployment:
             for page in pages:
                 page.result()
 
+    @staticmethod
+    def public_page(url):
+        deadline = time.monotonic() + PAGE_TIMEOUT
+        while True:
+            try:
+                with urllib.request.urlopen(url, timeout=30) as response:
+                    return response.read()
+            except (OSError, http.client.HTTPException) as error:
+                if time.monotonic() > deadline:
+                    raise DeployError(20, f"{url}: {explain(error)}") from error
+            time.sleep(POLL_SECONDS)
+
     def compare_page(self, public_url, name):
-        with urllib.request.urlopen(f"{public_url.rstrip('/')}/{name}", timeout=30) as response:
-            public = hashlib.sha256(response.read()).digest()
+        public = hashlib.sha256(self.public_page(f"{public_url.rstrip('/')}/{name}")).digest()
         if public != hashlib.sha256(self.hub.call("/" + name, timeout=30)).digest():
             raise DeployError(30, f"the public address serves a different /{name}")
 
@@ -608,22 +621,22 @@ class Deployment:
     def upgrade(self, public_url, timer):
         timer.step("preflight", self.check_computers)
         timer.step("download, backup and checks", self.prepare)
-        try:
-            if self.kb and self.kb["machine"] not in self.nodes and self.primary_outdated:
-                # A deployment that failed may have restarted it moments ago.
-                self.kb_node_back.set()
-                self.kb_watch = self.watcher.submit(self.kb_steady)
-            for batch in self.batches():
-                timer.step("nodes " + ", ".join(self.names[node] for node in batch), self.switch_nodes, batch)
-            if self.router_machine in self.nodes:
-                timer.step("Router node", self.switch_router_node)
-            if self.standby:
-                timer.step("standby hub", self.switch_standby)
-            if self.kb_watch:
-                timer.step("knowledge base settling", self.kb_watch.result)
-        finally:
-            self.stopping.set()
-            self.watcher.shutdown()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as self.watcher:
+            try:
+                if self.kb and self.kb["machine"] not in self.nodes and self.primary_outdated:
+                    # A deployment that failed may have restarted it moments ago.
+                    self.kb_node_back.set()
+                    self.kb_watch = self.watcher.submit(self.kb_steady)
+                for batch in self.batches():
+                    timer.step("nodes " + ", ".join(self.names[node] for node in batch), self.switch_nodes, batch)
+                if self.router_machine in self.nodes:
+                    timer.step("Router node", self.switch_router_node)
+                if self.standby:
+                    timer.step("standby hub", self.switch_standby)
+                if self.kb_watch:
+                    timer.step("knowledge base settling", self.kb_watch.result)
+            finally:
+                self.stopping.set()
         timer.step("primary hub", self.switch_primary)
         timer.step("verification", self.verify, public_url)
 
