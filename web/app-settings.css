@@ -463,8 +463,10 @@
   font-variant-numeric: tabular-nums; min-height: var(--input-h);
 }
 .fb-idx input[type=checkbox] { margin: 0; }
+.fb-cell { grid-template-columns: minmax(0, 1fr); }
 .fb-cell > span { display: none; }
-.fb-cell :is(select, .pick) { width: 100%; min-width: 0; height: var(--input-h); }
+.fb-cell :is(select, .pick),
+.set-sec .fb-cell .pick:not(.compact) { width: 100%; min-width: 0; max-width: 100%; justify-self: stretch; height: var(--input-h); }
 .fb-cell .pick { gap: 4px; padding: 0 6px 0 8px; }
 .fb-cell .pick .pv { gap: 4px; }
 .fb-cell .pick .pi { width: 15px; height: 15px; }
