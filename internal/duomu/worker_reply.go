@@ -41,6 +41,10 @@ func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
 func (sp *Super) convLastReplyDetails(ctx context.Context, w *Worker, trigger string) workerReplyDetails {
 	for i := 0; ; i++ {
 		details := sp.lastReplyDetails(ctx, w, 0, false, trigger, time.Time{})
+		if details.turn == turnRefused {
+			details.text, details.noReply = "", true
+			return details
+		}
 		if details.turn == turnCut {
 			details.text, details.noReply = "", true
 		}
@@ -192,9 +196,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					hasTranscript:  true,
 					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
-				if trigger == "" || tr.replyTrigger == trigger {
-					details.turn = turn
-				}
+				details.turn = tr.loadedTurnState(trigger, turn)
 				switch {
 				case trigger == "":
 					details.text = cut(latestAssistant(msgs))

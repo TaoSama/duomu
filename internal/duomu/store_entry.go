@@ -46,6 +46,7 @@ type Entry struct {
 	// Verified trigger replied to, for cold-switch transcript provenance.
 	TailSourceTrigger string `json:"tail_source_trigger,omitempty"`
 	ClientID          string `json:"client_id,omitempty"`
+	ModelRefused      bool   `json:"model_refused,omitempty"`
 	SilentAck         bool   `json:"silent_ack,omitempty"`
 	ClearedAck        string `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
 	// StashedWith is the human message this background entry was delivered with.

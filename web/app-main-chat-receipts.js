@@ -267,7 +267,7 @@ duomuApp.register(function* (shared) {
   function receiptDetailSignature(entry) {
     const r = duomuDeliveryReceipts.active?.(entry)?.r || entry.receipt;
     const items = (entry.failed_items || []).map((it) => `${it.trigger_id}:${it.receipt?.state || ""}:${!!it.receipt?.retry}`).join(",");
-    return `${!!entry.removed}:${entry.trigger_id || ""}:${entry.text || ""}:${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
+    return `${!!entry.model_refused}:${!!entry.removed}:${entry.trigger_id || ""}:${entry.text || ""}:${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;

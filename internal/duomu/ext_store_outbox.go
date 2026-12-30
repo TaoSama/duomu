@@ -36,6 +36,7 @@ type OutboxItem struct {
 	DocReply          *larkDocReplyRoute    `json:"doc_reply,omitempty"`
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
+	NoAnswer           bool                  `json:"no_answer,omitempty"`
 	AutoProgress       bool                  `json:"auto_progress,omitempty"`
 	ProgressRecalled   bool                  `json:"progress_recalled,omitempty"`
 	LegacyDupProgress  bool                  `json:"legacy_dup_progress,omitempty"`
@@ -727,7 +728,7 @@ func (st *extStore) autoProgressOut(conv, trigger string) *OutboxItem {
 	if st == nil || conv == "" || trigger == "" {
 		return nil
 	}
-	o, err := autoProgressOutExec(st.db, conv, trigger)
+	o, err := progressOutExec(st.db, conv, trigger, autoProgressLookupWhere)
 	if err != nil {
 		log.Printf("ext: read auto progress outbox: %v", err)
 		return nil
@@ -735,16 +736,16 @@ func (st *extStore) autoProgressOut(conv, trigger string) *OutboxItem {
 	return o
 }
 
-func autoProgressOutExec(q interface {
+func progressOutExec(q interface {
 	QueryRow(query string, args ...any) *sql.Row
-}, conv, trigger string) (*OutboxItem, error) {
+}, conv, trigger, where string) (*OutboxItem, error) {
 	if conv == "" || trigger == "" {
 		return nil, nil
 	}
 	var raw string
 	err := q.QueryRow(`
 		SELECT data FROM ext_outbox
-		WHERE `+autoProgressLookupWhere+`
+		WHERE `+where+`
 		LIMIT 1`,
 		conv, trigger,
 	).Scan(&raw)
@@ -872,13 +873,26 @@ func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
 	return false
 }
 
-func (sp *Super) putAutoProgressOutLocked(o *OutboxItem) (*OutboxItem, bool, error) {
+func (sp *Super) putProgressOnceLocked(o *OutboxItem) (*OutboxItem, bool, error) {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	existing, err := autoProgressOutExec(tx, o.Conv, o.Trigger)
+	where := autoProgressLookupWhere
+	if o.NoAnswer {
+		// An ordinary progress update can precede a missing answer. Only a
+		// final reply or a previous failure notice suppresses this send.
+		answered, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger)
+		if err != nil {
+			return nil, false, err
+		}
+		if answered {
+			return nil, true, nil
+		}
+		where = `conv = ? AND json_extract(data, '$.trigger') = ? AND json_extract(data, '$.no_answer') = 1`
+	}
+	existing, err := progressOutExec(tx, o.Conv, o.Trigger, where)
 	if err != nil {
 		return nil, false, err
 	}
@@ -901,9 +915,9 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 }
 
 func (h *extHost) saveThreadReplyOrReuse(o *OutboxItem, thread string, anchored bool) (*OutboxItem, bool, error) {
-	needAutoProgressDedup := o.AutoProgress && o.Kind == extproto.KindProgress && o.Trigger != ""
+	needProgressDedup := (o.AutoProgress || o.NoAnswer) && o.Kind == extproto.KindProgress && o.Trigger != ""
 	needTriggerDedup := o.WatchRuleID == "" && o.Trigger != "" && o.Kind == extproto.KindAnswer
-	if !anchored && o.WatchRuleID == "" && !needTriggerDedup && !needAutoProgressDedup {
+	if !anchored && o.WatchRuleID == "" && !needTriggerDedup && !needProgressDedup {
 		return o, false, h.store.putOut(o)
 	}
 	h.sp.mu.Lock()
@@ -917,8 +931,8 @@ func (h *extHost) saveThreadReplyOrReuse(o *OutboxItem, thread string, anchored 
 			return nil, false, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
-	if needAutoProgressDedup {
-		return h.sp.putAutoProgressOutLocked(o)
+	if needProgressDedup {
+		return h.sp.putProgressOnceLocked(o)
 	}
 	if err := h.sp.putWatchReplyOutLocked(o); err != nil {
 		return nil, false, err
