@@ -282,13 +282,37 @@ test("failed images invalidate picker cache, mid-catalog rename invalidates cach
   assert.equal(stopped, true, "second click at same spot right after pick must stop propagation");
 });
 
-test("preloadInbox fetches first-screen URLs when idle and skips under saveData", async () => {
-  const fetched = [];
-  const loaded = [];
-  const makePreloadEnv = ({ saveData = false } = {}) => {
+test("preloadInbox waits 1500ms, caps concurrency at 4, aborts cleanly on stopPreload, skips saveData, and only tries once per account on empty/500/timeout", async () => {
+  const makePreloadEnv = ({ saveData = false, mode = "ok" } = {}) => {
+    const timers = [];
+    const fetched = [];
+    const inflight = new Set();
+    const allImages = [];
+    let maxConcurrent = 0;
+    let now = 0;
+
     class FakeImage {
-      set src(v) { loaded.push(v); }
+      _src = "";
+      get src() { return this._src; }
+      set src(v) {
+        if (!v && this._src) {
+          inflight.delete(this);
+          this._src = "";
+          return;
+        }
+        this._src = v;
+        if (v) {
+          inflight.add(this);
+          allImages.push(this);
+          if (inflight.size > maxConcurrent) maxConcurrent = inflight.size;
+        }
+      }
+      completeNow() {
+        inflight.delete(this);
+        this.onload?.();
+      }
     }
+
     const window = {
       duomuMarkdown: { esc: String },
       addEventListener() {},
@@ -297,27 +321,98 @@ test("preloadInbox fetches first-screen URLs when idle and skips under saveData"
       innerHeight: 844,
     };
     const document = { addEventListener() {} };
+    const urls = Array.from({ length: 12 }, (_, i) => `/api/inbox/avatar?ext=larkx&u=${i}&sig=s${i}&v=1`);
+
     const ctx = vm.createContext({
-      window, Event, document, Image: FakeImage,
+      window, Event, document, Image: FakeImage, AbortController,
       navigator: { connection: { saveData } },
-      fetch: async (url) => {
-        fetched.push(url);
-        return { ok: true, json: async () => ({ urls: ["/api/inbox/avatar?ext=larkx&u=1&sig=a&v=1"] }) };
+      requestAnimationFrame: (fn) => { fn(); return 1; },
+      cancelAnimationFrame() {},
+      setTimeout: (fn, ms = 0) => {
+        const entry = { id: timers.length + 1, fn, at: now + ms, cleared: false };
+        timers.push(entry);
+        return entry.id;
       },
-      setTimeout: (fn) => { fn(); return 1; },
-      clearTimeout() {},
+      clearTimeout: (id) => {
+        const entry = timers.find((t) => t.id === id);
+        if (entry) entry.cleared = true;
+      },
+      fetch: (url, init) => {
+        fetched.push(url);
+        if (mode === "empty") return Promise.resolve({ ok: true, json: async () => ({ urls: [] }) });
+        if (mode === "500") return Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
+        if (mode === "timeout") {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener?.("abort", () => reject(new Error("aborted")));
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ urls }) });
+      },
     });
     vm.runInContext(readFileSync(new URL("../../web/inbox-emoji.js", import.meta.url), "utf8"), ctx);
-    return window.duomuInboxEmoji;
+
+    const advance = async (ms) => {
+      const target = now + ms;
+      while (true) {
+        const next = timers.filter((t) => !t.cleared && t.at <= target).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        next.cleared = true;
+        now = next.at;
+        next.fn();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      now = target;
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    return { api: window.duomuInboxEmoji, fetched, inflight, allImages, getMaxConcurrent: () => maxConcurrent, advance };
   };
 
-  const apiSaveData = makePreloadEnv({ saveData: true });
-  assert.equal(typeof apiSaveData.preloadInbox, "function", "duomuInboxEmoji.preloadInbox must be exposed");
-  await apiSaveData.preloadInbox();
-  assert.equal(fetched.length, 0, "preloadInbox must not fetch under saveData");
+  // 1. saveData skips completely.
+  {
+    const env = makePreloadEnv({ saveData: true });
+    env.api.preloadInbox("acct1");
+    await env.advance(5000);
+    assert.equal(env.fetched.length, 0, "preloadInbox must not fetch under saveData");
+  }
 
-  const apiNormal = makePreloadEnv({ saveData: false });
-  await apiNormal.preloadInbox();
-  assert.deepEqual(fetched, ["/api/inbox/emoji-preload"]);
-  assert.deepEqual(loaded, ["/api/inbox/avatar?ext=larkx&u=1&sig=a&v=1"]);
+  // 2. Waits 1500ms before fetching, caps concurrent images at 4, refills 1-by-1, and stops on stopPreload().
+  {
+    const env = makePreloadEnv({ mode: "ok" });
+    assert.equal(typeof env.api.stopPreload, "function", "duomuInboxEmoji.stopPreload must be exposed");
+    env.api.preloadInbox("acct1");
+    await env.advance(1400);
+    assert.equal(env.fetched.length, 0, "must not fire /api/inbox/emoji-preload before 1500ms");
+    await env.advance(200);
+    assert.deepEqual(env.fetched, ["/api/inbox/emoji-preload"]);
+    assert.equal(env.getMaxConcurrent(), 4, `concurrency must be capped at 4, got ${env.getMaxConcurrent()}`);
+    assert.equal(env.inflight.size, 4);
+
+    // Finish 1 image -> refills exactly 1 more (still <= 4).
+    const firstImg = [...env.inflight][0];
+    firstImg.completeNow();
+    assert.equal(env.inflight.size, 4);
+    assert.equal(env.allImages.length, 5);
+
+    // Entering chat / leaving inbox stops remaining inflight images immediately.
+    env.api.stopPreload();
+    assert.equal(env.inflight.size, 0, "stopPreload must abort all in-flight preload images");
+    assert.equal(env.allImages.length, 5, "stopPreload must not start any further images");
+  }
+
+  // 3. Empty, 500, and timeout responses: polling repeatedly over 13s must only request once per account.
+  for (const mode of ["empty", "500", "timeout"]) {
+    const env = makePreloadEnv({ mode });
+    env.api.preloadInbox("acct1");
+    await env.advance(2000);
+    assert.equal(env.fetched.length, 1, `${mode}: initial attempt should fire once`);
+    for (let poll = 0; poll < 3; poll++) {
+      await env.advance(4000);
+      env.api.preloadInbox("acct1");
+      await env.advance(200);
+    }
+    assert.equal(env.fetched.length, 1, `${mode}: repeated inbox polls over 13s must not retry preload`);
+  }
 });

@@ -42,6 +42,7 @@ duomuApp.register(function* (shared) {
   const inboxTakesStep = () => (0, shared.narrow)() || !!touchOneColumnMQ?.matches;
 
   function openInboxConv(id, pushStep = true, preview = false) {
+    window.duomuInboxEmoji?.stopPreload?.();
     const seq = ++inboxOpenSeq;
     const active = () => seq === inboxOpenSeq && shared.inboxCur === id && (0, shared.inboxOpen)();
     shared.inboxList.cancelRead(id);
@@ -364,7 +365,6 @@ duomuApp.register(function* (shared) {
           if (inboxDocAccount !== undefined && inboxDocAccount !== account) (0, shared.forgetInboxDocAccount)();
           inboxDocAccount = account;
         }
-        if (r?.convs?.some((c) => c.ext === "larkx")) window.duomuInboxEmoji?.preloadInbox?.(account || "");
       }
       autoData[src] = r;
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {

@@ -141,6 +141,7 @@ duomuApp.register(function* (shared) {
   }
   function closeWorkbenchInbox() {
     clearInterval(shared.autoTimer);
+    window.duomuInboxEmoji?.stopPreload?.();
     shared.inboxJumpBack = null;
     shared.wbInboxSelectFirst = false;
     if (shared.inboxPreviewSelection) (0, shared.closeInboxConv)(true, false);
@@ -166,6 +167,7 @@ duomuApp.register(function* (shared) {
     const link = (0, shared.inboxLink)(shared.current || "", { extension: true }), embedded = (0, shared.workbenchInbox)();
     if (link && !shared.activeInboxLink) (0, shared.openInboxLink)(link);
     const tab = (0, shared.shownAutoTab)();
+    if (tab !== "inbox") window.duomuInboxEmoji?.stopPreload?.();
     if (tab !== "timers" && typeof shared.closeTimerHistory === "function") shared.closeTimerHistory({ silent: true });
     if (tab !== "hooks" || (0, shared.hooksSub)() !== "ext/kb") shared.stopKBSettingsPoll?.();
     // The KB tab opts the shared body into edge-to-edge layout; every other
@@ -481,6 +483,13 @@ duomuApp.register(function* (shared) {
       (0, shared.syncInboxDraftProgress)();
       if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
       applyAfter();
+      if (shared.inboxCur) {
+        window.duomuInboxEmoji?.stopPreload?.();
+      } else if (r?.convs?.some((c) => c.ext === "larkx")) {
+        const larkSync = r.channel_sync?.larkx;
+        const acct = larkSync?.state === "login" ? "" : (larkSync?.account_key || "");
+        window.duomuInboxEmoji?.preloadInbox?.(acct, () => Boolean((0, shared.inboxOpen)() && !shared.inboxCur));
+      }
     } else if (tab === "hooks") {
       (0, shared.drawAutoHooks)(body, r, restore);
     } else if (tab === "memory") {
