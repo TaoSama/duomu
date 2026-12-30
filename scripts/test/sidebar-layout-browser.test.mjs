@@ -1462,3 +1462,212 @@ test("foldable expanded sessions keep >=base text width with monotonic height ac
     await browser.close();
   }
 });
+
+test("Feishu header never ellipsizes more than with a plain count across 222-330 foldable and 1440 desktop for 4/38/123 tasks online and reconnecting", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  try {
+    const UA_ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+    const baseDemo = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+    const makeCountDemo = (count) => {
+      if (count === 4) return baseDemo;
+      const marker = "if (larkR2) {";
+      const idx = baseDemo.indexOf(marker);
+      assert.ok(idx >= 0, "demo.js contains larkR2 hook");
+      const extra = Array.from({ length: count - 4 }, (_, i) => {
+        const k = i % 3 === 0 ? "claude" : (i % 3 === 1 ? "codex" : "agy");
+        return `workers.push({ name: "larkx-extra-${i}", kind: "${k}", cwd: "/home/alex/code/shop-api", thread: "ext:larkx:oc_ex_${i}", pane_id: "", workspace_id: "", machine: "", created_by: "collie", created_at: ago(5), status: "done", ended: true, ended_at: ago(0.5), conv: "larkx:oc_ex_${i}", conv_name: "测试群", title: "飞书任务 ${i + 5}", session: "0193a1c2-ex-${i}" });`;
+      }).join("\n");
+      return `${baseDemo.slice(0, idx + marker.length)}\n${extra}\n${baseDemo.slice(idx + marker.length)}`;
+    };
+    // Room the title and "Reconnecting" shared before the count became a capsule, measured in the
+    // browser: sidebar width minus 95px of icon, gaps and gutter, minus the plain digits.
+    const PLAIN_COUNT_OVERHEAD = 95;
+    const BASE_DIGIT_W = { 4: 8.6, 38: 17.2, 123: 25.8 };
+    const demos = new Map([4, 38, 123].map((c) => [c, makeCountDemo(c)]));
+    const configs = [];
+    for (const lang of ["zh", "en"]) {
+      for (const offline of [false, true]) {
+        for (const count of [4, 38, 123]) configs.push({ lang, offline, count });
+      }
+    }
+
+    const runFoldable = async () => {
+      let curCount = 4;
+      const ctx = await browser.newContext({
+        viewport: { width: 710, height: 900 },
+        isMobile: true,
+        hasTouch: true,
+        userAgent: UA_ANDROID,
+        serviceWorkers: "block",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(ctx);
+      await ctx.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demos.get(curCount) }));
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      let seeded = false;
+      for (const { lang, offline, count } of configs) {
+        curCount = count;
+        // The count keeps each URL distinct; a hash URL opened twice would not reload.
+        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}`;
+        if (!seeded) {
+          await page.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
+          seeded = true;
+        }
+        await page.evaluate((lg) => {
+          localStorage.setItem("duomu.lang", JSON.stringify(lg));
+          localStorage.setItem("duomu.theme", JSON.stringify("dark"));
+        }, lang);
+        await page.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
+        await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+        if (await page.locator("#app.sidebar-collapsed").count()) {
+          await page.locator("#v-duomu .sidebar-toggle").tap();
+          await page.locator("#session-sidebar").waitFor({ state: "visible" });
+        }
+        await page.waitForSelector("#side-groups .group.lark-task-fold");
+
+        const sweep = await page.evaluate(() => {
+          document.querySelector(".demo-badge")?.remove();
+          const app = document.querySelector(".app");
+          const side = document.querySelector("#session-sidebar");
+          const fold = document.querySelector('[data-fold="lark:tasks"]');
+          const pin = document.querySelector('[data-fold="status:pinned"]');
+          fold.open = true;
+          const textW = (el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getBoundingClientRect().width;
+          };
+          const rows = [];
+          for (let sw = 222; sw <= 330; sw++) {
+            app.style.setProperty("--compact-side-w", `${sw}px`);
+            const h2 = fold.querySelector(":scope > summary h2");
+            const gn = h2.querySelector(".gname");
+            const cn = h2.querySelector(".lark-conn-label");
+            const pill = h2.querySelector(".proj-agents");
+            const pan = h2.querySelector(".pa-n");
+            const mk = h2.querySelector(".pa-marks");
+            const sideR = side.getBoundingClientRect().right;
+            const pillR = pill.getBoundingClientRect().right;
+            let alignOk = true;
+            if (sw === 222 || sw === 265 || sw === 266 || sw === 268 || sw === 300 || sw === 320 || sw === 330) {
+              const logo = h2.querySelector(".src-logo").getBoundingClientRect();
+              const pinIco = pin.querySelector(":scope > summary h2 > .gico").getBoundingClientRect();
+              const pinGn = pin.querySelector(":scope > summary h2 > .gname").getBoundingClientRect();
+              const gnR = gn.getBoundingClientRect();
+              alignOk = Math.abs((logo.left + logo.width / 2) - (pinIco.left + pinIco.width / 2)) <= 0.5 &&
+                        Math.abs(gnR.left - pinGn.left) <= 0.5;
+            }
+            rows.push({
+              sw,
+              cnt: pan.textContent.trim(),
+              gnW: gn.getBoundingClientRect().width,
+              gnNeed: textW(gn),
+              cnW: cn ? cn.getBoundingClientRect().width : 0,
+              cnNeed: cn ? textW(cn) : 0,
+              marksVis: Boolean(mk && mk.checkVisibility()),
+              gapR: sideR - pillR,
+              alignOk,
+            });
+          }
+          return rows;
+        });
+
+        const baseDigit = BASE_DIGIT_W[count];
+        for (const r of sweep) {
+          const tag = `fold710 ${lang} ${offline ? "offline" : "online"} n=${count} sw=${r.sw}`;
+          assert.equal(r.cnt, String(count), `${tag}: rendered count matches injected tasks`);
+          assert.equal(r.alignOk, true, `${tag}: icon centerline and title left stay aligned with pinned header`);
+          assert.ok(r.gapR >= 10, `${tag}: count capsule and chevron keep right gutter (gapR=${r.gapR.toFixed(1)})`);
+          if (!offline) {
+            assert.ok(r.gnW >= r.gnNeed - 0.1, `${tag}: online title stays complete (${r.gnW}/${r.gnNeed})`);
+            assert.equal(r.marksVis, r.sw >= 266, `${tag}: online marks show at >=266 and shrink at <=265`);
+          } else {
+            assert.equal(r.marksVis, false, `${tag}: reconnecting shrinks capsule to count-only`);
+            const needTotal = r.gnNeed + r.cnNeed;
+            const baseAvail = r.sw - PLAIN_COUNT_OVERHEAD - baseDigit;
+            const headAvail = r.gnW + r.cnW;
+            if (baseAvail >= needTotal - 0.1) {
+              assert.ok(r.gnW >= r.gnNeed - 0.1, `${tag}: title must not clip where main fits (${r.gnW}/${r.gnNeed})`);
+              assert.ok(r.cnW >= r.cnNeed - 0.1, `${tag}: reconnect label must not clip where main fits (${r.cnW}/${r.cnNeed})`);
+            } else {
+              assert.ok(headAvail >= baseAvail - 0.1, `${tag}: text width (${headAvail}) >= main (${baseAvail})`);
+            }
+          }
+        }
+      }
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    };
+
+    const runDesktop = async () => {
+      let curCount = 4;
+      const dctx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        serviceWorkers: "block",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(dctx);
+      await dctx.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demos.get(curCount) }));
+      const dpage = await dctx.newPage();
+      const derrors = [];
+      dpage.on("pageerror", (e) => derrors.push(e.message));
+      let seeded = false;
+      for (const { lang, offline, count } of configs) {
+        curCount = count;
+        // The count keeps each URL distinct; a hash URL opened twice would not reload.
+        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}`;
+        if (!seeded) {
+          await dpage.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
+          seeded = true;
+        }
+        await dpage.evaluate((lg) => {
+          localStorage.setItem("duomu.lang", JSON.stringify(lg));
+          localStorage.setItem("duomu.theme", JSON.stringify("dark"));
+        }, lang);
+        await dpage.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
+        await dpage.locator("#app:not([hidden])").waitFor({ state: "visible" });
+        await dpage.waitForSelector("#side-groups .group.lark-task-fold");
+        const dm = await dpage.evaluate(() => {
+          const side = document.querySelector("#session-sidebar").getBoundingClientRect();
+          const fold = document.querySelector('[data-fold="lark:tasks"]');
+          const pin = document.querySelector('[data-fold="status:pinned"]');
+          const h2 = fold.querySelector(":scope > summary h2");
+          const gn = h2.querySelector(".gname");
+          const cn = h2.querySelector(".lark-conn-label");
+          const pill = h2.querySelector(".proj-agents");
+          const pan = h2.querySelector(".pa-n");
+          const logo = h2.querySelector(".src-logo").getBoundingClientRect();
+          const pinIco = pin.querySelector(":scope > summary h2 > .gico").getBoundingClientRect();
+          const pinGn = pin.querySelector(":scope > summary h2 > .gname").getBoundingClientRect();
+          const gnR = gn.getBoundingClientRect();
+          return {
+            cnt: pan.textContent.trim(),
+            gnW: gn.clientWidth,
+            gnNeed: gn.scrollWidth,
+            cnW: cn ? cn.clientWidth : 0,
+            cnNeed: cn ? cn.scrollWidth : 0,
+            gapR: side.right - pill.getBoundingClientRect().right,
+            midDiff: Math.abs((logo.left + logo.width / 2) - (pinIco.left + pinIco.width / 2)),
+            leftDiff: Math.abs(gnR.left - pinGn.left),
+          };
+        });
+        const dtag = `desk1440 ${lang} ${offline ? "offline" : "online"} n=${count}`;
+        assert.equal(dm.cnt, String(count), `${dtag}: rendered count matches injected tasks`);
+        assert.ok(dm.gnW >= dm.gnNeed - 0.5, `${dtag}: title stays complete (${dm.gnW}/${dm.gnNeed})`);
+        if (offline) {
+          assert.ok(dm.cnW >= dm.cnNeed - 0.5, `${dtag}: reconnect label stays complete (${dm.cnW}/${dm.cnNeed})`);
+        }
+        assert.ok(dm.midDiff <= 0.5 && dm.leftDiff <= 0.5, `${dtag}: icon mid (${dm.midDiff.toFixed(2)}) & text left (${dm.leftDiff.toFixed(2)}) align`);
+        assert.ok(dm.gapR >= 10, `${dtag}: count capsule keeps right gutter (gapR=${dm.gapR.toFixed(1)})`);
+      }
+      assert.deepEqual(derrors, []);
+      await dctx.close();
+    };
+
+    await Promise.all([runFoldable(), runDesktop()]);
+  } finally {
+    await browser.close();
+  }
+});
