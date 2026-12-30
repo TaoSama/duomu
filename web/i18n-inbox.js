@@ -166,6 +166,7 @@
     "inbox.attachAiFooter": ["附带 AI 代答尾标", "Include AI footer"],
     "inbox.rewriting": ["改写中…", "Rewriting…"],
     "inbox.aiDraftTitle": ["AI 草稿", "AI draft"],
+    "inbox.draftWaiting": ["有一份草稿等你确认", "A draft is waiting for you"],
     "inbox.prefilledDraftTitle": ["预填草稿", "Prefilled draft"],
     "inbox.reminderDraftSelf": ["来自主对话 · 将以你本人身份发往{ch}，尚未发出", "From main chat · sends to {ch} as yourself · not sent yet"],
     "inbox.reminderDraftFooter": ["来自主对话 · 将附带 AI 尾标发往{ch}，尚未发出", "From main chat · sends to {ch} with AI footer · not sent yet"],

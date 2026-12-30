@@ -184,6 +184,7 @@ test("markInboxShownRead clears open detail inboxUnread anchor, mention jump, re
     inboxSentBanner: "",
     store: { get: () => "" },
     sendShortcut: () => "enter",
+    waitingDraftHref: () => "",
     workbenchInbox: () => false,
     inboxLark: { opts: () => ({ topicFilter: "all" }) },
     inboxDetails,

@@ -318,6 +318,71 @@ const openEditor = async (page, text) => {
 };
 const FLAT = { href: "#/inbox/larkx/oc_5", target: { ...GROUP, conv: "larkx:oc_5", topic: "" } };
 
+test("a draft your assistant wrote can be opened from its conversation until it is sent", { skip, timeout: 60000 }, async (t) => {
+  for (const [viewport, lang, label] of [[DESKTOP, "zh", "打开收件箱草稿"], [PHONE, "en", "Open inbox draft"]]) {
+    const href = "#/inbox/larkx/oc_5", draft = "接口已联调完，明天上午提测。";
+    const page = await openDraft(t, viewport, { href, draft, lang, target: { ...GROUP, conv: "larkx:oc_5", topic: "" }, entry: { check: true, inbox_reminder: { href, draft, draft_id: "d1" } } });
+    const entry = page.locator("[data-draft-waiting] a");
+    await page.addStyleTag({ content: ".demo-badge { display: none }" });
+    await page.evaluate((href) => { location.hash = href; }, href);
+    await entry.waitFor();
+    assert.equal((await entry.textContent()).trim(), label);
+    // Sent from the chat and drafted again while the conversation stays open; then the language changes.
+    const arrives = (send) => page.evaluate((send) => {
+      testShared.sup.entries = testShared.sup.entries.map((e) => (e.id === "e990001" ? { ...e, inbox_reminder: { ...e.inbox_reminder, rev: ++hub.draft.rev, send } } : e));
+      testShared.syncWaitingDraft();
+    }, send);
+    await arrives({ state: "sent", at: new Date().toISOString() });
+    await entry.waitFor({ state: "detached" });
+    await arrives({});
+    await entry.waitFor();
+    for (const [now, words] of [["en", ["A draft is waiting for you", "Open inbox draft"]], ["zh", ["有一份草稿等你确认", "打开收件箱草稿"]]]) {
+      await page.evaluate((now) => DuomuI18n.setLang(now), now);
+      await settle(page);
+      assert.deepEqual(await page.locator("[data-draft-waiting] > *").allTextContents(), words);
+    }
+    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    await entry.click();
+    await page.waitForFunction((draft) => [...document.querySelectorAll("#inbox-detail textarea[data-reminder='e990001']")].some((x) => x.value === draft), draft);
+    assert.equal(await entry.count(), 0, "it is open already");
+    await push(page, { send: { state: "sent", at: new Date().toISOString() } });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await settle(page);
+    await page.evaluate((href) => { location.hash = href; }, href);
+    await page.waitForSelector("#inbox-detail .conv-dock");
+    await settle(page);
+    assert.equal(await entry.count(), 0, "it went out");
+  }
+});
+
+test("the card of a draft your assistant wrote follows the language", { skip, timeout: 60000 }, async (t) => {
+  const href = "#/inbox/larkx/oc_5", draft = "接口已联调完，明天上午提测。\n客户侧窗口待确认。";
+  const page = await openDraft(t, DESKTOP, { ...FLAT, draft, entry: { text: "你要的回复草稿写好了，还没发出，确认后再发。", check: true, inbox_reminder: { href, draft, draft_id: "d1" } } });
+  await page.evaluate(() => {
+    const at = new Date().toISOString(), text = "你要的回复草稿没写成：AI 起草超时，请重试";
+    testShared.sup.entries = [...testShared.sup.entries, { id: "e990002", role: "collie", thread: "chat:main", text, at, check: true, inbox_reminder: { href: "#/inbox/larkx/oc_5", draft_id: "d2" } }];
+    testShared.sup.pending = testShared.sup.entries.filter((e) => e.inbox_reminder?.draft_id).map((e) => ({ id: e.id, at, summary: e.text, check: true }));
+    testShared.renderSuper({ force: true });
+  });
+  await waitCard(page, "[data-draft-send]:enabled");
+  const words = () => page.evaluate(() => ({
+    said: ["e990001", "e990002"].map((id) => document.querySelector(`.msg[data-id="${id}"] p`).textContent),
+    draft: document.querySelector('.msg[data-id="e990001"] .draft-card .approval-context-text').innerText,
+    send: document.querySelector('.msg[data-id="e990001"] [data-draft-send]').textContent,
+    links: ["e990001", "e990002"].map((id) => { const a = document.querySelector(`.msg[data-id="${id}"] a[href^="#/inbox/"]`); return [a.textContent, a.getAttribute("href")]; }),
+    waiting: document.querySelector(".pending-main .pending-sum").textContent,
+  }));
+  const zh = { said: ["你要的回复草稿写好了，还没发出，确认后再发。", "你要的回复草稿没写成：AI 起草超时，请重试"], draft, send: "直接发送",
+    links: [["打开收件箱草稿", href + "?draft=e990001"], ["打开收件箱", href]], waiting: "你要的回复草稿没写成：AI 起草超时，请重试" };
+  const en = { said: ["The reply draft you asked for is ready. It hasn't been sent — check it first.", "Couldn't write the reply draft you asked for: AI drafting timed out — try again"], draft, send: "Send now",
+    links: [["Open inbox draft", href + "?draft=e990001"], ["Open inbox", href]], waiting: "Couldn't write the reply draft you asked for: AI drafting timed out — try again" };
+  for (const [lang, want] of [["zh", zh], ["en", en], ["zh", zh]]) {
+    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    await settle(page);
+    assert.deepEqual(await words(), want);
+  }
+});
+
 test("a draft emptied in the inbox is dropped, not left half typed", { skip, timeout: 60000 }, async (t) => {
   const page = await openDraft(t, DESKTOP, FLAT);
   await page.evaluate(() => {

@@ -35,6 +35,7 @@ duomuApp.register(function* (shared) {
       sendShortcut: (0, shared.sendShortcut)(),
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source, reminderId: dr.reminderId },
       aiFooter: shared.inboxAiFooter,
+      waitingDraft: shared.waitingDraftHref?.() || "",
       inputText: shared.inboxInput,
       inputReminder: shared.activeInboxLink?.prefilled && (shared.activeInboxLink.topicThread || "") === shared.inboxTopicContext ? shared.activeInboxLink.draft : "",
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.activeInboxLink.topicReady && !shared.inboxTopicContext

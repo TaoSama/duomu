@@ -312,6 +312,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		if text == "" {
 			if reply.noReply {
+				if sp.s.ext.draftAnswers(trigger) {
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, "已交给 AI 起草", "")
+					return
+				}
 				sp.notifyLarkNoAnswer(request)
 				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
 				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)

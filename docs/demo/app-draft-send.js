@@ -3,6 +3,8 @@ duomuApp.register(function* (shared) {
   yield {
     get draftSendHTML() { return draftSendHTML; },
     get draftSendSig() { return draftSendSig; },
+    get waitingDraftHref() { return waitingDraftHref; },
+    get syncWaitingDraft() { return syncWaitingDraft; },
     get draftSendState() { return (entry) => current(entry).send.state || ""; },
     get syncDraftSends() { return syncDraftSends; },
     get editReminderDraft() { return editReminderDraft; },
@@ -34,6 +36,22 @@ duomuApp.register(function* (shared) {
     const recorded = newest.send || {}, at = confirmed.get(entry?.id);
     const send = at && recorded.state !== "sent" ? { state: "sent", at } : recorded, problem = problems.get(entry?.id), unclear = problem?.kind === "uncertain" && !answers(send, problem);
     return { draft: newest.draft || "", send: unclear ? { state: "uncertain" } : send, view };
+  }
+
+  // The link that opens the newest draft your assistant wrote for the open conversation and nobody has sent.
+  function waitingDraftHref() {
+    const entry = shared.inboxCur && (shared.sup?.entries || []).findLast((e) => {
+      if (!hasDraft(e) || !e.inbox_reminder.draft_id || e.removed || !["", "failed"].includes(current(e).send.state || "")) return false;
+      const link = (0, shared.inboxLink)(e.inbox_reminder.href);
+      return link && link.channel + ":" + link.id === shared.inboxCur;
+    });
+    return entry && shared.activeInboxLink?.draft !== entry.id ? entry.inbox_reminder.href + "?draft=" + entry.id : "";
+  }
+  // The draft comes with the main chat, maybe while its conversation is on screen.
+  function syncWaitingDraft() {
+    if (!shared.inboxCur || !(0, shared.inboxOpen)()) return;
+    const shown = document.querySelector("#inbox-detail [data-draft-waiting] a")?.getAttribute("href") || "";
+    if (shown !== waitingDraftHref()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
   }
 
   // ── What the hub knows beside the draft: where it goes and whether it can.

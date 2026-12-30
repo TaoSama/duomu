@@ -22,7 +22,7 @@ function strip({ pending = [], pinned = [], agents = [], open = false } = {}) {
   const jumps = [];
   const ctx = vm.createContext({
     $: (id) => elements.get(id),
-    activePending: () => pending, activePinned: () => pinned,
+    activePending: () => pending, activePinned: () => pinned, noticeShown: (p) => p,
     state: { agents }, pendingOpen: open, pendingBarSig: "", pendingListSig: "",
     title: (agent) => agent.name, machineName: (name) => name, KIND_LABEL: { claude: "Claude" },
     esc: (s) => String(s).replaceAll("<", "&lt;"),

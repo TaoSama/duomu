@@ -303,7 +303,7 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 - 每次调用一个新的 `request_id`。同一个扩展的并发调用由扩展自己决定是否串行。
 - **审计**：Duomu 只记扩展 id、动作名、耗时和成败（日志和 `ext_audit` 表，保留最近 2000 条），不记参数和结果。
 
-飞书 Hub 动作 `draft_message` 的 `status: pending` 响应包含草稿 `id` 和 `wait_for`。Agent 收到 `event` 时结束当前回合，随后由 `inbox-draft-result` 事件续接，批量回合通过 `--re EVENT` 选择原请求。普通 token 和 CLI 收到 `poll` 后用 `get_draft` 查询，终态为 `done` 或 `error`。Hub 无法识别 pane 时也使用 `poll`，只有受管 Agent 回合可以使用 `--re`。
+飞书 Hub 动作 `draft_message` 的 `status: pending` 响应包含草稿 `id` 和 `wait_for`。Agent 收到 `event` 时结束当前回合，随后由 `inbox-draft-result` 事件续接（专属助手为本人起草的除外：结果直接送到本人的 Duomu 主对话），批量回合通过 `--re EVENT` 选择原请求。普通 token 和 CLI 收到 `poll` 后用 `get_draft` 查询，终态为 `done` 或 `error`。Hub 无法识别 pane 时也使用 `poll`，只有受管 Agent 回合可以使用 `--re`。
 
 ### 3.7 大文件：签名下载链接
 

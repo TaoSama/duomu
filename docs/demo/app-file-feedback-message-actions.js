@@ -277,7 +277,7 @@ duomuApp.register(function* (shared) {
       : "";
     const displayText = e.tone === "error" && globalThis.DuomuI18n?.localizeEventText
       ? globalThis.DuomuI18n.localizeEventText(e.text)
-      : e.text;
+      : e.inbox_reminder?.draft_id ? shared.noticeText?.(e.text) ?? e.text : e.text;
     // The buttons of a waiting draft share the row that sends it.
     const marks = e.inbox_reminder?.draft && e.check && !e.options?.length && !e.retry_trigger && typeof shared.draftSendHTML === "function" ? opts : "";
     return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(displayText, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e, marks)}${recallPill}${marks ? "" : opts}${more}${msgActs(e, at, pinned)}</div></div>`;

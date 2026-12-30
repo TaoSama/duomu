@@ -97,13 +97,18 @@ func (sp *Super) routerReplyAgent(ctx context.Context, machine, name string) *Ag
 	return nil
 }
 
-// workerRunInfo captures the worker's model when its report or reply is recorded.
-func (sp *Super) workerRunInfo(ctx context.Context, w *Worker) runInfo {
+// runInfo is what is known of w without asking its pane.
+func (w *Worker) runInfo() runInfo {
 	ri := runInfo{Agent: agentLabel(w.Kind), Worker: w.Name, Model: w.Model, Effort: w.Effort}
 	if w.Run != nil {
 		ri.Model, ri.Effort = cmp.Or(w.Run[0], ri.Model), cmp.Or(w.Run[1], ri.Effort)
 	}
+	return ri
+}
 
+// workerRunInfo captures the worker's model when its report or reply is recorded.
+func (sp *Super) workerRunInfo(ctx context.Context, w *Worker) runInfo {
+	ri := w.runInfo()
 	ctx, cancel := context.WithTimeout(ctx, replyUsageTimeout)
 	defer cancel()
 	ri.applyUsage(sp.paneReplyUsage(ctx, &ri, w.Kind, w.PaneID, w.Session, w.Cwd))

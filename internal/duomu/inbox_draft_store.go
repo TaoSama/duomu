@@ -60,7 +60,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 	t, th := sp.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
 	t.DraftAuthScope = authScope
 	d.triggerID = t.ID
-	if err := sp.commitActionDraftLocked(d, t, th, ""); err != nil {
+	if err := sp.commitActionDraftLocked(d, t, th, nil, ""); err != nil {
 		return nil, err
 	}
 	h.drafts[id] = d
@@ -68,7 +68,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 	return &copy, nil
 }
 
-func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, receipt string) error {
+func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, card *Entry, receipt string) error {
 	var canceled *Trigger
 	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled || d.Error == draftAuthCanceled) {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
@@ -103,6 +103,14 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 			return err
 		}
 	}
+	if card != nil {
+		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+			return err
+		}
+		if err := writeEntry(tx, card); err != nil {
+			return err
+		}
+	}
 	if canceled != nil {
 		next := *canceled
 		next.Status = "ignored"
@@ -118,6 +126,9 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 		sp.changed()
 	}
 	sp.publishTriggerLocked(t, th)
+	if card != nil {
+		sp.appendEntryLocked(card)
+	}
 	return nil
 }
 
@@ -258,6 +269,7 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 		}
 		var t *Trigger
 		var th *Thread
+		var card *Entry
 		var receipt string
 		if c := d.continuation; c != nil {
 			if sp.st.Threads[c.Thread] == nil {
@@ -265,6 +277,10 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 				// flight. Settle without a continuation trigger so settlement
 				// cannot recreate the thread; the draft stays queryable by ID.
 				next.Status, next.Draft, next.Error, next.WaitFor = "error", "", draftThreadCanceled, ""
+			} else if card, err = sp.assistantDraftCardLocked(next); err != nil {
+				return err
+			} else if card != nil {
+				receipt = card.ID
 			} else {
 				t, th = sp.prepareTriggerLocked(inboxDraftResultSource, c.Thread, "collie",
 					fmt.Sprintf("草稿 %s 已结算（%s）。", d.ID, next.Status), "", c.Target, d.ID)
@@ -272,7 +288,7 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 				receipt = t.ID
 			}
 		}
-		if err := sp.commitActionDraftLocked(next, t, th, receipt); err != nil {
+		if err := sp.commitActionDraftLocked(next, t, th, card, receipt); err != nil {
 			return err
 		}
 		delete(h.drafts, d.ID)

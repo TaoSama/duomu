@@ -182,6 +182,14 @@
     return localizeRouterSyncText(s);
   }
 
+  // What the hub says of a draft your assistant asked for (assistant_draft.go).
+  function localizeDraftNotice(text) {
+    if (I.getLang() !== "en" || !text) return String(text ?? "");
+    if (text === "你要的回复草稿写好了，还没发出，确认后再发。") return "The reply draft you asked for is ready. It hasn't been sent — check it first.";
+    const failed = String(text).match(/^你要的回复草稿没写成：(.+)$/s);
+    return failed ? "Couldn't write the reply draft you asked for: " + localizeServerText(failed[1]) : text;
+  }
+
   // Notices of directory sync: a heading, then a line per file. The names of
   // files and computers stay as they are.
   const routerSyncHeadings = [
@@ -262,6 +270,8 @@
       "Antigravity 桌面版": "Antigravity Desktop",
       "找不到这条草稿": "Draft not found",
       "这条草稿只能到收件箱里发送": "This draft can only be sent from the inbox",
+      "AI 起草超时，请重试": "AI drafting timed out — try again",
+      "当前会话授权已变更，草稿已取消": "Access to this conversation changed, so the draft was cancelled",
       "起草之后你已经回复过，还要发就再点一次": "You have replied since this was drafted. Press again to send it anyway",
       "这条草稿正在发送": "This draft is being sent",
       "这条草稿已经发送过了": "This draft has already been sent",
@@ -574,7 +584,7 @@
     return localizeServerText(msg);
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeDraftNotice, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);
