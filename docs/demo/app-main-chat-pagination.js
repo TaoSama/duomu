@@ -393,7 +393,12 @@ duomuApp.register(function* (shared) {
       try {
         r = await (0, shared.api)(historyURL("around", id));
       } catch (err) {
-        if (current()) (0, shared.toast)(err.message, "attn");
+        if (current() && shared.view === "collie") {
+          const getText = forUnread
+            ? () => globalThis.DuomuI18n?.t("chat.loadUnreadFail") ?? "加载未读历史失败，已保留未读状态，请稍后重试"
+            : null;
+          (0, shared.toast)(getText ? getText() : err.message, "attn", getText ? { getText } : undefined);
+        }
         return false;
       }
       if (!current() || epoch !== historyEpoch) return false;

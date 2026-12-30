@@ -345,13 +345,24 @@ duomuApp.register(function* (shared) {
   function redrawChat() {
     const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
     chatPlaced = latest;
-    if (moved && shared.superRead.unread && !shared.readingHistory) return (0, shared.openSuperRead)();
+    if (moved && shared.superRead.unread && !shared.readingHistory) {
+      return Promise.resolve((0, shared.openSuperRead)()).then((ok) => {
+        if (ok === false) {
+          chatPlaced = "";
+          if (shared.tabShell?.isParked("chat")) shared.tabShell.parkedStale("chat");
+        }
+        return ok;
+      });
+    }
     (0, shared.renderSuper)({ preserve: true });
   }
   shared.tabShell.register("chat", {
     async warm() {
       chatPlaced = shared.superRead.read?.latest || "";
-      await (0, shared.openSuperRead)();
+      if (await (0, shared.openSuperRead)() === false) {
+        chatPlaced = "";
+        if (shared.tabShell?.isParked("chat")) shared.tabShell.parkedStale("chat");
+      }
     },
     hide() { chatPlaced = shared.superRead.read?.latest || ""; },
     // Also when a redraw was put off and never came: old cards must not be answered.
@@ -363,8 +374,7 @@ duomuApp.register(function* (shared) {
       shared.superJumpBack = null;
       (0, shared.prefetchTasks)();
       // Not before the first unread message is in place, or it would count as read.
-      await placing;
-      (0, shared.markSuperRead)();
+      if (await placing !== false) (0, shared.markSuperRead)();
       (0, shared.syncRun)();
       void (0, shared.renderTarget)(true);
     },

@@ -854,9 +854,9 @@ duomuApp.register(function* (shared) {
           const id = stage === "unread-return"
             ? (held?.unreadFirstId || shared.superRead.read.first_unread)
             : shared.superRead.read.first_unread;
-          await (0, shared.loadSuperReadAnchor)(id, current);
+          const loaded = await (0, shared.loadSuperReadAnchor)(id, current);
           const divider = (0, shared.$)("#super-unread-separator");
-          if (divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
+          if (loaded !== false && divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
             // Clear the held waterline only once the jump actually lands, so a
             // failed or interrupted history load keeps the protected anchor.
             if (stage === "unread-return") shared.superRead.clearSkipped();

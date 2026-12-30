@@ -414,8 +414,12 @@ duomuApp.register(function* (shared) {
     const held = shared.superRead.skippedUnread;
     if (!held || !sc?.clientHeight) return false;
     const box = (0, shared.$)("#super-thread");
-    const el = box.querySelector(`.msg[data-id="${CSS.escape(held.unreadFirstId)}"]`)
-      || box.querySelector(".super-unread-separator");
+    let el = box.querySelector(`.msg[data-id="${CSS.escape(held.unreadFirstId)}"]`);
+    if (!el) {
+      const first = box.querySelector(".msg[data-id]");
+      if (first && (0, shared.canLoadOlder)() && !duomuChatUnread.atOrAfter(held.unreadFirstId, first.dataset.id)) return false;
+      el = box.querySelector(".super-unread-separator");
+    }
     if (!el) return false;
     return el.getBoundingClientRect().top - sc.getBoundingClientRect().top >= -48;
   }
@@ -448,8 +452,9 @@ duomuApp.register(function* (shared) {
   }
   async function loadSuperReadAnchor(id, current) {
     if (id && !superMessage(id) && !runs.folded.has(id)) {
-      await (0, shared.loadAround)(id, current, true, { forUnread: true });
+      return await (0, shared.loadAround)(id, current, true, { forUnread: true });
     }
+    return true;
   }
 
   async function openSuperRead(saved = shared.scrollByRoute.get("collie"), quickReturn = false) {
@@ -469,34 +474,48 @@ duomuApp.register(function* (shared) {
     }
     if (restoreSaved) {
       if (saved.anchorId && !(0, shared.duomuAnchorElement)(saved)) {
-        await (0, shared.loadAround)(saved.anchorId, current, true);
+        const loaded = await (0, shared.loadAround)(saved.anchorId, current, true);
+        if (loaded === false) {
+          shared.mainChatScroll.cancelNavigation(token);
+          if (shared.superRead.unread && read.first_unread && !superMessage(read.first_unread)) {
+            shared.superRead.holdSkipped(read.id || read.first_unread, read.first_unread);
+            updateSuperJump();
+          }
+          return false;
+        }
       }
-      if (!current()) return;
+      if (!current()) return false;
       (0, shared.renderSuper)({ force: true });
       // Restore the saved viewport-absolute position (anchor offset or raw
       // scrollTop) and close the navigation without marking the position as a
       // jump pin.
       shared.mainChatScroll.landSnapshot(token, saved);
       if (typeof shared.bridgeUnreadHistory === "function") void (0, shared.bridgeUnreadHistory)();
-      return;
+      return true;
     }
     if (!shared.superRead.unread) {
       (0, shared.leaveHistory)();
       (0, shared.renderSuper)({ force: true, scrollBottom: true });
       shared.mainChatScroll.land(token, { mode: "bottom" });
-      return;
+      return true;
     }
     (0, shared.renderSuper)({ force: true });
     const id = read.id || read.first_unread;
     const missingFirstUnread = !!(read.first_unread && !superMessage(read.first_unread) && !runs.folded.has(read.first_unread));
-    if (missingFirstUnread && id && superMessage(id)) {
-      await (0, shared.loadAround)(id, current, true, { forUnread: true });
-    } else {
-      await loadSuperReadAnchor(id, current);
+    const loaded = missingFirstUnread && id && superMessage(id)
+      ? await (0, shared.loadAround)(id, current, true, { forUnread: true })
+      : await loadSuperReadAnchor(id, current);
+    if (!current()) return false;
+    if (loaded === false) {
+      shared.mainChatScroll.cancelNavigation(token);
+      if (read.first_unread && !superMessage(read.first_unread)) {
+        shared.superRead.holdSkipped(id, read.first_unread);
+      }
+      updateSuperJump();
+      return false;
     }
-    if (!current()) return;
     const target = superReadAnchor(id);
-    if (!target) { shared.mainChatScroll.cancelNavigation(token); return; }
+    if (!target) { shared.mainChatScroll.cancelNavigation(token); return false; }
     const sc = (0, shared.viewScroller)("collie");
     const top = sc.scrollTop + target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
     // Instant positioning with the target element attached so the landing
