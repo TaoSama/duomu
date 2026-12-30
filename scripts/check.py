@@ -26,7 +26,6 @@ CJK_FONT = "Noto Sans CJK"
 CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
-DEFAULT_BROWSER_WEIGHT = 20
 # Each suite drives its own Chromium. More of them starve a four-core runner.
 BROWSER_PROCS = 3
 BROWSER_TESTS = (
@@ -437,10 +436,21 @@ def playwright_module():
     return str(cli.parent)
 
 
+def browser_weights():
+    """Seconds per suite, and the suites with no record. Those count as the longest
+    one: a long suite that starts last keeps a whole runner waiting for it alone."""
+    recorded = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8"))
+    longest = max(recorded.values())
+    unrecorded = {name for name in BROWSER_TESTS if Path(name).name not in recorded}
+    return {name: recorded.get(Path(name).name, longest) for name in BROWSER_TESTS}, unrecorded
+
+
 def browser_shard(index, count):
-    weights = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8"))
-    weights = {name: weights.get(Path(name).name, DEFAULT_BROWSER_WEIGHT) for name in BROWSER_TESTS}
-    return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
+    weights, unrecorded = browser_weights()
+    return sorted(
+        assign(BROWSER_TESTS, count, weights)[index],
+        key=lambda name: (name not in unrecorded, -weights[name], name),
+    )
 
 
 def browser_command(suite):
@@ -483,11 +493,15 @@ def run_browser_suites(suites, *, env):
         return suite, result, time.monotonic() - started
 
     failures = []
+    _, unrecorded = browser_weights()
     with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
         for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
             suite, result, seconds = future.result()
             print(f"--- {suite} ({seconds:.1f}s) ---")
             print(result.stdout, end="", flush=True)
+            if suite in unrecorded:
+                prefix = "::warning title=Browser suite without a recorded time::" if env.get("GITHUB_ACTIONS") else "WARNING: "
+                print(f"{prefix}{suite} took {seconds:.0f}s and has no time in {BROWSER_WEIGHTS.relative_to(ROOT)}. Record it to balance the shards.")
             idle = idle_browser_suite(suite, result.stdout)
             if result.returncode:
                 failures.append(suite)

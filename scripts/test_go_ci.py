@@ -266,6 +266,34 @@ class ShardTests(unittest.TestCase):
             selected = [name for index in range(count) for name in check.browser_shard(index, count)]
             self.assertEqual(sorted(selected), sorted(check.BROWSER_TESTS))
 
+    def with_browser_times(self, times):
+        directory = tempfile.TemporaryDirectory(prefix="browser-times-")
+        self.addCleanup(directory.cleanup)
+        recorded = Path(directory.name) / "times.json"
+        recorded.write_text(json.dumps(times))
+        return mock.patch.multiple(
+            check, BROWSER_WEIGHTS=recorded, ROOT=Path(directory.name),
+            BROWSER_TESTS=tuple(f"scripts/test/{name}" for name in ("long.mjs", "mid.mjs", "new.mjs", "short.mjs")),
+        )
+
+    def test_the_longest_browser_suite_starts_first(self):
+        with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5, "short.mjs": 10}):
+            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["long", "mid", "short", "new"])
+
+    def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
+        result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
+        with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "short.mjs": 10}):
+            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["new", "long", "mid", "short"])
+            # It takes the longest suite's place, so the two never share a runner.
+            self.assertEqual([len(check.browser_shard(index, 2)) for index in range(2)], [2, 2])
+            for env, prefix in (({"GITHUB_ACTIONS": "true"}, "::warning "), ({}, "WARNING: ")):
+                output = io.StringIO()
+                with mock.patch.object(check.subprocess, "run", return_value=result), contextlib.redirect_stdout(output):
+                    check.run_browser_suites(check.BROWSER_TESTS, env=env)
+                notices = [line for line in output.getvalue().splitlines() if line.startswith(prefix)]
+                self.assertEqual(len(notices), 1, output.getvalue())
+                self.assertIn("scripts/test/new.mjs took 0s", notices[0])
+
     def test_ci_matrix_covers_every_shard(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text()
         matrices = re.findall(r"shard: \[([\d, ]+)\].*?--shard-count (\d+)", workflow, re.S)
