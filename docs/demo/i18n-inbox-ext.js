@@ -81,7 +81,7 @@
     "doc.draftErrTimeout": ["起草超时，请重试", "Drafting timed out. Please try again."],
     "doc.draftErrEmptyReply": ["模型返回了空内容，请重试", "The model returned an empty reply. Please try again."],
     "doc.draftErrUnsupportedEngine": ["文档评论起草仅支持 Codex、Claude 或 Antigravity 调度", "Doc comment drafting only supports Codex, Claude, or Antigravity dispatch."],
-    "doc.draftErrBusy": ["已有草稿正在起草，请稍后重试", "Another draft is already in progress. Try again shortly."],
+    "doc.draftErrBusy": ["调度模型正忙，请稍后重试", "The dispatch model is busy. Try again shortly."],
     "doc.draftErrNodeUpgrade": ["调度所在电脑的 Duomu 版本过旧，请升级后再试", "Duomu on the dispatch computer is too old. Upgrade it and try again."],
     "doc.draftErrHubUpgrade": ["文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用", "Doc comment AI drafting moved to Duomu Hub. Upgrade Duomu Hub and try again."],
     "doc.draftErrExtUpgrade": ["飞书扩展版本过旧，请升级飞书扩展后再试", "The Feishu extension is too old. Upgrade it and try again."],

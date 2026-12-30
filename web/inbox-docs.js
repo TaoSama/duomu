@@ -8,7 +8,7 @@
     timeout: tx("doc.draftErrTimeout", "起草超时，请重试"),
     empty_reply: tx("doc.draftErrEmptyReply", "模型返回了空内容，请重试"),
     unsupported_engine: tx("doc.draftErrUnsupportedEngine", "文档评论起草仅支持 Codex、Claude 或 Antigravity 调度"),
-    busy: tx("doc.draftErrBusy", "已有草稿正在起草，请稍后重试"),
+    busy: tx("doc.draftErrBusy", "调度模型正忙，请稍后重试"),
     node_upgrade_required: tx("doc.draftErrNodeUpgrade", "调度所在电脑的 Duomu 版本过旧，请升级后再试"),
     hub_upgrade_required: tx("doc.draftErrHubUpgrade", "文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用"),
     ext_upgrade_required: tx("doc.draftErrExtUpgrade", "飞书扩展版本过旧，请升级飞书扩展后再试"),
@@ -24,6 +24,7 @@
     permission: tx("doc.stPermission", "当前账号无权读取完整评论"), missing: tx("doc.stMissing", "文档或评论已不可用"), offline: tx("doc.stOffline", "飞书暂未连接"),
     unavailable: tx("doc.stUnavailable", "暂时无法读取完整评论"), timeout: tx("doc.stTimeout", "读取飞书评论超时"), web_unavailable: tx("doc.stUnavailable", "暂时无法读取完整评论"),
     invalid_document_url: tx("doc.stInvalidUrl", "文档链接不可用"), unsupported: tx("doc.stUnsupported", "在飞书中查看完整评论"), rate_limited: tx("doc.stRateLimited", "评论加载过于频繁，请稍后重试"),
+    ext_upgrade_required: tx("doc.draftErrExtUpgrade", "飞书扩展版本过旧，请升级飞书扩展后再试"),
     notifications_only: tx("doc.stUnsupported", "在飞书中查看完整评论"), partial: tx("doc.stPartial", "部分评论暂未加载"),
   })[k];
   const esc = (text) => window.duomuMarkdown.esc(text);
@@ -300,14 +301,16 @@
     async function generate(state, draft, thread, key) {
       if (draft.waiting) return;
       const run = ++draftRunSeq, rev = state.accountRevision, docId = state.id, threadId = thread.id;
+      const clientRef = `doc-draft-${run}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const isCurrent = () => draft.waiting && draft.run === run && state.accountRevision === rev && state.drafts.get(key) === draft;
       const isViewing = () => state.accountRevision === rev && options(docId) === state && state.thread === threadId && state.mode === "ai";
       draft.run = run;
+      draft.clientRef = clientRef;
       draft.waiting = true;
       draft.error = "";
       redraw(state);
       try {
-        const res = await ask(state, "draft", { comment: threadId, text: draft.text || "" });
+        const res = await ask(state, "draft", { comment: threadId, text: draft.text || "", ref: clientRef });
         if (!isCurrent()) {
           if (res?.id) {
             try { await ask(state, "cancel_draft", { ref: res.id }); }
@@ -343,7 +346,7 @@
           draft.waiting = false;
           draft.abortSleep = null;
         }
-        if (isViewing()) redraw(state);
+        if (isViewing() && state.drafts.get(key) === draft) redraw(state);
       }
     }
 
@@ -469,13 +472,13 @@
       const thread = state.threads.get(state.thread);
       if (["generate", "review", "handoff"].includes(docAction)) state.drafts.set(key, draft);
       if (docAction === "discard") {
-        const queued = draft.waiting && draft.id;
+        const cancelRef = draft.waiting ? (draft.id || draft.clientRef || "") : "";
         draft.waiting = false;
         draft.abortSleep?.();
         discardDraft(state, key);
         redraw(state);
-        if (queued) {
-          try { await ask(state, "cancel_draft", { ref: queued }); }
+        if (cancelRef) {
+          try { await ask(state, "cancel_draft", { ref: cancelRef }); }
           catch (err) { console.debug("document draft cancellation:", err.message); }
         }
         return;

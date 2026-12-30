@@ -726,3 +726,161 @@ test("doc draft dedupes double-click, cancels cleanly, and isolates drafts acros
   await new Promise(setImmediate);
   assert.doesNotMatch(docs.render(docA), /迟到的旧草稿/);
 });
+
+test("doc draft cancel then immediate retry sends distinct attempt refs and survives delayed old cancel", async () => {
+  const handlers = new Map();
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.duomuInboxDocs;
+
+  const detail = {
+    conv: { id: "doc:retry-race", name: "重试竞态文档" },
+    doc: {
+      result: {
+        status: "ok", can_draft: true, can_reply: true,
+        comments: [{ id: "c1", quote: "原文", replies: [{ id: "r1", text: "评论" }] }],
+      },
+    },
+  };
+
+  // Simulate server that dedupes by (comment, text, ref) and honors delayed cancel_draft.
+  const serverDrafts = new Map();
+  const byKey = new Map();
+  let seq = 0;
+  let releaseCancel;
+  const draftRequests = [];
+  const cancelRequests = [];
+  docs.bind(async (url, options) => {
+    if (url.startsWith("/api/inbox/draft?id=")) {
+      const id = decodeURIComponent(url.split("id=")[1]);
+      const entry = serverDrafts.get(id);
+      if (entry.canceled) return { status: "error", error_code: "canceled", error: "已取消起草" };
+      if (entry.ready) return { status: "done", draft: entry.text };
+      return { status: "pending" };
+    }
+    if (options.body.action === "draft") {
+      draftRequests.push(options.body);
+      const key = `${options.body.comment}|${options.body.text || ""}|${options.body.ref || ""}`;
+      if (byKey.has(key) && !byKey.get(key).canceled) {
+        return { id: byKey.get(key).id, context: ["引用：原文"] };
+      }
+      const id = `d-${++seq}`;
+      const entry = { id, ref: options.body.ref || "", canceled: false, ready: false, text: `草稿 #${seq}` };
+      serverDrafts.set(id, entry);
+      byKey.set(key, entry);
+      return { id, context: ["引用：原文"] };
+    }
+    if (options.body.action === "cancel_draft") {
+      cancelRequests.push(options.body.ref);
+      // Delay cancel arrival until after retry has started.
+      await new Promise((resolve) => { releaseCancel = resolve; });
+      const entry = serverDrafts.get(options.body.ref) || [...serverDrafts.values()].find((e) => e.ref === options.body.ref);
+      if (entry) entry.canceled = true;
+      return {};
+    }
+    return {};
+  });
+
+  const click = (dataset) => handlers.get("click")({
+    target: { closest: () => ({ dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) }) },
+  });
+
+  docs.render(detail);
+  await click({ docMode: "ai" });
+  // Start attempt 1.
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+
+  // Click cancel (cancel_draft is delayed in flight), then immediately click retry!
+  const discardPromise = click({ docAction: "discard" });
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+
+  // Each generate attempt must carry its own distinct ref.
+  assert.equal(draftRequests.length, 2);
+  assert.ok(draftRequests[0].ref, "attempt 1 must send a ref");
+  assert.ok(draftRequests[1].ref, "attempt 2 must send a ref");
+  assert.notEqual(draftRequests[0].ref, draftRequests[1].ref, "retry must use a distinct ref");
+
+  // Now the delayed cancel for attempt 1 arrives on the server.
+  releaseCancel();
+  await discardPromise;
+  assert.deepEqual(cancelRequests, ["d-1"]);
+
+  // Attempt 2 completes cleanly and is NOT canceled by attempt 1's cancel.
+  assert.equal(serverDrafts.get("d-1").canceled, true);
+  assert.equal(serverDrafts.get("d-2").canceled, false);
+  serverDrafts.get("d-2").ready = true;
+  // Wait for poll timer (or trigger completion).
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const html = docs.render(detail);
+  assert.match(html, /草稿 #2/);
+  assert.doesNotMatch(html, /已取消/);
+});
+
+test("doc draft delayed first response after cancel+retry never cancels retry, and renders ext_upgrade_required & busy copy", async () => {
+  const i18nSource = readFileSync(new URL("../../web/i18n-inbox-ext.js", import.meta.url), "utf8");
+  const dict = {};
+  vm.runInNewContext(i18nSource, { globalThis: { DuomuI18n: { add(map) { Object.assign(dict, map); } } } });
+  assert.equal(dict["doc.draftErrBusy"][0], "调度模型正忙，请稍后重试");
+  assert.match(dict["doc.draftErrBusy"][1], /dispatch model is busy/i);
+
+  const handlers = new Map();
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.duomuInboxDocs;
+
+  // Old extension without lark_doc capability shows upgrade message instead of generic unavailable.
+  const oldExtHtml = docs.render({
+    conv: { id: "doc:old-ext", name: "旧扩展文档" },
+    doc: { result: { status: "ext_upgrade_required", comments: [] } },
+  });
+  assert.match(oldExtHtml, /飞书扩展版本过旧/);
+  assert.doesNotMatch(oldExtHtml, /暂时无法读取完整评论/);
+
+  // Delayed first draft response race: start #1 (pending POST draft), cancel, immediately start #2 (#2 resolves first),
+  // then #1's delayed POST draft resolves and triggers cancel_draft for #1 only.
+  const detail = {
+    conv: { id: "doc:delayed-first", name: "延迟首请求竞态" },
+    doc: { result: { status: "ok", can_draft: true, can_reply: true, comments: [{ id: "c1", quote: "原文", replies: [] }] } },
+  };
+  let resolveFirstDraft;
+  const cancels = [];
+  let draftNum = 0;
+  docs.bind(async (url, options) => {
+    if (url.startsWith("/api/inbox/draft?id=")) {
+      const id = decodeURIComponent(url.split("id=")[1]);
+      return { status: "done", draft: `结果 ${id}` };
+    }
+    if (options.body.action === "draft") {
+      draftNum++;
+      if (draftNum === 1) {
+        return new Promise((resolve) => { resolveFirstDraft = () => resolve({ id: "d-first", context: [] }); });
+      }
+      return { id: "d-second", context: [] };
+    }
+    if (options.body.action === "cancel_draft") {
+      cancels.push(options.body.ref);
+      return {};
+    }
+    return {};
+  });
+  const click = (dataset) => handlers.get("click")({
+    target: { closest: () => ({ dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) }) },
+  });
+
+  docs.render(detail);
+  await click({ docMode: "ai" });
+  await click({ docAction: "generate" }); // #1 in flight (no draft.id yet)
+  await click({ docAction: "discard" });  // cancel #1 by clientRef
+  await click({ docAction: "generate" }); // #2 resolves immediately to d-second
+  await new Promise(setImmediate);
+  resolveFirstDraft();                    // #1 delayed response returns d-first
+  await new Promise(setImmediate);
+
+  assert.ok(cancels.includes("d-first"), `expected d-first cancel, got ${JSON.stringify(cancels)}`);
+  assert.ok(!cancels.includes("d-second"), `must never cancel d-second, got ${JSON.stringify(cancels)}`);
+  assert.match(docs.render(detail), /结果 d-second/);
+});

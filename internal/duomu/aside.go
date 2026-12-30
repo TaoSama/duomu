@@ -190,11 +190,22 @@ func (s *Server) asideOn(ctx context.Context, machine string, run asideRun) (str
 	var out struct {
 		Reply string `json:"reply"`
 	}
-	path := nodeAsidePath
 	if run.SystemPrompt != "" {
-		path = nodeOneShotPath
+		err = nodeJSONWithStatusError(ctx, client, http.MethodPost, nodeOneShotPath, run, &out, func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusNotFound {
+				return &nodeStatusError{Code: http.StatusNotFound, msg: "node POST " + nodeOneShotPath + ": 404"}
+			}
+			var payload struct {
+				ErrorCode string `json:"error_code"`
+			}
+			if body := strings.TrimSpace(nodeErrorBody(resp, 512)); body != "" && json.Unmarshal([]byte(body), &payload) == nil && payload.ErrorCode != "" {
+				return &docDraftCodeError{code: payload.ErrorCode}
+			}
+			return &docDraftCodeError{code: docDraftErrFailed}
+		})
+		return out.Reply, err
 	}
-	err = nodeJSON(ctx, client, http.MethodPost, path, run, &out)
+	err = nodeJSON(ctx, client, http.MethodPost, nodeAsidePath, run, &out)
 	return out.Reply, err
 }
 
@@ -206,6 +217,11 @@ func (s *Server) nodeAside(w http.ResponseWriter, r *http.Request) {
 	}
 	reply, err := s.runAside(r.Context(), run)
 	if err != nil {
+		if r.URL.Path == nodeOneShotPath {
+			code, _ := classifyDocDraftError(r.Context(), reply, err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error_code": code})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": redactAgyErrorText(err.Error())})
 		return
 	}
@@ -313,7 +329,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			args = append(args, "--system-prompt", run.SystemPrompt)
 		}
 		if bin == "codex" {
-			args = append(append([]string{args[0]}, keep...), args[1:]...) // after `exec`
+			prefix := []string{args[0]}
+			if run.SystemPrompt != "" {
+				prefix = append(prefix, "--json")
+			}
+			args = append(append(prefix, keep...), args[1:]...) // after `exec`
 		} else {
 			args = append(keep, args...)
 		}
@@ -352,15 +372,43 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = asideKillGrace
-		var stderr cappedBuf
-		cmd.Stderr = &stderr
+		var stderrHead cappedBuf
+		var stderrTail tailBuf
+		useTailStderr := run.SystemPrompt != "" || bin == "codex"
+		if useTailStderr {
+			cmd.Stderr = &stderrTail
+		} else {
+			cmd.Stderr = &stderrHead
+		}
+		stderrString := func() string {
+			if useTailStderr {
+				return stderrTail.String()
+			}
+			return stderrHead.String()
+		}
 		data, err := cmd.Output()
 		if bin == "agy" {
-			reply, aerr := agyAsideOutput(ctx, data, redactAgyErrorText(stderr.String(), cmd.Env), err, cmd.Env)
+			rawStderr := redactAgyErrorText(stderrString(), cmd.Env)
+			if run.SystemPrompt != "" {
+				rawStderr = stripPromptEchoLines(rawStderr, prompt)
+			}
+			reply, aerr := agyAsideOutput(ctx, data, rawStderr, err, cmd.Env)
 			return reply, redactAgyError(aerr, cmd.Env)
 		}
 		if err != nil {
-			stderrMsg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env))
+			stderrMsg := strings.TrimSpace(redactAgyErrorText(stderrString(), cmd.Env))
+			if run.SystemPrompt != "" || bin == "codex" {
+				stderrMsg = stripPromptEchoLines(stderrMsg, prompt)
+			}
+			if bin == "codex" {
+				if jerr := codexAsideError(data, cmd.Env); jerr != "" {
+					return "", fmt.Errorf("%w: %s", err, clip(oneLine(jerr), 240))
+				}
+				if stderrMsg != "" {
+					return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(extractCodexStderrError(stderrMsg)), 360))
+				}
+				return "", redactAgyError(err, cmd.Env)
+			}
 			if bin == "claude" {
 				if _, perr := claudeAsideReply(data, cmd.Env); perr != nil && !strings.Contains(perr.Error(), "gave no result") {
 					if stderrMsg == "" {
@@ -370,13 +418,12 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 				}
 			}
 			if stderrMsg != "" {
-				if bin == "codex" {
-					return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(stderrMsg), 360))
-				}
 				return "", fmt.Errorf("%w: %s", err, clip(oneLine(stderrMsg), 240))
 			}
-			if stdoutMsg := strings.TrimSpace(redactAgyErrorText(string(data), cmd.Env)); stdoutMsg != "" {
-				return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(stdoutMsg), 240))
+			if run.SystemPrompt == "" {
+				if stdoutMsg := strings.TrimSpace(redactAgyErrorText(string(data), cmd.Env)); stdoutMsg != "" {
+					return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(stdoutMsg), 240))
+				}
 			}
 			return "", redactAgyError(err, cmd.Env)
 		}

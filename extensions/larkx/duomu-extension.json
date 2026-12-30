@@ -843,7 +843,7 @@
           "readonly": true,
           "untrusted": true,
           "slow": true,
-          "timeout_s": 70,
+          "timeout_s": 120,
           "params": {
             "account": {
               "type": "string",

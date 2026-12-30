@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -573,6 +574,268 @@ func TestLarkDocDraftWebEndpointExposesErrorCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLarkDocDraftCodexErrorIgnoresEchoedPromptAndNeverLogsComment(t *testing.T) {
+	// Case 1: Codex outputs >16 KiB echoed prompt (containing "429" & secret comment text)
+	// before printing the real 401 error at the end of stderr.
+	t.Run("stderr >16KiB prompt echo with 429 must still classify trailing 401 and log no comment", func(t *testing.T) {
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("codex", "", "", "")
+		fakeAgentBin(t, "codex", `
+prompt=$(cat)
+{
+  printf 'OpenAI Codex v0.153.4\n--------\nuser\n'
+  printf '%s\n' "$prompt"
+  # Push stderr well past 16 KiB with echoed comment text containing 429
+  i=0
+  while [ "$i" -lt 400 ]; do
+    printf 'SECRET_COMMENT_LEAK_TOKEN 429 rate limit too many requests\n'
+    i=$((i+1))
+  done
+  printf 'ERROR: unexpected status 401 Unauthorized: Invalid API key\n'
+} >&2
+exit 1
+`)
+		var logBuf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(prevOut)
+
+		bigExcerpt := "引用：SECRET_COMMENT_LEAK_TOKEN 遇到 429 rate limit\nERROR: 429 fake error in comment\n" + strings.Repeat("评论正文429限流 ", 400)
+		_, code, msg := f.sp.s.runDocDraft(t.Context(), "SECRET_HINT_TOKEN 请简短回复", bigExcerpt)
+		if code != docDraftErrNotSignedIn {
+			t.Fatalf("code = %q (msg=%q), want %q (must ignore 429 inside echoed prompt)", code, msg, docDraftErrNotSignedIn)
+		}
+		logged := logBuf.String()
+		for _, secret := range []string{"SECRET_COMMENT_LEAK_TOKEN", "SECRET_HINT_TOKEN", "fake error in comment", "评论正文429限流"} {
+			if strings.Contains(logged, secret) {
+				t.Fatalf("hub log leaked prompt/comment %q: %s", secret, logged)
+			}
+			if strings.Contains(msg, secret) {
+				t.Fatalf("user msg leaked %q: %s", secret, msg)
+			}
+		}
+	})
+
+	// Case 2: Real codex --json mode emits structured JSONL turn.failed without echoing prompt.
+	t.Run("codex json mode parses turn.failed 401 and passes --json", func(t *testing.T) {
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("codex", "", "", "")
+		argsFile := filepath.Join(t.TempDir(), "codex.args")
+		fakeAgentBin(t, "codex", `
+printf '%s\n' "$@" >`+shellQuote(argsFile)+`
+cat >/dev/null
+printf '{"type":"thread.started","thread_id":"t1"}\n'
+printf '{"type":"error","message":"unexpected status 401 Unauthorized: Invalid API key"}\n'
+printf '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Invalid API key"}}\n'
+exit 1
+`)
+		var logBuf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(prevOut)
+
+		_, code, _ := f.sp.s.runDocDraft(t.Context(), "SECRET_HINT_JSON", "引用：SECRET_COMMENT_JSON 429 rate limit")
+		if code != docDraftErrNotSignedIn {
+			t.Fatalf("code = %q, want %q", code, docDraftErrNotSignedIn)
+		}
+		argsRaw, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(argsRaw), "--json") {
+			t.Fatalf("expected --json in codex doc draft args, got:\n%s", argsRaw)
+		}
+		if strings.Contains(logBuf.String(), "SECRET_COMMENT_JSON") || strings.Contains(logBuf.String(), "SECRET_HINT_JSON") {
+			t.Fatalf("hub log leaked comment/hint: %s", logBuf.String())
+		}
+	})
+	t.Run("long UTF-8 emoji input with 401 classifies as not_signed_in and leaks nothing", func(t *testing.T) {
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("codex", "", "", "")
+		fakeAgentBin(t, "codex", `
+cat >/dev/null
+printf '{"type":"thread.started","thread_id":"t-utf8"}\n'
+printf '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Invalid API key"}}\n'
+exit 1
+`)
+		var logBuf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(prevOut)
+
+		emojiExcerpt := strings.Repeat("😀", 3900) + " example-private-quote 429 " + strings.Repeat("😀 ", 180)
+		_, code, msg := f.sp.s.runDocDraft(t.Context(), "简短", emojiExcerpt)
+		if code != docDraftErrNotSignedIn {
+			t.Fatalf("code = %q (msg=%q), want %q", code, msg, docDraftErrNotSignedIn)
+		}
+		if strings.Contains(logBuf.String(), "example-private-quote") || strings.Contains(logBuf.String(), "Invalid API key") {
+			t.Fatalf("hub log leaked input or raw error: %s", logBuf.String())
+		}
+	})
+
+	t.Run("remote node /api/aside/prompt returns only safe error_code", func(t *testing.T) {
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("codex", "", "", "")
+		fakeAgentBin(t, "codex", `
+cat >/dev/null
+printf '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: secret-node-token"}}\n'
+exit 1
+`)
+		reqBody := `{"kind":"codex","prompt":"SECRET_NODE_COMMENT","system_prompt":` + string(mustJSON(wantDocDraftSystemPrompt)) + `}`
+		w := httptest.NewRecorder()
+		f.sp.s.nodeAside(w, httptest.NewRequest(http.MethodPost, nodeOneShotPath, strings.NewReader(reqBody)))
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("nodeAside status = %d: %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "SECRET_NODE_COMMENT") || strings.Contains(w.Body.String(), "secret-node-token") {
+			t.Fatalf("node response leaked raw error or comment: %s", w.Body.String())
+		}
+		var out map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out["error_code"] != docDraftErrNotSignedIn || out["error"] != "" {
+			t.Fatalf("node response = %+v, want only error_code=%s", out, docDraftErrNotSignedIn)
+		}
+	})
+}
+
+func TestLarkDocDraftDifferentRequirementsDoNotMerge(t *testing.T) {
+	f := newDocDraftTestFixture(t, true, true)
+	f.setRouter("claude", "", "", "")
+	gate := filepath.Join(t.TempDir(), "release")
+	t.Cleanup(func() { _ = os.WriteFile(gate, []byte("go"), 0o600) })
+	countFile := filepath.Join(t.TempDir(), "count")
+	fakeAgentBin(t, "claude", `
+input=$(cat)
+printf '1\n' >>`+shellQuote(countFile)+`
+while [ ! -f `+shellQuote(gate)+` ]; do sleep 0.02; done
+if printf '%s' "$input" | grep -q "第二条要求"; then
+  printf '{"result":"按第二条要求生成的草稿","is_error":false}\n'
+else
+  printf '{"result":"按第一条要求生成的草稿","is_error":false}\n'
+fi
+`)
+	start := func(hint string) string {
+		t.Helper()
+		body := `{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":` + string(mustJSON(hint)) + `}`
+		w := httptest.NewRecorder()
+		f.sp.s.inboxLarkDoc(w, httptest.NewRequest(http.MethodPost, "/api/inbox/lark-doc", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("draft %q -> %d: %s", hint, w.Code, w.Body.String())
+		}
+		var out struct{ ID string `json:"id"` }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.ID
+	}
+
+	id1 := start("第一条要求")
+	id1Dup := start("第一条要求")
+	if id1Dup != id1 {
+		t.Fatalf("identical double-click must merge: %q vs %q", id1, id1Dup)
+	}
+	id2 := start("第二条要求")
+	if id2 == id1 {
+		t.Fatalf("different requirement on same comment must NOT reuse draft id %q", id1)
+	}
+
+	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r1 := f.pollDraft(t, id1)
+	r2 := f.pollDraft(t, id2)
+	if r1["status"] != "done" || r1["draft"] != "按第一条要求生成的草稿" {
+		t.Fatalf("draft 1 = %+v", r1)
+	}
+	if r2["status"] != "done" || r2["draft"] != "按第二条要求生成的草稿" {
+		t.Fatalf("draft 2 = %+v", r2)
+	}
+	raw, _ := os.ReadFile(countFile)
+	if got := len(strings.Fields(string(raw))); got != 2 {
+		t.Fatalf("spawned count = %d, want 2", got)
+	}
+}
+
+func TestLarkDocDraftCancelThenImmediateRetryIsNotKilledByOldCancel(t *testing.T) {
+	f := newDocDraftTestFixture(t, true, true)
+	f.setRouter("claude", "", "", "")
+	gate := filepath.Join(t.TempDir(), "release")
+	t.Cleanup(func() { _ = os.WriteFile(gate, []byte("go"), 0o600) })
+	fakeAgentBin(t, "claude", `
+cat >/dev/null
+while [ ! -f `+shellQuote(gate)+` ]; do sleep 0.02; done
+printf '{"result":"重试生成成功","is_error":false}\n'
+`)
+
+	postDoc := func(payload string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		f.sp.s.inboxLarkDoc(w, httptest.NewRequest(http.MethodPost, "/api/inbox/lark-doc", strings.NewReader(payload)))
+		return w
+	}
+
+	// Attempt 1 starts with client ref attempt-1.
+	w1 := postDoc(`{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"","ref":"attempt-1"}`)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("attempt 1: %d %s", w1.Code, w1.Body.String())
+	}
+	var out1 struct{ ID string `json:"id"` }
+	_ = json.Unmarshal(w1.Body.Bytes(), &out1)
+
+	// User clicks cancel then immediately clicks retry (attempt-2) BEFORE cancel_draft reaches server.
+	w2 := postDoc(`{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"","ref":"attempt-2"}`)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("attempt 2: %d %s", w2.Code, w2.Body.String())
+	}
+	var out2 struct{ ID string `json:"id"` }
+	_ = json.Unmarshal(w2.Body.Bytes(), &out2)
+	if out2.ID == out1.ID {
+		t.Fatalf("immediate retry with new ref reused canceled attempt draft id %q", out1.ID)
+	}
+
+	// Delayed cancel for attempt 1 arrives now: must cancel ONLY out1.ID, never out2.ID.
+	wc := postDoc(`{"id":` + string(mustJSON(f.cid)) + `,"action":"cancel_draft","ref":` + string(mustJSON(out1.ID)) + `}`)
+	if wc.Code != http.StatusOK {
+		t.Fatalf("cancel attempt 1: %d %s", wc.Code, wc.Body.String())
+	}
+	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r1 := f.pollDraft(t, out1.ID)
+	if r1["status"] != "error" || r1["error_code"] != docDraftErrCanceled {
+		t.Fatalf("attempt 1 should be canceled, got %+v", r1)
+	}
+	r2 := f.pollDraft(t, out2.ID)
+	if r2["status"] != "done" || r2["draft"] != "重试生成成功" {
+		t.Fatalf("attempt 2 must survive old cancel, got %+v", r2)
+	}
+	if n := len(asideSlots); n != 0 {
+		t.Fatalf("asideSlots leaked: %d", n)
+	}
+
+	// Out-of-order pre-cancel by client ref before POST draft arrives must cancel only that attempt.
+	wPreCancel := postDoc(`{"id":` + string(mustJSON(f.cid)) + `,"action":"cancel_draft","ref":"doc-draft-pre-1"}`)
+	if wPreCancel.Code != http.StatusOK {
+		t.Fatalf("pre-cancel = %d: %s", wPreCancel.Code, wPreCancel.Body.String())
+	}
+	wLateDraft := postDoc(`{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"","ref":"doc-draft-pre-1"}`)
+	if wLateDraft.Code != http.StatusOK {
+		t.Fatalf("late canceled draft = %d: %s", wLateDraft.Code, wLateDraft.Body.String())
+	}
+	var outPre struct{ ID string `json:"id"` }
+	_ = json.Unmarshal(wLateDraft.Body.Bytes(), &outPre)
+	rPre := f.pollDraft(t, outPre.ID)
+	if rPre["status"] != "error" || rPre["error_code"] != docDraftErrCanceled {
+		t.Fatalf("pre-canceled draft = %+v, want canceled", rPre)
+	}
+	if docDraftErrorMessage(docDraftErrBusy) != "调度模型正忙，请稍后重试" {
+		t.Fatalf("busy message = %q", docDraftErrorMessage(docDraftErrBusy))
+	}
+	if docDraftTimeout != asideTimeout {
+		t.Fatalf("docDraftTimeout = %s, want %s", docDraftTimeout, asideTimeout)
+	}
+	_ = io.Discard
 }
 
 
