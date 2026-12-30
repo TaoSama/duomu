@@ -610,6 +610,7 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			re, e.Re = q, q
 		}
 	}
+	e.TurnReplyTo = sp.turnReplyTargetLocked(thread, reID, e, sources)
 	if err := sp.clearSilentAckLocked(e, reID); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err

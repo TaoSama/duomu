@@ -141,6 +141,7 @@
 "thread-rail-browser.test.mjs": 23,
 "thread-rail-overlap-browser.test.mjs": 25,
 "today-fold-toggle-browser.test.mjs": 16,
+"today-inline-capture-browser.test.mjs": 103,
 "today-summary-shift-browser.test.mjs": 45,
 "top-status-alert-banner-browser.test.mjs": 19,
 "top-status-alert-sse-browser.test.mjs": 12,
