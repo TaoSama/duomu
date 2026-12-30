@@ -151,7 +151,7 @@ test("group heads sit on the rows' grid and unread rows carry no rail", () => {
   assert.doesNotMatch(states, /\.status-unread::before/);
   // Compact foldable layout keeps the same --row-px left rail and shared column tokens.
   const compact = readWeb("app-compact-layout.css");
-  assert.match(compact, /:is\(\.side-nav, #side-groups\) > \* \{[^}]*--side-ico-col: 16px;[^}]*--side-ico-gap: 4px;/);
+  assert.match(compact, /:is\(\.side-nav, #side-groups\) > \* \{[^}]*--side-ico-col: clamp\(16px,[^;]+26px\);[^}]*--side-ico-gap: clamp\(4px,[^;]+10px\);/);
   // No gap beyond the fold chevron's slot before a project's actions.
   assert.match(projects, /\.proj-acts \{[^}]*margin-left: 0;/);
   assert.match(projects, /\.group\.proj > summary h2::after \{ margin-left: 4px; \}/);
