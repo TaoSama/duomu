@@ -342,36 +342,47 @@ func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
 		{name: "nothing known", want: "🤖 AI 代答，仅供参考"},
 		{name: "rule off", run: runInfo{Agent: "Codex", Model: "GPT-5.4"}, off: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newDirectConfirm(t)
-			d.sp.mu.Lock()
-			d.sp.st.Settings.ExtFooter = tc.setting
-			d.sp.mu.Unlock()
-			asked := d.says(true, "/ai 发给另一个群")
-			d.do(assistantFor(asked), "send_message", sendElsewhere("你好").args)
-			answer := d.answers(asked, "准备好了", tc.run)
-			d.waitReply()
-			d.mu.Lock()
-			d.replies = nil
-			d.mu.Unlock()
-			d.sp.mu.Lock()
-			asked.WatchNoAIFooter = tc.off
-			d.sp.mu.Unlock()
-			d.arrives("/ai 确认")
-			d.waitReply()
-			sent, told := d.calls[0], d.replies[0]
-			if tc.off {
-				if sent.Footer != "" || sent.Args["ai_footer"] != false || told.Footer != "" || strings.Contains(told.Text, "代答") {
-					t.Fatalf("sent %+v, told %+v", sent, told)
+		for request, wantKind := range map[string]string{
+			"/ai 发给另一个群":             extproto.KindAnswer,
+			"/ai 发给另一个群，明天上午十点催他们交表": extproto.KindProgress, // the assistant goes on
+		} {
+			t.Run(tc.name+request, func(t *testing.T) {
+				d := newDirectConfirm(t)
+				d.sp.mu.Lock()
+				d.sp.st.Settings.ExtFooter = tc.setting
+				d.sp.mu.Unlock()
+				asked := d.says(true, request)
+				d.do(assistantFor(asked), "send_message", sendElsewhere("你好").args)
+				answer := d.answers(asked, "准备好了", tc.run)
+				d.waitReply()
+				d.forget()
+				d.sp.mu.Lock()
+				asked.WatchNoAIFooter = tc.off
+				d.sp.mu.Unlock()
+				id := d.arrives("/ai 确认")
+				d.waitReply()
+				d.mu.Lock()
+				sent, told := d.calls[0], d.replies[0]
+				d.mu.Unlock()
+				if o := d.h.store.out(told.Ref); o == nil || o.Kind != wantKind || o.Trigger != id {
+					t.Fatalf("told as %+v, want kind %s", o, wantKind)
 				}
-				return
-			}
-			for what, footer := range map[string]string{"answer": answer.Footer, "message": sent.Footer, "receipt": told.Footer} {
-				if got := footerElapsed.ReplaceAllString(footer, ""); got != tc.want {
-					t.Errorf("the %s ends in %q, want %q", what, footer, tc.want)
+				if tc.off {
+					if sent.Footer != "" || sent.Args["ai_footer"] != false || told.Footer != "" || strings.Contains(told.Text, "代答") {
+						t.Fatalf("sent %+v, told %+v", sent, told)
+					}
+					return
 				}
-			}
-		})
+				for what, footer := range map[string]string{"answer": answer.Footer, "message": sent.Footer, "receipt": told.Footer} {
+					if got := footerElapsed.ReplaceAllString(footer, ""); got != tc.want {
+						t.Errorf("the %s ends in %q, want %q", what, footer, tc.want)
+					}
+				}
+				if !strings.HasSuffix(told.Text, told.Footer) {
+					t.Errorf("told %q without its footer", told.Text)
+				}
+			})
+		}
 	}
 }
 

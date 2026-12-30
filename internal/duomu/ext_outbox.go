@@ -354,6 +354,7 @@ const (
 	progressNone progressMode = iota
 	progressAuto
 	progressNoAnswer
+	progressOutcome // what came of the calls the owner approved, while the task goes on
 )
 
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
@@ -519,7 +520,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 	}
 	m := h.manifest(conv.Ext)
-	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
+	withFooter := (kind != extproto.KindProgress || progress == progressOutcome) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !fromWorker && anchorErr == nil {
 		ri = resolveRun()
 	}

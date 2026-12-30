@@ -383,7 +383,7 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bo
 		return false
 	}
 	if tell {
-		told, err := h.sendOut(t.Thread, summary, extproto.KindProgress, runInfo{}, t.ID)
+		told, _, _, err := h.sendOutMessageInternal(t.Thread, summary, extproto.KindProgress, t.ownerRun(), t.ID, nil, nil, nil, "", 0, progressOutcome)
 		if err == nil {
 			err = h.saveOwnerConfirms(t.ID, func(t *Trigger) { t.OwnerTold = told.Ref })
 		}
@@ -403,12 +403,16 @@ func (h *extHost) answerOwnerConfirms(t *Trigger, summary string) error {
 	if err != nil || told {
 		return err
 	}
-	run := runInfo{}
-	if t.OwnerRun != nil {
-		run = *t.OwnerRun
-	}
-	_, err = h.sendOut(t.Thread, summary, extproto.KindAnswer, run, t.ID)
+	_, err = h.sendOut(t.Thread, summary, extproto.KindAnswer, t.ownerRun(), t.ID)
 	return err
+}
+
+// ownerRun is what wrote the calls the owner approved, for the footer.
+func (t *Trigger) ownerRun() runInfo {
+	if t.OwnerRun == nil {
+		return runInfo{}
+	}
+	return *t.OwnerRun
 }
 
 func (h *extHost) leaseEpoch() uint64 {
