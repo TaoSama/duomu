@@ -32,9 +32,11 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 三分片和浏览器用例十一分片同时进行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 三分片和浏览器用例十一分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
 
-免费账号同时最多 20 台机器。待合入分支的一轮检查，连同发布候选和 Web replay，最多同时占 18 台；发版一般占 5 台，发版相关文件有改动时短暂占 7 台。两者可能同时跑，加分片前先按这几个数重算。手机端的检查另算。
+分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
+
+免费账号同时最多 20 台机器。待合入分支的一轮检查，连同发布候选和 Web replay，一般最多同时占 18 台，开头约半分钟可能到 19 台；发版一般占 5 台，发版相关文件有改动时短暂占 7 台。两者可能同时跑，加分片前先按这几个数重算。手机端的检查另算。
 
 - 主分支 push：与它之前最近一个全绿的 `main` 提交比较（`scripts/ci_runs.py`）。前一次 push 失败、取消或还在跑时，它的改动会一起检查。查不到时检查全部。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
@@ -100,6 +102,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 ```bash
 python3 -m unittest discover -s scripts -p 'test_go_ci.py' -v
 python3 -m unittest discover -s scripts -p 'test_find_candidate.py' -v
+python3 -m unittest discover -s scripts -p 'test_ci_workflow.py' -v
 ```
 
 覆盖路径分类、反向依赖、分片完整性与稳定性、JSON 失败解析，并用临时 Go 模块实测 flaky 重试和持续失败。临时模块由测试自动清理。
