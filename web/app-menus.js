@@ -62,6 +62,37 @@ duomuApp.register(function* (shared) {
   document.addEventListener("click", (e) => {
     if (e.target.closest("#menu-hard-reload")) void (0, shared.hardReload)();
   });
+  const sideFoot = (0, shared.$)(".side-foot");
+  let focusedChangelog = null;
+  const changelogFocusRO = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+    if (!focusedChangelog || focusedChangelog.offsetParent !== null) return;
+    const el = focusedChangelog;
+    focusedChangelog = null;
+    changelogFocusRO.disconnect();
+    if (el.id === "menu-fold-changelog" && footMenu.hidden) return;
+    const cur = document.activeElement;
+    if (cur && cur !== el && cur !== document.body && cur !== document.documentElement) return;
+    const target = el.id === "menu-fold-changelog"
+      ? [...footMenu.querySelectorAll('[role="menuitem"]')].find((item) => item.offsetParent !== null)
+      : footMore;
+    target?.focus({ preventScroll: true });
+  }) : null;
+  document.addEventListener("focusin", (e) => {
+    const el = e.target;
+    if ((el?.id === "menu-fold-changelog" || el?.id === "nav-changelog") && sideFoot && changelogFocusRO) {
+      focusedChangelog = el;
+      changelogFocusRO.observe(sideFoot);
+    } else if (focusedChangelog) {
+      focusedChangelog = null;
+      changelogFocusRO?.disconnect();
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    if (e.target === focusedChangelog && e.target.offsetParent !== null) {
+      focusedChangelog = null;
+      changelogFocusRO?.disconnect();
+    }
+  });
 
   const routerPicker = (0, shared.$)("#router-picker");
   const routerPickerForm = (0, shared.$)("#router-picker-form");
