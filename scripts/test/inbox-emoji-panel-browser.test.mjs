@@ -78,6 +78,8 @@ const MIME = {
 
 const demoJS = readFileSync(path.join(demoDir, "demo.js"), "utf8");
 let avatarHits = [];
+let preloadHits = 0;
+let failAvatars = false;
 let server;
 let baseUrl;
 let browser;
@@ -85,11 +87,22 @@ let browser;
 before(async () => {
   server = http.createServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/api/inbox/emoji-preload") {
+      preloadHits++;
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ urls: EMOJIS.slice(0, 36).map((e) => e.url) }));
+      return;
+    }
     if (u.pathname === "/api/inbox/avatar") {
       const raw = u.searchParams.get("u") || "";
       const m = raw.match(/emoji_(\d+)\.png$/);
       const idx = m ? Math.max(0, Math.min(EMOJI_COUNT - 1, Number(m[1]) - 1)) : 0;
-      avatarHits.push({ idx, url: req.url });
+      avatarHits.push({ idx, url: req.url, failed: failAvatars });
+      if (failAvatars) {
+        res.writeHead(502, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+        res.end("Bad Gateway");
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "image/png",
         "Cache-Control": "private, max-age=31536000, immutable",
@@ -106,6 +119,9 @@ before(async () => {
   const lark = { topic_mode: false, emoji: ${JSON.stringify(EMOJIS)}, recent_emoji: ${JSON.stringify(RECENT)} };
   window.fetch = async (input, init) => {
     const url = new URL(input, location.href);
+    if (url.pathname === "/api/inbox/emoji-preload") {
+      return window.__realFetch(input, init);
+    }
     if (url.pathname === "/api/inbox/lark-action") {
       window.__larkActions = (window.__larkActions || []);
       try { window.__larkActions.push(JSON.parse(init?.body || "{}")); } catch {}
@@ -164,6 +180,7 @@ async function openChat(t, { mobile }) {
   });
   t.after(() => context.close());
   await context.addInitScript(() => {
+    window.__realFetch = window.fetch.bind(window);
     localStorage.setItem("duomu.theme", JSON.stringify("light"));
     localStorage.setItem("duomu.lang", "zh");
   });
@@ -306,4 +323,115 @@ test("mobile: single pick closes panel and preserves pre-open keyboard focus sta
   assert.equal(avatarHits.length, hitsBeforeSwitch, "switching chats with shared emoji URLs must reuse browser cache");
 
   assert.deepEqual(errors, []);
+});
+
+test("desktop: mouse open has no spurious focus-visible ring, double-click does not hit underneath or blur input, failed images recover on reopen, and inbox idle preloads", async (t) => {
+  avatarHits = [];
+  preloadHits = 0;
+  failAvatars = false;
+
+  // 1. Open inbox list first and wait briefly -> idle preload fetches first screen before entering any chat.
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    isMobile: false,
+    hasTouch: false,
+    serviceWorkers: "block",
+    locale: "zh-CN",
+    timezoneId: "Asia/Shanghai",
+  });
+  t.after(() => context.close());
+  await context.addInitScript(() => {
+    window.__realFetch = window.fetch.bind(window);
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", "zh");
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  await page.goto(`${baseUrl}/#/auto/inbox`);
+  await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').waitFor();
+  const preloadDeadline = Date.now() + 2500;
+  while (Date.now() < preloadDeadline && (preloadHits < 1 || avatarHits.length < 30)) {
+    await page.waitForTimeout(50);
+  }
+  assert.ok(preloadHits >= 1, `opening inbox should trigger idle /api/inbox/emoji-preload, got ${preloadHits}`);
+  const hitsAfterPreload = avatarHits.length;
+  assert.ok(hitsAfterPreload >= 30, `inbox idle preload should warm first-screen emojis, got ${hitsAfterPreload}`);
+
+  // Entering chat and opening picker after idle preload should trigger zero duplicate image downloads.
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  await page.locator(".conv-card [data-inline-emoji]:not([disabled])").waitFor();
+  const input = page.locator(".conv-card [data-conv-input]");
+  const trigger = page.locator(".conv-card [data-inline-emoji]");
+
+  await input.fill("测试");
+  await input.focus();
+  await trigger.click();
+  await page.locator(".inline-emoji-picker:popover-open").waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(avatarHits.length, hitsAfterPreload, "opening picker after inbox preload must not re-download first-screen emojis");
+
+  // 2. Desktop mouse open must NOT show :focus-visible ring on the first emoji button.
+  const firstFocusVisible = await page.evaluate(() => {
+    const first = document.querySelector(".inline-emoji-picker:popover-open button");
+    return Boolean(first && first.matches(":focus-visible"));
+  });
+  assert.equal(firstFocusVisible, false, "mouse-opening picker on desktop must not give first emoji a :focus-visible ring");
+
+  // 3. Double-clicking an emoji on desktop must insert once, swallow the second click so it does NOT hit messages underneath, and keep input focused.
+  await page.evaluate(() => {
+    window.__underneathClicks = 0;
+    document.querySelector(".conv-msgs")?.addEventListener("click", () => { window.__underneathClicks++; });
+  });
+  const firstBtn = page.locator(".inline-emoji-picker:popover-open .inline-emoji-recent button").first();
+  const box = await firstBtn.boundingBox();
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2, { delay: 30 });
+  await page.locator(".inline-emoji-picker:popover-open").waitFor({ state: "detached" });
+  const afterDbl = await page.evaluate(() => ({
+    val: document.querySelector(".conv-card [data-conv-input]")?.value,
+    focused: document.activeElement === document.querySelector(".conv-card [data-conv-input]"),
+    underneathClicks: window.__underneathClicks,
+  }));
+  assert.equal(afterDbl.val, "测试[表情1]");
+  assert.equal(afterDbl.focused, true, "desktop double-click on emoji must keep input focused");
+  assert.equal(afterDbl.underneathClicks, 0, "second click of double-click must not bleed through to messages underneath");
+
+  // 4. Failed images during an outage must recover on reopen & chat switch once network returns.
+  const context2 = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    isMobile: false,
+    hasTouch: false,
+    serviceWorkers: "block",
+    locale: "zh-CN",
+    timezoneId: "Asia/Shanghai",
+  });
+  t.after(() => context2.close());
+  await context2.addInitScript(() => {
+    window.__realFetch = window.fetch.bind(window);
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", "zh");
+  });
+  const page2 = await context2.newPage();
+  failAvatars = true;
+  await page2.goto(`${baseUrl}/#/auto/inbox`);
+  await page2.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  await page2.locator(".conv-card [data-inline-emoji]:not([disabled])").waitFor();
+  await page2.locator(".conv-card [data-inline-emoji]").click();
+  await page2.locator(".inline-emoji-picker:popover-open").waitFor();
+  await page2.waitForFunction(() => document.querySelectorAll(".inline-emoji-picker:popover-open img.im-emoji.failed").length > 0);
+  await page2.keyboard.press("Escape");
+  await page2.locator(".inline-emoji-picker:popover-open").waitFor({ state: "detached" });
+
+  // Network recovers -> reopening must discard failed DOM and load healthy images!
+  failAvatars = false;
+  await page2.locator(".conv-card [data-inline-emoji]").click();
+  await page2.locator(".inline-emoji-picker:popover-open").waitFor();
+  await page2.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".inline-emoji-picker:popover-open .inline-emoji-recent img.im-emoji")];
+    return imgs.length === 6 && imgs.every((img) => img.complete && img.naturalWidth > 0 && !img.classList.contains("failed"));
+  });
+  const failedLeft = await page2.locator(".inline-emoji-picker:popover-open img.im-emoji.failed").count();
+  assert.equal(failedLeft, 0, "reopening after network recovery must not reuse broken emoji images");
 });

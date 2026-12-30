@@ -4,18 +4,29 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const proxyURL = (url) => typeof url === "string" && url.startsWith("/api/inbox/avatar?");
   const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const touchPointer = (event) => event?.pointerType === "touch" || (event?.pointerType !== "mouse" && coarsePointer());
+  const saveDataEnabled = () => typeof navigator !== "undefined" && Boolean(navigator.connection?.saveData);
+  const hasFailed = (picker) => Boolean(picker?.querySelector?.("img.im-emoji.failed"));
   const EAGER_ALL_COUNT = 36;
   const HYDRATE_MARGIN = 120;
-  const WARM_DELAY_MS = 120;
-  const WARM_BATCH = 6;
+  const WARM_DELAY_MS = 0;
+  const WARM_BATCH = 36;
+  const WARM_POOL_MAX = 48;
+  const DBLCLICK_GUARD_MS = 380;
+  const DBLCLICK_GUARD_PX = 12;
 
   const labels = new WeakMap();
   const warmedURLs = new Set();
+  const warmPool = new Map();
   let cachedPicker = null;
   let activePicker = null;
   let warmTimer = 0;
-  let warmIdle = 0;
+  let warmFrame = 0;
   let warmEpoch = 0;
+  let inboxPreloadPending = false;
+  let inboxPreloadDone = false;
+  let inboxPreloadAccount = null;
+  let lastPick = null;
 
   function byLabel(lark) {
     if (!labels.has(lark)) {
@@ -64,15 +75,43 @@
   function cancelWarm() {
     warmEpoch++;
     if (warmTimer && typeof clearTimeout === "function") clearTimeout(warmTimer);
-    if (warmIdle && typeof cancelIdleCallback === "function") cancelIdleCallback(warmIdle);
+    if (warmFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(warmFrame);
     warmTimer = 0;
-    warmIdle = 0;
+    warmFrame = 0;
+  }
+
+  function keepWarmImage(url, img) {
+    if (warmPool.size >= WARM_POOL_MAX && !warmPool.has(url)) warmPool.delete(warmPool.keys().next().value);
+    warmPool.set(url, img);
+  }
+
+  function warmURLs(urls) {
+    if (typeof Image !== "function" || saveDataEnabled()) return;
+    const batch = [];
+    for (const url of urls || []) {
+      if (!proxyURL(url) || warmedURLs.has(url)) continue;
+      warmedURLs.add(url);
+      batch.push(url);
+      if (batch.length >= WARM_BATCH) break;
+    }
+    const scheduleDecode = (img) => {
+      if (typeof img.decode !== "function") return;
+      const run = () => img.decode().catch(() => {});
+      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1000 });
+      else run();
+    };
+    for (const url of batch) {
+      const img = new Image();
+      img.decoding = "async";
+      if ("fetchPriority" in img) img.fetchPriority = "low";
+      img.onload = () => { keepWarmImage(url, img); scheduleDecode(img); };
+      img.onerror = () => { warmedURLs.delete(url); warmPool.delete(url); };
+      img.src = url;
+    }
   }
 
   function scheduleWarm(lark) {
-    if (typeof Image !== "function" || typeof setTimeout !== "function") return;
-    if (typeof navigator !== "undefined" && navigator.connection?.saveData) return;
-    if (!lark?.emoji?.length) return;
+    if (typeof Image !== "function" || saveDataEnabled() || !lark?.emoji?.length) return;
     const { recent, all } = firstScreenItems(lark);
     const urls = [];
     const seen = new Set();
@@ -85,39 +124,46 @@
     cancelWarm();
     const epoch = warmEpoch;
     const run = () => {
-      warmIdle = 0;
-      let cursor = 0;
-      const step = () => {
-        if (epoch !== warmEpoch) return;
-        if (activePicker) {
-          warmTimer = setTimeout(step, 300);
-          return;
-        }
-        const batch = urls.slice(cursor, cursor + WARM_BATCH);
-        cursor += batch.length;
-        if (!batch.length) return;
-        let pending = batch.length;
-        const done = () => {
-          if (--pending > 0 || epoch !== warmEpoch || cursor >= urls.length) return;
-          warmTimer = setTimeout(step, 0);
-        };
-        for (const url of batch) {
-          warmedURLs.add(url);
-          const img = new Image();
-          img.decoding = "async";
-          img.onload = done;
-          img.onerror = done;
-          img.src = url;
-        }
-      };
-      step();
+      warmTimer = warmFrame = 0;
+      if (epoch === warmEpoch && !activePicker) warmURLs(urls);
     };
-    warmTimer = setTimeout(() => {
-      warmTimer = 0;
-      if (epoch !== warmEpoch) return;
-      if (typeof requestIdleCallback === "function") warmIdle = requestIdleCallback(run, { timeout: 600 });
+    const later = () => {
+      warmFrame = 0;
+      if (typeof setTimeout === "function") warmTimer = setTimeout(run, WARM_DELAY_MS + 100);
       else run();
-    }, WARM_DELAY_MS);
+    };
+    if (typeof requestAnimationFrame === "function") warmFrame = requestAnimationFrame(() => { warmFrame = requestAnimationFrame(later); });
+    else later();
+  }
+
+  function preloadInbox(account = "") {
+    if (saveDataEnabled() || typeof fetch !== "function" || typeof Image !== "function") return Promise.resolve(false);
+    const key = String(account || "");
+    if (inboxPreloadAccount !== null && inboxPreloadAccount !== key) inboxPreloadDone = inboxPreloadPending = false;
+    inboxPreloadAccount = key;
+    if (inboxPreloadDone || inboxPreloadPending) return Promise.resolve(false);
+    inboxPreloadPending = true;
+    const runFetch = () => fetch("/api/inbox/emoji-preload", { credentials: "same-origin", priority: "low" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        inboxPreloadPending = false;
+        const urls = Array.isArray(data?.urls) ? data.urls.filter(proxyURL) : [];
+        if (!urls.length) return false;
+        inboxPreloadDone = true;
+        warmURLs(urls);
+        return true;
+      })
+      .catch(() => { inboxPreloadPending = false; return false; });
+    if (typeof requestAnimationFrame !== "function") return runFetch();
+    return new Promise((resolve) => {
+      const start = () => (typeof requestIdleCallback === "function"
+        ? requestIdleCallback(() => resolve(runFetch()), { timeout: 300 })
+        : resolve(runFetch()));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (typeof setTimeout === "function") setTimeout(start, 200);
+        else start();
+      }));
+    });
   }
 
   const button = (lark, disabled = false) => {
@@ -129,16 +175,9 @@
   function catalogSignature(lark) {
     const emoji = lark?.emoji || [];
     const recent = lark?.recent_emoji || [];
-    const first = emoji[0], mid = emoji[emoji.length >> 1], last = emoji[emoji.length - 1];
-    return [
-      tx("lark.recentEmoji", "常用表情"),
-      tx("lark.allEmoji", "全部表情"),
-      recent.join(","),
-      emoji.length,
-      first?.key, first?.label, first?.url,
-      mid?.key, mid?.label, mid?.url,
-      last?.key, last?.label, last?.url,
-    ].join("|");
+    let sig = `${tx("lark.recentEmoji", "常用表情")}\0${tx("lark.allEmoji", "全部表情")}\0${recent.join(",")}`;
+    for (const item of emoji) sig += `\0${item?.key || ""}\x1f${item?.label || ""}\x1f${item?.url || ""}`;
+    return sig;
   }
 
   const eagerButton = ({ label, url }) =>
@@ -246,6 +285,12 @@
     if (wrap) wrap.dataset.moreBottom = more ? "true" : "false";
   }
 
+  function discardPicker(picker) {
+    if (!picker) return;
+    picker._observer?.disconnect?.();
+    picker.remove();
+  }
+
   function createPicker(lark, sig) {
     const picker = document.createElement("div");
     picker.className = "inline-emoji-picker";
@@ -289,25 +334,23 @@
       if (event.newState !== "closed") return;
       const state = picker._state;
       const stillCurrent = activePicker === picker || !activePicker;
-      const keepMounted = Boolean(stillCurrent && state?.trigger?.isConnected);
+      const reusable = Boolean(picker._sig && stillCurrent && !hasFailed(picker));
+      const keepMounted = Boolean(reusable && state?.trigger?.isConnected);
       if (state && state.trigger.popoverTargetElement === picker) state.trigger.popoverTargetElement = null;
       picker._state = null;
       if (activePicker === picker) activePicker = null;
-      if (picker._sig && stillCurrent) {
-        if (cachedPicker && cachedPicker !== picker) {
-          cachedPicker._observer?.disconnect?.();
-          cachedPicker.remove();
-        }
+      if (reusable) {
+        if (cachedPicker && cachedPicker !== picker) discardPicker(cachedPicker);
         cachedPicker = picker;
         // Keep the closed popover attached to its trigger so reopening skips DOM re-attachment and full style recalc.
         if (!keepMounted) picker.remove();
       } else {
-        picker._observer?.disconnect?.();
-        picker.remove();
+        if (cachedPicker === picker) cachedPicker = null;
+        discardPicker(picker);
       }
     });
     picker.addEventListener("pointerdown", (event) => {
-      if (event.target.closest("[data-emoji-label]")) event.preventDefault();
+      if (touchPointer(event) && event.target.closest("[data-emoji-label]")) event.preventDefault();
     });
     picker.addEventListener("click", (event) => {
       const item = event.target.closest("[data-emoji-label]");
@@ -316,6 +359,9 @@
       const { input, hadInputFocus } = state;
       const start = input.selectionStart ?? input.value.length;
       const end = input.selectionEnd ?? start;
+      if (!coarsePointer() && event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        lastPick = { at: Date.now(), x: event.clientX, y: event.clientY };
+      }
       input.setRangeText(`[${item.dataset.emojiLabel}]`, start, end, "end");
       input.dispatchEvent(new Event("input", { bubbles: true }));
       if (picker.matches(".inline-emoji-picker:popover-open")) picker.hidePopover();
@@ -335,10 +381,14 @@
       aboveInput: input.getBoundingClientRect().top,
     };
     let picker;
-    if (cachedPicker && cachedPicker._sig === sig && !cachedPicker._state) {
+    if (cachedPicker && cachedPicker._sig === sig && !cachedPicker._state && !hasFailed(cachedPicker)) {
       picker = cachedPicker;
       cachedPicker = null;
     } else {
+      if (cachedPicker && !cachedPicker._state) {
+        discardPicker(cachedPicker);
+        cachedPicker = null;
+      }
       picker = createPicker(lark, sig);
     }
     picker._state = { trigger, input, hadInputFocus };
@@ -369,6 +419,24 @@
     return true;
   }
 
+  function swallowDoubleClickBleed(event) {
+    if (!lastPick) return;
+    if (Date.now() - lastPick.at > DBLCLICK_GUARD_MS) {
+      lastPick = null;
+      return;
+    }
+    if (event.target?.closest?.("[data-inline-emoji], textarea, input")) {
+      lastPick = null;
+      return;
+    }
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    if (Math.hypot(event.clientX - lastPick.x, event.clientY - lastPick.y) <= DBLCLICK_GUARD_PX) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "dblclick") lastPick = null;
+    }
+  }
+
   function reposition() {
     const picker = document.querySelector(".inline-emoji-picker:popover-open");
     const state = picker?._state;
@@ -381,10 +449,21 @@
   window.visualViewport?.addEventListener("scroll", reposition);
 
   document.addEventListener("pointerdown", (event) => {
-    if (event.target.closest?.("[data-inline-emoji]")) event.preventDefault();
-  });
-  document.addEventListener("error", (event) => {
-    if (event.target.matches?.("img.im-emoji")) event.target.classList.add("failed");
+    swallowDoubleClickBleed(event);
+    if (event.defaultPrevented) return;
+    if (touchPointer(event) && event.target.closest?.("[data-inline-emoji]")) event.preventDefault();
   }, true);
-  window.duomuInboxEmoji = { text, icon, button, click };
+  document.addEventListener("mousedown", swallowDoubleClickBleed, true);
+  document.addEventListener("click", swallowDoubleClickBleed, true);
+  document.addEventListener("dblclick", swallowDoubleClickBleed, true);
+  document.addEventListener("error", (event) => {
+    if (!event.target.matches?.("img.im-emoji")) return;
+    event.target.classList.add("failed");
+    const src = event.target.getAttribute?.("src");
+    if (src) {
+      warmedURLs.delete(src);
+      warmPool.delete(src);
+    }
+  }, true);
+  window.duomuInboxEmoji = { text, icon, button, click, preloadInbox };
 })();

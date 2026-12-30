@@ -14,6 +14,7 @@ function makeHarness({ coarse = false, vh = "" } = {}) {
     attributes = new Map();
     offsetWidth = 294;
     offsetHeight = 200;
+    hasFailedImg = false;
     constructor() {
       super();
       this.idIndex = ++createdCount;
@@ -21,6 +22,7 @@ function makeHarness({ coarse = false, vh = "" } = {}) {
     setAttribute(name, value) { this.attributes.set(name, value); }
     querySelector(sel) {
       if (sel === "button") return { focus: () => { this.firstButtonFocused = true; } };
+      if (sel === "img.im-emoji.failed") return this.hasFailedImg ? {} : null;
       return null;
     }
     querySelectorAll() { return []; }
@@ -39,10 +41,13 @@ function makeHarness({ coarse = false, vh = "" } = {}) {
     }
     matches(sel) { return sel.includes(":popover-open") ? !!this.open : true; }
     remove() { this.removed = true; }
-    press(label) {
+    press(label, { detail = 1, clientX = 100, clientY = 300 } = {}) {
       const target = { closest: () => ({ dataset: { emojiLabel: label } }) };
       const click = new Event("click");
       Object.defineProperty(click, "target", { value: target });
+      Object.defineProperty(click, "detail", { value: detail });
+      Object.defineProperty(click, "clientX", { value: clientX });
+      Object.defineProperty(click, "clientY", { value: clientY });
       this.dispatchEvent(click);
     }
   }
@@ -217,4 +222,102 @@ test("emoji picker separates fixed recent section, defers offscreen images, and 
   assert.ok(top >= 8, `picker top ${top} must stay inside viewport`);
   assert.ok(top + created.offsetHeight <= 340 - 8, `picker bottom must stay within --vh (340px)`);
   assert.ok(maxH <= 340 - 16, `picker maxHeight ${maxH} must stay within --vh`);
+});
+
+test("failed images invalidate picker cache, mid-catalog rename invalidates cache, desktop pointerdown is not prevented, and double-click bleed is swallowed", () => {
+  const { trigger, queued, pressTrigger, docListeners } = makeHarness({ coarse: false });
+  const lark = {
+    emoji: Array.from({ length: 10 }, (_, i) => ({
+      key: `K${i}`,
+      label: `原名${i}`,
+      url: `/api/inbox/avatar?ext=larkx&u=${i}&sig=s${i}`,
+    })),
+  };
+
+  // 1. Desktop mouse pointerdown on [data-inline-emoji] must NOT be prevented (prevents spurious :focus-visible ring).
+  const dispatchDocPointerDown = (pointerType) => {
+    const ev = new Event("pointerdown", { cancelable: true });
+    Object.defineProperty(ev, "pointerType", { value: pointerType });
+    Object.defineProperty(ev, "target", { value: { closest: (s) => (s.includes("data-inline-emoji") ? trigger : null) } });
+    for (const fn of docListeners.get("pointerdown") || []) fn(ev);
+    return ev.defaultPrevented;
+  };
+  assert.equal(dispatchDocPointerDown("mouse"), false, "desktop mouse pointerdown on smiley button must not call preventDefault");
+  assert.equal(dispatchDocPointerDown("touch"), true, "touch pointerdown on smiley button must preventDefault to preserve mobile keyboard");
+
+  // 2. If any image failed in the picker, closing and reopening must NOT reuse the broken DOM.
+  pressTrigger(lark);
+  const broken = trigger.popoverTargetElement;
+  broken.hasFailedImg = true;
+  pressTrigger(lark);
+  queued.shift()();
+  pressTrigger(lark);
+  const fresh = trigger.popoverTargetElement;
+  assert.notEqual(fresh, broken, "picker containing failed emoji images must not be reused");
+
+  // Close fresh cleanly so it enters cache.
+  pressTrigger(lark);
+  queued.shift()();
+
+  // 3. Renaming a middle catalog entry (not first/mid/last) must invalidate cached picker.
+  const renamed = {
+    emoji: lark.emoji.map((item, i) => (i === 2 ? { ...item, label: "新名2" } : item)),
+  };
+  pressTrigger(renamed);
+  const rebuilt = trigger.popoverTargetElement;
+  assert.notEqual(rebuilt, fresh, "renaming a middle catalog entry must rebuild picker instead of reusing stale labels");
+  assert.match(rebuilt.innerHTML, /新名2/);
+
+  // 4. Desktop rapid second click at the same spot after pick must be swallowed so it does not hit messages underneath.
+  rebuilt.press("新名2", { detail: 1, clientX: 120, clientY: 320 });
+  const strayDown = new Event("pointerdown", { cancelable: true });
+  let stopped = false;
+  strayDown.stopPropagation = () => { stopped = true; };
+  Object.defineProperty(strayDown, "pointerType", { value: "mouse" });
+  Object.defineProperty(strayDown, "clientX", { value: 121 });
+  Object.defineProperty(strayDown, "clientY", { value: 321 });
+  Object.defineProperty(strayDown, "target", { value: { closest: () => null } });
+  for (const fn of docListeners.get("pointerdown") || []) fn(strayDown);
+  assert.equal(strayDown.defaultPrevented, true, "second click at same spot right after pick must be prevented");
+  assert.equal(stopped, true, "second click at same spot right after pick must stop propagation");
+});
+
+test("preloadInbox fetches first-screen URLs when idle and skips under saveData", async () => {
+  const fetched = [];
+  const loaded = [];
+  const makePreloadEnv = ({ saveData = false } = {}) => {
+    class FakeImage {
+      set src(v) { loaded.push(v); }
+    }
+    const window = {
+      duomuMarkdown: { esc: String },
+      addEventListener() {},
+      matchMedia: () => ({ matches: false }),
+      innerWidth: 390,
+      innerHeight: 844,
+    };
+    const document = { addEventListener() {} };
+    const ctx = vm.createContext({
+      window, Event, document, Image: FakeImage,
+      navigator: { connection: { saveData } },
+      fetch: async (url) => {
+        fetched.push(url);
+        return { ok: true, json: async () => ({ urls: ["/api/inbox/avatar?ext=larkx&u=1&sig=a&v=1"] }) };
+      },
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout() {},
+    });
+    vm.runInContext(readFileSync(new URL("../../web/inbox-emoji.js", import.meta.url), "utf8"), ctx);
+    return window.duomuInboxEmoji;
+  };
+
+  const apiSaveData = makePreloadEnv({ saveData: true });
+  assert.equal(typeof apiSaveData.preloadInbox, "function", "duomuInboxEmoji.preloadInbox must be exposed");
+  await apiSaveData.preloadInbox();
+  assert.equal(fetched.length, 0, "preloadInbox must not fetch under saveData");
+
+  const apiNormal = makePreloadEnv({ saveData: false });
+  await apiNormal.preloadInbox();
+  assert.deepEqual(fetched, ["/api/inbox/emoji-preload"]);
+  assert.deepEqual(loaded, ["/api/inbox/avatar?ext=larkx&u=1&sig=a&v=1"]);
 });

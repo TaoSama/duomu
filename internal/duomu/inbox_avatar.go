@@ -155,7 +155,7 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		serveInboxPictureCache(w, r, m, u, privateImmutable)
+		serveEmojiAsset(w, r, m, u, q.Get("v"))
 		return
 	}
 	c, ok := s.ext.store.conv(q.Get("id"))
@@ -448,6 +448,26 @@ func serveInboxPictureCache(w http.ResponseWriter, r *http.Request, m *ExtManife
 	http.ServeFile(w, r, path)
 }
 
+func serveEmojiAsset(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic, reqVer string) {
+	raw, err := avatarURL(m, pic)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	path, err := avatarFile(m, raw)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+		return
+	}
+	cc := avatarClientCache
+	if reqVer != "" && reqVer == emojiFileVersion(path) {
+		cc = privateImmutable
+	}
+	cacheExtResponse(w.Header(), cc)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeFile(w, r, path)
+}
+
 // avatarPath is where the page asks for a conversation's picture; "" when it has none.
 func avatarPath(c InboxConv) string {
 	if c.Avatar == "" {
@@ -528,11 +548,17 @@ func (s *Server) senderAvatarSig(conv, raw string) string {
 
 // emojiAssetPath returns an extension-scoped hub proxy URL for static emoji
 // artwork so every conversation shares the same long-lived browser cache entry.
+// When the image is already cached on disk, its content version is appended as v
+// so replacing artwork at the same CDN URL busts the immutable browser cache.
 func (s *Server) emojiAssetPath(ext, raw string) string {
 	if ext == "" || raw == "" {
 		return ""
 	}
-	return "/api/inbox/avatar?" + url.Values{"ext": {ext}, "u": {raw}, "sig": {s.emojiAssetSig(ext, raw)}}.Encode()
+	vals := url.Values{"ext": {ext}, "u": {raw}, "sig": {s.emojiAssetSig(ext, raw)}}
+	if v := emojiAssetVersion(raw); v != "" {
+		vals.Set("v", v)
+	}
+	return "/api/inbox/avatar?" + vals.Encode()
 }
 
 func (s *Server) emojiAssetSig(ext, raw string) string {

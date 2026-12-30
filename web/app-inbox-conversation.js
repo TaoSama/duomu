@@ -364,6 +364,7 @@ duomuApp.register(function* (shared) {
           if (inboxDocAccount !== undefined && inboxDocAccount !== account) (0, shared.forgetInboxDocAccount)();
           inboxDocAccount = account;
         }
+        if (r?.convs?.some((c) => c.ext === "larkx")) window.duomuInboxEmoji?.preloadInbox?.(account || "");
       }
       autoData[src] = r;
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
