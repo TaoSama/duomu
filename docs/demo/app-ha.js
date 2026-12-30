@@ -406,7 +406,7 @@ duomuApp.register(function* (shared) {
   }
 
   function canVerifyRouter(st) {
-    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && Boolean(st.router?.read_only || (st.router?.error && activeWarmOf(st)));
+    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && Boolean(st.router?.read_only || (st.router?.error && st.warm_standbys?.length));
   }
 
   async function verifyRouter() {

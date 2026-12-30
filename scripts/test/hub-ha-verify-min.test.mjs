@@ -242,6 +242,51 @@ test("writable single primary without warm standby hides top router sync alert a
   assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "read-only single primary must still show verify button");
 });
 
+test("writable primary with disabled warm standby keeps verify button and recovers on click", async () => {
+  const disabledWarmErrStatus = {
+    mode: "single",
+    sys: "single",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: false }],
+    active_warm_id: "",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      error: "capture router: Router file \"memory/tasks/t1.md\" missing without a deletion record",
+    },
+    machines: [],
+  };
+  const recoveredStatus = {
+    ...disabledWarmErrStatus,
+    router: { supported: true, verified: true, read_only: false, error: "" },
+  };
+  let verifyCalls = 0;
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async (p, opts) => {
+      if (p === "/api/ha/status") return disabledWarmErrStatus;
+      if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+        verifyCalls += 1;
+        return { ok: true, status: recoveredStatus };
+      }
+      throw new Error("unexpected " + p);
+    },
+  });
+
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false, "disabled warm standby must still surface router sync alert");
+  assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "disabled warm standby must keep verify button");
+
+  await h.clickAct("verify-router");
+  assert.equal(verifyCalls, 1, "clicking verify-router with disabled warm standby must call /api/ha/router/verify");
+  assert.equal(h.routerAlert.hidden, true, "router alert must hide after recovery");
+  assert.equal(h.toasts.at(-1).msg, "Router 核验通过，目录同步可以恢复");
+});
+
 test("read-only primary keeps read-only alert copy in zh and en", async () => {
   const roStatus = {
     mode: "ha",
