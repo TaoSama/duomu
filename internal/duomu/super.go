@@ -133,6 +133,7 @@ type Super struct {
 	routerDebounceDisabled    bool
 	webTyping                 map[string]time.Time
 	nowFn                     func() time.Time
+	reconcileTimeout          time.Duration
 	daySummary                daySummaries
 	privateAskPane            string // latest prompt in this Router pane belongs to a private Workbench turn
 	routerScreen              screenMark

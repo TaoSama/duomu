@@ -40,11 +40,15 @@ type ownerConfirmRetryPlan struct {
 }
 
 func (p ownerConfirmRetryPlan) allSucceeded() bool {
-	return len(p.Items) > 0 && p.Succeeded > 0 && len(p.Pending) == 0 && p.Uncertain == 0
+	return len(p.Items) > 0 && p.Succeeded == len(p.Items)
+}
+
+func (p ownerConfirmRetryPlan) noPending() bool {
+	return len(p.Items) > 0 && len(p.Pending) == 0
 }
 
 func (p ownerConfirmRetryPlan) blockedByUncertain() bool {
-	return len(p.Items) > 0 && len(p.Pending) == 0 && p.Uncertain > 0
+	return p.noPending() && p.Uncertain > 0
 }
 
 func (p ownerConfirmRetryPlan) hasPartialHistory() bool {
@@ -62,18 +66,25 @@ func (sp *Super) ownerConfirmRetryPlanLocked(conv InboxConv, topic string, trig 
 	if sp.s != nil {
 		host = sp.s.ext
 	}
-	var checkedHold, hasHold bool
 	for _, c := range trig.OwnerApproved {
 		item := ownerConfirmItemStatus{
 			ID:     c.ID,
 			Action: c.Action,
 			Label:  host.shortConfirmLabel(c),
 		}
-		if slices.ContainsFunc(ask.Confirms, func(p ownerConfirm) bool {
-			return p.ID == c.ID && p.Approved && !p.expired(now)
-		}) {
-			item.Status = "pending"
-			plan.Pending = append(plan.Pending, c)
+		if idx := slices.IndexFunc(ask.Confirms, func(p ownerConfirm) bool { return p.ID == c.ID }); idx >= 0 {
+			kept := ask.Confirms[idx]
+			switch {
+			case kept.Approved && !kept.expired(now):
+				item.Status = "pending"
+				plan.Pending = append(plan.Pending, c)
+			case kept.expired(now):
+				item.Status = "expired"
+				plan.Expired++
+			default:
+				item.Status = "canceled"
+				plan.Canceled++
+			}
 			plan.Items = append(plan.Items, item)
 			continue
 		}
@@ -96,25 +107,12 @@ func (sp *Super) ownerConfirmRetryPlanLocked(conv InboxConv, topic string, trig 
 			plan.Items = append(plan.Items, item)
 			continue
 		}
-		if c.expired(now) {
-			item.Status = "expired"
-			plan.Expired++
-			plan.Items = append(plan.Items, item)
-			continue
-		}
-		// Pre-upgrade legacy consumed confirm (absent from Confirms and no
-		// ConfirmStates record, not expired, and no newer owner hold).
-		if !checkedHold {
-			checkedHold = true
-			hasHold = sp.hasNewerOwnerHoldLocked(trig)
-		}
-		if !hasHold {
-			item.Status = "succeeded"
-			plan.Succeeded++
-		} else {
-			item.Status = "canceled"
-			plan.Canceled++
-		}
+		// Record is absent from both Confirms (capped at 20) and ConfirmStates
+		// (capped at 64), e.g. evicted or pre-upgrade. Never guess "succeeded":
+		// treat as uncertain so the card is preserved and never silently
+		// replayed or falsely cleared.
+		item.Status = "uncertain"
+		plan.Uncertain++
 		plan.Items = append(plan.Items, item)
 	}
 	return plan
@@ -169,6 +167,24 @@ func formatOwnerConfirmBlockedMsg(plan ownerConfirmRetryPlan) string {
 		strings.Join(counts, "，"), formatOwnerConfirmItemsDetail(plan.Items))
 }
 
+func formatOwnerConfirmNoPendingMsg(plan ownerConfirmRetryPlan) string {
+	if plan.Uncertain > 0 {
+		return formatOwnerConfirmBlockedMsg(plan)
+	}
+	var counts []string
+	if plan.Succeeded > 0 {
+		counts = append(counts, fmt.Sprintf("已办 %d 项", plan.Succeeded))
+	}
+	if plan.Canceled > 0 {
+		counts = append(counts, fmt.Sprintf("已取消 %d 项", plan.Canceled))
+	}
+	if plan.Expired > 0 {
+		counts = append(counts, fmt.Sprintf("已过期 %d 项", plan.Expired))
+	}
+	return fmt.Sprintf("没有可重试的待办确认动作（%s）：%s",
+		strings.Join(counts, "，"), formatOwnerConfirmItemsDetail(plan.Items))
+}
+
 func formatOwnerConfirmRetrySummary(plan ownerConfirmRetryPlan, channelLabel string) string {
 	var counts []string
 	if plan.Succeeded > 0 {
@@ -198,25 +214,6 @@ func (sp *Super) trimTriggerOwnerApprovedLocked(trig *Trigger, remaining []owner
 		inMem.OwnerApproved = slices.Clone(remaining)
 	}
 	trig.OwnerApproved = slices.Clone(remaining)
-}
-
-func (sp *Super) hasNewerOwnerHoldLocked(trig *Trigger) bool {
-	if sp == nil || trig == nil || trig.Thread == "" {
-		return false
-	}
-	origNum := idNum(trig.ID)
-	for _, other := range sp.st.Triggers {
-		if other == nil || other.Thread != trig.Thread || idNum(other.ID) <= origNum {
-			continue
-		}
-		if other.LarkRequest != nil && other.LarkRequest.Actor != larkOwner {
-			continue
-		}
-		if ownerHoldsBack.MatchString(other.Text) {
-			return true
-		}
-	}
-	return false
 }
 
 func clearEntryRetryFields(e *Entry) bool {
@@ -254,20 +251,23 @@ func deliveryListContainsTrigger(list []*Trigger, trigID string) bool {
 
 // isPendingExternalConvReplyLocked reports whether trigID is a real external
 // conversation request still awaiting a reply back to the chat (never a timer,
-// system notice, watch approval/reaction, or already-answered request).
+// system notice, draft session/request, watch approval, or already-answered
+// request whose reply has entered the outbox).
 func (sp *Super) isPendingExternalConvReplyLocked(wk *Worker, trigID string) bool {
 	if sp == nil || wk == nil || wk.Conv == "" || trigID == "" {
+		return false
+	}
+	if strings.HasPrefix(wk.Thread, draftThreadPrefix) || wk.DraftTrigger == trigID {
 		return false
 	}
 	t, err := sp.deliveryTriggerLocked(trigID)
 	if err != nil || t == nil {
 		return false
 	}
-	if !strings.HasPrefix(t.Thread, extThreadPrefix) {
+	if !strings.HasPrefix(t.Source, extThreadPrefix) || !strings.HasPrefix(t.Thread, extThreadPrefix) {
 		return false
 	}
-	switch t.Source {
-	case "timer", "system", "worker", "router", "chat":
+	if t.DraftRequest != nil || t.DraftAuthScope != nil || t.scopedDraft() {
 		return false
 	}
 	if t.WatchReplyMode == watchReplyModeApproval {
@@ -560,40 +560,111 @@ func (sp *Super) clearStoppedWorkerRetryEntriesLocked(wk *Worker, prevFailed str
 	sp.clearConvRetryEntriesLocked(ids)
 }
 
+func hasActiveTriggerAnswerExecContext(ctx context.Context, db *sql.DB, conv, triggerID string) (bool, error) {
+	if db == nil || conv == "" || triggerID == "" {
+		return false, nil
+	}
+	var hit int
+	err := db.QueryRowContext(ctx, `
+		SELECT 1 FROM ext_trigger_answers
+		WHERE conv = ? AND trigger_id = ?
+		UNION ALL
+		SELECT 1 FROM ext_outbox
+		WHERE conv = ?
+		  AND state IN (?, ?, ?, ?)
+		  AND `+outboxAnswersSQL+` = ?
+		  AND json_extract(data, '$.kind') = ?
+		LIMIT 1`,
+		conv, triggerID,
+		conv, outPending, extproto.DeliverySent, extproto.DeliveryDeferred, extproto.DeliveryUncertain,
+		triggerID, extproto.KindAnswer,
+	).Scan(&hit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (sp *Super) deliveryTriggerContextLocked(ctx context.Context, id string) (*Trigger, error) {
+	if t := sp.st.trigger(id); t != nil {
+		return t, nil
+	}
+	if sp.db == nil || id == "" {
+		return nil, nil
+	}
+	var raw string
+	err := sp.db.QueryRowContext(ctx, `SELECT data FROM triggers WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t Trigger
+	if err := json.Unmarshal([]byte(raw), &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // reconcileStaleConvErrors cleans up pre-upgrade or leftover stale dedicated
 // conversation error states and card retry buttons once on startup while
 // preserving every genuine unhandled failure (including uncertain confirms and
-// unresolved earlier requests). All DB rows are collected and closed before any
-// secondary query runs so single-connection SQLite pools can never deadlock,
-// and a bounded timeout ensures errors or slow I/O never stall startup.
+// unresolved earlier requests). All queries and the final DB transaction share
+// one bounded timeout, and in-memory state is mutated only after DB commit.
 func (sp *Super) reconcileStaleConvErrors() {
 	if sp == nil || sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), reconcileStaleTimeout)
+	timeout := sp.reconcileTimeout
+	if timeout <= 0 {
+		timeout = reconcileStaleTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
 	extStore := sp.s.ext.store
-	changed := false
 	resolvedTriggers := map[string]bool{}
+	aborted := false
 
 	isTriggerResolved := func(convKey, trigID string) bool {
-		if trigID == "" || ctx.Err() != nil {
+		if trigID == "" || aborted || ctx.Err() != nil {
+			aborted = aborted || ctx.Err() != nil
 			return false
 		}
 		if resolvedTriggers[trigID] {
 			return true
 		}
 		baseConv, topic, _ := strings.Cut(convKey, "#")
-		if dup, err := hasActiveTriggerAnswerExec(sp.db, baseConv, trigID); err == nil && dup {
+		if dup, err := hasActiveTriggerAnswerExecContext(ctx, sp.db, baseConv, trigID); err != nil {
+			if ctx.Err() != nil {
+				aborted = true
+			}
+			return false
+		} else if dup {
 			resolvedTriggers[trigID] = true
 			return true
 		}
-		conv, hasConv := extStore.conv(baseConv)
-		trig, _ := sp.deliveryTriggerLocked(trigID)
+		conv, hasConv, convErr := extStore.convContext(ctx, baseConv)
+		if convErr != nil {
+			if ctx.Err() != nil {
+				aborted = true
+			}
+			return false
+		}
+		trig, err := sp.deliveryTriggerContextLocked(ctx, trigID)
+		if err != nil {
+			if ctx.Err() != nil {
+				aborted = true
+			}
+			return false
+		}
 		if hasConv && trig != nil {
 			if topic == "" {
 				topic = topicOf(trig.Thread)
@@ -606,11 +677,13 @@ func (sp *Super) reconcileStaleConvErrors() {
 		return false
 	}
 
-	// Pass 1: reconcile workers with provably resolved or explicitly stopped errors.
+	// Pass 1 (plan only): identify workers with provably resolved or explicitly stopped errors.
+	var clearWorkers []*Worker
+	plannedClearWorker := map[string]bool{}
 	for _, w := range sp.st.Workers {
-		if ctx.Err() != nil {
+		if aborted || ctx.Err() != nil {
 			log.Printf("reconcile stale conv errors: timed out during worker pass")
-			break
+			return
 		}
 		if w == nil || w.Conv == "" {
 			continue
@@ -619,27 +692,32 @@ func (sp *Super) reconcileStaleConvErrors() {
 			continue
 		}
 		if w.LastFailedTrigger == "" {
-			// Orphaned RuntimeError/LastError with no trigger reference.
 			if w.Ended || w.Stopped {
-				w.clearResume()
-				changed = true
+				clearWorkers = append(clearWorkers, w)
+				plannedClearWorker[w.Name] = true
 			}
 			continue
 		}
 		if w.Stopped || isTriggerResolved(w.Conv, w.LastFailedTrigger) {
-			w.clearResume()
-			changed = true
+			if aborted || ctx.Err() != nil {
+				log.Printf("reconcile stale conv errors: timed out during worker pass")
+				return
+			}
+			clearWorkers = append(clearWorkers, w)
+			plannedClearWorker[w.Name] = true
 			continue
 		}
-		// Only clear an older worker's error if a newer worker already owns the
-		// retry for that exact same trigger.
+		if aborted || ctx.Err() != nil {
+			log.Printf("reconcile stale conv errors: timed out during worker pass")
+			return
+		}
 		for _, other := range sp.st.Workers {
 			if other == nil || other == w || other.Conv != w.Conv || other.OwnerSession != w.OwnerSession || !other.CreatedAt.After(w.CreatedAt) {
 				continue
 			}
 			if other.LastFailedTrigger == w.LastFailedTrigger {
-				w.clearResume()
-				changed = true
+				clearWorkers = append(clearWorkers, w)
+				plannedClearWorker[w.Name] = true
 				break
 			}
 		}
@@ -647,7 +725,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 
 	workerStillOwns := func(trigID string) bool {
 		for _, w := range sp.st.Workers {
-			if w != nil && w.RuntimeError && w.LastFailedTrigger == trigID {
+			if w != nil && !plannedClearWorker[w.Name] && w.RuntimeError && w.LastFailedTrigger == trigID {
 				return true
 			}
 		}
@@ -655,19 +733,20 @@ func (sp *Super) reconcileStaleConvErrors() {
 	}
 
 	isEntryStale := func(e *Entry) bool {
-		if e == nil || e.RetryTrigger == "" || ctx.Err() != nil {
+		if e == nil || e.RetryTrigger == "" || aborted || ctx.Err() != nil {
+			aborted = aborted || ctx.Err() != nil
 			return false
 		}
 		trigID := e.RetryTrigger
 		if isTriggerResolved(e.RetryConv, trigID) {
 			return true
 		}
+		if aborted || ctx.Err() != nil {
+			return false
+		}
 		if workerStillOwns(trigID) {
 			return false
 		}
-		// Only clear a worker error card when that exact worker was explicitly
-		// stopped after the card was emitted (never clearing stop-before-reply
-		// cards emitted at/after w.EndedAt).
 		if e.Role == "collie" && e.Ref != "" {
 			if w := sp.st.Workers[e.Ref]; w != nil && w.Stopped && !w.EndedAt.IsZero() && e.At.Before(w.EndedAt) {
 				return true
@@ -676,68 +755,147 @@ func (sp *Super) reconcileStaleConvErrors() {
 		return false
 	}
 
-	// Pass 2: reconcile in-memory entries.
+	// Pass 2 (plan only): identify stale in-memory entries.
 	inMem := make(map[string]bool, len(sp.st.Entries))
+	var clearMemEntries []*Entry
 	for _, e := range sp.st.Entries {
+		if aborted || ctx.Err() != nil {
+			log.Printf("reconcile stale conv errors: timed out during in-memory entry pass")
+			return
+		}
 		if e == nil {
 			continue
 		}
 		inMem[e.ID] = true
-		if e.RetryTrigger != "" && isEntryStale(e) && clearEntryRetryFields(e) {
-			changed = true
+		if e.RetryTrigger != "" && isEntryStale(e) {
+			if aborted || ctx.Err() != nil {
+				log.Printf("reconcile stale conv errors: timed out during in-memory entry pass")
+				return
+			}
+			clearMemEntries = append(clearMemEntries, e)
 		}
 	}
 
-	// Pass 3: reconcile aged DB-only entries outside sp.st.Entries.
+	// Pass 3 (plan only): identify stale aged DB-only entries outside sp.st.Entries.
 	// Collect and close the cursor BEFORE running any secondary DB query so
 	// db.SetMaxOpenConns(1) can never deadlock.
-	if sp.db != nil && ctx.Err() == nil {
+	var clearDBEntryIDs []string
+	if sp.db != nil {
+		if aborted || ctx.Err() != nil {
+			log.Printf("reconcile stale conv errors: timed out before DB entry pass")
+			return
+		}
 		rows, err := sp.db.QueryContext(ctx, `SELECT id, data FROM entries WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != ''`)
 		if err != nil {
 			log.Printf("reconcile stale conv retry entries: %v", err)
-		} else {
-			type candidate struct {
-				id string
-				e  Entry
+			return
+		}
+		type candidate struct {
+			id string
+			e  Entry
+		}
+		var candidates []candidate
+		for rows.Next() {
+			var id, raw string
+			if err := rows.Scan(&id, &raw); err != nil || id == "" || inMem[id] {
+				continue
 			}
-			var candidates []candidate
-			for rows.Next() {
-				var id, raw string
-				if err := rows.Scan(&id, &raw); err != nil || id == "" || inMem[id] {
-					continue
-				}
-				var e Entry
-				if err := json.Unmarshal([]byte(raw), &e); err != nil {
-					continue
-				}
-				candidates = append(candidates, candidate{id: id, e: e})
+			var e Entry
+			if err := json.Unmarshal([]byte(raw), &e); err != nil {
+				continue
 			}
-			if err := rows.Err(); err != nil {
-				log.Printf("reconcile stale conv retry entries scan: %v", err)
-			}
+			candidates = append(candidates, candidate{id: id, e: e})
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
+			log.Printf("reconcile stale conv retry entries scan: %v", err)
+			return
+		}
+		rows.Close()
 
-			for _, cand := range candidates {
-				if ctx.Err() != nil {
+		for _, cand := range candidates {
+			if aborted || ctx.Err() != nil {
+				log.Printf("reconcile stale conv errors: timed out during DB entry pass")
+				return
+			}
+			if isEntryStale(&cand.e) {
+				if aborted || ctx.Err() != nil {
 					log.Printf("reconcile stale conv errors: timed out during DB entry pass")
-					break
+					return
 				}
-				if !isEntryStale(&cand.e) {
-					continue
-				}
-				if _, err := sp.db.ExecContext(ctx, `UPDATE entries SET data = json_remove(data, '$.retry_trigger', '$.retry_ext', '$.retry_conv') WHERE id = ?`, cand.id); err != nil {
-					log.Printf("reconcile stale conv retry entry %s: %v", cand.id, err)
-					continue
-				}
-				changed = true
+				clearDBEntryIDs = append(clearDBEntryIDs, cand.id)
 			}
 		}
 	}
 
-	if changed {
-		sp.changed()
-		if err := sp.flushLocked(); err != nil {
-			log.Printf("reconcile stale conv errors flush: %v", err)
+	if aborted || ctx.Err() != nil {
+		log.Printf("reconcile stale conv errors: timed out before commit")
+		return
+	}
+	if len(clearWorkers) == 0 && len(clearMemEntries) == 0 && len(clearDBEntryIDs) == 0 {
+		return
+	}
+
+	// Persist all planned updates atomically under the same bounded context
+	// BEFORE mutating in-memory state so timeout/failure never leaves workers
+	// and cards out of sync.
+	if sp.db != nil {
+		tx, err := sp.db.BeginTx(ctx, nil)
+		if err != nil {
+			log.Printf("reconcile stale conv errors begin tx: %v", err)
+			return
+		}
+		defer tx.Rollback()
+
+		for _, w := range clearWorkers {
+			cloned := *w
+			cloned.clearResume()
+			raw, err := json.Marshal(&cloned)
+			if err != nil {
+				log.Printf("reconcile stale conv worker %s marshal: %v", w.Name, err)
+				return
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workers SET data = ? WHERE name = ?`, string(raw), w.Name); err != nil {
+				log.Printf("reconcile stale conv worker %s update: %v", w.Name, err)
+				return
+			}
+		}
+
+		allEntryIDs := make([]string, 0, len(clearMemEntries)+len(clearDBEntryIDs))
+		for _, e := range clearMemEntries {
+			allEntryIDs = append(allEntryIDs, e.ID)
+		}
+		allEntryIDs = append(allEntryIDs, clearDBEntryIDs...)
+		const chunkSize = 500
+		for start := 0; start < len(allEntryIDs); start += chunkSize {
+			chunk := allEntryIDs[start:min(start+chunkSize, len(allEntryIDs))]
+			placeholders := strings.Repeat("?,", len(chunk))
+			placeholders = placeholders[:len(placeholders)-1]
+			args := make([]any, len(chunk))
+			for i, id := range chunk {
+				args[i] = id
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE entries SET data = json_remove(data, '$.retry_trigger', '$.retry_ext', '$.retry_conv') WHERE id IN (`+placeholders+`)`,
+				args...,
+			); err != nil {
+				log.Printf("reconcile stale conv retry entries update: %v", err)
+				return
+			}
+		}
+
+		if err := tx.Commit(); err != nil {
+			log.Printf("reconcile stale conv errors commit: %v", err)
+			return
 		}
 	}
+
+	// Commit succeeded: apply the exact same plan to in-memory state.
+	for _, w := range clearWorkers {
+		w.clearResume()
+	}
+	for _, e := range clearMemEntries {
+		clearEntryRetryFields(e)
+	}
+	sp.changed()
 }

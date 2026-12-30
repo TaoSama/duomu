@@ -287,6 +287,10 @@
     if (uncertainBlocked) {
       return `Outcome of confirmed actions is uncertain — not replaying. Please check Feishu first (${localizeConfirmCounts(uncertainBlocked[1])}): ${localizeConfirmItems(uncertainBlocked[2])}`;
     }
+    const noPendingConfirm = raw.match(/^没有可重试的待办确认动作（([^）]+)）：(.+)$/);
+    if (noPendingConfirm) {
+      return `No pending confirmed actions left to retry (${localizeConfirmCounts(noPendingConfirm[1])}): ${localizeConfirmItems(noPendingConfirm[2])}`;
+    }
     const timeoutPrefix = raw.match(/^timeout:\s*(.+)$/);
     if (timeoutPrefix) return localizeServerText(timeoutPrefix[1]);
     return localizeQuotaText(raw);

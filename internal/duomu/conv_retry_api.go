@@ -227,10 +227,10 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			"confirm_items": plan.Items,
 		})
 		return
-	} else if plan.blockedByUncertain() {
+	} else if plan.noPending() {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":         formatOwnerConfirmBlockedMsg(plan),
+			"error":         formatOwnerConfirmNoPendingMsg(plan),
 			"confirm_items": plan.Items,
 		})
 		return
@@ -357,10 +357,10 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if confirmPlan.blockedByUncertain() {
+	if confirmPlan.noPending() {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":         formatOwnerConfirmBlockedMsg(confirmPlan),
+			"error":         formatOwnerConfirmNoPendingMsg(confirmPlan),
 			"confirm_items": confirmPlan.Items,
 		})
 		return
