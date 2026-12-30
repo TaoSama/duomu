@@ -26,14 +26,16 @@ const MIME = {
 const origDemoJs = readFileSync(path.join(demoDir, "demo.js"), "utf8");
 let browser;
 
-function makeDemoPatch({ pendingMode = "many", extraQuickButtons = 0, longTopic = false } = {}) {
+function makeDemoPatch({ pendingMode = "many", extraQuickButtons = 0, quickButtonCount = null, longTopic = false } = {}) {
   return `;(() => {
     const pendingMode = ${JSON.stringify(pendingMode)};
     const extraQuickButtons = ${JSON.stringify(extraQuickButtons)};
+    const quickButtonCount = ${JSON.stringify(quickButtonCount)};
     const longTopic = ${JSON.stringify(longTopic)};
     const origFetch = window.fetch.bind(window);
     const iso = (m) => new Date(Date.now() - m * 60e3).toISOString();
-    const LONG_ZH = "订单分页与灰度发布全链路回归验收以及异常重试策略和跨端多机同步稳定性核对超长话题名称验证用例";
+    // Mix CJK with long ASCII segments so overflow/ellipsis holds even on hosts without Chinese fonts.
+    const LONG_ZH = "订单分页与灰度发布-order-pagination-canary-rollout-verification-retry-policy-cross-device-sync-stability-audit-landscape-ellipsis-0123456789-超长话题名称验证用例";
     const LONG_EN = "Order pagination canary rollout end-to-end verification, retry policy, cross-device sync stability audit, and landscape truncation check ultra-long topic title";
 
     function patchSuper(data) {
@@ -128,11 +130,12 @@ function makeDemoPatch({ pendingMode = "many", extraQuickButtons = 0, longTopic 
           headers: { "Content-Type": "application/json; charset=utf-8" },
         });
       }
-      if (extraQuickButtons > 0 && url === "/api/prompt-buttons" && res.ok) {
+      if ((quickButtonCount !== null || extraQuickButtons > 0) && url === "/api/prompt-buttons" && res.ok) {
         const json = await res.json();
-        const items = Array.isArray(json.items) ? json.items.slice() : [];
         const icons = ["sparkles", "file-code", "clipboard-list", "terminal", "book-open", "globe", "pencil", "scroll-text", "text-search", "check"];
-        for (let i = 0; i < extraQuickButtons; i++) {
+        const items = quickButtonCount !== null ? [] : (Array.isArray(json.items) ? json.items.slice() : []);
+        const addCount = quickButtonCount !== null ? quickButtonCount : extraQuickButtons;
+        for (let i = 0; i < addCount; i++) {
           items.push({
             id: "test-qb-" + i,
             enabled: true,
@@ -175,7 +178,9 @@ async function openMobileChat({
   crewMobile = true,
   pendingMode = "many",
   extraQuickButtons = 0,
+  quickButtonCount = null,
   longTopic = false,
+  safeAreaInsets = null,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -193,7 +198,7 @@ async function openMobileChat({
     localStorage.setItem("duomu.lang", JSON.stringify(lg));
     localStorage.setItem("duomu.crewStrip.mobile", JSON.stringify(cm));
   }, { lg: lang, th: theme, cm: crewMobile });
-  const patch = makeDemoPatch({ pendingMode, extraQuickButtons, longTopic });
+  const patch = makeDemoPatch({ pendingMode, extraQuickButtons, quickButtonCount, longTopic });
   await context.route("http://collie-test.local/**", (route) => {
     const rel = new URL(route.request().url()).pathname === "/" ? "/index.html" : new URL(route.request().url()).pathname;
     if (rel === "/demo.js") {
@@ -213,6 +218,10 @@ async function openMobileChat({
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (err) => errors.push(err.message));
+  if (safeAreaInsets) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: safeAreaInsets });
+  }
   await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "networkidle" });
   await page.waitForSelector("#app:not([hidden])");
   await page.waitForSelector("#ptx-bar:not([hidden])");
@@ -584,5 +593,135 @@ test("portrait <-> landscape rotation and soft keyboard open keep filtered layou
     assert.deepEqual(errors, [], "zero pageerror");
   } finally {
     await context.close();
+  }
+});
+
+test("notched small landscape (812x375 & 740x360) with 3/5/7/10 quick buttons keeps input single-row and pending list visible", async () => {
+  const cases = [
+    { width: 812, height: 375, insets: { top: 0, bottom: 21, left: 44, right: 44 }, minListH: 72, lang: "zh" },
+    { width: 740, height: 360, insets: { top: 0, bottom: 21, left: 44, right: 44 }, minListH: 56, lang: "zh" },
+    { width: 740, height: 360, insets: { top: 0, bottom: 21, left: 59, right: 59 }, minListH: 56, lang: "en", counts: [7, 10] },
+  ];
+  for (const tc of cases) {
+    for (const quickButtonCount of tc.counts || [3, 5, 7, 10]) {
+      const { context, page, errors } = await openMobileChat({
+        width: tc.width,
+        height: tc.height,
+        lang: tc.lang,
+        crewMobile: true,
+        pendingMode: "many",
+        quickButtonCount,
+        safeAreaInsets: tc.insets,
+      });
+      try {
+        const tag = `${tc.width}x${tc.height}/safe=${tc.insets.left}/${tc.lang}/btns=${quickButtonCount}`;
+        await page.locator("#ptx-bar .ptx-chip").first().click();
+        await page.locator("#ptx-bar .ptx-bar-note").waitFor({ state: "visible" });
+        await page.waitForTimeout(120);
+        await page.locator("#pending-bar [data-toggle-pending]").click();
+        await page.locator("#pending-list:not([hidden])").waitFor({ state: "visible" });
+        await page.waitForTimeout(80);
+        const m = await page.evaluate(() => {
+          const hd = document.querySelector("#v-duomu > .d-head").getBoundingClientRect();
+          const ptx = document.querySelector("#ptx-bar").getBoundingClientRect();
+          const cbox = document.querySelector("#super-composer > .cbox");
+          const dock = cbox.querySelector(".prompt-buttons-dock").getBoundingClientRect();
+          const ed = cbox.querySelector(".composer-editor").getBoundingClientRect();
+          const cbar = cbox.querySelector(".cbar").getBoundingClientRect();
+          const list = document.querySelector("#pending-list");
+          const lr = list.getBoundingClientRect();
+          const firstRow = list.querySelector(".pending-item");
+          const firstBtn = list.querySelector(".pending-item .pending-jump");
+          const rowR = firstRow ? firstRow.getBoundingClientRect() : null;
+          const fr = firstBtn ? firstBtn.getBoundingClientRect() : null;
+          const visH = fr ? +(Math.min(fr.bottom, lr.bottom) - Math.max(fr.top, lr.top)).toFixed(1) : 0;
+          const hitY = fr ? (Math.max(fr.top, lr.top) + Math.min(fr.bottom, lr.bottom)) / 2 : 0;
+          const firstHit = fr && visH > 0 ? document.elementFromPoint(fr.left + Math.min(40, fr.width / 2), hitY) : null;
+          let scrolledInBox = false;
+          if (firstRow && firstBtn) {
+            firstRow.scrollIntoView({ block: "nearest" });
+            const fr2 = firstBtn.getBoundingClientRect();
+            scrolledInBox = fr2.top >= lr.top - 1 && fr2.bottom <= lr.bottom + 1;
+            list.scrollTop = 0;
+          }
+          return {
+            sameRow: Math.abs(dock.top - ed.top) <= 8 && Math.abs(ed.top - cbar.top) <= 8,
+            cboxH: +cbox.getBoundingClientRect().height.toFixed(1),
+            edW: +ed.width.toFixed(1),
+            headGap: +(lr.top - hd.bottom).toFixed(1),
+            ptxGap: +(ptx.top - lr.bottom).toFixed(1),
+            listHeight: +lr.height.toFixed(1),
+            firstItemHeight: rowR ? +rowR.height.toFixed(1) : 0,
+            firstVisibleH: visH,
+            scrolledInBox,
+            firstHitOk: !!(firstHit && firstBtn && (firstHit === firstBtn || firstBtn.contains(firstHit))),
+          };
+        });
+        assert.ok(m.sameRow, `${tag}: input row wrapped onto 2 lines: ${JSON.stringify(m)}`);
+        assert.ok(m.headGap >= 4, `${tag}: pending list overlaps header: ${JSON.stringify(m)}`);
+        assert.ok(m.ptxGap >= 4, `${tag}: pending list overlaps #ptx-bar: ${JSON.stringify(m)}`);
+        assert.ok(m.listHeight >= tc.minListH, `${tag}: pending list too short (${m.listHeight}px < ${tc.minListH}px): ${JSON.stringify(m)}`);
+        assert.ok(m.firstItemHeight >= 44 && m.firstVisibleH >= 24 && m.scrolledInBox && m.firstHitOk, `${tag}: first pending row unusable: ${JSON.stringify(m)}`);
+        assert.deepEqual(errors, [], `${tag}: zero pageerror`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+});
+
+test("visible #notify-stash-wrap does not push #pending-list onto the header in filtered landscape", async () => {
+  for (const [width, height, crewMobile] of [[844, 390, true], [844, 390, false]]) {
+    const { context, page, errors } = await openMobileChat({ width, height, lang: "zh", crewMobile, pendingMode: "many" });
+    try {
+      const tag = `notify-stash/${width}x${height}/crew=${crewMobile}`;
+      await page.locator("#ptx-bar .ptx-chip").first().click();
+      await page.locator("#ptx-bar .ptx-bar-note").waitFor({ state: "visible" });
+      await page.evaluate(() => {
+        const wrap = document.querySelector("#notify-stash-wrap");
+        const bar = document.querySelector("#notify-stash-bar");
+        wrap.hidden = false;
+        bar.innerHTML = `<button type="button" class="pending-main" data-toggle-notify-stash aria-expanded="false"><span class="pending-dot"></span><span class="pending-label">后台通知</span><span class="pending-num">2</span></button>`;
+        window.dispatchEvent(new Event("resize"));
+      });
+      await page.waitForTimeout(150);
+      await page.locator("#pending-bar [data-toggle-pending]").click();
+      await page.locator("#pending-list:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(80);
+      const m = await page.evaluate(() => {
+        const hd = document.querySelector("#v-duomu > .d-head").getBoundingClientRect();
+        const ns = document.querySelector("#notify-stash-wrap").getBoundingClientRect();
+        const list = document.querySelector("#pending-list");
+        const lr = list.getBoundingClientRect();
+        const firstRow = list.querySelector(".pending-item");
+        const firstBtn = list.querySelector(".pending-item .pending-jump");
+        const fr = firstBtn ? firstBtn.getBoundingClientRect() : null;
+        const visH = fr ? +(Math.min(fr.bottom, lr.bottom) - Math.max(fr.top, lr.top)).toFixed(1) : 0;
+        const hitY = fr ? (Math.max(fr.top, lr.top) + Math.min(fr.bottom, lr.bottom)) / 2 : 0;
+        const firstHit = fr && visH > 0 ? document.elementFromPoint(fr.left + Math.min(40, fr.width / 2), hitY) : null;
+        let scrolledInBox = false;
+        if (firstRow && firstBtn) {
+          firstRow.scrollIntoView({ block: "nearest" });
+          const fr2 = firstBtn.getBoundingClientRect();
+          scrolledInBox = fr2.top >= lr.top - 1 && fr2.bottom <= lr.bottom + 1;
+          list.scrollTop = 0;
+        }
+        return {
+          headGap: +(lr.top - hd.bottom).toFixed(1),
+          nsGap: +(ns.top - lr.bottom).toFixed(1),
+          listHeight: +lr.height.toFixed(1),
+          firstVisibleH: visH,
+          scrolledInBox,
+          firstHitOk: !!(firstHit && firstBtn && (firstHit === firstBtn || firstBtn.contains(firstHit))),
+        };
+      });
+      assert.ok(m.headGap >= 4, `${tag}: pending list overlaps header: ${JSON.stringify(m)}`);
+      assert.ok(m.nsGap >= 4, `${tag}: pending list overlaps #notify-stash-wrap: ${JSON.stringify(m)}`);
+      assert.ok(m.listHeight >= 44, `${tag}: pending list too short (${m.listHeight}px): ${JSON.stringify(m)}`);
+      assert.ok(m.firstVisibleH >= 24 && m.scrolledInBox && m.firstHitOk, `${tag}: first item unusable: ${JSON.stringify(m)}`);
+      assert.deepEqual(errors, [], `${tag}: zero pageerror`);
+    } finally {
+      await context.close();
+    }
   }
 });

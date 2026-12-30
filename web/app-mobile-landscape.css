@@ -127,11 +127,14 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-    max-width: 34%;
+    max-width: min(34%, max(72px, calc(100% - 360px)));
     padding-block: 6px;
   }
   #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock::-webkit-scrollbar {
     display: none;
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note):not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor {
+    flex: 1 1 88px;
   }
 
   /* One line at rest; tapping it, or a draft, opens the full composer. */

@@ -25,7 +25,8 @@ test("filtered landscape rules stay inside the sideways-phone touch media query 
   assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\s+\.ptx-bar-note\)\s+#pending-list\s*\{[^}]*--pending-list-lift/);
   // Topic destination strip stays above composer-editor (order: -1 when writing) and quick buttons scroll inline without clipping 44px hit expansion.
   assert.match(block, /> \.cbox\s*>\s*#super-topic-draft\s*\{\s*order:\s*-2;\s*\}/);
-  assert.match(block, /> \.cbox\s*>\s*\.prompt-buttons-dock\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;[^}]*padding-block:\s*6px/);
+  assert.match(block, /> \.cbox\s*>\s*\.prompt-buttons-dock\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;[^}]*max-width:\s*min\(34%,\s*max\(72px,\s*calc\(100%\s*-\s*360px\)\)\);[^}]*padding-block:\s*6px/);
+  assert.match(block, /:not\(\.is-writing,\s*:has\(textarea:not\(:placeholder-shown\)\)\)\s*>\s*\.cbox\s*>\s*\.composer-editor\s*\{\s*flex:\s*1\s+1\s+88px;\s*\}/);
   // Single-line ellipsis on long topic names in note and active chip.
   assert.match(block, /\.ptx-bar-note\s+\.ptx-bar-note-t\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/);
   assert.match(block, /\.ptx-chip\.on\s*>\s*\.ptx-pill\s*>\s*span:not\(\.pt-dot,\s*\.ptx-chip-x\)\s*\{[^}]*text-overflow:\s*ellipsis/);
