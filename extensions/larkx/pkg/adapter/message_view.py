@@ -9,8 +9,9 @@ from urllib.parse import unquote, urlparse
 import forward_view
 import richtext
 from card_view import (DEFAULT_LOCALE, CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_action_url,
-                       confirmation, content, describe_card, first_translation, json_obj, locale_key, localized_value,
+                       confirmation, content, describe_card, json_obj, locale_key,
                        media_key, node, obj, seq)
+from system_view import system_text
 
 log = logging.getLogger("larkx")
 POST, FILE, TEXT, IMAGE, SYSTEM, AUDIO, STICKER, CALENDAR, CARD, MEDIA, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 7, 10, 12, 14, 15, 16, 18
@@ -487,36 +488,6 @@ def calendar(data, locale=DEFAULT_LOCALE):
     return view, " · ".join(s for s in (meta["title"], day) if s)
 
 
-def system_text(data, locale=DEFAULT_LOCALE):
-    en = locale_key(locale) == "en_us"
-    separator = ", " if en else "、"
-
-    def value_text(value):
-        value = obj(value)
-        items = []
-        for item in seq(value.get("items")):
-            item = obj(item)
-            variants = item.get("i18nText")
-            text = (content(localized_value(variants, locale), locale) or content(item.get("text"), locale)
-                    or content(first_translation(variants), locale))
-            if text:
-                items.append(text)
-        return separator.join(items) or content(value.get("text"), locale)
-
-    values = {str(k): content(v, locale) for k, v in obj(data.get("contents")).items()}
-    for key in ("contentValues", "newContentValues", "sysContentValues"):
-        values.update({str(k): text for k, v in obj(data.get(key)).items() if (text := value_text(v))})
-    localized = data.get("i18nMessageTemplate") or data.get("i18n_message_template")
-    template = content(localized_value(localized, locale) or data.get("messageTemplate") or first_translation(localized),
-                       locale)
-    if template:
-        # Some messages provide only a localization key, with no user-facing sentence.
-        rendered = re.sub(r"(?:\{|%)(\w+)\}?", lambda m: values.get(m.group(1), m.group(0)), template)
-        if not re.fullmatch(r"[\w.:-]+", rendered, re.ASCII):
-            return rendered
-    return " · ".join(v for v in values.values() if v) or ("System message" if en else "系统消息")
-
-
 def _has_tag(rich, *tags):
     els = obj(obj(rich.get("elements")).get("dictionary"))
     return any(obj(el).get("tag") in tags for el in els.values())
@@ -541,7 +512,7 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale=DEFAULT_LOCALE
         view, summary = calendar(data, locale)
         return view, label + " " + summary
     if kind == SYSTEM:
-        text = system_text(data, locale)
+        text = system_text(data, locale, U.L.entities.SystemContent)
         return dict(kind="system", nodes=[node("text", tree.take(text))]), text
     if kind == STICKER:
         key = media_key(U.media.extract_resource_key(kind, data))
@@ -643,14 +614,14 @@ def decode(U, raw, chat=""):
     D = U.decoders
     kind = D.enum_to_int(raw.get("type", 0))
     body = raw.get("content") or b""
-    summary, data = D.decode_message_content(kind, body)
-    # The published decoder omits this type and exposes only the bytes for a shared event.
-    full = {GENERAL_EVENT: U.L.entities.GeneralCalendarContent, SHARED_EVENT: U.L.entities.ShareCalendarEventContent,
-            forward_view.MERGE_FORWARD: U.L.entities.MergeForwardContent,
-            CARD: U.L.entities.CardContent, TEXT: U.L.entities.TextContent, POST: U.L.entities.PostContent,
-            FILE: U.L.entities.FileContent, MEDIA: U.L.entities.MediaContent, AUDIO: U.L.entities.AudioContent}.get(kind)
+    summary, data = ("", {}) if kind == SYSTEM else D.decode_message_content(kind, body)
+    # The compact decoder omits some system parameter maps, guide titles and event fields.
+    full = {GENERAL_EVENT: "GeneralCalendarContent", SHARED_EVENT: "ShareCalendarEventContent",
+            forward_view.MERGE_FORWARD: "MergeForwardContent", SYSTEM: "SystemContent",
+            CARD: "CardContent", TEXT: "TextContent", POST: "PostContent", FILE: "FileContent",
+            MEDIA: "MediaContent", AUDIO: "AudioContent"}.get(kind)
     if full is not None:
-        parsed = full()
+        parsed = getattr(U.L.entities, full)()
         try:
             parsed.ParseFromString(body)
             data = D.protobuf_to_dict(parsed) or data
