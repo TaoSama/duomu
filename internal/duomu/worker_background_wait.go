@@ -11,6 +11,8 @@ import (
 const (
 	backgroundFooterGrace = 5 * time.Second // the input hint can cover the footer after a turn
 	backgroundStall       = 20 * time.Minute
+
+	backgroundLogUnknown = -1 // Worker.BackgroundLog when its log could not be measured
 )
 
 // workerWaiting rechecks a pending completion. Read the live footer here so
@@ -18,9 +20,20 @@ const (
 func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	sp.mu.Lock()
 	name, createdAt, pending, pane := w.Name, w.CreatedAt, w.Background != nil, w.PaneID
+	request, kind, session, cwd := w.ConvTrigger, canonicalKind(w.Kind), w.Session, w.Cwd
 	sp.mu.Unlock()
 	if !pending {
 		return false
+	}
+	// Measured before the screen is read: whatever is logged by now was said
+	// while any work the screen still shows was running.
+	var logSize int64 = backgroundLogUnknown
+	if request != "" {
+		logCtx, cancel := context.WithTimeout(ctx, time.Second)
+		if size, ok := sp.s.sessionLogSize(logCtx, pane, kind, session, cwd); ok {
+			logSize = size
+		}
+		cancel()
 	}
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -47,6 +60,10 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 			w.Background = &m
 		}
 		return now.Sub(m.clearAt) < backgroundFooterGrace
+	}
+	if request != "" && w.ConvTrigger == request && w.BackgroundLog != logSize {
+		w.BackgroundLog = logSize
+		sp.dirty = true
 	}
 	sp.markWorkerPostReportWorkLocked(name)
 	m.clearAt, m.Open = time.Time{}, false
@@ -143,8 +160,12 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		failure = "AI 起草已中断"
 	} else {
 		reply := sp.convLastReplyDetails(ctx, &snapshot, "")
-		text = reply.text
-		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
+		text, _ = reply.finalAnswer()
+		msg := ""
+		if !reply.past { // the screen belongs to the turn that followed
+			msg = sp.workerAgentError(ctx, &snapshot, text)
+		}
+		if msg != "" {
 			sp.markWorkerRuntimeError(w)
 			failure = "agent 出错：" + clip(msg, 200)
 		} else if reply.turn == turnOpen {
