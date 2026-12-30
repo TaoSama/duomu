@@ -167,13 +167,14 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		return false
 	}
 	w := sp.convWorkerForLocked(c, topic, servesOwner(c, t))
-	if !t.ConvCapacitySince.IsZero() {
+	if t.hasWaitedForCapacity() {
 		// A follow-up may already have started this conversation's worker.
 		// Back off new launches only, so it cannot overtake the original turn.
-		if (w == nil || w.Ended) && sp.now().Before(t.convCapacityRetryAt) && sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
+		hasWorker := w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, t.Alias)
+		if !hasWorker && sp.now().Before(t.convCapacityRetryAt) && sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
 			return false
 		}
-		if sp.holdCapacityWaitLocked(t, c.ID, key, paused) {
+		if sp.holdCapacityWaitLocked(t, c.ID, key, paused, hasWorker) {
 			return false
 		}
 	}

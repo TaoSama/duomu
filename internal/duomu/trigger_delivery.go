@@ -511,6 +511,9 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.WaitForConvWorker = updated[i].WaitForConvWorker
 		t.ConvCapacitySince = updated[i].ConvCapacitySince
 		t.ConvCapacityNotified = updated[i].ConvCapacityNotified
+		t.ConvCapacityReplayed = updated[i].ConvCapacityReplayed
+		t.convCapacityRetryAt = updated[i].convCapacityRetryAt
+		t.convCapacityNoticeRetryAt = updated[i].convCapacityNoticeRetryAt
 		t.PendingWorking = updated[i].PendingWorking
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
 		t.ConvTriedChannels = slices.Clone(updated[i].ConvTriedChannels)

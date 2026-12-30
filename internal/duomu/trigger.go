@@ -93,6 +93,8 @@ type Trigger struct {
 	WaitForConvWorker    bool      `json:"wait_for_conv_worker,omitempty"`
 	ConvCapacitySince    time.Time `json:"conv_capacity_since,omitzero"`
 	ConvCapacityNotified bool      `json:"conv_capacity_notified,omitempty"`
+	// Retain recall protection when a channel replay starts a new wait.
+	ConvCapacityReplayed bool `json:"conv_capacity_replayed,omitempty"`
 	// Only throttle launch attempts in memory. A restart retries the durable queued trigger immediately.
 	convCapacityRetryAt       time.Time
 	convCapacityNoticeRetryAt time.Time

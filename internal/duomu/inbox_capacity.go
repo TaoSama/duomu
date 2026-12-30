@@ -55,8 +55,18 @@ func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool)
 	return true, true
 }
 
+func (t *Trigger) resetCapacityWait() {
+	t.ConvCapacityReplayed = t.hasWaitedForCapacity()
+	t.ConvCapacitySince, t.ConvCapacityNotified = time.Time{}, false
+	t.convCapacityRetryAt, t.convCapacityNoticeRetryAt = time.Time{}, time.Time{}
+}
+
+func (t *Trigger) hasWaitedForCapacity() bool {
+	return t.ConvCapacityReplayed || !t.ConvCapacitySince.IsZero()
+}
+
 // A recalled request must not launch a worker or produce a timeout notice.
-func (sp *Super) holdCapacityWaitLocked(t *Trigger, conv, key string, paused bool) bool {
+func (sp *Super) holdCapacityWaitLocked(t *Trigger, conv, key string, paused, hasWorker bool) bool {
 	h := sp.s.ext
 	recalled, err := h.store.isMsgRecalledLocked(conv, t.Ref)
 	if err != nil {
@@ -68,7 +78,7 @@ func (sp *Super) holdCapacityWaitLocked(t *Trigger, conv, key string, paused boo
 		sp.cancelCapacityWaitLocked(t, "recalled")
 		return true
 	}
-	if sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
+	if hasWorker || t.ConvCapacitySince.IsZero() || sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
 		return false
 	}
 	if !paused {
