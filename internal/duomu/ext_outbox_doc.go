@@ -18,7 +18,7 @@ const (
 )
 
 // note is what must reach the reader whole: only text is cut to fit.
-func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyRoute, text, note, footer string) (*OutboxItem, error) {
+func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyRoute, text, note, footer string, settle time.Duration) (*OutboxItem, error) {
 	o.DocReply, o.ReplyTo = route, route.Comment
 	o.Ref = "doc-" + o.answers()
 	// Retain a recognizable marker even with a custom footer or uncertain receipt.
@@ -43,7 +43,7 @@ func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyR
 	}
 	if current == o && o.State == outPending {
 		if r := h.run(c.Ext); r != nil {
-			go func(out OutboxItem) { h.trySend(r, &out) }(*o)
+			current = h.startSend(r, o, settle)
 		}
 	}
 	return current, nil

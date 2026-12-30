@@ -12,10 +12,15 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
+const docGoneComment = "gone" // Feishu refuses replies in this thread
+
 func docTurnFixture(t *testing.T, settings docAISettings) (*Super, *extHost, InboxConv, <-chan extproto.LarkDocRequest) {
 	t.Helper()
 	sent := make(chan extproto.LarkDocRequest, 8)
 	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
+		if req.Comment == docGoneComment {
+			return nil, extproto.Errorf("missing", "原评论已删除")
+		}
 		sent <- req
 		return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "sent-" + req.Ref}}, nil
 	})
@@ -323,4 +328,36 @@ func (n *fakeAliasNode) lastTyped() string {
 		return ""
 	}
 	return n.typed[len(n.typed)-1]
+}
+
+func TestLarkDocMemberQueueDoesNotHoldTheOwner(t *testing.T) {
+	anyone := true
+	sp, h, c, sent := docTurnFixture(t, docAISettings{Anyone: &anyone})
+	node := docTurnNode(t, sp, h)
+	now := time.Now().Add(5 * time.Second)
+	fileDocTurns(t, h, c,
+		docTurnComment("mine", docFloor("one", "1001", "/ai 本人请求", now)),
+		docTurnComment("theirs", docFloor("two", "2002", "/ai 慢请求", now.Add(time.Second))))
+	first, slow := sp.st.Triggers[0], sp.st.Triggers[1]
+	owner := docTurnWorker(t, sp, h, node, c, first)
+	deliverDocTurn(t, sp, owner, first)
+	sp.workerSettled(t.Context(), owner, false)
+	expectDocTurn(t, sent, first, "答复 "+first.ID)
+	member := docTurnWorker(t, sp, h, node, c, slow)
+	deliverDocTurn(t, sp, member, slow)
+
+	fileDocTurns(t, h, c,
+		docTurnComment("theirs", docFloor("three", "2002", "/ai 又一个", now.Add(2*time.Second))),
+		docTurnComment("mine", docFloor("four", "1001", "/ai 本人又问", now.Add(3*time.Second))))
+	waiting, mine := sp.st.Triggers[2], sp.st.Triggers[3]
+	sp.unanswered = map[string]time.Time{}
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(mine.Targets) != 1 || mine.Targets[0] != owner.Name {
+		t.Errorf("the owner waits behind a member: %v", mine.Targets)
+	}
+	if len(waiting.Targets) != 0 {
+		t.Errorf("the member's next request skipped their own turn: %v", waiting.Targets)
+	}
 }

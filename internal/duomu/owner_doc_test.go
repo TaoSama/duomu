@@ -224,3 +224,30 @@ func TestWaitingConfirmOutlivesOlderTopics(t *testing.T) {
 		t.Fatalf("kept %d topics, waiting %+v", len(c.Topics), c.askOf("waiting"))
 	}
 }
+
+func TestOwnerDocResultReportsAGoneComment(t *testing.T) {
+	f := newOwnerDocFixture(t)
+	asked := f.writes(docGoneComment, true, "/ai 查一下线上版本")
+	f.sp.mu.Lock()
+	f.sp.st.Workers["child"] = &Worker{Name: "child", Kind: "claude", Thread: mainThread, LarkRequestTrigger: asked.ID, CreatedAt: time.Now()}
+	f.sp.mu.Unlock()
+	if err := f.sp.Report(t.Context(), "child", "线上是 v9"); err != nil {
+		t.Fatal(err)
+	}
+	f.sp.mu.Lock()
+	report := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	timer := &Timer{ID: "tm-doc", Thread: mainThread, Text: "再看一眼", LarkRequestTrigger: asked.ID, NextRun: time.Now()}
+	f.sp.fireTimerLocked(timer, time.Now())
+	fired := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	f.sp.mu.Unlock()
+	for _, result := range []*Trigger{report, fired} {
+		code, body := postJSON(t, f.sp.s.superReply, "/api/super/reply", map[string]string{"thread": f.c.thread(), "re": result.ID, "text": "线上是 v9"})
+		if code != http.StatusBadGateway || !strings.Contains(string(body), "原评论已删除") {
+			t.Errorf("%s: the main chat got %d %s", result.Source, code, body)
+		}
+	}
+	var status string
+	if err := f.sp.db.QueryRow(`SELECT status FROM timer_runs WHERE trigger_id=?`, fired.ID).Scan(&status); err != nil || status != timerRunStatusFailed {
+		t.Errorf("timer run = %q, %v", status, err)
+	}
+}

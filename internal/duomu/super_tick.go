@@ -236,7 +236,11 @@ func (sp *Super) tick(parent context.Context) {
 	sp.retryReadyHeldSelfMentionsLocked()
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
-	docTurns := map[string]bool{}
+	type docTurn struct {
+		thread string
+		owner  bool // the owner and everyone else have their own assistants
+	}
+	docTurns := map[docTurn]bool{}
 	var pendingMediaIDs, expiredMediaIDs, canceledDraftIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
@@ -321,10 +325,11 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
-			if docTurns[t.Thread] {
+			key := docTurn{t.Thread, req.Actor == larkOwner}
+			if docTurns[key] {
 				continue // an alias change applies in request order
 			}
-			docTurns[t.Thread] = true
+			docTurns[key] = true
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
 			continue

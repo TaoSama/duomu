@@ -343,7 +343,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		if docRoute == nil || (topic != "" && docRoute.Comment != topic) || kind != extproto.KindAnswer || len(files) != 0 {
 			return nil, false, nil, fmt.Errorf("文档评论只接受原请求的纯文字回答")
 		}
-		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer)
+		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer, settle)
 		if docErr == nil {
 			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, confirmIDs)
 		}
@@ -441,25 +441,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if r == nil {
 		return o, false, wakeTimer, nil
 	}
-	if settle <= 0 {
-		go h.trySend(r, o)
-		return o, false, wakeTimer, nil
-	}
-	// The attempt works on its own copy: o is returned while it may still run.
-	attempt := *o
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		h.trySend(r, &attempt)
-	}()
-	select {
-	case <-done:
-	case <-time.After(settle):
-	}
-	stored := h.store.out(o.Ref)
-	if stored == nil {
-		return o, false, wakeTimer, nil
-	}
+	stored := h.startSend(r, o, settle)
 	if wakeTimer != nil && (stored.State == extproto.DeliveryFailed || stored.State == extproto.DeliveryExpired) {
 		// Nothing went out, so nothing will be answered: the caller replies
 		// again and registers a fresh wake.
@@ -470,6 +452,29 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 	}
 	return stored, false, wakeTimer, nil
+}
+
+// startSend makes the first attempt in the background. With settle > 0 it waits
+// that long for the attempt and returns the send as it then stands.
+func (h *extHost) startSend(r *extRun, o *OutboxItem, settle time.Duration) *OutboxItem {
+	// The attempt works on its own copy: o is returned while it may still run.
+	attempt := *o
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.trySend(r, &attempt)
+	}()
+	if settle <= 0 {
+		return o
+	}
+	select {
+	case <-done:
+	case <-time.After(settle):
+	}
+	if stored := h.store.out(o.Ref); stored != nil {
+		return stored
+	}
+	return o
 }
 
 // dropTimer deletes a timer whose purpose went away.
