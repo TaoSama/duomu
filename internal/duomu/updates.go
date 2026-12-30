@@ -439,7 +439,37 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 
 const releaseAssetMost = 256 << 20
 
-// fetchRelease downloads release tag's binary for this platform into dir,
+// localReleaseDir, in the data folder, is where a release's binary can be put
+// beforehand, under the name it has in the release, to save the download.
+const localReleaseDir = "incoming"
+
+// useLocalRelease has use read the binary at path if it matches want, the
+// release's own sha256, and removes what is there if it does not.
+func useLocalRelease(path, want string, use func(io.Reader) error) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	reject := func(why error) error { return errors.Join(why, os.Remove(path)) }
+	if errors.Is(err, syscall.ELOOP) { // a symbolic link
+		return reject(err)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > releaseAssetMost {
+		return reject(fmt.Errorf("it is no file of at most %d bytes", releaseAssetMost))
+	}
+	err = useVerified(f, want, use)
+	if errors.Is(err, errPackageDigest) {
+		return reject(err)
+	}
+	return err
+}
+
+// fetchRelease gets release tag's binary for this platform into dir,
 // checked against the release's checksums and by running it once. It returns
 // the file and its SHA-256.
 func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum string, err error) {
@@ -488,11 +518,24 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 			os.Remove(tmp)
 		}
 	}()
-	// What arrived stays in the data folder for the next attempt.
-	part, err := pullPackage(ctx, collieDir(), xferPullSource{url: base + asset, sha: want}, releaseAssetMost, func(r io.Reader) error {
+	put := func(r io.Reader) error {
+		if err := f.Truncate(0); err != nil { // what a wrong package left
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
 		_, err := io.Copy(f, r)
 		return err
-	})
+	}
+	local, part := filepath.Join(collieDir(), localReleaseDir, asset), ""
+	if err = useLocalRelease(local, want, put); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("update: %s is not used: %v", local, err)
+		}
+		// What arrived stays in the data folder for the next attempt.
+		part, err = pullPackage(ctx, collieDir(), xferPullSource{url: base + asset, sha: want}, releaseAssetMost, put)
+	}
 	if errors.Is(err, errPackageDigest) {
 		err = errors.New("下载的文件校验不对，再试一次")
 	} else if err != nil {
@@ -514,7 +557,11 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 	if rerr != nil || !strings.Contains(string(out), tag) {
 		return "", "", fmt.Errorf("新版本在这台电脑上跑不起来：%v %s", rerr, strings.TrimSpace(string(out)))
 	}
-	dropXferPull(part)
+	if part != "" {
+		dropXferPull(part)
+	} else if err := os.Remove(local); err != nil {
+		log.Printf("update: remove the used %s: %v", local, err)
+	}
 	path, tmp = tmp, ""
 	return path, want, nil
 }
