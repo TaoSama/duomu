@@ -221,10 +221,15 @@ duomuApp.register(function* (shared) {
     ? (globalThis.DuomuI18n?.t("inbox.loadConvTimeout") ?? "读取会话超时") : err.message;
   // Nothing of the conversation is on screen. One that is really empty was read, and stays.
   const inboxConvBlank = () => !shared.inboxDetail || !!shared.inboxDetail.history_unavailable && !shared.inboxDetail.msgs?.length;
-  let timedOut = false; // the hub hears of it with the next read, and lets fewer reads go ahead of one
+  // Extensions, by account, that did not answer in time. The hub hears of it with
+  // the next read of the same one, and lets fewer reads go ahead of it.
+  const timedOut = new Set();
+  const inboxLine = (url) => {
+    const id = decodeURIComponent(url.match(/[?&]id=([^&]*)/)?.[1] || "");
+    return id.split(":", 1)[0] + "\n" + ((0, shared.inboxAccount)(id) || "");
+  };
   async function readConv(url, options, retry, tries = [INBOX_CONV_REFRESH_MS]) {
-    const after = timedOut ? "&timed_out=1" : "";
-    timedOut = false;
+    const line = inboxLine(url), after = timedOut.delete(line) ? "&timed_out=1" : "";
     const limit = AbortSignal.timeout(tries[0]);
     const started = Date.now();
     try {
@@ -236,7 +241,7 @@ duomuApp.register(function* (shared) {
       }
       return d;
     } catch (err) {
-      if (err.name === "TimeoutError") timedOut = true;
+      if (err.name === "TimeoutError") timedOut.add(line);
       if (tries.length < 2 || !retryableRead(err) || !retry()) throw err;
       await (0, shared.sleep)(INBOX_CONV_RETRY_MS);
       if (!retry()) throw err;
