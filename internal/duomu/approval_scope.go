@@ -15,6 +15,8 @@ var (
 	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?|f\s+full\s+diff)$`)
 	approvalChineseHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:按\s*)?(?:enter|return|esc|escape|tab|space|shift\+[←→↑↓]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格|方向键|上下键)\s*(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航|主输入框)|(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航)\s*[（(]\s*(?:enter|return|esc|escape|tab|space|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格)\s*[）)])$`)
 	approvalStatusFooterRe        = regexp.MustCompile(`(?i)(?:^esc to (?:cancel|interrupt)\b|⚠\s*\d+\s+warnings?|\bf2 to view\b|\bweekly\s+\d+%\s+left\b|\b\d+%\s+left\b.*·|^[⏸⏵])`)
+	approvalProxyFooterRe         = regexp.MustCompile(`(?i)^(?:(?:api\s+)?error:\s*)?(?:(?:http(?:/\d(?:\.\d)?)?\s+)?407\s+proxy\s+authentication\s+required|proxy\s+authentication\s+required(?:\s*\(\s*(?:http(?:/\d(?:\.\d)?)?\s+)?407\s*\))?)\.?$`)
+	approvalStatusSegRe           = regexp.MustCompile(`(?i)^(?:(?:auto|plan|normal|bypass|自动|规划|普通|跳过)|(?:minimal|low|medium|high|xhigh|max)|思考\s*(?:极低|低|中|高|极高|最大)|context\s+\S+\s+used|\S+\s+used|used|\S+\s+window|weekly\s+\d+%\s+left|\d+%\s+left|\?\s*for\s+shortcuts|←\s*for\s+agents|f2\s+to\s+view|⚠\s*\d+\s+warnings?|esc\s+to\s+(?:cancel|interrupt)|shift\+tab\s+to\s+cycle|⏎\s*send)$`)
 	approvalFreeformPlaceholderRe = regexp.MustCompile(`(?i)^(?:type your answer|enter your answer|请输入你的回答)`)
 )
 
@@ -265,13 +267,51 @@ func approvalDialogScope(lines []string, rules []approvalRule) ([]string, []appr
 
 func isApprovalFooterLine(line string) bool {
 	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
+	if trimmed == "" || approvalEndsWithQuestion(trimmed) ||
+		strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") {
 		return false
 	}
 	return agyDialogFooterRe.MatchString(trimmed) ||
 		approvalStatusFooterRe.MatchString(trimmed) ||
 		claudeApprovalCountdown.MatchString(line) ||
-		isAgyProxyError(trimmed)
+		approvalProxyFooterRe.MatchString(trimmed)
+}
+
+func isApprovalFooterContinuation(prev, cur string) bool {
+	prev = strings.TrimSpace(prev)
+	cur = strings.TrimSpace(cur)
+	if prev == "" || cur == "" || approvalEndsWithQuestion(cur) ||
+		strings.HasSuffix(cur, ":") || strings.HasSuffix(cur, "：") ||
+		strings.HasSuffix(cur, "。") || strings.HasSuffix(cur, "！") || strings.HasSuffix(cur, "!") {
+		return false
+	}
+	joined := prev + " " + cur
+	if approvalProxyFooterRe.MatchString(joined) {
+		return true
+	}
+	if approvalProxyFooterRe.MatchString(prev) {
+		return false
+	}
+	if !agyDialogFooterRe.MatchString(prev) && !approvalStatusFooterRe.MatchString(prev) {
+		return false
+	}
+	body := strings.TrimSpace(strings.TrimRight(cur, "·•|"))
+	if body == "" {
+		return false
+	}
+	parts := approvalHintSplitRe.Split(body, -1)
+	matched := 0
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !approvalStatusSegRe.MatchString(p) {
+			return false
+		}
+		matched++
+	}
+	return matched > 0 && (agyDialogFooterRe.MatchString(joined) || approvalStatusFooterRe.MatchString(joined))
 }
 
 func claudeCountdownSpan(lines []string, idx int) int {
@@ -373,49 +413,48 @@ func extendNumberedLastChoice(lines []string, end, width int) int {
 // approvalPostMenuStart returns the index of the first line below a candidate
 // menu that belongs to a newer prompt or unrelated text rather than standalone
 // key hints or CLI status footers.
-func approvalPostMenuStart(lines []string, end int, numbered bool, width int) int {
+func approvalPostMenuStart(lines []string, end int, numbered bool, _ int) int {
 	sawBlank := false
-	prevWasHint := false
-	prevWasFooter := false
+	prevHint := ""
+	prevFooter := ""
 	for i := end + 1; i < len(lines); i++ {
 		l := lines[i]
 		trimmed := strings.TrimSpace(l)
 		if trimmed == "" {
 			sawBlank = true
-			prevWasHint = false
-			prevWasFooter = false
+			prevHint = ""
+			prevFooter = ""
 			continue
 		}
 		if span := claudeCountdownSpan(lines, i); span > 0 {
-			prevWasHint = false
-			prevWasFooter = true
+			prevHint = ""
+			prevFooter = ""
 			i += span - 1
 			continue
 		}
 		if idleRe.MatchString(l) {
-			prevWasHint = false
-			prevWasFooter = true
+			prevHint = ""
+			prevFooter = ""
 			continue
 		}
 		if isStandaloneApprovalHintLine(l) {
-			prevWasHint = true
-			prevWasFooter = false
+			prevHint = trimmed
+			prevFooter = ""
 			continue
 		}
 		if isApprovalFooterLine(l) {
-			prevWasHint = false
-			prevWasFooter = true
+			prevHint = ""
+			prevFooter = trimmed
 			continue
 		}
-		wrappedFromPrev := wrappedFromPrevLine(lines[i-1], l, width)
 		endsWithColon := strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：")
-		if prevWasHint && !approvalEndsWithQuestion(trimmed) && !endsWithColon &&
-			isStandaloneApprovalHintLine(strings.TrimSpace(lines[i-1])+" "+trimmed) {
+		if prevHint != "" && !approvalEndsWithQuestion(trimmed) && !endsWithColon &&
+			isStandaloneApprovalHintLine(prevHint+" "+trimmed) {
+			prevHint = prevHint + " " + trimmed
 			continue
 		}
-		if prevWasFooter && !approvalEndsWithQuestion(trimmed) && !endsWithColon &&
-			(wrappedFromPrev || approvalIndent(l) > approvalIndent(lines[i-1]) ||
-				strings.HasSuffix(strings.TrimSpace(lines[i-1]), "·")) {
+		if prevFooter != "" && isApprovalFooterContinuation(prevFooter, trimmed) {
+			prevFooter = prevFooter + " " + trimmed
 			continue
 		}
 		if !numbered && !sawBlank && isApprovalToolOutputLine(l) {

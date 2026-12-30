@@ -688,6 +688,86 @@ func TestDialogLocalizationWrappedLastChoiceAndFooters(t *testing.T) {
 		}
 	})
 
+	t.Run("proxy error question and indented prompt below status footer reject stale submit", func(t *testing.T) {
+		q1 := strings.Join([]string{
+			"Which environment?",
+			"  › 1. A",
+			"    2. B",
+			"",
+			"  enter submit   ⌃] skip   ⇧→ main prompt",
+		}, "\n")
+
+		for _, tc := range []struct {
+			name      string
+			extra     []string
+			wantInQ   string
+		}{
+			{
+				name: "question mentioning HTTP 407 Proxy Authentication Required",
+				extra: []string{
+					"",
+					"How do you resolve HTTP 407 Proxy Authentication Required?",
+					"  enter submit   ⌃] skip   ⇧→ main prompt",
+				},
+				wantInQ: "How do you resolve HTTP 407 Proxy Authentication Required?",
+			},
+			{
+				name: "HTTP 407 status followed by indented prompt",
+				extra: []string{
+					"",
+					"HTTP 407 Proxy Authentication Required",
+					"  Enter the branch name",
+					"  enter submit   ⌃] skip   ⇧→ main prompt",
+				},
+				wantInQ: "Enter the branch name",
+			},
+			{
+				name: "warning status followed by indented prompt",
+				extra: []string{
+					"",
+					"⚠ 2 warnings",
+					"  Enter the branch name",
+					"  enter submit   ⌃] skip   ⇧→ main prompt",
+				},
+				wantInQ: "Enter the branch name",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sp, f, w, _ := decisionTestSuper(t)
+				f.mu.Lock()
+				f.panes[w.PaneID].kind = "codex"
+				f.panes[w.PaneID].screen = q1
+				f.mu.Unlock()
+
+				sig1, a1 := readAsk(t, sp, w.PaneID)
+				if len(a1.Choices) != 2 {
+					t.Fatalf("initial choices = %+v", a1.Choices)
+				}
+
+				nextScreen := q1 + "\n" + strings.Join(tc.extra, "\n")
+				f.mu.Lock()
+				f.panes[w.PaneID].screen = nextScreen
+				f.mu.Unlock()
+
+				a, visible := visibleApproval(nextScreen)
+				if visible || len(a.Choices) != 0 {
+					t.Fatalf("stale menu survived under %s: visible=%v choices=%+v", tc.name, visible, a.Choices)
+				}
+				if !strings.Contains(a.Question, tc.wantInQ) {
+					t.Fatalf("question = %q, want %q", a.Question, tc.wantInQ)
+				}
+
+				code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "choice": "A", "sig": sig1})
+				if code != http.StatusConflict {
+					t.Fatalf("stale A under %s = %d (%v), want 409 Conflict", tc.name, code, out)
+				}
+				if writes := f.count("pane.send_keys"); writes != 0 {
+					t.Fatalf("sent %d keystrokes under %s, want 0", writes, tc.name)
+				}
+			})
+		}
+	})
+
 	t.Run("choice continuation preserves leading indentation, line breaks, and double spaces for both last and non-last options", func(t *testing.T) {
 		cases := []struct {
 			name    string
