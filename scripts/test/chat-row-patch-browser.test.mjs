@@ -174,6 +174,8 @@ test("the end of the just-answered highlight only drops its class", { skip, time
 
 test("main chat rows updated in place equal rows drawn anew", { skip, timeout: 120000 }, async (t) => {
   const page = await openChat(t, DESKTOP);
+  // Every step draws all rows twice. Only their HTML counts here, so rows off the screen need no layout.
+  await page.addStyleTag({ content: "#super-thread > * { content-visibility: auto; }" });
   const got = await page.evaluate(() => {
     const s = testShared, box = document.querySelector("#super-thread");
     let seed = 11, n = 0;

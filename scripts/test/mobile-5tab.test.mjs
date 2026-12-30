@@ -48,6 +48,7 @@ test("mobile 5-tab assets are wired into index.html and shell-views.js in bundle
   }
   assert.match(mobile5TabCSS, /color:\s*var\(--on-attn\)/, "attn badge uses semantic --on-attn contrast token");
   assert.match(mobile5TabCSS, /color:\s*var\(--on-info\)/, "info badge uses semantic --on-info contrast token");
+  assert.match(mobile5TabCSS, /#mob-badge-inbox\s*\{[^}]*background:\s*var\(--fg-3\);[^}]*color:\s*var\(--bg\);/, "inbox nav badge always uses neutral gray tokens regardless of @me state");
   assert.match(mobile5TabViewsSrc, /item\.enabled === true && !item\.paused/, "More timer count uses enabled && !paused semantics");
   assert.match(shellViews, /id="v-tasks"/);
   assert.match(shellViews, /id="v-tasks-host"/);

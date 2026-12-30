@@ -5,6 +5,7 @@ import argparse
 import concurrent.futures
 import glob
 import json
+import math
 import os
 import re
 import shlex
@@ -54,6 +55,7 @@ BROWSER_TESTS = (
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/narrow-column-content-browser.test.mjs",
     "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
+    "scripts/test/fold-sidebar-search-icon-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
@@ -441,10 +443,24 @@ def playwright_module():
     return str(cli.parent)
 
 
+def browser_weights():
+    """Seconds per suite, and the suites with no record. Those count as the longest
+    one: a long suite that starts last keeps a whole runner waiting for it alone."""
+    times = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8")) if BROWSER_WEIGHTS.is_file() else {}
+    recorded = {
+        name: times[Path(name).name] for name in BROWSER_TESTS
+        if type(times.get(Path(name).name)) in (int, float) and 0 < times[Path(name).name] < math.inf
+    }
+    longest = max(recorded.values(), default=DEFAULT_BROWSER_WEIGHT)
+    return {name: recorded.get(name, longest) for name in BROWSER_TESTS}, set(BROWSER_TESTS) - set(recorded)
+
+
 def browser_shard(index, count):
-    weights = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8"))
-    weights = {name: weights.get(Path(name).name, DEFAULT_BROWSER_WEIGHT) for name in BROWSER_TESTS}
-    return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
+    weights, unrecorded = browser_weights()
+    return sorted(
+        assign(BROWSER_TESTS, count, weights)[index],
+        key=lambda name: (name not in unrecorded, -weights[name], name),
+    )
 
 
 def browser_command(suite):
@@ -487,11 +503,15 @@ def run_browser_suites(suites, *, env):
         return suite, result, time.monotonic() - started
 
     failures = []
+    _, unrecorded = browser_weights()
     with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
         for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
             suite, result, seconds = future.result()
             print(f"--- {suite} ({seconds:.1f}s) ---")
             print(result.stdout, end="", flush=True)
+            if suite in unrecorded:
+                prefix = "::warning title=Browser suite without a recorded time::" if env.get("GITHUB_ACTIONS") else "WARNING: "
+                print(f"{prefix}{suite} took {max(1, round(seconds))}s and has no time in {BROWSER_WEIGHTS.relative_to(ROOT)}. Record it to balance the shards.")
             idle = idle_browser_suite(suite, result.stdout)
             if result.returncode:
                 failures.append(suite)
