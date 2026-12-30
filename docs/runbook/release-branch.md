@@ -10,7 +10,7 @@ TARGET=$(git rev-parse origin/main)   # 或 main 上任意一个更早、已全�
 git push origin "$TARGET:refs/heads/release"
 ```
 
-不要加 `--force`。普通 push 只接受快进，会直接拒绝倒退。
+不要加 `--force`。普通 push 只接受快进，会直接拒绝倒退。远端不能再有 `release/` 开头的分支，否则 Git 会因目录与文件命名冲突拒绝推送 `release`。
 
 推送后，Go workflow 在 `release` 上很快结束，它不选任何检查，只负责触发 Publish desktop release。它先运行一个没有密钥、只有读权限的校验作业，用 `main` 上的 `scripts/release_gate.py` 核对。以下条件都满足，才启动带签名密钥的发布作业：
 
