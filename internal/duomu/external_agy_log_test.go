@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// noSuchPID is above every limit on process IDs, so nothing can be read about it.
+const noSuchPID = 1 << 30
+
 func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -19,6 +22,8 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 		earlierLog   bool
 		resumeAbsent bool
 		shared       bool
+		locked       string // conversation whose presence lock is on disk but not open here
+		unreadable   bool   // the files this process has open cannot be listed
 		wantSession  string
 	}{
 		{name: "one new log", wantSession: externalFirstID},
@@ -26,6 +31,9 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 		{name: "log predates process", earlierLog: true},
 		{name: "explicit resume waits for its log", resumeAbsent: true},
 		{name: "another AGY process shares the workspace", shared: true},
+		{name: "log of an AGY process that has exited", locked: externalFirstID},
+		{name: "locked log when open files are unknown", locked: externalFirstID, unreadable: true, wantSession: externalFirstID},
+		{name: "only the other log belongs to an exited process", secondLog: true, locked: externalOtherID, wantSession: externalFirstID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
@@ -34,6 +42,9 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 			logs := map[string]string{first: "{}\n"}
 			if tc.secondLog {
 				logs[filepath.Join("brain", externalOtherID, ".system_generated", "logs", "transcript.jsonl")] = "{}\n"
+			}
+			if tc.locked != "" {
+				logs[filepath.Join("presence", tc.locked+".lock")] = ""
 			}
 			writeFiles(t, root, logs)
 			db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
@@ -74,7 +85,11 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 				process.launch.args = []string{"--conversation", externalOtherID}
 			}
 			s := &Server{home: home}
-			s.locateExternal(process, &proc{})
+			pid := os.Getpid()
+			if tc.unreadable {
+				pid = noSuchPID
+			}
+			s.locateExternal(process, &proc{pid: pid})
 			if process.agyCandidate != (tc.wantSession != "") {
 				t.Errorf("candidate = %t, want %t", process.agyCandidate, tc.wantSession != "")
 			}

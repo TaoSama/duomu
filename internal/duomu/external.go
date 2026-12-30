@@ -484,7 +484,7 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 	if len(herdrAgyChildren) > 0 {
 		match := s.agyTranscriptMatcher()
 		recordHerdrAgyListed(herdrAgyChildren, children, listed, func(pid int, kids []int) string {
-			sess, _, _ := matchingWritableTranscript(pid, kids, match)
+			sess, _, _, _ := matchingWritableTranscript(pid, kids, match)
 			return sess
 		})
 	}
