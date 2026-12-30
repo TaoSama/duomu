@@ -593,6 +593,9 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 			return
 		}
 	} else {
+		if target == routerName && tracked && list[0].Source == "chat" && !sp.routerChatInputReady(ctx, pane, list) {
+			return
+		}
 		var tail coldDeliveryTail
 		lark, fresh, words, ok := sp.prepareDeliveryWithTail(target, pane, list, &tail, opts.midTurn, baselines...)
 		if !ok {

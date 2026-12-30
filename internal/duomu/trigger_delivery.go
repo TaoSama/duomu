@@ -600,9 +600,9 @@ func (sp *Super) deliveryBlockedLocked(target, pane string, next *Trigger) bool 
 			if to != target && (pane == "" || a.Pane != pane) {
 				continue
 			}
-			// A busy pane can pause read-back indefinitely. Main chat can
-			// pass a mid-turn send unless its text is still in the input box.
-			if mainChat && to == routerName && a.MidTurnPosition > 0 && a.ReadBack != nil && a.ReadBack.Reason != promptTyped.why() {
+			// The saved verdict can be stale or missing after a restart.
+			// Check the live composer after reserving the Router instead.
+			if mainChat && to == routerName && a.MidTurnPosition > 0 && a.ReadBack != nil {
 				continue
 			}
 			if a.ReadBack != nil || a.Outcome != "" {

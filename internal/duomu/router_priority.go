@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"slices"
 	"time"
 )
@@ -177,4 +178,60 @@ func (sp *Super) ingestWorkerDecisionLocked(w *Worker, decision, text string) {
 	t.WorkerDecision = decision
 	t.Immediate = true
 	sp.wakeRouterLoop()
+}
+
+// Called with routerSending reserved. Only mid-turn read-backs can have
+// passed deliveryBlockedLocked. Read the pane once for the whole batch.
+func (sp *Super) routerChatInputReady(ctx context.Context, pane string, list []*Trigger) bool {
+	sp.mu.Lock()
+	var ids []string
+	for _, t := range sp.st.Triggers {
+		a := t.Deliveries[routerName]
+		if a.Pane == pane && a.MidTurnPosition > 0 && a.ReadBack != nil {
+			ids = append(ids, t.ID)
+		}
+	}
+	if len(ids) == 0 {
+		sp.mu.Unlock()
+		return true
+	}
+	kind := sp.st.Settings.RouterKind
+	if a, ok := sp.cachedRouterLiveLocked(sp.now()); ok && a.Pane == pane {
+		kind = a.Kind
+	}
+	sp.mu.Unlock()
+
+	screen, ok, _, _ := sp.receiptScreen(ctx, pane)
+	box, _ := screenInputBox(screen, kind)
+	readable := ok && box != ""
+	occupied := readable && slices.ContainsFunc(ids, func(id string) bool {
+		return screenPrompt(screen, receiptProbe(id), kind).typed > 0
+	})
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if ctx.Err() != nil || pane != sp.listedRouterPaneLocked() {
+		return false
+	}
+	now := sp.now()
+	var expired []*Trigger
+	for _, t := range list {
+		if t.Status != "queued" || !tracksDelivery(t, routerName) {
+			continue
+		}
+		switch {
+		case readable:
+			t.composerUnreadableSince = time.Time{}
+		case t.composerUnreadableSince.IsZero():
+			t.composerUnreadableSince = now
+		case now.Sub(t.composerUnreadableSince) >= receiptReadBackWait:
+			expired = append(expired, t)
+		}
+	}
+	if !readable {
+		// No safe write is possible. Return a retryable receipt rather
+		// than pausing the chat for the lifetime of a working pane.
+		sp.failReceiptsLocked(expired, "无法读取 Duomu 终端输入框，消息未发送，请重试", pane)
+		return false
+	}
+	return !occupied
 }

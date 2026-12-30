@@ -206,7 +206,7 @@ func TestMidTurnChatDuringReadBack(t *testing.T) {
 	old := promptConfirmWait
 	promptConfirmWait = 500 * time.Millisecond
 	t.Cleanup(func() { promptConfirmWait = old })
-	for _, kind := range []string{"question", "watch", "typed"} {
+	for _, kind := range []string{"question", "watch", "typed", "cleared"} {
 		t.Run(kind, func(t *testing.T) {
 			sp, f, p := questionRouter(t, "codex")
 			var q *Trigger
@@ -216,19 +216,25 @@ func TestMidTurnChatDuringReadBack(t *testing.T) {
 			} else {
 				q = questionReport(t, sp, "BLOCKED: choose one", "")
 			}
-			if kind == "typed" {
+			typed := kind == "typed" || kind == "cleared"
+			if typed {
 				p.dropEnters = 10
 			} else {
 				p.dropPrompts = 1
 			}
 			sp.tick(t.Context())
 			a := q.Deliveries[routerName]
-			if a.ReadBack == nil || a.MidTurnPosition == 0 || (a.ReadBack.Reason == promptTyped.why()) != (kind == "typed") {
+			if a.ReadBack == nil || a.MidTurnPosition == 0 || (a.ReadBack.Reason == promptTyped.why()) != typed {
 				t.Fatalf("unexpected pending delivery: %+v", a.ReadBack)
 			}
 			// Drive reconciliation synchronously, keeping the same busy pane.
 			sp.receiptReconciling = true
 			live := map[string]liveAgent{routerName: {Pane: a.Pane, Kind: "codex", Status: "working"}}
+			if kind == "cleared" {
+				f.mu.Lock()
+				p.box, p.dropEnters = "", 0
+				f.mu.Unlock()
+			}
 			if kind != "typed" {
 				sp.reconcilePendingReceipts(t.Context(), time.Now().Add(6*time.Minute), live, nil)
 				if rb := q.Deliveries[routerName].ReadBack; rb == nil || !rb.Until.IsZero() {
@@ -250,6 +256,57 @@ func TestMidTurnChatDuringReadBack(t *testing.T) {
 				!strings.Contains(p.said[0], "#"+chat.ID+" · ") || strings.Contains(p.said[0], "#"+q.ID+" · ") ||
 				other.Status != "queued" || q.Deliveries[routerName].ReadBack == nil || f.count("agent.prompt") != 2 {
 				t.Fatalf("expected separate chat in one tick, elapsed=%v status=%s prompts=%v", elapsed, chat.Status, p.said)
+			}
+		})
+	}
+}
+
+func TestMidTurnChatAfterInterruptedPaste(t *testing.T) {
+	for _, mode := range []string{"collapsed", "visible", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			sp, f, p := questionRouter(t, "codex")
+			now := time.Now()
+			clock, advance := testClock(now)
+			sp.nowFn = clock
+			q := questionReport(t, sp, "BLOCKED: choose one", "")
+			q.Targets = []string{routerName}
+			pane := sp.routerPane(t.Context())
+			if pane == "" || !sp.beginDeliveryAttemptLocked(routerName, []*Trigger{q}, deliveryAttempt{Pane: pane}, true) {
+				t.Fatal("could not journal question")
+			}
+			// Crash after pasting but before recording the outcome of Enter.
+			p.box = "[collie] 1 new event\n\n#" + q.ID + " · chat:main · worker\n  " + q.Text
+			reloadQuestionRouter(t, sp)
+			q = sp.st.trigger(q.ID)
+			sp.recoverDeliveries(t.Context(), nil, map[string]liveAgent{routerName: {Pane: pane, Kind: "codex", Status: "working"}})
+			if rb := q.Deliveries[routerName].ReadBack; rb == nil || rb.Reason == promptTyped.why() {
+				t.Fatal("missing restart recovery")
+			}
+			sp.receiptReconciling = true // no background Enter during the test
+			switch mode {
+			case "visible":
+				p.sim, p.screen = false, "› "+p.box+"\n────"
+			case "unreadable":
+				f.readError = &HerdrError{Code: "read_failed"}
+			}
+			chat := sp.Ingest("chat", mainThread, "you", "separate message", "", routerName, "")
+			trackReceipt(sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, At: now, Text: chat.Text}), chat, routerName, "")
+			sp.tick(t.Context())
+			if chat.Status != "queued" || f.count("agent.prompt") != 0 || !strings.Contains(p.box, receiptProbe(q.ID)) {
+				t.Fatalf("unsafe write after restart: status=%s prompts=%q", chat.Status, p.said)
+			}
+			if mode == "unreadable" {
+				advance(receiptReadBackWait)
+				sp.tick(t.Context())
+				if chat.Status != "failed" || !sp.receiptViewLocked(chat, nil).Retry || f.count("agent.prompt") != 0 {
+					t.Fatalf("unreadable composer must give a retryable failure: %+v", chat.Receipt)
+				}
+				return
+			}
+			p.sim, p.box = true, ""
+			sp.tick(t.Context())
+			if chat.Status != "delivered" || len(p.said) != 1 || !strings.Contains(p.said[0], receiptProbe(chat.ID)) || strings.Contains(p.said[0], receiptProbe(q.ID)) {
+				t.Fatalf("expected separate delivery when clear: %q", p.said)
 			}
 		})
 	}

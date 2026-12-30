@@ -57,6 +57,8 @@ type Trigger struct {
 	Receipt          *deliveryReceipt           `json:"delivery_receipt,omitempty"`
 	DeliveryFailures map[string]deliveryFailure `json:"delivery_failures,omitempty"`
 	RouterRecall     *routerRecallAttempt       `json:"router_recall,omitempty"`
+	// Local wait for a readable composer before bypassing a pending send.
+	composerUnreadableSince time.Time
 	// FirstDeliveryAttemptAt is permanent: Deliveries may be cleared by completion or retry.
 	FirstDeliveryAttemptAt time.Time           `json:"first_delivery_attempt_at,omitzero"`
 	AutoPickTimerID        string              `json:"auto_pick_timer_id,omitempty"`
