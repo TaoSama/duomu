@@ -137,7 +137,7 @@ func enableGroupRuleForTest(t *testing.T, e *kbEngine) {
 func TestKBReingestFailedOldPathsCannotNewEndpointCan(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	srv := sp.s
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	e := sp.kb
 	enableGroupRuleForTest(t, e)
 	in := e.ingest
@@ -594,7 +594,7 @@ func TestKBReingestFailedRejectsOtherReasonsAndReplayIdempotent(t *testing.T) {
 func TestKBReingestFailedRespectsVisibilityAndRules(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	srv := sp.s
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	e := sp.kb
 	enableGroupRuleForTest(t, e)
 	now := e.clock().Unix()

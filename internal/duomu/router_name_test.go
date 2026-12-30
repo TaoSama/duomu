@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -558,6 +560,37 @@ func (f *fakeHerdr) count(method string) int {
 	return n
 }
 
+// tickFully runs a tick to its end. A tick waits only a moment for two things
+// and then leaves them to the background: an agent list, which the next tick
+// reads, and the context check before a worker's message, which then sends the
+// message itself. A busy computer hits both, so wait for them to finish.
+func tickFully(t *testing.T, sp *Super) {
+	t.Helper()
+	for {
+		sp.tick(t.Context())
+		sp.mu.Lock()
+		var checks []chan struct{}
+		for _, st := range sp.workerCompacts {
+			if st.active {
+				checks = append(checks, st.done)
+			}
+		}
+		sp.mu.Unlock()
+		for _, done := range checks {
+			<-done
+		}
+		sp.tickAgentPolls.mu.Lock()
+		pending := slices.Collect(maps.Values(sp.tickAgentPolls.poll))
+		sp.tickAgentPolls.mu.Unlock()
+		if len(pending) == 0 {
+			return
+		}
+		for _, poll := range pending {
+			<-poll.done
+		}
+	}
+}
+
 func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 	t.Helper()
 	dir := t.TempDir()
@@ -593,14 +626,19 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
 		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
+	waitRouterFilesAtEnd(t, sp)
+	return sp
+}
+
+// waitRouterFilesAtEnd: a tick or a settings change writes the manual and
+// memory in the background. That has to finish before TempDir removes them.
+func waitRouterFilesAtEnd(t *testing.T, sp *Super) {
+	t.Helper()
 	t.Cleanup(func() {
 		sp.routerFilesWG.Wait()
 		stopRouterDeletionWatch(sp.routerDir())
 	})
-	// A tick can start the Router in the background. It writes the manual and
-	// memory under dir, so it has to finish before TempDir removes them.
-	t.Cleanup(func() { waitRouterLaunch(t, sp) })
-	return sp
+	t.Cleanup(func() { waitRouterLaunch(t, sp) }) // first, and its failure does not skip the rest
 }
 
 func launchRouter(t *testing.T, sp *Super) {
