@@ -338,3 +338,208 @@ test("R1 P1-4/P1-5/P1-6/P1-7/P2-3: 0px height jumps, non-overlapping mobile touc
   assert.equal(await pOld.locator("#wb-brief-model-card").count(), 0, "old hub must not render model card");
   assert.equal(y1, y0, "old hub settings first group must not jump");
 });
+
+test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold load 0px jump, online recovery, old-hub yesterday 0 GETs, #/duomu link", async (t) => {
+  // 1. EN offline refresh error on 390 & 673 for BOTH ready and none -> 0px height jump + toast shown
+  for (const [width, height] of [[390, 844], [673, 740]]) {
+    for (const query of ["", "?wbBriefState=none"]) {
+      const p = await openToday(t, { width, height, lang: "en", query });
+      await p.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      const hBefore = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+      await p.evaluate(() => {
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input.url;
+          if (u.includes("/api/wb/day-summary/refresh")) {
+            await new Promise((r) => setTimeout(r, 80));
+            throw new TypeError("Failed to fetch while offline on this device");
+          }
+          return orig(input, init);
+        };
+      });
+      await p.click("[data-wb-brief-refresh]");
+      await p.waitForSelector(".wb-brief-stamp.is-busy");
+      const hWriting = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+      await p.waitForSelector("[data-wb-brief-refresh]");
+      const hAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+      assert.ok(Math.abs(hWriting - hBefore) <= 0.5, `${width} EN ${query || "ready"} writing jump: ${hBefore} -> ${hWriting}`);
+      assert.ok(Math.abs(hAfter - hBefore) <= 0.5, `${width} EN ${query || "ready"} offline jump: ${hBefore} -> ${hAfter}`);
+    }
+  }
+
+  // 2. Cold reload with 400ms delayed GET after visiting once -> 0px jump (both full cache AND height-only placeholder)
+  for (const query of ["", "?wbBriefState=none", "?wbBriefState=no_model"]) {
+    const p = await openToday(t, { width: 390, height: 844, lang: "zh", query });
+    const hSettled = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    // Reload with slow GET: cached view renders on frame 0 -> 0px jump
+    await p.addInitScript(() => {
+      let currentFetch = window.fetch.bind(window);
+      const wrap = (fn) => async (input, init) => {
+        const u = typeof input === "string" ? input : input?.url || "";
+        if (u.includes("/api/wb/day-summary?")) await new Promise((r) => setTimeout(r, 350));
+        return fn(input, init);
+      };
+      currentFetch = wrap(currentFetch);
+      Object.defineProperty(window, "fetch", {
+        configurable: true,
+        get: () => currentFetch,
+        set: (fn) => { currentFetch = wrap(fn); },
+      });
+    });
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForSelector(".wb-agenda-brief");
+    const hCachedDuring = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    await p.waitForTimeout(450);
+    const hCachedAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    assert.ok(Math.abs(hCachedDuring - hSettled) <= 0.5, `cached cold load during jump (${query || "ready"}): ${hSettled} -> ${hCachedDuring}`);
+    assert.ok(Math.abs(hCachedAfter - hSettled) <= 0.5, `cached cold load after jump (${query || "ready"}): ${hSettled} -> ${hCachedAfter}`);
+
+    // Now clear cached views ONLY (simulating new day) while keeping saved height -> 0px jump!
+    await p.evaluate(() => {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("duomu.wbDayBrief.v1:")) {
+          const data = JSON.parse(localStorage.getItem(k));
+          data.views = {};
+          localStorage.setItem(k, JSON.stringify(data));
+        }
+      }
+    });
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForSelector(".wb-agenda-brief.is-brief-loading");
+    const hSizedDuring = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    await p.waitForTimeout(450);
+    const hSizedAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    assert.ok(Math.abs(hSizedDuring - hSettled) <= 0.5, `height-only cold load during jump (${query || "ready"}): ${hSettled} -> ${hSizedDuring}`);
+    assert.ok(Math.abs(hSizedAfter - hSettled) <= 0.5, `height-only cold load after jump (${query || "ready"}): ${hSettled} -> ${hSizedAfter}`);
+  }
+
+  // 3. First load fails offline -> window online event recovers automatically (P1-1)
+  const ctxRec = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    hasTouch: true,
+    isMobile: true,
+    locale: "zh-CN",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => ctxRec.close());
+  await ctxRec.route("**/*", (route) => route.abort());
+  await installDemoRoute(ctxRec);
+  await ctxRec.addInitScript(() => {
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+    window.__briefFailFirst = true;
+    let currentFetch = window.fetch.bind(window);
+    const wrap = (fn) => async (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      if (u.includes("/api/wb/day-summary?") && window.__briefFailFirst) {
+        throw new TypeError("Failed to fetch");
+      }
+      return fn(input, init);
+    };
+    currentFetch = wrap(currentFetch);
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      get: () => currentFetch,
+      set: (fn) => { currentFetch = wrap(fn); },
+    });
+  });
+  const pRec = await ctxRec.newPage();
+  await pRec.goto(`${DEMO}#/wb`, { waitUntil: "networkidle" });
+  await pRec.waitForSelector(".wb-agenda-brief-label");
+  assert.equal(await pRec.locator(".wb-brief-list").count(), 0, "first failed GET falls back without brief list");
+  await pRec.evaluate(() => {
+    window.__briefFailFirst = false;
+    window.dispatchEvent(new Event("online"));
+  });
+  await pRec.waitForSelector(".wb-brief-list");
+
+  // 4. Old hub clicking Yesterday sends 0 /api/wb/day-summary GETs (P2-1)
+  const pOldY = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbOldHub=1" });
+  await pOldY.evaluate(() => {
+    window.__oldBriefCalls = 0;
+    const orig = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const u = typeof input === "string" ? input : input.url;
+      if (u.includes("/api/wb/day-summary")) window.__oldBriefCalls++;
+      return orig(input, init);
+    };
+  });
+  await pOldY.click('.wb-agenda-mobile-days [data-wb-agenda-day="-1"]');
+  await pOldY.waitForTimeout(150);
+  const oldCalls = await pOldY.evaluate(() => window.__oldBriefCalls);
+  assert.equal(oldCalls, 0, "old hub clicking Yesterday must send 0 /api/wb/day-summary GETs");
+
+  // 5. #/duomu?entry=... point link is rendered clickable (Item 4) AND empty href renders plain text without <a>/underline/focus (#t103396)
+  const pDuomu = await openToday(t, { width: 390, height: 844, lang: "zh" });
+  const linkHref = await pDuomu.evaluate(() => document.querySelector('.wb-brief-list a[href*="entry=e9001"]')?.getAttribute("href") || "");
+  assert.match(linkHref, /^#\/(?:collie|duomu)\?entry=e9001$/);
+  const plainCheck = await pDuomu.evaluate(() => {
+    const html = window.duomuWorkbenchTodayBrief.renderCard({
+      day: 0, briefPaw: "", title: "Duomu · 今日简报", fallbackHTML: "", briefOpen: false,
+      view: {
+        date: "2026-12-30", state: "ready", finalized_at: null, notice: null, can_refresh: true,
+        summary: {
+          text: "总起。", at: "2026-12-30T14:15:00+08:00",
+          points: [
+            { kind: "done", title: "无链接进展", href: "", text: "已完成。" },
+            { kind: "doing", title: "新路由进展", href: "#/duomu?entry=e9002", text: "推进中。" },
+          ],
+        },
+      },
+      esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+      ico: () => "", formatTime: () => "14:15", formatFinalized: () => "12月30日 04:00",
+    });
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    document.body.appendChild(host);
+    const items = [...host.querySelectorAll(".wb-brief-list li")];
+    const first = items[0];
+    const second = items[1];
+    const res = {
+      firstAnchors: first.querySelectorAll("a").length,
+      firstFocusable: first.querySelectorAll("a,button,[tabindex]").length,
+      firstDecoration: getComputedStyle(first).textDecorationLine,
+      firstText: first.textContent.trim(),
+      secondHref: second.querySelector("a")?.getAttribute("href") || "",
+    };
+    host.remove();
+    return res;
+  });
+  assert.equal(plainCheck.firstAnchors, 0, "empty href point must not render <a>");
+  assert.equal(plainCheck.firstFocusable, 0, "empty href point must not be focusable");
+  assert.equal(plainCheck.firstDecoration, "none", "empty href point must not be underlined");
+  assert.equal(plainCheck.firstText, "已结案：无链接进展 已完成。");
+  assert.equal(plainCheck.secondHref, "#/duomu?entry=e9002");
+
+  // 6. 409 read_only in ZH & EN keeps previous summary, does not stay in writing, shows read-only toast, 0px jump (#t103349)
+  for (const [lang, expectedRe] of [["zh", /只读.*主站/], ["en", /read-only.*primary/i]]) {
+    const pRO = await openToday(t, { width: 390, height: 844, lang });
+    const hBefore = await pRO.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    const leadBefore = await pRO.evaluate(() => document.querySelector(".wb-brief-body p")?.textContent.trim() || "");
+    await pRO.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.includes("/api/wb/day-summary/refresh")) {
+          return new Response(JSON.stringify({ code: "read_only" }), { status: 409, headers: { "Content-Type": "application/json" } });
+        }
+        return orig(input, init);
+      };
+    });
+    await pRO.click("[data-wb-brief-refresh]");
+    await pRO.waitForSelector("#toasts .toast");
+    const roState = await pRO.evaluate(() => ({
+      hAfter: +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2),
+      leadAfter: document.querySelector(".wb-brief-body p")?.textContent.trim() || "",
+      busy: !!document.querySelector(".wb-brief-stamp.is-busy"),
+      toast: document.querySelector("#toasts .toast")?.textContent.trim() || "",
+    }));
+    assert.equal(roState.busy, false, `${lang}: 409 read_only must not stay in writing`);
+    assert.equal(roState.leadAfter, leadBefore, `${lang}: must preserve previous summary`);
+    assert.ok(Math.abs(roState.hAfter - hBefore) <= 0.5, `${lang}: 409 read_only height jump: ${hBefore} -> ${roState.hAfter}`);
+    assert.match(roState.toast, expectedRe, `${lang}: toast must explain read-only hub`);
+  }
+});

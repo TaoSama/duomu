@@ -11,14 +11,63 @@
   const WB_SETTINGS_MODEL_HREF = "#/wb/_/settings#wb-brief-model-card";
   const VALID_STATES = new Set(["none", "writing", "ready", "final", "quiet", "unconfigured", "failed"]);
   const LEADING_PUNCT_RE = /^[，。、；：！？.,;:!?）)]/;
-  const POINT_HREF_RE = /^(?:#\/auto\/memory\?file=[^#\s]+|#\/collie\?entry=[^&#\s]+|#\/d\/[^#\s]+)$/;
+  const POINT_OTHER_HREF_RE = /^(?:#\/auto\/memory\?file=[^#\s]+|#\/d\/[^#\s]+)$/;
+  const FALLBACK_ENTRY_HREF_RE = /^#\/(?:collie|duomu)\?entry=(e\d+)$/;
   const NOTICE_HREF_RE = /^(?:#\/auto\/hooks\/ext\/small-model|#\/wb\/_\/settings(?:[#?][^\s]*)?)$/;
+  const MAX_CACHED_VIEWS = 7;
+  const MAX_CACHED_HEIGHTS = 12;
 
   const currentLang = () => (globalThis.DuomuI18n?.getLang?.() === "en" ? "en" : "zh");
 
   function safePointHref(href) {
     const s = String(href || "").trim();
-    return POINT_HREF_RE.test(s) ? s : "";
+    if (!s) return "";
+    if (POINT_OTHER_HREF_RE.test(s)) return s;
+    const mr = globalThis.duomuMainRoute;
+    if (mr && typeof mr.canonical === "function" && typeof mr.entryLink?.test === "function") {
+      const canon = mr.canonical(s);
+      return mr.entryLink.test(canon) ? canon : "";
+    }
+    return FALLBACK_ENTRY_HREF_RE.test(s) ? s : "";
+  }
+
+  function storageKey() {
+    let path = "/";
+    try { path = globalThis.location?.pathname || "/"; } catch {}
+    return `duomu.wbDayBrief.v1:${path}`;
+  }
+
+  function readStore() {
+    try {
+      const raw = globalThis.localStorage?.getItem?.(storageKey());
+      if (!raw) return { views: {}, heights: {} };
+      const parsed = JSON.parse(raw);
+      return {
+        views: parsed && typeof parsed.views === "object" && parsed.views ? parsed.views : {},
+        heights: parsed && typeof parsed.heights === "object" && parsed.heights ? parsed.heights : {},
+      };
+    } catch {
+      return { views: {}, heights: {} };
+    }
+  }
+
+  function writeStore(data) {
+    try {
+      globalThis.localStorage?.setItem?.(storageKey(), JSON.stringify(data));
+    } catch {}
+  }
+
+  function widthBucket() {
+    const w = Number(globalThis.innerWidth);
+    if (!Number.isFinite(w) || w <= 0) return "0";
+    return String(Math.round(w / 40) * 40);
+  }
+
+  function cleanPersistableView(view) {
+    if (!isValidPayload(view) || view.state === "writing") return null;
+    const copy = { ...view };
+    delete copy._refreshError;
+    return copy;
   }
 
   function safeNoticeHref(href) {
@@ -74,19 +123,24 @@
     return !!(raw && typeof raw === "object" && typeof raw.state === "string" && VALID_STATES.has(raw.state));
   }
 
-  function renderCard({ day, briefPaw, title, fallbackHTML, briefOpen, view, supported = false, loading = false, esc, ico, formatTime, formatFinalized }) {
+  function renderCard({ day, briefPaw, title, fallbackHTML, briefOpen, view, supported = false, loading = false, savedHeight = 0, esc, ico, formatTime, formatFinalized }) {
     const aria = esc(tx("wb.briefAria", "Duomu 概况"));
     const labelHTML = `<div class="wb-agenda-brief-label">${briefPaw}<span>${title}</span></div>`;
 
     // Tomorrow or unloaded/unsupported backend -> exact legacy brief card
     if (day === 1 || !view || !isValidPayload(view)) {
       if (day !== 1 && supported && loading) {
-        return `<section class="wb-agenda-brief" aria-label="${aria}">
+        const h = Number.isFinite(savedHeight) && savedHeight > 40 ? Math.round(savedHeight * 100) / 100 : 0;
+        const lines = h > 0 && h < 105
+          ? `<span class="skel-line" style="width:58%"></span>`
+          : h > 0 && h < 150
+            ? `<span class="skel-line" style="width:84%"></span><span class="skel-line" style="width:60%"></span>`
+            : `<span class="skel-line" style="width:90%"></span><span class="skel-line" style="width:74%"></span><span class="skel-line" style="width:62%"></span>`;
+        const styleAttr = h > 0 ? ` style="min-height:${h}px"` : "";
+        return `<section class="wb-agenda-brief is-brief-loading"${styleAttr} aria-label="${aria}">
           ${labelHTML}
-          <div class="wb-brief-loading" role="status" aria-label="${esc(tx("wb.briefGeneratingAria", "正在生成简报"))}">
-            <span class="skel-line" style="width:90%"></span>
-            <span class="skel-line" style="width:74%"></span>
-            <span class="skel-line" style="width:62%"></span>
+          <div class="wb-brief-loading${h > 0 ? " is-sized" : ""}" role="status" aria-label="${esc(tx("wb.briefGeneratingAria", "正在生成简报"))}">
+            ${lines}
           </div>
         </section>`;
       }
@@ -218,12 +272,71 @@
     const inflightLang = new Map();
     const seqByDate = new Map();
     const loadingDates = new Set();
+    const staleDates = new Set();
+    const prevBeforeWriting = new Map();
 
     const nextSeq = (dateKey) => {
       const n = (seqByDate.get(dateKey) || 0) + 1;
       seqByDate.set(dateKey, n);
       return n;
     };
+
+    function persistView(dateKey, view) {
+      const clean = cleanPersistableView(view);
+      if (!dateKey || !clean) return;
+      const store = readStore();
+      store.views[dateKey] = { lang: currentLang(), at: Date.now(), view: clean };
+      const entries = Object.entries(store.views)
+        .sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0))
+        .slice(0, MAX_CACHED_VIEWS);
+      store.views = Object.fromEntries(entries);
+      writeStore(store);
+    }
+
+    function clearPersistedViews() {
+      const store = readStore();
+      if (!Object.keys(store.views).length) return;
+      store.views = {};
+      writeStore(store);
+    }
+
+    function hydrateView(dateKey) {
+      if (!dateKey) return null;
+      const entry = readStore().views[dateKey];
+      if (!entry || !isValidPayload(entry.view) || entry.view.state === "writing") return null;
+      if (entry.view.notice && entry.lang && entry.lang !== currentLang()) return null;
+      return entry.view;
+    }
+
+    function rememberHeight(day, height) {
+      if (day === 1 || !Number.isFinite(height) || height <= 40 || height > 1200) return;
+      const rounded = Math.round(height * 100) / 100;
+      const bucket = widthBucket();
+      const dayKey = `${bucket}:${day}`;
+      const anyKey = `${bucket}:any`;
+      const store = readStore();
+      if (
+        Math.abs((Number(store.heights[dayKey]) || 0) - rounded) < 0.5 &&
+        Math.abs((Number(store.heights[anyKey]) || 0) - rounded) < 0.5
+      ) return;
+      store.heights[dayKey] = rounded;
+      store.heights[anyKey] = rounded;
+      const keys = Object.keys(store.heights);
+      if (keys.length > MAX_CACHED_HEIGHTS) {
+        for (const k of keys.slice(0, keys.length - MAX_CACHED_HEIGHTS)) delete store.heights[k];
+      }
+      writeStore(store);
+    }
+
+    function getSavedHeight(day) {
+      if (day === 1) return 0;
+      const bucket = widthBucket();
+      const heights = readStore().heights;
+      const exact = Number(heights[`${bucket}:${day}`]);
+      if (Number.isFinite(exact) && exact > 40) return exact;
+      const fallback = Number(heights[`${bucket}:any`]);
+      return Number.isFinite(fallback) && fallback > 40 ? fallback : 0;
+    }
 
     function abortGet(dateKey) {
       const ctrl = controllers.get(dateKey);
@@ -237,16 +350,45 @@
 
     function getView(dateKey, day) {
       if (day === 1 || !dateKey) return null;
-      return byDate.get(dateKey) || null;
+      if (byDate.has(dateKey)) return byDate.get(dateKey) || null;
+      const hydrated = hydrateView(dateKey);
+      if (hydrated) {
+        byDate.set(dateKey, hydrated);
+        return hydrated;
+      }
+      return null;
     }
 
     function isLoading(dateKey, day) {
       return day !== 1 && !!dateKey && loadingDates.has(dateKey);
     }
 
+    function needsRetry(dateKey, day) {
+      return day !== 1 && !!dateKey && staleDates.has(dateKey);
+    }
+
+    function exitWriting(dateKey, day, msg) {
+      const cur = byDate.get(dateKey);
+      if (!cur || cur.state !== "writing") return false;
+      const savedPrev = prevBeforeWriting.get(dateKey);
+      prevBeforeWriting.delete(dateKey);
+      const restored = savedPrev || {
+        ...cur,
+        state: hasSummaryContent(cur.summary) ? "ready" : "none",
+        can_refresh: day === 0,
+      };
+      if (typeof toast === "function") {
+        byDate.set(dateKey, { ...restored, _refreshError: "" });
+        if (msg) toast(msg, "attn");
+      } else {
+        byDate.set(dateKey, { ...restored, _refreshError: msg || "" });
+      }
+      return true;
+    }
+
     function signature(dateKey, day) {
       const v = getView(dateKey, day);
-      if (!v) return isLoading(dateKey, day) ? "loading" : "";
+      if (!v) return isLoading(dateKey, day) ? `loading:${getSavedHeight(day)}` : "";
       return JSON.stringify([
         v.date || "",
         v.state || "",
@@ -267,7 +409,7 @@
       const ctrl = new AbortController();
       controllers.set(dateKey, ctrl);
       inflightLang.set(dateKey, lang);
-      const hadView = byDate.has(dateKey);
+      const hadView = !!getView(dateKey, day);
       if (!hadView) {
         loadingDates.add(dateKey);
         onChange?.();
@@ -279,15 +421,29 @@
         if (seqByDate.get(dateKey) !== seq || controllers.get(dateKey) !== ctrl) return null;
         if (isValidPayload(raw)) {
           loadingDates.delete(dateKey);
+          staleDates.delete(dateKey);
+          prevBeforeWriting.delete(dateKey);
           byDate.set(dateKey, raw);
+          persistView(dateKey, raw);
           committed = true;
           onChange?.();
           return raw;
         }
       } catch (err) {
         if (seqByDate.get(dateKey) !== seq || controllers.get(dateKey) !== ctrl || ctrl.signal.aborted) return null;
-        if (err?.status !== 404 && err?.status !== 409) {
+        const msg = err?.data?.error || err?.message || tx("wb.briefErrNoPrev", "简报生成失败");
+        if (err?.status === 404 || err?.status === 409) {
+          if (exitWriting(dateKey, day, err?.status === 409 ? msg : "")) {
+            committed = true;
+            onChange?.();
+          }
+        } else {
           console.warn("reading daily brief:", err);
+          staleDates.add(dateKey);
+          if (exitWriting(dateKey, day, msg)) {
+            committed = true;
+            onChange?.();
+          }
         }
       } finally {
         if (controllers.get(dateKey) === ctrl) {
@@ -300,13 +456,19 @@
       return null;
     }
 
+    async function retryStale(dateKey, day) {
+      if (!needsRetry(dateKey, day)) return null;
+      return load(dateKey, day, { force: true });
+    }
+
     async function refresh(dateKey, day) {
       if (day !== 0 || !dateKey || typeof api !== "function") return null;
-      const prev = byDate.get(dateKey);
+      const prev = getView(dateKey, day);
       if (prev?.state === "writing") return null;
       abortGet(dateKey);
       const seq = nextSeq(dateKey);
       const lang = currentLang();
+      prevBeforeWriting.set(dateKey, prev ? { ...prev, _refreshError: "" } : null);
       byDate.set(dateKey, {
         ...(prev || { date: dateKey, summary: null, finalized_at: null, notice: null, can_refresh: true }),
         state: "writing",
@@ -319,28 +481,32 @@
           body: { date: dateKey, lang },
         });
         if (seqByDate.get(dateKey) !== seq) return null;
+        prevBeforeWriting.delete(dateKey);
         if (isValidPayload(next)) {
+          staleDates.delete(dateKey);
           byDate.set(dateKey, next);
+          persistView(dateKey, next);
           onChange?.();
           return next;
         }
       } catch (err) {
         if (seqByDate.get(dateKey) !== seq) return null;
-        const msg = err?.data?.error || err?.message || tx("wb.briefErrNoPrev", "简报生成失败");
-        if ((err?.status === 429 || err?.status === 409) && prev) {
-          byDate.set(dateKey, { ...prev, _refreshError: "" });
-          onChange?.();
-          if (typeof toast === "function") toast(msg, "attn");
-          else {
-            byDate.set(dateKey, { ...prev, _refreshError: msg });
-            onChange?.();
-          }
-          if (err?.status === 409) void load(dateKey, day, { force: true });
-          return null;
-        }
+        prevBeforeWriting.delete(dateKey);
+        const code = err?.data?.code || "";
+        const msg = err?.data?.error
+          || (code === "read_only" ? tx("wb.briefErrReadOnly", "当前站点只读，请到主站点更新") : "")
+          || err?.message
+          || tx("wb.briefErrNoPrev", "简报生成失败");
         const fallback = prev || { date: dateKey, state: "none", summary: null, finalized_at: null, notice: null, can_refresh: true };
-        byDate.set(dateKey, { ...fallback, _refreshError: msg });
-        onChange?.();
+        if (typeof toast === "function") {
+          byDate.set(dateKey, { ...fallback, _refreshError: "" });
+          onChange?.();
+          toast(msg, "attn");
+        } else {
+          byDate.set(dateKey, { ...fallback, _refreshError: msg });
+          onChange?.();
+        }
+        if (err?.status === 409 && code !== "read_only") void load(dateKey, day, { force: true });
       }
       return null;
     }
@@ -349,10 +515,12 @@
       if (!dateKey || typeof api !== "function") return null;
       abortGet(dateKey);
       const seq = nextSeq(dateKey);
-      const prev = byDate.get(dateKey);
+      const prev = getView(dateKey, day);
       const lang = currentLang();
       if (prev?.notice && prev.notice.kind === kind) {
-        byDate.set(dateKey, { ...prev, notice: null });
+        const nextLocal = { ...prev, notice: null };
+        byDate.set(dateKey, nextLocal);
+        persistView(dateKey, nextLocal);
         onChange?.();
       }
       try {
@@ -362,7 +530,9 @@
         });
         if (seqByDate.get(dateKey) !== seq) return null;
         if (isValidPayload(next)) {
+          staleDates.delete(dateKey);
           byDate.set(dateKey, next);
+          persistView(dateKey, next);
           onChange?.();
           return next;
         }
@@ -371,6 +541,7 @@
         console.warn("dismissing daily brief notice:", err);
         if (prev) {
           byDate.set(dateKey, prev);
+          persistView(dateKey, prev);
           onChange?.();
         }
       }
@@ -385,16 +556,23 @@
     }
 
     function invalidate() {
-      for (const key of new Set([...byDate.keys(), ...controllers.keys(), ...seqByDate.keys()])) {
+      for (const key of new Set([...byDate.keys(), ...controllers.keys(), ...seqByDate.keys(), ...staleDates.keys()])) {
         nextSeq(key);
       }
       reset();
       byDate.clear();
+      staleDates.clear();
+      prevBeforeWriting.clear();
+      clearPersistedViews();
     }
 
     return {
       getView,
       isLoading,
+      needsRetry,
+      retryStale,
+      rememberHeight,
+      getSavedHeight,
       signature,
       load,
       refresh,

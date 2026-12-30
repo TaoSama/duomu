@@ -34,7 +34,7 @@
       text: "Wrapped up light and dark theme verification this morning; afternoon focus is on order pagination checks and build cache follow-up.",
       points: [
         { kind: "done", title: "Light and dark theme verification", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "passed visual regression." },
-        { kind: "doing", title: "Order pagination regression", href: "#/collie?entry=e-demo-1", text: "rechecking cursor boundaries." },
+        { kind: "doing", title: "Order pagination regression", href: "#/collie?entry=e9001", text: "rechecking cursor boundaries." },
         { kind: "decide", title: "Confirm release rollout window", href: "#/d/e-demo-2", text: "" },
       ],
     } : {
@@ -43,7 +43,7 @@
       text: "上午完成了浅色与深色主题验收，下午重心在订单分页回归复查与构建缓存验证。",
       points: [
         { kind: "done", title: "浅色与深色主题验收", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "已通过视觉回归。" },
-        { kind: "doing", title: "订单分页回归复查", href: "#/collie?entry=e-demo-1", text: "正在核对游标边界。" },
+        { kind: "doing", title: "订单分页回归复查", href: "#/collie?entry=e9001", text: "正在核对游标边界。" },
         { kind: "decide", title: "确认今晚发布放量窗口", href: "#/d/e-demo-2", text: "" },
       ],
     };
@@ -54,7 +54,7 @@
       text: "Finished theme polish and order list regression review; all recorded tasks closed.",
       points: [
         { kind: "done", title: "Light and dark theme fix", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "merged and verified." },
-        { kind: "done", title: "Order list regression review", href: "#/collie?entry=e-demo-3", text: "confirmed clean across viewports." },
+        { kind: "done", title: "Order list regression review", href: "#/collie?entry=e9003", text: "confirmed clean across viewports." },
         { kind: "done", title: "Build cache baseline check", href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md", text: "archived summary notes." },
       ],
     } : {
@@ -63,7 +63,7 @@
       text: "昨天完成主题细节打磨与订单列表回归复查，当日事项已全部闭环。",
       points: [
         { kind: "done", title: "浅色与深色主题修复", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "已合入并验收通过。" },
-        { kind: "done", title: "订单列表回归复查", href: "#/collie?entry=e-demo-3", text: "多端检查无异常。" },
+        { kind: "done", title: "订单列表回归复查", href: "#/collie?entry=e9003", text: "多端检查无异常。" },
         { kind: "done", title: "构建缓存基线核对", href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md", text: "已归档记录。" },
       ],
     };

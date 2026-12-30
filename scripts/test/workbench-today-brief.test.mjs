@@ -17,6 +17,7 @@ function loadBriefEnv(lang = "zh") {
   ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
   vm.runInContext(readFileSync(new URL("../../web/workbench-today-brief.js", import.meta.url), "utf8"), ctx);
   return {
+    ctx,
     brief: ctx.window.duomuWorkbenchTodayBrief,
     setLang: (next) => ctx.DuomuI18n.setLang(next, { persist: false, notify: false }),
   };
@@ -722,4 +723,326 @@ test("R1 P1-2: minute clock ticks do not poll /api/wb/day-summary when date and 
   const afterTicksCalls = fetches.filter((p) => p.startsWith("/api/wb/day-summary?")).length;
   assert.equal(afterTicksCalls, 1, "10 minute ticks must not poll /api/wb/day-summary");
   today.hide();
+});
+
+test("R2 P1-1: failed reload during refresh exits writing with reason and recovers on online/visibility/snapshot without polling", async () => {
+  const { brief } = loadBriefEnv("zh");
+  const toasts = [];
+  let postReject = null;
+  let getMode = "ready";
+  let getCalls = 0;
+  const ready1 = { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+  const ready2 = { date: "2026-12-30", state: "ready", summary: { text: "恢复后的新简报", at: "2026-12-30T14:30:00+08:00", points: [] }, finalized_at: null, notice: null, can_refresh: true };
+  const ctrl = brief.createController({
+    onChange() {},
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    api: async (path, opts) => {
+      if (path.includes("/refresh")) {
+        return new Promise((_, reject) => { postReject = reject; });
+      }
+      getCalls++;
+      if (getMode === "offline") throw new TypeError("Failed to fetch");
+      return getMode === "ready2" ? ready2 : ready1;
+    },
+  });
+
+  await ctrl.load("2026-12-30", 0);
+  assert.equal(ctrl.getView("2026-12-30", 0).state, "ready");
+
+  // Click refresh (enters writing), then rev-triggered reload fails offline
+  const refreshP = ctrl.refresh("2026-12-30", 0);
+  assert.equal(ctrl.getView("2026-12-30", 0).state, "writing");
+  getMode = "offline";
+  await ctrl.load("2026-12-30", 0, { force: true });
+
+  // Must exit writing immediately, restore previous ready view, show toast reason, and mark stale
+  const afterFail = ctrl.getView("2026-12-30", 0);
+  assert.equal(afterFail.state, "ready", "must exit writing when forced reload fails");
+  assert.equal(afterFail.summary.text, sampleSummary.text);
+  assert.equal(afterFail._refreshError || "", "", "error should go to toast so footer height does not jump");
+  assert.ok(toasts.some((t) => /Failed to fetch/.test(t.msg)), "must report failure reason via toast");
+  assert.equal(ctrl.needsRetry?.("2026-12-30", 0), true, "failed date must be marked stale for recovery");
+
+  // Late POST failure from invalidated seq must be ignored
+  postReject(new Error("old post failed"));
+  await refreshP;
+  assert.equal(ctrl.getView("2026-12-30", 0).state, "ready");
+
+  // Network recovers -> retryStale loads fresh brief and clears stale flag
+  getMode = "ready2";
+  await ctrl.retryStale("2026-12-30", 0);
+  assert.equal(ctrl.getView("2026-12-30", 0).summary.text, "恢复后的新简报");
+  assert.equal(ctrl.needsRetry("2026-12-30", 0), false);
+  const callsAfterRecover = getCalls;
+  await ctrl.retryStale("2026-12-30", 0);
+  assert.equal(getCalls, callsAfterRecover, "second retryStale after recovery must be a no-op");
+});
+
+test("R2 P1-1 & P2-1: Today retries failed first load on online/visibility/snapshot without polling, and old hub yesterday sends 0 brief GETs", async () => {
+  let clockCb = null;
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const fetches = [];
+  let offline = true;
+  let dayClickTarget = null;
+  const elListeners = new Map();
+  const container = {
+    innerHTML: "", textContent: "", hidden: false, classList: { toggle() {} },
+    addEventListener(type, fn) { elListeners.set(type, fn); },
+    removeEventListener(type) { elListeners.delete(type); },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  };
+  const doc = {
+    hidden: false, activeElement: null,
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type) { docListeners.delete(type); },
+  };
+  const ctx = vm.createContext({
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
+    document: doc,
+    URLSearchParams, AbortController, console, Intl,
+    setInterval(fn) { clockCb = fn; return 1; },
+    clearInterval() {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  for (const f of ["i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
+  }
+
+  let snap = { day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } };
+  const today = ctx.window.duomuWorkbenchToday.mount({
+    api: async (path) => {
+      fetches.push(path);
+      if (path.startsWith("/api/wb/day-summary?")) {
+        if (offline) throw new TypeError("Failed to fetch");
+        return { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+      }
+      if (path === "/api/super/timers") return { timers: [] };
+      if (path.startsWith("/api/super/memory")) return { files: [] };
+      return {};
+    },
+    esc, ico, toast() {},
+    snapshot: () => snap,
+    arrange: () => [],
+  });
+
+  today.show(container, { groups: [], modules: [] });
+  await new Promise(setImmediate);
+  const briefCount = () => fetches.filter((p) => p.startsWith("/api/wb/day-summary?")).length;
+  assert.equal(briefCount(), 1, "first load attempted once");
+
+  // Minute ticks while offline must NOT poll
+  for (let i = 0; i < 5; i++) clockCb();
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 1, "clock ticks must not retry failed brief");
+
+  // online event recovers even with unchanged day_summary_rev
+  offline = false;
+  assert.equal(typeof winListeners.get("online"), "function", "must subscribe to window online event");
+  winListeners.get("online")();
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 2, "online event must retry stale brief once");
+  assert.match(container.innerHTML, /网关重连/, "recovered brief must render");
+
+  // Subsequent online / visibilitychange / refresh snapshot with same rev must NOT re-fetch
+  winListeners.get("online")();
+  assert.equal(typeof docListeners.get("visibilitychange"), "function", "must subscribe to document visibilitychange");
+  docListeners.get("visibilitychange")();
+  today.refresh();
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 2, "no extra GETs after recovery");
+  today.hide();
+
+  // P2-1: Old hub (no day_summary_rev) clicking Yesterday must NOT call /api/wb/day-summary
+  fetches.length = 0;
+  snap = { pending: [], entries: [], workers: [], inbox: { convs: [] } };
+  today.show(container, { groups: [], modules: [] });
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 0, "old hub Today sends 0 brief GETs");
+  dayClickTarget = { dataset: { wbAgendaDay: "-1" } };
+  elListeners.get("click")({
+    button: 0,
+    target: { closest: (sel) => (sel === "[data-wb-agenda-day]" ? dayClickTarget : null) },
+  });
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 0, "old hub clicking Yesterday must send 0 brief GETs");
+  today.hide();
+});
+
+test("R2 P1-2: refresh network error uses toast (0px jump), localStorage caches view & saved height placeholder", async () => {
+  const store = new Map();
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const makeCtx = (lang = "en", innerWidth = 390) => {
+    const ctx = vm.createContext({
+      console, URLSearchParams, AbortController, localStorage, innerWidth,
+      location: { pathname: "/" },
+    });
+    ctx.globalThis = ctx;
+    ctx.window = ctx;
+    for (const f of ["i18n.js", "i18n-workbench.js", "workbench-today-brief.js"]) {
+      vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
+    }
+    ctx.DuomuI18n.setLang(lang);
+    return ctx.window.duomuWorkbenchTodayBrief;
+  };
+
+  const b1 = makeCtx("en", 390);
+  const toasts = [];
+  const ready = { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+  const c1 = b1.createController({
+    onChange() {},
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    api: async (path) => {
+      if (path.includes("/refresh")) throw new Error("TypeError: Failed to fetch because device is offline right now");
+      return ready;
+    },
+  });
+  await c1.load("2026-12-30", 0);
+  c1.rememberHeight(0, 218.94);
+
+  // Offline refresh error -> toast, NO _refreshError in view (keeps footer height identical!)
+  await c1.refresh("2026-12-30", 0);
+  assert.equal(c1.getView("2026-12-30", 0).state, "ready");
+  assert.equal(c1.getView("2026-12-30", 0)._refreshError || "", "");
+  assert.ok(toasts.some((t) => /Failed to fetch/.test(t.msg)));
+
+  // Cold reload (new controller on same localStorage): cached view hydrates immediately!
+  const b2 = makeCtx("en", 390);
+  const c2 = b2.createController({ onChange() {}, api: async () => new Promise(() => {}) });
+  assert.equal(c2.getView("2026-12-30", 0)?.summary?.text, sampleSummary.text, "cached view must hydrate on cold open");
+  assert.equal(c2.getSavedHeight(0), 218.94, "saved height must hydrate on cold open");
+
+  // New date with no cached view uses savedHeight placeholder (0px jump)
+  const htmlSized = b2.renderCard({
+    day: 0, briefPaw: "<svg></svg>", title: "Duomu · Today's brief",
+    fallbackHTML: "<p>fallback</p>", briefOpen: false, view: null,
+    supported: true, loading: true, savedHeight: 218.94,
+    esc, ico, formatTime: () => "14:15", formatFinalized: () => "Dec 30 04:00",
+  });
+  assert.match(htmlSized, /min-height:\s*218\.94px/);
+  assert.match(htmlSized, /is-brief-loading/);
+
+  // Compact savedHeight (72px for `none`) uses 1 skeleton line so it fits within 72px
+  const htmlCompact = b2.renderCard({
+    day: 0, briefPaw: "<svg></svg>", title: "Duomu · Today's brief",
+    fallbackHTML: "<p>fallback</p>", briefOpen: false, view: null,
+    supported: true, loading: true, savedHeight: 72,
+    esc, ico, formatTime: () => "14:15", formatFinalized: () => "Dec 30 04:00",
+  });
+  assert.match(htmlCompact, /min-height:\s*72px/);
+  assert.equal((htmlCompact.match(/class="skel-line"/g) || []).length, 1);
+
+  // invalidate() clears cached views from localStorage
+  c2.invalidate();
+  const c3 = makeCtx("en", 390).createController({ onChange() {}, api: async () => new Promise(() => {}) });
+  assert.equal(c3.getView("2026-12-30", 0), null, "invalidate must clear persisted views");
+});
+
+test("R2 Item 4: point links recognize both #/collie?entry= and #/duomu?entry= and reuse duomuMainRoute when present", () => {
+  const mkSummary = (points) => ({ text: "总起", at: "2026-12-30T14:15:00+08:00", points });
+  const baseOpts = {
+    day: 0, briefPaw: "<svg></svg>", title: "Duomu · 今日简报",
+    fallbackHTML: "<p>fallback</p>", briefOpen: false,
+    esc, ico, formatTime: () => "14:15", formatFinalized: () => "12月30日 04:00",
+  };
+
+  // Without duomuMainRoute (current main): both #/collie?entry= and #/duomu?entry= work; bare routes rejected
+  const { brief: bNoRoute } = loadBriefEnv("zh");
+  const htmlNoRoute = bNoRoute.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30", state: "ready", finalized_at: null, notice: null, can_refresh: true,
+      summary: mkSummary([
+        { kind: "doing", title: "旧地址", href: "#/collie?entry=e12", text: "" },
+        { kind: "doing", title: "新地址", href: "#/duomu?entry=e34", text: "" },
+        { kind: "doing", title: "裸旧地址", href: "#/collie", text: "" },
+        { kind: "doing", title: "裸新地址", href: "#/duomu", text: "" },
+      ]),
+    },
+  });
+  assert.match(htmlNoRoute, /<a href="#\/collie\?entry=e12">旧地址<\/a>/);
+  assert.match(htmlNoRoute, /<a href="#\/duomu\?entry=e34">新地址<\/a>/);
+  assert.doesNotMatch(htmlNoRoute, /<a [^>]*>裸旧地址<\/a>/);
+  assert.doesNotMatch(htmlNoRoute, /<a [^>]*>裸新地址<\/a>/);
+
+  // With globalThis.duomuMainRoute (main-route.js): reuses canonical + entryLink
+  const { brief: bWithRoute, ctx: cWithRoute } = loadBriefEnv("zh");
+  cWithRoute.duomuMainRoute = {
+    home: "#/duomu",
+    entryLink: /^#\/duomu\?entry=(e\d+)$/,
+    canonical: (h) => (h === "#/collie" || h.startsWith("#/collie?") ? "#/duomu" + h.slice("#/collie".length) : h),
+  };
+  const htmlWithRoute = bWithRoute.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30", state: "ready", finalized_at: null, notice: null, can_refresh: true,
+      summary: mkSummary([
+        { kind: "doing", title: "旧地址转规范", href: "#/collie?entry=e56", text: "" },
+        { kind: "doing", title: "新地址直通", href: "#/duomu?entry=e78", text: "" },
+        { kind: "doing", title: "裸新地址", href: "#/duomu", text: "" },
+      ]),
+    },
+  });
+  assert.match(htmlWithRoute, /<a href="#\/duomu\?entry=e56">旧地址转规范<\/a>/);
+  assert.match(htmlWithRoute, /<a href="#\/duomu\?entry=e78">新地址直通<\/a>/);
+  assert.doesNotMatch(htmlWithRoute, /<a [^>]*>裸新地址<\/a>/);
+
+  // #t103396: empty href renders plain text without <a>, underline, clickability, or tabindex
+  const htmlEmptyHref = bWithRoute.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30", state: "ready", finalized_at: null, notice: null, can_refresh: true,
+      summary: mkSummary([
+        { kind: "done", title: "无卡片的会话进展", href: "", text: "已完成处理。" },
+        { kind: "doing", title: "带链接的进展", href: "#/duomu?entry=e99", text: "推进中。" },
+      ]),
+    },
+  });
+  assert.match(htmlEmptyHref, /<li>已结案：无卡片的会话进展 已完成处理。<\/li>/);
+  assert.doesNotMatch(htmlEmptyHref, /<a [^>]*>无卡片的会话进展<\/a>/);
+  assert.doesNotMatch(htmlEmptyHref, /tabindex[^>]*>无卡片的会话进展/);
+  assert.match(htmlEmptyHref, /<li>推进中：<a href="#\/duomu\?entry=e99">带链接的进展<\/a> 推进中。<\/li>/);
+});
+
+test("R2 #t103349: 409 read_only keeps previous summary, exits writing, sends 0 extra GETs, and shows zh/en read-only message", async () => {
+  for (const [lang, expectedRe] of [
+    ["zh", /只读.*主站/],
+    ["en", /read-only.*primary/i],
+  ]) {
+    const { brief } = loadBriefEnv(lang);
+    const toasts = [];
+    let getCalls = 0;
+    const ready = { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+    const ctrl = brief.createController({
+      onChange() {},
+      toast: (msg, kind) => toasts.push({ msg, kind }),
+      api: async (path) => {
+        if (path.includes("/refresh")) {
+          const err = new Error("HTTP 409");
+          err.status = 409;
+          err.data = { code: "read_only" };
+          throw err;
+        }
+        getCalls++;
+        return ready;
+      },
+    });
+    await ctrl.load("2026-12-30", 0);
+    assert.equal(getCalls, 1);
+
+    await ctrl.refresh("2026-12-30", 0);
+    const view = ctrl.getView("2026-12-30", 0);
+    assert.equal(view.state, "ready", `${lang}: must not stay in writing`);
+    assert.equal(view.summary.text, sampleSummary.text, `${lang}: must preserve previous summary`);
+    assert.equal(view._refreshError || "", "", `${lang}: must not inject footer error row`);
+    assert.equal(getCalls, 1, `${lang}: 409 read_only must not trigger extra GET`);
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0].msg, expectedRe, `${lang}: must show localized read-only guidance`);
+  }
 });

@@ -239,6 +239,7 @@
     "wb.briefTodayEmpty": ["今天还没有生成简报", "No brief generated yet today"],
     "wb.briefQuiet": ["这天没有新进展。", "No new updates on this day."],
     "wb.briefErrNoPrev": ["简报生成失败", "Failed to generate brief"],
+    "wb.briefErrReadOnly": ["当前站点只读，请到主站点更新", "This hub is read-only. Update from the primary site"],
     "wb.briefNoModelHint": ["配置小模型后，可自动写简报", "Set up Small Model for auto briefs"],
     "wb.briefPickModelHint": ["选好小模型后，可自动写简报", "Choose a small model for auto briefs"],
     "wb.briefGoConfig": ["去配置", "Configure"],

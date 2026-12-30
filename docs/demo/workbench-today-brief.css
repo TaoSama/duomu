@@ -85,6 +85,9 @@
 }
 .wb-agenda-brief .wb-brief-foot-txt.is-err {
   color: var(--danger);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wb-agenda-brief .wb-brief-foot-acts {
   display: inline-flex;
@@ -188,12 +191,20 @@
 }
 
 /* Cold-load placeholder while /api/wb/day-summary is still in flight on a new hub */
+.wb-agenda-brief.is-brief-loading {
+  box-sizing: border-box;
+}
 .wb-agenda-brief .wb-brief-loading {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 6px 0 4px;
+}
+.wb-agenda-brief .wb-brief-loading:not(.is-sized) {
   min-height: 112px;
+}
+.wb-agenda-brief .wb-brief-loading.is-sized {
+  padding: 4px 0 0;
 }
 .wb-agenda-brief .wb-brief-loading .skel-line {
   display: block;

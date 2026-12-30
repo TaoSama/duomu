@@ -259,15 +259,17 @@
       const briefMod = window.duomuWorkbenchTodayBrief;
       if (briefMod && dailyBrief) {
         const key = currentBriefDateKey(now);
+        const supported = hasDaySummarySupport(state);
         return briefMod.renderCard({
           day,
           briefPaw,
           title: briefTitles[day + 1],
           fallbackHTML,
           briefOpen,
-          view: dailyBrief.getView(key, day),
-          supported: hasDaySummarySupport(state),
-          loading: dailyBrief.isLoading(key, day),
+          view: supported ? dailyBrief.getView(key, day) : null,
+          supported,
+          loading: supported && dailyBrief.isLoading(key, day),
+          savedHeight: supported ? (dailyBrief.getSavedHeight?.(day) || 0) : 0,
           esc,
           ico,
           formatTime: (v) => formatBriefTime(v, tz),
@@ -395,9 +397,20 @@
         }
       }
       const button = target?.querySelector("[data-wb-agenda-brief]");
-      if (!button) return;
-      const text = button.previousElementSibling;
-      button.hidden = briefOpen || text.scrollHeight <= text.clientHeight;
+      if (button) {
+        const text = button.previousElementSibling;
+        button.hidden = briefOpen || text.scrollHeight <= text.clientHeight;
+      }
+      const briefCard = target?.querySelector(".wb-agenda-brief");
+      if (briefCard && !briefCard.classList?.contains?.("is-brief-loading") && day !== 1 && hasDaySummarySupport(snapshot?.())) {
+        const key = currentBriefDateKey();
+        if (dailyBrief?.getView(key, day)) {
+          const rect = briefCard.getBoundingClientRect?.();
+          if (rect && Number.isFinite(rect.height) && rect.height > 40) {
+            dailyBrief.rememberHeight?.(day, rect.height);
+          }
+        }
+      }
     }
 
     function scrollState() {
@@ -714,7 +727,7 @@
         pendingRestore = null;
         paint({ resetDay: true });
         loadDateAgenda();
-        dailyBrief?.load(currentBriefDateKey(), day);
+        if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
         hideDone = !hideDone;
@@ -862,6 +875,15 @@
       if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
     }
 
+    function retryBriefIfStale(state = snapshot?.()) {
+      if (!target || !clock || document.hidden) return;
+      if (day !== 1 && hasDaySummarySupport(state)) {
+        void dailyBrief?.retryStale?.(currentBriefDateKey(), day);
+      }
+    }
+    function handleBriefOnline() { retryBriefIfStale(); }
+    function handleBriefVisibility() { if (!document.hidden) retryBriefIfStale(); }
+
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
       const newTarget = !target;
@@ -876,6 +898,8 @@
         target.addEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
         target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
         window.addEventListener("resize", updateMore);
+        window.addEventListener?.("online", handleBriefOnline);
+        document.addEventListener?.("visibilitychange", handleBriefVisibility);
         if (restore) applyRestoreState(restore);
         startClock();
       } else if (restore && !focusCompleted) {
@@ -921,6 +945,8 @@
       target?.removeEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
       target?.removeEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
       window.removeEventListener("resize", updateMore);
+      window.removeEventListener?.("online", handleBriefOnline);
+      document.removeEventListener?.("visibilitychange", handleBriefVisibility);
       clearInterval(clock);
       clock = null;
       target = cfg = null;
@@ -957,6 +983,7 @@
       },
       refresh(prepared) {
         paint({ prepared });
+        retryBriefIfStale(prepared?.state || snapshot?.());
         if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       },
     };
