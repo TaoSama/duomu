@@ -320,7 +320,23 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual(matrices[1][1], "6", "the browser suites need six runners to stay within the time limit")
+        self.assertEqual([count for _, count in matrices], ["2", "8"], "more runners make a release wait for a free one")
+
+    def test_the_short_checks_share_the_build_runner(self):
+        workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  build:\n(.*?)^  [a-z-]+:\n", workflow, re.M | re.S).group(1)
+        for component, output in (("frontend-unit", "frontend"), ("other", "go_other")):
+            self.assertRegex(
+                job,
+                rf"if: \$\{{\{{ !cancelled\(\) && needs\.plan\.outputs\.{output} == 'true' \}}\}}\n"
+                rf"(?:(?!      - ).*\n)*? +python3 scripts/check\.py --base \"\$CHECK_BASE\" --component {component}\n",
+            )
+        # Their job must run whenever one of them is selected.
+        packages = [{"Dir": str(check.ROOT / "web"), "ImportPath": "example.com/web"}]
+        for changed in (["web/app.js"], ["web/embed.go"], ["scripts/check.py"]):
+            plan = check.make_plan(changed, packages)
+            self.assertTrue(plan["frontend"] or plan["go_packages"])
+            self.assertTrue(plan["build"])
 
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
