@@ -249,13 +249,13 @@ class NativeInbox(unittest.TestCase):
         })])
 
     def test_history_error_cancels_queued_inbox_reads(self):
-        emojis, mru = Future(), Future()
-        with patch.object(lark_inbox.READ_POOL, "submit", side_effect=[emojis, mru]), \
+        picker = Future()
+        with patch.object(lark_inbox.READ_POOL, "submit", side_effect=[picker]), \
+             patch("read_ahead._limited_until", 0), \
              patch.object(self.adapter.history, "page", side_effect=RuntimeError("history failed")):
             with self.assertRaisesRegex(RuntimeError, "history failed"):
                 self.inbox.recent("31")
-        self.assertTrue(emojis.cancelled())
-        self.assertTrue(mru.cancelled())
+        self.assertTrue(picker.cancelled())
 
     def _gateway_post(self, pkt):
         calls = {

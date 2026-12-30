@@ -3,6 +3,7 @@
 import richtext
 from card_view import locale_key, localized_value
 from lark_inbox import raw_id
+from read_ahead import same_sign_in
 from user_profile import chatter_profile_eligible
 
 MERGE_FORWARD = 11
@@ -92,6 +93,7 @@ def snapshot_authors(msg, view, picture_url, locale):
 def authors(adapter, forwards, picture_url):
     with adapter._mu:
         names, client = adapter.names, adapter.client
+    same_sign_in()
     for chat, entries in forwards.items():
         _lookup_authors(adapter, names, client, chat, entries, picture_url)
         for entry in entries:

@@ -21,7 +21,7 @@ from lark_inbox import (
 import message_view
 import reply_view
 from peer import Error
-from read_ahead import beside, carried
+from read_ahead import beside, current, one_read
 from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
@@ -286,8 +286,11 @@ class History:
                 reading = self.active[key]
             else:
                 fetch = self.active[key] = Future()
+                fetch.read = current()
                 self.receipts.take_changes(chat)  # the full window rereads all watched IDs
         if reading is not None:
+            if keep and (read := getattr(reading, "read", None)):
+                read.awaited()
             # With no window to show yet, an empty one would pass for an empty chat.
             try:
                 window, topic_mode, history = reading.result(timeout=ACTIVE_READ_WAIT)
@@ -525,6 +528,7 @@ class History:
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
+    @one_read()
     def _read(self, chat, before="", *, locale="", unkept=None, reactions=False):
         adapter = self.adapter
         sample = read_sample()
@@ -597,6 +601,7 @@ class History:
     def render_rows(self, chat, raws, *, locale=""):
         return self._shown(chat, self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
 
+    @one_read()
     def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale="", unkept=None):
         """Given a list, unkept receives the originals that would be written down."""
         adapter = self.adapter
@@ -674,12 +679,10 @@ class History:
             messages.append((link_msg, entry))
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))
-        calendars = READ_POOL.submit(carried(actions.enrich_calendars), adapter, cal_pairs) if cal_pairs else None
         topics = beside(READ_POOL, self._normal_topic_counts, chat, messages) if topic_counts else None
         shown = {entry["id"] for _, entry in messages}
-        # Names and topics are being asked for too: three at a time, so not with events as well.
-        quoted = beside(READ_POOL, reply_view.originals, adapter, chat, links, shown, locale=locale) \
-            if links and not cal_pairs else None
+        quoted = beside(READ_POOL, reply_view.originals, adapter, chat, links, shown, locale=locale) if links else None
+        calendars = beside(READ_POOL, actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
         pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _, _ in authors})
         M = adapter.U.L.entities.Message
         bot_ids = {entry["sender"] for entry, kind, _, _ in authors
@@ -693,11 +696,10 @@ class History:
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
         adapter.fill_forward_authors(forwards)
-        if links:
-            found = quoted() if quoted else reply_view.originals(adapter, chat, links, shown, locale=locale)
-            reply_view.enrich(adapter, chat, links, messages, found)
+        if quoted is not None:
+            reply_view.enrich(adapter, chat, links, messages, quoted())
         if calendars is not None:
-            calendars.result()
+            calendars()
         if topics is not None:
             ids = {entry["id"] for _, entry in messages}
             replies = [row for row in topics() if str(row.get("id")) not in ids]

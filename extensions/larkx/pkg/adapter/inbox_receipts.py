@@ -4,6 +4,7 @@ import logging
 import threading
 
 from lark_inbox import raw_id, require_client
+from read_ahead import same_sign_in
 
 log = logging.getLogger("larkx")
 READ_REQUEST = "messages.PullMessageReadStateRequest"
@@ -46,6 +47,7 @@ class Receipts:
     def fetch(self, chat, info, window, older, *, group=False):
         adapter = self.adapter
         owner, client = adapter.me, adapter.client
+        same_sign_in()
         eligible = self.is_group(info) if group else info.get("type") == adapter.U.L.entities.Chat.P2P
         if not owner or client is None or chat == adapter.self_chat or not eligible:
             self.forget(chat)

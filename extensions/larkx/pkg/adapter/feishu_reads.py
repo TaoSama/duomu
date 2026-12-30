@@ -1,20 +1,19 @@
-"""Reads of Feishu's gateway over connections that are kept for the next read.
+"""Reads of Feishu's gateway over the connections of the chat being read.
 
 Opening a chat takes several reads in a row, and a new connection costs each of
-them another round trip or two. Only the commands listed here use these
-connections: a send always opens its own and is never repeated.
+them another round trip or two. The commands listed here use the connections of
+their read (read_ahead.one_read) and leave them to its next request; they are
+closed with it. A send always opens its own and is never repeated.
 """
-import threading
 import time
+from http.client import RemoteDisconnected
 from http.cookiejar import DefaultCookiePolicy
+
+import read_ahead
 
 # Chats, their members, messages, threads, receipts, reactions and emoji. None of them changes anything.
 READ_COMMANDS = {"8", "12", "24", "43", "44", "64", "142", "145", "5023", "8108", "8111"}
-IDLE_MOST = 30  # seconds a connection may rest before it is closed instead of used
-KEPT_MOST = 4
-
-_lock = threading.Lock()
-_kept = []  # (session, when it was last used), the newest last; each has one connection and one user at a time
+WAIT_MOST = 12  # seconds for one read and its second try; the hub waits no longer (inboxOpenWait)
 
 
 def _new():
@@ -25,51 +24,34 @@ def _new():
     return session
 
 
-def _take():
-    stale, session = [], None
-    with _lock:
-        while _kept and session is None:
-            kept, used = _kept.pop()
-            if time.monotonic() - used < IDLE_MOST:
-                session = kept
-            else:
-                stale.append(kept)
-    for old in stale:
-        old.close()
-    return session
+def _unanswered(error):
+    """The connection was closed before a single byte of the answer, as an idle one may be just when it is used."""
+    cause = error.args[0] if error.args else None
+    return any(isinstance(arg, RemoteDisconnected) for arg in getattr(cause, "args", ()))
 
 
-def _give(session):
-    with _lock:
-        _kept.append((session, time.monotonic()))
-        old = _kept.pop(0)[0] if len(_kept) > KEPT_MOST else None
-    if old is not None:
-        old.close()
-
-
-def forget():
-    """Closes what is kept: another account has signed in, or none."""
-    with _lock:
-        old = [session for session, _ in _kept]
-        _kept.clear()
-    for session in old:
-        session.close()
-
-
-def post(url, **kwargs):
+def post(url, *, timeout=WAIT_MOST, **kwargs):
     import requests
-    session = _take()
-    while True:
-        reused, session = session is not None, session or _new()
-        try:
-            response = session.post(url, **kwargs)
-        except BaseException as e:
-            session.close()
-            # The other side may close a resting connection just as it is used.
-            # A timeout says nothing of the kind, nor does a new connection that fails.
-            if reused and isinstance(e, requests.ConnectionError) and not isinstance(e, requests.Timeout):
-                session = None
-                continue
+    read = read_ahead.current()
+    if read is None:
+        return requests.post(url, timeout=timeout, **kwargs)
+    timeout = min(timeout, WAIT_MOST)
+    until = time.monotonic() + timeout
+    session = read.take()
+    reused, session = session is not None, session or _new()
+    try:
+        response = session.post(url, timeout=timeout, **kwargs)
+    except BaseException as e:
+        session.close()
+        left = until - time.monotonic()
+        if not (reused and left > 0 and isinstance(e, requests.ConnectionError) and _unanswered(e)):
             raise
-        _give(session)
-        return response
+        read_ahead.same_sign_in()
+        session = _new()
+        try:
+            response = session.post(url, timeout=left, **kwargs)
+        except BaseException:
+            session.close()
+            raise
+    read.give(session)
+    return response

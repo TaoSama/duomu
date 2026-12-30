@@ -10,11 +10,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
 import test_recall_cache  # noqa: E402
+from read_ahead import reading_ahead  # noqa: E402
 
 CHAT, ME = "31", "12"
 QUOTES, TOPICS = "messages.PullMessagesByIdsRequest", "thread.PullThreadsByIDsRequest"
 RECEIPTS, REACTIONS = "messages.PullMessageReadStateRequest", "reactions.PullReactionsRequest"
 NAMES = "chats.PullChatChattersByIDsRequest"
+EMOJI, RECENT_EMOJI = "reactions.PullEmojiResourcesV2Request", "reactions.PullUserMRUReactionsRequest"
 
 
 class FakeFeishu:
@@ -22,7 +24,7 @@ class FakeFeishu:
 
     def __init__(self, U):
         self.U, self.M = U, U.L.entities.Message
-        self.calls, self.failing, self.together = [], set(), {}
+        self.calls, self.failing, self.together, self.waits = [], set(), {}, {}
         self.lock, self.now, self.most = threading.Lock(), 0, 0
 
     def raw(self, mid, uid, **fields):
@@ -38,6 +40,7 @@ class FakeFeishu:
         try:
             if barrier := self.together.get(method):
                 barrier.wait(5)  # breaks when the others are not asked for meanwhile
+            time.sleep(self.waits.get(method, self.waits.get("", 0)))
             if method in self.failing:
                 raise ValueError("bad answer")
             return self.answer(method, params)
@@ -120,16 +123,154 @@ class OpenReadsTest(unittest.TestCase):
         beside = self.read()
         self.limited()
         self.start()
-        self.adapter.emojis()
-        self.adapter.native_inbox._recent_emoji()
-        self.feishu.most = 0
         self.assertEqual(self.read(), beside)
         self.assertEqual(self.feishu.most, 1)
         import read_ahead
-        pool = SimpleNamespace(submit=lambda *_: SimpleNamespace(result=lambda: "in the pool"))
-        self.assertEqual(read_ahead.beside(pool, lambda: "here")(), "here")
-        with patch.object(read_ahead.time, "monotonic", return_value=read_ahead._limited_until):
-            self.assertEqual(read_ahead.beside(pool, lambda: "here")(), "in the pool", "beside each other after a while")
+        self.start()
+        with patch.object(read_ahead, "_limited_until", 0):
+            self.feishu.together = dict.fromkeys((RECEIPTS, REACTIONS), threading.Barrier(2))
+            self.assertEqual(self.read(), beside)
+        self.assertGreater(self.feishu.most, 1, "beside each other after a while")
+
+    def slow(self, calendars=False):
+        """Nothing is known yet, and what the emoji picker needs takes longest."""
+        import actions
+        self.start()
+        self.feishu.waits = {"": 0.04, EMOJI: 0.35, RECENT_EMOJI: 0.35}
+        if calendars:
+            def enrich(adapter, pairs):
+                for _ in range(2):
+                    adapter.client.api("calendarevents.MGetCalendarEventsWithKeyRequest", {})
+            enriched = patch.object(actions, "enrich_calendars", enrich)
+            enriched.start()
+            self.addCleanup(enriched.stop)
+            describe = type(self.adapter).describe_message
+
+            def calendar(adapter, msg, *args, **kwargs):
+                view, preview = describe(adapter, msg, *args, **kwargs)
+                return ({"kind": "calendar", "nodes": []} if str(msg.get("msg_id")) == "82" else view), preview
+            described = patch.object(type(self.adapter), "describe_message", calendar)
+            described.start()
+            self.addCleanup(described.stop)
+
+    def test_the_emoji_and_the_calendars_count_as_well(self):
+        for calendars in (False, True):
+            with self.subTest(calendars=calendars):
+                self.slow(calendars)
+                self.read()
+                self.assertIn(EMOJI, self.feishu.calls)
+                self.assertIn(RECENT_EMOJI, self.feishu.calls)
+                self.assertEqual("calendarevents.MGetCalendarEventsWithKeyRequest" in self.feishu.calls, calendars)
+                self.assertGreater(self.feishu.most, 1)
+                self.assertLessEqual(self.feishu.most, 3)
+                self.slow(calendars)
+                self.limited()
+                self.read()
+                self.assertEqual(self.feishu.most, 1, "after a limit")
+                import read_ahead
+                read_ahead._limited_until = 0
+
+    def test_one_that_nobody_waits_for_asks_one_by_one(self):
+        self.start()
+        self.feishu.waits = {"": 0.02}
+        with reading_ahead():
+            ahead = self.read(keep=False)
+        self.assertEqual(self.feishu.most, 1)
+        self.start()
+        self.assertEqual(self.read(), ahead)
+
+    def test_two_ahead_and_one_opened_stay_within_five(self):
+        self.start()
+        self.feishu.waits = {"": 0.03}
+        start = threading.Barrier(3)
+
+        def one(chat, ahead):
+            start.wait(5)
+            with reading_ahead(ahead):
+                self.adapter.inbox_recent(chat, "", "zh", not ahead)
+        readers = [threading.Thread(target=one, args=args) for args in ((CHAT, False), ("32", True), ("33", True))]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(5)
+        self.assertLessEqual(self.feishu.most, 5)
+
+    def test_one_opened_while_it_is_read_ahead_goes_on_faster(self):
+        self.feishu.together = dict.fromkeys((RECEIPTS, REACTIONS), threading.Barrier(2))
+        answer, arrived, go = self.feishu.answer, threading.Event(), threading.Event()
+
+        def held(method, params):
+            if method == "messages.PullMessagesByPositionsRequest":
+                arrived.set()
+                go.wait(5)
+            return answer(method, params)
+        self.feishu.answer = held
+
+        def ahead():
+            with reading_ahead():
+                self.read(keep=False)
+        results = []
+        readers = [threading.Thread(target=ahead), threading.Thread(target=lambda: results.append(self.read()))]
+        readers[0].start()
+        arrived.wait(5)
+        readers[1].start()
+        time.sleep(0.1)
+        go.set()
+        for reader in readers:
+            reader.join(8)
+        self.assertTrue([m for m in results[0]["messages"] if m.get("reactions")])
+
+    def test_another_sign_in_meanwhile_ends_the_read_and_is_asked_nothing_of_it(self):
+        import peer
+        for method in ("messages.PullMessagesByPositionsRequest", QUOTES, TOPICS, NAMES, RECEIPTS, REACTIONS):
+            with self.subTest(method=method):
+                self.start()
+                before, answer, arrived, go = self.feishu, self.feishu.answer, threading.Event(), threading.Event()
+
+                def held(name, params):
+                    if name == method:
+                        arrived.set()
+                        go.wait(5)
+                    return answer(name, params)
+                before.answer = held
+                results = []
+
+                def read():
+                    try:
+                        results.append(self.read()["messages"])
+                    except peer.Error:
+                        results.append([])
+                reader = threading.Thread(target=read)
+                reader.start()
+                self.assertTrue(arrived.wait(5))
+                self.start()  # the next one signs in
+                go.set()
+                reader.join(5)
+                time.sleep(0.05)
+                self.assertEqual(results, [[]])
+                self.assertEqual(self.feishu.calls, [])
+                self.assertEqual(list(self.adapter.native_inbox.reads), [])
+                self.assertEqual(self.adapter.names._m, {})
+
+    def test_failed_reads_are_kept_within_the_bound_and_not_after_a_change(self):
+        inbox = self.adapter.native_inbox
+        self.feishu.failing = {REACTIONS}
+        with self.assertLogs("larkx", "WARNING"):
+            for i in range(100):
+                inbox.prime_reactions(CHAT, [{"id": str(1000 + i)}])
+        self.assertLessEqual(len(inbox.reads), 64)
+        inbox.invalidate(CHAT)
+        answer = self.feishu.answer
+        self.feishu.failing = set()
+
+        def changed(method, params):
+            inbox.invalidate(CHAT)
+            raise ValueError("bad answer")
+        self.feishu.answer = changed
+        with self.assertLogs("larkx", "WARNING"):
+            inbox.prime_reactions(CHAT, [{"id": "1"}])
+        self.feishu.answer = answer
+        self.assertEqual(len(inbox.reads), 0)
 
     def test_one_that_fails_leaves_out_its_own_part_only(self):
         full = self.read()

@@ -25,7 +25,7 @@ import feishu_reads
 import message_view
 import peer
 import reply_view
-from read_ahead import note_status
+from read_ahead import asking, note_status, signed_in_anew
 import request_context
 import richtext
 from lark_conversations import (
@@ -125,8 +125,9 @@ def load_upstream(root, data_dir, region):
 
     def post(url, **kwargs):
         """Every request to the gateway ends here, so this is where a limit is seen: in the HTTP status or the packet's."""
-        response = gateway_post(url, **kwargs)
-        note_status(response.status_code)
+        with asking():
+            response = gateway_post(url, **kwargs)
+            note_status(response.status_code)
         if response.status_code == 200:
             note_status(packet_status(packet, response.content))
         return response
@@ -341,6 +342,7 @@ class Feishu(FeishuConversations, FeishuSending):
 
     def _set_client(self, client, account=""):
         with self._mu:
+            signed_in_anew()  # first: whoever sees the new client then knows that it is not the one it began with
             if self._link_previews is not None:
                 self._link_previews.close()
             self.client = client
@@ -352,7 +354,6 @@ class Feishu(FeishuConversations, FeishuSending):
             self._link_previews = LinkPreviews(self, client)
             self.history = history.History(self, self._link_previews)
             self.native_inbox = lark_inbox.Inbox(self)
-        feishu_reads.forget()
 
     def link_cards(self, urls):
         """Inbox link cards for standalone Feishu links (chat artifacts), by this sign-in."""

@@ -15,12 +15,12 @@
 - `pkg/`：适配层，随 duomu 二进制打包，安装时和下载的文件放在同一个包目录（`extensions/README.md` 第 9 节）。
   - `bin/larkx`：找一个 ≥3.9 的 `python3` 启动 `adapter/main.py`。
   - `adapter/main.py`：协议和状态。只用标准库，所以 Duomu 立刻能握手；依赖在后台装进 `data/deps-<锁文件 hash>/`（`deps.py`，`pip --require-hashes`）。
-  - `adapter/feishu_reads.py`：读会话的网关请求（白名单里的命令）复用连接，最多闲置 30 秒、留 4 条，不收飞书回的 cookie；被断开时换新连接再试一次。发送和其他命令每次新建连接，绝不自动重发。
+  - `adapter/feishu_reads.py`：读会话的网关请求（白名单里的命令）在同一次打开里复用连接，打开结束就关，不收飞书回的 cookie；复用的连接一个字节都没回就断开时，换新连接再试一次，两次合计不超过 12 秒。发送和其他命令每次新建连接，绝不自动重发。
   - `adapter/lark.py`：调用上游的扫码登录（`QrLogin`），将推送转成 Duomu 消息，经网关（`_gateway_post`、`api`）发送帖子和表情。凭据由 `connector.secrets.*` 存取。
   - `adapter/lark_ws.py`：维护 WebSocket 连接，解码并分派推送。使用上游的地址、心跳、应答（`build_ws_url`、`heartbeat_loop`、`send_ack`）和消息解码。
   - `adapter/richtext.py`：Markdown 和飞书富文本互转。
   - `adapter/history.py`、`adapter/message_view.py`：按需读取最近消息，生成正文结构和预览，以及按消息资源键读取附件。
-  - `adapter/read_ahead.py`：提前读的标记和限流信号。打开会话时，引用和话题回复同时取，已读回执和表情回应同时取（`beside`）；飞书限流后 5 分钟内退回一个一个取。限流只在统一收包口判断一次。
+  - `adapter/read_ahead.py`：一次打开会话的共用状态（`one_read`）。同时最多 3 个请求，提前读和飞书限流后的 5 分钟内是 1 个；表情目录、最近表情、日历都算在内。开始后换了账号就不再请求，也不写缓存。限流只在统一收包口判断一次。
   - `adapter/fake.py`：不联网的假飞书，测试用（`DUOMU_LARKX_FAKE=1`）。
   - `requirements.txt`：上游用到的包，带 hash 锁定（`uv pip compile requirements.in --generate-hashes --universal --python-version 3.9`）。
 - `test/test_adapter.py`：适配层的测试。
