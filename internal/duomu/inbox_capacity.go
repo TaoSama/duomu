@@ -73,22 +73,32 @@ func (sp *Super) recordCapacityWaitLocked(t *Trigger, machine string) bool {
 func (sp *Super) yieldToCapacityWaiter(t *Trigger, machine string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	// A replay keeps its position in the thread but starts waiting again.
+	// Give every request in a thread the same priority across threads.
+	now := sp.now()
+	waiting := func(q *Trigger) bool {
+		return !q.ConvCapacitySince.IsZero() && q.ConvCapacityMachine == machine && q.Status == "queued" &&
+			q.WaitForConvWorker && len(q.Deliveries) == 0 && now.Sub(q.ConvCapacitySince) < convCapacityTimeout
+	}
+	earliest := make(map[string]time.Time)
+	for _, q := range sp.st.Triggers {
+		if waiting(q) {
+			if since := earliest[q.Thread]; since.IsZero() || q.ConvCapacitySince.Before(since) {
+				earliest[q.Thread] = q.ConvCapacitySince
+			}
+		}
+	}
+	mine := earliest[t.Thread]
 	before := true
 	for _, prior := range sp.st.Triggers {
 		if prior == t {
 			before = false
 			continue
 		}
-		if prior.ConvCapacitySince.IsZero() || prior.ConvCapacityMachine != machine || prior.Status != "queued" ||
-			!prior.WaitForConvWorker || len(prior.Deliveries) != 0 || sp.now().Sub(prior.ConvCapacitySince) >= convCapacityTimeout {
+		if !waiting(prior) {
 			continue
 		}
-		if prior.Thread == t.Thread {
-			if !before {
-				continue
-			}
-		} else if !t.ConvCapacitySince.IsZero() && (prior.ConvCapacitySince.After(t.ConvCapacitySince) ||
-			prior.ConvCapacitySince.Equal(t.ConvCapacitySince) && !before) {
+		if since := earliest[prior.Thread]; !mine.IsZero() && (since.After(mine) || since.Equal(mine) && !before) {
 			continue
 		}
 		_, id, _ := channelOf(prior.Thread)
@@ -110,6 +120,44 @@ func (sp *Super) yieldToCapacityWaiter(t *Trigger, machine string) bool {
 		return true
 	}
 	return false
+}
+
+// A follow-up can launch on another node while a retry waits. Only a
+// session created after queueing can be that follow-up, never the old one.
+// Keep the channel override until the new session has finished and stopped.
+func (sp *Super) holdCapacityFollowUpLocked(t *Trigger, live []*Worker) bool {
+	if t.ConvChannel == nil || t.ConvCapacitySince.IsZero() || len(live) != 1 {
+		return false
+	}
+	w := live[0]
+	if !w.CreatedAt.After(t.ConvCapacitySince) || w.Ended || w.ConvTrigger == t.ID {
+		return false
+	}
+	if w.BotAgentRetiring || sp.convWorkerBusyLocked(w, t.ID, t.Thread) {
+		return true
+	}
+	if w.TurnAt.IsZero() {
+		// The new worker may be live one tick before its first delivery.
+		for _, other := range sp.st.Triggers {
+			if other != t && other.Thread == t.Thread && other.Status == "queued" && other.WaitForConvWorker && other.ConvChannel == nil {
+				return true
+			}
+		}
+		return false
+	}
+	sp.retireBotAgentLocked(w)
+	return true
+}
+
+// A failed queued retry needs a terminal notice even if a slot opened
+// before the waiting notice was due. The tick clears the flag after enqueue.
+func (t *Trigger) failConvLaunch() {
+	t.Status = "failed"
+	t.ConvChannel = nil
+	t.ConvRetryWorker = nil
+	if t.ConvRetried && !t.ConvCapacitySince.IsZero() {
+		t.ConvCapacityNotified = true
+	}
 }
 
 func (t *Trigger) resetCapacityWait() {

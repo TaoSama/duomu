@@ -190,7 +190,8 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		// allow delivery ONLY to that exact bound worker instance.
 		liveWorkers := sp.convLiveWorkersForRetryLocked(c, topic, forOwner)
 		if t.ConvRetryWorker == nil && len(liveWorkers) > 0 &&
-			(paused || !sp.reconcileLegacyUnboundConvRetryLocked(c, topic, forOwner, t, liveWorkers)) {
+			(paused || sp.holdCapacityFollowUpLocked(t, liveWorkers) ||
+				!sp.reconcileLegacyUnboundConvRetryLocked(c, topic, forOwner, t, liveWorkers)) {
 			return false
 		}
 		if t.ConvRetryWorker != nil {
@@ -488,11 +489,7 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 	}
 	sp := h.sp
 	sp.mu.Lock()
-	failed := sp.updateDeliveryLocked([]*Trigger{t}, nil, func(t *Trigger) {
-		t.Status = "failed"
-		t.ConvChannel = nil
-		t.ConvRetryWorker = nil
-	})
+	failed := sp.updateDeliveryLocked([]*Trigger{t}, nil, (*Trigger).failConvLaunch)
 	if failed {
 		e := sp.addEntryLocked("event", mainThread, fmt.Sprintf("没能为外部会话「%s」（%s）启动专属助手：%s", label, conv.ID, reason), t.ID, "error")
 		if e != nil {

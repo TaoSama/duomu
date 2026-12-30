@@ -297,9 +297,13 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 			res.MessageID = sentIDOf(out.Text)
 		}
 	}
-	if o.CapacityRequest && o.Kind == extproto.KindProgress && err != nil &&
-		(extproto.IsCode(err, extproto.ErrNotReady) || unreachable(err)) {
-		return h.retryCapacityNotice(o, err)
+	if o.CapacityRequest && o.Kind == extproto.KindProgress && err != nil {
+		switch {
+		case extproto.IsCode(err, extproto.ErrNotReady), extproto.IsCode(err, extproto.ErrNotRunning), extproto.IsCode(err, extproto.ErrHubUnavailable):
+			return trySendItemDeferred
+		case unreachable(err):
+			return h.retryCapacityNotice(o, err)
+		}
 	}
 	switch {
 	case err == nil && res.Deferred:
