@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get trackOverlay() { return trackOverlay; },
     get untrackOverlay() { return untrackOverlay; },
+    get afterOverlayBack() { return afterOverlayBack; },
     get syncBackLayer() { return syncBackLayer; },
     get inSteppedDialog() { return inSteppedDialog; },
     get closeRouteOverlays() { return closeRouteOverlays; },
@@ -60,6 +61,12 @@ duomuApp.register(function* (shared) {
     clearTimeout(returning);
     returning = setTimeout(settle, 0);
   });
+
+  // Leaving the page while a closed layer's step is still going back would be undone by it.
+  function afterOverlayBack(run) {
+    if (returning || pendingBack) waiting.push(run);
+    else run();
+  }
 
   // A step back of our own is safe only while the user is busy on the page. When
   // a redraw drops a layer, their Back may already be on its way, unseen until it

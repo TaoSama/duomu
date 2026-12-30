@@ -109,6 +109,7 @@ func (sp *Super) tick(parent context.Context) {
 	if sp.s.ext != nil {
 		sp.s.ext.advanceActionDrafts(sp.now())
 	}
+	sp.sweepWbSnoozes()
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 		sp.checkDaySummary(parent)

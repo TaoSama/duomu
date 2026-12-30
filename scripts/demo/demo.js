@@ -776,6 +776,13 @@
     return { max_instructions_bytes: 2048, direct_note_max_bytes: 2048, auto_recall_budget_bytes: 1536, projects, topics };
   };
 
+  let wbSnoozes = { rev: 1, items: {} };
+  // An item pushed in with its own due keeps it: the hub's clock may differ from this page's.
+  const wbSnoozeView = () => ({ rev: wbSnoozes.rev, items: Object.fromEntries(Object.entries(wbSnoozes.items)
+    .map(([id, item]) => [id, { due: item.until > 0 && item.until <= Date.now(), ...item }])) });
+  // Stands in for another device's change arriving from the hub.
+  window.demoWbSnoozes = (view) => { wbSnoozes = view; pushAll(); };
+
   const dispatchFailoverChain = [
     { id: "dfb_1", enabled: true, kind: "claude", alias: "ccf", machine: "", account_mode: "pool", same_alias_max_retries: 2 },
     { id: "dfb_2", enabled: true, kind: "codex", alias: "cxm", machine: "macbook", account_mode: "single", same_alias_max_retries: 0 },
@@ -817,7 +824,7 @@
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
     dispatch_fallback: demoDispatchFallbackView(),
-    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1 }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
+    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1, wb_snoozes: wbSnoozeView() }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1838,9 +1845,45 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { manifest: { manifest_version: 1, id: "small-model", label: "小模型接入", name: "小模型接入", version: "1.0.0", icon_url: "ext-icons/small-model.svg", runtime: { feature: "small-model" },
       description: "统一配置轻量小模型提供方（显式选择 OpenAI Chat / OpenAI Responses / Anthropic Messages 协议，不做隐式转换），供飞书等消息扩展先过滤噪音、命中后再交给 Duomu 处理。" }, setting: { id: "small-model", enabled: true }, status: { state: "ok", account: "2 个提供方" } }] };
   const demoSmallModelProviders = [
-    { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
-    { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
+    { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: new Date(now - 3600e3).toISOString() },
+    { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: new Date(now - 7200e3).toISOString() },
   ];
+  // Answers like internal/duomu/small_model_api.go: same fields, same missing ones.
+  // scripts/test/small-model-failover-hub-browser.test.mjs compares the two.
+  const demoSmallModelFailover = {
+    policy: {
+      version: 1, enabled: true, base_cooldown_minutes: 15, auto_restore: true,
+      chain: [
+        { id: "fb_demo_1", enabled: true, provider_id: "sm_demo_alt", model: "claude-haiku-fast" },
+        { id: "fb_demo_2", enabled: true, provider_id: "sm_demo_fast", model: "gpt-fast-nano" },
+      ],
+    },
+    takeovers: [],
+    targets: { "sm_demo_alt/claude-haiku-fast": "healthy", "sm_demo_fast/gpt-fast-nano": "healthy" },
+  };
+  const demoSmallModelBinding = (slot) => {
+    const p = demoSmallModelProviders.find((x) => x.id === slot.provider_id);
+    return !p ? "unbound" : !p.has_api_key ? "no_key" : p.models.length && !p.models.includes(slot.model) ? "model_unavailable" : "";
+  };
+  const demoSmallModelBindingErrors = { unbound: "提供方已删除或未绑定", no_key: "提供方尚未配置 API Key", model_unavailable: "模型不在提供方已勾选列表中" };
+  function demoSmallModelFailoverRefCounts() {
+    const out = {};
+    for (const s of demoSmallModelFailover.policy.chain) out[s.provider_id] = (out[s.provider_id] || 0) + 1;
+    return out;
+  }
+  function demoSmallModelFailoverView() {
+    const { policy: { chain, ...policy }, takeovers, targets } = demoSmallModelFailover;
+    return {
+      policy: { ...policy, ...(chain.length && { chain }) },
+      slots: chain.map((slot, i) => {
+        const name = demoSmallModelProviders.find((p) => p.id === slot.provider_id)?.name;
+        const status = !slot.enabled ? "disabled" : demoSmallModelBinding(slot)
+          || (takeovers.some((tk) => tk.slot_id === slot.id) ? "active" : targets[`${slot.provider_id}/${slot.model}`] || "unknown");
+        return { id: slot.id, number: i + 1, enabled: slot.enabled, provider_id: slot.provider_id, ...(name && { provider_name: name }), model: slot.model, status };
+      }),
+      active_takeovers: takeovers,
+    };
+  }
   let demoUsageFocus = "auto";
   const demoHeaderStatusSlot = () => {
     const isAll = demoUsageFocus === "all";
@@ -2735,6 +2778,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true });
     }
+    if (p === "/api/wb/snooze" && method === "POST") {
+      const { id } = body, until = body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000;
+      const target = [...earlierEntries, ...entries].find((e) => e.id === id && !e.removed);
+      if (!target || !(target.ask ? !target.ask.done : [true, false].some((main) => computePending(true, main).some((item) => item.id === id)))) {
+        return json({ error: "已经处理过了", code: "snooze_settled" }, 409);
+      }
+      if (target.ask || target.tone === "leader-decision") return json({ error: "这件事只能在当前设备上稍后", code: "snooze_local" }, 409);
+      if (body.undoes && wbSnoozes.items[id]?.rev !== body.undoes) {
+        return json({ error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: wbSnoozeView() }, 409);
+      }
+      if (!body.cancel && !body.undoes && !(until > Date.now())) return json({ error: "稍后的时间要在将来，最多 30 天", code: "snooze_time" }, 400);
+      if (!(body.migrate && wbSnoozes.items[id])) {
+        const rev = wbSnoozes.rev + 1, replaced = wbSnoozes.items[id]?.until || 0;
+        wbSnoozes = { rev, items: { ...wbSnoozes.items, [id]: { until: until > Date.now() ? until : 0, rev } } };
+        pushAll();
+        return json({ ...wbSnoozeView(), replaced });
+      }
+      return json(wbSnoozeView());
+    }
     if (p === "/api/super/defer-pending" && method === "POST") {
       const id = String(body.id || "").trim();
       const target = [...earlierEntries, ...entries].find((e) => e.id === id);
@@ -3249,33 +3311,67 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (!name || !baseUrl) return json({ error: "提供方名称和 Base URL 不能为空" }, 400);
         const existing = body.id ? demoSmallModelProviders.find((x) => x.id === body.id) : null;
         const models = Array.isArray(body.models) ? [...new Set(body.models.map((x) => String(x || "").trim()).filter(Boolean))] : [];
+        const proxyUrl = String(body.proxy_url || "").trim(), defaultModel = String(body.default_model || "").trim() || models[0];
+        const hasKey = body.clear_api_key ? false : !!String(body.api_key || "").trim() || !!existing?.has_api_key;
         const prov = {
           id: existing ? existing.id : "sm_" + (++seq),
           name,
           protocol: ["openai_chat", "openai_responses", "anthropic_messages"].includes(body.protocol) ? body.protocol : "openai_chat",
           base_url: baseUrl,
-          proxy_url: String(body.proxy_url || "").trim(),
+          ...(proxyUrl && { proxy_url: proxyUrl }),
           models,
-          default_model: String(body.default_model || "").trim() || models[0] || "",
-          has_api_key: body.clear_api_key ? false : (String(body.api_key || "").trim() ? true : !!existing?.has_api_key),
-          updated_at: Date.now(),
+          ...(defaultModel && { default_model: defaultModel }),
+          ...(hasKey && { has_api_key: true }),
+          updated_at: new Date().toISOString(),
         };
-        if (existing) Object.assign(existing, prov);
+        if (existing) demoSmallModelProviders[demoSmallModelProviders.indexOf(existing)] = prov;
         else demoSmallModelProviders.push(prov);
         if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
-        return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
+        return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts() });
       }
-      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled, machines: extData.machines, default_machine: demoSmallModelDefaultMachine() });
+      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts(), enabled: !!smExt?.setting.enabled, machines: extData.machines, default_machine: demoSmallModelDefaultMachine() });
     }
     if ((m = p.match(/^\/api\/ext\/small-model\/providers\/([^/]+)\/delete$/)) && method === "POST") {
       const pid = decodeURIComponent(m[1]);
       const idx = demoSmallModelProviders.findIndex((x) => x.id === pid);
-      if (idx < 0) return json({ error: "找不到该提供方" }, 404);
+      if (idx < 0) return json({ error: "找不到这个提供方" }, 404);
       demoSmallModelProviders.splice(idx, 1);
       const affected = demoWatches.filter((w) => w.semantic?.provider_id === pid).length;
+      const affectedFb = demoSmallModelFailover.policy.chain.filter((s) => s.provider_id === pid).length;
+      demoSmallModelFailover.takeovers = demoSmallModelFailover.takeovers.filter((tk) => tk.primary_provider_id !== pid && tk.backup_provider_id !== pid);
       const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
       if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
-      return json({ ok: true, affected_rules: affected, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts() });
+      return json({ deleted: true, affected_rules: affected, affected_failover_slots: affectedFb, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts() });
+    }
+    if (p === "/api/ext/small-model/failover") {
+      if (method !== "POST") return json(demoSmallModelFailoverView());
+      if ((body.version || 0) !== demoSmallModelFailover.policy.version) {
+        return json({ error: "备用通道设置已在其他设备更新，请刷新后重试", code: "conflict", failover: demoSmallModelFailoverView() }, 409);
+      }
+      demoSmallModelFailover.policy = {
+        version: demoSmallModelFailover.policy.version + 1,
+        enabled: !!body.enabled,
+        base_cooldown_minutes: body.base_cooldown_minutes || 15,
+        auto_restore: body.auto_restore ?? true,
+        chain: (body.chain || []).map(({ id, enabled, provider_id, model }) => ({ id, enabled: !!enabled, provider_id, model })),
+      };
+      return json(demoSmallModelFailoverView());
+    }
+    if (p === "/api/ext/small-model/failover/probe" && method === "POST") {
+      await wait(160);
+      const slots = ((body.policy || demoSmallModelFailover.policy).chain || []).map(({ id, enabled, provider_id, model }) => {
+        const failed = !enabled ? "disabled" : demoSmallModelBinding({ provider_id, model });
+        if (!failed) demoSmallModelFailover.targets[`${provider_id}/${model}`] = "healthy";
+        return { id, provider_id, model, status: failed || "healthy", ...(!failed && { latency_ms: 128 }), ...(demoSmallModelBindingErrors[failed] && { error_summary: demoSmallModelBindingErrors[failed] }) };
+      });
+      return json({ slots, failover: demoSmallModelFailoverView() });
+    }
+    if ((p === "/api/ext/small-model/failover/probe-primary" || p === "/api/ext/small-model/failover/restore") && method === "POST") {
+      await wait(160);
+      const { provider_id, model } = body, failed = demoSmallModelBinding({ provider_id, model });
+      if (failed) return json({ provider_id, model, status: failed, error_summary: demoSmallModelBindingErrors[failed], failover: demoSmallModelFailoverView() });
+      demoSmallModelFailover.takeovers = demoSmallModelFailover.takeovers.filter((tk) => tk.primary_provider_id !== provider_id || tk.primary_model !== model);
+      return json({ provider_id, model, status: "healthy", restored: true, latency_ms: 112, failover: demoSmallModelFailoverView() });
     }
     if (p === "/api/ext/small-model/fetch-models" && method === "POST") {
       await wait(180);
@@ -3744,7 +3840,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const id = "ask-demo-" + ++wbAskSequence;
         ask = {
           id, trigger: "t-demo-" + wbAskSequence, clientID: body.client_id, question: body.question,
-          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是本页助手的演示回复。",
+          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是「问 Duomu」的演示回复。",
         };
         wbAsks.set(id, ask);
       }

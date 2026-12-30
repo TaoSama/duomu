@@ -14,7 +14,7 @@ import (
 // not offered here.
 func cliKB(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: duomu kb status | list | search | show | note")
+		return fmt.Errorf("usage: duomu kb status | list | search | show | note | departments")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -28,6 +28,8 @@ func cliKB(args []string) error {
 		return cliKBShow(rest)
 	case "note":
 		return cliKBNote(rest)
+	case "departments":
+		return cliKBDepartments(rest)
 	default:
 		return fmt.Errorf("unknown duomu kb subcommand %q", cmd)
 	}

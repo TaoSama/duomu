@@ -226,7 +226,7 @@ test("Phase 3: inbox channels, filters, conversation dock, docs, github, and mes
 
 test("Phase 3: workbench proxies, shell, today data/status/views, messages, and tools switch live", () => {
   const { ctx, I, run } = createEnv("zh");
-  for (const f of ["icons.js", "markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-messages.js", "workbench-edit.js", "workbench.js"]) run(f);
+  for (const f of ["icons.js", "markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-messages.js", "workbench-edit.js", "workbench.js"]) run(f);
 
   const views = ctx.duomuWorkbenchViews.mount({ api: async () => ({}), esc, ico: () => "" });
 
