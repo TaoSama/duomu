@@ -100,6 +100,7 @@ async function openPage({
   failPatterns = [],
   emptyPatterns = [],
   locale = "zh-CN",
+  time = null,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -111,6 +112,7 @@ async function openPage({
     reducedMotion: "reduce",
   });
   await pinLatinFonts(context);
+  if (time) await context.clock.setFixedTime(time);
   const errors = [];
   await context.route("**/*", (route) => route.abort());
   await context.route(`${ORIGIN}/**`, (route) => {
@@ -243,9 +245,11 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
 });
 
 test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, clears fail/empty naturally, and writes zero statsCache", async () => {
-  for (const vp of SIZES) {
+  // The card says when it was updated: narrow digits, then wide ones.
+  for (const { time, ...vp } of SIZES.flatMap((size) => [[11, 11], [20, 8]].map(([h, m]) => ({ ...size, time: new Date(2026, 11, 30, h, m) })))) {
     const { page, close } = await openPage({
       ...vp,
+      time,
       hash: "#/devices/stats",
       holdPatterns: ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"],
     });
@@ -274,7 +278,7 @@ test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, c
       }));
       const dy = Math.round((after.attTop - before.attTop) * 10) / 10;
       assert.ok(Math.abs(dy) <= 2,
-        `Stats normal/${vp.width}px #sec-attention shifted ${dy}px (before=${before.attTop}, after=${after.attTop})`);
+        `Stats normal/${vp.width}px at ${time.toTimeString().slice(0, 5)} #sec-attention shifted ${dy}px (before=${before.attTop}, after=${after.attTop})`);
       const statsKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("statsCache")));
       assert.deepEqual(statsKeys, [], `Stats must not persist statsCache in localStorage (found ${JSON.stringify(statsKeys)})`);
     } finally {
