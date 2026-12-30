@@ -42,6 +42,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("GET "+haUploadsPath, s.haPeerUploads)
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
+	peer("GET "+haKeysPath, s.haPeerKeys)
 	// A downgrade between the health probe and the command must fail closed.
 	// DB-only peers implement only POST and would silently ignore a new header.
 	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
@@ -574,7 +575,7 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 			ha.mu.RLock()
 			snap := ha.standbySnapPath
 			ha.mu.RUnlock()
-			err = ha.pullUploads(r.Context(), primary, ha.PeerToken(), snap)
+			err = ha.pullFinalFiles(r.Context(), primary, ha.PeerToken(), snap)
 		}
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})

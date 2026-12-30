@@ -254,6 +254,7 @@ type haManager struct {
 	kbPeerOwner                   *kbHAOwner
 	kbPeerID                      string
 	uploadMu                      sync.Mutex
+	keysMu                        sync.Mutex // the files in haKeysDir
 	uploadCache                   haUploadCache
 	uploadStatus                  HAUploadStatus
 	coldRunning                   atomic.Bool

@@ -1294,6 +1294,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	now := m.now()
 	m.cancelActiveStandbyPullLocked()
 	m.primaryDownSince = time.Time{}
+	m.useKeys() // under the lock, or a sync could still put some aside
 	m.role = "primary"
 	m.routerStatus = router.status
 	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
@@ -2444,11 +2445,11 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			return m.Status(), routerErr
 		}
 
-		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
+		if err := m.pullFinalFiles(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
 			m.mu.Lock()
 			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
 			m.mu.Unlock()
-			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
+			return m.Status(), fmt.Errorf("step 2 reverse files: %w", err)
 		}
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
 		m.mu.Lock()
@@ -2476,6 +2477,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 				return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
 			}
 		}
+		m.useKeys()
 
 		// Immediately persist failback_installed into local HA journal so a crash
 		// before Step 3 resumes cleanly without reverting to standby!
@@ -3455,6 +3457,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 			log.Printf("ha standby: persist pulled policy: %v", err)
 		}
 	}
+	synced := false // the peer is the primary whose snapshot this hub has
 	if pulled.NotModified {
 		if !pulled.Fenced {
 			// Re-verify the exact same on-disk snapshot generation before refreshing lastSync.
@@ -3469,6 +3472,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 				m.routerStatus = replica
 				m.standbySyncAt = m.now()
 				_ = m.saveLocalStateLocked()
+				synced = true
 			} else if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && ctx.Err() == nil {
 				m.verifiedSnap = verifiedSnapStamp{}
 				m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, Error: "standby generation changed during verification"}
@@ -3482,7 +3486,14 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 		if !pulled.Fenced {
 			if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
 				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+			} else {
+				synced = true
 			}
+		}
+	}
+	if synced {
+		if err := m.pullKeys(pctx, primaryURL, peerTok); err != nil {
+			log.Printf("ha standby: %v", err)
 		}
 	}
 	m.mu.Lock()
