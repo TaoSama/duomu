@@ -26,7 +26,7 @@
     background: color-mix(in srgb, var(--bg) 96%, var(--bg-2));
     overflow: hidden;
   }
-  body.mob-5tab #mob-tabbar .mob-tab { flex: none; width: 100%; height: 44px; }
+  body.mob-5tab #mob-tabbar .mob-tab { flex: none; width: 100%; height: var(--mob-nav-h); }
   body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] { background: var(--bg-3); }
   body.mob-5tab #mob-tabbar .mob-tab-ico:has(.mob-tab-badge:not([hidden], .is-dot)) { left: -6px; }
   body.mob-5tab #mob-tabbar .mob-tab-badge { left: calc(50% + 4px); }
@@ -59,6 +59,7 @@
   /* One line at rest; tapping it, or a draft, opens the full composer. */
   .composer .cbox { flex-flow: row wrap; align-items: center; }
   .composer .cbox > * { flex: 1 0 100%; min-width: 0; }
+  .composer .cbox > .opt-link-bar { flex: 1 1 calc(100% - 16px); }
   .composer .cbox > .prompt-buttons-dock { flex: none; width: auto; margin: 0; padding: 0 0 0 6px; border: 0; }
   .composer .cbox > .composer-editor { flex: 1 1 170px; }
   .composer .cbox > .cbar { flex: 0 1 auto; padding: 2px 6px 2px 0; }
@@ -67,6 +68,7 @@
   #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar :is(.cbar-label, .pick:not(#t-router)) { display: none; }
   @media (max-width: 700px) { #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar .chips { max-width: 104px; } }
   .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .composer-editor { flex: 1 0 100%; order: -1; }
+  .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .prompt-buttons-dock { padding-block: 6px; }
   .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .cbar { flex: 1 1 170px; }
 
   /* Android leaves about 99px above the keyboard: one line is all that fits. */
@@ -114,6 +116,8 @@
   #v-auto .inbox-split:not(.has-cur) > .inbox-chs { grid-area: ch; min-width: 0; padding-block: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   #v-auto .inbox-split:not(.has-cur) .inbox-search-actions { grid-area: find; }
   #v-auto .inbox-split:not(.has-cur) .inbox-filter-rail { grid-area: rail; min-width: 0; }
+  #v-auto .inbox-split:not(.has-cur) .inbox-filter-rail > .inbox-chips { margin-block: 0; padding-block: 1px 6px; }
+  #v-auto .inbox-split:not(.has-cur) .inbox-filter-rail .inbox-chip::after { inset: -1px -2px -6px; }
   #v-auto .inbox-split:not(.has-cur) .inbox-list { grid-area: list; align-self: start; max-height: 100%; }
   /* Today: four readings stay aligned on one row; when exactly three exist, the first spans two tracks; module summaries pair cleanly below. */
   #v-wb .wb-agenda-mobile-glance { grid-template-columns: repeat(4, minmax(0, auto)); justify-content: space-between; gap: 2px 16px; }
@@ -123,8 +127,10 @@
   #v-wb .wb-agenda-mobile-glance .wb-agenda-reading.is-module-summary > :first-child { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Sideways these keep the size they had: height is what is short. */
   #v-auto .inbox-ch { min-height: 34px; }
-  #v-tasks .task-panel [data-task-tab] { min-height: 36px; }
-  #v-wb .wb-agenda-mobile-days button { min-width: 44px; min-height: 40px; }
+  #v-tasks .task-panel [data-task-tab] { position: relative; min-height: var(--ctl-h); }
+  #v-tasks .task-panel [data-task-tab]::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  #v-wb .wb-agenda-mobile-days button { position: relative; min-width: var(--ctl-h); min-height: var(--ctl-h); }
+  #v-wb .wb-agenda-mobile-days button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2); }
   /* An inbox conversation: hint and modes on one line, the reply box on the next. */
   .conv-card .conv-head { min-height: 48px; padding-block: 2px; }
   html.kb-open .inbox-detail-open .conv-head { display: none; }
@@ -138,7 +144,7 @@
   .conv-dock .conv-cbox > .conv-input { flex: 1 1 200px; min-width: 0; }
   .conv-dock .conv-cbox:has(> .conv-input) > .conv-cbar { flex: 0 0 auto; padding: 2px 6px 2px 0; }
   /* The full-page session list uses two columns; the 312px slide-out drawer stays single-column. */
-  .side-head { padding-block: 2px; }
+  .side-head { padding-block: 2px; --hit-gap-bottom: 4px; }
   body:not(.mob-5tab.show-main) .side-nav { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 4px; padding-block: 0; }
   body:not(.mob-5tab.show-main) .side-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; padding-block: 4px; }
   .side-foot { padding-block: 0 env(safe-area-inset-bottom); }

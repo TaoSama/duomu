@@ -538,11 +538,11 @@ test("CSS uses tokens, a transparent mobile pseudo hit area and no desktop 44px 
   const css = raw.replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /color:\s*var\(--attn\)/);
   assert.match(css, /\.auto-link-btn::before\s*\{[^}]*content:\s*"";[^}]*position:\s*absolute;/);
-  // 44px may only appear inside the coarse/narrow media block.
+  // Touch hit targets use transparent ::before/::after expansion; no desktop 44px visible box.
   const mediaBlocks = [...css.matchAll(/@media[^{]+\{([\s\S]*?)\n\}/g)];
   const outside = css.replace(/@media[^{]+\{[\s\S]*?\n\}/g, "");
   assert.doesNotMatch(outside, /44px/);
-  assert.ok(mediaBlocks.some((m) => /44px/.test(m[1])));
+  assert.ok(mediaBlocks.some((m) => /::(?:before|after)/.test(m[1]) && /--hit-min|-6px/.test(m[1])));
 });
 
 test("demo.js contains stable scheduled, waiting and fired auto-pick examples plus endpoints", () => {

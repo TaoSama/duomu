@@ -27,8 +27,8 @@ test("app-project-scope.css uses design tokens only and scopes 44px touch height
   const css = readWeb("app-project-scope.css");
   // No raw hex color literals.
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/);
-  // Desktop topic config button sits on the 32px .btn.small / --input-h baseline.
-  assert.match(css, /\.pt-row-cfg\s*\{[^}]*height:\s*(?:32px|var\(--input-h\));/);
+  // Desktop topic config button sits on the 32px --ctl-h / --input-h baseline.
+  assert.match(css, /\.pt-row-cfg\s*\{[^}]*height:\s*(?:32px|var\(--(?:ctl|input)-h\));/);
   // Every 44px declaration must live inside @media (max-width: 599.98px) or @media (pointer: coarse).
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const firstMediaIdx = stripped.indexOf("@media (max-width: 599.98px)");
@@ -186,10 +186,9 @@ test("R2 P1 #6 & #7 and v4 contracts: touch 44px hit rules, no redundant inherit
   assert.doesNotMatch(scopeJs, /strictInheritedDesc/);
   assert.doesNotMatch(i18nSettings, /strictInheritedDesc/);
 
-  // P1 #6: coarse-pointer 44px rules cover recall pill, recall popover links, recall sheet buttons, and topics manage-all footer.
+  // P1 #6: coarse-pointer 44px rules cover recall pill, recall popover links, recall sheet buttons (via shared .btn ::after), and topics manage-all footer.
   assert.match(citeCss, /\(pointer:\s*coarse\)[\s\S]*\.mem-cite::after/);
-  assert.match(citeCss, /\.mem-cite-pop-link\s*\{[^}]*min-height:\s*44px/);
-  assert.match(citeCss, /\.mem-cite-sheet \.mem-cite-pop-foot \.btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(citeCss, /\.mem-cite-pop-link::after\s*\{[^}]*--hit-min/);
   assert.match(scopeCss, /\.tp-more\[data-scope-manage-all\]/);
 
   // v4 Entry A + Entry B + locked-dir-bar wiring.

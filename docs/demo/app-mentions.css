@@ -141,10 +141,12 @@
   .mention-pop { width: 100%; border-radius: calc(14px * var(--round)); }
   .mp-head { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
   .mp-head.is-all .mp-scope { display: none; }
-  .mp-tabs { height: auto; width: 100%; }
-  .mp-tab { flex: 1; min-height: 44px; font-size: var(--fs-meta); }
+  .mp-tabs { height: var(--seg-h); width: 100%; }
+  .mp-tab { position: relative; flex: 1; height: var(--seg-item-h); font-size: var(--fs-meta); }
+  .mp-tab::after { content: ""; position: absolute; inset: calc((var(--seg-item-h) - var(--hit-min)) / 2) 0; }
   .mp-crumb { padding: 6px 8px; }
-  .mp-crumb-back, .mp-crumb-ref { min-height: 44px; padding-inline: 10px; font-size: var(--fs-small); }
+  .mp-crumb-back, .mp-crumb-ref { position: relative; min-height: var(--ctl-h); padding-inline: 10px; font-size: var(--fs-small); }
+  .mp-crumb-back::after, .mp-crumb-ref::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
   .mp-row { min-height: 44px; padding: 10px; gap: 10px; }
   .mp-list { max-height: min(420px, 52dvh); }
   .mp-sess-sep, .mp-sess-model, .mp-kbd, .mp-foot { display: none; }

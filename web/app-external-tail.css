@@ -90,8 +90,6 @@
 .tail-empty .btn { margin-top: 8px; }
 
 @media (max-width: 599.98px), (pointer: coarse) {
-  #x-mode-seg { height: auto; }
-  #x-mode-seg button { min-height: 44px; padding: 0 10px; }
   .tail-meta-bar { padding: 8px 12px; flex-wrap: nowrap; }
   .tail-meta-bar .tail-meta-sep-hide { display: none; }
 }

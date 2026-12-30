@@ -289,7 +289,9 @@ for (const shape of [PHONE, DESKTOP]) {
         layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie", backForward: shape.mobile,
         open: () => page.locator("#duomu-hdr-slots .hs-trigger").first().click(),
         closeBtn: `${layer} [data-hs-close]`,
-        backdrop: () => page.locator("#super-thread").click({ position: { x: 10, y: 10 }, force: true }),
+        backdrop: () => (shape.mobile
+          ? page.locator("#duomu-hdr-slots .hs-scrim:not([hidden])").click({ position: { x: 20, y: 120 } })
+          : page.locator("#v-duomu > .viewer").click({ position: { x: 4, y: 80 } })),
       });
     } finally { await context.close(); }
   });

@@ -132,14 +132,24 @@ async function measure(page, row, touch) {
     }
     const edgeHits = await button.evaluate(node => {
       const r = node.getBoundingClientRect();
+      let hh = r.height;
+      for (const p of ["::before", "::after"]) {
+        const ps = getComputedStyle(node, p);
+        if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+          hh = Math.max(hh, parseFloat(ps.height) || 0);
+        }
+      }
       const x = r.left + r.width / 2;
       const y = r.top + r.height / 2;
       const inside = [[r.left + 1, y], [r.right - 1, y], [x, r.top + 1], [x, r.bottom - 1]];
       const outside = [[r.left - 1, y], [r.right + 1, y], [x, r.top - 1], [x, r.bottom + 1]];
+      const outsideHorizSafe = [[r.left - 2, y], [r.right + 2, y]];
       const hit = ([dx, dy]) => document.elementFromPoint(dx, dy);
       return {
+        hitH: hh,
         inside: inside.map(point => node.contains(hit(point))),
         outside: outside.map(point => node.contains(hit(point))),
+        outsideHorizSafe: outsideHorizSafe.map(point => node.contains(hit(point))),
         misses: inside.filter(point => !node.contains(hit(point))).map(point => ({
           point, hit: hit(point)?.outerHTML.slice(0, 160), message: node.closest(".ext-msg-wrap").querySelector(".msg").textContent.slice(0, 60),
         })),
@@ -249,10 +259,14 @@ for (const scenario of scenarios) {
         assert.equal(path.lost.length, 0, JSON.stringify(path.lost.slice(0, 5)));
       }
       for (const control of controls) {
-        const min = touch ? 44 : 32;
-        assert.ok(control.width >= min && control.height >= min, JSON.stringify(control));
+        assert.ok(control.width >= 31 && control.height >= 31 && control.height <= 34, JSON.stringify(control));
         assert.ok(control.click && control.edgeHits.inside.every(Boolean), JSON.stringify(control));
-        assert.ok(control.edgeHits.outside.every(hit => !hit), JSON.stringify(control));
+        if (touch) {
+          assert.ok(control.edgeHits.hitH >= 43.9, `touch msg-acts vertical hit >= 44px: ${JSON.stringify(control)}`);
+          assert.ok(control.edgeHits.outsideHorizSafe.every(hit => !hit), `touch msg-acts must not steal horizontal neighbor: ${JSON.stringify(control)}`);
+        } else {
+          assert.ok(control.edgeHits.outside.every(hit => !hit), JSON.stringify(control));
+        }
       }
     }
     if (touch) {

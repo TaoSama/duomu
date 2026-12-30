@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const engine = process.env.COLLIE_TEST_BROWSER || "chromium";
@@ -68,11 +69,11 @@ async function withDemo({ hash = "#/collie", width = 1440, height = 900, lang = 
 
 test("Item 17 / P1-1: scope-sheet pinned footer keeps Save visible and never covers Tab-focused controls across compact viewports", async () => {
   const cases = [
-    { name: "844x390-mobile", width: 844, height: 390, mobile: true, lang: "zh", theme: "light", minBtnH: 44, maxBtnH: 52 },
-    { name: "844x390-desktop", width: 844, height: 390, mobile: false, lang: "zh", theme: "dark", minBtnH: 31, maxBtnH: 35 },
-    { name: "823x514-zoom175", width: 823, height: 514, mobile: false, lang: "zh", theme: "light", minBtnH: 31, maxBtnH: 35 },
-    { name: "412x520-mobile", width: 412, height: 520, mobile: true, lang: "en", theme: "dark", minBtnH: 44, maxBtnH: 52 },
-    { name: "390x500-mobile", width: 390, height: 500, mobile: true, lang: "zh", theme: "light", minBtnH: 44, maxBtnH: 52 },
+    { name: "844x390-mobile", width: 844, height: 390, mobile: true, lang: "zh", theme: "light", minBtnH: 31, maxBtnH: 35, minHitH: 44 },
+    { name: "844x390-desktop", width: 844, height: 390, mobile: false, lang: "zh", theme: "dark", minBtnH: 31, maxBtnH: 35, minHitH: 0 },
+    { name: "823x514-zoom175", width: 823, height: 514, mobile: false, lang: "zh", theme: "light", minBtnH: 31, maxBtnH: 35, minHitH: 0 },
+    { name: "412x520-mobile", width: 412, height: 520, mobile: true, lang: "en", theme: "dark", minBtnH: 31, maxBtnH: 35, minHitH: 44 },
+    { name: "390x500-mobile", width: 390, height: 500, mobile: true, lang: "zh", theme: "light", minBtnH: 31, maxBtnH: 35, minHitH: 44 },
   ];
 
   for (const vp of cases) {
@@ -82,26 +83,36 @@ test("Item 17 / P1-1: scope-sheet pinned footer keeps Save visible and never cov
       await page.locator("#scope-sheet[open] .scopes-form-foot").waitFor();
 
       // Footer is immediately visible without scrolling, opaque, and positioned below the scroll body.
-      const init = await page.evaluate(() => {
+      const init = await page.evaluate((hitFnSrc) => {
+        const measureHit = new Function("el", `return (${hitFnSrc})(el);`);
         const body = document.querySelector("#scope-sheet .scope-sheet-body").getBoundingClientRect();
         const footEl = document.querySelector("#scope-sheet .scopes-form-foot");
         const foot = footEl.getBoundingClientRect();
-        const save = footEl.querySelector("[data-scope-save]").getBoundingClientRect();
+        const saveEl = footEl.querySelector("[data-scope-save]");
+        const save = saveEl.getBoundingClientRect();
+        const saveHit = measureHit(saveEl);
         return {
           bodyBottom: body.bottom,
           footTop: foot.top,
           footBottom: foot.bottom,
           saveH: save.height,
+          saveHitH: saveHit.hitH,
           footBg: getComputedStyle(footEl).backgroundColor,
           vh: window.innerHeight,
         };
-      });
+      }, measureTouchHit.toString());
       assert.ok(init.footTop >= 0 && init.footBottom <= init.vh + 1, `${vp.name}: footer must be in view without scrolling (${JSON.stringify(init)})`);
       assert.notEqual(init.footBg, "rgba(0, 0, 0, 0)", `${vp.name}: footer background must be opaque`);
       assert.ok(
         init.saveH >= vp.minBtnH && init.saveH <= vp.maxBtnH,
-        `${vp.name}: Save button height expected ${vp.minBtnH}-${vp.maxBtnH}px, got ${init.saveH}`,
+        `${vp.name}: Save button visible height expected ${vp.minBtnH}-${vp.maxBtnH}px, got ${init.saveH}`,
       );
+      if (vp.minHitH) {
+        assert.ok(
+          init.saveHitH >= vp.minHitH,
+          `${vp.name}: Save button real touch hit height expected >=${vp.minHitH}px, got ${init.saveHitH}`,
+        );
+      }
 
       // Tab from default working directory through instructions textarea, strict switch, and note action.
       await page.locator('#scope-sheet input[name="cwd"]').focus();
@@ -247,10 +258,19 @@ test("R2 P1-1: clicking a partially visible button or switch activates on the fi
       };
     });
     let hit = await measureNoteBtn();
-    if (hit.btnBottom <= hit.bodyBottom + 6) {
-      const delta = Math.ceil((hit.bodyBottom - (hit.btnTop + 20)) / 0.88);
-      await page.setViewportSize({ width: 360, height: Math.max(480, 800 - delta) });
+    if (hit.btnBottom <= hit.bodyBottom + 2) {
+      // Compact mobile controls fit taller inside 800px; shrink viewport so the sheet body overflows,
+      // then scroll so the note button is genuinely half-occluded by the pinned footer.
+      await page.setViewportSize({ width: 360, height: 500 });
       await page.waitForTimeout(80);
+      await page.evaluate(() => {
+        const bodyEl = document.querySelector("#scope-sheet .scope-sheet-body");
+        const btnEl = document.querySelector("#scope-sheet [data-scope-open-note]");
+        const b = bodyEl.getBoundingClientRect();
+        const r = btnEl.getBoundingClientRect();
+        bodyEl.scrollTop += Math.round(r.bottom - b.bottom - r.height * 0.5);
+      });
+      await page.waitForTimeout(40);
       hit = await measureNoteBtn();
     }
     assert.ok(hit.visH >= 8 && hit.btnBottom > hit.bodyBottom, `expected half-visible note button at 360px width, got ${JSON.stringify(hit)}`);

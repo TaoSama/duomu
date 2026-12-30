@@ -103,7 +103,35 @@ test("watched-group picker searches, toggles, adds and closes without closing th
         });
         if (mobile) assert.ok(hit >= 44, `mobile chip × keeps a 44px hit area (${hit})`);
         const qh = (await q.boundingBox()).height;
-        assert.ok(mobile ? qh >= 44 : qh >= 32 && qh <= 34, `${name}: search box height ${qh}`);
+        assert.ok(qh >= 32 && qh <= 34, `${name}: search box visible height stays 32px (${qh})`);
+        if (mobile) {
+          const hitProbe = await page.evaluate(() => {
+            const inp = document.querySelector("[data-mt-chat-q]");
+            const lbl = inp.closest("label");
+            const r = inp.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const owns = (y) => {
+              if (y < 0 || y >= window.innerHeight) return false;
+              const h = document.elementFromPoint(cx, y);
+              return !!h && (h === inp || (lbl && (h === lbl || lbl.contains(h))));
+            };
+            let top = r.top, bot = r.bottom;
+            for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+            for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+            const chipX = document.querySelector(".mt-chat-chip-x");
+            const chipHit = chipX ? (() => {
+              const cr = chipX.getBoundingClientRect();
+              const hit = document.elementFromPoint(cr.left + cr.width / 2, cr.bottom + 2);
+              return !!hit && (hit === chipX || chipX.contains(hit));
+            })() : true;
+            const topEl = document.elementFromPoint(cx, r.top - 4);
+            const topHitsChip = !!topEl?.closest?.(".mt-chat-chip-x");
+            return { hitH: Math.round(bot - top), chipHit, topHitsChip };
+          });
+          assert.ok(hitProbe.hitH >= 43, `mobile .mt-chat-q touch hit >= 44px (${JSON.stringify(hitProbe)})`);
+          assert.equal(hitProbe.topHitsChip, false, "mobile .mt-chat-q top expansion must not overlap .mt-chat-chip-x");
+          assert.equal(hitProbe.chipHit, true, "mobile .mt-chat-chip-x stays clickable");
+        }
 
         await q.click();
         await pop.waitFor({ state: "visible" });

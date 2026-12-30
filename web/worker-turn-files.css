@@ -104,14 +104,14 @@
 .worker-diff-summary-pill .worker-turn-counts { font-size: var(--fs-tiny); gap: 5px; }
 .worker-diff-sep { color: var(--t-meta); }
 .worker-diff-toggle-all {
-  flex: none; min-height: 32px; padding: 0 10px; border-radius: var(--btn-radius);
+  flex: none; min-height: var(--ctl-h); padding: 0 10px; border-radius: var(--btn-radius);
   background: transparent; border: var(--bw) solid var(--line-2);
   color: var(--t-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium);
   white-space: nowrap; cursor: pointer;
 }
 .worker-diff-toggle-all:hover { background: var(--bg-2); color: var(--fg); }
 .worker-diff-button {
-  display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0;
+  display: grid; place-items: center; min-width: var(--icon-btn-h); height: var(--icon-btn-h); padding: 0;
   border-radius: var(--btn-radius); color: var(--t-secondary); flex: none;
 }
 .worker-diff-button:disabled { opacity: .42; cursor: default; }
@@ -159,7 +159,7 @@
 .worker-diff-code > .worker-diff-note { padding: 7px 12px; }
 .worker-diff-qbar { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .worker-diff-qbtn {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px;
+  display: inline-flex; align-items: center; gap: 5px; min-height: var(--ctl-h); padding: 0 10px;
   border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius);
   background: var(--bg); color: var(--t-secondary);
   font-size: var(--fs-meta); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
@@ -174,10 +174,8 @@
   .worker-turn-file { min-height: 44px; }
   .worker-turn-path small:not(:empty) { display: block; margin-left: 0; font-size: var(--fs-tiny); }
   .worker-diff-file-head .worker-turn-path small:not(:empty) { display: inline; margin-left: 6px; font-size: var(--fs-small); }
-  .worker-diff-button { min-width: 44px; min-height: 44px; }
   .worker-diff-file-head { min-height: 44px; padding-block: 7px; }
-  .worker-diff-toggle-all { min-height: 44px; }
-  .worker-diff-qbtn { min-height: 44px; padding-inline: 12px; }
+  .worker-diff-qbtn { padding-inline: 12px; }
 }
 @media (max-width: 520px), (max-height: 500px) and (pointer: coarse) {
   .worker-diff {
@@ -233,8 +231,10 @@
 
 @media (pointer: coarse) {
   .worker-turn > summary, .worker-plan > summary,
-  .worker-diff-file-head, .worker-diff-toggle-all, .worker-diff-qbtn { min-height: 44px; }
-  .worker-diff-button { min-width: 44px; min-height: 44px; }
+  .worker-diff-file-head { min-height: 44px; }
+  .worker-diff-button, .worker-diff-toggle-all, .worker-diff-qbtn { position: relative; }
+  .worker-diff-button::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
+  .worker-diff-toggle-all::after, .worker-diff-qbtn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .worker-turn > summary > .chev, .worker-plan > summary > svg, .worker-diff-chev { transition: none; }

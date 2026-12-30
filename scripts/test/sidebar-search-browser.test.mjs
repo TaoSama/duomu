@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
@@ -41,10 +42,19 @@ test("sidebar full-text search uses the matching Lucide icon and button size", {
         const svg = getComputedStyle(el.querySelector("svg"));
         return [el.offsetWidth, el.offsetHeight, svg.width, svg.height, svg.stroke, svg.strokeWidth];
       }));
-      assert.equal(metrics[0][0], mobile ? 44 : 32);
-      assert.equal(metrics[0][1], mobile ? 44 : 32);
+      assert.equal(metrics[0][0], 32);
+      assert.equal(metrics[0][1], 32);
       assert.deepEqual(metrics[0], metrics[1]);
       assert.deepEqual(metrics[0], metrics[2]);
+      if (mobile) {
+        const hits = await buttons.evaluateAll((els, fnSrc) => {
+          const measure = eval("(" + fnSrc + ")");
+          return els.map((el) => measure(el));
+        }, measureTouchHit.toString());
+        for (const h of hits) {
+          assert.ok(h.hitH >= 44 && !h.clipped, `mobile sidebar search button touch hit >= 44px: ${JSON.stringify(h)}`);
+        }
+      }
     }, { viewport: { width, height }, isMobile: mobile, hasTouch: mobile });
   }
 });
