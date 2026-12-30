@@ -3,6 +3,8 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -633,5 +635,386 @@ func TestSmallModelFailoverR1P8_SkipProbeValidatesTargetBinding(t *testing.T) {
 	resOK, err := sm.probePrimary(context.Background(), pValid.ID, "m-checked", nil, true)
 	if err != nil || resOK.Status != "healthy" || !resOK.Restored {
 		t.Fatalf("skip_probe on valid target = (%+v, %v), want healthy/restored=true", resOK, err)
+	}
+}
+
+// R2 P0: Concurrent probeTargetSingleflight (with unconfigured larkx so
+// defaultMachine() queries sp.routerOn() -> sp.mu) and real inbox ingest
+// (h.fileIncoming -> sp.mu -> store.mu -> sp.semanticGatesLocked -> sm.hasProvider -> sm.mu)
+// MUST NEVER deadlock under -race.
+func TestSmallModelFailoverR2P0_ProbeConcurrentWithRealInboxIngestNoDeadlock(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+		})
+	}))
+	defer upstream.Close()
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	sm := h.smallModel
+
+	p1, err := sm.upsertProvider(SmallModelUpsert{
+		Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1",
+		Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Register a real v7 semantic watch rule (without semanticHook override) so
+	// h.fileIncoming -> sp.semanticGatesLocked calls sm.hasProvider(p1.ID) while
+	// holding sp.mu + store.mu.
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind: "rule", Name: "DeadlockCheckRule", Enabled: boolPtr(true), Action: watchActionSemantic,
+		Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"provider_id":   p1.ID,
+			"model":         "m1",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    "approval",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := fakeManifest(larkxID, "archive")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		// Goroutine group A: real inbox ingest path (sp.mu -> store.mu -> sm.mu).
+		for g := range 3 {
+			g := g
+			wg.Go(func() {
+				for i := range 35 {
+					_, _, _ = h.fileIncoming(manifest, incomingMsg{
+						ID:       fmt.Sprintf("msg_%d_%d", g, i),
+						Chat:     fmt.Sprintf("dm_%d", g),
+						ChatKind: "dm",
+						Sender:   "user_1",
+						Text:     "hello",
+						At:       time.Now(),
+					})
+				}
+			})
+		}
+		// Goroutine group B: probeTargetSingleflight with machine=nil (unconfigured larkx -> defaultMachine -> sp.routerOn -> sp.mu).
+		for range 3 {
+			wg.Go(func() {
+				for range 35 {
+					res := sm.probeTargetSingleflight(context.Background(), p1.ID, "m1", nil)
+					if res.status != "healthy" {
+						t.Errorf("probe status = %q, want healthy", res.status)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		sp.semanticWg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("deadlock detected between probeTargetSingleflight and real h.fileIncoming")
+	}
+}
+
+// R2 P1-2: After reloadFromDB(), calling Release() on an old pre-reload
+// failoverPlan MUST NOT delete a newly acquired post-reload primary probe slot.
+func TestSmallModelFailoverR2P1_StaleReleaseAfterReloadDoesNotDropNewProbeSlot(t *testing.T) {
+	sp1, h, _ := newExtTestHub(t)
+	_, h2, _ := newExtTestHub(t)
+	_ = sp1
+
+	now := time.Date(2026, 12, 30, 22, 0, 0, 0, time.UTC)
+	setup := func(target *smallModelHost) (SmallModelProvider, SmallModelProvider) {
+		target.failoverNow = func() time.Time { return now }
+		p1, err := target.upsertProvider(SmallModelUpsert{
+			ID: "prov_p1", Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p1.example/v1",
+			Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p2, err := target.upsertProvider(SmallModelUpsert{
+			ID: "prov_p2", Name: "P2", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p2.example/v1",
+			Models: []string{"m2"}, DefaultModel: "m2", APIKey: "sk-2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.saveFailoverPolicy(SmallModelFailoverPolicy{
+			Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+			Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: p2.ID, Model: "m2"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		target.recordTargetFailure(p1.ID, "m1", "sk-1", "", &smallModelCallError{httpStatus: 429, message: "HTTP 429"})
+		return p1, p2
+	}
+
+	p1, _ := setup(h.smallModel)
+	setup(h2.smallModel)
+
+	// Advance past cooldown so primary probe slot is reservable in both DBs.
+	now = now.Add(20 * time.Minute)
+	h.smallModel.failoverNow = func() time.Time { return now }
+
+	// Step 1: Acquire old probe reservation before reloadFromDB.
+	oldPlan := h.smallModel.resolveFailoverPlan(p1.ID, "m1", false)
+	if !oldPlan.PrimaryProbeReserved {
+		t.Fatal("expected oldPlan to reserve primary probe slot")
+	}
+
+	// Step 2: Simulate HA DB swap reload.
+	h.reloadFromDB(h2.sp)
+
+	// Step 3: Acquire new probe reservation after reload.
+	newPlan := h.smallModel.resolveFailoverPlan(p1.ID, "m1", false)
+	defer newPlan.Release()
+	if !newPlan.PrimaryProbeReserved {
+		t.Fatal("expected newPlan after reloadFromDB to reserve primary probe slot")
+	}
+
+	// Step 4: Old pre-reload plan releases -> MUST NOT drop newPlan's probe slot!
+	oldPlan.Release()
+
+	// Step 5: A third caller MUST still see PrimaryProbeBusy == true.
+	thirdPlan := h.smallModel.resolveFailoverPlan(p1.ID, "m1", false)
+	defer thirdPlan.Release()
+	if !thirdPlan.PrimaryProbeBusy || thirdPlan.PrimaryProbeReserved {
+		t.Fatalf("stale Release dropped post-reload probe slot: thirdPlan=(busy=%v reserved=%v)",
+			thirdPlan.PrimaryProbeBusy, thirdPlan.PrimaryProbeReserved)
+	}
+}
+
+// R2 P1-3: Rotating API keys while an old backup call is in-flight MUST prevent
+// the stale backup success from writing an active takeover (which would trap
+// manual-restore mode on backup).
+func TestSmallModelFailoverR2P1_StaleBackupSuccessAfterKeyRotationDoesNotEnterTakeover(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	sm := h.smallModel
+	now := time.Date(2026, 12, 30, 22, 10, 0, 0, time.UTC)
+	sm.failoverNow = func() time.Time { return now }
+
+	pPrim, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p.example/v1",
+		Models: []string{"m-prim"}, DefaultModel: "m-prim", APIKey: "sk-prim-old",
+	})
+	pBak, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "Bak", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://b.example/v1",
+		Models: []string{"m-bak"}, DefaultModel: "m-bak", APIKey: "sk-bak-old",
+	})
+	if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+		Enabled: true, BaseCooldownMinutes: 15, AutoRestore: false, // manual restore mode
+		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "m-bak"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plan captured under old primary/backup keys.
+	plan := sm.resolveFailoverPlan(pPrim.ID, "m-prim", false)
+	defer plan.Release()
+	if len(plan.Candidates) < 2 {
+		t.Fatalf("expected primary + backup candidates, got %d", len(plan.Candidates))
+	}
+	staleBakCand := plan.Candidates[1]
+
+	// User rotates PRIMARY API key while the old backup call is still in-flight.
+	if _, err := sm.upsertProvider(SmallModelUpsert{
+		ID: pPrim.ID, Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p.example/v1",
+		Models: []string{"m-prim"}, DefaultModel: "m-prim", APIKey: "sk-prim-new",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale backup call completes and tries to record takeover -> MUST be rejected!
+	switched := sm.recordBackupSuccess(pPrim.ID, "m-prim", staleBakCand, &smallModelCallError{httpStatus: 401, message: "old key"}, "sk-prim-old", "")
+	if switched {
+		t.Fatal("stale backup success after primary key rotation must NOT record takeover")
+	}
+	if view := sm.failoverView(); len(view.ActiveTakeovers) != 0 {
+		t.Fatalf("expected 0 active takeovers after stale backup success, got %+v", view.ActiveTakeovers)
+	}
+	nextPlan := sm.resolveFailoverPlan(pPrim.ID, "m-prim", false)
+	defer nextPlan.Release()
+	if nextPlan.PrimaryManual || len(nextPlan.Candidates) == 0 || !nextPlan.Candidates[0].IsPrimary {
+		t.Fatalf("manual mode got stuck on backup after primary key rotation: %+v", nextPlan)
+	}
+
+	// Also verify rotating BACKUP API key rejects stale backup takeover.
+	plan2 := sm.resolveFailoverPlan(pPrim.ID, "m-prim", false)
+	defer plan2.Release()
+	staleBakCand2 := plan2.Candidates[1]
+	if _, err := sm.upsertProvider(SmallModelUpsert{
+		ID: pBak.ID, Name: "Bak", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://b.example/v1",
+		Models: []string{"m-bak"}, DefaultModel: "m-bak", APIKey: "sk-bak-new",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sm.recordBackupSuccess(pPrim.ID, "m-prim", staleBakCand2, &smallModelCallError{httpStatus: 503, message: "err"}, "sk-prim-new", "") {
+		t.Fatal("stale backup success after backup key rotation must NOT record takeover")
+	}
+	if view := sm.failoverView(); len(view.ActiveTakeovers) != 0 {
+		t.Fatalf("expected 0 active takeovers after backup key rotation, got %+v", view.ActiveTakeovers)
+	}
+}
+
+// R2 extra: Canceling the leader caller of a coalesced singleflight probe MUST
+// NOT abort a healthy second caller waiting on the same probe.
+func TestSmallModelFailoverR2_LeaderCancelDoesNotAbortCoalescedWaiter(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+			})
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		upstream.Close()
+	}()
+
+	_, h, _ := newExtTestHub(t)
+	sm := h.smallModel
+	p1, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1",
+		Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1",
+	})
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderDone := make(chan smallModelProbeOutcome, 1)
+	go func() {
+		leaderDone <- sm.probeTargetSingleflight(leaderCtx, p1.ID, "m1", nil)
+	}()
+	<-entered
+
+	waiterDone := make(chan smallModelProbeOutcome, 1)
+	go func() {
+		waiterDone <- sm.probeTargetSingleflight(context.Background(), p1.ID, "m1", nil)
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	// Cancel leader while waiter is still waiting on the coalesced flight.
+	cancelLeader()
+	leaderRes := <-leaderDone
+	if !errors.Is(leaderRes.err, context.Canceled) {
+		t.Fatalf("canceled leader expected context.Canceled, got %+v", leaderRes)
+	}
+
+	// Release upstream -> waiter MUST still receive healthy result!
+	close(release)
+	waiterRes := <-waiterDone
+	if waiterRes.status != "healthy" {
+		t.Fatalf("coalesced waiter aborted by leader cancel: got %+v, want healthy", waiterRes)
+	}
+}
+
+// R2 P1-4 (queued probe stale-key window): When all 3 probe semaphore slots are
+// busy and a 4th probe is queued waiting for a slot, rotating the 4th provider's
+// API key before a slot frees MUST cancel the queued probe without sending the
+// old API key to upstream.
+func TestSmallModelFailoverR2P1_QueuedProbeRechecksEpochBeforeSending(t *testing.T) {
+	var oldKeySent atomic.Int32
+	blockerEntered := make(chan struct{}, 3)
+	blockerRelease := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if auth == "Bearer sk-queued-old" {
+			oldKeySent.Add(1)
+		}
+		if strings.HasPrefix(auth, "Bearer sk-block-") {
+			blockerEntered <- struct{}{}
+			select {
+			case <-blockerRelease:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+		})
+	}))
+	defer func() {
+		select {
+		case <-blockerRelease:
+		default:
+			close(blockerRelease)
+		}
+		upstream.Close()
+	}()
+
+	_, h, _ := newExtTestHub(t)
+	sm := h.smallModel
+	var blockers []SmallModelProvider
+	for i := range smallModelMaxConcurrentProbes {
+		p, err := sm.upsertProvider(SmallModelUpsert{
+			Name: fmt.Sprintf("Block%d", i), Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1",
+			Models: []string{"m-b"}, DefaultModel: "m-b", APIKey: fmt.Sprintf("sk-block-%d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockers = append(blockers, p)
+	}
+	pTarget, err := sm.upsertProvider(SmallModelUpsert{
+		Name: "QueuedTarget", Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1",
+		Models: []string{"m-q"}, DefaultModel: "m-q", APIKey: "sk-queued-old",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fill all 3 global probe slots.
+	var blockerWG sync.WaitGroup
+	for _, p := range blockers {
+		p := p
+		blockerWG.Go(func() {
+			_ = sm.probeTargetSingleflight(context.Background(), p.ID, "m-b", nil)
+		})
+	}
+	for range smallModelMaxConcurrentProbes {
+		<-blockerEntered
+	}
+
+	// Queue the 4th probe while holding old key; wait briefly so it enters the sem wait.
+	queuedDone := make(chan smallModelProbeOutcome, 1)
+	go func() {
+		queuedDone <- sm.probeTargetSingleflight(context.Background(), pTarget.ID, "m-q", nil)
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	// Rotate pTarget's API key BEFORE freeing semaphore slots.
+	if _, err := sm.upsertProvider(SmallModelUpsert{
+		ID: pTarget.ID, Name: "QueuedTarget", Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1",
+		Models: []string{"m-q"}, DefaultModel: "m-q", APIKey: "sk-queued-new",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Release semaphore slots; queued probe must detect epoch change and abort WITHOUT sending old key.
+	close(blockerRelease)
+	queuedRes := <-queuedDone
+	blockerWG.Wait()
+
+	if oldKeySent.Load() != 0 {
+		t.Fatalf("queued probe sent old rotated API key %d times, want 0", oldKeySent.Load())
+	}
+	if !errors.Is(queuedRes.err, context.Canceled) {
+		t.Fatalf("queued stale probe expected context.Canceled, got %+v", queuedRes)
 	}
 }

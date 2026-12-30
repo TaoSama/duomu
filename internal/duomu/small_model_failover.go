@@ -170,8 +170,10 @@ type smallModelProbeOutcome struct {
 }
 
 type smallModelProbeFlight struct {
-	done chan struct{}
-	res  smallModelProbeOutcome
+	done    chan struct{}
+	res     smallModelProbeOutcome
+	waiters int
+	cancel  context.CancelFunc
 }
 
 type smallModelFailoverAction uint8
@@ -526,18 +528,20 @@ func (sm *smallModelHost) failoverProviderRefCounts() map[string]int {
 }
 
 type smallModelCandidate struct {
-	IsPrimary   bool
-	SlotID      string
-	SlotNumber  int
-	Provider    SmallModelProvider
-	APIKey      string
-	Model       string
-	TextOnly    bool
-	ConfigEpoch uint64
+	IsPrimary          bool
+	SlotID             string
+	SlotNumber         int
+	Provider           SmallModelProvider
+	APIKey             string
+	Model              string
+	TextOnly           bool
+	ConfigEpoch        uint64
+	PrimaryConfigEpoch uint64
 }
 
 type smallModelFailoverPlan struct {
 	PrimaryKey           string
+	PrimaryConfigEpoch   uint64
 	PrimaryCooling       bool
 	PrimaryManual        bool
 	PrimaryProbeReserved bool
@@ -561,10 +565,12 @@ func (p *smallModelFailoverPlan) Release() {
 	p.releaseFn()
 }
 
-func (sm *smallModelHost) releasePrimaryProbe(pKey string) {
+func (sm *smallModelHost) releasePrimaryProbe(pKey string, token uint64) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	delete(sm.inFlightPrimaryProbes, pKey)
+	if cur, ok := sm.inFlightPrimaryProbes[pKey]; ok && cur == token {
+		delete(sm.inFlightPrimaryProbes, pKey)
+	}
 }
 
 func providerSupportsModel(p SmallModelProvider, model string) bool {
@@ -605,16 +611,21 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 	primaryProviderID = strings.TrimSpace(primaryProviderID)
 	primaryModel = strings.TrimSpace(primaryModel)
 	pKey := smallModelTargetKey(primaryProviderID, primaryModel)
-	plan := smallModelFailoverPlan{PrimaryKey: pKey}
+	primaryEpoch := sm.currentProviderEpochLocked(primaryProviderID)
+	plan := smallModelFailoverPlan{
+		PrimaryKey:         pKey,
+		PrimaryConfigEpoch: primaryEpoch,
+	}
 
 	primaryProv, hasPrimary := provByID[primaryProviderID]
 	primaryCand := smallModelCandidate{
-		IsPrimary:   true,
-		Provider:    primaryProv,
-		APIKey:      secrets[primaryProviderID],
-		Model:       primaryModel,
-		TextOnly:    sm.textOnlyModels[pKey],
-		ConfigEpoch: sm.currentProviderEpochLocked(primaryProviderID),
+		IsPrimary:          true,
+		Provider:           primaryProv,
+		APIKey:             secrets[primaryProviderID],
+		Model:              primaryModel,
+		TextOnly:           sm.textOnlyModels[pKey],
+		ConfigEpoch:        primaryEpoch,
+		PrimaryConfigEpoch: primaryEpoch,
 	}
 
 	policy := sm.failoverPolicy
@@ -662,13 +673,14 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 		}
 		seen[sKey] = true
 		cand := smallModelCandidate{
-			SlotID:      slot.ID,
-			SlotNumber:  i + 1,
-			Provider:    prov,
-			APIKey:      secrets[slot.ProviderID],
-			Model:       slot.Model,
-			TextOnly:    sm.textOnlyModels[sKey],
-			ConfigEpoch: sm.currentProviderEpochLocked(slot.ProviderID),
+			SlotID:             slot.ID,
+			SlotNumber:         i + 1,
+			Provider:           prov,
+			APIKey:             secrets[slot.ProviderID],
+			Model:              slot.Model,
+			TextOnly:           sm.textOnlyModels[sKey],
+			ConfigEpoch:        sm.currentProviderEpochLocked(slot.ProviderID),
+			PrimaryConfigEpoch: primaryEpoch,
 		}
 		if hasImages && cand.TextOnly {
 			textOnlyBackups = append(textOnlyBackups, cand)
@@ -681,17 +693,20 @@ func (sm *smallModelHost) resolveFailoverPlan(primaryProviderID, primaryModel st
 
 	// When cooldown has expired in auto-restore mode, admit ONLY one concurrent
 	// probe for this primary while other concurrent callers keep using backups.
+	// Tag the reservation with a unique monotonic token so a stale Release after
+	// reloadFromDB can never drop a newer reservation.
 	skipPrimaryForProbeBusy := false
 	if hasPrimary && hasAnyBackup && primaryExpired && policy.AutoRestore && !primaryManual {
-		if sm.inFlightPrimaryProbes[pKey] {
+		if _, busy := sm.inFlightPrimaryProbes[pKey]; busy {
 			skipPrimaryForProbeBusy = true
 			plan.PrimaryProbeBusy = true
 		} else {
+			token := sm.nextEpochLocked()
 			ensureMap(&sm.inFlightPrimaryProbes)
-			sm.inFlightPrimaryProbes[pKey] = true
+			sm.inFlightPrimaryProbes[pKey] = token
 			plan.PrimaryProbeReserved = true
 			plan.releaseOnce = &sync.Once{}
-			plan.releaseFn = func() { sm.releasePrimaryProbe(pKey) }
+			plan.releaseFn = func() { sm.releasePrimaryProbe(pKey, token) }
 		}
 	}
 
@@ -803,12 +818,31 @@ func (sm *smallModelHost) recordBackupSuccess(primaryProviderID, primaryModel st
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	changed := false
-	if cand.ConfigEpoch == 0 || sm.currentProviderEpochLocked(cand.Provider.ID) == cand.ConfigEpoch {
-		if _, ok := sm.failoverRuntime.Targets[bKey]; ok {
-			delete(sm.failoverRuntime.Targets, bKey)
-			changed = true
+	// Verify BOTH primary and backup config epochs and active bindings BEFORE
+	// making any state mutation; discard stale in-flight results completely so
+	// an old key's backup completion cannot re-enter takeover or stick manual mode.
+	backupEpochOK := cand.ConfigEpoch == 0 || sm.currentProviderEpochLocked(cand.Provider.ID) == cand.ConfigEpoch
+	primaryEpochOK := cand.PrimaryConfigEpoch == 0 || sm.currentProviderEpochLocked(primaryProviderID) == cand.PrimaryConfigEpoch
+	if !primaryEpochOK || !backupEpochOK {
+		return false
+	}
+	secrets := sm.readSecretsLocked()
+	var bProv SmallModelProvider
+	var bFound bool
+	for _, p := range sm.providers {
+		if p.ID == cand.Provider.ID {
+			bProv = p
+			bFound = true
+			break
 		}
+	}
+	if !bFound || strings.TrimSpace(secrets[cand.Provider.ID]) == "" || !providerSupportsModel(bProv, cand.Model) {
+		return false
+	}
+	changed := false
+	if _, ok := sm.failoverRuntime.Targets[bKey]; ok {
+		delete(sm.failoverRuntime.Targets, bKey)
+		changed = true
 	}
 	tk := smallModelTakeoverEntry{
 		PrimaryProviderID: primaryProviderID,
@@ -1083,6 +1117,16 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 		return smallModelProbeOutcome{status: "error", errSummary: summarizeSmallModelErrorForNotice(err, "", ""), err: err}
 	}
 
+	// Resolve default machine BEFORE acquiring sm.mu: when larkx is unconfigured,
+	// defaultMachine() calls sp.routerOn() which takes sp.mu, while inbox ingest
+	// holds sp.mu -> sm.mu. Keeping defaultMachine() outside sm.mu preserves lock order.
+	var runMachine string
+	if machine != nil {
+		runMachine = strings.TrimSpace(*machine)
+	} else {
+		runMachine = sm.defaultMachine()
+	}
+
 	sm.mu.Lock()
 	var prov SmallModelProvider
 	var apiKey string
@@ -1112,25 +1156,82 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 		return smallModelProbeOutcome{status: "model_unavailable", errSummary: "模型不在提供方已勾选列表中", configEpoch: epoch}
 	}
 
-	runMachine := sm.defaultMachine()
-	if machine != nil {
-		runMachine = strings.TrimSpace(*machine)
-	}
 	flightKey := smallModelTargetKey(providerID, model) + "\x00" + runMachine + "\x00" + strconv.FormatUint(epoch, 10)
+	var flight *smallModelProbeFlight
+	var flightCtx context.Context
+	var flightCancel context.CancelFunc
+	isLeader := false
 	if existing, ok := sm.probeInFlight[flightKey]; ok {
-		sm.mu.Unlock()
-		select {
-		case <-existing.done:
-			return existing.res
-		case <-ctx.Done():
-			return smallModelProbeOutcome{status: "error", errSummary: summarizeSmallModelErrorForNotice(ctx.Err(), "", ""), err: ctx.Err(), configEpoch: epoch}
+		existing.waiters++
+		flight = existing
+	} else {
+		probeBudget := smallModelTestTimeout
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < probeBudget {
+				probeBudget = rem
+			}
 		}
+		flightCtx, flightCancel = context.WithTimeout(context.Background(), probeBudget)
+		flight = &smallModelProbeFlight{
+			done:    make(chan struct{}),
+			waiters: 1,
+			cancel:  flightCancel,
+		}
+		ensureMap(&sm.probeInFlight)
+		sm.probeInFlight[flightKey] = flight
+		isLeader = true
 	}
-	flight := &smallModelProbeFlight{done: make(chan struct{})}
-	ensureMap(&sm.probeInFlight)
-	sm.probeInFlight[flightKey] = flight
 	sm.mu.Unlock()
 
+	if isLeader {
+		go sm.runProbeFlight(flightCtx, flightCancel, flightKey, flight, prov, apiKey, model, runMachine, epoch)
+	}
+
+	select {
+	case <-flight.done:
+		return flight.res
+	case <-ctx.Done():
+		sm.mu.Lock()
+		flight.waiters--
+		shouldCancel := flight.waiters <= 0
+		if shouldCancel {
+			if cur, ok := sm.probeInFlight[flightKey]; ok && cur == flight {
+				delete(sm.probeInFlight, flightKey)
+			}
+		}
+		sm.mu.Unlock()
+		if shouldCancel {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				// Let the flight's matching deadline expire cleanly so timeout cooldown
+				// is recorded before returning to the caller.
+				select {
+				case <-flight.done:
+					return flight.res
+				case <-time.After(500 * time.Millisecond):
+					flight.cancel()
+				}
+			} else {
+				flight.cancel()
+			}
+		}
+		return smallModelProbeOutcome{
+			status:      "error",
+			errSummary:  summarizeSmallModelErrorForNotice(ctx.Err(), "", ""),
+			err:         ctx.Err(),
+			configEpoch: epoch,
+		}
+	}
+}
+
+func (sm *smallModelHost) runProbeFlight(
+	flightCtx context.Context,
+	flightCancel context.CancelFunc,
+	flightKey string,
+	flight *smallModelProbeFlight,
+	prov SmallModelProvider,
+	apiKey, model, runMachine string,
+	epoch uint64,
+) {
 	var outcome smallModelProbeOutcome
 	defer func() {
 		flight.res = outcome
@@ -1140,24 +1241,53 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 		}
 		sm.mu.Unlock()
 		close(flight.done)
+		flightCancel()
 	}()
 
 	sem := sm.probeSemaphore()
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
-	case <-ctx.Done():
+	case <-flightCtx.Done():
 		outcome = smallModelProbeOutcome{
-			status: "error", errSummary: summarizeSmallModelErrorForNotice(ctx.Err(), "", ""),
-			err: ctx.Err(), configEpoch: epoch,
+			status: "error", errSummary: summarizeSmallModelErrorForNotice(flightCtx.Err(), "", ""),
+			err: flightCtx.Err(), configEpoch: epoch,
 		}
-		return outcome
+		return
 	}
 
-	tctx, cancel := context.WithTimeout(ctx, smallModelTestTimeout)
-	defer cancel()
+	// Re-verify config epoch and provider/key/model binding AFTER waiting in
+	// the probe semaphore queue so a rotated API key or removed model never
+	// sends a stale queued probe with old credentials.
+	sm.mu.Lock()
+	staleAfterQueue := sm.currentProviderEpochLocked(prov.ID) != epoch
+	if !staleAfterQueue {
+		found := false
+		for _, p := range sm.providers {
+			if p.ID == prov.ID {
+				secrets := sm.readSecretsLocked()
+				if strings.TrimSpace(secrets[p.ID]) == "" || !providerSupportsModel(p, model) {
+					staleAfterQueue = true
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			staleAfterQueue = true
+		}
+	}
+	sm.mu.Unlock()
+	if staleAfterQueue {
+		outcome = smallModelProbeOutcome{
+			status: "error", errSummary: "配置已变更，检测已取消",
+			err: context.Canceled, configEpoch: epoch,
+		}
+		return
+	}
+
 	start := time.Now()
-	_, callErr := sm.callProtocol(tctx, smallModelCall{
+	_, callErr := sm.callProtocol(flightCtx, smallModelCall{
 		proto:      prov.Protocol,
 		baseURL:    prov.BaseURL,
 		proxyURL:   prov.ProxyURL,
@@ -1171,6 +1301,7 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 	latencyMs := time.Since(start).Milliseconds()
 
 	now := sm.now()
+	providerID := prov.ID
 	key := smallModelTargetKey(providerID, model)
 	if callErr == nil {
 		outcome = smallModelProbeOutcome{status: "healthy", latencyMs: latencyMs, configEpoch: epoch}
@@ -1188,7 +1319,7 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 			}
 		}
 		sm.mu.Unlock()
-		return outcome
+		return
 	}
 
 	action, reason, _ := classifySmallModelFailoverError(callErr)
@@ -1225,7 +1356,6 @@ func (sm *smallModelHost) probeTargetSingleflight(ctx context.Context, providerI
 		}
 		sm.mu.Unlock()
 	}
-	return outcome
 }
 
 // probeFailoverChain checks all enabled slots in a saved or draft policy

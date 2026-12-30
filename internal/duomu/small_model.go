@@ -106,7 +106,7 @@ type smallModelHost struct {
 	epochSeq              uint64
 	globalEpoch           uint64
 	providerEpochs        map[string]uint64
-	inFlightPrimaryProbes map[string]bool
+	inFlightPrimaryProbes map[string]uint64
 	probeInFlight         map[string]*smallModelProbeFlight
 	probeSem              chan struct{}
 	httpClient            *http.Client
