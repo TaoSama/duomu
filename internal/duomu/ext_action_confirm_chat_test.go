@@ -62,3 +62,13 @@ func TestOwnerConfirmRejectsInvalidLarkChatArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnerConfirmPrefixedOrigin(t *testing.T) {
+	const chat = "7000000000000000001"
+	f := newOwnerConfirmFixture(t)
+	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: "request", OwnerThread: extThreadPrefix + convID(larkxID, chat), OwnerTurn: true}
+	_, err := f.h.doAction(t.Context(), larkxID, "send_message", map[string]any{"chat": "larkx:" + chat, "text": "sample"}, false, scope, nil)
+	if err != nil || len(f.sent) != 1 || f.sent[0].Args["chat"] != chat {
+		t.Fatalf("send to origin: %v, sent %d", err, len(f.sent))
+	}
+}
