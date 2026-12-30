@@ -188,6 +188,24 @@ for (const shape of SHAPES) {
     }
   }));
 
+  test(`${shape.name}: the starter library keeps its names on screen`, at("#/auto/hooks/ext/prompt-buttons", async (page) => {
+    await page.locator("[data-pb-starters-fold] > summary").click();
+    await page.locator(".pb-row[data-pb-starter]").first().waitFor({ state: "visible" });
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 780 });
+      const rows = await page.locator(".pb-row[data-pb-starter]").evaluateAll((list) => list.map((row) => {
+        const name = row.querySelector(".pb-row-name"), { left, right } = row.getBoundingClientRect();
+        return {
+          id: row.dataset.pbStarter, name: name.clientWidth > 0 && name.scrollWidth <= name.clientWidth,
+          inside: [...row.querySelectorAll(".pb-row-top > *, .pb-row-acts > *")].every((el) => el.getBoundingClientRect().left >= left - 1 && el.getBoundingClientRect().right <= right + 1),
+        };
+      }));
+      assert.ok(rows.length > 0);
+      assert.deepEqual(rows.filter((row) => !row.name || !row.inside), [], `${width}`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    }
+  }));
+
   test(`${shape.name}: knowledge base rules and map`, at("#/auto/hooks/ext/kb", async (page) => {
     await expectLines(page, "rules footer", ".kb-set-actions", ".muted, button", 1);
     await page.evaluate(() => { location.hash = "#/auto/kb/map"; });
