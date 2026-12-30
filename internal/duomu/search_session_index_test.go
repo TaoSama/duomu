@@ -28,17 +28,11 @@ func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
 	srv := &Server{token: "secret-test-token", home: dir}
-	sp, err := newSuper(srv, dir)
+	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper: %v", err)
 	}
 	srv.sup = sp
-	t.Cleanup(func() {
-		sp.stopSearchBackfill()
-		if sp.db != nil {
-			_ = sp.db.Close()
-		}
-	})
 	return srv, sp
 }
 

@@ -30,7 +30,7 @@ func TestUploadsGCR4P0HubLiveLockFailureFailsClosedOnInit(t *testing.T) {
 	})
 
 	srv := &Server{home: dir, herdr: newHerdr("", "hub-test", dir)}
-	spFail, err := newSuper(srv, dir)
+	spFail, err := openTestSuper(t, srv, dir)
 	if err == nil {
 		// Clean up if buggy pre-fix code allowed startup.
 		spFail.releaseHubLiveLock()
@@ -42,7 +42,7 @@ func TestUploadsGCR4P0HubLiveLockFailureFailsClosedOnInit(t *testing.T) {
 	if err := os.Chmod(lockPath, 0o600); err != nil {
 		t.Fatalf("chmod 0600 lock file: %v", err)
 	}
-	sp, err := newSuper(srv, dir)
+	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper after restoring 0600 lock permissions: %v", err)
 	}

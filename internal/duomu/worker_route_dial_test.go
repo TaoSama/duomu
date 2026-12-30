@@ -69,7 +69,7 @@ func TestSuperStateEvictsRenamedLocalRouteSoPromptResolvesRemote(t *testing.T) {
 	seedRemoteWatchCache(t, m)
 
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestLiveTakenNamesNeverDropsSuccessfulReplyUnderLoad(t *testing.T) {
 	h, m := remoteNode(t, remote, http.NotFoundHandler(), true)
 
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
