@@ -86,6 +86,8 @@ test("4-tier ordering, visuals without text pills, light/dark themes, and 3 view
       assert.ok(info.btnHeights.every((h) => h === 32), `${vp.name}: mobile small buttons match unified 32px (${info.btnHeights})`);
       assert.ok(info.mobileAfterHeights.every((h) => h >= 43.9), `${vp.name}: mobile ::after hit height >=44px (${info.mobileAfterHeights})`);
     }
+    // A page left open keeps working and slows down the start of the next one.
+    await page.context().close();
   }
 });
 
