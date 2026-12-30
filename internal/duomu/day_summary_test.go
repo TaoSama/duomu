@@ -24,6 +24,7 @@ type daySummaryHub struct {
 	reply  string
 	asked  []string
 	tasks  int
+	during func() // runs while the model is answering
 }
 
 var daySummaryZone = time.FixedZone("hub", 8*3600)
@@ -44,6 +45,12 @@ func newDaySummaryHub(t *testing.T) *daySummaryHub {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
+		}
+		d.mu.Lock()
+		during := d.during
+		d.mu.Unlock()
+		if during != nil {
+			during()
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -198,7 +205,9 @@ func TestDaySummaryExtraWrite(t *testing.T) {
 		"after the last fixed hour":         {daySummaryAt(10, 1, 0), written(22, 0, 3), at(23, 0, 9), ""},
 		"a late start catches up once":      {daySummaryAt(9, 15, 0), &daySummaryRow{}, at(9, 0, 1), "12:00"},
 	} {
-		if got := day.due(c.now, c.row, c.done); got != c.want {
+		if got := day.due(c.now, c.row, func(until time.Time) bool {
+			return slices.ContainsFunc(c.done, func(at time.Time) bool { return at.After(c.row.coveredTo()) && !at.After(until) })
+		}, c.done); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
@@ -230,7 +239,7 @@ func TestDaySummaryDailyLimitAndFinal(t *testing.T) {
 	d.finish(daySummaryAt(9, 23, 0), 3)
 	d.expect(daySummaryAt(10, 4, 5), 0)
 	d.post("/refresh", daySummaryRequest{Date: "2026-12-09"}, http.StatusConflict)
-	if err := d.saveDaySummary(&daySummaryRow{Date: "2026-12-09"}); err != errDaySummaryFinal {
+	if err := d.saveDaySummary(&daySummaryRow{Date: "2026-12-09"}); err != errDaySummaryTaken {
 		t.Fatalf("overwrote a final summary: %v", err)
 	}
 	if v := d.get("2026-12-09", "zh"); v.State != "final" || v.FinalizedAt == nil || v.CanRefresh {
@@ -285,7 +294,7 @@ func TestDaySummaryWrittenOverMidnight(t *testing.T) {
 	d := newDaySummaryHub(t)
 	d.finish(daySummaryAt(9, 23, 0), 1)
 	d.set(func() { d.now = daySummaryAt(9, 23, 59) })
-	job, err := d.planDaySummary(t.Context(), d.nowFn(), "2026-12-09")
+	job, err := d.planDaySummary(t.Context(), d.nowFn(), "2026-12-09", time.Time{})
 	if err != nil || job == nil {
 		t.Fatalf("plan: %+v %v", job, err)
 	}
@@ -321,7 +330,7 @@ func TestDaySummaryTakeoverAtBoundary(t *testing.T) {
 	planned := func(sp *Super, at time.Time) bool {
 		t.Helper()
 		d.set(func() { d.now = at })
-		job, err := sp.planDaySummary(t.Context(), at, "")
+		job, err := sp.planDaySummary(t.Context(), at, "", time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -349,14 +358,14 @@ func TestDaySummaryRestartDoesNotRepeat(t *testing.T) {
 	d.finish(daySummaryAt(9, 9, 0), 1)
 	// The hub stopped after recording the attempt, before the model answered.
 	d.set(func() { d.now = daySummaryAt(9, 12, 0) })
-	job, err := d.planDaySummary(t.Context(), daySummaryAt(9, 12, 0), "")
+	job, err := d.planDaySummary(t.Context(), daySummaryAt(9, 12, 0), "", time.Time{})
 	if err != nil || job == nil {
 		t.Fatalf("plan: %+v %v", job, err)
 	}
 	restarted := &Super{s: d.s, db: d.db, dir: d.dir, st: d.st, nowFn: d.nowFn}
 	for minute, want := range map[int]bool{0: false, 29: false, 30: true} {
 		now := daySummaryAt(9, 12, minute)
-		if job, err := restarted.planDaySummary(t.Context(), now, ""); err != nil || (job != nil) != want {
+		if job, err := restarted.planDaySummary(t.Context(), now, "", time.Time{}); err != nil || (job != nil) != want {
 			t.Fatalf("12:%02d after a restart: job %+v, err %v", minute, job, err)
 		}
 		if want {
@@ -366,7 +375,7 @@ func TestDaySummaryRestartDoesNotRepeat(t *testing.T) {
 	// One that did finish is not written again.
 	d.expect(daySummaryAt(9, 13, 0), 1)
 	restarted.daySummary = daySummaries{}
-	if job, err := restarted.planDaySummary(t.Context(), daySummaryAt(9, 13, 1), ""); err != nil || job != nil {
+	if job, err := restarted.planDaySummary(t.Context(), daySummaryAt(9, 13, 1), "", time.Time{}); err != nil || job != nil {
 		t.Fatalf("wrote 12:00 twice: %+v %v", job, err)
 	}
 }
@@ -473,20 +482,16 @@ func TestDaySummaryModelUnusable(t *testing.T) {
 	d.expect(daySummaryAt(9, 12, 0), 1)
 	first := d.get("2026-12-09", "zh").Summary
 
-	// Trouble that may pass: three tries, half an hour apart, then say so.
+	// Whatever went wrong, it says so and waits for the next fixed hour.
 	d.finish(daySummaryAt(9, 17, 0), 1)
 	d.set(func() { d.status = http.StatusBadGateway })
 	d.expect(daySummaryAt(9, 18, 0), 1)
-	d.expect(daySummaryAt(9, 18, 29), 0)
-	if v := d.get("2026-12-09", "zh"); v.State != "ready" || v.Notice != nil {
-		t.Fatalf("still retrying: %+v", v)
-	}
-	d.expect(daySummaryAt(9, 18, 30), 1)
-	d.expect(daySummaryAt(9, 19, 0), 1)
-	d.expect(daySummaryAt(9, 20, 0), 0)
+	d.finish(daySummaryAt(9, 18, 10), 9)
+	d.expect(daySummaryAt(9, 18, 30), 0)
+	d.expect(daySummaryAt(9, 20, 45), 0)
 	v := d.get("2026-12-09", "zh")
 	if v.State != "failed" || v.Notice == nil || v.Notice.Code != "service" || v.Notice.Text == "" || v.Summary == nil || v.Summary.Text != first.Text {
-		t.Fatalf("gave up: %+v", v)
+		t.Fatalf("after the failure: %+v", v)
 	}
 	// Failed tries leave the day's writes alone.
 	if auto := d.row("2026-12-09").Auto; auto != 1 {
@@ -550,7 +555,7 @@ func TestDaySummaryManualRefresh(t *testing.T) {
 		d.expect(at, 1)
 	}
 	// Asked for while the hub was starting its own write: one is enough.
-	if job, err := d.planDaySummary(t.Context(), d.row("2026-12-09").coveredTo().Add(time.Second), "2026-12-09"); err != nil || job != nil {
+	if job, err := d.planDaySummary(t.Context(), d.row("2026-12-09").coveredTo().Add(time.Second), "2026-12-09", time.Time{}); err != nil || job != nil {
 		t.Fatalf("wrote twice in a row: %+v %v", job, err)
 	}
 	d.set(func() { d.now = daySummaryAt(9, 11, 0) })
@@ -654,6 +659,7 @@ func TestDaySummaryDecisionsLeaveRoom(t *testing.T) {
 		"a quiet model still counts": {points("doing"), five[:3], "doing0 decide0 decide1", "总起。还有 3 件等你定。"},
 		"nothing else to say":        {nil, five, "decide0 decide1 decide2 decide3", "总起。还有 5 件等你定。"},
 		"all of them fit":            {nil, five[:4], "decide0 decide1 decide2 decide3", "总起。"},
+		"troubles leave room":        {points("blocked", "blocked", "done", "done"), five[:2], "done2 blocked0 decide0 decide1", "总起。"},
 		"no decisions":               {points("doing", "done", "done", "blocked"), nil, "done1 done2 doing0 blocked3", "总起。"},
 	} {
 		got := daySummaryText{Lang: "zh", Text: "总起。", Points: c.model}.withDecisions(c.decisions)
@@ -717,7 +723,7 @@ func TestDaySummaryUnusableReplyAndLanguage(t *testing.T) {
 	d.get("2026-12-09", "en")
 	for i, reply := range []string{"对不起，我不能", `{"overview":"","points":[]}`, `{"overview":"做完了 88 件。"}`} {
 		d.set(func() { d.reply = reply })
-		d.expect(daySummaryAt(9, 12, 30*i), 1)
+		d.expect(daySummaryAt(9, daySummaryHours[i], 0), 1)
 		if row := d.row("2026-12-09"); row.Summary != nil || row.Attempt.Code != "reply" {
 			t.Fatalf("%q: %+v", reply, row.Attempt)
 		}

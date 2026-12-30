@@ -33,6 +33,7 @@ var daySummaryReasons = map[string]map[string]string{
 		"final":        "这天的简报已定稿或不在今天",
 		"too_soon":     "刚更新过，稍后再试",
 		"too_many":     "今天手动更新已达上限",
+		"read_only":    "这台电脑当前只读，请到主站点更新",
 	},
 	"en": {
 		"unconfigured": "Set up a small model to get written briefs",
@@ -50,6 +51,7 @@ var daySummaryReasons = map[string]map[string]string{
 		"final":        "This brief is final or isn't today's",
 		"too_soon":     "Just updated. Try again shortly",
 		"too_many":     "Today's manual update limit is reached",
+		"read_only":    "This hub is read-only. Update from the primary site",
 	},
 }
 
@@ -76,6 +78,7 @@ func (sp *Super) daySummaryState(row *daySummaryRow, model daySummaryModel, now 
 	d.mu.Lock()
 	writing := d.writing == row.Date || d.manual == row.Date
 	d.mu.Unlock()
+	writing = writing && sp.checkRouterWritable() == nil // a request left on a hub that stepped down never runs
 	today := daySummaryDayAt(now)
 	open := row.Date == today.date || row.Date == today.previous().date
 	switch {
@@ -199,6 +202,10 @@ func (s *Server) wbDaySummaryRefresh(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"code": code, "error": daySummaryReasons[lang][reason]})
 	}
 	sp := s.sup
+	if sp.checkRouterWritable() != nil {
+		refuse(http.StatusConflict, "read_only", "read_only")
+		return
+	}
 	now, model := sp.now(), s.daySummaryModel()
 	row, err := sp.loadDaySummary(r.Context(), day.date)
 	if err != nil {
@@ -235,12 +242,12 @@ func (s *Server) wbDaySummaryRefresh(w http.ResponseWriter, r *http.Request) {
 	if row.coveredTo().After(last) {
 		last = row.coveredTo()
 	}
-	if now.Sub(last) < daySummaryManualGap {
+	if now.Sub(last) < daySummaryManualGap || row.Attempt.running(now) {
 		refuse(http.StatusTooManyRequests, "too_soon", "too_soon")
 		return
 	}
 	sp.daySummary.mu.Lock()
-	sp.daySummary.manual = day.date
+	sp.daySummary.manual, sp.daySummary.asked = day.date, now
 	sp.daySummary.mu.Unlock()
 	s.writeDaySummaryView(w, r, http.StatusAccepted, day, lang)
 }

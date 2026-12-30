@@ -22,7 +22,7 @@ const (
 	daySummaryMaxTokens = 4000 // room for models that think before they answer
 
 	daySummaryInputRunes = 60000 // all the material of one call
-	daySummaryItemRunes  = 300
+	daySummaryItemRunes  = 140
 
 	daySummaryMaxPoints     = 4
 	daySummaryMaxDecisions  = 2 // of those, unless there is nothing else
@@ -36,6 +36,9 @@ var (
 	daySummaryNumber   = regexp.MustCompile(`\d+(?:[.:]\d+)*`)
 	daySummarySource   = regexp.MustCompile(`^\[?[a-z]?(\d+)\]?$`)
 	daySummarySentence = regexp.MustCompile(`[^。！？!?\n]+?(?:[。！？!?\n]+|\.(?:\s+|$)|$)`)
+	daySummaryTitleRef = regexp.MustCompile(`[（(][^（）()]*\bl\d{3,}\b[^（）()]*[）)]`)
+	// "规则见 notes/…" at the end of a task's heading is a note to Duomu.
+	daySummaryTitleNote = regexp.MustCompile("[^\\s（）()，。；]*(?:(?:见|读)\\s*`?notes\\b|\\s*`?notes/).*$")
 )
 
 // daySummaryItem is one record of the day the model may use and cite.
@@ -64,6 +67,41 @@ func daySummaryNews(items []daySummaryItem, since time.Time) bool {
 	return slices.ContainsFunc(items, func(i daySummaryItem) bool { return i.at.After(since) })
 }
 
+// daySummaryNewsAt reports whether anything happened after since and up to the
+// fixed hour. That is in the past, so a no is remembered.
+func (sp *Super) daySummaryNewsAt(ctx context.Context, day daySummaryDay, since, hour time.Time) (bool, error) {
+	d := &sp.daySummary
+	d.mu.Lock()
+	skipped := d.skipped.Equal(hour)
+	d.mu.Unlock()
+	if skipped {
+		return false, nil
+	}
+	items, err := sp.daySummaryItems(ctx, day)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(items, func(i daySummaryItem) bool { return i.at.After(since) && !i.at.After(hour) }) {
+		return true, nil
+	}
+	d.mu.Lock()
+	d.skipped = hour
+	d.mu.Unlock()
+	return false, nil
+}
+
+// daySummaryTaskTitle is the task's title without the internal notes some
+// headings end with.
+func daySummaryTaskTitle(path, body string) string {
+	for line := range strings.Lines(body) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# ") {
+			body = daySummaryTitleRef.ReplaceAllString(daySummaryTitleNote.ReplaceAllString(line, ""), "")
+			break
+		}
+	}
+	return completedTaskTitle(path, body)
+}
+
 // daySummaryDone is when each task or top-level Leader of the day finished.
 func (sp *Super) daySummaryDone(day daySummaryDay) (done []time.Time) {
 	sp.mu.Lock()
@@ -83,7 +121,8 @@ func (sp *Super) daySummaryDone(day daySummaryDay) (done []time.Time) {
 
 // daySummaryItems collects the day: tasks first, then the main conversation in
 // order. Of a task only its title and state go to the model's service, never
-// what its file or report says.
+// what its file or report says; of a message its first words. A record with
+// anything like a credential in it is left out whole.
 func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]daySummaryItem, error) {
 	entries, err := sp.daySummaryEntries(ctx, day)
 	if err != nil {
@@ -121,7 +160,7 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 				path = task.Path
 				body, _ = wbAgendaTaskFile(root, path)
 			}
-			item := daySummaryItem{kind: "done", label: "已结案", title: completedTaskTitle(task.Path, body),
+			item := daySummaryItem{kind: "done", label: "已结案", title: daySummaryTaskTitle(task.Path, body),
 				href: wbTaskMemoryLink(path), at: task.ClosedAt}
 			if task.ClosedAt.IsZero() {
 				item.kind, item.label, item.at = "doing", "未结案", task.LastProgressAt
@@ -135,18 +174,32 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 		}
 		return strings.Compare(a.href, b.href)
 	})
+	known, err := sp.daySummaryMailboxes(ctx, day)
+	if err != nil {
+		return nil, err
+	}
 	for _, entry := range entries {
-		label, text := "Duomu", entry.Text
-		if entry.Role == "user" {
-			label, text = "用户", humanText(entry.Text)
+		known = append(known, entry.Text)
+	}
+	mask := newDaySummaryMask(known)
+	items = slices.DeleteFunc(items, func(i daySummaryItem) bool { return daySummarySecret(i.title) })
+	for i := range items {
+		items[i].title = clipSearchRunes(mask.hide(daySummaryPlain(items[i].title)), daySummaryItemRunes)
+	}
+	for _, entry := range entries {
+		if daySummarySecret(entry.Text) {
+			continue
 		}
-		if text = oneLine(text); text != "" {
+		label := "Duomu"
+		if entry.Role == "user" {
+			label = "用户"
+		}
+		text := strings.TrimSuffix(humanText(entry.Text), "📎")
+		if text = mask.hide(daySummaryPlain(text)); text != "" {
 			items = append(items, daySummaryItem{label: label, title: clipSearchRunes(text, daySummaryTitleRunes),
 				href: "#/collie?entry=" + url.QueryEscape(entry.ID), text: clipSearchRunes(text, daySummaryItemRunes), at: entry.At})
 		}
 	}
-	// What looks like a credential never leaves for the model's service.
-	items = slices.DeleteFunc(items, func(i daySummaryItem) bool { return larkCredentialType(i.title+"\n"+i.text) != "" })
 	for i := range items {
 		items[i].id = "c" + strconv.Itoa(i+1)
 		if items[i].kind != "" {
@@ -157,7 +210,8 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 }
 
 // daySummaryEntries is what the human and Duomu said that day in the main
-// conversation. Outside conversations and private questions stay out.
+// conversation. Outside conversations, private questions and the cards the hub
+// posts (they quote other chats) stay out.
 func (sp *Super) daySummaryEntries(ctx context.Context, day daySummaryDay) ([]*Entry, error) {
 	rows, err := sp.db.QueryContext(ctx, `SELECT data FROM entries WHERE at >= ? AND at <= ? AND thread IN ('', ?) ORDER BY n`,
 		day.from.Unix(), day.to.Unix(), mainThread)
@@ -198,7 +252,8 @@ func (sp *Super) daySummaryEntries(ctx context.Context, day daySummaryDay) ([]*E
 	}
 	sp.mu.Unlock()
 	return slices.DeleteFunc(entries, func(e *Entry) bool {
-		return e.Removed || e.SilentAck || e.Role != "user" && e.Role != "collie" || !day.includes(e.At)
+		card := e.Role == "collie" && (e.Tone != "" || e.Ref != "" || e.InboxReminder != nil)
+		return card || e.Removed || e.SilentAck || e.Role != "user" && e.Role != "collie" || !day.includes(e.At)
 	}), nil
 }
 
@@ -283,7 +338,7 @@ func daySummaryFromReply(reply, input string, given map[string]daySummaryItem) (
 	}
 	summary := &daySummaryText{}
 	known := daySummaryNumbers(input)
-	for _, sentence := range daySummarySentence.FindAllString(oneLine(out.Overview), -1) {
+	for _, sentence := range daySummarySentence.FindAllString(daySummaryPlain(out.Overview), -1) {
 		if known.back(sentence) {
 			summary.Text += sentence
 		}
@@ -299,10 +354,10 @@ func daySummaryFromReply(reply, input string, given map[string]daySummaryItem) (
 		}
 		used[item.id] = true
 		known := daySummaryNumbers(item.line())
-		point := daySummaryPoint{Kind: p.Kind, Title: clipSearchRunes(oneLine(p.Title), daySummaryTitleRunes),
-			Href: item.href, Text: clipSearchRunes(oneLine(p.Text), daySummaryPointRunes)}
+		point := daySummaryPoint{Kind: p.Kind, Title: clipSearchRunes(daySummaryPlain(p.Title), daySummaryTitleRunes),
+			Href: item.href, Text: clipSearchRunes(daySummaryPlain(p.Text), daySummaryPointRunes)}
 		if item.kind != "" { // a task is called what it is called, and is closed or not
-			point.Title = clipSearchRunes(oneLine(item.title), daySummaryTitleRunes)
+			point.Title = clipSearchRunes(item.title, daySummaryTitleRunes)
 			if item.kind == "done" || point.Kind != "blocked" {
 				point.Kind = item.kind
 			}
@@ -340,6 +395,7 @@ func daySummaryCited(given map[string]daySummaryItem, source string) (daySummary
 }
 
 // daySummaryPick keeps the n most important points, in the order they are shown.
+// Trouble comes first, but never so much of it that nothing finished is left.
 func daySummaryPick(points []daySummaryPoint, n int) []daySummaryPoint {
 	points = slices.Clone(points)
 	sortBy := func(kinds ...string) {
@@ -348,6 +404,10 @@ func daySummaryPick(points []daySummaryPoint, n int) []daySummaryPoint {
 		})
 	}
 	sortBy("blocked", "done", "doing")
+	if i := slices.IndexFunc(points, func(p daySummaryPoint) bool { return p.Kind == "done" }); i > 0 {
+		first := points[i]
+		points = slices.Insert(slices.Delete(points, i, i+1), 0, first)
+	}
 	points = points[:min(len(points), n)]
 	sortBy("done", "doing", "blocked")
 	return points
