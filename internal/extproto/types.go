@@ -388,7 +388,8 @@ type InboxRecentRequest struct {
 	Before string `json:"before,omitempty"` // opaque cursor from history.next
 	Lang   string `json:"lang,omitempty"`   // requested display language, zh or en
 	// Prefetch asks for a chat nobody has opened: the extension must not write
-	// what it read to its computer. Only sent where the running program offers it.
+	// what it read to its computer. A chat that is not handled is only asked for
+	// where the running program offers it.
 	Prefetch bool `json:"prefetch,omitempty"`
 	// Known lists saved messages missing a name or avatar. Newer extensions
 	// fill their identities without reading group history; older extensions
@@ -422,6 +423,7 @@ type InboxRecentResult struct {
 	History      *InboxHistory    `json:"history,omitempty"`
 	Lark         *LarkInbox       `json:"lark,omitempty"`
 	ProcessingMS float64          `json:"processing_ms,omitempty"`
+	RateLimited  bool             `json:"rate_limited,omitempty"` // part of this read was limited; its messages stand
 }
 
 type InboxMediaRequest struct {

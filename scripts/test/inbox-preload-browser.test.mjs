@@ -336,7 +336,8 @@ test("new messages in the list neither cancel a read ahead nor send it again", a
   const polls = await page.evaluate(() => window.polls);
   await page.waitForFunction((n) => window.polls >= n + 2, polls, { timeout: 20_000 });
   await page.waitForTimeout(600);
-  assert.deepEqual(await page.evaluate(() => [window.began.length, window.cancelled.length]), [1, 0]);
+  // Two at a time, each asked for once.
+  assert.deepEqual(await page.evaluate(() => [window.began.length, new Set(window.began).size, window.cancelled.length]), [2, 2, 0]);
 });
 
 test("on a wide screen another tab of the page cancels what is read ahead, though the list did not change", async (t) => {

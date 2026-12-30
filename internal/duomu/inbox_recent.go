@@ -39,6 +39,7 @@ type inboxRecentResult struct {
 	unavailable   bool
 	connecting    bool
 	cursorInvalid bool
+	rateLimited   bool
 	lark          *extproto.LarkInbox
 	history       *extproto.InboxHistory
 	connector     time.Duration
@@ -104,11 +105,20 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	var recent extproto.InboxRecentResult
 	started := time.Now()
 	var readErr error
+	line, ahead := s.ext.preloadLine(c.Ext), 0
+	if !prefetch {
+		ahead = line.ahead(c.ID)
+	}
 	defer func() {
-		logInboxRead(c.Ext, before != "", time.Since(started), result, inboxReadOutcome(ctx, readErr))
+		outcome := inboxReadOutcome(ctx, readErr)
+		logInboxRead(c.Ext, before != "", time.Since(started), result, outcome)
+		if before == "" {
+			line.read(result, outcome, ahead)
+		}
 	}()
-	unopened := prefetch && !c.On // nothing of it is written down, here or by the extension
-	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: unopened}
+	// The extension writes nothing down for any chat read ahead: this one may be
+	// switched off while the request is under way.
+	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: prefetch}
 	if c.Ext == larkxID {
 		req.Lang = lang
 	}
@@ -124,7 +134,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			result.cursorInvalid = true
 			return result
 		}
-		if unopened { // its text can quote the chat
+		if prefetch { // its text can quote the chat
 			log.Printf("ext %s: inbox history read ahead failed", c.Ext)
 		} else {
 			log.Printf("ext %s: inbox history: %v", c.Ext, err)
@@ -132,6 +142,12 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		result.unavailable = true
 		result.connecting = run.historyConnecting(err, time.Now())
 		return result
+	}
+	result.rateLimited = recent.RateLimited
+	unopened := prefetch && !c.On // nothing of it is written down here either
+	if prefetch && c.On {
+		now, ok := s.ext.store.conv(c.ID)
+		unopened = !ok || !now.On
 	}
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
@@ -158,7 +174,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			var source extproto.InboxRecentResult
 			if err := run.call(ctx, extproto.MInboxRecent, sourceReq, &source); err != nil {
 				log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
+				line.read(result, inboxReadOutcome(ctx, err), ahead)
 			} else {
+				result.rateLimited = result.rateLimited || source.RateLimited
 				canonical = source.Messages
 				retainRecentRecalls(c.Chat, canonical, recent.Messages)
 			}
