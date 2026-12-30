@@ -266,7 +266,7 @@ test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, c
         assert.ok(bar.w >= 20 && bar.h >= 8 && bar.bg !== "rgba(0, 0, 0, 0)", `Stats ${vp.width}px skeleton bar not drawn: ${JSON.stringify(bar)}`);
         assert.ok(bar.hidden, `Stats ${vp.width}px placeholder figure is readable: ${JSON.stringify(bar)}`);
       }
-      assert.equal(await page.locator("#sec-token .st-card[inert]").count(), 1, "placeholder figures are out of reach");
+      assert.ok(await page.evaluate(() => [...document.querySelectorAll("#sec-token :is(.tu-stat-big, .tu-sub-totals, .tu-row-btn, .tu-hm-grid)")].every((el) => el.closest("[inert]"))), "placeholder figures are out of reach");
       const before = await page.evaluate(() => ({
         attTop: Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10,
       }));
@@ -428,6 +428,35 @@ test("Usage Stats stays still whatever the time of the update is", async () => {
       } finally {
         await close();
       }
+    }
+  }
+});
+
+test("Usage Stats: every control seen while loading works, and a choice made then is kept", async () => {
+  for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390, mobile: true }, { width: 1440, height: 900 }]) {
+    const { page, close } = await openPage({ ...size, hash: "#/devices/stats", holdPatterns: ["/api/usage/", "/api/super/attention-summary"] });
+    const at = `${size.width}px`;
+    try {
+      await page.waitForSelector("#sec-token.st-loading");
+      await twoFrames(page);
+      const dead = await page.evaluate(() => [...document.querySelectorAll("#devices-body :is(button, a[href], select):not(.tu-row-btn, .tu-hm-cell)")].filter((el) => {
+        if (el.disabled || !el.checkVisibility({ visibilityProperty: true })) return false;
+        el.scrollIntoView({ block: "center" });
+        const r = el.getBoundingClientRect();
+        return r.width > 2 && r.height > 2 && !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }).map((el) => el.textContent.trim()));
+      assert.deepEqual(dead, [], `${at}: seen but out of reach`);
+      const choose = (selector) => size.width === 1440 ? page.locator(selector).click() : page.locator(selector).tap();
+      await choose('#sec-token [data-tu-range="1d"]');
+      await choose('#sec-token [data-tu-dim="models"]');
+      const chosen = () => page.locator("#sec-token .seg .on").evaluateAll((els) => els.map((el) => el.dataset.tuDim || el.dataset.tuRange));
+      assert.equal(await page.locator("#sec-token.st-loading").count(), 1);
+      assert.deepEqual(await chosen(), ["models", "1d"], `${at}: chosen while loading`);
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForSelector("#sec-token:not(.st-loading) .m-dot");
+      assert.deepEqual(await chosen(), ["models", "1d"], `${at}: kept once loaded`);
+    } finally {
+      await close();
     }
   }
 });
