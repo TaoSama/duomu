@@ -138,15 +138,17 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 }
 
 func collectPublishedDeletions(dataDir string, files map[string]routerFile, deleted map[string]string) (map[string]string, bool, error) {
-	recovered := make(map[string]string, len(deleted))
-	maps.Copy(recovered, deleted)
+	recovered := maps.Clone(deleted)
+	if recovered == nil {
+		recovered = make(map[string]string)
+	}
 	changed := false
 	for _, state := range []string{haRouterBaseName, haRouterPublishedName} {
 		data, err := readHARouterState(dataDir, state)
-		if err != nil {
-			return nil, false, err
-		}
-		if data == nil {
+		if err != nil || data == nil {
+			if err != nil {
+				return nil, false, err
+			}
 			continue
 		}
 		m, body, err := readHARouterManifest(data)
@@ -154,11 +156,10 @@ func collectPublishedDeletions(dataDir string, files map[string]routerFile, dele
 			return nil, false, err
 		}
 		for name, prior := range m.Deleted {
-			if _, present := files[name]; present || recovered[name] != "" {
-				continue
+			if _, present := files[name]; !present && recovered[name] == "" {
+				recovered[name] = prior
+				changed = true
 			}
-			recovered[name] = prior
-			changed = true
 		}
 	}
 	return recovered, changed, nil

@@ -261,16 +261,28 @@ func (w *routerDeletionWatch) recreated(full string) (bool, error) {
 		return false, err
 	}
 	p = filepath.ToSlash(p)
-	if _, ok := w.journal.Deleted[p]; !ok {
+	d, ok := w.journal.Deleted[p]
+	if !ok {
 		return false, nil
 	}
-	if _, err := os.Lstat(full); err != nil {
+	fi, err := os.Lstat(full)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
 	}
 	delete(w.journal.Deleted, p)
+	if fi.Mode().IsRegular() {
+		if f, err := readRouterEntry(full, p, fi); err == nil && !f.Big && len(f.Data) > 0 {
+			w.known[p] = hashOf(f, true)
+		} else {
+			w.known[p] = d.Previous
+		}
+		if pin := w.pins[filepath.Dir(full)]; pin != nil {
+			rememberRouterDeleteEntry(w.watch, pin, filepath.Base(full))
+		}
+	}
 	return true, nil
 }
 

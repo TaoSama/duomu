@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func copyRouterDir(t *testing.T, src, dst string, preserveMod bool) {
@@ -772,4 +774,349 @@ func TestHAVerifyMin_Failover12RoundsFileByFile(t *testing.T) {
 			t.Fatalf("round %d seed mismatch: %q", round, gotHub["memory/notes/seed.md"])
 		}
 	}
+}
+
+func TestHAVerifyMin_R3_InPlaceBackupBlocked(t *testing.T) {
+	t.Run("whole_dir_cp_a_in_place", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		const doomed = "memory/notes/doomed.md"
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("v1-old"))
+		writeTestFile(t, a.routerDir(), doomed, []byte("was-deleted"))
+		// Backdate v1 by 10s so backup mtime is clearly older than v2 even on coarse FS.
+		v1Time := time.Now().Add(-10 * time.Second)
+		for _, rel := range []string{recoveryNote, doomed} {
+			if err := os.Chtimes(filepath.Join(a.routerDir(), rel), v1Time, v1Time); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v1 pull failed")
+		}
+		backup := filepath.Join(t.TempDir(), "router-v1")
+		copyRouterDir(t, a.routerDir(), backup, true)
+
+		// Advance primary & standby to v2 (edit keep.md, delete doomed.md).
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("v2-live"))
+		if err := os.Remove(filepath.Join(a.routerDir(), doomed)); err != nil {
+			t.Fatal(err)
+		}
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v2 pull failed")
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("v2-live"))
+		if _, err := os.Stat(filepath.Join(standbyReplicaDir(t, r.standby), doomed)); !os.IsNotExist(err) {
+			t.Fatalf("expected doomed deleted on standby: %v", err)
+		}
+
+		// In-place cp -a overwrite keeping router/ and subdir inodes unchanged.
+		if out, err := exec.Command("cp", "-a", backup+"/.", a.routerDir()+"/").CombinedOutput(); err != nil {
+			t.Fatalf("cp -a failed: %v (%s)", err, out)
+		}
+		if r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("in-place cp -a old backup silently overwrote standby")
+		}
+		if code, res := r.primary.doJSON(t, http.MethodPost, testHARecheck, map[string]any{}); code != http.StatusConflict {
+			t.Fatalf("verify allowed in-place cp -a old backup: %d %+v", code, res)
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("v2-live"))
+		if _, err := os.Stat(filepath.Join(standbyReplicaDir(t, r.standby), doomed)); !os.IsNotExist(err) {
+			t.Fatalf("in-place cp -a resurrected doomed.md on standby: %v", err)
+		}
+	})
+
+	t.Run("whole_dir_tar_extract_in_place_resurrect_only", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		const doomed = "memory/notes/tar-doomed.md"
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("unchanged"))
+		writeTestFile(t, a.routerDir(), doomed, []byte("old-deleted"))
+		v1Time := time.Now().Add(-10 * time.Second)
+		for _, rel := range []string{recoveryNote, doomed} {
+			if err := os.Chtimes(filepath.Join(a.routerDir(), rel), v1Time, v1Time); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v1 pull failed")
+		}
+		tarPath := filepath.Join(t.TempDir(), "router-v1.tar")
+		if out, err := exec.Command("tar", "-cf", tarPath, "-C", a.routerDir(), ".").CombinedOutput(); err != nil {
+			t.Fatalf("tar -cf failed: %v (%s)", err, out)
+		}
+
+		// Delete doomed.md only (keep.md unchanged), publish.
+		if err := os.Remove(filepath.Join(a.routerDir(), doomed)); err != nil {
+			t.Fatal(err)
+		}
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("post-delete pull failed")
+		}
+
+		// Extract tar directly over original router/ directory.
+		if out, err := exec.Command("tar", "-xf", tarPath, "-C", a.routerDir()).CombinedOutput(); err != nil {
+			t.Fatalf("tar -xf failed: %v (%s)", err, out)
+		}
+		if r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("tar in-place restore resurrected deleted file on standby")
+		}
+		if code, res := r.primary.doJSON(t, http.MethodPost, testHARecheck, map[string]any{}); code != http.StatusConflict {
+			t.Fatalf("verify allowed tar resurrection of deleted file: %d %+v", code, res)
+		}
+		if _, err := os.Stat(filepath.Join(standbyReplicaDir(t, r.standby), doomed)); !os.IsNotExist(err) {
+			t.Fatalf("tar resurrected doomed.md on standby: %v", err)
+		}
+	})
+
+	t.Run("subdir_in_place_memory_tasks_cp_a", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		const openTask = "memory/tasks/open.md"
+		writeTestFile(t, a.routerDir(), openTask, []byte("task-v1"))
+		v1Time := time.Now().Add(-10 * time.Second)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), openTask), v1Time, v1Time); err != nil {
+			t.Fatal(err)
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v1 pull failed")
+		}
+		tasksBak := filepath.Join(t.TempDir(), "tasks-v1")
+		copyRouterDir(t, filepath.Join(a.routerDir(), "memory/tasks"), tasksBak, true)
+
+		writeTestFile(t, a.routerDir(), openTask, []byte("task-v2"))
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v2 pull failed")
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), openTask, []byte("task-v2"))
+
+		// Overwrite ONLY files inside existing memory/tasks/ keeping directory inode intact.
+		if out, err := exec.Command("cp", "-a", tasksBak+"/.", filepath.Join(a.routerDir(), "memory/tasks")+"/").CombinedOutput(); err != nil {
+			t.Fatalf("cp -a subdir failed: %v (%s)", err, out)
+		}
+		if r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("in-place subdir cp -a overwrote standby")
+		}
+		if code, res := r.primary.doJSON(t, http.MethodPost, testHARecheck, map[string]any{}); code != http.StatusConflict {
+			t.Fatalf("verify allowed in-place subdir cp -a: %d %+v", code, res)
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), openTask, []byte("task-v2"))
+	})
+}
+
+func TestHAVerifyMin_R3_ClockSkewedPeers(t *testing.T) {
+	t.Run("primary_5m_behind_standby_allows_normal_and_atomic_edits", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("from-faster-peer"))
+		// Simulate file installed from a peer whose clock is +5m ahead of this host.
+		futureMod := time.Now().Add(5 * time.Minute)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), recoveryNote), futureMod, futureMod); err != nil {
+			t.Fatal(err)
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("initial pull failed")
+		}
+
+		// Normal atomic edit on primary (local clock is 5m behind published.Mod, with slight rename lag).
+		target := filepath.Join(a.routerDir(), recoveryNote)
+		tmp := filepath.Join(filepath.Dir(target), ".duomu-archive-edit")
+		if err := os.WriteFile(tmp, []byte("local-edit-on-slower-host"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(15 * time.Millisecond)
+		if err := os.Rename(tmp, target); err != nil {
+			t.Fatal(err)
+		}
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatalf("clock-skewed normal edit was falsely blocked: %+v", r.primary.ha.Status().Router)
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("local-edit-on-slower-host"))
+	})
+
+	t.Run("primary_5m_behind_standby_still_blocks_faster_peer_old_backup", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("peer-v2"))
+		futureV2 := time.Now().Add(5 * time.Minute)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), recoveryNote), futureV2, futureV2); err != nil {
+			t.Fatal(err)
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("v2 pull failed")
+		}
+
+		// Restore an older backup taken on the +5m peer at +3m (still > local clock, but < peer-v2).
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("peer-v1-stale"))
+		futureV1 := time.Now().Add(3 * time.Minute)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), recoveryNote), futureV1, futureV1); err != nil {
+			t.Fatal(err)
+		}
+		if r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("older peer backup overwrote standby despite +5m clock skew")
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("peer-v2"))
+	})
+
+	t.Run("primary_5m_ahead_of_standby_blocks_local_old_backup_and_allows_normal_edit", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("from-slower-peer"))
+		// Simulate file installed from a peer whose clock is -5m behind this host.
+		pastPeerMod := time.Now().Add(-5 * time.Minute)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), recoveryNote), pastPeerMod, pastPeerMod); err != nil {
+			t.Fatal(err)
+		}
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("initial pull failed")
+		}
+
+		// Restore a local backup from 1 minute ago (newer than -5m peer Mod, but older than local pubCtime).
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("local-old-backup"))
+		localOld := time.Now().Add(-1 * time.Minute)
+		if err := os.Chtimes(filepath.Join(a.routerDir(), recoveryNote), localOld, localOld); err != nil {
+			t.Fatal(err)
+		}
+		if r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("local old backup bypassed check when primary clock was ahead of standby")
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("from-slower-peer"))
+
+		// Normal local edit right now must succeed.
+		writeTestFile(t, a.routerDir(), recoveryNote, []byte("fresh-local-edit"))
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatalf("normal edit failed on faster primary: %+v", r.primary.ha.Status().Router)
+		}
+		checkHandoverFile(t, standbyReplicaDir(t, r.standby), recoveryNote, []byte("fresh-local-edit"))
+	})
+}
+
+func TestHAVerifyMin_R3_ArchiveReopenReArchiveTwoRounds(t *testing.T) {
+	waitTombstone := func(t *testing.T, routerDir, rel string, wantPresent bool) {
+		t.Helper()
+		waitFor(t, fmt.Sprintf("tombstone %s present=%v", rel, wantPresent), func() bool {
+			b, err := os.ReadFile(routerDeletionFile(routerDir))
+			if err != nil {
+				return false
+			}
+			var j routerRemovalJournal
+			if json.Unmarshal(b, &j) != nil {
+				return false
+			}
+			_, ok := j.Deleted[rel]
+			return ok == wantPresent
+		})
+	}
+
+	t.Run("never_failed_over_two_rounds", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		done := "memory/" + taskArchivePath(recoveryTask)
+		writeTestFile(t, a.routerDir(), recoveryTask, []byte("task-v1"))
+		mustSyncRouter(t, a)
+		r.pair(t)
+		if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+			t.Fatal("initial pull failed")
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(a.routerDir(), done)), 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		src := filepath.Join(a.routerDir(), recoveryTask)
+		dst := filepath.Join(a.routerDir(), done)
+		for round := 1; round <= 2; round++ {
+			if round == 1 {
+				// Archive -> Reopen -> Re-archive WITHOUT any scan in between!
+				if err := os.Rename(src, dst); err != nil {
+					t.Fatal(err)
+				}
+				waitTombstone(t, a.routerDir(), recoveryTask, true)
+			}
+			// Reopen (move back from done/).
+			if err := os.Rename(dst, src); err != nil {
+				t.Fatal(err)
+			}
+			waitTombstone(t, a.routerDir(), recoveryTask, false)
+			// Re-archive immediately (still no scan between reopen and re-archive!).
+			if err := os.Rename(src, dst); err != nil {
+				t.Fatal(err)
+			}
+			waitTombstone(t, a.routerDir(), recoveryTask, true)
+			if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+				t.Fatalf("round %d: sync stopped after archive->reopen->re-archive: %+v", round, r.primary.ha.Status().Router)
+			}
+			checkHandoverFile(t, standbyReplicaDir(t, r.standby), done, []byte("task-v1"))
+			if _, err := os.Stat(filepath.Join(standbyReplicaDir(t, r.standby), recoveryTask)); !os.IsNotExist(err) {
+				t.Fatalf("round %d: source still on standby", round)
+			}
+		}
+	})
+
+	t.Run("promoted_hub_two_rounds_then_restart", func(t *testing.T) {
+		r := newHARouterRig(t)
+		a := r.primary.srv.currentSuper()
+		done := "memory/" + taskArchivePath(recoveryTask)
+		writeTestFile(t, a.routerDir(), recoveryTask, []byte("promoted-task"))
+		mustSyncRouter(t, a)
+		r.pair(t)
+
+		// Promote standby (has ha-router-base!).
+		b := r.switchTo(t, r.standby, true)
+		mustSyncRouter(t, b)
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(b.routerDir(), done)), 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		src := filepath.Join(b.routerDir(), recoveryTask)
+		dst := filepath.Join(b.routerDir(), done)
+		// Round 1: archive -> reopen -> re-archive (no scan between!).
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		waitTombstone(t, b.routerDir(), recoveryTask, true)
+		if err := os.Rename(dst, src); err != nil {
+			t.Fatal(err)
+		}
+		waitTombstone(t, b.routerDir(), recoveryTask, false)
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		waitTombstone(t, b.routerDir(), recoveryTask, true)
+
+		// Round 2: reopen -> re-archive again (still before restart!).
+		if err := os.Rename(dst, src); err != nil {
+			t.Fatal(err)
+		}
+		waitTombstone(t, b.routerDir(), recoveryTask, false)
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		waitTombstone(t, b.routerDir(), recoveryTask, true)
+
+		// Restart promoted hub -> MUST NOT mis-lock!
+		stopRouterDeletionWatch(b.routerDir())
+		startRouterDeletionWatch(b.routerDir())
+		if st := restartTestRouter(t, r.standby); st.ReadOnly || !st.Verified || st.Error != "" {
+			t.Fatalf("promoted hub mis-locked on restart after archive->reopen->re-archive: %+v", st)
+		}
+
+		// Failback to primary must succeed cleanly with archived task intact.
+		a = r.switchTo(t, r.primary, true)
+		mustSyncRouter(t, a)
+		checkHandoverFile(t, a.routerDir(), done, []byte("promoted-task"))
+		if _, err := os.Stat(filepath.Join(a.routerDir(), recoveryTask)); !os.IsNotExist(err) {
+			t.Fatalf("archived source resurrected after failback: %v", err)
+		}
+	})
 }

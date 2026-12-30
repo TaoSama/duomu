@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -30,33 +31,21 @@ func checkpointHARouterTree(dataDir string, data []byte) error {
 // replacements, but is not a shared merge base: the peer may never have
 // received that generation.
 func recordHARouterPublication(dataDir string, data []byte) error {
-	m, _, err := readHARouterManifest(data)
-	if err != nil {
-		return err
-	}
-	dirs, err := snapshotHARouterDirs(filepath.Join(dataDir, "router"), m.Files, m.Deleted)
-	if err != nil {
-		return err
-	}
-	m.Dirs = dirs
-	encoded, _, err := encodeHARouterManifestBytes(m, 0)
-	if err != nil {
-		return err
-	}
-	return saveHARouterState(dataDir, haRouterPublishedName, encoded)
+	return writeHARouterPublished(dataDir, data, false)
 }
 
 func refreshHARouterPublishedDirs(dataDir string, published []byte) error {
-	m, body, err := readHARouterManifest(published)
-	if err != nil || len(body) != 0 {
+	return writeHARouterPublished(dataDir, published, true)
+}
+
+func writeHARouterPublished(dataDir string, data []byte, skipIfSameDirs bool) error {
+	m, body, err := readHARouterManifest(data)
+	if err != nil || (skipIfSameDirs && len(body) != 0) {
 		return err
 	}
 	dirs, err := snapshotHARouterDirs(filepath.Join(dataDir, "router"), m.Files, m.Deleted)
-	if err != nil {
+	if err != nil || (skipIfSameDirs && maps.Equal(m.Dirs, dirs)) {
 		return err
-	}
-	if maps.Equal(m.Dirs, dirs) {
-		return nil
 	}
 	m.Dirs = dirs
 	encoded, _, err := encodeHARouterManifestBytes(m, 0)
@@ -75,42 +64,36 @@ func snapshotHARouterDirs(dir string, files map[string]haRouterEntry, deleted ma
 		return nil, err
 	}
 	dirs := map[string]routerDirectoryID{".": rootID}
-	addDir := func(rel string, optional bool) error {
-		if _, ok := dirs[rel]; ok {
-			return nil
+	addAncestors := func(rel string, optional bool) error {
+		for p := rel; p != "."; p = path.Dir(p) {
+			if _, ok := dirs[p]; ok {
+				return nil
+			}
+			id, err := routerDirectoryIdentity(filepath.Join(dir, p))
+			if errors.Is(err, fs.ErrNotExist) && optional {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			dirs[p] = id
 		}
-		id, err := routerDirectoryIdentity(filepath.Join(dir, rel))
-		if errors.Is(err, fs.ErrNotExist) && optional {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		dirs[rel] = id
 		return nil
 	}
-	if err := addDir("memory", true); err != nil {
+	if err := addAncestors("memory", true); err != nil {
 		return nil, err
 	}
 	for name := range files {
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			if err := addDir(parent, false); err != nil {
-				return nil, err
-			}
+		if err := addAncestors(path.Dir(name), false); err != nil {
+			return nil, err
 		}
 	}
 	for name := range deleted {
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			if err := addDir(parent, true); err != nil {
-				return nil, err
-			}
+		if err := addAncestors(path.Dir(name), true); err != nil {
+			return nil, err
 		}
 	}
 	return dirs, nil
-}
-
-func haRouterPathInDir(name, relDir string) bool {
-	return relDir == "." || strings.HasPrefix(name, relDir+"/")
 }
 
 func saveHARouterManifest(dataDir, name string, data []byte) error {
@@ -142,7 +125,6 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 		// the published generation (e.g. restoring an older backup): we cannot
 		// tell whether replaced content is older or newer than the peer.
 		for _, relDir := range slices.Sorted(maps.Keys(m.Dirs)) {
-			wantID := m.Dirs[relDir]
 			full := routerDir
 			if relDir != "." {
 				full = filepath.Join(routerDir, relDir)
@@ -154,11 +136,11 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 			if err != nil {
 				return err
 			}
-			if curID == wantID {
+			if curID == m.Dirs[relDir] {
 				continue
 			}
 			for _, name := range slices.Sorted(maps.Keys(m.Files)) {
-				if !haRouterPathInDir(name, relDir) {
+				if relDir != "." && !strings.HasPrefix(name, relDir+"/") {
 					continue
 				}
 				if f, ok := files[name]; ok && hashOf(f, true) != m.Files[name].SHA {
@@ -166,11 +148,51 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 				}
 			}
 			for _, name := range slices.Sorted(maps.Keys(m.Deleted)) {
-				if !haRouterPathInDir(name, relDir) {
+				if relDir != "." && !strings.HasPrefix(name, relDir+"/") {
 					continue
 				}
 				if _, ok := files[name]; ok {
 					return fmt.Errorf("Router directory %q was replaced and deleted file %q reappeared since %s; refusing to overwrite newer peer content", relDir, name, state)
+				}
+			}
+		}
+		// Reject in-place cp -a / tar restores that backdate mtime relative to
+		// local ctime and publication ctime, while tolerating cross-host clock skew.
+		if state == haRouterPublishedName {
+			if pubStamp, err := routerPollStamp(filepath.Join(dataDir, state)); err == nil && pubStamp.ctime > 0 {
+				pubCtime := pubStamp.ctime
+				for _, name := range slices.Sorted(maps.Keys(m.Files)) {
+					f, ok := files[name]
+					if !ok || hashOf(f, true) == m.Files[name].SHA {
+						continue
+					}
+					st, err := routerPollStamp(filepath.Join(routerDir, name))
+					if err != nil {
+						return err
+					}
+					pubMod := m.Files[name].Mod.UnixNano()
+					if (st.mtime < pubMod || st.mtime != pubMod && st.mtime < pubCtime) &&
+						(st.mtime < pubCtime && st.mtime < st.ctime || st.mtime > st.ctime || st.ctime-st.mtime > int64(time.Second)) {
+						return fmt.Errorf("Router file %q has older timestamp than %s; refusing to overwrite newer peer content", name, state)
+					}
+				}
+				for _, name := range slices.Sorted(maps.Keys(m.Deleted)) {
+					if _, ok := files[name]; !ok {
+						continue
+					}
+					if path.Dir(name) == "memory/tasks" {
+						dest := "memory/" + taskArchivePath(name)
+						if _, present := files[dest]; !present && deleted[dest] != "" {
+							continue
+						}
+					}
+					st, err := routerPollStamp(filepath.Join(routerDir, name))
+					if err != nil {
+						return err
+					}
+					if st.mtime < pubCtime && st.mtime < st.ctime || st.mtime > st.ctime {
+						return fmt.Errorf("Router deleted file %q reappeared with older timestamp than %s; refusing to resurrect stale backup", name, state)
+					}
 				}
 			}
 		}

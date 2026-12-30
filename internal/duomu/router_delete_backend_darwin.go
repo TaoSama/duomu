@@ -133,25 +133,17 @@ func (d *routerWatchedDir) changes() ([]string, error) {
 }
 
 func (w *routerDeleteBackend) removed(e unix.Kevent_t) ([]string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	d := w.dirs[e.Ident]
-	if d == nil {
-		return nil, nil
+	evs, err := w.events(e)
+	if err != nil {
+		return nil, err
 	}
-	if e.Flags&unix.EV_ERROR != 0 {
-		return nil, unix.Errno(e.Data)
+	var out []string
+	for _, ev := range evs {
+		if ev.Op.Has(fsnotify.Remove) {
+			out = append(out, ev.Name)
+		}
 	}
-	if e.Fflags&unix.NOTE_REVOKE != 0 {
-		return nil, unix.ESTALE
-	}
-	if e.Fflags&(unix.NOTE_DELETE|unix.NOTE_RENAME) != 0 {
-		return []string{d.file.Name()}, nil
-	}
-	if e.Fflags&unix.NOTE_WRITE != 0 {
-		return d.changes()
-	}
-	return nil, nil
+	return out, nil
 }
 
 func (w *routerDeleteBackend) events(e unix.Kevent_t) ([]fsnotify.Event, error) {
