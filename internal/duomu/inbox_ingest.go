@@ -221,7 +221,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 
 	pendingConfirms := c.askOf(topic).Confirms
-	ownerSpoke := len(pendingConfirms) > 0 && larkReq != nil && larkReq.Actor == larkOwner
+	ownerSpoke := (len(pendingConfirms) > 0 || c.askOf(topic).running()) && larkReq != nil && larkReq.Actor == larkOwner
 	if ownerSpoke {
 		echo, err := isOurs()
 		if err != nil {

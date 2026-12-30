@@ -131,6 +131,8 @@ func (h *extHost) confirmResult(c ownerConfirm, err error) string {
 	}
 	outcome, reason := "失败，没有执行。", confirmReason(err)
 	switch {
+	case reason == confirmCanceled:
+		return what + "：" + ownerConfirmCanceledText
 	case errors.As(err, new(uncertainConfirm)):
 		outcome = "结果不明，可能已经执行，不会自动重试，请到飞书核对。"
 	case extproto.IsCode(err, errNeedsConfirm):
@@ -141,6 +143,9 @@ func (h *extHost) confirmResult(c ownerConfirm, err error) string {
 	}
 	return what + "：" + outcome + reason
 }
+
+// ownerConfirmCanceledText tells of a call the owner called off.
+const ownerConfirmCanceledText = "已取消，没有执行。"
 
 func ownerConfirmSummary(results []string) string {
 	if len(results) == 1 {

@@ -29,6 +29,7 @@ type directConfirm struct {
 	account string
 	refuses error // what it answers before doing anything
 
+	beforeRun  func()       // runs as the connector takes a call the hub runs
 	duringSend func()       // runs before the connector answers a send
 	reads      func() error // what reading the approving message back fails with
 }
@@ -49,6 +50,10 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 				return nil, extproto.Errorf(errUnknownAction, "未知的飞书动作：%s", req.Name)
 			}
 			if req.Name == runConfirmedAction {
+				if run := d.beforeRun; run != nil {
+					d.beforeRun = nil
+					run()
+				}
 				if d.refuses != nil {
 					return nil, d.refuses
 				}
@@ -186,7 +191,7 @@ func (d *directConfirm) waitReply() string {
 		if len(d.replies) == 0 {
 			return false
 		}
-		text = d.replies[0].Text
+		text = strings.TrimSuffix(d.replies[0].Text, "\n\n"+d.replies[0].Footer) // the footer has its own test
 		return true
 	})
 	return text

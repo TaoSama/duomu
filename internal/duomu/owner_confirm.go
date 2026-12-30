@@ -41,6 +41,9 @@ type ownerConfirmState struct {
 	What   string    `json:"what,omitempty"`  // of an uncertain one: which call it was
 	Where  string    `json:"where,omitempty"` // and where the owner can look
 	At     time.Time `json:"at,omitzero"`
+	// Of a claimed one: when the owner called it off while it ran. It is over
+	// unless the call goes out, see restoreOwnerConfirm.
+	StopAt time.Time `json:"stop_at,omitzero"`
 }
 
 type claimedOwnerConfirm struct {
@@ -156,7 +159,7 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 			continue
 		case c.Approved && holds:
 			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-				ID: c.ID, State: ownerConfirmStateCanceled, At: now,
+				ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now,
 			})
 			continue
 		case !c.Approved && seen && !agrees:
@@ -168,7 +171,30 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 		kept = append(kept, c)
 	}
 	a.Confirms = kept
+	if holds {
+		a.stopClaimed(now)
+	}
 	return approved
+}
+
+// confirmCanceled is why a call the owner called off did not run.
+const confirmCanceled = "本人已取消"
+
+// stopClaimed marks the calls under way as called off. Whether one goes out
+// is up to the connector by now; one that does not is over.
+func (a *ConvAsk) stopClaimed(now time.Time) {
+	states := slices.Clone(a.ConfirmStates)
+	for i, s := range states {
+		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() {
+			states[i].StopAt = now
+		}
+	}
+	a.ConfirmStates = states
+}
+
+// running reports whether a call is under way, so the owner may still call it off.
+func (a ConvAsk) running() bool {
+	return slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool { return s.State == ownerConfirmStateClaimed })
 }
 
 // ownerSaw maps the answers holding confirmations that reached the chat before
@@ -338,7 +364,14 @@ func (h *extHost) restoreOwnerConfirm(claim *claimedOwnerConfirm) {
 	h.store.update(claim.conv, func(c *InboxConv) {
 		c.setAsk(claim.topic, func(a *ConvAsk) {
 			// Only restore if still in claimed state (not canceled concurrently).
-			if st, ok := findConfirmState(a.ConfirmStates, claim.confirm.ID); ok && st.State != ownerConfirmStateClaimed {
+			st, ok := findConfirmState(a.ConfirmStates, claim.confirm.ID)
+			if ok && st.State != ownerConfirmStateClaimed {
+				return
+			}
+			if ok && !st.StopAt.IsZero() { // the owner called it off meanwhile
+				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
+					ID: st.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now,
+				})
 				return
 			}
 			a.ConfirmStates = deleteConfirmState(a.ConfirmStates, claim.confirm.ID)

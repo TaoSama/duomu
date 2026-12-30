@@ -176,7 +176,7 @@ func TestOwnerConfirmCalledOffBeforeItRuns(t *testing.T) {
 	approved := d.approves()
 	d.says(true, "/ai 先别发")
 	d.h.runOwnerConfirms(approved.Thread, approved.ID)
-	if reply := d.waitReply(); !strings.Contains(reply, "没有执行") || len(d.texts()) != 0 {
+	if reply := d.waitReply(); !strings.Contains(reply, "："+ownerConfirmCanceledText) || len(d.texts()) != 0 {
 		t.Fatalf("told %q, ran %v", reply, d.texts())
 	}
 }
