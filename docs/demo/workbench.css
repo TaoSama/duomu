@@ -174,7 +174,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   #wb-name { padding-inline-start: 8px; font-size: calc(var(--fs-title) + 2px); }
   #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) #wb-name { padding-inline-start: 0; font-size: var(--fs-lead); }
   #wb-name .wb-cur { font-weight: var(--fw-strong); }
-  #wb-name .wb-cur.wb-mobile-only { flex: none; white-space: nowrap; }
+  .wb-cur:has(+ .wb-head-date) { flex: none; } /* the date gives way first */
   .wb-head-date { font-weight: var(--fw-normal); min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t-meta); font-size: var(--fs-small); white-space: nowrap; }
   .wb-collage-page > .wb-hero-bar { display: none; }
   #v-wb .wb-acts { gap: 6px; }

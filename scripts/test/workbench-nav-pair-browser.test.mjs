@@ -59,7 +59,7 @@ for (const [name, setup] of [
     assert.equal(await pair(page).count(), 1);
     assert.equal(await rows(page).count(), 1);
     assert.equal(await page.locator("#wb-nav a a, #wb-nav a button").count(), 0, "no link inside a link");
-    assert.doesNotMatch(await rows(page).innerText(), /读数|网页/);
+    assert.equal(await rows(page).locator(".wb-module-meta").count(), 0, "the shared row names no kind");
 
     await rows(page).click();
     assert.equal(await page.evaluate(() => location.hash), `#/wb/${id}`);

@@ -61,6 +61,33 @@ test("phone tab follows the workbench page", async (t) => {
   }
 });
 
+test("on a 360px phone a long module title is cut before the buttons, and Overview keeps its title whole", async (t) => {
+  const page = await open(t, 360, 780);
+  const id = await page.evaluate(async () => {
+    const cfg = await (await fetch("/api/wb")).json(), web = cfg.modules.find((m) => m.kind !== "link");
+    web.title = "Personal project check-in notes for next week";
+    await fetch("/api/wb", { method: "POST", body: JSON.stringify(cfg) });
+    return web.id;
+  });
+  const heading = page.locator("#wb-name .wb-cur.wb-mobile-only");
+  const cut = () => heading.evaluate((el) => el.scrollWidth > el.clientWidth);
+  for (const lang of ["zh", "en"]) {
+    await page.evaluate((next) => window.DuomuI18n.setLang(next), lang);
+    await go(page, `#/wb/${id}`);
+    await heading.filter({ hasText: "Personal project" }).waitFor();
+    const at = await page.evaluate(() => {
+      const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+      const title = box("#wb-name .wb-cur.wb-mobile-only");
+      return { back: box("#v-wb .wb-module-back").right, left: title.left, right: title.right, acts: box("#wb-acts").left };
+    });
+    assert.ok(at.left >= at.back && at.right <= at.acts, `${lang}: ${JSON.stringify(at)}`);
+    assert.equal(await cut(), true, `${lang}: ends in an ellipsis`);
+    await go(page, "#/wb/_/modules");
+    await page.locator("#wb-name .wb-head-date").waitFor();
+    assert.equal(await cut(), false, `${lang}: the date gives way first`);
+  }
+});
+
 const place = (page) => page.evaluate(() => ({
   bar: document.querySelector(".wb-agenda-mobile-days").getBoundingClientRect().bottom,
   back: document.querySelector(".wb-completed-back").getBoundingClientRect().top,
