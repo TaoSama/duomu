@@ -1195,8 +1195,17 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
         const b = JSON.parse(raw || "{}");
-        const tables = (b.tables || []).includes("tblMeta") ? { tblMeta: { header_column: true } } : undefined;
-        setTimeout(() => send(200, "application/json", JSON.stringify({ users: {}, chats: {}, tables })), 40);
+        if (b.tables_only) {
+          const tables = (b.tables || []).includes("tblMeta") ? { tblMeta: { header_column: true } } : undefined;
+          setTimeout(() => send(200, "application/json", JSON.stringify({ users: {}, chats: {}, tables })), 60);
+          return;
+        }
+        assert.equal(b.tables, undefined, "initial names/owner lookup must not bundle tables");
+        send(200, "application/json", JSON.stringify({
+          users: { ou_owner: { name: "示例作者" } },
+          chats: {},
+          doc: b.doc ? { owner: "ou_owner", modifier: "ou_owner", modified_at: 1767081600 } : undefined,
+        }));
       });
       return;
     }
@@ -1228,6 +1237,8 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
     await page.evaluate(async () => {
       await globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D4" });
     });
+    // Owner row lands before the delayed tables_only request finishes.
+    await page.waitForSelector(".lk-meta-time", { timeout: 3000 });
     const scrollBeforeLookup = await page.evaluate(() => {
       const sc = document.querySelector(".lk-scroll");
       sc.scrollTop = 12;
@@ -1346,10 +1357,11 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
     await new Promise((resolve) => server.close(resolve));
   });
   browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined, args: ["--no-sandbox"] });
-  for (const [width, theme] of [[390, "light"], [673, "dark"], [1440, "light"]]) {
+  for (const [width, theme] of [[390, "light"], [552, "light"], [673, "dark"], [1440, "light"]]) {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     await page.goto(`http://127.0.0.1:${server.address().port}/?theme=${theme}`);
     await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D5" }));
+    await new Promise((r) => setTimeout(r, 160));
     const m = await page.evaluate(() => {
       const co = document.querySelector('[data-lk-block="co1"]');
       const em = co.querySelector(".lk-callout-emoji");
@@ -1362,7 +1374,10 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
       const wideTblW = wideBox.querySelector("table").getBoundingClientRect().width;
       const startLeft = wideBox.classList.contains("more-left");
       const startRight = wideBox.classList.contains("more-right");
-      const startMask = getComputedStyle(wideWrap).maskImage || getComputedStyle(wideWrap).webkitMaskImage || "";
+      const startMask = getComputedStyle(wideWrap).maskImage || "none";
+      const startAfterBg = getComputedStyle(wideBox, "::after").backgroundImage;
+      const startAfterOp = getComputedStyle(wideBox, "::after").opacity;
+      const startAfterPE = getComputedStyle(wideBox, "::after").pointerEvents;
       wideWrap.scrollLeft = 200;
       wideWrap.dispatchEvent(new Event("scroll"));
       const midLeft = wideBox.classList.contains("more-left");
@@ -1374,14 +1389,19 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
       const narrowBox = document.querySelector('[data-lk-block="narrowTbl"]');
       const coTblBox = document.querySelector('[data-lk-block="calloutWideTbl"]');
       const coTblWrap = coTblBox.querySelector(".lk-table-wrap");
-      const coTblMask = getComputedStyle(coTblWrap).maskImage || getComputedStyle(coTblWrap).webkitMaskImage || "";
-      const coTblAfterContent = getComputedStyle(coTblBox, "::after").content;
+      const coTblMask = getComputedStyle(coTblWrap).maskImage || "none";
+      const coTblAfterBg = getComputedStyle(coTblBox, "::after").backgroundImage;
+      const coTblAfterOp = getComputedStyle(coTblBox, "::after").opacity;
       const hlEl = document.querySelector('[data-lk-block="hlRow"] .lk-tint');
       const hlFg = getComputedStyle(hlEl).color;
       const hlBg = getComputedStyle(hlEl).backgroundColor;
       const col1P = document.querySelector('[data-lk-block="col1p"]').getBoundingClientRect();
       const col2H2 = document.querySelector('[data-lk-block="col2h2"]').getBoundingClientRect();
+      const inner = document.querySelector(".lk-inner");
+      const innerCS = getComputedStyle(inner);
+      const innerW = Math.round(inner.clientWidth - parseFloat(innerCS.paddingLeft) - parseFloat(innerCS.paddingRight));
       return {
+        innerW,
         titleFs: parseFloat(getComputedStyle(document.querySelector(".lk-doc-title")).fontSize),
         h1Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH1"]')).fontSize),
         h4Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH4"]')).fontSize),
@@ -1394,8 +1414,12 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
         emojiDelta: Math.round(Math.abs((emR.top + emR.bottom) / 2 - (h5R.top + h5R.bottom) / 2)),
         wideTblW: Math.round(wideTblW),
         startMask,
+        startAfterBg,
+        startAfterOp,
+        startAfterPE,
         coTblMask,
-        coTblAfterContent,
+        coTblAfterBg,
+        coTblAfterOp,
         hlFg,
         hlBg,
         colGapY: Math.round(col2H2.top - col1P.bottom),
@@ -1417,7 +1441,7 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
       const l1 = lum(parseRGB(c1)), l2 = lum(parseRGB(c2));
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     };
-    assert.equal(m.titleFs, width <= 600 ? 28 : 34, `${width} titleFs=${m.titleFs}`);
+    assert.equal(m.titleFs, m.innerW <= 600 ? 28 : 34, `${width} (inner=${m.innerW}) titleFs=${m.titleFs}`);
     assert.ok(m.titleFs > m.h1Fs, `${width} title (${m.titleFs}) must be larger than H1 (${m.h1Fs})`);
     assert.equal(m.h4Fs, 18);
     assert.equal(m.h5Fs, 16);
@@ -1430,20 +1454,24 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
     assert.deepEqual(m.narrowFades, [false, false]);
     const hlCR = contrast(m.hlFg, m.hlBg);
     assert.ok(hlCR >= 4.5, `${width}/${theme} black-on-yellow contrast=${hlCR.toFixed(2)} fg=${m.hlFg} bg=${m.hlBg}`);
-    assert.equal(m.coTblAfterContent, "none", "table fade must use alpha mask, not surface-colored ::after bar");
+    assert.equal(m.startMask, "none", "table fade must not mask content (preserves selection & focus ring)");
+    assert.equal(m.coTblMask, "none", "callout table fade must not mask content");
+    assert.equal(m.startAfterPE, "none", "edge shadow must not block clicks");
     if (width < 900) {
-      assert.match(m.startMask, /linear-gradient/, `${width} wide table should fade via alpha mask`);
-      assert.match(m.coTblMask, /linear-gradient/, `${width} wide table inside callout should fade via alpha mask`);
+      assert.match(m.startAfterBg, /linear-gradient\(to left, rgba\(/, `${width} wide table should use translucent shadow`);
+      assert.match(m.coTblAfterBg, /linear-gradient\(to left, rgba\(/, `${width} callout wide table should use translucent shadow`);
+      assert.equal(m.startAfterOp, "1");
+      assert.equal(m.coTblAfterOp, "1");
       assert.equal(m.fades.startLeft, false);
       assert.equal(m.fades.startRight, true, `${width} wide table should show right edge fade`);
       assert.equal(m.fades.midLeft, true);
       assert.equal(m.fades.endLeft, true);
       assert.equal(m.fades.endRight, false, `${width} right edge fade should vanish at scroll end`);
     }
-    if (width <= 520) {
-      assert.ok(m.colGapY >= 20, `${width} stacked column heading gap=${m.colGapY}px (must keep heading margin-top)`);
+    if (m.innerW <= 520) {
+      assert.ok(m.colGapY >= 20, `${width} (inner=${m.innerW}) stacked column heading gap=${m.colGapY}px (must keep heading margin-top)`);
     } else {
-      assert.ok(m.colTopDelta <= 2, `${width} side-by-side columns should align tops (delta=${m.colTopDelta}px)`);
+      assert.ok(m.colTopDelta <= 2, `${width} (inner=${m.innerW}) side-by-side columns should align tops (delta=${m.colTopDelta}px)`);
     }
     await page.close();
   }

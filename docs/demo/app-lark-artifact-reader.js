@@ -494,6 +494,7 @@
       onVisibility?.(state.visible, root);
     }
     if (!state.visible) {
+      lookup?.cancelTables?.();
       cleanupMediaSession();
       clearPreviewBlobCache();
       return;

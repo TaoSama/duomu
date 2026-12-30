@@ -142,7 +142,8 @@
     function docMetaHTML(res) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")) return "";
       const rev = Number.isFinite(Number(res.revision_id)) ? Math.max(0, Math.trunc(Number(res.revision_id))) : 0;
-      return `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}" data-lk-doc-rev="${rev}"></div>`;
+      const revAttr = rev > 0 ? ` data-lk-doc-rev="${rev}"` : "";
+      return `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}"${revAttr}></div>`;
     }
 
     function docHTML(tab) {

@@ -506,9 +506,10 @@ func TestLarkArtifactReadDocumentTableMetaAsyncAndCachedByRevision(t *testing.T)
 		t.Fatalf("read must not block on table metadata: fetch=%d blocks=%d meta=%+v", fetchCalls.Load(), blockCalls.Load(), got.TableMeta)
 	}
 
-	// 3. Async /lookup fetches granted table metadata, caches results by (doc, revision), and reports failed tables in retry.
+	// 3. Dedicated async tables_only /lookup fetches granted table metadata without touching doc/user APIs,
+	// caches results by (doc, revision), and reports failed tables in retry.
 	rec := call("POST", "/api/super/lark-artifact/lookup", map[string]any{
-		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2", "tblFail", "tblUngranted"},
+		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2", "tblFail", "tblUngranted"}, "tables_only": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("lookup = %d %s", rec.Code, rec.Body.String())
@@ -516,6 +517,9 @@ func TestLarkArtifactReadDocumentTableMetaAsyncAndCachedByRevision(t *testing.T)
 	var out larkLookupResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
+	}
+	if out.Doc != nil {
+		t.Fatalf("tables_only lookup must not fetch doc meta: %+v", out.Doc)
 	}
 	if !out.Tables["tbl1"].HeaderColumn || out.Tables["tbl1"].HeaderRow {
 		t.Fatalf("tbl1 meta = %+v", out.Tables)
@@ -532,7 +536,7 @@ func TestLarkArtifactReadDocumentTableMetaAsyncAndCachedByRevision(t *testing.T)
 
 	// 4. Same revision hits cache for both tbl1 and plain tbl2 (0 extra API calls).
 	rec = call("POST", "/api/super/lark-artifact/lookup", map[string]any{
-		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2"},
+		"doc": "doc1", "doc_rev": 5, "tables": []string{"tbl1", "tbl2"}, "tables_only": true,
 	})
 	if rec.Code != http.StatusOK || blockCalls.Load() != 3 {
 		t.Fatalf("cached lookup = %d blockCalls=%d", rec.Code, blockCalls.Load())
@@ -544,7 +548,7 @@ func TestLarkArtifactReadDocumentTableMetaAsyncAndCachedByRevision(t *testing.T)
 
 	// 5. New document revision invalidates cache and refreshes from Feishu.
 	rec = call("POST", "/api/super/lark-artifact/lookup", map[string]any{
-		"doc": "doc1", "doc_rev": 6, "tables": []string{"tbl1"},
+		"doc": "doc1", "doc_rev": 6, "tables": []string{"tbl1"}, "tables_only": true,
 	})
 	if rec.Code != http.StatusOK || blockCalls.Load() != 4 {
 		t.Fatalf("new revision lookup = %d blockCalls=%d (want 4)", rec.Code, blockCalls.Load())

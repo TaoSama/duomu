@@ -762,3 +762,70 @@ test("neutral gray text and callout map to semantic classes while authored fg/bg
     { level: 9, id: "h9", text: "九级标题" },
   ]);
 });
+
+test("table lookup runs in its own cancellable request after names/owner and never delays switching documents", async () => {
+  const makeBody = (docId, docRev, userId, tableId) => {
+    const classes = new Set();
+    const td = { classList: { add: (c) => classes.add(c) }, _classes: classes };
+    const box = { dataset: { lkTable: tableId }, querySelectorAll: (s) => (s === "td[data-lk-col0]" ? [td] : []) };
+    const nameNode = { textContent: "" };
+    const userEl = { dataset: { lkUser: userId }, querySelector: (s) => (s === ".lk-mention-name" ? nameNode : null) };
+    const metaEl = { dataset: { lkDocMeta: docId, lkDocRev: String(docRev) }, childElementCount: 0, append() {}, ownerDocument: { createElement: () => ({ className: "", dataset: {}, append() {}, textContent: "" }) } };
+    return {
+      td,
+      nameNode,
+      querySelector: (s) => (s === "[data-lk-doc-meta]" ? metaEl : null),
+      querySelectorAll: (s) => (s === "[data-lk-user]" ? [userEl] : s === "[data-lk-table]" ? [box] : []),
+    };
+  };
+  const bodyA = makeBody("DOC_A", 3, "ou_a", "tbl_a");
+  const bodyB = makeBody("DOC_B", 1, "ou_b", "tbl_b");
+  let active = bodyA;
+  const calls = [];
+  const tableA = deferred();
+  const tableASignals = [];
+  const lookup = C.createLookup({
+    tx: (_k, zh) => zh,
+    currentBody: () => active,
+    post: (req, opts = {}) => {
+      calls.push(req);
+      if (req.tables_only && req.doc === "DOC_A") {
+        tableASignals.push(opts.signal);
+        return tableA.promise;
+      }
+      if (req.tables_only && req.doc === "DOC_B") {
+        return Promise.resolve({ users: {}, chats: {}, tables: { tbl_b: { header_column: true } }, retry: {} });
+      }
+      if (req.pictures) return Promise.resolve({ users: {}, chats: {}, retry: {} });
+      const users = {};
+      if (req.users?.includes("ou_a")) users.ou_a = { name: "甲" };
+      if (req.users?.includes("ou_b")) users.ou_b = { name: "乙" };
+      return Promise.resolve({ users, chats: {}, doc: req.doc ? { owner: req.users?.[0] || "" } : undefined, retry: {} });
+    },
+  });
+
+  // 1. Open Doc A: first request has users/doc WITHOUT tables; owner/name lands even while tables_only stays pending.
+  lookup.fill();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls[0].tables, undefined, "initial names/owner lookup must not bundle tables");
+  assert.equal(bodyA.nameNode.textContent, "甲", "names must land before slow tables_only resolves");
+  const tblCallA = calls.find((c) => c.tables_only && c.doc === "DOC_A");
+  assert.ok(tblCallA, "tables_only request should start after names/owner");
+  assert.equal(tableASignals[0]?.aborted, false);
+
+  // 2. Switch to Doc B while Doc A's tables_only is still pending: Doc A's table fetch aborts immediately, Doc B finishes right away.
+  active = bodyB;
+  lookup.fill();
+  assert.equal(tableASignals[0]?.aborted, true, "switching documents must abort previous tables_only request");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bodyB.nameNode.textContent, "乙");
+  assert.equal(bodyB.td._classes.has("lk-th-col"), true);
+
+  // 3. Switching back to Doc A retries its previously aborted tables_only request cleanly.
+  tableA.resolve({ users: {}, chats: {}, tables: { tbl_a: { header_column: true } }, retry: {} });
+  active = bodyA;
+  lookup.fill();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tableASignals.length, 2, "reopening Doc A after abort should retry tables_only");
+  assert.equal(bodyA.td._classes.has("lk-th-col"), true);
+});

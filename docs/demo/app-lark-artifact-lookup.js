@@ -23,12 +23,13 @@
     return out;
   };
 
-  function defaultPost(body) {
+  function defaultPost(body, opts = {}) {
     return fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
       cache: "no-store",
+      signal: opts.signal,
       body: JSON.stringify(body),
     }).then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(res.statusText), { status: res.status }))));
   }
@@ -178,10 +179,22 @@
     }
 
     let queue = Promise.resolve();
+    let tableJob = null; // { ctrl, docId, docRev, keys, c }
 
-    // Ask for what the drawn body names and nobody asked for yet. Requests run
-    // one after another; each answer lands in whatever body is shown then.
+    function cancelTables() {
+      if (!tableJob) return;
+      const prev = tableJob;
+      tableJob = null;
+      prev.ctrl.abort();
+      for (const key of prev.keys) prev.c.asked.delete(`table:${key}`);
+    }
+
+    // Ask for what the drawn body names and nobody asked for yet. Names,
+    // groups, and document owner land first; table header metadata follows in
+    // its own cancellable request so slow tables never delay names/owner or
+    // queue behind a closed/switched document.
     function fill() {
+      cancelTables();
       const body = currentBody();
       if (!body) return;
       apply(body);
@@ -203,39 +216,75 @@
         : [];
       const unnamed = users.filter((id) => !c.users.has(id) && fresh("name", id));
       const unknownChats = chats.filter((id) => !c.chats.has(id) && fresh("chat", id));
-      const unknownTables = tables.filter((id) => !c.tables.has(`${docId}:${docRev}:${id}`) && fresh("table", `${docId}:${docRev}:${id}`));
+      const unknownTables = tables.filter((id) => !c.tables.has(`${docId}:${docRev}:${id}`));
       const doc = docId && !c.docs.has(docId) && fresh("doc", docId) ? docId : "";
       queue = queue.then(() => lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }));
     }
 
+    function fetchTables(c, language, { docId, docRev, unknownTables }) {
+      if (!docId || !unknownTables.length) return;
+      const activeMeta = currentBody()?.querySelector?.("[data-lk-doc-meta]");
+      if (!activeMeta || activeMeta.dataset.lkDocMeta !== docId || (activeMeta.dataset.lkDocRev || "0") !== docRev) return;
+      const pendingIds = [];
+      const keys = [];
+      for (const id of unknownTables) {
+        const key = `${docId}:${docRev}:${id}`;
+        if (c.tables.has(key) || c.asked.has(`table:${key}`)) continue;
+        c.asked.add(`table:${key}`);
+        pendingIds.push(id);
+        keys.push(key);
+      }
+      if (!pendingIds.length) return;
+      cancelTables();
+      const ctrl = new AbortController();
+      const job = { ctrl, docId, docRev, keys, c };
+      tableJob = job;
+      post({
+        users: [],
+        chats: [],
+        doc: docId,
+        doc_rev: Number(docRev) || 0,
+        tables: pendingIds,
+        tables_only: true,
+        lang: language,
+      }, { signal: ctrl.signal }).then((res) => {
+        if (tableJob === job) tableJob = null;
+        if (ctrl.signal.aborted) return;
+        const retryTables = new Set(res?.retry?.tables || []);
+        for (const id of pendingIds) {
+          const key = `${docId}:${docRev}:${id}`;
+          if (retryTables.has(id)) c.asked.delete(`table:${key}`);
+          else c.tables.set(key, res?.tables?.[id] || {});
+        }
+        const body = currentBody();
+        if (body) apply(body);
+      }).catch((err) => {
+        if (tableJob === job) tableJob = null;
+        for (const key of keys) c.asked.delete(`table:${key}`);
+        if (!ctrl.signal.aborted && err?.name !== "AbortError" && err?.status !== 404) {
+          console.warn("lark table lookup", err);
+        }
+      });
+    }
+
     async function lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }) {
       try {
-        // Names (with the owner), groups, and table header metadata, then one pass over the page.
+        // Names (with the owner) and groups land first without waiting on tables.
         const nameBatches = chunks(unnamed, MAX_BATCH), chatBatches = chunks(unknownChats, MAX_BATCH);
-        const rounds = Math.max(nameBatches.length, chatBatches.length, doc || unknownTables.length ? 1 : 0);
+        const rounds = Math.max(nameBatches.length, chatBatches.length, doc ? 1 : 0);
         for (let i = 0; i < rounds; i++) {
-          const payload = { users: nameBatches[i] || [], chats: chatBatches[i] || [], doc: i === 0 ? (doc || (unknownTables.length ? docId : "")) : "", lang: language };
-          if (i === 0 && unknownTables.length) {
-            payload.tables = unknownTables;
-            payload.doc_rev = Number(docRev) || 0;
-          }
-          const res = await post(payload);
+          const res = await post({ users: nameBatches[i] || [], chats: chatBatches[i] || [], doc: i === 0 ? doc : "", lang: language });
           const retry = store(c, res);
           if (res?.doc && doc) c.docs.set(doc, res.doc);
           if (retry.doc && doc) c.asked.delete(`doc:${doc}`);
-          if (i === 0 && unknownTables.length) {
-            const retryTables = new Set(retry.tables || []);
-            for (const id of unknownTables) {
-              const key = `${docId}:${docRev}:${id}`;
-              if (retryTables.has(id)) c.asked.delete(`table:${key}`);
-              else c.tables.set(key, res?.tables?.[id] || {});
-            }
-          }
         }
         if (rounds) {
           const body = currentBody();
           if (body) keepPlace(currentScroller(), () => apply(body));
         }
+        // Start table header metadata in its own cancellable request right after
+        // names and owner are settled, without blocking future documents' queue.
+        fetchTables(c, language, { docId, docRev, unknownTables });
         // Pictures, a batch at a time; avatars keep their size.
         const meta = c.docs.get(docId);
         const unpictured = [...new Set([...users, meta?.owner, meta?.modifier].filter(Boolean))]
@@ -255,7 +304,7 @@
       }
     }
 
-    return { apply, fill };
+    return { apply, fill, cancelTables };
   }
 
   Object.assign(C, { createLookup });

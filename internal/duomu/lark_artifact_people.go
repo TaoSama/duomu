@@ -153,12 +153,13 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Users  []string `json:"users"`
-		Chats  []string `json:"chats"`
-		Tables []string `json:"tables"`
-		Doc    string   `json:"doc"`
-		DocRev int64    `json:"doc_rev"`
-		Lang   string   `json:"lang"`
+		Users      []string `json:"users"`
+		Chats      []string `json:"chats"`
+		Tables     []string `json:"tables"`
+		TablesOnly bool     `json:"tables_only"`
+		Doc        string   `json:"doc"`
+		DocRev     int64    `json:"doc_rev"`
+		Lang       string   `json:"lang"`
 		// Pictures are looked up one person at a time; the reader asks for them after names.
 		Pictures bool `json:"pictures"`
 	}
@@ -170,11 +171,6 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 			fmt.Sprintf("一次最多查 %d 人、%d 个群、%d 张表", maxLarkLookupUsers, maxLarkLookupChats, maxLarkTableMetaReads)))
 		return
 	}
-	// Only what a document the reader read recently names.
-	users := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(body.Users))),
-		func(id string) bool { return !s.larkMedia.allowed("user", id) })
-	chats := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(body.Chats))),
-		func(id string) bool { return !s.larkMedia.allowed("chat", id) })
 	doc := body.Doc
 	if doc != "" && !s.larkMedia.allowed("doc", doc) {
 		doc = ""
@@ -184,6 +180,16 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), larkArtifactReadTimeout)
 	defer cancel()
 	out := larkLookupResult{Users: map[string]larkPerson{}}
+	if body.TablesOnly {
+		out.Tables, out.Retry.Tables = s.larkTables(ctx, doc, body.DocRev, tables)
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	// Only what a document the reader read recently names.
+	users := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(body.Users))),
+		func(id string) bool { return !s.larkMedia.allowed("user", id) })
+	chats := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(body.Chats))),
+		func(id string) bool { return !s.larkMedia.allowed("chat", id) })
 	locale := larkLocale(body.Lang)
 	chatsDone := make(chan struct{})
 	go func() {

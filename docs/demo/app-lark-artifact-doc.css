@@ -149,22 +149,24 @@
 }
 
 /* Tables: fixed column widths, scroll sideways when wider than the page.
-   Alpha mask fades the overflowing edge regardless of surface color (page,
-   grey callout, or tinted callout) and vanishes once scrolled to the end. */
+   Subtle translucent edge shadow hints horizontal overflow on any surface
+   (page or tinted callout) without fading text selection or focus rings. */
 .lk-table-box { position: relative; margin: 0 0 8px; }
+.lk-table-box::before, .lk-table-box::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 18px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .12s;
+}
+.lk-table-box::before { left: 0; background: linear-gradient(to right, var(--lark-scroll-edge), transparent); }
+.lk-table-box::after { right: 0; background: linear-gradient(to left, var(--lark-scroll-edge), transparent); }
+.lk-table-box.more-left::before, .lk-table-box.more-right::after { opacity: 1; }
 .lk-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
-.lk-table-box.more-right:not(.more-left) > .lk-table-wrap {
-  -webkit-mask-image: linear-gradient(to right, var(--fg) calc(100% - 24px), transparent);
-  mask-image: linear-gradient(to right, var(--fg) calc(100% - 24px), transparent);
-}
-.lk-table-box.more-left:not(.more-right) > .lk-table-wrap {
-  -webkit-mask-image: linear-gradient(to right, transparent, var(--fg) 24px);
-  mask-image: linear-gradient(to right, transparent, var(--fg) 24px);
-}
-.lk-table-box.more-left.more-right > .lk-table-wrap {
-  -webkit-mask-image: linear-gradient(to right, transparent, var(--fg) 24px, var(--fg) calc(100% - 24px), transparent);
-  mask-image: linear-gradient(to right, transparent, var(--fg) 24px, var(--fg) calc(100% - 24px), transparent);
-}
 .lk-table { border-collapse: collapse; table-layout: fixed; max-width: none; font-size: 14px; line-height: 23px; }
 .lk-table th, .lk-table td { padding: 8px; border: 1px solid var(--lark-line); vertical-align: top; text-align: left; font-weight: inherit; }
 .lk-table :is(th, .lk-th-row, .lk-th-col):not(.lk-tint) { background: var(--lark-bg-2); }
@@ -222,10 +224,10 @@
 /* Columns */
 .lk-grid-cols { display: flex; gap: 16px; margin: 0 0 8px; }
 .lk-col { min-width: 0; }
-@container (min-width: 520.01px) {
+@container (width > 520px) {
   .lk-col > :first-child { margin-top: 0; }
 }
-@container (max-width: 520px) {
+@container (width <= 520px) {
   .lk-grid-cols { display: block; }
 }
 
