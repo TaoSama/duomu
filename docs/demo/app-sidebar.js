@@ -418,6 +418,7 @@ duomuApp.register(function* (shared) {
       else if (child.tagName === "DETAILS" && child.classList.contains("derived-group") && d.derived) {
         child._summarySig = d.derived.summaryHTML;
         child._listSig = d.derived.listSig;
+        child._drawnOpen = d.derived.open;
         const ul = directChildrenByTag(child, "UL")[0];
         if (ul) stampListRows(ul, d.derived.items);
       }
@@ -591,6 +592,7 @@ duomuApp.register(function* (shared) {
     } else if (el._derivedSig !== wantDerivedSig || !derivedEl) {
       if (derivedEl && derivedEl.dataset.derived === d.derived.key) {
         if (derivedEl.open !== d.derived.open) derivedEl.open = d.derived.open;
+        derivedEl._drawnOpen = d.derived.open;
         const dSum = directChildrenByTag(derivedEl, "SUMMARY")[0];
         if (dSum && derivedEl._summarySig !== d.derived.summaryHTML) {
           dSum.innerHTML = d.derived.summaryHTML;
@@ -608,6 +610,7 @@ duomuApp.register(function* (shared) {
         if (freshDerived) {
           freshDerived._summarySig = d.derived.summaryHTML;
           freshDerived._listSig = d.derived.listSig;
+          freshDerived._drawnOpen = d.derived.open;
           const dUl = directChildrenByTag(freshDerived, "UL")[0];
           if (dUl) stampListRows(dUl, d.derived.items);
           if (derivedEl) derivedEl.replaceWith(freshDerived);
@@ -690,10 +693,12 @@ duomuApp.register(function* (shared) {
     for (const project of d.projects || []) useRoom(room, project);
   }
 
-  // After typing in the search box: what shows first, then the whole list as
-  // soon as that is painted. Until then the list keeps its height, so the
-  // scrollbar moves once.
-  let restQueued = 0, typed = false;
+  // After typing in the search box: what shows first, then, once the typing
+  // pauses, the rest in short pieces, so that no key waits for more than one.
+  // Scrolling needs all of it at once. Until the end the list keeps its height,
+  // so the scrollbar moves once.
+  const PAUSE_MS = 200, PIECE_MS = 5;
+  let rest = null, typed = false;
   function renderTypedSearch() {
     typed = true;
     try { (0, shared.renderSessions)(); } finally { typed = false; }
@@ -704,23 +709,40 @@ duomuApp.register(function* (shared) {
   function patchShownGroups(box, descriptors) {
     const view = box.closest(".side-scroll");
     const left = view.getBoundingClientRect().bottom - box.getBoundingClientRect().top;
-    if (view.scrollTop || document.hidden || left <= 0) { patchGroups(box, descriptors); return; }
-    const was = Math.max(box.offsetHeight, left - parseFloat(getComputedStyle(view).paddingBottom)), height = Math.max(was, left);
+    // Multi-select acts on the rows that are in the list.
+    if (view.scrollTop || document.hidden || left <= 0 || view.closest(".selecting")) { patchGroups(box, descriptors); return; }
+    const was = rest?.was ?? Math.max(box.offsetHeight, left - parseFloat(getComputedStyle(view).paddingBottom)), height = Math.max(was, left);
     if (patchGroups(box, descriptors, { left })) return;
     box.style.cssText = `height: ${height}px; margin-bottom: ${was - height}px; overflow-y: clip`;
-    const mine = restQueued;
-    requestAnimationFrame(() => setTimeout(() => {
-      if (mine !== restQueued) return;
-      const atEnd = view.scrollTop && view.scrollHeight - view.scrollTop - view.clientHeight < 1;
-      (0, shared.renderSessions)();
-      if (atEnd) view.scrollTop = view.scrollHeight;
-    }));
+    const mine = rest = { box, view, descriptors, was, step: left, left };
+    view.addEventListener("scroll", drawAllRest, { once: true });
+    requestAnimationFrame(() => setTimeout(drawRest, PAUSE_MS, mine));
+  }
+  function drawRest(mine) {
+    if (mine !== rest) return;
+    const until = performance.now() + PIECE_MS;
+    do {
+      mine.left += mine.step;
+      if (patchGroupChildren(mine.box, mine.descriptors, mine.box.ownerDocument, { room: { left: mine.left } })) { drawAllRest(); return; }
+    } while (performance.now() < until);
+    setTimeout(drawRest, 0, mine);
+  }
+  function drawAllRest() {
+    if (!rest) return;
+    const { box, view, descriptors } = rest, top = view.scrollTop;
+    const atEnd = top && view.scrollHeight - top - view.clientHeight < 1;
+    patchGroups(box, descriptors);
+    const to = atEnd ? view.scrollHeight : top;
+    if (view.scrollTop !== to) view.scrollTop = to;
   }
 
   // False when only the groups that fit in `room` were drawn.
   function patchGroups(box, descriptors, room = undefined) {
-    restQueued++;
-    if (box.style?.height) box.style.cssText = "";
+    if (rest) {
+      rest.view.removeEventListener("scroll", drawAllRest);
+      rest = null;
+      box.style.cssText = "";
+    }
     const doc = box.ownerDocument;
     if (!doc) {
       box.innerHTML = descriptors.map((d) => d.html()).join("");
@@ -759,6 +781,7 @@ duomuApp.register(function* (shared) {
   // Folds or unfolds one group whose content is the same either way. The next
   // full render compares it again, not with what was drawn before the flip.
   function flipGroup(det) {
+    drawAllRest();
     det.open = !det.open;
     const box = det.closest("#side-groups");
     for (let el = det; el !== box; el = el.parentElement) el._groupSig = el._projectsSig = null;

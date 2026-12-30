@@ -1,5 +1,5 @@
 // Typing in the sidebar search draws the part on screen first and complete, and
-// the rest of the list right after that frame. Folding a project changes that
+// the rest of the list in short pieces after that. Folding a project changes that
 // project only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -42,7 +42,8 @@ async function openSidebar(t, name) {
     window.__side = {
       box, view,
       type(text) { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); },
-      rest: () => new Promise((done) => requestAnimationFrame(() => setTimeout(() => setTimeout(done), 0))),
+      frame: () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      async rest() { do await window.__side.frame(); while (box.style.height); },
       // Everything in the list: what it says, whether it is open, where it is.
       all: () => [...box.querySelectorAll("summary, li, .empty-hint")].filter((el) => el.checkVisibility()).map((el) => [el.textContent.trim().slice(0, 60), !!el.parentElement.open, Math.round(el.getBoundingClientRect().top), Math.round(el.getBoundingClientRect().height)].join("|")),
       shown: () => window.__side.all().filter((row) => Number(row.split("|").at(-2)) < view.getBoundingClientRect().bottom),
@@ -116,6 +117,69 @@ test("typing again, clearing, folding or scrolling before the rest is drawn leav
     side.type("a");
     return side.box.style.height;
   }), "");
+});
+
+test("scrolling before the rest is drawn shows no row of the old list", async (t) => {
+  const page = await openSidebar(t, "desktop");
+  const seen = await page.evaluate(async () => {
+    const side = window.__side;
+    side.type("7"); await side.rest();
+    side.type("");
+    const partial = side.box.style.height !== "";
+    side.view.scrollTop = 100;
+    const shown = await new Promise((done) => requestAnimationFrame(() => done(side.all())));
+    return { partial, shown, top: side.view.scrollTop, fresh: side.fresh() };
+  });
+  assert.equal(seen.partial, true);
+  assert.equal(seen.top, 100);
+  assert.deepEqual(seen.shown, seen.fresh);
+});
+
+test("the rest is drawn in pieces, and a key pressed between two of them starts over", async (t) => {
+  const page = await openSidebar(t, "desktop");
+  const seen = await page.evaluate(async () => {
+    const side = window.__side, now = performance.now;
+    side.type("7"); await side.rest();
+    // Every look at the clock takes a second: each piece is as short as it gets.
+    let clock = 0;
+    performance.now = () => clock += 1000;
+    side.type("");
+    let turns = 0, sizes = new Set();
+    while (side.box.style.height) { await side.frame(); turns++; sizes.add(side.box.querySelectorAll("li").length); }
+    const whole = side.all();
+    side.type("7"); await side.rest();
+    side.type(""); await side.frame(); await side.frame();
+    const partial = side.box.style.height !== "";
+    side.type("a"); await side.rest();
+    performance.now = now;
+    const next = side.all(), fresh = side.fresh();
+    side.type(""); await side.rest();
+    return { turns, sizes: sizes.size, partial, next, fresh, whole, wholeFresh: side.fresh() };
+  });
+  assert.ok(seen.turns > 2 && seen.sizes > 2, `drawn in ${seen.sizes} pieces`);
+  assert.equal(seen.partial, true);
+  assert.deepEqual(seen.next, seen.fresh);
+  assert.deepEqual(seen.whole, seen.wholeFresh);
+});
+
+test("while selecting, select all right after typing picks every match", async (t) => {
+  for (const name of ["desktop", "phone"]) {
+    const page = await openSidebar(t, name);
+    const seen = await page.evaluate(async () => {
+      const side = window.__side, picked = () => [...side.box.querySelectorAll('.item[data-pick="1"]')].filter((el) => el.checkVisibility()).map((el) => el.dataset.row);
+      side.type("7"); await side.rest();
+      document.querySelector("#side-select-btn").click();
+      side.type("a");
+      document.querySelector('#side-select-bar [data-sel="all"]').click();
+      const first = picked();
+      await side.rest();
+      const matches = [...side.box.querySelectorAll(".item[data-pick]")].filter((el) => el.checkVisibility()).map((el) => el.dataset.row);
+      return { first, then: picked(), matches };
+    });
+    assert.ok(seen.matches.length > 5, `${name}: ${seen.matches.length} matches`);
+    assert.deepEqual(seen.first, seen.matches, name);
+    assert.deepEqual(seen.then, seen.matches, name);
+  }
 });
 
 test("a screen reader finds every result of a typed search", async (t) => {
