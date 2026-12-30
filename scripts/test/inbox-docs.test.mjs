@@ -884,3 +884,58 @@ test("doc draft delayed first response after cancel+retry never cancels retry, a
   assert.ok(!cancels.includes("d-second"), `must never cancel d-second, got ${JSON.stringify(cancels)}`);
   assert.match(docs.render(detail), /结果 d-second/);
 });
+
+test("doc draft retry after failure clears stale draft.id so early cancel uses new clientRef", async () => {
+  const handlers = new Map();
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.duomuInboxDocs;
+
+  const detail = {
+    conv: { id: "doc:retry-after-err", name: "失败后重试取消" },
+    doc: { result: { status: "ok", can_draft: true, can_reply: true, comments: [{ id: "c1", quote: "原文", replies: [] }] } },
+  };
+  const draftRefs = [];
+  const cancels = [];
+  let resolveSecond;
+  let draftCalls = 0;
+  docs.bind(async (url, options) => {
+    if (url === "/api/inbox/draft?id=first-error-id") {
+      return { status: "error", error_code: "busy", error: "调度模型正忙，请稍后重试" };
+    }
+    if (options.body.action === "draft") {
+      draftCalls++;
+      draftRefs.push(options.body.ref);
+      if (draftCalls === 1) return { id: "first-error-id", context: [] };
+      return new Promise((resolve) => { resolveSecond = () => resolve({ id: "second-id", context: [] }); });
+    }
+    if (options.body.action === "cancel_draft") {
+      cancels.push(options.body.ref);
+      return {};
+    }
+    return {};
+  });
+  const click = (dataset) => handlers.get("click")({
+    target: { closest: () => ({ dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) }) },
+  });
+
+  docs.render(detail);
+  await click({ docMode: "ai" });
+  // Attempt 1 fails with busy, leaving draft.id = "first-error-id".
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+  assert.match(docs.render(detail), /调度模型正忙/);
+
+  // Attempt 2 starts (POST draft is still in flight); click cancel immediately.
+  await click({ docAction: "generate" });
+  await click({ docAction: "discard" });
+  await new Promise(setImmediate);
+
+  assert.equal(draftRefs.length, 2);
+  assert.deepEqual(cancels, [draftRefs[1]]);
+  assert.ok(!cancels.includes("first-error-id"), `cancel sent stale first-error-id: ${JSON.stringify(cancels)}`);
+
+  resolveSecond();
+  await new Promise(setImmediate);
+});

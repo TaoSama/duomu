@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -832,10 +834,159 @@ printf '{"result":"重试生成成功","is_error":false}\n'
 	if docDraftErrorMessage(docDraftErrBusy) != "调度模型正忙，请稍后重试" {
 		t.Fatalf("busy message = %q", docDraftErrorMessage(docDraftErrBusy))
 	}
-	if docDraftTimeout != asideTimeout {
-		t.Fatalf("docDraftTimeout = %s, want %s", docDraftTimeout, asideTimeout)
+	if docDraftTimeout != 80*time.Second {
+		t.Fatalf("docDraftTimeout = %s, want 80s", docDraftTimeout)
 	}
 	_ = io.Discard
+}
+
+func TestLarkDocDraftTimeoutMatches80sBudgetUnder90sDraftTTL(t *testing.T) {
+	if docDraftTimeout != 80*time.Second {
+		t.Fatalf("docDraftTimeout = %s, want 80s", docDraftTimeout)
+	}
+	if docDraftTimeout >= draftTimeout {
+		t.Fatalf("docDraftTimeout (%s) must be strictly less than draftTimeout (%s)", docDraftTimeout, draftTimeout)
+	}
+	f := newDocDraftTestFixture(t, true, true)
+	f.h.mu.Lock()
+	m := f.h.cat[larkxID]
+	f.h.mu.Unlock()
+	if act := m.action("draft_doc_reply"); act == nil || act.wait() != docDraftTimeout {
+		t.Fatalf("draft_doc_reply wait() = %v, want %s", act, docDraftTimeout)
+	}
+
+	// 79s elapsed (< 80s model limit & < 90s draft TTL): completes and delivers the draft.
+	t.Run("79s completion succeeds within 90s draft TTL", func(t *testing.T) {
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("claude", "", "", "")
+		gate := filepath.Join(t.TempDir(), "release")
+		t.Cleanup(func() { _ = os.WriteFile(gate, []byte("go"), 0o600) })
+		fakeAgentBin(t, "claude", `
+cat >/dev/null
+while [ ! -f `+shellQuote(gate)+` ]; do sleep 0.02; done
+printf '{"result":"79秒内起草成功","is_error":false}\n'
+`)
+		body := `{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"简短","ref":"doc-draft-79s"}`
+		w := httptest.NewRecorder()
+		f.sp.s.inboxLarkDoc(w, httptest.NewRequest(http.MethodPost, "/api/inbox/lark-doc", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("draft start: %d %s", w.Code, w.Body.String())
+		}
+		var started struct{ ID string `json:"id"` }
+		_ = json.Unmarshal(w.Body.Bytes(), &started)
+
+		// Simulate 79s elapsed before the model returns.
+		f.h.draftMu.Lock()
+		f.h.drafts[started.ID].CreatedAt = time.Now().Add(-79 * time.Second)
+		f.h.draftMu.Unlock()
+
+		if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := f.pollDraft(t, started.ID)
+		if got["status"] != "done" || got["draft"] != "79秒内起草成功" {
+			t.Fatalf("79s draft = %+v, want done", got)
+		}
+		if n := len(asideSlots); n != 0 {
+			t.Fatalf("asideSlots leaked after 79s success: %d", n)
+		}
+	})
+
+	// Exceeding the 80s budget (e.g. 81s): kills the subprocess, frees asideSlots, and reports timeout.
+	t.Run("overrun past timeout kills process frees slot and returns timeout", func(t *testing.T) {
+		prev := docDraftTimeout
+		docDraftTimeout = 250 * time.Millisecond
+		t.Cleanup(func() { docDraftTimeout = prev })
+
+		f := newDocDraftTestFixture(t, true, true)
+		f.setRouter("claude", "", "", "")
+		pidFile := filepath.Join(t.TempDir(), "slow.pid")
+		fakeAgentBin(t, "claude", `
+printf '%d' "$$" >`+shellQuote(pidFile)+`
+cat >/dev/null
+sleep 30
+printf '{"result":"太晚了","is_error":false}\n'
+`)
+		body := `{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"简短","ref":"doc-draft-81s"}`
+		w := httptest.NewRecorder()
+		f.sp.s.inboxLarkDoc(w, httptest.NewRequest(http.MethodPost, "/api/inbox/lark-doc", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("draft start: %d %s", w.Code, w.Body.String())
+		}
+		var started struct{ ID string `json:"id"` }
+		_ = json.Unmarshal(w.Body.Bytes(), &started)
+
+		got := f.pollDraft(t, started.ID)
+		if got["status"] != "error" || got["error_code"] != docDraftErrTimeout || got["error"] != docDraftErrorMessage(docDraftErrTimeout) {
+			t.Fatalf("timeout draft = %+v, want error_code=timeout", got)
+		}
+		if n := len(asideSlots); n != 0 {
+			t.Fatalf("asideSlots leaked after timeout: %d", n)
+		}
+		rawPID, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("pid file not written: %v", err)
+		}
+		var pid int
+		_, _ = fmt.Sscanf(strings.TrimSpace(string(rawPID)), "%d", &pid)
+		if pid > 0 {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("timed-out process %d still alive (kill 0 err=%v)", pid, err)
+			}
+		}
+	})
+}
+
+func TestBuildDocCommentContextTrimsWhitespaceAndPreservesLatestReply(t *testing.T) {
+	// Case 1: Indented replies must trim leading/trailing whitespace before slicing.
+	indentedReplies := make([]extproto.LarkDocReply, 0, 9)
+	for i := 0; i < 8; i++ {
+		indentedReplies = append(indentedReplies, extproto.LarkDocReply{
+			Author: "同学",
+			Text:   strings.Repeat(" ", 60) + strings.Repeat("A", 520) + "   ",
+		})
+	}
+	indentedReplies = append(indentedReplies, extproto.LarkDocReply{
+		Author: "提问者",
+		Text:   "   最新问题 END   ",
+	})
+	gotIndented := buildDocCommentContext([]extproto.LarkDocComment{{Replies: indentedReplies}})
+	if !strings.Contains(gotIndented, "最新问题 END") {
+		t.Fatalf("trimmed indented context dropped latest reply END (runes=%d)", len([]rune(gotIndented)))
+	}
+	if strings.Contains(gotIndented, strings.Repeat(" ", 10)) {
+		t.Fatalf("context still contains un-trimmed indentation")
+	}
+	if n := len([]rune(gotIndented)); n > docDraftContextRunes {
+		t.Fatalf("context exceeded rune budget: %d > %d", n, docDraftContextRunes)
+	}
+
+	// Case 2: Even when earlier replies exceed 4500 runes with zero whitespace, the latest reply is preserved.
+	longReplies := make([]extproto.LarkDocReply, 0, 9)
+	for i := 0; i < 8; i++ {
+		longReplies = append(longReplies, extproto.LarkDocReply{
+			Author: "同学",
+			Text:   strings.Repeat("字", 600),
+		})
+	}
+	longReplies = append(longReplies, extproto.LarkDocReply{
+		Author: "提问者",
+		Text:   "正要回复的最新问题 MUST_STAY",
+	})
+	gotLong := buildDocCommentContext([]extproto.LarkDocComment{{Quote: "  被批注原文  ", Replies: longReplies}})
+	if !strings.HasSuffix(gotLong, "提问者：正要回复的最新问题 MUST_STAY") {
+		t.Fatalf("over-budget context did not preserve latest reply: tail=%q", clipTail(gotLong, 120))
+	}
+	if n := len([]rune(gotLong)); n > docDraftContextRunes {
+		t.Fatalf("over-budget context exceeded rune budget: %d > %d", n, docDraftContextRunes)
+	}
 }
 
 

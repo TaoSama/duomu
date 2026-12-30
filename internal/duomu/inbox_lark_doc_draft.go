@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -21,7 +22,6 @@ const (
 		"根据用户的要求和给定资料拟稿，不编造事实或承诺。"
 
 	docDraftVia          = "飞书文档"
-	docDraftTimeout      = asideTimeout
 	docDraftHintRunes    = 600
 	docDraftContextRunes = 4500
 	docDraftReplyRunes   = 4000
@@ -41,6 +41,10 @@ const (
 )
 
 var (
+	// docDraftTimeout stays 10s below draftTimeout (90s) so web drafts finish or
+	// time out cleanly before the in-memory draft store expires the entry.
+	docDraftTimeout = 80 * time.Second
+
 	docDraftRateLimitRe = regexp.MustCompile(`(?i)(?:` + quotaPat + `|throttl(?:ed|ing)\b|insufficient_quota\b)`)
 	docDraftAuthRe      = regexp.MustCompile(`(?i)(?:please run /login|not logged in|log ?in again|login required|run (?:agy|codex|claude) login|invalid[ _]api[ _]key|incorrect api key|missing.*api[ _-]?key|unauthori[sz]ed|unauthenticated|authentication(?:_error| required| failed)?|auth required|re-?authenticate|please sign in|no credentials|invalid credentials|token (?:has )?expired|\b401\b)`)
 	docDraftTimeoutRe   = regexp.MustCompile(`(?i)(?:deadline exceeded|timed? ?out\b|etimedout\b|timeout\b)`)
@@ -388,6 +392,41 @@ func (s *Server) releaseDocDraft(id string) {
 	}
 }
 
+func buildDocCommentContext(comments []extproto.LarkDocComment) string {
+	items := []string{}
+	for _, comment := range comments {
+		if q := strings.TrimSpace(comment.Quote); q != "" {
+			items = append(items, "引用："+sliceRunes(q, docDraftHintRunes))
+		}
+		for _, reply := range comment.Replies {
+			if text := strings.TrimSpace(reply.Text); text != "" {
+				author := strings.TrimSpace(reply.Author)
+				items = append(items, author+"："+sliceRunes(text, docDraftHintRunes))
+			}
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	joined := strings.Join(items, "\n")
+	if utf8.RuneCountInString(joined) <= docDraftContextRunes {
+		return joined
+	}
+	last := sliceRunes(items[len(items)-1], docDraftContextRunes)
+	if len(items) == 1 {
+		return last
+	}
+	headBudget := docDraftContextRunes - utf8.RuneCountInString(last) - 1
+	if headBudget <= 0 {
+		return last
+	}
+	head := strings.TrimRight(sliceRunes(strings.Join(items[:len(items)-1], "\n"), headBudget), " \t\r\n")
+	if head == "" {
+		return last
+	}
+	return head + "\n" + last
+}
+
 func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c InboxConv, req extproto.LarkDocRequest) {
 	if req.Comment == "" {
 		docError(w, http.StatusBadRequest, "请选择一条文档评论", "")
@@ -420,20 +459,11 @@ func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c Inb
 		s.writeLarkDocFailure(w, "comment", err)
 		return
 	}
-	items := []string{}
-	for _, comment := range res.Comments {
-		if comment.Quote != "" {
-			items = append(items, "引用："+sliceRunes(comment.Quote, docDraftHintRunes))
-		}
-		for _, reply := range comment.Replies {
-			items = append(items, reply.Author+"："+sliceRunes(reply.Text, docDraftHintRunes))
-		}
-	}
-	if len(items) == 0 {
+	promptContext := buildDocCommentContext(res.Comments)
+	if promptContext == "" {
 		docError(w, http.StatusBadRequest, "当前评论没有可用上下文", "")
 		return
 	}
-	promptContext := sliceRunes(strings.Join(items, "\n"), docDraftContextRunes)
 	contextLines := strings.Split(promptContext, "\n")
 
 	h.docDraftMu.Lock()
@@ -587,7 +617,9 @@ func (h *extHost) draftLarkDocReply(ctx context.Context, args map[string]any) (*
 	if !larkInboxID.MatchString(token) || !larkInboxNumericID.MatchString(feedID) {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "文档标识无效")
 	}
-	draft, code, msg := h.s.runDocDraft(ctx, actionString(args, "hint"), actionString(args, "context"))
+	runCtx, cancel := context.WithTimeout(ctx, docDraftTimeout)
+	defer cancel()
+	draft, code, msg := h.s.runDocDraft(runCtx, actionString(args, "hint"), actionString(args, "context"))
 	if code != "" {
 		return nil, extproto.Errorf(code, "%s", msg)
 	}

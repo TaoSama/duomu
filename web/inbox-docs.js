@@ -305,6 +305,7 @@
       const isCurrent = () => draft.waiting && draft.run === run && state.accountRevision === rev && state.drafts.get(key) === draft;
       const isViewing = () => state.accountRevision === rev && options(docId) === state && state.thread === threadId && state.mode === "ai";
       draft.run = run;
+      draft.id = "";
       draft.clientRef = clientRef;
       draft.waiting = true;
       draft.error = "";
