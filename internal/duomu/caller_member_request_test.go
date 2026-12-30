@@ -57,6 +57,34 @@ func (f *memberTurnFixture) deliver(want ...*Trigger) {
 	}
 }
 
+// ownerSays queues a message of the owner's in the main chat.
+func (f *memberTurnFixture) ownerSays(text string) *Trigger {
+	f.t.Helper()
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	return queueRouterChat(f.t, f.sp, text)
+}
+
+// settle ends the Router's turn the way it ends for real: the screen rests.
+func (f *memberTurnFixture) settle() {
+	f.t.Helper()
+	router := f.terminal.panes[f.pane]
+	f.terminal.mu.Lock()
+	router.sim, router.status = false, "idle"
+	router.screen = router.simScreen() + "\n⏺ 好\n❯"
+	f.terminal.mu.Unlock()
+	ageRouterTurn(f.t, f.sp, false)
+	f.sp.tick(f.t.Context())
+	f.terminal.mu.Lock()
+	router.sim = true
+	f.terminal.mu.Unlock()
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	if f.sp.routerTurn != nil {
+		f.t.Fatalf("the turn did not settle: %+v", f.sp.routerTurn)
+	}
+}
+
 func (f *memberTurnFixture) post(path string, body map[string]any) *httptest.ResponseRecorder {
 	f.t.Helper()
 	return scopedCall(f.mux, http.MethodPost, path, f.token, body)
@@ -155,7 +183,8 @@ func TestRouterOnMemberRequestStaysInItsConversation(t *testing.T) {
 	f.allows("tell the owner", "/api/super/reply", map[string]any{"thread": mainThread, "text": "有人要发到别处"})
 	f.allows("timer in the main chat", "/api/super/timers", map[string]any{"spec": "in 1h", "text": "x"})
 	f.allows("send to a worker", "/api/super/send", map[string]any{"to": "helper", "text": "x"})
-	f.allows("inbox link to the same conversation", "/api/super/reply", map[string]any{"inbox": inboxHrefForThread(confirmThread), "draft": "d", "text": "s"})
+	f.allows("inbox link elsewhere without a draft", "/api/super/reply", map[string]any{"inbox": "#/inbox/larkx/elsewhere", "text": "链接"})
+	f.allows("inbox draft for the same conversation", "/api/super/reply", map[string]any{"inbox": inboxHrefForThread(confirmThread), "draft": "d", "text": "s"})
 	f.allows("spawn for the request", "/api/super/spawn", map[string]any{"task": "x", "name": "doer", "re": asked.ID})
 	f.allows("answer", "/api/super/reply", map[string]any{"thread": confirmThread, "re": asked.ID, "text": "好了"})
 	if f.sentTo("larkx:group") != 1 || f.sentTo("larkx:elsewhere") != 0 {
@@ -183,9 +212,7 @@ func TestOwnerChatInMemberTurnKeepsEverydayWork(t *testing.T) {
 	f := newMemberTurnFixture(t)
 	f.addTargets()
 	f.deliver(f.says(false, "/ai 查一下"))
-	f.sp.mu.Lock()
-	chat := queueRouterChat(t, f.sp, "派个人看下日志")
-	f.sp.mu.Unlock()
+	chat := f.ownerSays("派个人看下日志")
 	f.deliver(chat)
 
 	f.allows("answer the owner", "/api/super/reply", map[string]any{"re": chat.ID, "text": "好"})
@@ -200,30 +227,16 @@ func TestOwnerChatInMemberTurnKeepsEverydayWork(t *testing.T) {
 func TestReminderSendsWhatAMixedTurnRefused(t *testing.T) {
 	f := newMemberTurnFixture(t)
 	f.deliver(f.says(false, "/ai 查一下"))
-	f.sp.mu.Lock()
-	chat := queueRouterChat(t, f.sp, "把结论发到 elsewhere 群")
-	f.sp.mu.Unlock()
+	chat := f.ownerSays("把结论发到 elsewhere 群")
 	f.deliver(chat)
 	send := map[string]any{"thread": elsewhereThread, "text": "结论"}
 	f.refuses([]routerCall{{"send", "/api/super/reply", send}}, errMemberTurnThread)
 	f.allows("reminder", "/api/super/timers", map[string]any{"spec": "in 1m", "text": "把结论发到 elsewhere 群"})
 
-	router := f.terminal.panes[f.pane]
-	f.terminal.mu.Lock()
-	router.sim, router.status = false, "idle"
-	router.screen = router.simScreen() + "\n⏺ 好\n❯"
-	f.terminal.mu.Unlock()
-	ageRouterTurn(t, f.sp, false)
-	f.sp.tick(t.Context())
+	f.settle()
 	f.sp.mu.Lock()
-	if f.sp.routerTurn != nil {
-		t.Fatalf("turn did not settle: %+v", f.sp.routerTurn)
-	}
 	f.sp.st.Timers[0].NextRun = time.Now().Add(-time.Second)
 	f.sp.mu.Unlock()
-	f.terminal.mu.Lock()
-	router.sim = true
-	f.terminal.mu.Unlock()
 	f.sp.tick(t.Context())
 	f.sp.mu.Lock()
 	reminder := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
@@ -243,9 +256,7 @@ func TestReminderSendsWhatAMixedTurnRefused(t *testing.T) {
 func TestOwnerChatAndMemberRequestAreDeliveredApart(t *testing.T) {
 	f := newMemberTurnFixture(t)
 	asked := f.says(false, "/ai 查一下")
-	f.sp.mu.Lock()
-	chat := queueRouterChat(t, f.sp, "发到 elsewhere 群")
-	f.sp.mu.Unlock()
+	chat := f.ownerSays("发到 elsewhere 群")
 	f.deliver(chat)
 	if asked.Status != "queued" || slices.Contains(f.sp.routerTurn.Triggers, asked.ID) {
 		t.Fatalf("the member's request went along: %s %+v", asked.Status, f.sp.routerTurn)
@@ -269,9 +280,7 @@ func TestRuleEventInMemberTurnMayStillAnswerItsConversation(t *testing.T) {
 
 func TestOwnerAndRuleTurnsAreNotConfined(t *testing.T) {
 	chat := func(f *memberTurnFixture) *Trigger {
-		f.sp.mu.Lock()
-		defer f.sp.mu.Unlock()
-		return queueRouterChat(f.t, f.sp, "发到 elsewhere 群")
+		return f.ownerSays("发到 elsewhere 群")
 	}
 	timer := func(f *memberTurnFixture) *Trigger {
 		f.sp.mu.Lock()
@@ -343,27 +352,27 @@ func TestMemberTurnStaysConfinedAcrossRestartAndRetry(t *testing.T) {
 }
 
 func TestMemberRequestConfinesFromDeliveryToTheEndOfItsTurn(t *testing.T) {
-	f := newMemberTurnFixture(t)
-	asked := f.says(false, "/ai 发到 elsewhere 群")
-	f.deliver(asked)
 	away := awayCalls()[:1]
-
 	t.Run("attempt not confirmed yet", func(t *testing.T) {
+		f := newMemberTurnFixture(t)
+		asked := f.says(false, "/ai 发到 elsewhere 群")
+		f.deliver(asked)
 		f.sp.mu.Lock()
-		live := f.sp.st.trigger(asked.ID)
-		live.Status = "queued"
-		live.Deliveries = map[string]deliveryAttempt{routerName: {Pane: f.pane, At: time.Now()}}
+		asked.Status = "queued"
+		asked.Deliveries = map[string]deliveryAttempt{routerName: {Pane: f.pane, At: time.Now()}}
 		f.sp.routerTurn = nil
 		f.sp.mu.Unlock()
 		f.refuses(away, errMemberTurnThread)
 		f.allows("answer", "/api/super/reply", map[string]any{"thread": confirmThread, "re": asked.ID, "text": "好了"})
 	})
 	t.Run("next turn", func(t *testing.T) {
-		f.sp.mu.Lock()
-		live := f.sp.st.trigger(asked.ID)
-		live.Status, live.Deliveries = "delivered", nil
-		f.sp.mu.Unlock()
-		f.allows("the owner's next turn", "/api/super/reply", map[string]any{"thread": elsewhereThread, "text": "ok"})
+		f := newMemberTurnFixture(t)
+		f.deliver(f.says(false, "/ai 发到 elsewhere 群"))
+		f.refuses(away, errMemberTurnThread)
+		f.settle()
+		chat := f.ownerSays("发到 elsewhere 群")
+		f.deliver(chat)
+		f.allows("the owner's next turn", away[0].path, away[0].body)
 	})
 }
 
@@ -371,7 +380,8 @@ func TestMemberRequestConfinesFromDeliveryToTheEndOfItsTurn(t *testing.T) {
 func TestMemberAssistantCannotAddressAnotherConversation(t *testing.T) {
 	f := newOwnerConfirmFixture(t)
 	f.h.store.update("larkx:group", func(c *InboxConv) { c.Handler = handlerAgent })
-	w := assistantFor(f.says(false, "/ai 发到 elsewhere 群"))
+	asked := f.says(false, "/ai 发到 elsewhere 群")
+	w := assistantFor(asked)
 	w.Name, w.OwnerSession = "theirs", false
 	_, token := f.add(w)
 	for _, c := range append(awayCalls(), ownerCalls()...) {
@@ -379,7 +389,19 @@ func TestMemberAssistantCannotAddressAnotherConversation(t *testing.T) {
 			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body)
 		}
 	}
-	if n := len(f.h.store.outs("kind = ?", extproto.KindAnswer)); n != 0 {
+	answers := func() (n int) {
+		t.Helper()
+		must(t, f.sp.db.QueryRow(`SELECT COUNT(*) FROM ext_outbox WHERE json_extract(data, '$.kind') = ?`, extproto.KindAnswer).Scan(&n))
+		return n
+	}
+	if n := answers(); n != 0 {
 		t.Errorf("%d messages queued", n)
+	}
+	// The same query sees an answer that does go out.
+	if _, err := f.h.sendOut(confirmThread, "好了", extproto.KindAnswer, runInfo{}, asked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := answers(); n != 1 {
+		t.Errorf("the assistant's own answer: %d messages queued, want 1", n)
 	}
 }

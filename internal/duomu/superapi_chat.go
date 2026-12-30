@@ -326,7 +326,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if body.Inbox != "" {
+	if body.Draft != "" { // a bare link only shows the owner where to look
 		if sc, ok := s.memberTurn(r); ok && !sc.inboxInTurn(body.Inbox) {
 			refuseMemberTurn(w, errMemberTurnThread)
 			return
