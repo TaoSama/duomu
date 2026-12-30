@@ -36,6 +36,7 @@ const (
 	draftCodeReplied = "draft_replied"
 	draftCodeMissing = "draft_missing"
 	draftCodeTarget  = "draft_target"
+	draftCodeManual  = "draft_manual"
 
 	draftTextMost  = 20000
 	draftViewsMost = 100
@@ -64,6 +65,7 @@ var (
 	errDraftMoved   = &draftSendError{draftCodeTarget, "原消息已变成话题，请刷新后再发"}
 	errDraftChanged = &draftSendError{draftCodeChanged, "草稿刚被改过，请核对后再发"}
 	errDraftStale   = &draftSendError{draftCodeChanged, "草稿在别处改过，请刷新后再发"}
+	errDraftManual  = &draftSendError{draftCodeManual, "这条草稿只能到收件箱里发送"}
 	errDraftUnclear = &draftSendError{"draft_" + draftUncertain, "这条草稿可能已经发出，请先到原会话核对"}
 )
 
@@ -334,6 +336,9 @@ func (s *Server) claimDraft(ctx context.Context, c draftClaim, text string, to d
 		if taken := e.InboxReminder.Send.taken(); taken != nil {
 			return "", taken
 		}
+		if c.DraftDirect && !e.InboxReminder.DirectSend {
+			return "", errDraftManual
+		}
 		root, err := s.draftGoesTo(ctx, e, c.DraftDirect, to)
 		if err != nil {
 			return "", err
@@ -374,6 +379,8 @@ func (sp *Super) claimDraftSend(c draftClaim, text string) (ref string, err erro
 		switch dropped := rem.Send.State == draftDiscarded; {
 		case c.DraftDirect && dropped:
 			return errDraftMissing
+		case c.DraftDirect && !rem.DirectSend:
+			return errDraftManual
 		case c.DraftDirect && text != rem.Draft:
 			return errDraftChanged
 		case !c.DraftDirect && (dropped || c.DraftTextRev != rem.TextRev):
@@ -584,6 +591,7 @@ func (s *Server) draftView(id string) (draftView, bool) {
 	} else if t.conv.ID != "" {
 		s.convDraftView(&v, t, e)
 	}
+	v.Sendable = v.Sendable && rem.DirectSend
 	return v, true
 }
 

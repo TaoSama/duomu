@@ -76,11 +76,7 @@ func newDraftEnv(t *testing.T) *draftEnv {
 
 func (x *draftEnv) draft(href, text string) string {
 	x.t.Helper()
-	e, _, err := x.sp.reply(mainThread, "替你起草了一条回复", "", nil, true, &inboxReminder{Href: href, Draft: text}, nil, "", "", "")
-	if err != nil {
-		x.t.Fatal(err)
-	}
-	return e.ID
+	return x.write(&inboxReminder{Href: href, Draft: text, DirectSend: true})
 }
 
 func (x *draftEnv) reply(body map[string]any) *httptest.ResponseRecorder {
@@ -312,7 +308,7 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 			x.h.cat[larkxID].Contributes.Channel.NoFooter = tc.channelOff
 			x.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Config: map[string]any{"footer_color": tc.color}}
 			x.h.mu.Unlock()
-			rem := &inboxReminder{Href: "#/inbox/larkx/g1", Draft: "起草的原文", Run: tc.run}
+			rem := &inboxReminder{Href: "#/inbox/larkx/g1", Draft: "起草的原文", DirectSend: true, Run: tc.run}
 			if tc.run.Agent != "" {
 				rem.Run.StartedAt = time.Now().Add(-65 * time.Second)
 			}
@@ -408,7 +404,7 @@ func TestDraftSendDocCommentOnce(t *testing.T) {
 	x := &draftEnv{t: t, sp: sp, conv: c.ID}
 	draft := func() string {
 		e, _, err := sp.reply(mainThread, "替你起草了一条回评", "", nil, true,
-			&inboxReminder{Href: "#/inbox/larkx/" + url.QueryEscape(strings.TrimPrefix(c.ID, "larkx:")) + "/second", Draft: text, Run: run}, nil, "", "", "")
+			&inboxReminder{Href: "#/inbox/larkx/" + url.QueryEscape(strings.TrimPrefix(c.ID, "larkx:")) + "/second", Draft: text, DirectSend: true, Run: run}, nil, "", "", "")
 		if err != nil {
 			t.Fatal(err)
 		}

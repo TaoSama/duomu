@@ -33,7 +33,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
     hub.reply = (body, answer) => { hub.set({ send: { state: "sent", at: new Date().toISOString(), footer: hub.draft.footer } }); return answer({ ok: true, state: "sent" }); };
     DuomuI18n.setLang(lang);
     const s = testShared;
-    const row = { id: "e990001", role: "collie", thread: "chat:main", text: "替你起草了一条回复，看看能不能发。", at: new Date().toISOString(), inbox_reminder: { href, draft }, ...entry };
+    const row = { id: "e990001", role: "collie", thread: "chat:main", text: "替你起草了一条回复，看看能不能发。", at: new Date().toISOString(), inbox_reminder: { href, draft, direct_send: true }, ...entry };
     hub.show = () => { s.sup.entries = [...s.sup.entries.filter((e) => e.id !== row.id), row]; s.renderSuper({ force: true }); };
     hub.show();
   }, { href, draft, target, lang, entry });
@@ -394,6 +394,19 @@ test("later messages are only a hint, and a channel that cannot send has no butt
   const other = await openDraft(t, DESKTOP, { target: { channel: "larkx", sendable: false } });
   const plain = await card(other);
   assert.deepEqual([plain.button, plain.hint, !!plain.link], [undefined, undefined, true]);
+});
+
+test("a draft written before the chat could send never shows the button", { skip, timeout: 60000 }, async (t) => {
+  const href = "#/inbox/larkx/71/7001", draft = "收到，今晚 20:00 我来盯。";
+  const page = await openDraft(t, DESKTOP, { href, draft, target: { ...GROUP, sendable: false, replied: true }, entry: { inbox_reminder: { href, draft } } });
+  const old = await card(page);
+  assert.deepEqual([old.button, old.hint, old.text, old.link], [undefined, undefined, draft, `${href}?draft=e990001`]);
+  // Nor while nothing was read about it yet.
+  assert.equal(await page.evaluate(({ href, draft }) => {
+    const box = document.createElement("div");
+    box.innerHTML = testShared.draftSendHTML({ id: "e990002", inbox_reminder: { href, draft } }, "");
+    return box.querySelectorAll("[data-draft-send]").length;
+  }, { href, draft }), 0);
 });
 
 test("on a phone the row stays on one line, long drafts fold, and English fits", { skip, timeout: 60000 }, async (t) => {

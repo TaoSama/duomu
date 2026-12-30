@@ -810,6 +810,7 @@ func (sp *Super) buildFixedReplyDraftEntryLocked(rule ExtWatchRule, ev IngressEv
 			WatchRuleID:     rule.ID,
 			WatchMsgKey:     ev.MsgKey,
 			WatchNoAIFooter: !cfg.includeAIFooter(),
+			DirectSend:      true,
 			Run:             runInfo{Agent: "固定回复", Model: orStr(modelLabel(cfg.Model), "小模型"), StartedAt: ev.At.UTC().Round(0)},
 			By:              orStr(strings.TrimSpace(ev.SenderName), strings.TrimSpace(ev.Sender)),
 		}

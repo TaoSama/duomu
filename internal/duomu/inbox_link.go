@@ -30,6 +30,9 @@ type inboxReminder struct {
 	// WatchDeliveryGroup links a draft to a coalesced Router watch turn so all
 	// member triggers share one reply boundary.
 	WatchDeliveryGroup string `json:"watch_delivery_group,omitempty"`
+	// DirectSend lets the chat send the draft. Only writing a new draft sets it:
+	// without it nothing recorded whether the draft went out, so it may have.
+	DirectSend bool `json:"direct_send,omitempty"`
 	// Rev counts changes to the draft and its sending (draft_send.go).
 	Rev int `json:"rev,omitempty"`
 	// TextRev counts changes to the text alone; an edit names the one it started from.

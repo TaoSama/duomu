@@ -261,6 +261,7 @@
       "Codex 桌面版": "Codex Desktop",
       "Antigravity 桌面版": "Antigravity Desktop",
       "找不到这条草稿": "Draft not found",
+      "这条草稿只能到收件箱里发送": "This draft can only be sent from the inbox",
       "起草之后你已经回复过，还要发就再点一次": "You have replied since this was drafted. Press again to send it anyway",
       "这条草稿正在发送": "This draft is being sent",
       "这条草稿已经发送过了": "This draft has already been sent",

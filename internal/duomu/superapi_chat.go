@@ -508,6 +508,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if reminder.Draft != "" {
+			reminder.DirectSend = true
 			reminder.Run, reminder.By = s.draftRun(r, ref)
 		}
 	}

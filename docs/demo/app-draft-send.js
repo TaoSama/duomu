@@ -111,12 +111,14 @@ duomuApp.register(function* (shared) {
     if (view.newer) lines.push(tx("draft.newer", "起草之后有新消息"));
     return lines.join(" · ");
   }
-  function actionHTML(id, send, view) {
+  function actionHTML(entry, send, view) {
+    const { id } = entry;
     if (send.state === "sent") {
       const at = send.at ? (0, shared.hhmm)(send.at) : "";
       return `<span class="settled-pill is-check">${shared.settledCheckSVG}<span class="settled-pill-txt">${esc(tx("draft.sent", "已发送"))}</span></span>${at ? `<span class="settled-time">${esc(at)}</span>` : ""}`;
     }
-    if (send.state === "uncertain" || send.state === "discarded" || (view && !view.sendable)) return "";
+    const offered = view ? view.sendable : entry.inbox_reminder.direct_send;
+    if (send.state === "uncertain" || send.state === "discarded" || !offered) return "";
     const busy = send.state === "sending" || sending.has(id);
     const label = busy ? tx("inbox.sending", "发送中…") : tx("draft.send", "直接发送");
     return `<button type="button" class="reply-opt draft-send-btn" data-draft-send="${esc(id)}"${busy || !view ? " disabled" : ""}${busy ? ' aria-busy="true"' : ""}>${(0, shared.ico)("send")}<span>${esc(label)}</span></button>`;
@@ -132,7 +134,7 @@ duomuApp.register(function* (shared) {
     return `<section class="approval-context approval-preview draft-card${open ? " expanded" : ""}" data-draft-card="${esc(id)}"${closed(send.state) ? "" : ` data-draft-open="${esc(id)}"`} aria-label="${esc(tx("draft.title", "回复草稿"))}">${targetHTML(view)}
         <div class="approval-context-text">${draftHTML(draft)}</div>${footer}
         <div class="approval-context-actions" hidden><button type="button" class="btn small ghost" data-context-toggle aria-expanded="${open}" hidden>${esc(open ? tx("common.collapse", "收起") : tx("common.expand", "展开"))}</button></div>
-      </section><div class="reply-opts draft-acts">${actionHTML(id, send, view)}${marks}${link}</div>${hint ? `<p class="draft-hint" role="status">${esc(hint)}</p>` : ""}`;
+      </section><div class="reply-opts draft-acts">${actionHTML(entry, send, view)}${marks}${link}</div>${hint ? `<p class="draft-hint" role="status">${esc(hint)}</p>` : ""}`;
   }
   // Called after the thread is drawn: only then is it known whether a draft is cut.
   function syncDraftSends(box) {
