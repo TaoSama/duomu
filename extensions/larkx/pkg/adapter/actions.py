@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 import message_view
 from card_view import allowed_action_url
+from read_ahead import same_sign_in
 
 log = logging.getLogger("larkx")
 
@@ -17,20 +18,23 @@ CARD_REFRESH_WAITS = (0.35, 0.65, 0.9)
 
 def primary_calendar_id(adapter):
     """Cached primary calendar id of the signed-in user; "" when unavailable."""
-    if adapter.client is None:
+    client = adapter.client
+    if client is None:
         return ""
+    same_sign_in()
     with adapter._mu:
-        if adapter._primary_cal is not None:
+        if adapter.client is client and adapter._primary_cal is not None:
             return adapter._primary_cal
     cal_id = ""
     try:
-        resp = adapter.client.api("calendars.GetUserPrimaryCalendarRequest", {}) or {}
+        resp = client.api("calendars.GetUserPrimaryCalendarRequest", {}) or {}
         cal_id = str((resp.get("calendar") or {}).get("id") or "")
     except Exception as e:
         log.warning("primary calendar: %s", e)
     if cal_id:
         with adapter._mu:
-            adapter._primary_cal = cal_id
+            if adapter.client is client:
+                adapter._primary_cal = cal_id
     return cal_id
 
 
@@ -47,7 +51,8 @@ def enrich_calendars(adapter, pairs):
         meta = message_view.calendar_meta(raw_msg.get("content_data") or {})
         if meta.get("uid"):
             targets.append((meta, view))
-    if not targets or adapter.client is None:
+    client = adapter.client
+    if not targets or client is None:
         return
     cal_id = primary_calendar_id(adapter)
     if not cal_id:
@@ -62,7 +67,8 @@ def enrich_calendars(adapter, pairs):
             keys.append({"calendarId": cal_id, "uniqueKey": meta["uid"], "originalTime": meta["original_time"]})
     live = {}
     try:
-        r = adapter.client.api("calendarevents.MGetCalendarEventsWithKeyRequest", {"keys": keys}) or {}
+        same_sign_in()
+        r = client.api("calendarevents.MGetCalendarEventsWithKeyRequest", {"keys": keys}) or {}
         for ev in r.get("calendarEvents") or []:
             uk = ev.get("uniqueKey") or ""
             ot = int(ev.get("originalTime") or 0)
@@ -93,8 +99,9 @@ def enrich_calendars(adapter, pairs):
     lo = min(s for _, _, s, _ in spans)
     hi = max(e for _, _, _, e in spans)
     try:
-        qr = adapter.client.api("calendarevents.QueryInstanceRequest",
-                                {"calendarIds": [cal_id], "startTime": lo, "endTime": hi}) or {}
+        same_sign_in()
+        qr = client.api("calendarevents.QueryInstanceRequest",
+                        {"calendarIds": [cal_id], "startTime": lo, "endTime": hi}) or {}
     except Exception as e:
         log.warning("calendar conflict lookup: %s", e)
         return

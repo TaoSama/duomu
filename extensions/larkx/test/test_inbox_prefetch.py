@@ -164,6 +164,7 @@ class PrefetchTest(unittest.TestCase):
         self.assertIn("ValueError", out.getvalue())
         self.assertNotIn(TEXT, out.getvalue())
         self.assertNotIn(" %s:" % CHAT, out.getvalue())
+        self.adapter.native_inbox.invalidate(CHAT)  # a failure stands for a second
         self.read()
         self.assertIn("reactions in %s: bad answer" % CHAT, out.getvalue(), "an opening logs as before")
 
@@ -185,7 +186,7 @@ class PrefetchTest(unittest.TestCase):
                 client.api(method, params) if method == limited else api(method, params))
             self.adapter.history.invalidate(CHAT)
             self.adapter.native_inbox.invalidate(CHAT)
-            with patch.object(requests, "post", return_value=answer):
+            with patch("feishu_reads.post", return_value=answer):
                 return self.read(prefetch=ahead)
 
         by_http = requests.Response()

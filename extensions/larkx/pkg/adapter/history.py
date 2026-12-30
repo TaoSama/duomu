@@ -10,7 +10,6 @@ import time
 import uuid
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import nullcontext
-from contextvars import copy_context
 
 from requests import HTTPError, RequestException, Timeout
 
@@ -22,7 +21,7 @@ from lark_inbox import (
 import message_view
 import reply_view
 from peer import Error
-from read_ahead import carried
+from read_ahead import beside, current, one_read
 from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
@@ -259,8 +258,9 @@ class History:
     def recent(self, chat, *, locale=""):
         return self.page(chat, locale=locale)[0]
 
-    def page(self, chat, before="", *, locale="", keep=True):
-        """keep=False reads ahead for someone who has not opened the chat: nothing
+    def page(self, chat, before="", *, locale="", keep=True, reactions=False):
+        """reactions: they are wanted too, and may be read beside the receipts.
+        keep=False reads ahead for someone who has not opened the chat: nothing
         is written to this computer until a read with keep=True uses the window."""
         if not chat.isdigit():
             return [], None, False
@@ -286,8 +286,11 @@ class History:
                 reading = self.active[key]
             else:
                 fetch = self.active[key] = Future()
+                fetch.read = current()
                 self.receipts.take_changes(chat)  # the full window rereads all watched IDs
         if reading is not None:
+            if keep and (read := getattr(reading, "read", None)):
+                read.awaited()
             # With no window to show yet, an empty one would pass for an empty chat.
             try:
                 window, topic_mode, history = reading.result(timeout=ACTIVE_READ_WAIT)
@@ -296,11 +299,12 @@ class History:
                 raise Error("timeout", "读取飞书消息超时") from exc
         if fetch is not None:
             try:
+                wanted = {"reactions": True} if reactions else {}
                 if keep:
-                    window, topic_mode, history = self._read(chat, locale=locale)
+                    window, topic_mode, history = self._read(chat, locale=locale, **wanted)
                 else:
                     originals = fetch.originals = []
-                    window, topic_mode, history = self._read(chat, locale=locale, unkept=originals)
+                    window, topic_mode, history = self._read(chat, locale=locale, unkept=originals, **wanted)
                 fetch.set_result((window, topic_mode, history))
                 with self.lock:
                     if self.active.get(key) is fetch:
@@ -524,7 +528,8 @@ class History:
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
-    def _read(self, chat, before="", *, locale="", unkept=None):
+    @one_read()
+    def _read(self, chat, before="", *, locale="", unkept=None, reactions=False):
         adapter = self.adapter
         sample = read_sample()
         info = adapter.chats_now([chat]).get(chat) or {}
@@ -537,10 +542,18 @@ class History:
         window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode, locale=locale,
                               unkept=unkept)
         group = info.get("type") == adapter.U.L.entities.Chat.GROUP
-        if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
+        read = list(window)  # without the pushed comments added below
+        if not before:
+            self._add_pushed(chat, window, locale)
+        primed = beside(READ_POOL, adapter.native_inbox.prime_reactions, chat, [m for _, m in window]) if reactions else None
+        if receipts := self.receipts.fetch(chat, info, read, bool(before), group=group):
             history["group_reads" if group else "peer_reads"] = receipts
-        if before:
-            return window, topic_mode, history
+        if primed:
+            primed()
+        return window, topic_mode, history
+
+    def _add_pushed(self, chat, window, locale):
+        adapter = self.adapter
         with self.lock:
             replies = list(self.topic_replies.get(chat, {}).values())
         ids = {m["id"] for _, m in window}
@@ -562,8 +575,7 @@ class History:
             link_msg = msg if msg and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
             window.append((link_msg, entry))
         window.sort(key=lambda item: _at_sort_key(item[1]["at"]))
-        # Keep the full positional window so pushed replies cannot open a gap.
-        return window, topic_mode, history
+        # The full positional window stays, so pushed replies cannot open a gap.
 
     def _normal_topic_counts(self, chat, window):
         roots = {m["thread_id"]: m for _, m in window
@@ -589,6 +601,7 @@ class History:
     def render_rows(self, chat, raws, *, locale=""):
         return self._shown(chat, self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
 
+    @one_read()
     def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale="", unkept=None):
         """Given a list, unkept receives the originals that would be written down."""
         adapter = self.adapter
@@ -666,8 +679,10 @@ class History:
             messages.append((link_msg, entry))
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))
-        calendars = READ_POOL.submit(carried(actions.enrich_calendars), adapter, cal_pairs) if cal_pairs else None
-        topics = READ_POOL.submit(copy_context().run, self._normal_topic_counts, chat, messages) if topic_counts else None
+        topics = beside(READ_POOL, self._normal_topic_counts, chat, messages) if topic_counts else None
+        shown = {entry["id"] for _, entry in messages}
+        quoted = beside(READ_POOL, reply_view.originals, adapter, chat, links, shown, locale=locale) if links else None
+        calendars = beside(READ_POOL, actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
         pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _, _ in authors})
         M = adapter.U.L.entities.Message
         bot_ids = {entry["sender"] for entry, kind, _, _ in authors
@@ -681,12 +696,13 @@ class History:
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
         adapter.fill_forward_authors(forwards)
-        reply_view.enrich(adapter, chat, links, messages, locale=locale)
+        if quoted is not None:
+            reply_view.enrich(adapter, chat, links, messages, quoted())
         if calendars is not None:
-            calendars.result()
+            calendars()
         if topics is not None:
             ids = {entry["id"] for _, entry in messages}
-            replies = [row for row in topics.result() if str(row.get("id")) not in ids]
+            replies = [row for row in topics() if str(row.get("id")) not in ids]
             messages.extend(self._render(chat, replies, locale=locale, unkept=unkept) if replies else [])
             messages.sort(key=lambda item: item[1]["at"])
         if unkept is None:

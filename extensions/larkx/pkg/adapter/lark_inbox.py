@@ -15,7 +15,7 @@ import message_view
 import peer
 import richtext
 import user_profile
-from read_ahead import carried
+from read_ahead import beside, one_read, same_sign_in
 
 log = logging.getLogger("larkx")
 
@@ -23,6 +23,7 @@ RECENT_EMOJI_TTL = 60
 REACTION_NAMES_MAX = 2
 REACTION_BATCH = 50
 INBOX_READ_TTL = 10
+FAILED_READ_TTL = 1
 INBOX_READ_MAX = 64
 TOPIC_WINDOW = 50
 TOPIC_PREVIEW_REPLIES = 3
@@ -132,6 +133,7 @@ def require_client(adapter):
     client = adapter.client
     if client is None:
         raise peer.Error("not_signed_in", "飞书尚未登录，请在接入页检查连接状态")
+    same_sign_in()
     return client
 
 
@@ -371,15 +373,20 @@ class Inbox:
                 return hit[1]
             generation = self.read_generation
         found = read()
+        self._keep(key, found, INBOX_READ_TTL, generation)
+        return found
+
+    def _keep(self, key, found, ttl, generation):
+        same_sign_in()
         with self.lock:
             # A write that occurred during this read may have already invalidated it.
             if generation == self.read_generation:
-                self.reads[key] = (time.monotonic() + INBOX_READ_TTL, found)
+                self.reads[key] = (time.monotonic() + ttl, found)
                 self.reads.move_to_end(key)
                 while len(self.reads) > INBOX_READ_MAX:
                     self.reads.popitem(last=False)
-        return found
 
+    @one_read()
     def recent(self, chat, before="", lang="", keep=True):
         adapter = self.adapter
         locale = inbox_locale(lang)
@@ -391,22 +398,17 @@ class Inbox:
                 messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
-        emojis = READ_POOL.submit(carried(adapter.emojis))
-        mru = READ_POOL.submit(carried(self._recent_emoji))
-        try:
-            with gateway_locale(locale):
-                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)
-            self.enrich_reactions(chat, messages)
-            result = {"messages": messages, "history": history,
-                      "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
-            if history and (name := history.get("chat_name")):
-                result["history"] = {key: value for key, value in history.items() if key != "chat_name"}
-                result["chat"] = {"name": name}
-            return result
-        except Exception:
-            emojis.cancel()
-            mru.cancel()
-            raise
+        # One after the other, beside the chat and the messages, which have to be: after those,
+        # the rest of the chat has the room.
+        picker = beside(READ_POOL, lambda: (adapter.emojis(), self._recent_emoji()))
+        with gateway_locale(locale):
+            messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep, reactions=True)
+        self.enrich_reactions(chat, messages)
+        result = {"messages": messages, "history": history, "lark": self.emoji_catalog(*picker(), topic_mode)}
+        if history and (name := history.get("chat_name")):
+            result["history"] = {key: value for key, value in history.items() if key != "chat_name"}
+            result["chat"] = {"name": name}
+        return result
 
     @staticmethod
     def emoji_catalog(emojis, recent, topic_mode=False):
@@ -432,12 +434,34 @@ class Inbox:
             self.mru = (time.monotonic() + RECENT_EMOJI_TTL, keys)
             return list(keys)
 
-    def enrich_reactions(self, chat, messages):
+    @staticmethod
+    def _reaction_batches(messages):
         by_id = {row["id"]: row for row in messages if raw_id(row["id"])
                  and (row.get("view") or {}).get("kind") not in ("system", "recalled")}
         ids = sorted(by_id)
-        for i in range(0, len(ids), REACTION_BATCH):
-            batch = ids[i:i + REACTION_BATCH]
+        return by_id, [ids[i:i + REACTION_BATCH] for i in range(0, len(ids), REACTION_BATCH)]
+
+    def prime_reactions(self, chat, messages):
+        """Reads what enrich_reactions is about to use, for everyone waiting for this window."""
+        for batch in self._reaction_batches(messages)[1]:
+            key = ("reactions", chat, tuple(batch))
+            with self.lock:
+                generation = self.read_generation
+            try:
+                try:
+                    self._cached(key, lambda: self._reactions(chat, batch))
+                except peer.Error:
+                    raise
+                except Exception as e:
+                    log.warning("reactions in %s: %s", chat, e)
+                    # None this time, rather than the same request again at once.
+                    self._keep(key, {}, FAILED_READ_TTL, generation)
+            except peer.Error:
+                return  # signed out, or as someone else: enrich_reactions says so
+
+    def enrich_reactions(self, chat, messages):
+        by_id, batches = self._reaction_batches(messages)
+        for batch in batches:
             try:
                 rows = self._cached(("reactions", chat, tuple(batch)), lambda: self._reactions(chat, batch))
                 for mid, reactions in rows.items():

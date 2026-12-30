@@ -13,11 +13,10 @@ def known_recalled(adapter, chat, mid):
     return bool(check and check(chat, mid))
 
 
-def enrich(adapter, chat, links, rows, *, locale=""):
-    if not links:
-        return
-    by_id = {row["id"]: row for _, row in rows}
-    missing = sorted(mid for mid in set(links.values()) - by_id.keys() if not known_recalled(adapter, chat, mid))
+def originals(adapter, chat, links, shown, *, locale=""):
+    """What the quoted messages outside the window say: {id: preview, text, sender_name}."""
+    found = {}
+    missing = sorted(mid for mid in set(links.values()) - shown if not known_recalled(adapter, chat, mid))
     if missing:
         try:
             reply = require_client(adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": missing}) or {}
@@ -26,10 +25,10 @@ def enrich(adapter, chat, links, rows, *, locale=""):
         except Exception as exc:
             log.warning("reply quotation lookup: %s", exc)
         else:
-            originals = reply.get("messages") or {}
+            pulled = reply.get("messages") or {}
             authors = {}
             for mid in missing:
-                raw = originals.get(mid)
+                raw = pulled.get(mid)
                 if not raw or str(raw.get("id")) != mid or not _matches_chat(raw, chat):
                     continue
                 msg = message_view.decode(adapter.U, raw)
@@ -43,13 +42,18 @@ def enrich(adapter, chat, links, rows, *, locale=""):
                 text = ""
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
-                by_id[mid] = {"preview": preview, "text": text}
+                found[mid] = {"preview": preview, "text": text}
                 authors[mid] = sender
             if authors:
-                adapter.cache_chat_profiles(chat, set(authors.values()))
+                adapter.cache_chat_profiles(chat, {uid for uid in authors.values() if not adapter.names.peek("user:" + uid)})
                 names = {uid: adapter.user_name(uid, chat) for uid in set(authors.values())}
                 for mid, uid in authors.items():
-                    by_id[mid]["sender_name"] = names[uid]
+                    found[mid]["sender_name"] = names[uid]
+    return found
+
+
+def enrich(adapter, chat, links, rows, found):
+    by_id = {**{row["id"]: row for _, row in rows}, **found}
     for _, row in rows:
         mid = links.get(row["id"])
         original = by_id.get(mid)

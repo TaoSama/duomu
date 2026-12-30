@@ -21,10 +21,11 @@ from user_profile import (
     PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, is_profile_sender,
 )
 from lark_send import FeishuSending
+import feishu_reads
 import message_view
 import peer
 import reply_view
-from read_ahead import note_status
+from read_ahead import asking, note_status, signed_in_anew
 import request_context
 import richtext
 from lark_conversations import (
@@ -99,7 +100,8 @@ def gateway_post(url, *, headers, **kwargs):
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     if (timeout := PROFILE_ENRICH_TIMEOUT.get()) is not None:
         kwargs = {**kwargs, "timeout": timeout}
-    return requests.post(url, headers=headers, **kwargs)
+    send = feishu_reads.post if headers["x-command"] in feishu_reads.READ_COMMANDS else requests.post
+    return send(url, headers=headers, **kwargs)
 
 
 def packet_status(packet, raw):
@@ -123,8 +125,9 @@ def load_upstream(root, data_dir, region):
 
     def post(url, **kwargs):
         """Every request to the gateway ends here, so this is where a limit is seen: in the HTTP status or the packet's."""
-        response = gateway_post(url, **kwargs)
-        note_status(response.status_code)
+        with asking():
+            response = gateway_post(url, **kwargs)
+            note_status(response.status_code)
         if response.status_code == 200:
             note_status(packet_status(packet, response.content))
         return response
@@ -339,6 +342,7 @@ class Feishu(FeishuConversations, FeishuSending):
 
     def _set_client(self, client, account=""):
         with self._mu:
+            signed_in_anew()  # first: whoever sees the new client then knows that it is not the one it began with
             if self._link_previews is not None:
                 self._link_previews.close()
             self.client = client

@@ -11,6 +11,7 @@ import history
 import lark_inbox
 import message_view
 import richtext
+from read_ahead import same_sign_in
 from user_profile import chatter_profile_eligible, locale_key, translated_text
 
 log = logging.getLogger("larkx")
@@ -568,6 +569,7 @@ class FeishuConversations:
             names, client = self.names, self.client
         if client is None:
             return
+        same_sign_in()
         for batch, people, bot_ids in self._chat_profile_batches(client, chat, uids, required=required):
             for uid in batch:
                 is_bot = uid in bot_ids
@@ -633,11 +635,12 @@ class FeishuConversations:
         return client.get_user_name(uid, chat)
 
     def user_name(self, uid, chat):
-        client = self.client
+        client, names = self.client, self.names
         if not uid or client is None:
             return ""
+        same_sign_in()
         target_chat = chat or self.self_chat or "0"
-        return self.names.get("user:" + uid, lambda: self._lookup_user_name(client, uid, target_chat))
+        return names.get("user:" + uid, lambda: self._lookup_user_name(client, uid, target_chat))
 
     def _record_own_cid(self, cid):
         with self._mu:
