@@ -280,7 +280,7 @@
       points: [
         { kind: "done", title: "Light and dark theme verification", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "passed visual regression." },
         { kind: "doing", title: "Order pagination regression", href: "#/collie?entry=e9001", text: "rechecking cursor boundaries." },
-        { kind: "decide", title: "Confirm release rollout window", href: "#/d/e-demo-2", text: "" },
+        { kind: "decide", title: "Confirm release rollout window", href: "#/d/e109", text: "" },
       ],
     } : {
       lang: "zh",
@@ -289,7 +289,7 @@
       points: [
         { kind: "done", title: "浅色与深色主题验收", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "已通过视觉回归。" },
         { kind: "doing", title: "订单分页回归复查", href: "#/collie?entry=e9001", text: "正在核对游标边界。" },
-        { kind: "decide", title: "确认今晚发布放量窗口", href: "#/d/e-demo-2", text: "" },
+        { kind: "decide", title: "确认今晚发布放量窗口", href: "#/d/e109", text: "" },
       ],
     };
 
