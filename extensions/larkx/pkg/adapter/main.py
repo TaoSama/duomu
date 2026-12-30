@@ -163,7 +163,12 @@ class Extension(PendingMessages):
             marked, failed = backend.mark_read(chats, max_unread)
             return {"marked": marked, "failed": failed}
         if method == "connector.read.through":
-            self._backend().mark_read_through(params.get("chat"), params.get("account"), params.get("position"))
+            self._backend().mark_read_through(
+                params.get("chat"),
+                params.get("account"),
+                params.get("position"),
+                message_ids=params.get("message_ids"),
+            )
             return {}
         if method == "channel.settings":
             self.trigger, self.ignored = params.get("trigger") or "", bool(params.get("ignored"))

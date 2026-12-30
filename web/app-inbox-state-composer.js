@@ -75,6 +75,7 @@ duomuApp.register(function* (shared) {
     get inboxList() { return inboxList; },
     get scheduleInboxReads() { return scheduleInboxReads; },
     get resetInboxReads() { return resetInboxReads; },
+    get inboxReadSnapshot() { return inboxReadSnapshot; },
     get engageInboxPreview() { return engageInboxPreview; },
     get showGitHubInbox() { return showGitHubInbox; },
     get githubInbox() { return githubInbox; },
@@ -200,8 +201,10 @@ duomuApp.register(function* (shared) {
     const list = (0, shared.$)("#inbox-detail .conv-msgs");
     return list && inboxDetail ? { detail: inboxDetail, list } : null;
   }
-  async function writeInboxRead(id, message) {
-    const { conv } = await (0, shared.api)("/api/inbox/read-through", { body: { id, message_id: message.id, position: message.inbox_position } });
+  async function writeInboxRead(id, message, seenIds = []) {
+    const body = { id, message_id: message.id, position: message.inbox_position };
+    if (Array.isArray(seenIds) && seenIds.length) body.seen_ids = seenIds;
+    const { conv } = await (0, shared.api)("/api/inbox/read-through", { body });
     const apply = (current) => duomuInboxReadProgress.apply(current, conv);
     if (inboxDetail?.conv.id === id) {
       inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
@@ -240,6 +243,10 @@ duomuApp.register(function* (shared) {
   function resetInboxReads() {
     inboxReadProgress.reset();
     inboxCommentProgress.reset();
+  }
+  function inboxReadSnapshot(id, replyTo = "") {
+    if (!id || id !== inboxCur || inboxTopicContext || inboxPreviewSelection) return null;
+    return inboxReadProgress.snapshot(replyTo);
   }
   function engageInboxPreview() {
     if (!inboxPreviewSelection) return;

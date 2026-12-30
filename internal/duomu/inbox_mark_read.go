@@ -225,20 +225,23 @@ func (st *extStore) markConvReadIfCurrent(id string, ifCurrent *inboxReadPositio
 		if source := c.ReadSource; source != nil {
 			confirmed := inboxSourceUnread(source, nil)
 			previous, hadPrevious := st.activeMarkReadLocked(c.ID)
-			maxBadge, missing := c.clickReadTail(previous)
+			maxBadge, missing, maxPos, unpositioned := c.clickReadTail(previous)
 			plan.hasMaxUnread = true
 			plan.maxUnread = confirmed + missing
+			legacyMissing := false
 			if !hadPrevious && len(c.readPushes) == 0 {
 				// Persisted legacy conversations can have provisional counts from before restart.
 				missing = max(0, c.AppUnread-confirmed)
 				maxBadge = min(maxInboxBadge, maxBadge+int64(missing))
 				plan.maxUnread = c.AppUnread
+				legacyMissing = missing > 0
 			}
 			if source.Stream == "m" {
 				plan.hasTarget = true
 				plan.target = extproto.ReadTarget{Account: source.Account, MaxBadge: &maxBadge}
-				if missing == 0 {
-					plan.target.Position = source.LastPosition
+				if !legacyMissing && unpositioned == 0 && maxPos != nil {
+					pos := *maxPos
+					plan.target.Position = &pos
 				}
 			}
 			plan.needsReconcile = missing > 0
@@ -273,22 +276,31 @@ func (st *extStore) markConvReadIfCurrent(id string, ifCurrent *inboxReadPositio
 
 // clickReadTail uses the accepted source and the live pushes it has yet to
 // account for. The displayed count can lag both while history is in flight.
-func (c *InboxConv) clickReadTail(previous pendingMarkRead) (badge int64, missing int) {
+func (c *InboxConv) clickReadTail(previous pendingMarkRead) (badge int64, missing int, maxPos *int64, unpositioned int) {
 	source := c.ReadSource
 	badge = source.LastBadge
-	var unpositioned int64
+	if source.LastPosition != nil {
+		p := *source.LastPosition
+		maxPos = &p
+	}
 	for _, push := range c.readPushes {
 		if (push.inSource(source) || push.legacyBadge >= 0 || !previous.at.IsZero()) && push.coveredBy(source, previous) {
 			continue
 		}
 		missing++
-		if push.inSource(source) && push.position.Badge >= 0 && push.position.Badge <= maxInboxBadge {
-			badge = max(badge, push.position.Badge)
+		if push.inSource(source) {
+			if push.position.Badge >= 0 && push.position.Badge <= maxInboxBadge {
+				badge = max(badge, push.position.Badge)
+			}
+			if maxPos != nil && push.position.Position > *maxPos {
+				p := push.position.Position
+				maxPos = &p
+			}
 		} else {
 			unpositioned++
 		}
 	}
-	return min(maxInboxBadge, max(badge, source.LastBadge+unpositioned)), missing
+	return min(maxInboxBadge, max(badge, source.LastBadge+int64(unpositioned))), missing, maxPos, unpositioned
 }
 
 func (st *extStore) activeMarkReadLocked(id string) (pendingMarkRead, bool) {

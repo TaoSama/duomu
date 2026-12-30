@@ -136,8 +136,9 @@ type extRun struct {
 	dialErr           string
 	pull              chan struct{}
 	pulling           sync.Mutex
-	readSyncGate      chan struct{}
-	readPass          uint64
+	readSyncGate        chan struct{}
+	readThroughInflight map[string]struct{}
+	readPass            uint64
 	readHotSeen       map[string]uint64
 	readHotCycle      uint64
 	readColdSeen      map[string]uint64

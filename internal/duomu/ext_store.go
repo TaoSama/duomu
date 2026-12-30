@@ -52,9 +52,10 @@ type InboxConv struct {
 	// without the app knowing. Unread is AppUnread - ReadBase.
 	AppUnread   int                               `json:"app_unread,omitempty"`
 	ReadBase    int                               `json:"read_base,omitempty"`
-	ReadSource  *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
-	ReadThrough *extproto.InboxPosition           `json:"read_through,omitempty"`
-	ReadTopics  map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
+	ReadSource         *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
+	ReadThrough        *extproto.InboxPosition           `json:"read_through,omitempty"`
+	PendingReadThrough *pendingReadThrough               `json:"pending_read_through,omitempty"`
+	ReadTopics         map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
 	// Muted in the chat app: never an alert in Duomu, its unread count grey.
 	Muted bool `json:"muted,omitempty"`
 	// Folded away in the chat app's list: left out of the inbox list.

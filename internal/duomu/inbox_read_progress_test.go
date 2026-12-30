@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestInboxReadThroughMirrorsOnlyTheSignedPosition(t *testing.T) {
 	post(19)
 	select {
 	case req := <-requests:
-		if want := (extproto.ReadThrough{Contribution: larkxID, Chat: "123", Account: "456", Position: 19}); req != want {
+		if want := (extproto.ReadThrough{Contribution: larkxID, Chat: "123", Account: "456", Position: 19}); !reflect.DeepEqual(req, want) {
 			t.Fatalf("read-through sent %+v, want %+v", req, want)
 		}
 	case <-time.After(2 * time.Second):
@@ -262,5 +263,384 @@ func TestInboxReadKeepsNativeTailAndBadgeInSync(t *testing.T) {
 				t.Fatalf("the source reported that the tail was read: %+v", c)
 			}
 		})
+	}
+}
+
+func TestInboxReadThroughRetriesAfterFailureAndRestart(t *testing.T) {
+	sp, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+	manifest.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); connectorConn.Close() })
+
+	var calls int
+	requests := make(chan extproto.ReadThrough, 4)
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MReadState {
+			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+		}
+		if method != extproto.MReadThrough {
+			return nil, extproto.Errorf("unexpected", "unexpected method %s", method)
+		}
+		var req extproto.ReadThrough
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		calls++
+		requests <- req
+		if calls == 1 {
+			return nil, extproto.Errorf("unavailable", "transient feishu error")
+		}
+		return struct{}{}, nil
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	run := &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": true}}
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "2", Text: "示例消息", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(20)
+	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 17, LastPosition: &tail, Badge: 17, LastBadge: 20,
+	})
+
+	msg := InboxMsg{ID: "2", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+		Stream: "m", Position: 19, Badge: 19, Badged: true,
+	}}}
+	sp.s.signInboxRead(conv, &msg)
+	payload, err := json.Marshal(map[string]any{
+		"id":         conv.ID,
+		"message_id": msg.ID,
+		"position":   msg.InboxPosition,
+		"seen_ids":   []string{"1801", "1901"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	sp.s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(payload)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("read-through: %d %s", w.Code, w.Body)
+	}
+	// First attempt fails transiently and records backoff.
+	select {
+	case req := <-requests:
+		if req.Position != 19 || len(req.MessageIDs) != 2 || req.MessageIDs[0] != "1801" || req.MessageIDs[1] != "1901" {
+			t.Fatalf("first attempt = %+v, want pos=19 ids=[1801 1901]", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first read-through attempt did not fire")
+	}
+
+	// Wait for failure backoff to be stored.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if saved, _ := host.store.conv(conv.ID); saved.PendingReadThrough != nil && saved.PendingReadThrough.Attempts == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Simulate Hub restart / standby failover by reloading InboxConv from SQLite.
+	reloadedStore := newExtStore(host.store.db)
+	persisted, ok := reloadedStore.conv(conv.ID)
+	if !ok || persisted.PendingReadThrough == nil || persisted.PendingReadThrough.Position != 19 || len(persisted.PendingReadThrough.MessageIDs) != 2 {
+		t.Fatalf("pending read-through was not persisted across restart: %+v", persisted)
+	}
+
+	// Immediate syncRead before NextRetryAt must respect backoff (no spam).
+	run.syncRead(t.Context())
+	select {
+	case req := <-requests:
+		t.Fatalf("syncRead spammed retry before backoff elapsed: %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Once backoff elapses, syncRead replays the pending read-through with seen IDs and clears it on success.
+	_, _, _ = host.store.changeConv(conv.ID, func(c *InboxConv) error {
+		c.PendingReadThrough.NextRetryAt = time.Now().Add(-time.Second)
+		return nil
+	})
+	run.syncRead(t.Context())
+	select {
+	case req := <-requests:
+		if req.Contribution != larkxID || req.Chat != "123" || req.Account != "456" || req.Position != 19 ||
+			len(req.MessageIDs) != 2 || req.MessageIDs[0] != "1801" || req.MessageIDs[1] != "1901" {
+			t.Fatalf("replay sent %+v", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("syncRead did not replay pending read-through")
+	}
+
+	saved, _ := host.store.conv(conv.ID)
+	if saved.PendingReadThrough != nil {
+		t.Fatalf("pending read-through was not cleared after successful replay: %+v", saved.PendingReadThrough)
+	}
+	// Subsequent syncRead must not send duplicate RPCs.
+	run.syncRead(t.Context())
+	select {
+	case req := <-requests:
+		t.Fatalf("unexpected duplicate replay %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestInboxReplyMarksOnlyVisibleAndRepliedMessagesWithoutSwallowingUnseen(t *testing.T) {
+	sp, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead, capSend, capLarkInbox)
+	manifest.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); connectorConn.Close() })
+
+	readThroughs := make(chan extproto.ReadThrough, 4)
+	readMarks := make(chan extproto.ReadChats, 4)
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MChannelSend:
+			return extproto.SendResult{MessageID: "9001"}, nil
+		case extproto.MReadThrough:
+			var req extproto.ReadThrough
+			_ = json.Unmarshal(raw, &req)
+			readThroughs <- req
+			return struct{}{}, nil
+		case extproto.MReadMark:
+			var req extproto.ReadChats
+			_ = json.Unmarshal(raw, &req)
+			readMarks <- req
+			return extproto.ReadMarked{}, nil
+		default:
+			return struct{}{}, nil
+		}
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": true}}
+	host.runs[larkxID] = &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Unlock()
+
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "113", Text: "msg 13", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(15)
+	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 10, LastPosition: &tail, Badge: 10, LastBadge: 15,
+	})
+
+	// Case A: user scrolled through 13 (14, 15 unseen below) and replied to 112.
+	msg13 := InboxMsg{ID: "113", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+		Stream: "m", Position: 13, Badge: 13, Badged: true,
+	}}}
+	sp.s.signInboxRead(conv, &msg13)
+	bodyA, _ := json.Marshal(map[string]any{
+		"id":              conv.ID,
+		"text":            "reply A",
+		"reply_to":        "112",
+		"reply_mode":      "quote",
+		"read_message_id": msg13.ID,
+		"read_position":   msg13.InboxPosition,
+		"read_seen_ids":   []string{"111", "112", "113"},
+	})
+	w := httptest.NewRecorder()
+	sp.s.inboxReply(w, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(bodyA)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("reply A: %d %s", w.Code, w.Body)
+	}
+	select {
+	case req := <-readThroughs:
+		if req.Position != 13 || len(req.MessageIDs) != 3 || req.MessageIDs[0] != "111" || req.MessageIDs[2] != "113" {
+			t.Fatalf("reply A read-through = %+v, want pos=13 ids=[111 112 113]", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reply A did not trigger read-through")
+	}
+	select {
+	case req := <-readMarks:
+		t.Fatalf("reply A must not call MReadMark for unseen tail: %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+	saved, _ := host.store.conv(conv.ID)
+	if saved.Unread != 2 {
+		t.Fatalf("unseen messages 14..15 were swallowed: unread=%d, want 2", saved.Unread)
+	}
+
+	// Case B: unseen messages exist above (no contiguous read_position), replying to 115 with 115 visible.
+	bodyB, _ := json.Marshal(map[string]any{
+		"id":            conv.ID,
+		"text":          "reply B",
+		"reply_to":      "115",
+		"reply_mode":    "quote",
+		"read_seen_ids": []string{"115"},
+	})
+	w = httptest.NewRecorder()
+	sp.s.inboxReply(w, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(bodyB)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("reply B: %d %s", w.Code, w.Body)
+	}
+	select {
+	case req := <-readThroughs:
+		if req.Position != -1 || len(req.MessageIDs) != 1 || req.MessageIDs[0] != "115" {
+			t.Fatalf("reply B read-through = %+v, want pos=-1 ids=[115]", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reply B did not trigger messageIds-only read-through")
+	}
+	saved, _ = host.store.conv(conv.ID)
+	if saved.Unread != 2 {
+		t.Fatalf("reply B without contiguous position should not clear unread 14..15: unread=%d", saved.Unread)
+	}
+
+	// Case C: read_back disabled -> reply must send ZERO read-through or read-mark requests.
+	host.mu.Lock()
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": false}}
+	host.mu.Unlock()
+	w = httptest.NewRecorder()
+	sp.s.inboxReply(w, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(bodyB)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("reply C: %d %s", w.Code, w.Body)
+	}
+	select {
+	case req := <-readThroughs:
+		t.Fatalf("reply C with read_back=false sent %+v", req)
+	case req := <-readMarks:
+		t.Fatalf("reply C with read_back=false sent mark %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestInboxReadThroughNeverReplaysWhenReadBackDisabled(t *testing.T) {
+	sp, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+	manifest.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); connectorConn.Close() })
+
+	requests := make(chan extproto.ReadThrough, 2)
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MReadState {
+			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+		}
+		if method == extproto.MReadThrough {
+			var req extproto.ReadThrough
+			_ = json.Unmarshal(raw, &req)
+			requests <- req
+			return nil, extproto.Errorf("unavailable", "fail first")
+		}
+		return struct{}{}, nil
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	run := &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": true}}
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "2", Text: "示例消息", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(20)
+	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 17, LastPosition: &tail, Badge: 17, LastBadge: 20,
+	})
+	msg := InboxMsg{ID: "2", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+		Stream: "m", Position: 19, Badge: 19, Badged: true,
+	}}}
+	sp.s.signInboxRead(conv, &msg)
+	payload, _ := json.Marshal(map[string]any{"id": conv.ID, "message_id": msg.ID, "position": msg.InboxPosition})
+	w := httptest.NewRecorder()
+	sp.s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(payload)))
+	select {
+	case <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial read-through did not fire")
+	}
+
+	// User disables read_back: syncRead must clear pending state and never call MReadThrough.
+	host.mu.Lock()
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": false}}
+	host.mu.Unlock()
+	run.syncRead(t.Context())
+	select {
+	case req := <-requests:
+		t.Fatalf("read-back disabled still replayed %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+	saved, _ := host.store.conv(conv.ID)
+	if saved.PendingReadThrough != nil {
+		t.Fatalf("disabling read_back left pending read-through behind: %+v", saved.PendingReadThrough)
+	}
+}
+
+func TestInboxMarkReadPositionedPushSetsExactTargetPosition(t *testing.T) {
+	_, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	tail := int64(10)
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "m10", Text: "old", At: time.Now().Add(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.store.appRead(larkxID, map[string]extproto.ChatRead{"123": {
+		Boundary: &extproto.InboxReadBoundary{
+			Stream: "m", Account: "456", Position: 9, LastPosition: &tail, Badge: 9, LastBadge: 10, SampledMS: 1,
+		},
+	}})
+	// New live push with native position 11 arrives before next ReadSource refresh.
+	_, _, err = host.fileIncoming(manifest, incomingMsg{
+		Chat: "123", ID: "m11", Text: "new", At: time.Now(), Live: true,
+		LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+			Stream: "m", Position: 11, Badge: 11, Badged: true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, ok := host.store.markConvRead(conv.ID)
+	if !ok {
+		t.Fatal("markConvRead failed")
+	}
+	if !plan.hasTarget || plan.target.Position == nil || *plan.target.Position != 11 {
+		t.Fatalf("positioned live push should set exact target.Position=11, got %+v", plan.target)
+	}
+	if plan.target.MaxBadge == nil || *plan.target.MaxBadge != 11 {
+		t.Fatalf("expected MaxBadge=11, got %+v", plan.target)
 	}
 }

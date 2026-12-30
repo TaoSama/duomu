@@ -212,7 +212,14 @@ duomuApp.register(function* (shared) {
         if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
-      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
+      const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
+        ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
+        : null;
+      const readReplyPayload = readSnap ? {
+        ...(readSnap.message?.inbox_position?.proof ? { read_message_id: readSnap.message.id, read_position: readSnap.message.inbox_position } : {}),
+        ...(readSnap.seenIds?.length ? { read_seen_ids: readSnap.seenIds } : {}),
+      } : {};
+      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, ...larkReply, ...readReplyPayload, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
       if (reminder) {
         (0, shared.markInboxReminderUsed)(reminder);
         if (linked?.prefilled && linked.draft === reminder) linked.prefilled = false;

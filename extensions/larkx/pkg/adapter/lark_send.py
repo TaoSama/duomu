@@ -69,9 +69,8 @@ class FeishuSending:
         try:
             return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
         finally:
-            if reply_mode:
-                self.history.invalidate(chat)
-                self.native_inbox.invalidate(chat)
+            self.history.invalidate(chat)
+            self.native_inbox.invalidate(chat)
 
     def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root):
         req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)

@@ -29,6 +29,8 @@ AT_CHATS_TTL = 10.0  # seconds: share account-level unread @ snapshot across bat
 READ_BATCH = 100
 MARK_READ_WORKERS = 4
 MARK_READ_429_WAITS = (0.5, 1.5)
+MARK_READ_MSG_BATCH = 100
+MARK_READ_MSG_WINDOW = 200
 CHATTER_BATCH = 50
 CHAT_PROFILE_COOLDOWN = 45  # seconds after the gateway rate-limits a profile batch
 AT_ALL = "all"  # the user id of an @所有人
@@ -98,11 +100,13 @@ def chatter_translations(person):
 def _is_rate_limited(exc):
     cause = getattr(exc, "__cause__", None)
     for err in (exc, cause):
+        if getattr(err, "status", None) == HTTPStatus.TOO_MANY_REQUESTS:
+            return True
         resp = getattr(err, "response", None)
         if getattr(resp, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS:
             return True
     msg = str(exc)
-    return "HTTP 429" in msg or "状态 429" in msg
+    return "HTTP 429" in msg or "状态 429" in msg or "status 429" in msg
 
 
 def unread_of(info):
@@ -392,11 +396,11 @@ class FeishuConversations:
         res = self.mark_read_batch(chats, max_unread, allow_unbounded=True)
         return res["marked"], {**res["skipped"], **res["failed"]}
 
-    def _write_read_position_with_retry(self, client, chat, position):
+    def _write_read_position_with_retry(self, client, chat, position, *, message_ids=None):
         waits = MARK_READ_429_WAITS
         for attempt in range(len(waits) + 1):
             try:
-                self._write_read_position(client, chat, position)
+                self._write_read_position(client, chat, position, message_ids=message_ids)
                 return
             except Exception as exc:
                 if attempt < len(waits) and _is_rate_limited(exc):
@@ -404,16 +408,104 @@ class FeishuConversations:
                     continue
                 raise
 
-    def mark_read_through(self, chat, account, position):
+    def mark_read_through(self, chat, account, position, *, message_ids=None):
         with self._mu:
             client = lark_inbox.require_client(self)
             if not account or account != self.me:
                 raise ValueError("飞书登录账号已变更")
-        self._write_read_position(client, chat, position)
+        self._write_read_position_with_retry(client, chat, position, message_ids=message_ids)
 
-    def _write_read_position(self, client, chat, position):
-        params = {"chatId": chat, "maxPosition": position}
-        result = lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
+    def _filter_seen_message_ids(self, client, chat, position, message_ids):
+        """Verify explicitly seen message IDs and exclude own, system, recalled, topic, or out-of-range rows.
+
+        Never pulls unseen messages from chat history by position range: only IDs
+        reported as actually displayed (or directly replied to) can be marked.
+        """
+        want = []
+        seen = set()
+        for raw_mid in message_ids or ():
+            mid = lark_inbox.raw_id(raw_mid)
+            if mid and mid not in seen:
+                seen.add(mid)
+                want.append(mid)
+                if len(want) >= MARK_READ_MSG_WINDOW:
+                    break
+        if not want:
+            return []
+
+        msg_entity = getattr(getattr(getattr(self, "U", None), "L", None), "entities", None)
+        msg_entity = getattr(msg_entity, "Message", None)
+        topic_reply_type = getattr(msg_entity, "THREAD_REPLY_MESSAGE", None)
+        verified = []
+        for i in range(0, len(want), MARK_READ_MSG_BATCH):
+            batch = want[i:i + MARK_READ_MSG_BATCH]
+            reply = self._gateway_api(
+                client,
+                "messages.PullMessagesByIdsRequest",
+                {"messageIds": batch},
+            ) or {}
+            rows = reply.get("messages") or {}
+            for order_idx, mid in enumerate(batch, start=i):
+                raw = rows.get(mid)
+                if not isinstance(raw, dict):
+                    continue
+                raw_id = str(raw.get("id") or mid)
+                if raw_id != mid:
+                    continue
+                raw_chat = str(raw.get("chatId") or raw.get("channelId") or "")
+                if raw_chat and raw_chat != str(chat):
+                    continue
+                if raw.get("type") == MSG_SYSTEM:
+                    continue
+                if msg_entity is not None and message_view.is_removed(msg_entity, raw):
+                    continue
+                sender = str(raw.get("fromId") or "")
+                if self.me and sender and sender == self.me:
+                    continue
+                raw_pos = raw.get("position")
+                pos_int = int(raw_pos) if raw_pos is not None else None
+                if pos_int is not None and pos_int < 0:
+                    continue
+                if topic_reply_type is not None and raw.get("threadMessageType") == topic_reply_type:
+                    continue
+                if position >= 0 and pos_int is not None and pos_int > position:
+                    continue
+                verified.append((pos_int if pos_int is not None else -1, order_idx, mid))
+        verified.sort(key=lambda item: (item[0] < 0, item[0], item[1]))
+        return [(pos_int, mid) for pos_int, _, mid in verified]
+
+    def _write_read_position(self, client, chat, position, *, message_ids=None):
+        position = -1 if position is None else int(position)
+        pairs = self._filter_seen_message_ids(client, chat, position, message_ids) if message_ids else []
+        if position < 0:
+            if not pairs:
+                return
+            for i in range(0, len(pairs), MARK_READ_MSG_BATCH):
+                chunk = pairs[i:i + MARK_READ_MSG_BATCH]
+                params = {"chatId": chat, "messageIds": [mid for _, mid in chunk]}
+                lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
+            with self._mu:
+                self._invalidate_at_chats_locked()
+            self.history.invalidate(chat)
+            self.native_inbox.invalidate(chat)
+            return
+
+        result = {}
+        if pairs:
+            for i in range(0, len(pairs), MARK_READ_MSG_BATCH):
+                chunk = pairs[i:i + MARK_READ_MSG_BATCH]
+                is_last = i + MARK_READ_MSG_BATCH >= len(pairs)
+                params = {"chatId": chat, "messageIds": [mid for _, mid in chunk]}
+                if is_last:
+                    params["maxPosition"] = position
+                else:
+                    known_pos = [p for p, _ in chunk if p >= 0]
+                    if known_pos:
+                        params["maxPosition"] = min(position, max(known_pos))
+                result = lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
+        else:
+            params = {"chatId": chat, "maxPosition": position}
+            result = lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
         confirmed = result.get("readPosition")
         if confirmed is None or int(confirmed) < position:
             result = lark_inbox._request(self, "chats.PullChatsByIdsRequest", {"chatIds": [chat]}, client=client)

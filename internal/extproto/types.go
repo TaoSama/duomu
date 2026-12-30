@@ -739,10 +739,11 @@ type ReadChats struct {
 const MReadThrough = "connector.read.through"
 
 type ReadThrough struct {
-	Contribution string `json:"contribution,omitempty"`
-	Chat         string `json:"chat"`
-	Account      string `json:"account"`
-	Position     int64  `json:"position"`
+	Contribution string   `json:"contribution,omitempty"`
+	Chat         string   `json:"chat"`
+	Account      string   `json:"account"`
+	Position     int64    `json:"position"`
+	MessageIDs   []string `json:"message_ids,omitempty"`
 }
 
 // ReadStates is connector.read.state's result: the chats it could read,
