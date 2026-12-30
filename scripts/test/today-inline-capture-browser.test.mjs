@@ -512,9 +512,25 @@ test("Behavior 3 & 4: consecutive sends show only latest; collapse stays quiet o
     assert.equal(afterPlain.scrollTop, beforeScroll, "plain late reply must not shift scroll at all");
 
     // 2) Late reply with pending option updates existing Today pending count without expanding capture
+    // Measure the first visible reading anchor in the viewport (matching Today's
+    // captureScrollAnchor after today-fold-toggle, which anchors [data-wb-anchor-key]
+    // and .wb-agenda-row[data-wb-row-key] visible inside .wb-agenda-scroll).
     const anchorBefore = await page.evaluate(() => {
-      const row = document.querySelector(".wb-agenda-row");
-      return row ? Math.round(row.getBoundingClientRect().top) : null;
+      const sc = document.querySelector(".wb-agenda-scroll");
+      const sr = sc?.getBoundingClientRect();
+      if (!sc || !sr) return null;
+      const days = sc.querySelector(".wb-agenda-mobile-days");
+      const dr = days?.getBoundingClientRect();
+      const sticky = dr && dr.height > 0 && dr.top <= sr.top + 2 && dr.bottom > sr.top ? dr.bottom - sr.top : 0;
+      const effectiveTop = sr.top + sticky;
+      for (const el of sc.querySelectorAll("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]")) {
+        const rr = el.getBoundingClientRect();
+        if (rr.height <= 0 || rr.bottom <= effectiveTop + 1 || rr.top >= sr.bottom - 1) continue;
+        const ak = el.getAttribute("data-wb-anchor-key");
+        const rk = el.getAttribute("data-wb-row-key");
+        return { attr: ak ? "data-wb-anchor-key" : "data-wb-row-key", key: ak || rk, top: Math.round(rr.top) };
+      }
+      return null;
     });
     hub.pushEntry({
       role: "collie",
@@ -527,19 +543,19 @@ test("Behavior 3 & 4: consecutive sends show only latest; collapse stays quiet o
     await page.waitForFunction(() => document.querySelector(".wb-agenda-sub")?.textContent?.includes("2"));
 
     // Capture bar MUST stay idle, not steal focus, and keep existing scroll anchor steady
-    const afterState = await page.evaluate(() => {
-      const row = document.querySelector(".wb-agenda-row");
+    const afterState = await page.evaluate((anchor) => {
+      const sc = document.querySelector(".wb-agenda-scroll");
+      const el = anchor && sc ? sc.querySelector(`[${anchor.attr}="${CSS.escape(anchor.key)}"]`) : null;
       return {
         mode: document.querySelector(".wb-cap-wrap")?.dataset.capMode,
         focusedInCap: !!document.querySelector(".wb-cap-wrap")?.contains(document.activeElement),
-        anchorTop: row ? Math.round(row.getBoundingClientRect().top) : null,
+        anchorTop: el ? Math.round(el.getBoundingClientRect().top) : null,
       };
-    });
+    }, anchorBefore);
     assert.equal(afterState.mode, "idle", "late pending reply must not auto-expand collapsed capture");
     assert.equal(afterState.focusedInCap, false, "late pending reply must not steal focus");
-    if (anchorBefore !== null && afterState.anchorTop !== null) {
-      assert.ok(Math.abs(afterState.anchorTop - anchorBefore) <= 4, `anchor row stays steady (before=${anchorBefore}, after=${afterState.anchorTop})`);
-    }
+    assert.ok(anchorBefore !== null && afterState.anchorTop !== null, "visible scroll anchor must exist before and after late pending reply");
+    assert.ok(Math.abs(afterState.anchorTop - anchorBefore.top) <= 4, `anchor row stays steady (before=${anchorBefore.top}, after=${afterState.anchorTop})`);
 
     // Verify neither message #1 nor #2 was lost in main chat
     await page.goto(`${hub.url}/#/collie`, { waitUntil: "domcontentloaded" });
