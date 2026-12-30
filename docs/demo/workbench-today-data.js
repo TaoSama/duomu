@@ -253,7 +253,9 @@
 
   const dismissedKinds = new Set();
   let refreshedTodayAt = null;
+  let demoDaySummaryRev = 1;
   const initBriefModelParam = () => new URLSearchParams(location.search).get("wbBriefModel") || "";
+  const isOldHubDemo = () => new URLSearchParams(location.search).get("wbOldHub") === "1";
   let demoBriefModel = (() => {
     const mode = initBriefModelParam();
     if (mode === "selected") return { provider_id: "sm_demo_fast", model: "GPT-6 Luna" };
@@ -277,8 +279,8 @@
       text: "Wrapped up light and dark theme verification this morning; afternoon focus is on order pagination checks and build cache follow-up.",
       points: [
         { kind: "done", title: "Light and dark theme verification", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "passed visual regression." },
-        { kind: "doing", title: "Order pagination regression", href: "#/collie", text: "rechecking cursor boundaries." },
-        { kind: "decide", title: "Confirm release rollout window", href: "#/collie", text: "" },
+        { kind: "doing", title: "Order pagination regression", href: "#/collie?entry=e-demo-1", text: "rechecking cursor boundaries." },
+        { kind: "decide", title: "Confirm release rollout window", href: "#/d/e-demo-2", text: "" },
       ],
     } : {
       lang: "zh",
@@ -286,8 +288,8 @@
       text: "上午完成了浅色与深色主题验收，下午重心在订单分页回归复查与构建缓存验证。",
       points: [
         { kind: "done", title: "浅色与深色主题验收", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "已通过视觉回归。" },
-        { kind: "doing", title: "订单分页回归复查", href: "#/collie", text: "正在核对游标边界。" },
-        { kind: "decide", title: "确认今晚发布放量窗口", href: "#/collie", text: "" },
+        { kind: "doing", title: "订单分页回归复查", href: "#/collie?entry=e-demo-1", text: "正在核对游标边界。" },
+        { kind: "decide", title: "确认今晚发布放量窗口", href: "#/d/e-demo-2", text: "" },
       ],
     };
 
@@ -297,7 +299,7 @@
       text: "Finished theme polish and order list regression review; all recorded tasks closed.",
       points: [
         { kind: "done", title: "Light and dark theme fix", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "merged and verified." },
-        { kind: "done", title: "Order list regression review", href: "#/collie", text: "confirmed clean across viewports." },
+        { kind: "done", title: "Order list regression review", href: "#/collie?entry=e-demo-3", text: "confirmed clean across viewports." },
         { kind: "done", title: "Build cache baseline check", href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md", text: "archived summary notes." },
       ],
     } : {
@@ -306,7 +308,7 @@
       text: "昨天完成主题细节打磨与订单列表回归复查，当日事项已全部闭环。",
       points: [
         { kind: "done", title: "浅色与深色主题修复", href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md", text: "已合入并验收通过。" },
-        { kind: "done", title: "订单列表回归复查", href: "#/collie", text: "多端检查无异常。" },
+        { kind: "done", title: "订单列表回归复查", href: "#/collie?entry=e-demo-3", text: "多端检查无异常。" },
         { kind: "done", title: "构建缓存基线核对", href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md", text: "已归档记录。" },
       ],
     };
@@ -372,12 +374,25 @@
 
   window.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.pathname === "/api/super" && (!init?.method || init.method === "GET")) {
+      const res = await fetchDemo(input, init);
+      if (isOldHubDemo() || !res.ok) return res;
+      try {
+        const data = await res.json();
+        return json({ ...data, day_summary_rev: demoDaySummaryRev }, res.status);
+      } catch {
+        return res;
+      }
+    }
     if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
       const isEn = !!window.DuomuI18n?.isEn?.();
       return json({ summaries: {
         books: { text: isEn ? "5 notes · 2 archived this week" : "5 条便签 · 近 7 天新增" },
         ledger: { text: isEn ? "12 entries · 2 renewals due" : "共 12 条记录 · 2 项近期续费" },
       } });
+    }
+    if (isOldHubDemo() && url.pathname.startsWith("/api/wb/day-summary")) {
+      return json({ error: "not found" }, 404);
     }
     if (url.pathname.endsWith("/api/wb/day-summary/model")) {
       const mode = initBriefModelParam();
@@ -423,6 +438,7 @@
         }
         demoBriefModel = { provider_id: pid, model };
         demoBriefModelTouched = Boolean(pid && model);
+        demoDaySummaryRev++;
         return json(buildModelPayload());
       }
       return json(buildModelPayload());

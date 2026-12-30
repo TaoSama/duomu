@@ -54,7 +54,8 @@
     let lastScrollHTML = "", lastGlanceHTML = "";
     let pendingRestore = null, programmaticScrollActual = null;
     const dailyBrief = window.duomuWorkbenchTodayBrief?.createController?.({ api, toast, onChange: () => paint() }) || null;
-    let lastBriefRev = null, lastBriefPendingSig = null, lastBriefLang = null;
+    let lastBriefRev = null, lastBriefPendingSig = null, lastBriefLang = null, lastBriefDateKey = "";
+    const hasDaySummarySupport = (state) => Number.isFinite(state?.day_summary_rev);
     const currentBriefDateKey = (now = new Date()) =>
       window.duomuWorkbenchTodayBrief?.dateKeyOf?.(dayStart(now, day)) || "";
     const formatBriefTime = (raw, tz) => {
@@ -265,6 +266,8 @@
           fallbackHTML,
           briefOpen,
           view: dailyBrief.getView(key, day),
+          supported: hasDaySummarySupport(state),
+          loading: dailyBrief.isLoading(key, day),
           esc,
           ico,
           formatTime: (v) => formatBriefTime(v, tz),
@@ -513,17 +516,21 @@
       const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
 
       if (dailyBrief && day !== 1) {
-        const rev = Number.isFinite(state.day_summary_rev) ? state.day_summary_rev : null;
+        const rev = hasDaySummarySupport(state) ? state.day_summary_rev : null;
         const pendingKey = pending ? [...pending.keys()].sort().join("\x1f") : "";
         const curLang = globalThis.DuomuI18n?.getLang?.() || "zh";
+        const dateKey = currentBriefDateKey(now);
+        const revAppeared = rev !== null && lastBriefRev === null && !dailyBrief.getView(dateKey, day);
         const revChanged = rev !== null && lastBriefRev !== null && rev !== lastBriefRev;
-        const pendingChanged = lastBriefPendingSig !== null && pendingKey !== lastBriefPendingSig;
-        const langChanged = lastBriefLang !== null && curLang !== lastBriefLang;
+        const pendingChanged = rev !== null && lastBriefPendingSig !== null && pendingKey !== lastBriefPendingSig;
+        const langChanged = rev !== null && lastBriefLang !== null && curLang !== lastBriefLang;
+        const dateChanged = rev !== null && lastBriefDateKey !== "" && dateKey !== lastBriefDateKey;
         lastBriefRev = rev;
         lastBriefPendingSig = pendingKey;
         lastBriefLang = curLang;
-        if (revChanged || pendingChanged || langChanged) {
-          void dailyBrief.load(currentBriefDateKey(now), day, { force: true });
+        lastBriefDateKey = dateKey;
+        if (revAppeared || revChanged || pendingChanged || langChanged || dateChanged) {
+          void dailyBrief.load(dateKey, day, { force: revChanged || pendingChanged || langChanged || dateChanged });
         }
       }
 
@@ -835,7 +842,6 @@
         loadTimers();
         loadDateAgenda();
         loadClosed();
-        dailyBrief?.load(currentBriefDateKey(), day);
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       }, 60_000);
     }
@@ -853,7 +859,7 @@
       startClock();
       loadTimers();
       loadClosed();
-      dailyBrief?.load(currentBriefDateKey(), day);
+      if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
     }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
@@ -887,11 +893,11 @@
       if (newTarget) {
         loadTimers();
         loadClosed();
-        dailyBrief?.load(currentBriefDateKey(), day);
+        if (hasDaySummarySupport(prepared?.state || snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
         if (day !== 0) loadDateAgenda();
       } else if (restoredSameShell && day !== 0) {
         loadDateAgenda();
-        dailyBrief?.load(currentBriefDateKey(), day);
+        if (hasDaySummarySupport(prepared?.state || snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
       }
     }
 
@@ -904,6 +910,7 @@
       filesRequest = null;
       dailyBrief?.reset();
       lastBriefRev = lastBriefPendingSig = lastBriefLang = null;
+      lastBriefDateKey = "";
       files = [];
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
@@ -936,7 +943,9 @@
     return {
       show, hide, park, resume, prepare, captureState,
       prefetchBrief() {
-        return dailyBrief && day !== 1 ? dailyBrief.load(currentBriefDateKey(), day) : null;
+        return dailyBrief && day !== 1 && hasDaySummarySupport(snapshot?.())
+          ? dailyBrief.load(currentBriefDateKey(), day)
+          : null;
       },
       invalidateBrief() {
         dailyBrief?.invalidate?.();

@@ -126,20 +126,21 @@ test("renderCard handles none, writing (with and without prev), quiet, unconfigu
   assert.match(emptyNo, /今天还没有生成简报/);
   assert.doesNotMatch(emptyNo, /data-wb-brief-refresh/);
 
-  // writing without prev -> skeleton; writing with prev -> keeps prev body + updating footer
+  // writing without prev -> single state-row (no height-jumping skeleton); writing with prev -> keeps prev body + updating footer
   const writingEmpty = brief.renderCard({
     ...baseOpts,
     view: { date: "2026-12-30", state: "writing", summary: null, finalized_at: null, notice: null, can_refresh: true },
   });
-  assert.match(writingEmpty, /wb-brief-skel/);
+  assert.match(writingEmpty, /wb-brief-state-row/);
   assert.match(writingEmpty, /正在更新…/);
+  assert.doesNotMatch(writingEmpty, /wb-brief-skel/);
   const writingPrev = brief.renderCard({
     ...baseOpts,
     view: { date: "2026-12-30", state: "writing", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true },
   });
   assert.match(writingPrev, /上午收尾修复，下午压测。/);
   assert.match(writingPrev, /正在更新…/);
-  assert.doesNotMatch(writingPrev, /wb-brief-skel/);
+  assert.doesNotMatch(writingPrev, /wb-brief-state-row/);
 
   // quiet
   const quiet = brief.renderCard({
@@ -438,7 +439,7 @@ test("mountModelCard never auto-selects single option, saves/clears via api.md, 
   assert.equal(dom2.save.disabled, true);
   handle2.destroy();
 
-  // 3. code = off / no_key -> links to small-model page
+  // 3. code = off / no_key -> concise status + links to small-model page
   stored = { provider_id: "", model: "", state: "unset", code: "no_key", providers: [] };
   const dom3 = makeCardDOM();
   const handle3 = brief.mountModelCard(dom3.root, {
@@ -446,7 +447,279 @@ test("mountModelCard never auto-selects single option, saves/clears via api.md, 
     api: async () => stored,
   });
   await new Promise(setImmediate);
-  assert.match(dom3.status.innerHTML, /尚未填写密钥/);
+  assert.match(dom3.status.innerHTML, /尚未填写小模型密钥/);
   assert.match(dom3.status.innerHTML, /href="#\/auto\/hooks\/ext\/small-model"/);
   handle3.destroy();
+});
+
+test("R1 P1-1: per-date seq prevents late GET/POST responses from clobbering dismiss, refresh, or newer ready brief", async () => {
+  const { brief } = loadBriefEnv("zh");
+  const unconfPayload = {
+    date: "2026-12-30", state: "unconfigured", summary: null, finalized_at: null,
+    notice: { kind: "unconfigured", code: "no_model", text: "选一个小模型", href: "#/wb/_/settings" },
+    can_refresh: false,
+  };
+  const readyOld = { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+  const readyNew = { date: "2026-12-30", state: "ready", summary: { ...sampleSummary, text: "最新简报内容。" }, finalized_at: null, notice: null, can_refresh: true };
+
+  // 1a. raceDismiss: slow GET resolves after dismissHint -> notice must stay null
+  let resolveSlowGet;
+  const ctrl1 = brief.createController({
+    api: (path, opts) => {
+      if (path.startsWith("/api/wb/day-summary?")) {
+        return new Promise((resolve) => { resolveSlowGet = () => resolve(unconfPayload); });
+      }
+      if (path === "/api/wb/day-summary/dismiss") {
+        return Promise.resolve({ ...unconfPayload, notice: null });
+      }
+      throw new Error("unexpected " + path);
+    },
+  });
+  const pGet1 = ctrl1.load("2026-12-30", 0);
+  await ctrl1.dismissHint("2026-12-30", 0, "unconfigured");
+  resolveSlowGet();
+  await pGet1;
+  assert.equal(ctrl1.getView("2026-12-30", 0)?.notice, null, "late GET must not resurrect dismissed notice");
+
+  // 1b. raceRefresh: slow GET resolves after user clicks refresh -> writing must not revert to old ready
+  let resolveSlowGet2;
+  let resolveRefresh2;
+  const ctrl2 = brief.createController({
+    api: (path) => {
+      if (path.startsWith("/api/wb/day-summary?")) {
+        return new Promise((resolve) => { resolveSlowGet2 = () => resolve(readyOld); });
+      }
+      if (path === "/api/wb/day-summary/refresh") {
+        return new Promise((resolve) => { resolveRefresh2 = () => resolve({ ...readyOld, state: "writing" }); });
+      }
+      throw new Error("unexpected " + path);
+    },
+  });
+  const pGet2 = ctrl2.load("2026-12-30", 0);
+  const pRef2 = ctrl2.refresh("2026-12-30", 0);
+  resolveSlowGet2();
+  await pGet2;
+  assert.equal(ctrl2.getView("2026-12-30", 0)?.state, "writing", "late GET must not revert optimistic writing state");
+  resolveRefresh2();
+  await pRef2;
+  assert.equal(ctrl2.getView("2026-12-30", 0)?.state, "writing");
+
+  // 1c. raceLateWriting: refresh POST resolves late AFTER SSE load already delivered newer ready brief
+  let resolveLatePost;
+  const ctrl3 = brief.createController({
+    api: (path) => {
+      if (path === "/api/wb/day-summary/refresh") {
+        return new Promise((resolve) => { resolveLatePost = () => resolve({ ...readyOld, state: "writing" }); });
+      }
+      if (path.startsWith("/api/wb/day-summary?")) {
+        return Promise.resolve(readyNew);
+      }
+      throw new Error("unexpected " + path);
+    },
+  });
+  const pRef3 = ctrl3.refresh("2026-12-30", 0);
+  await ctrl3.load("2026-12-30", 0, { force: true });
+  assert.equal(ctrl3.getView("2026-12-30", 0)?.summary?.text, "最新简报内容。");
+  resolveLatePost();
+  await pRef3;
+  assert.equal(ctrl3.getView("2026-12-30", 0)?.state, "ready", "late POST writing must not clobber newer ready brief");
+  assert.equal(ctrl3.getView("2026-12-30", 0)?.summary?.text, "最新简报内容。");
+});
+
+test("R1 P1-3: point links only allow the 3 api.md routes; notice href uses its own whitelist", () => {
+  const { brief } = loadBriefEnv("zh");
+  const html = brief.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30",
+      state: "ready",
+      summary: {
+        lang: "zh",
+        at: "2026-12-30T14:15:00+08:00",
+        text: "测试链接白名单。",
+        points: [
+          { kind: "done", title: "允许任务", href: "#/auto/memory?file=tasks%2Fdone%2Fa.md", text: "" },
+          { kind: "doing", title: "允许对话", href: "#/collie?entry=e12", text: "" },
+          { kind: "decide", title: "允许拍板", href: "#/d/e15", text: "" },
+          { kind: "blocked", title: "拦截设置", href: "#/settings", text: "" },
+        ],
+      },
+      finalized_at: null,
+      notice: null,
+      can_refresh: true,
+    },
+  });
+  assert.match(html, /<a href="#\/auto\/memory\?file=tasks%2Fdone%2Fa\.md">允许任务<\/a>/);
+  assert.match(html, /<a href="#\/collie\?entry=e12">允许对话<\/a>/);
+  assert.match(html, /<a href="#\/d\/e15">允许拍板<\/a>/);
+  assert.doesNotMatch(html, /href="#\/settings"/);
+  assert.match(html, /卡住：拦截设置<\/li>/);
+
+  // Bare #/collie and #/auto/hooks/ext/small-model must NOT be allowed inside points
+  const html2 = brief.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30",
+      state: "ready",
+      summary: {
+        lang: "zh",
+        at: "2026-12-30T14:15:00+08:00",
+        text: "测试。",
+        points: [
+          { kind: "done", title: "裸对话", href: "#/collie", text: "" },
+          { kind: "doing", title: "小模型页", href: "#/auto/hooks/ext/small-model", text: "" },
+        ],
+      },
+      finalized_at: null,
+      notice: null,
+      can_refresh: true,
+    },
+  });
+  assert.doesNotMatch(html2, /<a href=/);
+
+  // Notice href rejects arbitrary routes like #/settings and falls back safely
+  const noticeHtml = brief.renderCard({
+    ...baseOpts,
+    view: {
+      date: "2026-12-30",
+      state: "unconfigured",
+      summary: null,
+      finalized_at: null,
+      notice: { kind: "unconfigured", code: "off", text: "配置小模型", href: "#/settings" },
+      can_refresh: false,
+    },
+  });
+  assert.doesNotMatch(noticeHtml, /href="#\/settings"/);
+  assert.match(noticeHtml, /href="#\/auto\/hooks\/ext\/small-model"/);
+});
+
+test("R1 P1-4: empty writing keeps single-row layout without skeleton, refreshError renders in footer without red box, cold load reserves height", () => {
+  const { brief } = loadBriefEnv("zh");
+
+  // Empty writing -> single state-row, no skeleton
+  const writingEmpty = brief.renderCard({
+    ...baseOpts,
+    view: { date: "2026-12-30", state: "writing", summary: null, finalized_at: null, notice: null, can_refresh: true },
+  });
+  assert.match(writingEmpty, /wb-brief-state-row/);
+  assert.match(writingEmpty, /正在更新…/);
+  assert.doesNotMatch(writingEmpty, /wb-brief-skel/);
+
+  // Transient refresh error -> bottom row, no top red .wb-brief-err box
+  const errWithSummary = brief.renderCard({
+    ...baseOpts,
+    view: { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true, _refreshError: "网络出错" },
+  });
+  assert.doesNotMatch(errWithSummary, /wb-brief-err/);
+  assert.match(errWithSummary, /wb-brief-foot[\s\S]*网络出错[\s\S]*data-wb-brief-refresh/);
+
+  // Cold load when hub supports daily summary -> does NOT flash fallback template sentences
+  const coldLoading = brief.renderCard({
+    ...baseOpts,
+    view: null,
+    supported: true,
+    loading: true,
+  });
+  assert.doesNotMatch(coldLoading, /拼句内容/);
+  assert.match(coldLoading, /wb-brief-loading/);
+});
+
+test("R1 P2-1 & P2-2: mountModelCard preserves unsaved draft across language redraw and offers retry on load error", async () => {
+  const { brief } = loadBriefEnv("zh");
+  const makeDOM = () => {
+    const mk = (id) => {
+      const ls = new Map();
+      return { id, value: "", disabled: false, hidden: false, innerHTML: "", addEventListener: (t, fn) => ls.set(t, fn), dispatch: (t) => ls.get(t)?.() };
+    };
+    const provider = mk("wb-brief-provider"), model = mk("wb-brief-model"), save = mk("wb-brief-model-save"), retry = mk("wb-brief-model-retry");
+    retry.hidden = true;
+    const classes = new Set();
+    const status = { innerHTML: "", _html: "", classList: { toggle: (c, on) => on ? classes.add(c) : classes.delete(c), has: (c) => classes.has(c) } };
+    const card = {
+      isConnected: true, hidden: false,
+      querySelector: (s) => ({ "#wb-brief-provider": provider, "#wb-brief-model": model, "#wb-brief-model-save": save, "#wb-brief-model-retry": retry, ".kb-model-status": status }[s] || null),
+    };
+    return { root: { querySelector: (s) => s === "#wb-brief-model-card" ? card : null }, provider, model, save, retry, status };
+  };
+
+  // P2-2: load error shows retry button, clicking retry succeeds
+  let failOnce = true;
+  const payload = { provider_id: "", model: "", state: "unset", code: "no_model", providers: [{ id: "p1", name: "G1", models: ["M1"] }] };
+  const d1 = makeDOM();
+  const h1 = brief.mountModelCard(d1.root, {
+    esc,
+    api: async () => {
+      if (failOnce) { failOnce = false; throw new Error("网络断开"); }
+      return payload;
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(d1.retry.hidden, false, "retry button should appear on load failure");
+  assert.match(d1.status.innerHTML, /网络断开/);
+  d1.retry.dispatch("click");
+  await new Promise(setImmediate);
+  assert.equal(d1.retry.hidden, true);
+  assert.equal(d1.status.innerHTML, "未选择小模型");
+
+  // P2-1: unsaved draft captured & restored across language redraw
+  d1.provider.value = "p1"; d1.provider.dispatch("change");
+  d1.model.value = "M1"; d1.model.dispatch("change");
+  const draft = h1.captureDraft();
+  assert.deepEqual(plain(draft), { edited: true, provider_id: "p1", model: "M1" });
+  h1.destroy();
+
+  const d2 = makeDOM();
+  const h2 = brief.mountModelCard(d2.root, { esc, api: async () => payload, initialDraft: draft });
+  await new Promise(setImmediate);
+  assert.equal(d2.provider.value, "p1");
+  assert.equal(d2.model.value, "M1");
+  assert.equal(d2.save.disabled, false);
+  h2.destroy();
+});
+
+test("R1 P1-2: minute clock ticks do not poll /api/wb/day-summary when date and day_summary_rev are unchanged", async () => {
+  let clockCb = null;
+  const fetches = [];
+  const makeEl = () => ({
+    innerHTML: "", textContent: "", hidden: false, classList: { toggle() {} },
+    addEventListener() {}, removeEventListener() {},
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  });
+  const ctx = vm.createContext({
+    addEventListener() {}, removeEventListener() {},
+    document: { hidden: false, activeElement: null },
+    URLSearchParams, AbortController, console, Intl,
+    setInterval(fn) { clockCb = fn; return 1; },
+    clearInterval() {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  for (const f of ["i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
+  }
+  const today = ctx.window.duomuWorkbenchToday.mount({
+    api: async (path) => {
+      fetches.push(path);
+      if (path.startsWith("/api/wb/day-summary?")) {
+        return { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+      }
+      if (path === "/api/super/timers") return { timers: [] };
+      if (path.startsWith("/api/super/memory")) return { files: [] };
+      return {};
+    },
+    esc, ico, toast() {},
+    snapshot: () => ({ day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } }),
+    arrange: () => [],
+  });
+  today.show(makeEl(), { groups: [], modules: [] });
+  await new Promise(setImmediate);
+  const initialBriefCalls = fetches.filter((p) => p.startsWith("/api/wb/day-summary?")).length;
+  assert.equal(initialBriefCalls, 1);
+
+  // Simulate 10 minute ticks with unchanged date & day_summary_rev
+  for (let i = 0; i < 10; i++) clockCb();
+  await new Promise(setImmediate);
+  const afterTicksCalls = fetches.filter((p) => p.startsWith("/api/wb/day-summary?")).length;
+  assert.equal(afterTicksCalls, 1, "10 minute ticks must not poll /api/wb/day-summary");
+  today.hide();
 });

@@ -332,7 +332,8 @@
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const tz = readTzKey();
-      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && collageState, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries, overview && data?.moduleViews]);
+      const daySummarySupported = Number.isFinite(agendaInputs().day_summary_rev);
+      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cur === "_/settings" && daySummarySupported, cfg, overview && collageState, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries, overview && data?.moduleViews]);
       if (main._key === key) {
         if (cur === "_/settings" && focusBriefModel) {
           focusBriefModel = false;
@@ -350,6 +351,9 @@
       if (collageActionController && (!overview || (collageActionModId && !mod(collageActionModId)))) {
         cancelCollageAction();
       }
+      const draftBriefModel = (cur === "_/settings" && main._wbPage === "_/settings")
+        ? settingsModelCard?.captureDraft?.() || null
+        : null;
       if (!sameOverviewRedraw) unmountView();
       main._key = key;
       main._wbPage = cur;
@@ -371,10 +375,11 @@
         });
         if (!viewReady && !pendingScroll) main.scrollTop = 0;
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState });
-        if (cur === "_/settings") {
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState, daySummarySupported });
+        if (cur === "_/settings" && daySummarySupported) {
           settingsModelCard = window.duomuWorkbenchTodayBrief?.mountModelCard?.(main, {
             api, toast, syncPick: app.syncPick, esc,
+            initialDraft: draftBriefModel,
             onSaved: () => agenda.invalidateBrief?.(),
           }) || null;
         }
@@ -772,7 +777,7 @@
     }
     function runRefreshAgenda() {
       cancelAgendaRAF();
-      if (cfg && isOverview()) { render(); return; }
+      if (cfg && (isOverview() || cur === "_/settings")) { render(); return; }
       const today = onAgenda();
       const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);
       layout.updateTodayCount(prepared.items.active);

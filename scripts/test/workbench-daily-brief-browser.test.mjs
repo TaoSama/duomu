@@ -163,7 +163,7 @@ test("interactive flows: refresh, yesterday final, unconfigured dismiss & config
   const pNone = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=none" });
   assert.match(await pNone.locator(".wb-brief-state-row").innerText(), /今天还没有生成简报/);
   const pWrite = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=writing" });
-  assert.equal(await pWrite.locator(".wb-brief-skel .skel-line").count(), 3);
+  assert.equal(await pWrite.locator(".wb-brief-state-row .wb-brief-stamp.is-busy").count(), 1);
   assert.match(await pWrite.locator(".wb-brief-stamp").innerText(), /正在更新…/);
   const pQuiet = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=quiet" });
   assert.match(await pQuiet.locator(".wb-brief-muted").innerText(), /这天没有新进展/);
@@ -249,4 +249,92 @@ test("workbench settings model card: 去选择 jump, save clears Today reminder,
     assert.equal(m.saveH, 32, `desktop/foldable save button stays 32px at ${vp.width}px`);
     assert.equal(m.pickH, 32, `desktop/foldable picker stays 32px at ${vp.width}px`);
   }
+});
+
+test("R1 P1-4/P1-5/P1-6/P1-7/P2-3: 0px height jumps, non-overlapping mobile touch targets, long-word wrap, old-hub 0px settings jump, EN wrap", async (t) => {
+  // P1-4: 0px height jump across ready -> writing -> 429 cooldown & error
+  const pH = await openToday(t, { width: 390, height: 844, lang: "zh" });
+  const hReady = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  await pH.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const u = typeof input === "string" ? input : input.url;
+      if (u.includes("/api/wb/day-summary/refresh")) {
+        await new Promise((r) => setTimeout(r, 120));
+        return new Response(JSON.stringify({ code: "too_soon", error: "刚更新过，稍后再试" }), { status: 429, headers: { "Content-Type": "application/json" } });
+      }
+      return orig(input, init);
+    };
+  });
+  await pH.click("[data-wb-brief-refresh]");
+  await pH.waitForSelector(".wb-brief-stamp.is-busy");
+  const hWriting = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  await pH.waitForSelector("[data-wb-brief-refresh]");
+  const hAfter429 = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  assert.ok(Math.abs(hWriting - hReady) <= 0.5, `ready->writing height jump: ${hReady} -> ${hWriting}`);
+  assert.ok(Math.abs(hAfter429 - hReady) <= 0.5, `writing->429 height jump: ${hReady} -> ${hAfter429}`);
+
+  // P1-4 empty none -> writing -> 429: 0px height jump
+  const pEmpty = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=none" });
+  const hNone = await pEmpty.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  await pEmpty.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const u = typeof input === "string" ? input : input.url;
+      if (u.includes("/api/wb/day-summary/refresh")) {
+        await new Promise((r) => setTimeout(r, 120));
+        return new Response(JSON.stringify({ code: "too_soon", error: "刚更新过" }), { status: 429, headers: { "Content-Type": "application/json" } });
+      }
+      return orig(input, init);
+    };
+  });
+  await pEmpty.click("[data-wb-brief-refresh]");
+  await pEmpty.waitForSelector(".wb-brief-stamp.is-busy");
+  const hNoneWriting = await pEmpty.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  assert.ok(Math.abs(hNoneWriting - hNone) <= 0.5, `none->writing height jump: ${hNone} -> ${hNoneWriting}`);
+
+  // P1-5: Mobile touch targets — clicking right edge of 去选择 must hit link, NOT × dismiss
+  const pHit = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=no_model" });
+  const hitCheck = await pHit.evaluate(() => {
+    const link = document.querySelector("[data-wb-brief-config]");
+    const dismiss = document.querySelector("[data-wb-brief-dismiss]");
+    const lr = link.getBoundingClientRect();
+    const dr = dismiss.getBoundingClientRect();
+    const rightEdgeEl = document.elementFromPoint(lr.right - 1, lr.top + lr.height / 2);
+    return {
+      gap: +(dr.left - lr.right).toFixed(1),
+      hitLink: rightEdgeEl === link || link.contains(rightEdgeEl),
+    };
+  });
+  assert.equal(hitCheck.hitLink, true, "right edge of 去选择 must not be stolen by × touch expansion");
+  assert.ok(hitCheck.gap >= 12, `gap between 去选择 and × should be >=12px (got ${hitCheck.gap})`);
+
+  // P1-6 & P2-3: Long unbroken title wraps inside card AND long EN failure reason wraps without clipping
+  const pWrap = await openToday(t, { width: 390, height: 844, lang: "en", query: "?wbBriefState=failed" });
+  const wrapCheck = await pWrap.evaluate(() => {
+    const li = document.querySelector(".wb-brief-list li");
+    const a = li.querySelector("a");
+    a.textContent = "feature/extremely-long-unbroken-branch-and-file-path-name-that-must-wrap-cleanly-without-overflow";
+    const foot = document.querySelector(".wb-brief-foot-txt");
+    foot.textContent = "As of 14:15 · The small model's key is invalid or lacks access to the configured endpoint";
+    const card = document.querySelector(".wb-agenda-brief");
+    return {
+      liOverflow: li.scrollWidth > card.clientWidth + 1,
+      footClipped: foot.scrollWidth > foot.clientWidth + 1,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    };
+  });
+  assert.equal(wrapCheck.liOverflow, false, "long unbroken title must wrap inside card");
+  assert.equal(wrapCheck.footClipped, false, "long EN failure reason must wrap instead of clipping");
+  assert.equal(wrapCheck.docOverflow, false, "no document horizontal overflow");
+
+  // P1-7: Old hub (no day_summary_rev) never renders #wb-brief-model-card -> 0px settings page jump
+  const pOld = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbOldHub=1" });
+  await pOld.evaluate(() => { location.hash = "#/wb/_/settings"; });
+  await pOld.waitForSelector(".wb-manage .wb-sec");
+  const y0 = await pOld.evaluate(() => Math.round(document.querySelector(".wb-manage .wb-sec").getBoundingClientRect().top));
+  await pOld.waitForTimeout(200);
+  const y1 = await pOld.evaluate(() => Math.round(document.querySelector(".wb-manage .wb-sec").getBoundingClientRect().top));
+  assert.equal(await pOld.locator("#wb-brief-model-card").count(), 0, "old hub must not render model card");
+  assert.equal(y1, y0, "old hub settings first group must not jump");
 });

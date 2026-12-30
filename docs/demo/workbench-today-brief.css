@@ -8,6 +8,7 @@
   -webkit-line-clamp: unset;
   margin: 0 0 6px;
   color: var(--fg);
+  overflow-wrap: anywhere;
 }
 .wb-agenda-brief .wb-brief-body p:last-child {
   margin-bottom: 0;
@@ -25,6 +26,7 @@
 }
 .wb-agenda-brief .wb-brief-list li {
   margin: 3px 0;
+  overflow-wrap: anywhere;
 }
 .wb-agenda-brief .wb-brief-list a {
   color: var(--fg);
@@ -37,31 +39,16 @@
   text-decoration-color: currentColor;
 }
 
-.wb-agenda-brief .wb-brief-addenda {
-  margin: 8px 0 0;
-  padding-top: 7px;
-  border-top: var(--bw) solid var(--line);
-  font-size: var(--fs-small);
-  line-height: 1.55;
-  color: var(--t-secondary);
-}
-.wb-agenda-brief .wb-brief-addenda a {
-  color: var(--fg);
-  font-weight: var(--fw-medium);
-  text-decoration: underline;
-  text-decoration-color: var(--wb-timeline-accent-line);
-  text-underline-offset: 3px;
-}
-
-/* Quiet bottom metadata & action row */
+/* Quiet bottom metadata, notice & error row (fixed min-height prevents jumps) */
 .wb-agenda-brief .wb-brief-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 20px;
   margin-top: 8px;
   font-size: var(--fs-small);
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--t-meta);
 }
 .wb-agenda-brief .wb-brief-foot.is-hint {
@@ -71,6 +58,7 @@
 }
 .wb-agenda-brief .wb-brief-stamp {
   font-size: var(--fs-small);
+  line-height: 20px;
   color: var(--t-meta);
   font-variant-numeric: tabular-nums;
 }
@@ -93,14 +81,15 @@
 .wb-agenda-brief .wb-brief-foot-txt {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.wb-agenda-brief .wb-brief-foot-txt.is-err {
+  color: var(--danger);
 }
 .wb-agenda-brief .wb-brief-foot-acts {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 14px;
   flex: none;
 }
 
@@ -120,6 +109,7 @@
   cursor: pointer;
   white-space: nowrap;
   position: relative;
+  flex: none;
 }
 .wb-agenda-brief .wb-brief-foot-btn:hover {
   background: var(--bg-2);
@@ -149,6 +139,7 @@
   text-decoration: none;
   white-space: nowrap;
   position: relative;
+  flex: none;
 }
 .wb-agenda-brief .wb-brief-foot-link:hover {
   background: var(--bg-2);
@@ -162,7 +153,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
+  width: 32px;
   height: var(--ctl-h);
   margin: -6px -6px -6px 0;
   padding: 0;
@@ -172,6 +163,7 @@
   color: var(--t-meta);
   cursor: pointer;
   position: relative;
+  flex: none;
 }
 .wb-agenda-brief .wb-brief-foot-dismiss:hover {
   background: var(--bg-2);
@@ -182,70 +174,37 @@
   height: 13px;
 }
 
-/* Empty, generating & error states */
+/* Single-row empty/updating state (height-matched across none/writing/error) */
 .wb-agenda-brief .wb-brief-state-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-height: 20px;
   padding: 2px 0 0;
   font-size: var(--fs-meta);
+  line-height: 20px;
   color: var(--t-meta);
 }
 
-.wb-agenda-brief .wb-brief-skel {
+/* Cold-load placeholder while /api/wb/day-summary is still in flight on a new hub */
+.wb-agenda-brief .wb-brief-loading {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 6px;
+  gap: 10px;
+  padding: 6px 0 4px;
+  min-height: 112px;
 }
-.wb-agenda-brief .wb-brief-skel .skel-line {
+.wb-agenda-brief .wb-brief-loading .skel-line {
   display: block;
   height: 12px;
   border-radius: calc(6px * var(--round));
 }
 
-.wb-agenda-brief .wb-brief-err {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  margin-bottom: 8px;
-  border-radius: calc(8px * var(--round));
-  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
-  color: var(--danger);
-  font-size: var(--fs-small);
-}
-.wb-agenda-brief .wb-brief-err:last-child {
-  margin-bottom: 0;
-}
-.wb-agenda-brief .wb-brief-err .wb-brief-retry {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--ctl-h);
-  padding: 0 var(--btn-small-px);
-  border: var(--bw) solid var(--line-2);
-  border-radius: calc(8px * var(--round));
-  background: var(--bg);
-  color: var(--fg);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  flex: none;
-  position: relative;
-}
-.wb-agenda-brief .wb-brief-err .wb-brief-retry:hover {
-  background: var(--bg-2);
-}
-
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .wb-agenda-brief .wb-brief-foot-btn::after,
   .wb-agenda-brief .wb-brief-foot-link::after,
-  .wb-agenda-brief .wb-brief-foot-dismiss::after,
-  .wb-agenda-brief .wb-brief-err .wb-brief-retry::after {
+  .wb-agenda-brief .wb-brief-foot-dismiss::after {
     content: "";
     position: absolute;
     inset: -6px;
