@@ -181,7 +181,10 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 		"Before doing or delegating work, run `collie task start SLUG`",
 		"Task follow-up checks and fresh-session recovery are exceptions",
 		"and `collie ledger list --open --limit 0` for unfinished requests",
-		"After `task progress` or `task close` handles the follow-up, do not add `task review`",
+		"On a task-followup event, check the current task and version (`task list`) before acting on it",
+		"Record nudges, stalls and reassignments with `task review` unless `task progress` or `task close` already handled the check; then do not add `task review`",
+		"Check delivered results and pending follow-ups before stopping a worker",
+		"Never choose “Review hooks” or trust unreviewed hooks. In `ask-before-tool`, leave confirmations to the human",
 		"Declare it whenever a card cleanly fits one of them",
 		"records every explicit choice or conclusion",
 		"update `memory/okr.md`",
@@ -202,6 +205,7 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 		"Outside conversations are read-only",
 		"resource-guard", // the guard no longer sends the Router events
 		"### Task follow-up details",
+		"unreviewed hooks as a routine step",
 	} {
 		if strings.Contains(manual, unwanted) {
 			t.Fatalf("up-front manual retains conflicting rule %q", unwanted)

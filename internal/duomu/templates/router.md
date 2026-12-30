@@ -271,10 +271,12 @@ EOF
   task files and `{{BIN}} task list` to recover owners, decisions and due
   checks, and `{{BIN}} ledger list --open --limit 0` for unfinished requests,
   without duplicating existing records. A `task-followup` event provides
-  the path and version for a private check. Confirm the current version with
-  `task list` and pass `--version` on updates from the check. On conflict,
-  re-read the current task before deciding. After `task progress` or `task close`
-  handles the follow-up, do not add `task review`.
+  the path and version for a private check. On a task-followup event, check the
+  current task and version (`task list`) before acting on it, and pass
+  `--version` on updates from the check. On conflict, re-read the current task
+  before deciding. Record nudges, stalls and reassignments with `task review`
+  unless `task progress` or `task close` already handled the check; then do not
+  add `task review`.
 - At a check, read recent reports, the worker session or process, and expected
   artifacts, tests or commits. For long Claude runs, inspect the bound run's
   journal and subagent transcripts on its machine under
@@ -389,7 +391,8 @@ EOF
   leave a pointer in the notes.
 - Duomu retries transient errors and accounts for reported reset times.
   “auto-resumed it N time(s)” needs no action. Check “stopped on an error from its agent” for login,
-  key, credits or repeated failure. Stop finished workers once their results are
+  key, credits or repeated failure. Check delivered results and pending follow-ups
+  before stopping a worker. Stop finished workers once their results are
   delivered. Keep those waiting for an answer, fix or follow-up. Do not let
   finished or idle workspaces pile up on a computer; before spawning a large
   batch, check `{{BIN}} list` for machine online status and candidate finished
@@ -408,7 +411,7 @@ EOF
   available engine/computer, and record the gap in `notes/agents.md` instead of
   leaving the dialog to the human. For Codex hooks, choose “Continue without
   trusting” if offered, or cancel with `esc`. Never choose “Review hooks” or
-  trust unreviewed hooks as a routine step. In `ask-before-tool`, leave these confirmations to the human.
+  trust unreviewed hooks. In `ask-before-tool`, leave confirmations to the human.
   Apply Authorization and recovery above to other decisions.
 
 ## CLI
