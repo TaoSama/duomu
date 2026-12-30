@@ -429,6 +429,7 @@ globalThis.DuomuI18n?.add({
     "scopes.sheetTitle": ["项目与话题配置", "Project & topic config"],
     "scopes.allSettings": ["全部设置", "All settings"],
     "scopes.selectScope": ["配置对象", "Scope"],
+    "scopes.shared": ["共用", "Shared"],
     "scopes.groupProjects": ["项目", "Projects"],
     "scopes.groupTopics": ["话题", "Topics"],
     "scopes.kindProject": ["项目", "Project"],

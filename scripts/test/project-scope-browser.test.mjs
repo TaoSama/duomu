@@ -1,3 +1,4 @@
+import { projectListCases } from "./project-list-cases.mjs";
 import { measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -694,3 +695,5 @@ test("v4 Mobile 390: >=44px [···] with project creation, bottom-sheet Entry A
     const openAfterTap = await page.evaluate(() => document.querySelector("#side-groups details.group.proj:not(.lark-task-fold)").open);
     assert.equal(openAfterTap, !target.openBefore, "short tap must still fold/unfold project group");
   }));
+
+projectListCases(withDemo);
