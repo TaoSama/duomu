@@ -308,8 +308,8 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 	sm := sp.s.ext.smallModel
 	var summary *daySummaryText
 	var perAttempt time.Duration
-	hasBackup := sm.hasEligibleBackup(job.model.provider.ID, job.model.model)
-	if hasBackup {
+	hasConfigured := sm.hasConfiguredBackup(job.model.provider.ID, job.model.model)
+	if sm.hasEligibleBackup(job.model.provider.ID, job.model.model) {
 		perAttempt = daySummaryTimeout / 2
 	}
 	_, err = sm.callWithFallback(callCtx, smallModelFallbackOpts{
@@ -328,7 +328,7 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 			summary, verr = daySummaryFromReply(reply, input, given)
 			return verr
 		},
-		alertOnAllFailed: hasBackup,
+		alertOnAllFailed: hasConfigured,
 	})
 	if err != nil {
 		return nil, err

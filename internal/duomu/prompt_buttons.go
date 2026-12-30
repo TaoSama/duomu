@@ -2004,8 +2004,8 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 	}
 	machine := s.ext.smallModel.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
-	hasBackup := s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel)
-	if hasBackup {
+	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
+	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
 		perAttempt = 20 * time.Second
 		backupAttempt = 25 * time.Second
 	}
@@ -2020,7 +2020,7 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 		maxTokens:            promptPreviewMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: backupAttempt,
-		alertOnAllFailed:     hasBackup,
+		alertOnAllFailed:     hasConfigured,
 	})
 	if callErr != nil {
 		return "", chosenModel, true, callErr
@@ -2041,8 +2041,8 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 	}
 	machine := s.ext.smallModel.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
-	hasBackup := s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel)
-	if hasBackup {
+	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
+	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
 		perAttempt = 20 * time.Second
 		backupAttempt = 25 * time.Second
 	}
@@ -2057,7 +2057,7 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 		maxTokens:            promptPreviewMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: backupAttempt,
-		alertOnAllFailed:     hasBackup,
+		alertOnAllFailed:     hasConfigured,
 	}, onStart, onDelta)
 	if callErr != nil {
 		return strings.TrimSpace(res.Reply), res.Model, true, streamEmitted, callErr

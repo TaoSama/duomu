@@ -481,6 +481,19 @@ func smallModelShouldFallbackTextOnly(err error) bool {
 	if !errors.As(err, &callErr) || callErr.failure == smallModelCallModelNotFound {
 		return false
 	}
+	switch callErr.httpStatus {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
+func smallModelFailoverShouldFallbackTextOnly(err error) bool {
+	var callErr *smallModelCallError
+	if !errors.As(err, &callErr) || callErr.failure == smallModelCallModelNotFound {
+		return false
+	}
 	// Quota / billing errors (including HTTP 400 with insufficient_quota) are
 	// never image-capability rejections and must trigger normal failover.
 	if smallModelIsQuotaMessage(callErr.message) {
@@ -496,9 +509,9 @@ func smallModelShouldFallbackTextOnly(err error) bool {
 		msg := strings.ToLower(callErr.message)
 		for _, tok := range []string{
 			"image", "vision", "multimodal", "media_type", "media type",
-			"mime", "base64", "data:image", "data url", "file format",
-			"pixel", "dimension", "resolution", "decode", "corrupt",
-			"webp", "png", "jpeg", "jpg", "gif", "too large",
+			"mime", "base64", "data:image", "data url",
+			"pixel", "dimension", "resolution",
+			"webp", "png", "jpeg", "jpg", "gif",
 		} {
 			if strings.Contains(msg, tok) {
 				return true
@@ -510,8 +523,18 @@ func smallModelShouldFallbackTextOnly(err error) bool {
 	}
 }
 
+func (sm *smallModelHost) markModelTextOnlyWithEpoch(providerID, model string, epoch uint64) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if epoch != 0 && sm.currentProviderEpochLocked(providerID) != epoch {
+		return
+	}
+	ensureMap(&sm.textOnlyModels)
+	sm.textOnlyModels[providerID+"\x00"+model] = true
+}
+
 func smallModelHasMeaningfulMessageText(body string) bool {
-	s := strings.TrimSpace(body)
+	s := strings.ToLower(strings.TrimSpace(body))
 	if s == "" {
 		return false
 	}
@@ -519,13 +542,7 @@ func smallModelHasMeaningfulMessageText(body string) bool {
 		"[附件]", "[图片]", "[图像]", "[图片消息]", "[表情]", "[贴纸]",
 		"[image]", "[photo]", "[attachment]", "[sticker]",
 	} {
-		for {
-			idx := strings.Index(strings.ToLower(s), ph)
-			if idx < 0 {
-				break
-			}
-			s = strings.TrimSpace(s[:idx] + " " + s[idx+len(ph):])
-		}
+		s = strings.ReplaceAll(s, ph, " ")
 	}
 	return strings.TrimSpace(s) != ""
 }
@@ -558,9 +575,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		return IngressSemanticResult{LatencyMs: 0}, ctx.Err()
 	}
 
-	// Keep total wall-clock failover latency close to single-attempt main (15s ->
-	// 20s in production, vs 45-50s unbounded) so hanging models cannot stall
-	// queued watch messages behind the 4-slot semantic concurrency limit.
+	// Keep total wall-clock failover latency strictly identical to main (15s in
+	// production, plus node image-prep/tunnel headroom when applicable) so backup
+	// attempts never slow down queued watch messages behind the 4-slot limit.
 	nodeHeadroom := time.Duration(0)
 	if in.execMachine != "" && sm.supportsNodeLocalImages(in.execMachine) {
 		nodeHeadroom = smallModelNodeTunnelHeadroom(in.timeout)
@@ -568,11 +585,11 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			nodeHeadroom += sm.nodePrepBudget()
 		}
 	}
-	totalBudget := in.timeout + min(in.timeout/3, 5*time.Second) + nodeHeadroom
+	totalBudget := in.timeout + nodeHeadroom
 	primaryTO := in.timeout
-	backupTO := max(in.timeout*2/3, 20*time.Millisecond)
+	backupTO := in.timeout
 	if sm.hasEligibleBackup(in.primary.ID, in.model) {
-		primaryTO = max(in.timeout*2/3, 20*time.Millisecond)
+		primaryTO = max(in.timeout/2, 20*time.Millisecond)
 	}
 
 	// Fast text-only path shares callWithFallback directly.
@@ -699,6 +716,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 	var lastKey, lastProxy string = in.apiKey, in.primary.ProxyURL
 	attempted := 0
 	backupFailed := 0
+	realCallFailed := false
 
 	finishOK := func(cand smallModelCandidate, matched bool, reason string) (IngressSemanticResult, error) {
 		latency := time.Since(start).Milliseconds()
@@ -715,11 +733,11 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 					sm.logSwitchToBackup(in.primary, in.model, cand, firstPrimaryErr, in.apiKey)
 				}
 			}
-			// Backup handled the request cleanly: record non-failure so alternating
-			// outages and backup successes do not trigger a false alert streak.
+			// Backup handled the request cleanly: break failure streak silently
+			// without falsely marking a cooling primary as recovered.
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
-				machine: in.execMachine, caller: in.caller,
+				machine: in.execMachine, caller: in.caller, backupHandled: true,
 			})
 		}
 		verdict := watchActionIgnore
@@ -798,10 +816,10 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			return IngressSemanticResult{LatencyMs: time.Since(start).Milliseconds()}, errSmallModelPureImageLoadFailed
 		}
 
-		if err != nil && smallModelShouldFallbackTextOnly(err) && ctx.Err() == nil && budgetCtx.Err() == nil {
+		if err != nil && smallModelFailoverShouldFallbackTextOnly(err) && ctx.Err() == nil && budgetCtx.Err() == nil {
 			cached := smallModelShouldCacheTextOnly(err)
 			if cached {
-				sm.markModelTextOnly(cand.Provider.ID, cand.Model)
+				sm.markModelTextOnlyWithEpoch(cand.Provider.ID, cand.Model, cand.ConfigEpoch)
 			}
 			if cand.IsPrimary {
 				primaryImageOnlySkip = true
@@ -820,6 +838,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			err = &smallModelCallError{message: perr.Error(), failure: smallModelCallInvalidReply, cause: perr}
 		}
 
+		realCallFailed = true
 		lastErr = err
 		if cand.IsPrimary {
 			firstPrimaryErr = err
@@ -891,6 +910,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 						}
 						err = &smallModelCallError{message: perr.Error(), failure: smallModelCallInvalidReply, cause: perr}
 					}
+					realCallFailed = true
 					lastErr = err
 					if cand.IsPrimary {
 						firstPrimaryErr = err
@@ -927,7 +947,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		}
 	}
 	_, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr)
-	if attempted > 0 && ctx.Err() == nil && (!primaryImageOnlySkip || lastIsTunnel) {
+	if realCallFailed && ctx.Err() == nil {
 		alertErr := firstPrimaryErr
 		if lastIsTunnel {
 			alertErr = lastErr

@@ -25,6 +25,49 @@ func (sm *smallModelHost) failoverEnabledWithChain() bool {
 	return false
 }
 
+// hasConfiguredBackup reports whether failover is enabled and the global chain
+// contains at least one enabled, validly bound backup slot distinct from the
+// caller's primary (bound provider, non-empty API key, supported model),
+// regardless of whether those backup slots are currently cooling. Used for
+// deciding whether all-failed alert tracking stays active across rounds.
+func (sm *smallModelHost) hasConfiguredBackup(primaryProviderID, primaryModel string) bool {
+	if sm == nil {
+		return false
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.hasConfiguredBackupLocked(strings.TrimSpace(primaryProviderID), strings.TrimSpace(primaryModel))
+}
+
+func (sm *smallModelHost) hasConfiguredBackupLocked(primaryProviderID, primaryModel string) bool {
+	if !sm.failoverPolicy.Enabled || len(sm.failoverPolicy.Chain) == 0 {
+		return false
+	}
+	pKey := smallModelTargetKey(primaryProviderID, primaryModel)
+	secrets := sm.readSecretsLocked()
+	provByID := make(map[string]SmallModelProvider, len(sm.providers))
+	for _, p := range sm.providers {
+		provByID[p.ID] = p
+	}
+	for _, slot := range sm.failoverPolicy.Chain {
+		if !slot.Enabled {
+			continue
+		}
+		if smallModelTargetKey(slot.ProviderID, slot.Model) == pKey {
+			continue
+		}
+		p, ok := provByID[slot.ProviderID]
+		if !ok || strings.TrimSpace(secrets[slot.ProviderID]) == "" {
+			continue
+		}
+		if !providerSupportsModel(p, slot.Model) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // hasEligibleBackup reports whether failover is enabled and the global chain
 // currently contains at least one enabled, runnable backup slot distinct from
 // the caller's primary (bound provider, non-empty API key, supported model,
@@ -205,8 +248,9 @@ func (sm *smallModelHost) attemptBudgetContext(parent context.Context, machine s
 }
 
 func smallModelAttemptTimeout(budgetCtx context.Context, base, backup time.Duration, candIdx, totalCands int, isPrimary, primarySkipped bool) time.Duration {
+	_ = primarySkipped
 	attemptTO := base
-	if !isPrimary && !primarySkipped && backup > 0 {
+	if !isPrimary && backup > 0 {
 		attemptTO = backup
 	}
 	if dl, ok := budgetCtx.Deadline(); ok {
@@ -262,7 +306,7 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			}
 		}
 		if err != nil {
-			if opts.observeAlerts && ctx.Err() == nil {
+			if (opts.observeAlerts || opts.alertOnAllFailed) && ctx.Err() == nil {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 					machine: opts.machine, caller: opts.caller,
@@ -271,7 +315,7 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			}
 			return smallModelFallbackResult{Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 1}, err
 		}
-		if opts.observeAlerts {
+		if opts.observeAlerts || opts.alertOnAllFailed {
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 				machine: opts.machine, caller: opts.caller,
@@ -374,12 +418,12 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			if sm.recordBackupSuccess(primary.ID, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey, primary.ProxyURL) {
 				sm.logSwitchToBackup(primary, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey)
 			}
-			// Backup handled the call cleanly: record non-failure so alternating
-			// outages and backup successes do not accumulate a false alert streak.
+			// Backup handled the call cleanly: break failure streak silently without
+			// falsely marking the cooling primary itself as recovered.
 			if opts.observeAlerts || opts.alertOnAllFailed {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
+					machine: opts.machine, caller: opts.caller, backupHandled: true,
 				})
 			}
 			return smallModelFallbackResult{
@@ -464,6 +508,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 		callCtx, cancel := sm.attemptBudgetContext(ctx, opts.machine, opts.perAttemptTimeout)
 		defer cancel()
 		started := false
+		clientWriteErr := false
 		reply, callErr := sm.callProtocolStream(callCtx, smallModelCall{
 			proto:           primary.Protocol,
 			baseURL:         primary.BaseURL,
@@ -483,16 +528,34 @@ func (sm *smallModelHost) callStreamWithFallback(
 				started = true
 				if onStart != nil {
 					if serr := onStart(primaryModel); serr != nil {
+						clientWriteErr = true
 						return serr
 					}
 				}
 			}
 			emitted = true
 			if onDelta != nil {
-				return onDelta(delta)
+				if derr := onDelta(delta); derr != nil {
+					clientWriteErr = true
+					return derr
+				}
 			}
 			return nil
 		})
+		if opts.observeAlerts || opts.alertOnAllFailed {
+			if callErr == nil {
+				sm.observeCallOutcome(smallModelOutcome{
+					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+					machine: opts.machine, caller: opts.caller,
+				})
+			} else if !emitted && !clientWriteErr && ctx.Err() == nil && !errors.Is(callErr, errSmallModelTruncated) {
+				sm.observeCallOutcome(smallModelOutcome{
+					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+					machine: opts.machine, caller: opts.caller,
+					apiKey: opts.primaryAPIKey, proxyURL: primary.ProxyURL, err: callErr,
+				})
+			}
+		}
 		return smallModelFallbackResult{
 			Reply: reply, Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 1,
 		}, emitted, callErr
@@ -592,7 +655,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 			if opts.observeAlerts || opts.alertOnAllFailed {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
+					machine: opts.machine, caller: opts.caller, backupHandled: true,
 				})
 			}
 			return smallModelFallbackResult{

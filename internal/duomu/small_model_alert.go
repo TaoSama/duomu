@@ -60,14 +60,15 @@ type smallModelCallSample struct {
 }
 
 type smallModelOutcome struct {
-	providerID   string
-	providerName string
-	model        string
-	machine      string
-	caller       string
-	apiKey       string
-	proxyURL     string
-	err          error
+	providerID    string
+	providerName  string
+	model         string
+	machine       string
+	caller        string
+	apiKey        string
+	proxyURL      string
+	err           error
+	backupHandled bool
 }
 
 type smallModelAlertState struct {
@@ -784,6 +785,21 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	// Successful invocation.
 	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
 	st.consecutiveFailures = 0
+	if out.backupHandled {
+		// A backup channel handled this call while the primary was bypassed/cooling:
+		// break any consecutive-failure streak without falsely marking the primary
+		// itself as recovered (small_model_ok requires real primary successes).
+		if !st.alerting {
+			if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
+				st.incidentFirstFailAt = time.Time{}
+				st.incidentFailCount = 0
+				st.lastFailureAt = time.Time{}
+				st.lastSafeError = ""
+				st.lastRawError = ""
+			}
+		}
+		return nil
+	}
 	st.consecutiveSuccesses++
 	if !st.alerting {
 		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
