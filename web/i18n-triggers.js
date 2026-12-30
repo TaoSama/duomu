@@ -73,7 +73,7 @@ globalThis.DuomuI18n?.add({
     "sm.fbAfterCooldown": ["冷却到期后", "After cooldown"],
     "sm.fbAutoRestore": ["下次调用时试回主通道", "Retry on next call"],
     "sm.fbNoteCost": ["服务商指定的冷却时间优先。检测和试探会请求模型，可能计费。", "A cooldown set by the provider takes priority. Checks and probes call the model and may cost money."],
-    "sm.fbNoteScope": ["与主模型相同的备用会跳过。知识库抽取仍只用指定模型。", "A backup identical to the primary is skipped. Knowledge base extraction still uses only its own model."],
+    "sm.fbNoteScope": ["与主模型相同的备用会跳过。知识库抽取也会用这里的备用（没升级的电脑除外）。", "A backup identical to the primary is skipped. Knowledge base extraction also uses these backups (except on computers that haven't been updated)."],
     "sm.fbActive": ["接管中", "Active"],
     "sm.fbUnbound": ["未绑定", "Unbound"],
     "sm.fbModelUnavailable": ["模型不可用", "Model unavailable"],
