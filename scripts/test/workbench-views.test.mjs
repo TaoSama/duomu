@@ -144,7 +144,7 @@ test("extension view consumes one prefetch and only reuses fresh, non-sensitive 
   const prefetch = views.prefetch(module.id);
   assert.equal(requestCount, 1);
   views.showExtension(module, main, prefetch);
-  assert.match(main.innerHTML, /data-state="loading"[\s\S]*正在加载扩展视图/);
+  assert.match(main.innerHTML, /data-state="loading"[\s\S]*正在读取/);
   await new Promise(setImmediate);
   assert.equal(requestCount, 1);
   assert.match(main.innerHTML, /data-state="ready"/);
@@ -189,7 +189,7 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
   views.showExtension({ id: "example:panel" }, main);
   await new Promise(setImmediate);
   const first = main.innerHTML;
-  assert.equal(first.match(/<summary>趋势数值<\/summary><p>([^<]+)<\/p>/)?.[1], expected);
+  assert.equal(first.match(/<summary>最近变化<\/summary><p>([^<]+)<\/p>/)?.[1], expected);
   poll();
   await new Promise(setImmediate);
   assert.equal(main.innerHTML, first);

@@ -21,10 +21,10 @@
     return fmt;
   }
   const STATE_DEFS = {
-    offline: ["wb.extOffline", "扩展离线，暂时无法加载"],
-    disabled: ["wb.extDisabled", "扩展已停用，可在「接入」重新开启"],
-    unavailable: ["wb.extUnavail", "扩展视图当前不可用"],
-    incompatible: ["wb.extIncompat", "此视图需要更新 Duomu 后查看"],
+    offline: ["wb.extOffline", "所在电脑不在线，恢复后会自动更新"],
+    disabled: ["wb.extDisabled", "已关闭"],
+    unavailable: ["wb.extUnavail", "暂时打不开"],
+    incompatible: ["wb.extIncompat", "更新 Duomu 后就能看"],
   };
   const states = new Proxy(STATE_DEFS, {
     get(target, prop) {
@@ -116,7 +116,7 @@
       const min = Math.min(...normalized), span = Math.max(...normalized) - min;
       const coords = normalized.map((n, i) => `${(i * 118 / Math.max(1, normalized.length - 1) + 1).toFixed(1)},${(31 - ((span ? (n - min) / span : 0.5) * 30)).toFixed(1)}`);
       return `<div class="wb-trend"><svg viewBox="0 0 120 32" aria-hidden="true"><polyline points="${coords.join(" ")}" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        <details><summary>${tx("wb.extTrend", "趋势数值")}</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
+        <details><summary>${tx("wb.extTrend", "最近变化")}</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
     }
 
     const extensionPath = (id) => `/api/wb/${encodeURIComponent(id)}`;
@@ -191,7 +191,7 @@
     function reloadView() {
       if (!current) return;
       setReport(current, "");
-      if (current.state === "error") draw(current, current.view, "loading", tx("wb.extReloading", "正在重新加载扩展视图…"), current.status);
+      if (current.state === "error") draw(current, current.view, "loading", tx("wb.extReloading", "正在重新读取…"), current.status);
       return refresh(current, true);
     }
 
@@ -233,7 +233,7 @@
       current = entry;
       if (m.sensitive || ["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
       const unavailable = states[m.ext_view?.state];
-      draw(entry, cachedView(m.id), unavailable ? "error" : "loading", unavailable || tx("wb.extLoading", "正在加载扩展视图…"));
+      draw(entry, cachedView(m.id), unavailable ? "error" : "loading", unavailable || tx("wb.extLoading", "正在读取…"));
       refresh(entry, false, prefetched);
       entry.poll = setInterval(() => { if (!document.hidden && !actionPending && !dialog.open) refresh(entry); }, 15000);
     }
@@ -253,19 +253,19 @@
       return `<div class="wb-frame-page" data-state="loading">
         <button type="button" class="btn small wb-frame-exit" data-wb-full hidden>${ico("x")}${tx("wb.frameExitFull", "退出全屏")}</button>
         <div class="wb-frame-source wb-mobile-only">${ico("globe")}<span title="${esc(address)}">${esc(address)}</span>
-          <span>${m.hub_login ? tx("wb.frameHubLogin", "共享登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span></div>
+          <span>${m.hub_login ? tx("wb.frameHubLogin", "共用登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span></div>
         <div class="wb-frame-area">
           <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
           <div class="wb-link-card wb-frame-loading" role="status" tabindex="-1">
-            <span class="spinner" aria-hidden="true"></span><span>${tx("wb.frameLoading", "正在加载网页…")}</span>
+            <span class="spinner" aria-hidden="true"></span><span>${tx("wb.frameLoading", "正在打开网页…")}</span>
           </div>
           <div class="wb-link-card wb-frame-fallback" tabindex="-1" hidden>
-            <div class="wb-web-icon">${ico("circle-alert")}</div><h3>${tx("wb.frameFallbackTitle", "未能确认网页已加载")}</h3>
+            <div class="wb-web-icon">${ico("circle-alert")}</div><h3>${tx("wb.frameFallbackTitle", "网页没有打开")}</h3>
             <p class="muted" role="status"></p>
-            <div class="wb-frame-links"><button type="button" class="btn primary" data-wb-reload>${tx("wb.frameReload", "重新加载")}</button>
-              <button type="button" class="btn" data-wb-open>${tx("wb.embedTab", "新标签打开")}</button>
-              <button type="button" class="btn" data-wb-show-frame hidden>${tx("wb.frameShowAnyway", "仍然显示页面")}</button>
-              ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${tx("wb.frameOpenOrigin", "打开原站")}</a>` : ""}</div>
+            <div class="wb-frame-links"><button type="button" class="btn primary" data-wb-reload>${tx("wb.frameReload", "重试")}</button>
+              <button type="button" class="btn" data-wb-open>${tx("wb.embedTab", "在新标签打开")}</button>
+              <button type="button" class="btn" data-wb-show-frame hidden>${tx("wb.frameShowAnyway", "仍然显示")}</button>
+              ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${tx("wb.frameOpenOrigin", "直接打开原网站")}</a>` : ""}</div>
           </div>
         </div>
       </div>`;
@@ -343,12 +343,12 @@
         loaded = false;
         try {
           if (!m.hub_login && location.protocol === "https:" && new URL(m.url).protocol === "http:") {
-            showFallback(tx("wb.frameHttpOnly", "此网页使用 HTTP，请在新标签打开。"));
+            showFallback(tx("wb.frameHttpOnly", "这个网址没有加密，浏览器不允许在这里打开。请在新标签打开"));
             return;
           }
           const url = m.hub_login ? await enterURL(m) : m.url;
           if (!page.isConnected || mine !== attempt) return;
-          timer = setTimeout(() => diagnose(tx("wb.frameTimeout", "等待超时。可以重试或打开原网页检查连接。")), frameTimeoutMs);
+          timer = setTimeout(() => diagnose(tx("wb.frameTimeout", "网站一直没有回应，可能是网络或网站的问题")), frameTimeoutMs);
           navigated = true;
           frame.src = url;
         } catch (err) {
@@ -365,7 +365,7 @@
         }
       });
       frame.addEventListener("error", () => {
-        if (navigated) showFallback(tx("wb.frameError", "可在新标签检查网站是否能打开。"));
+        if (navigated) showFallback(tx("wb.frameError", "网站没有打开，可以在新标签里试试"));
       });
       function setFullscreen(on) {
         if (!page.isConnected) return false;
@@ -408,7 +408,7 @@
           resize();
         },
         help() {
-          diagnose(loaded ? tx("wb.frameHelpLoaded", "检查网络或登录状态，也可以在新标签打开。") : tx("wb.frameHelpPending", "正在等待网页响应，可以重试或在新标签打开。"));
+          diagnose(loaded ? tx("wb.frameHelpLoaded", "网站已有回应。如果是空白，可能需要登录，或它不允许在这里打开") : tx("wb.frameHelpPending", "网站还没回应，可以再等等"));
         },
         close() {
           attempt++;
@@ -423,7 +423,7 @@
 
     function refreshLang() {
       if (!current) return;
-      const st = current.state === "ready" ? (current.view?.status || tx("wb.extOnline", "扩展在线")) : (states[current.m.ext_view?.state] || tx("wb.extLoading", "正在加载扩展视图…"));
+      const st = current.state === "ready" ? (current.view?.status || tx("wb.extOnline", "扩展在线")) : (states[current.m.ext_view?.state] || tx("wb.extLoading", "正在读取…"));
       current.html = "";
       draw(current, current.view, current.state, st);
     }

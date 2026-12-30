@@ -39,7 +39,7 @@
       field("icon").placeholder = (editing?.kind || "web") === "link" ? tx("common.default", "默认") : "🌐";
       field("token").placeholder = editing?.has_token
         ? tx("ext.secretSet", "已设置，留空不改")
-        : tx("wb.tokenOptionalPh", "可选：网站给的只读 token");
+        : tx("wb.tokenOptionalPh", "网站不需要就不填");
       const cfg = config(), gSel = field("group");
       if (cfg && gSel) {
         const curG = gSel.value;
@@ -96,14 +96,14 @@
       const mine = ++probeSeq;
       const btn = $("#wb-probe");
       busy(btn, true);
-      $("#wb-probe-note").textContent = tx("wb.probing", "检测中…");
+      $("#wb-probe-note").textContent = tx("wb.probing", "正在检查…");
       try {
         const p = await api("/api/wb/probe", { body: { url } });
         if (mine !== probeSeq || !dlg.open) return; // another URL or module since
         if (!embedTouched) setSeg("embed", p.embed);
         $("#wb-probe-note").textContent = p.embed === "iframe"
-          ? tx("wb.probeCanEmbed", "可以嵌入")
-          : tx("wb.probeCannotEmbed", "不能嵌入（{reason}），会在新标签打开", { reason: p.reason }) +
+          ? tx("wb.probeCanEmbed", "可以在工作台里打开")
+          : tx("wb.probeCannotEmbed", "这个网站不允许在工作台里打开，会用新标签打开", { reason: p.reason }) +
             (p.same ? tx("wb.probeOwnSite", "。这像是你自己的站点：让它的响应头带上 frame-ancestors {origin} 就能嵌进来", { origin: location.origin }) : "");
       } catch (err) { if (mine === probeSeq) $("#wb-probe-note").textContent = err.message; }
       finally { if (mine === probeSeq) busy(btn, false); }
@@ -132,8 +132,8 @@
         if (editing) {
           const i = next.modules.findIndex((m) => m.id === id);
           if (editing.share !== "off" && v.share === "off" && await ask({
-            title: tx("wb.purgeTitle", "同时删除它的快照和记忆？"),
-            text: tx("wb.purgeText", "不删的话，已经沉淀的内容会留在 Duomu 的记忆里"),
+            title: tx("wb.purgeTitle", "同时删除它的存档和 Duomu 记住的内容？"),
+            text: tx("wb.purgeText", "不删的话，Duomu 会继续记得"),
             ok: tx("common.delete", "删除"), warn: true,
           })) purge.push(id);
           next.modules[i] = { ...next.modules[i], ...v };
@@ -164,7 +164,7 @@
       if (!editing) return;
       const mTitle = globalThis.DuomuI18n?.localizeWbModuleTitle?.(editing) || editing.title;
       if (!(await ask({ title: tx("wb.removeAsk", "移除「{title}」？", { title: mTitle }), ok: tx("common.remove", "移除"), warn: true }))) return;
-      const purge = editing.share !== "off" && await ask({ title: tx("wb.purgeTitle", "同时删除它的快照和记忆？"), ok: tx("common.delete", "删除"), warn: true }) ? [editing.id] : [];
+      const purge = editing.share !== "off" && await ask({ title: tx("wb.purgeTitle", "同时删除它的存档和 Duomu 记住的内容？"), ok: tx("common.delete", "删除"), warn: true }) ? [editing.id] : [];
       const next = clone();
       next.modules = next.modules.filter((m) => m.id !== editing.id);
       const removingCurrent = cur() === editing.id;

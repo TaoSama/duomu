@@ -25,9 +25,9 @@
     },
   });
   const SHARE_DEFS = {
-    off: ["wb.shareOff", "不给"],
-    read: ["wb.shareRead", "按需读"],
-    keep: ["wb.shareKeep", "沉淀"],
+    off: ["wb.shareOff", "不允许"],
+    read: ["wb.shareRead", "需要时查看"],
+    keep: ["wb.shareKeep", "每天存档"],
   };
   const SHARE = new Proxy(SHARE_DEFS, {
     get(target, prop) {
@@ -38,9 +38,9 @@
     },
   });
   const SHARE_HINT_DEFS = {
-    off: ["wb.shareHintOff", "Agent 看不到这个模块"],
-    read: ["wb.shareHintRead", "Duomu 和它派出的 worker 可以用 duomu wb read 现取"],
-    keep: ["wb.shareHintKeep", "另外每天存一份快照，做梦时提炼进 Duomu 的记忆"],
+    off: ["wb.shareHintOff", "Duomu 看不到"],
+    read: ["wb.shareHintRead", "你问到时，Duomu 会去看"],
+    keep: ["wb.shareHintKeep", "每天存一份，重要的会记住"],
   };
   const shareHint = (k) => SHARE_HINT_DEFS[k] ? tx(SHARE_HINT_DEFS[k][0], SHARE_HINT_DEFS[k][1]) : "";
   const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -297,12 +297,12 @@
           hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
         });
       }
-      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: pageHTML._fmt.format(new Date(m.snap_at)) }) : "";
+      const snap = m.snap_at ? tx("wb.lastSnap", "{time} 存过", { time: pageHTML._fmt.format(new Date(m.snap_at)) }) : "";
       return `<div class="wb-link-card">
         <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
-        <p class="muted">${tx("wb.newTabCardDesc", "{host} 在新标签里打开（网站不允许被嵌入时用这种方式）。", { host: esc(host(m.url)) })}</p>
+        <p class="muted">${tx("wb.newTabCardDesc", "{host} 只能在新标签打开", { host: esc(host(m.url)) })}</p>
         <button type="button" class="btn primary" data-wb-open>${tx("wb.openInNewTabBtn", "在新标签打开")}</button>
-        <p class="muted wb-share-line">${tx("wb.shareColon", "给 Agent：{share}", { share: SHARE[m.share] })}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
+        <p class="muted wb-share-line">${tx("wb.shareColon", "允许 Duomu 查看：{share}", { share: SHARE[m.share] })}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
     }
 
     function render(prefetched = null) {
@@ -449,7 +449,7 @@
         unmountView();
         updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
         $("#wb-main")._key = "";
-        $("#wb-main").innerHTML = `<p class="panel-intro">${tx("wb.loading", "正在加载工作台…")}</p>`;
+        $("#wb-main").innerHTML = `<p class="panel-intro">${tx("wb.loading", "正在打开…")}</p>`;
         // Extension routes carry a distinct ID, so the view can load while
         // the list still resolves its title, permissions and navigation.
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
@@ -528,7 +528,7 @@
     }
 
     async function save(next, purge = [], redraw = true) {
-      if (saving) throw new Error(tx("wb.savingBusy", "工作台正在保存，请稍后再试"));
+      if (saving) throw new Error(tx("wb.savingBusy", "正在保存，稍等一下"));
       saving = true;
       try {
         cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
@@ -589,7 +589,7 @@
         const { wbCommand, wbCommandAction } = button.dataset;
         if (wbCommand === "ask") askTyped(query);
         else if (wbCommand === "add") add.open();
-        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
+        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "这个操作现在不能用"), "attn");
       },
     });
     async function runCollageAction(button) {

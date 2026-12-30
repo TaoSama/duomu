@@ -1,0 +1,95 @@
+// How the workbench writes a reading: the number and its unit, the day it
+// counts or how old it is. The overview, module pages and any other page draw
+// a module's figures with this.
+(() => {
+  "use strict";
+  const { dayLabel, readingDay } = window.duomuTime;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const locale = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
+  const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+  const STALE_AFTER = 6 * HOUR;
+  const COMPACT_FROM = 100_000;
+  const CARD_FIGURES = 6;
+  const TIMESTAMP = /(?:[^\s·]+\s*·\s*)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d))/;
+  const NO_VALUE = /^(?:|-|—|暂无|暂无数据|不可用|unknown|unavailable)$/i;
+
+  function ago(at, now = Date.now()) {
+    const ms = now - Date.parse(at);
+    if (!Number.isFinite(ms)) return "";
+    if (ms < MINUTE) return tx("wb.agoNow", "刚刚");
+    if (ms < HOUR) return tx("wb.agoMin", "{n} 分钟前", { n: Math.floor(ms / MINUTE) });
+    if (ms < DAY) return tx("wb.agoHour", "{n} 小时前", { n: Math.floor(ms / HOUR) });
+    return tx("wb.agoDay", "{n} 天前", { n: Math.floor(ms / DAY) });
+  }
+
+  // splitValue separates the number to draw large from its unit:
+  // "11.50 kWh" is 11.5 and kWh, "3 / 5 本" is 3 / 5 and 本.
+  function splitValue(value) {
+    const text = String(value ?? "").trim();
+    const match = /^([-+]?\d[\d,]*(?:\.\d+)?)(\s*\/\s*\d[\d,]*(?:\.\d+)?)?\s*(.*)$/.exec(text);
+    if (!match || /^[-:.]\d/.test(match[3])) return { number: text, unit: "" }; // a time or a version is no number
+    const [, head, of = "", unit] = match;
+    const n = Number(head.replaceAll(",", ""));
+    if (of) return { number: head + of, unit };
+    if (Math.abs(n) < COMPACT_FROM) return { number: new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(n), unit };
+    const parts = new Intl.NumberFormat(locale(), { notation: "compact", maximumFractionDigits: 1 }).formatToParts(n);
+    const scale = parts.filter((part) => part.type === "compact").map((part) => part.value).join("");
+    return { number: parts.filter((part) => part.type !== "compact").map((part) => part.value).join("").trim(), unit: [scale, unit].filter(Boolean).join(" ") };
+  }
+
+  // rowTime takes the day or the timestamp an extension writes into a row's
+  // detail out of it; the rest of the detail stays.
+  function rowTime(detail) {
+    const day = readingDay(detail);
+    if (day) return { detail: detail.split("·").slice(0, -2).join("·").trim(), at: "", date: day };
+    const match = TIMESTAMP.exec(detail || "");
+    if (!match || !Number.isFinite(Date.parse(match[1]))) return { detail: detail || "", at: "", date: "" };
+    return { detail: detail.replace(match[0], "").replace(/^\s*·\s*|\s*·\s*$/g, ""), at: match[1], date: "" };
+  }
+
+  // seriesName drops the number that told a source's days apart ("Power 1",
+  // "Power 2"): beside the day it says nothing.
+  const seriesName = (m) => m.date ? String(m.label).replace(/\s*\d+$/, "") || m.label : m.label;
+  const figureLabel = (m) => m.key === "records" ? tx("wb.figRecords", "记录") : seriesName(m);
+
+  function sparkSVG(points) {
+    const nums = (points || []).map(Number).filter(Number.isFinite);
+    if (nums.length < 2) return "";
+    const min = Math.min(...nums), span = Math.max(...nums) - min;
+    const at = nums.map((n, i) => `${(i * 94 / (nums.length - 1) + 1).toFixed(1)},${(span ? 21 - (n - min) / span * 18 : 12).toFixed(1)}`);
+    return `<svg class="wb-fig-spark" viewBox="0 0 96 24" preserveAspectRatio="none" aria-hidden="true"><polyline points="${at.join(" ")}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+
+  const isZero = (m) => /^[-+]?0+(?:\.0+)?(?!\d|\.|:|\s*\/)/.test(String(m.value ?? "").trim());
+
+  // The words over a number. A daily figure goes by its day, and only the
+  // first of a series spells out what is counted; another one its source has
+  // not touched for an hour says so, in the warning colour once it is hours old.
+  function headHTML(m, previous, esc, now) {
+    const label = esc(figureLabel(m));
+    const day = m.date && dayLabel(m.date, now);
+    if (day) {
+      const again = previous?.date && figureLabel(previous) === figureLabel(m);
+      return `<span${again ? ' class="visually-hidden"' : ""}>${label}</span><span>${esc(day)}</span>`;
+    }
+    const age = m.at ? now - Date.parse(m.at) : 0;
+    return `<span>${label}</span>${age >= HOUR ? `<small${age >= STALE_AFTER ? ' class="is-stale"' : ""}>${esc(ago(m.at, now))}</small>` : ""}`;
+  }
+
+  // figuresHTML draws figures: {label, value, tone?, at?, date?, trend?}. A
+  // value that has not arrived is said in words, never as 0.
+  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now() } = {}) {
+    const shown = (metrics || []).slice(0, max);
+    if (!shown.length) return "";
+    return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
+      const missing = NO_VALUE.test(String(m.value ?? "").trim());
+      const { number, unit } = missing ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(m.value);
+      return `<div class="wb-fig">
+        <dt>${headHTML(m, shown[i - 1], esc, now)}</dt>
+        <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${missing ? ' class="is-missing"' : ""}><b>${esc(number)}</b>${unit ? `<span>${esc(unit)}</span>` : ""}</dd>
+        ${sparkSVG(m.trend)}</div>`;
+    }).join("")}</dl>`;
+  }
+
+  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figuresHTML, CARD_FIGURES };
+})();

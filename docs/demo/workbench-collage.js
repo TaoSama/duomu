@@ -198,9 +198,9 @@
     } else {
       headline = m.kind === "web"
         ? (options.host(m.url) || tx("wb.srcWeb", "网页"))
-        : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || tx("wb.srcExt", "扩展视图"));
+        : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || tx("wb.srcExt", "来自扩展"));
       sub = summary?.text || (m.kind === "web"
-        ? (m.embed === "iframe" ? tx("wb.embedIframe", "嵌在工作台里") : tx("wb.embedTab", "新标签打开"))
+        ? (m.embed === "iframe" ? tx("wb.embedIframe", "在工作台里打开") : tx("wb.embedTab", "在新标签打开"))
         : tx("wb.noStatusUpdate", "暂无状态更新"));
       countText = formatStamp(m.snap_at) || "";
     }
@@ -218,7 +218,7 @@
       trend: trendRow?.trend || null,
       firstAction: firstActionRow ? { id: firstActionRow.action.id, label: firstActionRow.action.label, rowLabel: firstActionRow.label } : null,
       hasErr: !!(m.snap_err || (m.kind === "extension" && options.states?.[m.ext_view?.state])),
-      errLabel: m.snap_err ? tx("wb.snapFailed", "快照失败") : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || ""),
+      errLabel: m.snap_err ? tx("wb.snapFailed", "存档没成功") : (options.states?.[m.ext_view?.state]?.split(/[，—]/)[0] || ""),
     };
   }
 
@@ -276,7 +276,7 @@
         const on = curFilter === g.id;
         return `<button type="button" class="wb-chip${on ? " on" : ""}" data-wb-filter-group="${esc(g.id)}" aria-pressed="${on}">${esc(grpTitle(g))} <span class="wb-chip-cnt">${cnt}</span></button>`;
       }).join("")}
-      ${agentCount > 0 ? `<button type="button" class="wb-chip${curFilter === "agent" ? " on" : ""}" data-wb-filter-group="agent" aria-pressed="${curFilter === "agent"}">${esc(tx("wb.agentReadable", "Agent 可读"))} <span class="wb-chip-cnt">${agentCount}</span></button>` : ""}
+      ${agentCount > 0 ? `<button type="button" class="wb-chip${curFilter === "agent" ? " on" : ""}" data-wb-filter-group="agent" aria-pressed="${curFilter === "agent"}">${esc(tx("wb.agentReadable", "Duomu 可查看"))} <span class="wb-chip-cnt">${agentCount}</span></button>` : ""}
     </div>` : "";
 
     const ctxOpts = { ...options, host, states };
@@ -312,12 +312,12 @@
         peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
           <div class="wb-peek-head">
             <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span>${card.countText ? `<span class="wb-tile-badge sticker">${esc(card.countText)}</span>` : ""}</span>
-            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起快览"))}</span></button>
+            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起"))}</span></button>
           </div>
           <div class="wb-peek-rows">${peekRows}</div>
           <div class="wb-peek-foot">
-            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开详情"))}</span></a>
-            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "设为主卡"))}</span></button>` : ""}
+            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开"))}</span></a>
+            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "置顶"))}</span></button>` : ""}
             <button type="button" class="wb-sticker-btn" data-wb-collage-ask="${esc(pm.id)}">${PAW_SVG(14)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
           </div>
         </section>`;
@@ -335,7 +335,7 @@
       const mTitle = modTitle(m);
       const shareText = share[m.share] || "";
       const badgeClass = m.share !== "off" ? "wb-tile-badge sticker" : "wb-tile-badge";
-      const badges = `${m.sensitive ? `<span class="wb-tile-badge lock" title="${esc(tx("wb.sensitiveShort", "敏感"))}">${ico("lock")}</span>` : ""}` +
+      const badges = `${m.sensitive ? `<span class="wb-tile-badge lock" title="${esc(tx("wb.sensitiveShort", "隐私"))}">${ico("lock")}</span>` : ""}` +
         `${card.hasErr ? `<span class="wb-tile-badge err">${esc(card.errLabel)}</span>` : `<span class="${badgeClass}">${esc(shareText)}</span>`}`;
 
       if (isHero) {
@@ -356,11 +356,11 @@
             </div>` : ""}
           </a>
           <div class="wb-tile-hero-acts">
-            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(m.id)}" aria-expanded="${isPeeked}">${ico(isPeeked ? "x" : "eye")}<span>${esc(isPeeked ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
+            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(m.id)}" aria-expanded="${isPeeked}">${ico(isPeeked ? "x" : "eye")}<span>${esc(isPeeked ? tx("wb.peekClose", "收起") : tx("wb.peekOpen", "预览"))}</span></button>
             ${card.firstAction
               ? `<button type="button" class="wb-sticker-btn solid" data-wb-collage-action="${esc(card.firstAction.id)}" data-wb-collage-mod="${esc(m.id)}">${ico("check")}<span>${esc(card.firstAction.label)}</span></button>`
               : (m.kind === "web" && m.embed !== "iframe"
-                ? `<button type="button" class="wb-sticker-btn solid" data-wb-open-mod="${esc(m.id)}">${ico("external-link")}<span>${esc(tx("wb.embedTab", "新标签打开"))}</span></button>`
+                ? `<button type="button" class="wb-sticker-btn solid" data-wb-open-mod="${esc(m.id)}">${ico("external-link")}<span>${esc(tx("wb.embedTab", "在新标签打开"))}</span></button>`
                 : "")}
           </div>
           ${spotArt(vis.art)}
@@ -385,8 +385,8 @@
     }).join("");
 
     const dockHTML = ordered.length ? `<div class="wb-bento-dock">
-      ${ordered.length > 1 ? `<button type="button" class="wb-quick-btn" data-wb-cycle-hero>${ico("pin")}<span>${esc(tx("wb.pinHero", "置顶主卡"))}</span></button>` : ""}
-      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(peekId || ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
+      ${ordered.length > 1 ? `<button type="button" class="wb-quick-btn" data-wb-cycle-hero>${ico("pin")}<span>${esc(tx("wb.pinHero", "置顶下一个"))}</span></button>` : ""}
+      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(peekId || ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起") : tx("wb.peekOpen", "预览"))}</span></button>
       <button type="button" class="wb-quick-btn primary" data-wb-collage-ask="">${PAW_SVG(16)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
     </div>` : "";
 
