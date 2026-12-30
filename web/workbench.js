@@ -277,8 +277,10 @@
     async function openTab(m) {
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
       const w = window.open("", "_blank"); // before the await, or it counts as a popup
+      // Blocked: the module page has the button, and that button then opens the site right here.
+      if (!w && cur !== m.id) { location.hash = moduleHref(m); return; }
       if (w) w.opener = null;
-      try { const url = await enterURL(m); if (w) w.location = url; } catch (err) { w?.close(); toast(err.message, "attn"); }
+      try { (w || window).location = await enterURL(m); } catch (err) { w?.close(); toast(err.message, "attn"); }
     }
 
     function pageHTML(m) {
@@ -699,6 +701,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;
