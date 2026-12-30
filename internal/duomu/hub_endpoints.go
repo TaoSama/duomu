@@ -315,7 +315,9 @@ func (s *Server) revokeDevice(d *Device) {
 		}
 	}
 	if d.Kind == "browser" {
-		s.readerFiles.discard(readerBrowserKey(d), "")
+		key := readerBrowserKey(d)
+		s.readerFiles.discard(key, "")
+		s.larkMedia.discardPrincipal(key)
 	}
 	if s.wbGate != nil {
 		s.wbGate.revokeDevice(d.Hash)

@@ -601,6 +601,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	if device := s.readerDevice(r); device != "" {
 		s.readerFiles.discard(device, "")
+		s.larkMedia.discardPrincipal(device)
 	}
 	w.Header().Set("Clear-Site-Data", `"cache"`)
 	for _, name := range []string{cookieName, legacyCookieName} {

@@ -76,6 +76,9 @@ duomuApp.register(function* (shared) {
       shared.fvCur = tab?.response && quoteSource(tab, body, title);
       (0, shared.drawFeedback)();
     },
+    onMediaOpen(items, index) {
+      (0, shared.openLightbox)?.(items, index);
+    },
   });
 
   // Selected text quotes like a file's: by section in a document, by rows in
