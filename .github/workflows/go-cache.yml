@@ -1,0 +1,38 @@
+name: Go dependency cache
+
+# The only writer of the cache that .github/actions/setup-go restores. Branches read
+# what main saved. Were each to save its own, they would push main's copy out.
+on:
+  push:
+    branches: [main]
+    paths: ['go.mod', 'go.sum', 'scripts/go-deps.sh', '.github/actions/setup-go/**', '.github/workflows/go-cache.yml']
+  schedule:
+    # GitHub may drop a cache at any time, so look once a day.
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-cache-${{ github.ref }}
+
+jobs:
+  save:
+    if: github.ref == 'refs/heads/main' # a tag can be called main too
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/setup-go
+      - name: Compile the dependencies
+        if: steps.go.outputs.cache-hit != 'true'
+        run: sh scripts/go-deps.sh
+      - if: steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.cache-paths }}
+          key: ${{ steps.go.outputs.cache-key }}
