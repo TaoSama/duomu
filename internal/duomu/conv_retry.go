@@ -825,7 +825,6 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
 		tr.ConvRetried = true
-		tr.DraftToMain = false // the new try may answer without a draft
 		if target.Manual {
 			tr.ConvManualChannel = true
 		}
@@ -867,7 +866,6 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.RetryAt = time.Time{}
 		tr.RetryHoldUntil = time.Time{}
 		tr.ConvRetried = true
-		tr.DraftToMain = false // the new try may answer without a draft
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
 		tr.ConvRetryWorker = nil
@@ -893,6 +891,9 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 		return false
 	}
 	if sp.s == nil || sp.s.ext == nil {
+		return false
+	}
+	if sp.draftedLocked(t) {
 		return false
 	}
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()

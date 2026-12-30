@@ -118,11 +118,7 @@ func TestNoAnswerNoticeWaitsForADraft(t *testing.T) {
 				`{"type":"assistant","message":{"stop_reason":"refusal","content":[]}}`+"\n")
 			fake.panes[pane].screen = "❯"
 			if tc.state != "" {
-				c := &draftContinuation{Target: w.Name, Thread: request.Thread, Request: &draftRequestAnchor{request.ID, request.Source}}
-				d, err := h.queueActionDraft(w.Conv, "Duomu", routerName, "起草", c, nil, "")
-				if err != nil {
-					t.Fatal(err)
-				}
+				d := queueDraftFor(t, h, w.Conv, w.Name, request)
 				switch tc.state {
 				case "done":
 					h.completeDraft(d.ID, "草稿", "")
@@ -147,12 +143,7 @@ func TestNoAnswerNoticeWaitsForADraft(t *testing.T) {
 // queueDraft has the fixture's assistant ask for a draft in its open turn.
 func (f *settleFixture) queueDraft(t *testing.T) *inboxDraft {
 	t.Helper()
-	c := &draftContinuation{Target: f.w.Name, Thread: f.request.Thread, Request: &draftRequestAnchor{f.request.ID, f.request.Source}}
-	d, err := f.h.queueActionDraft(f.w.Conv, "Duomu", routerName, "起草", c, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
+	return queueDraftFor(t, f.h, f.w.Conv, f.w.Name, f.request)
 }
 
 func (f *settleFixture) chatKind(kind string) {
@@ -220,8 +211,8 @@ func TestDraftRequestSaysNothingToOthers(t *testing.T) {
 	}
 }
 
-// Nor do its own replies or the "still working" note get through; a retry of the
-// request, which may answer without a draft, starts over.
+// Nor do its own replies or the "still working" note get through, not even
+// after a retry.
 func TestDraftRequestReplyAndRetry(t *testing.T) {
 	f := newSettleFixture(t, "claude", false)
 	f.chatKind(chatGroup)
@@ -246,8 +237,8 @@ func TestDraftRequestReplyAndRetry(t *testing.T) {
 	f.sp.mu.Lock()
 	ok := f.sp.requeueConvTriggerLocked(f.request, convChannelTarget{}, false)
 	f.sp.mu.Unlock()
-	if !ok || f.request.DraftToMain {
-		t.Fatal("a retry cannot start over")
+	if !ok || !f.request.DraftToMain {
+		t.Fatal("a retry may speak in the group again")
 	}
 }
 

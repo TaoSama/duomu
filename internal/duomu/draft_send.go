@@ -31,6 +31,7 @@ const (
 	draftUncertain = "uncertain" // it may be out there: never sent again
 	draftFailed    = "failed"    // the platform refused it: may be sent again
 	draftDiscarded = "discarded" // dropped in the inbox; editing it there brings it back
+	draftReplaced  = "replaced"  // its request has a newer draft: never sent
 
 	draftCodeChanged = "draft_changed"
 	draftCodeReplied = "draft_replied"
@@ -115,6 +116,8 @@ func (d draftSend) taken() *draftSendError {
 		return &draftSendError{"draft_" + draftSent, "这条草稿已经发送过了"}
 	case draftUncertain:
 		return errDraftUnclear
+	case draftReplaced:
+		return &draftSendError{"draft_" + draftReplaced, "已有新的草稿，这一份不再发送"}
 	}
 	return nil
 }
@@ -140,23 +143,32 @@ func (sp *Super) draftEntryLocked(id string) (*Entry, error) {
 	return e, nil
 }
 
+// changedDraft is e with change made to its draft, nil when nothing changed.
+func changedDraft(e *Entry, change func(*inboxReminder) error) (*Entry, error) {
+	next := cloneEntry(e)
+	if err := change(next.InboxReminder); err != nil {
+		return nil, err
+	}
+	next.InboxReminder.Send.Try = max(next.InboxReminder.Send.Try, e.InboxReminder.Send.Try) // a used ref is never used again
+	if *next.InboxReminder == *e.InboxReminder {
+		return nil, nil
+	}
+	next.InboxReminder.Rev++
+	if was, now := e.InboxReminder, next.InboxReminder; was.Draft != now.Draft || (was.Send.State == draftDiscarded) != (now.Send.State == draftDiscarded) {
+		now.TextRev++
+	}
+	return next, nil
+}
+
 // updateDraftLocked commits a change to a draft before anyone can act on it.
 func (sp *Super) updateDraftLocked(id string, change func(*inboxReminder) error) error {
 	e, err := sp.draftEntryLocked(id)
 	if err != nil {
 		return err
 	}
-	next := cloneEntry(e)
-	if err := change(next.InboxReminder); err != nil {
+	next, err := changedDraft(e, change)
+	if err != nil || next == nil {
 		return err
-	}
-	next.InboxReminder.Send.Try = max(next.InboxReminder.Send.Try, e.InboxReminder.Send.Try) // a used ref is never used again
-	if *next.InboxReminder == *e.InboxReminder {
-		return nil
-	}
-	next.InboxReminder.Rev++
-	if was, now := e.InboxReminder, next.InboxReminder; was.Draft != now.Draft || (was.Send.State == draftDiscarded) != (now.Send.State == draftDiscarded) {
-		now.TextRev++
 	}
 	if sp.db != nil {
 		tx, err := sp.db.Begin()
@@ -387,6 +399,13 @@ func (sp *Super) claimDraftSend(c draftClaim, text string) (ref string, err erro
 		case !c.DraftDirect && (dropped || c.DraftTextRev != rem.TextRev):
 			return errDraftStale
 		}
+		if c.DraftDirect {
+			if out, err := sp.draftOutLocked(id, rem); err != nil {
+				return err
+			} else if out {
+				return errDraftManual
+			}
+		}
 		if text != "" {
 			rem.Draft = text
 		}
@@ -456,6 +475,11 @@ func (sp *Super) settleDraftSendLocked(id, ref string, end draftSend) error {
 	if !settled {
 		return nil
 	}
+	return sp.dismissDraftLocked(id)
+}
+
+// dismissDraftLocked: nobody has to act on the message for its draft any more.
+func (sp *Super) dismissDraftLocked(id string) error {
 	if e, _ := sp.entryLocked(id); askEntry(e) && !e.requiresChoice() {
 		return sp.dismissLocked(id)
 	}
@@ -478,12 +502,12 @@ func (sp *Super) doubtAbandonedDraft(id string) {
 
 // doubtUnsentDrafts runs when a standby takes over from a hub that is gone: its
 // copy may be older than what that hub sent, so no draft in it counts as unsent,
-// nor does a discarded one, which editing would bring back.
+// nor does a discarded one, which editing would bring back. A replaced one never goes.
 func (sp *Super) doubtUnsentDrafts() error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	ids, err := kbStringColumn(sp.db.Query(`SELECT id FROM entries WHERE COALESCE(data->>'$.inbox_reminder.draft', '') <> ''
-		AND COALESCE(data->>'$.inbox_reminder.send.state', '') NOT IN (?, ?)`, draftSent, draftUncertain))
+		AND COALESCE(data->>'$.inbox_reminder.send.state', '') NOT IN (?, ?, ?)`, draftSent, draftUncertain, draftReplaced))
 	if err != nil {
 		return err
 	}

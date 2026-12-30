@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 )
@@ -70,10 +71,24 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, card *Entry, receipt string) error {
 	var canceled, asked *Trigger
-	if d.Status == "pending" {
+	var askedNext Trigger
+	var replaced []*Entry
+	written := card != nil && card.InboxReminder.Draft != ""
+	if d.Status == "pending" || written {
 		var err error
 		if asked, err = sp.ownerDraftRequestLocked(d.continuation); err != nil {
 			return err
+		}
+	}
+	if asked != nil {
+		askedNext = *asked
+		askedNext.DraftToMain = true
+		if written {
+			var err error
+			if replaced, err = sp.replaceDraftsLocked(asked, card); err != nil {
+				return err
+			}
+			askedNext.DraftCards = append(slices.Clone(asked.DraftCards), card.ID)
 		}
 	}
 	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled || d.Error == draftAuthCanceled) {
@@ -117,10 +132,13 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 			return err
 		}
 	}
+	for _, e := range replaced {
+		if err := writeEntry(tx, e); err != nil {
+			return err
+		}
+	}
 	if asked != nil {
-		next := *asked
-		next.DraftToMain = true
-		if err := writeTrigger(tx, &next); err != nil {
+		if err := writeTrigger(tx, &askedNext); err != nil {
 			return err
 		}
 	}
@@ -135,7 +153,7 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 		return err
 	}
 	if asked != nil {
-		asked.DraftToMain = true
+		asked.DraftToMain, asked.DraftCards = true, askedNext.DraftCards
 	}
 	if canceled != nil {
 		canceled.Status = "ignored"
@@ -144,6 +162,12 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	sp.publishTriggerLocked(t, th)
 	if card != nil {
 		sp.appendEntryLocked(card)
+	}
+	sp.applyAutoPickChangesLocked(&autoPickChanges{Entries: replaced})
+	for _, e := range replaced {
+		if err := sp.dismissDraftLocked(e.ID); err != nil {
+			log.Printf("draft %s: take the replaced one off the waiting list: %v", e.ID, err)
+		}
 	}
 	return nil
 }

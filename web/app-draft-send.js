@@ -27,7 +27,8 @@ duomuApp.register(function* (shared) {
   const esc = (text) => (0, shared.esc)(text);
   const tx = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
   const hasDraft = (entry) => !!entry?.id && !!entry.inbox_reminder?.draft;
-  const closed = (state) => state === "sent" || state === "discarded";
+  const closed = (state) => ["sent", "discarded", "replaced"].includes(state);
+  const over = (state) => state === "uncertain" || closed(state); // never offered again as it is
 
   const answers = (send, problem) => send.state === "sent" || !!send.state && (send.try || 0) > problem.try;
   function current(entry) {
@@ -119,6 +120,7 @@ duomuApp.register(function* (shared) {
   function hintText(send, view, problem) {
     if (send.state === "uncertain") return tx("draft.uncertain", "不确定有没有发出，请到 {app} 看一眼；不会自动重发", { app: view?.label ? globalThis.DuomuI18n?.localizeExtLabel?.(view.channel, view.label) || view.label : tx("draft.source", "原会话") });
     if (send.state === "discarded") return tx("draft.discarded", "草稿已在收件箱放弃");
+    if (send.state === "replaced") return tx("draft.replaced", "已有新的草稿，这一份不再发送");
     if (send.state === "sending" || send.state === "sent" || !view?.sendable) return "";
     const lines = [];
     if (send.state === "failed") {
@@ -136,7 +138,7 @@ duomuApp.register(function* (shared) {
       return `<span class="settled-pill is-check">${shared.settledCheckSVG}<span class="settled-pill-txt">${esc(tx("draft.sent", "已发送"))}</span></span>${at ? `<span class="settled-time">${esc(at)}</span>` : ""}`;
     }
     const offered = view ? view.sendable : entry.inbox_reminder.direct_send;
-    if (send.state === "uncertain" || send.state === "discarded" || !offered) return "";
+    if (over(send.state) || !offered) return "";
     const busy = send.state === "sending" || sending.has(id);
     const label = busy ? tx("inbox.sending", "发送中…") : tx("draft.send", "直接发送");
     return `<button type="button" class="reply-opt draft-send-btn" data-draft-send="${esc(id)}"${busy || !view ? " disabled" : ""}${busy ? ' aria-busy="true"' : ""}>${(0, shared.ico)("send")}<span>${esc(label)}</span></button>`;
@@ -146,7 +148,7 @@ duomuApp.register(function* (shared) {
     const { draft, send, view } = current(entry), id = entry.id;
     if (!view && !closed(send.state)) want(id);
     const open = expanded.has(id), problem = sending.has(id) ? "" : problems.get(id), hint = hintText(send, view, problem);
-    const unsent = view?.sendable && !["uncertain", "discarded"].includes(send.state);
+    const unsent = view?.sendable && !over(send.state);
     const carried = send.state === "sent" ? send.footer : unsent ? view.footer : "";
     const footer = carried ? `<p class="approval-preview-truncated">${esc(carried)}</p>` : "";
     return `<section class="approval-context approval-preview draft-card${open ? " expanded" : ""}" data-draft-card="${esc(id)}"${closed(send.state) ? "" : ` data-draft-open="${esc(id)}"`} aria-label="${esc(tx("draft.title", "回复草稿"))}">${targetHTML(view)}
@@ -249,7 +251,7 @@ duomuApp.register(function* (shared) {
   }
   async function send(id) {
     const entry = findEntry(id), { draft, send: before, view } = current(entry);
-    if (!view?.sendable || sending.has(id) || ["sending", "sent", "uncertain", "discarded"].includes(before.state)) return;
+    if (!view?.sendable || sending.has(id) || before.state === "sending" || over(before.state)) return;
     const failedAs = (kind) => problems.set(id, { kind, try: before.try || 0 });
     let out = false; // whether the request that sends has left
     sending.add(id);

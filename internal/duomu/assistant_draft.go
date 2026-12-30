@@ -3,6 +3,7 @@ package duomu
 import (
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
 )
@@ -40,6 +41,12 @@ func (sp *Super) ownerDraftRequestLocked(c *draftContinuation) (*Trigger, error)
 	return t, nil
 }
 
+// draftedLocked says whether request is done because its draft is written, or on
+// its way. Running it again by itself would only write a second one.
+func (sp *Super) draftedLocked(request *Trigger) bool {
+	return len(request.DraftCards) > 0 || request.DraftToMain && sp.s.ext.draftAnswers(request.ID)
+}
+
 // draftSilences says whether request may say nothing more in conv: its draft
 // goes to the main chat and others read conv. Your chat with yourself, or with
 // the bot, still gets the assistant's words.
@@ -65,7 +72,7 @@ func (sp *Super) assistantDraftCardLocked(d *inboxDraft) (*Entry, error) {
 	if href == "" {
 		return nil, nil
 	}
-	rem := &inboxReminder{Href: href, DraftID: d.ID}
+	rem := &inboxReminder{Href: href, DraftID: d.ID, DraftFor: t.ID}
 	text := assistantDraftReady
 	if d.Status == "done" && d.Draft != "" {
 		rem.Draft, rem.DirectSend, rem.Run, rem.By = d.Draft, true, sp.draftWriterLocked(d), t.askedBy()
@@ -73,6 +80,66 @@ func (sp *Super) assistantDraftCardLocked(d *inboxDraft) (*Entry, error) {
 		text = assistantDraftFailed + orStr(d.Error, assistantDraftEmpty)
 	}
 	return &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: text, At: time.Now(), Check: true, InboxReminder: rem}, nil
+}
+
+// otherDraftsLocked are the live cards that carry another draft of request for
+// where rem goes, but for those replaced already.
+func (sp *Super) otherDraftsLocked(request *Trigger, id string, rem *inboxReminder) (out []*Entry, err error) {
+	ext, conv, _, _ := splitInboxLink(rem.Href)
+	for _, card := range request.DraftCards {
+		e, err := sp.draftEntryLocked(card)
+		if errors.Is(err, errDraftMissing) || err == nil && e.ID == id {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if x, c, _, _ := splitInboxLink(e.InboxReminder.Href); x == ext && c == conv && e.InboxReminder.Send.State != draftReplaced {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// draftOutLocked says whether another draft of the same request went out, or may have.
+func (sp *Super) draftOutLocked(id string, rem *inboxReminder) (bool, error) {
+	if rem.DraftFor == "" {
+		return false, nil
+	}
+	request, err := sp.deliveryTriggerLocked(rem.DraftFor)
+	if err != nil || request == nil {
+		return false, err
+	}
+	others, err := sp.otherDraftsLocked(request, id, rem)
+	return slices.ContainsFunc(others, (*Entry).draftOut), err
+}
+
+func (e *Entry) draftOut() bool { return e.InboxReminder.Send.taken() != nil }
+
+// replaceDraftsLocked makes card the one draft of request that can be sent from
+// the chat, and returns the older ones as they become. When one of those went
+// out, or may have, card is only shown.
+func (sp *Super) replaceDraftsLocked(request *Trigger, card *Entry) ([]*Entry, error) {
+	others, err := sp.otherDraftsLocked(request, card.ID, card.InboxReminder)
+	if err != nil {
+		return nil, err
+	}
+	var replaced []*Entry
+	for _, e := range others {
+		if e.draftOut() {
+			card.InboxReminder.DirectSend = false
+			continue
+		}
+		next, err := changedDraft(e, func(rem *inboxReminder) error {
+			rem.Send = draftSend{State: draftReplaced, At: sp.now()}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		replaced = append(replaced, next)
+	}
+	return replaced, nil
 }
 
 // assistantDraftEnglish is the card e's line for a page in English, "" for any

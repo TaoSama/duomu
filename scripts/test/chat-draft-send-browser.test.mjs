@@ -318,6 +318,18 @@ const openEditor = async (page, text) => {
 };
 const FLAT = { href: "#/inbox/larkx/oc_5", target: { ...GROUP, conv: "larkx:oc_5", topic: "" } };
 
+test("a draft with a newer one says so and has no button", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP, { ...FLAT, entry: { check: true } });
+  assert.equal((await card(page)).button, "直接发送");
+  await push(page, { send: { state: "replaced", at: new Date().toISOString() } });
+  const old = await card(page);
+  assert.deepEqual([old.button, old.footer, old.hint, !!old.link], [undefined, undefined, "已有新的草稿，这一份不再发送", true]);
+  assert.equal(await page.locator('.msg[data-id="e990001"] .draft-acts button').count(), 0);
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  await settle(page);
+  assert.equal((await card(page)).hint, "There is a newer draft, so this one won't be sent");
+});
+
 test("a draft your assistant wrote can be opened from its conversation until it is sent", { skip, timeout: 60000 }, async (t) => {
   for (const [viewport, lang, label] of [[DESKTOP, "zh", "打开收件箱草稿"], [PHONE, "en", "Open inbox draft"]]) {
     const href = "#/inbox/larkx/oc_5", draft = "接口已联调完，明天上午提测。";

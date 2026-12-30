@@ -269,6 +269,7 @@
       "Codex 桌面版": "Codex Desktop",
       "Antigravity 桌面版": "Antigravity Desktop",
       "找不到这条草稿": "Draft not found",
+      "已有新的草稿，这一份不再发送": "There is a newer draft, so this one won't be sent",
       "这条草稿只能到收件箱里发送": "This draft can only be sent from the inbox",
       "没有内容": "It came back empty",
       "AI 起草超时，请重试": "AI drafting timed out — try again",

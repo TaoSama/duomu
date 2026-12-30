@@ -35,6 +35,8 @@ type inboxReminder struct {
 	DirectSend bool `json:"direct_send,omitempty"`
 	// DraftID is the assistant's draft_message draft this came from (assistant_draft.go).
 	DraftID string `json:"draft_id,omitempty"`
+	// DraftFor is the request it was written for, which gets one answer.
+	DraftFor string `json:"draft_for,omitempty"`
 	// Rev counts changes to the draft and its sending (draft_send.go).
 	Rev int `json:"rev,omitempty"`
 	// TextRev counts changes to the text alone; an edit names the one it started from.
