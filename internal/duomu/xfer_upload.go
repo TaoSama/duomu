@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +24,10 @@ const (
 	replyFilesXferPath = "/api/super/reply-files/xfer/"
 	xferUploadsHeader  = "X-Duomu-Xfer-Uploads"
 	xferOwnerHeader    = "X-Duomu-Xfer-Owner"
+	xferHubOwner       = "internal:hub-copy"
 	xferCleanInterval  = 5 * time.Minute
+	xferBetweenChunks  = 10 * time.Minute // longer than a chunk with all its retries
+	xferTmpPrefix      = ".tmp-"
 )
 
 // xferUploadMax, xferDirectUploadMax and xferStageQuota are vars so tests can
@@ -181,9 +185,7 @@ func (m *xferUploadManager) acquire(ctx context.Context, key string) (func(), er
 	}
 }
 
-func (m *xferUploadManager) activeSet(stageDir string) map[string]bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *xferUploadManager) activeSetLocked(stageDir string) map[string]bool {
 	prefix := stageDir + "\x00"
 	active := map[string]bool{}
 	for k := range m.locks {
@@ -215,13 +217,6 @@ func dirFilesSize(root string) int64 {
 	return total
 }
 
-func (m *xferUploadManager) isActive(stageDir, id string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.locks[stageDir+"\x00"+id]
-	return ok
-}
-
 // inFlightRemainingLocked returns only the not-yet-written portion of active
 // reservations under root so bytes already written to disk are never counted
 // twice against xferStageQuota.
@@ -239,6 +234,16 @@ func (m *xferUploadManager) inFlightRemainingLocked(root string) int64 {
 	return rem
 }
 
+// xferIdle is staged content that no request is using.
+type xferIdle struct {
+	dir   string
+	mod   time.Time
+	bytes int64
+	files []string
+}
+
+// cleanRoot removes what expired and then, over all staging directories
+// together, the oldest idle content until everything fits quota.
 func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 	// Clean all known staging subdirectories under .xfer/ (or stageDir itself).
 	subDirs := []string{root}
@@ -247,16 +252,38 @@ func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 			filepath.Join(root, "uploads"),
 			filepath.Join(root, "reply-files"),
 			filepath.Join(root, "copy"),
+			filepath.Join(root, routerXferScope),
+			filepath.Join(root, routerPullScope),
 		}
 	}
+	m.mu.Lock() // no transfer can start on what is being removed
+	defer m.mu.Unlock()
+	var idle []xferIdle
 	for _, sub := range subDirs {
-		if filepath.Base(sub) == "copy" {
-			cleanXferPulls(sub, now, m.activeSet(sub), quota)
+		if base := filepath.Base(sub); base == "copy" || base == routerPullScope {
+			idle = append(idle, cleanXferPulls(sub, now, m.activeSetLocked(sub))...)
 		} else {
-			cleanXferStage(sub, now, m.activeSet(sub), quota, func(id string) bool {
-				return m.isActive(sub, id)
-			})
+			idle = append(idle, cleanXferStage(sub, now, m.activeSetLocked(sub))...)
 		}
+	}
+	evictXferIdle(idle, dirFilesSize(root)+m.inFlightRemainingLocked(root)-quota)
+}
+
+func evictXferIdle(idle []xferIdle, excess int64) {
+	sort.Slice(idle, func(i, j int) bool { return idle[i].mod.Before(idle[j].mod) })
+	for _, it := range idle {
+		if excess <= 0 {
+			return
+		}
+		if it.bytes == 0 {
+			continue
+		}
+		for _, name := range it.files {
+			if err := os.Remove(filepath.Join(it.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("xfer: evict staged %s: %v", name, err)
+			}
+		}
+		excess -= it.bytes
 	}
 }
 
@@ -384,23 +411,15 @@ func xferSessionExpired(meta xferSessionMeta, now time.Time) bool {
 	return !meta.UpdatedAt.IsZero() && now.Sub(meta.UpdatedAt) > xferTTL
 }
 
-// cleanXferStage removes expired session metadata and partial files, and evicts
-// oldest inactive sessions if staging exceeds quota. Active sessions are never
-// touched.
-func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quota int64, isActive func(string) bool) {
+// cleanXferStage removes expired session metadata and partial files and
+// returns the sessions that may be evicted. A session is locked only during a
+// request, so one that got a chunk just now still counts as in use.
+func cleanXferStage(stageDir string, now time.Time, active map[string]bool) (idle []xferIdle) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
-		return
+		return nil
 	}
 	keepParts := map[string]bool{}
-	type liveSess struct {
-		id       string
-		partBase string
-		mod      time.Time
-		bytes    int64
-	}
-	var live []liveSess
-	var total int64
 
 	for _, e := range entries {
 		name := e.Name()
@@ -436,12 +455,6 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 				}
 			}
 			if mErr != nil || now.Sub(mod) > xferTTL {
-				if isActive != nil && isActive(id) {
-					if partBase != "" {
-						keepParts[partBase] = true
-					}
-					continue
-				}
 				_ = os.Remove(filepath.Join(stageDir, name))
 				if partBase != "" {
 					_ = os.Remove(filepath.Join(stageDir, partBase))
@@ -451,8 +464,9 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 			if partBase != "" {
 				keepParts[partBase] = true
 			}
-			total += partSize
-			live = append(live, liveSess{id: id, partBase: partBase, mod: mod, bytes: partSize})
+			if now.Sub(mod) > xferBetweenChunks {
+				idle = append(idle, xferIdle{stageDir, mod, partSize, []string{name, partBase}})
+			}
 		}
 	}
 
@@ -462,7 +476,10 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 		if !e.Type().IsRegular() {
 			continue
 		}
-		if strings.HasPrefix(name, ".tmp-") || strings.HasPrefix(name, ".meta-") {
+		if strings.HasPrefix(name, xferTmpPrefix) || strings.HasPrefix(name, ".meta-") {
+			if keepParts[strings.TrimPrefix(name, xferTmpPrefix)] {
+				continue // being published, with the time of its source
+			}
 			if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > xferTTL {
 				_ = os.Remove(filepath.Join(stageDir, name))
 			}
@@ -477,23 +494,7 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 			}
 		}
 	}
-
-	if quota >= 0 && total > quota {
-		sort.Slice(live, func(i, j int) bool { return live[i].mod.Before(live[j].mod) })
-		for _, s := range live {
-			if total <= quota {
-				break
-			}
-			if isActive != nil && isActive(s.id) {
-				continue
-			}
-			_ = os.Remove(xferMetaPath(stageDir, s.id))
-			if s.partBase != "" {
-				_ = os.Remove(filepath.Join(stageDir, s.partBase))
-			}
-			total -= s.bytes
-		}
-	}
+	return idle
 }
 
 type xferIncompleteError struct {
@@ -560,7 +561,7 @@ func stageReaderToTemp(w http.ResponseWriter, stageDir string, r io.ReadCloser, 
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", 0, err
 	}
-	tmp, err := os.CreateTemp(stageDir, ".tmp-*")
+	tmp, err := os.CreateTemp(stageDir, xferTmpPrefix+"*")
 	if err != nil {
 		return "", 0, err
 	}

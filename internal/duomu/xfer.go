@@ -225,6 +225,15 @@ func cleanXferParts(dir string, now time.Time) error {
 
 type xferNetworkError struct{ error }
 
+// xferCopyError tells a failing disk here, which a retry cannot help, from a
+// broken connection.
+func xferCopyError(err error) error {
+	if isFileError(err) {
+		return err
+	}
+	return &xferNetworkError{err}
+}
+
 // Replay only idempotent chunk requests, never a commit.
 func xferRetry(ctx context.Context, fn func(context.Context) error) error {
 	for attempt := 0; ; attempt++ {

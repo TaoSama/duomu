@@ -34,7 +34,7 @@ func (req routerCommit) validate(dir string) error {
 		if !ok || p == routerReadFile {
 			return fmt.Errorf("invalid router expectation: %q", p)
 		}
-		if f, ok := c.Put[p]; ok && (f.SHA != "" || f.Big) {
+		if f, ok := c.Put[p]; ok && (f.SHA != "" && f.staged == "" || f.Big) {
 			return fmt.Errorf("incomplete router file: %q", p)
 		}
 		if _, ok := c.Put[p]; !ok && expected == "" {
@@ -53,7 +53,7 @@ func (req routerCommit) validate(dir string) error {
 			continue
 		}
 		if f, ok := c.Replace[p]; ok {
-			if f.Replace != expected || f.Big || f.SHA != "" {
+			if f.Replace != expected || f.Big || f.SHA != "" && f.staged == "" {
 				return fmt.Errorf("invalid replacement: %q", p)
 			}
 			continue
@@ -78,11 +78,20 @@ func checkRouterPrior(dir, p, expected string) error {
 		return err
 	}
 	if expected != "" {
+		before, err := routerPollStamp(full)
+		if err != nil {
+			return err
+		}
 		f, err := readRouterEntry(full, p, fi)
 		if err != nil {
 			return err
 		}
-		if !f.Big && hashOf(f, true) == expected {
+		// Reading a large file takes long enough for an edit behind it.
+		after, err := routerPollStamp(full)
+		if err != nil {
+			return err
+		}
+		if !f.Big && hashOf(f, true) == expected && before == after {
 			return nil
 		}
 	}
@@ -169,7 +178,7 @@ func publishRouterFile(dir, rel string, f routerFile, expect map[string]string) 
 			return err
 		}
 	} else {
-		err = writeAtomicFile(full, f.Data, 0600, func(tmp, dest string) error {
+		err = placeRouterFile(full, f, func(tmp, dest string) error {
 			if !f.Mod.IsZero() {
 				if err := os.Chtimes(tmp, f.Mod, f.Mod); err != nil {
 					return err

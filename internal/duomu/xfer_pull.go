@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,18 +322,16 @@ func xferPullKeys(stageDir, owner, rawURL string) (partPath, metaPath string) {
 	return filepath.Join(stageDir, id+".part"), filepath.Join(stageDir, id+".pull.json")
 }
 
-func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quota int64) {
+func dropXferPull(partPath string) {
+	_ = os.Remove(partPath)
+	_ = os.Remove(strings.TrimSuffix(partPath, ".part") + ".pull.json")
+}
+
+func cleanXferPulls(stageDir string, now time.Time, active map[string]bool) (idle []xferIdle) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
-		return
+		return nil
 	}
-	type item struct {
-		base  string
-		mod   time.Time
-		bytes int64
-	}
-	var live []item
-	var total int64
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
@@ -343,8 +340,10 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quot
 		id := ""
 		if s, ok := strings.CutSuffix(name, ".pull.json"); ok {
 			id = s
-		} else if s, ok := strings.CutSuffix(name, ".part"); ok {
+		} else if s, ok := strings.CutSuffix(name, ".pull.json.tmp"); ok {
 			id = s
+		} else if s, ok := strings.CutSuffix(name, ".part"); ok {
+			id = strings.TrimPrefix(s, xferTmpPrefix)
 		} else {
 			continue
 		}
@@ -359,22 +358,11 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quot
 			_ = os.Remove(filepath.Join(stageDir, name))
 			continue
 		}
-		if strings.HasSuffix(name, ".part") {
-			total += fi.Size()
-			live = append(live, item{base: id, mod: fi.ModTime(), bytes: fi.Size()})
+		if name == id+".part" {
+			idle = append(idle, xferIdle{stageDir, fi.ModTime(), fi.Size(), []string{name, id + ".pull.json"}})
 		}
 	}
-	if quota >= 0 && total > quota {
-		sort.Slice(live, func(i, j int) bool { return live[i].mod.Before(live[j].mod) })
-		for _, it := range live {
-			if total <= quota {
-				break
-			}
-			_ = os.Remove(filepath.Join(stageDir, it.base+".part"))
-			_ = os.Remove(filepath.Join(stageDir, it.base+".pull.json"))
-			total -= it.bytes
-		}
-	}
+	return idle
 }
 
 // verifyPullPrefix verifies every already-persisted chunk in partPath against
@@ -444,8 +432,8 @@ func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string)
 			return nil
 		}
 		if resp.StatusCode != http.StatusOK {
-			httpErr := fmt.Errorf("verify remote file checksum: %s", resp.Status)
-			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			httpErr := &nodeStatusError{Code: resp.StatusCode, msg: "verify remote file checksum: " + resp.Status}
+			if isXferRetryableStatus(resp.StatusCode) {
 				return &xferNetworkError{httpErr}
 			}
 			return httpErr
@@ -467,20 +455,17 @@ func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string)
 
 // xferPullToFile downloads rawURL into a resumable staging .part file inside
 // stageDir using Range + If-Range chunks (4 MiB per request) with per-chunk
-// digest verification and full-file source SHA-256 verification.
+// digest verification and full-file source SHA-256 verification. The caller
+// publishes or removes the part and then calls dropXferPull.
 func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
-	return xferPullToFileManaged(ctx, nil, client, rawURL, stageDir, owner, limit)
+	return xferPullToFileManaged(ctx, &xferUploadManager{}, client, rawURL, stageDir, owner, limit)
 }
 
 func xferPullToFileManaged(ctx context.Context, mgr *xferUploadManager, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", 0, "", err
 	}
-	if mgr != nil {
-		mgr.maybeClean(stageDir, false)
-	} else {
-		cleanXferPulls(stageDir, time.Now(), nil, xferStageQuota)
-	}
+	mgr.maybeClean(stageDir, false)
 
 	var metaPath string
 	partPath, metaPath = xferPullKeys(stageDir, owner, rawURL)
@@ -496,6 +481,21 @@ func xferPullToFileManaged(ctx context.Context, mgr *xferUploadManager, client *
 		_ = os.Remove(metaPath)
 	}
 	return "", 0, "", err
+}
+
+// pullHeld is xferPullToFileManaged with the part kept from cleanup and from
+// other pulls of the same file until release.
+func (m *xferUploadManager) pullHeld(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, release func(), err error) {
+	partPath, _ = xferPullKeys(stageDir, owner, rawURL)
+	release, err = m.acquire(ctx, stageDir+"\x00"+strings.TrimSuffix(filepath.Base(partPath), ".part"))
+	if err != nil {
+		return "", 0, "", nil, err
+	}
+	if partPath, size, sha, err = xferPullToFileManaged(ctx, m, client, rawURL, stageDir, owner, limit); err != nil {
+		release()
+		return "", 0, "", nil, err
+	}
+	return partPath, size, sha, release, nil
 }
 
 var errXferPullVerifyRetry = errors.New("pulled file checksum mismatch, retrying from start")
@@ -527,7 +527,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	saveMeta := func() {
 		meta.UpdatedAt = time.Now()
 		if b, merr := json.Marshal(meta); merr == nil {
-			_ = os.WriteFile(metaPath, b, 0o600)
+			// A torn record would restart the whole transfer.
+			if os.WriteFile(metaPath+".tmp", b, 0o600) == nil {
+				_ = os.Rename(metaPath+".tmp", metaPath)
+			}
 		}
 	}
 
@@ -617,7 +620,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if copyErr != nil || n != want {
 					_ = f.Truncate(offset)
 					if copyErr != nil {
-						return &xferNetworkError{copyErr}
+						return xferCopyError(copyErr)
 					}
 					return &xferNetworkError{io.ErrUnexpectedEOF}
 				}
@@ -639,7 +642,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if resp.ContentLength > limit {
 					return fmt.Errorf("larger than %d bytes", limit)
 				}
-				if mgr != nil && resp.ContentLength > 0 {
+				if resp.ContentLength > 0 {
 					rel, qerr := mgr.reserveSpace(stageDir, partPath, resp.ContentLength)
 					if qerr != nil {
 						return qerr
@@ -655,7 +658,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if copyErr != nil {
 					_ = os.Remove(partPath)
 					_ = os.Remove(metaPath)
-					return &xferNetworkError{copyErr}
+					return xferCopyError(copyErr)
 				}
 				if n > limit {
 					_ = os.Remove(partPath)
@@ -696,8 +699,8 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				return fmt.Errorf("pull %s: %s", rawURL, resp.Status)
 
 			default:
-				httpErr := fmt.Errorf("read remote file: %s", resp.Status)
-				if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+				httpErr := &nodeStatusError{Code: resp.StatusCode, msg: "read remote file: " + resp.Status}
+				if isXferRetryableStatus(resp.StatusCode) {
 					return &xferNetworkError{httpErr}
 				}
 				return httpErr
@@ -774,7 +777,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	if xferHashValid(meta.SHA256) && sha != meta.SHA256 {
 		return 0, "", errXferPullVerifyRetry
 	}
-	_ = os.Remove(metaPath)
+	// The record stays until the caller has published the file and drops both:
+	// a crash in between only checks the staged copy again.
+	meta.SHA256, meta.PendingVerify = sha, false
+	saveMeta()
 	return meta.Size, sha, nil
 }
 

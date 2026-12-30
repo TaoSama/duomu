@@ -14,8 +14,18 @@ import (
 	"time"
 )
 
+func isDiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
+func isFileError(err error) bool {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	return errors.As(err, &pathErr) || errors.As(err, &linkErr)
+}
+
 func writeXferUploadError(w http.ResponseWriter, err error, expectedOffset *int64) {
-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+	if isDiskFull(err) {
 		log.Printf("xfer: storage full: %v", err)
 		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"error": "no space left on server"})
 		return

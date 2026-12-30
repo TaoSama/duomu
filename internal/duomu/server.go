@@ -298,6 +298,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeAsidePath, s.nodeAside)
 	mux.HandleFunc("POST "+nodeAsideStreamPath, s.nodeAsideStream)
 	mux.HandleFunc("POST "+nodeRouterProbePath, s.nodeRouterQuotaProbe)
+	// Not among machineRoutes: the hub would forward ID@machine from any client.
+	mux.HandleFunc(routerXferPath, s.routerXfer)
 	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
