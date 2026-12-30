@@ -389,7 +389,7 @@
       </div></div>`;
   }
 
-  const pageHead = (title, sub = "", icon = "") => `<div class="sub-head"><a class="sub-back" href="#/auto" data-sub-back aria-label="${esc(tx("ext.backHooks", null, "返回接入"))}">${esc(tx("ext.backHooksShort", null, "‹ 接入"))}</a>${icon ? `<div class="ext-head">${icon}<div><h3>${title}</h3>${sub}</div></div>` : `<h3>${title}</h3>${sub}`}</div>`;
+  const pageHead = (title, sub = "", icon = "") => `<div class="sub-head"><a class="sub-back touch-hit" href="#/auto" data-sub-back aria-label="${esc(tx("ext.backHooks", null, "返回接入"))}">${esc(tx("ext.backHooksShort", null, "‹ 接入"))}</a>${icon ? `<div class="ext-head">${icon}<div><h3>${title}</h3>${sub}</div></div>` : `<h3>${title}</h3>${sub}`}</div>`;
 
   function botProfile(v, bot = v.status) {
     const m = v.manifest;

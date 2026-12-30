@@ -712,9 +712,8 @@ duomuApp.register(function* (shared) {
     const over = upFront > budget;
     if (memSearchActive()) return memSearchBodyHTML();
     const readErrors = (r.read_errors || []).map((e) => `<p class="ext-warn bad">${(0, shared.esc)(e.error)}</p>`).join("");
-    return `<p class="panel-intro">${globalThis.DuomuI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Duomu 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Duomu 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
-      ${readErrors}
-      <div class="card"><div class="mem-dream"><button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.DuomuI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.DuomuI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button>
+    // Over budget is something to act on, so it goes ahead of the contents.
+    const status = `<div class="card"><div class="mem-dream"><button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.DuomuI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.DuomuI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button>
         <span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span></div>
         <div class="mem-load">
           <div class="mem-load-row">
@@ -723,12 +722,15 @@ duomuApp.register(function* (shared) {
           </div>
           <progress class="mem-meter${over ? " warn" : ""}" max="${budget}" value="${Math.min(upFront, budget)}" aria-labelledby="mem-front-label"></progress>
           <div class="mem-load-sub muted">${globalThis.DuomuI18n?.t("mem.budgetNote", { cap: kbCap(budget) }) ?? `仅指令、笔记索引与进行中任务计入 ${kbCap(budget)} 预算；<code>messages.md</code> 由 hub 自动维护，不占预算`}</div>
-        </div></div>
+        </div></div>`;
+    return `${readErrors}
+      ${over ? status : ""}
       ${legacy.length ? group(globalThis.DuomuI18n?.t("mem.grpLegacy") ?? "旧版记忆", globalThis.DuomuI18n?.t("mem.grpLegacyNote") ?? "等下次做梦或换会话时拆进 memory/", legacy, { card: { open: true } }) : ""}
       ${group(globalThis.DuomuI18n?.t("mem.grpTasks") ?? "进行中的任务", globalThis.DuomuI18n?.t("mem.grpTasksNote") ?? "一件事一个文件，每次都读", tasks, { card: { label: undefined, crew: true }, always: true, empty: globalThis.DuomuI18n?.t("mem.noTasks") ?? "没有进行中的任务" })}
       ${group(globalThis.DuomuI18n?.t("mem.grpIns") ?? "指令", globalThis.DuomuI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.DuomuI18n?.t("mem.notYet") ?? "还没有" })}
       ${group(globalThis.DuomuI18n?.t("mem.grpNotes") ?? "笔记", globalThis.DuomuI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md" }) })}
       ${group(globalThis.DuomuI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.DuomuI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
+      ${over ? "" : status}
       ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.DuomuI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
         const d = hydrateMemFile({ ...rawDream, name: memDreamKey(rawDream.name) });
         if (d.summary_only) {
@@ -736,8 +738,9 @@ duomuApp.register(function* (shared) {
         }
         return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
       }).join("")}</div>` : ""}
-      ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f)).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.DuomuI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
+      ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h touch-hit">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
+        <div class="card">${done.map((f) => card(f)).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h touch-hit">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.DuomuI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}
+      <p class="panel-intro">${globalThis.DuomuI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Duomu 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Duomu 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>`;
   }
 
   function inboxHTML(ts) {
