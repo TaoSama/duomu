@@ -1161,7 +1161,11 @@ const LOSS_CASES = {
     assert.deepEqual(received(hub), [{ text: LATER, files: [] }]);
     await page.goto(`${hub.url}/#/collie`);
     await page.click('#super-thread [data-receipt-action="retry"]');
-    await page.waitForFunction(() => !document.querySelector('#super-thread [data-receipt-action="retry"]'));
+    // The button goes as soon as the retry starts; the hub's receipt shows it got there.
+    await page.waitForFunction(() => {
+      const sent = [...document.querySelectorAll("#super-thread .msg[data-id]")].filter((el) => el.closest(".mine"));
+      return sent.length === 2 && !document.querySelector('#super-thread [data-receipt-action="retry"]');
+    });
     assert.deepEqual(received(hub), [{ text: LATER, files: [] }, message(kind)]);
   },
   "no answer in time, never arrived": { timeout: 500, run: async ({ hub, page, net, kind }) => {
