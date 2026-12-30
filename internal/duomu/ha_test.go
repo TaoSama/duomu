@@ -2312,8 +2312,13 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 		}
 
 		p.ha.mu.Lock()
+		// The renewal below sets the timer anew, so look at the first one here.
+		armed := p.ha.leaseFenceTimer != nil && p.ha.leaseFenceTimer.Stop()
 		p.ha.leaseTTLOverride = 250 * time.Millisecond
 		p.ha.mu.Unlock()
+		if !armed {
+			t.Fatal("no timer is running after the first lease")
+		}
 		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
 			t.Logf("the short lease was over before its reply: %v", err)
 		}
