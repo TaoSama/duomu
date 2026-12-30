@@ -520,3 +520,7 @@
   .fb-cell > span { display: block; }
   .fb-cell .pick { padding: 0 8px 0 10px; gap: 6px; }
 }
+@media (max-width: 599.98px) {
+  .fb-cell { grid-template-columns: minmax(0, 1fr); }
+  .set-sec .fb-cell .pick:not(.compact) { width: 100%; min-width: 0; max-width: 100%; justify-self: stretch; height: var(--input-h); }
+}
