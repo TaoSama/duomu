@@ -290,6 +290,7 @@ func TestInboxPreloadsStopForEveryPageOnceLimited(t *testing.T) {
 			ahead = ""
 		}
 		p.get(t.Context(), p.convs[0], ahead)
+		waitSourceReads(t, p.h) // behind the answer
 		p.set(func() { p.limited, p.fail = false, false })
 		before, _ := p.reads()
 		for range 3 { // the page is loaded again, or another one opened
@@ -303,6 +304,7 @@ func TestInboxPreloadsStopForEveryPageOnceLimited(t *testing.T) {
 		if code := p.get(t.Context(), p.convs[2], ""); code != http.StatusOK {
 			t.Fatalf("%s: an opening was stopped too: %d", how, code)
 		}
+		waitSourceReads(t, p.h) // it reads the clock
 		clock = clock.Add(preloadPause)
 		if code := p.get(t.Context(), p.convs[1], "&prefetch=1"); code != http.StatusOK {
 			t.Fatalf("%s: still stopped: %d", how, code)

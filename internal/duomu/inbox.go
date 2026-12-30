@@ -343,7 +343,8 @@ func (h *extHost) requestsIgnored(ext string) bool {
 	return pol.Action == "ignore" || len(pol.Allow) > 0 && !slices.Contains(pol.Allow, "you")
 }
 
-func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) InboxConv {
+// account is who is signed in there, as its status says ("" not known).
+func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv, account string) InboxConv {
 	c := InboxConv{ID: convID(m.ID, in.Chat), Ext: m.ID, Chat: in.Chat, Handler: m.Defaults.Handler}
 	if previous != nil {
 		c = *previous
@@ -402,10 +403,14 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		}
 	}
 	if !in.Updated && !in.fromYou() && in.Live && time.Since(in.At) < extFresh {
-		c.Unread++    // history caught up on isn't news
-		c.AppUnread++ // until the app says how many it counts
-		c.AtMe = c.AtMe || in.AtMe
-		c.noteIncomingUnread(in)
+		if pos := in.LarkMessage.InboxPosition; c.countedInSource(pos, account) {
+			c.AtMe = c.AtMe || in.AtMe && c.Unread > 0 && c.unreadAt(*pos)
+		} else {
+			c.Unread++    // history caught up on isn't news
+			c.AppUnread++ // until the app says how many it counts
+			c.AtMe = c.AtMe || in.AtMe
+			c.noteIncomingUnread(in)
+		}
 	}
 	return c
 }

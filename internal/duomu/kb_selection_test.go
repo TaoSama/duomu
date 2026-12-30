@@ -123,7 +123,7 @@ func TestKBSelectionTopicGroupUsesConversationMode(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			conv := inboxConversation(m, tc.in, nil)
+			conv := inboxConversation(m, tc.in, nil, "")
 			ingress := buildIngressEvent(conv, tc.in, tc.in.Topic, false, true, false, nil)
 			ev := kbIngressEvent(ingress, false)
 			if got := sel.Evaluate(ev); got != tc.want {

@@ -1058,20 +1058,20 @@ func TestInboxMuted(t *testing.T) {
 	m := fakeManifest("fake", "receive")
 	yes, no := true, false
 	in := incomingMsg{Chat: "c1", ChatName: "大群", ID: "1", Sender: "u2", Text: "hi", At: time.Now(), Live: true, Muted: &yes}
-	c := inboxConversation(m, in, nil)
+	c := inboxConversation(m, in, nil, "")
 	if !c.Muted || c.Unread != 1 {
 		t.Fatalf("muted, still counted: %+v", c)
 	}
 	in.Muted = nil
-	if c = inboxConversation(m, in, &c); !c.Muted || c.Unread != 2 {
+	if c = inboxConversation(m, in, &c, ""); !c.Muted || c.Unread != 2 {
 		t.Fatalf("not said: kept: %+v", c)
 	}
 	in.Muted = &no
-	if c = inboxConversation(m, in, &c); c.Muted {
+	if c = inboxConversation(m, in, &c, ""); c.Muted {
 		t.Fatalf("unmuted: %+v", c)
 	}
 	in.Folded = &yes
-	if c = inboxConversation(m, in, &c); !c.Folded {
+	if c = inboxConversation(m, in, &c, ""); !c.Folded {
 		t.Fatalf("folded: %+v", c)
 	}
 }

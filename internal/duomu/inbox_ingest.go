@@ -65,6 +65,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			h.notifyPendingChanged()
 		}
 	}()
+	account := ""
+	if m.ID == larkxID {
+		account = h.larkxAccountID() // before the locks below: a status being saved holds its own and waits for the store's
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	store.mu.Lock()
@@ -101,7 +105,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		return InboxConv{}, nil, nil
 	}
-	c := inboxConversation(m, in, prev)
+	c := inboxConversation(m, in, prev, account)
 	// The switch is about other people's messages: your own trigger word
 	// works in any conversation, as does a directed other-trigger word.
 	request, triggered, otherWake := in.requestWithSettings(m.ID, sp.st.Settings)

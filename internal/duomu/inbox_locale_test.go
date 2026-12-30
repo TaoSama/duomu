@@ -88,6 +88,7 @@ func TestInboxHistoryProjectsLocaleAndSyncsSourceState(t *testing.T) {
 			t.Errorf("topic %s: %d %s", row.lang, rec.Code, rec.Body.String())
 		}
 	}
+	waitSourceReads(t, h)
 	if got, _ := h.store.conv(conv.ID); got.Preview != "Source update" ||
 		!got.LastAt.Equal(now.Add(time.Second)) || got.LatestTopic == nil || got.LatestTopic.ThreadID != "17" {
 		t.Errorf("shared conversation did not catch up in source locale: %+v", got)

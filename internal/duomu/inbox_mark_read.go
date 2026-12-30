@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"log"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -88,14 +89,42 @@ func (p inboxReadPush) inSource(source *extproto.InboxReadBoundary) bool {
 	return p.position != nil && p.position.Stream == source.Stream && p.position.Position >= 0 && p.position.Position <= maxInboxBadge
 }
 
+// positionCovered compares the push's own position with the source's tail.
+func (p inboxReadPush) positionCovered(source *extproto.InboxReadBoundary) (covered, known bool) {
+	if !p.inSource(source) {
+		return false, false
+	}
+	if source.LastPosition != nil {
+		return p.position.Position <= max(*source.LastPosition, source.Position), true
+	}
+	if p.position.Badge >= 0 && p.position.Badge <= maxInboxBadge {
+		return p.position.Badge <= source.LastBadge, true
+	}
+	return false, false
+}
+
+// countedInSource: a read of the chat has already counted the message at pos,
+// which the live push brings only now.
+func (c *InboxConv) countedInSource(pos *extproto.InboxPosition, account string) bool {
+	// The status names the account as region:user, a read of the chat as user.
+	user := account[strings.LastIndex(account, ":")+1:]
+	if c.Ext != larkxID || c.ReadSource == nil || user == "" || c.ReadSource.Account != user {
+		return false
+	}
+	covered, _ := inboxReadPush{position: pos}.positionCovered(c.ReadSource)
+	return covered
+}
+
+// unreadAt: pos is past what was read in Feishu and in Duomu.
+func (c *InboxConv) unreadAt(pos extproto.InboxPosition) bool {
+	through := c.ReadThrough
+	return pos.Position > c.ReadSource.Position &&
+		(through == nil || through.Stream != pos.Stream || pos.Position > through.Position && pos.Badge > through.Badge)
+}
+
 func (p inboxReadPush) coveredBy(source *extproto.InboxReadBoundary, pending pendingMarkRead) bool {
-	if p.inSource(source) {
-		if source.LastPosition != nil {
-			return p.position.Position <= max(*source.LastPosition, source.Position)
-		}
-		if p.position.Badge >= 0 && p.position.Badge <= maxInboxBadge {
-			return p.position.Badge <= source.LastBadge
-		}
+	if covered, known := p.positionCovered(source); known {
+		return covered
 	}
 	// An estimated badge can stay beyond the native tail indefinitely, for
 	// example when a topic reply did not advance the conversation stream.

@@ -87,6 +87,7 @@ type extHost struct {
 	canceledDocClientRefs map[string]time.Time
 	deciding         sync.Map // cards whose terminal submission is in progress
 	preloads         inboxPreloads
+	sourceReads      sync.Map // conversation and page read again in the source locale, behind an answer
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex

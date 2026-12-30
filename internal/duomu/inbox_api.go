@@ -108,22 +108,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefetch := query.Get("prefetch") == "1" // nobody has opened it
-	outs := map[string]*OutboxItem{}
-	for _, o := range s.ext.store.outs(`conv = ?`, id) {
-		outs[o.Ref] = o
-	}
-	msgs := s.ext.store.msgs(id, time.Time{})
-	if !c.On {
-		// A closed conversation shows its source window plus any outbox sends
-		// made from Duomu, never saved incoming request context.
-		var sent []InboxMsg
-		for _, m := range msgs {
-			if m.Ref != "" {
-				sent = append(sent, m)
-			}
-		}
-		msgs = sent
-	}
+	msgs, outs := s.storedInboxWindow(c)
 	var recent inboxRecentResult
 	if prefetch {
 		var read bool
@@ -186,6 +171,27 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		timing("relay", recent.connector-recent.extension)
 	}
 	writeJSON(w, 200, out)
+}
+
+// storedInboxWindow is what the hub itself has of a conversation, and its sends by ref.
+func (s *Server) storedInboxWindow(c InboxConv) ([]InboxMsg, map[string]*OutboxItem) {
+	outs := map[string]*OutboxItem{}
+	for _, o := range s.ext.store.outs(`conv = ?`, c.ID) {
+		outs[o.Ref] = o
+	}
+	msgs := s.ext.store.msgs(c.ID, time.Time{})
+	if !c.On {
+		// A closed conversation shows its source window plus any outbox sends
+		// made from Duomu, never saved incoming request context.
+		var sent []InboxMsg
+		for _, m := range msgs {
+			if m.Ref != "" {
+				sent = append(sent, m)
+			}
+		}
+		msgs = sent
+	}
+	return msgs, outs
 }
 
 func validInboxLanguage(lang string) bool {

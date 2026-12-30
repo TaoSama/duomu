@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -161,25 +162,13 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		if !unopened {
 			s.syncRecentMessageViews(c, recent.Messages, false)
 		}
-		canonical = nil
+		canonical = nil // the hub keeps the source locale, not this one
 		if before == "" && !prefetch {
 			current := *c
 			s.repairInboxPreview(&current, recent.Messages, true)
 		}
-		// Preserve browser localization while syncing from the connector's
-		// source locale. Most history reads need no second request.
 		if !prefetch && needsSourceInboxRecent(*c, recent.Messages, before != "") {
-			sourceReq := req
-			sourceReq.Lang = ""
-			var source extproto.InboxRecentResult
-			if err := run.call(ctx, extproto.MInboxRecent, sourceReq, &source); err != nil {
-				log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
-				line.read(result, inboxReadOutcome(ctx, err), ahead)
-			} else {
-				result.rateLimited = result.rateLimited || source.RateLimited
-				canonical = source.Messages
-				retainRecentRecalls(c.Chat, canonical, recent.Messages)
-			}
+			s.syncSourceInboxRecent(run, line, *c, before, recent.Messages)
 		}
 	}
 	if c.Ext != larkBotID && !unopened {
@@ -207,11 +196,6 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		result.localized = true
 		if recent.Chat != nil {
 			result.chatName = recent.Chat.Name
-		}
-		if len(canonical) > 0 {
-			current := *c
-			merged := mergeInboxRecent(current, slices.Clone(stored), canonical, outs, s.ext.footer())
-			s.syncRecentInboxList(&current, canonical, merged)
 		}
 	} else {
 		result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
@@ -268,16 +252,66 @@ func needsSourceInboxRecent(c InboxConv, messages []extproto.Message, older bool
 	return false
 }
 
-func retainRecentRecalls(chat string, source, localized []extproto.Message) {
-	// The source-locale window may be cached independently. A recall
-	// observed in the browser's window takes precedence over an old copy.
+// syncSourceInboxRecent brings the hub's list and stored messages up to date
+// from the connector's source locale. The page already has its own language, so
+// this runs behind the answer, once at a time for each window.
+func (s *Server) syncSourceInboxRecent(run *extRun, line *preloadLine, c InboxConv, before string, localized []extproto.Message) {
+	key := c.ID + "\x00" + before
+	if _, running := s.ext.sourceReads.LoadOrStore(key, true); running {
+		return
+	}
+	recalled := recalledIn(c.Chat, localized) // the page's answer goes on using these messages
+	go func() {
+		defer s.ext.sourceReads.Delete(key)
+		ctx, cancel := context.WithTimeout(context.Background(), inboxOpenWait)
+		defer cancel()
+		var source extproto.InboxRecentResult
+		err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}, &source)
+		outcome := inboxReadOutcome(ctx, err)
+		line.read(inboxRecentResult{rateLimited: source.RateLimited}, outcome, 0)
+		if err != nil {
+			// Not the error's text: it can quote a chat Duomu does not handle.
+			log.Printf("ext %s: sync source inbox history failed: %s", c.Ext, outcome)
+			return
+		}
+		// A recall seen since then, by push or another opening, stands as well.
+		later, err := s.ext.store.recalledMsgIDs(c.ID, time.Now())
+		if err != nil {
+			log.Printf("ext %s: sync source inbox history: read recalls: %v", c.Ext, err)
+			return
+		}
+		ensureMap(&recalled)
+		maps.Copy(recalled, later)
+		retainRecentRecalls(c.Chat, source.Messages, recalled)
+		s.syncRecentMessageViews(&c, source.Messages, true)
+		if before != "" || len(source.Messages) == 0 {
+			return
+		}
+		// A message, or the switch, may have come in meanwhile.
+		current, ok := s.ext.store.conv(c.ID)
+		if !ok {
+			return
+		}
+		stored, outs := s.storedInboxWindow(current)
+		merged := mergeInboxRecent(current, stored, source.Messages, outs, s.ext.footer())
+		s.syncRecentInboxList(&current, source.Messages, merged)
+	}()
+}
+
+func recalledIn(chat string, messages []extproto.Message) map[string]bool {
 	var recalled map[string]bool
-	for _, m := range localized {
+	for _, m := range messages {
 		if m.ID != "" && m.ChatID == chat && m.View != nil && m.View.Kind == "recalled" {
 			ensureMap(&recalled)
 			recalled[m.ID] = true
 		}
 	}
+	return recalled
+}
+
+func retainRecentRecalls(chat string, source []extproto.Message, recalled map[string]bool) {
+	// The source-locale window may be cached independently. A recall
+	// observed in the browser's window takes precedence over an old copy.
 	for i := range source {
 		if m := &source[i]; m.ChatID == chat && recalled[m.ID] {
 			m.Text, m.Preview, m.View = inboxRecallText, inboxRecallText, &extproto.MessageView{Kind: "recalled"}
