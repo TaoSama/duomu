@@ -264,18 +264,28 @@ duomuApp.register(function* (shared) {
     if (el.hasAttribute?.("data-ptx-bar-toggle")) return { kind: "toggle" };
     return el.hasAttribute?.("data-ptx-filter") ? { kind: "filter", val: el.dataset?.ptxFilter || "", prevFilter } : null;
   }
-  const CHIP_SHIFT_GUARD_MS = 450, CHIP_SHIFT_GUARD_PX = 28;
+  const CHIP_SHIFT_GUARD_MS = 350, CHIP_SHIFT_GUARD_PX = 8;
   let chipShiftGuard = null;
   const isPointerClick = (ev) => (ev.detail || 0) > 0 || (ev.clientX || 0) !== 0 || (ev.clientY || 0) !== 0;
   function isShiftedChipMisclick(ev, chip) {
-    if (!chipShiftGuard || !isPointerClick(ev)) return false;
-    const now = Date.now(), dt = now - chipShiftGuard.at;
-    const near = Math.hypot((ev.clientX || 0) - chipShiftGuard.x, (ev.clientY || 0) - chipShiftGuard.y) <= CHIP_SHIFT_GUARD_PX;
-    const maxDt = (ev.detail || 0) >= 2 ? CHIP_SHIFT_GUARD_MS * 2 : CHIP_SHIFT_GUARD_MS;
-    if (!near || dt > maxDt) { if (dt > CHIP_SHIFT_GUARD_MS * 2) chipShiftGuard = null; return false; }
-    if (!chipShiftGuard.moved && (chip.dataset?.ptxFilter || "") === chipShiftGuard.name) return false;
-    chipShiftGuard.at = now;
-    return true;
+    if (!chipShiftGuard || !isPointerClick(ev) || ev.target?.closest?.(".ptx-chip-x")) return false;
+    if (Date.now() - chipShiftGuard.at > CHIP_SHIFT_GUARD_MS) { chipShiftGuard = null; return false; }
+    if ((chip.dataset?.ptxFilter || "") !== chipShiftGuard.target) return false;
+    return Math.hypot((ev.clientX || 0) - chipShiftGuard.x, (ev.clientY || 0) - chipShiftGuard.y) <= CHIP_SHIFT_GUARD_PX;
+  }
+  function chipAtPoint(x, y) {
+    const chips = bar?.querySelector?.(".ptx-chips");
+    if (typeof document.elementFromPoint === "function") {
+      const direct = document.elementFromPoint(x, y)?.closest?.(".ptx-chip[data-ptx-filter]")?.dataset?.ptxFilter || "";
+      if (direct) return { target: direct, y };
+      const r = chips?.getBoundingClientRect?.();
+      if (!r || r.height <= 0 || y < r.top - CHIP_SHIFT_GUARD_PX || y > r.bottom + CHIP_SHIFT_GUARD_PX) return null;
+      const cy = Math.min(r.bottom - 1, Math.max(r.top + 1, y));
+      const target = document.elementFromPoint(x, cy)?.closest?.(".ptx-chip[data-ptx-filter]")?.dataset?.ptxFilter || "";
+      return target ? { target, y: cy } : null;
+    }
+    const hit = [...(chips?.children || [])].find((el) => { const r = el.getBoundingClientRect?.(); return r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+    return hit?.dataset?.ptxFilter ? { target: hit.dataset.ptxFilter, y } : null;
   }
   function renderBar({ reveal = false, prevFilter = filter, skipFocus = false } = {}) {
     if (!bar) return;
@@ -462,12 +472,13 @@ duomuApp.register(function* (shared) {
       const beforeRect = inChips ? f.getBoundingClientRect?.() : null;
       setFilter(name, fromPanel);
       if (inChips && isPointerClick(ev) && filter !== prevFilter) {
+        const x = ev.clientX || 0, y = ev.clientY || 0;
         const afterScroll = bar?.querySelector?.(".ptx-chips")?.scrollLeft || 0;
         const afterRect = name ? bar?.querySelector?.(`.ptx-chip[data-ptx-filter="${cssEsc(name)}"]`)?.getBoundingClientRect?.() : null;
         const moved = !beforeRect || !afterRect || beforeRect.width <= 0
           || Math.abs(afterRect.left - beforeRect.left) > 1 || Math.abs(afterScroll - beforeScroll) > 1;
-        const resized = !moved && Math.abs(afterRect.right - beforeRect.right) > 1;
-        chipShiftGuard = (moved || resized) ? { name, x: ev.clientX || 0, y: ev.clientY || 0, at: Date.now(), moved } : null;
+        const hit = (moved || Math.abs(afterRect.right - beforeRect.right) > 1) ? chipAtPoint(x, y) : null;
+        chipShiftGuard = hit && (moved || hit.target !== name) ? { target: hit.target, x, y: hit.y, at: Date.now() } : null;
       } else chipShiftGuard = null;
       return;
     }

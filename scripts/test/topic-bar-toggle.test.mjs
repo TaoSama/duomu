@@ -173,6 +173,7 @@ function barRuntimeFixture() {
       if (sel === ":focus-visible") return this.focusVisible;
       if (sel === "#ptx-bar") return this.id === "ptx-bar";
       if (sel === ".ptx-bar-panel") return this.classList.contains("ptx-bar-panel");
+      if (sel === ".ptx-chip-x") return this.classList.contains("ptx-chip-x");
       if (/^\[data-[a-z-]+\]$/.test(sel)) return this.attrs.has(sel.slice(1, -1));
       return false;
     }
@@ -194,6 +195,10 @@ function barRuntimeFixture() {
       const btn = new El("button"); btn.className = m[1]; btn.setAttribute("data-ptx-filter", m[2]); btn.dataset.ptxFilter = m[2];
       const [l, r] = chipLayout.slotOffsets[idx++] || [0, 80];
       btn._rectFn = () => ({ left: l - chipsEl.scrollLeft, right: r - chipsEl.scrollLeft, top: 0, bottom: 44, width: r - l, height: 44 });
+      if (btn.classList.contains("on")) {
+        const xSpan = new El("span"); xSpan.className = "ptx-chip-x";
+        btn.append(xSpan); btn._xSpan = xSpan;
+      }
       chipsEl.append(btn); chipMap.set(m[2], btn);
     }
     chipsEl._q = (sel) => sel === ".ptx-chip.on" ? [...chipMap.values()].find((b) => b.classList.contains("on")) || null : null;
@@ -474,8 +479,8 @@ test("topic bar runtime: double-click and rapid clicks after chip shift never tr
   assert.equal(ev2.defaultPrevented, true);
   assert.equal(f.shared.topicFilter, "话题乙");
 
-  // Deliberate click far away on 话题甲 (e.g. x=450) succeeds immediately.
-  f.click(f.chipMap.get("话题甲"), { detail: 1, clientX: 450, clientY: 22 });
+  // Moving >8px onto another chip (even just 12px away, adjacent chip) succeeds immediately.
+  f.click(f.chipMap.get("话题甲"), { detail: 1, clientX: 304, clientY: 22 });
   assert.equal(f.shared.topicFilter, "话题甲");
 
   // Select 话题乙 again, then double-click 话题乙 at slot 0 (x=40) to clear: 话题甲 slides into slot 0 and must not be triggered by click 2.
@@ -487,7 +492,8 @@ test("topic bar runtime: double-click and rapid clicks after chip shift never tr
   assert.equal(evClear2.defaultPrevented, true);
   assert.equal(f.shared.topicFilter, "");
 
-  // When a scrolled chip shifts left and its new box still overlaps the tap point, rapid second tap must not immediately toggle it back off.
+  // When a scrolled chip shifts left and its new box still overlaps the tap point, rapid second tap in place on chip body is blocked,
+  // while explicitly clicking .ptx-chip-x (×) always passes through.
   const f2 = barRuntimeFixture();
   f2.chips.scrollLeft = 220;
   f2.chips.fireScroll();
@@ -496,6 +502,9 @@ test("topic bar runtime: double-click and rapid clicks after chip shift never tr
   const evOverlap2 = f2.click(f2.chipMap.get("话题乙"), { detail: 1, clientX: 66, clientY: 22 });
   assert.equal(evOverlap2.defaultPrevented, true);
   assert.equal(f2.shared.topicFilter, "话题乙");
+  const evX = f2.click(f2.chipMap.get("话题乙")._xSpan, { detail: 1, clientX: 66, clientY: 22 });
+  assert.equal(evX.defaultPrevented, false);
+  assert.equal(f2.shared.topicFilter, "");
 });
 
 test("topic bar CSS: matches target tokens, restores droplet fill, caps panel height at 300px, and enforces 44x44px touch targets", () => {

@@ -284,6 +284,109 @@ test("desktop: selected topic moves first, switches cleanly, resists double-clic
   }
 });
 
+test("rapid adjacent clicks and explicit × clear pass through on desktop (1440) and mobile (390), while in-place double-click still blocks shifted chip without renewing timer", async () => {
+  const { server, baseUrl } = await startServer();
+  try {
+    // 1. Desktop 1440x900: select #1, rapidly click right edge of #2 then left edge of stationary #3 (~210ms apart).
+    {
+      const { ctx, page, errors } = await openPage({ baseUrl, viewport: { width: 1440, height: 900 }, lang: "zh" });
+      try {
+        await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="订单分页与发布"]').click();
+        await page.waitForTimeout(400);
+        const box2 = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="首页性能优化"]').boundingBox();
+        const box3 = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="构建缓存优化"]').boundingBox();
+        assert.ok(box2 && box3);
+        await page.mouse.click(box2.x + box2.width - 8, box2.y + box2.height / 2);
+        await page.waitForTimeout(210);
+        await page.mouse.click(box3.x + 8, box3.y + box3.height / 2);
+        const stAdj = await readBarState(page);
+        assert.equal(stAdj.selected, "构建缓存优化", "rapid adjacent switch from #2 right edge to #3 left edge must succeed");
+
+        // Scroll 灰度发布检查 to ~33px from left edge, click it, then click × within 220ms -> must clear.
+        await page.waitForTimeout(400);
+        await page.evaluate(() => {
+          const scroller = document.querySelector("#ptx-bar .ptx-chips");
+          const el = document.querySelector('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]');
+          if (scroller && el) scroller.scrollLeft = Math.max(0, el.offsetLeft - 33);
+        });
+        const boxG = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]').boundingBox();
+        assert.ok(boxG);
+        await page.mouse.click(boxG.x + boxG.width - 10, boxG.y + boxG.height / 2);
+        await page.waitForTimeout(220);
+        const boxX = await page.locator('#ptx-bar .ptx-chip.on .ptx-chip-x').boundingBox();
+        assert.ok(boxX);
+        await page.mouse.click(boxX.x + boxX.width / 2, boxX.y + boxX.height / 2);
+        const stX = await readBarState(page);
+        assert.equal(stX.selected, "", "clicking × within 220ms on desktop must clear filter");
+
+        // Guard does not renew: while filtered (bar row stays at same Y), in-place clicks at 80ms and 220ms are blocked, retry at 420ms from click 1 succeeds.
+        await page.waitForTimeout(400);
+        await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="订单分页与发布"]').click();
+        await page.waitForTimeout(400);
+        const box4 = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]').boundingBox();
+        assert.ok(box4);
+        const cx = box4.x + box4.width / 2, cy = box4.y + box4.height / 2;
+        await page.mouse.click(cx, cy);
+        await page.waitForTimeout(80);
+        await page.mouse.click(cx, cy);
+        assert.equal((await readBarState(page)).selected, "灰度发布检查", "80ms in-place repeat must be blocked");
+        await page.waitForTimeout(140);
+        await page.mouse.click(cx, cy);
+        assert.equal((await readBarState(page)).selected, "灰度发布检查", "220ms in-place repeat must still be blocked");
+        await page.waitForTimeout(200);
+        await page.mouse.click(cx, cy);
+        assert.notEqual((await readBarState(page)).selected, "灰度发布检查", "420ms retry after original click must succeed (no timer renewal)");
+        assert.deepEqual(errors, []);
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 2. Mobile 390x844: scrolled chip -> immediate × tap (220ms), immediate adjacent chip left-edge tap (220ms), and in-place double-tap block.
+    {
+      const { ctx, page, errors } = await openPage({ baseUrl, viewport: { width: 390, height: 844 }, isMobile: true, lang: "zh" });
+      try {
+        await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="订单分页与发布"]').click();
+        await page.waitForTimeout(400);
+        await page.evaluate(() => {
+          const scroller = document.querySelector("#ptx-bar .ptx-chips");
+          const el = document.querySelector('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]');
+          if (scroller && el) scroller.scrollLeft = Math.max(0, el.offsetLeft - 33);
+        });
+        const boxG = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]').boundingBox();
+        assert.ok(boxG);
+        await page.touchscreen.tap(boxG.x + boxG.width - 10, boxG.y + boxG.height / 2);
+        await page.waitForTimeout(220);
+        const boxX = await page.locator('#ptx-bar .ptx-chip.on .ptx-chip-x').boundingBox();
+        assert.ok(boxX);
+        await page.touchscreen.tap(boxX.x + boxX.width / 2, boxX.y + boxX.height / 2);
+        assert.equal((await readBarState(page)).selected, "", "mobile 390: tapping × within 220ms must clear filter");
+
+        // Now tap scrolled 灰度发布检查, then 220ms later tap left edge of adjacent 订单分页与发布 -> must switch.
+        await page.waitForTimeout(400);
+        await page.evaluate(() => {
+          const scroller = document.querySelector("#ptx-bar .ptx-chips");
+          const el = document.querySelector('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]');
+          if (scroller && el) scroller.scrollLeft = Math.max(0, el.offsetLeft - 33);
+        });
+        const boxG2 = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="灰度发布检查"]').boundingBox();
+        assert.ok(boxG2);
+        await page.touchscreen.tap(boxG2.x + boxG2.width - 10, boxG2.y + boxG2.height / 2);
+        await page.waitForTimeout(220);
+        const boxNext = await page.locator('#ptx-bar .ptx-chip[data-ptx-filter="订单分页与发布"]').boundingBox();
+        assert.ok(boxNext);
+        await page.touchscreen.tap(boxNext.x + 8, boxNext.y + boxNext.height / 2);
+        assert.equal((await readBarState(page)).selected, "订单分页与发布", "mobile 390: tapping adjacent chip left edge within 220ms must switch");
+        assert.deepEqual(errors, []);
+      } finally {
+        await ctx.close();
+      }
+    }
+  } finally {
+    server.close();
+  }
+});
+
 test("mobile viewports (360, 390, landscape) and English locale keep single-row height and scroll-to-left", async () => {
   const { server, baseUrl } = await startServer();
   const cases = [
