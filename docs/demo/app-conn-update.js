@@ -422,13 +422,195 @@ duomuApp.register(function* (shared) {
   }
 
   const FOLD_FOOT_MQ = "(min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse)";
+  // Default 268px sidebar => 267px .side-foot outer box; widths at or below default keep existing 4-icon narrow pill.
+  const FOLD_DEFAULT_FOOT_W = 268;
+  const FOLD_CHANGELOG_MARGIN = 4;
+  const FOLD_CHANGELOG_HYST = 2;
   let foldFootMQ = null;
+  let foldFootRO = null;
+  let foldFootObserved = null;
+  let foldFontsHooked = false;
+  let foldMeasureProbe = null;
+  const foldMeasureCache = new Map();
+
   function getFoldFootMQ() {
     if (foldFootMQ) return foldFootMQ;
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
     foldFootMQ = window.matchMedia(FOLD_FOOT_MQ);
     foldFootMQ.addEventListener?.("change", () => syncFoldFooterPill());
     return foldFootMQ;
+  }
+
+  function pxNum(v, fb = 0) {
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? n : fb;
+  }
+
+  function reserveRatioText(text) {
+    // Pad numerator digits to match denominator length (e.g. "9/10 online" -> "88/10 online")
+    // so live online/progress count changes across 9<->10 never flip pill or icon layout.
+    return String(text || "").replace(/(\d+)\/(\d+)/g, (_, num, den) => `${"8".repeat(Math.max(num.length, den.length))}/${den}`);
+  }
+
+  function measurePillTextWidth(text, pillCS) {
+    if (!text) return 0;
+    const fontKey = `${pillCS.fontFamily}|${pillCS.fontSize}|${pillCS.fontWeight}|${pillCS.fontStyle}|${pillCS.fontVariantNumeric}|${pillCS.fontFeatureSettings}|${pillCS.letterSpacing}`;
+    const cacheKey = `${fontKey}\0${text}`;
+    if (foldMeasureCache.has(cacheKey)) return foldMeasureCache.get(cacheKey);
+    if (typeof document === "undefined" || !document.body) return text.length * 8;
+    if (!foldMeasureProbe || !foldMeasureProbe.isConnected) {
+      foldMeasureProbe = document.createElement("span");
+      foldMeasureProbe.setAttribute("aria-hidden", "true");
+      foldMeasureProbe.style.cssText = "position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;white-space:nowrap;contain:layout style;";
+      document.body.appendChild(foldMeasureProbe);
+    }
+    foldMeasureProbe.style.fontFamily = pillCS.fontFamily;
+    foldMeasureProbe.style.fontSize = pillCS.fontSize;
+    foldMeasureProbe.style.fontWeight = pillCS.fontWeight;
+    foldMeasureProbe.style.fontStyle = pillCS.fontStyle;
+    foldMeasureProbe.style.fontVariantNumeric = pillCS.fontVariantNumeric;
+    foldMeasureProbe.style.fontFeatureSettings = pillCS.fontFeatureSettings;
+    foldMeasureProbe.style.letterSpacing = pillCS.letterSpacing;
+    foldMeasureProbe.textContent = text;
+    const w = Math.ceil(foldMeasureProbe.getBoundingClientRect().width || 0);
+    if (foldMeasureCache.size > 64) foldMeasureCache.clear();
+    foldMeasureCache.set(cacheKey, w);
+    return w;
+  }
+
+  function measureFixedChildWidth(child, cs) {
+    // Read untransformed CSS layout width first so rotating SVG spinners (.foot-pill-spin)
+    // keep a constant 12px width instead of oscillating to 16.97px at 45deg.
+    const cssW = parseFloat(cs.width);
+    if (Number.isFinite(cssW) && cssW > 0) {
+      if (cs.boxSizing === "border-box") return cssW;
+      return cssW
+        + pxNum(cs.paddingLeft) + pxNum(cs.paddingRight)
+        + pxNum(cs.borderLeftWidth) + pxNum(cs.borderRightWidth);
+    }
+    if (typeof child.offsetWidth === "number" && child.offsetWidth > 0) return child.offsetWidth;
+    return child.getBoundingClientRect?.().width || 0;
+  }
+
+  function setFoldChangelogShown(sideFoot, nextShown) {
+    const cls = sideFoot?.classList;
+    if (!cls || typeof cls.contains !== "function" || typeof cls.toggle !== "function") return;
+    const shown = cls.contains("has-fold-changelog");
+    if (shown === nextShown) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const hidingEl = nextShown
+      ? (active?.id === "menu-fold-changelog" ? active : null)
+      : (active?.id === "nav-changelog" ? active : null);
+    cls.toggle("has-fold-changelog", nextShown);
+    if (!hidingEl) return;
+    if (hidingEl.id === "menu-fold-changelog") {
+      const footMenu = (0, shared.$)("#foot-menu");
+      if (footMenu && !footMenu.hidden) {
+        const nextItem = [...footMenu.querySelectorAll('[role="menuitem"]')].find((item) => item.offsetParent !== null);
+        nextItem?.focus({ preventScroll: true });
+      }
+    } else if (hidingEl.id === "nav-changelog") {
+      (0, shared.$)("#foot-more")?.focus({ preventScroll: true });
+    }
+  }
+
+  function ensureFoldFootObserver(sideFoot) {
+    if (!sideFoot || typeof ResizeObserver !== "function") return;
+    if (foldFootObserved === sideFoot) return;
+    foldFootRO?.disconnect?.();
+    foldFootObserved = sideFoot;
+    foldFootRO = new ResizeObserver(() => syncFoldChangelogFit());
+    foldFootRO.observe(sideFoot);
+    if (!foldFontsHooked && typeof document !== "undefined" && typeof document.fonts?.ready?.then === "function") {
+      foldFontsHooked = true;
+      void document.fonts.ready.then(() => {
+        foldMeasureCache.clear();
+        syncFoldChangelogFit();
+      });
+    }
+  }
+
+  function syncFoldChangelogFit() {
+    const sideFoot = (0, shared.$)(".side-foot");
+    const link = (0, shared.$)("#nav-devices");
+    const narrowEl = (0, shared.$)("#foot-pill-narrow");
+    const wideEl = (0, shared.$)("#foot-pill-wide");
+    if (!sideFoot || !link || !narrowEl || !wideEl) return;
+
+    const isFold = Boolean(getFoldFootMQ()?.matches);
+    if (!isFold) {
+      sideFoot.classList?.remove?.("has-fold-wide-pill");
+      setFoldChangelogShown(sideFoot, false);
+      return;
+    }
+    if (typeof getComputedStyle !== "function" || typeof sideFoot.getBoundingClientRect !== "function") return;
+    const actions = sideFoot.querySelector?.(".foot-actions");
+    if (!actions) return;
+
+    const footRect = sideFoot.getBoundingClientRect();
+    if (!footRect || footRect.width <= 0) return;
+
+    const shown = Boolean(sideFoot.classList?.contains?.("has-fold-changelog"));
+    const wideShown = Boolean(sideFoot.classList?.contains?.("has-fold-wide-pill"));
+    // Keep default width (268px sidebar => 267px footer) and narrower folded as before.
+    const minFootW = shown ? FOLD_DEFAULT_FOOT_W : FOLD_DEFAULT_FOOT_W + FOLD_CHANGELOG_HYST;
+    if (footRect.width <= minFootW) {
+      sideFoot.classList.remove("has-fold-wide-pill");
+      setFoldChangelogShown(sideFoot, false);
+      return;
+    }
+
+    const footCS = getComputedStyle(sideFoot);
+    const availW = footRect.width
+      - pxNum(footCS.paddingLeft) - pxNum(footCS.paddingRight)
+      - pxNum(footCS.borderLeftWidth) - pxNum(footCS.borderRightWidth);
+    const footGap = pxNum(footCS.columnGap, pxNum(footCS.gap, 4));
+
+    const pillCS = getComputedStyle(link);
+    const pillGap = pxNum(pillCS.columnGap, pxNum(pillCS.gap, 5));
+    let fixedW = 0;
+    let fixedCount = 0;
+    for (const child of link.children || []) {
+      if (child === narrowEl || child === wideEl) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none") continue;
+      fixedW += measureFixedChildWidth(child, cs) + pxNum(cs.marginLeft) + pxNum(cs.marginRight);
+      fixedCount++;
+    }
+    const pillChromeW = fixedW
+      + fixedCount * pillGap
+      + pxNum(pillCS.paddingLeft) + pxNum(pillCS.paddingRight)
+      + pxNum(pillCS.borderLeftWidth) + pxNum(pillCS.borderRightWidth);
+
+    const moreBtn = (0, shared.$)("#foot-more");
+    const iconW = moreBtn?.getBoundingClientRect?.().width || 32;
+    let slotCount = 0;
+    for (const child of actions.children || []) {
+      if (child.hidden) continue;
+      if (child.id !== "nav-changelog" && getComputedStyle(child).display === "none") continue;
+      slotCount++;
+    }
+    const actionsWideW = slotCount * iconW + Math.max(0, slotCount - 1) * 2;
+    const actionsNarrowW = slotCount * iconW;
+
+    const wideNeededW = pillChromeW
+      + measurePillTextWidth(reserveRatioText(wideEl.textContent), pillCS)
+      + footGap + actionsWideW + FOLD_CHANGELOG_MARGIN;
+    const narrowNeededW = pillChromeW
+      + measurePillTextWidth(reserveRatioText(narrowEl.textContent), pillCS)
+      + footGap + actionsNarrowW + FOLD_CHANGELOG_MARGIN;
+
+    const fitsWide = wideShown
+      ? availW >= wideNeededW - FOLD_CHANGELOG_HYST
+      : availW >= wideNeededW + FOLD_CHANGELOG_HYST;
+    const fitsNarrow = shown
+      ? availW >= narrowNeededW - FOLD_CHANGELOG_HYST
+      : availW >= narrowNeededW + FOLD_CHANGELOG_HYST;
+
+    // Prefer showing #nav-changelog (shortening to narrow pill if wide text won't fit);
+    // only fold #nav-changelog back into More if even the narrow pill cannot fit with 5 icons.
+    sideFoot.classList.toggle("has-fold-wide-pill", fitsWide);
+    setFoldChangelogShown(sideFoot, fitsWide || fitsNarrow);
   }
 
   function syncFoldFooterPill() {
@@ -589,6 +771,8 @@ duomuApp.register(function* (shared) {
     } else if (link.hasAttribute?.("aria-label")) {
       link.removeAttribute?.("aria-label");
     }
+    ensureFoldFootObserver(sideFoot);
+    syncFoldChangelogFit();
   }
 
   async function apiWithTimeout(path, opts, timeoutMs) {
