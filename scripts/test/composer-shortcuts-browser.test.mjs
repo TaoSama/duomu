@@ -128,7 +128,26 @@ for (const width of [1440, 960, 390]) {
         await mkdir(screenshots, { recursive: true });
         await box.screenshot({ path: join(screenshots, `${width}-${theme}-${state}.png`), animations: "disabled" });
       }
+      async function waitStablePosition(locator) {
+        await locator.scrollIntoViewIfNeeded();
+        await locator.evaluate((el) => new Promise((resolve) => {
+          const scroller = el.closest(".viewer, .thread");
+          let last = null;
+          let stable = 0;
+          const step = () => {
+            const top = Math.round(el.getBoundingClientRect().top);
+            const st = scroller ? Math.round(scroller.scrollTop) : 0;
+            const key = `${top}:${st}`;
+            if (key === last) stable += 1;
+            else { last = key; stable = 0; }
+            if (stable >= 2) resolve();
+            else requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }));
+      }
       async function enterQuote(messageBody = body, quoteButton = quote) {
+        await waitStablePosition(messageBody);
         if (mobile) await messageBody.tap();
         else await messageBody.hover();
         await quoteButton.click();
