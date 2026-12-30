@@ -85,7 +85,7 @@ test("Variant A baseline fixes + Update All click, progress, Hub->Node order, an
     return { ratio, primaryRight, btns, popH, hasUpdateAll };
   });
   assert.equal(popCheck.ratio, "2/3 在线", "top-right count must include Primary Hub (2/3)");
-  assert.equal(popCheck.primaryRight, "48ms", "primary hub row must omit redundant '在线 ·' and show only latency");
+  assert.match(popCheck.primaryRight, /^(…|\d+ms)$/, "primary hub row must omit redundant '在线 ·' and show only latency");
   assert.equal(popCheck.hasUpdateAll, true, "Variant A footer shows primary Update All button");
   assert.ok(popCheck.btns.every((h) => h >= 30 && h <= 32), `desktop popover buttons must be 30-32px, got ${popCheck.btns}`);
 
@@ -441,7 +441,7 @@ test("R2 P1-3: Bystander tab reflects SSE restarting (upgrade/restart), clears o
   assert.match(during.primaryDot, /\brestarting\b/);
   assert.equal(during.footText, during.ratio);
 
-  // Reconnect restores green online + 48ms immediately
+  // Reconnect restores green online and the latency slot immediately
   await page.evaluate(() => { window.demoSSEReconnect(); });
   await page.waitForTimeout(80);
   const after = await page.evaluate(() => ({
@@ -449,7 +449,7 @@ test("R2 P1-3: Bystander tab reflects SSE restarting (upgrade/restart), clears o
     primaryRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
   }));
   assert.equal(after.ratio, "2/3 在线");
-  assert.equal(after.primaryRight, "48ms");
+  assert.match(after.primaryRight, /^(…|\d+ms)$/);
 
   // Shutdown reason must NEVER turn yellow restarting
   await page.evaluate(() => { window.demoSSERestarting(45000, "shutdown"); });
@@ -616,7 +616,7 @@ test("R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); 
     }));
     assert.deepEqual(res.posts, ["macbook"], `${hubVer} Hub must be skipped (0 Hub POSTs) and only macbook updated`);
     assert.equal(res.macVer, "v0.2.42", `${hubVer} Hub scenario must upgrade macbook to v0.2.42`);
-    assert.equal(res.hubRight, "48ms", `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
+    assert.match(res.hubRight, /^(…|\d+ms)$/, `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
     assert.match(res.hubDot, /\bonline\b/);
     assert.match(res.footText, /1 台已升至 \.42 · 1 台离线跳过/);
   }

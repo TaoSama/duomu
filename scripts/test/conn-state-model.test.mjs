@@ -142,12 +142,12 @@ test("normalizeUpgradeSnapshot + renderers surface all 5 steps (waiting/download
   assert.equal(foot.progress, true);
   assert.match(foot.html, /升级中 1\/4/);
 
-  assert.match(model.renderConnRightHTML({ id: "", effective: "online", ri: snap.items[0], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 1, isPrimary: true, t, esc, ico }), /已升至 \.18/);
-  assert.match(model.renderConnRightHTML({ id: "n1", effective: "downloading", ri: snap.items[1], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /下载中/);
-  assert.match(model.renderConnRightHTML({ id: "n2", effective: "restarting", ri: snap.items[2], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 0, isPrimary: false, t, esc, ico }), /重启中/);
-  assert.match(model.renderConnRightHTML({ id: "n3", effective: "online", ri: snap.items[3], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /失败.*重试/);
+  assert.match(model.renderConnRightHTML({ id: "", effective: "online", ri: snap.items[0], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 1, t, esc, ico }), /已升至 \.18/);
+  assert.match(model.renderConnRightHTML({ id: "n1", effective: "downloading", ri: snap.items[1], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, t, esc, ico }), /下载中/);
+  assert.match(model.renderConnRightHTML({ id: "n2", effective: "restarting", ri: snap.items[2], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 0, t, esc, ico }), /重启中/);
+  assert.match(model.renderConnRightHTML({ id: "n3", effective: "online", ri: snap.items[3], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, t, esc, ico }), /失败.*重试/);
   assert.match(model.renderConnSubErrorHTML(snap.items[3], t, esc), /等待重启超时/);
-  assert.match(model.renderConnRightHTML({ id: "n4", effective: "online", ri: snap.items[4], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /等待中/);
+  assert.match(model.renderConnRightHTML({ id: "n4", effective: "online", ri: snap.items[4], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, t, esc, ico }), /等待中/);
 
   // English error_code localization (zero CJK)
   i18n.setLang("en", { persist: false });
@@ -233,7 +233,7 @@ test("R1 P1 invariants: inter-machine gap stays running (hides Update All), no p
     rolloutLatest: "v0.2.42",
     rolloutBusy: true,
     latencyMs: 0,
-    isPrimary: false,
+   
     t,
     esc: (x) => String(x),
     ico: () => "",
