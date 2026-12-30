@@ -32,7 +32,7 @@ body.workbench-active .app > .side { display: none; }
 .wb-item.on { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); font-weight: var(--fw-medium); }
 .wb-item.on .wb-ico { color: var(--t-secondary); }
 .wb-ico, .wb-chevron { display: inline-flex; align-items: center; justify-content: center; width: 16px; flex: none; color: var(--t-meta); }
-.wb-ico svg, .wb-out svg, .wb-icon-btn svg, .wb-search svg, .wb-share svg, .wb-assist svg, .wb-add svg { width: 16px; height: 16px; color: currentColor; stroke-width: calc(var(--stroke) * 1.5); }
+.wb-ico svg, .wb-out svg, .wb-icon-btn svg, .wb-search svg, .wb-share svg, .wb-assist svg, .wb-open-web svg, .wb-add svg { width: 16px; height: 16px; color: currentColor; stroke-width: calc(var(--stroke) * 1.5); }
 .wb-module-icon { filter: grayscale(1); font-size: var(--fs-lead); }
 .wb-module-icon img { width: 16px; height: 16px; object-fit: contain; }
 .wb-item > .wb-out, .wb-nav-count, .wb-item > .wb-key { margin-inline-start: auto; }
@@ -40,6 +40,17 @@ body.workbench-active .app > .side { display: none; }
 .wb-dot.err { background: var(--danger); }
 .wb-out { display: inline-flex; color: var(--t-meta); }
 .wb-dot + .wb-out { margin-inline-start: 0; }
+.wb-nav-pair { position: relative; display: flex; align-items: center; }
+.wb-nav-pair > .wb-item { padding-inline-end: 34px; }
+.wb-pair-open { position: absolute; inset-inline-end: 2px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: calc(6px * var(--round)); color: var(--t-meta); }
+.wb-pair-open svg { width: 16px; height: 16px; stroke-width: calc(var(--stroke) * 1.5); }
+.wb-pair-open:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
+@media (pointer: coarse) {
+  .wb-nav-pair { margin-block: calc((var(--hit-min) - 28px) / 2); }
+  .wb-nav-pair > .wb-item { position: relative; }
+  .wb-nav-pair > a::after { content: ""; position: absolute; inset: calc((28px - var(--hit-min)) / 2) 0; }
+  .wb-nav-pair > .wb-pair-open::after { inset-inline: -12px -4px; }
+}
 .wb-nav-count { color: var(--t-meta); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .wb-group { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 14px 8px 3px; color: var(--t-meta); }
 .wb-group h2 { min-width: 0; margin: 0; font-size: calc(var(--fs-small) - .5px); font-weight: var(--fw-normal); letter-spacing: .04em; overflow-wrap: anywhere; }
@@ -63,7 +74,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 .wb-head .wb-search { width: 220px; display: flex; justify-content: flex-start; gap: 6px; padding-inline: 7px; background: var(--bg-2); color: var(--t-meta); text-align: start; font-size: var(--fs-meta); }
 .wb-head .wb-search .wb-key { margin-inline-start: auto; border: 0; }
 .wb-head .wb-share { color: var(--t-meta); }
-.wb-head .wb-assist { display: inline-flex; gap: 6px; align-items: center; justify-content: center; width: auto; padding-inline: 7px; font-size: var(--fs-meta); }
+.wb-head :is(.wb-assist, .wb-open-web) { display: inline-flex; gap: 6px; align-items: center; justify-content: center; width: auto; padding-inline: 7px; font-size: var(--fs-meta); }
 #wb-more-menu { top: calc(100% + 4px); }
 #wb-more-menu button { min-height: max(32px, var(--btn-h)); padding-block: 4px; }
 #wb-more-menu button[aria-pressed="true"] { color: var(--wb-accent-ink); background: var(--sel-bg); }
@@ -134,8 +145,8 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 @media (min-width: 600px) and (max-width: 760px) {
   #v-wb { grid-template-columns: 184px minmax(0, 1fr); }
   #v-wb .wb-head { padding-inline: 8px; }
-  #v-wb .wb-head :is(.wb-search, .wb-assist) { width: var(--input-h); padding: 0; justify-content: center; }
-  #v-wb .wb-head :is(.wb-search, .wb-assist) > span, #v-wb .wb-search .wb-key, #wb-meta { display: none; }
+  #v-wb .wb-head :is(.wb-search, .wb-assist, .wb-open-web) { width: var(--input-h); padding: 0; justify-content: center; }
+  #v-wb .wb-head :is(.wb-search, .wb-assist, .wb-open-web) > span, #v-wb .wb-search .wb-key, #wb-meta { display: none; }
   .wb-head-tools, .wb-acts { gap: 2px; }
 }
 @media (min-width: 600px) and (max-width: 760px) and (pointer: coarse) {

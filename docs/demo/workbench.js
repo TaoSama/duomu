@@ -220,7 +220,7 @@
       if (!viewReady && pendingScroll) return;
       markUserScroll();
     }, { passive: true });
-    const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
+    const { messagesPage, completedTasksPage, pages, shell, webCompanion } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -695,6 +695,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;
@@ -757,7 +761,7 @@
       else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
       else if (t.hasAttribute("data-wb-open")) {
         const current = mod(cur);
-        const web = current?.kind === "web" ? current : mod(current?.open_web_id);
+        const web = current?.kind === "web" ? current : webCompanion(cfg.modules, current);
         if (web?.kind === "web") openTab(web);
       } else if (t.hasAttribute("data-wb-fit")) frame?.fit();
       else if (t.hasAttribute("data-wb-full")) frame?.fullscreen();
