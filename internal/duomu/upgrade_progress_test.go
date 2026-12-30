@@ -23,6 +23,17 @@ func newUpgradeProgressTestServer(t *testing.T, hubVer string) (*Server, *fixedC
 	version = hubVer
 	t.Cleanup(func() { version = origVer })
 
+	latestRel.Lock()
+	origLatestTag, origLatestChecked := latestRel.tag, latestRel.checked
+	latestRel.tag = ""
+	latestRel.checked = time.Time{}
+	latestRel.Unlock()
+	t.Cleanup(func() {
+		latestRel.Lock()
+		latestRel.tag, latestRel.checked = origLatestTag, origLatestChecked
+		latestRel.Unlock()
+	})
+
 	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
 	if err != nil {
 		t.Fatalf("openDB: %v", err)

@@ -196,6 +196,7 @@
     const active = running || failed > 0 || allDone || done > 0;
     if (!active) return undefined;
     return {
+      ...(wave.run ? { run: wave.run } : {}),
       target_version: wave.target_version,
       active,
       running,
@@ -4317,6 +4318,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const ha = ensureDemoHA();
       const mid = q.get("machine") || "";
       const tag = q.get("tag") || ha.primary.latest || "v0.2.42";
+      const run = q.get("run") || "";
       const delayMs = Number(window.__duomuDemoUpdateDelayMs) || 220;
       const dlMs = Number(window.__duomuDemoDownloadMs) || 40;
       const ensureWave = () => {
@@ -4328,6 +4330,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             ...(ha.machines || []).map((x) => ({ id: x.id, name: x.name, local: false, is_router: !!x.is_router, phase: x.is_router ? 3 : 2, online: !!x.online, version: x.version || "v0.2.41" })),
           ];
           window.__duomuDemoUpgrade = {
+            run,
             target_version: tag,
             updated_at: new Date().toISOString(),
             items: all.map((m) => ({

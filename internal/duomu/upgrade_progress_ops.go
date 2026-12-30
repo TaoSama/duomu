@@ -12,9 +12,14 @@ func (s *Server) isStandbyHubRole() bool {
 }
 
 func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
+	s.beginMachineUpgradeForRun(machineID, targetTag, "")
+}
+
+func (s *Server) beginMachineUpgradeForRun(machineID, targetTag, run string) {
 	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
+	run = strings.TrimSpace(run)
 	now := s.restartNow()
 	live := s.collectUpgradeMachines(now)
 	var curVer string
@@ -41,21 +46,26 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
 		var clear bool
-		_, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
+		_, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now, cachedLatestVersion())
 		if clear {
 			s.upgrade.wave = nil
 		}
 	}
 
 	needNewWave := s.upgrade.wave == nil
+	var prevSnap *FleetUpgradeSnapshot
 	if !needNewWave {
-		if snap := buildUpgradeSnapshotLocked(s.upgrade.wave, now); snap == nil || snap.AllDone {
+		prevSnap = buildUpgradeSnapshotLocked(s.upgrade.wave, now)
+		if prevSnap == nil || prevSnap.AllDone {
 			needNewWave = true
 		}
 	}
 	if needNewWave {
-		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, now)
+		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, run, now)
 	} else {
+		if run != "" && prevSnap != nil && !prevSnap.Running && prevSnap.Failed > 0 {
+			s.upgrade.wave.Run = run
+		}
 		// P2-1 / P2-2: If targetTag bumps higher mid-wave, reset done/up_to_date
 		// online working machines below the new target back to waiting so Done
 		// never regresses; keep in-flight downloading/restarting items' own target.
@@ -69,6 +79,9 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 			s.upgrade.wave.TargetVersion = targetTag
 			if bumpingUp {
 				s.upgrade.wave.StartedAt = now
+				if run != "" {
+					s.upgrade.wave.Run = run
+				}
 			}
 			for i := range s.upgrade.wave.Items {
 				it := &s.upgrade.wave.Items[i]
@@ -191,7 +204,7 @@ func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
 			s.scheduleUpgradeTimers(now, loadTimers)
 			return
 		}
-		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, now)
+		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, "", now)
 	}
 	if s.upgrade.wave.TargetVersion == "" && targetTag != "" {
 		s.upgrade.wave.TargetVersion = targetTag
@@ -336,7 +349,7 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 		s.scheduleUpgradeTimers(now, loadTimers)
 		return
 	}
-	changed, clear, recTimers := reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
+	changed, clear, recTimers := reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now, cachedLatestVersion())
 	if clear {
 		s.upgrade.wave = nil
 	}
@@ -381,7 +394,7 @@ func (s *Server) upgradeSnapshot() *FleetUpgradeSnapshot {
 	var changed, clear bool
 	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
-		changed, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
+		changed, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now, cachedLatestVersion())
 		if clear {
 			s.upgrade.wave = nil
 		}
@@ -392,6 +405,11 @@ func (s *Server) upgradeSnapshot() *FleetUpgradeSnapshot {
 	}
 	s.upgrade.mu.Unlock()
 
+	if clear {
+		s.cancelUpgradeTimer("__wave_gap__")
+		s.cancelUpgradeTimer("__wave_max__")
+		s.cancelUpgradeTimer("__wave_boot__")
+	}
 	s.scheduleUpgradeTimers(now, append(loadTimers, recTimers...))
 	return snap
 }

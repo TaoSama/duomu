@@ -61,6 +61,7 @@ type MachineUpgradeItem struct {
 // connected browsers (desktop, mobile, foldable) regardless of which entry
 // point or script initiated POST /api/update.
 type FleetUpgradeSnapshot struct {
+	Run           string               `json:"run,omitempty"`
 	TargetVersion string               `json:"target_version,omitempty"`
 	Active        bool                 `json:"active"`
 	Running       bool                 `json:"running"`
@@ -78,6 +79,7 @@ type FleetUpgradeSnapshot struct {
 }
 
 type persistedUpgradeState struct {
+	Run           string               `json:"run,omitempty"`
 	TargetVersion string               `json:"target_version,omitempty"`
 	StartedAt     time.Time            `json:"started_at,omitempty"`
 	UpdatedAt     time.Time            `json:"updated_at,omitempty"`
@@ -139,7 +141,7 @@ func reachedTargetVersion(have, target string) bool {
 // Total); warm standbys are tracked for visibility with Standby=true and
 // never counted in Total; offline machines are "skipped"; already-current or
 // dev machines are "up_to_date"; unknown-version machines are "unknown".
-func initWaveLocked(live []upgradeLiveMachine, targetTag, reqMachineID string, now time.Time) *persistedUpgradeState {
+func initWaveLocked(live []upgradeLiveMachine, targetTag, reqMachineID, run string, now time.Time) *persistedUpgradeState {
 	items := make([]MachineUpgradeItem, 0, len(live))
 	for _, m := range live {
 		status := upgradeStatusUpToDate
@@ -172,6 +174,7 @@ func initWaveLocked(live []upgradeLiveMachine, targetTag, reqMachineID string, n
 	}
 	sortUpgradeItems(items)
 	return &persistedUpgradeState{
+		Run:           strings.TrimSpace(run),
 		TargetVersion: targetTag,
 		StartedAt:     now,
 		UpdatedAt:     now,
@@ -210,7 +213,7 @@ func itemTargetVersion(it *MachineUpgradeItem, waveTarget string) string {
 	return strings.TrimSpace(waveTarget)
 }
 
-func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, bootAt, now time.Time) (changed bool, clearWave bool, timers []upgradeTimerReq) {
+func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, bootAt, now time.Time, latestTag string) (changed bool, clearWave bool, timers []upgradeTimerReq) {
 	if wave == nil || len(wave.Items) == 0 {
 		return false, false, nil
 	}
@@ -227,7 +230,20 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 		byID[m.id] = m
 	}
 	waveTarget := strings.TrimSpace(wave.TargetVersion)
+	latestTag = strings.TrimSpace(latestTag)
 	waveCompleted := !wave.CompletedAt.IsZero()
+	if waveCompleted {
+		if waveTarget != "" && latestTag != "" && outdated(waveTarget, latestTag) {
+			return true, true, nil
+		}
+		if waveTarget != "" {
+			for _, m := range live {
+				if !m.standby && m.online && m.version != "" && outdated(m.version, waveTarget) {
+					return true, true, nil
+				}
+			}
+		}
+	}
 	var workChanged, hasActive, hasWaiting, hasFailed bool
 	var doneCount int
 
@@ -444,6 +460,7 @@ func buildUpgradeSnapshotLocked(wave *persistedUpgradeState, now time.Time) *Fle
 		return nil
 	}
 	snap := &FleetUpgradeSnapshot{
+		Run:           wave.Run,
 		TargetVersion: wave.TargetVersion,
 		StartedAt:     wave.StartedAt,
 		UpdatedAt:     wave.UpdatedAt,

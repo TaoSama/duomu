@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -484,5 +485,152 @@ func TestUpgradeProgress_R3_FollowupP2(t *testing.T) {
 	done := srv2.upgradeSnapshot()
 	if done == nil || !done.AllDone || done.Running || done.Done != 3 || done.Total != 3 || done.Skipped != 2 {
 		t.Fatalf("after online machines finished with offline node-d: snap=%+v, want allDone 3/3 skipped=2", done)
+	}
+}
+
+func TestUpgradeProgress_CompletedWaveClearsOnNewerReleaseOrNewOutdatedNode(t *testing.T) {
+	const v17 = "v2026.1229.17"
+	const v18 = "v2026.1229.18"
+	const v19 = "v2026.1229.19"
+
+	// Part A: Within 15m of completion, a newer release (v19) is discovered -> completed wave clears immediately.
+	srv, clock, _, ms := newUpgradeProgressTestServer(t, v17)
+	latestRel.Lock()
+	origTag, origChecked := latestRel.tag, latestRel.checked
+	latestRel.tag = v18
+	latestRel.checked = time.Now()
+	latestRel.Unlock()
+	t.Cleanup(func() {
+		latestRel.Lock()
+		latestRel.tag, latestRel.checked = origTag, origChecked
+		latestRel.Unlock()
+	})
+
+	for _, id := range []string{"", "node-a", "node-c", "node-d"} {
+		srv.beginMachineUpgrade(id, v18)
+		srv.markMachineUpgradeRestarting(id, v18)
+		if id == "" {
+			version = v18
+		} else {
+			srv.herdr.mu.Lock()
+			ms[id].Version = v18
+			srv.herdr.mu.Unlock()
+		}
+		srv.onMachineUpgradeReconcile(id)
+	}
+	if snap := srv.upgradeSnapshot(); snap == nil || !snap.AllDone {
+		t.Fatalf("baseline after v18 rollout = %+v, want allDone", snap)
+	}
+
+	clock.Advance(3 * time.Minute)
+	latestRel.Lock()
+	latestRel.tag = v19
+	latestRel.checked = time.Now()
+	latestRel.Unlock()
+
+	if snap := srv.upgradeSnapshot(); snap != nil {
+		t.Fatalf("completed wave must clear immediately when newer release %s appears, got %+v", v19, snap)
+	}
+
+	// Part B: Within 15m of completion, a newly connected outdated machine joins -> completed wave clears immediately.
+	srv2, clock2, _, ms2 := newUpgradeProgressTestServer(t, v17)
+	latestRel.Lock()
+	latestRel.tag = v18
+	latestRel.Unlock()
+
+	for _, id := range []string{"", "node-a", "node-c", "node-d"} {
+		srv2.beginMachineUpgrade(id, v18)
+		srv2.markMachineUpgradeRestarting(id, v18)
+		if id == "" {
+			version = v18
+		} else {
+			srv2.herdr.mu.Lock()
+			ms2[id].Version = v18
+			srv2.herdr.mu.Unlock()
+		}
+		srv2.onMachineUpgradeReconcile(id)
+	}
+	if snap := srv2.upgradeSnapshot(); snap == nil || !snap.AllDone {
+		t.Fatalf("baseline part B = %+v, want allDone", snap)
+	}
+
+	clock2.Advance(2 * time.Minute)
+	srv2.herdr.mu.Lock()
+	srv2.herdr.remote["node-late"] = &Machine{ID: "node-late", Name: "node-late", Online: true, Version: v17, epoch: 1, snap: &listSnap{}}
+	srv2.herdr.mu.Unlock()
+	srv2.onMachineUpgradeReconcile("node-late")
+
+	if snap := srv2.upgradeSnapshot(); snap != nil {
+		t.Fatalf("completed wave must clear when an outdated machine joins online, got %+v", snap)
+	}
+}
+
+// Review #5 & #6: Upgrade snapshot persists and exposes the initiating run ID so
+// refreshed browsers only resume their own run; /api/version exposes ha_role
+// when the hub is standby/fenced so clients abort waits promptly.
+func TestUpgradeProgress_SnapshotRunIDAndStandbyVersionRole(t *testing.T) {
+	const oldVer = "v2026.1230.1"
+	const newVer = "v2026.1230.2"
+	srv, _, db, _ := newUpgradeProgressTestServer(t, oldVer)
+
+	// Exercise Hub's selfUpdate path up to beginMachineUpgrade by using a failing download with ?run=web-run-42.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	origURL := releaseRepoURL
+	releaseRepoURL = ts.URL
+	t.Cleanup(func() { releaseRepoURL = origURL })
+
+	rec := httptest.NewRecorder()
+	srv.selfUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/update?run=web-run-42&tag="+newVer, nil))
+
+	snap := srv.upgradeSnapshot()
+	if snap == nil {
+		t.Fatalf("expected active snapshot after selfUpdate")
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["run"] != "web-run-42" {
+		t.Fatalf("snapshot json run = %v, want web-run-42 (json=%s)", m["run"], string(b))
+	}
+
+	// Reload from persisted DB (simulating Hub restart) -> run ID must survive.
+	srv.resetUpgradeTracker()
+	_ = db
+	snap2 := srv.upgradeSnapshot()
+	if snap2 == nil {
+		t.Fatalf("expected persisted snapshot after reset")
+	}
+	b2, _ := json.Marshal(snap2)
+	var m2 map[string]any
+	_ = json.Unmarshal(b2, &m2)
+	if m2["run"] != "web-run-42" {
+		t.Fatalf("reloaded snapshot json run = %v, want web-run-42", m2["run"])
+	}
+
+	// Part B: When Hub role is standby or fenced, GET /api/version reports ha_role.
+	for _, role := range []string{"standby", "fenced"} {
+		srv.ha.mu.Lock()
+		srv.ha.role = role
+		srv.ha.mu.Unlock()
+		vRec := httptest.NewRecorder()
+		srv.getVersion(vRec, httptest.NewRequest(http.MethodGet, "/api/version", nil))
+		if vRec.Code != 200 {
+			t.Fatalf("getVersion (%s) code = %d", role, vRec.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(vRec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["ha_role"] != role {
+			t.Fatalf("getVersion (%s) ha_role = %v, want %q", role, body["ha_role"], role)
+		}
 	}
 }

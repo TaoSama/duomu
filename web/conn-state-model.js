@@ -9,6 +9,29 @@
   const FOOTER_CONN_STYLE = "split-count";
 
   const CONN_STATES = new Set(["online", "restarting", "reconnecting", "offline"]);
+  const RELEASE_RE = /^v\d+\.\d+\.\d+$/;
+
+  function cmpReleaseVer(a, b) {
+    if (!RELEASE_RE.test(a || "") || !RELEASE_RE.test(b || "")) return NaN;
+    const pa = a.slice(1).split(".").map(Number);
+    const pb = b.slice(1).split(".").map(Number);
+    for (let i = 0; i < 3; i++) {
+      if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    }
+    return 0;
+  }
+
+  function isReleaseOutdated(have, latest) {
+    const c = cmpReleaseVer(have, latest);
+    return Number.isFinite(c) && c < 0;
+  }
+
+  function isVersionAtLeast(have, target) {
+    if (!have || !target) return false;
+    if (have === target) return true;
+    const c = cmpReleaseVer(have, target);
+    return Number.isFinite(c) && c >= 0;
+  }
 
   function normalizeConnState(item) {
     const raw = typeof item?.conn_state === "string" ? item.conn_state.trim().toLowerCase() : "";
@@ -211,6 +234,7 @@
       };
     });
     return {
+      run: String(raw.run || "").trim(),
       latest,
       targetVersion: latest,
       active: raw.active !== false,
@@ -254,6 +278,34 @@
       target, total: target, done, failed, downloading, restarting, active, waiting, queued: waiting,
       skipped, unknown, hubBlocked, running, betweenSteps, finished, allDone,
     };
+  }
+
+  // A completed ("allDone") rollout snapshot is superseded as soon as a newer
+  // release exists or any online working machine not completed by this wave is
+  // still behind the target.
+  function isCompletedRolloutSuperseded(rollout, { latestVer = "", machines = null, hasOutdated = false } = {}) {
+    if (!rollout) return false;
+    const s = rolloutStats(rollout);
+    if (!s.allDone) return false;
+    const waveTarget = String(rollout.latest || rollout.targetVersion || "").trim();
+    const latest = String(latestVer || "").trim();
+    if (waveTarget && latest && isReleaseOutdated(waveTarget, latest)) return true;
+    if (hasOutdated) return true;
+    const target = waveTarget || latest;
+    if (target && Array.isArray(machines)) {
+      const doneIds = new Set(
+        (rollout.items || [])
+          .filter((it) => !it.standby && it.status === "done")
+          .map((it) => (it.local ? "" : String(it.id || ""))),
+      );
+      for (const m of machines) {
+        if (!m || m.standby || !m.online) continue;
+        const id = (m.local || m.hub || m.id === "") ? "" : String(m.id || "");
+        if (doneIds.has(id)) continue;
+        if (m.outdated || isReleaseOutdated(m.version, target)) return true;
+      }
+    }
+    return false;
   }
 
   function formatUpgradeError(item, t) {
@@ -377,7 +429,7 @@
             </span>`,
         };
       }
-      if (s.allDone) {
+      if (s.allDone && !isCompletedRolloutSuperseded(rollout, { latestVer, hasOutdated: Boolean(hasUpdate) })) {
         const doneMsg = formatRolloutDoneText(s, rollout.latest, t);
         return {
           progress: false,
@@ -391,7 +443,7 @@
       }
     }
 
-    if (hasUpdate) {
+    if (hasUpdate || (verText && latestVer && isReleaseOutdated(verText, latestVer))) {
       return {
         progress: false,
         html: `
@@ -406,8 +458,9 @@
     return { progress: false, html: `<span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span></span>${connectBtn(false)}` };
   }
 
-  function renderFleetUpgradeBannerHTML({ rollout, rolloutActive, rolloutBusy, outdated, latestVer, t, esc }) {
+  function renderFleetUpgradeBannerHTML({ rollout, rolloutActive, rolloutBusy, outdated, latestVer, outdatedFresh = true, t, esc }) {
     const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+    const old = Array.isArray(outdated) ? outdated : [];
     if (rollout && rolloutActive) {
       const s = rolloutStats(rollout);
       if (s.running) {
@@ -424,12 +477,11 @@
         const msg = t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`);
         return `<div class="fleet-up failed"><p class="pair-hint">${esc(msg)}</p><button type="button" class="btn small primary" data-fleet-up="retry"${rolloutBusy ? " disabled" : ""}>${esc(t("upd.retryFailed", null, "重试失败"))}</button><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
       }
-      if (s.allDone) {
+      if (s.allDone && !isCompletedRolloutSuperseded(rollout, { latestVer, machines: outdatedFresh ? old : null })) {
         const doneMsg = formatRolloutDoneText(s, rollout.latest || latestVer, t);
         return `<div class="fleet-up"><p class="pair-hint">${esc(doneMsg)}</p><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
       }
     }
-    const old = Array.isArray(outdated) ? outdated : [];
     if (!old.length) return "";
     const ver = latestVer || "";
     return `<div class="fleet-up"><p class="pair-hint">${esc(t("dev.fleetReady", { n: old.length, ver, names: old.map((m) => m.name).join(sep) }, `${old.length} 台电脑可以更新到 ${ver}：${old.map((m) => m.name).join("、")}`))}</p><button type="button" class="btn small primary" data-fleet-up="start"${rolloutBusy ? " disabled" : ""}>${esc(t("dev.fleetStart", null, "全部更新"))}</button></div>`;
@@ -441,11 +493,15 @@
     normalizeUpgradeSnapshot,
     connDotClass,
     connBadgeInfo,
+    cmpReleaseVer,
+    isReleaseOutdated,
+    isVersionAtLeast,
     shortVerTag,
     formatFooterConnText,
     summarizeFleetConn,
     planFleetRollout,
     rolloutStats,
+    isCompletedRolloutSuperseded,
     formatUpgradeError,
     formatRolloutDoneText,
     renderConnRightHTML,

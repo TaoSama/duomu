@@ -881,7 +881,8 @@ duomuApp.register(function* (shared) {
     if (bodyEl) bodyEl.innerHTML = primarySec + standbySec + machinesSec;
 
     const footEl = (0, shared.$)("#ha-pop-foot");
-    const hasUpdate = !(0, shared.$)("#update-note")?.hidden;
+    const updNoteEl = (0, shared.$)("#update-note");
+    const hasUpdate = Boolean(updNoteEl && !updNoteEl.hidden && !updNoteEl.classList.contains("is-updating") && !updNoteEl.classList.contains("is-failed") && !updNoteEl.classList.contains("is-done"));
     if (footEl && typeof shared.renderHaPopFooterHTML === "function") {
       const footView = shared.renderHaPopFooterHTML(st, hasUpdate);
       footEl.classList.toggle("is-progress", Boolean(footView.progress));

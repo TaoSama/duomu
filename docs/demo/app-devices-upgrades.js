@@ -145,7 +145,8 @@ duomuApp.register(function* (shared) {
   });
   const outdatedMachines = (r) => (0, shared.machineList)(r).filter((m) => m.online && isOld(m.version, r.latest));
   function syncUpdateNote(r) {
-    const outdated = outdatedMachines(r).map((m) => m.name);
+    const list = (0, shared.machineList)(r);
+    const outdated = list.filter((m) => m.online && isOld(m.version, r.latest)).map((m) => m.name);
     versionCache = { have: r.hub?.version, latest: r.latest, outdated };
     versionCachedAt = Date.now();
     const n = (0, shared.$)("#update-note");
@@ -153,7 +154,9 @@ duomuApp.register(function* (shared) {
     const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     n.title = outdated.length ? (globalThis.DuomuI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
     if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
-    if (typeof shared.syncConnUpdateFooterUI === "function") shared.syncConnUpdateFooterUI();
+    if (typeof shared.syncConnUpdateFooterUI === "function") {
+      shared.syncConnUpdateFooterUI({ raw: r, latest: r.latest || "", machines: list, outdatedCount: outdated.length });
+    }
   }
 
   async function checkUpdates(refresh = false) {

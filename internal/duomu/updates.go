@@ -102,6 +102,12 @@ func latestVersion(soon bool) string {
 	return latestRel.tag
 }
 
+func cachedLatestVersion() string {
+	latestRel.Lock()
+	defer latestRel.Unlock()
+	return strings.TrimSpace(latestRel.tag)
+}
+
 func refreshLatest() {
 	latestRel.Lock()
 	if latestRel.busy {
@@ -213,8 +219,12 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") == "1" && !fresh {
 		if t := fetchLatestTag(); t != "" {
 			latestRel.Lock()
+			changed := latestRel.tag != t
 			latestRel.tag, latestRel.checked = t, time.Now()
 			latestRel.Unlock()
+			if changed {
+				s.onMachineUpgradeReconcile("")
+			}
 		}
 	}
 	latest := latestVersion(false)
@@ -250,6 +260,11 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines}
 	if upgradeSnap != nil {
 		resp["upgrade"] = upgradeSnap
+	}
+	if s.ha != nil {
+		if role := s.ha.Role(); role != "" && role != "primary" {
+			resp["ha_role"] = role
+		}
 	}
 	writeJSON(w, 200, resp)
 }
@@ -378,7 +393,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "latest": true})
 		return
 	}
-	s.beginMachineUpgrade("", latest)
+	s.beginMachineUpgradeForRun("", latest, strings.TrimSpace(r.URL.Query().Get("run")))
 	exe, err := executablePath()
 	if err != nil {
 		msg := "找不到自己的程序文件：" + err.Error()

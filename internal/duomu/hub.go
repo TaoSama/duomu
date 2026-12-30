@@ -189,7 +189,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 	nodeUpgradeFinished := false
 	nodeUpgradeSettled := false
 	if nodeUpgrade {
-		s.beginMachineUpgrade(machine, r.URL.Query().Get("tag"))
+		s.beginMachineUpgradeForRun(machine, r.URL.Query().Get("tag"), strings.TrimSpace(r.URL.Query().Get("run")))
 		if supNodeUpgrade {
 			s.sup.beginNodeUpgradeRequest(machine)
 		}
