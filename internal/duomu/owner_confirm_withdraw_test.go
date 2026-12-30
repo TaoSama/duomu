@@ -40,7 +40,7 @@ func TestOwnerConfirmWithdrawnBeforeItRuns(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDirectConfirm(t)
-			d.asks("/ai 发给另一个群，然后把回复告诉我", sendElsewhere("一"))
+			d.asks("/ai 发给elsewhere群，然后把回复告诉我", sendElsewhere("一"))
 			approved := d.approves()
 			d.changes(approved.Ref, "/ai 确认", nil) // changes nothing the owner said
 			if len(d.pending()) != 1 {
@@ -63,7 +63,7 @@ func TestOwnerConfirmWithdrawnBeforeItRuns(t *testing.T) {
 // What went out before the recall is told as sent; the rest stays.
 func TestOwnerConfirmRecalledHalfway(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"))
 	approved := d.approves()
 	recalled := make(chan struct{})
 	d.duringSend = func() {
@@ -84,7 +84,7 @@ func TestOwnerConfirmRecalledHalfway(t *testing.T) {
 func TestOwnerConfirmRecallRacesTheClaim(t *testing.T) {
 	d := newDirectConfirm(t)
 	for range 8 {
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		approved := d.approves()
 		var wg sync.WaitGroup
 		wg.Go(func() { d.recalls(approved.Ref) })
@@ -100,7 +100,7 @@ func TestOwnerConfirmRecallRacesTheClaim(t *testing.T) {
 func TestOwnerConfirmRecallHeardAfterARestart(t *testing.T) {
 	t.Run("news first", func(t *testing.T) {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		approved := d.approves()
 		st, err := loadState(d.sp.db)
 		if err != nil {
@@ -115,7 +115,7 @@ func TestOwnerConfirmRecallHeardAfterARestart(t *testing.T) {
 	})
 	t.Run("news still to come", func(t *testing.T) {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		d.approves()
 		d.reads = func() error { return extproto.Errorf(extproto.ErrMessageRecalled, "该消息已撤回或移除") }
 		d.restarts()
@@ -123,7 +123,7 @@ func TestOwnerConfirmRecallHeardAfterARestart(t *testing.T) {
 	})
 	t.Run("cannot tell", func(t *testing.T) {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		approved := d.approves()
 		d.reads = func() error { return errors.New("timeout") }
 		d.h.runOwnerConfirms(approved.Thread, "")
@@ -155,7 +155,7 @@ func TestOwnerConfirmWithdrawnBeforeTheAssistantRunsIt(t *testing.T) {
 // A recall seen while reading history is not filed yet when the call is taken.
 func TestOwnerConfirmChecksTheMessageWhenTaken(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	approved := d.approves()
 	d.h.store.updateMsgView(convID(larkxID, "group"), approved.Ref, "/ai 取消", nil)
 	d.h.runOwnerConfirms(approved.Thread, approved.ID)

@@ -26,7 +26,7 @@ func TestOwnerConfirmTellsNoInternals(t *testing.T) {
 	} {
 		d := newDirectConfirm(t)
 		d.fail["一"] = extproto.Errorf(tc.code, "%s", tc.message)
-		d.asks("/ai 发给另一个群，然后收尾", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群，然后收尾", sendElsewhere("一"))
 		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 		reply := d.waitReply()
 		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
@@ -51,7 +51,7 @@ func TestConfirmAnswerNamesWhatComesNext(t *testing.T) {
 		"发出后还要更新文档，先请你确认": true,
 	} {
 		d := newDirectConfirm(t)
-		asked := d.says(true, "/ai 发给另一个群")
+		asked := d.says(true, "/ai 发给elsewhere群")
 		d.do(assistantFor(asked), "send_message", sendElsewhere("一").args)
 		d.answers(asked, answer, runInfo{})
 		if got := d.approves(); got.OwnerGoesOn != goesOn {

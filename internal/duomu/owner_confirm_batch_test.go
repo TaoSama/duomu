@@ -9,13 +9,13 @@ import (
 // with its own list to approve.
 func (d *directConfirm) twoAnswers() {
 	d.t.Helper()
-	first := d.says(true, "/ai 发给另一个群")
-	second := d.says(true, "/ai 发到另一个群")
+	first := d.says(true, "/ai 发给elsewhere群")
+	second := d.says(true, "/ai 发到elsewhere群")
 	d.do(assistantFor(first), "send_message", sendElsewhere("第一件").args)
 	d.do(assistantFor(second), "send_message", sendElsewhere("第二件").args)
 	d.answer(first)
 	d.answer(second)
-	d.waitReply()
+	waitFor(d.t, "both lists shown", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return len(d.replies) == 2 })
 	d.forget()
 }
 
@@ -58,7 +58,7 @@ func TestOwnerConfirmQuotesOneOfTwoAnswers(t *testing.T) {
 func TestOwnerConfirmPlainYesForOneAnswer(t *testing.T) {
 	for _, yes := range []string{"/ai 确认", "/ai 发吧", "/ai 好的", "/ai 可以，发", "/ai ok"} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("甲"), sendElsewhere("乙"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("甲"), sendElsewhere("乙"))
 		d.arrives(yes)
 		d.waitReply()
 		if got := strings.Join(d.texts(), ""); got != "甲乙" {
@@ -81,8 +81,8 @@ func TestOwnerConfirmReadsOneDestination(t *testing.T) {
 		"发给项目群关掉工单":   true,
 		"发给研发和通知群":    false,
 		"发到 oc_rd":    false,
-		"发给项目群":       false,
-		"发到项目组吧":      false,
+		"发给项目群":       true, // not its name
+		"发到项目组吧":      true,
 		"通知研发和通知群一下":  false,
 	} {
 		if got := confirmRequestGoesOn("send_message", text, places); got != goesOn {
@@ -90,7 +90,10 @@ func TestOwnerConfirmReadsOneDestination(t *testing.T) {
 		}
 	}
 	// Named exactly, the second target still shows.
-	for text, goesOn := range map[string]bool{"发给项目群后通知财务群": true, "发给项目群和财务群": true, "发给项目群": false} {
+	for text, goesOn := range map[string]bool{
+		"发给项目群后通知财务群": true, "发给项目群和财务群": true, "发给小王后抄给项目群": true, "发给项目群抄送财务群": true,
+		"发给项目群": false, "发到项目群吧": false, "通知项目群一下": false, "发给 oc_p": false,
+	} {
 		if got := confirmRequestGoesOn("send_message", text, []string{"oc_p", "项目群"}); got != goesOn {
 			t.Errorf("to 项目群, %q: goes on %v, want %v", text, got, goesOn)
 		}
@@ -107,9 +110,10 @@ func TestOwnerConfirmReplies(t *testing.T) {
 		"先别发": false, "确认改成明天": false, "发给乙群": false, "确认后把工单关闭": false,
 		"确认？": false, "确认一下": false, "确定": false,
 		"发了": false, "好了": false, "已经发了": false, "执行了": false, "发送了。": false,
+		"发了啊": false, "发了呀": false, "好了吧": false, "发了哈": false, "已发": false, "发过了": false,
 	} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		got := d.request(d.arrives("/ai " + reply))
 		if got.OwnerDirect != direct {
 			t.Errorf("%q: run by the hub %v, want %v", reply, got.OwnerDirect, direct)

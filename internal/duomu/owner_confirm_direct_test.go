@@ -29,9 +29,9 @@ type directConfirm struct {
 	account string
 	refuses error // what it answers before doing anything
 
-	beforeRun  func()       // runs as the connector takes a call the hub runs
-	replyFails []error      // what the next replies to the owner fail with
-	sends      int          // replies tried
+	beforeRun  func()  // runs as the connector takes a call the hub runs
+	replyFails []error // what the next replies to the owner fail with
+	sends      int     // replies tried
 	tried      []string
 	duringSend func()       // runs before the connector answers a send
 	reads      func() error // what reading the approving message back fails with
@@ -216,7 +216,7 @@ func (d *directConfirm) waitStatus(message, status string) Trigger {
 func TestOwnerConfirmRunsWithoutTheAssistant(t *testing.T) {
 	d := newDirectConfirm(t)
 	const text = "明天 10 点上线，  <b>别</b>迟到\n第二行"
-	d.asks("/ai 发到另一个群："+text, sendElsewhere(text))
+	d.asks("/ai 发到elsewhere群："+text, sendElsewhere(text))
 	id := d.arrives("/ai 确认")
 	reply := d.waitReply()
 	if !strings.Contains(reply, "elsewhere群") || !strings.Contains(reply, "已成功") {
@@ -240,7 +240,7 @@ func TestOwnerConfirmReportsEachOutcome(t *testing.T) {
 	d := newDirectConfirm(t)
 	d.fail["二"] = extproto.Errorf(extproto.ErrCannotSend, "对方已离职")
 	d.fail["三"] = extproto.Errorf(extproto.ErrUncertain, "没收到回执")
-	d.asks("/ai 发四条给另一个群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"), sendElsewhere("四"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"), sendElsewhere("四"))
 	id := d.arrives("/ai 确认")
 	reply := d.waitReply()
 	if got := strings.Join(d.texts(), ""); got != "一二三" {
@@ -269,26 +269,29 @@ func TestOwnerConfirmReportsEachOutcome(t *testing.T) {
 // Once the calls ran, the assistant gets the outcome only if the task goes on.
 func TestOwnerConfirmWakesTheAssistantForTheRest(t *testing.T) {
 	for request, goesOn := range map[string]bool{
-		"/ai 发给另一个群":              false,
-		"/ai 发给另一个群。":             false,
-		"/ai 发给另一个群，明天上午十点催他们交表":  true,
-		"/ai 发给另一个群 催他们交表":        true,
-		"/ai 明天上午十点发给另一个群":        true,
-		"/ai 先发给另一个群、再拉个会":        true,
-		"/ai 把今天的进展整理一下，发到另一个群":   true, // cannot tell
-		"/ai 跟另一个群说，我明天晚点到":       true, // names no send
-		"/ai 发给另一个群，然后把话题收尾":      true,
-		"/ai 发给另一个群，把他们的回复告诉我":    true,
-		"/ai 发给另一个群，查下上周的数据":      true,
-		"/ai 发给另一个群\n更新文档":        true,
-		"/ai 就按这个发":               true, // the steps are in an earlier request
-		"/ai 好":                   true,
-		"/ai send it to the team": false,
-		"/ai 发给项目群后把工单关闭":         true, // a second step without a mark between
-		"/ai 把工单关闭发给另一个群":         true,
-		"/ai 发给另一个群里的人看看":         true,
-		"/ai 发两条给elsewhere群吧":     false, // by its name
-		"/ai 发到 elsewhere":        false, // by its id
+		"/ai 发给elsewhere群":             false,
+		"/ai 发给elsewhere群。":            false,
+		"/ai 发给elsewhere群，明天上午十点催他们交表": true,
+		"/ai 发给elsewhere群 催他们交表":       true,
+		"/ai 明天上午十点发给elsewhere群":       true,
+		"/ai 先发给elsewhere群、再拉个会":       true,
+		"/ai 把今天的进展整理一下，发到elsewhere群":  true, // cannot tell
+		"/ai 跟elsewhere群说，我明天晚点到":      true, // names no send
+		"/ai 发给elsewhere群，然后把话题收尾":     true,
+		"/ai 发给elsewhere群，把他们的回复告诉我":   true,
+		"/ai 发给elsewhere群，查下上周的数据":     true,
+		"/ai 发给elsewhere群\n更新文档":       true,
+		"/ai 就按这个发":                    true, // the steps are in an earlier request
+		"/ai 好":                        true,
+		"/ai send it to the team":      true, // in words it cannot read
+		"/ai 发给项目群后把工单关闭":              true, // a second step without a mark between
+		"/ai 把工单关闭发给elsewhere群":        true,
+		"/ai 发给elsewhere群里的人看看":        true,
+		"/ai 发给elsewhere群吧":            false, // by its name
+		"/ai 发到 elsewhere":             false, // by its id
+		"/ai 发两条给elsewhere群":           true,
+		"/ai 帮我发给elsewhere群":           true,
+		"/ai 发给小王后抄给elsewhere群":        true,
 	} {
 		d := newDirectConfirm(t)
 		d.asks(request, sendElsewhere("你好"))
@@ -316,7 +319,7 @@ func TestOwnerConfirmLeavesOtherActionsToTheAssistant(t *testing.T) {
 		{"edit_message", map[string]any{"chat": "elsewhere", "message_id": "m1", "text": "改后"}},
 	} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("你好"), other)
+		d.asks("/ai 发给elsewhere群", sendElsewhere("你好"), other)
 		got := d.request(d.arrives("/ai 确认"))
 		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
 		if got.Status != "queued" || strings.Count(prompt, confirmArg+"=") != 2 || len(d.texts()) != 0 {
@@ -329,7 +332,7 @@ func TestOwnerConfirmLeavesOtherActionsToTheAssistant(t *testing.T) {
 // must not start another request whatever its footer says.
 func TestOwnerConfirmKnowsItsOwnMessage(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("/ai 是触发词"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("/ai 是触发词"))
 	d.arrives("/ai 确认")
 	d.waitReply()
 	if !d.ours("m_" + d.calls[0].RequestID) {
@@ -363,8 +366,8 @@ func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
 		{name: "rule off", run: runInfo{Agent: "Codex", Model: "GPT-5.4"}, off: true},
 	} {
 		for request, wantKind := range map[string]string{
-			"/ai 发给另一个群":             extproto.KindAnswer,
-			"/ai 发给另一个群，明天上午十点催他们交表": extproto.KindProgress, // the assistant goes on
+			"/ai 发给elsewhere群":             extproto.KindAnswer,
+			"/ai 发给elsewhere群，明天上午十点催他们交表": extproto.KindProgress, // the assistant goes on
 		} {
 			t.Run(tc.name+request, func(t *testing.T) {
 				d := newDirectConfirm(t)
@@ -413,7 +416,7 @@ var footerElapsed = regexp.MustCompile(` · \d+秒$`)
 func TestOwnerConfirmTheAssistantCannotRunItAgain(t *testing.T) {
 	d := newDirectConfirm(t)
 	d.fail["二"] = extproto.Errorf(extproto.ErrTimeout, "no answer")
-	d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"), sendElsewhere("二"))
+	d.asks("/ai 整理一下，发给elsewhere群", sendElsewhere("一"), sendElsewhere("二"))
 	got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 	d.waitReply()
 	if len(got.OwnerDone) != 2 {
@@ -448,7 +451,7 @@ func TestOwnerConfirmTheAssistantDoesNotRepeatTheOutcome(t *testing.T) {
 		"表收齐了，共 12 份":         true,
 	} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 整理一下，发给elsewhere群", sendElsewhere("一"))
 		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 		if reply := d.waitReply(); reply != outcome {
 			t.Fatalf("told %q", reply)

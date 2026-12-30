@@ -12,7 +12,7 @@ func (d *directConfirm) batches(texts ...string) []*Trigger {
 	d.t.Helper()
 	var out []*Trigger
 	for _, text := range texts {
-		d.asks("/ai 发给另一个群", sendElsewhere(text))
+		d.asks("/ai 发给elsewhere群", sendElsewhere(text))
 		out = append(out, d.approves())
 	}
 	return out
@@ -48,7 +48,7 @@ func TestOwnerConfirmKeepsTheOrderOfApprovals(t *testing.T) {
 	// One that comes in later waits for those before it.
 	d := newDirectConfirm(t)
 	first := d.batches("一", "二")
-	d.asks("/ai 发给另一个群", sendElsewhere("三"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("三"))
 	d.arrives("/ai 确认")
 	d.waitReplies(3)
 	if got := strings.Join(d.texts(), ""); got != "一二三" {
@@ -69,7 +69,7 @@ func TestOwnerConfirmStopsAfterAnUnclearOne(t *testing.T) {
 		strings.Count(told, "请先到飞书会话“elsewhere群”核对") != 2 || len(d.pending()) != 0 {
 		t.Fatalf("ran %q, told %s", got, told)
 	}
-	d.asks("/ai 发给另一个群", sendElsewhere("四"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("四"))
 	d.arrives("/ai 确认")
 	if reply := d.waitReply(); !strings.Contains(reply, "已成功") {
 		t.Fatalf("a new approval: told %q", reply)
@@ -86,7 +86,7 @@ func TestOwnerConfirmKeepsItsPlaceWithTheAssistant(t *testing.T) {
 	if second.Status != triggerStatusHeld {
 		t.Fatalf("the assistant would run it before what came first: %+v", second)
 	}
-	d.asks("/ai 发给另一个群", sendElsewhere("三"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("三"))
 	third := d.approves()
 	d.h.resumeOwnerConfirms()
 	for _, later := range []*Trigger{second, third} {

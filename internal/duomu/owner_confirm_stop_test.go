@@ -11,7 +11,7 @@ import (
 // the connector has it, and the connector then answer with refuses.
 func (d *directConfirm) stopsWhileRunning(refuses error, also ...string) *Trigger {
 	d.t.Helper()
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	approved := d.approves()
 	d.beforeRun = func() {
 		d.says(true, "/ai 先别发")
@@ -96,7 +96,7 @@ func TestOwnerConfirmStopTooLate(t *testing.T) {
 func TestOwnerConfirmStopAcrossARestart(t *testing.T) {
 	for sent, want := range map[bool]string{true: "已成功", false: "结果不明"} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		approved := d.approves()
 		c := approved.OwnerApproved[0]
 		if _, _, err := d.h.takeOwnerConfirm(c.Ext, c.Action, c.ID, &extCallerScope{OwnerThread: approved.Thread, OwnerTopic: approved.askTopic(), OwnerTurn: true}); err != nil {

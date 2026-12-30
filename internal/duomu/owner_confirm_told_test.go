@@ -78,7 +78,7 @@ func TestOwnerConfirmResultsRefusedAfterTheAnswer(t *testing.T) {
 		ownerNothingLeft: {toldResults}, // it stood for the answer
 	} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群，然后把工单关了", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群，然后把工单关了", sendElsewhere("一"))
 		d.failReplies(errStuckReply)
 		id := d.arrives("/ai 确认")
 		got := d.waitStatus(id, "queued")
@@ -104,7 +104,7 @@ func TestOwnerConfirmResultsRefusedBeforeTheAnswer(t *testing.T) {
 		"表收齐了，共 12 份\n「" + ownerNothingLeft + "」": {toldResults, "表收齐了，共 12 份\n「" + ownerNothingLeft + "」"},
 	} {
 		d := newDirectConfirm(t)
-		d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 整理一下，发给elsewhere群", sendElsewhere("一"))
 		d.failReplies(errRefusedReply)
 		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 		d.waitReplyTexts(toldResults)
@@ -122,7 +122,7 @@ func TestOwnerConfirmResultsRefusedBeforeTheAnswer(t *testing.T) {
 // Never queued: the answer carries them.
 func TestOwnerConfirmResultsNeverQueued(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 整理一下，发给elsewhere群", sendElsewhere("一"))
 	d.failReplies(errStuckReply)
 	id := d.arrives("/ai 确认")
 	got := d.waitStatus(id, "queued")
@@ -140,14 +140,14 @@ func TestOwnerConfirmResultsNeverQueued(t *testing.T) {
 func TestOwnerConfirmResultsWithNothingAfter(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		d.failReplies(errRefusedReply)
 		d.arrives("/ai 确认")
 		d.waitReplyTexts(toldResults)
 	})
 	t.Run("across a restart", func(t *testing.T) {
 		d := newDirectConfirm(t)
-		d.asks("/ai 发给另一个群", sendElsewhere("一"))
+		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		d.failReplies(errStuckReply)
 		id := d.arrives("/ai 确认")
 		d.waitStatus(id, "delivered")
@@ -162,7 +162,7 @@ func TestOwnerConfirmResultsWithNothingAfter(t *testing.T) {
 // they stay refused, as the inbox shows.
 func TestOwnerConfirmResultsSentAgainOnce(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	d.failReplies(errRefusedReply, errRefusedReply)
 	id := d.arrives("/ai 确认")
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {

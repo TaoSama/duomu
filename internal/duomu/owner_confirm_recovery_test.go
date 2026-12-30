@@ -34,7 +34,7 @@ func (d *directConfirm) restarts() {
 
 func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"))
 	approved := d.approves()
 	// The hub stopped with the first call taken and received, the second taken and nothing known.
 	scope := &extCallerScope{OwnerThread: approved.Thread, OwnerTopic: approved.askTopic(), OwnerTurn: true}
@@ -66,7 +66,7 @@ func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 // The other hub may have run it before this one took over.
 func TestOwnerConfirmNeverRunsAfterAFailover(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	approved := d.approves()
 	d.sp.mu.Lock()
 	approved.OwnerEpoch++
@@ -86,7 +86,7 @@ func TestOwnerConfirmWaitsForFeishu(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDirectConfirm(t)
-			d.asks("/ai 发给另一个群", sendElsewhere("一"))
+			d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 			approved := d.approves()
 			r := d.h.run(larkxID)
 			r.rememberStatus(st, time.Now())
@@ -117,7 +117,7 @@ func TestOwnerConfirmRetriesOnlyWhatDidNotStart(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			d := newDirectConfirm(t)
-			d.asks("/ai 发给另一个群", sendElsewhere("一"))
+			d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 			approved := d.approves()
 			d.refuses = extproto.Errorf(code, "飞书正在启动连接")
 			d.h.runOwnerConfirms(approved.Thread, approved.ID)
@@ -152,7 +152,7 @@ func TestOwnerConfirmStaysWithItsAccount(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDirectConfirm(t)
-			d.asks("/ai 发给另一个群", sendElsewhere("一"), sendElsewhere("二"))
+			d.asks("/ai 发给elsewhere群", sendElsewhere("一"), sendElsewhere("二"))
 			approved := d.approves()
 			d.account = "feishu:u2"
 			d.reads = func() error { return extproto.Errorf(extproto.ErrMessageNotFound, "这个账号看不到") }
@@ -172,7 +172,7 @@ func TestOwnerConfirmStaysWithItsAccount(t *testing.T) {
 
 func TestOwnerConfirmCalledOffBeforeItRuns(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	approved := d.approves()
 	d.says(true, "/ai 先别发")
 	d.h.runOwnerConfirms(approved.Thread, approved.ID)
@@ -185,7 +185,7 @@ func TestOwnerConfirmSendsTheFilesTheOwnerSaw(t *testing.T) {
 	for _, action := range []string{"send_images", "send_files"} {
 		for _, changed := range []bool{false, true} {
 			d := newDirectConfirm(t)
-			d.asks("/ai 把文件发给另一个群", directCall{action, map[string]any{"chat": "elsewhere", "paths": "/tmp/a.png"}})
+			d.asks("/ai 把文件发给elsewhere群", directCall{action, map[string]any{"chat": "elsewhere", "paths": "/tmp/a.png"}})
 			if changed {
 				d.digest = "d2"
 			}
@@ -211,7 +211,7 @@ func TestOwnerConfirmLeavesUncheckedCallsToTheAssistant(t *testing.T) {
 	for _, oldWhenAsked := range []bool{true, false} {
 		d := newDirectConfirm(t)
 		d.old = oldWhenAsked
-		d.asks("/ai 发给另一个群", sendElsewhere("你好"), directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}})
+		d.asks("/ai 发给elsewhere群", sendElsewhere("你好"), directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}})
 		d.old = true
 		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
@@ -234,7 +234,7 @@ func TestOwnerConfirmLeavesUncheckedCallsToTheAssistant(t *testing.T) {
 func TestOwnerConfirmRefusedCallDoesNotRunLater(t *testing.T) {
 	d := newDirectConfirm(t)
 	d.fail["一"] = extproto.Errorf(extproto.ErrCannotSend, "对方已离职")
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	d.arrives("/ai 确认")
 	d.waitReply()
 	if left := d.pending(); len(left) != 0 {
@@ -246,7 +246,7 @@ func TestOwnerConfirmRefusedCallDoesNotRunLater(t *testing.T) {
 // assistant. They do not run, and nobody runs them later either.
 func TestOwnerConfirmChecksTheListAgainAfterARestart(t *testing.T) {
 	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"),
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"),
 		directCall{"edit_message", map[string]any{"chat": "elsewhere", "message_id": "m1", "text": "改后"}},
 		directCall{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.pdf"}},
 		sendElsewhere("二"))

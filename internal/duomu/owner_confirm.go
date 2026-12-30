@@ -110,22 +110,26 @@ type ownerConfirm struct {
 // ownerConfirmHeading starts what the hub adds below the assistant's own answer.
 const ownerConfirmHeading = "**等你确认，还没有执行：**"
 
-const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
-
 var (
-	// The whole message has to agree: one that adds or changes anything gets a new answer first.
-	ownerAgrees    = regexp.MustCompile(`(?i)^(?:` + agreeWord + `[\s，。,.!！、；;~～]*)+$`)
+	// The whole message has to be one of these, once punctuation and softeners
+	// are gone. Anything else, a word added or changed, gets a new answer first.
+	ownerYes = map[string]bool{
+		"确认": true, "确认发": true, "确认发送": true, "确认执行": true, "同意": true, "同意发送": true, "同意执行": true,
+		"好": true, "好的": true, "好发": true, "好的发": true, "好确认": true, "好的确认": true,
+		"可以": true, "可以发": true, "可以发送": true, "可以发了": true, "没问题": true, "行": true,
+		"发": true, "发送": true, "执行": true,
+		"ok": true, "okay": true, "yes": true, "confirm": true, "confirmed": true, "approve": true, "approved": true,
+	}
+	ownerYesNoise  = regexp.MustCompile(`[\s\p{P}\p{S}吧啊呀哈啦嘛哦呢]+`)
 	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
-	// "Sent" or "done" alone tells of something, rather than asking for it.
-	ownerTellsDone = regexp.MustCompile(`^(?:已经?)?(?:发送?|发出去?|好|执行)了[\s。.!！~～]*$`)
 )
 
 // expired reports whether the owner's word on c is too old to act on.
 func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
 
 func ownerApproves(text string) bool {
-	text = strings.TrimSpace(text)
-	return ownerAgrees.MatchString(text) && !ownerTellsDone.MatchString(text)
+	return !strings.ContainsAny(text, "?？") && // asks rather than agrees
+		ownerYes[strings.ToLower(ownerYesNoise.ReplaceAllString(text, ""))]
 }
 
 func (c ownerConfirm) command(bin string) string {
