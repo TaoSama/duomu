@@ -1,4 +1,5 @@
 import { readAppSource } from "./app-source.cjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -921,36 +922,47 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
       await page.locator("#super-composer .paste-toggle").first().tap();
       await page.locator("#super-composer .paste-editor").waitFor({ state: "visible" });
 
-      const metrics = await page.evaluate(() => {
+      const metrics = await page.evaluate((fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
         const card = document.querySelector("#super-composer .paste-card");
+        const pastes = card.parentElement;
         const toggle = card.querySelector(".paste-toggle");
         const rm = card.querySelector(".paste-rm");
+        const editor = card.querySelector(".paste-editor");
         const acts = [...card.querySelectorAll(".paste-act")];
         const tr = toggle.getBoundingClientRect();
         const rr = rm.getBoundingClientRect();
+        const er = editor.getBoundingClientRect();
         const hitRightEdge = document.elementFromPoint(tr.right - 2, tr.top + tr.height / 2);
         const hitRmLeftEdge = document.elementFromPoint(rr.left + 2, rr.top + rr.height / 2);
+        const hitEditorBottom = document.elementFromPoint(er.left + er.width / 2, er.bottom - 2);
         return {
+          pastesOverflowX: Math.max(0, pastes.scrollWidth - pastes.clientWidth),
           toggleH: tr.height,
+          toggleHit: measure(toggle),
           rmW: rr.width,
           rmH: rr.height,
+          rmHit: measure(rm),
           gap: rr.left - tr.right,
-          actHeights: acts.map((a) => a.getBoundingClientRect().height),
+          actHits: acts.map((a) => ({ h: a.getBoundingClientRect().height, ...measure(a) })),
           hitRightIsToggle: !!hitRightEdge?.closest(".paste-toggle"),
           hitRightIsRm: !!hitRightEdge?.closest(".paste-rm"),
           hitRmIsRm: !!hitRmLeftEdge?.closest(".paste-rm"),
+          hitEditorBottomIsEditor: hitEditorBottom === editor || editor.contains(hitEditorBottom),
           tapX: tr.right - 2,
           tapY: tr.top + tr.height / 2,
         };
-      });
+      }, measureTouchHit.toString());
 
-      assert.ok(metrics.toggleH >= 44, `${theme}: toggle height ${metrics.toggleH} < 44`);
-      assert.ok(metrics.rmW >= 44 && metrics.rmH >= 44, `${theme}: rm size ${metrics.rmW}x${metrics.rmH} < 44x44`);
+      assert.ok(metrics.pastesOverflowX <= 1, `${theme}: .pastes horizontal overflow ${metrics.pastesOverflowX}px`);
+      assert.ok(metrics.toggleH >= 32 && metrics.toggleHit.hitH >= 44, `${theme}: toggle visual/hit height ${metrics.toggleH}/${metrics.toggleHit.hitH} < 32/44`);
+      assert.ok(metrics.rmW >= 32 && metrics.rmH >= 32 && metrics.rmHit.hitW >= 44 && metrics.rmHit.hitH >= 44, `${theme}: rm visual/hit ${metrics.rmW}x${metrics.rmH} / ${metrics.rmHit.hitW}x${metrics.rmHit.hitH}`);
       assert.ok(metrics.gap >= 4, `${theme}: gap between toggle and rm (${metrics.gap}px) too small`);
-      for (const h of metrics.actHeights) assert.ok(h >= 44, `${theme}: action button height ${h} < 44`);
+      for (const act of metrics.actHits) assert.ok(act.h >= 32 && act.hitH >= 44, `${theme}: action visual/hit height ${act.h}/${act.hitH} < 32/44`);
       assert.equal(metrics.hitRightIsToggle, true, `${theme}: right edge of toggle must hit toggle`);
       assert.equal(metrics.hitRightIsRm, false, `${theme}: right edge of toggle must NEVER hit delete`);
       assert.equal(metrics.hitRmIsRm, true, `${theme}: left edge of rm must hit delete`);
+      assert.equal(metrics.hitEditorBottomIsEditor, true, `${theme}: paste-editor bottom edge must not be stolen by action buttons`);
 
       // Real touchscreen tap 2px inside right edge of toggle collapses card 1 without deleting it!
       await page.touchscreen.tap(metrics.tapX, metrics.tapY);
