@@ -614,7 +614,7 @@ def decode(U, raw, chat=""):
     D = U.decoders
     kind = D.enum_to_int(raw.get("type", 0))
     body = raw.get("content") or b""
-    summary, data = D.decode_message_content(kind, body)
+    summary, data = ("", {}) if kind == SYSTEM else D.decode_message_content(kind, body)
     # The compact decoder omits some system parameter maps, guide titles and event fields.
     full = {GENERAL_EVENT: "GeneralCalendarContent", SHARED_EVENT: "ShareCalendarEventContent",
             forward_view.MERGE_FORWARD: "MergeForwardContent", SYSTEM: "SystemContent",

@@ -3,7 +3,7 @@ import re
 
 from card_view import DEFAULT_LOCALE, TEXT_MOST, content, first_translation, locale_key, localized_value, obj, seq
 
-_PLACEHOLDER = re.compile(r"\{(\w+)\}|%(\w+)")
+_PLACEHOLDER = re.compile(r"\{(\w+)\}|(?<![0-9A-Za-z_/=&?%])%([A-Za-z_][A-Za-z0-9_]*)", re.ASCII)
 _KEY = re.compile(r"[\w.:-]+", re.ASCII)
 
 
@@ -53,7 +53,11 @@ def _event_label(event, en):
         return "A member left the group" if en else "有成员退出了群聊"
     if event == "USER_REMOVE_OTHERS":
         return "Members were removed from the group" if en else "有成员被移出群聊"
-    if event in ("USER_INVITE_OTHERS_JOIN", "USER_JOIN_VIA_SHARE", "USER_JOIN_VIA_QR_CODE", "USER_JOIN_VIA_GROUP_LINK"):
+    membership = event.removeprefix("SIMPLIFY_").removesuffix("_NO_HISTORY")
+    if membership in ("USER_INVITE_OTHERS_JOIN", "USER_INVITE_OTHERS_JOIN_CHAT_MESSAGE", "USER_JOIN_VIA_SHARE",
+                      "USER_JOIN_VIA_QR_CODE", "USER_JOIN_VIA_GROUP_LINK", "USER_JOIN_CHAT_BY_LINK",
+                      "USER_JOIN_CHAT_WELCOME_MESSAGE", "WELCOME_USER_JOIN_FACE_TO_FACE_CHAT",
+                      "USER_JOIN_CHAT_FROM_TEAM", "SYSTEM_WELCOME_USER"):
         return "New members joined the group" if en else "有新成员加入群聊"
     return ""
 
@@ -67,12 +71,11 @@ def system_text(data, locale=DEFAULT_LOCALE, schema=None):
             return text
     guide = obj(obj(data.get("systemExtraContent")).get("guideContent"))
     for field in ("title", "subTitle"):
-        title = _item_text(obj(guide.get(field)), locale)
-        if any(c.isalpha() for c in title):
+        if title := _render(_item_text(obj(guide.get(field)), locale), values):
             return title
     if schema:
-        event = data.get("type") or data.get("typeNum")
-        descriptor = schema.Type.DESCRIPTOR.values_by_number.get(event)
-        if descriptor and (label := _event_label(descriptor.name, en)):
-            return label
+        for event in (data.get("type"), data.get("typeNum")):
+            descriptor = schema.Type.DESCRIPTOR.values_by_number.get(event)
+            if descriptor and (label := _event_label(descriptor.name, en)):
+                return label
     return "[System message]" if en else "[系统消息]"

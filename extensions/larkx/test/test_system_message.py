@@ -1,6 +1,7 @@
 """Synthetic Feishu system notices through the same paths as history and forwards."""
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from test_adapter import U
 import forward_view
@@ -84,3 +85,37 @@ class SystemMessageTest(unittest.TestCase):
         notice.messageTemplate = "会议已开始，已有 {count} 人参会"
         msg = message_view.decode(U, raw_notice(notice))
         self.assertEqual(message_view.describe(U, msg)[1], "会议已开始，已有 3 人参会")
+
+    def test_percent_literals_and_named_placeholders(self):
+        for template, expected in (
+            ("存储空间已使用 {n}%以上", "存储空间已使用 80%以上"),
+            ("Usage: 80%full", "Usage: 80%full"),
+            ("Open https://example.org/a%20b?q=%E4%B8%AD", "Open https://example.org/a%20b?q=%E4%B8%AD"),
+            ("共 %n人，新增 {added} 人", "共 80人，新增 2 人"),
+            ("%n members, %added new", "80 members, 2 new"),
+        ):
+            with self.subTest(template=template):
+                data = {"messageTemplate": template, "contents": {"n": "80", "added": "2"}}
+                self.assertEqual(message_view.system_text(data), expected)
+
+    def test_guide_keys_are_not_display_text(self):
+        guide = {"title": {"text": "Guide_Title_Key"}, "subTitle": {"text": "请查看群公告"}}
+        data = {"systemExtraContent": {"guideContent": guide}}
+        self.assertEqual(message_view.system_text(data), "请查看群公告")
+        guide["subTitle"]["text"] = "Guide.Subtitle"
+        self.assertEqual(message_view.system_text(data, "en_US"), "[System message]")
+
+    def test_unknown_type_uses_type_number_and_simplified_membership(self):
+        S = U.L.entities.SystemContent
+        for event in (S.SIMPLIFY_USER_JOIN_VIA_QR_CODE_NO_HISTORY, S.SIMPLIFY_USER_INVITE_OTHERS_JOIN,
+                      S.SIMPLIFY_USER_JOIN_CHAT_BY_LINK_NO_HISTORY):
+            data = {"type": -1, "typeNum": event}
+            self.assertEqual(message_view.system_text(data, schema=S), "有新成员加入群聊")
+            self.assertEqual(message_view.system_text(data, "en_US", S), "New members joined the group")
+
+    def test_system_decode_skips_compact_decoder(self):
+        raw = raw_notice(U.L.entities.SystemContent(messageTemplate="Group updated"))
+        with patch.object(U.decoders, "decode_message_content", wraps=U.decoders.decode_message_content) as compact:
+            msg = message_view.decode(U, raw)
+            compact.assert_not_called()
+        self.assertEqual(message_view.describe(U, msg)[1], "Group updated")
