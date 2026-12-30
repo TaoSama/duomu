@@ -126,7 +126,7 @@ duomuApp.register(function* (shared) {
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
     shared.tabShell?.reset();
-    if (view === "wb") shared.workbench.close();
+    if (view === "wb" || shared.hostedPage) shared.workbench.close();
     if (view === "settings") shared.closeSettings();
     shared.closeShortcutDialog?.();
     (0, shared.resetTaskPanel)();
@@ -306,7 +306,7 @@ duomuApp.register(function* (shared) {
     state = m;
     scheduleRemoteSide();
     if (view === "pane") (0, shared.renderHead)();
-    if (view === "wb") shared.workbench.refreshAgenda();
+    if (view === "wb" || shared.hostedPage) shared.workbench.refreshAgenda();
   }
   // The hub sends a stream's text whole once, then patches to it (sse_patch.go).
   // Rebuild the text and hand it on as a whole frame. A patch that does not fit
@@ -880,7 +880,7 @@ duomuApp.register(function* (shared) {
           else shared.tabShell.parkedStale("chat");
         }
       }
-      if (view === "wb") shared.workbench.refreshAgenda();
+      if (view === "wb" || shared.hostedPage) shared.workbench.refreshAgenda();
     }, reopen);
     ev.onopen = () => {
       if (!current()) return;

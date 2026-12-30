@@ -278,11 +278,12 @@ duomuApp.register(function* (shared) {
     if (shared.activeInboxLink) (0, shared.endInboxLink)();
     shared.view = undefined;
     // Give a fresh delivery link a chat page to return to. A phone opened
-    // straight into another view gets the session list underneath.
+    // straight into another view gets the session list underneath, or the
+    // module list when that view is open inside the workbench.
     const deep = location.hash;
     const delivery = duomuTaskDelivery.deliveryLink.test(deep);
     if ((delivery || (0, shared.narrow)()) && typeof history.state?.duomuIdx !== "number" && deep.length > 2) {
-      const parent = delivery ? duomuMainRoute.home : "#/";
+      const parent = delivery ? duomuMainRoute.home : shared.hostedRoute(deep) ? window.duomuWorkbenchShell.modulesPath : "#/";
       // A page inside Integrations goes back to Integrations first.
       const steps = [parent, ...(deep.startsWith("#/auto/hooks/") ? ["#/auto/hooks"] : []), (0, shared.normHash)(deep)];
       history.replaceState({ duomuIdx: 0 }, "", parent);
