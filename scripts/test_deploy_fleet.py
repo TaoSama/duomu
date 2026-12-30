@@ -32,6 +32,9 @@ class FakeFleet:
         self.snapshot_errors = []  # one answer per request, then success
         self.router = {"alive": True, "status": "idle", "pane_id": "p1", "machine": "r"}
         self.queued = 0
+        self.on_router_read = lambda: None
+        self.router_error = False
+        self.standby_claim = None  # the standby keeps its own
         self.standby_role = "standby"
         self.public_body = b"page"
         self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1}
@@ -53,6 +56,7 @@ class FakeFleet:
             self.kb_reads += 1
             self.on_kb_read(self.kb_reads)
         if path == "/api/super":
+            self.on_router_read()
             return {"queued_router": self.queued, "router": self.router}
         return {"/api/ha/probe": {"role": self.standby_role}, 
                 "/api/ha/status": {"cold": {"machine_id": "a"}, "active_warm_id": self.active_warm,
@@ -78,6 +82,8 @@ class FakeFleet:
         if path == "/api/ha/cold/snapshot":
             self.events.append(("snapshot", ""))
             return (400, {"error": self.snapshot_errors.pop(0)}) if self.snapshot_errors else (200, {})
+        if side == "standby" and self.standby_claim not in (None, run):
+            return 409, {"error": "正在升级", "code": "upgrade_running"}
         action = {"/api/update/stage": "stage", "/api/update": "switch"}[path]
         self.events.append((action, target))
         if action == "stage" and target in self.stage_error:
@@ -101,7 +107,9 @@ class FakeFleet:
 
             def do_GET(self):
                 path = urlsplit(self.path).path
-                if path.startswith("/api/"):
+                if path == "/api/super" and fleet.router_error:
+                    self.answer(500, b"{}")
+                elif path.startswith("/api/"):
                     with fleet.lock:
                         self.answer(200, json.dumps(fleet.get(side, path)).encode())
                 else:
@@ -140,7 +148,7 @@ class DeployFleetTests(unittest.TestCase):
         self.token = Path(directory.name, "token")
         self.token.write_text("secret\n", encoding="utf-8")
         for name, value in (("POLL_SECONDS", 0.01), ("KB_POLL_SECONDS", 0.02), ("KB_STEADY_SECONDS", 0.3), ("KB_TIMEOUT", 1.5),
-                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
+                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
             patch = mock.patch.object(deploy_fleet, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -153,6 +161,11 @@ class DeployFleetTests(unittest.TestCase):
                 "--standby", self.urls["standby"], "--standby-token-file", str(self.token),
                 "--public-url", self.urls["public"], *extra])
         return code, output.getvalue()
+
+    def later(self, attribute, value):
+        timer = threading.Timer(0.2, setattr, (self.fleet, attribute, value))
+        timer.start()
+        self.addCleanup(timer.cancel)
 
     def switched(self):
         return [target for action, target in self.fleet.events if action == "switch"]
@@ -210,14 +223,73 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertEqual(self.fleet.events, [])
 
     def test_a_busy_router_blocks_its_node_and_the_primary(self):
-        for busy in ({"handover": True}, {"dreaming": True}, {"alive": False}):
+        for busy in ({"handover": True}, {"dreaming": True}, {"alive": False}, {"status": "working"}, {"status": None}):
             with self.subTest(busy):
                 self.fleet.__init__()
                 self.fleet.router.update(busy)
-                with mock.patch.object(deploy_fleet.Deployment.wait_router, "__defaults__", (0.05,)):
+                with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 0.05):
                     code, output = self.deploy()
                 self.assertEqual(code, 10, output)
+                self.assertIn("did not become idle within 0.05s, its computer was not restarted", output)
                 self.assertEqual(sorted(self.switched()), ["a", "b"])
+
+    def test_the_primary_waits_until_the_router_is_idle(self):
+        for idle in deploy_fleet.ROUTER_IDLE:
+            with self.subTest(idle):
+                self.fleet.__init__()
+                reads = []
+
+                def read():
+                    if self.fleet.router["status"] == "working":
+                        reads.append("local" in self.switched())
+                        if len(reads) == 5:
+                            self.fleet.router["status"] = idle
+
+                def work(target):
+                    if target == "standby":
+                        self.fleet.router["status"] = "working"
+                self.fleet.on_router_read, self.fleet.on_switch = read, work
+                code, output = self.deploy()
+                self.assertEqual(code, 0, output)
+                self.assertEqual(reads, [False] * 5)
+                self.assertIn("waiting for the Router before restarting the primary hub: it is working", output)
+
+    def test_a_router_that_never_rests_keeps_the_primary_running(self):
+        def work(target):
+            if target == "standby":
+                self.fleet.router["status"] = "working"
+        self.fleet.on_switch = work
+        with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 0.1):
+            code, output = self.deploy()
+        self.assertEqual(code, 10, output)
+        self.assertIn("the primary hub was not restarted: it is working", output)
+        self.assertNotIn("local", self.switched())
+
+        # Ignoring its work still protects its queue.
+        self.fleet.queued = 1
+        with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 0.1):
+            code, output = self.deploy("--ignore-busy-router")
+        self.assertEqual(code, 10, output)
+        self.fleet.queued = 0
+        code, output = self.deploy("--ignore-busy-router")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.switched()[-1], "local")
+
+    def test_an_unreadable_router_is_retried_and_never_taken_as_idle(self):
+        for recovers in (True, False):
+            with self.subTest(recovers=recovers):
+                self.fleet.__init__()
+
+                def fail(target):
+                    if target == "standby":
+                        self.fleet.router_error = True
+                        if recovers:
+                            self.later("router_error", False)
+                self.fleet.on_switch = fail
+                with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 2 if recovers else 0.1):
+                    code, output = self.deploy()
+                self.assertIn("its state is unknown: HTTP 500", output)
+                self.assertEqual((code, "local" in self.switched()), (0, True) if recovers else (20, False), output)
 
     def kb_window(self, on_read, timeout=1.5):
         """Deploys with the knowledge base on node a, and returns the exit code
@@ -331,6 +403,21 @@ class DeployFleetTests(unittest.TestCase):
         self.fleet.claim = None
         self.assertEqual(self.deploy()[0], 0)
         self.assertIsNone(self.fleet.claim)
+
+    def test_a_claim_left_behind_is_waited_for(self):
+        for name, attribute in (("primary", "claim"), ("standby", "standby_claim")):
+            with self.subTest(name):
+                self.fleet.__init__()
+                setattr(self.fleet, attribute, "an ended run")
+                with mock.patch.object(deploy_fleet, "CLAIM_WAIT_SECONDS", 2):
+                    self.later(attribute, None)
+                    code, output = self.deploy()
+                self.assertEqual(code, 0, output)
+
+        self.fleet.__init__()
+        self.fleet.standby_claim = "someone else"
+        code, output = self.deploy()
+        self.assertEqual((code, self.switched()), (20, []), output)
 
     def test_a_lost_claim_stops_before_the_next_group(self):
         def lose(target):

@@ -5,10 +5,11 @@ Everything goes through the hubs' HTTP API, and every program restarts itself in
 place. All computers download and verify the release at the same time as an
 online backup runs. Nothing restarts until every download and the backup are
 done. Then nodes switch together, the Router's node after them, then the
-standby, then the primary. Each group must stay up for a while before the next
-one starts, and the primary also waits until the computer that holds the
-knowledge base has stayed healthy. The primary hub lets one upgrade run at a
-time.
+standby, then the primary. The Router's node and the primary wait until the
+Router is idle. Each group must stay up for a while before the next one starts,
+and the primary also waits until the computer that holds the knowledge base has
+stayed healthy. The primary hub lets one upgrade run at a time, and a deployment
+waits for the slot an ended one left behind.
 
 Exit codes: 0 done, 10 the Router is busy or another upgrade is running, 20 a
 computer or the network did not answer, 30 the release, backup or final state is
@@ -44,6 +45,12 @@ STEADY_SECONDS = 10
 MAX_RESTARTS = 3
 CLAIM_PATH = "/api/update/run"
 CLAIM_RENEW_SECONDS = 20  # the hub keeps a claim for 90 s after the last request
+# Upgrading one computer, or a deployment that failed, leaves a claim nobody
+# renews. This outlasts it. A claim still held after that belongs to a live run.
+CLAIM_WAIT_SECONDS = 100
+CLAIM_BUSY = "upgrade_running"  # upgrade_run.go
+ROUTER_TIMEOUT = 600
+ROUTER_IDLE = ("idle", "done")
 UPDATE_FAILED = "update_failed"  # updates.go: the computer kept its old version
 # The computer with the knowledge base may drop again right after it reconnects.
 # The window covers its longest cold start (45 s), three ownership leases (20 s
@@ -124,9 +131,24 @@ class Claim:
                 raise DeployError(10, f"another upgrade is running: {problem}") from error
             raise DeployError(20, f"cannot claim the upgrade: {problem}") from error
 
+    def wait_free(self):
+        """Claims the slot, after the last run's claim expired if there is one."""
+        deadline = time.monotonic() + CLAIM_WAIT_SECONDS
+        waiting = False
+        while True:
+            try:
+                return self.renew()
+            except DeployError as error:
+                if error.code != 10 or time.monotonic() > deadline:
+                    raise
+                if not waiting:
+                    print(f"{error}; waiting up to {CLAIM_WAIT_SECONDS}s for it to end", flush=True)
+                    waiting = True
+            time.sleep(POLL_SECONDS)
+
     def __enter__(self):
         try:
-            self.renew()
+            self.wait_free()
         except DeployError as error:
             if error.__cause__.code not in (404, 405) or not self.allow_direct:
                 raise
@@ -178,12 +200,13 @@ class Timer:
 
 
 class Deployment:
-    def __init__(self, version, hub, standby, *, allow_direct, backup_done):
+    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False):
         self.version = version
         self.hub = hub
         self.standby = standby
         self.allow_direct = allow_direct
         self.backup_done = backup_done
+        self.ignore_busy = ignore_busy
         self.nodes = []
         self.names = {}
         self.router_machine = self.router_pane = ""
@@ -195,16 +218,37 @@ class Deployment:
         state = self.hub.json("/api/super?workers=summary&startup=1")
         return state["queued_router"], state["router"]
 
-    def router_ready(self):
-        """Restarting now would drop queued Router events or cut a handover or dream."""
+    def router_problem(self):
+        """Restarting now would drop queued Router events, cut a handover or
+        dream, or fail the commands of a working Router."""
         queued, router = self.router()
-        return router["alive"] and not (queued or router.get("handover") or router.get("dreaming"))
+        if not router["alive"]:
+            return "it is not running"
+        if queued:
+            return f"{queued} event(s) are queued"
+        if router.get("handover") or router.get("dreaming"):
+            return "it is handing over or dreaming"
+        if router.get("status") not in ROUTER_IDLE and not self.ignore_busy:
+            return f"it is {router.get('status') or 'in an unknown state'}"
+        return ""
 
-    def wait_router(self, seconds=600):
-        deadline = time.monotonic() + seconds
-        while not self.router_ready():
+    def wait_router(self, what):
+        """Returns once the Router can be interrupted. It never goes on without that."""
+        deadline = time.monotonic() + ROUTER_TIMEOUT
+        waiting = False
+        while True:
+            code = 10
+            try:
+                problem = self.router_problem()
+            except (OSError, KeyError, ValueError) as error:
+                code, problem = 20, f"its state is unknown: {explain(error)}"
+            if not problem:
+                return
             if time.monotonic() > deadline:
-                raise DeployError(10, "the Router stayed busy")
+                raise DeployError(code, f"the Router did not become idle within {ROUTER_TIMEOUT}s, {what} was not restarted: {problem}")
+            if not waiting:
+                print(f"waiting for the Router before restarting {what}: {problem}", flush=True)
+                waiting = True
             time.sleep(POLL_SECONDS)
 
     def preflight(self):
@@ -321,16 +365,22 @@ class Deployment:
 
     def stage(self, hub, machine):
         """Returns an error, or "" when the computer holds the verified release."""
-        try:
-            hub.call(hub.update_path("/stage", self.version, machine, self.claim.run), method="POST", timeout=STAGE_TIMEOUT)
-            return ""
-        except urllib.error.HTTPError as error:
-            if error.code in (404, 405) and self.allow_direct:
-                print(f"{self.label(hub, machine)} predates staging and will download while switching", flush=True)
+        deadline = time.monotonic() + CLAIM_WAIT_SECONDS
+        while True:
+            try:
+                hub.call(hub.update_path("/stage", self.version, machine, self.claim.run), method="POST", timeout=STAGE_TIMEOUT)
                 return ""
-            return f"{self.label(hub, machine)}: {explain(error)}"
-        except OSError as error:
-            return f"{self.label(hub, machine)}: {error}"
+            except urllib.error.HTTPError as error:
+                if error.code in (404, 405) and self.allow_direct:
+                    print(f"{self.label(hub, machine)} predates staging and will download while switching", flush=True)
+                    return ""
+                problem = explain(error)
+                # The standby keeps its own claim, which an ended deployment cannot release.
+                if hub is not self.standby or CLAIM_BUSY not in problem or time.monotonic() > deadline:
+                    return f"{self.label(hub, machine)}: {problem}"
+            except OSError as error:
+                return f"{self.label(hub, machine)}: {error}"
+            time.sleep(POLL_SECONDS)
 
     def backup(self):
         if self.backup_done:
@@ -436,7 +486,7 @@ class Deployment:
             raise DeployError(20, f"hub update failed. {problem}")
 
     def switch_router_node(self):
-        self.wait_router()
+        self.wait_router("its computer")
         self.switch_nodes([self.router_machine])
 
     def switch_standby(self):
@@ -452,7 +502,7 @@ class Deployment:
 
     def switch_primary(self):
         if self.hub.version()["version"] != self.version:
-            self.wait_router()
+            self.wait_router("the primary hub")
             self.switch_hub(self.hub)
         # verify() checks that it stays up, together with the nodes.
         self.wait("primary hub update", HUB_TIMEOUT, lambda: (self.hub_problem(), {}), steady=0)
@@ -535,6 +585,8 @@ def main(argv=None):
     parser.add_argument("--allow-direct", action="store_true",
                         help="let computers without /api/update/stage download while they switch, and go on "
                              "without a claim when the primary hub has no /api/update/run")
+    parser.add_argument("--ignore-busy-router", action="store_true",
+                        help="restart the Router's computer and the primary hub even while the Router works")
     parser.add_argument("--dry-run", action="store_true", help="only check that the fleet is ready")
     args = parser.parse_args(argv)
     if not VERSION.fullmatch(args.version):
@@ -549,7 +601,8 @@ def main(argv=None):
         hub = Hub(args.hub, read_token(args.token_file))
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
         deployment = Deployment(args.version, hub, standby,
-                                allow_direct=args.allow_direct, backup_done=args.backup_done)
+                                allow_direct=args.allow_direct, backup_done=args.backup_done,
+                                ignore_busy=args.ignore_busy_router)
         deployment.run(args.public_url, args.dry_run, timer)
     except DeployError as error:
         print(f"ERROR: {error}", file=sys.stderr)
