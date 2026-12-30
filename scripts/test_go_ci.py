@@ -345,18 +345,62 @@ class ShardTests(unittest.TestCase):
         with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5, "short.mjs": 10}):
             self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["long", "mid", "short", "new"])
 
-    def test_a_browser_suite_ends_when_a_test_leaks_or_hangs(self):
-        leaks = 'test("leaks", async () => { await new Promise((r) => createServer().listen(0, r)); throw new Error("no page"); });'
-        hangs = 'test("hangs", () => new Promise((r) => createServer().listen(0)));'
-        with tempfile.TemporaryDirectory(prefix="browser-hang-") as directory, mock.patch.object(check, "BROWSER_TEST_SLACK", 1):
-            for name, body, reason in (("leaks", leaks, "no page"), ("hangs", hangs, "timed out after 1000ms")):
-                with self.subTest(name):
-                    suite = Path(directory, f"{name}.test.mjs")
-                    suite.write_text(f'import {{ createServer }} from "node:http";\nimport {{ test }} from "node:test";\n{body}\n')
-                    result = subprocess.run(check.browser_command(str(suite), 0), text=True, capture_output=True, timeout=30)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(reason, result.stdout)
-                    self.assertRegex(result.stdout, rf"(?m)^(not ok|✖).*{name}")
+    def run_suite_file(self, body, limit):
+        with tempfile.TemporaryDirectory(prefix="browser-suite-") as directory:
+            suite = Path(directory, "some.test.mjs")
+            suite.write_text(f'import {{ createServer }} from "node:http";\nimport {{ describe, test }} from "node:test";\n'
+                             f'const sleep = (ms) => new Promise((done) => setTimeout(done, ms));\n{body}\n')
+            return check.run_browser_suite(str(suite), limit, env=os.environ)
+
+    def test_a_stuck_browser_test_fails_by_name(self):
+        result = self.run_suite_file('''
+            test("before", () => {});
+            describe("group", { concurrency: 2 }, () => {
+              test("beside", () => {});
+              test("never answers", () => new Promise(() => createServer().listen(0)));
+            });
+            test("not begun", () => {});''', 4)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not over after 4s; still running: group, never answers\n", result.stdout)
+        self.assertRegex(result.stdout, "✔ before")
+
+    def test_a_browser_suite_that_leaves_something_behind_fails(self):
+        for body, code, reason in (
+            ('test("passes", () => new Promise((done) => createServer().listen(0, done)));', 1, "no test was running"),
+            ('test("fails", async () => { createServer().listen(0); throw new Error("no page"); });', 1, "no page"),
+            ('test("passes", () => { setTimeout(() => { throw new Error("too late"); }, 200); });', 1, "too late"),
+        ):
+            with self.subTest(reason):
+                result = self.run_suite_file(body, 4)
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertIn(reason, result.stdout)
+
+    def test_a_browser_suite_has_no_limit_per_test(self):
+        result = self.run_suite_file('''
+            test("one", () => sleep(700));
+            test("two", () => sleep(700));
+            test("own limit", { timeout: 9000 }, () => sleep(1500));''', 30)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(check.idle_browser_suite("some.test.mjs", result.stdout), "")
+
+    def test_the_browser_launcher_passes_its_options_on(self):
+        suite = next(iter(check.CDP_BROWSER_TESTS))
+        command = check.browser_command(suite, "/tmp/running")
+        self.assertEqual(command[:4], ["node", "scripts/test/with-cdp-browser.mjs", suite, "--"])
+        self.assertEqual(command[4:], check.browser_command("other.mjs", "/tmp/running")[2:-1])
+
+    def test_a_shard_in_ci_ends_before_its_job_is_canceled(self):
+        limits = {}
+        def run(suite, limit, *, env):
+            limits[suite] = limit
+            return subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
+
+        with self.with_browser_times({"long.mjs": 900, "mid.mjs": 10}), mock.patch.object(check, "run_browser_suite", side_effect=run):
+            for env, longest in (({}, check.BROWSER_SUITE_SLACK + 2700), ({"GITHUB_ACTIONS": "true"}, check.BROWSER_SHARD_SECONDS)):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    check.run_browser_suites(check.BROWSER_TESTS, env=env)
+                self.assertAlmostEqual(limits["scripts/test/long.mjs"], longest, delta=5)
+                self.assertAlmostEqual(limits["scripts/test/mid.mjs"], check.BROWSER_SUITE_SLACK + 30, delta=5)
 
     def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
         result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
@@ -366,7 +410,7 @@ class ShardTests(unittest.TestCase):
             self.assertEqual([len(check.browser_shard(index, 2)) for index in range(2)], [2, 2])
             for env, prefix in (({"GITHUB_ACTIONS": "true"}, "::warning "), ({}, "WARNING: ")):
                 output = io.StringIO()
-                with mock.patch.object(check.subprocess, "run", return_value=result), contextlib.redirect_stdout(output):
+                with mock.patch.object(check, "run_browser_suite", return_value=result), contextlib.redirect_stdout(output):
                     check.run_browser_suites(check.BROWSER_TESTS, env=env)
                 notices = [line for line in output.getvalue().splitlines() if line.startswith(prefix)]
                 self.assertEqual(len(notices), 1, output.getvalue())
@@ -474,11 +518,11 @@ class ParallelTests(unittest.TestCase):
                 check.run_other_packages(["example.com/two", "example.com/ok", "example.com/one"])
 
     def test_failed_browser_suite_fails_the_gate_after_the_others_ran(self):
-        def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="# pass 1\n# skipped 0\n")
+        def run(suite, limit, *, env):
+            return subprocess.CompletedProcess([], int(suite == "bad.mjs"), stdout="# pass 1\n# skipped 0\n")
 
         with (
-            mock.patch.object(check.subprocess, "run", side_effect=run) as started,
+            mock.patch.object(check, "run_browser_suite", side_effect=run) as started,
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaisesRegex(check.CheckError, "bad.mjs"),
         ):
@@ -489,7 +533,7 @@ class ParallelTests(unittest.TestCase):
         for output, reason in (("", "ran no test"), ("# pass 0\n# skipped 3\n", "ran no test"), ("ℹ pass 1\nℹ skipped 2\n", "skipped 2")):
             with (
                 self.subTest(output),
-                mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)),
+                mock.patch.object(check, "run_browser_suite", return_value=subprocess.CompletedProcess([], 0, stdout=output)),
                 contextlib.redirect_stdout(io.StringIO()),
                 self.assertRaisesRegex(check.CheckError, f"idle.mjs {reason}"),
             ):

@@ -1,13 +1,14 @@
 // Runs one test file against a Chromium it can connect to, for suites that take
-// an endpoint in COLLIE_TEST_CDP: node scripts/test/with-cdp-browser.mjs FILE
+// an endpoint in COLLIE_TEST_CDP. What follows -- goes to node --test.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { parseArgs } from "node:util";
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { help: { type: "boolean", short: "h" }, "test-timeout": { type: "string", default: "Infinity" } } });
-if (values.help || positionals.length !== 1) {
-  console.log("usage: node scripts/test/with-cdp-browser.mjs [--test-timeout=MS] FILE");
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { help: { type: "boolean", short: "h" } } });
+const [file, ...options] = positionals;
+if (values.help || !file) {
+  console.log("usage: node scripts/test/with-cdp-browser.mjs FILE [-- NODE_TEST_OPTIONS]");
   process.exit(values.help ? 0 : 2);
 }
 const { chromium } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
@@ -22,7 +23,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox", `--remote-debugging-port=${port}`],
 });
 await browser.newPage(); // Some suites attach to a page that is already open.
-const run = spawn(process.execPath, ["--test", "--test-force-exit", `--test-timeout=${values["test-timeout"]}`, positionals[0]], {
+const run = spawn(process.execPath, ["--test", ...options, file], {
   stdio: "inherit", env: { ...process.env, COLLIE_TEST_CDP: `http://127.0.0.1:${port}` },
 });
 const code = await new Promise((resolve) => run.on("close", resolve));

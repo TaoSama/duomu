@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,8 +30,10 @@ CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
-# One test may take this many seconds, plus three times its whole suite, before it counts as stuck.
-BROWSER_TEST_SLACK = 60
+# A suite may take this many seconds, plus three times what it usually takes. In CI all
+# of a shard also has to end before the job is canceled, which would name nothing.
+BROWSER_SUITE_SLACK = 60
+BROWSER_SHARD_SECONDS = 480
 # Each suite drives its own Chromium. More of them starve a four-core runner.
 BROWSER_PROCS = 3
 BROWSER_TESTS = (
@@ -518,12 +521,41 @@ def browser_shard(index, count):
     )
 
 
-def browser_command(suite, seconds=DEFAULT_BROWSER_WEIGHT):
-    """Runs a suite that usually takes this many seconds. It ends even when a failed test
-    left a server listening, and a test that hangs fails by name before the job is canceled."""
-    limit = f"--test-timeout={round(1000 * (BROWSER_TEST_SLACK + 3 * seconds))}"
-    launcher = ["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test", "--test-force-exit"]
-    return ["node", *launcher, limit, suite]
+def browser_command(suite, running):
+    """Runs a suite and keeps what it is doing at the moment in the file running."""
+    reporters = [
+        "--test-reporter=spec", "--test-reporter-destination=stdout",
+        "--test-reporter=./scripts/test/running-tests-reporter.mjs", f"--test-reporter-destination={running}",
+    ]
+    if suite in CDP_BROWSER_TESTS:
+        return ["node", "scripts/test/with-cdp-browser.mjs", suite, "--", *reporters]
+    return ["node", "--test", *reporters, suite]
+
+
+def run_browser_suite(suite, limit, *, env):
+    """Runs a suite to its own end, so that nothing it leaves behind goes unseen. One that
+    is not over after limit seconds has failed; the output then says what it was doing."""
+    with tempfile.TemporaryDirectory(prefix="duomu-browser-suite-") as directory:
+        running, output = Path(directory) / "running", Path(directory) / "output"
+        command = browser_command(suite, running)
+        with output.open("wb") as sink:
+            process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = process.wait(max(1, limit))
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                code = None
+        text = output.read_text(encoding="utf-8", errors="replace")
+        if code is not None:
+            return subprocess.CompletedProcess(command, code, text)
+        lines = running.read_text(encoding="utf-8").splitlines() if running.is_file() else []
+        state = json.loads(lines[-1]) if lines else {"running": [], "failed": []}
+        # The file itself counts as a test around the others.
+        names = [name for name in state["running"] if name != suite]
+        doing = f"still running: {', '.join(names)}" if names else "no test was running, so it left a server, timer or process behind"
+        notice = "\n".join([*state["failed"], f"{suite} was not over after {round(limit)}s; {doing}"])
+        return subprocess.CompletedProcess(command, 1, f"{text}{notice}\n")
 
 
 def idle_browser_suite(suite, output):
@@ -554,13 +586,12 @@ def check_cjk_font(env):
 
 def run_browser_suites(suites, *, env):
     weights, unrecorded = browser_weights()
+    end = time.monotonic() + (BROWSER_SHARD_SECONDS if env.get("GITHUB_ACTIONS") else math.inf)
 
     def run_suite(suite):
         started = time.monotonic()
-        result = subprocess.run(
-            browser_command(suite, weights.get(suite, DEFAULT_BROWSER_WEIGHT)), cwd=ROOT, env=env, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        limit = BROWSER_SUITE_SLACK + 3 * weights.get(suite, DEFAULT_BROWSER_WEIGHT)
+        result = run_browser_suite(suite, min(limit, end - started), env=env)
         return suite, result, time.monotonic() - started
 
     failures = []
