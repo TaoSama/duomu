@@ -60,15 +60,25 @@ def parsed(raw):
         return None
 
 
+def agreed(names):
+    """The one name that all of these are, or None without any."""
+    need(all(isinstance(name, str) and name and name == names[0] for name in names), "department name")
+    return names[0] if names else None
+
+
 def chinese(value):
-    """The Chinese form of a name just as Feishu wrote it, spaces and all."""
+    """The Chinese form of a name just as Feishu wrote it, spaces and all.
+
+    Feishu spells the keys in two ways. Both count, so the card can't show one
+    name while another is let through.
+    """
     value = value if isinstance(value, dict) else {"default_val": value}
-    names = value.get("i18n_vals") or value.get("i18nVals") or {}
-    need(isinstance(names, dict), "department name")
-    found = [name for locale, name in names.items() if user_profile.locale_key(locale) == "zh_cn"]
-    need(len(found) < 2, "department name")
-    name = found[0] if found else value.get("default_val") or value.get("defaultVal")
-    need(isinstance(name, str) and name, "department name")
+    names = [value[key] for key in ("i18n_vals", "i18nVals") if value.get(key) is not None]
+    need(all(isinstance(translated, dict) for translated in names), "department name")
+    default = agreed([value[key] for key in ("default_val", "defaultVal") if value.get(key) not in (None, "")])
+    name = agreed([name for translated in names for locale, name in translated.items()
+                   if user_profile.locale_key(locale) == "zh_cn"]) or default
+    need(name, "department name")
     return name
 
 

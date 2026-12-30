@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -134,6 +135,66 @@ func TestAskerDepartmentsChangeOnlyWhenTheOwnerConfirms(t *testing.T) {
 		if rec, _ := call("POST", askerDepartmentsPath+"/proposal", body, false); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d", body, rec.Code)
 		}
+	}
+}
+
+// Whatever the order, a list is either the confirmed one or still waits.
+func TestAskerDepartmentsProposedDuringAConfirmation(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	sp.s.token = "master"
+	sp.s.auths = newAuth(sp.db, "master")
+	mux := http.NewServeMux()
+	sp.s.askerDepartmentsRoutes(mux)
+	post := func(path, body string) int {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+sp.s.token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	proposal := func(name string) string { return `{"departments":[{"id":"1001","name":"` + name + `"}]}` }
+	for range 50 {
+		if code := post(askerDepartmentsPath+"/proposal", proposal("甲")); code != http.StatusOK {
+			t.Fatal(code)
+		}
+		view, err := sp.s.askerDepartmentsView(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var confirmed, proposed int
+		start := make(chan struct{})
+		wg.Go(func() { <-start; confirmed = post(askerDepartmentsPath, `{"digest":"`+view.Proposed.Digest+`"}`) })
+		wg.Go(func() { <-start; proposed = post(askerDepartmentsPath+"/proposal", proposal("乙")) })
+		close(start)
+		wg.Wait()
+		if proposed != http.StatusOK || confirmed != http.StatusOK && confirmed != http.StatusConflict {
+			t.Fatalf("proposed %d, confirmed %d", proposed, confirmed)
+		}
+		waiting, err := loadAskerDepartments(t.Context(), sp.db, askerDepartmentsProposedKey)
+		if err != nil || strings.Join(waiting.names(), ",") != "乙" {
+			t.Fatalf("the newer proposal is gone: %+v, %v (confirmed %d)", waiting, err, confirmed)
+		}
+	}
+}
+
+// A proposal must not slip in between reading the list and removing it.
+func TestAskerDepartmentsProposalWaitsForAConfirmation(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	sp.mu.Lock()
+	saved := make(chan error, 1)
+	go func() {
+		saved <- sp.s.saveAskerDepartmentsProposal(askerDepartmentList{At: time.Now(), Departments: []askerDepartment{{ID: "1001", Name: "乙"}}})
+	}()
+	select {
+	case err := <-saved:
+		sp.mu.Unlock()
+		t.Fatalf("saved while a confirmation held the lists: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	sp.mu.Unlock()
+	if err := <-saved; err != nil {
+		t.Error(err)
 	}
 }
 

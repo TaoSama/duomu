@@ -174,7 +174,7 @@ func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request)
 	}
 	in.At = s.sup.now().UTC()
 	slices.SortFunc(in.Departments, func(a, b askerDepartment) int { return strings.Compare(a.Name, b.Name) })
-	if err := kbPutKV(s.sup.db, askerDepartmentsProposedKey, in); err != nil {
+	if err := s.saveAskerDepartmentsProposal(in); err != nil {
 		queuedWriteError(w, err)
 		return
 	}
@@ -185,6 +185,14 @@ func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]int{
 		"count": len(in.Departments), "added": len(in.without(current)), "removed": len(current.without(in)),
 	})
+}
+
+// saveAskerDepartmentsProposal waits for a confirmation in progress, which
+// removes the proposal it has read.
+func (s *Server) saveAskerDepartmentsProposal(l askerDepartmentList) error {
+	s.sup.mu.Lock()
+	defer s.sup.mu.Unlock()
+	return kbPutKV(s.sup.db, askerDepartmentsProposedKey, l)
 }
 
 func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request) {

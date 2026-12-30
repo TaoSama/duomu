@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -272,6 +273,30 @@ func TestAskerInDepartmentChecksEachCallersDeadline(t *testing.T) {
 	h.departments.wait = 0
 	if h.askerInDepartment(q) {
 		t.Error("let through after a no")
+	}
+}
+
+// lateContext is past its deadline without having told anyone who waits on it.
+type lateContext struct {
+	context.Context
+	late atomic.Bool
+}
+
+func (c *lateContext) Err() error {
+	if c.late.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+// The first caller's time can be up when the answer arrives, before that caller
+// has said no. Someone with time left who waits for the same answer must not
+// get it.
+func TestAskerInDepartmentDropsAnAnswerAfterTheDeadline(t *testing.T) {
+	ctx := &lateContext{Context: t.Context()}
+	h, _ := departmentHost(t, func(string) (bool, error) { ctx.late.Store(true); return true, nil })
+	if inside, err := h.lookUpDepartment(ctx, "larkx:11", "u1"); inside || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a late answer counted: %t, %v", inside, err)
 	}
 }
 
