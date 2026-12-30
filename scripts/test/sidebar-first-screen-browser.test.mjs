@@ -60,7 +60,7 @@ for (const name of Object.keys(VIEWPORTS)) {
     let split = 0;
     for (const text of ["7", "7", "a", "api", "ap", "", "worktree", "zzzz-none", "a", ""]) {
       const seen = await page.evaluate(async (text) => {
-        const side = window.__side, height = side.view.scrollHeight;
+        const side = window.__side, height = Math.max(side.view.scrollHeight, side.view.clientHeight + 1);
         side.type(text);
         const first = { shown: side.shown(), height: side.view.scrollHeight, partial: side.box.style.height !== "", cut: side.view.getBoundingClientRect().bottom - side.box.getBoundingClientRect().bottom };
         await side.rest();
@@ -70,7 +70,7 @@ for (const name of Object.keys(VIEWPORTS)) {
       if (seen.first.partial) {
         split++;
         assert.ok(seen.first.cut <= 0.5, `"${text}": rows are cut off ${seen.first.cut}px above the end of the sidebar`);
-        assert.equal(seen.first.height, seen.height, `"${text}": the scrollbar waits for the whole list`);
+        assert.equal(seen.first.height, seen.height, `"${text}": the scrollbar waits for the whole list, which can be scrolled at once`);
       }
       assert.ok(seen.first.shown.length, `"${text}": something is shown at once`);
       assert.deepEqual(seen.first.shown, seen.then.shown, `"${text}": what is on screen does not change again`);
@@ -89,7 +89,7 @@ test("typing again, clearing, folding or scrolling before the rest is drawn leav
     "clears": (side) => { side.type("a"); document.querySelector("#side-search-clear").click(); },
     "folds": (side) => { side.type("a"); side.box.querySelector("details.proj > summary").click(); },
     "gets an update": (side) => { side.type("a"); window.__app.renderSessions(); },
-    "scrolls to the end": (side) => { side.type("7"); window.__app.renderSessions(); side.type(""); side.view.scrollTop = side.view.scrollHeight; },
+    "scrolls": (side) => { side.type("7"); window.__app.renderSessions(); side.type(""); side.view.scrollTop = side.view.scrollHeight; side.at = side.view.scrollTop; },
   };
   for (const [name, act] of Object.entries(cases)) {
     const seen = await page.evaluate(async (act) => {
@@ -98,16 +98,16 @@ test("typing again, clearing, folding or scrolling before the rest is drawn leav
       await side.rest();
       new Function("side", "return (" + act + ")(side)")(side);
       await side.rest();
-      const all = side.all(), end = side.view.scrollHeight - side.view.scrollTop - side.view.clientHeight;
+      const all = side.all(), moved = side.view.scrollTop - side.at;
       side.view.scrollTop = 0;
       await side.rest();
       const top = side.all();
-      return { count: all.length, top, fresh: side.fresh(), style: side.box.getAttribute("style") || "", end };
+      return { count: all.length, top, fresh: side.fresh(), style: side.box.getAttribute("style") || "", moved };
     }, act.toString());
     assert.deepEqual(seen.top, seen.fresh, name);
     assert.equal(seen.style, "", name);
     assert.ok(seen.count > 3, name);
-    if (name === "scrolls to the end") assert.ok(seen.end < 1, `it stays at the end: ${seen.end}`);
+    if (name === "scrolls") assert.equal(seen.moved, 0, "it stays where it was scrolled to");
   }
   // Scrolled down already: the whole list is drawn at once, as before.
   assert.equal(await page.evaluate(async () => {
@@ -133,6 +133,31 @@ test("scrolling before the rest is drawn shows no row of the old list", async (t
   assert.equal(seen.partial, true);
   assert.equal(seen.top, 100);
   assert.deepEqual(seen.shown, seen.fresh);
+});
+
+test("a swipe right after typing scrolls, even when the list was short", async (t) => {
+  const page = await openSidebar(t, "phone");
+  const cdp = await page.context().newCDPSession(page);
+  const before = await page.evaluate(async () => {
+    const side = window.__side;
+    side.type("7"); await side.rest();
+    const short = side.view.scrollHeight === side.view.clientHeight;
+    // The rest waits long enough for the whole swipe.
+    window.__setTimeout = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => window.__setTimeout(fn, ms === 200 ? 5000 : ms, ...args);
+    side.type("a"); await side.frame();
+    return { short, partial: side.box.style.height !== "" };
+  });
+  assert.deepEqual(before, { short: true, partial: true });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 150, y: 600 }] });
+  for (let y = 580; y >= 300; y -= 20) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 150, y }] });
+    await page.evaluate(() => window.__side.frame());
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const seen = await page.evaluate(() => ({ top: window.__side.view.scrollTop, all: window.__side.all(), fresh: window.__side.fresh() }));
+  assert.ok(seen.top > 200, `scrolled ${seen.top}px`);
+  assert.deepEqual(seen.all, seen.fresh);
 });
 
 test("the rest is drawn in pieces, and a key pressed between two of them starts over", async (t) => {

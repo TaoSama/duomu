@@ -711,7 +711,8 @@ duomuApp.register(function* (shared) {
     const left = view.getBoundingClientRect().bottom - box.getBoundingClientRect().top;
     // Multi-select acts on the rows that are in the list.
     if (view.scrollTop || document.hidden || left <= 0 || view.closest(".selecting")) { patchGroups(box, descriptors); return; }
-    const was = rest?.was ?? Math.max(box.offsetHeight, left - parseFloat(getComputedStyle(view).paddingBottom)), height = Math.max(was, left);
+    // One pixel to scroll at least, so that a swipe or the wheel gets hold of it.
+    const was = rest?.was ?? Math.max(box.offsetHeight, left - parseFloat(getComputedStyle(view).paddingBottom) + 1), height = Math.max(was, left);
     if (patchGroups(box, descriptors, { left })) return;
     box.style.cssText = `height: ${height}px; margin-bottom: ${was - height}px; overflow-y: clip`;
     const mine = rest = { box, view, descriptors, was, step: left, left };
@@ -730,10 +731,8 @@ duomuApp.register(function* (shared) {
   function drawAllRest() {
     if (!rest) return;
     const { box, view, descriptors } = rest, top = view.scrollTop;
-    const atEnd = top && view.scrollHeight - top - view.clientHeight < 1;
     patchGroups(box, descriptors);
-    const to = atEnd ? view.scrollHeight : top;
-    if (view.scrollTop !== to) view.scrollTop = to;
+    if (view.scrollTop !== top) view.scrollTop = top;
   }
 
   // False when only the groups that fit in `room` were drawn.
