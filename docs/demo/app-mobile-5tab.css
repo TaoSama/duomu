@@ -160,9 +160,9 @@
     color: var(--on-info);
   }
 
-  /* Ordinary unread inbox count uses neutral gray in both portrait and landscape rail;
-     @me mentions (no .is-info) keep --attn and #mob-badge-chat.is-info keeps --info. */
-  #mob-badge-inbox.is-info {
+  /* Navigation inbox unread badge always uses neutral gray (portrait and landscape rail),
+     with or without @me; #mob-badge-chat keeps --attn / --info and list badges stay unchanged. */
+  #mob-badge-inbox {
     background: var(--fg-3);
     color: var(--bg);
   }

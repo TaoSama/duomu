@@ -198,14 +198,14 @@ test("R1 P1-4: 5-Tab badges achieve WCAG AA >= 4.5:1 contrast across all 4 skins
       for (const theme of ["light", "dark"]) {
         document.documentElement.dataset.theme = theme;
         const aCS = getComputedStyle(attnBadge), iCS = getComputedStyle(infoBadge);
-        inboxBadge.classList.remove("is-info");
-        const mCS = getComputedStyle(inboxBadge), mentionSame = mCS.backgroundColor === aCS.backgroundColor && mCS.color === aCS.color;
-        inboxBadge.classList.add("is-info");
-        const uCS = getComputedStyle(inboxBadge), probe = document.createElement("span");
+        const probe = document.createElement("span");
         probe.style.cssText = "background:var(--fg-3);color:var(--bg)"; document.body.append(probe);
-        const pCS = getComputedStyle(probe), inboxGray = uCS.backgroundColor === pCS.backgroundColor && uCS.color === pCS.color && uCS.backgroundColor !== iCS.backgroundColor;
+        const pCS = getComputedStyle(probe);
+        const isGray = (cs) => cs.backgroundColor === pCS.backgroundColor && cs.color === pCS.color && cs.backgroundColor !== iCS.backgroundColor && cs.backgroundColor !== aCS.backgroundColor;
+        inboxBadge.classList.remove("is-info"); const mCS = getComputedStyle(inboxBadge), mentionGray = isGray(mCS);
+        inboxBadge.classList.add("is-info"); const uCS = getComputedStyle(inboxBadge), inboxGray = isGray(uCS);
         probe.remove();
-        out.push({ skin: skin || "default", theme, mentionSame, inboxGray,
+        out.push({ skin: skin || "default", theme, mentionGray, inboxGray,
           attn: Number(contrast(aCS.color, aCS.backgroundColor).toFixed(2)),
           info: Number(contrast(iCS.color, iCS.backgroundColor).toFixed(2)),
           inbox: Number(contrast(uCS.color, uCS.backgroundColor).toFixed(2)) });
@@ -216,7 +216,7 @@ test("R1 P1-4: 5-Tab badges achieve WCAG AA >= 4.5:1 contrast across all 4 skins
   for (const row of results) {
     assert.ok(row.attn >= 4.5, `${row.skin}/${row.theme} attn badge contrast >= 4.5:1 (got ${row.attn})`);
     assert.ok(row.info >= 4.5, `${row.skin}/${row.theme} info badge contrast >= 4.5:1 (got ${row.info})`);
-    assert.ok(row.inbox >= 4.5 && row.inboxGray && row.mentionSame, `${row.skin}/${row.theme} inbox badge: ${JSON.stringify(row)}`);
+    assert.ok(row.inbox >= 4.5 && row.inboxGray && row.mentionGray, `${row.skin}/${row.theme} inbox badge: ${JSON.stringify(row)}`);
   }
 });
 
