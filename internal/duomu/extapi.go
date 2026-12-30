@@ -268,6 +268,14 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if value, ok := body.Config[wbHomeAssistantWebURL]; ok && id == wbHomeAssistantExtension {
+		webURL, err := normalizeWBWebURL(value)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": codeBadWebURL})
+			return
+		}
+		body.Config[wbHomeAssistantWebURL] = webURL
+	}
 	lock := s.ext.updateLock(id)
 	if !lock.TryLock() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": id + " 已有更新正在进行，请完成后再配置"})
