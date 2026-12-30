@@ -802,7 +802,6 @@ func (sp *Super) buildFixedReplyDraftEntryLocked(rule ExtWatchRule, ev IngressEv
 	if strings.TrimSpace(summary) != "" {
 		fmt.Fprintf(&b, "判别摘要：%s\n", clip(oneLine(summary), 200))
 	}
-	fmt.Fprintf(&b, "\n拟回复内容：\n%s", cfg.FixedReply)
 	var rem *inboxReminder
 	if ev.InboxHref != "" {
 		rem = &inboxReminder{
@@ -811,7 +810,13 @@ func (sp *Super) buildFixedReplyDraftEntryLocked(rule ExtWatchRule, ev IngressEv
 			WatchRuleID:     rule.ID,
 			WatchMsgKey:     ev.MsgKey,
 			WatchNoAIFooter: !cfg.includeAIFooter(),
+			DirectSend:      true,
+			Run:             runInfo{Agent: "固定回复", Model: orStr(modelLabel(cfg.Model), "小模型"), StartedAt: ev.At.UTC().Round(0)},
+			By:              orStr(strings.TrimSpace(ev.SenderName), strings.TrimSpace(ev.Sender)),
 		}
+	}
+	if rem == nil { // the chat shows the draft itself, with later edits
+		fmt.Fprintf(&b, "\n拟回复内容：\n%s", cfg.FixedReply)
 	}
 	e := &Entry{
 		ID:            sp.st.nextID("e"),

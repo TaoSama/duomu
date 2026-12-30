@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,6 +210,32 @@ func (h *extHost) failDocTurn(t *Trigger, reason string) {
 	if _, err := h.store.saveDocOutbox(o); err != nil {
 		log.Printf("larkx: store failed document turn %s: %v", t.ID, err)
 	}
+}
+
+// docDraftText is a draft's whole text as a document comment. It is never cut:
+// a footer that does not fit beside it is left out.
+func docDraftText(text, footer string) string {
+	if footer == "" || len([]rune(text))+2+len([]rune(footer)) > docReplyLimit {
+		return text
+	}
+	return text + "\n\n" + footer
+}
+
+// docReplyReadBack says whether the comment, read again after the write, holds the
+// reply as it was sent. Reply alone does not tell: when that reading fails, the
+// connector fills it with the text of the request.
+func docReplyReadBack(res extproto.LarkDocResult, req extproto.LarkDocRequest) bool {
+	return res.Reply != nil && res.Reply.ID != "" && slices.ContainsFunc(res.Comments, func(c extproto.LarkDocComment) bool {
+		return c.ID == req.Comment && slices.ContainsFunc(c.Replies, func(r extproto.LarkDocReply) bool {
+			return r.ID == res.Reply.ID && sameDocText(r.Text, req.Text)
+		})
+	})
+}
+
+// sameDocText compares a comment read back with the one sent; a document may
+// lay its blank lines out differently.
+func sameDocText(got, sent string) bool {
+	return strings.Join(strings.Fields(got), "") == strings.Join(strings.Fields(sent), "")
 }
 
 func docReplyText(text, footer string) (string, error) {

@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"errors"
+	"log"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -63,4 +65,35 @@ func (h *extHost) capacitySendCurrent(o *OutboxItem) (bool, error) {
 	}
 	answered, err := hasActiveTriggerAnswerExec(h.sp.db, o.Conv, o.Trigger)
 	return !answered, err
+}
+
+// Count only failed connector calls. An offline connector has not attempted
+// delivery, and a normal answer must never inherit the notice retry budget.
+func (h *extHost) retryCapacityNotice(o *OutboxItem, cause error) trySendOutcome {
+	current, err := h.store.readOut(o.Ref)
+	if err != nil {
+		log.Printf("ext: read capacity notice %s: %v", o.Ref, err)
+		return trySendItemDeferred
+	}
+	if current == nil || current.State != outPending {
+		return trySendSettled
+	}
+	current.Tries++
+	if current.Tries >= convNoticeMaxFailures {
+		current.State, current.DoneAt, current.Reason = extproto.DeliveryFailed, time.Now(), cause.Error()
+		if unreachable(cause) {
+			current.State = extproto.DeliveryUncertain
+		}
+		_, err = h.settleOutboxTransition(current, outPending)
+	} else {
+		err = h.store.putOutIf(current, outPending)
+	}
+	if err != nil {
+		log.Printf("ext: save capacity notice attempt %s: %v", o.Ref, err)
+		return trySendItemDeferred
+	}
+	if current.State == outPending {
+		return trySendItemDeferred
+	}
+	return trySendSettled
 }

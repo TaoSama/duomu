@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -594,7 +595,14 @@ func TestRouterScanSeesSameSizeRewrite(t *testing.T) {
 func TestRouterXferRandomFaults(t *testing.T) {
 	for _, seed := range []uint64{7, 20261230} {
 		rnd := rand.New(rand.NewPCG(seed, seed))
-		sp, hub, node := remoteRig(t)
+		var serving atomic.Int32
+		sp, hub, node := remoteRigWith(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serving.Add(1)
+				defer serving.Add(-1)
+				next.ServeHTTP(w, r)
+			})
+		})
 		dirs := []string{hub, node}
 		paths := []string{"memory/a.md", "memory/notes/b.md", "memory/tasks/c.md", "memory/large.bin"}
 		fresh := [2]map[string]string{{}, {}}
@@ -667,6 +675,9 @@ func TestRouterXferRandomFaults(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 			_ = sp.syncRouter(ctx) // faults are the point
 			cancel()
+			// The node finishes what a sync gave up on. Unless that is waited
+			// for, an edit of the version it brings looks like the loss of it.
+			waitFor(t, "the node to finish", func() bool { return serving.Load() == 0 })
 			check(round)
 			switch rnd.IntN(6) {
 			case 0:
@@ -689,6 +700,59 @@ func TestRouterXferRandomFaults(t *testing.T) {
 		if faults.Load() < 25 {
 			t.Fatalf("only %d faults", faults.Load())
 		}
+	}
+}
+
+// The hub gives up while the node still commits. Once that has landed, a
+// change on the node is made on top of it, so it wins without a conflict.
+func TestRouterSyncLateCommitIsCommonGround(t *testing.T) {
+	for _, change := range []string{"edit", "remove"} {
+		t.Run(change, func(t *testing.T) {
+			arrived, hold, landed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			var held atomic.Bool
+			sp, hub, node := remoteRigWith(t, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost && held.CompareAndSwap(false, true) {
+						defer close(landed)
+						close(arrived)
+						<-hold
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			defer release()
+			writeTestFile(t, hub, peerNote, []byte("from the hub"))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			synced := make(chan error, 1)
+			go func() { synced <- sp.syncRouter(ctx) }()
+			td103WaitDone(t, arrived, "the commit to arrive")
+			cancel()
+			if err := requireErr(t, synced, "the sync to stop"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("sync: %v", err)
+			}
+			release()
+			td103WaitDone(t, landed, "the commit to land")
+			if got := string(readTestFile(t, node, peerNote)); got != "from the hub" {
+				t.Fatalf("late commit: %q", got)
+			}
+			if change == "edit" {
+				writeTestFile(t, node, peerNote, []byte("edited on top"))
+			} else {
+				must(t, os.Remove(filepath.Join(node, peerNote)))
+			}
+			mustSyncRouter(t, sp)
+			for _, dir := range []string{hub, node} {
+				got, err := os.ReadFile(filepath.Join(dir, peerNote))
+				if change == "remove" && !errors.Is(err, fs.ErrNotExist) || change == "edit" && string(got) != "edited on top" {
+					t.Fatalf("%s: %q %v", dir, got, err)
+				}
+			}
+			if got := routerNotices(sp, "需要合并"); len(got) != 0 {
+				t.Fatalf("conflict: %q", got)
+			}
+		})
 	}
 }
 

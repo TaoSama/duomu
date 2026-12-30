@@ -68,7 +68,27 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &params) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	parent, draftID, draftRef := r.Context(), "", ""
+	if op == "comment" {
+		raw, claim, text, err := splitDraftComment(params)
+		if err == nil {
+			check, cancel := context.WithTimeout(parent, contextLiveTimeout)
+			err = s.checkDraftComment(check, id, claim, raw)
+			cancel()
+		}
+		if err == nil {
+			draftRef, err = s.sup.claimDraftSend(claim, text)
+		}
+		if err != nil {
+			writeDraftError(w, err)
+			return
+		}
+		if params = raw; draftRef != "" { // the message carries a draft
+			draftID = claim.ReminderEntryID
+			parent = context.WithoutCancel(parent) // its outcome must be known even if the page goes away
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
 	var read extproto.InboxItemsRead
 	if op == "read" {
@@ -92,6 +112,12 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		params = raw
 	}
 	out, err := h.Call(ctx, id, method, params)
+	if draftRef != "" {
+		var receipt struct{ OK bool }
+		confirmed := err == nil && json.Unmarshal(out, &receipt) == nil && receipt.OK // what the extension answers a posted comment
+		err = draftCallError(draftID, err, confirmed, commentRefused)
+		s.settleDraftCall(draftID, draftRef, "", err)
+	}
 	if err != nil {
 		status := http.StatusBadGateway
 		if extproto.IsCode(err, extproto.ErrInvalidParams) {

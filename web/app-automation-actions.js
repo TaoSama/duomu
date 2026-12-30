@@ -225,6 +225,7 @@ duomuApp.register(function* (shared) {
       shared.inboxDraftSeq++;
       shared.inboxDraft = null;
       if (discarded?.source === "reminder") {
+        if (typeof shared.discardReminderDraft === "function") (0, shared.discardReminderDraft)(discarded.reminderId);
         shared.inboxAiFooter = true;
         shared.inboxAiFooterManual = false;
         if (shared.activeInboxLink?.prefilled && (!discarded.reminderId || shared.activeInboxLink.draft === discarded.reminderId)) {

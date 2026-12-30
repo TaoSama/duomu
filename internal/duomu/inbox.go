@@ -414,7 +414,10 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 }
 
 // aiSender names Duomu's answers, sent from your account, in previews.
-const aiSender = "AI 代答"
+const (
+	aiSender        = "AI 代答"
+	inboxSelfSender = "你"
+)
 
 func inboxPreview(text, sender string, mine bool) string {
 	text = oneLine(text)
@@ -422,7 +425,7 @@ func inboxPreview(text, sender string, mine bool) string {
 		return ""
 	}
 	if mine {
-		sender = "你"
+		sender = inboxSelfSender
 	}
 	if sender != "" {
 		text = sender + ": " + text

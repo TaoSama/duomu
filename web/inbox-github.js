@@ -30,7 +30,7 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
@@ -174,7 +174,7 @@
         `<button type="button" role="tab" aria-selected="${mode === k}" class="conv-mode${mode === k ? " on" : ""}" data-gh-mode="${k}">${ico(i)}<span>${l}</span></button>`).join("")}</div>` : "";
       const hint = collie ? tx("gh.hintDuomu", "附带链接、状态和最近动态 · 只发给 Duomu") : tx("gh.hintComment", "以你本人身份评论到 {ref}，仓库可见的人都能看到", { ref: ref(it) });
       return `<div class="conv-dock">${tabs}<div class="conv-dock-body"><div class="conv-dock-hint">${ico(collie ? "bot" : "send")}<span>${esc(hint)}</span></div>
-        <div class="cbox conv-cbox">${collie ? `<div class="pb-gh-dock-slot" data-gh-prompt-slot>${window.duomuPromptButtons?.buttons(window.duomuPromptButtons.inboxActions?.("github") ?? ["tasks", "pr"], "dock", { surface: "github" }) || ""}</div>` : ""}<textarea class="conv-input" data-gh-input data-gh-draft="${collie ? "collie" : "comment"}" rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
+        <div class="cbox conv-cbox">${collie ? `<div class="pb-gh-dock-slot" data-gh-prompt-slot>${window.duomuPromptButtons?.buttons(window.duomuPromptButtons.inboxActions?.("github") ?? ["tasks", "pr"], "dock", { surface: "github" }) || ""}</div>` : ""}<textarea class="conv-input" data-gh-input data-gh-draft="${collie ? "collie" : "comment"}" data-reminder="${esc(!collie && linked?.prefilled || "")}" rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
         <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? tx("inbox.modeDuomu", "发给 Duomu") : tx("doc.kindComment", "评论"), collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
     }
 
@@ -394,7 +394,8 @@
       busy(button);
       try {
         if (isComment) {
-          await api(`${API}/comment`, { body: { id: it.id, login, text: note }, hub: false });
+          const claim = await draftClaim(reminder, note);
+          await api(`${API}/comment`, { body: { id: it.id, login, text: note, ...claim }, hub: false });
           if (reminder) useDraft(reminder);
         } else {
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
@@ -432,6 +433,7 @@
         if (mode === "comment") {
           if (linked) linked.edited = true;
           comment = e.target.value;
+          if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
         else task = e.target.value;
       }
