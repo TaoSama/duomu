@@ -54,6 +54,14 @@ func (f *kbModelFault) classify() (smallModelFailoverAction, string, time.Durati
 	return action, f.Reason, time.Duration(f.RetryAfterMs) * time.Millisecond
 }
 
+// kbWaitsForChannel reports whether work should be retried shortly on the
+// hub's next channel instead of being backed off or marked done. Once every
+// channel has failed the error is an ordinary one again.
+func kbWaitsForChannel(err error) bool {
+	var failure kbChannelFailure
+	return errors.As(err, &failure)
+}
+
 // kbChannelFailure marks a failure after which the hub has another channel to
 // offer, so the job should be retried without spending one of its attempts.
 type kbChannelFailure struct{ error }
@@ -74,7 +82,18 @@ type kbRouteDecision struct {
 	primaryModel string
 	cand         smallModelCandidate
 	probing      bool // the primary is being retried after its cooldown
-	primaryErr   error
+	// A round is one piece of work moving down the channels, as one call does
+	// in callWithFallback: it ends when a channel answers or all have failed.
+	primaryErr error                 // the primary's failure in this round
+	tried      []smallModelCandidate // channels that failed in this round
+}
+
+func (d *kbRouteDecision) endRound() {
+	d.primaryErr, d.tried = nil, nil
+}
+
+func (d *kbRouteDecision) untried(c smallModelCandidate) bool {
+	return !slices.ContainsFunc(d.tried, func(t smallModelCandidate) bool { return sameKBChannel(t, c) })
 }
 
 func (r *kbModelRouter) reset() {
@@ -102,8 +121,18 @@ func (r *kbModelRouter) choose(sm *smallModelHost, cfg *kbOwnerConfig) {
 	if len(plan.Candidates) == 0 {
 		return
 	}
+	// The first channel not yet tried in this round, as callWithFallback
+	// moves on after one failure even though the channel has not cooled.
 	cand := plan.Candidates[0]
 	samePrimary := r.id != "" && r.primary.ID == primary.ID && r.primaryModel == model
+	// A primary back from its cooldown is retried even if it failed earlier
+	// in a round that no channel has answered yet.
+	if !samePrimary || r.cand.PrimaryConfigEpoch != plan.PrimaryConfigEpoch || plan.PrimaryProbeReserved {
+		r.endRound()
+	}
+	if i := slices.IndexFunc(plan.Candidates, r.untried); i > 0 {
+		cand = plan.Candidates[i]
+	}
 	// Another caller may hold the recovery probe for a moment. That must not
 	// bounce a knowledge base already retrying the primary to a backup and back.
 	if plan.PrimaryProbeBusy && samePrimary && r.probing && r.cand.PrimaryConfigEpoch == plan.PrimaryConfigEpoch {
@@ -111,16 +140,13 @@ func (r *kbModelRouter) choose(sm *smallModelHost, cfg *kbOwnerConfig) {
 	}
 	same := samePrimary && sameKBChannel(r.cand, cand)
 	if !same {
-		if !samePrimary || r.cand.PrimaryConfigEpoch != cand.PrimaryConfigEpoch {
-			r.primaryErr = nil
-		}
 		r.id = randomToken()
 	}
 	r.probing = plan.PrimaryProbeReserved || same && r.probing
 	r.primary, r.primaryKey, r.primaryModel, r.cand = primary, cfg.Key, model, cand
 
-	next := !cand.IsPrimary && !plan.PrimaryCooling || slices.ContainsFunc(plan.Candidates, func(c smallModelCandidate) bool {
-		return !sameKBChannel(c, cand)
+	next := slices.ContainsFunc(plan.Candidates, func(c smallModelCandidate) bool {
+		return !sameKBChannel(c, cand) && r.untried(c)
 	})
 	cfg.Route = kbModelRoute{ID: r.id, Next: next}
 	if !cand.IsPrimary {
@@ -153,33 +179,37 @@ func (r *kbModelRouter) settle(sm *smallModelHost, id string, out *smallModelOut
 	out.providerID, out.providerName, out.model = r.primary.ID, r.primary.Name, r.primaryModel
 	if out.err == nil {
 		r.probing = false
+		primaryErr := r.primaryErr
+		r.endRound()
 		if cand.IsPrimary {
-			r.primaryErr = nil
 			sm.logPrimaryRestored(r.primary, r.primaryModel, sm.recordPrimarySuccessWithEpoch(r.primary.ID, r.primaryModel, cand.ConfigEpoch))
 			return true
 		}
-		if sm.recordBackupSuccess(r.primary.ID, r.primaryModel, cand, r.primaryErr, r.primaryKey, r.primary.ProxyURL) {
-			sm.logSwitchToBackup(r.primary, r.primaryModel, cand, r.primaryErr, r.primaryKey)
+		if sm.recordBackupSuccess(r.primary.ID, r.primaryModel, cand, primaryErr, r.primaryKey, r.primary.ProxyURL) {
+			sm.logSwitchToBackup(r.primary, r.primaryModel, cand, primaryErr, r.primaryKey)
 		}
-		out.backupHandled, out.primaryFailed = true, r.primaryErr != nil
+		out.backupHandled, out.primaryFailed = true, primaryErr != nil
 		return true
 	}
 	if action, _, _ := classifySmallModelFailoverError(out.err); action == smFailoverNone {
+		r.endRound()
 		return true
 	}
 	sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, out.err, cand.ConfigEpoch, r.probing)
 	if cand.IsPrimary {
 		r.primaryErr = out.err
 	}
-	// The primary is offered while cooling only when no backup is left.
+	r.tried = append(r.tried, cand)
 	plan := sm.resolveFailoverPlan(r.primary.ID, r.primaryModel, false)
 	defer plan.Release()
-	if !plan.PrimaryCooling || len(plan.Candidates) == 0 || !plan.Candidates[0].IsPrimary {
+	if slices.ContainsFunc(plan.Candidates, r.untried) {
 		return false
 	}
+	// Every channel failed: report the round once, as the primary's failure.
 	if r.primaryErr != nil {
 		out.err = r.primaryErr
 	}
+	r.endRound()
 	return true
 }
 
@@ -235,8 +265,7 @@ func (e *kbEngine) awaitingRoute() bool {
 // channel without spending an attempt. The limit keeps a job that breaks every
 // model from running forever.
 func (e *kbEngine) retryOnNextChannel(jobID string, err error) bool {
-	var failure kbChannelFailure
-	if !errors.As(err, &failure) {
+	if !kbWaitsForChannel(err) {
 		return false
 	}
 	e.mu.Lock()

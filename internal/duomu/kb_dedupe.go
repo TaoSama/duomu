@@ -384,9 +384,9 @@ func (e *kbEngine) dedupeProjectsIfDue(ctx context.Context, now time.Time) (int,
 			}
 		}
 	}
-	merged, err := e.dedupeProjects(ctx, kbDedupeMaxPairs)
-	if err != nil {
-		return merged, err
+	merged, waiting, err := e.dedupePass(ctx, kbDedupeMaxPairs)
+	if err != nil || waiting {
+		return merged, err // a waiting pass resumes on the next channel
 	}
 	if err := kbPutKV(e.db, kbLastDedupeKey, now.Unix()); err != nil {
 		return merged, err
@@ -397,22 +397,28 @@ func (e *kbEngine) dedupeProjectsIfDue(ctx context.Context, now time.Time) (int,
 // dedupeProjects asks the model about at most maxPairs unsettled candidate
 // pairs and merges only those where same && sure && !hedged(reason).
 func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error) {
+	merged, _, err := e.dedupePass(ctx, maxPairs)
+	return merged, err
+}
+
+// dedupePass also reports a pass cut short to wait for the hub's next channel.
+func (e *kbEngine) dedupePass(ctx context.Context, maxPairs int) (merged int, waiting bool, err error) {
 	if !e.dedupeModelReady() || maxPairs <= 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	candidates, err := kbDedupeCandidates(e.db)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if len(candidates) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	verdicts, err := kbLoadDedupeVerdicts(e.db)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	now := e.clock().Unix()
-	asked, merged := 0, 0
+	asked := 0
 	gone := map[string]bool{}
 	for _, c := range candidates {
 		if asked >= maxPairs || ctx.Err() != nil {
@@ -426,13 +432,17 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			continue
 		}
 		if lost, _, err := kbMergeLostExclusions(e.db, c.A.ID, c.B.ID); err != nil {
-			return merged, err
+			return merged, false, err
 		} else if lost {
 			continue
 		}
 		asked++
 		same, keepA, reason, err := e.judgeDuplicateProject(ctx, c)
 		if err != nil {
+			if kbWaitsForChannel(err) {
+				waiting = true
+				break
+			}
 			if errors.Is(err, errKBModelUnbound) {
 				break
 			}
@@ -470,7 +480,7 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 	if merged > 0 {
 		e.publishArchiveChange()
 	}
-	return merged, nil
+	return merged, waiting, nil
 }
 
 func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidate) (same, keepA bool, reason string, err error) {
