@@ -266,13 +266,77 @@ class ShardTests(unittest.TestCase):
             selected = [name for index in range(count) for name in check.browser_shard(index, count)]
             self.assertEqual(sorted(selected), sorted(check.BROWSER_TESTS))
 
+    def with_browser_times(self, times):
+        directory = tempfile.TemporaryDirectory(prefix="browser-times-")
+        self.addCleanup(directory.cleanup)
+        recorded = Path(directory.name) / "times.json"
+        recorded.write_text(json.dumps(times))
+        return mock.patch.multiple(
+            check, BROWSER_WEIGHTS=recorded, ROOT=Path(directory.name),
+            BROWSER_TESTS=tuple(f"scripts/test/{name}" for name in ("long.mjs", "mid.mjs", "new.mjs", "short.mjs")),
+        )
+
+    def test_the_longest_browser_suite_starts_first(self):
+        with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5, "short.mjs": 10}):
+            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["long", "mid", "short", "new"])
+
+    def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
+        result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
+        with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "short.mjs": 10}):
+            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["new", "long", "mid", "short"])
+            # It takes the longest suite's place, so the two never share a runner.
+            self.assertEqual([len(check.browser_shard(index, 2)) for index in range(2)], [2, 2])
+            for env, prefix in (({"GITHUB_ACTIONS": "true"}, "::warning "), ({}, "WARNING: ")):
+                output = io.StringIO()
+                with mock.patch.object(check.subprocess, "run", return_value=result), contextlib.redirect_stdout(output):
+                    check.run_browser_suites(check.BROWSER_TESTS, env=env)
+                notices = [line for line in output.getvalue().splitlines() if line.startswith(prefix)]
+                self.assertEqual(len(notices), 1, output.getvalue())
+                self.assertIn("scripts/test/new.mjs took 1s", notices[0])
+
+    def test_a_browser_time_that_is_no_positive_number_counts_as_missing(self):
+        # json reads NaN and Infinity too.
+        for value in (None, "90", True, False, 0, -5, float("nan"), float("inf"), [90]):
+            with self.subTest(value=value), self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": value, "short.mjs": 10}):
+                weights, unrecorded = check.browser_weights()
+                self.assertEqual([weights[name] for name in check.BROWSER_TESTS], [200, 90, 200, 10])
+                self.assertEqual(unrecorded, {"scripts/test/new.mjs"})
+            with self.subTest(removed_suite=value), self.with_browser_times({"long.mjs": 200, "removed.mjs": value}):
+                self.assertEqual(set(check.browser_weights()[0].values()), {200})
+        with self.with_browser_times({"mid.mjs": 90, "removed.mjs": 999}):
+            self.assertEqual(set(check.browser_weights()[0].values()), {90})
+
+    def test_browser_suites_run_without_any_recorded_time(self):
+        with self.with_browser_times({}):
+            for state in ("empty", "missing"):
+                with self.subTest(state):
+                    self.assertEqual(set(check.browser_weights()[0].values()), {check.DEFAULT_BROWSER_WEIGHT})
+                    self.assertEqual(sorted(check.browser_shard(0, 2) + check.browser_shard(1, 2)), sorted(check.BROWSER_TESTS))
+                check.BROWSER_WEIGHTS.unlink(missing_ok=True)
+
     def test_ci_matrix_covers_every_shard(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text()
         matrices = re.findall(r"shard: \[([\d, ]+)\].*?--shard-count (\d+)", workflow, re.S)
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual(matrices[1][1], "6", "the browser suites need six runners to stay within the time limit")
+        self.assertEqual([count for _, count in matrices], ["2", "8"], "more runners make a release wait for a free one")
+
+    def test_the_short_checks_share_the_build_runner(self):
+        workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  build:\n(.*?)^  [a-z-]+:\n", workflow, re.M | re.S).group(1)
+        for component, output in (("frontend-unit", "frontend"), ("other", "go_other")):
+            self.assertRegex(
+                job,
+                rf"if: \$\{{\{{ !cancelled\(\) && needs\.plan\.outputs\.{output} == 'true' \}}\}}\n"
+                rf"(?:(?!      - ).*\n)*? +python3 scripts/check\.py --base \"\$CHECK_BASE\" --component {component}\n",
+            )
+        # Their job must run whenever one of them is selected.
+        packages = [{"Dir": str(check.ROOT / "web"), "ImportPath": "example.com/web"}]
+        for changed in (["web/app.js"], ["web/embed.go"], ["scripts/check.py"]):
+            plan = check.make_plan(changed, packages)
+            self.assertTrue(plan["frontend"] or plan["go_packages"])
+            self.assertTrue(plan["build"])
 
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
