@@ -172,6 +172,8 @@
   gap: 4px 12px; margin: 2px 0 8px;
   font-size: var(--fs-tiny); color: var(--t-meta);
 }
+/* Room for any HH:MM, so that the line wraps the same whatever the time is. */
+.tu-clock { display: inline-block; width: calc(4ch + .3em); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .tu-rt-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
