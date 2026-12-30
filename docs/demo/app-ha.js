@@ -298,8 +298,41 @@ duomuApp.register(function* (shared) {
   }
 
   // ───────────────────────────── Devices → Connect Hub & Failover Card
+  // A switch that failed without a confirmation which hub may take writes.
+  const isUnfinished = (st) => st.sys === "switching" && st.failover?.state === "uncertain";
+  const primaryStarts = (st) => st.failover?.action === "failback" && !isUnfinished(st);
+  function unfinishedText(st) {
+    const names = { primary: st.primary?.name || "hub", standby: activeWarmOf(st)?.name || "standby" };
+    const role = st.failover?.standby_role;
+    const state = role === "standby" ? t("ha.unfinishedBothStopped", names)
+      : role === "primary" ? t("ha.unfinishedStandbyWrites", names)
+      : t("ha.unfinishedUnknown", names);
+    return t("ha.unfinishedHint", { state });
+  }
+  const unfinishedActs = (st) => (st.failover.actions || []).map((action) =>
+    action === "failback" ? ["ask-failback", t("ha.btnBackPrimary")] : ["ask-drill", t("ha.btnSwitchAgain")]);
+  // Why the primary does not take writes since its restart.
+  function bootWaitText(st) {
+    const { reason, standby, owner } = st.boot_wait;
+    const key = { old: "ha.waitOld", owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
+    return t(key, { standby: standby || "standby", owner });
+  }
+  const actButton = ([act, label]) => `<button type="button" class="btn small" data-ha-act="${act}">${esc(label)}</button>`;
+  // What the row of the standby says about it during a switch.
+  function switchingStandbyText(st) {
+    if (isUnfinished(st)) {
+      const role = st.failover.standby_role;
+      return role === "standby" ? t("ha.statusFenced") : role === "primary" ? t("ha.roleActive") : t("ha.statusUnknown");
+    }
+    return st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 });
+  }
+
   function renderStepsHTML(st) {
     const fo = st.failover || {};
+    if (isUnfinished(st)) {
+      return `<div class="ha-steps">${[unfinishedText(st), fo.error].filter(Boolean)
+        .map((line) => `<div class="ha-step">${ico("triangle-alert")}<span>${esc(line)}</span></div>`).join("")}</div>`;
+    }
     const step = fo.step || 1;
     const online = (st.machines || []).filter((m) => m.online).length;
     const shownNodes = step >= 4 ? (fo.reconnected_nodes ?? online) : 0;
@@ -541,19 +574,21 @@ duomuApp.register(function* (shared) {
     if (isSingle) headerPill = `<span class="pill plain off">${esc(t("ha.singleMode"))}</span>`;
     else if (warm && isLagging) headerPill = `<span class="pill attn">${esc(t("ha.pillLag"))}</span>`;
     else if (warm && isStandby) headerPill = `<span class="pill attn">${esc(t("ha.pillStandby", { standby: sbName }))}</span>`;
+    else if (warm && isUnfinished(st)) headerPill = `<span class="pill attn">${esc(t("ha.unfinishedTitle"))}</span>`;
     else if (warm && isSwitching) headerPill = `<span class="pill info busy">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`;
 
     const headerAction = !warm ? ""
       : isStandby
         ? `<button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>`
+        : isUnfinished(st) ? unfinishedActs(st).map(actButton).join("")
         : isSwitching
           ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</button>`
           : `<button type="button" class="btn small" data-ha-act="ask-drill">${esc(t("ha.btnDrill"))}</button>`;
 
-    const primaryDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
+    const primaryDot = isSwitching ? (primaryStarts(st) ? "working" : "offline") : "online";
     const primaryRole = isSingle ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
     const primaryRight = isSwitching
-      ? (st.failover?.action === "failback"
+      ? (primaryStarts(st)
           ? `<span class="ha-kv info">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`
           : `<span class="ha-kv">${esc(t("ha.statusFenced"))}</span>`)
       : isStandby
@@ -621,7 +656,7 @@ duomuApp.register(function* (shared) {
     const warmOpen = (warmAutoOpen && dismissedAutoFolds.get("warm") !== warmIssueSig) || openFolds.has("warm");
     const warmStatusHTML = !warm ? ""
       : isSwitching
-        ? esc(st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
+        ? esc(switchingStandbyText(st))
         : !warm.reachable
           ? esc(t("ha.statusUnreachable"))
           : isStandby
@@ -661,7 +696,7 @@ duomuApp.register(function* (shared) {
     const graceMin = st.grace_min ?? 10;
     const graceDesc = graceMin === 0 ? t("ha.graceDescManual") : t("ha.graceDescAuto", { min: graceMin });
     const graceOpen = openFolds.has("grace");
-    const leaseText = isSwitching
+    const leaseText = isUnfinished(st) ? t("ha.statusUnknown") : isSwitching
       ? t("ha.leaseMoving", { to: st.failover?.to_name || sbName })
       : t("ha.leaseHeld", { epoch: st.lease?.epoch || 1, holder: st.lease?.holder || pName });
 
@@ -681,7 +716,7 @@ duomuApp.register(function* (shared) {
 
     return `
       <div class="card" id="ha-connect-card">
-        <div class="card-h">
+        <div class="card-h${warm && isUnfinished(st) ? " unfinished" : ""}">
           <span class="ha-card-h-l">${(0, shared.cardTitle)(isSingle ? "server" : "shield-check", isSingle ? t("ha.cardSingle") : t("ha.cardTitle"))}${headerPill}</span>
           <span class="ha-card-h-acts">${headerAction}</span>
         </div>
@@ -919,7 +954,7 @@ duomuApp.register(function* (shared) {
     const pRollout = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.("") : null;
 
     // Section 1: Primary Hub
-    let pDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
+    let pDot = isSwitching ? (primaryStarts(st) ? "working" : "offline") : "online";
     if (!isSwitching && !isStandby) {
       if (pRollout?.status === "failed") pDot = "bad";
       else if (pRollout?.status === "done") pDot = "online";
@@ -927,13 +962,13 @@ duomuApp.register(function* (shared) {
     }
     const pRole = !showStandbySec ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
     const pRightHTML = isSwitching
-      ? esc(st.failover?.action === "failback" ? t("ha.pillSwitching", { n: st.failover?.step || 1 }) : t("ha.statusFenced"))
+      ? esc(primaryStarts(st) ? t("ha.pillSwitching", { n: st.failover?.step || 1 }) : t("ha.statusFenced"))
       : isStandby
         ? "—"
         : typeof shared.renderConnRightHTML === "function"
           ? shared.renderConnRightHTML("", pConnState, 0, true, latencyHTML)
           : latencyHTML;
-    const pRightCls = isSwitching ? (st.failover?.action === "failback" ? "info" : "") : "";
+    const pRightCls = isSwitching && primaryStarts(st) ? "info" : "";
     const pErrHTML = !isSwitching && !isStandby && typeof shared.renderConnSubErrorHTML === "function"
       ? shared.renderConnSubErrorHTML("", true)
       : "";
@@ -969,11 +1004,11 @@ duomuApp.register(function* (shared) {
         const wUpd = Boolean(wRi && wRi.status !== "up_to_date" && wRi.status !== "skipped");
         const wDot = wUpd
           ? (wRi.status === "failed" ? "bad" : wRi.status === "done" ? "online" : (shared.connDotClass?.(wRi.status, "online") || "online"))
-          : (isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");
+          : (isUnfinished(st) ? (st.failover.standby_role === "primary" ? "online" : "attn") : isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");
         const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
         const wUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
         const wSub = isSwitching
-          ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
+          ? switchingStandbyText(st)
           : isStandby ? t("ha.statusStandbyActiveNoMs")
           : !warm.reachable ? t("ha.statusUnreachable")
           : wUnsynced ? t("ha.statusUnsyncedNoMs")
@@ -1017,7 +1052,9 @@ duomuApp.register(function* (shared) {
           </div>`;
       }
 
-      if (!isSwitching) {
+      if (warm && isUnfinished(st)) {
+        menuHTML = unfinishedActs(st).map(([act, label]) => menuItem(act, label)).join("");
+      } else if (!isSwitching) {
         if (warm) {
           busyText = probingHealth ? t("ha.checking") : "";
           menuHTML = menuItem("health-check", busyText || (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")), probingHealth)
@@ -1222,6 +1259,11 @@ duomuApp.register(function* (shared) {
       anchor.classList.add("is-attn");
       if (text) text.textContent = t("haFoot.lagging", { on, total });
       if (shortText) shortText.textContent = t("haFoot.laggingShort");
+    } else if (isUnfinished(st)) {
+      dot.className = "conn off";
+      anchor.classList.add("is-attn");
+      if (text) text.textContent = t("ha.unfinishedTitle");
+      if (shortText) shortText.textContent = t("haFoot.unfinishedShort");
     } else if (st.sys === "switching") {
       dot.className = "conn info";
       anchor.classList.add("is-info");
@@ -1257,7 +1299,18 @@ duomuApp.register(function* (shared) {
     const slot = (0, shared.$)("#dev-top-alert");
     if (!slot) return;
     const warm = activeWarmOf(st);
-    if (!st || !warm || bannerDismissed || st.sys === "healthy" || st.sys === "single") {
+    if (st?.boot_wait) {
+      slot.innerHTML = `<div class="ha-ta-row warn unfinished">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("ha.waitTitle"))}</span>
+          <span class="ha-ta-reason">${esc(bootWaitText(st))}</span>
+        </div>
+      </div>`;
+      slot.hidden = false;
+      return;
+    }
+    if (!st || !warm || (bannerDismissed && !isUnfinished(st)) || st.sys === "healthy" || st.sys === "single") {
       slot.innerHTML = "";
       slot.hidden = true;
       return;
@@ -1288,6 +1341,15 @@ duomuApp.register(function* (shared) {
           <button type="button" class="btn small" data-ha-act="health-check"${probingHealth ? ' aria-busy="true" disabled' : ""}>${esc(probingHealth ? t("ha.checking") : t("ha.btnCatchup"))}</button>
           ${closeBtn}
         </div>
+      </div>`;
+    } else if (isUnfinished(st)) {
+      html = `<div class="ha-ta-row warn unfinished">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("ha.unfinishedTitle"))}</span>
+          <span class="ha-ta-reason">${esc(unfinishedText(st))}</span>
+        </div>
+        <div class="ha-ta-acts">${unfinishedActs(st).map(actButton).join("")}</div>
       </div>`;
     } else if (st.sys === "switching") {
       const step = st.failover?.step || 1;
@@ -1530,6 +1592,8 @@ duomuApp.register(function* (shared) {
   function classifyWarmSaveError(err) {
     const msg = String(err?.message || "").trim();
     const code = String(err?.code || err?.data?.code || "").trim();
+    if (err?.data?.owner) return t("ha.warmSaveErrOwned", { owner: err.data.owner });
+    if (code === "standby_old") return t("ha.warmSaveErrOld");
     if (code === "ha_fenced" || /\bfenced\b/i.test(msg)) {
       return t("ha.warmSaveErrFenced");
     }
@@ -1550,6 +1614,24 @@ duomuApp.register(function* (shared) {
     }
     if (msg) return t("ha.warmSaveErrOther", { err: msg });
     return t("ha.warmSaveFailed");
+  }
+
+  // changeWarm sends a change of the standby in use. If the old one cannot
+  // confirm that it will not take over, a person has to: null when they do not.
+  async function changeWarm(send) {
+    try {
+      return await send({});
+    } catch (err) {
+      if (err?.data?.code !== "old_standby") throw err;
+      const standby = err.data.standby;
+      const ok = await (0, shared.ask)({
+        title: t("haConfirm.oldStandbyTitle", { standby }),
+        text: t("haConfirm.textOldStandby", { standby }),
+        ok: t("haConfirm.okOldStandby"),
+        warn: true,
+      });
+      return ok ? send({ old_standby_off: true }) : null;
+    }
   }
 
   async function submitWarmForm() {
@@ -1581,9 +1663,11 @@ duomuApp.register(function* (shared) {
     if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
     try {
       const isEdit = warmForm.mode === "edit" && warmForm.editId;
-      const res = isEdit
-        ? await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(warmForm.editId)}`, { method: "PUT", body: { name, url: parsed.cleanUrl } })
-        : await (0, shared.api)("/api/ha/warm", { method: "POST", body: { name, url: parsed.cleanUrl, enable: true } });
+      const editId = warmForm.editId;
+      const res = await changeWarm((off) => isEdit
+        ? (0, shared.api)(`/api/ha/warm/${encodeURIComponent(editId)}`, { method: "PUT", body: { name, url: parsed.cleanUrl, ...off } })
+        : (0, shared.api)("/api/ha/warm", { method: "POST", body: { name, url: parsed.cleanUrl, enable: true, ...off } }));
+      if (!res) return;
       invalidateWarmProbe();
       warmForm.open = false;
       applyHAStatus(res.status);
@@ -1707,7 +1791,41 @@ duomuApp.register(function* (shared) {
     const hasArbiter = !!cached?.has_arbiter;
     let outOfBandFenced = false;
 
+    const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
+    const askStandby = async (path, body) => {
+      const outageTok = String(cached?.outage_promote_token || "");
+      const resp = await fetch(standbyBase + path, {
+        method: "POST",
+        credentials: "omit",
+        headers: {
+          "Content-Type": "application/json",
+          ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok) return data;
+      const err = new Error(data.wait_sec ? t("haRec.promoteWait", { standby: sbName, sec: data.wait_sec })
+        : data.code === "stale_ticket" ? t("haRec.promoteChanged", { standby: sbName })
+        : data.code === "unpaired" ? t("haRec.promoteUnpaired", { standby: sbName })
+        : data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    };
+    let ticket = "";
     if (isPromote) {
+      // What is confirmed below holds for the standby as it is now.
+      try {
+        if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
+        ticket = (await askStandby("/api/ha/outage-ticket", {})).ticket;
+      } catch (err) {
+        if (err.status !== 404 && err.status !== 405) { // an older standby has no tickets
+          outagePromoteErr = err.message;
+          renderHaRecoveryShell();
+          (0, shared.toast)(err.message, "attn");
+          return;
+        }
+      }
       if (hasArbiter) {
         const ok = await (0, shared.ask)({
           title: t("haConfirm.promoteTitle", { standby: sbName }),
@@ -1744,25 +1862,9 @@ duomuApp.register(function* (shared) {
     }
     try {
       if (isPromote) {
-        const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
-        const outageTok = String(cached?.outage_promote_token || "");
-        if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
-        const payload = outOfBandFenced
-          ? { action: "promote", out_of_band_fenced: true }
-          : { action: "promote" };
-        const resp = await fetch(`${standbyBase}/api/ha/outage-promote`, {
-          method: "POST",
-          credentials: "omit",
-          headers: {
-            "Content-Type": "application/json",
-            ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
-          },
-          body: JSON.stringify(payload),
+        const data = await askStandby("/api/ha/outage-promote", {
+          action: "promote", ticket, ...(outOfBandFenced ? { out_of_band_fenced: true } : {}),
         });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.error || `HTTP ${resp.status}`);
-        }
         outagePromoting = false;
         outagePromotedURL = data.standby_url || standbyBase;
         renderHaRecoveryShell();
@@ -1862,7 +1964,8 @@ duomuApp.register(function* (shared) {
     if (e.target.id === "ha-warm-select") {
       const nextId = e.target.value;
       try {
-        const res = await (0, shared.api)("/api/ha/warm/active", { method: "PUT", body: { id: nextId } });
+        const res = await changeWarm((off) => (0, shared.api)("/api/ha/warm/active", { method: "PUT", body: { id: nextId, ...off } }));
+        if (!res) { rerenderHaCardInPlace(); return; }
         invalidateWarmProbe();
         warmForm.open = false;
         applyHAStatus(res.status);
@@ -2018,7 +2121,9 @@ duomuApp.register(function* (shared) {
         });
         if (!ok) break;
         try {
-          const res = await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(target.id)}`, { method: "DELETE" });
+          const res = await changeWarm((off) => (0, shared.api)(
+            `/api/ha/warm/${encodeURIComponent(target.id)}${off.old_standby_off ? "?old_standby_off=1" : ""}`, { method: "DELETE" }));
+          if (!res) break;
           invalidateWarmProbe();
           warmForm.open = false;
           applyHAStatus(res.status);
