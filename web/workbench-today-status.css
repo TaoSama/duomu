@@ -190,9 +190,6 @@
     z-index: 3;
     background: var(--bg);
   }
-  .wb-today-more[data-open="1"] > .wb-today-more-toggle.is-stuck {
-    border-top: var(--bw) solid var(--line);
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .wb-today-more-toggle > svg { transition: none; }

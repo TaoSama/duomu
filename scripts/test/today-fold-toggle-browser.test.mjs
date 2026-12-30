@@ -82,6 +82,30 @@ function installDemoFixture({ lang = "zh", theme = "light", largeFont = false } 
   let lastSuperPayload = null;
   let extraPending = [];
   let removedWorkers = new Set();
+  let customInboxConvs = null;
+  let wbLoadFn = null;
+
+  const patchMount = () => {
+    if (!window.duomuWorkbench || window.duomuWorkbench.__testPatched) return;
+    const origMount = window.duomuWorkbench.mount;
+    window.duomuWorkbench.mount = function (opts) {
+      if (typeof opts?.load === "function") wbLoadFn = opts.load;
+      return origMount.call(this, opts);
+    };
+    window.duomuWorkbench.__testPatched = true;
+  };
+  document.addEventListener("DOMContentLoaded", patchMount);
+  const origDefineProp = Object.defineProperty;
+  let wbVal = window.duomuWorkbench;
+  if (wbVal) {
+    patchMount();
+  } else {
+    origDefineProp(window, "duomuWorkbench", {
+      configurable: true,
+      get() { return wbVal; },
+      set(v) { wbVal = v; patchMount(); },
+    });
+  }
 
   const patchState = (data) => {
     if (!data || !Array.isArray(data.agents)) return data;
@@ -128,6 +152,58 @@ function installDemoFixture({ lang = "zh", theme = "light", largeFont = false } 
     }
   };
 
+  window.__testMutateInbox = async (op) => {
+    if (!customInboxConvs) throw new Error("inbox not loaded yet");
+    const ts = Date.now();
+    const sortByLastAt = () => {
+      customInboxConvs.sort((a, b) => (Date.parse(b.last_at || 0) || 0) - (Date.parse(a.last_at || 0) || 0));
+    };
+    if (op.kind === "promoteToTop") {
+      const c = customInboxConvs.find((x) => x.id === op.id);
+      if (!c) throw new Error(`conv not found: ${op.id}`);
+      c.last_at = new Date(ts + 60_000).toISOString();
+      c.preview = `刚收到一条新消息（重排至顶部） ${ts}`;
+      c.unread = (c.unread || 0) + 1;
+      sortByLastAt();
+    } else if (op.kind === "insertAt") {
+      const ref = customInboxConvs[op.index];
+      const prev = customInboxConvs[Math.max(0, op.index - 1)];
+      const refMs = ref ? Date.parse(ref.last_at) : ts - 600_000;
+      const prevMs = prev ? Date.parse(prev.last_at) : refMs + 60_000;
+      const midMs = Math.round((refMs + prevMs) / 2);
+      const id = op.id || `larkx:inserted-${ts}`;
+      customInboxConvs.splice(op.index, 0, {
+        id,
+        ext: "larkx",
+        kind: "group",
+        chat: id.split(":")[1] || `inserted-${ts}`,
+        name: op.name || `新插入会话 ${ts}`,
+        preview: "中间插入一条新消息，校验正在看的行不跳动",
+        label: "飞书",
+        unread: 1,
+        at_me: true,
+        last_at: new Date(midMs).toISOString(),
+      });
+    } else if (op.kind === "deleteId") {
+      customInboxConvs = customInboxConvs.filter((x) => x.id !== op.id);
+    } else if (op.kind === "reorderMulti") {
+      const [idA, idB, idC] = op.ids;
+      const a = customInboxConvs.find((x) => x.id === idA);
+      const b = customInboxConvs.find((x) => x.id === idB);
+      const c = customInboxConvs.find((x) => x.id === idC);
+      if (!a || !b || !c) throw new Error("reorderMulti ids missing");
+      a.last_at = new Date(ts + 120_000).toISOString();
+      a.preview = `多条重排 A 置顶 ${ts}`;
+      b.last_at = new Date(ts - 90 * 60_000).toISOString();
+      b.preview = `多条重排 B 沉底 ${ts}`;
+      c.last_at = new Date(ts + 90_000).toISOString();
+      c.preview = `多条重排 C 置顶 ${ts}`;
+      sortByLastAt();
+    }
+    if (!wbLoadFn) throw new Error("wbLoadFn not captured");
+    await wbLoadFn("inbox");
+  };
+
   const origFetch = window.fetch;
   window.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
@@ -142,22 +218,25 @@ function installDemoFixture({ lang = "zh", theme = "light", largeFont = false } 
     }
     if (url.pathname.endsWith("/api/inbox")) {
       const data = await res.clone().json();
-      const convs = [...(data.convs || [])];
-      for (let i = 0; i < extraInboxCount; i++) {
-        convs.push({
-          id: `larkx:fold-chat-${i + 1}`,
-          ext: "larkx",
-          kind: "group",
-          chat: `fold-chat-${i + 1}`,
-          name: `产品体验反馈群 ${i + 1}`,
-          preview: `待确认的消息条目 #${i + 1}，用于验证展开和收起交互`,
-          label: "飞书",
-          unread: 2 + i,
-          at_me: true,
-          last_at: new Date(now - (i + 3) * 120_000).toISOString(),
-        });
+      if (!customInboxConvs) {
+        const convs = [...(data.convs || [])];
+        for (let i = 0; i < extraInboxCount; i++) {
+          convs.push({
+            id: `larkx:fold-chat-${i + 1}`,
+            ext: "larkx",
+            kind: "group",
+            chat: `fold-chat-${i + 1}`,
+            name: `产品体验反馈群 ${i + 1}`,
+            preview: `待确认的消息条目 #${i + 1}，用于验证展开和收起交互`,
+            label: "飞书",
+            unread: 2 + i,
+            at_me: true,
+            last_at: new Date(now - (i + 3) * 120_000).toISOString(),
+          });
+        }
+        customInboxConvs = convs;
       }
-      data.convs = convs;
+      data.convs = customInboxConvs.map((c) => ({ ...c }));
       return new Response(JSON.stringify(data), { status: res.status, headers: { "Content-Type": "application/json" } });
     }
     if (url.pathname.endsWith("/api/super/memory") && url.searchParams.get("area") === "closed-tasks") {
@@ -699,4 +778,173 @@ test("keyboard, screen-reader attrs, English i18n, dark theme, large font, and r
   assert.match(enCollapsed.text, /\d+ more/);
   assert.equal(enCollapsed.ariaExpanded, "false");
   assert.equal(enCollapsed.focused, true, "keyboard collapse should retain focus on toggle button");
+});
+
+test("P1 reorder regression: top item promoted, middle insert, delete, and multi-item reorder keep reading rows steady", async (t) => {
+  const page = await openToday(t, { width: 390, height: 844, isMobile: true, hasTouch: true });
+
+  await panelToggle(page, "attention-1").tap();
+  await page.waitForTimeout(150);
+
+  // Scroll down inside expanded 消息 (attention-1) so only attention-1 rows are at the top of viewport
+  await page.evaluate(() => {
+    const items = [...document.querySelectorAll('#wb-today-more-attention-1 li.wb-today-item')];
+    items[6].scrollIntoView({ block: "start" });
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    // Ensure sticky day bar doesn't hide item[6], and no attention-0 row is visible above
+    scroller.scrollTop += 10;
+  });
+  await page.waitForTimeout(100);
+
+  const visibleInboxRows = () => page.evaluate(() => {
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    const sr = scroller.getBoundingClientRect();
+    const days = document.querySelector(".wb-agenda-mobile-days")?.getBoundingClientRect();
+    const effTop = days && days.height > 0 && days.top <= sr.top + 2 ? days.bottom : sr.top;
+    const rows = [...document.querySelectorAll('#wb-today-attention li.wb-today-item[data-wb-anchor-key^="item:attention-1:"]')];
+    const vis = [];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx].getBoundingClientRect();
+      if (r.bottom > effTop + 1 && r.top < sr.bottom - 1) {
+        const key = rows[idx].dataset.wbAnchorKey;
+        vis.push({ idx, key, id: key.replace(/^item:attention-1:/, ""), top: r.top, bottom: r.bottom });
+      }
+    }
+    return { scrollTop: scroller.scrollTop, vis };
+  });
+
+  // 1) Top visible conversation receives a new message and sorts to the very top of 消息
+  const beforePromote = await visibleInboxRows();
+  assert.ok(beforePromote.vis.length >= 5, `expected at least 5 visible inbox rows, got ${beforePromote.vis.length}`);
+  const topVisibleId = beforePromote.vis[0].id;
+  const readingRows1 = beforePromote.vis.slice(1, 5);
+  await page.evaluate((id) => window.__testMutateInbox({ kind: "promoteToTop", id }), topVisibleId);
+  await page.waitForTimeout(150);
+  const afterPromote = await page.evaluate((keys) => {
+    const map = {};
+    for (const k of keys) {
+      const el = document.querySelector(`[data-wb-anchor-key="${CSS.escape(k)}"]`);
+      map[k] = el ? el.getBoundingClientRect().top : null;
+    }
+    return map;
+  }, readingRows1.map((r) => r.key));
+  for (const r of readingRows1) {
+    assert.ok(afterPromote[r.key] !== null, `reading row ${r.key} must remain rendered`);
+    assert.ok(
+      Math.abs(afterPromote[r.key] - r.top) <= 3,
+      `promoting top visible row must not jump reading row ${r.key} (before=${r.top}, after=${afterPromote[r.key]})`,
+    );
+  }
+
+  // 2) Insert a new item in the middle of the list above the currently visible reading rows
+  const beforeInsert = await visibleInboxRows();
+  const insertIndex = Math.max(1, beforeInsert.vis[0].idx - 1);
+  const readingRows2 = beforeInsert.vis.slice(1, 5);
+  await page.evaluate((index) => window.__testMutateInbox({ kind: "insertAt", index, id: "larkx:mid-insert-1", name: "中间插入测试群" }), insertIndex);
+  await page.waitForTimeout(150);
+  const afterInsert = await page.evaluate((keys) => {
+    const map = {};
+    for (const k of keys) {
+      const el = document.querySelector(`[data-wb-anchor-key="${CSS.escape(k)}"]`);
+      map[k] = el ? el.getBoundingClientRect().top : null;
+    }
+    return map;
+  }, readingRows2.map((r) => r.key));
+  for (const r of readingRows2) {
+    assert.ok(
+      Math.abs(afterInsert[r.key] - r.top) <= 3,
+      `inserting above reading rows must keep ${r.key} steady (before=${r.top}, after=${afterInsert[r.key]})`,
+    );
+  }
+
+  // 3) Delete one item (the top visible row)
+  const beforeDelete = await visibleInboxRows();
+  const deleteId = beforeDelete.vis[0].id;
+  const readingRows3 = beforeDelete.vis.slice(1, 5);
+  await page.evaluate((id) => window.__testMutateInbox({ kind: "deleteId", id }), deleteId);
+  await page.waitForTimeout(150);
+  const afterDelete = await page.evaluate((keys) => {
+    const map = {};
+    for (const k of keys) {
+      const el = document.querySelector(`[data-wb-anchor-key="${CSS.escape(k)}"]`);
+      map[k] = el ? el.getBoundingClientRect().top : null;
+    }
+    return map;
+  }, readingRows3.map((r) => r.key));
+  for (const r of readingRows3) {
+    assert.ok(
+      Math.abs(afterDelete[r.key] - r.top) <= 3,
+      `deleting top visible row must keep remaining reading row ${r.key} steady (before=${r.top}, after=${afterDelete[r.key]})`,
+    );
+  }
+
+  // 4) Multiple items change positions simultaneously (3 moved while remaining reading rows stay put)
+  const beforeMulti = await visibleInboxRows();
+  assert.ok(beforeMulti.vis.length >= 6, `expected at least 6 visible rows for multi-reorder, got ${beforeMulti.vis.length}`);
+  const movedIds = [beforeMulti.vis[0].id, beforeMulti.vis[1].id, beforeMulti.vis[beforeMulti.vis.length - 1].id];
+  const steadyRows = beforeMulti.vis.slice(2, beforeMulti.vis.length - 1);
+  await page.evaluate((ids) => window.__testMutateInbox({ kind: "reorderMulti", ids }), movedIds);
+  await page.waitForTimeout(150);
+  const afterMulti = await page.evaluate((keys) => {
+    const map = {};
+    for (const k of keys) {
+      const el = document.querySelector(`[data-wb-anchor-key="${CSS.escape(k)}"]`);
+      map[k] = el ? el.getBoundingClientRect().top : null;
+    }
+    return map;
+  }, steadyRows.map((r) => r.key));
+  for (const r of steadyRows) {
+    assert.ok(
+      Math.abs(afterMulti[r.key] - r.top) <= 3,
+      `multi-item reorder must keep unmoved reading row ${r.key} steady (before=${r.top}, after=${afterMulti[r.key]})`,
+    );
+  }
+});
+
+test("P2 viewport height drop <= 500 and recovery restores sticky collapse immediately without scrolling", async (t) => {
+  const page = await openToday(t, { width: 390, height: 844, isMobile: true, hasTouch: true });
+
+  await panelToggle(page, "activity").tap();
+  await page.waitForTimeout(120);
+
+  // Scroll into middle of expanded activity so collapse bar sticks
+  const stuckInitial = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('#wb-today-activity .wb-today-more-rows li.wb-today-item')];
+    items[Math.floor(items.length / 2)].scrollIntoView({ block: "center" });
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const btn = document.querySelector('[data-wb-more-toggle="activity"]');
+      resolve({ isSticky: btn.classList.contains("is-sticky"), isStuck: btn.classList.contains("is-stuck") });
+    })));
+  });
+  assert.equal(stuckInitial.isSticky, true);
+  assert.equal(stuckInitial.isStuck, true);
+
+  // 1) Viewport height shrinks below 500 (e.g. keyboard open / split resize)
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.waitForTimeout(120);
+  const stuckShort = await page.evaluate(() => {
+    const btn = document.querySelector('[data-wb-more-toggle="activity"]');
+    return { isSticky: btn.classList.contains("is-sticky"), isStuck: btn.classList.contains("is-stuck") };
+  });
+  assert.equal(stuckShort.isSticky, false, "sticky must disable when height drops <= 500");
+  assert.equal(stuckShort.isStuck, false, "stuck must clear when height drops <= 500");
+
+  // 2) Viewport height recovers > 500 WITHOUT any scroll event — sticky must return immediately
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(150);
+  const stuckRecovered = await page.evaluate(() => {
+    const btn = document.querySelector('[data-wb-more-toggle="activity"]');
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    const sr = scroller.getBoundingClientRect();
+    const br = btn.getBoundingClientRect();
+    return {
+      isSticky: btn.classList.contains("is-sticky"),
+      isStuck: btn.classList.contains("is-stuck"),
+      btnBottom: br.bottom,
+      scrollerBottom: sr.bottom,
+    };
+  });
+  assert.equal(stuckRecovered.isSticky, true, "sticky must restore immediately after height recovers > 500 without scrolling");
+  assert.equal(stuckRecovered.isStuck, true, "stuck collapse bar must reappear immediately without scrolling");
+  assert.ok(Math.abs(stuckRecovered.btnBottom - stuckRecovered.scrollerBottom) <= 4, "restored sticky bar must sit at bottom of scroll viewport");
 });

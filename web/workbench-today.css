@@ -207,7 +207,6 @@
     z-index: 3;
     background: var(--bg);
   }
-  .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle.is-stuck,
   .wb-agenda-fold[data-wb-agenda-done="bottom"].is-stuck {
     border-top: var(--bw) solid var(--line);
   }
