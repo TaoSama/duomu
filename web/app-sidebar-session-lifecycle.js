@@ -462,7 +462,7 @@ duomuApp.register(function* (shared) {
     const summaryHTML = `<h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}<span class="count">${rows.length}</span></h2>`;
     const listItems = rows.map((r) => ({ key: "row:" + r.id, sig: r.html, html: r.html }));
     const listSig = listItems.map((it) => it.key + ":" + it.sig).join("\0");
-    const fullHTML = `<details class="group proj lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+    const fullHTML = `<details class="group lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
         <summary>${summaryHTML}</summary>
         <ul class="list">${rows.map((r) => r.html).join("")}</ul>
       </details>`;
@@ -474,7 +474,7 @@ duomuApp.register(function* (shared) {
         fold: fk,
         open: !folded,
         dflt: "0",
-        cls: "group proj lark-task-fold",
+        cls: "group lark-task-fold",
         offline: "",
         summaryTitle: "",
         summaryHTML,

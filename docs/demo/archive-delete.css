@@ -1,22 +1,23 @@
 .group[data-fold="status:archived"] {
   position: relative;
-  --delete-heading-height: 36px;
-  --delete-heading-top: 0px;
-  --delete-heading-font-size: var(--fs-group);
 }
-.group[data-fold="status:archived"] > summary { padding-block-start: var(--delete-heading-top); }
-.group[data-fold="status:archived"] > summary h2 { line-height: var(--delete-heading-height); }
 .archive-delete-action {
   position: absolute;
-  inset-block-start: var(--delete-heading-top);
-  inset-inline-end: 10px;
-  height: var(--delete-heading-height);
+  z-index: 1;
+  inset-block-start: 0;
+  inset-inline-end: var(--row-px);
   border: 0;
   padding: 0;
   background: transparent;
   color: var(--danger);
-  font: var(--fw-group) var(--delete-heading-font-size)/var(--delete-heading-height) var(--sans);
+  font: var(--fw-group) var(--fs-group)/var(--lh-ui) var(--sans);
   white-space: nowrap;
+  cursor: pointer;
+}
+.archive-delete-action::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--group-gap-top, 14px)) calc(-1 * var(--row-px)) -6px 0;
 }
 .archive-delete-action:hover { text-decoration: underline; }
 .archive-delete-action[aria-busy="true"] { opacity: .75; cursor: wait; }
@@ -64,9 +65,13 @@
 .delete-errors strong { font-weight: var(--fw-strong); }
 .delete-meta, .delete-errors p { font-size: var(--fs-meta); color: var(--t-secondary); margin: 3px 0 0; }
 @media (pointer: coarse) {
-  .group[data-fold="status:archived"] {
-    --delete-heading-height: 44px;
-    --delete-heading-font-size: var(--fs-small);
+  .archive-delete-action {
+    inset-block-start: calc(var(--hit-min) / 2);
+    transform: translateY(-50%);
+    font-size: var(--fs-small);
+  }
+  .archive-delete-action::after {
+    inset: calc((1em * var(--lh-ui) - var(--hit-min)) / 2) calc(-1 * var(--row-px)) calc((1em * var(--lh-ui) - var(--hit-min)) / 2) 0;
   }
 }
 .archive-delete-announcement {
