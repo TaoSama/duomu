@@ -128,6 +128,18 @@ class PrefetchTest(unittest.TestCase):
             self.read()
         self.assertEqual(sorted(call.args[1] for call in put.call_args_list), ["80", "81", "82"])
 
+    def test_originals_are_let_go_with_their_window(self):
+        history = self.adapter.history
+        for gone in (lambda: history.invalidate(CHAT), lambda: history.cache.update(
+                {key: (0, *record[1:]) for key, record in history.cache.items()})):
+            self.read(prefetch=True)
+            self.assertEqual(list(history.unkept), [(CHAT, "")])
+            gone()
+            history.page("32")  # any other read
+            self.assertNotIn((CHAT, ""), history.unkept)
+            history.invalidate(CHAT)
+        self.assertEqual(self.saved(), set())
+
     def test_what_fails_while_reading_ahead_is_logged_without_the_chat(self):
         import io
         import logging

@@ -15,6 +15,7 @@ import message_view
 import peer
 import richtext
 import user_profile
+from read_ahead import carried
 
 log = logging.getLogger("larkx")
 
@@ -390,8 +391,8 @@ class Inbox:
                 messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
-        emojis = READ_POOL.submit(adapter.emojis)
-        mru = READ_POOL.submit(self._recent_emoji)
+        emojis = READ_POOL.submit(carried(adapter.emojis))
+        mru = READ_POOL.submit(carried(self._recent_emoji))
         try:
             with gateway_locale(locale):
                 messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)

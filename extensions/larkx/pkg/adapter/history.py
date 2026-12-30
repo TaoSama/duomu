@@ -200,8 +200,9 @@ class History:
         self.older_previews = collections.OrderedDict()
         self.older_revision = 0
         self.active = {}
-        # Per key, a window read for nobody yet and its originals, not written down.
-        self.unkept = collections.OrderedDict()
+        # Of windows in the cache that were read for nobody yet: the window and its
+        # originals, not written down. Gone when the window is.
+        self.unkept = {}
         self.receipt_reads = set()
         self.receipts = Receipts(adapter)
         # Recent pushed comments can be newer than the last replies returned by a
@@ -243,6 +244,8 @@ class History:
             for key in list(windows):
                 if key[0] == chat:
                     del windows[key]
+        for key in [key for key in self.unkept if key[0] == chat]:
+            del self.unkept[key]
 
     def changed_receipts(self, pairs):
         self.receipts.changed(pairs)
@@ -264,8 +267,11 @@ class History:
         if before:
             return self._older_page(chat, before, locale)
         key = (chat, locale)
-        receipt_changes = None
+        receipt_changes = originals = None
         with self.lock:
+            now = time.monotonic()
+            for old in [k for k in self.unkept if k not in self.active and self.cache[k][0] <= now]:
+                del self.unkept[old]
             cached = self.cache.get(key)
             siblings = {k: v for k, v in self.cache.items() if k[0] == chat}
             fetch = reading = None
@@ -285,6 +291,7 @@ class History:
             # With no window to show yet, an empty one would pass for an empty chat.
             try:
                 window, topic_mode, history = reading.result(timeout=ACTIVE_READ_WAIT)
+                originals = getattr(reading, "originals", None)
             except FutureTimeout as exc:
                 raise Error("timeout", "读取飞书消息超时") from exc
         if fetch is not None:
@@ -292,13 +299,8 @@ class History:
                 if keep:
                     window, topic_mode, history = self._read(chat, locale=locale)
                 else:
-                    originals = []
+                    originals = fetch.originals = []
                     window, topic_mode, history = self._read(chat, locale=locale, unkept=originals)
-                    with self.lock:
-                        self.unkept[key] = (window, originals)
-                        self.unkept.move_to_end(key)
-                        while len(self.unkept) > RECENT_CHATS:
-                            self.unkept.popitem(last=False)
                 fetch.set_result((window, topic_mode, history))
                 with self.lock:
                     if self.active.get(key) is fetch:
@@ -307,8 +309,12 @@ class History:
                                 self._merge_cached_receipts(siblings, receipt_key, updates)
                         self.cache[key] = (time.monotonic() + RECENT_TTL, window, topic_mode, history)
                         self.cache.move_to_end(key)
+                        if keep:
+                            self.unkept.pop(key, None)
+                        else:
+                            self.unkept[key] = (window, originals)
                         while len(self.cache) > RECENT_CHATS:
-                            self.cache.popitem(last=False)
+                            self.unkept.pop(self.cache.popitem(last=False)[0], None)
             except Exception as exc:
                 if not fetch.done():
                     fetch.set_exception(exc)
@@ -319,7 +325,7 @@ class History:
                         del self.active[key]
 
         if keep:
-            self._keep_window(key, window)
+            self._keep_window(key, window, originals)
         if receipt_changes:
             batch, owner, other, client = receipt_changes
             try:
@@ -337,13 +343,12 @@ class History:
 
         return (self._shown(chat, window, locale=locale), history, topic_mode) if self is self.adapter.history else ([], None, False)
 
-    def _keep_window(self, key, window):
+    def _keep_window(self, key, window, originals):
         with self.lock:
-            held = self.unkept.get(key)
-            if held is None or held[0] is not window:
-                return
-            del self.unkept[key]
-        self._remember_all(key[0], held[1], key[1])
+            if (held := self.unkept.get(key)) and held[0] is window:
+                originals = self.unkept.pop(key)[1]
+        if originals:
+            self._remember_all(key[0], originals, key[1])
 
     def _remember_all(self, chat, originals, locale):
         adapter = self.adapter
