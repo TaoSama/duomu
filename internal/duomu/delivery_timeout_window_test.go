@@ -395,20 +395,28 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 				}
 
 				// The original in-flight frame finally arrives at `delay`.
+				capMu.Lock()
+				payload := captured
+				capMu.Unlock()
+				if len(payload) == 0 {
+					t.Fatal("the message was never sent")
+				}
 				lateConn, err := f.dial(context.Background())
 				if err != nil {
 					t.Fatal(err)
 				}
-				capMu.Lock()
-				payload := captured
-				capMu.Unlock()
+				defer lateConn.Close()
+				if err := lateConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := lateConn.Write(payload); err != nil {
 					t.Fatal(err)
 				}
 				// Wait for fakeHerdr goroutine to process the request line.
 				var resp [4096]byte
-				_, _ = lateConn.Read(resp[:])
-				_ = lateConn.Close()
+				if _, err := lateConn.Read(resp[:]); err != nil {
+					t.Fatalf("the late message got no answer: %v", err)
+				}
 
 				sp.tick(t.Context())
 				if t1.Status != "delivered" || t2.Status != "delivered" {

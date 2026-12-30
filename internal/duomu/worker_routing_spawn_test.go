@@ -233,7 +233,9 @@ func TestRemoteSpawnLiveTakenNamesTimeoutReleasesSuperLockAndRecoversSuggestion(
 	s.sup = sp
 	// The backfill runs on real time and shares the database with the bubble below.
 	sp.stopSearchBackfill()
-	<-sp.searchBackfillDone
+	if !searchBackfillEnded(sp) {
+		t.Fatal("the search backfill is still running after it was stopped")
+	}
 
 	synctest.Test(t, func(t *testing.T) {
 		entered := make(chan struct{})

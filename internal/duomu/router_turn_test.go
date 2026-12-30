@@ -65,7 +65,9 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	sp.s.sup = restarted
 	// These tests use the state without its lock, so let the search backfill of
 	// the new hub finish reading it first.
-	<-restarted.searchBackfillDone
+	if !searchBackfillEnded(restarted) {
+		t.Fatal("the search backfill of the reopened hub did not end")
+	}
 	return restarted
 }
 

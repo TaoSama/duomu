@@ -32,12 +32,21 @@ func openTestSuper(t testing.TB, s *Server, dir string) (*Super, error) {
 func waitSearchBackfillEnd(t testing.TB, sp *Super) {
 	t.Helper()
 	sp.stopSearchBackfill()
+	if !searchBackfillEnded(sp) {
+		t.Error("the search backfill is still running after it was stopped")
+	}
+}
+
+// searchBackfillEnded waits for the search backfill of sp to end, which it does
+// on its own unless it was told to stop. False means it did not within 10 seconds.
+func searchBackfillEnded(sp *Super) bool {
 	if sp.searchBackfillDone == nil {
-		return
+		return true
 	}
 	select {
 	case <-sp.searchBackfillDone:
+		return true
 	case <-time.After(10 * time.Second):
-		t.Error("the search backfill is still running after it was stopped")
+		return false
 	}
 }
