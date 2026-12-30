@@ -111,17 +111,19 @@
   .group.proj > summary .proj-acts { gap: 0; margin-right: -6px; }
   /* Expanded session rows keep their icon centered at head-mid + --row-px while reclaiming
      the unused air around the 14px glyph and on the right edge (status moved under glyph),
-     so body text is never narrower than before and never wraps extra lines. */
+     so body text is never narrower than before and never wraps extra lines. The rows end
+     where the section heads do: a row under .side-grip takes the touches meant for it. */
   #side-groups :is(details.group, .derived-group) > .list {
-    margin-right: -2px;
     --side-text-indent: calc(var(--row-px) + (var(--side-ico-col, 26px) + 16px) / 2 + 4px);
   }
+  #side-groups .list .session-git { margin-right: -2px; }
   :is(.side, .sh-list) .item {
     grid-template-columns: 16px minmax(0, 1fr); align-items: start;
     column-gap: 4px; row-gap: 0;
     padding-left: calc(var(--row-px) + (var(--side-ico-col, 26px) - 16px) / 2);
     padding-right: 4px;
   }
+  .side .list .item { padding-right: 2px; }
   :is(.side, .sh-list) .item .glyph { width: 16px; grid-area: 1 / 1; margin-top: 1px; }
   :is(.side, .sh-list) .item > .body { grid-area: 1 / 2 / span 2; }
   :is(.side, .sh-list) .item .item-end { grid-area: 2 / 1; flex-wrap: wrap; justify-content: center; gap: 0; }
