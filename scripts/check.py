@@ -180,6 +180,7 @@ BROWSER_TESTS = (
     "scripts/test/touch-hit-browser.test.mjs",
     "scripts/test/demo-midnight-browser.test.mjs",
     "scripts/test/paste-cards.test.mjs",
+    "scripts/test/topic-card-ui-overlaps.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
@@ -195,6 +196,7 @@ CDP_BROWSER_TESTS = {
     "scripts/test/resource-alerts-browser.test.mjs",
     "scripts/test/share-external-browser.test.mjs",
     "scripts/test/task-panel-header-layout.test.mjs",
+    "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/activity-logs-browser.test.mjs",
     "scripts/test/html-preview.test.mjs",
     "scripts/test/inbox-filters.test.mjs",
@@ -209,7 +211,6 @@ UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
     "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
     "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
-    "scripts/test/topic-card-ui-overlaps.test.mjs": "on a sideways phone the pending list shrinks to nothing over the header once a topic is picked; fix/landscape-pending-filtered repairs it",
 }
 # Suites that may skip a case here, each with its reason. Any other skip fails the gate.
 ALLOWED_BROWSER_SKIPS = {
