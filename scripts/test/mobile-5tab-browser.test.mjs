@@ -380,13 +380,17 @@ test("drawer keeps project actions under sticky filters and moves the same searc
       await page.locator("#v-duomu .sidebar-toggle").tap();
       openedOnUnfold = true;
     }
-    await page.locator(".side-search-row #side-search-fulltext").waitFor();
+    await page.locator(".side-head-actions #side-search-fulltext").waitFor();
+    assert.deepEqual(await head.evaluateAll(nodes => nodes.slice(-2).map(b => b.id)),
+      ["new-btn", "side-search-fulltext"]);
     assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
     assert.ok(await page.locator("[data-proj-more]").first().isVisible());
     assert.equal(await page.locator("#mob-tabbar").isVisible(), false);
     assert.ok(await page.evaluate(() => document.querySelector(".side").offsetWidth >= 220
       && document.querySelector(".main").offsetWidth >= 370 && document.documentElement.scrollWidth === innerWidth));
   }
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.locator(".side-search-row #side-search-fulltext").waitFor();
   await page.setViewportSize({ width: 599, height: 844 });
   await page.locator("#v-duomu .back").tap();
   await page.locator(".side-head-actions #side-search-fulltext").waitFor();
