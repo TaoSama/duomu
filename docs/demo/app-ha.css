@@ -130,6 +130,122 @@ button.update-note:focus-visible {
 }
 .ha-subline .mono { overflow-wrap: anywhere; }
 .ha-router-status { white-space: normal; overflow-wrap: anywhere; }
+.ha-health-detail { white-space: normal; overflow-wrap: anywhere; }
+
+/* In-place disclosure buttons & compact card refinements (#ha-connect-card only) */
+#ha-connect-card .dev-row .text.mono { white-space: normal; overflow: visible; }
+#ha-connect-card [hidden] { display: none !important; }
+.ha-fold-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+}
+.ha-fold-btn:hover { color: var(--fg); }
+.ha-fold-btn:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 2px; border-radius: calc(4px * var(--round)); }
+.ha-fold-btn svg {
+  width: 13px;
+  height: 13px;
+  color: var(--t-icon);
+  flex: none;
+  transition: transform .15s;
+}
+.ha-fold-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.ha-fold-btn.is-sub {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  line-height: var(--lh-ui);
+  flex-wrap: wrap;
+}
+.ha-fold-btn.is-sub .mono { font-family: var(--mono); overflow-wrap: anywhere; }
+.ha-fold-btn.is-title {
+  font-size: var(--fs-row-title);
+  font-weight: var(--fw-medium);
+  color: var(--fg);
+  line-height: var(--lh-ui);
+  justify-self: start;
+}
+.ha-fold-btn.is-title > span { overflow-wrap: anywhere; }
+
+/* Wrap-aware middle dot for cold backup meta so narrow mobile never leaves a dangling dot */
+.ha-cold-meta {
+  overflow: hidden;
+  margin-top: 3px;
+}
+.ha-cold-meta-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 3px;
+  margin-left: -18px;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  line-height: var(--lh-ui);
+  font-variant-numeric: tabular-nums;
+}
+.ha-cold-meta-inner > span {
+  position: relative;
+  padding-left: 18px;
+  box-sizing: border-box;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ha-cold-meta-inner > span::before {
+  content: "·";
+  position: absolute;
+  left: 0;
+  width: 18px;
+  text-align: center;
+  color: var(--t-meta);
+  pointer-events: none;
+}
+
+/* Merged standby picker + health check button inside #ha-warm-row */
+#ha-connect-card .ha-warm-val-merged {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+/* Compact split-brain lease lock footer at bottom of #ha-connect-card */
+.ha-lease-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding: 9px var(--card-px);
+  border-top: var(--bw) solid var(--line);
+  background: var(--bg-2);
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  line-height: var(--lh-ui);
+  font-variant-numeric: tabular-nums;
+}
+.ha-lease-foot .ha-kv {
+  font-family: var(--mono);
+  font-size: var(--fs-tiny);
+  color: var(--t-meta);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Inline Warm Standby Add/Edit Form */
 .ha-form {
@@ -677,6 +793,37 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 @media (pointer: coarse) {
   button.update-note { position: relative; padding: 0 6px; }
   button.update-note::after { content: ""; position: absolute; inset: -10px 0; }
+  .ha-fold-btn { position: relative; z-index: 1; }
+  .ha-fold-btn.is-sub,
+  #ha-cold-row .ha-fold-btn { width: 100%; }
+  .ha-fold-btn::after { content: ""; position: absolute; inset: -16px 0 -12px 0; }
+  #ha-connect-card .dev-row:has([data-ha-act="verify-router"]) .ha-fold-btn[aria-expanded="false"]::after {
+    inset: -18px 0 0 0;
+  }
+  #ha-connect-card .dev-row [data-ha-act="verify-router"] {
+    z-index: 2;
+    --hit-inset-top: calc(0px - var(--bw));
+    --hit-inset-bottom: calc(-11px - var(--bw));
+  }
+  #ha-warm-row .ha-fold-btn::after { inset: -2px 0 -10px 0; }
+  #ha-grace-row .ha-fold-btn::after { inset: -13px 0 -10px 0; }
+  #ha-cold-row .ha-fold-btn::after { inset: -14px 0 -10px 0; }
+  #ha-warm-row .set-row-acts .btn.small {
+    z-index: 2;
+    --hit-inset-top: calc(-12px - var(--bw));
+    --hit-inset-bottom: calc(0px - var(--bw));
+  }
+  #ha-warm-row .set-row-field .pick,
+  #ha-warm-row #ha-health-btn {
+    z-index: 2;
+    --hit-inset-top: calc(0px - var(--bw));
+    --hit-inset-bottom: calc(-12.5px - var(--bw));
+  }
+  #ha-grace-row .seg > button {
+    z-index: 2;
+    --hit-inset-top: 0px;
+    --hit-inset-bottom: -16px;
+  }
   .ha-form input { font-size: var(--fs-lead); }
   .ha-pop #ha-pop-more::after { inset-inline: -11px -5px; }
   .ha-pop-link, .ha-pop-ver-new { position: relative; }
@@ -790,6 +937,12 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 
 /* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  #ha-connect-card .pref.set-row-group .set-row-field.is-merged { flex-wrap: wrap; row-gap: 8px; }
+  #ha-connect-card .pref.set-row-group .set-row-field.is-merged > .set-row-key { flex: 1 1 auto; }
+  #ha-connect-card .pref.set-row-group .set-row-field.is-merged > .set-row-val.ha-warm-val-merged {
+    max-width: 100%;
+    row-gap: var(--set-row-field-gap-touch);
+  }
   .ha-form-grid { grid-template-columns: 1fr; }
   .ha-form input { font-size: var(--fs-lead); }
   .ha-ta-row { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
