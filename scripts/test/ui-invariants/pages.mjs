@@ -1,7 +1,7 @@
 // The checks every page must pass, shared by the per-screen test files.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { SCREENS, eachPage, kind, launch, load, openApp, opened, pullDown, settle, visit } from "./crawl.mjs";
+import { SCREENS, eachPage, kind, launch, load, openApp, opened, openTabs, pullDown, settle, visit } from "./crawl.mjs";
 import { pinnedOnly } from "./pinned.mjs";
 import { EVERY_PAGE, KNOWN_ISSUES } from "./known-issues.mjs";
 
@@ -66,7 +66,7 @@ export function pageSuite(screen, { switching = false } = {}) {
   after(async () => { await app?.close(); });
 
   test(`${screen}: no page overlaps, clips, squeezes or loses its content`, async (t) => {
-    const tabsOpen = await Promise.all(Array.from({ length: TABS }, () => openApp(app, SCREENS[screen])));
+    const tabsOpen = await openTabs(app, SCREENS[screen], TABS);
     t.after(() => Promise.all(tabsOpen.map((o) => o.context.close())));
     const tabs = tabsOpen.map((o) => o.page);
     const found = [], views = new Map();
@@ -104,7 +104,7 @@ export function menuSuite(screen) {
   test(`${screen}: no touch area covers its neighbour in anything that opens`, async (t) => {
     const app = await launch();
     t.after(() => app.close());
-    const tabs = await Promise.all(Array.from({ length: TABS }, () => openApp(app, SCREENS[screen])));
+    const tabs = await openTabs(app, SCREENS[screen], TABS);
     const found = [], byPage = new Map();
     const pages = await eachPage(tabs.map((o) => o.page), async (route, page) => { byPage.set(route, await page.evaluate(() => __ui.openers())); });
     const seen = new Set();

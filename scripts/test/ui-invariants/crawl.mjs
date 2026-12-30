@@ -5,6 +5,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { demoDir } from "../activity-log-browser-harness.mjs";
+import { pageWithScripts } from "../inline-scripts.mjs";
 import { pinLatinFonts } from "../latin-fonts.mjs";
 import { duomuMainRoute } from "../page-vm.mjs";
 
@@ -40,7 +41,8 @@ export async function launch({ rewrite } = {}) {
     const file = path.join(demoDir, pathname === "/" ? "index.html" : pathname);
     if (!file.startsWith(demoDir) || !existsSync(file) || statSync(file).isDirectory()) { res.writeHead(404).end(); return; }
     res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": "max-age=3600" });
-    const body = readFileSync(file);
+    // Every tab starts with an empty cache, so scripts fetched one by one cost it seconds.
+    const body = ["/", "/index.html"].includes(pathname) ? pageWithScripts(demoDir) : readFileSync(file);
     res.end(rewrite && pathname === "/demo.js" ? rewrite(body.toString("utf8")) : body);
   });
   const browser = await createRequire(import.meta.url)(playwright).chromium.launch({
@@ -78,6 +80,14 @@ export async function openApp({ browser, origin }, { width, height, touch, lang 
   context.on("page", (popup) => { if (popup !== page) popup.close().catch(() => {}); });
   await load(page, hash, origin);
   return { context, page, errors };
+}
+
+// One after the other: started together, they share the processor and each one's
+// time limit has to cover them all.
+export async function openTabs(app, screen, count) {
+  const tabs = [];
+  while (tabs.length < count) tabs.push(await openApp(app, screen));
+  return tabs;
 }
 
 export async function load(page, hash, origin = new URL(page.url()).origin) {
