@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -257,11 +258,12 @@ func TestDeliveryYamuxWriteErrorClassification(t *testing.T) {
 }
 
 func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
-	// Real-time 1.5s late arrival (without fake clock) for both log and nolog.
+	// Late arrival on the real clock, after the first tick has looked, for both
+	// log and nolog.
 	for _, withAgentLog := range []bool{true, false} {
-		name := "realtime_1500ms_nolog"
+		name := "realtime_nolog"
 		if withAgentLog {
-			name = "realtime_1500ms_log"
+			name = "realtime_log"
 		}
 		t.Run(name, func(t *testing.T) {
 			f, sp, p := simAgent(t)
@@ -273,6 +275,7 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 			tr := sp.Ingest("timer", mainThread, "timer", "late realtime", "", target, "")
 
 			var once, down atomic.Bool
+			var delayed []byte
 			sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
 				c, err := f.dial(ctx)
 				if err != nil {
@@ -280,15 +283,8 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 				}
 				return &writeHookConn{Conn: c, onWrite: func(q []byte, _ net.Conn) (int, error, bool) {
 					if bytes.Contains(q, []byte(`"agent.prompt"`)) && !once.Swap(true) {
+						delayed = bytes.Clone(q)
 						down.Store(true)
-						cp := bytes.Clone(q)
-						late, err := f.dial(context.Background())
-						if err == nil {
-							time.AfterFunc(1500*time.Millisecond, func() {
-								_, _ = late.Write(cp)
-								_ = late.Close()
-							})
-						}
 						return len(q), nil, true
 					}
 					if down.Load() {
@@ -299,13 +295,30 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 			}
 
 			sp.deliverWithoutCompact(t.Context(), target, []*Trigger{tr})
+			if len(delayed) == 0 {
+				t.Fatal("the message was never sent")
+			}
 			down.Store(false)
 			sp.tick(t.Context())
 			if tr.Status != "queued" || countFakePaneProbe(f, p, tr.ID) != 0 {
 				t.Fatalf("first tick settled prematurely: status=%q said=%d", tr.Status, countFakePaneProbe(f, p, tr.ID))
 			}
 
-			time.Sleep(1800 * time.Millisecond)
+			late, err := f.dial(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer late.Close()
+			if err := late.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := late.Write(delayed); err != nil {
+				t.Fatal(err)
+			}
+			// The reply comes once the pane has taken the message.
+			if _, err := bufio.NewReader(late).ReadBytes('\n'); err != nil {
+				t.Fatal(err)
+			}
 			sp.tick(t.Context())
 			if n := countFakePaneProbe(f, p, tr.ID); n != 1 {
 				t.Fatalf("late arrival delivered %d times, want 1", n)
@@ -382,20 +395,28 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 				}
 
 				// The original in-flight frame finally arrives at `delay`.
+				capMu.Lock()
+				payload := captured
+				capMu.Unlock()
+				if len(payload) == 0 {
+					t.Fatal("the message was never sent")
+				}
 				lateConn, err := f.dial(context.Background())
 				if err != nil {
 					t.Fatal(err)
 				}
-				capMu.Lock()
-				payload := captured
-				capMu.Unlock()
+				defer lateConn.Close()
+				if err := lateConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := lateConn.Write(payload); err != nil {
 					t.Fatal(err)
 				}
 				// Wait for fakeHerdr goroutine to process the request line.
 				var resp [4096]byte
-				_, _ = lateConn.Read(resp[:])
-				_ = lateConn.Close()
+				if _, err := lateConn.Read(resp[:]); err != nil {
+					t.Fatalf("the late message got no answer: %v", err)
+				}
 
 				sp.tick(t.Context())
 				if t1.Status != "delivered" || t2.Status != "delivered" {

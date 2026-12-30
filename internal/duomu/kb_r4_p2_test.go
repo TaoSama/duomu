@@ -88,7 +88,7 @@ func TestKBR4JobsMigrationRecoversHalfFinishedSwap(t *testing.T) {
 // instead of reviving the row with a stale full-object snapshot.
 func TestKBR4LaneCommitDoesNotOverwriteHumanTrash(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	obj := kbJobObject(t, sp)
 	reply := json.RawMessage(`{"summary":"late summary","one_line":"x","importance":"P1","relevance":80,"tags":["t"]}`)
 	// The first run is rejected by the trash guard; queue a second reply for

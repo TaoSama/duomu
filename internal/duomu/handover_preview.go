@@ -72,7 +72,9 @@ func (sel *handoverSelection) apply(src *agentSwitchSource, b handoverBrief) (ha
 		turns = append(turns, b.Turns[i])
 		last = i
 	}
-	b.Goal = compactHandoverText(sel.Goal)
+	goal := compactHandoverText(sel.Goal)
+	b.GoalEdited = goal != "" && goal != b.Goal
+	b.Goal = goal
 	b.Turns = turns
 	b.Found = b.Goal != "" || len(turns) > 0
 	if !b.Found && b.Note == "" {

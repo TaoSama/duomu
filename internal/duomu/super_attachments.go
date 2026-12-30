@@ -183,7 +183,7 @@ func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, er
 		return "", err
 	}
 	pullURL := "http://node/api/file?download=1&uploads=1&path=" + url.QueryEscape(p)
-	partPath, size, sha, release, err := s.xferUploads.pullHeld(ctx, srcClient, pullURL, stageDir, "copy:"+src, xferUploadMax)
+	partPath, size, sha, release, err := s.xferUploads.pullHeld(ctx, srcClient, xferPullSource{url: pullURL}, stageDir, "copy:"+src, xferUploadMax)
 	if err != nil {
 		return "", err
 	}

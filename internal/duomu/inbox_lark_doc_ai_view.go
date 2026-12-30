@@ -40,8 +40,11 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 	view.Available = view.Enabled || supported && c.Doc != nil && h.docAIAccount() == c.Doc.Account
 	if c.DocAI != nil && c.Handler == handlerAgent {
 		h.sp.mu.Lock()
-		if worker := h.sp.convWorkerLocked(c, ""); worker != nil && !worker.Ended {
-			view.Worker = worker.Name
+		for _, owner := range []bool{true, false} {
+			if worker := h.sp.convWorkerForLocked(c, "", owner); worker != nil && !worker.Ended {
+				view.Worker = worker.Name
+				break
+			}
 		}
 		h.sp.mu.Unlock()
 	}

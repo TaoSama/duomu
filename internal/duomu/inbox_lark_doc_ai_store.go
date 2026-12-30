@@ -39,6 +39,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		return err
 	}
 	var candidates []docCandidate
+	var owned []docOwnerReply
 	if !baseline && len(unseen) != 0 {
 		cutoff := started
 		if c.DocAI != nil {
@@ -49,7 +50,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 			}
 			cutoff = maxTime(cutoff, freshAt.Add(-extFresh))
 		}
-		candidates, err = h.docCandidates(c, result, unseen, cutoff, hint)
+		candidates, owned, err = h.docCandidates(c, result, unseen, cutoff, hint)
 		if err != nil {
 			return err
 		}
@@ -111,6 +112,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 	if !baseline && len(unseen) == 0 {
 		return nil
 	}
+	approved := h.settleDocConfirms(&c, owned)
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
@@ -154,7 +156,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
 		t.LarkRequest.OtherTrigger = x.otherTrigger
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
-		t.LarkText, t.Alias = x.request, x.alias
+		t.LarkText, t.Alias, t.OwnerApproved = x.request, x.alias, approved[floor]
 		h.prepareConvDeliveryLocked(c, "", t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.
 		if len(tasks) != 0 {
@@ -173,7 +175,8 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 			return err
 		}
 	}
-	if baseline {
+	changed := baseline || len(approved) != 0
+	if changed {
 		if err := putInboxConv(tx, &c); err != nil {
 			return err
 		}
@@ -181,7 +184,7 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if baseline {
+	if changed {
 		st.convs[c.ID] = &c
 	}
 	for _, task := range tasks {

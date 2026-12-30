@@ -78,9 +78,9 @@ func TestGitHubInboxPatchPreservesExtensionSettings(t *testing.T) {
 	m.Configuration.Properties["new_issues"] = ExtConfigProp{Type: "boolean", Default: false}
 	m.Configuration.Properties["assign"] = ExtConfigProp{Type: "boolean", Default: true}
 	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, extproto.CapManagedWebhook)
-	h.cat[m.ID] = m
+	putTestManifest(h, m)
 	config := map[string]any{"mode": "custom", "new_issues": true, "assign": true}
-	h.sets[m.ID] = ExtSetting{ID: m.ID, Enabled: true, Config: config}
+	putTestSetting(h, ExtSetting{ID: m.ID, Enabled: true, Config: config})
 	req := httptest.NewRequest(http.MethodPost, "/api/ext/github", strings.NewReader(`{"config":{"assign":false},"merge_config":true}`))
 	req.SetPathValue("id", m.ID)
 	w := httptest.NewRecorder()
@@ -212,7 +212,9 @@ func TestInboxItemsReadReplayRechecksWritePermissionBetweenBatches(t *testing.T)
 	m.Contributes.Connector.Capabilities = []string{capInboxItems, extproto.CapInboxItemsRead, extproto.CapInboxItemsReadReplay}
 	m.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: true, ReadBack: true}
 	r := &extRun{h: h, man: m, proc: extProcState{State: extRunning}}
+	h.mu.Lock()
 	h.cat[m.ID], h.runs[m.ID] = m, r
+	h.mu.Unlock()
 	setWrites := func(enabled bool) {
 		h.mu.Lock()
 		defer h.mu.Unlock()

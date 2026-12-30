@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -104,11 +105,11 @@ func (r marketGitRequest) limit() int {
 }
 
 func (h *extHost) readGitIndex(ctx context.Context, m *ExtMarket) error {
-	body, err := h.marketGitFetch(ctx, m.FetchMachine, marketGitRequest{Repo: m.Repo, Ref: m.Ref})
-	if err != nil {
+	var body bytes.Buffer
+	if err := h.marketGitFetch(ctx, m.FetchMachine, marketGitRequest{Repo: m.Repo, Ref: m.Ref}, &body); err != nil {
 		return err
 	}
-	commit, data, ok := bytes.Cut(body, []byte{'\n'})
+	commit, data, ok := bytes.Cut(body.Bytes(), []byte{'\n'})
 	if !ok || !marketGitCommit.Match(commit) || len(data) > marketGitIndexLimit {
 		return errors.New("Git 市场索引响应无效")
 	}
@@ -125,32 +126,36 @@ func (h *extHost) fetchGitEntry(ctx context.Context, mk ExtMarket, e *MarketEntr
 	if e.Package != nil {
 		req.Blob, _ = strings.CutPrefix(e.Package.URL, marketGitScheme)
 	}
-	b, err := h.marketGitFetch(ctx, mk.FetchMachine, req)
-	if err != nil {
-		return err
-	}
-	if e.Package != nil {
-		sum := sha256.Sum256(b)
-		if int64(len(b)) != e.Package.Size || !strings.EqualFold(hex.EncodeToString(sum[:]), e.Package.SHA256) {
-			return errors.New("Git 安装包大小或校验和不匹配")
+	sum := sha256.New()
+	return spoolPackage(h.home, func(w io.Writer) error {
+		return h.marketGitFetch(ctx, mk.FetchMachine, req, io.MultiWriter(w, sum))
+	}, func(f *os.File) error {
+		if e.Package != nil {
+			fi, err := f.Stat()
+			if err != nil {
+				return err
+			}
+			if fi.Size() != e.Package.Size || !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), e.Package.SHA256) {
+				return errors.New("Git 安装包大小或校验和不匹配")
+			}
 		}
-	}
-	return extractMarketArchive(b, dst)
+		return extractMarketArchive(f, dst)
+	})
 }
 
-func executeMarketGit(ctx context.Context, req marketGitRequest) ([]byte, error) {
+func executeMarketGit(ctx context.Context, req marketGitRequest, dst io.Writer) error {
 	if err := req.validate(); err != nil {
-		return nil, err
+		return err
 	}
 	select {
 	case marketGitSlots <- struct{}{}:
 		defer func() { <-marketGitSlots }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	dir, err := os.MkdirTemp("", "duomu-market-git-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		if err := os.RemoveAll(dir); err != nil {
@@ -158,7 +163,7 @@ func executeMarketGit(ctx context.Context, req marketGitRequest) ([]byte, error)
 		}
 	}()
 	if _, err := marketGitCommand(ctx, dir, 4096, "init", "--bare", "--quiet", "--template="); err != nil {
-		return nil, err
+		return err
 	}
 	ref := refOrHead(req.Ref)
 	if req.Commit != "" {
@@ -173,45 +178,54 @@ func executeMarketGit(ctx context.Context, req marketGitRequest) ([]byte, error)
 		// Some Git servers disallow fetching by object ID. Fetch the advertised
 		// ref there and still require the exact indexed commit.
 		if req.Commit == "" || ctx.Err() != nil {
-			return nil, err
+			return err
 		}
 		if err := fetch(refOrHead(req.Ref)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	rawCommit, err := marketGitCommand(ctx, dir, 65, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	commit := strings.TrimSpace(string(rawCommit))
 	if !marketGitCommit.MatchString(commit) || (req.Commit != "" && req.Commit != commit) {
-		return nil, errors.New("Git 提交与市场索引不一致，请重新检查市场")
+		return errors.New("Git 提交与市场索引不一致，请重新检查市场")
 	}
 	switch {
 	case req.Tree != "":
-		return marketGitCommand(ctx, dir, req.limit(), "archive", "--format=tar.gz", commit+":"+req.Tree)
+		return marketGitOutput(ctx, dir, req.limit(), dst, "archive", "--format=tar.gz", commit+":"+req.Tree)
 	case req.Blob != "":
-		return marketGitCommand(ctx, dir, req.limit(), "cat-file", "blob", commit+":"+req.Blob)
+		return marketGitOutput(ctx, dir, req.limit(), dst, "cat-file", "blob", commit+":"+req.Blob)
 	default:
 		for _, name := range []string{marketIndexFile, legacyMarketIndexFile} {
 			object := commit + ":" + name
 			if _, err := marketGitCommand(ctx, dir, 1, "cat-file", "-e", object); err != nil {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return ctx.Err()
 				}
 				continue
 			}
 			b, err := marketGitCommand(ctx, dir, marketGitIndexLimit, "cat-file", "blob", object)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return append(rawCommit, b...), nil
+			_, err = dst.Write(append(rawCommit, b...))
+			return err
 		}
-		return nil, fmt.Errorf("Git 仓库没有 %s 或 %s", marketIndexFile, legacyMarketIndexFile)
+		return fmt.Errorf("Git 仓库没有 %s 或 %s", marketIndexFile, legacyMarketIndexFile)
 	}
 }
 
 func marketGitCommand(ctx context.Context, dir string, limit int, args ...string) ([]byte, error) {
+	var output bytes.Buffer
+	if err := marketGitOutput(ctx, dir, limit, &output, args...); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+func marketGitOutput(ctx context.Context, dir string, limit int, dst io.Writer, args ...string) error {
 	config := []string{
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always", "-c", "protocol.https.allow=always",
@@ -233,24 +247,23 @@ func marketGitCommand(ctx context.Context, dir string, limit int, args ...string
 		return err
 	}
 	cmd.WaitDelay = 2 * time.Second
-	var output bytes.Buffer
-	writer := &limitedSectionWriter{dst: &output, remaining: limit}
+	writer := &limitedSectionWriter{dst: dst, remaining: limit}
 	cmd.Stdout = writer
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 		if writer.truncated {
-			return nil, fmt.Errorf("Git %s 输出超过 %d 字节", args[0], limit)
+			return fmt.Errorf("Git %s 输出超过 %d 字节", args[0], limit)
 		}
 		// Git stderr may contain credential-helper output or URLs.
-		return nil, fmt.Errorf("Git %s 失败：%w", args[0], err)
+		return fmt.Errorf("Git %s 失败：%w", args[0], err)
 	}
-	return output.Bytes(), nil
+	return nil
 }
 
-func extractMarketArchive(b []byte, dst string) error {
-	return extractTar(b, dst, marketTarMost, func(name string) (string, bool) {
+func extractMarketArchive(tgz io.Reader, dst string) error {
+	return extractTar(tgz, dst, marketTarMost, func(name string) (string, bool) {
 		rel := strings.TrimPrefix(name, "./")
 		return rel, rel != "" && rel != "."
 	})

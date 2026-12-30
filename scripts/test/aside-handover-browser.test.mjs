@@ -370,8 +370,8 @@ test("handover preview counts the real prompt and blocks one over the limit", { 
     const count = () => page.evaluate(() => Number(document.querySelector("[data-chars]").textContent.match(/[\d,]+/)[0].replace(/,/g, "")));
     const base = await count();
     await page.fill("textarea[name='handover_note']", "补充");
-    // The note adds its text plus the 【本次补充说明（优先级最高）】 frame.
-    assert.equal(await count(), base + [..."\n【本次补充说明（优先级最高）】\n补充\n"].length);
+    // The note adds its text plus the ## Added instructions (highest priority) frame.
+    assert.equal(await count(), base + [..."\n## Added instructions (highest priority)\n补充\n"].length);
   } finally {
     await context.close();
   }

@@ -178,7 +178,21 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 	for _, want := range []string{
 		"do **NOT** run `collie help` for these topics: `replies`, `authorization`, `tasks`, `workers`, `topics`, `cli`, `ledger`, `memory`",
 		"they do not count against the 1–2 fast local lookup budget above",
-		"follow the task rules below before `collie task start SLUG`",
+		"Before doing or delegating work, run `collie task start SLUG`",
+		"Task follow-up checks and fresh-session recovery are exceptions",
+		"and `collie ledger list --open --limit 0` for unfinished requests",
+		"On a task-followup event, check the current task and version (`task list`) before acting on it",
+		"Record nudges, stalls and reassignments with `task review` unless `task progress` or `task close` already handled the check; then do not add `task review`",
+		"Check delivered results and pending follow-ups before stopping a worker",
+		"Never choose “Review hooks” or trust unreviewed hooks. In `ask-before-tool`, leave confirmations to the human",
+		"Declare it whenever a card cleanly fits one of them",
+		"While waiting for a choice, do only approved, reversible preparation that applies to every option.",
+		"records every explicit choice or conclusion",
+		"update `memory/okr.md`",
+		"finds nothing new, record it and stay silent",
+		"`collie ext do larkx get_personal_tone`",
+		"Never resend a reply marked `deferred` or `uncertain`",
+		"For an unanswered approval request, submit a draft for review. If the rule clearly mismatched, flag it in Duomu instead. Never send it directly.",
 		"`collie ledger list --re HUMAN_ENTRY --limit 0`",
 		"read-only restriction scoped to extension actions",
 		"Two consecutive checks without activity",
@@ -191,6 +205,9 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 		"No report for about 60 minutes",
 		"ledger list --limit 0",
 		"Outside conversations are read-only",
+		"resource-guard", // the guard no longer sends the Router events
+		"### Task follow-up details",
+		"unreviewed hooks as a routine step",
 	} {
 		if strings.Contains(manual, unwanted) {
 			t.Fatalf("up-front manual retains conflicting rule %q", unwanted)

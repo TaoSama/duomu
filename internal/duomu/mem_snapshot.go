@@ -195,7 +195,7 @@ func (m *memSnapshotter) maybeCapture(at time.Time, s sysSample) (string, bool, 
 // returns errSectionLimit once full, halting pprof formatting before an
 // unbounded buffer can allocate under memory pressure.
 type limitedSectionWriter struct {
-	dst       *bytes.Buffer
+	dst       io.Writer
 	remaining int
 	truncated bool
 }
@@ -214,9 +214,9 @@ func (w *limitedSectionWriter) Write(p []byte) (int, error) {
 		w.truncated = true
 		return 0, errSectionLimit
 	}
-	n, _ := w.dst.Write(p)
+	n, err := w.dst.Write(p)
 	w.remaining -= n
-	return n, nil
+	return n, err
 }
 
 func (m *memSnapshotter) writeSnapshot(at time.Time, s sysSample, pct float64) (string, error) {

@@ -11,7 +11,7 @@ import (
 
 func TestKBAlignB1RollingCompressTimelineAndFrozenRefresh(t *testing.T) {
 	sp, call := newKBTestEnv(t)
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	in := sp.kb.ingest
 	ctx := context.Background()
 

@@ -219,6 +219,7 @@ func TestDownloadReleasePrefersDuomuAndFallsBackToCollie(t *testing.T) {
 			releaseRepoURL = srv.URL
 			defer func() { releaseRepoURL = prevURL }()
 
+			t.Setenv("DUOMU_HOME", t.TempDir())
 			exe := filepath.Join(t.TempDir(), "duomu")
 			if err := downloadRelease(context.Background(), tag, exe); err != nil {
 				t.Fatalf("downloadRelease: %v", err)
