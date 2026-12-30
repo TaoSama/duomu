@@ -144,7 +144,6 @@ test("the floating task panel stays clear of a widened narrow desktop sidebar", 
     });
   }
 });
-
 test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
   const clear = (page, selector) => page.locator(selector).evaluate((el) =>
     el.getBoundingClientRect().left >= document.querySelector("#mob-tabbar").getBoundingClientRect().right);

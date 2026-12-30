@@ -115,8 +115,8 @@ async function assertBannerButtons(page, barSelector, btnSelector, { label, expe
 const viewports = [
   { name: "desktop-1440", width: 1440, height: 900, mobile: false, expectBtnH: 32, maxBarH: 48, edgeOffset: 0 },
   { name: "tablet-coarse-960", width: 960, height: 900, mobile: true, expectBtnH: 32, maxBarH: 52, edgeOffset: 5.5 },
-  { name: "foldable-720", width: 720, height: 900, mobile: true, expectBtnH: 30, maxBarH: 52, edgeOffset: 6.5 },
-  { name: "mobile-390", width: 390, height: 844, mobile: true, expectBtnH: 30, maxBarH: 96, edgeOffset: 6.5 },
+  { name: "foldable-720", width: 720, height: 900, mobile: true, expectBtnH: 32, maxBarH: 52, edgeOffset: 5.5 },
+  { name: "mobile-390", width: 390, height: 844, mobile: true, expectBtnH: 32, maxBarH: 96, edgeOffset: 5.5 },
 ];
 
 for (const vp of viewports) {
@@ -188,7 +188,7 @@ for (const vp of [viewports[1], viewports[2], viewports[3]]) {
 }
 
 test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions at 390px and 720px", async (t) => {
-  // 1. 390x844 zh exhausted "备用设置" opens #/settings/duomu on both top -6.5px and bottom +6.5px taps
+  // 1. 390x844 zh exhausted "备用设置" opens #/settings/duomu on both top -5.5px and bottom +5.5px taps
   for (const edge of ["top", "bottom"]) {
     const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?failover=exhausted#/collie");
     const btn = page.locator('#resource-alert-bar [data-fallback-settings-link]');
@@ -196,16 +196,16 @@ test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions 
     await page.locator("#duomu-hdr-slots:not([hidden])").waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
     const box = await btn.boundingBox();
     const x = box.x + box.width / 2;
-    const y = edge === "top" ? box.y - 6.5 : box.y + box.height + 6.5;
+    const y = edge === "top" ? box.y - 5.5 : box.y + box.height + 5.5;
     await page.touchscreen.tap(x, y);
     await page.waitForFunction(() => location.hash === "#/settings/duomu", null, { timeout: 3000 });
   }
 
-  // 2. 390x844, 720x900 (6.5px) and 960x900 coarse (5.5px) zh market "检查更新" triggers /api/ext-markets/check on both top and bottom edge taps
+  // 2. 390x844, 720x900 and 960x900 coarse (5px, 1px inside 6px vertical band for integer tap rounding) zh market "检查更新" triggers /api/ext-markets/check on both top and bottom edge taps
   for (const vp of [
-    { width: 390, height: 844, offset: 6.5 },
-    { width: 720, height: 900, offset: 6.5 },
-    { width: 960, height: 900, offset: 5.5 },
+    { width: 390, height: 844, offset: 5 },
+    { width: 720, height: 900, offset: 5 },
+    { width: 960, height: 900, offset: 5 },
   ]) {
     for (const edge of ["top", "bottom"]) {
       const page = await open(t, { width: vp.width, height: vp.height, mobile: true, lang: "zh", theme: "light" }, "#/auto/hooks/markets");

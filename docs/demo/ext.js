@@ -233,7 +233,7 @@
     return (pick ? `<option value="" disabled selected>${esc(tx("ext.pickMachine", null, "选一台电脑"))}</option>` : "") + M.options(M.choices(ms, { keep: cur }), { cur: pick ? undefined : cur });
   }
   function runtimeMachineSelect(attrs, options = "", label = tx("ext.runOn", null, "运行在")) {
-    return `<label class="ext-field">${esc(label)}<select ${attrs} data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${options}</select></label>`;
+    return `<label class="ext-field set-row-field"><span class="set-row-key">${esc(label)}</span><span class="set-row-val"><select ${attrs} data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${options}</select></span></label>`;
   }
 
   const machineName = (ms, id) => { const x = ms.find((x) => x.id === (id || "")); return x?.local ? "hub" : x?.name || id || "hub"; };
@@ -278,7 +278,7 @@
         return `<label>${esc(p.title || k)}<input type="password" autocomplete="off" data-ext-config="${esc(k)}" placeholder="${esc(isSet ? tx("ext.secretSet", null, "已设置，留空不改") : tx("ext.secretUnset", null, "未设置"))}">${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
       }
       if (p.type === "boolean") return `<label class="check"><input type="checkbox" class="switch" role="switch" data-ext-config="${esc(k)}" ${val ? "checked" : ""}><span>${esc(p.title)}${p.description ? `<small>${esc(p.description)}</small>` : ""}</span></label>`;
-      if (p.enum) return `<label class="ext-field">${esc(p.title)}<select data-ext-config="${esc(k)}" data-pick="compact">${p.enum.map((e, i) => `<option value="${esc(e)}" ${e === val ? "selected" : ""}>${esc(p["x-labels"]?.[i] || e)}</option>`).join("")}</select>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
+      if (p.enum) return `<div class="set-row-field-wrap"><label class="ext-field set-row-field"><span class="set-row-key">${esc(p.title)}</span><span class="set-row-val"><select data-ext-config="${esc(k)}" data-pick="compact">${p.enum.map((e, i) => `<option value="${esc(e)}" ${e === val ? "selected" : ""}>${esc(p["x-labels"]?.[i] || e)}</option>`).join("")}</select></span></label>${p.description ? `<small class="set-row-desc">${esc(p.description)}</small>` : ""}</div>`;
       if (p.type === "integer") return `<label>${esc(p.title)}<input type="number" step="1" data-ext-config="${esc(k)}" data-ext-type="integer" value="${esc(val ?? "")}">${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
       if (p["x-multiline"]) return `<label class="span2 ext-textarea">${esc(p.title)}<textarea data-ext-config="${esc(k)}" rows="3"${p["x-placeholder"] ? ` placeholder="${esc(p["x-placeholder"])}"` : ""}>${esc(val ?? "")}</textarea>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
       return `<label>${esc(p.title)}<input data-ext-config="${esc(k)}" value="${esc(val ?? "")}"${p["x-placeholder"] ? ` placeholder="${esc(p["x-placeholder"])}"` : ""}>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;

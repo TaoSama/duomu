@@ -376,3 +376,64 @@ test("non-session pages and collapsed foldable views keep baseline header height
   const d1440 = await measureHeader(pc1440, "#v-duomu > .d-head");
   assert.ok(d1440.slots && d1440.slots.top < d1440.title.bottom, "desktop 1440 keeps inline quota");
 });
+
+test("foldable 600-760 external history (#/h/h2) keeps #x-mode-seg 44px buttons and main header height", async (t) => {
+  for (const vp of [
+    { width: 600, sideW: 222, collapsed: false, lang: "zh" },
+    { width: 680, sideW: 268, collapsed: false, lang: "zh" },
+    { width: 710, sideW: 268, collapsed: false, lang: "en" },
+    { width: 760, sideW: null, collapsed: true, lang: "zh" },
+  ]) {
+    const page = await openPage(t, { width: vp.width, height: 780, touch: true, lang: vp.lang, collapsed: vp.collapsed, sideW: vp.sideW }, "#/h/h2");
+    await page.locator("#x-mode-seg").waitFor({ state: "visible" });
+    await page.waitForTimeout(80);
+    const m = await page.evaluate(() => {
+      const head = document.querySelector("#v-ext > .d-head");
+      const seg = document.querySelector("#x-mode-seg");
+      const btns = [...document.querySelectorAll("#x-mode-seg button")].map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10);
+      return {
+        headH: Math.round(head.getBoundingClientRect().height * 10) / 10,
+        segH: Math.round(seg.getBoundingClientRect().height * 10) / 10,
+        btns,
+      };
+    });
+    const tag = `${vp.width}/${vp.collapsed ? "col" : vp.sideW}/${vp.lang}/h2`;
+    assert.ok(m.segH >= 47.5, `${tag}: #x-mode-seg keeps main ~48px height (got ${m.segH}, headH=${m.headH})`);
+    assert.ok(m.btns.length >= 2 && m.btns.every((h) => h >= 43.9), `${tag}: #x-mode-seg buttons keep >=44px height (got ${JSON.stringify(m.btns)})`);
+  }
+});
+
+test("foldable 600-760 sidebar search row and filter strip keep main position (44px field, 0px margin-bottom, 52px offset)", async (t) => {
+  for (const vp of [
+    { width: 600, sideW: 222, touch: true },
+    { width: 680, sideW: 268, touch: true },
+    { width: 710, sideW: 268, touch: true },
+    { width: 760, sideW: 268, touch: true },
+    { width: 761, sideW: null, touch: false },
+    { width: 1024, sideW: null, touch: false },
+    { width: 1440, sideW: null, touch: false },
+  ]) {
+    const page = await openPage(t, { width: vp.width, height: 780, touch: vp.touch, lang: "zh", collapsed: false, sideW: vp.sideW }, "#/collie");
+    await page.locator(".side-filter-row").waitFor({ state: "visible" });
+    await page.waitForTimeout(60);
+    const m = await page.evaluate(() => {
+      const sr = document.querySelector(".side-search-row");
+      const sf = document.querySelector(".side-search-field");
+      const fr = document.querySelector(".side-filter-row");
+      return {
+        sfH: Math.round(sf.getBoundingClientRect().height * 10) / 10,
+        srMb: parseFloat(getComputedStyle(sr).marginBottom) || 0,
+        delta: Math.round((fr.getBoundingClientRect().top - sr.getBoundingClientRect().top) * 10) / 10,
+      };
+    });
+    const tag = `${vp.width}/${vp.touch ? "touch" : "mouse"}`;
+    assert.equal(m.srMb, 0, `${tag}: .side-search-row margin-bottom stays 0px outside phone (got ${m.srMb})`);
+    if (vp.touch) {
+      assert.ok(m.sfH >= 43.9, `${tag}: foldable .side-search-field keeps 44px height (got ${m.sfH})`);
+      assert.equal(m.delta, 52, `${tag}: filter strip sits 52px below search row top like main (got ${m.delta})`);
+    } else {
+      assert.equal(m.sfH, 32, `${tag}: desktop/mouse .side-search-field stays 32px (got ${m.sfH})`);
+      assert.equal(m.delta, 40, `${tag}: desktop/mouse filter strip sits 40px below search row top like main (got ${m.delta})`);
+    }
+  }
+});

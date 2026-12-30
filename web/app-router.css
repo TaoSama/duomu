@@ -25,21 +25,13 @@
 .quota-switch-card .reply-opt { text-align: start; min-height: var(--seg-h); }
 @media (pointer: coarse) {
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions { gap: 8px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn { position: relative; height: 32px; min-height: 32px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn::after { content: ""; position: absolute; inset: -7px; }
+  .quota-switch-card .reply-opt { position: relative; }
+  .quota-switch-card .reply-opt::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .router-failover-bar { padding: 8px 12px; gap: 6px 10px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions { gap: 10px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn {
-    flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
-  }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: calc(-8px - var(--bw)) 0; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn { position: relative; width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn::after { content: ""; position: absolute; inset: -8px; }
-  .quota-switch-card .reply-opt { height: auto; min-height: 44px; }
+  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn { flex: 0 0 auto; padding: 0 10px; font-size: var(--fs-small); }
 }
 .fb-cooldown .fb-bar-text strong { color: var(--attn); font-weight: var(--fw-medium); }
 .quota-recovery-time, .quota-recovery-choice { color: var(--t-secondary); }

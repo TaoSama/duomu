@@ -339,6 +339,11 @@ duomuApp.register(function* (shared) {
         maxW = Math.max(288, Math.round(area.width - 32));
       }
     }
+    const jump = (0, shared.$)(".view:not([hidden]) #super-jump");
+    if (jump && !jump.hidden && jump.offsetParent && (!(0, shared.narrow)() || document.body.classList.contains("show-main"))) {
+      const jr = jump.getBoundingClientRect();
+      if (jr.height > 0 && jr.top < innerHeight) bottom = Math.max(bottom, Math.round(innerHeight - jr.top));
+    }
     if (bottom > 0) host.style.setProperty("--toast-bottom", `${bottom + 12}px`);
     else host.style.removeProperty("--toast-bottom");
     if (centerX != null) host.style.setProperty("--toast-x", `${centerX}px`);

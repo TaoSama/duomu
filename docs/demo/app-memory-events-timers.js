@@ -888,9 +888,9 @@ duomuApp.register(function* (shared) {
   function policyRow(p = { source: "webhook:", action: "candidate", allow: [] }) {
     const actLabel = (a) => globalThis.DuomuI18n?.t("hook.act." + a) ?? { respond: "直接响应", candidate: "候选（Duomu 判断）", ignore: "忽略" }[a];
     return `<div class="policy">
-      <input data-f="source" class="mono" value="${(0, shared.esc)(p.source)}" placeholder="webhook:github" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <label class="input-hit"><input data-f="source" class="mono" value="${(0, shared.esc)(p.source)}" placeholder="webhook:github" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
       <select data-f="action" data-pick="compact">${["respond", "candidate", "ignore"].map((a) => `<option value="${a}" ${p.action === a ? "selected" : ""}>${actLabel(a)}</option>`).join("")}</select>
-      <input data-f="allow" value="${(0, shared.esc)((p.allow || []).join(", "))}" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("hook.allowPh") ?? "白名单（可选，逗号分隔）")}" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <label class="input-hit"><input data-f="allow" value="${(0, shared.esc)((p.allow || []).join(", "))}" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("hook.allowPh") ?? "白名单（可选，逗号分隔）")}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
       <button type="button" class="icon-btn" data-del-policy title="${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
   }
 

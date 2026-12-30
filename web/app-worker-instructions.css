@@ -16,7 +16,6 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .startup-hint { align-items: stretch; flex-direction: column; }
   .startup-hint-text { flex: 0 1 auto; }
-  .startup-hint .btn { min-height: 44px; }
   .machine-instruction > summary { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .machine-instruction-chevron { transition: none; } }

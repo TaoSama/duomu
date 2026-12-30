@@ -189,7 +189,14 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
     const r = bar.getBoundingClientRect();
     const icoR = activeIco.getBoundingClientRect();
     const minItemH = Math.min(...[...bar.querySelectorAll(itemSel)].map((el) => el.getBoundingClientRect().height));
-    const minChipH = Math.min(...[...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")].map((el) => el.getBoundingClientRect().height));
+    const chips = [...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")];
+    const minChipH = Math.min(...chips.map((el) => el.getBoundingClientRect().height));
+    const minChipHitH = Math.min(...chips.map((el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return Math.max(r.height, ah);
+    }));
     return {
       platform: document.documentElement.dataset.mobilePlatform,
       bothVisible: mobVis && wbVis,
@@ -203,6 +210,7 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
       activeIcoW: icoR.width,
       minItemH,
       minChipH,
+      minChipHitH,
       overflow: document.querySelector("#wb-main").scrollWidth > document.querySelector("#wb-main").clientWidth,
     };
   };
@@ -232,7 +240,8 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
   assert.ok(ios.width < 380, `iOS floating capsule narrower than 390px viewport, got ${ios.width}`);
   assert.equal(ios.activeIcoBg, "rgba(0, 0, 0, 0)", "iOS does not draw a Material icon-only pill");
   assert.notEqual(ios.activeBg, "rgba(0, 0, 0, 0)", "iOS draws a subtle full-item glass highlight");
-  assert.ok(ios.minItemH >= 44 && ios.minChipH >= 44, "iOS mobile controls >= 44px");
+  assert.ok(ios.minItemH >= 44 && ios.minChipH <= 36 && ios.minChipHitH >= 44,
+    `iOS mobile controls compact + >=44px hit (item=${ios.minItemH}, chip=${ios.minChipH}/${ios.minChipHitH})`);
   assert.equal(ios.overflow, false, "iOS 390px zero horizontal overflow");
 
   // Android: full-width edge-to-edge solid Material Design 3 bar + pill around icon

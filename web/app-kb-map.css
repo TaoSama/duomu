@@ -139,10 +139,10 @@
     padding: 16px 16px 28px;
   }
   .kb-map-inspector.mobile-open { display: block; }
-  .kb-map-sheet-close { display: inline-grid; width: 44px; height: 44px; }
-  .kb-map-zoom .icon-btn { width: 44px; height: 44px; }
-  .kb-map-bar .btn, .kb-map-bar .seg { min-height: 44px; }
-  .kb-map-inspector .btn, .kb-map-list-btn, .kbm-row, .kbm-sources button { min-height: 44px; }
+  .kb-map-sheet-close { display: inline-grid; }
+  .kbm-row, .kbm-sources button { min-height: 44px; }
+  .kb-map-list-btn { position: relative; }
+  .kb-map-list-btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
   .mm-toggle-hit { r: calc(22px / var(--mm-zoom, 1)); }
   /* The +N / − toggle keeps its look; its transparent target grows to 44px on screen at the map's zoom
      (--kbm-zoom), and a tap where targets overlap goes to the nearest (app-kb-map-topics.js). */

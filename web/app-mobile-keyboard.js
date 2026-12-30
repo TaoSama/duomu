@@ -50,8 +50,9 @@ duomuApp.register(function* () {
   function syncSplitTyping() {
     const up = !!view && view.scale < 1.05 && innerHeight - view.height > KEYBOARD_PX;
     const active = document.activeElement;
-    const openPick = !!document.querySelector?.(".pick-pop:not([hidden]), .pick-back:not([hidden])");
-    root?.classList?.toggle("split-typing", up && !!splitTouch?.matches && (!!active?.closest?.(SPLIT_OPEN) || openPick));
+    // Looking for an open picker searches the whole page: only when it matters.
+    root?.classList?.toggle("split-typing", up && !!splitTouch?.matches && (!!active?.closest?.(SPLIT_OPEN) ||
+      !!document.querySelector?.(".pick-pop:not([hidden]), .pick-back:not([hidden])")));
   }
   syncKeyboardMode();
   splitTouch?.addEventListener?.("change", () => { syncKeyboardMode(); syncSplitTyping(); });

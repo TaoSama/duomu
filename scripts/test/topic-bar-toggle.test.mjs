@@ -478,6 +478,6 @@ test("topic bar CSS: matches target tokens, restores droplet fill, caps panel he
   assert.match(css, /\.ptx-bar-row\.done-only :is\(\.ptx-chip, \.ptx-eye, \.ptx-more\)\s*\{\s*min-height:\s*var\(--btn-h\);\s*min-width:\s*var\(--btn-h\)/);
   assert.match(css, /\.ptx-chip-x\s*\{[^}]*width:\s*15px[^}]*height:\s*15px[^}]*border-radius:\s*50%/);
   assert.match(css, /\.ptx-chips\.at-end\s*\{[^}]*mask-image:\s*none/);
-  assert.match(css, /@media \(pointer: coarse\)\s*\{[\s\S]*\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
+  assert.match(css, /\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
   assert.doesNotMatch(css, /inset:\s*-8px 0/, "touch targets must not rely on overlapping negative-margin ::after hacks");
 });
