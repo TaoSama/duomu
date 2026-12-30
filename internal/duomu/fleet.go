@@ -33,6 +33,7 @@ type Machine struct {
 	wbPrivate             bool   // node can filter private Router questions from its structured transcript responses
 	smallModelLocalImages bool   // node can read local larkx media-cache images inside /api/internal/small-model/http
 	smallModelMixedImages bool   // node can append local media-cache images to array content (mixed Hub + Node images)
+	kbModelRoute          bool   // node reports which knowledge-base model channel failed, and why
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string `json:"agents"`
 	Home   string `json:"home,omitempty"`
@@ -711,6 +712,18 @@ func (h *Herdr) SupportsSmallModelMixedImages(machine string) bool {
 	defer h.mu.RUnlock()
 	m := h.remote[machine]
 	return m != nil && m.Online && m.smallModelLocalImages && m.smallModelMixedImages
+}
+
+// SupportsKBModelRoute reports whether the hub may move a knowledge base
+// running on this node to a backup model.
+func (h *Herdr) SupportsKBModelRoute(machine string) bool {
+	if h == nil || machine == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	m := h.remote[machine]
+	return m != nil && m.kbModelRoute
 }
 
 func machineOf(id string) string { _, m := split(id); return m }

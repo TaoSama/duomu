@@ -89,10 +89,10 @@ func TestKBRecoveryBudgetRejectsResetAndStaleWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := meter.reserve(ctx, "a"); err != nil {
+	if err := meter.reserve(ctx, "a", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := stale.reserve(ctx, "a"); !errors.Is(err, errKBRecoveryConflict) {
+	if err := stale.reserve(ctx, "a", nil); !errors.Is(err, errKBRecoveryConflict) {
 		t.Fatalf("stale process reserved the same call: %v", err)
 	}
 	for _, input := range []*kbRecoveryBudget{
@@ -128,7 +128,7 @@ func TestKBRecoveryBudgetLeavesWaitingJobsPending(t *testing.T) {
 	if err := meter.configure(t.Context(), &kbRecoveryBudget{ID: "test", Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := meter.reserve(t.Context(), "test"); err != nil {
+	if err := meter.reserve(t.Context(), "test", nil); err != nil {
 		t.Fatal(err)
 	}
 	sp.kb.recovery = meter
