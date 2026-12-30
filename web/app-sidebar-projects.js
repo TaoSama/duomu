@@ -730,7 +730,7 @@ duomuApp.register(function* (shared) {
     const syncInput = () => {
       sideQuery = input.value;
       clearBtn.hidden = !sideQuery;
-      (0, shared.renderSessions)();
+      (shared.renderTypedSearch ?? shared.renderSessions)();
     };
     input?.addEventListener("compositionstart", () => { composing = true; });
     input?.addEventListener("compositionend", () => {
@@ -796,6 +796,9 @@ duomuApp.register(function* (shared) {
     box.addEventListener("toggle", (event) => {
       const det = event.target.closest?.(".derived-group");
       if (!det || !box.contains(det)) return;
+      // Drawing it open or closed also ends here, maybe after the query changed.
+      if (det._drawnOpen === det.open) return;
+      det._drawnOpen = det.open;
       if (sideQuery.trim()) shared.searchFold[derivedFoldKey(det.dataset.derived)] = !det.open;
       else setDerivedOpen(det.dataset.derived, det.open);
       shared.syncSideSelect?.();

@@ -8,6 +8,11 @@ const tap = (selector, last = false) => async (page) => {
   if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) await page.touchscreen.tap(x, y);
   else await page.mouse.click(x, y);
 };
+const point = (selector) => async (page) => {
+  const box = await page.locator(selector).locator("visible=true").first().boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(300);
+};
 const go = (hash, waitFor) => async (page) => {
   await page.evaluate((h) => { document.querySelectorAll("dialog[open]").forEach((d) => d.close()); if (location.hash !== h) location.hash = h; }, hash);
   if (waitFor) await page.locator(waitFor).first().waitFor();
@@ -128,22 +133,23 @@ const desktop = {
     event: "input", act: key("7"), ready: `document.querySelectorAll("#side-groups mark").length > 0`,
   },
   "side.fold": {
-    reset: async (page) => { await page.locator("#side-search-input").fill(""); await page.evaluate(() => { document.querySelector("#side-groups details.proj").scrollIntoView({ block: "center" }); }); },
+    reset: async (page) => { await page.locator("#side-search-input").fill(""); await page.waitForTimeout(500); await page.evaluate(() => { document.querySelector("#side-groups details.proj").scrollIntoView({ block: "center" }); }); },
+    point: point("#side-groups details.proj > summary h2"),
     act: async (page) => {
       await page.evaluate(() => { window.__benchOpen = document.querySelectorAll("#side-groups details[open]").length; });
       await tap("#side-groups details.proj > summary h2")(page);
     },
     ready: `document.querySelectorAll("#side-groups details[open]").length !== window.__benchOpen`,
   },
-  "menu.foot": { reset: key("Escape"), act: tap("#foot-more"), ready: shown("#foot-menu") },
+  "menu.foot": { reset: key("Escape"), point: point("#foot-more"), act: tap("#foot-more"), ready: shown("#foot-menu") },
   "menu.project": { reset: key("Escape"), act: async (page) => { await page.locator("#side-groups details.proj > summary").first().hover(); await tap("[data-proj-more]")(page); }, ready: shown("#proj-more-pop .po") },
   "menu.session": {
     reset: key("Escape"), event: "contextmenu",
     act: async (page) => { await page.locator("#side-groups .item[data-row]").locator("visible=true").nth(3).click({ button: "right" }); },
     ready: shown("#ctx .po, .ctx-menu .po, .ctx .po, [role=menu] .po, #ctx button"),
   },
-  "dialog.launch": { reset: async (page) => { await page.evaluate(() => document.querySelectorAll("dialog[open]").forEach((d) => d.close())); }, act: tap("#new-btn"), ready: `document.querySelector("#launch")?.open` },
-  "pop.connection": { reset: key("Escape"), act: tap("#nav-devices"), ready: `!!document.querySelector("#ha-pop:not([hidden]) .ha-pop-sec") || ${shown("#devices-body .card")}` },
+  "dialog.launch": { reset: async (page) => { await page.evaluate(() => document.querySelectorAll("dialog[open]").forEach((d) => d.close())); }, settle: 1200, point: point("#new-btn"), act: tap("#new-btn"), ready: `document.querySelector("#launch")?.open` },
+  "pop.connection": { reset: key("Escape"), point: point("#nav-devices"), act: tap("#nav-devices"), ready: `!!document.querySelector("#ha-pop:not([hidden]) .ha-pop-sec") || ${shown("#devices-body .card")}` },
 };
 const mobile = {
   ...files, ...pages,
