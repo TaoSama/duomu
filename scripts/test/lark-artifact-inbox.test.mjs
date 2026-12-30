@@ -285,3 +285,15 @@ test("Feishu content opens in the file reader and closes with it", () => {
   h.visibility(false, root);
   assert.equal(dismissed.length, 1);
 });
+
+test("reader media click forwards gallery items to the shared image lightbox", () => {
+  const opened = [];
+  const h = harness({
+    shared: {
+      openLightbox(items, index) { opened.push({ items, index }); },
+    },
+  });
+  const items = [{ url: "/api/super/lark-artifact/media?type=image&token=IMG1", alt: "独立页" }];
+  h.reader.deps.onMediaOpen(items, 0);
+  assert.deepEqual(opened, [{ items, index: 0 }]);
+});
