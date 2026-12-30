@@ -30,7 +30,7 @@ func readRouterEntry(full, rel string, fi os.FileInfo) (routerFile, error) {
 		f.Big = true
 		return f, nil
 	}
-	if fi.Size() > xferUploadMax { // never sent, so not worth reading
+	if fi.Size() > routerXferMax { // never sent, so not worth reading
 		f.Big, f.Size = true, fi.Size()
 		return f, nil
 	}

@@ -31,6 +31,10 @@ const (
 	routerPullScope = "router-pull" // stage of a hub
 )
 
+// routerXferMax bounds one file of the folder. It is lower than for uploads
+// because HA snapshots hold the whole folder in memory.
+var routerXferMax int64 = 128 << 20 // tests lower it
+
 var errRouterFileChanged = errors.New("router file changed during transfer")
 
 // A file of a single chunk has nothing to resume and stays in the batches.
@@ -49,7 +53,7 @@ func (s *Server) routerXfer(w http.ResponseWriter, r *http.Request) {
 	s.serveXferUpload(w, r, routerXferPath, xferUploadConfig{
 		scope:    routerXferScope,
 		stageDir: func() (string, error) { return stage, nil },
-		limit:    func() int64 { return xferUploadMax },
+		limit:    func() int64 { return routerXferMax },
 		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
 			part, _ := meta.Result["part"].(string)
 			return part != "" && xferPublishedFileValid(ctx, filepath.Join(stage, filepath.Base(part)), meta)
@@ -124,7 +128,7 @@ func (s *Server) claimRouterStages(ctx context.Context, dir string, c routerChan
 	done = func(applied bool) {
 		if applied {
 			for _, meta := range used {
-				removeXferSessionFiles(stage, meta, xferUploadMax)
+				removeXferSessionFiles(stage, meta, routerXferMax)
 			}
 		}
 		for _, fn := range release {
@@ -148,7 +152,7 @@ func (s *Server) claimRouterStages(ctx context.Context, dir string, c routerChan
 		if err != nil {
 			return done, fmt.Errorf("router file %q is not staged: %w", c.p, err)
 		}
-		part, err := xferSessionPart(stage, meta, xferUploadMax)
+		part, err := xferSessionPart(stage, meta, routerXferMax)
 		if err != nil {
 			return done, err
 		}
@@ -158,7 +162,7 @@ func (s *Server) claimRouterStages(ctx context.Context, dir string, c routerChan
 		}
 		if err := part.verify(ctx); err != nil {
 			if ctx.Err() == nil { // unusable: the next sync sends it again
-				removeXferSessionFiles(stage, meta, xferUploadMax)
+				removeXferSessionFiles(stage, meta, routerXferMax)
 			}
 			return done, fmt.Errorf("staged router file %q: %w", c.p, err)
 		}
@@ -211,7 +215,7 @@ func (sp *Super) stageRouterFile(ctx context.Context, client *http.Client, p str
 func (sp *Super) pullRouterFile(ctx context.Context, peer routerPeer, p string, f routerFile) (_ routerFile, release func(), err error) {
 	stage := routerStageDir(sp.routerDir(), routerPullScope)
 	rawURL := "http://node" + routerPeerURL + "&raw=1&file=" + url.QueryEscape(p) + "&sha=" + url.QueryEscape(f.SHA)
-	part, _, sha, unlock, err := sp.s.xferUploads.pullHeld(ctx, peer.client, rawURL, stage, peer.machine, xferUploadMax)
+	part, _, sha, unlock, err := sp.s.xferUploads.pullHeld(ctx, peer.client, rawURL, stage, peer.machine, routerXferMax)
 	if err == nil && sha != f.SHA {
 		dropXferPull(part)
 		unlock()
@@ -354,7 +358,7 @@ func (sp *Super) holdOversizeRouterFiles(machine string, local, remote map[strin
 		files map[string]routerFile
 	}{{hubLabel, local}, {sp.machineLabel(machine), remote}} {
 		for p, f := range side.files {
-			if f.Size > xferUploadMax {
+			if f.Size > routerXferMax {
 				f.Big = true
 				side.files[p] = f
 				line[side.name+"\x00"+p] = fmt.Sprintf("- %s 上的 router/%s（%d MB）", side.name, p, f.Size>>20)
@@ -397,8 +401,8 @@ func (sp *Super) holdOversizeRouterFiles(machine string, local, remote map[strin
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if len(lines) > 0 {
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("目录同步跳过了 %d 份超过 %d MB 的文件，它们只留在原来的电脑上，没有改动：\n%s",
-			len(lines), xferUploadMax>>20, routerNoticeList(lines)), "", "info")
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("目录同步跳过了 %d 份超过 %d MB 的文件，两边都保持原样：\n%s",
+			len(lines), routerXferMax>>20, routerNoticeList(lines)), "", "info")
 	}
 	if err := sp.saveStateDeltaLocked(sp.st, map[string]string{key: string(raw)}); err != nil {
 		log.Printf("router oversize files: %v", err)

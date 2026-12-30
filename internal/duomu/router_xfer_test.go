@@ -347,9 +347,9 @@ func TestRouterXferConflict(t *testing.T) {
 }
 
 func TestRouterXferOversize(t *testing.T) {
-	limit := xferUploadMax
-	xferUploadMax = 5 << 20
-	t.Cleanup(func() { xferUploadMax = limit })
+	limit := routerXferMax
+	routerXferMax = 5 << 20
+	t.Cleanup(func() { routerXferMax = limit })
 	sp, hub, node := remoteRig(t)
 	data := largeContent(1, 6<<20)
 	writeTestFile(t, node, largeNote, data)
@@ -676,5 +676,60 @@ func TestRouterXferRandomFaults(t *testing.T) {
 		if faults.Load() < 25 {
 			t.Fatalf("only %d faults", faults.Load())
 		}
+	}
+}
+
+// The real limit: a file of exactly that size travels, one more byte stays
+// where it is, and outgrowing the limit leaves the other computer's copy alone.
+func TestRouterXferLimitBoundary(t *testing.T) {
+	const limit = 128 << 20
+	if routerXferMax != limit || xferUploadMax != 512<<20 {
+		t.Fatalf("limits: folder %d, uploads %d", routerXferMax, xferUploadMax)
+	}
+	const atLimit, over = "memory/notes/at.bin", "memory/notes/over.bin"
+	for _, side := range []string{"push", "pull"} {
+		t.Run(side, func(t *testing.T) {
+			sp, from, to := remoteRig(t)
+			label := hubLabel
+			if side == "pull" {
+				from, to, label = to, from, "mac"
+			}
+			resize := func(p string, size int64) {
+				t.Helper()
+				writeTestFile(t, from, p, []byte("head"))
+				must(t, os.Truncate(filepath.Join(from, p), size))
+			}
+			size := func(dir, p string) int64 {
+				t.Helper()
+				fi, err := os.Lstat(filepath.Join(dir, p))
+				if errors.Is(err, fs.ErrNotExist) {
+					return -1
+				}
+				must(t, err)
+				return fi.Size()
+			}
+			resize(atLimit, limit)
+			resize(over, limit+1)
+			mustSyncRouter(t, sp)
+			if got := size(to, atLimit); got != limit {
+				t.Fatalf("file at the limit arrived with %d bytes", got)
+			}
+			if a, b := size(from, over), size(to, over); a != limit+1 || b != -1 {
+				t.Fatalf("file over the limit: %d bytes here, %d there", a, b)
+			}
+			got := routerNotices(sp, "跳过")
+			if len(got) != 1 || !strings.Contains(got[0], "超过 128 MB") || !strings.Contains(got[0], label+" 上的 router/"+over) || strings.Contains(got[0], atLimit) {
+				t.Fatalf("notices: %q", got)
+			}
+			resize(atLimit, limit+1)
+			mustSyncRouter(t, sp)
+			mustSyncRouter(t, sp)
+			if a, b := size(from, atLimit), size(to, atLimit); a != limit+1 || b != limit {
+				t.Fatalf("outgrown file: %d bytes here, %d there", a, b)
+			}
+			if got := routerNotices(sp, "跳过"); len(got) != 2 || !strings.Contains(got[1], label+" 上的 router/"+atLimit) || strings.Contains(got[1], over) {
+				t.Fatalf("second notice: %q", got)
+			}
+		})
 	}
 }
