@@ -167,7 +167,9 @@
 .wb-agenda-row.is-alert .wb-agenda-tag { color: var(--danger); }
 .wb-agenda-row.is-done .wb-agenda-row-title { color: var(--t-meta); }
 .wb-agenda-fold { width: 100%; padding: 0; background: transparent; border: 0; text-align: start; }
+.wb-agenda-fold:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
 .wb-agenda-fold .wb-agenda-row-body { color: var(--t-meta); font-size: 13px; }
+.wb-agenda-fold[data-wb-agenda-done="bottom"]:hover .wb-agenda-row-body { color: var(--fg); }
 .wb-agenda-now { height: 28px; align-items: center; }
 .wb-agenda-now .wb-agenda-rail { height: 100%; }
 .wb-agenda-now .wb-agenda-rail::after {
@@ -193,7 +195,27 @@
   font-size: 13px;
 }
 .wb-agenda-later-toggle:hover { color: var(--fg); }
-.wb-agenda-later-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.wb-agenda-later-toggle:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
+.wb-agenda-later-toggle > svg { flex: none; transition: transform .15s ease; }
+.wb-agenda-later-toggle[aria-expanded="true"] > svg { transform: rotate(-90deg); }
+.wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle { border-top: var(--bw) solid var(--line); }
+@media (min-height: 501px) {
+  .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle.is-sticky,
+  .wb-agenda-fold[data-wb-agenda-done="bottom"].is-sticky {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    background: var(--bg);
+  }
+  .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle.is-stuck,
+  .wb-agenda-fold[data-wb-agenda-done="bottom"].is-stuck {
+    border-top: var(--bw) solid var(--line);
+  }
+  .wb-agenda-fold[data-wb-agenda-done="bottom"].is-stuck .wb-agenda-rail::before { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-agenda-later-toggle > svg { transition: none; }
+}
 .wb-agenda-empty { margin: 10px 0 0; padding-left: 90px; color: var(--t-meta); font-size: 13px; }
 
 .wb-agenda-glance { padding: 40px 28px; border-inline-start: 1px solid var(--line); }
@@ -333,6 +355,8 @@
   .wb-agenda-row-body { padding: 10px 8px 12px; margin-left: -8px; }
   .wb-agenda-row time { padding-top: 12px; }
   .wb-agenda-row .wb-agenda-rail::after { top: 16px; }
+  .wb-agenda-fold::after { content: ""; position: absolute; inset: -4px 0; }
+  .wb-agenda-fold[data-wb-agenda-done="bottom"].is-stuck::after { inset: -4px 0 0; }
   .wb-agenda-tag { display: none; }
   .wb-agenda-empty { padding-left: 76px; }
   .wb-agenda.is-detail .wb-agenda-scroll { visibility: hidden; }
