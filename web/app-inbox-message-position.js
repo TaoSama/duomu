@@ -22,6 +22,7 @@ duomuApp.register(function* (shared) {
       settingsOpen: shared.inboxCfgOpen,
       workbench: (0, shared.workbenchInbox)(),
       preview: shared.inboxDetail ? null : shared.inboxPreview,
+      skeleton: !shared.inboxDetail && shared.inboxPreview ? (0, shared.skeletonHTML)() : "",
       loadError: shared.inboxDetail ? "" : shared.inboxLoadError,
       loadSlow: !shared.inboxDetail && shared.inboxLoadSlow,
       unreadAnchor: u?.anchorId || "",
@@ -75,7 +76,9 @@ duomuApp.register(function* (shared) {
   }
   function placeInboxMessages(msgs, opts, previous) {
     const returning = !opts.topicRoot && shared.inboxParentScroll;
-    const unread = shared.inboxUnread?.jump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
+    // Someone already reading the kept copy is not taken to the unread mark.
+    const reading = previous.position && !previous.atBottom;
+    const unread = shared.inboxUnread?.jump && !reading && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
     if (returning) {
       shared.inboxParentScroll = null;
       shared.inboxNeedTop = shared.inboxNeedBottom = false;

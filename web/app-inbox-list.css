@@ -219,3 +219,4 @@
 }
 .conv-msgs-empty { display: grid; place-items: center; }
 .conv-preview-msgs { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
+.conv-preview-msgs > .thread-skel { padding-inline: var(--card-px); }

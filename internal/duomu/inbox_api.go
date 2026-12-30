@@ -87,7 +87,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": inboxHistoryCursor, "error": "无效的历史位置，请重新打开会话"})
 			return
 		}
-		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before, lang)
+		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before, lang, false)
 		if page.cursorInvalid {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": inboxHistoryCursor, "error": "历史位置已失效，请重新打开会话"})
 			return
@@ -123,9 +123,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang)
+	prefetch := query.Get("prefetch") == "1"
+	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
 	msgs = recent.msgs
-	if recent.history != nil && recent.history.Read != nil {
+	if recent.history != nil && recent.history.Read != nil && !prefetch {
 		c = s.observeInboxRead(c, recent.history.Read)
 	}
 	if recent.localized {

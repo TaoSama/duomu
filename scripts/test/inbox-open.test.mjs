@@ -11,7 +11,7 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [], progress = [];
-  const previewDelays = [], slowTimers = [];
+  const previewDelays = [], slowTimers = [], ahead = new Map();
   const returns = [], page = { hidden: false, addEventListener: (type, fn) => { if (type === "visibilitychange") returns.push(fn); } };
   let messages = null;
   const makeButton = () => {
@@ -30,6 +30,7 @@ function fixture(ids = ["one", "two"]) {
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
+    inboxPreload: { look() {}, take: (id) => { const reading = ahead.get(id); ahead.delete(id); return reading; }, stop() {}, reset() {} },
     activeInboxLink: null,
     autoTab: "inbox",
     workbenchInbox: () => false,
@@ -90,12 +91,12 @@ function fixture(ids = ["one", "two"]) {
     section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, retryInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loadErrorNow: () => inboxLoadError, loadSlowNow: () => inboxLoadSlow, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, retryInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, preloadInboxConv, kept: () => inboxDetails, loadErrorNow: () => inboxLoadError, loadSlowNow: () => inboxLoadSlow, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, page, comeBack: () => { page.hidden = false; for (const fn of returns.splice(0)) fn(); }, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, mentionButton, bottomButton, previewDelays, slowTimers,
+  return { ...run, page, comeBack: () => { page.hidden = false; for (const fn of returns.splice(0)) fn(); }, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, mentionButton, bottomButton, previewDelays, slowTimers, ahead,
     showMention: (id) => { hasMention = true; run.setMention(id); },
     delayScroll: () => { holdScroll = true; },
     finishScroll: () => { holdScroll = false; finishScroll(); },
@@ -193,7 +194,7 @@ test("cached messages use current list settings including omitted fields", async
 });
 
 for (const [name, change] of Object.entries({
-  unread: { unread: 1 }, timestamp: { last_at: "later" }, preview: { preview: "new" }, owner: { owner: true },
+  owner: { owner: true }, handling: { on: false },
 })) {
   test(`a changed ${name} prevents the cached first frame`, async () => {
     const f = fixture();
@@ -846,6 +847,114 @@ test("a retry pending when the reader leaves is dropped, and a deleted conversat
   assert.equal(f.draws.at(-1).id, "");
 });
 
+for (const [name, change] of Object.entries({ unread: { unread: 1 }, timestamp: { last_at: "later" }, preview: { preview: "new" } })) {
+  test(`a changed ${name} shows the kept messages first, then the new ones`, async () => {
+    const f = fixture();
+    f.openInboxConv("one");
+    f.reads[0].resolve(f.detail(0, "old"));
+    await f.loaded();
+    f.openInboxConv("two");
+    Object.assign(f.convs[0], change);
+    const seen = f.seen.length;
+    f.openInboxConv("one");
+    assert.equal(f.draws.at(-1).detail.msgs[0].text, "old");
+    assert.equal(f.draws.at(-1).detail.conv.unread, f.convs[0].unread);
+    assert.equal(f.seen.length, seen, "the kept copy alone marks nothing read");
+    f.reads[2].resolve(f.detail(0, "new"));
+    await f.loaded();
+    assert.equal(f.draws.at(-1).detail.msgs[0].text, "new");
+  });
+}
+
+test("a kept copy older than the list says so when the refresh fails", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  f.reads[0].resolve(f.detail(0, "old"));
+  await f.loaded();
+  f.openInboxConv("two");
+  f.convs[0].last_at = "later";
+  const opening = f.openInboxConv("one");
+  f.reads[2].reject(Object.assign(new Error("bad gateway"), { status: 502 }));
+  await opening;
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "old");
+  assert.equal(f.draws.at(-1).detail.history_unavailable, true);
+});
+
+test("reading ahead only asks for a marked copy and keeps it: nothing is opened, written or marked read", async () => {
+  const f = fixture();
+  f.convs[0].unread = 3;
+  const before = JSON.stringify(f.convs);
+  const reading = f.preloadInboxConv("one", new AbortController().signal);
+  assert.deepEqual(f.reads.map((r) => r.path), ["/api/inbox/conv?id=one&prefetch=1"]);
+  f.reads[0].resolve(f.detail(0, "ahead"));
+  await reading;
+  assert.equal(JSON.stringify(f.convs), before);
+  assert.deepEqual([f.seen, f.writes, f.progress, f.draws, f.canceled], [[], [], [], [], []]);
+
+  f.openInboxConv("one");
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "ahead");
+  assert.equal(f.draws.at(-1).detail.conv.unread, 3);
+  assert.equal(f.reads[1].path, "/api/inbox/conv?id=one", "opening reads it for real");
+});
+
+test("an unusable answer to a read ahead is not kept", async () => {
+  const f = fixture();
+  for (const change of [{ history_unavailable: true }, { conv: { id: "two" } }]) {
+    const reading = f.preloadInboxConv("one", new AbortController().signal);
+    f.reads.at(-1).resolve({ ...f.detail(0, "ahead"), ...change });
+    await reading;
+    assert.equal(f.kept().size, 0);
+  }
+  const gone = new AbortController(), late = f.preloadInboxConv("one", gone.signal);
+  gone.abort();
+  f.reads.at(-1).resolve(f.detail(0, "late"));
+  await late;
+  assert.equal(f.kept().size, 0);
+});
+
+test("a read begun on press shows when it lands, and the real read follows it", async () => {
+  const f = fixture();
+  const pressed = f.preloadInboxConv("one", new AbortController().signal);
+  f.ahead.set("one", pressed);
+  const opening = f.openInboxConv("one");
+  assert.equal(f.draws.at(-1).detail, null);
+  f.reads[0].resolve(f.detail(0, "pressed"));
+  await tick();
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "pressed");
+  assert.deepEqual(f.seen, []);
+  assert.equal(f.reads[1].path, "/api/inbox/conv?id=one");
+  f.reads[1].resolve(f.detail(0, "real"));
+  await opening;
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "real");
+  assert.deepEqual(f.seen, ["one"]);
+});
+
+test("kept conversations are bounded by count and by size", async () => {
+  const f = fixture(Array.from({ length: 40 }, (_, i) => "c" + i));
+  const keep = async (i, text) => {
+    const reading = f.preloadInboxConv("c" + i, new AbortController().signal);
+    f.reads.at(-1).resolve(f.detail(i, text));
+    await reading;
+  };
+  for (let i = 0; i < 40; i++) await keep(i, "short");
+  assert.equal(f.kept().size, 30);
+  assert.ok(!f.kept().has("c9") && f.kept().has("c39"));
+  await keep(0, "x".repeat(3_000_000));
+  await keep(1, "x".repeat(3_000_000));
+  assert.deepEqual([...f.kept().keys()], ["c1"]);
+});
+
+test("someone reading the kept copy is not taken to the unread topic when the refresh lands", () => {
+  const f = fixture();
+  f.convs[0].unread = 2;
+  f.openInboxConv("one");
+  const list = messageList({ topic: true, top: 700 });
+  list.querySelector = (selector) => (selector === "[data-unread-anchor]" ? list.children[0] : null);
+  f.showMessages(list);
+  f.placeInboxMessages(list, {}, { atBottom: false, position: { scrollTop: 700 } });
+  assert.notEqual(list.scrollTop, 2388);
+});
+
 // Which read may mark the whole conversation read: the opening's own, at the first try, with messages in view.
 for (const [late, settle] of [
   ["succeeds late", (f) => f.reads[0].resolve(f.detail(0, "late"))],
@@ -942,4 +1051,32 @@ test("coming back to another conversation, or to a failing line, marks nothing",
     await tick();
     assert.deepEqual(f.seen, [], then);
   }
+});
+
+test("a copy read ahead never counts as read: not when the reader engages it, not when the refresh fails", async () => {
+  const f = fixture();
+  f.convs[0].unread = 2;
+  const reading = f.preloadInboxConv("one", new AbortController().signal);
+  f.reads[0].resolve(f.detail(0, "ahead"));
+  await reading;
+  const opening = f.openInboxConv("one", false, true);
+  assert.equal(f.detailNow().msgs[0].text, "ahead");
+  f.engageInboxPreview();
+  assert.deepEqual(f.seen, []);
+  f.reads[1].reject(Object.assign(new Error("bad gateway"), { status: 502 }));
+  await opening;
+  assert.deepEqual(f.seen, []);
+});
+
+test("重试 while a read begun on press is still out marks nothing read", async () => {
+  const f = fixture();
+  const pressed = f.preloadInboxConv("one", new AbortController().signal);
+  f.ahead.set("one", pressed);
+  const opening = f.openInboxConv("one"), retry = f.retryInboxConv();
+  f.reads[0].resolve(f.detail(0, "pressed"));
+  await tick();
+  for (const read of f.reads.slice(1)) read.resolve(f.detail(0, "real"));
+  await Promise.all([opening, retry]);
+  assert.equal(f.detailNow().msgs[0].text, "real");
+  assert.deepEqual(f.seen, []);
 });

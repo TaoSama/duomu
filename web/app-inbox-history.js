@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
+    get preloadInboxConv() { return preloadInboxConv; },
     get openingReadsAll() { return openingReadsAll; },
     get retryInboxConv() { return retryInboxConv; },
     get setConv() { return setConv; },
@@ -237,8 +238,8 @@ duomuApp.register(function* (shared) {
   }
   // Without a read boundary, opening a conversation marks all of it read. That
   // takes messages on screen, and an answer that came at once: after a second
-  // try nobody can say the reader was still looking.
-  const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && d.conv.kind !== "doc" && !d.history_unavailable &&
+  // try nobody can say the reader was still looking. A kept copy is no answer.
+  const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && !d.kept && d.conv.kind !== "doc" && !d.history_unavailable &&
     (!d.history?.read || !d.conv.read_source);
   let inboxLoading = null;
   let inboxConvEpoch = 0;
@@ -255,6 +256,38 @@ duomuApp.register(function* (shared) {
       }
     }
     return invalidatedLoadingCur;
+  }
+  const KEPT_CONVS = 30, KEPT_CHARS = 4_000_000;
+  function keepInboxDetail(id, detail, sourceName) {
+    const kept = shared.inboxDetails;
+    kept.delete(id);
+    kept.set(id, { detail, sourceName, chars: JSON.stringify(detail).length });
+    let chars = 0;
+    for (const entry of kept.values()) chars += entry.chars;
+    for (const [oldest, entry] of kept) {
+      if (kept.size <= KEPT_CONVS && chars <= KEPT_CHARS) break;
+      kept.delete(oldest);
+      chars -= entry.chars;
+    }
+  }
+  const listName = (id) => shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name;
+  // Reads a conversation nobody has opened. The hub answers without taking note
+  // of it, and nothing but the kept copy changes here.
+  async function preloadInboxConv(id, signal) {
+    const lang = localizedLarkConv(id) ? inboxLang() : "", version = inboxConvVersions.get(id) || 0;
+    const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal });
+    if (signal.aborted || d.conv?.id !== id || d.history_unavailable || (inboxConvVersions.get(id) || 0) !== version ||
+        (lang && lang !== inboxLang())) return;
+    d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
+    if (lang) d.inboxLang = lang;
+    keepInboxDetail(id, d, lang ? listName(id) : undefined);
+  }
+  // A read begun when the finger came down shows as soon as it lands.
+  async function showReadAhead(reading, id, stale) {
+    await Promise.race([reading, (0, shared.sleep)(INBOX_CONV_SLOW_MS)]); // not much longer than usual
+    if (stale() || shared.inboxDetail || !(0, shared.showKeptConv)(id)) return;
+    shared.inboxPreview = null;
+    if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
   }
   // 重试: the read under way is given up, and what the new one brings came of a second try.
   function retryInboxConv() {
@@ -275,7 +308,7 @@ duomuApp.register(function* (shared) {
     const lang = localizedLarkConv(id) ? inboxLang() : "";
     const version = inboxConvVersions.get(id) || 0;
     if (inboxLoading?.id === id && inboxLoading.lang === lang && inboxLoading.version === version && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
-    const sourceName = lang ? shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name : undefined;
+    const sourceName = lang ? listName(id) : undefined;
     const request = { id, openDoc, lang, version, controller: new AbortController() };
     const { signal } = request.controller;
     const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
@@ -287,9 +320,13 @@ duomuApp.register(function* (shared) {
       shared.inboxLoadSlow = true;
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
     }, INBOX_CONV_SLOW_MS);
+    // Time already spent on the read ahead counts: the reason still comes after about 10 s.
+    const begun = Date.now(), [firstTry, ...laterTries] = INBOX_CONV_TRY_MS;
+    const readNow = () => readConv(url, { signal }, () => !stale(), waiting ? [Math.max(INBOX_CONV_SLOW_MS, firstTry - (Date.now() - begun)), ...laterTries] : undefined);
+    const ahead = shared.inboxPreload.take(id);
     const fresh = openDoc
       ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST", signal }, () => false, waiting ? INBOX_CONV_TRY_MS.slice(0, 1) : undefined)
-      : readConv(url, { signal }, () => !stale(), waiting ? INBOX_CONV_TRY_MS : undefined);
+      : ahead ? showReadAhead(ahead, id, stale).then(readNow) : readNow();
     // The list preview paints immediately. A small local window can arrive
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
@@ -324,8 +361,7 @@ duomuApp.register(function* (shared) {
       if (lang) d.inboxLang = lang;
       shared.inboxDetails.delete(id);
       if (!d.history_unavailable || d.history_loaded) { // a kept window reopens with the failure still shown
-        shared.inboxDetails.set(id, { detail: d, sourceName, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
-        if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
+        keepInboxDetail(id, d, sourceName);
       }
       if (!shared.inboxOlder?.paged && !shared.inboxOlder?.loading && !d.history_unavailable && shared.inboxOlder?.next !== d.history?.next) {
         shared.inboxOlderPrefetch.cancel();
@@ -357,7 +393,11 @@ duomuApp.register(function* (shared) {
         if (shared.inboxDetail) shared.inboxPreview = { conv: shared.inboxDetail.conv };
         shared.inboxDetail = null;
         shared.inboxLoadError = readErrorText(err);
-      } else console.debug("refreshing conversation:", err.message);
+      } else {
+        console.debug("refreshing conversation:", err.message);
+        // The list already shows something newer than this copy: say that it is missing.
+        if (shared.inboxDetail.behind) shared.inboxDetail = { ...shared.inboxDetail, history_unavailable: true, history_loaded: true };
+      }
       return false;
     }).finally(() => {
       clearTimeout(slow);

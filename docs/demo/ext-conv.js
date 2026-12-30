@@ -14,7 +14,7 @@
       extLabel, kindLabel, outLine, dayLabel, avatar, avatarImage, SQUARE,
     } = deps;
 
-    function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow }) {
+    function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow, skeleton = "" }) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
       const preview = clean(c?.preview), messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
       const backLabel = tx("inbox.backList", null, "返回会话列表");
@@ -30,6 +30,7 @@
         <div class="conv-stage">
           <div class="conv-preview-msgs">
             ${messages.length ? `<ul class="rows" aria-label="${esc(tx("inbox.localPreviewAria", null, "本地已保留消息"))}">${messages.map((text) => `<li class="empty-row">${esc(text)}</li>`).join("")}</ul>` : preview ? `<div class="empty-row">${esc(preview)}</div>` : ""}
+            ${messages.length || loadError ? "" : skeleton}
           </div>
           ${banner}
         </div>

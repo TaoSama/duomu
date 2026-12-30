@@ -20,8 +20,6 @@ duomuApp.register(function* (shared) {
     get signupAvatar() { return signupAvatar; }, set signupAvatar(value) { signupAvatar = value; },
     get inboxDetails() { return inboxDetails; },
     get inboxOlder() { return inboxOlder; }, set inboxOlder(value) { inboxOlder = value; },
-    get INBOX_DETAIL_CACHE_SIZE() { return INBOX_DETAIL_CACHE_SIZE; },
-    get INBOX_DETAIL_TTL_MS() { return INBOX_DETAIL_TTL_MS; },
     get inboxQuery() { return inboxQuery; }, set inboxQuery(value) { inboxQuery = value; },
     get inboxHelpOpen() { return inboxHelpOpen; }, set inboxHelpOpen(value) { inboxHelpOpen = value; },
     get inboxCfgOpen() { return inboxCfgOpen; }, set inboxCfgOpen(value) { inboxCfgOpen = value; },
@@ -123,10 +121,9 @@ duomuApp.register(function* (shared) {
   let botWizard = null;
   const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;
+  // Conversations read before, by id, oldest first. Only in this page's memory: gone on reload and sign-out.
   const inboxDetails = new Map();
   let inboxOlder = null;
-  const INBOX_DETAIL_CACHE_SIZE = 20;
-  const INBOX_DETAIL_TTL_MS = 5 * 60_000;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true, inboxAiFooterManual = false;
