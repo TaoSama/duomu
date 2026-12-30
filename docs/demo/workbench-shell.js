@@ -83,7 +83,7 @@
     // shared sign-in the address needs a ticket, so a plain click asks for one
     // (workbench.js) and the browser's own new-tab gestures open the module page.
     function navTarget(m) {
-      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url);
+      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url) && host(m.url);
       if (!direct) return `href="${href(m)}"${linkAttr(m)}`;
       return `href="${esc(m.hub_login ? href(m) : m.url)}" target="_blank" rel="noopener noreferrer"${m.hub_login ? ` data-wb-open-mod="${esc(m.id)}"` : ""}`;
     }

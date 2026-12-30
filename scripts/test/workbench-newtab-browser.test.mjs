@@ -77,6 +77,42 @@ for (const shape of [{ width: 1440, height: 900 }, { width: 712, height: 790, to
   });
 }
 
+test("a blocked tab takes no ticket and leads to the module page, whose button opens the site in place", async (t) => {
+  const page = await openWorkbench(t);
+  await page.evaluate(async (url) => {
+    const fetchDemo = window.fetch;
+    window.__tickets = 0;
+    window.open = () => null;
+    window.fetch = (input, init) => {
+      if (!String(input?.url || input).endsWith("/api/wb/enter")) return fetchDemo(input, init);
+      window.__tickets++;
+      return Promise.resolve(new Response(JSON.stringify({ url }), { headers: { "content-type": "application/json" } }));
+    };
+    const cfg = await (await fetch("/api/wb")).json();
+    cfg.modules.find((m) => m.id === "books").hub_login = true;
+    await fetch("/api/wb", { method: "POST", body: JSON.stringify(cfg) });
+    location.hash = "#/wb/_/settings";
+  }, ticket);
+  await page.waitForFunction(() => document.querySelector('#wb-nav a[title="灵感速记"]')?.dataset.wbOpenMod);
+  await titled(page, "灵感速记").click();
+  const button = page.locator("#wb-main [data-wb-open]");
+  await button.waitFor();
+  assert.equal(await page.evaluate(() => window.__tickets), 0);
+  await button.click();
+  await page.waitForURL(ticket);
+});
+
+test("an address without a host is not offered as a link to a site", async (t) => {
+  const page = await openWorkbench(t);
+  await page.evaluate(async () => {
+    const cfg = await (await fetch("/api/wb")).json();
+    cfg.modules.find((m) => m.id === "books").url = "https://";
+    await fetch("/api/wb", { method: "POST", body: JSON.stringify(cfg) });
+    location.hash = "#/wb/_/settings";
+  });
+  await page.waitForFunction(() => document.querySelector('#wb-nav a[title="灵感速记"]')?.getAttribute("href") === "#/wb/books");
+});
+
 test("Enter, middle click and Ctrl or Command click open the site once each", async (t) => {
   const page = await openWorkbench(t), link = titled(page, "灵感速记"), before = await place(page);
   await link.focus();
