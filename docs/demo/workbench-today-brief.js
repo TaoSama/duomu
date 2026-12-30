@@ -90,9 +90,21 @@
     return "";
   }
 
+  // The same name the "waiting for you" list gives it. One too long for that
+  // list ends at a sentence or a clause, never halfway.
+  function decisionTitle(raw) {
+    const text = window.duomuWorkbenchText;
+    const short = text.title(raw);
+    if (!short.endsWith("…")) return short;
+    const room = short.slice(0, -1);
+    const whole = room.match(/^.*?(?:[。！？!?；;]|\.(?=\s))/u) || room.match(/^.*(?=[，、]|,\s)/u);
+    return whole ? whole[0].replace(/[。；;.]$/, "") : short;
+  }
+
   function renderPointHTML(point, esc) {
     if (!point || typeof point !== "object") return "";
-    const title = String(point.title || "").trim();
+    const raw = String(point.title || "").trim();
+    const title = point.kind === "decide" ? decisionTitle(raw) : raw;
     const href = safePointHref(point.href);
     const tail = String(point.text || "").trim();
     if (!title && !tail) return "";

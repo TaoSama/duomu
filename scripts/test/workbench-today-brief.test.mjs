@@ -15,6 +15,7 @@ function loadBriefEnv(lang = "zh") {
   vm.runInContext(readFileSync(new URL("../../web/i18n.js", import.meta.url), "utf8"), ctx);
   vm.runInContext(readFileSync(new URL("../../web/i18n-workbench.js", import.meta.url), "utf8"), ctx);
   ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
+  vm.runInContext(readFileSync(new URL("../../web/workbench-text.js", import.meta.url), "utf8"), ctx);
   vm.runInContext(readFileSync(new URL("../../web/workbench-today-brief.js", import.meta.url), "utf8"), ctx);
   return {
     ctx,
@@ -1187,4 +1188,30 @@ test("R3 P1-1 (slow API): rapid snapshot pushes never abort an in-flight retry G
   assert.equal(briefCalls, 3, "queued online retry must run once right after in-flight GET fails");
   assert.match(container.innerHTML, /网关重连/, "brief must render once follow-up completes");
   today.hide();
+});
+
+test("a decision is called what the waiting list calls it and never stops halfway", () => {
+  const { ctx, brief } = loadBriefEnv();
+  const shown = (title, kind = "decide") => brief.renderCard({
+    ...baseOpts,
+    view: { date: "2026-12-30", state: "ready", summary: { ...sampleSummary, points: [{ kind, title, href: "#/d/e15", text: "" }] }, finalized_at: null, notice: null, can_refresh: true },
+  }).match(/<a href="#\/d\/e15">(.*?)<\/a>/)[1];
+  const listed = (title) => ctx.window.duomuWorkbenchText.title(title);
+  const long = "这一段很长的说明没有冒号也不分段".repeat(3);
+
+  for (const [raw, want] of [
+    ["按团队放行可以做，不用申请新权限：演示团队的人能认出来，外包、外部人员和查不到团队的都不放行", "按团队放行可以做，不用申请新权限"],
+    ["灰度窗口选哪个？", "灰度窗口选哪个？"],
+    ["Ship tonight or tomorrow: tonight is quieter, tomorrow has more people around", "Ship tonight or tomorrow"],
+  ]) {
+    assert.equal(shown(raw), want);
+    assert.equal(shown(raw), listed(raw));
+  }
+  assert.equal(shown("导出要不要改成每天一次？" + long), "导出要不要改成每天一次？");
+  assert.equal(shown("导出改成每天一次。" + long), "导出改成每天一次");
+  assert.equal(shown("导出改成每天一次，" + long), "导出改成每天一次");
+  // The hub cuts a long summary before the page sees it.
+  assert.equal(shown("移动端的输入框可以再矮一点，不影响按钮和字号，图是用演示数据截的真机还没 …"), "移动端的输入框可以再矮一点，不影响按钮和字号");
+  assert.equal(shown(long), listed(long)); // nowhere to stop
+  assert.equal(shown("重连：弱网压测", "doing"), "重连：弱网压测");
 });
