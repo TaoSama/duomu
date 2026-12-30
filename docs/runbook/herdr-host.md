@@ -1,6 +1,8 @@
 # macOS：让 Agent 的文件夹授权只问一次
 
-原理见 `docs/pitfall/child-processes.md`。`duomu herdr-host` 常驻并拉起 herdr，「完全磁盘访问权限」只给 `duomu`。开了以后，herdr 面板里的所有 Agent 和命令都能读这台电脑上几乎所有个人文件。
+原理见 `docs/pitfall/child-processes.md`。`duomu herdr-host` 常驻并拉起 herdr，「完全磁盘访问权限」只给 `duomu`。开了以后，从 herdr 面板里启动的 Agent 和命令都能读这台电脑上几乎所有个人文件。
+
+**Codex 默认不在范围内。** Codex 0.163 起，命令由它自己的常驻后台进程（`codex app-server`）执行，不在 herdr 的启动链里，不算在 `duomu` 名下，读「下载」「文稿」仍可能逐个弹窗。用 `codex --no-daemon` 启动的会话才算。
 
 ## 独立试验
 
@@ -108,7 +110,27 @@ rm -rf "$T"
 
 1. 发布并升级这台电脑的 `duomu`，再重跑 `sh docs/install.sh node`（hub 用 `hub` 和原来的参数）。它会加上 `com.duomu.herdr-host`，不动正在运行的 herdr；但会照常重启 node 或 hub 服务。
 2. 按试验第 2 步，把正式的 `duomu`（默认在 `~/.local/bin/duomu`）加进「完全磁盘访问权限」。
-3. 等 Agent 都空闲后运行 `herdr server stop`。这会结束所有面板。`herdr-host` 约 6 秒后拉起新的 herdr。热升级不能代替这一步：新进程会沿用旧的归属。
+3. 等 Agent 都空闲后运行 `herdr server stop`。这会结束所有面板。`herdr-host` 约 6 秒后拉起新的 herdr。热升级不能代替这一步：新进程会沿用旧的归属。会话能否接上见下一节。
+
+## 冷重启后会话能否接上
+
+herdr 恢复面板布局后，会在原面板里重新运行 Agent 的恢复命令。隔离实测（herdr 0.9.5、Claude Code 2.1.358、Codex 0.172.0）：
+
+| 会话 | 结果 |
+| --- | --- |
+| Claude | 自动接上，对话完整，面板号不变 |
+| Codex，`--no-daemon` 启动 | 自动接上，对话完整，面板号不变 |
+| Codex，默认方式启动 | 不接上，面板只剩 shell；herdr 没收到它的会话 ID |
+
+- **正在执行的那一轮会中断**，不会自动继续，要再发一句话。默认方式的 Codex 例外：命令在后台进程里继续跑，只是界面没了。`--no-daemon` 的 Codex 被中断时，它启动的命令可能留下来，需要自己结束。
+- **启动参数和环境变量不保留**。恢复命令只有 `claude --resume <id>` 或 `codex resume <id>`，模型、免确认、`--allowedTools`、`--no-daemon` 以及启动时临时设的接口地址，都退回 shell 别名和配置文件里的默认值。实测 Claude 从指定的模型换成了默认模型；`--no-daemon` 启动的 Codex 恢复后又回到后台进程执行命令。
+
+操作：
+
+1. 重启前等 Agent 空闲，运行 `herdr agent list`，记下每个会话的面板号和 `agent_session`，以及启动参数（`ps -o command= -p <pid>`）。没有 `agent_session` 的不会自动接上；Codex 在会话里用 `/status` 查 ID。
+2. 重启后再运行 `herdr agent list` 核对。
+3. 没接上的，在原面板运行 `codex resume <id>`。不要用 `--last`，它会打开这台电脑上最近的任意会话，可能是别人正在用的。
+4. 模型或参数不对的，退出后带上原来的参数重新运行恢复命令。
 
 ## 退回
 
