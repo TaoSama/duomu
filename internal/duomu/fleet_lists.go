@@ -10,10 +10,12 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 func isTimeoutErr(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, yamux.ErrConnectionWriteTimeout) {
 		return true
 	}
 	var ne net.Error

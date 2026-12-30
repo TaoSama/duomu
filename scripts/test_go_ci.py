@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,7 +14,9 @@ from unittest import mock
 
 import check
 import ci_reuse
+import ci_runs
 import go_test_shards as shards
+import release_gate
 
 
 def package(import_path, *imports):
@@ -117,8 +120,9 @@ class BrowserGateTests(unittest.TestCase):
         with (
             mock.patch.object(check, "run") as run,
             mock.patch.object(check, "run_browser_suites") as run_suites,
-            mock.patch.object(check, "capture") as capture,
+            mock.patch.object(check, "capture", return_value="Noto Sans CJK SC") as capture,
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             check.run_browser_tests()
 
@@ -128,7 +132,7 @@ class BrowserGateTests(unittest.TestCase):
         self.assertEqual(sorted(test.args[0]), sorted(check.BROWSER_TESTS))
         self.assertEqual(test.kwargs["env"]["DUOMU_TEST_DEMO_DIR"], demo)
         self.assertEqual(test.kwargs["env"]["COLLIE_TEST_PLAYWRIGHT"], "/installed/playwright")
-        capture.assert_called_once_with(["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
+        self.assertEqual(capture.call_args_list[0].args[0], ["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
         self.assertFalse(Path(demo).parent.exists())
 
     def test_browser_and_shard_env_strip_live_hub_variables(self):
@@ -180,8 +184,9 @@ class BrowserGateTests(unittest.TestCase):
             mock.patch.dict(os.environ, polluted, clear=True),
             mock.patch.object(check, "run") as run,
             mock.patch.object(check, "run_browser_suites") as run_suites,
-            mock.patch.object(check, "capture"),
+            mock.patch.object(check, "capture", return_value="Noto Sans CJK SC"),
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             check.run_browser_tests()
         for call in [*run.call_args_list, *run_suites.call_args_list]:
@@ -200,6 +205,27 @@ class BrowserGateTests(unittest.TestCase):
             check.execute({"build": True, "internal_duomu": False, "go_packages": [], "frontend": False}, "build")
         commands = [call.args[0] for call in run.call_args_list]
         self.assertIn(["go", "test", "-count=1", "./internal/testenv"], commands)
+
+    def test_another_chinese_font_is_named_locally_and_fails_in_ci(self):
+        with (
+            mock.patch.object(check, "capture", return_value="Droid Sans Fallback"),
+            contextlib.redirect_stderr(io.StringIO()) as warned,
+        ):
+            self.assertIn("Droid Sans Fallback", check.check_cjk_font({}))
+            self.assertIn("Droid Sans Fallback", warned.getvalue())
+            with self.assertRaisesRegex(check.CheckError, "Droid Sans Fallback"):
+                check.check_cjk_font({"GITHUB_ACTIONS": "true"})
+
+    def test_a_browser_failure_repeats_that_the_font_differs(self):
+        with (
+            mock.patch.object(check, "run"),
+            mock.patch.object(check, "capture", return_value="PingFang SC"),
+            mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            mock.patch.object(check, "run_browser_suites", side_effect=check.CheckError("bad.mjs failed")),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(check.CheckError, "(?s)bad.mjs failed.*PingFang SC"),
+        ):
+            check.run_browser_tests(base_env={"PATH": os.environ.get("PATH", "")})
 
     def test_stale_demo_fails_without_starting_browser(self):
         with (
@@ -246,6 +272,7 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
+        self.assertEqual(matrices[1][1], "6", "the browser suites need six runners to stay within the time limit")
 
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
@@ -306,7 +333,7 @@ class ParallelTests(unittest.TestCase):
 
     def test_failed_browser_suite_fails_the_gate_after_the_others_ran(self):
         def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="")
+            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="# pass 1\n# skipped 0\n")
 
         with (
             mock.patch.object(check.subprocess, "run", side_effect=run) as started,
@@ -315,6 +342,49 @@ class ParallelTests(unittest.TestCase):
         ):
             check.run_browser_suites(["bad.mjs", "good.mjs"], env={})
         self.assertEqual(started.call_count, 2)
+
+    def test_a_suite_that_skipped_itself_fails_the_gate(self):
+        for output, reason in (("", "ran no test"), ("# pass 0\n# skipped 3\n", "ran no test"), ("ℹ pass 1\nℹ skipped 2\n", "skipped 2")):
+            with (
+                self.subTest(output),
+                mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(check.CheckError, f"idle.mjs {reason}"),
+            ):
+                check.run_browser_suites(["idle.mjs"], env={})
+        allowed = next(iter(check.ALLOWED_BROWSER_SKIPS))
+        self.assertEqual(check.idle_browser_suite(allowed, "# pass 1\n# skipped 1\n"), "")
+
+    def test_an_unregistered_browser_suite_fails_the_gate(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = Path(root) / "scripts" / "test" / "nested"
+            tests.mkdir(parents=True)
+            (tests / "helper.mjs").write_text("process.env.COLLIE_TEST_PLAYWRIGHT;\n")
+            (tests / "plain.test.mjs").write_text('import "node:test";\n')
+            with mock.patch.object(check, "ROOT", Path(root)):
+                check.check_browser_registration()
+                for source in ('import { chromium } from "playwright";', 'require("playwright-core")', "await import('@playwright/test')"):
+                    with self.subTest(source):
+                        direct = tests / "direct.test.mjs"
+                        direct.write_text(source + "\n")
+                        with self.assertRaisesRegex(check.CheckError, "scripts/test/nested/direct.test.mjs"):
+                            check.check_browser_registration()
+                        direct.unlink()
+                (tests / "panel.test.mjs").write_text('import { open } from "./helper.mjs";\n')
+                with self.assertRaisesRegex(check.CheckError, "scripts/test/nested/panel.test.mjs"):
+                    check.check_browser_registration()
+                with mock.patch.dict(check.UNREGISTERED_BROWSER_TESTS, {"scripts/test/nested/panel.test.mjs": "reason"}):
+                    check.check_browser_registration()
+
+    def test_every_browser_suite_is_registered_once_and_exists(self):
+        check.check_browser_registration()
+        self.assertEqual(len(set(check.BROWSER_TESTS)), len(check.BROWSER_TESTS))
+        for name in (*check.BROWSER_TESTS, *check.UNREGISTERED_BROWSER_TESTS):
+            self.assertTrue((check.ROOT / name).is_file(), name)
+        self.assertLessEqual(check.CDP_BROWSER_TESTS | set(check.ALLOWED_BROWSER_SKIPS), set(check.BROWSER_TESTS) | set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertFalse(set(check.BROWSER_TESTS) & set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertTrue(all(check.UNREGISTERED_BROWSER_TESTS.values()))
+
 
 class ReuseTests(unittest.TestCase):
     TREE = "a" * 40
@@ -380,6 +450,169 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--tree", self.TREE, "--plan", str(plan)]), 0)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("running the checks", errors.getvalue())
+
+
+class ReleaseGateTests(unittest.TestCase):
+    """Real repositories; only the GitHub answers are simulated."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="release-gate-test-")
+        self.addCleanup(scratch.cleanup)
+        self.origin, self.work = Path(scratch.name, "origin"), Path(scratch.name, "work")
+        self.git("init", "--quiet", "--bare", "--initial-branch=main", str(self.origin), cwd=scratch.name)
+        self.git("clone", "--quiet", str(self.origin), str(self.work), cwd=scratch.name)
+        self.commits = [self.commit(f"change {index}") for index in range(4)]
+        self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"]}
+        self.asked = []
+        self.on_wait = lambda seconds: None
+
+    def change(self, path):
+        target = self.work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(target.name + str(len(list(self.work.rglob("*")))), encoding="utf-8")
+        self.git("add", "-A")
+        commit = self.commit(f"change {path}")
+        self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+        return commit
+
+    def git(self, *args, cwd=None):
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                    "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+        return subprocess.run(["git", *identity, *args], cwd=cwd or self.work, check=True, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.strip()
+
+    def commit(self, message):
+        self.git("commit", "--quiet", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def release(self, revision):
+        self.git("push", "--quiet", "origin", f"{revision}:refs/heads/release")
+
+    def tag(self, name, revision):
+        self.git("tag", "-a", name, revision, "-m", name)
+        self.git("push", "--quiet", "origin", f"refs/tags/{name}")
+
+    def decide(self, revision, wait_seconds=0):
+        def runs(repo, workflow):
+            self.asked.append(workflow)
+            answers = self.states[workflow]
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, str):
+                answer = {revision: answer}
+            return {commit: (state, "https://example.com/run") for commit, state in answer.items()}
+
+        previous = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with (
+                mock.patch.object(release_gate, "main_runs", side_effect=runs),
+                mock.patch.object(release_gate, "time", mock.Mock(monotonic=time.monotonic, sleep=self.on_wait)),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                return release_gate.decide("example/project", revision, wait_seconds)
+        finally:
+            os.chdir(previous)
+
+    def test_an_older_green_main_commit_can_be_released_while_main_moves_on(self):
+        self.tag("v2026.0101.9", self.commits[0])
+        self.tag("v2026.0101.10", self.commits[1])
+        self.release(self.commits[2])
+        self.assertTrue(self.decide(self.commits[2]))
+        self.assertEqual(self.asked, ["go.yml", "web-e2e.yml"])
+
+    def test_a_replaced_tip_is_left_to_the_newer_run(self):
+        self.release(self.commits[2])
+        self.release(self.commits[3])
+        self.assertFalse(self.decide(self.commits[2]))
+        self.assertEqual(self.asked, [])
+
+    def test_commits_outside_main_are_refused(self):
+        outside = self.commit("never merged")
+        self.release(outside)
+        with self.assertRaisesRegex(release_gate.Refused, "not on main"):
+            self.decide(outside)
+
+    def test_going_back_behind_the_last_release_is_refused(self):
+        self.tag("v2026.0101.9", self.commits[0])
+        self.tag("v2026.0101.10", self.commits[2])
+        self.release(self.commits[1])
+        with self.assertRaisesRegex(release_gate.Refused, "v2026.0101.10"):
+            self.decide(self.commits[1])
+
+    def test_an_interrupted_release_of_the_same_commit_can_resume(self):
+        self.tag("v2026.0101.1", self.commits[2])
+        self.release(self.commits[2])
+        self.assertTrue(self.decide(self.commits[2]))
+
+    def test_every_check_must_be_green_on_main(self):
+        self.release(self.commits[2])
+        for workflow, state in (
+            ("go.yml", "failure"), ("go.yml", "cancelled"), ("go.yml", {}), ("go.yml", "running"),
+            ("web-e2e.yml", "failure"), ("web-e2e.yml", "cancelled"), ("web-e2e.yml", {}), ("web-e2e.yml", "running"),
+        ):
+            with self.subTest(workflow=workflow, state=state):
+                self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"], workflow: [state]}
+                with self.assertRaisesRegex(release_gate.Refused, workflow):
+                    self.decide(self.commits[2], wait_seconds=-1)
+
+    def test_a_later_documentation_commit_does_not_vouch_for_unfinished_code(self):
+        code = self.change("web/app.js")
+        docs = self.change("docs/guide.md")
+        self.release(docs)
+        for state, accepted in (("failure", False), ("running", False), ("success", True)):
+            with self.subTest(state):
+                self.states = {"go.yml": [{docs: "success"}], "web-e2e.yml": [{code: state}]}
+                if accepted:
+                    self.assertTrue(self.decide(docs, wait_seconds=-1))
+                else:
+                    with self.assertRaisesRegex(release_gate.Refused, "web-e2e.yml"):
+                        self.decide(docs, wait_seconds=-1)
+        # The code changed again, but nothing replayed it.
+        latest = self.change("web/app.js")
+        self.release(latest)
+        self.states = {"go.yml": ["success"], "web-e2e.yml": [{code: "success"}]}
+        with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
+            self.decide(latest)
+
+    def test_waiting_ends_when_a_newer_tip_arrives(self):
+        self.release(self.commits[2])
+        self.states["go.yml"] = ["running"]
+        self.on_wait = lambda seconds: self.release(self.commits[3])
+        self.assertFalse(self.decide(self.commits[2], wait_seconds=60))
+        self.assertEqual(self.asked, ["go.yml"])
+
+    def test_main_checks_start_from_the_newest_green_commit(self):
+        first, broken, docs = self.change("a.go"), self.change("b.go"), self.change("docs/c.md")
+        # Main was fast-forwarded to a merge that has the old tip as its second parent.
+        self.git("checkout", "--quiet", "-b", "side", self.commits[0])
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", docs)
+        merged = self.git("rev-parse", "HEAD")
+        previous = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, previous)
+        states = {first: "success", broken: "failure", docs: "running", merged: "success"}
+        for revision, expected in ((merged, first), (docs, first), (first, "")):
+            with mock.patch.object(ci_runs, "main_runs", return_value={c: (s, "") for c, s in states.items()}):
+                self.assertEqual(ci_runs.proven_base("example/project", revision), expected)
+        states[docs] = "success"
+        with mock.patch.object(ci_runs, "main_runs", return_value={c: (s, "") for c, s in states.items()}):
+            self.assertEqual(ci_runs.proven_base("example/project", merged), docs)
+
+    def test_the_signing_job_runs_nothing_before_the_gate(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        gate = workflow[workflow.index("  gate:"):workflow.index("  publish:")]
+        publish = workflow[workflow.index("  publish:"):workflow.index("  backfill:")]
+        for forbidden in ("secrets.", "environment:", ": write", "ref: ${{ github.event.workflow_run.head_sha }}"):
+            self.assertNotIn(forbidden, gate)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", gate)
+        self.assertIn("    needs: gate\n    if: needs.gate.outputs.state == 'ready'\n", publish)
+        self.assertIn("internal/duomu/**", release_gate.covered_paths("web-e2e.yml"))
+
+    def test_running_checks_are_awaited(self):
+        self.release(self.commits[2])
+        self.states = {"go.yml": ["running", "running", "success"], "web-e2e.yml": ["running", "success"]}
+        self.assertTrue(self.decide(self.commits[2], wait_seconds=60))
 
 
 class RetryIntegrationTests(unittest.TestCase):

@@ -59,6 +59,7 @@ type Auth struct {
 	saveMu     sync.Mutex // serializes kv.devices SQLite writes (lock order: saveMu -> mu)
 	mu         sync.Mutex
 	devices    map[string]*Device // by hash
+	accountKey []byte             // see sessionAccount; empty when it could not be stored
 	codes      map[string]pairCode
 	reviewPair *reviewPairing // opt-in reusable browser-only code for isolated review Hubs; nil by default
 	dirty      bool
@@ -81,6 +82,11 @@ func newAuth(db *sql.DB, master string) *Auth {
 			a.devices[d.Hash] = d
 		}
 	}
+	key, err := loadAccountKey(db)
+	if err != nil {
+		log.Printf("读取登录身份密钥: %v", err)
+	}
+	a.accountKey = key
 	return a
 }
 
@@ -482,6 +488,11 @@ func (a *Auth) reloadFromDB(db *sql.DB) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.db = db
+	key, err := loadAccountKey(db)
+	if err != nil {
+		log.Printf("读取登录身份密钥: %v", err)
+	}
+	a.accountKey = key
 	a.devices = map[string]*Device{}
 	var raw string
 	if err := db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw); err == nil && raw != "" {

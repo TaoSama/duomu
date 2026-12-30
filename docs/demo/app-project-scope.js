@@ -668,13 +668,14 @@ duomuApp.register(function* (shared) {
       shared.enhance?.(sel);
       shared.syncPick?.(sel);
     });
+    shared.resetSheetEdits?.(sheetDialog); // Drawn from what is saved.
   }
 
   async function openScopeSheet(scopeKey = "", openerEl = null, opts = null) {
     sheetReturnFocus = resolvePersistentReturnFocus(openerEl || document.activeElement);
     sheetFallbackCwd = typeof opts?.cwd === "string" ? opts.cwd : "";
     // Close any open dropdown menus so focus & Escape are clean.
-    (0, shared.$$)(".menu").forEach((m) => { m.hidden = true; });
+    shared.closeMenus?.();
     shared.closeProjMore?.(false);
     shared.closeCtx?.(false);
     if (scopeKey) {
@@ -753,7 +754,7 @@ duomuApp.register(function* (shared) {
       strictVal = !!form.elements.strict_project_scope?.checked;
     }
     const saveBtn = saveButtonForForm(form);
-    if (saveBtn) saveBtn.disabled = true;
+    if (saveBtn) { saveBtn.disabled = true; shared.busy?.(saveBtn); }
     try {
       await (0, shared.api)("/api/super/project-scopes", {
         body: {
@@ -775,7 +776,7 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {
-      if (saveBtn?.isConnected) saveBtn.disabled = false;
+      if (saveBtn?.isConnected) { saveBtn.disabled = false; shared.busy?.(saveBtn, false); }
     }
   }
 
@@ -885,7 +886,7 @@ duomuApp.register(function* (shared) {
         sheetReturnFocus = null;
         sheetDialog.close();
       }
-      (0, shared.$$)(".menu").forEach((m) => { m.hidden = true; });
+      shared.closeMenus?.();
       if (fromKey) selectedKey = fromKey;
       const go = () => {
         if (location.hash === "#/settings/scopes") shared.route?.();

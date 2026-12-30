@@ -206,10 +206,24 @@
     padding-top: 0;
   }
 
+  /* In 5-tab mode #update-bar sits in the top .app padding strip, so .main
+     already starts below it; do not add --update-bar-h a second time to .decided. */
+  body.mob-5tab.has-update .main > .decided {
+    top: calc(64px + 8px);
+  }
+  body.mob-5tab.has-update.view-duomu .main > .decided {
+    top: calc(var(--duomu-head-h, 64px) + 8px);
+  }
+
   /* Cancel floating-bar top reservation on #v-duomu header when #update-bar
-     occupies the top .app padding strip. */
+     occupies the top .app padding strip; still reserve space for #decided. */
   body.mob-5tab.show-main #app > .main > #v-duomu:not([hidden]) > .d-head {
     margin-bottom: 0;
+  }
+  @media (min-height: 501px) {
+    body.mob-5tab.show-main.has-decided #app > .main > #v-duomu:not([hidden]) > .d-head {
+      margin-bottom: calc(var(--decided-h, 48px) + 16px);
+    }
   }
 
   /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.
@@ -426,68 +440,6 @@
     body.mob-5tab .main > :is(#v-duomu, #v-wb, #v-today, #v-tasks, #v-auto, #v-more) { position: absolute; inset: 0; }
     body.mob-5tab .main > .view[hidden][data-parked] { opacity: 1; content-visibility: visible; clip-path: inset(50%); }
     body.mob-5tab .main > .view[hidden][data-parked="rest"] { visibility: hidden; }
-  }
-
-  /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */
-  #v-tasks {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    background: var(--bg);
-  }
-
-  #v-tasks[hidden] {
-    display: none;
-  }
-
-  .v-tasks-host {
-    position: relative;
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  #v-tasks .task-panel {
-    position: static;
-    inset: auto;
-    width: 100%;
-    max-width: none;
-    height: 100%;
-    max-height: none;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-    background: var(--bg);
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 0 0 max(16px, env(safe-area-inset-bottom));
-    animation: none;
-  }
-
-  /* The parked page keeps its layout, like the view around it. */
-  #v-tasks[data-parked] .task-panel[hidden] {
-    display: block !important;
-  }
-
-  #v-tasks .task-panel .tp-header {
-    padding-top: 6px;
-  }
-
-  /* Hide desktop floating/dock chrome when #task-panel is mounted as Tab 2 root */
-  #v-tasks .task-panel .tp-controls,
-  #v-tasks .task-panel .tp-pin-btn,
-  #v-tasks .task-panel .tp-pin-hint,
-  #v-tasks .task-panel .tp-dock-handle {
-    display: none;
-  }
-
-  #v-tasks .task-panel [data-task-tab] {
-    min-height: 44px;
   }
 
   /* Ensure touch inputs stay >= 16px so iOS Safari never auto-zooms on focus */

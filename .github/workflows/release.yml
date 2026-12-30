@@ -2,7 +2,7 @@ name: Release candidate
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!release']
     paths: ['scripts/release*.sh', 'scripts/release-ci.mjs', 'scripts/release-version.mjs', '.github/workflows/publish-release.yml', 'scripts/test/release-*.mjs', 'docs/install.sh', 'scripts/deploy*', 'scripts/test/deploy_test.py', '.github/workflows/release.yml']
   workflow_dispatch:
 

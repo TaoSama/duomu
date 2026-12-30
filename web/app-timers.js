@@ -897,11 +897,13 @@ duomuApp.register(function* (shared) {
       host.classList.remove("th-drawer-open");
       drawer.classList.remove("open");
       drawer.hidden = true;
+      shared.syncBackLayer?.(drawer, false);
       syncHistoryRowState();
       return;
     }
     host.classList.add("th-drawer-open");
     drawer.hidden = false;
+    shared.syncBackLayer?.(drawer, true, () => closeTimerHistory({ restoreFocus: true }));
     requestAnimationFrame(() => {
       if (historyState.openTimerId === timer.id) drawer.classList.add("open");
     });
@@ -1066,6 +1068,7 @@ duomuApp.register(function* (shared) {
     if (drawer) {
       drawer.classList.remove("open");
       drawer.hidden = true;
+      shared.syncBackLayer?.(drawer, false);
     }
     syncHistoryRowState();
     if (restoreFocus && prevId) {

@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshots = process.env.DUOMU_TOPIC_ACTION_SCREENSHOTS;
@@ -154,7 +155,9 @@ for (const scenario of cases) {
       assert.match(await page.locator("#re-draft").innerText(), /release checklist is ready/);
     }
     assert.equal(margin, "0px");
-    assert.equal(shortcutHeight, scenario.shortcuts && scenario.content !== "user" ? (mobile ? 44 : 32) : 0);
+    const hasShortcuts = scenario.shortcuts && scenario.content !== "user";
+    if (hasShortcuts && mobile) await assertTappable(shortcut, "shortcut");
+    else assert.equal(shortcutHeight, hasShortcuts ? 32 : 0);
     assert.equal(overflow, 0);
     assert.deepEqual(errors, []);
   });

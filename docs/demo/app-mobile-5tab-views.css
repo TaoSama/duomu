@@ -252,6 +252,68 @@
     height: var(--vh, 100dvh);
   }
 
+  /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */
+  #v-tasks {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+  }
+
+  #v-tasks[hidden] {
+    display: none;
+  }
+
+  .v-tasks-host {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #v-tasks .task-panel {
+    position: static;
+    inset: auto;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--bg);
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 0 max(16px, env(safe-area-inset-bottom));
+    animation: none;
+  }
+
+  /* The parked page keeps its layout, like the view around it. */
+  #v-tasks[data-parked] .task-panel[hidden] {
+    display: block !important;
+  }
+
+  #v-tasks .task-panel .tp-header {
+    padding-top: 6px;
+  }
+
+  /* Hide desktop floating/dock chrome when #task-panel is mounted as Tab 2 root */
+  #v-tasks .task-panel .tp-controls,
+  #v-tasks .task-panel .tp-pin-btn,
+  #v-tasks .task-panel .tp-pin-hint,
+  #v-tasks .task-panel .tp-dock-handle {
+    display: none;
+  }
+
+  #v-tasks .task-panel [data-task-tab] {
+    min-height: 44px;
+  }
+
   #v-tasks .tp-h { padding: 2px 12px 4px; }
   #v-tasks .tp-title { color: var(--fg); font-weight: var(--fw-strong); }
   #v-tasks .tp-tally { column-gap: 6px; }

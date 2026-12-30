@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 let browser;
@@ -383,8 +384,13 @@ for (const width of [1440, 1080, 960, 390]) {
           selection: rect(".chat-quote-bar"), live: rect("#live"), selectionButton: rect(".chat-quote-bar [data-prompt-button=compare]") };
       });
       assert.equal(geometry.page, geometry.viewport);
-      assert.equal(Math.round(geometry.button.height), mobile ? 44 : 32);
-      assert.equal(Math.round(geometry.selectionButton.height), mobile ? 44 : 32);
+      if (mobile) {
+        await assertTappable(compare, "compare");
+        await assertTappable(summary, "summary");
+      } else {
+        assert.equal(Math.round(geometry.button.height), 32);
+        assert.equal(Math.round(geometry.selectionButton.height), 32);
+      }
       if (mobile) {
         const quoteIcons = await bar.locator(":is(.q-main, [data-quote-to-collie]) svg").evaluateAll((icons) =>
           icons.map((icon) => icon.innerHTML));
@@ -2014,6 +2020,8 @@ test("English edits to built-in and starter fill parameters persist across reope
     assert.equal(await fillDlg.locator('[data-action="insert"]').isDisabled(), false);
     await page.keyboard.press("Escape");
     await fillDlg.waitFor({ state: "hidden" });
+    // No wait here on purpose: leaving while the closed dialog's step back is still under way must
+    // stay on the new page. web/app-overlay-navigation.js guarantees it since e5aac18bc6cf.
 
     // Switch to ZH and verify saved parameters carry over cleanly with Chinese field names.
     await page.evaluate(() => {

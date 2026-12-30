@@ -930,6 +930,7 @@ duomuApp.register(function* (shared) {
     const body = (0, shared.$)("#clear-pending-body");
     const btn = (0, shared.$)("#clear-pending-confirm");
     if (!dlg || !body || !btn) return;
+    (0, shared.busy)(btn, clearSheetBusy);
     const { confirms, replies, requiredCount } = clearablePendingItems();
     const all = [...confirms, ...replies];
     const activeKeys = new Set(all.map((x) => x.key));

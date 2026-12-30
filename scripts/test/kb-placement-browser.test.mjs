@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { openDemoPage } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 
@@ -64,7 +65,8 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         await offline.waitFor({ state: "visible" });
         assert.match(await offline.textContent(), /知识库所在电脑离线/);
         const unavailableSettings = offline.getByRole("button", { name: "设置", exact: true });
-        assert.equal((await unavailableSettings.boundingBox()).height, size.mobile ? 44 : 32);
+        if (size.mobile) await assertTappable(unavailableSettings, "settings");
+        else assert.equal((await unavailableSettings.boundingBox()).height, 32);
         await unavailableSettings.click();
         await general.waitFor({ state: "visible" });
         assert.equal(new URL(page.url()).hash, "#/auto/hooks/ext/kb");

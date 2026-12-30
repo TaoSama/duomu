@@ -107,6 +107,18 @@
     return { hasBaseline, partial, canCompare, online, total, ahead, usualByNow, cls, text, shortText };
   }
 
+  function todayFigures(todayData, pm) {
+    const pace = todayData.pace || {}, perMin = Number(todayData.per_minute) || 0;
+    const cacheHit = Number(todayData.cache_hit) || 0, requests = Number(todayData.requests) || 0;
+    const parts = [];
+    if (pm.canCompare && (pace.projected || 0) > 0) parts.push(tx("stats.card.projected", "预计全天 ≈ {n}", { n: fmtTok(pace.projected) }));
+    else if (pm.partial) parts.push(tx("stats.card.partial", "仅在线 {on}/{total} 台，暂不预测", { on: pm.online, total: pm.total }));
+    if (perMin > 0) parts.push(tx("stats.card.rate", "{n}/分", { n: fmtTok(perMin) }));
+    if (requests > 0 && cacheHit > 0) parts.push(tx("stats.card.cache", "缓存 {n}%", { n: cacheHit.toFixed(1) }));
+    if (!parts.length) parts.push(tx("stats.card.requests", "{n} 次请求 · 点击查看明细", { n: fmtNum(requests) }));
+    return parts;
+  }
+
   // Compact Today Token summary card placed inside Devices -> Computers tab.
   function renderTodayShortcut(todayData, opts = {}) {
     const icoFn = opts.ico;
@@ -115,12 +127,16 @@
     const fallbackPerMin = Number(opts.fallbackPerMin) || 0;
 
     if (loading) {
+      // Phones wrap the figures, so there stats.css swaps .mc-tok-wait for bars
+      // (.mc-tok-ph) that wrap the same way; wider screens keep one line.
+      const { today } = placeholderUsage(), pm = paceMeta(today.pace);
+      const swap = (wait, ph) => `<span class="mc-tok-wait">${wait}</span><span class="mc-tok-ph" aria-hidden="true">${esc(ph)}</span>`;
       return `<button type="button" class="mc-tok-summary" data-goto-stats aria-label="${esc(tx("stats.card.aria", "查看今日 Token 统计明细"))}">
         <span class="mc-tok-main">
           <span class="mc-tok-ic">${icon("zap", icoFn)}</span>
           <span class="mc-tok-copy">
-            <span class="mc-tok-top"><span class="mc-tok-lbl">${esc(tx("stats.card.title", "今日 Token"))}</span><span class="mc-tok-val">${fallbackToday > 0 ? fmtTok(fallbackToday) : "…"}</span></span>
-            <span class="mc-tok-sub">${esc(tx("stats.card.loading", "正在读取今日用量汇总…"))}</span>
+            <span class="mc-tok-top"><span class="mc-tok-lbl">${esc(tx("stats.card.title", "今日 Token"))}</span><span class="mc-tok-val">${fallbackToday > 0 ? fmtTok(fallbackToday) : swap("…", fmtTok(today.pace.today))}</span><span class="mc-tok-pill mc-tok-ph" aria-hidden="true">${esc(pm.shortText)}</span></span>
+            <span class="mc-tok-sub">${swap(esc(tx("stats.card.loading", "正在读取今日用量汇总…")), todayFigures(today, pm).join(" · "))}</span>
           </span>
         </span>
         <span class="mc-tok-go"><span>${esc(tx("stats.card.details", "查看明细"))}</span>${icon("chevron-right", icoFn)}</span>
@@ -130,9 +146,6 @@
     const pace = todayData?.pace || {};
     const pm = paceMeta(pace);
     const todayVal = todayData ? (Number(pace.today) || 0) : fallbackToday;
-    const perMin = todayData ? (Number(todayData.per_minute) || 0) : fallbackPerMin;
-    const cacheHit = Number(todayData?.cache_hit) || 0;
-    const requests = Number(todayData?.requests) || 0;
 
     const pillHtml = todayData && todayVal > 0
       ? `<span class="mc-tok-pill ${pm.cls}">${esc(pm.shortText)}</span>`
@@ -140,15 +153,11 @@
 
     const subParts = [];
     if (!todayData) {
-      subParts.push(todayVal > 0 ? tx("stats.card.rateMore", "{n}/分 · 点击查看完整统计", { n: fmtTok(perMin) }) : tx("stats.card.more", "点击查看 Token 消耗与节省的注意力"));
+      subParts.push(todayVal > 0 ? tx("stats.card.rateMore", "{n}/分 · 点击查看完整统计", { n: fmtTok(fallbackPerMin) }) : tx("stats.card.more", "点击查看 Token 消耗与节省的注意力"));
     } else if (todayVal === 0 && !pm.hasBaseline) {
       subParts.push(tx("stats.card.empty", "今日暂无 Token 记录 · 点击查看统计与注意力"));
     } else {
-      if (pm.canCompare && (pace.projected || 0) > 0) subParts.push(tx("stats.card.projected", "预计全天 ≈ {n}", { n: fmtTok(pace.projected) }));
-      else if (pm.partial) subParts.push(tx("stats.card.partial", "仅在线 {on}/{total} 台，暂不预测", { on: pm.online, total: pm.total }));
-      if (perMin > 0) subParts.push(tx("stats.card.rate", "{n}/分", { n: fmtTok(perMin) }));
-      if (requests > 0 && cacheHit > 0) subParts.push(tx("stats.card.cache", "缓存 {n}%", { n: cacheHit.toFixed(1) }));
-      if (!subParts.length) subParts.push(tx("stats.card.requests", "{n} 次请求 · 点击查看明细", { n: fmtNum(requests) }));
+      subParts.push(...todayFigures(todayData, pm));
     }
 
     return `<button type="button" class="mc-tok-summary" data-goto-stats aria-label="${esc(tx("stats.card.ariaValue", "今日 Token {n}，点击查看统计明细", { n: fmtTok(todayVal) }))}">
@@ -614,10 +623,32 @@
     </div>`;
   }
 
+  // Figures to draw the token card with while the real ones are read. The real
+  // template lays them out, so every line keeps its place; .st-loading in
+  // stats.css shows them as bars.
+  function placeholderUsage() {
+    const n = 188e6, hours = new Array(24).fill(0), now = new Date();
+    const heatmap = hours.slice(0, 7).map((_, i) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i);
+      return { date: [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((v) => String(v).padStart(2, "0")).join("-"), total: 0, recorded: true, hours };
+    });
+    const range = {
+      total: 3 * n,
+      projects: ["dev", "dev", "other"].map((place, i) => ({ key: "p" + i, name: "project", place, total: n })),
+      models: [0, 1, 2].map((i) => ({ model: "model-" + i, total: n, by_slot: {} })),
+      agents: { claude: n, codex: n },
+    };
+    return {
+      today: { now: 1, now_hour: 0, requests: 188, per_minute: 188e3, cache_hit: 88.8,
+        pace: { today: n, projected: n, usual_by_now: n, ahead_pct: 18, has_baseline: true, baseline_days: 7 } },
+      summary: { total_7d: n, total_30d: n, heatmap_7d: heatmap, ranges: { "1d": range, "3d": range, "7d": range } },
+    };
+  }
+
   function renderTokenSection(data, ui, opts) {
     const icoFn = opts.ico;
-    const todayData = data?.today;
-    const summaryData = data?.summary;
+    let todayData = data?.today;
+    let summaryData = data?.summary;
     const tokTitle = esc(tx("stats.tok.title", "Token 用量"));
     const tokDesc = esc(tx("stats.tok.desc", "今日消耗节奏与全天预计、近 7 天每小时分布，以及按项目与按模型归因"));
 
@@ -633,16 +664,10 @@
       </section>`;
     }
 
-    if (!todayData || !summaryData) {
-      return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h">
-        <div class="st-sec-head">
-          <div class="st-sec-title-wrap">
-            <h2 class="st-sec-title" id="sec-token-h">${icon("zap", icoFn)}<span>${tokTitle}</span></h2>
-            <span class="st-sec-desc">${tokDesc}</span>
-          </div>
-        </div>
-        <div class="st-card"><div class="st-empty-box" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</div></div>
-      </section>`;
+    const loading = !todayData || !summaryData;
+    if (loading) {
+      ({ today: todayData, summary: summaryData } = placeholderUsage());
+      ui = { ...ui, selectedRow: null, selectedCell: null, hmFocus: null, chartTipOpen: false };
     }
 
     const pace = todayData.pace || {};
@@ -670,7 +695,7 @@
     const perMin = Number(todayData.per_minute) || 0;
     const cacheHitText = requests > 0 ? `${(Number(todayData.cache_hit) || 0).toFixed(1)}%` : "—";
 
-    return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h">
+    return `<section class="st-section${loading ? " st-loading" : ""}" id="sec-token" aria-labelledby="sec-token-h"${loading ? ' aria-busy="true"' : ""}>
       <div class="st-sec-head">
         <div class="st-sec-title-wrap">
           <h2 class="st-sec-title" id="sec-token-h">
@@ -692,7 +717,7 @@
         ${tx("stats.tok.methodProjected", "<b>预计全天</b>：今日已用 + 基线剩余时段均值。跨机若存在离线节点致今日与历史覆盖电脑范围不一致，则隐藏偏差与全量预计，待上线补齐后恢复。")}
       </div>
 
-      <div class="st-card">
+      ${loading ? `<span class="visually-hidden" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</span>` : ""}<div class="st-card"${loading ? " inert" : ""}>
         <div class="tu-hero">
           ${pm.partial ? `<div class="tu-coverage-warn" role="status">${icon("triangle-alert", icoFn)}<span>${tx("stats.tok.warnPartial", "当前仅 <b>{on}/{total}</b> 台在线（{note}）。因覆盖范围与全量历史不一致，已隐藏同刻偏差与全量预计。", { on: pm.online, total: pm.total, note: esc(offlineNote) })}</span></div>` : ""}
 
@@ -774,7 +799,7 @@
     if (attErr && !a) {
       bodyHtml = `<div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.att.failed", "暂时无法读取注意力汇总"))}</b>${esc(locServer(attErr))}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div>`;
     } else if (!a) {
-      bodyHtml = `<div class="st-empty-box" role="status">${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}</div>`;
+      bodyHtml = `<div class="st-skel-att" role="status" aria-label="${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}"><div class="st-skel-att-kpis" aria-hidden="true"><span class="skel-line"></span><span class="skel-line"></span><span class="skel-line"></span></div><div class="st-skel-att-rows" aria-hidden="true"><span class="skel-line"></span><span class="skel-line short"></span></div></div>`;
     } else {
       const handled = Number(a.collie_handled) || 0;
       const dialogs = Number(a.collie_dialogs) || 0;

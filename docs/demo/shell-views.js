@@ -536,17 +536,17 @@
     </div>
   </aside>
   <div class="ha-pop-scrim" id="ha-pop-scrim" data-ha-act="close-pop" hidden></div>
-  <section class="ha-pop" id="ha-pop" role="dialog" aria-modal="true" aria-labelledby="ha-pop-title" tabindex="-1" hidden>
-    <div class="ha-pop-handle" aria-hidden="true"></div>
-    <div class="ha-pop-mobile-head">
-      <span id="ha-pop-title" data-i18n="haPop.title">连接与主备状态</span>
+  <dialog class="sheet ha-pop" id="ha-pop" aria-labelledby="ha-pop-title" tabindex="-1" hidden>
+    <div class="sheet-handle ha-pop-handle" aria-hidden="true"></div>
+    <header class="sheet-head ha-pop-mobile-head">
+      <h3 id="ha-pop-title" data-i18n="haPop.title">连接与主备状态</h3>
       <button type="button" class="icon-btn" id="ha-pop-close" data-ha-act="close-pop" data-i18n-aria="common.close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-    </div>
-    <div class="ha-pop-body" id="ha-pop-body"></div>
-    <div class="ha-pop-foot" id="ha-pop-foot">
+    </header>
+    <div class="sheet-body ha-pop-body" id="ha-pop-body"></div>
+    <footer class="sheet-foot ha-pop-foot" id="ha-pop-foot">
       <span class="ha-pop-ver" id="ha-pop-ver"></span>
       <button type="button" class="ha-pop-link" data-ha-act="pop-goto-connect"><span data-i18n="haPop.openConnect">连接设置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-    </div>
-  </section>
+    </footer>
+  </dialog>
   <section class="ha-recovery-shell" id="ha-recovery-shell" role="alertdialog" aria-live="polite" hidden></section>`);
 })();
