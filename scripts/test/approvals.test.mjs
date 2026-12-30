@@ -285,8 +285,8 @@ for (const box of ["#live", "#super-thread"]) {
       setTimeout,
     });
     vm.runInContext(fragment("  async function answerCard(", "\n  }\n") + "\n  }", ctx);
-    const source = fragment(`  $("${box}").addEventListener("click",`, "\n  });\n");
-    vm.runInContext(source + "\n  });", ctx);
+    if (box === "#live") vm.runInContext(fragment(`  $("${box}").addEventListener("click",`, "\n  });\n") + "\n  });", ctx);
+    else click = vm.runInContext("(" + fragment("  async function answerAsk(", "\n  }\n") + "\n  })", ctx);
     await click({ target: { closest: (selector) => selector === "button" ? btn : undefined } });
     assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
       path: "/api/super/decide", body: { pane, sig: "previous-sig", choice: "Yes" },

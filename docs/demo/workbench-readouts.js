@@ -86,7 +86,7 @@
       const online = fetchedMachines?.filter((machine) => machine.online).length;
       const pending = state.pending?.filter((p) => {
         const review = state.triageReview?.[p.id];
-        return review?.state !== "done" && !(review?.state === "snoozed" && review.at > now);
+        return !(review?.state === "snoozed" && review.at > now);
       }).length;
       const errors = state.entries?.filter((entry) =>
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;

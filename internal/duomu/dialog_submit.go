@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -139,6 +140,9 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	if !ok {
 		return dialogPick{}, noChoiceError{choiceLabels(a)}
 	}
+	if a.Truncated && !slices.Equal(c.Keys, []string{"esc"}) {
+		return dialogPick{}, errDialogTruncated
+	}
 	label := oneLine(c.Label)
 	createdFamily := ""
 	if s.sup != nil {
@@ -228,12 +232,16 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 				Choices    []string
 				Applying   bool
 				NeedsHuman bool `json:"needs_human"`
+				Truncated  bool
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 				return err
 			}
 			if body.Applying {
 				return errDialogApplying
+			}
+			if body.Truncated {
+				return errDialogTruncated
 			}
 			if body.NeedsHuman {
 				return errDialogNeedsHuman
@@ -305,7 +313,7 @@ func writeDialogPick(w http.ResponseWriter, picked dialogPick, err error) {
 	case errors.Is(err, errDialogApplying):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "applying": true})
 	case errors.Is(err, errDialogNeedsHuman):
-		writeDialogNeedsHuman(w)
+		writeDialogNeedsHuman(w, err)
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case err != nil:

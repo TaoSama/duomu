@@ -320,7 +320,6 @@
     "wb.srcTimerDone": ["定时 · 已触发", "Timer · Triggered"],
     "wb.srcTimer": ["定时", "Timer"],
     "wb.sugTimer": ["在定时页查看执行安排", "Check schedule in Timers"],
-    "wb.srcTriaged": ["{source} · 已整理", "{source} · Reviewed"],
     "wb.tagSnoozed": ["稍后", "Snoozed"],
     "wb.tagLive": ["已上线", "Live"],
     "wb.tagReleased": ["已发布", "Released"],
@@ -358,7 +357,6 @@
 
     // Triage & snooze & assistant delivery
     "wb.triageGone": ["这条待处理事项已不可用", "This item is no longer available"],
-    "wb.triageLocalDone": ["本机已标记完成", "Marked done locally"],
     "wb.triageLocalSnoozed": ["本机已稍后", "Snoozed locally"],
     "wb.triageWorker": ["这是 worker 发起的确认。", "Confirmation requested by a worker. "],
     "wb.triageNormal": ["这项确认正在等你处理。", "This confirmation is waiting for you. "],
@@ -368,6 +366,9 @@
     "wb.triageJudgment": ["Duomu 的判断", "Duomu's assessment"],
     "wb.triageDraftLabel": ["交给 Duomu 的草稿", "Draft to hand off to Duomu"],
     "wb.triageActsAria": ["待处理操作", "Triage actions"],
+    "wb.triageUnsent": ["已选「{choice}」，没有收到 Hub 的确认", "Picked “{choice}”, not confirmed by Hub"],
+    "wb.triageDialogGone": ["这里读不到要确认的内容", "Couldn't read what it is asking"],
+    "wb.triageOpenSession": ["去会话里看", "Open session"],
     "wb.triageOpenDecision": ["打开决策", "Open decision"],
     "wb.triageContext": ["上下文", "Context"],
     "wb.triageOptions": ["选项", "Options"],
@@ -377,7 +378,6 @@
     "wb.snoozeTomorrow": ["明早", "Tomorrow morning"],
     "wb.snoozeSat": ["周六", "Saturday"],
     "wb.snoozedUntil": ["{time} 再显示", "Snoozed until {time}"],
-    "wb.triageMarkedDone": ["已完成", "Marked done"],
     "wb.triageNeedDraft": ["请填写要交给 Duomu 的草稿", "Enter a draft to hand off to Duomu"],
     "wb.triageDelegateTitle": ["交给 Duomu？", "Hand off to Duomu?"],
     "wb.triageDelegated": ["已交给 Duomu", "Handed off to Duomu"],
