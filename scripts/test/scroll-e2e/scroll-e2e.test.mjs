@@ -227,6 +227,9 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         assert.ok(Math.abs(oa.top - ob.top) <= 1, "prepended history keeps the card in place");
 
         // 9. A real iframe inside a managed row must never reload on SSE frames.
+        await page.reload({ waitUntil: "load" });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await nf(page);
         const pIds = await page.evaluate(() => window.__e2e.dom.seedConversation(24));
         await nf(page);
         await page.evaluate((id) => window.__e2e.dom.injectProbeIframe(id), pIds[10]);
