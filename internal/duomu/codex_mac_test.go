@@ -48,7 +48,7 @@ func TestCodexOnMacRunsWithoutSharedDaemon(t *testing.T) {
 		{name: "nested alias after cd", os: "darwin/arm64", aliases: []string{"cx=cd /tmp && codex -m m", "codex=codex --no-daemon"}, want: "cx"},
 		{name: "alias with a variable", os: "darwin/arm64", aliases: []string{"cx=codex $OPTS"}, want: "cx"},
 		{name: "aliases unreadable", os: "darwin/arm64", unread: true, want: "codex"},
-		{name: "Linux keeps the order", os: "linux/amd64", args: []string{"--no-daemon", "-m", "m"}, want: "codex --no-daemon -m m"},
+		{name: "Linux keeps the order", os: "linux/amd64", args: []string{"--no-daemon", "--search"}, want: "codex --no-daemon --search"},
 		{name: "command skips alias codex", os: "darwin/arm64", aliases: []string{"cx=command codex -m m", "codex=codex --no-daemon"}, want: "cx --no-daemon"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
