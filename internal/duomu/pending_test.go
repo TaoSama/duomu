@@ -30,7 +30,10 @@ func newPendingTestEnv(t *testing.T) (*Super, *sql.DB, func(method, path string,
 	srv := &Server{token: "test-tok", home: dir, web: fstest.MapFS{}}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
 	srv.sup = sp
-	t.Cleanup(func() { sp.routerFilesWG.Wait() })
+	t.Cleanup(func() {
+		sp.routerFilesWG.Wait()
+		stopRouterDeletionWatch(sp.routerDir())
+	})
 	mux := http.NewServeMux()
 	srv.superRoutes(mux)
 

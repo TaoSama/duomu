@@ -235,6 +235,7 @@ func TestTaskDecisionDeferredDirectCardSettlementRefreshesAndSyncsIndex(t *testi
 			nodeHome := t.TempDir()
 			t.Setenv("DUOMU_HOME", nodeHome)
 			nodeDir := filepath.Join(nodeHome, "router")
+			t.Cleanup(func() { stopRouterDeletionWatch(nodeDir) })
 			must(t, os.MkdirAll(filepath.Join(nodeDir, "memory", "tasks"), 0o700))
 			node := &Server{node: true}
 			mux := http.NewServeMux()
@@ -333,6 +334,7 @@ func setupDeferredTaskRemoteSync(t *testing.T, sp *Super) func(wantSub, rejectSu
 	nodeHome := t.TempDir()
 	t.Setenv("DUOMU_HOME", nodeHome)
 	nodeDir := filepath.Join(nodeHome, "router")
+	t.Cleanup(func() { stopRouterDeletionWatch(nodeDir) })
 	must(t, os.MkdirAll(filepath.Join(nodeDir, "memory", "tasks"), 0o700))
 	node := &Server{node: true}
 	mux := http.NewServeMux()
