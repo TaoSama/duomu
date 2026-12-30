@@ -264,7 +264,7 @@ test("computer cards keep their buttons on one line", async (t) => {
     const foot = page.locator(".mc-f").first();
     await foot.waitFor();
     assert.ok(oneLine(await middles(foot.locator("> button"))), `${width}/${lang}`);
-    if (width === 360) assert.ok(oneLine(await middles(page.locator(".mc-tok-lbl, .mc-tok-go"))), "the usage link sits beside the number");
+    if (width === 360) assert.ok(oneLine(await middles(page.locator(".mc-tok-ic, .mc-tok-go"))), "the usage link sits beside the figures");
     await page.context().close();
   }
 });
@@ -275,8 +275,12 @@ test("extension pages: heads keep one line and the way back takes a finger", asy
       const page = await openAt(t, `#/auto/hooks/ext/${id}`, { lang });
       await page.locator(head).first().waitFor();
       assert.ok(oneLine(await middles(page.locator(head))), `${id}/${lang}`);
-      assert.ok(await hitHeight(page.locator(".sub-back")) >= HIT_MIN);
       await page.context().close();
     }
+    // Phones go back from the page bar; wider screens keep the link.
+    const page = await openAt(t, "#/auto/hooks/ext/small-model", { lang, width: 712 });
+    await page.locator(".sub-back").waitFor();
+    assert.ok(await hitHeight(page.locator(".sub-back")) >= HIT_MIN);
+    await page.context().close();
   }
 });
