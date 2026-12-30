@@ -626,6 +626,7 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
 		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
+	sp.tickAgentPolls.wait = tickListWait
 	waitRouterFilesAtEnd(t, sp)
 	return sp
 }

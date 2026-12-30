@@ -60,6 +60,7 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 		t.Fatal(err)
 	}
 	restarted.routerDebounceDisabled = sp.routerDebounceDisabled
+	restarted.bin = sp.bin // or the messages differ by where the test binary is
 	// Reopened fixtures must not start wall-clock scheduled dreams either.
 	restarted.st.Settings.DreamAt = "off"
 	sp.s.sup = restarted

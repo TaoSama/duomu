@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -104,6 +105,7 @@ type tickAgentPolls struct {
 	mu   sync.Mutex
 	poll map[string]*tickAgentPoll
 	wake chan struct{}
+	wait time.Duration // for the lists of one tick; tickAgentCollectWait when 0
 }
 
 // Healthy nodes participate in the current tick. A slow node keeps its own
@@ -162,7 +164,7 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 			delete(polls.poll, id)
 		}
 	}
-	waitForTickAgents(parent, fresh, polls.wake)
+	waitForTickAgents(parent, fresh, polls.wake, polls.wait)
 
 	var list []Agent
 	answered := make(map[string]bool, len(machines))
@@ -248,8 +250,8 @@ func (p *tickAgentPoll) run(ctx context.Context, h *Herdr, machine string, wake 
 	}
 }
 
-func waitForTickAgents(ctx context.Context, fresh map[string]*tickAgentPoll, wake <-chan struct{}) {
-	timer := time.NewTimer(tickAgentCollectWait)
+func waitForTickAgents(ctx context.Context, fresh map[string]*tickAgentPoll, wake <-chan struct{}, wait time.Duration) {
+	timer := time.NewTimer(cmp.Or(wait, tickAgentCollectWait))
 	defer timer.Stop()
 	for len(fresh) > 0 {
 		for id, p := range fresh {

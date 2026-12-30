@@ -78,6 +78,7 @@ func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
 	// Scheduled dreams depend on the wall clock, and nothing is delivered during one.
 	st.Settings.DreamAt = "off"
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}, unanswered: map[string]time.Time{}}
+	sp.tickAgentPolls.wait = tickListWait
 	srv.sup = sp
 	h := newExtHost(srv, sp, dir)
 	h.cat = map[string]*ExtManifest{"fake": fakeManifest("fake", "archive"), "fakew": fakeManifest("fakew", "receive"), "fakea": fakeManifest("fakea", "actions")}

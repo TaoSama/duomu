@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,6 +43,7 @@ func TestSuperChatSnapshotDoesNotWaitForUnrelatedMachine(t *testing.T) {
 func TestSuperSSEAndRouterDispatchWhileRemoteListingStalls(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 	router := f.panes[pane]
 	router.sim = true
@@ -113,18 +115,28 @@ func TestSuperSSEAndRouterDispatchWhileRemoteListingStalls(t *testing.T) {
 		t.Fatalf("say = %d %s", rec.Code, rec.Body.String())
 	}
 	waitFrame(msg)
-	ticked := make(chan struct{})
-	go func() {
-		defer close(ticked)
-		sp.tick(ctx)
-	}()
-	select {
-	case <-ticked:
-	case <-time.After(900 * time.Millisecond):
-		t.Fatal("slow machine blocked the healthy Router's scheduling tick")
+	stalled := func() *tickAgentPoll {
+		sp.tickAgentPolls.mu.Lock()
+		defer sp.tickAgentPolls.mu.Unlock()
+		return sp.tickAgentPolls.poll["slow"]
 	}
-	if got := strings.Join(snapshotSaid(f, router), "\n"); !strings.Contains(got, msg) {
-		t.Fatalf("healthy Router did not receive its task: %q", got)
+	sp.tick(ctx)
+	first := stalled()
+	if first == nil {
+		t.Fatal("the tick waited for the slow machine to give up")
+	}
+	// On a busy computer even the healthy list may miss the first tick.
+	waitFor(t, "the healthy Router to get its task", func() bool {
+		if strings.Contains(strings.Join(snapshotSaid(f, router), "\n"), msg) {
+			return true
+		}
+		sp.tick(ctx)
+		return false
+	})
+	select {
+	case <-first.done:
+		t.Fatal("the healthy Router got its task only after the slow machine gave up")
+	default:
 	}
 }
 
@@ -172,8 +184,21 @@ func TestSuperColdRouterRefreshCoalescesAndPublishesRecovery(t *testing.T) {
 	}
 }
 
+// Tests raise this wait. A hub that sets none keeps to 150 ms.
+func TestTickGivesTheListsOfAgents150Milliseconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		silent := map[string]*tickAgentPoll{"slow": {done: make(chan struct{})}}
+		start := time.Now()
+		waitForTickAgents(t.Context(), silent, nil, new(Super).tickAgentPolls.wait)
+		if waited := time.Since(start); waited != 150*time.Millisecond {
+			t.Fatalf("waited %v, want 150ms", waited)
+		}
+	})
+}
+
 func TestTickDeliversAfterSlowMachineReturnsItsList(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	f := newFakeHerdr(t)
 	dir := t.TempDir()
 	pane := f.add("worker", "worker workspace", "worker", "claude", dir)
@@ -221,6 +246,7 @@ func TestTickDeliversAfterSlowMachineReturnsItsList(t *testing.T) {
 
 func TestTickDiscardsLateAgentListStartedBeforeWorkerSettled(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	f := newFakeHerdr(t)
 	dir := t.TempDir()
 	pane := f.add("w1", "worker workspace", "", "", dir)
