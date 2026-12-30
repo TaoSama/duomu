@@ -113,9 +113,9 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
   }
 });
 
-test("convRetryOptions lists only dispatch channel without mixing main channel, main backups, or unfinished settings", () => {
+test("convRetryOptions matches main option rules when dispatch_fallback is unconfigured (with/without main backups, primary != dispatch) and switches to dispatch chain when configured", () => {
   const futureISO = new Date(Date.now() + 3600_000).toISOString();
-  const sup = {
+  const supWithMainBackups = {
     worker_default: { kind: "claude", machine: "", alias: "ccl-work" },
     router: {
       kind: "codex",
@@ -138,20 +138,22 @@ test("convRetryOptions lists only dispatch channel without mixing main channel, 
   const failedWorker = { name: "larkx-dev", kind: "claude", machine: "", alias: "ccl-work" };
   const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
-  const zh = loadRecovery("zh").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(zh, (x) => x.id), ["default"]);
-  assert.equal(zh[0].glyph, "claude");
-  assert.equal(zh[0].title, "ccl-work");
-  assert.equal(zh[0].sub, "派活通道");
-  assert.equal(zh[0].badge, "当前·新会话");
-  assert.equal(zh[0].current, true);
-  assert.equal(zh.some((x) => x.isSettings), false, "must not expose unfinished backup settings entry");
+  // Case 1: unconfigured dispatch_fallback WITH main backups -> exact main order (active, default, primary, b2, b3).
+  const zh = loadRecovery("zh").recovery.convRetryOptions({ sup: supWithMainBackups, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(zh, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  assert.equal(zh[0].glyph, "codex");
+  assert.equal(zh[0].title, "codex-b1");
+  assert.equal(zh[1].glyph, "claude");
+  assert.equal(zh[1].title, "ccl-work");
+  assert.equal(zh[1].sub, "派活通道");
+  assert.equal(zh[1].badge, "当前·新会话");
+  assert.equal(zh[1].current, true);
+  assert.equal(zh[2].cooling, true);
+  assert.equal(zh[3].badge, "可用");
+  assert.equal(zh[4].cooling, true);
 
-  const en = loadRecovery("en").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(en, (x) => x.id), ["default"]);
-  assert.equal(en[0].title, "ccl-work");
-  assert.equal(en[0].sub, "Dispatch");
-  assert.equal(en[0].badge, "Current · new");
+  const en = loadRecovery("en").recovery.convRetryOptions({ sup: supWithMainBackups, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(en, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
   for (const item of en) {
     assert.equal(hasChinese(item.title), false, `English title leaked Chinese: ${item.title}`);
     assert.equal(hasChinese(item.label), false, `English label leaked Chinese: ${item.label}`);
@@ -159,20 +161,36 @@ test("convRetryOptions lists only dispatch channel without mixing main channel, 
     assert.equal(hasChinese(item.badge), false, `English badge leaked Chinese: ${item.badge}`);
   }
 
-  // Without router backups or dispatch backups, only the existing dispatch channel is shown.
-  const noSlotsSup = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
-  const noSlotsEn = loadRecovery("en").recovery.convRetryOptions({ sup: noSlotsSup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default"]);
+  // Case 2: unconfigured dispatch_fallback WITHOUT main backups, primary == dispatch -> [default, __settings__].
+  const noSlotsSamePrimary = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
+  const noSlotsEn = loadRecovery("en").recovery.convRetryOptions({ sup: noSlotsSamePrimary, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default", "__settings__"]);
+  assert.equal(noSlotsEn[1].isSettings, true);
   assert.equal(hasChinese(noSlotsEn[0].label), false);
+  assert.equal(hasChinese(noSlotsEn[1].title), false);
 
-  // Cooling badge uses time-only (HH:MM) for same-day recovery and date+time for cross-day recovery.
+  // Case 3: unconfigured dispatch_fallback WITHOUT main backups, primary != dispatch -> [default, primary, __settings__].
+  const noSlotsDiffPrimary = {
+    worker_default: { kind: "codex", alias: "cx-work" },
+    router: { kind: "claude", alias: "ccl-main" },
+  };
+  const diffZh = loadRecovery("zh").recovery.convRetryOptions({ sup: noSlotsDiffPrimary, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(diffZh, (x) => x.id), ["default", "primary", "__settings__"]);
+  assert.equal(diffZh[0].title, "cx-work");
+  assert.equal(diffZh[1].title, "ccl-main");
+  assert.equal(diffZh[2].isSettings, true);
+
+  // Case 4: configured dispatch_fallback -> only dispatch + dispatch backups, and same-day/cross-day cooling format.
   const fixedNow = new Date(2026, 11, 30, 13, 0, 0).getTime();
   const sameDay = new Date(2026, 11, 30, 15, 10, 0).toISOString();
   const nextDay = new Date(2026, 11, 31, 0, 40, 0).toISOString();
   const coolingSup = {
     worker_default: { kind: "codex", alias: "cx" },
+    router: supWithMainBackups.router,
     dispatch_fallback: {
       enabled: true,
+      primary: { kind: "codex", alias: "cx" },
+      primary_cooldown_end: sameDay,
       slots: [
         { id: "d1", kind: "antigravity", alias: "agp", number: 1, status: "limited", cooldown_end: sameDay },
         { id: "d2", kind: "claude", alias: "ccf", number: 2, status: "limited", cooldown_end: nextDay },
@@ -180,6 +198,8 @@ test("convRetryOptions lists only dispatch channel without mixing main channel, 
     },
   };
   const coolZh = loadRecovery("zh").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });
+  assert.deepEqual(Array.from(coolZh, (x) => x.id), ["default", "d1", "d2"]);
+  assert.equal(coolZh[0].badge, "冷却至 15:10");
   assert.equal(coolZh[1].badge, "冷却至 15:10");
   assert.equal(coolZh[2].badge, "冷却至 12-31 00:40");
   const coolEn = loadRecovery("en").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });

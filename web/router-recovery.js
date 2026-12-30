@@ -225,12 +225,16 @@
     const tr = (key, vars, fallback) => globalThis.DuomuI18n?.t
       ? globalThis.DuomuI18n.t(key, vars, fallback)
       : fallback;
+    const dfb = sup?.dispatch_fallback || null;
+    const fb = sup?.router?.fallback || null;
+    const router = sup?.router || null;
     const convId = conv || worker?.conv || "";
     const baseConvId = convId ? String(convId).split("#")[0] : "";
     const extId = ext || (baseConvId ? baseConvId.split(":")[0] : "");
     const dispatch = (convId && sup?.conv_dispatch?.[convId])
       || (baseConvId && sup?.conv_dispatch?.[baseConvId])
       || (extId && sup?.conv_dispatch?.[extId])
+      || dfb?.primary
       || sup?.worker_default
       || null;
     const workerKey = worker ? convTargetKey({
@@ -250,19 +254,116 @@
       seenIds.add(item.id);
       items.push(item);
     };
+    const coolBadge = (raw) => {
+      const end = raw ? Date.parse(raw) : 0;
+      if (!(end > now)) return { cooling: false, text: "" };
+      const at = coolingTime(raw, now);
+      return {
+        cooling: true,
+        text: tr("conv.channelCooling", { at }, `冷却至 ${at}`),
+      };
+    };
 
-    const dfb = sup?.dispatch_fallback || null;
+    const dispatchSlots = dfb?.enabled && Array.isArray(dfb.slots)
+      ? dfb.slots.filter((s) => s && s.id && s.enabled !== false)
+      : [];
+    const dispatchConfigured = dispatchSlots.length > 0;
     const dispatchKey = dispatch?.kind ? convTargetKey(dispatch) : "";
+    const dfPrimaryKey = dfb?.primary?.kind ? convTargetKey(dfb.primary) : "";
+    const dispatchCoolRaw = (dispatchKey && dfb?.cooldowns?.[dispatchKey])
+      || (dfPrimaryKey && dfPrimaryKey === dispatchKey ? (dfb?.primary_cooldown_end || dfb?.primary_cooldown_until || "") : "");
+
+    if (dispatchConfigured) {
+      if (dispatch?.kind) {
+        const title = convTargetTitle(dispatch, labels);
+        const role = tr("conv.roleDispatch", null, "派活通道");
+        const machine = machineOf(dispatch);
+        const isCur = Boolean(dispatchKey && dispatchKey === workerKey);
+        const cool = coolBadge(dispatchCoolRaw);
+        const name = convTargetName(dispatch, labels, machineName);
+        pushItem({
+          id: "default",
+          glyph: convShortKind(dispatch.kind),
+          title,
+          label: tr("conv.channelDispatch", { name }, `派活通道 · ${name}`),
+          sub: [role, machine].filter(Boolean).join(" · "),
+          badge: cool.cooling ? cool.text : (isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : ""),
+          badgeTone: cool.cooling ? "attn" : "",
+          current: isCur,
+          cooling: cool.cooling,
+          key: dispatchKey,
+        });
+      }
+
+      for (let i = 0; i < dispatchSlots.length; i++) {
+        const slot = dispatchSlots[i];
+        const num = slot.number || i + 1;
+        const title = convTargetTitle(slot, labels) || slot.label || slot.id;
+        const role = tr("conv.roleDispatchBackup", { n: num }, `派活备用 #${num}`);
+        const machine = machineOf(slot);
+        const key = convTargetKey(slot);
+        const isCur = Boolean(key && key === workerKey);
+        const cool = coolBadge(slot.cooldown_end || slot.cooldown_until || "");
+        let badge = "";
+        let badgeTone = "";
+        if (cool.cooling) {
+          badge = cool.text;
+          badgeTone = "attn";
+        } else if (isCur) {
+          badge = tr("conv.badgeCurrentNew", null, "当前·新会话");
+        } else if (slot.status === "healthy") {
+          badge = tr("conv.channelHealthy", null, "可用");
+          badgeTone = "ok";
+        }
+        const name = slot.kind ? convTargetName(slot, labels, machineName) : (slot.label || slot.id);
+        pushItem({
+          id: slot.id,
+          glyph: convShortKind(slot.kind),
+          title,
+          label: tr("conv.channelBackup", { n: num, name }, `备用 #${num} · ${name}`),
+          sub: [role, machine].filter(Boolean).join(" · "),
+          badge,
+          badgeTone,
+          current: isCur,
+          cooling: cool.cooling,
+          key,
+        });
+      }
+      return items;
+    }
+
+    // Without configured dispatch fallback, preserve main's exact option generation
+    // rules (active -> default -> primary -> router backups / settings) in the shared picker style.
+    const activePhase = fb?.phase === "active" || fb?.phase === "primary_ready";
+    if (activePhase && fb?.current?.kind) {
+      const name = convTargetName(fb.current, labels, machineName);
+      const backup = tr("fallback.backup", { n: fb.current_slot_number || 1 }, `备用 #${fb.current_slot_number || 1}`);
+      const shown = globalThis.DuomuI18n?.isEn?.()
+        ? (name ? `${backup} (${name})` : backup)
+        : (name ? `${backup}（${name}）` : backup);
+      const key = convTargetKey(fb.current);
+      const isCur = Boolean(key && key === workerKey);
+      const machine = machineOf(fb.current);
+      pushItem({
+        id: "active",
+        glyph: convShortKind(fb.current.kind),
+        title: convTargetTitle(fb.current, labels),
+        label: tr("conv.channelActive", { name: shown }, `当前活跃 · ${shown}`),
+        sub: [tr("conv.roleActive", null, "当前活跃"), backup, machine].filter(Boolean).join(" · "),
+        badge: isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : "",
+        badgeTone: "",
+        current: isCur,
+        cooling: false,
+        key,
+      });
+    }
+
     if (dispatch?.kind) {
       const title = convTargetTitle(dispatch, labels);
       const role = tr("conv.roleDispatch", null, "派活通道");
       const machine = machineOf(dispatch);
       const isCur = Boolean(dispatchKey && dispatchKey === workerKey);
-      const coolEnd = dfb?.primary_cooldown_end ? Date.parse(dfb.primary_cooldown_end) : 0;
-      const cooling = coolEnd > now;
-      const coolText = cooling
-        ? tr("conv.channelCooling", { at: coolingTime(dfb.primary_cooldown_end, now) }, `冷却至 ${coolingTime(dfb.primary_cooldown_end, now)}`)
-        : "";
+      const cool = coolBadge(dispatchCoolRaw);
       const name = convTargetName(dispatch, labels, machineName);
       pushItem({
         id: "default",
@@ -270,33 +371,58 @@
         title,
         label: tr("conv.channelDispatch", { name }, `派活通道 · ${name}`),
         sub: [role, machine].filter(Boolean).join(" · "),
-        badge: cooling ? coolText : (isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : ""),
-        badgeTone: cooling ? "attn" : "",
+        badge: cool.cooling ? cool.text : (isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : ""),
+        badgeTone: cool.cooling ? "attn" : "",
         current: isCur,
-        cooling,
+        cooling: cool.cooling,
         key: dispatchKey,
       });
     }
 
-    const slots = Array.isArray(dfb?.slots) ? dfb.slots : [];
-    for (let i = 0; i < slots.length; i++) {
-      const slot = slots[i];
-      if (!slot?.id || !slot?.kind) continue;
+    const primaryTarget = fb?.primary?.kind ? fb.primary : (router?.kind ? {
+      kind: router.kind,
+      machine: router.machine || "",
+      alias: router.alias || "",
+      model: router.launch_model || router.model || "",
+    } : null);
+    const primaryKey = primaryTarget ? convTargetKey(primaryTarget) : "";
+    if (primaryTarget && (!dispatchKey || primaryKey !== dispatchKey)) {
+      const name = convTargetName(primaryTarget, labels, machineName);
+      const isCur = Boolean(primaryKey && primaryKey === workerKey);
+      const cool = coolBadge(fb?.primary_cooldown_end || "");
+      const machine = machineOf(primaryTarget);
+      pushItem({
+        id: "primary",
+        glyph: convShortKind(primaryTarget.kind),
+        title: convTargetTitle(primaryTarget, labels),
+        label: tr("conv.channelPrimary", { name }, `主通道 · ${name}`),
+        sub: [tr("conv.rolePrimary", null, "主通道"), machine].filter(Boolean).join(" · "),
+        badge: cool.cooling ? cool.text : (isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : ""),
+        badgeTone: cool.cooling ? "attn" : "",
+        current: isCur,
+        cooling: cool.cooling,
+        key: primaryKey,
+      });
+    }
+
+    const legacySlots = Array.isArray(fb?.slots) ? fb.slots : [];
+    let backupCount = 0;
+    for (let i = 0; i < legacySlots.length; i++) {
+      const slot = legacySlots[i];
+      if (!slot?.id || slot.enabled === false) continue;
+      backupCount++;
+      if (activePhase && fb.current_slot_id === slot.id) continue;
       const num = slot.number || i + 1;
-      const title = convTargetTitle(slot, labels);
-      const role = tr("conv.roleDispatchBackup", { n: num }, `派活备用 #${num}`);
+      const title = convTargetTitle(slot, labels) || slot.label || slot.id;
+      const role = tr("conv.roleBackup", { n: num }, `备用 #${num}`);
       const machine = machineOf(slot);
       const key = convTargetKey(slot);
       const isCur = Boolean(key && key === workerKey);
-      const coolEnd = slot.cooldown_end ? Date.parse(slot.cooldown_end) : 0;
-      const cooling = slot.status === "limited" && coolEnd > now;
-      const coolText = cooling
-        ? tr("conv.channelCooling", { at: coolingTime(slot.cooldown_end, now) }, `冷却至 ${coolingTime(slot.cooldown_end, now)}`)
-        : "";
+      const cool = coolBadge(slot.status === "limited" ? (slot.cooldown_end || slot.cooldown_until || "") : "");
       let badge = "";
       let badgeTone = "";
-      if (cooling) {
-        badge = coolText;
+      if (cool.cooling) {
+        badge = cool.text;
         badgeTone = "attn";
       } else if (isCur) {
         badge = tr("conv.badgeCurrentNew", null, "当前·新会话");
@@ -304,7 +430,7 @@
         badge = tr("conv.channelHealthy", null, "可用");
         badgeTone = "ok";
       }
-      const name = convTargetName(slot, labels, machineName);
+      const name = slot.kind ? convTargetName(slot, labels, machineName) : (slot.label || slot.id);
       pushItem({
         id: slot.id,
         glyph: convShortKind(slot.kind),
@@ -314,8 +440,19 @@
         badge,
         badgeTone,
         current: isCur,
-        cooling,
+        cooling: cool.cooling,
         key,
+      });
+    }
+
+    if (backupCount === 0) {
+      const settingsLabel = tr("conv.channelSettings", null, "配置备用通道…");
+      pushItem({
+        id: "__settings__",
+        title: settingsLabel,
+        label: settingsLabel,
+        sub: "",
+        isSettings: true,
       });
     }
     return items;

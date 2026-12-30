@@ -67,7 +67,7 @@ select.picked { display: none; }
 .po:disabled { opacity: .45; cursor: default; }
 .po .pl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .po .pl > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.po small { font-size: var(--fs-small); color: var(--t-desc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po small { font-size: var(--fs-small); color: var(--t-desc); }
 .po .ck { width: 14px; height: 14px; flex: none; color: var(--fg); visibility: hidden; }
 .po.on .ck, .po .ck.pn { visibility: visible; }
 .po .ck.pn { color: var(--t-icon); }
