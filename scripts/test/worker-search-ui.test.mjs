@@ -158,6 +158,8 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.equal(await recent.count(), 1);
         await input.fill("分页");
         await page.locator("#super-search-list [data-hit-id]").first().waitFor();
+        // Those rows may come from the page alone. The hub's answer must be in before requests are counted.
+        await page.locator("#super-search").getByText("正在搜索…").waitFor({ state: "hidden" });
         assert.equal(await options.first().locator(".pill").innerText(), "任务");
         await verifySearchRestarts(page);
         await page.goto(origin + "/demo/?worker-preview&clean#/p/w6%3Ap1%40macbook");

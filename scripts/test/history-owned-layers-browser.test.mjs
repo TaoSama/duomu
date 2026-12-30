@@ -289,7 +289,9 @@ for (const shape of [PHONE, DESKTOP]) {
         layer, expectedDelta: shape.mobile ? 1 : 0, stayHash: "#/collie", backForward: shape.mobile,
         open: () => page.locator("#duomu-hdr-slots .hs-trigger").first().click(),
         closeBtn: `${layer} [data-hs-close]`,
-        backdrop: () => page.locator("#super-thread").click({ position: { x: 10, y: 10 }, force: true }),
+        // The blank edge of the scroller. A click on the thread itself first scrolls the
+        // chat to its top, which moves the strip of tasks above, sometimes under the click.
+        backdrop: () => page.locator("#v-duomu > .viewer").click({ position: { x: 4, y: 10 }, force: true }),
       });
     } finally { await context.close(); }
   });
