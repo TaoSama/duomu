@@ -969,6 +969,8 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		CreatedAt: now,
 		WakeOn:    &wo,
 		wakeOnRe:  wakePlan.wakeOnRe,
+
+		LarkRequestTrigger: wakePlan.larkRequest,
 	}
 	tx, err := sp.db.Begin()
 	if err != nil {

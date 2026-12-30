@@ -22,6 +22,8 @@ type ownerConfirmFixture struct {
 	h    *extHost
 	mux  *http.ServeMux
 	sent []extproto.ActionsDo
+
+	settled int // answers delivered, as messages sent_1, sent_2…
 }
 
 const confirmThread = "ext:larkx:group#root_1"
@@ -95,6 +97,8 @@ func (f *ownerConfirmFixture) settle(ref, state string) {
 	f.t.Helper()
 	o := f.h.store.out(ref)
 	o.State, o.DoneAt = state, time.Now()
+	f.settled++
+	o.MessageID = fmt.Sprintf("sent_%d", f.settled)
 	if err := f.h.store.putOut(o); err != nil {
 		f.t.Fatal(err)
 	}
@@ -256,14 +260,24 @@ func TestOwnerFeishuRequestWriteRoutes(t *testing.T) {
 		t.Error("the owner's conversation was resumed as an ordinary worker")
 	}
 	for path, allowed := range map[string]bool{
-		"/api/super/say": false, "/api/super/decide": false, "/api/super/answer": false, "/api/super/settings": false,
-		"/api/super/memory": false, "/api/super/timers/t1": false, "/api/super/drafts/d1/send": false,
+		"/api/super/say": false, "/api/super/decide": false, "/api/super/decided": false,
+		"/api/super/watches": false, "/api/super/watches/w1": false, "/api/super/watches/w1/delete": false,
+		"/api/super/answer": true, "/api/super/settings": true, "/api/super/memory": true, "/api/super/subscribe": true, "/api/super/timers/t1": true,
 		"/api/super/spawn": true, "/api/super/send": true, "/api/super/timers": true, "/api/super/timers/t1/pause": true, "/api/super/task": true,
 	} {
 		r := httptest.NewRequest(http.MethodPost, path, nil)
 		r.Header.Set("Authorization", "Bearer "+token)
 		if got := f.sp.s.authorizeRequest(r); (got == 0) != allowed {
 			t.Errorf("POST %s = %d, allowed should be %t", path, got, allowed)
+		}
+	}
+	// A worker it dispatched is an ordinary worker, and gets around nothing either.
+	_, child := f.add(Worker{Name: "child", Thread: mainThread, LarkRequestTrigger: w.ConvTrigger})
+	for path, allowed := range map[string]bool{"/api/super/pin": true, "/api/super/spawn": false, "/api/super/memory": false, "/api/super/say": false} {
+		r := httptest.NewRequest(http.MethodPost, path, nil)
+		r.Header.Set("Authorization", "Bearer "+child)
+		if got := f.sp.s.authorizeRequest(r); (got == 0) != allowed {
+			t.Errorf("dispatched worker: POST %s = %d, allowed should be %t", path, got, allowed)
 		}
 	}
 }
@@ -361,8 +375,12 @@ func TestOwnerFeishuConfirmNeedsPlainAgreement(t *testing.T) {
 			in.MediaRefs = []extproto.MediaRef{{MessageID: "root_1"}}
 		}, 1},
 		"quotes a comment": {agree, func(in *incomingMsg) {
-			in.Quote, in.LarkMessage.ReplyQuote = "明天聚餐你去吗？", &extproto.LarkReplyQuote{MessageID: "other"}
+			in.Quote, in.LarkMessage.QuotedID = "明天聚餐你去吗？", "other"
 		}, 0},
+		"quotes a message that could not be read": {agree, func(in *incomingMsg) { in.LarkMessage.QuotedID = "gone" }, 0},
+		"quotes the confirmation": {agree, func(in *incomingMsg) {
+			in.Quote, in.LarkMessage.QuotedID = "等你确认，还没有执行", "sent_1"
+		}, 1},
 		"with a picture": {agree, func(in *incomingMsg) { in.MediaRefs = []extproto.MediaRef{{MessageID: in.ID}} }, 0},
 		"with a file":    {agree, func(in *incomingMsg) { in.Files = []string{"/tmp/a.txt"} }, 0},
 		"forwards":       {agree, func(in *incomingMsg) { in.View = &extproto.MessageView{Forward: &extproto.LarkForward{}} }, 0},
@@ -475,5 +493,27 @@ func TestLarkWriteActionsTakeDocumentTokens(t *testing.T) {
 	}
 	if _, err := f.h.doAction(t.Context(), larkxID, "send_message", map[string]any{"chat": "group", "text": "token: abcDEF1234567890"}, false, nil, nil); err == nil {
 		t.Error("sent a credential")
+	}
+}
+
+// Two answers wait: quoting one agrees to that one, the other keeps waiting.
+func TestOwnerFeishuConfirmsTheQuotedAnswer(t *testing.T) {
+	f := newOwnerConfirmFixture(t)
+	asked := []*Trigger{f.says(true, "/ai 发到另一个群"), f.says(true, "/ai 再发一条")}
+	for i, request := range asked {
+		f.do(assistantFor(request), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint("第", i+1, "条")})
+	}
+	for _, request := range asked {
+		f.answer(request)
+	}
+	next := f.receives(true, "/ai 确认", func(in *incomingMsg) { in.LarkMessage.QuotedID = "sent_1" })
+	if len(next.OwnerApproved) != 1 || next.OwnerApproved[0].Args["text"] != "第1条" {
+		t.Fatalf("approved %+v", next.OwnerApproved)
+	}
+	if left := f.pending(); len(left) != 2 || left[1].Approved {
+		t.Fatalf("left %+v", left)
+	}
+	if next := f.says(true, "/ai 确认"); len(next.OwnerApproved) != 1 || next.OwnerApproved[0].Args["text"] != "第2条" {
+		t.Fatalf("then approved %+v", next.OwnerApproved)
 	}
 }

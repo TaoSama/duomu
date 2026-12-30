@@ -438,28 +438,15 @@ func isMachineResourceRoute(r *http.Request) bool {
 	return false
 }
 
-// isDispatchRoute is the part of the control plane the owner's own Feishu
-// assistant shares with the Router.
-func isDispatchRoute(r *http.Request) bool {
+// bypassesOwnerConfirm lists the writes that get around owner_confirm.go: speaking or
+// deciding as the owner in the main chat, and message rules, which can answer
+// in any chat.
+func bypassesOwnerConfirm(r *http.Request) bool {
 	switch p := r.URL.Path; p {
-	case "/api/super/spawn", "/api/super/send", "/api/super/stop", "/api/super/timers":
-		return true
-	default: // not editing: that could point a timer at another chat
-		return isSingleSegmentPath(p, "/api/super/timers/", "/pause") || isSingleSegmentPath(p, "/api/super/timers/", "/resume") ||
-			isSingleSegmentPath(p, "/api/super/timers/", "/delete")
-	}
-}
-
-// isOwnerRequestWrite lists what a worker on the owner's Feishu request may
-// change. The rest includes speaking or deciding as the owner in the main
-// chat, which would get around owner_confirm.go, and rules, notes and settings.
-func isOwnerRequestWrite(r *http.Request) bool {
-	switch p := r.URL.Path; p {
-	case "/api/super/reply", "/api/super/reply-files", "/api/super/task", "/api/super/task/delivery",
-		"/api/super/kb/note", "/api/super/lark-artifact/read", "/api/super/lark-artifact/lookup":
+	case "/api/super/say", "/api/super/decide", "/api/super/decided":
 		return true
 	default:
-		return isScopedWorkerAllowedRoute(r) || strings.HasPrefix(p, replyFilesXferPath)
+		return r.Method != http.MethodGet && strings.HasPrefix(p, "/api/super/watches")
 	}
 }
 
@@ -520,11 +507,11 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		}
 		sc := sp.workerCallerScopeLocked(w)
 		sp.mu.Unlock()
-		if sc.OwnerRequest != "" && r.Method != http.MethodGet {
-			if isOwnerRequestWrite(r) || (sc.OwnerTurn && isDispatchRoute(r)) {
-				return 0
-			}
+		if sc.OwnerRequest != "" && bypassesOwnerConfirm(r) {
 			return http.StatusForbidden
+		}
+		if sc.OwnerTurn {
+			return 0
 		}
 		if sc.enforceConvScope() {
 			if isScopedWorkerAllowedRoute(r) {

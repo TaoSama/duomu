@@ -319,6 +319,11 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		}
 		normWake, wakeRe = &norm, re
 	}
+	if owned, _ := s.ownerFeishuScope(r); owned.OwnerRequest != "" && (body.Thread != nil || body.Target != nil || body.Text != nil || body.Title != nil) {
+		// As in superAddTimer. Only a new schedule leaves it where it goes.
+		thread, target := mainThread, ""
+		body.Thread, body.Target = &thread, &target
+	}
 	sp := s.sup
 	now := sp.now()
 	sp.mu.Lock()

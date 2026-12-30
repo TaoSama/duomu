@@ -20,6 +20,8 @@ const watchPaneHeader = "X-Duomu-Pane"
 //   - Paired machine ONLY when X-Collie-Pane resolves to the live Router pane
 //     on the Router's assigned machine and the Router is NOT handling an
 //     external/restricted turn.
+//   - The owner's Feishu assistant while it answers the owner. The rules
+//     themselves are read-only to it, see bypassesOwnerConfirm.
 //
 // Any other paired machine or worker receives 403 Forbidden; unauthenticated
 // callers receive 401 Unauthorized.
@@ -27,6 +29,11 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	if bc, isBound, valid := s.boundCaller(r); isBound {
 		if !valid {
 			return "", http.StatusUnauthorized
+		}
+		if bc.Kind == "worker" {
+			if sc, ok := s.ownerFeishuScope(r); ok && sc.OwnerTurn {
+				return sc.Who, http.StatusOK
+			}
 		}
 		if bc.Kind != "router" || s.sup == nil {
 			return "", http.StatusForbidden
@@ -749,6 +756,8 @@ type replyWakePlan struct {
 	text     string
 	wakeOn   WatchFilter
 	wakeOnRe *regexp.Regexp
+
+	larkRequest string // see Timer.LarkRequestTrigger
 }
 
 func prepareReplyWakePlan(extThread, timeoutRaw string, senders, keywords []string, regex, note, target, targetThread string, now time.Time) (*replyWakePlan, error) {

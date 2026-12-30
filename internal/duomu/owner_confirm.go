@@ -55,14 +55,12 @@ func (c ownerConfirm) command(bin string) string {
 }
 
 // agreesPlainly reports whether request, the text after the trigger word,
-// agrees and is all there is to the message. The connector also puts a topic's
-// root in Quote and earlier messages' attachments in MediaRefs, which the owner
-// did not choose to send: ReplyQuote and the message id tell them apart.
+// agrees and is all there is to the message. The connector also puts earlier
+// messages' attachments in MediaRefs, which the owner did not choose to send.
+// settleOwnerConfirms looks at what it quotes.
 func (in incomingMsg) agreesPlainly(request string) bool {
 	switch {
 	case !ownerApproves(request):
-		return false
-	case in.LarkMessage.ReplyQuote != nil, in.Quote != "" && (in.Topic == "" || in.Topic == in.ID):
 		return false
 	case in.View != nil && in.View.Forward != nil, len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0:
 		return false
@@ -72,18 +70,21 @@ func (in incomingMsg) agreesPlainly(request string) bool {
 
 // settleOwnerConfirms applies anything the owner says in the conversation to
 // the calls shown there before. Agreement approves them; the rest drops them.
-// An approved call waits for its turn unless the owner holds back.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, text string, now time.Time, seen func(answer string) bool) (approved []ownerConfirm) {
+// An approved call waits for its turn unless the owner holds back. Quoting an
+// answer agrees to that one only, and quoting any other message to none. saw
+// maps the answers the owner has seen to their messages.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
 	holds := ownerHoldsBack.MatchString(text)
+	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
 	var kept []ownerConfirm
 	for _, c := range a.Confirms {
+		message, seen := saw[c.Answer]
 		switch {
 		case c.expired(now), c.Approved && holds:
 			continue
-		case !c.Approved && c.Answer != "" && seen(c.Answer):
-			if !agrees {
-				continue
-			}
+		case !c.Approved && seen && !agrees:
+			continue
+		case !c.Approved && seen && (quoted == "" || quoted == message):
 			c.Approved = true
 			approved = append(approved, c)
 		}
@@ -93,19 +94,20 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, text string, now time.Time, s
 	return approved
 }
 
-// ownerSaw reports which of the answers holding confirmations reached the
-// chat before at. Call it before opening a write transaction.
-func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) func(answer string) bool {
-	saw := map[string]bool{}
+// ownerSaw maps the answers holding confirmations that reached the chat before
+// at to their messages. Call it before opening a write transaction.
+func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]string {
+	saw := map[string]string{}
 	for _, c := range confirms {
 		if _, known := saw[c.Answer]; known || c.Answer == "" {
 			continue
 		}
-		o := h.store.out(c.Answer)
 		// Feishu stamps messages by the second.
-		saw[c.Answer] = o != nil && o.State == extproto.DeliverySent && !at.Before(o.DoneAt.Truncate(time.Second))
+		if o := h.store.out(c.Answer); o != nil && o.State == extproto.DeliverySent && !at.Before(o.DoneAt.Truncate(time.Second)) {
+			saw[c.Answer] = o.MessageID
+		}
 	}
-	return func(answer string) bool { return saw[answer] }
+	return saw
 }
 
 // writeApprovedConfirms tells the assistant, which may be a new one, what to run.

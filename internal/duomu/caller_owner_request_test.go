@@ -78,12 +78,6 @@ func TestOwnerFeishuTurnHasMainChatAccess(t *testing.T) {
 				}
 			}
 			check("during the turn", token, tc.allow)
-			// Rules, notes and settings are the Router's to change.
-			for _, path := range []string{"/api/super/memory", "/api/super/memory/delete", "/api/super/settings"} {
-				if rec := scopedCall(mux, http.MethodPost, path, token, map[string]any{}); rec.Code != http.StatusForbidden {
-					t.Errorf("POST %s = %d, want 403", path, rec.Code)
-				}
-			}
 			if rec := scopedCall(mux, http.MethodGet, "/api/super/memory?meta=1", token, nil); (rec.Code == http.StatusOK) != tc.allow {
 				t.Errorf("read memory = %d %s, allow %t", rec.Code, rec.Body, tc.allow)
 			}
@@ -96,8 +90,8 @@ func TestOwnerFeishuTurnHasMainChatAccess(t *testing.T) {
 			w.OwnerSession = true
 			sp.mu.Unlock()
 			for _, id := range []string{"t_private", wbAskThread} {
-				if rec := scopedCall(mux, http.MethodGet, "/api/super/show/"+id, token, nil); rec.Code != http.StatusForbidden {
-					t.Errorf("show %s = %d %s, want 403", id, rec.Code, rec.Body)
+				if rec := scopedCall(mux, http.MethodGet, "/api/super/show/"+id, token, nil); (rec.Code == http.StatusOK) != tc.allow {
+					t.Errorf("show %s = %d %s, allow %t", id, rec.Code, rec.Body, tc.allow)
 				}
 			}
 			if tc.allow {

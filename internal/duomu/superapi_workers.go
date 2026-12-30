@@ -92,7 +92,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	owned, _ := s.ownerFeishuScope(r)
 	if owned.OwnerRequest != "" {
 		// Re brings the result back to the message being answered.
-		body.By, body.Re, body.Thread = owned.Who, &owned.OwnerRequest, mainThread
+		body.By, body.Re, body.Thread, body.Subscribe = owned.Who, &owned.OwnerRequest, mainThread, nil
 	}
 	if body.Parent != "" {
 		leaderHTTPError(w, http.StatusForbidden, "请在当前 Leader 会话内使用 --parent")
@@ -382,8 +382,13 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp := s.sup
+	owned, _ := s.ownerFeishuScope(r)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if !body.Off && (owned.OwnerRequest != "" && isExternalOrDraftThread(body.Thread) || !sp.ownerMayDispatchLocked(owned, sp.st.Workers[body.Worker])) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": errOtherFeishuWorker})
+		return
+	}
 	if sp.st.Workers[body.Worker] == nil || body.Thread == "" {
 		writeJSON(w, 400, map[string]any{"error": "worker and thread are required"})
 		return

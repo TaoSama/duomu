@@ -411,18 +411,25 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	var wakeOwner string
+	var wakeOwner, larkRequest string
 	if hasWakeOpts {
 		var ok bool
 		wakeOwner, ok = s.authorizeWatch(w, r)
 		if !ok {
 			return
 		}
+		if owned, _ := s.ownerFeishuScope(r); owned.OwnerRequest != "" { // as in superAddTimer
+			body.WakeThread, body.WakeTarget = "", ""
+			larkRequest = owned.OwnerRequest
+		}
 	}
 	wakePlan, err := prepareReplyWakePlan(body.Thread, body.WakeTimeout, body.WakeFrom, body.WakeKeywords, body.WakeRegex, body.WakeNote, body.WakeTarget, body.WakeThread, s.sup.now())
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
+	}
+	if wakePlan != nil {
+		wakePlan.larkRequest = larkRequest
 	}
 	if wakePlan != nil && s.ext == nil {
 		writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})

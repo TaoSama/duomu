@@ -12,9 +12,9 @@ import (
 // owner does not qualify. A conversation's assistant has one only during the
 // turn that answers it, and is confined to its conversation otherwise.
 //
-// That assistant (extCallerScope.OwnerTurn) has an ordinary worker's
-// access and may dispatch, like the Router in the main chat; a worker dispatched for the request gets an
-// ordinary worker's access. Both need ownerActionNeedsConfirm.
+// That assistant (extCallerScope.OwnerTurn) has the Router's access in the main
+// chat; a worker dispatched for the request has an ordinary worker's. Neither
+// gets around ownerActionNeedsConfirm, see bypassesOwnerConfirm.
 func (sp *Super) ownerFeishuRequestLocked(w *Worker) *Trigger {
 	if w == nil || w.Restricted || w.Ended || w.Stopped || w.DraftTrigger != "" {
 		return nil
@@ -60,13 +60,16 @@ const errOtherFeishuWorker = "这个 worker 在为别的飞书会话或别人的
 // Whatever w learns can surface in the Feishu conversation it answers, so that
 // has to be the one sc is about. Anyone else's call passes.
 func (sp *Super) ownerMayDispatch(sc extCallerScope, w *Worker) bool {
-	if sc.OwnerRequest == "" {
-		return true
-	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Restricted || w.Conv != "" || w.DraftTrigger != "" ||
-		strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix) {
+	return sp.ownerMayDispatchLocked(sc, w)
+}
+
+func (sp *Super) ownerMayDispatchLocked(sc extCallerScope, w *Worker) bool {
+	if sc.OwnerRequest == "" || w == nil { // the caller reports a missing worker
+		return true
+	}
+	if w.Restricted || w.Conv != "" || w.DraftTrigger != "" || isExternalOrDraftThread(w.Thread) {
 		return false
 	}
 	for id, th := range sp.st.Threads {

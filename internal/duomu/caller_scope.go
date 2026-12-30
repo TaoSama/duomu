@@ -1069,23 +1069,9 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 	return nil
 }
 
-// isPrivateAsk: questions asked privately in the workbench never leave it.
-func (sp *Super) isPrivateAsk(id string) bool {
-	if id == wbAskThread || strings.HasPrefix(id, wbAskIDPrefix) {
-		return true
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	t := sp.lookupTriggerLocked(id)
-	return t != nil && (t.Thread == wbAskThread || t.Source == wbAskSource)
-}
-
 // ShowForScope enforces caller session boundaries on GET /api/super/show/{id}.
 // Returns (output, HTTP status code).
 func (sp *Super) ShowForScope(ctx context.Context, id string, before int64, scope extCallerScope) (string, int) {
-	if scope.OwnerRequest != "" && sp.isPrivateAsk(id) {
-		return "", http.StatusForbidden
-	}
 	if scope.Tier == callerTierOwner || (scope.Tier == callerTierOwnerExt && !scope.IsWorker) {
 		if out, ok := sp.Show(ctx, id, before); ok {
 			return out, http.StatusOK

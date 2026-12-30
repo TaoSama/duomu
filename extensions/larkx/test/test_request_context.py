@@ -89,6 +89,26 @@ class RequestContextTests(unittest.TestCase):
         self.adapter._remember("95", "77", "只剩文字缓存")
         self.assertEqual(self.adapter.normalize(self.msg("好的", mid="96", parent="95"))["reply_quote"]["message_id"], "95")
 
+    def test_quoted_id_does_not_depend_on_reading_the_quote(self):
+        def fail(*_):
+            raise TimeoutError("timeout")
+        self.adapter.native_inbox.comments = self.adapter.native_inbox.quote_message = fail
+        for mid, parent, want in (("93", "77", None), ("94", "92", "92")):
+            for enrich in (True, False):
+                out = self.adapter.normalize(self.msg("好的", mid=mid, parent=parent), enrich_context=enrich)
+                self.assertEqual(out.get("quoted_id"), want, (mid, enrich))
+        self.adapter.recalled_msgs[("31", "92")] = True
+        out = self.adapter.normalize(self.msg("好的", mid="97", parent="92"))
+        self.assertEqual(out.get("quoted_id"), "92")
+        self.assertNotIn("reply_quote", out)
+
+    def test_topic_group_comment_without_a_thread_type_quotes_nothing(self):
+        self.adapter.chat_info = lambda chat: {"name": "话题群", "isRemind": True, "chatMode": lark.CHAT_TOPICS}
+        for mid, parent, want in (("93", "77", None), ("94", "92", "92")):
+            msg = {**self.msg("好的", mid=mid, parent=parent), "position": 5}
+            del msg["thread_message_type"]
+            self.assertEqual(self.adapter.normalize(msg, enrich_context=False).get("quoted_id"), want, mid)
+
     def test_request_quote_is_recovered_without_memory_cache(self):
         self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [

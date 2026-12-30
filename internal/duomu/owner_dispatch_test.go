@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -138,10 +140,15 @@ func TestOwnerFeishuTimerGoesThroughTheMainChat(t *testing.T) {
 	if got := f.topicAnswers(asked.ID); len(got) != 4 {
 		t.Fatalf("topic got %q", got)
 	}
-	// Waiting for a reply also makes a timer; only the Router may.
-	code, _ := f.post(token, "/api/super/reply", map[string]any{"thread": confirmThread, "text": "等回复", "wake_timeout": "1h", "wake_thread": confirmThread})
-	if code == http.StatusOK {
-		t.Error("the assistant set a wake timer on the thread")
+	// Waiting for a reply also makes a timer.
+	if code, text := f.post(token, "/api/super/reply", map[string]any{"thread": confirmThread, "text": "等回复", "wake_timeout": "1h", "wake_thread": confirmThread, "wake_target": "theirs"}); code >= http.StatusBadRequest {
+		t.Fatalf("wait for a reply = %d %s", code, text)
+	}
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	wait := f.sp.st.Timers[len(f.sp.st.Timers)-1]
+	if wait.WakeOn == nil || wait.Thread != mainThread || wait.Target != "" || wait.LarkRequestTrigger != asked.ID {
+		t.Fatalf("wake timer %+v", wait)
 	}
 }
 
@@ -182,10 +189,68 @@ func TestOwnerFeishuDispatchStaysOutOfOtherChats(t *testing.T) {
 		}
 	}
 	f.sp.mu.Unlock()
-	f.post(token, "/api/super/spawn", map[string]any{"name": "rogue", "kind": "claude", "thread": "ext:larkx:elsewhere", "task": "干活"})
+	f.post(token, "/api/super/spawn", map[string]any{"name": "rogue", "kind": "claude", "thread": "ext:larkx:elsewhere", "task": "干活", "subscribe": true})
 	f.sp.mu.Lock()
 	defer f.sp.mu.Unlock()
+	if slices.Contains(f.sp.threadLocked(mainThread).Subscribers, "rogue") {
+		t.Error("the worker listens to the main chat")
+	}
 	if w := f.sp.st.Workers["rogue"]; w != nil && (w.Thread != mainThread || w.LarkRequestTrigger != asked.ID) {
 		t.Errorf("spawned %+v", w)
+	}
+}
+
+// The owner's request changes notes and timers like the main chat does; the
+// same calls for anyone else are refused and change nothing.
+func TestOwnerFeishuChangesNotesAndTimers(t *testing.T) {
+	for _, owner := range []bool{true, false} {
+		t.Run(map[bool]string{true: "owner", false: "member"}[owner], func(t *testing.T) {
+			f := newOwnerConfirmFixture(t)
+			f.h.store.update("larkx:group", func(c *InboxConv) { c.Handler = handlerAgent })
+			w := assistantFor(f.says(owner, "/ai 改一下"))
+			w.Name, w.OwnerSession = "mine", owner
+			_, token := f.add(w)
+			f.add(Worker{Name: "theirs", Thread: confirmThread, Conv: "larkx:group#root_1"})
+			f.add(Worker{Name: "ordinary", Thread: mainThread})
+			f.sp.mu.Lock()
+			f.sp.st.Timers = append(f.sp.st.Timers, &Timer{ID: "m1", Spec: "every 1h", Thread: mainThread, Text: "旧", Enabled: true, NextRun: time.Now().Add(time.Hour)})
+			f.sp.mu.Unlock()
+			do := func(path string, body map[string]any, ok bool) {
+				t.Helper()
+				if code, text := f.post(token, path, body); (code == http.StatusOK) != ok || !ok && code != http.StatusForbidden {
+					t.Errorf("%s %v = %d %s, allow %t", path, body, code, text, ok)
+				}
+			}
+			note := filepath.Join(f.sp.memDir(), "notes", "x.md")
+			do("/api/super/memory", map[string]any{"path": "notes/x.md", "text": "新"}, owner)
+			if b, err := os.ReadFile(note); (err == nil && string(b) == "新\n") != owner {
+				t.Errorf("note = %q %v", b, err)
+			}
+			do("/api/super/timers/m1", map[string]any{"text": "新"}, owner)
+			do("/api/super/subscribe", map[string]any{"worker": "ordinary", "thread": "topic:x"}, owner)
+			// Never into a Feishu chat, where the text would reach other people.
+			do("/api/super/timers/m1", map[string]any{"thread": confirmThread, "target": "theirs"}, owner)
+			do("/api/super/subscribe", map[string]any{"worker": "ordinary", "thread": confirmThread}, false)
+			do("/api/super/subscribe", map[string]any{"worker": "theirs", "thread": "topic:x"}, false)
+			f.sp.mu.Lock()
+			timer := *f.sp.st.Timers[0]
+			f.sp.mu.Unlock()
+			if want := map[bool]string{true: "新", false: "旧"}[owner]; timer.Text != want || timer.Thread != mainThread || timer.Target != "" {
+				t.Errorf("timer %+v", timer)
+			}
+			// A new time alone does not move a timer that already goes to a chat.
+			f.sp.mu.Lock()
+			f.sp.st.Timers[0].Thread = confirmThread
+			f.sp.mu.Unlock()
+			do("/api/super/timers/m1", map[string]any{"spec": "every 2h"}, owner)
+			f.sp.mu.Lock()
+			if got := f.sp.st.Timers[0].Thread; got != confirmThread {
+				t.Errorf("rescheduled into %s", got)
+			}
+			f.sp.mu.Unlock()
+			if rec := scopedCall(f.mux, http.MethodGet, "/api/super/watches", token, nil); (rec.Code == http.StatusOK) != owner {
+				t.Errorf("read message rules = %d", rec.Code)
+			}
+		})
 	}
 }

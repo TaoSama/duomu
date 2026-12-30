@@ -392,11 +392,9 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
     if quoted and not out.get("quote") and _row_text(quoted):
         out["quote"] = _row_text(quoted)
     if out.get("quote") and not out.get("reply_quote"):
-        # The hub tells a chosen quote from a plain comment under the topic's root by this.
-        chosen = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, M)
         row = quoted or {}
-        if chosen and (preview := reply_view.quotation(
-                chosen, row.get("sender_name") or "消息", out["quote"], row.get("preview") or "")):
+        if out.get("quoted_id") and (preview := reply_view.quotation(
+                out["quoted_id"], row.get("sender_name") or "消息", out["quote"], row.get("preview") or "")):
             out["reply_quote"] = preview
 
     quoted_id = parent if out.get("quote") else ""
