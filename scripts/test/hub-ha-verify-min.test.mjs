@@ -88,6 +88,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
     trackOverlay() {},
     untrackOverlay() {},
     enhance() {},
+    deviceLatencyHTML: () => "",
   };
 
   let exportsObj = null;

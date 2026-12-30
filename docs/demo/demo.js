@@ -4186,6 +4186,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           },
         };
       };
+      if (p === "/api/ha/probe") return json({ ok: true, ready: true, role: ha.role });
       if (p === "/api/ha/status") return json(haStatus());
       if (p === "/api/ha/outage-promote" && method === "POST") {
         const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);

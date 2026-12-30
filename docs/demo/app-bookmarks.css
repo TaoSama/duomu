@@ -22,7 +22,7 @@
   color: var(--t-meta);
   font-variant-numeric: tabular-nums;
 }
-.menu.bm-pop button:disabled {
+.menu.bm-pop button:disabled, #ha-pop-menu button:disabled {
   opacity: .5;
   cursor: not-allowed;
 }

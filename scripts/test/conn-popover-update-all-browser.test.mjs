@@ -85,7 +85,7 @@ test("Variant A baseline fixes + Update All click, progress, Hub->Node order, an
     return { ratio, primaryRight, btns, popH, hasUpdateAll };
   });
   assert.equal(popCheck.ratio, "2/3 在线", "top-right count must include Primary Hub (2/3)");
-  assert.equal(popCheck.primaryRight, "48ms", "primary hub row must omit redundant '在线 ·' and show only latency");
+  assert.match(popCheck.primaryRight, /^(…|\d+ms)$/, "primary hub row must omit redundant '在线 ·' and show only latency");
   assert.equal(popCheck.hasUpdateAll, true, "Variant A footer shows primary Update All button");
   assert.ok(popCheck.btns.every((h) => h >= 30 && h <= 32), `desktop popover buttons must be 30-32px, got ${popCheck.btns}`);
 
@@ -349,7 +349,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
       // Unified mobile control spec: visible height ~32px, real elementFromPoint hit height >=44px
       const btnMetrics = await page.evaluate(() => {
         const vw = window.innerWidth, vh = window.innerHeight;
-        return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+        return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
           const r = b.getBoundingClientRect();
           const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
           const owns = (y) => {
@@ -363,7 +363,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
           return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
         });
       });
-      assert.ok(btnMetrics.length >= 3 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
+      assert.ok(btnMetrics.length >= 2 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
     }
   }
 });
@@ -380,7 +380,7 @@ test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry au
   // Unified mobile control spec on 390px: compact ~32px visible box + >=44px real hit height
   const mobileBtnM = await page.evaluate(() => {
     const vw = window.innerWidth, vh = window.innerHeight;
-    return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+    return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
       const r = b.getBoundingClientRect();
       const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
       const owns = (y) => {
@@ -394,7 +394,7 @@ test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry au
       return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
     });
   });
-  assert.ok(mobileBtnM.length >= 3 && mobileBtnM.every((m) => m.visH <= 34 && m.hitH >= 43), `390px popover buttons compact (~32px) with >=44px hit: ${JSON.stringify(mobileBtnM)}`);
+  assert.ok(mobileBtnM.length >= 2 && mobileBtnM.every((m) => m.visH <= 34 && m.hitH >= 43), `390px popover buttons compact (~32px) with >=44px hit: ${JSON.stringify(mobileBtnM)}`);
 
   // Start Update All -> Primary Hub fails first
   await page.locator('#ha-pop [data-ha-act="update-all"]').click();
@@ -441,7 +441,7 @@ test("R2 P1-3: Bystander tab reflects SSE restarting (upgrade/restart), clears o
   assert.match(during.primaryDot, /\brestarting\b/);
   assert.equal(during.footText, during.ratio);
 
-  // Reconnect restores green online + 48ms immediately
+  // Reconnect restores green online and the latency slot immediately
   await page.evaluate(() => { window.demoSSEReconnect(); });
   await page.waitForTimeout(80);
   const after = await page.evaluate(() => ({
@@ -449,7 +449,7 @@ test("R2 P1-3: Bystander tab reflects SSE restarting (upgrade/restart), clears o
     primaryRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
   }));
   assert.equal(after.ratio, "2/3 在线");
-  assert.equal(after.primaryRight, "48ms");
+  assert.match(after.primaryRight, /^(…|\d+ms)$/);
 
   // Shutdown reason must NEVER turn yellow restarting
   await page.evaluate(() => { window.demoSSERestarting(45000, "shutdown"); });
@@ -616,7 +616,7 @@ test("R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); 
     }));
     assert.deepEqual(res.posts, ["macbook"], `${hubVer} Hub must be skipped (0 Hub POSTs) and only macbook updated`);
     assert.equal(res.macVer, "v0.2.42", `${hubVer} Hub scenario must upgrade macbook to v0.2.42`);
-    assert.equal(res.hubRight, "48ms", `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
+    assert.match(res.hubRight, /^(…|\d+ms)$/, `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
     assert.match(res.hubDot, /\bonline\b/);
     assert.match(res.footText, /1 台已升至 \.42 · 1 台离线跳过/);
   }

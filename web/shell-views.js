@@ -547,6 +547,7 @@
       <span class="ha-pop-ver" id="ha-pop-ver"></span>
       <button type="button" class="ha-pop-link" data-ha-act="pop-goto-connect"><span data-i18n="haPop.openConnect">连接设置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
     </footer>
+    <div class="menu" id="ha-pop-menu" role="menu" data-i18n-aria="common.more" aria-label="更多" hidden></div>
   </dialog>
   <section class="ha-recovery-shell" id="ha-recovery-shell" role="alertdialog" aria-live="polite" hidden></section>`);
 })();
