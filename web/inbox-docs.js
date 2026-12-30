@@ -185,8 +185,8 @@
           }).join("")}
           ${state.notices.length ? choose("notice", notice?.id || state.notices[0].id, tx("doc.noticesCount", "{n} 条通知", { n: state.notices.length }), tx("doc.noticesSub", "评论、回复和提及"), !!notice) : ""}
         </div>
-        <select class="doc-thread-filter" aria-label="${esc(tx("doc.filterAria", "筛选评论"))}" data-native data-doc-filter>
-          <option value="all">${tx("inbox.filterAll", "全部")}</option><option value="open"${state.filter === "open" ? " selected" : ""}>${tx("doc.filterOpen", "未解决")}</option></select>
+        <label class="input-hit doc-thread-filter-hit"><select class="doc-thread-filter" aria-label="${esc(tx("doc.filterAria", "筛选评论"))}" data-native data-doc-filter>
+          <option value="all">${tx("inbox.filterAll", "全部")}</option><option value="open"${state.filter === "open" ? " selected" : ""}>${tx("doc.filterOpen", "未解决")}</option></select></label>
       </div>` : ""}
       <div class="doc-scroll">
         ${t && state.result.status === "partial" ? `<p class="doc-status" role="status">${tx("doc.stPartial", "部分评论暂未加载")}</p>` : ""}

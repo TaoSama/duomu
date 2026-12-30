@@ -89,15 +89,23 @@ duomuApp.register(function* (shared) {
 
   function kbPlacementHTML() {
     const picker = window.duomuExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
-      "", tt("kb.runtimeMachine", "运行机器"));
-    return `<div id="kb-placement">
-      <div class="kb-set-status">${picker}
-        <button type="button" class="btn small primary" id="kb-machine-move" disabled>${esc(tt("kb.moveLibrary", "迁移知识库"))}</button>
+      "", tt("ext.runOn", "运行在"));
+    return `<div id="kb-placement" class="set-row-group set-row-flush">
+      <div class="set-row-head">
+        <b class="set-row-head-title">${esc(tt("kb.runtimeMachine", "运行机器"))}</b>
+        <div class="set-row-acts">
+          <button type="button" class="btn small primary" id="kb-machine-move" disabled>${esc(tt("kb.moveLibrary", "迁移知识库"))}</button>
+        </div>
       </div>
-      <div id="kb-placement-desc" class="kb-set-row-desc">
-        ${esc(tt("kb.placementDescription", "知识库在所选电脑上采集、整理和检索，档案也保存在这台电脑。换电脑会迁移档案，迁移期间知识库暂不可用。"))}
+      <div class="set-row-meta">
+        <div id="kb-placement-desc" class="kb-set-row-desc">
+          ${esc(tt("kb.placementDescription", "知识库在所选电脑上采集、整理和检索，档案也保存在这台电脑。换电脑会迁移档案，迁移期间知识库暂不可用。"))}
+        </div>
+        <div id="kb-placement-status" class="kb-set-row-desc" role="status" hidden></div>
       </div>
-      <div id="kb-placement-status" class="kb-set-row-desc" role="status" hidden></div>
+      <div class="set-row-fields">
+        ${picker}
+      </div>
     </div>`;
   }
 

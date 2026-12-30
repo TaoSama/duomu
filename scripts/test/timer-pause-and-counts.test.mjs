@@ -203,7 +203,7 @@ test("SSE timers-version wiring and compact desktop/44px mobile touch sizing sta
   assert.match(autoViewsSrc, /shared\.patchTimersList\?\.\(ts\)/);
   assert.match(inboxSettingsSrc, /compact:\s*true/);
   assert.match(readerCss, /\.ask\.ask-compact\s+\.sheet-foot\s+\.btn\s*\{[^}]*height:\s*var\(--btn-h\)/);
-  assert.match(settingsCss, /\.seg\.tm-filter-seg\s+button\s*\{[^}]*height:\s*44px/);
+  assert.doesNotMatch(settingsCss, /\.seg\.tm-filter-seg\s+button\s*\{[^}]*height:\s*44px/);
 });
 
 test("applyUpdatedTimer handles Go omitempty resume response (omitted paused/paused_at) immediately", () => {

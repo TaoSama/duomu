@@ -9,6 +9,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { cdpEndpoint, connectBrowser, openDemoPage } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const skip = !cdpEndpoint;
 let browser;
@@ -124,16 +125,18 @@ test("mobile: the side chat is a bottom sheet with 44px targets", { skip }, asyn
     await page.waitForSelector(".chat-quote-bar:not([hidden]) [data-aside]");
     await page.tap(".chat-quote-bar [data-aside]");
     await page.waitForSelector("dialog.aside-sheet[open]");
-    const info = await page.evaluate(() => {
+    const info = await page.evaluate((fnSrc) => {
+      const measure = eval("(" + fnSrc + ")");
       const d = document.querySelector("dialog.aside-sheet");
       const r = d.getBoundingClientRect();
-      const close = d.querySelector("[data-aside-close]").getBoundingClientRect();
-      return { modal: d.matches(":modal"), width: r.width, bottom: Math.round(r.bottom), close: close.height, overflow: document.documentElement.scrollWidth - innerWidth };
-    });
+      const close = measure(d.querySelector("[data-aside-close]"));
+      return { modal: d.matches(":modal"), width: r.width, bottom: Math.round(r.bottom), close, overflow: document.documentElement.scrollWidth - innerWidth };
+    }, measureTouchHit.toString());
     assert.equal(info.modal, true);
     assert.equal(info.width, 390);
     assert.ok(info.bottom >= 843, `sheet hugs the bottom (${info.bottom})`);
-    assert.equal(info.close, 44);
+    assert.equal(info.close.h, 32);
+    assert.ok(info.close.hitH >= 44 && !info.close.clipped, `close touch hit >= 44px: ${JSON.stringify(info.close)}`);
     assert.ok(info.overflow <= 1);
   } finally {
     await context.close();

@@ -109,7 +109,16 @@ duomuApp.register(function* (shared) {
       return `<button type="button" role="radio" data-v="${v}"${lang ? ` lang="${lang}"` : ""} aria-checked="${on}" tabindex="${on ? 0 : -1}" class="${on ? "on" : ""}">${label}</button>`;
     }).join("")}</div>`;
     const sw = (key, on) => `<button type="button" class="switch" role="switch" aria-checked="${on}" data-pref="${key}"></button>`;
-    const row = (title, sub, ctl) => `<div class="pref"><div class="pl"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}</div>${ctl}</div>`;
+    const row = (title, sub, ctl) => {
+      const hasSeg = /class="seg\b/.test(ctl);
+      return `<div class="pref set-row${hasSeg ? " set-row-has-seg" : ""}">
+        <div class="set-row-main">
+          <b class="set-row-title">${title}</b>
+          ${ctl ? `<div class="set-row-ctrl">${ctl}</div>` : ""}
+        </div>
+        ${sub ? `<small class="set-row-desc">${sub}</small>` : ""}
+      </div>`;
+    };
     const perm = !("Notification" in window) ? L("prefs.notifyUnsupported", "这个浏览器不支持通知（手机上通常要先添加到主屏幕）")
       : Notification.permission === "denied" ? L("prefs.notifyDenied", "浏览器已拒绝通知，需要在浏览器的网站设置里打开")
       : L("prefs.notifyDesc", "页面在后台时，agent 需要你确认或完成任务会弹通知");

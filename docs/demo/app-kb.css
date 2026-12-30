@@ -382,6 +382,9 @@ a.kb-src-row:hover { background: var(--bg-2); }
 .kb-rule-name { display: inline-flex; align-items: center; gap: 8px; min-width: 156px; font-weight: var(--fw-medium); }
 .kb-rule-param { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
 .kb-rule-param input[type="number"] { width: 72px; height: var(--input-h); padding: 0 7px; font-size: var(--fs-small); }
+@media (max-width: 599.98px), (pointer: coarse) {
+  .kb-rule-param input[type="number"] { font-size: var(--fs-lead); }
+}
 .kb-rule-param input[data-kb-retention-days] { width: 104px; }
 .kb-override-item {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -402,7 +405,6 @@ a.kb-src-row:hover { background: var(--bg-2); }
 }
 .kb-set-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kb-set-err { color: var(--danger); font-size: var(--fs-small); }
-#kb-model-card :is(select, .pick) { width: 100%; min-width: 0; }
 .kb-model-status { flex: 1 1 180px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .kb-model-status.kb-set-err { color: var(--danger); }
 .kb-material > summary { min-height: var(--input-h); align-content: center; cursor: pointer; overflow-wrap: anywhere; }
@@ -417,9 +419,10 @@ a.kb-src-row:hover { background: var(--bg-2); }
 }
 .kb-material-msgs .conv-chip-btn > svg { width: 13px; height: 13px; }
 
-/* ─── mobile: single-column drill-in, 44px touch targets only here ─── */
+/* ─── mobile: single-column drill-in, invisible 44px touch hit expansion ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .kb-list-col { width: 100%; border-right: 0; }
+  .kb-list-top { gap: 14px; }
   .kb-detail-col { display: none; }
   .kb-shell.mobile-detail .kb-list-col { display: none; }
   .kb-shell.mobile-detail .kb-detail-col { display: flex; }
@@ -427,32 +430,26 @@ a.kb-src-row:hover { background: var(--bg-2); }
   .kb-detail-bar { height: 52px; padding: 0 12px; }
   .kb-detail-scroll { padding: 16px 14px 40px; }
   .kb-entry { padding: 12px 14px; min-height: 44px; }
-  .kb-scope-seg button { min-height: 44px; }
-  .kb-list-head > .btn, .kb-list-acts .icon-btn, .kb-d-actions .btn { min-height: 44px; }
-  .kb-rel-rm, .kb-rel-open, .kb-tl-more, .kb-person-open, .kb-list-foot .btn { min-height: 44px; }
-  .kb-person-rm { width: 34px; height: 44px; }
+  .kb-rel-rm, .kb-rel-open, .kb-tl-more, .kb-person-open, .kb-person-rm { position: relative; }
+  .kb-rel-rm::after, .kb-rel-open::after, .kb-tl-more::after, .kb-person-open::after, .kb-person-rm::after {
+    content: ""; position: absolute; inset: -6px -2px;
+  }
   .kb-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .kb-tl-row { grid-template-columns: 48px 8px minmax(0, 1fr); gap: 8px; padding: 10px 12px; }
   .kb-dialog { width: 100%; }
   .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
-  #kb-model-card .set-grid { grid-template-columns: minmax(0, 1fr); }
-  :is(#kb-model-card, #kb-placement) :is(select, .pick, .btn),
-  .kb-material-msgs .conv-chip-btn, .kb-material > summary, [data-kb-unavailable-settings] { min-height: 44px; }
-  [data-ext="kb"] :is([data-ext-enable], [data-ext-disable], [data-ext-kb-retry]) { min-height: 44px; min-width: 44px; }
+  .kb-material > summary { min-height: 44px; }
   /* The button group never shrinks below its visual size and stays
      right-aligned; when the row cannot fit it wraps whole, leaving the
      status text to occupy the line above by itself. */
   .kb-set-actions > div { flex: none; margin-left: auto; }
-  .kb-set-row { flex-wrap: wrap; }
-  .kb-set-row-info { flex-basis: 100%; }
-  #kb-auto-fade { margin-left: auto; }
   /* Visual sizes stay compact; transparent pseudo-elements extend only the
      touch hot zone to a centered 44px box on phones and coarse pointers. */
-  #kb-auto-fade, .kb-set-actions .btn.small, [data-kb-detail-retry] { position: relative; }
-  #kb-auto-fade::before, .kb-set-actions .btn.small::before, [data-kb-detail-retry]::before {
+  .kb-set-actions .btn.small, [data-kb-detail-retry] { position: relative; }
+  .kb-set-actions .btn.small::before, [data-kb-detail-retry]::before {
     content: ""; position: absolute;
     left: 50%; top: 50%;
-    width: 44px; height: 44px;
+    width: var(--hit-min); height: var(--hit-min);
     transform: translate(-50%, -50%);
   }
 }

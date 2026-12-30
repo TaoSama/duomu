@@ -35,6 +35,8 @@ duomuApp.register(function* (shared) {
   let historyWindow = null, historyEpoch = 0;
   let liveSnapshotSeen = false, unreadBridging = false;
   const MAX_UNREAD_BRIDGE_PAGES = 2;
+  const HISTORY_AROUND_TIMEOUT_MS = 30_000;
+  let aroundSeq = 0, aroundController = null, closeUnreadFailToast = null;
   const entryNum = (id) => {
     const m = /^e(\d+)$/.exec(String(id || ""));
     return m ? Number(m[1]) : 0;
@@ -159,6 +161,9 @@ duomuApp.register(function* (shared) {
   // pages; the live snapshot and the next load use the new classification.
   function invalidatePagedHistory() {
     historyEpoch++;
+    aroundSeq++;
+    aroundController?.abort();
+    aroundController = null;
     older = [];
     olderMore = null;
     olderBefore = "";
@@ -383,20 +388,54 @@ duomuApp.register(function* (shared) {
     return reconcileHistory(prevSup, shared.sup, { live, fromSnap, allowBridge: true, prevUnread, prevAboveBottom });
   }
   // A missing target returns null. A failed or superseded request returns false.
-  async function loadAround(id, current, nearest = false, { forUnread = false } = {}) {
+  async function loadAround(id, current, nearest = false, { forUnread = false, silent = false } = {}) {
     if (!id) return false;
     const epoch = historyEpoch;
+    const seq = ++aroundSeq;
+    aroundController?.abort();
+    aroundController = null;
     if (liveEntries().some((e) => e.id === id)) {
       leaveHistory();
     } else {
-      let r;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      aroundController = controller;
+      let timer = 0, r;
       try {
-        r = await (0, shared.api)(historyURL("around", id));
+        const req = Promise.resolve().then(() => (0, shared.api)(
+          historyURL("around", id),
+          controller ? { signal: controller.signal } : undefined,
+        ));
+        if (typeof setTimeout === "function") {
+          req.catch(() => {});
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              controller?.abort();
+              reject(Object.assign(new Error(globalThis.DuomuI18n?.t("hub.unreachable") ?? "连不上 hub，请检查网络后重试"), { name: "TimeoutError" }));
+            }, HISTORY_AROUND_TIMEOUT_MS);
+          });
+          r = await Promise.race([req, timeout]);
+        } else {
+          r = await req;
+        }
       } catch (err) {
-        if (current()) (0, shared.toast)(err.message, "attn");
+        const stillSame = epoch === historyEpoch && seq === aroundSeq;
+        const hasRead = typeof shared.superRead !== "undefined" ? shared.superRead : null;
+        const firstUnreadVisible = !!(forUnread && hasRead?.read?.first_unread &&
+          typeof shared.superMessage === "function" && (0, shared.superMessage)(hasRead.read.first_unread));
+        const unreadStillHeld = !!(forUnread && (!hasRead || (hasRead.unread > 0 && hasRead.skippedUnread)));
+        if (forUnread && !silent && !firstUnreadVisible && stillSame && shared.view === "collie" && (current() || unreadStillHeld)) {
+          const getText = () => globalThis.DuomuI18n?.t("chat.loadUnreadFail") ?? "加载未读历史失败，已保留未读状态，请稍后重试";
+          closeUnreadFailToast?.();
+          closeUnreadFailToast = (0, shared.toast)(getText(), "attn", { getText }) || null;
+        } else if (!forUnread && !silent && stillSame && current() && shared.view === "collie") {
+          (0, shared.toast)(err.message, "attn");
+        }
         return false;
+      } finally {
+        if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+        if (aroundController === controller) aroundController = null;
       }
-      if (!current() || epoch !== historyEpoch) return false;
+      if (!current() || epoch !== historyEpoch || seq !== aroundSeq) return false;
       if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
         if (!nearest) (0, shared.toast)(globalThis.DuomuI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return null;
@@ -410,6 +449,10 @@ duomuApp.register(function* (shared) {
       }
       historyWindow = r;
       joinLive();
+    }
+    if (forUnread) {
+      closeUnreadFailToast?.();
+      closeUnreadFailToast = null;
     }
     (0, shared.renderSuper)({ preserve: true });
     return true;
@@ -580,7 +623,12 @@ duomuApp.register(function* (shared) {
     if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id, { onlyIfKnown: true });
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
-    if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+    if (inRun()) {
+      if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
+      shared.mainChatScroll.cancelNavigation(token);
+      (0, shared.openRun)(shared.runs.member.get(id), id);
+      return;
+    }
     if (shared.sup.quiet_chat && shared.quietChatReveal !== id) {
       shared.quietChatReveal = id;
       (0, shared.renderSuper)();
@@ -589,7 +637,12 @@ duomuApp.register(function* (shared) {
     if (!m) {
       if (!await loadAround(id, current) || !current()) return;
       if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id);
-      if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+      if (inRun()) {
+        if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
+        shared.mainChatScroll.cancelNavigation(token);
+        (0, shared.openRun)(shared.runs.member.get(id), id);
+        return;
+      }
       m = document.querySelector(sel);
       if (!m) {
         shared.mainChatScroll.cancelNavigation(token);
@@ -607,6 +660,7 @@ duomuApp.register(function* (shared) {
     const result = await shared.mainChatScroll.scrollToTarget(token, { el: m, align: "center" });
     if (result.cancelled || !current()) return;
     const hit = document.querySelector(sel);
+    if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
     shared.mainChatScroll.land(token, {
       mode: "anchor",
       id,

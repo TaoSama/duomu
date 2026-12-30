@@ -412,17 +412,15 @@ test("live language switch refreshes quote preview for both recent and older ord
   assert.match(olderEnHtml, /用户已编辑的历史草稿/);
 });
 
-test("inbox-message.css scopes 44px cancel-quote touch target to coarse/mobile breakpoints", () => {
+test("inbox-message.css keeps cancel-quote .icon-btn compact on desktop and inherits shared coarse ::after hit target", () => {
   const css = web("inbox-message.css");
+  const appCss = web("app.css");
   const coarseIdx = css.lastIndexOf("@media (pointer: coarse)");
-  const mobileIdx = css.lastIndexOf("@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse)");
-  assert.ok(coarseIdx > 0 && mobileIdx > coarseIdx);
+  assert.ok(coarseIdx > 0);
   const desktopPart = css.slice(0, coarseIdx);
-  const coarsePart = css.slice(coarseIdx, mobileIdx);
-  const mobilePart = css.slice(mobileIdx);
   assert.doesNotMatch(desktopPart, /\.lark-inbox-quote\s+\.icon-btn[^{]*\{[^}]*44px/);
-  assert.match(coarsePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
-  assert.match(mobilePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
+  assert.doesNotMatch(css, /\.lark-inbox-quote\s+\.icon-btn[^{]*\{[^}]*min-height:\s*44px/);
+  assert.match(appCss, /@media \(pointer: coarse\)[\s\S]*?\.icon-btn[\s\S]*?::after/);
 });
 
 test("confirming AI draft while switching topics clears saved original topic input, reply mentions, draft, and resets reminder footer", async () => {

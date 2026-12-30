@@ -113,3 +113,45 @@ test("a parked chat draws what it missed: in an older part too, and when no redr
   shared.readingHistory = true;
   assert.deepEqual(back(true), ["redraw in place"], "the reader stays in the older part, with its cards up to date");
 });
+
+test("failed parked chat unread placement does not retry every 2 seconds in background, and retries once when entered", async () => {
+  const f = fixture();
+  let openCalls = 0, shouldFail = true;
+  const viewsTabs = new Map();
+  const viewShared = {
+    $: () => null,
+    esc: String,
+    tabShell: {
+      register: (id, methods) => { viewsTabs.set(id, methods); f.shell.register(id, methods); },
+      isParked: (id) => f.shell.isParked(id),
+      parkedStale: (...ids) => f.shell.parkedStale(...ids),
+    },
+    superRead: { read: { id: "e600", first_unread: "e601", latest: "e880", unread: 280 }, unread: 280, reopen() {} },
+    readingHistory: false,
+    sup: { id: "snap1" },
+    drawnSup: null,
+    openSuperRead: async () => { openCalls++; return shouldFail ? false : true; },
+    renderSuper() { viewShared.drawnSup = viewShared.sup; },
+    markSuperRead() {},
+    prefetchTasks() {},
+    syncRun() {},
+    renderTarget() {},
+  };
+  viewShared.drawnSup = viewShared.sup;
+  vm.runInNewContext(readFileSync(new URL("../../web/app-mobile-5tab-views.js", import.meta.url), "utf8"), {
+    duomuApp: { register(init) { const module = init(viewShared); module.next(); module.next(); } },
+    document: { addEventListener() {} }, addEventListener() {}, globalThis: {}, window: {}, console,
+  });
+
+  // Trigger one parked refresh while on "more" tab; openSuperRead fails.
+  f.shell.markStale("chat");
+  await f.advance(10_000);
+  assert.equal(openCalls, 1, "parked chat must NOT keep retrying every 2s after unread load fails");
+
+  // Entering chat tab retries once cleanly.
+  shouldFail = false;
+  f.shell.leave("more", "");
+  f.shell.enter("collie", "");
+  await f.advance(100);
+  assert.equal(openCalls, 2, "switching to chat tab must retry unread placement once");
+});

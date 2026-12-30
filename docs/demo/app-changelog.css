@@ -49,7 +49,6 @@
   #v-changelog .release-header { align-items: flex-start; flex-direction: column; gap: 4px; }
   #v-changelog .release-header h3 { font-size: var(--fs-body); }
   #v-changelog .changelog-notes { font-size: var(--fs-msg-m); }
-  #v-changelog .changelog-more, #v-changelog .changelog-state .btn, #v-changelog .changelog-inline-error .btn { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

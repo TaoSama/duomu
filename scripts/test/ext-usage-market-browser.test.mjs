@@ -1,3 +1,4 @@
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -92,17 +93,17 @@ for (const width of [1440, 960, 390]) {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", err => errors.push(err.message));
-        await page.goto("http://collie-test.local/#/collie", { waitUntil: "domcontentloaded" });
+        await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "domcontentloaded" });
         await page.locator('[data-hs-toggle="usage"]:visible').click();
         const panel = page.locator(".hs-panel:visible");
         const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
         await fold.waitFor();
         assert.equal(await fold.getAttribute("aria-expanded"), "false");
-        const foldBtnBox = await fold.boundingBox();
+        const foldHit = await fold.evaluate(measureTouchHit);
         if (mobile) {
-          assert.ok(foldBtnBox.height >= 44, `mobile fold button height ${foldBtnBox.height} < 44`);
+          assert.ok(foldHit.h <= 42 && foldHit.hitH >= 44, `mobile fold button compact + >=44px hit: ${JSON.stringify(foldHit)}`);
         } else {
-          assert.ok(foldBtnBox.height >= 32 && foldBtnBox.height <= 34, `desktop fold button height ${foldBtnBox.height} not in 32-34`);
+          assert.ok(foldHit.h >= 32 && foldHit.h <= 34, `desktop fold button height ${foldHit.h} not in 32-34`);
         }
         await panel.locator('.hs-row.has-fold .hs-badge.hs-ok', { hasText: "可用" }).waitFor();
         await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor();
