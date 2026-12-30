@@ -133,3 +133,10 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   #x-composer .cbar:has(#x-chips:not([hidden])) .x-hint { display: none; }
 }
+
+/* The search leads, the contents follow it without a gap, and folded headings
+   take a whole finger. */
+#auto-body > .mem-search-bar { margin-top: 0; }
+.mem-view-body > .mem-h:first-child, .mem-body > :first-child { margin-top: 0; }
+.mem-view-body > .panel-intro { margin: 22px 0 0; }
+summary.mem-h { --hit-inset-top: -17px; --hit-inset-bottom: -8px; }

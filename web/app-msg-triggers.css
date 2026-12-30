@@ -8,6 +8,7 @@
   min-width: 0;
   white-space: normal;
 }
+.mt-root[data-sm-root] > .card-h .h-t { flex-basis: 110px; }
 .mt-root .card-h > .btn,
 .mt-head-tools {
   flex: 0 0 auto;
