@@ -64,6 +64,7 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	restarted.st.Settings.DreamAt = "off"
 	sp.s.sup = restarted
 	t.Cleanup(func() { restarted.db.Close() })
+	waitRouterFilesAtEnd(t, restarted)
 	return restarted
 }
 
