@@ -309,9 +309,10 @@ func (s *Server) repliedInTopic(ctx context.Context, e *Entry, root string) bool
 
 // liveDraft is the message a request names, nil when it carries no draft.
 func (s *Server) liveDraft(id string) (*Entry, error) {
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	e, err := s.sup.draftEntryLocked(id)
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	e, err := sup.draftEntryLocked(id)
 	if errors.Is(err, errDraftMissing) {
 		return nil, nil
 	}
@@ -560,10 +561,11 @@ type draftView struct {
 }
 
 func (s *Server) draftView(id string) (draftView, bool) {
-	s.sup.doubtAbandonedDraft(id)
-	s.sup.mu.Lock()
-	e, err := s.sup.draftEntryLocked(id)
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.doubtAbandonedDraft(id)
+	sup.mu.Lock()
+	e, err := sup.draftEntryLocked(id)
+	sup.mu.Unlock()
 	if err != nil {
 		if !errors.Is(err, errDraftMissing) {
 			log.Printf("draft %s: %v", id, err)
@@ -630,9 +632,10 @@ func (s *Server) repliedSince(c InboxConv, topic string, since time.Time) (bool,
 	if c.TopicGroup { // its timeline holds other topics, not answers to this one
 		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == "" && topic != "" })
 	}
-	s.sup.mu.Lock()
-	at, err := s.sup.selfReplyAtForScopesErrLocked(db, c.ID, scopes)
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	at, err := sup.selfReplyAtForScopesErrLocked(db, c.ID, scopes)
+	sup.mu.Unlock()
 	if err != nil || at.After(since) {
 		return err == nil, err
 	}
@@ -728,8 +731,9 @@ func (s *Server) inboxReminderEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var now *inboxReminder // as committed, or as it stays when refused
-	s.sup.mu.Lock()
-	err := s.sup.updateDraftLocked(strings.TrimSpace(body.ID), func(rem *inboxReminder) error {
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	err := sup.updateDraftLocked(strings.TrimSpace(body.ID), func(rem *inboxReminder) error {
 		now = rem
 		if taken := rem.Send.taken(); taken != nil {
 			return taken
@@ -742,7 +746,7 @@ func (s *Server) inboxReminderEdit(w http.ResponseWriter, r *http.Request) {
 			return &draftSendError{draftCodeChanged, "草稿在别处改过，这次修改没有存上"}
 		}
 		if body.Discard {
-			rem.Send = draftSend{State: draftDiscarded, At: s.sup.now()}
+			rem.Send = draftSend{State: draftDiscarded, At: sup.now()}
 			return nil
 		}
 		rem.Draft = text
@@ -751,7 +755,7 @@ func (s *Server) inboxReminderEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	var refused *draftSendError
 	if errors.As(err, &refused) && refused.Code == draftCodeChanged {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": refused.Message, "code": refused.Code,
