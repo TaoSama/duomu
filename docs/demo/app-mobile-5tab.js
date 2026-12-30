@@ -112,8 +112,8 @@ duomuApp.register(function* (shared) {
     if (view === "today") return "today";
     if (view === "wb") {
       const cur = shared.current || "";
-      if (cur === "_/modules" || cur === "_/settings" || cur === "_/overview") return "more";
-      return "today";
+      if (cur === "_/messages") return "inbox";
+      return !cur || cur === "_/completed/all" || cur.startsWith("_/item/") ? "today" : "more";
     }
     if (view === "tasks") return "tasks";
     if (view === "collie" || view === "pane" || view === "ext") return "chat";

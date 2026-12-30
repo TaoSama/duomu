@@ -132,6 +132,7 @@ BROWSER_TESTS = (
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/workbench-triage-answers-browser.test.mjs",
+    "scripts/test/workbench-shell-browser.test.mjs",
     "scripts/test/layout-shift-more-wb-browser.test.mjs",
     "scripts/test/aside-handover-browser.test.mjs",
     "scripts/test/clipboard-rich-browser.test.mjs",
