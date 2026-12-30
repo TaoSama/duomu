@@ -244,6 +244,7 @@ func startRealSearchNodeWithMiddleware(
 		herdr:           newHerdr(socket, machineName, nodeHome),
 		sessionSearchDB: db,
 	}
+	skipAliasShell(nodeSrv)
 	if seedFn != nil {
 		seedFn(nodeSrv)
 	}
