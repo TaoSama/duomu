@@ -88,17 +88,10 @@ globalThis.DuomuI18n?.add({
     "sm.fbExtTakeoverSubMany": ["{count} 个主模型由备用接管", "{count} primaries running on backups"],
     "sm.fbRestoredToast": ["已切回主通道：{primary}", "Restored primary: {primary}"],
     "sm.fbConfigChanged": ["提供方配置已变化，尚未切回，请重试", "The provider changed meanwhile. Primary not restored, try again"],
-    "sm.fbConflict": ["其他设备已更新，你的改动未保存", "Updated on another device. Your edits are not saved"],
-    "sm.fbSwitch": ["开关", "On/off"],
-    "sm.fbElsewhere": ["（其他设备：{value}）", " (other device: {value})"],
-    "sm.fbAlsoChanged": ["也改了", "also changed"],
-    "sm.fbListSep": ["、", ", "],
-    "sm.fbApplyMine": ["应用我的改动", "Apply my edits"],
-    "sm.fbUseLatest": ["使用最新配置", "Use latest"],
+    "sm.fbOutdated": ["设置刚在别处改过，已更新，请再点一次", "Settings changed elsewhere and are now up to date. Please try again"],
     "sm.fbNotSaved": ["改动未保存", "Edits not saved"],
     "sm.fbDiscard": ["放弃改动", "Discard edits"],
     "sm.fbLoadFailed": ["读取失败", "Could not load"],
-    "sm.fbFull": ["最多 {n} 条备用，请先删除一条", "Up to {n} backups. Remove one first"],
 
     // Message trigger rules & 4-metric stats
     "mt.winToday": ["今日", "Today"],

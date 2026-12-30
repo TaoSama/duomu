@@ -319,6 +319,20 @@
       restore?.();
     }
 
+    function adoptProviders(res) {
+      state.providers = res.providers || [];
+      state.refCounts = res.ref_counts || {};
+      state.failoverRefCounts = res.failover_ref_counts || {};
+    }
+    // Reads the list again for the other cards. The form and what is typed in it stay.
+    async function reloadProviders() {
+      if (!state.loaded) return;
+      const before = state.providers;
+      const res = await deps.api("/api/ext/small-model/providers");
+      // A save or removal made here meanwhile is newer than this answer.
+      if (state.providers === before) adoptProviders(res);
+    }
+
     async function refresh(force = false) {
       if (state.loading) return;
       if (state.loaded && !force) {
@@ -328,9 +342,7 @@
       state.loading = true;
       try {
         const res = await deps.api("/api/ext/small-model/providers");
-        state.providers = res.providers || [];
-        state.refCounts = res.ref_counts || {};
-        state.failoverRefCounts = res.failover_ref_counts || {};
+        adoptProviders(res);
         state.machines = Array.isArray(res.machines) ? res.machines : [];
         state.defaultMachine = typeof res.default_machine === "string" ? res.default_machine : "";
         state.machine = resolveMachineOnLoad(state.machine, state.defaultMachine, state.machines, state.machineInitialized);
@@ -474,8 +486,8 @@
                 state.modelSearch = "";
                 state.fetchError = "";
                 state.testResult = null;
-                draw();
               }
+              draw();
             }
             return;
           }
@@ -600,9 +612,7 @@
                   clear_api_key: state.draft.clear_api_key,
                 },
               });
-              state.providers = res.providers || [];
-              state.refCounts = res.ref_counts || {};
-              state.failoverRefCounts = res.failover_ref_counts || {};
+              adoptProviders(res);
               state.draft = makeDraftProvider(res.provider);
               state.modelPickerOpen = false;
               state.modelSearch = "";
@@ -640,9 +650,7 @@
             deps.busy(btn);
             try {
               const res = await deps.api(`/api/ext/small-model/providers/${encodeURIComponent(p.id)}/delete`, { body: {} });
-              state.providers = res.providers || [];
-              state.refCounts = res.ref_counts || {};
-              state.failoverRefCounts = res.failover_ref_counts || {};
+              adoptProviders(res);
               state.draft = state.providers[0] ? makeDraftProvider(state.providers[0]) : null;
               state.testResult = null;
               const affRules = Number(res.affected_rules || 0);
@@ -669,7 +677,7 @@
       if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh(!state.loaded);
     }
 
-    return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };
+    return { bind, refresh, reloadProviders, draw, syncDraft: syncDraftFromDOM, state };
   }
 
   window.duomuSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, providerDisplayName, renderPanel, createController, machineOptionsHTML, resolveMachineOnLoad };

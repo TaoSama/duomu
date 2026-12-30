@@ -7,16 +7,14 @@
   const MAX_SLOTS = 3;
   const DEFAULT_COOLDOWN = 15;
   const COOLDOWN_CHOICES = [5, DEFAULT_COOLDOWN, 30, 60];
-  // A hub clock ahead of this one must not turn the wait for a cooldown into polling.
-  const MIN_RECHECK_MS = 15e3;
-  const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+  // Takeovers and other devices' edits come without a push.
+  const REFRESH_MS = 60e3;
 
   const t = (key, vars) => globalThis.DuomuI18n.t(key, vars);
   const esc = (s) => window.duomuMarkdown.esc(s);
   const dateLabel = (value) => globalThis.duomuRouterRecovery.recoveryDate(value) || "";
   const providerName = (p) => window.duomuSmallModel.providerDisplayName(p);
   const target = (slot) => `${slot.provider_id}\0${slot.model}`;
-  const indexById = (chain) => new Map(chain.map((slot) => [slot.id, slot]));
 
   // Go leaves an empty chain out of the policy.
   function readPolicy(raw) {
@@ -35,64 +33,6 @@
     takeovers: raw?.active_takeovers || [],
     textOnly: raw?.text_only_models || {},
   });
-
-  const reordered = (base, mine) => {
-    const kept = (chain, other) => chain.filter((slot) => other.has(slot.id)).map((slot) => slot.id).join();
-    return kept(base.chain, indexById(mine.chain)) !== kept(mine.chain, indexById(base.chain));
-  };
-
-  // Puts the edits that turned base into mine onto what another device saved
-  // meanwhile. Whatever was not edited here keeps the other device's value.
-  function replay(base, mine, remote) {
-    const out = readPolicy(remote);
-    for (const key of ["enabled", "base_cooldown_minutes", "auto_restore"]) {
-      if (mine[key] !== base[key]) out[key] = mine[key];
-    }
-    const before = indexById(base.chain), here = indexById(mine.chain);
-    out.chain = out.chain.filter((slot) => here.has(slot.id) || !before.has(slot.id));
-    for (const slot of mine.chain) {
-      const old = before.get(slot.id), current = out.chain.find((s) => s.id === slot.id);
-      if (!old) {
-        if (!current && !out.chain.some((s) => target(s) === target(slot))) out.chain.push({ ...slot });
-        continue;
-      }
-      const retargeted = target(slot) !== target(old), toggled = slot.enabled !== old.enabled;
-      if (!retargeted && !toggled) continue;
-      if (!current) { out.chain.push({ ...slot }); continue; }
-      if (toggled) current.enabled = slot.enabled;
-      if (retargeted) Object.assign(current, { provider_id: slot.provider_id, model: slot.model });
-    }
-    if (reordered(base, mine)) {
-      const rank = new Map(mine.chain.map((slot, i) => [slot.id, i]));
-      out.chain.sort((a, b) => (rank.get(a.id) ?? MAX_SLOTS) - (rank.get(b.id) ?? MAX_SLOTS));
-    }
-    return out;
-  }
-
-  // Names the unsaved edits, and what the other device did to the same setting.
-  function editNames(base, mine, remote) {
-    const names = [];
-    const clash = (text) => t("sm.fbElsewhere", { value: text });
-    if (mine.enabled !== base.enabled) names.push(t("sm.fbSwitch"));
-    if (mine.base_cooldown_minutes !== base.base_cooldown_minutes) {
-      const theirs = remote.base_cooldown_minutes;
-      names.push(t("sm.fbBackoff") + (theirs !== base.base_cooldown_minutes && theirs !== mine.base_cooldown_minutes
-        ? clash(t("sm.fbMinutes", { n: theirs })) : ""));
-    }
-    if (mine.auto_restore !== base.auto_restore) names.push(t("sm.fbAfterCooldown"));
-    const before = indexById(base.chain), here = indexById(mine.chain), there = indexById(remote.chain);
-    const slotName = (chain, id) => t("fallback.backup", { n: chain.findIndex((slot) => slot.id === id) + 1 });
-    const changed = (a, b) => !a || !b || target(a) !== target(b) || a.enabled !== b.enabled;
-    const slotClash = (id) => before.has(id) && changed(before.get(id), there.get(id)) ? clash(t("sm.fbAlsoChanged")) : "";
-    for (const slot of mine.chain) {
-      if (changed(before.get(slot.id), slot)) names.push(slotName(mine.chain, slot.id) + slotClash(slot.id));
-    }
-    for (const slot of base.chain) {
-      if (!here.has(slot.id)) names.push(t("fallback.remove", { n: base.chain.indexOf(slot) + 1 }) + slotClash(slot.id));
-    }
-    if (reordered(base, mine)) names.push(t("fallback.order"));
-    return names;
-  }
 
   const ready = (p) => !!p?.has_api_key && p.models?.length > 0;
   // The provider's models no other slot uses, its default one first.
@@ -114,14 +54,12 @@
       view: readView(null),
       base: readPolicy(null), // the saved policy that draft was edited from
       draft: null, // edits that are not saved yet
-      remote: null, // another device's policy that draft clashed with
       saveError: "",
       probes: new Map(), // slot id → the last check, and the hub's status it came with
       busy: "",
     };
-    let host = null, epoch = 0, saving = false, reading = false, readAgain = false, timer = 0;
+    let host = null, epoch = 0, saving = false, reading = null, readAgain = false, timer = 0;
     const shown = () => state.draft || state.base;
-    const blocked = () => !!(state.remote || state.saveError);
     const providers = () => deps.providers().providers;
     const provider = (id) => providers().find((p) => p.id === id);
     // The provider the next backup starts with, if there is room for one.
@@ -139,41 +77,53 @@
       for (const probe of state.probes.values()) probe.seen ||= seenStatus(probe);
       if (!state.draft) state.base = view.policy;
       else if (!saving && content(view.policy) === content(state.draft)) settle(view.policy);
-      else if (blocked() && view.policy.version !== state.base.version) { state.remote = view.policy; state.saveError = ""; }
+      else if (state.saveError && view.policy.version !== state.base.version) dropEdits();
       const refs = {};
       for (const slot of view.policy.chain) refs[slot.provider_id] = (refs[slot.provider_id] || 0) + 1;
       deps.onRefs(refs);
-      schedule();
     }
-    // An answer that was overtaken by a newer one is read again instead of used.
-    const adoptIfCurrent = (raw, at) => { if (at === epoch) adopt(raw); else void refresh(); };
     function settle(policy) {
-      Object.assign(state, { base: policy, draft: null, remote: null, saveError: "" });
+      Object.assign(state, { base: policy, draft: null, saveError: "" });
     }
-    // The hub ends a cooldown without telling, so ask again when the next one is over.
-    function schedule() {
-      clearTimeout(timer);
-      const ends = [...state.view.takeovers.filter((tk) => tk.phase === "active"), ...state.view.slots.filter((s) => s.status === "limited")]
-        .map((row) => Date.parse(row.cooldown_end)).filter(Boolean);
-      if (!ends.length) return;
-      const wait = Math.min(...ends) - Date.now() + 1000;
-      timer = setTimeout(() => { if (host?.isConnected && !document.hidden) void refresh(); }, Math.min(Math.max(wait, MIN_RECHECK_MS), MAX_TIMEOUT_MS));
+    // The edits were made on outdated settings: show the new ones and let the user decide again.
+    function dropEdits() {
+      const lost = content(state.view.policy) !== content(state.draft);
+      settle(state.view.policy);
+      if (lost) toastOutdated();
     }
-    async function refresh() {
-      if (reading) { readAgain = true; return; }
-      reading = true;
+    const toastOutdated = () => deps.toast(t("sm.fbOutdated"), "attn");
+    async function read() {
+      let failed;
       do {
         readAgain = false;
+        failed = null;
         const at = epoch;
         try {
           const res = await deps.api(API);
+          // Read second, so that it has every provider the policy names.
+          await deps.reloadProviders();
+          // An answer that was overtaken by a newer one is read again instead of used.
           if (at === epoch) adopt(res); else readAgain = true;
         } catch (err) {
+          failed = err;
           if (!state.loaded) state.loadError = err.message;
         }
       } while (readAgain);
-      reading = false;
+      reading = null;
+      clearTimeout(timer);
+      timer = setTimeout(refreshIfSeen, REFRESH_MS);
       draw();
+      return failed;
+    }
+    // Resolves to the error, if any, once an answer asked for after this call is in.
+    function refresh() {
+      readAgain = true;
+      return reading ||= read();
+    }
+    function refreshIfSeen() { if (!document.hidden && host?.isConnected) void refresh(); }
+    async function readLatest() {
+      const failed = await refresh();
+      if (failed) throw failed;
     }
 
     // ── edits and saving
@@ -182,17 +132,16 @@
       const next = readPolicy(shown());
       change(next);
       state.saveError = "";
-      if (!saving && content(next) === content(state.base)) settle(state.remote || state.base);
+      if (!saving && content(next) === content(state.base)) settle(state.base);
       else state.draft = next;
       draw();
       void save();
     }
     async function save() {
-      if (saving || blocked()) return;
+      if (saving || state.saveError) return;
       saving = true;
-      while (state.draft && !blocked()) {
+      while (state.draft && !state.saveError) {
         const sent = state.draft;
-        let lost = false;
         try {
           const res = await deps.api(API, { body: { ...sent, version: state.base.version } });
           state.base = readPolicy(res.policy);
@@ -200,28 +149,17 @@
           adopt(res);
         } catch (err) {
           if (err.status === 409 && err.data?.failover) {
-            adopt(err.data.failover);
-            const theirs = state.view.policy;
-            if (content(theirs) === content(state.draft)) settle(theirs); else state.remote = theirs;
+            if (await refresh()) adopt(err.data.failover);
+            dropEdits();
           } else {
             state.saveError = err.message;
-            lost = !err.status;
+            // The request may have arrived even though its answer did not.
+            if (!err.status) void refresh();
           }
         }
-        // The request may have arrived even though its answer did not.
-        if (lost) void refresh();
         draw();
       }
       saving = false;
-    }
-    function applyMine() {
-      const merged = replay(state.base, state.draft, state.remote);
-      if (merged.chain.length > MAX_SLOTS) { deps.toast(t("sm.fbFull", { n: MAX_SLOTS }), "attn"); return; }
-      settle(state.remote);
-      if (content(merged) !== content(state.base)) state.draft = merged;
-      draw();
-      focusKey("enabled");
-      void save();
     }
 
     // ── checks
@@ -235,9 +173,8 @@
       draw();
     }
     const check = () => whileBusy("check", async () => {
-      const at = epoch;
       const res = await deps.api(`${API}/probe`, { body: { policy: shown() } });
-      adoptIfCurrent(res.failover, at);
+      await refresh();
       for (const probe of res.slots) {
         if (probe.status !== "disabled") state.probes.set(probe.id, { ...probe, seen: seenStatus(probe) });
       }
@@ -245,12 +182,14 @@
       deps.toast(t("fallback.checked"), failed ? "attn" : "");
     });
     const primaryKey = (tk) => `primary:${tk.primary_provider_id}:${tk.primary_model}`;
-    const tryPrimary = (tk) => whileBusy(primaryKey(tk), async () => {
-      const at = epoch;
+    const tryPrimary = (name) => whileBusy(name, async () => {
+      await readLatest();
+      const tk = state.view.takeovers.find((row) => primaryKey(row) === name);
+      if (!tk) return; // already back on the primary
       const res = await deps.api(`${API}/${tk.phase === "primary_ready" ? "restore" : "probe-primary"}`, {
         body: { provider_id: tk.primary_provider_id, model: tk.primary_model },
       });
-      adoptIfCurrent(res.failover, at);
+      await refresh();
       const until = dateLabel(res.cooldown_end);
       if (res.restored) deps.toast(t("sm.fbRestoredToast", { primary: primaryLabel(tk) }));
       else if (res.status === "healthy") deps.toast(t("sm.fbConfigChanged"), "attn");
@@ -322,10 +261,6 @@
     }
     const barButton = (action, label, primary) => `<button type="button" class="btn small${primary ? " primary" : ""}" data-sm-fb-action="${action}"${key(action)}>${esc(t(label))}</button>`;
     function noticeHTML() {
-      if (state.remote) {
-        return barHTML(t("sm.fbConflict"), editNames(state.base, state.draft, state.remote).join(t("sm.fbListSep")),
-          barButton("discard", "sm.fbUseLatest") + barButton("apply", "sm.fbApplyMine", true));
-      }
       if (state.saveError) return barHTML(t("sm.fbNotSaved"), state.saveError, barButton("discard", "sm.fbDiscard") + barButton("retry", "common.retry", true));
       if (!state.loaded) return barHTML(t("sm.fbLoadFailed"), state.loadError, barButton("reload", "common.retry"));
       return "";
@@ -358,7 +293,7 @@
       const base = policy.base_cooldown_minutes;
       const minutes = [...new Set([...COOLDOWN_CHOICES, base])].sort((a, b) => a - b);
       const field = (name, label, options) => `<label class="set-row-field"><span class="set-row-key">${esc(label)}</span><span class="set-row-val"><select data-sm-fb-policy="${name}" data-title="${esc(label)}">${options}</select></span></label>`;
-      return field("base_cooldown_minutes", t("sm.fbBackoff"), minutes.map((n) => option(n, t("fallback.backoffMinutes", { n }), { selected: n === base })).join(""))
+      return field("base_cooldown_minutes", t("sm.fbBackoff"), minutes.map((n) => option(n, t("sm.fbMinutes", { n }), { selected: n === base })).join(""))
         + field("auto_restore", t("sm.fbAfterCooldown"), option("auto", t("sm.fbAutoRestore"), { selected: policy.auto_restore }) + option("prompt", t("fallback.prompt"), { selected: !policy.auto_restore }));
     }
 
@@ -367,12 +302,14 @@
       const el = host.querySelector(`[data-sm-fb-part="${name}"]`);
       el.hidden = !html;
       if (el._html === html) return;
+      const open = el.querySelector('[aria-expanded="true"]')?.dataset.smFbKey;
       el.innerHTML = el._html = html;
       el.querySelectorAll("select").forEach((sel) => {
         deps.enhance(sel);
         const id = sel.closest("[data-sm-fb-row]")?.dataset.smFbRow;
         sel._pick.dataset.smFbKey = id ? `${id}:${sel.dataset.smFbField}` : sel.dataset.smFbPolicy;
       });
+      if (open) byKey(open)?.click(); // an open menu continues with the new options
     }
     const byKey = (name) => host.querySelector(`[data-sm-fb-key="${CSS.escape(name)}"]`);
     // A control that went away or got disabled hands the focus to its row, then to the card.
@@ -383,7 +320,7 @@
     function draw() {
       syncNote();
       if (!host?.isConnected) return;
-      const policy = shown(), expanded = policy.enabled || policy.chain.length > 0 || blocked();
+      const policy = shown(), expanded = policy.enabled || policy.chain.length > 0 || !!state.saveError;
       const visible = deps.providers().loaded && (state.loaded || state.loadError) && (expanded || providers().length > 0);
       host.hidden = !visible;
       if (!visible) return;
@@ -422,22 +359,38 @@
       if (el.dataset.smFbPolicy === "auto_restore") return edit((policy) => { policy.auto_restore = el.value === "auto"; });
       const id = el.closest("[data-sm-fb-row]")?.dataset.smFbRow;
       if (!id) return;
-      edit((policy) => {
-        const slot = policy.chain.find((s) => s.id === id);
-        if (el.dataset.smFbField === "enabled") slot.enabled = el.checked;
-        if (el.dataset.smFbField === "model") slot.model = el.value;
-        if (el.dataset.smFbField === "provider_id") {
-          Object.assign(slot, { provider_id: el.value, model: freeModels(provider(el.value), policy.chain, id)[0] });
-        }
-      });
+      if (el.dataset.smFbField !== "enabled") return void choose(id, el.dataset.smFbField, el.value);
+      edit(({ chain }) => { chain.find((s) => s.id === id).enabled = el.checked; });
     }
-    function add() {
+    // Backups are only ever pointed at what the hub offers right now.
+    async function withLatest(work) {
+      try {
+        await readLatest();
+        if (!work()) toastOutdated();
+      } catch (err) {
+        deps.toast(err.message, "attn");
+        host.querySelector('[data-sm-fb-part="list"]')._html = ""; // takes an unsaved choice back
+        draw();
+      }
+    }
+    const choose = (id, field, value) => withLatest(() => {
+      const { chain } = shown(), slot = chain.find((s) => s.id === id);
+      if (!slot) return false;
+      const p = provider(field === "provider_id" ? value : slot.provider_id);
+      if (!p || (field === "provider_id" && !ready(p))) return false;
+      const free = freeModels(p, chain, id), model = field === "model" ? value : free[0];
+      if (!free.includes(model)) return false;
+      edit((policy) => { Object.assign(policy.chain.find((s) => s.id === id), { provider_id: p.id, model }); });
+      return true;
+    });
+    const add = () => withLatest(() => {
       const { chain } = shown(), from = addable(chain);
-      if (!from) return;
+      if (!from) return false;
       const id = "fb_" + crypto.getRandomValues(new Uint32Array(2)).join("_");
       edit((policy) => { policy.chain.push({ id, enabled: true, provider_id: from.id, model: freeModels(from, chain)[0] }); });
       focusKey(`${id}:provider_id`);
-    }
+      return true;
+    });
     async function remove(id) {
       const n = shown().chain.findIndex((slot) => slot.id === id) + 1;
       if (!await deps.ask({ title: t("fallback.remove", { n }), warn: true })) return;
@@ -457,14 +410,13 @@
       const button = e.target.closest("button");
       if (!button || button.disabled) return;
       if (button.dataset.smFbPrimary) {
-        const tk = state.view.takeovers.find((row) => primaryKey(row) === button.dataset.smFbPrimary);
-        if (tk) void tryPrimary(tk);
+        void tryPrimary(button.dataset.smFbPrimary);
         return;
       }
       const id = button.closest("[data-sm-fb-row]")?.dataset.smFbRow;
       const actions = {
-        check, add, apply: applyMine, reload: refresh,
-        discard: () => { settle(state.remote || state.base); draw(); focusKey("enabled"); },
+        check, add, reload: refresh,
+        discard: () => { settle(state.base); draw(); focusKey("enabled"); },
         retry: () => { state.saveError = ""; draw(); focusKey("enabled"); void save(); },
         up: () => move(id, -1), down: () => move(id, 1), remove: () => remove(id),
       };
@@ -484,15 +436,15 @@
       </section>`;
       host.addEventListener("change", onChange);
       host.addEventListener("click", onClick);
+      // A picker keeps its click to itself. Reopening one with new options is not a user's click.
+      host.addEventListener("click", (e) => { if (e.isTrusted && e.target.closest('.pick[aria-expanded="false"]')) void refresh(); }, true);
       if (!skipFetch) { state.probes.clear(); void refresh(); }
       draw();
     }
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && host?.isConnected && state.loaded) void refresh();
-    });
+    document.addEventListener("visibilitychange", refreshIfSeen);
 
     return { bind, draw, providersChanged: ({ changed } = {}) => { draw(); if (changed) void refresh(); } };
   }
 
-  window.duomuSmallModelFailover = { createController, replay, readPolicy };
+  window.duomuSmallModelFailover = { createController };
 })();

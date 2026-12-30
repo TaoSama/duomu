@@ -69,6 +69,7 @@ duomuApp.register(function* (shared) {
         enhance: (sel) => (0, shared.enhance)(sel),
         ico: (name) => (0, shared.ico)(name),
         providers: () => providers,
+        reloadProviders: () => getSmCtrl().reloadProviders(),
         onRefs: (counts) => { providers.failoverRefCounts = counts; },
       });
     }

@@ -84,6 +84,7 @@ const until = async (check, what) => {
   assert.fail(`timed out: ${what}`);
 };
 const savedAs = (check, what) => until(async () => check(await saved()), what);
+const fieldValues = (ui, field) => ui.card.locator(`[data-sm-fb-field="${field}"]`).evaluateAll((all) => all.map((s) => s.value));
 const statuses = (ui) => ui.card.locator(".fb-status").allTextContents();
 
 test("someone without backups sees one row; the first save, more edits and a reload all reach the hub", async (t) => {
@@ -109,7 +110,7 @@ test("someone without backups sees one row; the first save, more edits and a rel
   await ui.page.reload();
   await ui.row(2).waitFor();
   assert.equal(await ui.toggle.isChecked(), true);
-  assert.deepEqual(await ui.card.locator('[data-sm-fb-field="model"]').evaluateAll((all) => all.map((s) => s.value)), ["gpt-fast-nano", "gpt-luna-mini"]);
+  assert.deepEqual(await fieldValues(ui, "model"), ["gpt-fast-nano", "gpt-luna-mini"]);
   assert.equal(await ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]').inputValue(), "60");
 });
 
@@ -161,36 +162,161 @@ test("a slow read cannot undo an edit made meanwhile", async (t) => {
   assert.equal(await ui.toggle.isChecked(), false);
 });
 
-test("a conflict keeps the unsaved edits, and applying them keeps the other device's", async (t) => {
+const OUTDATED = "设置刚在别处改过，已更新，请再点一次";
+// Another device saves in the moment between this page's click and its request.
+async function overtakeNextSave(ui, change) {
+  let done = false;
+  await ui.page.route(`**${API}`, async (route) => {
+    if (done || route.request().method() !== "POST") return route.fallback();
+    done = true;
+    await otherDevice(change);
+    await route.continue();
+  });
+}
+
+test("a conflict shows the latest settings, keeps the provider form and repeats nothing", async (t) => {
   const ui = await open(t, { start: policy() });
-  await otherDevice(() => ({ base_cooldown_minutes: 30 }));
+  const name = ui.page.locator('[data-sm-field="name"]'), model = ui.page.locator("[data-sm-add-model-input]");
+  await name.fill("typed name");
+  await model.fill("half-typed-model");
+  await otherDevice(() => ({ base_cooldown_minutes: 30, auto_restore: false }));
   await ui.toggle.click();
-  await ui.act("apply").waitFor();
-  assert.equal(await ui.toggle.isChecked(), false, "the edit is still on screen");
-  // Edits made while the conflict is open wait with the others.
-  await ui.row(2).locator('[data-sm-fb-action="up"]').click();
-  await pick(ui, ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]'), "5");
-  assert.match(await ui.card.locator(".fb-cooldown").innerText(), /其他设备已更新，你的改动未保存 · 开关、基础冷却（其他设备：30 分钟）、顺序/);
-  assert.equal((await saved()).version, 2, "nothing is written before the choice");
-  await otherDevice((p) => ({ auto_restore: false, chain: p.chain.map((s) => s.id === "fb_1" ? { ...s, enabled: false } : s) }));
-  await ui.act("apply").click();
-  await until(async () => ui.posts().length === 2, "the first try");
-  await ui.act("apply").click();
-  await savedAs((p) => p.version === 4, "the replay");
+  await ui.toast(OUTDATED);
+  assert.equal(await ui.toggle.isChecked(), true, "the latest setting is on screen");
+  assert.equal(await ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]').inputValue(), "30");
+  assert.deepEqual([await name.inputValue(), await model.inputValue()], ["typed name", "half-typed-model"]);
+  assert.equal(await ui.card.locator(".fb-cooldown").count(), 0);
+  await ui.page.waitForTimeout(300);
+  assert.deepEqual([(await saved()).version, ui.posts().length], [2, 1], "nothing was sent again");
+  await ui.toggle.click();
+  await savedAs((p) => p.version === 3 && !p.enabled, "the second click");
   const now = await saved();
-  assert.deepEqual([now.enabled, now.base_cooldown_minutes, now.auto_restore], [false, 5, false]);
-  assert.deepEqual(now.chain.map((s) => [s.id, s.enabled]), [["fb_2", true], ["fb_1", false]]);
-  await ui.act("apply").waitFor({ state: "detached" });
+  assert.deepEqual([now.base_cooldown_minutes, now.auto_restore], [30, false]);
 });
 
-test("a conflict can be dropped for the latest settings", async (t) => {
+test("a backup added on both devices stays off once it is switched off here", async (t) => {
+  const ui = await open(t, { start: policy({ chain: [SLOT_NANO] }) });
+  await overtakeNextSave(ui, (p) => ({ chain: [...p.chain, { id: "fb_theirs", enabled: true, ...PRIMARY }] }));
+  await ui.act("add").click();
+  await ui.toast(OUTDATED);
+  assert.equal(await ui.card.locator(".fb-row").count(), 2);
+  await ui.row(2).locator('[data-sm-fb-field="enabled"]').click();
+  await savedAs((p) => p.version === 3, "switching it off");
+  assert.deepEqual((await saved()).chain.map((s) => [s.id, s.enabled]), [["fb_2", true], ["fb_theirs", false]]);
+  assert.equal(await ui.row(2).locator('[data-sm-fb-field="enabled"]').isChecked(), false);
+});
+
+test("two conflicts in a row cannot leave the same backup twice", async (t) => {
+  const third = { id: "sm_demo_third", name: "Third", protocol: "openai_chat", models: ["m-a", "m-b", "m-c"], default_model: "m-a", api_key: "fixture" };
+  const ui = await open(t, { providers: [third], start: policy({ chain: [{ id: "fb_1", enabled: true, provider_id: third.id, model: "m-a" }, { id: "fb_2", enabled: true, provider_id: third.id, model: "m-b" }] }) });
+  const first = ui.row(1).locator('[data-sm-fb-field="model"]');
+  await overtakeNextSave(ui, () => ({ base_cooldown_minutes: 30 }));
+  await pick(ui, first, "m-c");
+  await ui.toast(OUTDATED);
+  assert.deepEqual(await fieldValues(ui, "model"), ["m-a", "m-b"]);
+  await overtakeNextSave(ui, (p) => ({ auto_restore: false, chain: p.chain.map((s) => s.id === "fb_2" ? { ...s, model: "m-c" } : s) }));
+  await pick(ui, first, "m-c");
+  await until(async () => (await fieldValues(ui, "model")).join() === "m-a,m-c", "the other device's pick");
+  assert.equal(await first.locator('option[value="m-c"]').evaluate((o) => o.disabled), true);
+  const now = await saved();
+  assert.deepEqual([now.version, now.base_cooldown_minutes, now.auto_restore, now.chain.map((s) => s.model)], [3, 30, false, ["m-a", "m-c"]]);
+});
+
+test("a new backup keeps the place it was given, on either device", async (t) => {
+  const ui = await open(t, { start: policy({ chain: [SLOT_ALT] }) });
+  await overtakeNextSave(ui, () => ({ base_cooldown_minutes: 30 }));
+  await ui.act("add").click();
+  await ui.toast(OUTDATED);
+  await ui.act("add").click();
+  await ui.row(2).locator('[data-sm-fb-action="up"]').click();
+  await savedAs((p) => p.chain.map((s) => s.model).join() === "gpt-luna-mini,claude-haiku-fast", "the new one first");
+
+  await overtakeNextSave(ui, (p) => ({ chain: [SLOT_NANO, ...p.chain] }));
+  await ui.row(2).locator('[data-sm-fb-action="up"]').click();
+  const theirs = "gpt-fast-nano,gpt-luna-mini,claude-haiku-fast";
+  await until(async () => (await fieldValues(ui, "model")).join() === theirs, "their order on screen");
+  assert.equal((await saved()).chain.map((s) => s.model).join(), theirs);
+});
+
+const PROVIDERS = "/api/ext/small-model/providers";
+const baseURL = async () => (await hub.api(PROVIDERS)).data.providers[0].base_url;
+const deleteElsewhere = async (id) => assert.equal((await hub.api(`${PROVIDERS}/${id}/delete`, {})).status, 200);
+async function createElsewhere(name) {
+  const res = await hub.api(PROVIDERS, { name, protocol: "openai_chat", base_url: await baseURL(), models: ["z"], default_model: "z", api_key: "fixture" });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  return res.data.provider.id;
+}
+
+test("adding and picking offer what the other device left, not what this page once read", async (t) => {
+  const ui = await open(t, { providers: [ALT, FAST], start: policy({ chain: [] }) });
+  await ui.page.locator('[data-sm-field="name"]').fill("typed name");
+  const firstOffered = (await hub.api(PROVIDERS)).data.providers[0].id, left = [ALT.id, FAST.id].find((id) => id !== firstOffered);
+  await deleteElsewhere(firstOffered);
+  await ui.act("add").click();
+  await savedAs((p) => p.chain?.length === 1, "the added backup");
+  assert.equal((await saved()).chain[0].provider_id, left);
+  assert.deepEqual(await statuses(ui), ["未检测"]);
+
+  // A provider created elsewhere shows up in the menu while it is open …
+  const select = ui.row(1).locator('[data-sm-fb-field="provider_id"]'), menu = ui.page.locator("#pick-pop");
+  const east = await createElsewhere("East");
+  await select.locator("xpath=following-sibling::button[1]").click();
+  const eastOption = menu.locator(".po", { hasText: "East" });
+  await eastOption.waitFor();
+  // … and one deleted while the menu is open cannot be picked any more.
+  await deleteElsewhere(east);
+  const before = ui.posts().length;
+  await eastOption.click();
+  await ui.toast(OUTDATED);
+  assert.deepEqual([ui.posts().length, await fieldValues(ui, "provider_id")], [before, [left]]);
+  assert.equal(await select.locator("option").count(), 1);
+  assert.equal(await ui.page.locator('[data-sm-field="name"]').inputValue(), "typed name");
+});
+
+test("a conflict with a provider created elsewhere shows that provider, not an unbound backup", async (t) => {
   const ui = await open(t, { start: policy() });
-  await otherDevice(() => ({ base_cooldown_minutes: 30 }));
+  const east = await createElsewhere("East");
+  await otherDevice((p) => ({ chain: [{ ...p.chain[0], provider_id: east, model: "z" }, p.chain[1]] }));
   await ui.toggle.click();
-  await ui.act("discard").click();
-  assert.equal(await ui.toggle.isChecked(), true);
-  assert.equal(await ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]').inputValue(), "30");
-  assert.equal((await saved()).version, 2);
+  await ui.toast(OUTDATED);
+  assert.deepEqual(await fieldValues(ui, "provider_id"), [east, FAST.id]);
+  assert.deepEqual(await statuses(ui), ["未检测", "未检测"]);
+});
+
+test("an open page notices takeovers by itself, and a restored one costs no request", async (t) => {
+  const ui = await open(t, { start: policy({ auto_restore: false }), clock: true });
+  const bar = ui.card.locator(".fb-cooldown"), note = ui.page.locator(".sm-ext-takeover-note");
+  await hub.control({ answers: { [PRIMARY.model]: { status: 429 } }, call: PRIMARY });
+  await hub.control({ ahead_minutes: 16, answers: {} });
+  await ui.page.clock.fastForward("01:01");
+  await bar.waitFor();
+  assert.match(await note.innerText(), /待切回/);
+  // Another device restores the primary. The button here is out of date now.
+  assert.equal((await hub.api(`${API}/restore`, PRIMARY)).data.restored, true);
+  const { calls } = await hub.control({});
+  await ui.card.getByRole("button", { name: "试探并切回" }).click();
+  await bar.waitFor({ state: "detached" });
+  assert.equal(await note.count(), 0);
+  assert.deepEqual([ui.posts("/restore"), ui.posts("/probe-primary")], [[], []]);
+  assert.deepEqual((await hub.control({})).calls, calls, "no model was called");
+
+  // Without a click the next look is enough. A hidden page waits until it is back.
+  await hub.control({ answers: { [PRIMARY.model]: { status: 429 } }, call: PRIMARY });
+  const show = (hidden) => ui.page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await show(true);
+  const reads = ui.requests.length;
+  await ui.page.clock.fastForward("05:00");
+  await ui.page.waitForTimeout(300);
+  assert.equal(ui.requests.length, reads, "a hidden page does not ask");
+  await show(false);
+  await bar.waitFor();
+  await hub.control({ ahead_minutes: 40, answers: {} });
+  assert.equal((await hub.api(`${API}/restore`, PRIMARY)).data.restored, true);
+  await ui.page.clock.fastForward("01:01");
+  await bar.waitFor({ state: "detached" });
 });
 
 test("a failed save keeps the edits, and one whose answer got lost counts as saved", async (t) => {
@@ -371,7 +497,7 @@ test("the provider's own wait beats the base cooldown, and the card says so and 
   assert.equal((await hub.control({})).calls["gpt-fast-nano"], (calls["gpt-fast-nano"] || 0) + 1, "a check is a real request");
   assert.equal(await ui.card.locator(".fb-note").innerText(), "服务商指定的冷却时间优先。检测和试探会请求模型，可能计费。\n与主模型相同的备用会跳过。知识库抽取仍只用指定模型。");
   assert.deepEqual(await ui.card.locator("[data-sm-fb-policy] option").allTextContents(),
-    ["5 分钟起（封顶 24h）", "15 分钟起（封顶 24h）", "30 分钟起（封顶 24h）", "60 分钟起（封顶 24h）", "下次调用时试回主通道", "仅提示，手动切回"]);
+    ["5 分钟", "15 分钟", "30 分钟", "60 分钟", "下次调用时试回主通道", "仅提示，手动切回"]);
 });
 
 for (const [lang, width] of [["zh", 1440], ["en", 1440], ["zh", 360], ["en", 360]]) {
