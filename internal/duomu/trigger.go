@@ -89,11 +89,24 @@ type Trigger struct {
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
 	Alias string `json:"alias,omitempty"`
 	// ConvFallbackTried records that this dedicated conversation trigger has
-	// already used its one automatic fallback attempt.
+	// already used an automatic fallback attempt (kept for compatibility with
+	// single-shot fallback when dispatch failover is not configured).
 	ConvFallbackTried bool `json:"conv_fallback_tried,omitempty"`
+	// ConvTriedChannels records channel keys already tried for this dedicated
+	// conversation trigger so multi-slot dispatch failover progresses #1->#2->#3
+	// without looping back to previously attempted channels.
+	ConvTriedChannels []string `json:"conv_tried_channels,omitempty"`
 	// ConvRetried records that this dedicated conversation trigger has been
 	// replayed via automatic fallback or manual channel retry.
 	ConvRetried bool `json:"conv_retried,omitempty"`
+	// ConvManualChannel records that the human explicitly chose a channel for
+	// this turn via manual retry; automatic failover must not override it.
+	ConvManualChannel bool `json:"conv_manual_channel,omitempty"`
+	// ConvSameChannelKey and ConvSameChannelRetries track how many fresh-session
+	// retries on the same multi-account pool channel have been consumed for this
+	// trigger before cooling the pool down and switching to the next slot.
+	ConvSameChannelKey     string `json:"conv_same_channel_key,omitempty"`
+	ConvSameChannelRetries int    `json:"conv_same_channel_retries,omitempty"`
 	// ConvChannel overrides the channel used when spawning a fresh dedicated
 	// worker for this trigger (auto-fallback or manual channel retry).
 	ConvChannel    *convChannelTarget `json:"conv_channel,omitempty"`

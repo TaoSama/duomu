@@ -188,7 +188,7 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function snapshotSettingsForm(form, savedFailover) {
+  function snapshotSettingsForm(form, savedFailover, savedDispatchFailover) {
     const fields = [];
     for (const el of form.querySelectorAll("[name]")) {
       fields.push({
@@ -210,6 +210,7 @@ duomuApp.register(function* (shared) {
     return {
       fields,
       failover: shared.routerFailoverValues?.(form, savedFailover),
+      dispatchFailover: shared.dispatchFailoverValues?.(form, savedDispatchFailover),
       advOpen: !!adv?.open,
       leaderOn: leaderBtn ? leaderBtn.getAttribute("aria-checked") === "true" : null,
       leaderLimit: leaderLimit ? leaderLimit.value : null,
@@ -240,6 +241,7 @@ duomuApp.register(function* (shared) {
       }
     }
     shared.restoreRouterFailoverDraft?.(form, snap.failover);
+    shared.restoreDispatchFailoverDraft?.(form, snap.dispatchFailover);
     const adv = form.querySelector(".set-adv");
     if (adv) {
       adv.open = snap.advOpen;

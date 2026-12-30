@@ -11,7 +11,7 @@ const ctx = {
   document: { addEventListener() {} },
   duomuInboxMessage: { legacyPreview: (s) => s || "" },
 };
-for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js"]) {
   vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
 }
 const ext = ctx.window.duomuExt;
@@ -156,7 +156,7 @@ test("workbench header counts the visible filters and displays channel health wi
   assert.match(header, /data-inbox-filters=":all".*data-inbox-filter-arrow="-1".*role="toolbar".*data-inbox-filter-arrow="1"/);
   assert.match(header, /class="inbox-chip on" data-inbox-sub="need" data-wb-inbox-filter="need" aria-current="true"><span>需要看<\/span><span class="inbox-nav-n info">3/);
   assert.match(header, /data-wb-inbox-filter="dm"><span>单聊<\/span>/);
-  assert.match(header, /data-state="healthy"><span>飞书 · 正常<\/span> · <time .+>2 分钟前检查/);
+  assert.match(header, /data-state="healthy"><span>飞书 · 正常<\/span> · <time .+>2 分钟前/);
   assert.match(header, /data-state="login".+微信 · 未登录/);
   assert.doesNotMatch(header, /<h1>|data-state="off"|node-b|node&lt;|not-shown/);
   assert.doesNotMatch(messages.header(data, undefined, format), /wb-messages-channel/);

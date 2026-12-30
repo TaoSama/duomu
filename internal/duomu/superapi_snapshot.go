@@ -72,9 +72,10 @@ type superView struct {
 	QuietChat    bool          `json:"quiet_chat,omitempty"`
 	Stashed      []StashedItem `json:"stashed"`
 	Paused        bool                                `json:"paused"`
-	WorkerTitle   string                              `json:"worker_title,omitempty"`
-	WorkerDefault *routerFallbackTargetView           `json:"worker_default,omitempty"`
-	ConvDispatch  map[string]routerFallbackTargetView `json:"conv_dispatch,omitempty"`
+	WorkerTitle      string                              `json:"worker_title,omitempty"`
+	WorkerDefault    *routerFallbackTargetView           `json:"worker_default,omitempty"`
+	ConvDispatch     map[string]routerFallbackTargetView `json:"conv_dispatch,omitempty"`
+	DispatchFallback *dispatchFallbackView               `json:"dispatch_fallback,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench        bool   `json:"workbench"`
 	DaySummaryRev    uint64 `json:"day_summary_rev"` // changes when a day summary does
@@ -445,6 +446,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	st := sp.st.Settings
 	v.Router.Fallback = sp.routerFallbackViewLocked(now)
 	v.WorkerDefault, v.ConvDispatch = s.snapshotWorkerDefaultAndExtDispatchLocked(st)
+	v.DispatchFallback = sp.dispatchFallbackViewLocked(now)
 	v.Router.Model, v.Router.Effort = effective.Model, effective.Effort
 	v.Router.LaunchModel, v.Router.LaunchEffort = effective.Model, effective.Effort
 	v.Router.Machine, v.Router.Alias = effective.Machine, effective.Alias

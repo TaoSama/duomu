@@ -303,8 +303,8 @@
 
     function showSharing(current) {
       const manual = current.share === "off" ? tx("wb.assistantManual", "（你仍可手动发送）") : "";
-      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 敏感模块：只在你和 Duomu 的对话里可读") : "";
-      $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "给 Agent · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
+      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 隐私内容：只在你和 Duomu 的对话里使用") : "";
+      $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "允许 Duomu 查看 · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
     }
 
     async function loadAssistant(current, question = "") {
@@ -344,12 +344,12 @@
       const sug = $("#wb-assistant-suggestion");
       sug.textContent = tx("wb.assistantSummarize", "总结一下{title}", { title: current.title });
       sug._prompt = `总结一下${current.title}`;
-      $("#wb-assistant-preview").textContent = tx("wb.assistantLoading", "正在读取模块摘要…");
+      $("#wb-assistant-preview").textContent = tx("wb.assistantLoading", "正在读取…");
       try {
         const data = await read(current.id, request.controller.signal);
         if (!currentRequest(request)) return;
         request.text = window.duomuWorkbenchText.preview(data.summary ?? data.text);
-        $("#wb-assistant-preview").textContent = request.text || tx("wb.assistantEmpty", "模块没有返回可读摘要");
+        $("#wb-assistant-preview").textContent = request.text || tx("wb.assistantEmpty", "没有可以发送的内容");
         $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = !request.text;
         const stamp = $("#wb-assistant-time");
         const time = stamp.querySelector("time");
@@ -358,7 +358,7 @@
         request.timeAt = at;
         time.dateTime = at.toISOString();
         time.textContent = data.data_at
-          ? tx("wb.assistantDataAt", "数据时间 {time}", { time: formatDate(at) })
+          ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(at) })
           : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(at) });
         stamp.hidden = false;
       } catch (err) {
@@ -394,7 +394,7 @@
       try {
         const { text } = await read(current.id);
         if (module() !== current) return;
-        if (current.kind === "extension" && !(await confirm(tx("wb.sendSummaryAsk", "发送摘要给 Duomu？"), text, tx("wb.assistantShare", "发送摘要")))) return;
+        if (current.kind === "extension" && !(await confirm(tx("wb.sendSummaryAsk", "把内容发给 Duomu？"), text, tx("wb.assistantShare", "把内容发给 Duomu")))) return;
         if (module() !== current) return;
         await send(current, text);
         toast(tx("wb.sentDuomuToast", "已发给 Duomu"));
@@ -460,7 +460,7 @@
       sug._prompt = `总结一下${current.title}`;
       const time = assisting.timeAt && $("#wb-assistant-time time");
       if (time) time.textContent = assisting.timeKind === "data"
-        ? tx("wb.assistantDataAt", "数据时间 {time}", { time: formatDate(assisting.timeAt) })
+        ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(assisting.timeAt) })
         : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(assisting.timeAt) });
     }
     return { state, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze, refreshLang,

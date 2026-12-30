@@ -123,7 +123,7 @@ test("Duomu omits section shortcuts and keeps settings and launch edits working"
   const form = page.locator("#settings-form");
   await form.waitFor();
   assert.deepEqual(await form.locator(".set-sec :is(h4, .fb-head label span)").allTextContents(), [
-    "Duomu 自己", "额度耗尽备用", "派活默认", "记忆与会话", "通知", "其他", "实验性功能", "启动 alias",
+    "Duomu 自己", "额度耗尽备用", "派活默认", "派活备用通道", "记忆与会话", "通知", "其他", "实验性功能", "启动 alias",
   ]);
   for (const field of [
     "router_kind", "router_args", "router_machine", "router_model", "router_effort", "router_alias",

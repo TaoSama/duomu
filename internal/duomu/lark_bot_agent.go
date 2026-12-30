@@ -85,7 +85,13 @@ func (route larkBotRoute) launchKey() string {
 func (route larkBotRoute) matches(w *Worker) bool {
 	// Workers left over from the old restricted sandbox launch must not be
 	// reused by the ordinary launch, even when the launch key is empty.
-	return w.Machine == route.machine && w.BotAgentLaunch == route.launchKey() && !w.Restricted
+	if w.Restricted || w.BotAgentLaunch != route.launchKey() {
+		return false
+	}
+	if w.FollowedFallback {
+		return !route.profile.LimitToCwd || w.Machine == route.machine
+	}
+	return w.Machine == route.machine
 }
 
 // syncLarkBotRouteLocked updates only unsent requests. The delivery journal

@@ -128,6 +128,32 @@ test("the same pages outside the workbench keep their own entry and tabs", async
   assert.equal(await page.locator('#dev-tabs [data-tab="connect"]').evaluate((tab) => tab.classList.contains("on")), true);
 });
 
+test("a reload names the page right from the first paint, before the hub answers", async (t) => {
+  for (const item of PAGES) for (const lang of ["zh", "en"]) {
+    const page = await openAt(t, item.path, { lang });
+    await assertInside(page, item, { lang });
+    await page.waitForFunction(() => Object.keys(localStorage).some((key) => /snap/i.test(key)));
+    await page.context().addInitScript((view) => {
+      window.titles = [];
+      const look = () => {
+        const title = document.querySelector(`${view} > .d-head .d-name`);
+        if (title?.getClientRects().length && window.titles.at(-1) !== title.innerText) window.titles.push(title.innerText);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+      // The hub's state is asked for and does not come.
+      let answer = window.fetch;
+      const ask = (input, init) => new URL(input.url || input, location.href).pathname.endsWith("/api/super") ? new Promise(() => {}) : answer.call(window, input, init);
+      Object.defineProperty(window, "fetch", { get: () => ask, set: (fetch) => { answer = fetch; } });
+    }, item.view);
+    await page.reload();
+    await page.waitForFunction(() => document.readyState === "complete" && window.titles.length);
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+    assert.deepEqual(await page.evaluate(() => window.titles), [item[lang]]);
+    await page.context().close();
+  }
+});
+
 test("switching the language redraws the navigation and the page in place", async (t) => {
   const page = await openAt(t, TIMERS.path);
   for (const item of PAGES) {

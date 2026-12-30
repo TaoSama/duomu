@@ -133,7 +133,7 @@
         <a class="btn primary" href="${url}">${dialog && !dialog.html ? tx("wb.triageOpenSession", "去会话里看") : tx("wb.triageOpenDecision", "打开决策")}</a>
         ${item.unsent ? "" : action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
         <span class="wb-triage-actions-spacer"></span>
-        ${item.unsent ? "" : action("snooze", tx("wb.tagSnoozed", "稍后"))}${settle}
+        ${item.unsent ? "" : action("snooze", tx("wb.triageLater", "稍后"))}${settle}
       </div>` : ""}
       ${context || options ? `<section class="wb-triage-context"><h3>${tx("wb.triageContext", "上下文")}</h3>
         ${options ? `<div class="wb-triage-fact"><span>${tx("wb.triageOptions", "选项")}</span><ul class="wb-triage-options" aria-label="${esc(tx("wb.triageOptionsAria", "决策选项"))}">${options}</ul></div>` : ""}

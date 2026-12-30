@@ -180,6 +180,12 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // With its key: a reload translates the page once more after the first paint.
+  function setTitle(el, [key, zh]) {
+    el?.setAttribute("data-i18n", key);
+    if (el) el.textContent = t(key, zh);
+  }
+
   function syncAutoHeader() {
     const vAuto = (0, shared.$)("#v-auto");
     if (!vAuto) return;
@@ -191,10 +197,7 @@ duomuApp.register(function* (shared) {
       metaEl.textContent = t("auto.subtitle", "Always-on：事件进来，Duomu 决定谁去做");
       metaEl.hidden = false;
     }
-    if (!mobile && !shared.hostedPage) {
-      if (titleEl) titleEl.textContent = t("auto.title", "自动化");
-      return;
-    }
+    if (!mobile && !shared.hostedPage) return setTitle(titleEl, ["auto.title", "自动化"]);
     const tab = shared.autoTab || "inbox";
     if (mobile) vAuto.dataset.mobRoot = tab === "inbox" ? "1" : "0";
     const TITLES = {
@@ -206,15 +209,13 @@ duomuApp.register(function* (shared) {
       memory: ["auto.tabMemory", "记忆"],
       settings: ["auto.tabSettings", "设置"],
     };
-    const pair = TITLES[tab] || ["auto.title", "自动化"];
-    if (titleEl) titleEl.textContent = t(pair[0], pair[1]);
+    setTitle(titleEl, TITLES[tab] || ["auto.title", "自动化"]);
     if (mobile && metaEl) metaEl.hidden = true;
   }
 
   // Inside the workbench the tabs are gone, so the title names the page.
   function syncDevHeader() {
-    const title = (0, shared.$)("#v-devices > .d-head .d-name");
-    if (title) title.textContent = shared.hostedPage ? t("dev.tabMachines", "电脑") : t("dev.title", "设备");
+    setTitle((0, shared.$)("#v-devices > .d-head .d-name"), shared.hostedPage ? ["dev.tabMachines", "电脑"] : ["dev.title", "设备"]);
   }
 
   function syncWorkbenchRootMarker() {

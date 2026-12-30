@@ -62,6 +62,8 @@ globalThis.DuomuI18n?.add({
     "common.device": ["设备", "Device"],
     "common.browser": ["浏览器", "Browser"],
     "common.yesterday": ["昨天", "Yesterday"],
+    "common.twoDaysAgo": ["前天", "2 days ago"],
+    "common.threeDaysAgo": ["三天前", "3 days ago"],
     "common.tomorrow": ["明天", "Tomorrow"],
     "common.today": ["今天", "Today"],
     "common.attach": ["添加图片或文件", "Attach image or file"],

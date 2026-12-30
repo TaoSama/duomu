@@ -113,84 +113,118 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
   }
 });
 
-test("convRetryOptions matches main option rules when dispatch_fallback is unconfigured (with/without main backups, primary != dispatch) and switches to dispatch chain when configured", () => {
+test("convRetryOptions lists dispatch chain when configured, preserves legacy main backups when unconfigured, and isolates per-target cooldown", () => {
   const futureISO = new Date(Date.now() + 3600_000).toISOString();
-  const supWithMainBackups = {
-    worker_default: { kind: "claude", machine: "", alias: "ccl-work" },
+  const sup = {
+    worker_default: { kind: "codex", machine: "", alias: "cx" },
+    dispatch_fallback: {
+      enabled: true,
+      primary: { kind: "codex", machine: "", alias: "cx" },
+      primary_cooldown_end: futureISO,
+      slots: [
+        { id: "dfb_1", kind: "claude", machine: "", alias: "ccf", number: 1, status: "healthy" },
+        { id: "dfb_2", kind: "codex", machine: "macbook", alias: "cxm", number: 2, status: "healthy" },
+        { id: "dfb_off", kind: "claude", machine: "", alias: "disabled-slot", number: 3, enabled: false, status: "healthy" },
+        { id: "dfb_3", kind: "antigravity", machine: "", alias: "agp", number: 4, status: "limited", cooldown_until: futureISO },
+      ],
+    },
     router: {
-      kind: "codex",
-      alias: "codex-b1",
+      kind: "claude",
+      alias: "router-main",
       fallback: {
         phase: "active",
-        current_slot_id: "b1",
+        current_slot_id: "r1",
         current_slot_number: 1,
-        primary: { kind: "claude", machine: "", alias: "ccl-main" },
+        primary: { kind: "claude", machine: "", alias: "router-main" },
         primary_cooldown_end: futureISO,
-        current: { kind: "codex", machine: "", alias: "codex-b1" },
+        current: { kind: "codex", machine: "", alias: "router-b1" },
         slots: [
-          { id: "b1", kind: "codex", alias: "codex-b1", number: 1, status: "active" },
-          { id: "b2", kind: "antigravity", alias: "agy-b2", number: 2, status: "healthy" },
-          { id: "b3", kind: "claude", alias: "ccl-b3", number: 3, status: "limited", cooldown_end: futureISO },
+          { id: "r1", kind: "codex", alias: "router-b1", number: 1, status: "active" },
+          { id: "r2", kind: "antigravity", alias: "router-b2", number: 2, status: "healthy" },
         ],
       },
     },
   };
-  const failedWorker = { name: "larkx-dev", kind: "claude", machine: "", alias: "ccl-work" };
+  const failedWorker = { name: "larkx-dev", kind: "codex", machine: "", alias: "cx" };
   const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+  const machineName = (id) => ({ macbook: "macbook" }[id] || id);
 
-  // Case 1: unconfigured dispatch_fallback WITH main backups -> exact main order (active, default, primary, b2, b3).
-  const zh = loadRecovery("zh").recovery.convRetryOptions({ sup: supWithMainBackups, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(zh, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  const zh = loadRecovery("zh").recovery.convRetryOptions({ sup, worker: failedWorker, labels, machineName });
+  assert.deepEqual(Array.from(zh, (x) => x.id), ["default", "dfb_1", "dfb_2", "dfb_3"], "disabled slot must be filtered out and router backups must not mix in");
   assert.equal(zh[0].glyph, "codex");
-  assert.equal(zh[0].title, "codex-b1");
-  assert.equal(zh[1].glyph, "claude");
-  assert.equal(zh[1].title, "ccl-work");
-  assert.equal(zh[1].sub, "派活通道");
-  assert.equal(zh[1].badge, "当前·新会话");
-  assert.equal(zh[1].current, true);
-  assert.equal(zh[2].cooling, true);
-  assert.equal(zh[3].badge, "可用");
-  assert.equal(zh[4].cooling, true);
+  assert.equal(zh[0].title, "cx");
+  assert.equal(zh[0].sub, "派活通道");
+  assert.equal(zh[0].cooling, true, "matching global dispatch primary receives primary cooldown");
+  assert.match(zh[1].label, /^派活备用 #1/);
+  assert.equal(zh[1].badge, "可用");
+  assert.match(zh[2].sub, /macbook/);
+  assert.equal(zh[3].cooling, true);
+  assert.match(zh[3].badge, /冷却至/);
+  for (const item of zh) {
+    assert.doesNotMatch(item.label, /主通道|当前活跃|router-main|router-b1|router-b2/);
+  }
 
-  const en = loadRecovery("en").recovery.convRetryOptions({ sup: supWithMainBackups, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(en, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  // Independent bot channel must NOT inherit global primary_cooldown_end when target keys differ.
+  const botSup = {
+    ...sup,
+    conv_dispatch: { "lark-bot:b1/oc_1": { kind: "claude", machine: "", alias: "bot-solo" } },
+  };
+  const botOpts = loadRecovery("zh").recovery.convRetryOptions({
+    sup: botSup,
+    worker: { name: "bot-w", conv: "lark-bot:b1/oc_1", kind: "claude", machine: "", alias: "bot-solo" },
+    labels,
+    machineName,
+  });
+  assert.equal(botOpts[0].id, "default");
+  assert.equal(botOpts[0].title, "bot-solo");
+  assert.equal(botOpts[0].cooling, false, "independent bot channel must not inherit global dispatch cooldown");
+  assert.equal(botOpts[0].badge, "当前·新会话");
+
+  const en = loadRecovery("en").recovery.convRetryOptions({ sup, worker: failedWorker, labels, machineName });
+  assert.deepEqual(Array.from(en, (x) => x.id), ["default", "dfb_1", "dfb_2", "dfb_3"]);
   for (const item of en) {
     assert.equal(hasChinese(item.title), false, `English title leaked Chinese: ${item.title}`);
     assert.equal(hasChinese(item.label), false, `English label leaked Chinese: ${item.label}`);
     assert.equal(hasChinese(item.sub), false, `English sub leaked Chinese: ${item.sub}`);
     assert.equal(hasChinese(item.badge), false, `English badge leaked Chinese: ${item.badge}`);
+    assert.doesNotMatch(item.label, /Primary|Active|router-main|router-b1|router-b2/);
   }
 
-  // Case 2: unconfigured dispatch_fallback WITHOUT main backups, primary == dispatch -> [default, __settings__].
-  const noSlotsSamePrimary = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
-  const noSlotsEn = loadRecovery("en").recovery.convRetryOptions({ sup: noSlotsSamePrimary, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default", "__settings__"]);
-  assert.equal(noSlotsEn[1].isSettings, true);
-  assert.equal(hasChinese(noSlotsEn[0].label), false);
-  assert.equal(hasChinese(noSlotsEn[1].title), false);
-
-  // Case 3: unconfigured dispatch_fallback WITHOUT main backups, primary != dispatch -> [default, primary, __settings__].
-  const noSlotsDiffPrimary = {
-    worker_default: { kind: "codex", alias: "cx-work" },
-    router: { kind: "claude", alias: "ccl-main" },
+  // Unconfigured dispatch fallback with existing main backups preserves legacy options (active, default, primary, main backups).
+  const legacySup = {
+    worker_default: { kind: "claude", alias: "ccl-work" },
+    dispatch_fallback: { enabled: false, primary: { kind: "claude", alias: "ccl-work" }, slots: [] },
+    router: sup.router,
   };
-  const diffZh = loadRecovery("zh").recovery.convRetryOptions({ sup: noSlotsDiffPrimary, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(diffZh, (x) => x.id), ["default", "primary", "__settings__"]);
-  assert.equal(diffZh[0].title, "cx-work");
-  assert.equal(diffZh[1].title, "ccl-main");
-  assert.equal(diffZh[2].isSettings, true);
+  const legacyZh = loadRecovery("zh").recovery.convRetryOptions({ sup: legacySup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(legacyZh, (x) => x.id), ["active", "default", "primary", "r2"]);
+  const legacyEn = loadRecovery("en").recovery.convRetryOptions({ sup: legacySup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(legacyEn, (x) => x.id), ["active", "default", "primary", "r2"]);
+  for (const item of legacyEn) {
+    assert.equal(hasChinese(item.title), false);
+    assert.equal(hasChinese(item.sub), false);
+    assert.equal(hasChinese(item.badge), false);
+  }
 
-  // Case 4: configured dispatch_fallback -> only dispatch + dispatch backups, and same-day/cross-day cooling format.
+  // Neither dispatch nor router backups configured: shows default + legacy backup settings link (matching main).
+  const emptySup = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
+  const emptyZh = loadRecovery("zh").recovery.convRetryOptions({ sup: emptySup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(emptyZh, (x) => x.id), ["default", "__settings__"]);
+  assert.equal(emptyZh[1].title, "配置备用通道…");
+  const emptyEn = loadRecovery("en").recovery.convRetryOptions({ sup: emptySup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(emptyEn, (x) => x.id), ["default", "__settings__"]);
+  assert.equal(emptyEn[1].isSettings, true);
+  assert.equal(emptyEn[1].title, "Backup settings…");
+  assert.equal(hasChinese(emptyEn[1].title), false);
+
+  // Cooling badge uses time-only (HH:MM) for same-day recovery and date+time for cross-day recovery.
   const fixedNow = new Date(2026, 11, 30, 13, 0, 0).getTime();
   const sameDay = new Date(2026, 11, 30, 15, 10, 0).toISOString();
   const nextDay = new Date(2026, 11, 31, 0, 40, 0).toISOString();
   const coolingSup = {
     worker_default: { kind: "codex", alias: "cx" },
-    router: supWithMainBackups.router,
     dispatch_fallback: {
       enabled: true,
-      primary: { kind: "codex", alias: "cx" },
-      primary_cooldown_end: sameDay,
       slots: [
         { id: "d1", kind: "antigravity", alias: "agp", number: 1, status: "limited", cooldown_end: sameDay },
         { id: "d2", kind: "claude", alias: "ccf", number: 2, status: "limited", cooldown_end: nextDay },
@@ -198,8 +232,6 @@ test("convRetryOptions matches main option rules when dispatch_fallback is uncon
     },
   };
   const coolZh = loadRecovery("zh").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });
-  assert.deepEqual(Array.from(coolZh, (x) => x.id), ["default", "d1", "d2"]);
-  assert.equal(coolZh[0].badge, "冷却至 15:10");
   assert.equal(coolZh[1].badge, "冷却至 15:10");
   assert.equal(coolZh[2].badge, "冷却至 12-31 00:40");
   const coolEn = loadRecovery("en").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });
@@ -298,6 +330,9 @@ test("localizeServerText translates all conv retry 409/4xx/503 server errors int
     "该请求正在投递中，请稍候",
     "飞书会话授权已变更，无法重试",
     "该飞书机器人已配置独立专属通道",
+    "该飞书机器人已限制工作目录，不能切换至其他电脑",
+    "派活默认通道启动选项无效",
+    "目标通道的启动别名在目标电脑上不可用",
     "未知通道，请刷新后重试",
     "目标电脑 node-a 当前离线",
     "目标电脑未安装 Codex",
@@ -389,4 +424,57 @@ test("web/i18n-chat.js has no duplicate keys", () => {
     else seen.set(m[1], idx + 1);
   });
   assert.deepEqual(dups, [], `duplicate keys in web/i18n-chat.js: ${dups.join(", ")}`);
+});
+
+test("convRetryOptions consumes backend dispatch_fallback.retry_channels as single source of truth (including all-disabled chain -> main fallback)", () => {
+  const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+  const supAllDisabled = {
+    worker_default: { kind: "codex", alias: "cx-work" },
+    dispatch_fallback: {
+      enabled: true,
+      configured: false,
+      primary: { kind: "codex", alias: "cx-work" },
+      slots: [],
+      retry_channels: [
+        { id: "default", role: "default", kind: "codex", alias: "cx-work" },
+        { id: "primary", role: "primary", kind: "claude", alias: "cc-main" },
+        { id: "backup1", role: "router_backup", number: 1, kind: "codex", alias: "cx-b1", status: "healthy" },
+        { id: "backup2", role: "router_backup", number: 2, kind: "antigravity", alias: "ag-b2" },
+      ],
+    },
+    router: { kind: "claude", alias: "cc-main" },
+  };
+  for (const lang of ["zh", "en"]) {
+    const opts = loadRecovery(lang).recovery.convRetryOptions({ sup: supAllDisabled, labels });
+    assert.deepEqual(Array.from(opts, (o) => o.id), ["default", "primary", "backup1", "backup2"], `${lang}: must mirror backend retry_channels`);
+    if (lang === "en") {
+      for (const o of opts) {
+        assert.equal(hasChinese(o.title), false);
+        assert.equal(hasChinese(o.sub), false);
+        assert.equal(hasChinese(o.badge), false);
+      }
+    }
+  }
+
+  // When backend retry_channels has dispatch backups (configured: true), menu renders exactly those without mixing router channels.
+  const supConfigured = {
+    worker_default: { kind: "codex", alias: "cx-work" },
+    dispatch_fallback: {
+      enabled: true,
+      configured: true,
+      primary: { kind: "codex", alias: "cx-work" },
+      retry_channels: [
+        { id: "default", role: "default", kind: "codex", alias: "cx-work" },
+        { id: "dfb_1", role: "dispatch_backup", number: 1, kind: "claude", alias: "ccf", status: "healthy" },
+      ],
+    },
+    router: {
+      kind: "claude",
+      alias: "cc-main",
+      fallback: { slots: [{ id: "r1", kind: "codex", alias: "router-b1", number: 1 }] },
+    },
+  };
+  const cfgOpts = loadRecovery("zh").recovery.convRetryOptions({ sup: supConfigured, labels });
+  assert.deepEqual(Array.from(cfgOpts, (o) => o.id), ["default", "dfb_1"]);
+  assert.equal(cfgOpts[1].badge, "可用");
 });

@@ -65,3 +65,7 @@
   .feedback-foot-btns { display: grid; grid-template-columns: 1fr 1.4fr; width: 100%; margin-left: 0; }
 }
 @media (hover: none) and (pointer: coarse) { .feedback-key { display: none; } }
+@media (max-width: 599.98px) {
+  .feedback-title h3 { flex: none; white-space: nowrap; }
+  .feedback-title .pill { display: block; flex: 0 1 auto; padding-inline: 8px; min-width: 0; line-height: var(--pill-h); overflow: hidden; text-overflow: ellipsis; }
+}
