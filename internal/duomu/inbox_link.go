@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -29,23 +30,36 @@ type inboxReminder struct {
 	// WatchDeliveryGroup links a draft to a coalesced Router watch turn so all
 	// member triggers share one reply boundary.
 	WatchDeliveryGroup string `json:"watch_delivery_group,omitempty"`
+	// Rev counts changes to the draft and its sending (draft_send.go).
+	Rev int `json:"rev,omitempty"`
+	// TextRev counts changes to the text alone; an edit names the one it started from.
+	TextRev int       `json:"text_rev,omitempty"`
+	Send    draftSend `json:"send,omitzero"`
+	// Run is who wrote the draft and when they started; By asked for it.
+	Run runInfo `json:"run,omitzero"`
+	By  string  `json:"by,omitempty"`
+	// RepliedAt is when a check of the source found that you had answered.
+	RepliedAt time.Time `json:"replied_at,omitzero"`
+}
+
+// splitInboxLink reads the channel, conversation and message out of an inbox link.
+func splitInboxLink(href string) (ext, id, topic string, ok bool) {
+	match := inboxLinkPattern.FindStringSubmatch(href)
+	if match == nil {
+		return "", "", "", false
+	}
+	id, idErr := url.PathUnescape(match[2])
+	topic, topicErr := url.PathUnescape(match[3])
+	if idErr != nil || topicErr != nil {
+		return "", "", "", false
+	}
+	return match[1], id, topic, true
 }
 
 func sameInboxTarget(left, right string) bool {
 	parse := func(href string) (string, bool) {
-		match := inboxLinkPattern.FindStringSubmatch(href)
-		if match == nil {
-			return "", false
-		}
-		id, err := url.PathUnescape(match[2])
-		if err != nil {
-			return "", false
-		}
-		topic, err := url.PathUnescape(match[3])
-		if err != nil {
-			return "", false
-		}
-		return match[1] + "/" + id + "/" + topic, true
+		ext, id, topic, ok := splitInboxLink(href)
+		return ext + "/" + id + "/" + topic, ok
 	}
 	a, aOK := parse(left)
 	b, bOK := parse(right)

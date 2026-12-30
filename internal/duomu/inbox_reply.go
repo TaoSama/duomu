@@ -140,10 +140,10 @@ func (h *extHost) inboxAIFooter(c InboxConv, ri runInfo) string {
 }
 
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
-	return h.sendInboxReplyInternal(c, text, aiFooter, ri, files, replyTo, replyMode, personal, watchRuleID, watchMsgKey, false)
+	return h.sendInboxReplyInternal(c, text, aiFooter, ri, files, replyTo, replyMode, personal, watchRuleID, watchMsgKey, outDraft{}, false)
 }
 
-func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string, skipAutoRead bool) (*OutboxItem, error) {
+func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string, draft outDraft, skipAutoRead bool) (*OutboxItem, error) {
 	ext := c.Ext
 	if personal != nil {
 		ext = larkxID
@@ -152,7 +152,10 @@ func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool
 	if r == nil || !r.running() {
 		return nil, fmt.Errorf("扩展没在运行，无法发送")
 	}
-	ref, err := newRef()
+	ref, err := draft.Ref, error(nil)
+	if ref == "" {
+		ref, err = newRef()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +163,7 @@ func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool
 	if h.sp != nil {
 		now = h.sp.now()
 	}
-	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: now, ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal}
+	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: now, ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal, ReminderEntry: draft.Entry}
 	if watchRuleID != "" && watchMsgKey != "" && strings.HasPrefix(watchMsgKey, c.ID+":") {
 		o.WatchRuleID = watchRuleID
 		o.WatchMsgKey = watchMsgKey
@@ -168,7 +171,7 @@ func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool
 	}
 	footer := ""
 	if aiFooter {
-		footer = h.inboxAIFooter(c, ri)
+		footer = orStr(draft.Footer, h.inboxAIFooter(c, ri))
 	}
 	if err := h.checkLarkSend(c, o, false, text, footer); err != nil {
 		return nil, err
@@ -275,19 +278,19 @@ func inboxFilesSummary(files []sendFile) string {
 // inboxReply handles POST /api/inbox/reply: direct human reply or confirmed AI draft.
 func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID              string           `json:"id"`
-		Text            string           `json:"text"`
-		AIFooter        *bool            `json:"ai_footer"`
-		Personal        bool             `json:"personal"`
-		ReplyTo         string           `json:"reply_to"`
-		ReplyMode       string           `json:"reply_mode"`
-		Files           []inboxReplyFile `json:"files"`
-		WatchRuleID     string                  `json:"watch_rule_id"`
-		WatchMsgKey     string                  `json:"watch_msg_key"`
-		ReminderEntryID string                  `json:"reminder_entry_id"`
-		ReadMessageID   string                  `json:"read_message_id"`
-		ReadPosition    *extproto.InboxPosition `json:"read_position"`
-		ReadSeenIDs     []string                `json:"read_seen_ids"`
+		ID          string           `json:"id"`
+		Text        string           `json:"text"`
+		AIFooter    *bool            `json:"ai_footer"`
+		Personal    bool             `json:"personal"`
+		ReplyTo     string           `json:"reply_to"`
+		ReplyMode   string           `json:"reply_mode"`
+		Files       []inboxReplyFile `json:"files"`
+		WatchRuleID string           `json:"watch_rule_id"`
+		WatchMsgKey string           `json:"watch_msg_key"`
+		draftClaim
+		ReadMessageID string                  `json:"read_message_id"`
+		ReadPosition  *extproto.InboxPosition `json:"read_position"`
+		ReadSeenIDs   []string                `json:"read_seen_ids"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -385,9 +388,22 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	// mark the whole tail read on reply (which could mark unseen messages read
 	// and race with outgoing message delivery). Sync only screen-visible and
 	// replied-to messages instead.
+	draft := outDraft{Entry: strings.TrimSpace(body.ReminderEntryID)}
+	if body.DraftDirect {
+		draft.Footer = s.directDraftFooter(draft.Entry, c.Ext)
+		aiFooter = draft.Footer != ""
+	}
 	useVisibleReplyRead := c.Ext == larkxID && c.ReadSource != nil && c.ReadSource.Stream == "m"
-	o, err := s.ext.sendInboxReplyInternal(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, useVisibleReplyRead)
+	if draft.Ref, err = s.claimDraft(r.Context(), body.draftClaim, text, draftDest{Conv: c.ID, Reply: replyTo, Mode: body.ReplyMode}); err != nil {
+		writeDraftError(w, err)
+		return
+	}
+	if draft.Ref == "" { // the message carries no draft, so this is a plain reply
+		draft.Entry = ""
+	}
+	o, err := s.ext.sendInboxReplyInternal(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, draft, useVisibleReplyRead)
 	if err != nil {
+		s.sup.settleDraftSend(body.ReminderEntryID, draft.Ref, draftFailed, err.Error()) // refused before anything was queued
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {
 			status = http.StatusBadRequest
@@ -395,6 +411,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
+	s.ext.settleDraftOut(o)
 	if useVisibleReplyRead {
 		hasReadSnap := body.ReadPosition != nil || body.ReadSeenIDs != nil || body.ReadMessageID != ""
 		if !hasReadSnap {

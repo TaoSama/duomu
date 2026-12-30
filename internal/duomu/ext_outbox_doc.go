@@ -211,6 +211,21 @@ func (h *extHost) failDocTurn(t *Trigger, reason string) {
 	}
 }
 
+// docDraftText is a draft's whole text as a document comment. It is never cut:
+// a footer that does not fit beside it is left out.
+func docDraftText(text, footer string) string {
+	if footer == "" || len([]rune(text))+2+len([]rune(footer)) > docReplyLimit {
+		return text
+	}
+	return text + "\n\n" + footer
+}
+
+// sameDocText compares a comment read back with the one sent; a document may
+// lay its blank lines out differently.
+func sameDocText(got, sent string) bool {
+	return strings.Join(strings.Fields(got), "") == strings.Join(strings.Fields(sent), "")
+}
+
 func docReplyText(text, footer string) (string, error) {
 	if utf := len([]rune(footer)); utf >= docReplyLimit-2 {
 		return "", fmt.Errorf("AI 回评尾标超出飞书评论长度限制")

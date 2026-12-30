@@ -301,6 +301,22 @@ func (h *extHost) rainbowFooter(ext string) bool {
 	return h.settingLocked(ext).Config["footer_color"] == "rainbow"
 }
 
+// askedBy is who asked for the answer to t: for a watched message, its sender.
+func (t *Trigger) askedBy() string {
+	if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+		return t.WatchOriginSender
+	}
+	return t.From
+}
+
+// workerReplyRun is the run behind a worker's report t.
+func (t *Trigger) workerReplyRun() runInfo {
+	if t.LarkReplyRun != nil {
+		return *t.LarkReplyRun
+	}
+	return runInfo{Worker: t.Ref}
+}
+
 func elapsedText(d time.Duration) string {
 	if d < 0 {
 		return "—"
@@ -471,10 +487,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 				}
 				ask.AskMsg, ask.AskAt = askMsg, t.At
 				if conv.Ext == larkxID {
-					ask.AskBy = t.From
-					if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
-						ask.AskBy = t.WatchOriginSender
-					}
+					ask.AskBy = t.askedBy()
 				}
 				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
 				watchOriginRootID = t.WatchOriginRootID
@@ -496,20 +509,14 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			}
 			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
-				ask.AskBy = t.From
-				if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
-					ask.AskBy = t.WatchOriginSender
-				}
+				ask.AskBy = t.askedBy()
 			}
 			workerRequest = report != nil
 			fromWorker = workerRequest && report.Source == "worker"
 			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
 				kind = extproto.KindAnswer
 				if fromWorker {
-					ri = runInfo{Worker: report.Ref}
-					if report.LarkReplyRun != nil {
-						ri = *report.LarkReplyRun
-					}
+					ri = report.workerReplyRun()
 				}
 			}
 		}

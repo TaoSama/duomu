@@ -29,6 +29,7 @@ type Super struct {
 	codexResumes     codexResumes // only touched while codexResumesBusy
 
 	mu                    sync.Mutex
+	draftSends            map[string]bool // drafts a request is sending right now; guarded by mu
 	msgWriteMu            sync.Mutex
 	searchSyncMu          sync.Mutex
 	walCheckpointMu       sync.Mutex

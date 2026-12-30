@@ -255,7 +255,7 @@
     if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
     notifyRedraw?.();
   }
-  function bind(request, reminderUsed, toast, onRedraw) {
+  function bind(request, reminderUsed, toast, onRedraw, editDraft, draftClaim) {
     notifyRedraw = typeof onRedraw === "function" ? onRedraw : null;
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
@@ -393,7 +393,8 @@
           : tx("doc.confirmReplyTitle", "确认以本人身份回复");
         if (await review(reviewTitle, `${title} · ${prepared.account}`, sendText, tx("doc.confirmSend", "确认发送"), [], state.detail.lark)) {
           try {
-            const result = await ask(state, "reply", { comment, text: sendText, ref: prepared.ref, proof: prepared.proof });
+            const claim = draft.reminder ? { ...await draftClaim(draft.reminder, text), draft_text: text } : {};
+            const result = await ask(state, "reply", { comment, text: sendText, ref: prepared.ref, proof: prepared.proof, ...claim });
             mergeComments(state, result.comments || (result.reply ? [{ id: comment, replies: [result.reply] }] : []));
             if (result.status === "refresh_failed" || !result.reply) state.error = tx("doc.replyRefreshFailed", "回复已发送，请稍后刷新查看。");
             if (draft.reminder) reminderUsed(draft.reminder);
@@ -431,6 +432,7 @@
       const card = cardOf(event.target), state = options(card.dataset.docCard), key = draftKey(state);
       const draft = state.drafts.get(key) || {};
       draft.text = event.target.value;
+      if (draft.reminder) editDraft?.(draft.reminder, draft.text);
       state.drafts.set(key, draft);
       drafts.set(state.id, state.drafts);
       const preview = card.querySelector('[data-doc-action="review"]');
@@ -476,6 +478,7 @@
         const cancelRef = draft.waiting ? (draft.id || draft.clientRef || "") : "";
         draft.waiting = false;
         draft.abortSleep?.();
+        if (draft.reminder) editDraft?.(draft.reminder, "");
         discardDraft(state, key);
         redraw(state);
         if (cancelRef) {

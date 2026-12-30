@@ -30,7 +30,7 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
@@ -394,7 +394,8 @@
       busy(button);
       try {
         if (isComment) {
-          await api(`${API}/comment`, { body: { id: it.id, login, text: note }, hub: false });
+          const claim = await draftClaim(reminder, note);
+          await api(`${API}/comment`, { body: { id: it.id, login, text: note, ...claim }, hub: false });
           if (reminder) useDraft(reminder);
         } else {
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
@@ -432,6 +433,7 @@
         if (mode === "comment") {
           if (linked) linked.edited = true;
           comment = e.target.value;
+          if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
         else task = e.target.value;
       }

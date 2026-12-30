@@ -37,6 +37,8 @@ duomuApp.register(function* (shared) {
     markInboxReminderUsed,
     (...args) => (0, shared.toast)(...args),
     () => typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons(),
+    (id, text) => (0, shared.editReminderDraft)(id, text),
+    (id, text) => (0, shared.reminderClaim)(id, text),
   );
 
   let inboxOpenSeq = 0;
@@ -182,6 +184,7 @@ duomuApp.register(function* (shared) {
     const cleared = shared.inboxDraft;
     shared.inboxDraft = null;
     if (cleared.source === "reminder") {
+      if (typeof shared.discardReminderDraft === "function") (0, shared.discardReminderDraft)(cleared.reminderId);
       shared.inboxAiFooter = true;
       shared.inboxAiFooterManual = false;
       if (activeInboxLink?.prefilled && (!cleared.reminderId || activeInboxLink.draft === cleared.reminderId)) {
@@ -542,8 +545,10 @@ duomuApp.register(function* (shared) {
     if (!link.draft || usedInboxReminders().includes(link.draft)) return;
     const seq = inboxDraftSeq;
     try {
+      if (typeof shared.flushReminderDrafts === "function") await (0, shared.flushReminderDrafts)(link.draft);
       const res = await (0, shared.api)("/api/inbox/reminder?id=" + link.draft, { hub: false });
       if (!active() || usedInboxReminders().includes(link.draft)) return;
+      if (["sending", "sent", "uncertain"].includes(res.send?.state)) { markInboxReminderUsed(link.draft); return; }
       if (res.href !== link.href || !res.draft) throw new Error((globalThis.DuomuI18n?.t("inbox.reminderNotFound") ?? "找不到这个收件箱链接对应的草稿"));
       if (loaded) {
         await loaded;
@@ -574,6 +579,7 @@ duomuApp.register(function* (shared) {
       } else {
         (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");
       }
+      if ((github || link.prefilled) && typeof shared.noteReminderDraft === "function") (0, shared.noteReminderDraft)(link.draft, res);
     } catch (err) {
       if (active() && err.message !== "unauthorized") (0, shared.toast)(err.message, "attn");
     }
