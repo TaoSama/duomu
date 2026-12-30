@@ -315,6 +315,18 @@ a.pending-jump { padding-right: 10px; }
     min-height: var(--ctl-h);
   }
 }
+/* The main chat goes one step tighter, and an unfolded foldable gets the same rows: the
+   44px rows of the shortcuts and the bar already hold every tap area, so the text between
+   them needs only its own line. */
+@media (max-width: 559.98px) and (pointer: coarse), (max-width: 599.98px) and (min-height: 500.02px) and (pointer: coarse),
+       (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  :root:not(.prompt-buttons-off) #super-composer > .cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor :is(textarea[rows], .composer-link-preview) {
+    min-height: 0; padding-block: 2px;
+  }
+  :root:not(.prompt-buttons-off) #super-composer > .cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .cbar { padding-block: 0; }
+  /* A file card keeps clear of the text that moved up to it. */
+  #super-composer > .cbox:not(:has(> :is(.re-draft, .opt-link-bar, .qd):not([hidden]))) > .files { padding-bottom: 4px; }
+}
 .cbar .spacer { flex: 1; }
 /* The dispatch chips scroll sideways on narrow screens; send stays put. */
 .cbar .chips { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }

@@ -66,7 +66,7 @@ async function withDemo({
   }
 }
 
-test("portrait mobile #super-composer: 122px idle, no jump on focus, 170px on 3 lines, >=16px font, non-overlapping hits", async () => {
+test("portrait mobile #super-composer: 118px idle, no jump on focus, 166px on 3 lines, >=16px font, non-overlapping hits", async () => {
   for (const vp of [
     { width: 390, height: 844 },
     { width: 412, height: 915 },
@@ -135,9 +135,9 @@ test("portrait mobile #super-composer: 122px idle, no jump on focus, 170px on 3 
       }, measureTouchHit.toString());
 
       const idle = await measureState();
-      assert.equal(idle.cboxH, 122, `${vp.width}px idle .cbox height must be 122px, got ${idle.cboxH}`);
+      assert.equal(idle.cboxH, 118, `${vp.width}px idle .cbox height must be 118px, got ${idle.cboxH}`);
       assert.equal(idle.dockH, 44, `${vp.width}px dock height stays 44px`);
-      assert.equal(idle.taH, 32, `${vp.width}px idle textarea height must be 32px`);
+      assert.equal(idle.taH, 28, `${vp.width}px idle textarea height must be 28px`);
       assert.equal(idle.cbarH, 44, `${vp.width}px idle .cbar height must be 44px`);
       assert.equal(idle.tabbarH, 48, `${vp.width}px #mob-tabbar stays 48px`);
       assert.ok(idle.taFS >= 16, `${vp.width}px textarea font-size >= 16px, got ${idle.taFS}`);
@@ -158,14 +158,14 @@ test("portrait mobile #super-composer: 122px idle, no jump on focus, 170px on 3 
       await page.locator("#super-input").focus();
       await page.waitForTimeout(80);
       const focused = await measureState();
-      assert.equal(focused.cboxH, 122, `${vp.width}px focusing #super-input must not jump height, got ${focused.cboxH}`);
+      assert.equal(focused.cboxH, 118, `${vp.width}px focusing #super-input must not jump height, got ${focused.cboxH}`);
 
-      // Typing 3 lines grows textarea to 80px and .cbox to 170px, keeping all controls hittable.
+      // Typing 3 lines grows textarea to 76px and .cbox to 166px, keeping all controls hittable.
       await page.locator("#super-input").fill("第一行内容\n第二行内容\n第三行内容");
       await page.waitForTimeout(80);
       const three = await measureState();
-      assert.equal(three.cboxH, 170, `${vp.width}px 3-line .cbox height must be 170px, got ${three.cboxH}`);
-      assert.equal(three.taH, 80, `${vp.width}px 3-line textarea height must be 80px`);
+      assert.equal(three.cboxH, 166, `${vp.width}px 3-line .cbox height must be 166px, got ${three.cboxH}`);
+      assert.equal(three.taH, 76, `${vp.width}px 3-line textarea height must be 76px`);
       assert.deepEqual(three.taStolen, [], `${vp.width}px 3-line textarea first/last lines must not be stolen`);
       assert.deepEqual(three.own, { pb: true, attach: true, router: true, sendCircle: true });
 
@@ -236,10 +236,10 @@ test("portrait mobile normal session #composer tightens to 122px idle / 170px 3-
   }
 });
 
-test("desktop, foldable unfolded, and landscape keep their baseline composer heights and paddings", async () => {
+test("desktop and landscape keep their baseline composer heights and paddings; an unfolded foldable gets the phone rows", async () => {
   const specs = [
     { name: "desktop", width: 1280, height: 800, mobile: false, expectCbox: 124, expectCbar: 44, expectTa: 44, expectTaPad: "12px 16px 4px", expectCbarPad: "4px 8px 8px" },
-    { name: "foldable-unfolded", width: 710, height: 900, mobile: true, expectCbox: 148, expectCbar: 58, expectTa: 44, expectTaPad: "12px 16px 4px", expectCbarPad: "8px 8px 6px" },
+    { name: "foldable-unfolded", width: 710, height: 900, mobile: true, expectCbox: 118, expectCbar: 44, expectTa: 28, expectTaPad: "2px 16px", expectCbarPad: "0px 8px" },
     { name: "landscape", width: 844, height: 390, mobile: true, expectCbox: 50, expectCbar: 48, expectTa: 46, expectTaPad: "11px 8px 11px 14px", expectCbarPad: "2px 6px 2px 0px" },
   ];
   for (const s of specs) {
@@ -257,11 +257,11 @@ test("desktop, foldable unfolded, and landscape keep their baseline composer hei
           cbarPad: getComputedStyle(cbar).padding,
         };
       });
-      assert.equal(m.cboxH, s.expectCbox, `${s.name} .cbox height unchanged (${s.expectCbox}px), got ${m.cboxH}`);
-      assert.equal(m.taH, s.expectTa, `${s.name} textarea height unchanged (${s.expectTa}px), got ${m.taH}`);
-      assert.equal(m.cbarH, s.expectCbar, `${s.name} .cbar height unchanged (${s.expectCbar}px), got ${m.cbarH}`);
-      assert.equal(m.taPad, s.expectTaPad, `${s.name} textarea padding unchanged (${s.expectTaPad}), got ${m.taPad}`);
-      assert.equal(m.cbarPad, s.expectCbarPad, `${s.name} .cbar padding unchanged (${s.expectCbarPad}), got ${m.cbarPad}`);
+      assert.equal(m.cboxH, s.expectCbox, `${s.name} .cbox height (${s.expectCbox}px), got ${m.cboxH}`);
+      assert.equal(m.taH, s.expectTa, `${s.name} textarea height (${s.expectTa}px), got ${m.taH}`);
+      assert.equal(m.cbarH, s.expectCbar, `${s.name} .cbar height (${s.expectCbar}px), got ${m.cbarH}`);
+      assert.equal(m.taPad, s.expectTaPad, `${s.name} textarea padding (${s.expectTaPad}), got ${m.taPad}`);
+      assert.equal(m.cbarPad, s.expectCbarPad, `${s.name} .cbar padding (${s.expectCbarPad}), got ${m.cbarPad}`);
     });
   }
 });
