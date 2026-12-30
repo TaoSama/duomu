@@ -971,6 +971,8 @@ const FILE_CHIP = ".wb-cap-files .file", INPUT = "[data-wb-cap-input]", SEND = "
 const BAD = ".wb-cap-expanded .pill.bad", DELIVERED = '.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const SLOW_ANSWER_MS = 1200;
+
 // Network faults, switched while a test runs. "hang" never answers.
 async function faults(page) {
   const net = { upload: "", head: "", say: "" };
@@ -985,6 +987,7 @@ async function faults(page) {
     if (mode === "hang") return undefined;
     if (mode === "lose") { await route.fetch(); return undefined; }
     if (mode === "hold") await wait(name);
+    if (mode === "slow") await pause(SLOW_ANSWER_MS);
     return route.continue().catch(() => {});
   };
   await page.route("**/api/uploads?**", handle("upload"));
@@ -1160,8 +1163,13 @@ const LOSS_CASES = {
     await reload(page);
     assert.deepEqual(received(hub), [{ text: LATER, files: [] }]);
     await page.goto(`${hub.url}/#/collie`);
+    net.say = "slow";
     await page.click('#super-thread [data-receipt-action="retry"]');
-    await page.waitForFunction(() => !document.querySelector('#super-thread [data-receipt-action="retry"]'));
+    // The button goes as soon as the retry starts. The message gets its id from the hub's answer.
+    await page.waitForFunction(() => {
+      const sent = [...document.querySelectorAll("#super-thread .msg[data-id]")].filter((el) => el.dataset.id && el.closest(".mine"));
+      return sent.length === 2 && !document.querySelector('#super-thread [data-receipt-action="retry"]');
+    });
     assert.deepEqual(received(hub), [{ text: LATER, files: [] }, message(kind)]);
   },
   "no answer in time, never arrived": { timeout: 500, run: async ({ hub, page, net, kind }) => {
