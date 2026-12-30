@@ -546,7 +546,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 	}
 	started := ask.AskAt
-	if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
+	if capacity {
+		// Queue time is not model runtime. Omit elapsed from system notices.
+		started = time.Time{}
+	} else if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
 		started = ri.StartedAt
 	}
 	ref, err := newRef()

@@ -66,6 +66,9 @@ func TestCapacityNoticeDelivery(t *testing.T) {
 					t.Fatalf("sent %d instead of once", n)
 				}
 				s := <-f.sends
+				if !suppress && s.Footer != "🤖 AI 代答，仅供参考" {
+					t.Fatalf("unexpected run metadata in capacity footer: %q", s.Footer)
+				}
 				if s.Kind != extproto.KindProgress || s.Chat != msg.ChatID || s.ReplyTo != msg.ID || s.ReplyMode != "comment" || (s.Footer == "") != suppress || !strings.HasSuffix(s.Text, s.Footer) || strings.TrimSpace(strings.TrimSuffix(s.Text, s.Footer)) != text {
 					t.Fatalf("unexpected notice: %+v", s)
 				}
@@ -170,5 +173,21 @@ func TestCapacityNoticeObsoleteAfterReconnect(t *testing.T) {
 				t.Fatal("stale outbox item survived reconnect")
 			}
 		})
+	}
+}
+
+func TestCapacityNoticeCustomFooter(t *testing.T) {
+	f, req, run, _ := capacityNoticeFixture(t)
+	f.sp.st.Settings.ExtFooter = "系统提示 | {agent} | {model} | {elapsed}"
+	f.sp.nowFn = func() time.Time { return req.At.Add(convCapacityTimeout) }
+	if err := f.h.sendCapacityNotice(req.Thread, req.ID, convCapacityExpiredText, true); err != nil {
+		t.Fatal(err)
+	}
+	f.h.retryPendingSends(run)
+	if len(f.sends) != 1 {
+		t.Fatalf("sent %d notices", len(f.sends))
+	}
+	if s := <-f.sends; s.Footer != "系统提示" || s.Text != convCapacityExpiredText+"\n\n系统提示" {
+		t.Fatalf("unexpected custom capacity footer: %+v", s)
 	}
 }
