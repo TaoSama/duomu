@@ -341,7 +341,7 @@
         const attrs = parseAttrs(space < 0 ? "" : tag.slice(space + 1));
         const node = { type: "element", tag: name, attrs, children: [] };
         if (top()) top().children.push(node); else forest.push(node);
-        if (!selfClosing && !/^(br|hr|img|col|meta|link|input)$/.test(name)) stack.push(node);
+        if (!selfClosing && !/^(br|hr|img|col|meta|link|input|source)$/.test(name)) stack.push(node);
         continue;
       }
       const next = src.indexOf("<", i);

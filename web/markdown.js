@@ -582,5 +582,7 @@
     return md;
   }
 
-  window.duomuMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs, tableCells, isTableNumber };
+  const api = { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs, tableCells, isTableNumber };
+  if (typeof window !== "undefined") window.duomuMarkdown = api;
+  globalThis.duomuMarkdown = api;
 })();
