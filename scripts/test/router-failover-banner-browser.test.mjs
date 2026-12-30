@@ -116,7 +116,7 @@ const viewports = [
   { name: "desktop-1440", width: 1440, height: 900, mobile: false, expectBtnH: 32, maxBarH: 48, edgeOffset: 0 },
   { name: "tablet-coarse-960", width: 960, height: 900, mobile: true, expectBtnH: 32, maxBarH: 52, edgeOffset: 5.5 },
   { name: "foldable-720", width: 720, height: 900, mobile: true, expectBtnH: 32, maxBarH: 52, edgeOffset: 5.5 },
-  { name: "mobile-390", width: 390, height: 844, mobile: true, expectBtnH: 32, maxBarH: 96, edgeOffset: 5.5 },
+  { name: "mobile-390", width: 390, height: 844, mobile: true, expectBtnH: 32, maxBarH: 45, edgeOffset: 5.5 },
 ];
 
 for (const vp of viewports) {

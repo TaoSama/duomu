@@ -612,6 +612,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .boot-logo { width: 52px; height: 52px; border-radius: calc(13px * var(--round)); }
 }
 
+/* Use .narrow-hide only on inline text. Give the enclosing button an aria-label when hiding its label. */
 .narrow-only { display: none; }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .narrow-hide { display: none; }

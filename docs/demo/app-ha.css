@@ -811,6 +811,6 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #ha-router-alert .ha-ta-row { flex-wrap: nowrap; padding-block: 6px; }
-  #ha-router-alert .ha-ta-main { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+  #ha-router-alert .ha-ta-main { display: block; }
   #ha-router-alert .ha-ta-reason { display: inline; overflow: visible; }
 }

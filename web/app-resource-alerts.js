@@ -454,6 +454,7 @@ duomuApp.register(function* (shared) {
     const main = event.target.closest("#resource-alert-bar .ta-main");
     if (main && isNarrow() && !event.target.closest("a")) {
       const item = lastItems.find((i) => i.id === main.closest(".ta-row").dataset.alertId);
+      if (!item) return false;
       (0, shared.toast)([item.title, item.reason, item.titleAttr].filter(Boolean).join(" · "), "", { ms: 6000 });
       return true;
     }
@@ -540,6 +541,12 @@ duomuApp.register(function* (shared) {
   }
 
   shared.narrowMQ?.addEventListener("change", () => renderResourceAlerts());
+  for (const selector of ["#ha-router-alert", "#worker-error"]) {
+    (0, shared.$)(selector)?.addEventListener("click", (event) => {
+      const title = event.target.closest(".banner-detail");
+      if (title) (0, shared.toast)(title.innerText.trim(), "", { ms: 6000 });
+    });
+  }
   const barEl = (0, shared.$)("#resource-alert-bar");
   barEl?.addEventListener("click", handleTopAlertClick);
 

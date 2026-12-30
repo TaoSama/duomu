@@ -1,4 +1,4 @@
-import { measureTouchHit } from "./touch-hit-helper.mjs";
+import { measureBannerRow, measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -51,6 +51,7 @@ async function mountConvRetryDemo(context) {
     machine: "",
     status: "error",
     ended: true,
+    error_retries: 3,
     last_error: "API Error: 429 quota exhausted",
     failed_trigger: "t9003",
     conv: "larkx:oc_hq",
@@ -291,6 +292,14 @@ for (const vp of viewports) {
       await endedBanner.waitFor({ state: "visible" });
       await paneRetry.waitFor({ state: "visible" });
       if (vp.mobile) {
+        const row = endedBanner.locator(".worker-error-head");
+        assert.deepEqual(await row.evaluate(measureBannerRow), { ellipsis: true, oneRow: true, separate: true });
+        const title = row.locator("#worker-error-title");
+        const full = await title.innerText();
+        assert.match(full, /3/);
+        await title.tap();
+        await page.locator("#toasts .toast").filter({ hasText: full }).waitFor();
+        assert.match(await endedBanner.locator("pre").innerText(), /429 quota exhausted/);
         const bannerHit = await paneRetry.evaluate(measureTouchHit);
         assert.ok(bannerHit.h <= 34 && bannerHit.hitH >= 43.5, `mobile #worker-error-retry compact + >=44px hit: ${JSON.stringify(bannerHit)}`);
       }
