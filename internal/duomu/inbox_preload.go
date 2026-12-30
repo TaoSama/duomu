@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // Conversations read before anyone opens them share one line with those being
@@ -164,28 +166,58 @@ func (l *preloadLine) read(r inboxRecentResult, outcome string, ahead int) {
 	}
 }
 
+// preloadTerms is what a read ahead is allowed on. It holds as long as they stay the same.
+type preloadTerms struct {
+	on           bool
+	line         *preloadLine // of the account signed in
+	peer         *extproto.Peer
+	keepsNothing bool
+}
+
+func (s *Server) preloadTerms(c *InboxConv) preloadTerms {
+	terms := preloadTerms{on: c.On, line: s.ext.preloadLine(c.Ext)}
+	if run := s.ext.run(c.Ext); run != nil {
+		run.mu.Lock()
+		terms.peer = run.peer
+		run.mu.Unlock()
+		terms.keepsNothing = run.prefetches()
+	}
+	return terms
+}
+
 // inboxReadAhead reads for a page that may go away meanwhile. The extension
 // goes on then, so the turn ends with its answer and not with the page's request.
 func (s *Server) inboxReadAhead(ctx context.Context, c *InboxConv, msgs []InboxMsg, outs map[string]*OutboxItem, lang string) (inboxRecentResult, bool) {
-	line := s.ext.preloadLine(c.Ext)
-	if !line.enter(ctx, c.ID) {
+	// A chat Duomu does not handle is read ahead only where the extension keeps
+	// nothing either: the answer goes to the page and stays nowhere.
+	terms := s.preloadTerms(c)
+	if !terms.on && !terms.keepsNothing || !terms.line.enter(ctx, c.ID) {
 		return inboxRecentResult{}, false
 	}
 	type answer struct {
 		conv   InboxConv
 		result inboxRecentResult
+		read   bool
 	}
 	done := make(chan answer, 1)
 	conv := *c
 	go func() {
-		defer line.leave(conv.ID)
+		defer terms.line.leave(conv.ID)
+		// The wait can be long: the chat may be switched off by now, or another
+		// program or account be there.
+		if now, ok := s.ext.store.conv(conv.ID); !ok || s.preloadTerms(&now) != terms {
+			done <- answer{}
+			return
+		}
 		result := s.inboxRecentWindow(context.WithoutCancel(ctx), &conv, msgs, outs, "", lang, true)
-		done <- answer{conv, result}
+		done <- answer{conv, result, true}
 	}()
 	select {
 	case got := <-done:
-		*c = got.conv
-		return got.result, true
+		if got.read {
+			*c = got.conv
+		}
+		return got.result, got.read
 	case <-ctx.Done():
 		return inboxRecentResult{}, false
 	}

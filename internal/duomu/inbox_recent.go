@@ -116,8 +116,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			line.read(result, outcome, ahead)
 		}
 	}()
-	unopened := prefetch && !c.On // nothing of it is written down, here or by the extension
-	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: unopened}
+	// The extension writes nothing down for any chat read ahead: this one may be
+	// switched off while the request is under way.
+	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: prefetch}
 	if c.Ext == larkxID {
 		req.Lang = lang
 	}
@@ -133,7 +134,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			result.cursorInvalid = true
 			return result
 		}
-		if unopened { // its text can quote the chat
+		if prefetch { // its text can quote the chat
 			log.Printf("ext %s: inbox history read ahead failed", c.Ext)
 		} else {
 			log.Printf("ext %s: inbox history: %v", c.Ext, err)
@@ -143,6 +144,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		return result
 	}
 	result.rateLimited = recent.RateLimited
+	unopened := prefetch && !c.On // nothing of it is written down here either
+	if prefetch && c.On {
+		now, ok := s.ext.store.conv(c.ID)
+		unopened = !ok || !now.On
+	}
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
 	}

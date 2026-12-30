@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +31,7 @@ type preloadHub struct {
 	mu          sync.Mutex
 	now, most   int
 	asked       []string
+	ahead       []bool // whether each was told to keep nothing
 	limited     bool
 	fail        bool
 	onlySource  bool            // the two above are about the read in the source locale
@@ -49,7 +53,7 @@ func newPreloadHub(t *testing.T) *preloadHub {
 			return nil, err
 		}
 		p.mu.Lock()
-		p.asked = append(p.asked, req.ChatID)
+		p.asked, p.ahead = append(p.asked, req.ChatID), append(p.ahead, req.Prefetch)
 		p.now++
 		p.most = max(p.most, p.now)
 		free, limited, fail := p.unlimitedOf[req.ChatID], p.limited, p.fail
@@ -103,6 +107,16 @@ func (p *preloadHub) reads() (n, most int) {
 
 func (p *preloadHub) set(fn func()) { p.mu.Lock(); defer p.mu.Unlock(); fn() }
 
+func (p *preloadHub) signIn(account string) {
+	p.h.mu.Lock()
+	p.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	p.h.mu.Unlock()
+	run := p.h.run(larkxID)
+	run.mu.Lock()
+	run.status, run.statusAt = extproto.Status{State: "ok", AccountID: account}, time.Now()
+	run.mu.Unlock()
+}
+
 func (p *preloadHub) begun(t *testing.T, want int) {
 	t.Helper()
 	waitFor(t, strconv.Itoa(want)+" reads", func() bool { n, _ := p.reads(); return n >= want })
@@ -139,6 +153,88 @@ func TestInboxPreloadsOfAllPagesShareTwoTurns(t *testing.T) {
 	}
 	if _, most := p.reads(); most > 2 {
 		t.Fatalf("%d reads ahead at a time", most)
+	}
+}
+
+func TestInboxPreloadChecksAgainAfterItsWait(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for name, change := range map[string]func(p *preloadHub, conv string){
+			"handling switched": func(p *preloadHub, conv string) {
+				p.h.store.update(conv, func(c *InboxConv) { c.On = !on })
+			},
+			"ability gone": func(p *preloadHub, _ string) {
+				run := p.h.run(larkxID)
+				run.mu.Lock()
+				run.proc.Capabilities = nil
+				run.mu.Unlock()
+			},
+			"another connection": func(p *preloadHub, _ string) {
+				run := p.h.run(larkxID)
+				run.mu.Lock()
+				run.peer = extproto.NewPeer(strings.NewReader(""), io.Discard, "h", nil, nil)
+				run.mu.Unlock()
+			},
+			"another account": func(p *preloadHub, _ string) { p.signIn("b") },
+		} {
+			t.Run(name+", on="+strconv.FormatBool(on), func(t *testing.T) {
+				p := newPreloadHub(t)
+				p.signIn("a")
+				for _, conv := range p.convs {
+					p.h.store.update(conv, func(c *InboxConv) { c.On = on })
+				}
+				for i, conv := range p.convs[:2] {
+					go p.get(t.Context(), conv, "&prefetch=1")
+					p.begun(t, i+1)
+				}
+				line := p.h.preloadLine(larkxID)
+				code := make(chan int, 1)
+				go func() { code <- p.get(t.Context(), p.convs[2], "&prefetch=1") }()
+				waitFor(t, "the third waits", func() bool { line.mu.Lock(); defer line.mu.Unlock(); return len(line.waiting) == 1 })
+				change(p, p.convs[2])
+				p.through <- struct{}{}
+				select {
+				case got := <-code:
+					if got != http.StatusNoContent {
+						t.Errorf("answered %d", got)
+					}
+				case <-time.After(3 * time.Second):
+					t.Error("no answer: it was asked for")
+				}
+				p.mu.Lock()
+				if slices.Contains(p.asked, "102") {
+					t.Error("the extension was asked for it")
+				}
+				if slices.Contains(p.ahead, false) {
+					t.Errorf("reads told not to write: %v, want all", p.ahead)
+				}
+				p.mu.Unlock()
+				waitFor(t, "its turn is given back", func() bool { line.mu.Lock(); defer line.mu.Unlock(); return len(line.running) == 1 })
+				p.through <- struct{}{}
+			})
+		}
+	}
+}
+
+// Switched off while its read is under way: the hub does not store what came.
+func TestInboxPreloadSwitchedOffUnderWayStoresNothing(t *testing.T) {
+	p := newPreloadHub(t)
+	p.set(func() { p.onlySource = true }) // its message comes back edited
+	id := p.convs[0]
+	p.h.store.update(id, func(c *InboxConv) { c.On = true })
+	p.h.store.addMsg(InboxMsg{ID: "8", Conv: id, At: time.Now(), Text: "原来的消息"})
+	before := p.h.store.msgs(id, time.Time{})
+	code := make(chan int, 1)
+	go func() { code <- p.get(t.Context(), id, "&prefetch=1") }()
+	p.begun(t, 1)
+	p.h.store.update(id, func(c *InboxConv) { c.On = false })
+	conv, _ := p.h.store.conv(id)
+	p.through <- struct{}{}
+	if got := <-code; got != http.StatusNoContent {
+		t.Fatalf("answered %d", got)
+	}
+	after, _ := p.h.store.conv(id)
+	if !reflect.DeepEqual(conv, after) || !reflect.DeepEqual(before, p.h.store.msgs(id, time.Time{})) {
+		t.Fatal("what was read is stored")
 	}
 }
 
@@ -301,21 +397,15 @@ func TestInboxPreloadPausesGrowAndBelongToTheAccount(t *testing.T) {
 	})
 
 	p := newPreloadHub(t)
-	signIn := func(account string) {
-		run := p.h.run(larkxID)
-		run.mu.Lock()
-		run.status, run.statusAt = extproto.Status{State: "ok", AccountID: account}, time.Now()
-		run.mu.Unlock()
-	}
 	p.h.mu.Lock()
 	p.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
 	p.h.mu.Unlock()
 	unknown := p.h.preloadLine(larkxID)
-	signIn("a")
+	p.signIn("a")
 	if a := p.h.preloadLine(larkxID); a != unknown || a.account != "a" {
 		t.Fatal("the account became known and the line started over")
 	}
-	signIn("b")
+	p.signIn("b")
 	if p.h.preloadLine(larkxID) == unknown {
 		t.Fatal("another account waits for the one before")
 	}

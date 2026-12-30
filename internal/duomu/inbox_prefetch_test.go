@@ -149,8 +149,8 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 		defer mu.Unlock()
 		return slices.Clone(ahead)
 	}
-	if got := asked(); !slices.Equal(got, []bool{false, false, true, true}) {
-		t.Fatalf("reads told not to write: %v, want those of the closed chat", got)
+	if got := asked(); !slices.Equal(got, []bool{true, true, true, true}) {
+		t.Fatalf("reads told not to write: %v, want all", got)
 	}
 	// A program still running from before would write the messages to its
 	// computer: the chat is not read ahead, whatever the manifest says, and opens as ever.
