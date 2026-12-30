@@ -483,6 +483,12 @@
   :is(.reply-more, html[lang^="en"] .reply-check) .pin-full { display: none; }
   :is(.reply-more, html[lang^="en"] .reply-check) .pin-short { display: inline; }
 }
+/* A kept draft adds a dot, which leaves no room for the pen, nor for the long English name of the pin. */
+@media (max-width: 400px) {
+  .reply-more > .has-draft > svg { display: none; }
+  html[lang^="en"] .reply-more:has(> .has-draft) .pin-full { display: none; }
+  html[lang^="en"] .reply-more:has(> .has-draft) .pin-short { display: inline; }
+}
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-check { align-items: center; }
 .reply-ack {

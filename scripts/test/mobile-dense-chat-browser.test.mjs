@@ -12,6 +12,7 @@ const PHONES = [
   { name: "360 en, larger text", width: 360, locale: "en-US", css: LARGER_TEXT },
   { name: "360 zh", width: 360, locale: "zh-CN" },
   { name: "360 zh, larger text", width: 360, locale: "zh-CN", css: LARGER_TEXT },
+  { name: "384 zh", width: 384, locale: "zh-CN" },
   { name: "390 en", width: 390, locale: "en-US" },
   { name: "390 zh", width: 390, locale: "zh-CN" },
   { name: "390 zh, larger text", width: 390, locale: "zh-CN", css: LARGER_TEXT },
@@ -62,27 +63,42 @@ const whole = async (locator, what) => {
   assert.ok(box > 0 && words <= box, `${what} is not shortened: ${words} in ${box}`);
 };
 
+// A tap just above or below either end of a button still goes to it.
+const reached = (button) => button.evaluate((el) => {
+  const { left, right, top, bottom } = el.getBoundingClientRect();
+  return [left + 3, right - 3].every((x) => [top - 5, bottom + 5].every((y) => el.contains(document.elementFromPoint(x, y))));
+});
+const wordsOf = async (locator) => (await locator.locator("button").allInnerTexts()).map((text) => text.trim());
+
 for (const phone of PHONES) {
-  test(`${phone.name}: the standing actions of a question share one line and keep their words`, () => withPage(phone, "#/duomu", async (page) => {
-    const zh = phone.locale === "zh-CN", actions = page.locator("#super-thread .reply-more").first();
-    await actions.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    // Larger text may take a second line.
-    if (!phone.css) await oneLine(actions, "the actions");
-    const words = zh ? ["自己写", "给 Duomu", "忽略", phone.width < 390 ? "免扰" : "钉住免扰"] : ["Reply", "To Duomu", "Dismiss", phone.width < 390 ? "Mute" : "Pin & mute"];
-    assert.deepEqual((await actions.locator("button").allInnerTexts()).map((text) => text.trim()), words);
-    await actions.getByRole("button", { name: zh ? "钉住免扰" : "Pin & mute", exact: true }).waitFor({ state: "visible" });
-    for (const button of await actions.locator("button").all()) {
-      assert.ok((await button.boundingBox()).height < 34);
+  const zh = phone.locale === "zh-CN", pinName = zh ? "钉住免扰" : "Pin & mute", shortPin = zh ? "免扰" : "Mute";
+  const actionWords = (pin) => [...(zh ? ["自己写", "给 Duomu", "忽略"] : ["Reply", "To Duomu", "Dismiss"]), pin];
+  // Larger text may take a second line and makes the buttons a little taller.
+  const checkButtons = async (locator, what, words) => {
+    await locator.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    if (!phone.css) await oneLine(locator, what);
+    assert.deepEqual(await wordsOf(locator), words);
+    await locator.getByRole("button", { name: pinName, exact: true }).waitFor({ state: "visible" });
+    for (const button of await locator.locator("button").all()) {
+      const { height } = await button.boundingBox();
+      if (phone.css) assert.ok(height < 34, `${height}`); else assert.equal(Math.round(height), 32);
       assert.ok(await button.evaluate((el) => el.scrollWidth <= el.clientWidth), "the words are not cut");
-      // Nothing beside the message, like the strip that scrubs through topics, takes the tap.
-      assert.ok(await button.evaluate((el) => {
-        const { left, right, top, bottom } = el.getBoundingClientRect();
-        return [left + 3, right - 3].every((x) => [top - 5, bottom + 5].every((y) => el.contains(document.elementFromPoint(x, y))));
-      }), "a tap at either end goes to the button");
+      assert.ok(await reached(button), "a tap at either end goes to the button");
     }
-    const check = page.locator("#super-thread .reply-check:not(.has-retry)").first();
-    if (!phone.css) await oneLine(check, "the acknowledgement");
-    assert.equal((await check.locator(".reply-defer").innerText()).trim(), zh ? "钉住免扰" : words.at(-1));
+  };
+
+  test(`${phone.name}: the standing actions of a question share one line and keep their words`, () => withPage(phone, "#/duomu", async (page) => {
+    await checkButtons(page.locator("#super-thread .reply-more").first(), "the actions", actionWords(phone.width <= 380 ? shortPin : pinName));
+    await checkButtons(page.locator("#super-thread .reply-check:not(.has-retry)").first(), "the acknowledgement", [...(zh ? ["已看", "忽略"] : ["Got it", "Dismiss"]), !zh && phone.width <= 380 ? shortPin : pinName]);
+  }));
+
+  test(`${phone.name}: a kept draft leaves the standing actions on one line`, () => withPage(phone, "#/duomu", async (page) => {
+    await page.locator("#super-thread .reply-more [data-opt-write]").first().click();
+    await page.locator("#super-input").fill("Tomorrow at ten");
+    await page.keyboard.press("Escape");
+    const actions = page.locator("#super-thread .reply-more:has(> .has-draft)").first();
+    await actions.locator(".draft-dot").waitFor({ state: "visible" });
+    await checkButtons(actions, "the actions", actionWords(phone.width <= 380 || !zh ? shortPin : pinName));
   }));
 
   test(`${phone.name}: the topic filter note keeps its full wording`, () => withPage(phone, "#/duomu", async (page) => {
