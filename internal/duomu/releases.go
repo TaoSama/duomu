@@ -25,10 +25,14 @@ import (
 const (
 	releasesPageSize = 10  // fixed number of upstream releases asked per page
 	releasesMaxPage  = 100 // bounded page number (1000 releases at 10/page)
+	// CI opens the notes with this while they list commit titles, and replaces
+	// them with proper copy within minutes (scripts/release-copy.mjs).
+	releasePendingMarker = "<!-- duomu-release:pending -->"
 )
 
 var (
 	releasesCacheTTL           = time.Hour
+	releasesPendingTTL         = 5 * time.Minute
 	releasesFetchTimeout       = 12 * time.Second
 	releasesMaxBodyBytes int64 = 8 << 20 // release markdown is the bulk; 8 MiB is ample
 	releaseTokenProvider       = githubReleaseToken
@@ -261,6 +265,15 @@ type releaseCall struct {
 	err   error
 }
 
+func (e releaseCacheEntry) ttl() time.Duration {
+	for _, item := range e.resp.Items {
+		if strings.HasPrefix(item.Body, releasePendingMarker) {
+			return releasesPendingTTL
+		}
+	}
+	return releasesCacheTTL
+}
+
 // releasePageCache stores one entry per page. The inflight map coalesces
 // concurrent requests for the same cold page so a browser burst costs one
 // upstream call.
@@ -285,7 +298,7 @@ func newReleasePageCache() *releasePageCache {
 // browser request into an upstream call.
 func (c *releasePageCache) get(ctx context.Context, page int, load func(context.Context, int) (releasesResponse, error)) (releasesResponse, bool, error) {
 	c.mu.Lock()
-	if e, ok := c.entries[page]; ok && time.Now().Sub(e.fetched) < releasesCacheTTL {
+	if e, ok := c.entries[page]; ok && time.Now().Sub(e.fetched) < e.ttl() {
 		c.mu.Unlock()
 		return e.resp, e.stale, nil
 	}

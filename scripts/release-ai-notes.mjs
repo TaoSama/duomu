@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 
 import {
   buildReleasePrompt, COPY_SCHEMA, isTransientCopyError, LIMITS, ReleaseCopyError, renderBilingualMarkdown,
-  scanForbidden, TransientCopyError, validateCopy,
+  PENDING_MARKER, RELEASE_MARKER_RE, scanForbidden, TransientCopyError, validateCopy,
 } from "./release-copy.mjs";
 import { collectReleaseEntries, dedupeTopics, isDateReleaseTag, isMainEntry } from "./release-notes.mjs";
 
@@ -20,6 +20,8 @@ const requestAttempts = 3;
 const generationAttempts = 3;
 const entriesPerRequest = 12;
 const revisionAttempts = 2;
+const runAttempts = 3;
+const retryDelayMs = 2000;
 const requestTimeoutMs = 40_000;
 const reviewSchema = {
   type: "object",
@@ -92,36 +94,49 @@ export async function requestOpenAI(prompt, name, schema, {
   }
 }
 
-// Earlier releases published this alone when no copy could be generated.
-function countNotes(entries, compareURL, zhList = "", enList = "") {
-  const count = entries.length;
-  const zh = count ? `${gitSummaryPrefix}${count} 项功能或修复提交主题。` : "本版本没有单独列出的变更。";
-  const en = count ? `This release includes ${count} feature or fix commit ${count === 1 ? "topic" : "topics"}.` :
-    "There are no individual changes listed for this release.";
+function bilingual(zh, en, compareURL) {
   const zhLink = compareURL ? `\n\n[查看完整改动](${compareURL})` : "";
   const enLink = compareURL ? `\n\n[View all changes](${compareURL})` : "";
-  return `${bilingualMarker}\n${zh}${zhList}${zhLink}\n<!-- duomu-release:en -->\n${en}${enList}${enLink}\n${bilingualEnd}`;
+  return `${bilingualMarker}\n${zh}${zhLink}\n<!-- duomu-release:en -->\n${en}${enLink}\n${bilingualEnd}`;
 }
 
-function publicTitles(entries) {
-  return entries.map(entry => entry.description).filter(title => {
-    try {
-      scanForbidden(title, "提交标题");
-      return true;
-    } catch (error) {
-      if (error instanceof ReleaseCopyError) return false;
-      throw error;
-    }
-  });
+// Earlier releases published this when no copy could be generated.
+function countNotes(entries, compareURL) {
+  const count = entries.length;
+  return bilingual(`${gitSummaryPrefix}${count} 项功能或修复提交主题。`,
+    `This release includes ${count} feature or fix commit ${count === 1 ? "topic" : "topics"}.`, compareURL);
 }
 
-function titleList(heading, entries) {
-  const titles = publicTitles(entries);
-  return titles.length ? `\n## ${heading}\n${titles.map(title => `- ${title}`).join("\n")}` : "";
+function unchangedNotes(compareURL) {
+  return bilingual("本版本没有单独列出的变更。", "There are no individual changes listed for this release.", compareURL);
 }
 
-function fallbackNotes(entries, compareURL) {
-  return countNotes(entries, compareURL, titleList("改动标题（英文原文）", entries), titleList("Changes", entries));
+function publicTitle({ description }) {
+  if (description.includes("<!--") || RELEASE_MARKER_RE.test(description)) return false;
+  try {
+    scanForbidden(description, "提交标题");
+    return true;
+  } catch (error) {
+    if (error instanceof ReleaseCopyError) return false;
+    throw error;
+  }
+}
+
+function titleSections(entries, headings) {
+  const shown = entries.filter(publicTitle);
+  return Object.entries(headings).map(([type, heading]) => {
+    const titles = shown.filter(entry => entry.type === type).map(entry => `- ${entry.description}`);
+    return titles.length ? `## ${heading}\n${titles.join("\n")}` : "";
+  }).filter(Boolean).join("\n");
+}
+
+const zhTitles = entries => titleSections(entries, { feat: "新功能（提交标题）", fix: "修复（提交标题）" });
+const enTitles = entries => titleSections(entries, { feat: "New features (commit titles)", fix: "Fixes (commit titles)" });
+
+// The commit titles, readable at once, until the copy replaces them.
+function titleNotes(entries, compareURL) {
+  const notes = zhTitles(entries) ? bilingual(zhTitles(entries), enTitles(entries), compareURL) : countNotes(entries, compareURL);
+  return `${PENDING_MARKER}\n${notes}`;
 }
 
 async function draftCopy(entries, complete) {
@@ -157,17 +172,19 @@ async function draftNotes(entries, complete, warn) {
 }
 
 function withTitles(summary, entries) {
+  if (!entries.length) return summary;
   const english = "\n<!-- duomu-release:en -->";
-  return summary
-    .replace(english, () => titleList("其他改动（英文原文）", entries) + english)
-    .replace(`\n${bilingualEnd}`, () => `${titleList("Other changes", entries)}\n${bilingualEnd}`);
+  const zh = zhTitles(entries), en = enTitles(entries);
+  return `${PENDING_MARKER}\n${summary
+    .replace(english, () => (zh && `\n${zh}`) + english)
+    .replace(`\n${bilingualEnd}`, () => `${en && `\n${en}`}\n${bilingualEnd}`)}`;
 }
 
 export async function buildNotes({ entries, evidence, compareURL, complete = requestOpenAI, warn = console.warn }) {
-  if (!entries.length) return fallbackNotes(entries, compareURL);
+  if (!entries.length) return unchangedNotes(compareURL);
   const { summary, failed } = await draftNotes(entries, complete, warn);
-  if (!summary) return fallbackNotes(failed.length ? entries : [], compareURL);
-  return withTitles(await reviewNotes(summary, evidence, complete, warn), failed);
+  if (summary) return withTitles(await reviewNotes(summary, evidence, complete, warn), failed);
+  return failed.length ? titleNotes(entries, compareURL) : unchangedNotes(compareURL);
 }
 
 async function reviewNotes(summary, evidence, complete, warn) {
@@ -214,9 +231,12 @@ async function reviewNotes(summary, evidence, complete, warn) {
   return summary;
 }
 
-function previousRelease(repo, version, revision) {
-  const tags = run("gh", ["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq",
+function publishedTags(repo) {
+  return run("gh", ["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq",
     ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split("\n");
+}
+
+function previousRelease(tags, version, revision) {
   const compare = (a, b) => a.localeCompare(b, "en", { numeric: true });
   for (const tag of tags.filter(tag => isDateReleaseTag(tag) && compare(tag, version) < 0).sort((a, b) => compare(b, a))) {
     const base = run("git", ["rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
@@ -228,68 +248,99 @@ function previousRelease(repo, version, revision) {
   throw new Error("no earlier published desktop release in the history");
 }
 
-async function releaseNotes(repo, version, revision, existingSummary) {
-  const { base, tag } = previousRelease(repo, version, revision);
-  const compareURL = `https://github.com/${repo}/compare/${tag}...${version}`;
-  const entries = dedupeTopics(await collectReleaseEntries({ from: base, to: revision }));
-  const generated = [fallbackNotes(entries, compareURL), countNotes(entries, compareURL)];
-  if (existingSummary !== undefined && !generated.includes(existingSummary)) return;
+async function releaseRange(repo, version, revision, tags) {
+  const { base, tag } = previousRelease(tags, version, revision);
+  return {
+    base, compareURL: `https://github.com/${repo}/compare/${tag}...${version}`,
+    entries: dedupeTopics(await collectReleaseEntries({ from: base, to: revision })),
+  };
+}
+
+async function releaseNotes(version, revision, { base, compareURL, entries }) {
   if (!entries.length) return buildNotes({ entries, compareURL });
   const patch = run("git", ["diff", "--no-ext-diff", "--unified=1", base, revision, "--", ".", ":(exclude)docs/demo/**"]);
-  const notes = await buildNotes({
+  return buildNotes({
     entries, compareURL,
     evidence: JSON.stringify({ version, entries, patch: patch.slice(0, maxPatchChars), truncated: patch.length > maxPatchChars }),
   });
-  if (existingSummary && notes === fallbackNotes([], compareURL)) return;
-  return notes;
 }
 
-async function main() {
-  const { values } = parseArgs({ options: {
-    version: { type: "string" }, revision: { type: "string" }, backfill: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  } });
-  if (values.help) {
-    console.log("usage: node scripts/release-ai-notes.mjs --version VERSION (--revision SHA | --backfill)");
-    return;
+async function attempts(work) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt === runAttempts) throw error;
+      console.error(`release-ai-notes: attempt ${attempt} failed, trying again: ${error.message}`);
+      await delay(retryDelayMs * attempt);
+    }
   }
-  const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
-  const { version } = values;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !isDateReleaseTag(version)) {
-    throw new Error("repository and formal desktop version required");
-  }
-  const install = run("sh", ["scripts/release-notes.sh", "--install-only"]);
-  if (!values.backfill) {
-    if (!/^[0-9a-f]{40}$/.test(values.revision ?? "")) throw new Error("full revision SHA required");
-    console.log(`${await releaseNotes(repo, version, values.revision)}\n\n${install}`);
-    return;
-  }
+}
 
+// Replace the notes of a public release only while they are ones CI left behind.
+async function backfill(repo, version, install) {
   const item = JSON.parse(run("gh", ["api", `repos/${repo}/releases/tags/${version}`]));
   if (item.draft || item.prerelease || item.tag_name !== version) throw new Error("published desktop release required");
-  let existingSummary;
+  const body = item.body ?? "";
+  const pending = body.startsWith(`${PENDING_MARKER}\n`);
+  const counted = body.startsWith(`${bilingualMarker}\n${gitSummaryPrefix}`);
+  const separator = `\n${bilingualEnd}\n\n`;
+  const end = body.indexOf(separator);
   let footer;
-  if (item.body?.startsWith(bilingualMarker)) {
-    if (!item.body.startsWith(`${bilingualMarker}\n${gitSummaryPrefix}`)) return;
-    const separator = `\n${bilingualEnd}\n\n`;
-    const end = item.body.indexOf(separator);
-    if (end === -1) return;
-    existingSummary = item.body.slice(0, end + bilingualEnd.length + 1);
-    footer = item.body.slice(end + separator.length);
-  } else if (item.body?.trim() === install || item.body?.startsWith(installOnlyMarker + "\n")) {
-    footer = item.body.startsWith(installOnlyMarker) ? item.body.slice(installOnlyMarker.length).trim() : item.body.trim();
+  if (pending || counted) {
+    if (end === -1) throw new Error(`${version} has no end marker in its notes`);
+    footer = body.slice(end + separator.length);
+  } else if (body.startsWith(bilingualMarker)) {
+    return;
+  } else if (body.trim() === install || body.startsWith(installOnlyMarker + "\n")) {
+    footer = body.startsWith(installOnlyMarker) ? body.slice(installOnlyMarker.length).trim() : body.trim();
   } else {
-    throw new Error(`${version} has custom release notes`);
+    console.log(`${version} has custom release notes`);
+    return;
   }
   const revision = run("git", ["rev-parse", "--verify", `refs/tags/${version}^{commit}`]);
-  const notes = await releaseNotes(repo, version, revision, existingSummary);
-  if (!notes || notes === existingSummary) return;
+  const range = await releaseRange(repo, version, revision, publishedTags(repo));
+  // Someone may have written notes that merely open like the counted ones.
+  if (counted && body.slice(0, end + bilingualEnd.length + 1) !== countNotes(range.entries, range.compareURL)) return;
+  const notes = await releaseNotes(version, revision, range);
+  if (notes.startsWith(PENDING_MARKER)) throw new Error(`the copy for ${version} is still incomplete`);
   const current = JSON.parse(run("gh", ["api", `repos/${repo}/releases/${item.id}`]));
   if (current.body !== item.body || current.draft || current.prerelease || current.tag_name !== version) {
     throw new Error(`${version} changed during notes generation`);
   }
   run("gh", ["release", "edit", version, "--repo", repo, "--notes-file", "-"], `${notes}\n\n${footer}`);
   console.log(`Updated release notes for ${version}`);
+}
+
+async function main() {
+  const { values } = parseArgs({ options: {
+    version: { type: "string" }, revision: { type: "string" }, titles: { type: "boolean" }, backfill: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  } });
+  if (values.help) {
+    console.log("usage: node scripts/release-ai-notes.mjs --version VERSION (--revision SHA [--titles] | --backfill)");
+    return;
+  }
+  const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
+  const { version, revision } = values;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !isDateReleaseTag(version)) {
+    throw new Error("repository and formal desktop version required");
+  }
+  const install = run("sh", ["scripts/release-notes.sh", "--install-only"]);
+  if (values.backfill) {
+    await attempts(() => backfill(repo, version, install));
+    return;
+  }
+  if (!/^[0-9a-f]{40}$/.test(revision ?? "")) throw new Error("full revision SHA required");
+  let notes;
+  if (values.titles) {
+    // From Git alone, so that no service can leave a release without notes.
+    const { entries, compareURL } = await releaseRange(repo, version, revision, run("git", ["tag", "--list", "v*"]).split("\n"));
+    notes = titleNotes(entries, compareURL);
+  } else {
+    notes = await attempts(async () => releaseNotes(version, revision, await releaseRange(repo, version, revision, publishedTags(repo))));
+  }
+  console.log(`${notes}\n\n${install}`);
 }
 
 if (isMainEntry(process.argv[1], import.meta.url)) {

@@ -507,7 +507,7 @@ require_clean_tree
 verify_assets yes "$@" $legacy_assets
 
 if [ -n "$release_notes_file" ]; then
-  exec node scripts/release-ci.mjs --revision "$revision" --publish "$version" --notes "$release_notes"
+  exec node scripts/release-ci.mjs --revision "$revision" --publish "$version" --notes-file "$release_notes_file"
 fi
 
 if git show-ref --verify --quiet "$tag"; then

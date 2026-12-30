@@ -19,7 +19,7 @@ const asset = (name, index) => ({
   digest: "sha256:" + createHash("sha256").update(name).digest("hex"),
 });
 
-function fixture(t, { item = null, createFailure = null, tagged = true, largeHistory = false, loudUpload = false, badUpload = null } = {}) {
+function fixture(t, { item = null, createFailure = null, tagged = true, largeHistory = false, loudUpload = false, badUpload = null, finishedNotes = null } = {}) {
   const temp = makeTempRoot(t, "duomu-release-ci-");
   const checkout = path.join(temp, "checkout");
   const bare = path.join(temp, "origin");
@@ -32,7 +32,8 @@ function fixture(t, { item = null, createFailure = null, tagged = true, largeHis
   fs.mkdirSync(path.join(checkout, "dist"));
   for (const name of names) fs.writeFileSync(path.join(checkout, "dist", name), name);
   const statePath = path.join(temp, "release.json");
-  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, largeHistory, loudUpload, badUpload, uploadCalls: [], writes: [] }));
+  const notesFile = path.join(temp, "notes.md");
+  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, largeHistory, loudUpload, badUpload, finishedNotes, uploadCalls: [], writes: [] }));
   fs.writeFileSync(path.join(temp, "gh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -42,9 +43,8 @@ const state = JSON.parse(fs.readFileSync(file));
 const args = process.argv.slice(2);
 function save() { fs.writeFileSync(file, JSON.stringify(state)); }
 function fail(message) { console.error(message); process.exit(1); }
-function metadata({ tag_name, draft, prerelease, assets, body }) {
-  const install_only = body?.startsWith("<!-- duomu-release:ci-install-only -->" + String.fromCharCode(10)) ?? false;
-  return { tag_name, draft, prerelease, assets, install_only };
+function metadata({ tag_name, draft, prerelease, assets }) {
+  return { tag_name, draft, prerelease, assets };
 }
 const query = args.includes("--jq") ? args[args.indexOf("--jq") + 1] : "";
 if (args[0] === "api" && args.includes("--include")) {
@@ -101,6 +101,7 @@ if (args[0] === "api" && args.includes("--include")) {
       digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
   }
   save();
+  if (state.finishedNotes) fs.writeFileSync(process.env.TEST_NOTES_FILE, state.finishedNotes);
   if (failed) fail("HTTP 502");
   if (state.loudUpload) console.log("x".repeat(2 * 1024 * 1024));
 } else if (args[0] === "release" && args[1] === "edit") {
@@ -119,14 +120,19 @@ if (args[0] === "api" && args.includes("--include")) {
     cwd: checkout, encoding: "utf8", env: {
       ...process.env, PATH: temp + path.delimiter + process.env.PATH,
       COLLIE_RELEASE_REPO: "example/fixture", TEST_RELEASE_STATE: statePath,
+      TEST_NOTES_FILE: notesFile,
     },
   });
+  const notes = text => {
+    fs.writeFileSync(notesFile, text);
+    return ["--notes-file", notesFile];
+  };
   function selected() {
     const result = run();
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   }
-  return { checkout, selected, run, state: () => JSON.parse(fs.readFileSync(statePath)) };
+  return { checkout, selected, run, notes, notesFile, state: () => JSON.parse(fs.readFileSync(statePath)) };
 }
 
 test("publication finds a draft after a multi-megabyte page of unrelated releases", t => {
@@ -135,7 +141,7 @@ test("publication finds a draft after a multi-megabyte page of unrelated release
     largeHistory: true,
   });
   assert.equal(fx.selected(), version);
-  const result = fx.run("--publish", version, "--notes", "Install");
+  const result = fx.run("--publish", version, ...fx.notes("Install"));
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fx.state().writes, [...names.slice(1).map(name => "upload:" + name), "publish:" + version]);
   assert.equal(fx.selected(), "");
@@ -147,7 +153,7 @@ test("publication writes generated notes at draft creation and replaces old inst
     tag_name: version, draft: true, assets: [], body: "<!-- duomu-release:ci-install-only -->\n\nInstall",
   }]) {
     const fx = fixture(t, { item: draft });
-    const result = fx.run("--publish", version, "--notes", body);
+    const result = fx.run("--publish", version, ...fx.notes(body));
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fx.state().item.draft, false);
     assert.equal(fx.state().item.body, body);
@@ -156,21 +162,51 @@ test("publication writes generated notes at draft creation and replaces old inst
 
 test("publication drains verbose uploads without hitting the child-process output limit", t => {
   const fx = fixture(t, { loudUpload: true });
-  const result = fx.run("--publish", version, "--notes", "Install");
+  const result = fx.run("--publish", version, ...fx.notes("Install"));
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
   assert.deepEqual(fx.state().writes, ["create:" + version, ...names.map(name => "upload:" + name), "publish:" + version]);
 });
 
+const pending = "<!-- duomu-release:pending -->\n<!-- duomu-release:zh -->\n- title\n<!-- duomu-release:end -->";
+
+test("copy finished during the uploads is what the release opens with", t => {
+  const fx = fixture(t, { finishedNotes: "real copy" });
+  const result = fx.run("--publish", version, ...fx.notes(pending), "--notes-wait", "0");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fx.state().item.body, "real copy");
+});
+
+test("unfinished copy holds the release for the given time only", t => {
+  for (const [wait, done, least, most] of [["1", false, 1000, 4000], ["30", true, 0, 4000]]) {
+    const fx = fixture(t);
+    const args = fx.notes(pending);
+    if (done) fs.writeFileSync(`${fx.notesFile}.done`, "");
+    const began = Date.now();
+    const result = fx.run("--publish", version, ...args, "--notes-wait", wait);
+    const took = Date.now() - began;
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(took >= least && took < most, `took ${took} ms`);
+    assert.equal(fx.state().item.draft, false);
+    assert.equal(fx.state().item.body, pending);
+  }
+});
+
+test("empty notes never reach a release", t => {
+  const fx = fixture(t);
+  assert.notEqual(fx.run("--publish", version, ...fx.notes("\n")).status, 0);
+  assert.equal(fx.state().item, null);
+});
+
 test("payloads go up in one call and the manifest alone after them", t => {
   const fx = fixture(t);
-  assert.equal(fx.run("--publish", version, "--notes", "Install").status, 0);
+  assert.equal(fx.run("--publish", version, ...fx.notes("Install")).status, 0);
   assert.deepEqual(fx.state().uploadCalls, [names.slice(0, -1), ["checksums.txt"]]);
 });
 
 test("one failed upload is retried alone, and the release opens only after it", t => {
   const fx = fixture(t, { badUpload: { name: names[2], times: 1 } });
-  const result = fx.run("--publish", version, "--notes", "Install");
+  const result = fx.run("--publish", version, ...fx.notes("Install"));
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fx.state().uploadCalls, [names.slice(0, -1), [names[2]], ["checksums.txt"]]);
   assert.equal(fx.state().writes.at(-1), "publish:" + version);
@@ -183,7 +219,7 @@ for (const [label, badUpload] of [
 ]) {
   test(`a release stays a draft when one upload ${label}`, t => {
     const fx = fixture(t, { badUpload });
-    const result = fx.run("--publish", version, "--notes", "Install");
+    const result = fx.run("--publish", version, ...fx.notes("Install"));
     assert.notEqual(result.status, 0);
     assert.equal(fx.state().item.draft, true);
     assert.ok(!fx.state().writes.includes("publish:" + version));
@@ -194,7 +230,7 @@ test("publication preserves a complete release from a different signed build of 
   const uploaded = names.map((name, index) => ({ ...asset(name, index), digest: asset("signed:" + name, index).digest }));
   const fx = fixture(t, { item: { tag_name: version, draft: false, assets: uploaded } });
   assert.equal(fx.selected(), "");
-  const result = fx.run("--publish", version, "--notes", "Install");
+  const result = fx.run("--publish", version, ...fx.notes("Install"));
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fx.state().writes, []);
 });
@@ -203,7 +239,7 @@ for (const [label, createFailure] of [["tag only", null], ["500 before draft", "
   test(`publication recovers ${label} under the same tag`, t => {
     const fx = fixture(t, { createFailure });
     assert.equal(fx.selected(), version);
-    const result = fx.run("--publish", version, "--notes", "Install");
+    const result = fx.run("--publish", version, ...fx.notes("Install"));
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fx.state().item.draft, false);
     assert.deepEqual(fx.state().item.assets.map(row => row.name), names);
@@ -219,7 +255,7 @@ for (const draft of [true, false]) {
       asset(names[0], 0), { ...asset(names[1], 1), state: "starter" }, asset(names.at(-1), names.length - 1),
     ] } });
     assert.equal(fx.selected(), version);
-    const result = fx.run("--publish", version, "--notes", "Install");
+    const result = fx.run("--publish", version, ...fx.notes("Install"));
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fx.selected(), "");
     assert.deepEqual(fx.state().writes, [
@@ -234,7 +270,7 @@ test("publication rechecks same-commit tags after building", t => {
   const planned = fx.selected();
   git(["tag", "-a", version, "-m", version], fx.checkout);
   git(["push", "origin", "refs/tags/" + version], fx.checkout);
-  const result = fx.run("--publish", planned, "--notes", "Install");
+  const result = fx.run("--publish", planned, ...fx.notes("Install"));
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /remote selected/);
   assert.deepEqual(fx.state().writes, []);
@@ -255,7 +291,7 @@ test("publication repairs a complete release with a mismatched digest", t => {
   const fx = fixture(t, { item: { tag_name: version, draft: false, assets: uploaded } });
   assert.equal(fx.selected(), "");
 
-  const result = fx.run("--publish", version, "--notes", "Install");
+  const result = fx.run("--publish", version, ...fx.notes("Install"));
   assert.equal(result.status, 0, result.stderr);
   const repaired = fx.state();
   assert.deepEqual(repaired.writes, ["delete:" + names.length, "delete:2", "upload:" + names[1], "upload:checksums.txt"]);
@@ -263,6 +299,6 @@ test("publication repairs a complete release with a mismatched digest", t => {
     assert.equal(repaired.item.assets.find(row => row.name === name).digest, asset(name, index).digest);
   }
 
-  assert.equal(fx.run("--publish", version, "--notes", "Install").status, 0);
+  assert.equal(fx.run("--publish", version, ...fx.notes("Install")).status, 0);
   assert.deepEqual(fx.state().writes, repaired.writes);
 });
