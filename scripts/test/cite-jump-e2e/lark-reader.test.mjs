@@ -100,8 +100,10 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
       await page.mouse.down();
       await page.mouse.move(to.x + to.width - 4, to.y + to.height / 2, { steps: 6 });
       await page.mouse.up();
-      await page.waitForSelector(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection):not([hidden])", { timeout: 3000 });
-      assert.equal(await page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection) .q-where").textContent(), "第 2–3 行");
+      // The bar can show while the drag is still under way, naming the rows so far.
+      const where = page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection):not([hidden]) .q-where");
+      await where.filter({ hasText: "第 2–3 行" }).waitFor({ timeout: 3000 });
+      assert.equal(await where.textContent(), "第 2–3 行");
       // Cells still select from the keyboard.
       await page.evaluate(() => getSelection().removeAllRanges());
       await page.locator("[data-lk-cell='B2']").focus();

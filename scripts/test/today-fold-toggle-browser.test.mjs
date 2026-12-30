@@ -350,13 +350,13 @@ async function openToday(t, {
       && document.querySelector("[data-wb-agenda-later]")
     );
   });
-  await page.evaluate(() => new Promise((resolve) => {
+  await page.waitForFunction(() => new Promise((resolve) => {
     const scroller = document.querySelector(".wb-agenda-scroll");
     let prev = -1, stable = 0;
     const tick = () => {
       const h = scroller?.scrollHeight || 0;
       if (h > 0 && h === prev) {
-        if (++stable >= 2) { resolve(); return; }
+        if (++stable >= 2) { resolve(true); return; }
       } else {
         prev = h;
         stable = 0;
