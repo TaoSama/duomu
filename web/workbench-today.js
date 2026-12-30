@@ -52,7 +52,7 @@
     let lastDisplaySig = "", lastMinuteKey = -1;
     let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
-    let pendingRestore = null, programmaticScrollActual = null, stickyFrame = 0;
+    let pendingRestore = null, programmaticScrollActual = null, stickyFrame = 0, scrollResizeObserver = null;
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
 
@@ -357,7 +357,9 @@
       const toggles = [...scroller.querySelectorAll('.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]')];
       if (!toggles.length) return;
       const sr = scroller.getBoundingClientRect();
+      const vvH = window.visualViewport?.height;
       const shortViewport = !sr || !Number.isFinite(sr.height) || sr.height <= 500
+        || (Number.isFinite(vvH) && vvH > 0 && vvH <= 500)
         || (typeof window.matchMedia === "function" && window.matchMedia("(max-height: 500px)").matches);
       if (shortViewport) {
         for (const btn of toggles) {
@@ -432,6 +434,11 @@
       syncStickyFolds();
     }
 
+    function handleViewportResize() {
+      updateMore();
+      scheduleStickySync();
+    }
+
     function scrollState() {
       return [".wb-agenda-scroll", ".wb-agenda-glance", ".wb-triage", ".wb-agenda-mobile-glance"].map((selector) => {
         const node = target.querySelector(selector);
@@ -464,7 +471,6 @@
             key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
             offset: rr.top - sr.top,
           });
-          if (anchors.length >= 6) break;
         }
       }
       return anchors.length ? { anchors, oldScrollTop: scroller.scrollTop } : null;
@@ -475,11 +481,21 @@
       if (anchor?.anchors?.length && typeof scroller.getBoundingClientRect === "function") {
         scroller.scrollTop = anchor.oldScrollTop;
         const sr = scroller.getBoundingClientRect();
+        const deltas = [];
         for (const item of anchor.anchors) {
           const match = scroller.querySelector(`[${item.attr}="${CSS.escape(item.key)}"]`);
           if (!match) continue;
           const rr = match.getBoundingClientRect();
-          const delta = (rr.top - sr.top) - item.offset;
+          if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
+          const d = (rr.top - sr.top) - item.offset;
+          if (Number.isFinite(d)) deltas.push(d);
+        }
+        if (deltas.length) {
+          deltas.sort((a, b) => a - b);
+          const mid = deltas.length >> 1;
+          const delta = deltas.length % 2 === 1
+            ? deltas[mid]
+            : (Math.abs(deltas[mid - 1]) <= Math.abs(deltas[mid]) ? deltas[mid - 1] : deltas[mid]);
           if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
             scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
           }
@@ -575,6 +591,11 @@
       lastScrollHTML = lastGlanceHTML = "";
       agendaRoot.append(scrollEl, glanceEl, statusEl);
       target.replaceChildren(agendaRoot);
+      if (typeof ResizeObserver === "function") {
+        scrollResizeObserver?.disconnect();
+        scrollResizeObserver = new ResizeObserver(() => scheduleStickySync());
+        scrollResizeObserver.observe(scrollEl);
+      }
     }
 
     function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared, scrollAction = null } = {}) {
@@ -943,7 +964,8 @@
         target.addEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
         target.addEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
         target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
-        window.addEventListener("resize", updateMore);
+        window.addEventListener("resize", handleViewportResize);
+        window.visualViewport?.addEventListener?.("resize", handleViewportResize);
         if (restore) applyRestoreState(restore);
         startClock();
       } else if (restore && !focusCompleted) {
@@ -982,7 +1004,10 @@
       target?.removeEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
       target?.removeEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
       target?.removeEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
-      window.removeEventListener("resize", updateMore);
+      window.removeEventListener("resize", handleViewportResize);
+      window.visualViewport?.removeEventListener?.("resize", handleViewportResize);
+      scrollResizeObserver?.disconnect();
+      scrollResizeObserver = null;
       if (stickyFrame && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(stickyFrame);
       stickyFrame = 0;
       clearInterval(clock);
