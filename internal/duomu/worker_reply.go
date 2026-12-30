@@ -71,9 +71,19 @@ type workerReplyDetails struct {
 	terminalFallback bool
 	hasTranscript    bool
 	noReply          bool
-	turn             turnState // text is an answer only when unmarked
+	turn             turnState
 	readErr          string
 	postReportWork   bool
+}
+
+// finalAnswer is the text to send as this turn's answer. ok is false when the
+// turn still runs, stopped short, or said nothing: then turn, noReply and
+// readErr say why, and nothing may go out.
+func (d workerReplyDetails) finalAnswer() (text string, ok bool) {
+	if d.turn != turnUnmarked || d.noReply || d.readErr != "" || d.terminalFallback || d.text == "" {
+		return "", false
+	}
+	return d.text, true
 }
 
 func (sp *Super) lastAssistantForSettlement(ctx context.Context, w *Worker, reportAt time.Time) workerReplyDetails {
@@ -162,13 +172,13 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 							return workerReplyDetails{}
 						}
 						log.Printf("worker %s: node %s returned a legacy reply without request verification", w.Name, machine)
-						return workerReplyDetails{text: cut(out.Text)}
+						return workerReplyDetails{noReply: true} // may be an earlier turn's
 					}
 					if triggerConfirmed {
 						return workerReplyDetails{text: cut(out.Text)}
 					}
 				}
-				if validReply && out.NoReply && triggerConfirmed {
+				if validReply && out.NoReply && (trigger == "" || triggerConfirmed) {
 					return workerReplyDetails{hasTranscript: true, noReply: true}
 				}
 			} else if !screen {
@@ -196,10 +206,13 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					hasTranscript:  true,
 					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
-				details.turn = tr.loadedTurnState(trigger, turn)
+				details.turn = tr.loadedTurnState(trigger, !screen, turn)
 				switch {
-				case trigger == "":
+				case trigger == "" && screen:
 					details.text = cut(latestAssistant(msgs))
+				case trigger == "":
+					text, noReply := tr.currentReply()
+					details.text, details.noReply = cut(text), noReply
 				case details.turn != turnOpen:
 					text, noReply := tr.replyStateForTrigger(trigger)
 					details.text, details.noReply = cut(text), noReply

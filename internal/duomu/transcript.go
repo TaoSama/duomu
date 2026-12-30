@@ -38,7 +38,8 @@ type transcript struct {
 	hasLinePart    bool       // whether linePartAt has been initialized
 	captureFullOut bool       // keep bounded full tool output during search walks
 	replyTrigger   string     // request in the latest non-compaction user message
-	turnReply      *Message   // last assistant message for replyTrigger, independent of the page
+	turnReply      *Message   // last assistant message of the current turn, independent of the page
+	replyTurn      turnState  // unmarked once the log shows turnReply ended its turn
 	asked          time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
 	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
@@ -275,6 +276,7 @@ func (t *transcript) add(m *Message) {
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
 		t.replyTrigger, t.turnReply, t.claudeStop = "", nil, turnUnmarked
+		t.replyTurn = turnUnmarked
 		if !t.wbTurn {
 			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)
@@ -307,8 +309,11 @@ func (t *transcript) add(m *Message) {
 	}
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
-	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
-		t.turnReply = m
+	if !m.compact && m.Kind != "user" {
+		t.replyTurn = turnOpen
+		if !m.wbHidden && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
+			t.turnReply = m
+		}
 	}
 }
 
@@ -323,8 +328,14 @@ func (t *transcript) replyStateForTrigger(trigger string) (text string, noReply 
 	if trigger == "" || t.replyTrigger != trigger {
 		return "", false
 	}
+	return t.currentReply()
+}
+
+// currentReply is what the latest turn said last. It is an answer only when
+// loadedTurnState leaves the turn unmarked.
+func (t *transcript) currentReply() (text string, noReply bool) {
 	if t.turnReply == nil {
-		return "", true
+		return "", len(t.msgs) > 0
 	}
 	return t.turnReply.Text, false
 }
@@ -338,14 +349,23 @@ func (t *transcript) turnState() turnState {
 	return codexTurnState(t.path)
 }
 
-func (t *transcript) loadedTurnState(trigger string, before turnState) turnState {
+// loadedTurnState is how the turn that trigger started stands. With answer, the
+// caller sends the reply to a chat, so one the log doesn't show to have ended
+// its turn is marked too: open while the log is fresh, then cut.
+func (t *transcript) loadedTurnState(trigger string, answer bool, before turnState) turnState {
 	if trigger != "" && t.replyTrigger != trigger {
 		return turnUnmarked
 	}
-	if trigger != "" && t.claudeStop != turnUnmarked {
+	if answer && t.claudeStop != turnUnmarked {
 		return t.claudeStop
 	}
-	return before
+	if !answer || before != turnUnmarked || t.turnReply == nil {
+		return before
+	}
+	if t.replyTurn == turnOpen && time.Since(t.sourceUpdated) > codexRunningAge {
+		return turnCut
+	}
+	return t.replyTurn
 }
 
 func (t *transcript) publicMessages() []*Message {

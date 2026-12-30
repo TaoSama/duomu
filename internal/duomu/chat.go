@@ -351,6 +351,9 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	t.setTurnCwd(e.Cwd)
 	if e.Type == "system" && e.Subtype == "turn_duration" {
+		if n := len(t.msgs); n > 0 && t.msgs[n-1] == t.turnReply {
+			t.replyTurn = turnUnmarked
+		}
 		return t.endTurn(e.DurationMS)
 	}
 	// What the human typed while the agent was busy is logged as a queued
@@ -416,6 +419,9 @@ func (t *transcript) claudeLine(line []byte) bool {
 				s = body // a message Duomu delivered through the peer inbox
 			}
 			if noise(s) {
+				if strings.HasPrefix(strings.TrimSpace(s), "<task-notification>") {
+					t.replyTurn = turnOpen // finished background work wakes Claude for more
+				}
 				return false
 			}
 			return t.addClaudeUser(s, false, timestampMillis(e.Timestamp))
@@ -485,6 +491,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 				} else {
 					t.add(&Message{Kind: "assistant", Text: b.Text, LoggedAt: msgTime})
 				}
+				// Any stop but a tool call ends the turn; a log without one
+				// ends it with turn_duration.
+				if stop := e.Message.StopReason; stop != "" && stop != "tool_use" && stop != "pause_turn" {
+					t.replyTurn = turnUnmarked
+				}
 				changed = true
 			case "tool_use":
 				if m := askOf(b.Name, b.Input); m != nil {
@@ -539,6 +550,7 @@ func (t *transcript) codexLine(line []byte) bool {
 			Cwd        string          `json:"cwd"`
 			Output     json.RawMessage `json:"output"`
 			DurationMS int64           `json:"duration_ms"` // event_msg task_complete: how long the turn took
+			LastReply  json.RawMessage `json:"last_agent_message"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &e) != nil {
@@ -549,6 +561,10 @@ func (t *transcript) codexLine(line []byte) bool {
 		t.setTurnCwd(p.Cwd)
 	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
+		t.replyTurn = turnUnmarked
+		if last := string(p.LastReply); last == "null" || last == `""` {
+			t.replyTurn = turnCut // failed: what it said on the way is no answer
+		}
 		return t.endTurn(p.DurationMS)
 	}
 	if e.Type != "response_item" {
@@ -709,6 +725,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		Type      string `json:"type"`
 		Source    string `json:"source"`
 		StepIndex *int   `json:"step_index"`
+		Status    string `json:"status"`
 		Content   string `json:"content"`
 		Error     string `json:"error"`
 		CreatedAt string `json:"created_at"`
@@ -754,6 +771,9 @@ func (t *transcript) agyLine(line []byte) bool {
 			// An answer that calls no tools ends the turn.
 			if len(e.ToolCalls) == 0 {
 				t.finishAgyTurn(agyTime(e.CreatedAt))
+				if e.Status == "" || e.Status == "DONE" {
+					t.replyTurn = turnUnmarked
+				}
 			}
 		}
 		for _, c := range e.ToolCalls {
@@ -764,6 +784,9 @@ func (t *transcript) agyLine(line []byte) bool {
 			changed = true
 		}
 		return changed
+	case "SYSTEM_MESSAGE":
+		t.replyTurn = turnOpen // finished background work wakes it for more
+		return false
 	case "GENERIC":
 		if len(t.pending) == 0 {
 			return false
@@ -1825,7 +1848,8 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			turn = tr.loadedTurnState(trigger, turn)
+			answer := trigger != "" || r.URL.Query().Get("screen") == "0"
+			turn = tr.loadedTurnState(trigger, answer, turn)
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}
@@ -1836,6 +1860,9 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			} else {
 				page, _ := tr.publicPage()
 				text = latestAssistant(page.Messages)
+				if answer {
+					text, noReply = tr.currentReply()
+				}
 				if loadErr == nil {
 					toolErr = transcriptLastTurnToolError(page.Messages)
 				}

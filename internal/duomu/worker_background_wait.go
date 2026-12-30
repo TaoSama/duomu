@@ -143,7 +143,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		failure = "AI 起草已中断"
 	} else {
 		reply := sp.convLastReplyDetails(ctx, &snapshot, "")
-		text = reply.text
+		text, _ = reply.finalAnswer()
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			sp.markWorkerRuntimeError(w)
 			failure = "agent 出错：" + clip(msg, 200)
