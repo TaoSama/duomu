@@ -611,8 +611,8 @@ class DocumentReconcileRetryTest(unittest.TestCase):
 
             retry_times = scan_times[1:]
             self.assertGreaterEqual(len(retry_times), 4, "should retry several times with backoff")
-            self.assertLessEqual(len(retry_times), 8,
-                                 f"persistent Feishu errors over 1h must stop at retry cap (got {len(retry_times)} retries)")
+            self.assertLessEqual(len(retry_times), 10,
+                                 f"persistent Feishu errors over 1h must follow backoff + slow cadence (got {len(retry_times)} retries)")
             gaps = [b - a for a, b in zip(retry_times, retry_times[1:])]
             self.assertGreater(gaps[-1], gaps[0],
                                f"retry intervals must grow exponentially instead of flat 10s (gaps={gaps})")
@@ -744,3 +744,184 @@ class DocumentReconcileRetryTest(unittest.TestCase):
         second = self.inbox._comments(self.backend, ACCOUNT, docs, TOKEN, docs.identity, req)
         self.assertEqual(first, second)
         self.assertEqual(len(docs.calls), 1)
+
+    def test_reconcile_recovers_after_30min_feishu_outage_and_stops_on_account_switch(self):
+        fail_hub = [True]
+        delivered = []
+        scan_times = []
+        threads = []
+        orig_scan = self.backend.doc_feed.scan
+        orig_thread = doc_inbox.threading.Thread
+        clock = [100.0]
+
+        def tracked_scan(*args, **kwargs):
+            scan_times.append(clock[0])
+            return orig_scan(*args, **kwargs)
+
+        def tracked_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        def drain():
+            while threads:
+                threads.pop().join(timeout=2.0)
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            if fail_hub[0]:
+                raise peer.Error("hub_unavailable", "restarting")
+            delivered.append(params["message"]["id"])
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        with patch.object(self.backend.doc_feed, "scan", side_effect=tracked_scan), \
+                patch.object(doc_inbox.threading, "Thread", side_effect=tracked_thread), \
+                patch.object(doc_inbox.time, "monotonic", side_effect=lambda: clock[0]):
+            # Initial reconcile fails during hub restart.
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertEqual(delivered, [])
+
+            # Hub recovers, but Feishu fails for 35 minutes without reconnecting (past the 8 fast retries).
+            fail_hub[0] = False
+            self.backend.gateway_failure = "feed.PullFeedCardsRequest"
+            for step in range(1, 71):  # 35 minutes in 30s steps
+                clock[0] = 100.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                drain()
+            self.assertEqual(delivered, [])
+
+            # Feishu recovers at 35 min (still no reconnect): slow 30-min cadence must eventually recover all notices.
+            self.backend.gateway_failure = None
+            for step in range(71, 141):  # up to 70 minutes
+                clock[0] = 100.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                drain()
+                if {"doc:" + MID, "doc:" + OTHER}.issubset(delivered):
+                    break
+            self.assertEqual(set(delivered), {"doc:" + MID, "doc:" + OTHER},
+                             "missed notices must recover after 30+ min Feishu outage without reconnect")
+
+            # Continuous 24h failure stays bounded (~55 scans: 8 fast + 47 every 30 min).
+            self.inbox.checkpoints.clear()
+            fail_hub[0] = True
+            clock[0] = 10000.0
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            start_24h = len(scan_times)
+            fail_hub[0] = False
+            self.backend.gateway_failure = "feed.PullFeedCardsRequest"
+            for step in range(1, 2881):  # 24 hours in 30s steps
+                clock[0] = 10000.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                drain()
+            retries_24h = len(scan_times) - start_24h
+            self.assertGreaterEqual(retries_24h, 50, f"expected slow retries over 24h, got {retries_24h}")
+            self.assertLessEqual(retries_24h, 60, f"24h retries must stay bounded at 30m cadence, got {retries_24h}")
+
+            # Switching to another account stops pending slow retries for the old account.
+            before_switch = len(scan_times)
+            self.backend.personal_account = lambda: "lark:9002"
+            for step in range(1, 13):  # 2 hours in 10m steps
+                clock[0] = 100000.0 + step * 600.0
+                self.ext.handle("connector.status", {})
+                drain()
+            self.assertEqual(len(scan_times), before_switch,
+                             "account switch must stop pending slow retries for old account")
+
+    def test_reconcile_skips_single_rejected_notice_and_delivers_others(self):
+        fail_hub = [True]
+        delivered = []
+        scan_runs = []
+        threads = []
+        orig_scan = self.backend.doc_feed.scan
+        orig_thread = doc_inbox.threading.Thread
+        clock = [100.0]
+
+        def tracked_scan(*args, **kwargs):
+            scan_runs.append(1)
+            return orig_scan(*args, **kwargs)
+
+        def tracked_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        def drain():
+            while threads:
+                threads.pop().join(timeout=2.0)
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            if fail_hub[0]:
+                raise peer.Error("hub_unavailable", "restarting")
+            mid = params["message"]["id"]
+            if mid == "doc:" + MID:
+                raise peer.Error("invalid_params", "malformed notice")
+            delivered.append(mid)
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        with patch.object(self.backend.doc_feed, "scan", side_effect=tracked_scan), \
+                patch.object(doc_inbox.threading, "Thread", side_effect=tracked_thread), \
+                patch.object(doc_inbox.time, "monotonic", side_effect=lambda: clock[0]):
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertEqual(delivered, [])
+
+            # Hub recovers: MID is rejected with invalid_params, but OTHER in the same scan must still be delivered.
+            fail_hub[0] = False
+            clock[0] = 130.0
+            with self.assertLogs("larkx", level="INFO") as logs:
+                self.ext.handle("connector.status", {})
+                drain()
+            self.assertEqual(set(delivered), {"doc:" + OTHER},
+                             "rejecting one notice must skip only that notice and still deliver other notices")
+            self.assertTrue(any("invalid_params" in line for line in logs.output))
+            self.assertTrue(self.inbox.checkpoints[ACCOUNT + ":done"]["complete"])
+
+            # Subsequent RPCs over 1 hour must not rescan.
+            for step in range(1, 121):
+                clock[0] = 130.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                drain()
+            self.assertEqual(len(scan_runs), 2, "completed scan with skipped rejected notice must not keep rescanning")
+
+    def test_reconcile_unexpected_error_respects_backoff(self):
+        fail_hub = [True]
+        scan_runs = []
+        threads = []
+        orig_scan = self.backend.doc_feed.scan
+        orig_thread = doc_inbox.threading.Thread
+        clock = [100.0]
+
+        def failing_scan(*args, **kwargs):
+            scan_runs.append(clock[0])
+            if not fail_hub[0]:
+                raise RuntimeError("unexpected decode bug")
+            return orig_scan(*args, **kwargs)
+
+        def tracked_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        def drain():
+            while threads:
+                threads.pop().join(timeout=2.0)
+
+        def call(method, params):
+            if method == "channel.receive" and fail_hub[0]:
+                raise peer.Error("hub_unavailable", "restarting")
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        with patch.object(self.backend.doc_feed, "scan", side_effect=failing_scan), \
+                patch.object(doc_inbox.threading, "Thread", side_effect=tracked_thread), \
+                patch.object(doc_inbox.time, "monotonic", side_effect=lambda: clock[0]):
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertEqual(len(scan_runs), 1)
+
+            fail_hub[0] = False
+            for step in range(1, 121):  # 1 hour in 30s steps
+                clock[0] = 100.0 + step * 30.0
+                self.ext.handle("connector.status", {})
+                drain()
+            retries = len(scan_runs) - 1
+            self.assertLessEqual(retries, 10,
+                                 f"unexpected scan exceptions must count toward backoff instead of spinning (got {retries})")

@@ -255,6 +255,8 @@ class Extension(PendingMessages):
                     raise
                 if previous and b.personal_account() != previous:
                     self._clear_pending()
+                    if self.documents is not None:
+                        self.documents.clear_web_session()
                 self._signed_in(account)
                 return {"done": True, "account": account}
             if state == lark.QR_EXPIRED and self.renewals < QR_RENEWALS:
