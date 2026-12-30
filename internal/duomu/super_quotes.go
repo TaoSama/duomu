@@ -183,3 +183,34 @@ func (sp *Super) derefReplyQuoteLocked(id string) (*Quote, string) {
 	}
 	return nil, ""
 }
+
+// turnReplyTargetLocked attributes an unquoted main-thread reply to the latest
+// human chat entry delivered in the active Router turn. Turns without any human
+// message (timers, worker reports, proactive updates) return "".
+func (sp *Super) turnReplyTargetLocked(thread, reID string, e *Entry, sources []string) string {
+	if thread != mainThread || strings.TrimSpace(reID) != "" || e == nil || e.Re != nil || e.InboxReminder != nil {
+		return ""
+	}
+	turn := sp.routerTurn
+	if turn == nil || sp.privateAskPane == turn.Pane {
+		return ""
+	}
+	if len(sources) != 0 && sources[0] != "" && turn.Pane != "" &&
+		sources[0] != turn.Pane && sources[0] != turn.HandoffPane {
+		return ""
+	}
+	for i := len(turn.Triggers) - 1; i >= 0; i-- {
+		t, err := sp.deliveryTriggerLocked(turn.Triggers[i])
+		if err != nil || !publicColdTailTrigger(t) {
+			continue
+		}
+		originID := coldTailOriginEntry(t)
+		if originID == "" {
+			continue
+		}
+		if src, _ := sp.entryLocked(originID); src != nil && !src.Removed && src.Role == "user" && src.Thread == mainThread {
+			return src.ID
+		}
+	}
+	return ""
+}

@@ -258,6 +258,8 @@
     "wb.capCustomPlaceholder": ["输入回复…", "Write a reply…"],
     "wb.capSettled": ["已选：{choice}", "Selected: {choice}"],
     "wb.capSettledDone": ["已处理", "Handled"],
+    "wb.capAttachedCount": ["含 {n} 个附件", "{n} attached"],
+    "wb.capLegacyHint": ["主对话已有新回复", "New replies in chat"],
     "wb.capUploading": ["上传中", "Uploading"],
     "wb.capUploadFailed": ["上传失败", "Upload failed"],
     "wb.capWaitUpload": ["等待附件上传完成…", "Waiting for upload…"],

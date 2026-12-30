@@ -19,12 +19,6 @@
   flex: none;
   color: inherit;
 }
-.wb-cap-wrap > .wb-agenda-capture > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* Active input bar: grows directly out of .wb-agenda-capture with identical
    surface, radius, borderless edge, 12px left icon inset, and 14px text. */
@@ -232,6 +226,10 @@
   color: var(--t-secondary);
   font-size: var(--fs-meta);
 }
+.wb-cap-legacy-hint {
+  color: var(--t-secondary);
+  font-size: var(--fs-meta);
+}
 .wb-cap-err-acts {
   display: flex;
   align-items: center;
@@ -329,6 +327,12 @@
     content: "";
     position: absolute;
     inset: -6px 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .wb-cap-bar textarea.wb-cap-input {
+    font-size: 16px;
   }
 }
 

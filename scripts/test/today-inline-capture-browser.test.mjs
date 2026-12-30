@@ -28,6 +28,10 @@ function startMockHub() {
   const sayCalls = [];
   const uploadCalls = [];
   let failNextSay = false;
+  let failNextSayStatus = 500;
+  let lostResponseNextSay = false;
+  let delayNextSayPromise = null;
+  let releaseDelayedSay = null;
   let entries = [
     {
       id: "e10",
@@ -180,10 +184,17 @@ function startMockHub() {
       const raw = (await readBody(req)).toString("utf8");
       const body = JSON.parse(raw || "{}");
       sayCalls.push(body);
+      if (delayNextSayPromise) {
+        const wait = delayNextSayPromise;
+        delayNextSayPromise = null;
+        await wait;
+      }
       if (failNextSay) {
+        const st = failNextSayStatus;
         failNextSay = false;
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "模拟网络错误" }));
+        failNextSayStatus = 500;
+        res.writeHead(st, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: st >= 400 && st < 500 ? "请求被拒绝" : "模拟网络错误" }));
         return;
       }
       // Idempotency by client_id (matches real Hub)
@@ -203,7 +214,13 @@ function startMockHub() {
         };
         entries = [...entries, existing];
         if (quoted) pending = pending.filter((x) => x.id !== quoted.id);
-        pushSuper();
+        if (!lostResponseNextSay) pushSuper();
+      }
+      if (lostResponseNextSay) {
+        lostResponseNextSay = false;
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "响应丢失" }));
+        return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, entry: existing.id, text: existing.text }));
@@ -233,7 +250,13 @@ function startMockHub() {
         url: `http://127.0.0.1:${port}`,
         sayCalls,
         uploadCalls,
-        setFailNextSay: (v) => { failNextSay = !!v; },
+        getEntries: () => entries,
+        setFailNextSay: (v, status = 500) => { failNextSay = !!v; failNextSayStatus = status; },
+        setLostResponseNextSay: (v) => { lostResponseNextSay = !!v; },
+        holdNextSay: () => {
+          delayNextSayPromise = new Promise((r) => { releaseDelayedSay = r; });
+          return () => { const fn = releaseDelayedSay; releaseDelayedSay = null; fn?.(); };
+        },
         pushEntry,
         pushSuper,
         closeAllSSE: () => {
@@ -273,7 +296,7 @@ async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, h
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error" && !msg.text().includes("status of 500")) errors.push(msg.text());
+    if (msg.type() === "error" && !/status of (400|500)\b/.test(msg.text())) errors.push(msg.text());
   });
   await page.addInitScript(({ t, l }) => {
     localStorage.setItem("duomu.theme", t);
@@ -575,6 +598,223 @@ test("Behavior 5 & 6: draft survives tab switch & reload, no duplicate send, IME
       }
     }
     assert.equal(errors.length, 0);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("R1 P1-1: unquoted turn_reply_to shows inline, proactive stays out, legacy hub avoids infinite spinner", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    await page.click("[data-wb-cap-open]");
+    await page.fill("[data-wb-cap-input]", "查一下不带引用的回复");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    const id1 = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+
+    // Proactive / timer-only reply (no re, no turn_reply_to) must NOT display as answer
+    hub.pushEntry({ role: "collie", text: "定时巡检主动消息" });
+    await page.waitForTimeout(150);
+    const bodyAfterProactive = await page.locator(".wb-cap-body").textContent();
+    assert.ok(!bodyAfterProactive.includes("定时巡检主动消息"), "proactive reply must not leak into inline capture");
+    // Legacy hub fallback: stops spinning on 处理中 and offers View in chat cue
+    assert.equal(await page.locator(".wb-cap-expanded .pill.info.busy").count(), 0, "must not spin forever when newer unattributed collie reply arrived");
+    assert.ok(await page.locator("[data-wb-cap-legacy-hint]").isVisible(), "shows calm view-in-chat hint for legacy unattributed replies");
+
+    // Now an attributed unquoted reply (turn_reply_to = id1, re = null) arrives -> renders inline!
+    hub.pushEntry({ role: "collie", text: "好的，不带 --re 也能精准显示", turn_reply_to: id1 });
+    await page.waitForFunction(() => document.querySelector(".wb-cap-body")?.textContent?.includes("好的，不带 --re 也能精准显示"));
+    assert.equal(await page.locator("[data-wb-cap-legacy-hint]").count(), 0);
+    assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("R1 P1-2: real CDP IME typing while prior send finishes does not duplicate text or stick composing", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  const cdp = await context.newCDPSession(page);
+  try {
+    await page.click("[data-wb-cap-open]");
+    const release = hub.holdNextSay();
+    await page.fill("[data-wb-cap-input]", "第一条慢请求");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-expanded [data-wb-cap-input]");
+
+    // Start real IME composition in the follow-up input while send #1 is still in flight
+    await page.locator("[data-wb-cap-input]").focus();
+    await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    // Release send #1 mid-composition!
+    release();
+    await page.waitForTimeout(250);
+
+    // Finish IME composition cleanly with "你好"
+    await cdp.send("Input.insertText", { text: "你好" });
+    await page.waitForTimeout(100);
+
+    const val = await page.locator("[data-wb-cap-input]").inputValue();
+    assert.equal(val, "你好", `IME text must not duplicate to nihao你好, got: ${JSON.stringify(val)}`);
+
+    // Enter must submit message #2 cleanly (composing was NOT stuck true)
+    await page.locator("[data-wb-cap-input]").press("Enter");
+    await page.waitForFunction(() => document.querySelector(".wb-cap-prompt-txt")?.textContent?.includes("你好"));
+    assert.equal(hub.sayCalls.length, 2, "Enter after IME must send second message");
+
+    // Today page must NOT be frozen by stuck composing
+    hub.pushEntry({ role: "collie", text: "新增待确认项", options: ["好"] }, { addPending: true });
+    await page.waitForFunction(() => document.querySelector(".wb-agenda-sub")?.textContent?.includes("2"));
+
+    // Custom-reply ("自己写") IME composition while a new reply arrives must also stay intact
+    const id2 = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    hub.pushEntry({ role: "collie", text: "请确认方案", turn_reply_to: id2, options: ["甲", "乙"] }, { addPending: true });
+    await page.waitForSelector("[data-wb-cap-write]");
+    await page.click("[data-wb-cap-write]");
+    await page.waitForSelector("[data-wb-cap-custom-input]");
+    await page.locator("[data-wb-cap-custom-input]").focus();
+    await cdp.send("Input.imeSetComposition", { text: "fangan", selectionStart: 6, selectionEnd: 6 });
+    hub.pushEntry({ role: "collie", text: "补充说明：也可以自定义", turn_reply_to: id2 });
+    await page.waitForTimeout(150);
+    await cdp.send("Input.insertText", { text: "方案" });
+    await page.waitForTimeout(100);
+    const customVal = await page.locator("[data-wb-cap-custom-input]").inputValue();
+    assert.equal(customVal, "方案", `custom-reply IME must not corrupt text, got: ${JSON.stringify(customVal)}`);
+    assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("R1 P1-3, P1-4, P1-5, P1-6: edit-failed preserves attachments & merges draft, unknown forbids edit & survives reload with idempotent retry, attachment drafts persist", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    // P1-6: Unsent attachment + text survive full page reload
+    await page.click("[data-wb-cap-open]");
+    const [chooser1] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.click("[data-wb-cap-attach]"),
+    ]);
+    await chooser1.setFiles({ name: "spec.md", mimeType: "text/markdown", buffer: Buffer.from("draft-body") });
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    await page.fill("[data-wb-cap-input]", "草稿带附件");
+    await page.waitForTimeout(200);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-wb-cap-input]");
+    assert.equal(await page.locator("[data-wb-cap-input]").inputValue(), "草稿带附件");
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    assert.match(await page.locator(".wb-cap-files").textContent(), /spec\.md/);
+
+    // P1-3a: Text + attachment fails with explicit 400 (failed) -> type new draft -> 改字 restores attachment & merges text
+    hub.setFailNextSay(true, 400);
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-expanded .pill.bad");
+    assert.equal(await page.locator("[data-wb-cap-edit]").count(), 1, "explicit 400 failed shows 改字");
+    // P2-6: prompt line must NOT say (添加附件)
+    const promptLine = await page.locator(".wb-cap-prompt-line").textContent();
+    assert.ok(!promptLine.includes("添加附件"), `prompt line must not misuse button label, got: ${promptLine}`);
+
+    await page.fill("[data-wb-cap-input]", "补充一句新内容");
+    await page.click("[data-wb-cap-edit]");
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    assert.match(await page.locator(".wb-cap-files").textContent(), /spec\.md/, "改字 must restore failed attachment");
+    const merged = await page.locator("[data-wb-cap-input]").inputValue();
+    assert.ok(merged.includes("草稿带附件") && merged.includes("补充一句新内容"), `改字 must merge instead of overwrite, got: ${merged}`);
+
+    // P1-3b: Attachment-only send fails (400) -> 改字 restores attachment with empty text (no server path leak!)
+    await page.fill("[data-wb-cap-input]", "");
+    hub.setFailNextSay(true, 400);
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector("[data-wb-cap-edit]");
+    await page.click("[data-wb-cap-edit]");
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    const attOnlyText = await page.locator("[data-wb-cap-input]").inputValue();
+    assert.equal(attOnlyText, "", `attachment-only 改字 must not leak server path, got: ${attOnlyText}`);
+    await page.click("[data-wb-cap-file-rm]");
+
+    // P1-4 & P1-5: Lost response (server saved message, returned 500, SSE silent) -> unknown state:
+    // 1) NO 改字 button; 2) survives reload as 未确认送达 (not infinite 发送中); 3) Retry reuses exact client_id -> only 1 entry!
+    hub.setLostResponseNextSay(true);
+    await page.fill("[data-wb-cap-input]", "防重复发送测试");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-expanded .pill.bad");
+    assert.equal(await page.locator("[data-wb-cap-edit]").count(), 0, "unknown state must NOT offer 改字");
+    assert.equal(await page.locator("[data-wb-cap-retry]").count(), 1, "unknown state must offer 重试");
+    const lostCid = hub.sayCalls[hub.sayCalls.length - 1].client_id;
+
+    // Reload while pendingSays is lost from memory!
+    hub.closeAllSSE();
+    // Simulate hub NOT having returned the entry in initial snapshot yet by checking unknown recovery on fresh failure too:
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".wb-cap-expanded");
+    // Here hub already saved it -> after reload it resolves to confirmed entry!
+    // Now test a genuinely unsaved 500 failure followed by reload -> must show 未确认送达 + 重试, NOT 发送中!
+    hub.setFailNextSay(true, 500);
+    await page.fill("[data-wb-cap-input]", "失败后刷新恢复测试");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-expanded .pill.bad");
+    const unsavedCid = hub.sayCalls[hub.sayCalls.length - 1].client_id;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".wb-cap-expanded .pill.bad");
+    assert.equal(await page.locator(".wb-cap-expanded .pill.info.busy").count(), 0, "failed send after reload must not stay stuck in 发送中");
+    assert.equal(await page.locator("[data-wb-cap-retry]").count(), 1, "failed send after reload must still allow retry");
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    assert.equal(hub.sayCalls[hub.sayCalls.length - 1].client_id, unsavedCid, "post-reload retry must reuse exact original client_id");
+
+    // Verify lost-response message appeared ONLY ONCE in hub entries
+    const dupes = hub.getEntries().filter((e) => e.role === "user" && e.client_id === lostCid);
+    assert.equal(dupes.length, 1, "lost response must never create duplicate entries");
+    assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("R1 P2-2, P2-3, P2-4: reply scrollTop preserved on new reply, touch input >=16px, idle bar at 300px matches main", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url, { width: 300, height: 844, isMobile: true, hasTouch: true });
+  try {
+    // P2-4: Idle bar at 300px does not force nowrap/ellipsis override
+    const idleSpan = await page.locator(".wb-agenda-capture > span").evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { whiteSpace: cs.whiteSpace, overflow: cs.overflow };
+    });
+    assert.equal(idleSpan.whiteSpace, "normal", "idle bar span at 300px must match main (no nowrap override)");
+
+    // P2-3: Touch input font-size >= 16px to prevent iOS Safari focus zoom
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click("[data-wb-cap-open]");
+    const fontSize = await page.locator("[data-wb-cap-input]").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(fontSize >= 16, `touch capture input font-size must be >=16px, got ${fontSize}px`);
+
+    // P2-2: Scrolling reply body down is preserved when a new reply arrives
+    await page.fill("[data-wb-cap-input]", "测试回复滚动不回顶");
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+    const id = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    for (let i = 1; i <= 5; i++) {
+      hub.pushEntry({ role: "collie", text: `阶段 ${i}：\n第一行内容\n第二行内容\n第三行内容`, turn_reply_to: id });
+    }
+    await page.waitForFunction(() => document.querySelectorAll(".wb-cap-reply-item").length === 5);
+    await page.evaluate(() => {
+      const body = document.querySelector(".wb-cap-body");
+      body.scrollTop = 96;
+    });
+    const beforeTop = await page.evaluate(() => document.querySelector(".wb-cap-body").scrollTop);
+    assert.ok(beforeTop >= 80, `expected body to scroll, got ${beforeTop}`);
+
+    hub.pushEntry({ role: "collie", text: "阶段 6：新来一条回复", turn_reply_to: id });
+    await page.waitForFunction(() => document.querySelectorAll(".wb-cap-reply-item").length === 6);
+    const afterTop = await page.evaluate(() => document.querySelector(".wb-cap-body").scrollTop);
+    assert.ok(Math.abs(afterTop - beforeTop) <= 4, `new reply must preserve scrollTop (before=${beforeTop}, after=${afterTop})`);
+    assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
   } finally {
     await context.close();
     await hub.close();

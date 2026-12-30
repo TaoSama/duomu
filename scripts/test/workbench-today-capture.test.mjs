@@ -66,6 +66,30 @@ test("resolveRootEntry links by entryId or client_id across entries and pendingS
   assert.equal(fromConfirmed?.pending, null);
 });
 
+test("matchExchangeReplies supports turn_reply_to fallback and detects legacy unattributed newer replies", () => {
+  const { matchExchangeReplies } = loadCaptureModule();
+  const entries = [
+    { id: "e100", role: "user", text: "问个问题", at: "2026-12-30T07:00:00Z" },
+    // Unquoted reply attributed via backend turn_reply_to
+    { id: "e101", role: "collie", text: "这是不带 --re 的本轮回复", turn_reply_to: "e100", at: "2026-12-30T07:00:05Z" },
+    // Proactive timer broadcast with neither re nor turn_reply_to -> must NOT match
+    { id: "e102", role: "collie", text: "定时提醒播报", at: "2026-12-30T07:00:10Z" },
+    // Explicit re pointing elsewhere must NOT match e100 even if turn_reply_to were set
+    { id: "e103", role: "collie", text: "回别人", re: { entry: "e1" }, turn_reply_to: "e100", at: "2026-12-30T07:00:15Z" },
+  ];
+  const res = matchExchangeReplies(entries, "e100", [], null);
+  assert.deepEqual(Array.from(res.replies, (r) => r.id), ["e101"]);
+
+  // Legacy hub / old data: newer collie message without re or turn_reply_to after our user entry
+  const legacyEntries = [
+    { id: "e200", role: "user", text: "旧主站提问", at: "2026-12-30T07:10:00Z" },
+    { id: "e201", role: "collie", text: "旧主站没带字段的回复", at: "2026-12-30T07:10:05Z" },
+  ];
+  const legacy = matchExchangeReplies(legacyEntries, "e200", [], null);
+  assert.deepEqual(Array.from(legacy.replies, (r) => r.id), []);
+  assert.equal(legacy.hasNewerUnattributedReply, true);
+});
+
 test("workbench i18n defines complete zh/en pairs for inline capture keys", () => {
   const src = fs.readFileSync(path.join(ROOT, "web/i18n-workbench.js"), "utf8");
   const required = [

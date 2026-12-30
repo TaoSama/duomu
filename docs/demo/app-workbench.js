@@ -186,6 +186,8 @@ duomuApp.register(function* (shared) {
       cancelAutoPickOnDraft: (id) => (typeof shared.cancelAutoPickOnDraft === "function" ? (0, shared.cancelAutoPickOnDraft)(id) : true),
       dismissPending: (id) => shared.dismissPending?.(id),
       renderMarkdown: (text) => (typeof shared.md === "function" ? (0, shared.md)(text) : null),
+      getDraftStorage: () => shared.draftStorage || globalThis.duomuShareStorage || null,
+      getDraftSession: () => shared.draftSession,
     },
     onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
