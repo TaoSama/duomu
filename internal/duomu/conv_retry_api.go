@@ -212,8 +212,27 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if dup {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		return
+	}
+	if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         convRetryAlreadyExecutedMsg,
+			"confirm_items": plan.Items,
+		})
+		return
+	} else if plan.noPending() {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         formatOwnerConfirmNoPendingMsg(plan),
+			"confirm_items": plan.Items,
+		})
 		return
 	}
 	old := sp.convWorkerForLocked(conv, topic, forOwner)
@@ -276,7 +295,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 
 	if stopName != "" {
 		stopCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		if err := s.stopWorkerGeneration(stopCtx, stopName, true, stopCreatedAt); err != nil {
+		if err := s.stopWorkerWithReason(stopCtx, stopName, true, stopCreatedAt, workerStopReasonRetry); err != nil {
 			log.Printf("conv retry %s: stop old worker %s: %v", trig.ID, stopName, err)
 		}
 		cancel()
@@ -312,6 +331,8 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if dup {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
@@ -322,19 +343,42 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, "无法加载待重放请求")
 		return
 	}
+	if freshConv, ok := s.ext.store.conv(convID); ok {
+		conv = freshConv
+	}
+	confirmPlan := sp.ownerConfirmRetryPlanLocked(conv, topic, reloaded)
+	if confirmPlan.allSucceeded() {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         convRetryAlreadyExecutedMsg,
+			"confirm_items": confirmPlan.Items,
+		})
+		return
+	}
+	if confirmPlan.noPending() {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         formatOwnerConfirmNoPendingMsg(confirmPlan),
+			"confirm_items": confirmPlan.Items,
+		})
+		return
+	}
+	confirmSummary := ""
+	if confirmPlan.hasPartialHistory() {
+		sp.trimTriggerOwnerApprovedLocked(reloaded, confirmPlan.Pending)
+		confirmSummary = formatOwnerConfirmRetrySummary(confirmPlan, label)
+	}
 	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
 		return
 	}
-	for _, cand := range sp.st.Workers {
-		if cand != nil && cand.Conv == key && cand.LastFailedTrigger == trig.ID {
-			cand.LastFailedTrigger = ""
-			cand.RuntimeError = false
-			cand.LastError = ""
-			sp.changed()
-		}
+	if confirmSummary != "" {
+		sp.addEntryLocked("event", mainThread, confirmSummary, trig.ID, "info")
 	}
+	sp.clearConvTriggerFailureLocked(key, trig.ID)
 	var cleanupRef, cleanupMsgID string
 	if old != nil {
 		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok && curOld.Conv == key {
@@ -353,10 +397,17 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 	sp.cleanupConvProgressAsync(convID, trig.ID, cleanupRef, cleanupMsgID)
 
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	resp := map[string]any{
 		"ok":         true,
 		"trigger_id": reloaded.ID,
 		"channel":    label,
 		"channel_id": body.ChannelID,
-	})
+	}
+	if len(confirmPlan.Items) > 0 {
+		resp["confirm_items"] = confirmPlan.Items
+	}
+	if confirmSummary != "" {
+		resp["confirm_summary"] = confirmSummary
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }

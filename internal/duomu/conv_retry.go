@@ -387,7 +387,20 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		return nil, false
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
+		if err == nil && dup {
+			sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
+		}
 		return nil, false
+	}
+	if plan := sp.ownerConfirmRetryPlanLocked(c, topicOf(request.Thread), request); plan.allSucceeded() {
+		sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
+		return nil, false
+	} else if plan.noPending() || plan.Uncertain > 0 {
+		// Never auto-replay when no pending confirmed actions remain (e.g.
+		// canceled/expired/mixed) or when any action has an uncertain outcome.
+		return nil, false
+	} else if plan.hasPartialHistory() {
+		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
 	}
 	target, ok := sp.pickDedicatedFallbackTargetLocked(failed, sp.now())
 	if !ok {
@@ -401,12 +414,13 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		trigID := w.ConvTrigger
 		w.ConvTrigger = ""
 		w.clearConvProgressState()
-		w.LastFailedTrigger = ""
+		w.clearResume()
 		if !w.Ended {
 			sp.retireBotAgentLocked(w)
 		}
 		sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 	}
+	sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 	label := sp.s.ext.convLabel(convID)
 	toLabel := routerFallbackLabel(target.targetRef())
 	session := convID

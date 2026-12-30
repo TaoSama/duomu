@@ -751,7 +751,7 @@ func (h *extHost) stopIdleConvWorker(name string, askedAt time.Time) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := h.s.stopWorker(ctx, name); err != nil {
+	if err := h.s.stopWorkerWithReason(ctx, name, false, time.Time{}, workerStopReasonIdle); err != nil {
 		log.Printf("ext: stop idle %s: %v", name, err)
 	}
 }

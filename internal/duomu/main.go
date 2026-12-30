@@ -140,6 +140,7 @@ func serve() {
 	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
 	sup.wb.ext = srv.ext
+	sup.reconcileStaleConvErrors()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
 	srv.dataDir = dir

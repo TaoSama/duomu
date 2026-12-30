@@ -87,7 +87,8 @@ type InboxConv struct {
 	// Topics: a group's topics that are conversations of their own (the
 	// Feishu switch 群话题各开对话), each with its request and agent.
 	Topics map[string]*ConvAsk `json:"topics,omitempty"`
-	Confirms []ownerConfirm `json:"confirms,omitempty"` // see ConvAsk
+	Confirms      []ownerConfirm      `json:"confirms,omitempty"`       // see ConvAsk
+	ConfirmStates []ownerConfirmState `json:"confirm_states,omitempty"` // see ConvAsk
 	OwnerWorker string `json:"owner_worker,omitempty"` // see ConvAsk
 	// The messages handed over so far (the next request carries what came after).
 	Handed time.Time `json:"handed,omitempty"`
@@ -178,7 +179,8 @@ type ConvAsk struct {
 	AskAt  time.Time `json:"ask_at,omitempty"`
 	AskBy  string    `json:"ask_by,omitempty"`
 	// Actions waiting for the account owner's yes, see owner_confirm.go.
-	Confirms []ownerConfirm `json:"confirms,omitempty"`
+	Confirms      []ownerConfirm      `json:"confirms,omitempty"`
+	ConfirmStates []ownerConfirmState `json:"confirm_states,omitempty"`
 }
 
 // topicsMost bounds the group topics a chat remembers, newest kept.
@@ -187,7 +189,10 @@ const topicsMost = 50
 // askOf: the chat's own request and agent, or a topic's.
 func (c *InboxConv) askOf(topic string) ConvAsk {
 	if topic == "" {
-		return ConvAsk{Worker: c.Worker, OwnerWorker: c.OwnerWorker, AskMsg: c.AskMsg, AskAt: c.AskAt, AskBy: c.AskBy, Confirms: c.Confirms}
+		return ConvAsk{
+			Worker: c.Worker, OwnerWorker: c.OwnerWorker, AskMsg: c.AskMsg, AskAt: c.AskAt, AskBy: c.AskBy,
+			Confirms: c.Confirms, ConfirmStates: c.ConfirmStates,
+		}
 	}
 	if a := c.Topics[topic]; a != nil {
 		return *a
@@ -209,7 +214,8 @@ func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 	a := c.askOf(topic)
 	change(&a)
 	if topic == "" {
-		c.Worker, c.OwnerWorker, c.AskMsg, c.AskAt, c.AskBy, c.Confirms = a.Worker, a.OwnerWorker, a.AskMsg, a.AskAt, a.AskBy, a.Confirms
+		c.Worker, c.OwnerWorker, c.AskMsg, c.AskAt, c.AskBy = a.Worker, a.OwnerWorker, a.AskMsg, a.AskAt, a.AskBy
+		c.Confirms, c.ConfirmStates = a.Confirms, a.ConfirmStates
 		return
 	}
 	// Readers keep snapshots of the old map, including during an incoming transaction.

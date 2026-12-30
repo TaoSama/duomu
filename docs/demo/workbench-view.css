@@ -204,3 +204,29 @@
   .wb-frame-area { border-inline-width: 0; border-radius: 0; }
   .wb-frame-area .wb-link-card { padding-block: 12px; }
 }
+
+/* A Duomu page open inside the workbench: the workbench keeps its navigation
+   and assistant, and the page takes the place of its main column. */
+body.wb-hosted .main > :is(#v-auto, #v-devices) > .tabs,
+body.wb-hosted .main > :is(#v-auto, #v-devices) > .d-head > .sidebar-toggle { display: none; }
+@media (min-width: 600px) and ((height > 500px) or (not (pointer: coarse))) {
+  body.wb-hosted .main {
+    display: grid;
+    grid-template: "notice notice notice" auto "side page assistant" minmax(0, 1fr) / 240px minmax(0, 1fr) auto;
+  }
+  body.wb-hosted #v-wb:not([hidden]) { display: contents; }
+  body.wb-hosted #v-wb > :not(.wb-sidebar, dialog) { display: none; }
+  body.wb-hosted .wb-sidebar { padding-block-start: calc(14px + env(safe-area-inset-top)); padding-inline-start: calc(10px + env(safe-area-inset-left)); }
+  body.wb-hosted .main > .decided { grid-area: notice; }
+  body.wb-hosted .main > :is(#v-auto, #v-devices) { grid-area: page; }
+}
+@media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  body.wb-hosted .main { grid-template-columns: 184px minmax(0, 1fr) auto; }
+}
+@media (width > 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  body.wb-hosted .wb-assistant[open] { width: min(380px, 40vw); }
+}
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  body.wb-hosted #v-wb { display: none; }
+  body.wb-hosted #v-devices > .d-head { grid-column: 1 / -1; }
+}

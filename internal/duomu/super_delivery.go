@@ -738,7 +738,9 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {
 		delete(sp.workerReportState, target)
-		w.clearResume() // new words for it: they carry it on
+		if w.Conv == "" {
+			w.clearResume() // new words for it: they carry it on
+		}
 		sp.clearWorkerCompactBypassLocked(target)
 	}
 }

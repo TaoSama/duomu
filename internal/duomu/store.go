@@ -61,8 +61,9 @@ type Worker struct {
 	ShellCleanup string     `json:"shell_cleanup,omitempty"` // "" | "pending" | "done": guarded cleanup of a failed or exited worker's leftover pane ("done": closed, kept in use, or gone)
 	launching    bool       // the launch has yet to publish or clean up its pane
 	stopping     bool       // pause scheduling until a stop request returns
-	Stopped      bool       `json:"stopped,omitempty"`    // explicitly stopped by the user or Router
-	Hibernated   bool       `json:"hibernated,omitempty"` // ended losslessly by idle worker GC; resumable via --resume
+	Stopped      bool             `json:"stopped,omitempty"`     // explicitly stopped by the user or Router
+	StopReason   workerStopReason `json:"stop_reason,omitempty"` // manual | idle | retry | handover
+	Hibernated   bool             `json:"hibernated,omitempty"`  // ended losslessly by idle worker GC; resumable via --resume
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
 	Session          string `json:"session,omitempty"`

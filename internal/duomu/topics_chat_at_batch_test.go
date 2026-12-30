@@ -120,6 +120,7 @@ func TestTopicPendingReadFailureDoesNotBlockUnrelatedWithdrawal(t *testing.T) {
 		DROP INDEX IF EXISTS entries_reply_at;
 		DROP INDEX IF EXISTS entries_re_entry;
 		DROP INDEX IF EXISTS entries_decision_done_at;
+		DROP INDEX IF EXISTS entries_retry_trigger;
 		INSERT INTO entries(id, n, at, thread, data) VALUES('e-bad', 999999, 0, '', '{bad')`); err != nil {
 		t.Fatal(err)
 	}
