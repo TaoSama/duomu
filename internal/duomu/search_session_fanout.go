@@ -105,6 +105,56 @@ func emittedTurnCompatibleWith(e emittedTurnRef, p parsedTurnKey, pCompatHash ui
 	return true
 }
 
+// sourceTurnKeys is one source's KeysOnly answer, by compat.
+type sourceTurnKeys struct {
+	byCompat map[string][]parsedTurnKey
+	claimed  map[string]string // legacy key of the answer -> v2 key of the hit it stands for
+}
+
+func (k *sourceTurnKeys) add(p parsedTurnKey) {
+	if k.byCompat == nil {
+		k.byCompat = map[string][]parsedTurnKey{}
+	}
+	k.byCompat[p.compat] = append(k.byCompat[p.compat], p)
+}
+
+// answerKey returns the key under which the source's KeysOnly answer lists a
+// hit. A source can upgrade its legacy rows between two calls of one search:
+// the hit and the answer then carry the old and the new key of the same turn.
+// certain is false when several turns could be the one. A hit whose text changed
+// in between has another compat and keeps its own key.
+func (k *sourceTurnKeys) answerKey(rawTK string) (key string, certain bool) {
+	p := parseTurnKey(rawTK)
+	var matched []string
+	for _, a := range k.byCompat[p.compat] {
+		if a.raw == rawTK {
+			return rawTK, true
+		}
+		if legacyMatchesV2(p, a) || legacyMatchesV2(a, p) {
+			matched = append(matched, a.raw)
+		}
+	}
+	switch len(matched) {
+	case 0:
+		return rawTK, true
+	case 1:
+	default:
+		return rawTK, false
+	}
+	if p.hasFP {
+		// Turns that differ only past the indexed text share one legacy key.
+		// It stands for the first of them, the others stay separate.
+		if first, ok := k.claimed[matched[0]]; ok && first != rawTK {
+			return rawTK, false
+		}
+		if k.claimed == nil {
+			k.claimed = map[string]string{}
+		}
+		k.claimed[matched[0]] = rawTK
+	}
+	return matched[0], true
+}
+
 type sessionSearchCursor struct {
 	NowMS        int64                        `json:"n,omitempty"`
 	Score        float64                      `json:"s,omitempty"`
@@ -1040,6 +1090,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	rawAliasesByLogicalKey := map[string][]string{}
 	fullyShadowedSessions := make([][]string, len(sources))
 	keysOK := make([]bool, len(sources))
+	answeredTurnKeys := make([]sourceTurnKeys, len(sources))
 	// Track distinct candidate turn identities per compatHash across overlapping
 	// online sources so cross-page emitted-turn matching preserves ambiguity when
 	// 2+ distinct candidates exist in the same compat bucket.
@@ -1263,6 +1314,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 							continue
 						}
 						p := parseTurnKey(rawTK)
+						answeredTurnKeys[si].add(p)
 						buckets[p.compat] = append(buckets[p.compat], bucketEntry{oi: oi, si: si, p: p})
 					}
 				} else {
@@ -1443,6 +1495,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 	}
 
+	var emittedMu sync.Mutex // guards countUncertain once refills run in parallel
+	// qualifyHit also returns the key under which the source's KeysOnly answer
+	// lists the hit, for looking up its suppression.
 	qualifyHit := func(si int, m string, h sessionSearchHit, rawDocID, hitTurnKey string) (mergedSearchHit, string, bool) {
 		if rawDocID == "" {
 			rawDocID = h.DocID
@@ -1484,13 +1539,19 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if rawTK == "" {
 			rawTK = canonicalTurnKey(h.Kind, h.Session, qKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet, "")
 		}
-		logicalTK := rawTK
+		answerTK, certain := answeredTurnKeys[si].answerKey(rawTK)
+		if !certain {
+			emittedMu.Lock()
+			countUncertain = true
+			emittedMu.Unlock()
+		}
+		logicalTK := answerTK
 		if lm := logicalTurnKeyBySource[si]; lm != nil {
-			if mapped, ok := lm[rawTK]; ok && mapped != "" {
+			if mapped, ok := lm[answerTK]; ok && mapped != "" {
 				logicalTK = mapped
 			}
 		}
-		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK, rawTurnKey: rawTK}, rawTK, true
+		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK, rawTurnKey: rawTK}, answerTK, true
 	}
 
 	emittedByKey := map[uint64]bool{}
@@ -1508,7 +1569,6 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 	}
 
-	var emittedMu sync.Mutex
 	// checkEmittedSuppression determines whether a candidate turn was already
 	// emitted on an earlier page by matching logical/raw keys or unambiguous
 	// cross-version identities. Matching rawTK alongside logicalTK preserves
@@ -1633,11 +1693,11 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				htk = r.HitTurnKeys[idxHit]
 			}
 			lastBoundBySource[si] = &searchKeysetBound{Score: h.Score, At: h.At, DocID: rawID, Inclusive: false}
-			mh, rawTK, ok := qualifyHit(si, m, h, rawID, htk)
+			mh, answerTK, ok := qualifyHit(si, m, h, rawID, htk)
 			if !ok {
 				continue
 			}
-			if sup != nil && sup[rawTK] {
+			if sup != nil && sup[answerTK] {
 				continue
 			}
 			cs := canonicalSessionIdentity(mh.hit.Kind, mh.hit.Session, mh.hit.SessionKey)
