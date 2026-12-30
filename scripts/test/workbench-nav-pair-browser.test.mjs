@@ -39,7 +39,7 @@ async function openPair(t, { width = 1440, height = 900, touch = false, lang = "
     const cfg = await (await fetch("/api/wb")).json();
     const data = cfg.modules.find((m) => m.kind === "extension");
     Object.assign(data, { title: "Home Assistant" }, ext);
-    cfg.modules.push({ id: "home-web", title: "home assistant ", kind: "web", group: "life", url, embed: "tab", share: "off", ...web }, ...extra);
+    cfg.modules.push({ id: "home-web", title: "Home Assistant", kind: "web", group: "life", url, embed: "tab", share: "off", ...web }, ...extra);
     await fetch("/api/wb", { method: "POST", body: JSON.stringify(cfg) });
     location.hash = "#/wb/_/modules";
     return data.id;
@@ -82,6 +82,48 @@ for (const [name, setup] of [
   });
 }
 
+test("only the very same title pairs", async (t) => {
+  for (const title of ["home assistant", "Home Assistant ", "HomeAssistant", "Home  Assistant"]) {
+    const { page } = await openPair(t, { web: { title } });
+    assert.equal(await pair(page).count(), 0, JSON.stringify(title));
+  }
+});
+
+test("search finds both modules of a pair, and the inbox shortcut only as Messages", async (t) => {
+  for (const setup of [{ ext: { open_web_id: "home-web" } }, {}]) {
+    const { page, id } = await openPair(t, setup);
+    await page.locator("#wb-nav [data-wb-switch]").click();
+    const found = await page.locator("#wb-switcher a[href]").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
+    for (const href of [`#/wb/${id}`, "#/wb/home-web", "#/wb/_/messages"]) {
+      assert.equal(found.filter((x) => x === href).length, 1, `${href} with ${JSON.stringify(setup)}`);
+    }
+  }
+});
+
+test("an address that is not a website opens nothing and says so", async (t) => {
+  for (const url of ["javascript:document.title='ran'", "https://", "ftp://home.example.com/"]) {
+    const { page, id } = await openPair(t, { web: { url } });
+    await page.evaluate((target) => { location.hash = "#/wb/" + target; window.open = (to) => { window.asked = String(to); }; }, id);
+    await page.locator("#wb-acts .wb-open-web").click();
+    await page.locator("#toasts").getByText("这个网址打不开").waitFor();
+    assert.equal(await page.evaluate(() => window.asked), undefined, url);
+    assert.equal(await pair(page).locator(".wb-pair-open").getAttribute("href"), "#/wb/home-web");
+  }
+});
+
+test("a long name stops before the page link, with or without a dot", async (t) => {
+  const title = "Home Assistant in the lake house and the garage next door";
+  for (const share of ["off", "read"]) {
+    const { page } = await openPair(t, { width: 712, height: 790, touch: true, web: { title }, ext: { title, share } });
+    const gap = await pair(page).evaluate((el) => {
+      const label = el.querySelector(".wb-item").children[1].getBoundingClientRect(), dot = el.querySelector(".wb-dot")?.getBoundingClientRect();
+      const link = el.querySelector(".wb-pair-open").getBoundingClientRect();
+      return Math.min(link.left - (dot || label).right, dot ? dot.left - label.right : Infinity);
+    });
+    assert.ok(gap >= -.5, `${share}: ${gap}`);
+  }
+});
+
 test("an embedded page opens inside the workbench", async (t) => {
   const { page } = await openPair(t, { web: { embed: "iframe" } });
   await pair(page).locator(".wb-pair-open").click();
@@ -111,7 +153,7 @@ test("a failure of either module shows on the shared row", async (t) => {
 test("the keyboard reaches the name and the page link apart, in both languages", async (t) => {
   const { page, id } = await openPair(t, { lang: "en" });
   const link = pair(page).locator(".wb-pair-open");
-  assert.match(await link.getAttribute("aria-label"), /^Open website · home assistant/i);
+  assert.match(await link.getAttribute("aria-label"), /^Open website · Home Assistant$/);
   await rows(page).focus();
   await page.keyboard.press("Tab");
   assert.equal(await link.evaluate((el) => el === document.activeElement), true);

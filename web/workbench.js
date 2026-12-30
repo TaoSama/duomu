@@ -272,6 +272,7 @@
     // the frame, or a new tab, gets its address when it opens.
     async function enterURL(m) { return (await api("/api/wb/enter", { body: { id: m.id } })).url; }
     async function openTab(m) {
+      if (!/^https?:\/\//i.test(m.url) || !host(m.url)) { toast(tx("wb.badAddress", "这个网址打不开，去设置里改一下"), "attn"); return; }
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
       const w = window.open("", "_blank"); // before the await, or it counts as a popup
       if (w) w.opener = null;

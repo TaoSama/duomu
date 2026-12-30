@@ -60,12 +60,11 @@
   }
 
   // The page an extension's data belongs to: the one the hub matched by address,
-  // else the only web module sharing the extension's title.
+  // else the only web module with exactly the extension's title.
   function webCompanion(modules, ext) {
     if (ext?.kind !== "extension") return undefined;
     if (ext.open_web_id) return modules.find((m) => m.id === ext.open_web_id);
-    const titleKey = (m) => (m.title || "").trim().toLowerCase();
-    const named = (kind) => modules.filter((m) => m.kind === kind && titleKey(m) && titleKey(m) === titleKey(ext));
+    const named = (kind) => modules.filter((m) => m.kind === kind && m.title && m.title === ext.title);
     const webs = named("web");
     return webs.length === 1 && named("extension").length === 1 && !modules.some((m) => m.open_web_id === webs[0].id) ? webs[0] : undefined;
   }
@@ -94,7 +93,7 @@
     // shared sign-in the address needs a ticket, so a plain click asks for one
     // (workbench.js) and the browser's own new-tab gestures open the module page.
     function navTarget(m) {
-      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url);
+      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url) && host(m.url);
       if (!direct) return `href="${href(m)}"${linkAttr(m)}`;
       return `href="${esc(m.hub_login ? href(m) : m.url)}" target="_blank" rel="noopener noreferrer"${m.hub_login ? ` data-wb-open-mod="${esc(m.id)}"` : ""}`;
     }
@@ -147,7 +146,8 @@
     }
 
     function pickerHTML(cfg, cur, actions) {
-      const groups = arrange(navigationConfig(cfg));
+      // Both halves of a pair can be found; the inbox shortcut is the Messages jump.
+      const groups = arrange({ ...cfg, modules: (cfg.modules || []).filter((m) => m.url !== "auto:inbox") });
       const results = (id, title, rows) => `<section data-wb-search-group aria-labelledby="wb-commands-${id}">
         <h2 id="wb-commands-${id}">${title}</h2>${rows.join("")}</section>`;
       const row = (title, note, search = `${title} ${note}`.trim()) =>
