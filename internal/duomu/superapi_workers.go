@@ -140,6 +140,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Thread == "" {
 		body.Thread = mainThread
 	}
+	if !s.memberTurnMayUse(w, r, body.Thread) {
+		return
+	}
 	// Workers subscribe to their own thread unless it is the shared main chat,
 	// which always stays with the router.
 	sub := body.Thread != mainThread
@@ -162,6 +165,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		if !valid {
 			spawnErr := launchError("configuration", fmt.Errorf("%s is not a Feishu request event", request))
 			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+			return
+		}
+		if !s.memberTurnMayUse(w, r, t.effectiveExtThread()) { // its result goes there
 			return
 		}
 	}
@@ -381,6 +387,9 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 		Off    bool   `json:"off"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	if !body.Off && !s.memberTurnMayUse(w, r, body.Thread) {
 		return
 	}
 	sp := s.sup

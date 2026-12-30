@@ -17,7 +17,7 @@ function loadWorkbench(files, globals = {}) {
 }
 
 test("Today classifies pending decisions, reviews, timers and errors in time order", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const now = new Date(2026, 10, 30, 12);
   const at = (hours) => new Date(now.getTime() + hours * hour).toISOString();
   const snapshot = {
@@ -74,7 +74,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
 });
 
 test("Today keeps routine timers on the timeline and surfaces active unified alerts and decisions", () => {
-  const wb = loadWorkbench(["text", "today-data", "today-status"]);
+  const wb = loadWorkbench(["text", "snooze", "today-data", "today-status"]);
   wb.duomuWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
   const now = new Date(2026, 10, 30, 12);
   const at = now.toISOString();
@@ -208,7 +208,7 @@ test("Today keeps running sessions with the same ID from different agent kinds",
 });
 
 test("Today shows the conclusion itself and drops a sentence the hub cut short", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const start = new Date(2026, 10, 30), end = new Date(2026, 11, 1);
   const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
   const say = (id, hours, text) => ({ id, role: "collie", at: at(hours), text });
@@ -225,7 +225,7 @@ test("Today shows the conclusion itself and drops a sentence the hub cut short",
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
@@ -256,7 +256,7 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
 });
 
 test("Today renders an empty archive and ignores outcomes without text", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = new Date(start.getTime() + hour).toISOString();
@@ -279,7 +279,7 @@ test("snooze offers future times only", () => {
   const monday = new Date(2026, 10, 30, 18);
   const options = (now) => Array.from(duomuWorkbenchTools.snoozeOptions(now), (option) => Array.from(option));
   assert.deepEqual(options(monday), [
-    ["一小时后", new Date(2026, 10, 30, 19).getTime()],
+    ["一小时后", new Date(2026, 10, 30, 19).getTime(), 3600],
     ["今晚", new Date(2026, 10, 30, 20).getTime()],
     ["明早", new Date(2026, 11, 1, 9).getTime()],
     ["周六", new Date(2026, 11, 5, 9).getTime()],
@@ -292,7 +292,7 @@ test("snooze offers future times only", () => {
 test("workbench readouts count visible unread conversations, today-only data and active tasks", () => {
   const now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
-  const { duomuWorkbenchReadouts, duomuWorkbenchShell } = loadWorkbench(["shell", "readouts"], { Date: Clock });
+  const { duomuWorkbenchReadouts, duomuWorkbenchShell } = loadWorkbench(["shell", "snooze", "readouts"], { Date: Clock });
   const { project } = duomuWorkbenchReadouts.mount({});
   const modules = [
     { id: "inbox", url: "auto:inbox" },
@@ -334,7 +334,7 @@ test("workbench readouts count visible unread conversations, today-only data and
 });
 
 test("workbench shows extension readiness while home feeds are still loading", async () => {
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {},
   });
   const calls = [];
@@ -383,7 +383,7 @@ test("workbench shows extension readiness while home feeds are still loading", a
 test("workbench refreshes only when a home summary source changes", async () => {
   let now = 0, changes = 0;
   const Clock = class extends Date { static now() { return now; } };
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     Date: Clock, AbortController, setInterval: () => 1,
     console: { warn() {} },
   });
@@ -424,7 +424,7 @@ test("workbench refreshes only when a home summary source changes", async () => 
 });
 
 test("Today holds a line for each reading and summary the hub is going to answer for", async () => {
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },
   });
   const view = (key, name, state = "ready") => ({ key, name, state, capabilities: ["render"] });
@@ -463,17 +463,39 @@ test("Today holds a line for each reading and summary the hub is going to answer
   assert.deepEqual(lines(), [["用电", "18"], ["今日定时", "0"]]);
 });
 
-test("snooze records prune expired entries, restore prior marks and ignore stale undo", async () => {
-  let now = new Date(2026, 10, 30, 12).getTime();
-  const Clock = class extends Date { static now() { return now; } };
-  const { duomuWorkbenchTools } = loadWorkbench(["tools"], { Date: Clock });
-  const earlier = { state: "snoozed", at: now + hour };
-  let records = {
-    expired: { state: "snoozed", at: now - 7 * day },
-    recent: { state: "snoozed", at: now - 7 * day + 1 },
-    current: earlier,
+// A hub shared by every page that is given it, as the snoozes API behaves.
+function snoozeHub(now) {
+  let rev = 1, items = {}, revs = {}, broken = false;
+  const calls = [], refuse = (status, code, data) => { throw Object.assign(new Error(code), { status, code, data }); };
+  const view = () => ({ rev, items: Object.fromEntries(Object.entries(items).map(([id, until]) => [id, { until, rev: revs[id], due: until > 0 && until <= now() }])) });
+  return {
+    view, calls, items: () => items, break: (on) => { broken = on; },
+    api: async (path, { body }) => {
+      assert.equal(path, "/api/wb/snooze");
+      calls.push(body);
+      if (broken) throw Object.assign(new Error("没有保存成功，请稍后重试"), { status: 503, code: "snooze_save" });
+      let until = body.cancel ? 0 : body.until || now() + body.for_sec * 1000;
+      if (body.undoes && until <= now()) until = 0;
+      else if (!body.cancel && until <= now()) throw Object.assign(new Error("past"), { status: 400, code: "snooze_time" });
+      if (body.id === "settled") throw Object.assign(new Error("已经处理过了"), { status: 409, code: "snooze_settled" });
+      if (body.id.startsWith("dialog")) refuse(409, "snooze_local");
+      if (body.undoes && body.undoes !== revs[body.id]) refuse(409, "snooze_changed", { wb_snoozes: view() });
+      const replaced = items[body.id] || 0;
+      if (!(body.migrate && body.id in items)) { items = { ...items, [body.id]: until }; rev += 1; revs = { ...revs, [body.id]: rev }; }
+      return JSON.parse(JSON.stringify({ ...view(), replaced }));
+    },
   };
-  const undo = [], nodes = new Map();
+}
+
+function snoozePage(hub, now, marks = null, item = (id) => ({ id })) {
+  const Clock = class extends Date { constructor(...args) { super(...(args.length ? args : [now()])); } static now() { return now(); } };
+  const { duomuWorkbenchSnooze, duomuWorkbenchTools } = loadWorkbench(["snooze", "tools"], { Date: Clock, console: { warn() {} } });
+  let shown = hub.view(), stored = marks;
+  const store = duomuWorkbenchSnooze.mount({
+    api: hub.api, hub: { read: () => shown, write: (view) => { shown = view; } },
+    storage: { read: () => stored, write: (next) => { if (page.full) return false; stored = next; return true; }, clear: () => { if (!page.full) stored = null; } },
+  });
+  const nodes = new Map(), toasts = [];
   const $ = (key) => {
     if (!nodes.has(key)) nodes.set(key, {
       listeners: new Map(),
@@ -483,37 +505,228 @@ test("snooze records prune expired entries, restore prior marks and ignore stale
     });
     return nodes.get(key);
   };
+  const page = { store, toasts, home: 0, stored: () => stored, sync: (view = hub.view()) => { shown = view; } };
   const tools = duomuWorkbenchTools.mount({
-    $, esc: String,
-    viewport: { addEventListener() {} },
-    storage: { read: () => records, write: (next) => { records = next; } },
-    item: (id) => ({ id }),
-    active: () => true,
-    goHome() {},
-    refresh() {},
-    toast: (_text, _tone, { action }) => undo.push(action.onClick),
+    $, esc: String, busy() {}, viewport: { addEventListener() {} }, storage: store,
+    item, active: () => true, goHome() { page.home += 1; }, refresh() {},
+    toast: (text, tone, opts) => toasts.push({ text, tone, undo: opts?.action.onClick }),
   });
-  const snooze = async (id, at) => {
+  page.snooze = async (id, dataset) => {
     await tools.handleReview({ dataset: { wbItem: id, wbTriageAction: "snooze" } });
-    $("#wb-snooze").listeners.get("click")({ target: { closest: (key) => key === "[data-wb-snooze-at]" ? { dataset: { wbSnoozeAt: String(at) } } : null } });
+    page.offered = $("#wb-snooze-options").innerHTML || "";
+    if (!$("#wb-snooze").open) return;
+    const option = { dataset: Object.fromEntries(Object.entries(dataset).map(([k, v]) => [k, String(v)])) };
+    await $("#wb-snooze").listeners.get("click")({ target: { closest: () => option } });
   };
-  await snooze("current", now + 2 * hour);
-  assert.equal(records.expired, undefined);
-  assert.equal(records.recent.state, "snoozed");
-  assert.equal(records.current.at, now + 2 * hour);
-  undo[0]();
-  assert.equal(records.current, earlier);
-  assert.equal(records.expired, undefined);
+  return page;
+}
 
-  await snooze("new", now + hour);
-  const staleUndo = undo.at(-1);
-  await snooze("new", now + 3 * hour);
-  staleUndo();
-  assert.equal(records.new.at, now + 3 * hour);
+test("a snooze is saved on the hub, undone there, and never undoes another device's change", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime();
+  const hub = snoozeHub(now), a = snoozePage(hub, now), b = snoozePage(hub, now);
+  await a.snooze("e1", { wbSnoozeAt: now() + 9, wbSnoozeFor: 3600 });
+  assert.equal(a.home, 1);
+  assert.equal(a.store.read().e1.at, now() + hour, "the hub counts from when it got the request");
+  b.sync();
+  assert.equal(b.store.read().e1.at, now() + hour);
+
+  await b.snooze("e1", { wbSnoozeAt: now() + 2 * hour });
+  a.sync();
+  assert.equal(a.store.read().e1.at, now() + 2 * hour);
+  await a.toasts[0].undo();
+  assert.equal(hub.items().e1, now() + 2 * hour, "the later change stands");
+  assert.equal(a.toasts.at(-1).tone, "attn", "and says it was not undone");
+
+  // The same when this page has not heard of the change, or it picked the same time.
+  await a.snooze("e3", { wbSnoozeAt: now() + hour });
+  await b.snooze("e3", { wbSnoozeAt: now() + hour });
+  await a.toasts.at(-1).undo();
+  assert.equal(hub.items().e3, now() + hour, "an unseen change stands");
+  await b.snooze("e3", { wbSnoozeAt: now() + 3 * hour });
+  await a.snooze("e3", { wbSnoozeAt: now() + 4 * hour });
+  const undoA = a.toasts.at(-1).undo;
+  await b.snooze("e3", { wbSnoozeAt: now() + 5 * hour });
+  await undoA();
+  assert.equal(a.store.read().e3.at, now() + 5 * hour, "the refusal brings this page up to date");
+
+  await b.toasts[0].undo();
+  assert.equal(hub.items().e1, now() + hour, "undo goes back to the earlier time");
+  await a.snooze("e2", { wbSnoozeAt: now() + hour });
+  await a.toasts.at(-1).undo();
+  assert.equal(hub.items().e2, 0);
+  assert.equal(a.store.read().e2, undefined);
+});
+
+test("a snooze that was not saved leaves everything as it was and says so", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime();
+  const hub = snoozeHub(now), page = snoozePage(hub, now);
+  hub.break(true);
+  await page.snooze("e1", { wbSnoozeAt: now() + hour });
+  assert.deepEqual([page.home, Object.keys(page.store.read()).length], [0, 0]);
+  assert.deepEqual(page.toasts.map(({ text, tone }) => [text, tone]), [["没有保存成功，请稍后重试", "attn"]]);
+
+  hub.break(false);
+  await page.snooze("e1", { wbSnoozeAt: now() + hour });
+  hub.break(true);
+  await page.toasts.at(-1).undo();
+  assert.equal(page.store.read().e1.at, now() + hour, "a failed undo stays put off");
+  assert.equal(page.toasts.at(-1).tone, "attn");
+});
+
+test("a save's answer does not replace a newer snapshot", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime();
+  const hub = snoozeHub(now);
+  let shown = hub.view();
+  const store = loadWorkbench(["snooze"]).duomuWorkbenchSnooze.mount({
+    storage: { read: () => null }, hub: { read: () => shown, write: (view) => { shown = view; } },
+    api: async (path, options) => {
+      const answer = await hub.api(path, options);
+      await hub.api(path, { body: { id: "e1", until: now() + 3 * hour } }); // another device, its snapshot here first
+      shown = hub.view();
+      return answer;
+    },
+  });
+  await store.save("e1", { until: now() + hour });
+  assert.equal(shown.items.e1.until, now() + 3 * hour);
+});
+
+test("an undo never brings back a time cancelled on another device", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime();
+  const hub = snoozeHub(now), a = snoozePage(hub, now), b = snoozePage(hub, now);
+  await a.snooze("e1", { wbSnoozeAt: now() + hour });
+  b.sync();
+  await hub.api("/api/wb/snooze", { body: { id: "e1", cancel: true } }); // on B; A has not heard
+  assert.equal(a.store.read().e1.at, now() + hour);
+  await a.snooze("e1", { wbSnoozeAt: now() + 2 * hour });
+  await a.toasts.at(-1).undo();
+  assert.equal(hub.items().e1, 0);
+
+  // Whether the earlier time has come is for the hub's clock, not a slow page's.
+  let ahead = 0;
+  const later = snoozeHub(() => now() + ahead), slow = snoozePage(later, now);
+  await slow.snooze("e2", { wbSnoozeAt: now() + hour });
+  ahead = 2 * hour;
+  await slow.snooze("e2", { wbSnoozeAt: now() + 5 * hour });
+  await slow.toasts.at(-1).undo();
+  assert.equal(later.items().e2, 0);
+});
+
+test("a snooze this browser could not keep says so and leaves the item", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime(), hub = snoozeHub(now);
+  const page = snoozePage(hub, now, null, (id) => ({ id, snoozeHere: true }));
+  page.full = true;
+  await page.snooze("dialog1", { wbSnoozeAt: now() + hour });
+  assert.deepEqual([page.home, page.toasts.map(({ tone, undo }) => [tone, !!undo])], [0, [["attn", false]]]);
+  page.full = false;
+  await page.snooze("dialog1", { wbSnoozeAt: now() + hour });
+  assert.equal(page.home, 1);
+  page.full = true;
+  await page.toasts.at(-1).undo();
+  assert.equal(page.toasts.at(-1).tone, "attn", "nor does an undo that was not kept pass for done");
+});
+
+test("this browser's old snoozes move to the hub once and never replace its records", async () => {
+  let clock = new Date(2026, 10, 30, 12).getTime();
+  const now = () => clock, hub = snoozeHub(now);
+  await hub.api("/api/wb/snooze", { body: { id: "newer", until: now() + 5 * hour } });
+  await hub.api("/api/wb/snooze", { body: { id: "cancelled", cancel: true } });
+  const mark = (at, state = "snoozed") => ({ at, state });
+  const page = snoozePage(hub, now, { keep: mark(now() + hour), newer: mark(now() + hour), cancelled: mark(now() + hour),
+    settled: mark(now() + hour), past: mark(now() - 1), done: mark(now(), "done") });
+  assert.equal(page.store.read().keep.state, undefined, "shown until it has moved: a missed reminder is worse than an extra one");
+  hub.break(true);
+  await page.store.migrate();
+  assert.ok(page.stored().keep, "kept for another try");
+  hub.break(false);
+  await page.store.migrate();
+  assert.equal(hub.items().keep, undefined, "not retried at once");
+  clock += 60_000;
+  await page.store.migrate();
+  assert.deepEqual(hub.items(), { newer: now() - 60_000 + 5 * hour, cancelled: 0, keep: now() - 60_000 + hour });
+  assert.equal(page.stored(), null);
+});
+
+test("putting off a dialog or a required choice stays in this browser", async () => {
+  let clock = new Date(2026, 10, 30, 12).getTime();
+  const now = () => clock, hub = snoozeHub(now);
+  const { duomuWorkbenchSnooze: { markOf, isLater } } = loadWorkbench(["snooze"]);
+  const item = (id) => ({ id, snoozeHere: true, expiresAt: new Date(now() + 60_000).toISOString() });
+  const later = (page, id, here = true) => isLater(markOf(page.store.read(), id, here), now());
+  // One left by an earlier version, and one put off now.
+  const page = snoozePage(hub, now, { dialog0: { state: "snoozed", at: now() + 3 * hour } }, item), other = snoozePage(hub, now, null, item);
+  assert.ok(later(page, "dialog0"));
+  await page.store.migrate();
+  await page.store.migrate();
+  assert.equal(hub.calls.length, 1, "asked once whether the hub takes it");
+  assert.ok(later(page, "dialog0"), "kept as it was");
+
+  await page.snooze("dialog1", { wbSnoozeAt: 0, wbSnoozeFor: 3600 });
+  assert.equal(page.home, 1);
+  assert.ok(later(page, "dialog1"));
+  await page.store.migrate();
+  assert.equal(hub.calls.length, 1, "nothing is sent to the hub");
+  other.sync();
+  assert.equal(later(other, "dialog1"), false);
+  assert.equal(later(page, "dialog1", false), false, "a mark kept here never hides an ordinary item");
+  await page.snooze("dialog1", { wbSnoozeAt: now() + 2 * hour });
+  await page.toasts.at(-1).undo();
+  assert.equal(page.store.read().dialog1.here.at, now() + hour);
+  await page.toasts[0].undo();
+  assert.equal(later(page, "dialog1"), false);
+  clock += 4 * hour;
+  assert.equal(later(page, "dialog0"), false, "due by this browser's clock");
+});
+
+test("Today keeps local and shared snoozes to the items they are for", () => {
+  const { duomuWorkbenchTodayData, duomuWorkbenchReadouts } = loadWorkbench(["text", "snooze", "today-data", "shell", "readouts"]);
+  const now = new Date(2026, 10, 30, 12), at = new Date(now.getTime() - hour).toISOString(), shared = { state: "snoozed", at: now.getTime() + hour };
+  const mark = { ...shared, here: true };
+  const active = (triageReview) => duomuWorkbenchTodayData.agendaItems({
+    pending: [{ id: "plain", summary: "看结果", at }, { id: "must", summary: "选方案", at, options: ["甲"], require_choice: true }],
+    entries: [{ id: "dialog", role: "event", ref: "w", text: "等你确认", at, ask: { pane: "p1", choices: ["Yes"] } }],
+    workers: [{ name: "w", status: "blocked" }], triageReview,
+  }, [], now);
+  assert.equal(active({}).active, 3);
+  const all = (value) => Object.fromEntries(["plain", "must", "dialog"].map((id) => [id, value]));
+  const synced = active(all(shared));
+  assert.deepEqual([...synced.pending.values()].filter((item) => !item.review).map((item) => item.id).sort(), ["dialog", "must"]);
+  assert.equal(synced.active, 2);
+  const local = active(all({ here: mark }));
+  assert.deepEqual([...local.pending.values()].filter((item) => !item.review).map((item) => item.id), ["plain"]);
+  assert.equal(local.pending.get("dialog").review.here, true);
+  const count = (triageReview) => duomuWorkbenchReadouts.mount({}).project({}, { triageReview: Object.fromEntries(Object.entries(triageReview).map(([id, m]) =>
+    [id, { ...m, at: Date.now() + hour, ...(m.here ? { here: { ...m.here, at: Date.now() + hour } } : {}) }])),
+  pending: [{ id: "plain" }, { id: "must", require_choice: true }] }).collie.pending;
+  assert.equal(count(all(shared)), 1);
+  assert.equal(count(all({ here: mark })), 1);
+});
+
+test("no time past a question's own end is offered", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime(), hub = snoozeHub(now); // Monday noon
+  const until = (ms) => snoozePage(hub, now, null, (id) => ({ id, expiresAt: ms && new Date(now() + ms).toISOString() }));
+  const offered = async (page) => { await page.snooze("e1", { wbSnoozeAt: now() + hour }); return (page.offered.match(/data-wb-snooze-at/g) || []).length; };
+  assert.equal(await offered(until(null)), 4);
+  assert.equal(await offered(until(day)), 3);
+  assert.equal(await offered(until(2 * hour)), 1);
+  const late = until(hour / 2);
+  assert.equal(await offered(late), 0);
+  assert.deepEqual([late.home, late.toasts.map((toast) => toast.tone)], [0, ["attn"]]);
+});
+
+test("Today shows a snoozed item again when the hub says it is due, even on a slow clock", () => {
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
+  const now = new Date(2026, 10, 30, 12), until = now.getTime() + 5 * 60_000;
+  const at = (due, when = now) => duomuWorkbenchTodayData.agendaItems({
+    pending: [{ id: "e1", summary: "选部署方式", at: new Date(now.getTime() - hour).toISOString() }], entries: [], workers: [],
+    triageReview: { e1: { state: "snoozed", at: until, due } },
+  }, [], when);
+  assert.equal(at(false).active, 0);
+  assert.equal(at(true).active, 1);
+  assert.equal(at(false, new Date(until + 6 * hour)).active, 1, "a page that slept goes by the clock");
 });
 
 test("a triage answer goes to the shared decision, never to this browser's marks", async () => {
-  const { duomuWorkbenchTools } = loadWorkbench(["text", "today-data", "tools"]);
+  const { duomuWorkbenchTools } = loadWorkbench(["text", "snooze", "today-data", "tools"]);
   const calls = [], writes = [], toasts = [];
   let home = 0, settles = true, release;
   const draft = { value: "请核对后说明", focus() {} };
@@ -559,7 +772,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
 });
 
 test("triage says a question once when the original already opens with it", () => {
-  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "snooze", "today-data", "triage"]);
   const html = (item) => duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", context: [], href: "#/d/e1", ...item } });
   const long = "旧脚本整理完了，那三个从没在生产环境跑过的回滚脚本要怎么处理才合适，是移走留档还是直接删掉，你来定一下就行？";
   assert.match(html({ title: long, body: long }), /<h2 id="wb-triage-title" class="visually-hidden">/);
@@ -571,7 +784,7 @@ test("triage says a question once when the original already opens with it", () =
 });
 
 test("triage offers the same settling buttons as the chat card", () => {
-  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "snooze", "today-data", "triage"]);
   const actions = (extra) => {
     const html = duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", title: "事项", context: [], href: "#/d/e1", ...extra } });
     return Array.from(html.matchAll(/data-wb-triage-action="([a-z]+)"/g), (m) => m[1]).sort();
@@ -587,7 +800,7 @@ test("triage offers the same settling buttons as the chat card", () => {
   }
 });
 
-test("the assistant reads this page, suggests a question and sends only after submission", async () => {
+test("the assistant reads this page and sends a common question in one tap", async () => {
   const { duomuWorkbenchTools } = loadWorkbench(["text", "tools"], {
     AbortController, crypto: globalThis.crypto, setTimeout: () => 0, clearTimeout() {},
     document: { createElement: () => make() },
@@ -642,12 +855,18 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
   assert.equal(select("#wb-assistant-sharing").textContent, "允许 Duomu 查看 · 不允许（你仍可手动发送） · 隐私内容：只在你和 Duomu 的对话里使用");
   assert.match(select("time").textContent, /^读取于 /);
-  const suggestion = select("#wb-assistant-suggestion");
-  suggestion.listeners.get("click")({ currentTarget: suggestion });
-  assert.equal(select("#wb-assistant-question").value, "总结一下读书");
-  assert.equal(calls.length, 1);
+  const suggestions = select("#wb-assistant-suggestions");
+  const tapQuestion = (textContent, detail = 1) => suggestions.listeners.get("click")({ detail, target: { closest: () => ({ textContent }) } });
+  assert.deepEqual([...select("#wb-assistant-questions").innerHTML.matchAll(/<span>(.*?)<\/span>/g)].map((m) => m[1]),
+    ["总结一下读书", "有没有异常", "要我做什么"]);
+  assert.equal(suggestions.disabled, false);
+  select("#wb-assistant-question").value = "写到一半";
+  tapQuestion("总结一下读书");
+  tapQuestion("总结一下读书", 2);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2, "a double click asks once");
+  assert.equal(select("#wb-assistant-question").value, "写到一半", "the unsent draft stays");
   const submit = dialog.listeners.get("submit");
-  await submit({ preventDefault() {} });
   assert.deepEqual(calls[1], ["send", "books", "本周读完两本", "总结一下读书"]);
   assert.equal(dialog.open, true);
   assert.equal(select("#wb-assistant-sent").hidden, false);
@@ -660,6 +879,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.equal(select("#wb-assistant-sent").hidden, true);
   assert.equal(select("#wb-assistant-question").value, "");
   assert.equal(select("#wb-assistant-send").disabled, true);
+  assert.equal(suggestions.disabled, true, "nothing to ask about without a summary");
   assert.match(select("time").textContent, / 的数据$/);
   assert.equal(calls[0][2].aborted, true);
   assert.deepEqual(calls[2].slice(0, 2), ["read", "other"]);
@@ -687,7 +907,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   await tools.openAssistant("先预填的问题");
   assert.equal(select("#wb-assistant-source").textContent, "不附页面数据");
   assert.equal(select("#wb-assistant-preview").hidden, true);
-  assert.equal(select("#wb-assistant-share").hidden, true);
+  assert.equal(suggestions.hidden, true);
   assert.equal(select("#wb-assistant-question").value, "先预填的问题");
   await tools.openAssistant("更新的问题");
   await tools.syncPage(null);

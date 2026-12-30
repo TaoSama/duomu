@@ -70,13 +70,13 @@ type LarkMessage struct {
 }
 
 type InboxLarkActionRequest struct {
-	Lang      string   `json:"lang,omitempty"`    // Duomu UI language for read projections (zh or en).
-	Leaders   []string `json:"leaders,omitempty"` // Path from a verified avatar to the requested manager.
-	ChatID    string   `json:"chat_id"`
-	Action    string   `json:"action"`
-	MessageID string   `json:"message_id,omitempty"`
-	CommentID string   `json:"comment_id,omitempty"`
-	ThreadID  string   `json:"thread_id,omitempty"`
+	Lang       string   `json:"lang,omitempty"`    // Duomu UI language for read projections (zh or en).
+	Leaders    []string `json:"leaders,omitempty"` // Path from a verified avatar to the requested manager.
+	ChatID     string   `json:"chat_id"`
+	Action     string   `json:"action"`
+	MessageID  string   `json:"message_id,omitempty"`
+	CommentID  string   `json:"comment_id,omitempty"`
+	ThreadID   string   `json:"thread_id,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	Active     *bool    `json:"active,omitempty"`
 	Target     string   `json:"target,omitempty"`
@@ -84,6 +84,8 @@ type InboxLarkActionRequest struct {
 	UserIDs    []string `json:"user_ids,omitempty"`
 	Query      string   `json:"query,omitempty"`
 	Limit      int      `json:"limit,omitempty"`
+
+	Departments []string `json:"departments,omitempty"` // asker_in_department: the full names that count
 }
 
 type LarkChatMember struct {
@@ -145,6 +147,7 @@ type InboxLarkActionResult struct {
 	Members       []LarkChatMember   `json:"members,omitempty"`
 	CanAtAll      bool               `json:"can_at_all,omitempty"`
 	Total         int                `json:"total,omitempty"`
+	InDepartment  bool               `json:"in_department,omitempty"` // asker_in_department
 	RecallStatus  string             `json:"recall_status,omitempty"` // recalled | present (read-only recall_status action)
 }
 

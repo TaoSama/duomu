@@ -484,7 +484,7 @@ function mountTodayHarness({ nowMs, intlSpy }) {
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["list-fold.js", "workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["list-fold.js", "workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   return {
@@ -715,7 +715,7 @@ function populateWorkbenchShell(doc) {
   const ids = [
     "v-wb", "wb-name", "wb-meta", "wb-acts", "wb-nav", "wb-main", "wb-edit", "wb-side-foot", "wb-tabs",
     "wb-switcher", "wb-assistant", "wb-assistant-close",
-    "wb-assistant-question", "wb-assistant-send", "wb-assistant-suggestion", "wb-assistant-share",
+    "wb-assistant-question", "wb-assistant-send", "wb-assistant-suggestions", "wb-assistant-questions", "wb-assistant-retry",
     "wb-assistant-source", "wb-assistant-preview", "wb-assistant-sharing", "wb-assistant-sent",
     "wb-assistant-turns", "wb-assistant-time", "wb-assistant-read-mark",
     "wb-confirm", "wb-extensions", "wb-snooze", "wb-snooze-options",
@@ -764,7 +764,7 @@ test("#9 s12#3: workbench.refreshAgenda coalesces multiple SSE calls within one 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   let agendaCalls = 0;
@@ -820,7 +820,7 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -1193,7 +1193,7 @@ test("R1 P1#3 (#9): runtime timezone change invalidates cached Intl.DateTimeForm
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const fixedNowMs = RealDate.parse("2026-12-21T10:00:00Z"); // 18:00 Asia/Shanghai, 10:00 UTC
@@ -1249,7 +1249,7 @@ test("R1 P1#4 (#10): interrupted async extension load keeps 650px snapshot, asyn
   });
   ctx.globalThis = ctx;
   ctx.window.duomuTasks = { projectLabels: () => (p) => p };
-  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -1359,7 +1359,7 @@ test("R1 P1#5 (#21): clicking filter/channel before search debounce fires preser
   });
   ctx.globalThis = ctx;
   ctx.window.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "workbench-snooze.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
@@ -1566,7 +1566,7 @@ test("R2 P1#1 (#9): switching same-winter-offset timezones (America/Chicago -> A
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
 
@@ -1636,7 +1636,7 @@ test("R2 P1#2 (#21): delayed server search response before or after keyboard loa
   ctx.window = ctx;
   ctx.globalThis = ctx;
   ctx.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "workbench-snooze.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });

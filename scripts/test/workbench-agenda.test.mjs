@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const context = vm.createContext({ window: {} });
-for (const file of ["workbench-text.js", "workbench-today-data.js"]) {
+for (const file of ["workbench-text.js", "workbench-snooze.js", "workbench-today-data.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { dayRows } = context.window.duomuWorkbenchTodayData;

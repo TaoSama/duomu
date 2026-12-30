@@ -10,6 +10,7 @@ import threading
 import time
 import unicodedata
 
+import asker_department
 import message_view
 import peer
 import richtext
@@ -580,6 +581,10 @@ class Inbox:
         action = params.get("action")
         if action == "get_user_profile":
             return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
+        if action == "asker_in_department":
+            uid = next(iter(params.get("user_ids") or []), "")
+            return {"in_department": asker_department.includes(
+                self.adapter, chat, uid, params.get("departments"))}
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "members":
