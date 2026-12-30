@@ -133,32 +133,18 @@ duomuApp.register(function* (shared) {
     };
   }
 
-  async function uploadTodayCaptureFile(file, { name, signal, onProgress } = {}) {
+  function todayUploadTarget() {
     const t = typeof shared.targetNow === "function" ? (0, shared.targetNow)() : {};
     const machine = t?.machine && t.machine !== "local" ? t.machine : "";
     const hub = typeof shared.hubOf === "function" ? (0, shared.hubOf)(machine) : null;
-    const up = typeof shared.routeReq === "function" ? (0, shared.routeReq)("/api/uploads", undefined, hub) : { url: "/api/uploads", hub: null };
-    const node = hub && typeof shared.untag === "function" ? (0, shared.untag)(machine, hub) : machine;
-    const uploadName = name || file?.name || "file";
-    const headers = up.hub ? { Authorization: "Bearer " + up.hub.token } : {};
-    const credentials = up.hub ? "omit" : "same-origin";
-    if (globalThis.duomuXfer?.uploadFile) {
-      return globalThis.duomuXfer.uploadFile(file, {
-        baseURL: up.hub ? up.hub.url : "",
-        name: uploadName,
-        machine: node || "",
-        headers,
-        credentials,
-        signal,
-        onProgress,
-      });
-    }
-    const query = new URLSearchParams({ name: uploadName });
-    if (node) query.set("machine", node);
-    const res = await fetch(up.url + "?" + query, { method: "POST", body: file, signal, credentials, headers });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(d.error || res.statusText);
-    return d;
+    return { machine, hub };
+  }
+
+  function createTodayFileBox(getDraft, onDraw, onSave) {
+    if (typeof shared.bindFiles !== "function") return null;
+    const form = document.createElement("form");
+    form.innerHTML = `<div class="files"></div><button type="button" class="attach"></button><input type="file"><textarea></textarea>`;
+    return (0, shared.bindFiles)(form, getDraft, () => getDraft().files, onDraw, onSave);
   }
 
   // A shortcut module opens one of Duomu's pages on a given tab.
@@ -172,7 +158,9 @@ duomuApp.register(function* (shared) {
       submitSuperSay: (...args) => (0, shared.submitSuperSay)(...args),
       pendingSays: () => shared.pendingSays || [],
       chatEntries: () => (typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : shared.sup?.entries || []),
-      uploadFile: uploadTodayCaptureFile,
+      createFileBox: createTodayFileBox,
+      withFiles: (...args) => (0, shared.withFiles)(...args),
+      getUploadTarget: todayUploadTarget,
       optBusy: {
         has: (id) => !!shared.optBusy?.has?.(id),
         add: (id) => shared.optBusy?.add?.(id),

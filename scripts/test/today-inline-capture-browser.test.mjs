@@ -24,9 +24,13 @@ const MIME = {
 
 function startMockHub() {
   let seq = 100;
+  let uploadSeq = 0;
   const sseClients = new Set();
   const sayCalls = [];
   const uploadCalls = [];
+  const fileHeadCalls = [];
+  const deletedUploadPaths = new Set();
+  let fileHeadOverrideStatus = 0;
   let failNextSay = false;
   let failNextSayStatus = 500;
   let lostResponseNextSay = false;
@@ -172,12 +176,31 @@ function startMockHub() {
       res.end(JSON.stringify({ convs: [], unread: 0, extensions: [] }));
       return;
     }
+    if (p === "/api/file" && req.method === "HEAD") {
+      const targetPath = u.searchParams.get("path") || "";
+      const uploadsFlag = u.searchParams.get("uploads") || "";
+      fileHeadCalls.push({ path: targetPath, uploads: uploadsFlag });
+      if (fileHeadOverrideStatus) {
+        res.writeHead(fileHeadOverrideStatus);
+        res.end();
+        return;
+      }
+      if (deletedUploadPaths.has(targetPath)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200);
+      res.end();
+      return;
+    }
     if (p === "/api/uploads" && req.method === "POST") {
       const buf = await readBody(req);
       const name = u.searchParams.get("name") || "file.txt";
-      uploadCalls.push({ name, size: buf.length });
+      const uploadedPath = `/home/demo/.duomu/uploads/20261230/abc${++uploadSeq}-${name}`;
+      uploadCalls.push({ name, size: buf.length, body: buf.toString("utf8"), path: uploadedPath });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ path: `/home/demo/.duomu/uploads/20261230/abc123-${name}`, name, size: buf.length }));
+      res.end(JSON.stringify({ path: uploadedPath, name, size: buf.length }));
       return;
     }
     if (p === "/api/super/say" && req.method === "POST") {
@@ -250,6 +273,9 @@ function startMockHub() {
         url: `http://127.0.0.1:${port}`,
         sayCalls,
         uploadCalls,
+        fileHeadCalls,
+        deleteUploadPath: (pathStr) => { deletedUploadPaths.add(pathStr); },
+        setFileHeadOverrideStatus: (code) => { fileHeadOverrideStatus = Number(code) || 0; },
         getEntries: () => entries,
         setFailNextSay: (v, status = 500) => { failNextSay = !!v; failNextSayStatus = status; },
         setLostResponseNextSay: (v) => { lostResponseNextSay = !!v; },
@@ -815,6 +841,97 @@ test("R1 P2-2, P2-3, P2-4: reply scrollTop preserved on new reply, touch input >
     const afterTop = await page.evaluate(() => document.querySelector(".wb-cap-body").scrollTop);
     assert.ok(Math.abs(afterTop - beforeTop) <= 4, `new reply must preserve scrollTop (before=${beforeTop}, after=${afterTop})`);
     assert.equal(errors.length, 0, `unexpected errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("R2 P1-2: aged (>24h) attachment draft probes HEAD /api/file?uploads=1, re-uploads on 404, blocks on 503 and recovers", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, errors } = await openToday(hub.url);
+  try {
+    await page.click("[data-wb-cap-open]");
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.click("[data-wb-cap-attach]"),
+    ]);
+    await chooser.setFiles({
+      name: "aged-report.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("stale-attachment-content"),
+    });
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    await page.fill("[data-wb-cap-input]", "帮我看下这份过期附件");
+    await page.waitForTimeout(250);
+
+    assert.equal(hub.uploadCalls.length, 1);
+    const oldPath = hub.uploadCalls[0].path;
+    const agedAt = Date.now() - 48 * 3600 * 1000;
+
+    // Age uploadedAt to 48h ago in localStorage & IndexedDB, and simulate Hub 24h GC removing oldPath.
+    await page.evaluate(async (ts) => {
+      const raw = localStorage.getItem("duomu.draft-wb-capture");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        for (const f of parsed.files || []) f.uploadedAt = ts;
+        localStorage.setItem("duomu.draft-wb-capture", JSON.stringify(parsed));
+      }
+      const dbs = await indexedDB.databases?.();
+      for (const info of dbs || []) {
+        if (!info.name) continue;
+        await new Promise((resolve) => {
+          const req = indexedDB.open(info.name);
+          req.onsuccess = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains("draftParts")) { db.close(); resolve(); return; }
+            const tx = db.transaction("draftParts", "readwrite");
+            const st = tx.objectStore("draftParts");
+            const cur = st.openCursor();
+            cur.onsuccess = () => {
+              const c = cur.result;
+              if (!c) return;
+              if (Array.isArray(c.value) && c.key?.[1] === "files") {
+                const updated = c.value.map((f) => ({ ...f, uploadedAt: ts }));
+                c.update(updated);
+              }
+              c.continue();
+            };
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => { db.close(); resolve(); };
+          };
+          req.onerror = () => resolve();
+        });
+      }
+    }, agedAt);
+    hub.deleteUploadPath(oldPath);
+
+    // Reload so attachment is restored after >24h.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".wb-cap-files .file:not(.busy)");
+    await page.waitForTimeout(150);
+
+    // 1) Transient HEAD 503 must fail closed (block send, mark file err, preserve draft).
+    hub.setFileHeadOverrideStatus(503);
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector(".wb-cap-files .file.err");
+    assert.equal(hub.sayCalls.length, 0, "HEAD 503 must block send and not emit stale path");
+    assert.ok(hub.fileHeadCalls.some((c) => c.path === oldPath && c.uploads === "1"), "must probe HEAD /api/file?uploads=1");
+
+    // 2) Server recovers -> HEAD returns 404 (GC'd) -> re-uploads from IndexedDB Blob -> sends NEW path!
+    hub.setFileHeadOverrideStatus(0);
+    await page.click("[data-wb-cap-send]");
+    await page.waitForSelector('.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]');
+
+    assert.equal(hub.uploadCalls.length, 2, "404 on HEAD must trigger transparent re-upload");
+    assert.equal(hub.uploadCalls[1].body, "stale-attachment-content", "re-upload must use real local Blob from IndexedDB");
+    const newPath = hub.uploadCalls[1].path;
+    assert.notEqual(newPath, oldPath);
+    assert.equal(hub.sayCalls.length, 1);
+    assert.ok(hub.sayCalls[0].text.includes(newPath), `sent message must contain fresh path ${newPath}, got: ${hub.sayCalls[0].text}`);
+    assert.ok(!hub.sayCalls[0].text.includes(oldPath), `sent message must NOT contain GC'd stale path ${oldPath}`);
+    const unexpected = errors.filter((e) => !/status of (404|503)\b/.test(e));
+    assert.equal(unexpected.length, 0, `unexpected errors: ${unexpected.join("; ")}`);
   } finally {
     await context.close();
     await hub.close();

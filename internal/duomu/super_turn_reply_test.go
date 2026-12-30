@@ -159,3 +159,80 @@ func TestReplyFromNonRouterPaneDoesNotInheritTurnReplyTo(t *testing.T) {
 		t.Fatalf("non-router pane must not inherit TurnReplyTo, got %q", reply.TurnReplyTo)
 	}
 }
+
+func TestReplyWithoutReIgnoresLateConfirmedEarlierMessage(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	pane := "router:p1"
+	t0 := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	now := t0
+	sp.nowFn = func() time.Time { return now }
+
+	sp.mu.Lock()
+	machine := sp.routerOnLocked()
+	sp.s.herdr = &Herdr{
+		located: map[agentLocation]string{
+			{sp.routerAgentLocked(), machine, sp.routerCwd(machine)}: pane,
+		},
+	}
+
+	// 1. First user message sent at t0, but delivery receipt stays unknown (failed readback).
+	e1, t1, err := sp.sayWithOptionsLocked("第一条未确认消息", "", "", "", "cid-late-1", false, false, "", false)
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatalf("say 1: %v", err)
+	}
+	t1.Status = "failed"
+	t1.Receipt = &deliveryReceipt{
+		State:   "unknown",
+		Target:  routerName,
+		EntryID: e1.ID,
+		PaneID:  pane,
+		Started: &t0,
+	}
+
+	// 2. Second user message sent 5s later and delivered normally to the active turn.
+	now = t0.Add(5 * time.Second)
+	e2, t2, err := sp.sayWithOptionsLocked("第二条正常送达消息", "", "", "", "cid-late-2", false, false, "", false)
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatalf("say 2: %v", err)
+	}
+	t2.Status = "delivered"
+	sp.routerTurn = &routerTurn{
+		Pane:      pane,
+		StartedAt: now,
+		LastAt:    now,
+		Triggers:  []string{t2.ID},
+	}
+	sp.mu.Unlock()
+
+	// Before late confirmation, unquoted reply attributes to e2.
+	beforeReply, _, err := sp.replyWithAutoPick(mainThread, "先回第二条", "", nil, false, nil, nil, "", "", "", nil, pane)
+	if err != nil {
+		t.Fatalf("reply before late confirm: %v", err)
+	}
+	if beforeReply.TurnReplyTo != e2.ID {
+		t.Fatalf("before late confirm TurnReplyTo = %q, want %q", beforeReply.TurnReplyTo, e2.ID)
+	}
+
+	// 3. First message is late-confirmed at t0+10s; lateRouterProgressLocked appends t1.ID to the end of turn.Triggers.
+	now = t0.Add(10 * time.Second)
+	sp.mu.Lock()
+	sp.confirmReceiptFromPaneLocked(t1, pane, now)
+	gotTriggers := append([]string(nil), sp.routerTurn.Triggers...)
+	sp.mu.Unlock()
+	if len(gotTriggers) != 2 || gotTriggers[0] != t2.ID || gotTriggers[1] != t1.ID {
+		t.Fatalf("expected late confirm to append t1 after t2 in routerTurn.Triggers, got %v (want [%s %s])", gotTriggers, t2.ID, t1.ID)
+	}
+
+	// 4. Unquoted reply after late confirmation MUST still attribute to the newer message e2, NOT earlier e1.
+	afterReply, _, err := sp.replyWithAutoPick(mainThread, "补确认后继续回", "", nil, false, nil, nil, "", "", "", nil, pane)
+	if err != nil {
+		t.Fatalf("reply after late confirm: %v", err)
+	}
+	if afterReply.TurnReplyTo != e2.ID {
+		t.Fatalf("after late confirm TurnReplyTo = %q, want latest sent user entry %q (earlier was %q)", afterReply.TurnReplyTo, e2.ID, e1.ID)
+	}
+}

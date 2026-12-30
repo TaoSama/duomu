@@ -178,7 +178,8 @@
     const {
       esc, ico, toast,
       sendSuper, submitSuperSay, pendingSays, chatEntries,
-      uploadFile, optBusy, optSettledLocal, markJustSettled,
+      createFileBox, withFiles, getUploadTarget,
+      optBusy, optSettledLocal, markJustSettled,
       cancelAutoPickOnDraft, dismissPending, renderMarkdown,
       draftStorage: draftStorageDirect, getDraftStorage, getDraftSession,
       onUpdate, onCompositionEnd,
@@ -195,22 +196,50 @@
 
     let fileSeq = 0;
     let draft = typeof savedDraft?.text === "string" ? savedDraft.text : "";
-    let files = Array.isArray(savedDraft?.files)
-      ? savedDraft.files.filter((f) => f && f.path).map((f) => ({
-          id: String(f.id || makeId()),
-          stamp: String(f.stamp || makeId()),
-          file: new Blob([], { type: "application/octet-stream" }),
-          name: String(f.name || fileNameFromPath(f.path)),
-          size: Number(f.size) || 0,
-          path: String(f.path),
-          uploadedAt: Number(f.uploadedAt) || Date.now(),
-          progress: 100,
-          err: "",
-          abort: null,
-          thumb: "",
-        }))
-      : [];
-    let mode = savedTurn?.expanded ? "expanded" : ((draft || files.length) ? "editing" : "idle");
+    const fileDraft = {
+      machine: "",
+      hub: null,
+      files: Array.isArray(savedDraft?.files)
+        ? savedDraft.files.filter((f) => f && f.path).map((f) => ({
+            id: String(f.id || makeId()),
+            stamp: String(f.stamp || makeId()),
+            file: null,
+            name: String(f.name || fileNameFromPath(f.path)),
+            size: Number(f.size) || 0,
+            path: String(f.path),
+            uploadedAt: Number(f.uploadedAt) || 0,
+            restored: Boolean(f.path),
+            verifyErr: false,
+            progress: 100,
+            err: "",
+            abort: null,
+            thumb: "",
+          }))
+        : [],
+    };
+    let fileBox = null;
+    function syncUploadTarget() {
+      const t = typeof getUploadTarget === "function" ? getUploadTarget() : null;
+      if (!t) return;
+      fileDraft.machine = t.machine || "";
+      fileDraft.hub = t.hub || null;
+      for (const f of fileDraft.files) {
+        if (f.machine === undefined) f.machine = fileDraft.machine;
+        if (f.hub === undefined) f.hub = fileDraft.hub;
+      }
+    }
+    function ensureFileBox() {
+      if (fileBox) return fileBox;
+      if (typeof createFileBox === "function") {
+        fileBox = createFileBox(
+          () => { syncUploadTarget(); return fileDraft; },
+          () => renderFilesList(),
+          () => persistDraft(),
+        );
+      }
+      return fileBox;
+    }
+    let mode = savedTurn?.expanded ? "expanded" : ((draft || fileDraft.files.length) ? "editing" : "idle");
     let activeTurn = savedTurn?.expanded && (savedTurn.clientId || savedTurn.entryId)
       ? {
           clientId: savedTurn.clientId || "",
@@ -249,23 +278,23 @@
       return {
         ...empty,
         text: draft,
-        files: files.filter((f) => !f.err && (f.path || f.file)).map((f) => ({
+        files: fileDraft.files.filter((f) => !f.err && (f.path || f.file)).map((f) => ({
           id: String(f.id),
           stamp: String(f.stamp || f.id),
           file: f.file instanceof Blob ? f.file : new Blob([], { type: "application/octet-stream" }),
           name: f.name,
           size: f.size,
           path: f.path || "",
-          uploadedAt: f.uploadedAt || 0,
+          uploadedAt: Number(f.uploadedAt) || 0,
         })),
       };
     }
 
     function persistDraft() {
       draftEdited = true;
-      const readyFiles = files
+      const readyFiles = fileDraft.files
         .filter((f) => f.path && !f.err)
-        .map((f) => ({ id: f.id, stamp: f.stamp, name: f.name, size: f.size, path: f.path, uploadedAt: f.uploadedAt || Date.now() }));
+        .map((f) => ({ id: f.id, stamp: f.stamp, name: f.name, size: f.size, path: f.path, uploadedAt: Number(f.uploadedAt) || 0 }));
       if (draft || readyFiles.length) {
         writeStorage(globalThis.localStorage, DRAFT_KEY, { text: draft, files: readyFiles });
       } else {
@@ -274,12 +303,12 @@
       const st = getStorage();
       const idbKey = getIdbKey();
       if (st?.writeDraft && idbKey && typeof getDraftSession === "function") {
-        const nextSnap = snapshotIdbDraft();
-        const prevSnap = idbBaseline;
-        const filesChanged = st.draftFilesDiffer ? st.draftFilesDiffer(prevSnap.files, nextSnap.files) : true;
-        idbWriting = idbWriting.then(async () => {
+        idbWriting = idbWriting.then(() => idbRestorePromise).then(async () => {
           const session = await getDraftSession();
           if (session == null) return;
+          const nextSnap = snapshotIdbDraft();
+          const prevSnap = idbBaseline;
+          const filesChanged = st.draftFilesDiffer ? st.draftFilesDiffer(prevSnap.files, nextSnap.files) : true;
           const rec = await st.writeDraft(idbKey, session, prevSnap, nextSnap, filesChanged);
           if (rec) idbBaseline = nextSnap;
         }).catch(() => {});
@@ -287,64 +316,79 @@
     }
 
     let idbRestoreStarted = false;
+    let idbRestorePromise = Promise.resolve();
     function restoreIdbDraftOnce() {
-      if (idbRestoreStarted || draftEdited) return;
+      if (idbRestoreStarted) return idbRestorePromise;
       idbRestoreStarted = true;
       const st = getStorage();
       const idbKey = getIdbKey();
-      if (!st?.getDraft || !idbKey || typeof getDraftSession !== "function") return;
-      Promise.resolve(getDraftSession()).then(async (session) => {
-        if (session == null || draftEdited) return;
+      if (!st?.getDraft || !idbKey || typeof getDraftSession !== "function") return idbRestorePromise;
+      idbRestorePromise = Promise.resolve(getDraftSession()).then(async (session) => {
+        if (session == null) return;
         const record = await st.getDraft(idbKey, session);
-        if (!record || draftEdited) return;
+        if (!record) return;
         idbBaseline = {
           ...(st.emptyDraft ? st.emptyDraft() : { text: "", reply: null, files: [], quotes: [], pastes: [] }),
           ...record,
           files: Array.isArray(record.files) ? record.files : [],
         };
         let changed = false;
-        if (!draft && record.text) {
+        if (!draftEdited && !draft && record.text) {
           draft = record.text;
           changed = true;
         }
         const recFiles = Array.isArray(record.files) ? record.files : [];
         if (recFiles.length) {
-          const byId = new Map(files.map((f) => [String(f.id), f]));
-          const byPath = new Map(files.filter((f) => f.path).map((f) => [f.path, f]));
+          syncUploadTarget();
+          const byId = new Map(fileDraft.files.map((f) => [String(f.id), f]));
+          const byPath = new Map(fileDraft.files.filter((f) => f.path).map((f) => [f.path, f]));
           for (const rf of recFiles) {
             const existing = byId.get(String(rf.id)) || (rf.path ? byPath.get(rf.path) : null);
             if (existing) {
-              if (rf.file instanceof Blob && rf.file.size > 0) {
+              if (rf.file instanceof Blob && (!existing.file || existing.file.size === 0)) {
                 existing.file = rf.file;
                 if (!existing.thumb && rf.file.type?.startsWith("image/") && typeof URL?.createObjectURL === "function") {
                   try { existing.thumb = URL.createObjectURL(rf.file); changed = true; } catch {}
                 }
               }
+              const rfAt = Number(rf.uploadedAt) || 0;
+              if (rfAt > 0 && (!existing.uploadedAt || rfAt < existing.uploadedAt)) {
+                existing.uploadedAt = rfAt;
+              }
+              if (existing.path) existing.restored = true;
               continue;
             }
+            if (draftEdited) continue;
             const item = {
               id: String(rf.id || makeId()),
               stamp: String(rf.stamp || makeId()),
-              file: rf.file instanceof Blob ? rf.file : new Blob([], { type: "application/octet-stream" }),
+              file: rf.file instanceof Blob ? rf.file : null,
               name: rf.name || fileNameFromPath(rf.path),
               size: Number(rf.size) || rf.file?.size || 0,
               path: rf.path || "",
-              uploadedAt: rf.uploadedAt || 0,
+              uploadedAt: Number(rf.uploadedAt) || 0,
+              restored: Boolean(rf.path),
+              verifyErr: false,
               progress: rf.path ? 100 : 0,
               err: "",
               abort: null,
               thumb: "",
+              machine: fileDraft.machine,
+              hub: fileDraft.hub,
             };
-            if (item.file.type?.startsWith("image/") && item.file.size > 0 && typeof URL?.createObjectURL === "function") {
+            if (item.file?.type?.startsWith("image/") && item.file.size > 0 && typeof URL?.createObjectURL === "function") {
               try { item.thumb = URL.createObjectURL(item.file); } catch {}
             }
-            files.push(item);
+            fileDraft.files.push(item);
             changed = true;
-            if (!item.path && item.file.size > 0) startUpload(item);
+            if (!item.path && item.file) {
+              const fb = ensureFileBox();
+              if (fb) void fb.ready([item], fileDraft);
+            }
           }
         }
         if (changed) {
-          if (mode === "idle" && (draft || files.length)) mode = "editing";
+          if (mode === "idle" && (draft || fileDraft.files.length)) mode = "editing";
           if (root?.isConnected) {
             if (lastShellMode !== mode) renderShell(false);
             else {
@@ -355,16 +399,20 @@
           }
         }
       }).catch(() => {});
+      return idbRestorePromise;
     }
 
     function persistTurn() {
       if (mode === "expanded" && activeTurn) {
+        const atts = Array.isArray(activeTurn.attachments)
+          ? activeTurn.attachments.map(({ name, size, path, uploadedAt }) => ({ name, size, path, uploadedAt }))
+          : [];
         writeStorage(globalThis.sessionStorage, TURN_KEY, {
           clientId: activeTurn.clientId || "",
           entryId: activeTurn.entryId || "",
           text: activeTurn.text || "",
           at: activeTurn.at || "",
-          attachments: Array.isArray(activeTurn.attachments) ? activeTurn.attachments : [],
+          attachments: atts,
           expanded: true,
         });
       } else {
@@ -410,8 +458,8 @@
       if (!root) return;
       const btn = root.querySelector("[data-wb-cap-send]");
       if (!btn) return;
-      const hasReady = draft.trim().length > 0 || files.some((f) => f.path && !f.err);
-      const uploading = files.some((f) => !f.path && !f.err);
+      const hasReady = draft.trim().length > 0 || fileDraft.files.some((f) => (f.path && !f.err) || f.verifyErr);
+      const uploading = fileDraft.files.some((f) => !f.path && !f.err);
       btn.disabled = submitting || uploading || !hasReady;
     }
 
@@ -419,7 +467,7 @@
       if (!root) return;
       const host = root.querySelector("[data-wb-cap-files]");
       if (!host) return;
-      if (!files.length) {
+      if (!fileDraft.files.length) {
         host.hidden = true;
         host.innerHTML = "";
         syncSendButton();
@@ -428,7 +476,7 @@
       host.hidden = false;
       const rmAria = esc(tx("wb.capRemoveFileAria", "移除附件"));
       const retryAria = esc(tx("wb.capRetryUploadAria", "重传附件"));
-      host.innerHTML = files.map((f) => {
+      host.innerHTML = fileDraft.files.map((f) => {
         const status = f.err
           ? tx("wb.capUploadFailed", "上传失败")
           : f.path
@@ -448,49 +496,6 @@
       syncSendButton();
     }
 
-    function startUpload(item) {
-      if (typeof uploadFile !== "function") {
-        item.err = tx("wb.capUploadFailed", "上传失败");
-        renderFilesList();
-        return;
-      }
-      item.err = "";
-      item.path = "";
-      item.progress = 0;
-      item.abort?.abort();
-      const ctl = item.abort = new AbortController();
-      renderFilesList();
-      Promise.resolve(uploadFile(item.file, {
-        name: item.name,
-        signal: ctl.signal,
-        onProgress: ({ percent } = {}) => {
-          if (item.abort !== ctl) return;
-          const p = Number(percent) || 0;
-          if (p !== item.progress) {
-            item.progress = p;
-            renderFilesList();
-          }
-        },
-      })).then((res) => {
-        if (item.abort !== ctl) return;
-        if (typeof res?.path !== "string" || !res.path) {
-          throw new Error(tx("wb.capUploadFailed", "上传失败"));
-        }
-        item.path = res.path;
-        item.uploadedAt = Date.now();
-        item.stamp = makeId();
-        item.progress = 100;
-        renderFilesList();
-        persistDraft();
-      }).catch((err) => {
-        if (item.abort !== ctl || ctl.signal.aborted) return;
-        item.err = err?.message || tx("wb.capUploadFailed", "上传失败");
-        toast?.(`${item.name}：${item.err}`, "attn");
-        renderFilesList();
-        persistDraft();
-      });
-    }
-
     function addSelectedFiles(fileList) {
       const incoming = Array.from(fileList || []);
       if (!incoming.length) return;
@@ -498,8 +503,14 @@
         mode = "editing";
         renderShell(true);
       }
+      syncUploadTarget();
+      const fb = ensureFileBox();
+      if (fb) {
+        fb.add(incoming, fileDraft);
+        return;
+      }
       for (const file of incoming) {
-        const item = {
+        fileDraft.files.push({
           id: makeId(),
           stamp: makeId(),
           file,
@@ -507,29 +518,31 @@
           size: file.size || 0,
           path: "",
           uploadedAt: 0,
+          restored: false,
+          verifyErr: false,
           progress: 0,
-          err: "",
+          err: tx("wb.capUploadFailed", "上传失败"),
           abort: null,
           thumb: "",
-        };
-        if (file.type?.startsWith("image/") && typeof URL?.createObjectURL === "function") {
-          try { item.thumb = URL.createObjectURL(file); } catch {}
-        }
-        files.push(item);
-        startUpload(item);
+        });
       }
       renderFilesList();
       persistDraft();
     }
 
     function clearFiles() {
-      for (const f of files) {
-        f.abort?.abort();
-        if (f.thumb && typeof URL?.revokeObjectURL === "function") {
-          try { URL.revokeObjectURL(f.thumb); } catch {}
+      const fb = ensureFileBox();
+      for (const f of fileDraft.files) {
+        if (fb) {
+          fb.release(f);
+        } else {
+          f.abort?.abort();
+          if (f.thumb && typeof URL?.revokeObjectURL === "function") {
+            try { URL.revokeObjectURL(f.thumb); } catch {}
+          }
         }
       }
-      files = [];
+      fileDraft.files = [];
     }
 
     function renderReplyContentHTML(text) {
@@ -743,8 +756,8 @@
     }
 
     function editorHTML(placeholder) {
-      const hasReady = draft.trim().length > 0 || files.some((f) => f.path && !f.err);
-      const uploading = files.some((f) => !f.path && !f.err);
+      const hasReady = draft.trim().length > 0 || fileDraft.files.some((f) => (f.path && !f.err) || f.verifyErr);
+      const uploading = fileDraft.files.some((f) => !f.path && !f.err);
       return `<form class="wb-cap-bar" data-wb-cap-form>
         <div class="wb-cap-files" data-wb-cap-files hidden></div>
         <div class="wb-cap-bar-row">
@@ -810,32 +823,60 @@
 
     async function doSend() {
       if (submitting) return;
-      const uploading = files.some((f) => !f.path && !f.err);
-      if (uploading) {
-        toast?.(tx("wb.capWaitUpload", "等待附件上传完成…"), "info");
-        return;
-      }
-      const failedFile = files.find((f) => f.err);
-      if (failedFile) {
-        toast?.(tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
-        return;
-      }
-      const cleanText = draft.trim();
-      const readyFiles = files.filter((f) => f.path && !f.err);
-      const readyPaths = readyFiles.map((f) => f.path);
-      if (!cleanText && !readyPaths.length) return;
-
-      const sentAttachments = readyFiles.map((f) => ({
-        name: f.name,
-        size: f.size,
-        path: f.path,
-        uploadedAt: f.uploadedAt || Date.now(),
-      }));
-      const finalText = readyPaths.length
-        ? `${cleanText ? cleanText + "\n\n" : ""}附件：\n${readyPaths.join("\n")}`
-        : cleanText;
+      if (!draft.trim() && !fileDraft.files.length) return;
 
       submitting = true;
+      syncSendButton();
+      // Wait for initial IndexedDB hydration so restored attachments carry their local File blobs
+      // into main chat's HEAD verify + transparent 404 re-upload pipeline (withFiles / bindFiles.ready).
+      try { await idbRestorePromise; } catch {}
+
+      const cleanText = draft.trim();
+      if (!cleanText && !fileDraft.files.length) {
+        submitting = false;
+        syncSendButton();
+        return;
+      }
+
+      let finalText = cleanText;
+      let sentAttachments = [];
+      if (fileDraft.files.length) {
+        syncUploadTarget();
+        const fb = ensureFileBox();
+        if (fb && typeof withFiles === "function") {
+          try {
+            finalText = await withFiles(fb, fileDraft.files, cleanText, fileDraft);
+          } catch (err) {
+            submitting = false;
+            renderFilesList();
+            toast?.(err?.message || tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
+            return;
+          }
+        } else {
+          const uploading = fileDraft.files.some((f) => !f.path && !f.err);
+          if (uploading) {
+            submitting = false;
+            syncSendButton();
+            toast?.(tx("wb.capWaitUpload", "等待附件上传完成…"), "info");
+            return;
+          }
+          if (fileDraft.files.some((f) => f.err || !f.path)) {
+            submitting = false;
+            renderFilesList();
+            toast?.(tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
+            return;
+          }
+          finalText = `${cleanText ? cleanText + "\n\n" : ""}附件：\n${fileDraft.files.map((f) => f.path).join("\n")}`;
+        }
+        sentAttachments = fileDraft.files.map((f) => ({
+          name: f.name,
+          size: f.size,
+          path: f.path,
+          uploadedAt: Number(f.uploadedAt) || Date.now(),
+          file: f.file instanceof Blob ? f.file : null,
+        }));
+      }
+
       draft = "";
       clearFiles();
       persistDraft();
@@ -889,20 +930,25 @@
         if (!activeTurn?.clientId) {
           preSendAborted = true;
           draft = draft.trim() && cleanText ? `${cleanText}\n${draft.trim()}` : (cleanText || draft);
+          syncUploadTarget();
           for (const att of sentAttachments) {
-            if (!files.some((f) => f.path === att.path)) {
-              files.push({
+            if (!fileDraft.files.some((f) => f.path === att.path)) {
+              fileDraft.files.push({
                 id: makeId(),
                 stamp: makeId(),
-                file: new Blob([], { type: "application/octet-stream" }),
+                file: att.file instanceof Blob ? att.file : null,
                 name: att.name,
                 size: att.size,
                 path: att.path,
-                uploadedAt: att.uploadedAt || Date.now(),
+                uploadedAt: Number(att.uploadedAt) || 0,
+                restored: Boolean(att.path),
+                verifyErr: false,
                 progress: 100,
                 err: "",
                 abort: null,
                 thumb: "",
+                machine: fileDraft.machine,
+                hub: fileDraft.hub,
               });
             }
           }
@@ -1011,27 +1057,32 @@
       draft = oldText && curDraft ? `${oldText}\n${curDraft}` : (oldText || draft);
 
       // Restore failed turn's attachments without losing any newly attached files.
+      syncUploadTarget();
       const savedAtts = Array.isArray(activeTurn.attachments) && activeTurn.attachments.length
         ? activeTurn.attachments
-        : paths.map((p) => ({ name: fileNameFromPath(p), size: 0, path: p, uploadedAt: Date.now() }));
+        : paths.map((p) => ({ name: fileNameFromPath(p), size: 0, path: p, uploadedAt: 0 }));
       const restored = [];
       for (const att of savedAtts) {
-        if (!att?.path || files.some((f) => f.path === att.path) || restored.some((f) => f.path === att.path)) continue;
+        if (!att?.path || fileDraft.files.some((f) => f.path === att.path) || restored.some((f) => f.path === att.path)) continue;
         restored.push({
           id: makeId(),
           stamp: makeId(),
-          file: new Blob([], { type: "application/octet-stream" }),
+          file: att.file instanceof Blob ? att.file : null,
           name: att.name || fileNameFromPath(att.path),
           size: Number(att.size) || 0,
           path: att.path,
-          uploadedAt: att.uploadedAt || Date.now(),
+          uploadedAt: Number(att.uploadedAt) || 0,
+          restored: Boolean(att.path),
+          verifyErr: false,
           progress: 100,
           err: "",
           abort: null,
           thumb: "",
+          machine: fileDraft.machine,
+          hub: fileDraft.hub,
         });
       }
-      if (restored.length) files = [...restored, ...files];
+      if (restored.length) fileDraft.files = [...restored, ...fileDraft.files];
 
       persistDraft();
       activeTurn = null;
@@ -1105,7 +1156,7 @@
       root.addEventListener("keydown", (e) => {
         const ta = e.target;
         if (!ta?.matches?.("textarea")) return;
-        if (e.key === "Escape" && mode === "editing" && !draft.trim() && !files.length) {
+        if (e.key === "Escape" && mode === "editing" && !draft.trim() && !fileDraft.files.length) {
           e.preventDefault();
           mode = "idle";
           renderShell(false);
@@ -1147,12 +1198,17 @@
         const rmBtn = e.target.closest("[data-wb-cap-file-rm]");
         if (rmBtn) {
           const id = String(rmBtn.dataset.wbCapFileRm || "");
-          const idx = files.findIndex((f) => String(f.id) === id);
+          const idx = fileDraft.files.findIndex((f) => String(f.id) === id);
           if (idx >= 0) {
-            const [f] = files.splice(idx, 1);
-            f.abort?.abort();
-            if (f.thumb && typeof URL?.revokeObjectURL === "function") {
-              try { URL.revokeObjectURL(f.thumb); } catch {}
+            const [f] = fileDraft.files.splice(idx, 1);
+            const fb = ensureFileBox();
+            if (fb) {
+              fb.release(f);
+            } else {
+              f.abort?.abort();
+              if (f.thumb && typeof URL?.revokeObjectURL === "function") {
+                try { URL.revokeObjectURL(f.thumb); } catch {}
+              }
             }
             renderFilesList();
             persistDraft();
@@ -1162,8 +1218,12 @@
         const retryFileBtn = e.target.closest("[data-wb-cap-file-retry]");
         if (retryFileBtn) {
           const id = String(retryFileBtn.dataset.wbCapFileRetry || "");
-          const f = files.find((x) => String(x.id) === id);
-          if (f) startUpload(f);
+          const f = fileDraft.files.find((x) => String(x.id) === id);
+          if (f) {
+            syncUploadTarget();
+            const fb = ensureFileBox();
+            if (fb) void fb.ready([f], fileDraft);
+          }
           return;
         }
         if (e.target.closest("[data-wb-cap-collapse]")) {
@@ -1173,7 +1233,7 @@
           writingOptEntryId = "";
           customOptDraft = "";
           expandedReplies.clear();
-          mode = draft.trim() || files.length ? "editing" : "idle";
+          mode = draft.trim() || fileDraft.files.length ? "editing" : "idle";
           persistTurn();
           renderShell(false);
           return;
@@ -1234,7 +1294,7 @@
       // Collapse an empty editing bar when tapping outside it.
       document.addEventListener("click", (e) => {
         if (mode !== "editing" || !root?.isConnected) return;
-        if (draft.trim() || files.length || composing) return;
+        if (draft.trim() || fileDraft.files.length || composing) return;
         if (root.contains(e.target) || e.composedPath?.().includes(root) || e.target === fileInput) return;
         mode = "idle";
         renderShell(false);
@@ -1336,7 +1396,7 @@
       reset,
       isComposing: () => Boolean(composing && root?.isConnected && document.activeElement && root.contains(document.activeElement)),
       isExpanded: () => mode === "expanded",
-      hasDraft: () => Boolean(draft.trim() || files.length),
+      hasDraft: () => Boolean(draft.trim() || fileDraft.files.length),
     };
   }
 

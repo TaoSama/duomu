@@ -184,9 +184,20 @@ func (sp *Super) derefReplyQuoteLocked(id string) (*Quote, string) {
 	return nil, ""
 }
 
+// entryLaterThan reports whether a was sent after b, breaking equal-timestamp
+// ties by monotonic entry ID sequence.
+func entryLaterThan(a, b *Entry) bool {
+	if !a.At.Equal(b.At) {
+		return a.At.After(b.At)
+	}
+	return idNum(a.ID) > idNum(b.ID)
+}
+
 // turnReplyTargetLocked attributes an unquoted main-thread reply to the latest
-// human chat entry delivered in the active Router turn. Turns without any human
-// message (timers, worker reports, proactive updates) return "".
+// human chat entry (by send time, not slice order, so late-confirmed earlier
+// messages appended by lateRouterProgressLocked cannot shadow newer ones)
+// delivered in the active Router turn. Turns without any human message (timers,
+// worker reports, proactive updates) return "".
 func (sp *Super) turnReplyTargetLocked(thread, reID string, e *Entry, sources []string) string {
 	if thread != mainThread || strings.TrimSpace(reID) != "" || e == nil || e.Re != nil || e.InboxReminder != nil {
 		return ""
@@ -199,8 +210,9 @@ func (sp *Super) turnReplyTargetLocked(thread, reID string, e *Entry, sources []
 		sources[0] != turn.Pane && sources[0] != turn.HandoffPane {
 		return ""
 	}
-	for i := len(turn.Triggers) - 1; i >= 0; i-- {
-		t, err := sp.deliveryTriggerLocked(turn.Triggers[i])
+	var best *Entry
+	for _, tid := range turn.Triggers {
+		t, err := sp.deliveryTriggerLocked(tid)
 		if err != nil || !publicColdTailTrigger(t) {
 			continue
 		}
@@ -208,9 +220,16 @@ func (sp *Super) turnReplyTargetLocked(thread, reID string, e *Entry, sources []
 		if originID == "" {
 			continue
 		}
-		if src, _ := sp.entryLocked(originID); src != nil && !src.Removed && src.Role == "user" && src.Thread == mainThread {
-			return src.ID
+		src, _ := sp.entryLocked(originID)
+		if src == nil || src.Removed || src.Role != "user" || src.Thread != mainThread {
+			continue
 		}
+		if best == nil || entryLaterThan(src, best) {
+			best = src
+		}
+	}
+	if best != nil {
+		return best.ID
 	}
 	return ""
 }
