@@ -538,8 +538,8 @@ a.wb-tile-name:focus-visible { outline: none; }
   .wb-shortcut-card .wb-figs { gap: 11px; }
   .wb-tile.is-hero .wb-figs { gap: 12px 18px; }
   /* Many figures need the room more than the picture does. */
-  .wb-tile:has(.wb-fig:nth-child(5)) .wb-figs { padding: 0; }
-  .wb-tile:has(.wb-fig:nth-child(5)) .wb-tile-art { display: none; }
+  .wb-tile:is(:has(.wb-fig:nth-child(5)), :not(.is-hero):has(.wb-fig:nth-child(3))) .wb-figs { padding: 0; }
+  .wb-tile:is(:has(.wb-fig:nth-child(5)), :not(.is-hero):has(.wb-fig:nth-child(3))) .wb-tile-art { display: none; }
   .wb-tile:not(.is-hero) { padding-inline: 14px; }
   .wb-tile .wb-figs[data-zero] { gap: 2px 6px; padding: 0; }
   .wb-tile:is(.is-bare, :has([data-zero])) .wb-tile-art { display: none; }
