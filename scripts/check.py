@@ -47,6 +47,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-dense-settings-browser.test.mjs",
     "scripts/test/router-failover-row-browser.test.mjs",
     "scripts/test/small-model-failover-browser.test.mjs",
+    "scripts/test/small-model-failover-hub-browser.test.mjs",
     "scripts/test/top-status-alert-banner-browser.test.mjs",
     "scripts/test/top-status-alert-sse-browser.test.mjs",
     "scripts/test/state-patch-browser.test.mjs",

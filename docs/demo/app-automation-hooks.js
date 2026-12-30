@@ -8,7 +8,7 @@ duomuApp.register(function* (shared) {
     get openPromptButtonEditor() { return openPromptButtonEditor; },
   };
 
-  let smCtrl = null, mtCtrl = null, pbCtrl = null;
+  let smCtrl = null, smFailoverCtrl = null, mtCtrl = null, pbCtrl = null;
   function getPbCtrl() {
     if (!pbCtrl && window.duomuPromptButtonsSettings) {
       pbCtrl = window.duomuPromptButtonsSettings.createController({
@@ -53,13 +53,26 @@ duomuApp.register(function* (shared) {
         toast: (...a) => (0, shared.toast)(...a),
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
-        enhance: (sel) => (0, shared.enhance)?.(sel),
-        syncPick: (sel) => (0, shared.syncPick)?.(sel),
-        ico: (name) => (0, shared.ico)?.(name) || "",
         onChange: () => (0, shared.fetchAuto)("ext").catch(() => {}),
+        onProviders: (opts) => getSmFailoverCtrl()?.providersChanged(opts),
       });
     }
     return smCtrl;
+  }
+  function getSmFailoverCtrl() {
+    const providers = getSmCtrl()?.state;
+    if (!smFailoverCtrl && providers && window.duomuSmallModelFailover) {
+      smFailoverCtrl = window.duomuSmallModelFailover.createController({
+        api: (...a) => (0, shared.api)(...a),
+        toast: (...a) => (0, shared.toast)(...a),
+        ask: (...a) => (0, shared.ask)(...a),
+        enhance: (sel) => (0, shared.enhance)(sel),
+        ico: (name) => (0, shared.ico)(name),
+        providers: () => providers,
+        onRefs: (counts) => { providers.failoverRefCounts = counts; },
+      });
+    }
+    return smFailoverCtrl;
   }
   // Message-rule editor context: write switch, group picker, and default emoji
   // from the reply settings.
@@ -562,10 +575,11 @@ duomuApp.register(function* (shared) {
       const prevScroll = !newPage ? body.scrollTop : 0;
       const restoreView = !newPage ? globalThis.duomuViewState?.captureViewState(body, {
         scroll: [logsOpen ? "details.ext-logs pre" : null, ".lark-bot-wizard .sheet-body"].filter(Boolean),
-        focusAttrs: ["data-bot-method", "data-bot-edit", "data-market-auto", "data-ext-auto", "data-ext-writes", "data-bot-personal", "data-ext-enable", "data-ext-disable"],
+        focusAttrs: ["data-bot-method", "data-bot-edit", "data-market-auto", "data-ext-auto", "data-ext-writes", "data-bot-personal", "data-ext-enable", "data-ext-disable", "data-sm-fb-key"],
       }) : null;
       const prevKBMount = !newPage && !forceLang ? body.querySelector("#kb-panel-mount") : null;
       const prevSmMount = !newPage && !forceLang ? body.querySelector("#sm-panel-mount") : null;
+      const prevSmFailoverMount = !newPage && !forceLang ? body.querySelector("#sm-failover-mount") : null;
       const prevMtMount = !newPage && !forceLang ? body.querySelector("#mt-panel-mount") : null;
       const prevPbMount = !newPage && !forceLang ? body.querySelector("#pb-panel-mount") : null;
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
@@ -600,6 +614,13 @@ duomuApp.register(function* (shared) {
       if (smMount) {
         if (prevSmMount) smMount.replaceWith(prevSmMount);
         else getSmCtrl()?.bind(smMount, { skipFetch: forceLang });
+      }
+      const smFailoverMount = body.querySelector("#sm-failover-mount");
+      if (smFailoverMount) {
+        if (prevSmFailoverMount) {
+          smFailoverMount.replaceWith(prevSmFailoverMount);
+          getSmFailoverCtrl()?.draw();
+        } else getSmFailoverCtrl()?.bind(smFailoverMount, { skipFetch: forceLang });
       }
       const mtMount = body.querySelector("#mt-panel-mount");
       if (mtMount) {

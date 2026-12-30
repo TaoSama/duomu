@@ -98,269 +98,7 @@
     };
   }
 
-  const MAX_FAILOVER_SLOTS = 3;
-  const FAILOVER_BACKOFF_CHOICES = [5, 15, 30, 60];
-
-  function defaultFailoverView() {
-    return {
-      policy: {
-        version: 0,
-        enabled: false,
-        base_cooldown_minutes: 15,
-        auto_restore: true,
-        chain: [],
-      },
-      slots: [],
-      active_takeovers: [],
-      text_only_models: {},
-    };
-  }
-
-  function normalizeFailoverView(raw) {
-    const base = defaultFailoverView();
-    if (!raw || typeof raw !== "object") return base;
-    const pol = raw.policy && typeof raw.policy === "object" ? raw.policy : {};
-    return {
-      policy: {
-        version: Number(pol.version || 0),
-        enabled: !!pol.enabled,
-        base_cooldown_minutes: Number(pol.base_cooldown_minutes || 15),
-        auto_restore: pol.auto_restore !== undefined ? !!pol.auto_restore : true,
-        chain: Array.isArray(pol.chain) ? pol.chain.map((s) => ({
-          id: String(s.id || ""),
-          enabled: !!s.enabled,
-          provider_id: String(s.provider_id || ""),
-          model: String(s.model || ""),
-        })) : [],
-      },
-      slots: Array.isArray(raw.slots) ? raw.slots : [],
-      active_takeovers: Array.isArray(raw.active_takeovers) ? raw.active_takeovers : [],
-      text_only_models: raw.text_only_models && typeof raw.text_only_models === "object" ? raw.text_only_models : {},
-    };
-  }
-
-  function recoveryDateLabel(value) {
-    if (!value) return "";
-    if (globalThis.duomuRouterRecovery?.recoveryDate) {
-      return globalThis.duomuRouterRecovery.recoveryDate(value) || "";
-    }
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return "";
-    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  }
-
-  function svgIcon(deps, name) {
-    if (typeof deps?.ico === "function") return deps.ico(name) || "";
-    if (typeof window.duomuIcons?.svg === "function") return window.duomuIcons.svg(name) || "";
-    return "";
-  }
-
-  function pickDefaultModelForProvider(p) {
-    if (!p) return "";
-    const models = Array.isArray(p.models) ? p.models : [];
-    if (p.default_model && (!models.length || models.includes(p.default_model))) return p.default_model;
-    return models[0] || "";
-  }
-
-  function renderFailoverCard(state, deps) {
-    const providers = state.providers || [];
-    const fv = normalizeFailoverView(state.failover);
-    const pol = fv.policy;
-    const chain = pol.chain || [];
-    if (!providers.length && !chain.length) return "";
-
-    const provById = new Map(providers.map((p) => [p.id, p]));
-    const slotViewById = new Map((fv.slots || []).map((s) => [s.id, s]));
-    const probeById = state.failoverProbes || {};
-    const textOnlyMap = fv.text_only_models || {};
-
-    const providerOptsHTML = (selectedId) => {
-      let html = providers.map((p) => {
-        const ready = !!p.has_api_key;
-        const selected = p.id === selectedId;
-        const disabled = !ready && !selected;
-        const badge = !ready ? ` data-badge="${esc(tx("sm.statusNoKey", null, "未设密钥"))}"` : "";
-        return `<option value="${esc(p.id)}" data-dot="${ready ? "online" : "offline"}" data-sub="${esc(protoShort(p.protocol))}"${badge}${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${esc(providerDisplayName(p))}</option>`;
-      }).join("");
-      if (selectedId && !provById.has(selectedId)) {
-        html = `<option value="${esc(selectedId)}" data-dot="offline" data-badge="${esc(tx("sm.fbUnbound", null, "未绑定"))}" selected>${esc(selectedId)}</option>` + html;
-      }
-      return html;
-    };
-
-    const modelOptsHTML = (providerId, selectedModel) => {
-      const p = provById.get(providerId);
-      const models = Array.isArray(p?.models) ? p.models : [];
-      const textOnlySet = new Set(Array.isArray(textOnlyMap[providerId]) ? textOnlyMap[providerId] : []);
-      let html = models.map((m) => {
-        const tags = [];
-        if (m === p?.default_model) tags.push(tx("sm.defaultTag", null, "默认"));
-        if (textOnlySet.has(m)) tags.push(tx("sm.fbTextOnly", null, "仅文本"));
-        const badge = tags.length ? ` data-badge="${esc(tags.join(" · "))}"` : "";
-        return `<option value="${esc(m)}"${badge}${m === selectedModel ? " selected" : ""}>${esc(m)}</option>`;
-      }).join("");
-      if (selectedModel && !models.includes(selectedModel)) {
-        html = `<option value="${esc(selectedModel)}" data-badge="${esc(tx("sm.fbModelUnavailable", null, "模型不可用"))}" selected>${esc(selectedModel)}</option>` + html;
-      }
-      return html;
-    };
-
-    const slotStatusHTML = (slot) => {
-      const probe = probeById[slot.id];
-      const sv = slotViewById.get(slot.id);
-      const p = provById.get(slot.provider_id);
-      let status = sv?.status || "unknown";
-      let cooldownEnd = sv?.cooldown_end || "";
-      let errSummary = sv?.error_summary || "";
-      if (!slot.enabled) {
-        status = "disabled";
-      } else if (!p) {
-        status = "unbound";
-      } else if (!p.has_api_key) {
-        status = "no_key";
-      } else if (Array.isArray(p.models) && p.models.length > 0 && !p.models.includes(slot.model)) {
-        status = "model_unavailable";
-      } else if (status !== "active" && probe && probe.provider_id === slot.provider_id && probe.model === slot.model) {
-        status = probe.status || status;
-        cooldownEnd = probe.cooldown_end || cooldownEnd;
-        errSummary = probe.error_summary || errSummary;
-      }
-      const at = recoveryDateLabel(cooldownEnd);
-      const labels = {
-        active: tx("sm.fbActive", null, "接管中"),
-        healthy: tx("sm.statusReady", null, "可用"),
-        disabled: tx("fallback.disabled", null, "已停用"),
-        limited: at ? tx("fallback.slotLimited", { at }, `冷却至 ${at}`) : tx("fallback.limited", null, "冷却中"),
-        error: tx("fallback.checkFailed", null, "检测失败"),
-        unbound: tx("sm.fbUnbound", null, "未绑定"),
-        no_key: tx("sm.statusNoKey", null, "未设密钥"),
-        model_unavailable: tx("sm.fbModelUnavailable", null, "模型不可用"),
-        unknown: tx("fallback.slotUnknown", null, "未检测"),
-      };
-      const tones = {
-        active: "ok",
-        healthy: "ok",
-        limited: "attn",
-        error: "bad",
-        unbound: "bad",
-        no_key: "bad",
-        model_unavailable: "bad",
-      };
-      const text = labels[status] || labels.unknown;
-      const tone = tones[status];
-      const tip = errSummary || (status === "limited" && at ? text : "");
-      return `<span${tone ? ` class="pill ${tone}"` : ""}${tip ? ` title="${esc(tip)}"` : ""}>${esc(text)}</span>`;
-    };
-
-    const headers = [
-      tx("fallback.order", null, "顺序"),
-      tx("sm.fbProvider", null, "提供方"),
-      tx("sm.fbModel", null, "模型"),
-      tx("fallback.status", null, "状态"),
-      tx("fallback.actions", null, "操作"),
-    ];
-
-    const rowsHTML = chain.map((slot, idx) => {
-      const n = idx + 1;
-      const provTitle = tx("sm.fbProvider", null, "提供方");
-      const modelTitle = tx("sm.fbModel", null, "模型");
-      return `<div class="fb-row${slot.enabled ? "" : " off"}" data-sm-fb-row="${esc(slot.id)}">
-        <label class="fb-idx"><input type="checkbox" data-sm-fb-field="enabled" aria-label="${esc(tx("fallback.enable", { n }, `启用备用 #${n}`))}"${slot.enabled ? " checked" : ""}><span>#${n}</span></label>
-        <label class="fb-cell"><span>${esc(provTitle)}</span><select data-sm-fb-field="provider_id" data-title="${esc(provTitle)}" aria-label="${esc(tx("fallback.slotField", { n, field: provTitle }, `备用 #${n} ${provTitle}`))}">${providerOptsHTML(slot.provider_id)}</select></label>
-        <label class="fb-cell"><span>${esc(modelTitle)}</span><select data-sm-fb-field="model" data-title="${esc(modelTitle)}" aria-label="${esc(tx("fallback.slotField", { n, field: modelTitle }, `备用 #${n} ${modelTitle}`))}">${modelOptsHTML(slot.provider_id, slot.model)}</select></label>
-        <div class="fb-status" data-sm-fb-status>${slotStatusHTML(slot)}</div>
-        <div class="fb-ops">
-          <button type="button" class="icon-btn" data-sm-fb-action="up" aria-label="${esc(tx("fallback.up", { n }, `上移备用 #${n}`))}"${idx === 0 ? " disabled" : ""}>${svgIcon(deps, "arrow-up")}</button>
-          <button type="button" class="icon-btn" data-sm-fb-action="down" aria-label="${esc(tx("fallback.down", { n }, `下移备用 #${n}`))}"${idx === chain.length - 1 ? " disabled" : ""}>${svgIcon(deps, "arrow-down")}</button>
-          <button type="button" class="icon-btn danger" data-sm-fb-action="remove" aria-label="${esc(tx("fallback.remove", { n }, `删除备用 #${n}`))}">${svgIcon(deps, "x")}</button>
-        </div>
-      </div>`;
-    }).join("");
-
-    const takeovers = fv.active_takeovers || [];
-    const cooldownHTML = takeovers.map((tk) => {
-      const pName = tk.primary_provider_name || providerDisplayName(provById.get(tk.primary_provider_id)) || tk.primary_provider_id;
-      const bName = tk.backup_provider_name || providerDisplayName(provById.get(tk.backup_provider_id)) || tk.backup_provider_id;
-      const primaryLabel = `${pName} / ${tk.primary_model}`;
-      const backupLabel = `${bName} / ${tk.backup_model}`;
-      const at = recoveryDateLabel(tk.cooldown_end);
-      const isReady = tk.phase === "primary_ready";
-      const lead = isReady
-        ? tx("sm.fbTakeoverReady", { primary: primaryLabel }, `${primaryLabel} 冷却已结束`)
-        : at
-          ? tx("sm.fbTakeoverCooling", { primary: primaryLabel, at }, `${primaryLabel} 冷却至 ${at}`)
-          : tx("sm.fbTakeoverCoolingNoAt", { primary: primaryLabel }, `${primaryLabel} 冷却中`);
-      const detail = tx("sm.fbTakeoverBy", { n: tk.slot_number || 1, backup: backupLabel }, `当前由备用 #${tk.slot_number || 1}（${backupLabel}）接管`);
-      const tip = tk.error_summary ? ` title="${esc(tk.error_summary)}"` : "";
-      const actionBtn = isReady
-        ? `<button type="button" class="btn small primary" data-sm-fb-restore data-sm-fb-pid="${esc(tk.primary_provider_id)}" data-sm-fb-model="${esc(tk.primary_model)}">${esc(tx("fallback.restore", null, "切回主通道"))}</button>`
-        : `<button type="button" class="btn small" data-sm-fb-probe-primary data-sm-fb-pid="${esc(tk.primary_provider_id)}" data-sm-fb-model="${esc(tk.primary_model)}">${esc(tx("fallback.probe", null, "提前试探"))}</button>`;
-      return `<div class="fb-cooldown" data-sm-fb-cooldown role="status">
-        <div class="fb-bar-text"${tip}><span class="dot quota-cooling" aria-hidden="true"></span><span><strong>${esc(lead)}</strong> · ${esc(detail)}</span></div>
-        <div class="fb-bar-actions">${actionBtn}</div>
-      </div>`;
-    }).join("");
-
-    const baseMin = pol.base_cooldown_minutes || 15;
-    const backoffChoices = [...new Set([...FAILOVER_BACKOFF_CHOICES, baseMin])].sort((a, b) => a - b);
-    const backoffOpts = backoffChoices.map((n) =>
-      `<option value="${n}"${n === baseMin ? " selected" : ""}>${esc(tx("fallback.backoffMinutes", { n }, `${n} 分钟起（封顶 24h）`))}</option>`
-    ).join("");
-    const afterOpts = [
-      ["auto", tx("sm.fbAutoRestore", null, "自动试探切回")],
-      ["prompt", tx("fallback.prompt", null, "仅提示，手动切回")],
-    ].map(([val, label]) => `<option value="${val}"${(pol.auto_restore ? "auto" : "prompt") === val ? " selected" : ""}>${esc(label)}</option>`).join("");
-
-    const hasReadyProv = providers.some((p) => p.has_api_key && Array.isArray(p.models) && p.models.length > 0);
-    const canAdd = chain.length < MAX_FAILOVER_SLOTS && hasReadyProv;
-
-    return `<section class="card set-sec fb-section" id="sm-failover-settings" data-sm-failover>
-      <header class="set-head fb-head set-row-head">
-        <label class="check"><input type="checkbox" data-sm-fb-enabled${pol.enabled ? " checked" : ""}><span>${esc(tx("sm.fbTitle", null, "备用通道"))}</span></label>
-        <div class="fb-head-actions set-row-acts">
-          <button type="button" class="btn small" data-sm-fb-action="check"${chain.length ? "" : " disabled"}>${esc(tx("fallback.check", null, "检测"))}</button>
-          <button type="button" class="btn small" data-sm-fb-action="add"${canAdd ? "" : " disabled"}>${svgIcon(deps, "plus")}${esc(tx("fallback.add", null, "添加"))}</button>
-        </div>
-      </header>
-      <div class="fb-cooldown-stack"${takeovers.length ? "" : " hidden"}>${cooldownHTML}</div>
-      <div class="fb-list">
-        <div class="fb-list-head" aria-hidden="true"${chain.length ? "" : " hidden"}>${headers.map((h) => `<span>${esc(h)}</span>`).join("")}</div>
-        <div class="fb-chain">${rowsHTML}</div>
-        <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(tx("fallback.empty", null, "未配置备用通道"))}</div>
-      </div>
-      <div class="set-grid set-row-fields set-row-divided fb-policy">
-        <label class="set-row-field"><span class="set-row-key">${esc(tx("sm.fbBackoff", null, "主通道冷却"))}</span><span class="set-row-val"><select data-sm-fb-backoff data-title="${esc(tx("sm.fbBackoff", null, "主通道冷却"))}">${backoffOpts}</select></span></label>
-        <label class="set-row-field"><span class="set-row-key">${esc(tx("sm.fbAfterCooldown", null, "冷却到期后"))}</span><span class="set-row-val"><select data-sm-fb-auto data-title="${esc(tx("sm.fbAfterCooldown", null, "冷却到期后"))}">${afterOpts}</select></span></label>
-      </div>
-    </section>`;
-  }
-
-  function syncExtStatusTakeoverNote(hostEl, state) {
-    if (!hostEl || typeof document === "undefined") return;
-    const statusBox = document.querySelector?.('.ext-card[data-ext="small-model"] .ext-status > div');
-    if (!statusBox) return;
-    const takeovers = state.failover?.active_takeovers || [];
-    let note = statusBox.querySelector?.("[data-sm-ext-takeover-note]");
-    if (!takeovers.length) {
-      note?.remove?.();
-      return;
-    }
-    const text = takeovers.length === 1
-      ? tx("sm.fbExtTakeoverSub", {
-        primary: `${takeovers[0].primary_provider_name || takeovers[0].primary_provider_id} / ${takeovers[0].primary_model}`,
-        n: takeovers[0].slot_number || 1,
-      }, `${takeovers[0].primary_provider_name || takeovers[0].primary_provider_id} / ${takeovers[0].primary_model} 冷却中 · 备用 #${takeovers[0].slot_number || 1} 接管`)
-      : tx("sm.fbExtTakeoverSubMany", { count: takeovers.length }, `${takeovers.length} 个主模型冷却中 · 备用接管中`);
-    if (!note) {
-      note = document.createElement("span");
-      note.className = "sm-ext-takeover-note";
-      note.setAttribute("data-sm-ext-takeover-note", "");
-      statusBox.appendChild(note);
-    }
-    if (note.textContent !== text) note.textContent = text;
-  }
-
-  function renderPanel(state, deps) {
+  function renderPanel(state) {
     const providers = state.providers || [];
     const refCounts = state.refCounts || {};
     const draft = state.draft;
@@ -477,7 +215,7 @@
             <label class="mt-field">
               <span>${esc(tx("sm.keyLabel", null, "API Key"))}</span>
               <div class="mt-inline-row">
-                <input type="password" autocomplete="new-password" data-sm-field="api_key" value="${esc(d.api_key || "")}" placeholder="${esc(keyPh)}">
+                <input type="password" autocomplete="new-password" data-sm-field="api_key" placeholder="${esc(keyPh)}">
                 ${d.has_api_key && !d.clear_api_key ? `<button type="button" class="btn small danger" data-sm-clear-key>${esc(tx("sm.clearKey", null, "清除密钥"))}</button>` : ""}
               </div>
             </label>
@@ -522,7 +260,7 @@
           </div>
         </div>
       </div>
-    </section>${renderFailoverCard(state, deps)}`;
+    </section>`;
   }
 
   function createController(deps) {
@@ -532,8 +270,6 @@
       providers: [],
       refCounts: {},
       failoverRefCounts: {},
-      failover: defaultFailoverView(),
-      failoverProbes: {},
       draft: null,
       fetchedModelsByKey: {},
       modelPickerOpen: false,
@@ -564,95 +300,23 @@
     const SM_FOCUS_ATTRS = [
       "data-sm-pick", "data-sm-model-opt", "data-sm-def-model", "data-sm-field",
       "data-sm-model-toggle", "data-sm-machine", "data-sm-clear-key", "data-sm-add-model", "data-sm-new",
-      "data-sm-fb-enabled", "data-sm-fb-backoff", "data-sm-fb-auto", "data-sm-fb-action",
     ];
 
     function draw() {
       if (!hostEl || !hostEl.isConnected) return;
-      const html = renderPanel(state, deps);
-      if (hostEl._smHtml !== html) {
-        const restore = globalThis.duomuViewState?.captureViewState(hostEl, {
-          scroll: [".mt-msel-list"],
-          focusAttrs: SM_FOCUS_ATTRS,
-        });
-        hostEl._smHtml = html;
-        hostEl.innerHTML = html;
-        if (typeof deps?.enhance === "function" && typeof hostEl.querySelectorAll === "function") {
-          hostEl.querySelectorAll("select").forEach((sel) => deps.enhance(sel));
-        }
-        restore?.();
-      }
-      syncExtStatusTakeoverNote(hostEl, state);
-    }
-
-    let saveInFlight = false;
-    let queuedSavePolicy = null;
-
-    async function saveFailoverPolicy(nextPolicy) {
-      if (saveInFlight) {
-        queuedSavePolicy = nextPolicy;
-        return;
-      }
-      saveInFlight = true;
-      let current = nextPolicy;
-      try {
-        while (current) {
-          const payload = {
-            ...current,
-            version: state.failover?.policy?.version ?? current.version,
-          };
-          queuedSavePolicy = null;
-          try {
-            const res = await deps.api("/api/ext/small-model/failover", { body: { policy: payload } });
-            if (res?.failover) state.failover = normalizeFailoverView(res.failover);
-            if (res?.failover_ref_counts) state.failoverRefCounts = res.failover_ref_counts;
-            draw();
-          } catch (err) {
-            queuedSavePolicy = null;
-            if (err?.status === 409 || err?.data?.code === "conflict") {
-              if (err?.data?.failover) {
-                state.failover = normalizeFailoverView(err.data.failover);
-              } else {
-                try {
-                  const latest = await deps.api("/api/ext/small-model/failover");
-                  if (latest?.failover) state.failover = normalizeFailoverView(latest.failover);
-                } catch {}
-              }
-              deps.toast(tx("sm.fbConflictToast", null, "备用通道已在其他设备更新，已自动刷新"), "attn");
-              draw();
-              return;
-            }
-            deps.toast(err?.message || "保存失败", "attn");
-            try {
-              const latest = await deps.api("/api/ext/small-model/failover");
-              if (latest?.failover) state.failover = normalizeFailoverView(latest.failover);
-            } catch {}
-            draw();
-            return;
-          }
-          current = queuedSavePolicy;
-        }
-      } finally {
-        saveInFlight = false;
-      }
-    }
-
-    function nextFailoverPolicyCopy() {
-      const pol = normalizeFailoverView(state.failover).policy;
-      return {
-        version: pol.version,
-        enabled: pol.enabled,
-        base_cooldown_minutes: pol.base_cooldown_minutes,
-        auto_restore: pol.auto_restore,
-        chain: (pol.chain || []).map((s) => ({ ...s })),
-      };
-    }
-
-    function makeSlotId() {
-      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-        return "fb_" + Array.from(crypto.getRandomValues(new Uint32Array(2))).join("_");
-      }
-      return "fb_" + Date.now() + "_" + Math.floor(Math.random() * 1e6);
+      const html = renderPanel(state);
+      // A key that is typed but not saved counts as a change, but stays out of the markup.
+      const typedKey = state.draft?.api_key || "", drawn = `${html}\0${typedKey}`;
+      if (hostEl._smHtml === drawn) return;
+      const restore = globalThis.duomuViewState?.captureViewState(hostEl, {
+        scroll: [".mt-msel-list"],
+        focusAttrs: SM_FOCUS_ATTRS,
+      });
+      hostEl._smHtml = drawn;
+      hostEl.innerHTML = html;
+      const keyEl = hostEl.querySelector('[data-sm-field="api_key"]');
+      if (keyEl) keyEl.value = typedKey;
+      restore?.();
     }
 
     async function refresh(force = false) {
@@ -667,7 +331,6 @@
         state.providers = res.providers || [];
         state.refCounts = res.ref_counts || {};
         state.failoverRefCounts = res.failover_ref_counts || {};
-        if (res.failover) state.failover = normalizeFailoverView(res.failover);
         state.machines = Array.isArray(res.machines) ? res.machines : [];
         state.defaultMachine = typeof res.default_machine === "string" ? res.default_machine : "";
         state.machine = resolveMachineOnLoad(state.machine, state.defaultMachine, state.machines, state.machineInitialized);
@@ -684,6 +347,7 @@
       } finally {
         state.loading = false;
         draw();
+        deps.onProviders?.();
       }
     }
 
@@ -744,57 +408,6 @@
           }
         });
         el.addEventListener("change", (e) => {
-          const fbEnabled = e.target.closest?.("[data-sm-fb-enabled]");
-          if (fbEnabled) {
-            const next = nextFailoverPolicyCopy();
-            next.enabled = !!fbEnabled.checked;
-            state.failover.policy = next;
-            draw();
-            void saveFailoverPolicy(next);
-            return;
-          }
-          const fbBackoff = e.target.closest?.("[data-sm-fb-backoff]");
-          if (fbBackoff) {
-            const next = nextFailoverPolicyCopy();
-            next.base_cooldown_minutes = Number(fbBackoff.value) || 15;
-            state.failover.policy = next;
-            draw();
-            void saveFailoverPolicy(next);
-            return;
-          }
-          const fbAuto = e.target.closest?.("[data-sm-fb-auto]");
-          if (fbAuto) {
-            const next = nextFailoverPolicyCopy();
-            next.auto_restore = fbAuto.value === "auto";
-            state.failover.policy = next;
-            draw();
-            void saveFailoverPolicy(next);
-            return;
-          }
-          const fbField = e.target.closest?.("[data-sm-fb-field]");
-          if (fbField) {
-            const row = fbField.closest?.("[data-sm-fb-row]");
-            const slotId = row?.dataset?.smFbRow;
-            const next = nextFailoverPolicyCopy();
-            const slot = next.chain.find((s) => s.id === slotId);
-            if (!slot) return;
-            const key = fbField.dataset.smFbField;
-            if (key === "enabled") {
-              slot.enabled = !!fbField.checked;
-            } else if (key === "provider_id") {
-              slot.provider_id = fbField.value || "";
-              const prov = state.providers.find((p) => p.id === slot.provider_id);
-              slot.model = pickDefaultModelForProvider(prov);
-              delete state.failoverProbes[slot.id];
-            } else if (key === "model") {
-              slot.model = fbField.value || "";
-              delete state.failoverProbes[slot.id];
-            }
-            state.failover.policy = next;
-            draw();
-            void saveFailoverPolicy(next);
-            return;
-          }
           const machineEl = e.target.closest?.("[data-sm-machine]");
           if (machineEl) {
             state.machine = machineEl.value || "";
@@ -815,122 +428,6 @@
         el.addEventListener("click", async (e) => {
           const btn = e.target.closest("button");
           if (!btn) return;
-          if (btn.dataset?.smFbAction) {
-            const action = btn.dataset.smFbAction;
-            if (action === "check") {
-              const pol = nextFailoverPolicyCopy();
-              deps.busy(btn, true, tx("fallback.probing", null, "检测中…"));
-              try {
-                const res = await deps.api("/api/ext/small-model/failover/probe", {
-                  body: { policy: pol, machine: state.machine || "" },
-                });
-                const map = {};
-                for (const item of res?.chain || []) {
-                  if (item?.id) map[item.id] = item;
-                }
-                state.failoverProbes = map;
-                if (res?.failover) state.failover = normalizeFailoverView(res.failover);
-                deps.toast(tx("fallback.checked", null, "检测完成"));
-                draw();
-              } catch (err) {
-                deps.toast(err?.message || tx("fallback.checkFailed", null, "检测失败"), "attn");
-              } finally {
-                deps.busy(btn, false);
-              }
-              return;
-            }
-            if (action === "add") {
-              const next = nextFailoverPolicyCopy();
-              if (next.chain.length >= MAX_FAILOVER_SLOTS) return;
-              const readyProvs = state.providers.filter((p) => p.has_api_key && Array.isArray(p.models) && p.models.length > 0);
-              if (!readyProvs.length) {
-                deps.toast(tx("sm.fbNoReadyProvider", null, "请先为至少一个提供方配置 API Key 和模型"), "attn");
-                return;
-              }
-              const used = new Set(next.chain.map((s) => `${s.provider_id}\0${s.model}`));
-              let chosenProv = readyProvs[0];
-              let chosenModel = pickDefaultModelForProvider(chosenProv);
-              outer: for (const p of readyProvs) {
-                const ordered = [pickDefaultModelForProvider(p), ...p.models.filter((m) => m !== pickDefaultModelForProvider(p))];
-                for (const m of ordered) {
-                  if (m && !used.has(`${p.id}\0${m}`)) {
-                    chosenProv = p;
-                    chosenModel = m;
-                    break outer;
-                  }
-                }
-              }
-              next.chain.push({
-                id: makeSlotId(),
-                enabled: true,
-                provider_id: chosenProv.id,
-                model: chosenModel,
-              });
-              state.failover.policy = next;
-              draw();
-              await saveFailoverPolicy(next);
-              return;
-            }
-            const row = btn.closest?.("[data-sm-fb-row]");
-            const slotId = row?.dataset?.smFbRow;
-            const next = nextFailoverPolicyCopy();
-            const idx = next.chain.findIndex((s) => s.id === slotId);
-            if (idx < 0) return;
-            if (action === "up" && idx > 0) {
-              [next.chain[idx - 1], next.chain[idx]] = [next.chain[idx], next.chain[idx - 1]];
-              state.failover.policy = next;
-              draw();
-              await saveFailoverPolicy(next);
-              return;
-            }
-            if (action === "down" && idx < next.chain.length - 1) {
-              [next.chain[idx], next.chain[idx + 1]] = [next.chain[idx + 1], next.chain[idx]];
-              state.failover.policy = next;
-              draw();
-              await saveFailoverPolicy(next);
-              return;
-            }
-            if (action === "remove") {
-              const n = idx + 1;
-              if (!await deps.ask({ title: tx("fallback.remove", { n }, `删除备用 #${n}`), warn: true })) return;
-              next.chain.splice(idx, 1);
-              delete state.failoverProbes[slotId];
-              state.failover.policy = next;
-              draw();
-              await saveFailoverPolicy(next);
-              return;
-            }
-          }
-          if (btn.hasAttribute("data-sm-fb-probe-primary") || btn.hasAttribute("data-sm-fb-restore")) {
-            const isRestore = btn.hasAttribute("data-sm-fb-restore");
-            const pid = btn.dataset?.smFbPid || "";
-            const model = btn.dataset?.smFbModel || "";
-            if (!pid || !model) return;
-            const endpoint = isRestore ? "/api/ext/small-model/failover/restore" : "/api/ext/small-model/failover/probe-primary";
-            deps.busy(btn, true, tx("fallback.probing", null, "检测中…"));
-            try {
-              const res = await deps.api(endpoint, {
-                body: { provider_id: pid, model, machine: state.machine || "" },
-              });
-              if (res?.failover) state.failover = normalizeFailoverView(res.failover);
-              const prov = state.providers.find((p) => p.id === pid);
-              const primaryLabel = `${providerDisplayName(prov) || pid} / ${model}`;
-              if (res?.restored || res?.status === "healthy") {
-                deps.toast(tx("sm.fbRestoredToast", { primary: primaryLabel }, `已切回主通道：${primaryLabel}`));
-              } else if (res?.status === "limited") {
-                const at = recoveryDateLabel(res.cooldown_end);
-                deps.toast(at ? tx("fallback.primaryLimitedUntil", { at }, `主通道仍在冷却至 ${at}`) : tx("fallback.primaryLimited", null, "主通道仍在限流冷却中"), "attn");
-              } else {
-                deps.toast(res?.error_summary || tx("fallback.checkFailed", null, "检测失败"), "attn");
-              }
-              draw();
-            } catch (err) {
-              deps.toast(err?.message || tx("fallback.checkFailed", null, "检测失败"), "attn");
-            } finally {
-              deps.busy(btn, false);
-            }
-            return;
-          }
           if (btn.hasAttribute("data-sm-model-toggle") && state.draft) {
             syncDraftFromDOM();
             state.modelPickerOpen = !state.modelPickerOpen;
@@ -1105,8 +602,7 @@
               });
               state.providers = res.providers || [];
               state.refCounts = res.ref_counts || {};
-              if (res.failover_ref_counts) state.failoverRefCounts = res.failover_ref_counts;
-              if (res.failover) state.failover = normalizeFailoverView(res.failover);
+              state.failoverRefCounts = res.failover_ref_counts || {};
               state.draft = makeDraftProvider(res.provider);
               state.modelPickerOpen = false;
               state.modelSearch = "";
@@ -1114,6 +610,7 @@
               state.testResult = null;
               deps.toast(tx("sm.savedToast", null, "提供方已保存"));
               deps.onChange?.();
+              deps.onProviders?.({ changed: true });
               draw();
             } catch (err) {
               deps.toast(err.message, "attn");
@@ -1145,8 +642,7 @@
               const res = await deps.api(`/api/ext/small-model/providers/${encodeURIComponent(p.id)}/delete`, { body: {} });
               state.providers = res.providers || [];
               state.refCounts = res.ref_counts || {};
-              if (res.failover_ref_counts) state.failoverRefCounts = res.failover_ref_counts;
-              if (res.failover) state.failover = normalizeFailoverView(res.failover);
+              state.failoverRefCounts = res.failover_ref_counts || {};
               state.draft = state.providers[0] ? makeDraftProvider(state.providers[0]) : null;
               state.testResult = null;
               const affRules = Number(res.affected_rules || 0);
@@ -1160,6 +656,7 @@
                     : tx("sm.deletedToast", null, "已删除提供方");
               deps.toast(delToast);
               deps.onChange?.();
+              deps.onProviders?.({ changed: true });
               draw();
             } catch (err) {
               deps.toast(err.message, "attn");
