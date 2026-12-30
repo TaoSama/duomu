@@ -218,7 +218,7 @@ func (sp *Super) stageRouterFile(ctx context.Context, client *http.Client, p str
 func (sp *Super) pullRouterFile(ctx context.Context, peer routerPeer, p string, f routerFile) (_ routerFile, release func(), err error) {
 	stage := routerStageDir(sp.routerDir(), routerPullScope)
 	rawURL := "http://node" + routerPeerURL + "&raw=1&file=" + url.QueryEscape(p) + "&sha=" + url.QueryEscape(f.SHA)
-	part, _, sha, unlock, err := sp.s.xferUploads.pullHeld(ctx, peer.client, rawURL, stage, peer.machine, routerXferMax)
+	part, _, sha, unlock, err := sp.s.xferUploads.pullHeld(ctx, peer.client, xferPullSource{url: rawURL}, stage, peer.machine, routerXferMax)
 	if err == nil && sha != f.SHA {
 		dropXferPull(part)
 		unlock()
