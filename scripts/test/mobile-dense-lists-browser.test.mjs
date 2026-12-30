@@ -37,12 +37,16 @@ function phone(title, hash, ready, run) {
   }
 }
 
+// Finds and measures the rows in one step. locator.evaluateAll takes two, and a list
+// redrawn in between leaves it with rows that are no longer in the page.
+const onRows = (page, selector, read, arg) => page.evaluate(`((arg) => (${read})([...document.querySelectorAll(${JSON.stringify(selector)})], arg))(${JSON.stringify(arg)})`);
+
 // Every element matched inside one root sits on the same line as the first.
-const oneLine = (page, root, parts) => page.locator(root).evaluateAll((rows, selector) => rows.filter((row) => row.checkVisibility()).map((row) => {
+const oneLine = (page, root, parts) => onRows(page, root, (rows, selector) => rows.filter((row) => row.checkVisibility()).map((row) => {
   const middles = [...row.querySelectorAll(selector)].filter((el) => el.checkVisibility()).map((el) => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
   return middles.length > 1 && Math.max(...middles) - Math.min(...middles) < 8;
 }), parts);
-const textLines = (page, selector) => page.locator(selector).evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((el) => {
+const textLines = (page, selector) => onRows(page, selector, (list) => list.filter((el) => el.checkVisibility()).map((el) => {
   el.scrollIntoView({ block: "nearest" });
   const range = document.createRange(); range.selectNodeContents(el);
   const lines = [];
@@ -58,7 +62,7 @@ const single = (list, message) => all(list.map((lines) => lines === 1), `${messa
 
 phone("an event names its status, source and time on one line, the rest at full width", "#/auto/events", ".evt-row, #auto-body li.row", async (page) => {
   all(await oneLine(page, "#auto-body ul.rows > li.row", ".badge, .meta > b, .meta > .src, .right"), "first line");
-  all(await page.locator("#auto-body ul.rows > li.row .text").evaluateAll((list) => list.map((el) => el.clientWidth > el.closest("li").clientWidth * .8)), "text width");
+  all(await onRows(page, "#auto-body ul.rows > li.row .text", (list) => list.map((el) => el.clientWidth > el.closest("li").clientWidth * .8)), "text width");
 });
 
 phone("a thread shows its time beside its route", "#/auto/events/threads", ".thread-row", async (page) => {
@@ -75,7 +79,7 @@ phone("the timer form stays inside its card with a long target name", "#/auto/ti
 });
 
 phone("a timer keeps its three actions beside its schedule", "#/auto/timers", ".tm-card", async (page) => {
-  const cards = await page.locator(".tm-card").evaluateAll((list) => list.filter((el) => el.checkVisibility()).map((card) => {
+  const cards = await onRows(page, ".tm-card", (list) => list.filter((el) => el.checkVisibility()).map((card) => {
     const meta = card.querySelector(".tm-card-meta").getBoundingClientRect(), acts = card.querySelector(".tm-row-acts").getBoundingClientRect();
     const buttons = [...card.querySelectorAll(".tm-row-acts button")].map((button) => {
       const { left, right, top, bottom, height } = button.getBoundingClientRect(), hit = getComputedStyle(button, "::after");

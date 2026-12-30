@@ -196,7 +196,17 @@ describe("device latency", { concurrency: 3 }, () => {
 
   const CARD = "#ha-connect-card .ha-node-end";
   test("the Connect card shows the same number, only measures on screen, and does not redraw for it", async (t) => {
-    const page = await open(t, { delays: [120], hash: "#/devices/connect" });
+    // Opened from the chat, so that no request leaves before the test counts them.
+    const page = await open(t, { delays: [120] });
+    await page.evaluate(() => {
+      const later = window.setTimeout;
+      window.setTimeout = (run, ms, ...args) => {
+        if (run?.name !== "measure") return later(run, ms, ...args);
+        window.nextRound = () => { window.setTimeout = later; run(); };
+        return 0;
+      };
+      location.hash = "#/devices/connect";
+    });
     await page.waitForFunction((s) => /^在线 · \d+ms$/.test(document.querySelector(s)?.innerText.trim()), CARD);
     await page.waitForFunction(() => window.probe.urls.length >= 4);
     await page.waitForFunction((s) => parseInt(document.querySelector(s).textContent, 10) >= 119, `${CARD} [data-device-latency]`);
@@ -204,11 +214,14 @@ describe("device latency", { concurrency: 3 }, () => {
       "a changing number must stay out of the markup the page compares before redrawing");
 
     // Both places at once take one round of requests between them.
-    await page.waitForFunction(() => window.probe.urls.length % 4 === 0);
+    await page.waitForFunction(() => window.nextRound);
     await show(page);
     await page.waitForTimeout(300);
+    assert.equal(await calls(page), 4, "opening the popover does not start another round");
+    await page.evaluate(() => { window.probe.delays = [240]; window.nextRound(); });
+    await page.waitForFunction((s) => parseInt(document.querySelector(s).textContent, 10) >= 239, `${CARD} [data-device-latency]`);
     assert.equal(await text(page, PRIMARY), await text(page, `${CARD} [data-device-latency]`));
-    assert.equal((await calls(page)) % 4, 0, "opening the popover does not start another round");
+    assert.equal(await calls(page), 8, "one round serves both places");
     await page.keyboard.press("Escape");
     await page.locator("#ha-pop").waitFor({ state: "hidden" });
 
