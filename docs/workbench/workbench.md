@@ -29,7 +29,7 @@ hub 用小模型给每一天写一份总结，存进 `herd.db` 的 `day_summarie
 ## 模块
 
 - **网页**（`kind: web`）：
-  - `url` 是人看的页面。`embed` 为 `iframe` 时嵌在工作台里，为 `tab` 时提供打开新标签的按钮。
+  - `url` 是人看的页面。`embed` 为 `iframe` 时嵌在工作台里，为 `tab` 时提供打开新标签的按钮；电脑和折叠屏点左侧目录直接在新标签打开网站，按钮所在的页面仍可从概览或网址进入。
   - 添加时，hub 用 `POST /api/wb/probe` 读页面每一跳的 `X-Frame-Options` 和 CSP `frame-ancestors`，再预选 `embed`。探测结果只作预选：浏览器登录后看到的响应头可能不同，人可以手动改。
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `DUOMU_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
   - 首页读取 read 或 keep 档的 feed。Markdown 表格可用「标题 / 更新时间」等列，JSON 可用 `records`、`rows` 或 `items` 数组，也可用 `tables` 包含多组记录。摘要优先显示日期最新的记录，数据可提供 `total` 和 `updated_at` 作为汇总。

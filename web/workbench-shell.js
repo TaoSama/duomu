@@ -79,13 +79,22 @@
 
     const moduleKind = (m) => m.showKind ? ` <small class="wb-module-meta">${m.kind === "extension" ? tx("wb.kindReadings", "读数") : tx("wb.srcWeb", "网页")}</small>` : "";
 
+    // A page kept out of the workbench opens its site from the navigation. With
+    // shared sign-in the address needs a ticket, so a plain click asks for one
+    // (workbench.js) and the browser's own new-tab gestures open the module page.
+    function navTarget(m) {
+      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url);
+      if (!direct) return `href="${href(m)}"${linkAttr(m)}`;
+      return `href="${esc(m.hub_login ? href(m) : m.url)}" target="_blank" rel="noopener noreferrer"${m.hub_login ? ` data-wb-open-mod="${esc(m.id)}"` : ""}`;
+    }
+
     function navModule(m, cur) {
       const label = modTitle(m);
       const collage = window.duomuWorkbenchCollage;
       const iconHTML = m.kind !== "link" && collage
         ? `<span class="wb-nav-swatch" style="${collage.washStyle(m)}">${icon(m)}</span>`
         : `<span class="wb-ico wb-module-icon">${icon(m)}</span>`;
-      return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(label)}">
+      return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} ${navTarget(m)} title="${esc(label)}">
         ${iconHTML}<span>${esc(label)}${moduleKind(m)}</span>
         ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${esc(m.snap_err ? tx("wb.snapFailed", "快照失败") : tx("wb.shareColon", "给 Agent：{share}", { share: share[m.share] }))}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}

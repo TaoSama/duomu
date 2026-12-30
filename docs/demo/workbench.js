@@ -695,6 +695,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;
