@@ -2,6 +2,7 @@
 "activity-logs-browser.test.mjs": 62,
 "aside-handover-browser.test.mjs": 100,
 "boot-logo-loader-browser.test.mjs": 19,
+"chat-draft-send-browser.test.mjs": 38,
 "chat-press-hold-browser.test.mjs": 147,
 "chat-rendering-browser.test.mjs": 149,
 "chat-row-patch-browser.test.mjs": 104,

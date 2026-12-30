@@ -1,6 +1,7 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get settledCheckSVG() { return CHECK_SVG; },
     get autoPickPresetLabel() { return autoPickPresetLabel; },
     get autoPickSettingsOptions() { return autoPickSettingsOptions; },
     get formatAutoPickRemaining() { return formatAutoPickRemaining; },
