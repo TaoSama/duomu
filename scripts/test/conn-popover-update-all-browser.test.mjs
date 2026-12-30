@@ -262,7 +262,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
       const hiddenSec = [...document.querySelectorAll(".side-foot .foot-actions > a.icon-btn")]
         .filter((el) => getComputedStyle(el).display === "none").length;
       const overflowX = document.documentElement.scrollWidth > window.innerWidth;
-      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short")]
+      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
         .find((el) => getComputedStyle(el).display !== "none");
       const upd = document.querySelector("#update-note");
       const footText = visStatus?.textContent.trim() || "";
@@ -331,7 +331,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
     const audit = await page.evaluate(({ lang }) => {
       const pop = document.querySelector("#ha-pop");
-      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short")]
+      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
         .find((el) => getComputedStyle(el).display !== "none");
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,

@@ -224,6 +224,7 @@ duomuApp.register(function* (shared) {
   // A dialog that already owns the current history state or route step must not
   // receive a second overlay step when MutationObserver sees it open.
   const ownsHistoryStep = (dialog) => {
+    if (dialog.id === "ha-pop") return true;
     if (dialog.id === "task-delivery") return !!history.state?.delivery || duomuTaskDelivery.deliveryLink.test(location.hash);
     if (dialog.id === "quickview-dialog") return !!history.state?.quickView;
     if (dialog.id === "share-sheet") return !!globalThis.duomuShare?.request?.(location.hash);

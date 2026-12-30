@@ -74,7 +74,7 @@
     <footer class="side-foot">
       <div class="foot-devices">
         <a class="foot-status" href="#/devices" id="nav-devices">
-          <span class="conn" id="conn"></span><span id="herdr-status" class="muted status-text status-text-full">connecting…</span><span id="herdr-status-short" class="muted status-text status-text-short">connecting…</span>
+          <span class="conn" id="conn"></span><svg class="foot-pill-ico foot-pill-spin" id="foot-pill-spin" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg><span id="herdr-status" class="muted status-text status-text-full">connecting…</span><span id="herdr-status-short" class="muted status-text status-text-short">connecting…</span><span id="foot-pill-narrow" class="foot-pill-text foot-pill-narrow" aria-hidden="true"></span><span id="foot-pill-wide" class="foot-pill-text foot-pill-wide" aria-hidden="true"></span><svg class="foot-pill-ico foot-pill-up" id="foot-pill-up" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
         </a>
         <button type="button" class="update-note" id="update-note" data-i18n="side.updateNote" hidden>有新版</button>
         <div class="version-tip" id="version-tip" role="tooltip" hidden></div>

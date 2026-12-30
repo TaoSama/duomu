@@ -146,9 +146,7 @@
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
   .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
-  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -2px -4px max(-10px, -1 * max(8px, env(safe-area-inset-bottom))); }
-  .side-foot .foot-devices > .foot-status { position: relative; min-height: 36px; margin-block: 0; }
-  .side-foot .foot-devices > .foot-status::after { content: ""; position: absolute; inset: -8px 0 0; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px 0 max(-8px, -1 * max(8px, env(safe-area-inset-bottom))); }
 }
 @media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
   :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) { height: 44px; }

@@ -120,11 +120,10 @@ button.update-note.is-done {
     text-overflow: clip;
   }
 }
-/* Compact foldable layout already wraps .foot-devices and .foot-actions onto two full rows */
-@media (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-foot.has-wide-foot .foot-actions > a.icon-btn { display: inline-grid; }
-  .side-foot.has-wide-foot .foot-menu-folded,
-  .side-foot.has-wide-foot .foot-menu-folded-sep { display: none; }
+/* Foldable unfolded single-row pill keeps core shortcuts visible (changelog stays in More) */
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .side-foot.has-wide-foot .foot-actions > a.icon-btn:not(#nav-changelog):not([hidden]) { display: inline-grid; }
+  .side-foot.has-wide-foot .foot-menu-folded > :not(#menu-fold-changelog) { display: none; }
 }
 
 /* ─── Unified connection status dots (downloading / restarting / reconnecting) ─── */
@@ -337,9 +336,6 @@ html[lang="en"] .ha-pop-hub-r {
     min-width: var(--ctl-h);
     padding: 0 10px;
   }
-  .ha-pop-foot.is-progress {
-    padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom));
-  }
 }
 
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
@@ -357,7 +353,8 @@ html[lang="en"] .ha-pop-hub-r {
   .dot.restarting,
   .dot.reconnecting,
   .conn.attn,
-  .ha-upd-spin {
+  .ha-upd-spin,
+  .foot-pill-spin {
     animation: none !important;
   }
 }

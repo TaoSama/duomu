@@ -1,0 +1,749 @@
+// Browser regressions for foldable unfolded single-row pill sidebar footer:
+// single row, 4-icon order (wb/machines/prefs/more), changelog as first More item,
+// 3 targeted fixes (sticky hover gray bg, 673px upgrade icon disappearance, partial-offline dot),
+// narrow-to-wide widths, ZH/EN, light/dark, large text, all states, keyboard/a11y,
+// and 0-change guard on desktop & ordinary phone (portrait/landscape).
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { demoDir } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const origin = "http://collie-fold-footer.local";
+const MIME = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  woff2: "font/woff2",
+};
+
+let browser;
+let cachedDemoJs = "";
+
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  cachedDemoJs = await readFile(path.join(demoDir, "demo.js"), "utf8");
+  const { chromium } = require(playwright);
+  const options = { headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await chromium.launch(options);
+});
+
+after(async () => {
+  await browser?.close();
+});
+
+function buildPatchedDemo({
+  total = 8,
+  offlineCount = 0,
+  primaryOffline = false,
+  forceLagging = false,
+  forceSwitching = false,
+  upgradeProgress = null,
+} = {}) {
+  const remoteTotal = Math.max(0, total - 1);
+  const remoteOffline = primaryOffline ? Math.max(0, offlineCount - 1) : offlineCount;
+  const remotes = Array.from({ length: remoteTotal }, (_, i) => {
+    const online = i < remoteTotal - remoteOffline;
+    const id = i === 0 ? "macbook" : i === 1 ? "studio" : `node-${i + 1}`;
+    return { id, name: id, os: i < 2 ? "darwin/arm64" : "linux/amd64", online };
+  });
+  const haMachinesCode = remotes
+    .map(
+      (m) =>
+        `            { id: "${m.id}", name: "${m.name}", os: "${m.os}", online: ${m.online}, latency_ms: ${m.online ? 16 : 0}, free_gb: 240, version: "v0.2.41" }`,
+    )
+    .join(",\n");
+  const sseMachinesCode = [
+    `    { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: ${!primaryOffline}, version: "v0.2.41", agents: ["claude", "codex", "agy"] }`,
+    ...remotes.map(
+      (m) =>
+        `    { id: "${m.id}", name: "${m.name}", os: "${m.os}", home: "/home/dev", online: ${m.online}, version: "v0.2.41", agents: ["claude", "codex"] }`,
+    ),
+  ].join(",\n");
+
+  let body = cachedDemoJs.replace(
+    /machines:\s*\[\s*\{ id: "macbook"[\s\S]*?\{ id: "studio"[^\]]*\],/,
+    `machines: [\n${haMachinesCode}\n          ],`,
+  );
+  body = body.replace(
+    /const machines = \[\s*\{ id: ""[\s\S]*?\{ id: "macbook"[^\]]*\];/,
+    `const machines = [\n${sseMachinesCode}\n  ];`,
+  );
+  if (primaryOffline) {
+    body = body.replace(
+      'primary: { name: "hub-primary", url: "https://hub.example.com", host: "hub.example.com", online: !isStandby,',
+      'primary: { name: "hub-primary", url: "https://hub.example.com", host: "hub.example.com", online: false, conn_state: "offline",',
+    );
+    body = body.replace(
+      "    return {\n      ok: true,\n      agents:",
+      "    return {\n      ok: false,\n      agents:",
+    );
+  }
+  if (forceLagging) {
+    body = body.replace(
+      'const isLagging = haModeParam === "lagging";',
+      "const isLagging = true;",
+    );
+  }
+  if (forceSwitching) {
+    body = body.replace(
+      'failover: isStandby ? { state: "standby", action: "drill", step: 4 } : { state: "idle" },',
+      'failover: { state: "switching", action: "drill", step: 2, to_name: "standby-east" },',
+    );
+  }
+  if (upgradeProgress) {
+    const items = [
+      { id: "", name: "devbox", local: true, phase: 1, status: upgradeProgress.done > 0 ? "done" : "downloading", version: upgradeProgress.done > 0 ? "v0.2.42" : "v0.2.41" },
+      ...remotes.map((m, i) => ({
+        id: m.id,
+        name: m.name,
+        local: false,
+        phase: 2,
+        status: i + 1 < upgradeProgress.done ? "done" : "downloading",
+        version: i + 1 < upgradeProgress.done ? "v0.2.42" : "v0.2.41",
+      })),
+    ];
+    const wave = {
+      target_version: "v0.2.42",
+      updated_at: new Date().toISOString(),
+      items,
+    };
+    body = body.replace(
+      "  const demoUpgradeSnapshot = () => {",
+      `  window.__duomuDemoUpgrade = ${JSON.stringify(wave)};\n  const demoUpgradeSnapshot = () => {`,
+    );
+  }
+  return body;
+}
+
+async function openDemo(
+  t,
+  {
+    width = 673,
+    height = 730,
+    mobile = true,
+    lang = "zh",
+    theme = "light",
+    textScale = "",
+    compactSideW = 222,
+    hash = "#/collie",
+    query = "clean",
+    total = 8,
+    offlineCount = 0,
+    primaryOffline = false,
+    forceLagging = false,
+    forceSwitching = false,
+    upgradeProgress = null,
+    initScript = null,
+  } = {},
+) {
+  const effectiveQuery = query ? (query.includes("clean") ? query : `${query}&clean`) : "clean";
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: mobile ? 2 : 1,
+    isMobile: mobile,
+    hasTouch: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  const demoBody = buildPatchedDemo({ total, offlineCount, primaryOffline, forceLagging, forceSwitching, upgradeProgress });
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const rel = url.pathname.slice(1) || "index.html";
+    if (rel === "demo.js") return route.fulfill({ contentType: MIME.js, body: demoBody });
+    const contentType = MIME[rel.split(".").pop()];
+    if (!contentType || rel.includes("..")) return route.fulfill({ status: 404 });
+    try {
+      return route.fulfill({ contentType, body: await readFile(path.join(demoDir, rel)) });
+    } catch {
+      return route.fulfill({ status: 404 });
+    }
+  });
+  await context.addInitScript(
+    ({ lg, th, csw, ts }) => {
+      localStorage.setItem("duomu.lang", JSON.stringify(lg));
+      localStorage.setItem("duomu.theme", JSON.stringify(th));
+      localStorage.removeItem("duomu.skin");
+      localStorage.removeItem("duomu.sideW");
+      localStorage.setItem("duomu.sidebarCollapsed", "false");
+      if (csw) localStorage.setItem("duomu.compactSideW", JSON.stringify(csw));
+      else localStorage.removeItem("duomu.compactSideW");
+      if (ts) localStorage.setItem("duomu.text", JSON.stringify(ts));
+      else localStorage.removeItem("duomu.text");
+    },
+    { lg: lang, th: theme, csw: compactSideW, ts: textScale },
+  );
+  if (initScript) {
+    if (Array.isArray(initScript)) await context.addInitScript(initScript[0], initScript[1]);
+    else await context.addInitScript(initScript);
+  }
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  const fullUrl = `${origin}/?${effectiveQuery}${hash}`;
+  await page.goto(fullUrl, { waitUntil: "domcontentloaded" });
+  await page.locator("#app").waitFor();
+  if (hash === "#/collie" && (!mobile || width >= 600)) {
+    const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
+    if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
+      await toggle.click();
+    }
+  }
+  await page.locator("#nav-devices").waitFor({ state: "visible" });
+  t.after(() => assert.deepEqual(errors, [], `zero page errors (${fullUrl})`));
+  return page;
+}
+
+async function readFooterLayout(page) {
+  return page.evaluate(() => {
+    const foot = document.querySelector(".side-foot");
+    const dev = document.querySelector("#nav-devices");
+    const conn = document.querySelector("#conn");
+    const upd = document.querySelector("#update-note");
+    const fr = foot.getBoundingClientRect();
+    const dr = dev.getBoundingClientRect();
+    const dcs = getComputedStyle(dev);
+    const ccs = getComputedStyle(conn);
+    const hitBox = (el) => {
+      const r = el.getBoundingClientRect();
+      let left = r.left, right = r.right, top = r.top, bottom = r.bottom;
+      const af = getComputedStyle(el, "::after");
+      if (af.content && af.content !== "none" && af.position === "absolute") {
+        const at = parseFloat(af.top), al = parseFloat(af.left);
+        const aw = parseFloat(af.width), ah = parseFloat(af.height);
+        if ([at, al, aw, ah].every(Number.isFinite)) {
+          left = Math.min(left, r.left + al);
+          right = Math.max(right, r.left + al + aw);
+          top = Math.min(top, r.top + at);
+          bottom = Math.max(bottom, r.top + at + ah);
+        }
+      }
+      return {
+        id: el.id,
+        left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        width: r.width, height: r.height,
+        cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+        hitLeft: left, hitRight: right, hitTop: top, hitBottom: bottom,
+        hitW: right - left, hitH: bottom - top,
+      };
+    };
+    const icons = [...foot.querySelectorAll(".foot-actions .icon-btn")]
+      .filter((el) => el.getBoundingClientRect().width > 0)
+      .map(hitBox);
+    const visTextEl = [...dev.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
+      .find((el) => getComputedStyle(el).display !== "none");
+    const pillHit = hitBox(dev);
+    // Real elementFromPoint check on centers of pill and each visible icon
+    const ownHit = (el) => {
+      const r = el.getBoundingClientRect();
+      const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(h && (h === el || el.contains(h)));
+    };
+    const rootCs = getComputedStyle(document.documentElement);
+    const resolveVar = (name) => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const val = getComputedStyle(probe).color;
+      probe.remove();
+      return val;
+    };
+    return {
+      footH: Math.round(fr.height),
+      footW: Math.round(fr.width),
+      footOverflowX: foot.scrollWidth > foot.clientWidth + 1,
+      footOverflowY: foot.scrollHeight > foot.clientHeight + 1,
+      docOverflowX: document.documentElement.scrollWidth > window.innerWidth,
+      pill: {
+        ...pillHit,
+        radius: dcs.borderRadius,
+        bg: dcs.backgroundColor,
+        color: dcs.color,
+        tone: dev.dataset.pillTone || "",
+        mode: dev.dataset.pillMode || "",
+        ariaLabel: dev.getAttribute("aria-label") || "",
+        ownHit: ownHit(dev),
+        text: visTextEl?.textContent.trim() || "",
+        textClipped: visTextEl ? visTextEl.scrollWidth > visTextEl.clientWidth + 1 : true,
+        pillClipped: dev.scrollWidth > dev.clientWidth + 2,
+      },
+      connBg: ccs.backgroundColor,
+      connDisplay: ccs.display,
+      spinDisplay: document.querySelector("#foot-pill-spin") ? getComputedStyle(document.querySelector("#foot-pill-spin")).display : "none",
+      upDisplay: document.querySelector("#foot-pill-up") ? getComputedStyle(document.querySelector("#foot-pill-up")).display : "none",
+      updVisible: Boolean(upd && upd.getBoundingClientRect().width > 0),
+      icons,
+      iconsOwnHit: icons.every((b) => ownHit(document.getElementById(b.id))),
+      colorOk: resolveVar("--ok"),
+      colorAttn: resolveVar("--attn"),
+      colorInfo: resolveVar("--info"),
+      colorDanger: resolveVar("--danger"),
+      colorBg3: resolveVar("--bg-3"),
+    };
+  });
+}
+
+test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): single-row pill, 4 icons, 44px non-overlapping hit, a11y", async (t) => {
+  const cases = [
+    { width: 673, height: 730, compactSideW: 222, lang: "zh", theme: "light", textScale: "" },
+    { width: 673, height: 730, compactSideW: 268, lang: "zh", theme: "light", textScale: "" },
+    { width: 673, height: 730, compactSideW: 293, lang: "zh", theme: "light", textScale: "" },
+    { width: 820, height: 900, compactSideW: 360, lang: "zh", theme: "light", textScale: "" },
+    { width: 673, height: 730, compactSideW: 222, lang: "en", theme: "light", textScale: "" },
+    { width: 673, height: 730, compactSideW: 293, lang: "en", theme: "dark", textScale: "" },
+    { width: 673, height: 730, compactSideW: 222, lang: "zh", theme: "dark", textScale: "large" },
+    { width: 673, height: 730, compactSideW: 222, lang: "en", theme: "dark", textScale: "large" },
+  ];
+
+  for (const cfg of cases) {
+    const tag = `${cfg.width}-sw${cfg.compactSideW}-${cfg.lang}-${cfg.theme}-${cfg.textScale || "std"}`;
+    const page = await openDemo(t, { ...cfg, mobile: true, offlineCount: 0 });
+    const m = await readFooterLayout(page);
+
+    assert.equal(m.footOverflowX, false, `${tag}: no footer X overflow`);
+    assert.equal(m.footOverflowY, false, `${tag}: no footer Y overflow`);
+    assert.equal(m.docOverflowX, false, `${tag}: no page X overflow`);
+    assert.ok(m.footH >= 46 && m.footH <= 52, `${tag}: single-row footer height ~49px (got ${m.footH}px)`);
+    assert.deepEqual(
+      m.icons.map((b) => b.id),
+      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+      `${tag}: exact 4 icons in order (changelog moved to More)`,
+    );
+    assert.equal(m.updVisible, false, `${tag}: separate #update-note hidden on foldable`);
+    assert.equal(m.pill.ownHit, true, `${tag}: pill center hits itself`);
+    assert.equal(m.iconsOwnHit, true, `${tag}: all 4 icon centers hit themselves`);
+    assert.equal(m.pill.textClipped, false, `${tag}: pill text not clipped ("${m.pill.text}")`);
+    assert.equal(m.pill.pillClipped, false, `${tag}: pill box not clipped`);
+    assert.ok(m.pill.hitH >= 43.5 && m.pill.hitW >= 43.5, `${tag}: pill touch hit >=44x44 (got ${m.pill.hitW.toFixed(1)}x${m.pill.hitH.toFixed(1)})`);
+    assert.ok(m.pill.hitRight <= m.icons[0].hitLeft + 0.5, `${tag}: pill hit does not overlap first icon`);
+
+    for (let i = 0; i < m.icons.length; i++) {
+      const b = m.icons[i];
+      assert.ok(Math.abs(b.cy - m.pill.cy) <= 2, `${tag}: ${b.id} shares single row with pill`);
+      assert.ok(b.width >= 31.5 && b.width <= 34.5 && b.height >= 31.5 && b.height <= 34.5, `${tag}: ${b.id} visible 32-34px`);
+      assert.ok(b.hitH >= 43.5, `${tag}: ${b.id} hit height >=44px (got ${b.hitH.toFixed(1)})`);
+      if (i > 0) {
+        assert.ok(m.icons[i - 1].hitRight <= b.hitLeft + 0.5, `${tag}: adjacent icon hit areas must not overlap`);
+      }
+    }
+
+    // Pill narrow vs wide copy
+    if (cfg.compactSideW < 268) {
+      assert.match(m.pill.text, /^\d+\/\d+$/, `${tag}: narrow pill shows compact ratio (got "${m.pill.text}")`);
+    } else if (cfg.compactSideW >= 293) {
+      assert.match(m.pill.text, cfg.lang === "en" ? /^\d+\/\d+ online$/ : /^\d+\/\d+ 在线$/, `${tag}: wide pill shows full short text (got "${m.pill.text}")`);
+    }
+    // Accessible name reads full online status
+    assert.match(
+      m.pill.ariaLabel,
+      cfg.lang === "en" ? /\d+\/\d+\s+online/i : /\d+\/\d+\s*台电脑在线/,
+      `${tag}: screen reader aria-label reads full online status (got "${m.pill.ariaLabel}")`,
+    );
+  }
+});
+
+test("foldable unfolded: 3 targeted fixes (sticky hover gray bg, partial-offline amber dot, upgrade icons) + More changelog + workbench-off + keyboard focus", async (t) => {
+  // 1) Sticky :hover gray bg fix + Changelog as first item in More menu + keyboard focus
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh" });
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const openState = await page.evaluate(() => {
+      const more = document.querySelector("#foot-more");
+      const menu = document.querySelector("#foot-menu");
+      const visibleItems = [...menu.querySelectorAll('[role="menuitem"]')].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      );
+      return {
+        ariaExp: more.getAttribute("aria-expanded"),
+        bgOpen: getComputedStyle(more).backgroundColor,
+        firstItemId: visibleItems[0]?.id || "",
+        foldedIds: visibleItems.filter((el) => el.closest(".foot-menu-folded")).map((el) => el.id),
+      };
+    });
+    assert.equal(openState.ariaExp, "true");
+    assert.equal(openState.firstItemId, "menu-fold-changelog", "changelog must be first item in More menu on foldable");
+    assert.deepEqual(openState.foldedIds, ["menu-fold-changelog"], "only changelog is folded in More menu");
+
+    // Tap #foot-more again to close -> must NOT leave gray --bg-3 sticky hover background!
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu").waitFor({ state: "hidden" });
+    const closedBg = await page.evaluate(() => getComputedStyle(document.querySelector("#foot-more")).backgroundColor);
+    assert.equal(closedBg, "rgba(0, 0, 0, 0)", `closing More must not leave sticky gray hover bg (got ${closedBg})`);
+
+    // Navigate to changelog via More menu
+    await page.locator("#foot-more").tap();
+    await page.locator("#menu-fold-changelog").tap();
+    await page.waitForFunction(() => location.hash === "#/changelog");
+
+    // Keyboard focus on pill
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#nav-devices").focus();
+    const activeId = await page.evaluate(() => document.activeElement?.id || "");
+    assert.equal(activeId, "nav-devices", "status pill must be keyboard focusable");
+  }
+
+  // 2) Partial offline (6/8) -> amber dot (NOT green!) and amber pill tint
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", offlineCount: 2 });
+    const m = await readFooterLayout(page);
+    assert.equal(m.connBg, m.colorAttn, `partial offline dot must be amber --attn (${m.colorAttn}), not green (${m.colorOk}); got ${m.connBg}`);
+    assert.equal(m.pill.tone, "attn", "partial offline pill uses attn tone");
+    assert.equal(m.pill.textClipped, false);
+    assert.equal(m.footOverflowX, false);
+  }
+
+  // 3) Update available + Upgrading + Failed at 673px / 222px: icons NEVER disappear, pill reflects each state cleanly
+  {
+    const page = await openDemo(t, {
+      width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh",
+      query: "ha=update&clean",
+      initScript: () => { window.__duomuDemoUpdateDelayMs = 60000; },
+    });
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    const updReady = await readFooterLayout(page);
+    assert.equal(updReady.pill.mode, "update", "update-ready mode on pill");
+    assert.equal(updReady.pill.tone, "attn", "update-ready pill uses attn tone");
+    assert.notEqual(updReady.upDisplay, "none", "update-ready pill shows inline up-arrow icon");
+    assert.equal(updReady.updVisible, false, "separate #update-note hidden on foldable");
+    assert.deepEqual(updReady.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"]);
+    assert.equal(updReady.footOverflowX, false);
+
+    // Tap pill -> opens #ha-pop -> click Update All -> close popover -> check upgrading state at 673px / 222px
+    await page.locator("#nav-devices").tap();
+    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+    await page.locator("#ha-pop-foot.is-progress").waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+
+    const upgrading = await readFooterLayout(page);
+    assert.equal(upgrading.pill.mode, "updating", "upgrading mode on pill");
+    assert.equal(upgrading.pill.tone, "info", "upgrading pill uses info tone");
+    assert.notEqual(upgrading.spinDisplay, "none", "upgrading pill shows spinner");
+    assert.equal(upgrading.connDisplay, "none", "upgrading pill hides static dot in favor of spinner");
+    assert.deepEqual(
+      upgrading.icons.map((b) => b.id),
+      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+      "Fix #2: upgrading at 673px must NOT hide footer icons",
+    );
+    assert.equal(upgrading.footOverflowX, false);
+    assert.equal(upgrading.pill.textClipped, false);
+  }
+
+  // 4) Update failed state at 673px / 222px
+  {
+    const page = await openDemo(t, {
+      width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh",
+      query: "ha=update&clean",
+      initScript: () => { window.__duomuDemoUpdateFail = new Set([""]); },
+    });
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    await page.locator("#nav-devices").tap();
+    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+    await page.locator('#ha-pop [data-ha-act="retry-failed"]').waitFor({ state: "visible", timeout: 8000 });
+    await page.keyboard.press("Escape");
+    const failed = await readFooterLayout(page);
+    assert.equal(failed.pill.mode, "failed");
+    assert.equal(failed.pill.tone, "bad");
+    assert.deepEqual(failed.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"]);
+    assert.equal(failed.footOverflowX, false);
+    assert.equal(failed.pill.textClipped, false);
+  }
+
+  // 5) Workbench disabled (#nav-wb hidden) -> 3 icons cleanly aligned
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh" });
+    await page.evaluate(() => { document.querySelector("#nav-wb").hidden = true; });
+    const m = await readFooterLayout(page);
+    assert.deepEqual(m.icons.map((b) => b.id), ["nav-machines", "nav-prefs", "foot-more"]);
+    assert.equal(m.footOverflowX, false);
+    assert.equal(m.pill.textClipped, false);
+  }
+});
+
+test("desktop (1440x900) and ordinary phone (390x844 portrait, 844x390 landscape) stay untouched", async (t) => {
+  // Desktop 1440x900 mouse: all 5 icons visible, no pill style, partial-offline dot untouched, More menu has no folded changelog
+  {
+    const page = await openDemo(t, { width: 1440, height: 900, mobile: false, compactSideW: 0, lang: "zh", offlineCount: 2 });
+    const m = await readFooterLayout(page);
+    assert.deepEqual(
+      m.icons.map((b) => b.id),
+      ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+      "desktop keeps all 5 icons including changelog",
+    );
+    assert.notEqual(m.pill.radius, "999px", "desktop status must not turn into foldable pill");
+    assert.equal(m.connBg, m.colorOk, "desktop partial-offline dot stays unchanged");
+    assert.equal(m.spinDisplay, "none");
+    assert.equal(m.upDisplay, "none");
+    assert.equal(m.pill.ariaLabel, "", "P2-2: desktop #nav-devices must NOT get foldable aria-label");
+
+    await page.locator("#foot-more").click();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const foldedVisible = await page.evaluate(() =>
+      [...document.querySelectorAll("#foot-menu .foot-menu-folded [role='menuitem']")].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      ).length,
+    );
+    assert.equal(foldedVisible, 0, "desktop idle More menu must not show folded changelog");
+  }
+
+  // Ordinary phone portrait (390x844 #/) and landscape (844x390 #/): untouched (including no aria-label override)
+  for (const vp of [
+    { width: 390, height: 844, name: "phone-portrait" },
+    { width: 844, height: 390, name: "phone-landscape" },
+  ]) {
+    const page = await openDemo(t, { width: vp.width, height: vp.height, mobile: true, compactSideW: 0, hash: "#/", lang: "zh" });
+    const m = await readFooterLayout(page);
+    assert.deepEqual(
+      m.icons.map((b) => b.id),
+      ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+      `${vp.name}: keeps all 5 icons`,
+    );
+    assert.notEqual(m.pill.radius, "999px", `${vp.name}: must not use foldable pill style`);
+    assert.equal(m.pill.ariaLabel, "", `${vp.name}: P2-2 #nav-devices must NOT get foldable aria-label`);
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const foldedVisible = await page.evaluate(() =>
+      [...document.querySelectorAll("#foot-menu .foot-menu-folded [role='menuitem']")].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      ).length,
+    );
+    assert.equal(foldedVisible, 0, `${vp.name}: idle More menu must not show folded changelog`);
+  }
+
+  // Breakpoint crossing: foldable 673 -> phone 390 removes aria-label, back to 673 restores it
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/", lang: "zh" });
+    const onFold = await page.evaluate(() => document.querySelector("#nav-devices").getAttribute("aria-label") || "");
+    assert.ok(onFold.includes("8/8"), `foldable sets descriptive aria-label (got "${onFold}")`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    const onPhone = await page.evaluate(() => document.querySelector("#nav-devices").getAttribute("aria-label"));
+    assert.equal(onPhone, null, "crossing from foldable to 390 phone must remove foldable aria-label");
+    await page.setViewportSize({ width: 673, height: 730 });
+    await page.waitForTimeout(100);
+    const backFold = await page.evaluate(() => document.querySelector("#nav-devices").getAttribute("aria-label") || "");
+    assert.ok(backFold.includes("8/8"), `crossing back to foldable restores aria-label (got "${backFold}")`);
+  }
+});
+
+test("R1 fixes (P1-1, P1-2, P2-1): 222px 2/3-digit counts never clip, lagging+upgrade/fail priority, 0/8 offline, outage & switching", async (t) => {
+  const assertNoClipWith4Icons = (m, label) => {
+    assert.equal(m.footOverflowX, false, `${label}: footer must not overflow X`);
+    assert.equal(m.pill.textClipped, false, `${label}: pill text "${m.pill.text}" must not clip`);
+    assert.deepEqual(
+      m.icons.map((b) => b.id),
+      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+      `${label}: keeps all 4 icons intact`,
+    );
+    for (const b of m.icons) {
+      assert.ok(b.width >= 31.5 && b.width <= 34.5 && b.height >= 31.5 && b.height <= 34.5, `${label} ${b.id}: stays 32px (${b.width}x${b.height})`);
+      assert.ok(b.hitH >= 43.5, `${label} ${b.id}: vertical hit >=44px (got ${b.hitH})`);
+    }
+    assert.ok(m.pill.right <= m.icons[0].left + 0.5, `${label}: pill never overlaps #nav-wb (${m.pill.right} > ${m.icons[0].left})`);
+    assert.ok(m.pill.hitH >= 43.5 && m.pill.hitW >= 43.5, `${label}: pill hit >=44x44 (${m.pill.hitW}x${m.pill.hitH})`);
+  };
+
+  // P1-1: 222px counts: 8/8, 12/12 (normal + update), 10/12 upgrading, 100/100 (normal + update + upgrading)
+  for (const sc of [
+    { label: "222-8of8-normal", total: 8, query: "clean", expectText: "8/8" },
+    { label: "222-8of8-update", total: 8, query: "ha=update&clean", expectText: "8/8", expectMode: "update" },
+    { label: "222-12of12-normal", total: 12, query: "clean", expectText: "12/12" },
+    { label: "222-12of12-update", total: 12, query: "ha=update&clean", expectText: "12/12", expectMode: "update" },
+    { label: "222-100of100-normal", total: 100, query: "clean", expectText: "100/100" },
+    { label: "222-100of100-update", total: 100, query: "ha=update&clean", expectText: "100/100", expectMode: "update" },
+  ]) {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", total: sc.total, query: sc.query });
+    if (sc.expectMode === "update") await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.text, sc.expectText, `${sc.label}: pill text exact`);
+    if (sc.expectMode) assert.equal(m.pill.mode, sc.expectMode, `${sc.label}: mode`);
+    assertNoClipWith4Icons(m, sc.label);
+  }
+
+  // P1-1: 222px 10/12 upgrading & 100/101 (3-digit) upgrading
+  for (const sc of [
+    { label: "222-10of12-updating", total: 12, done: 10 },
+    { label: "222-100of101-updating", total: 101, done: 100 },
+  ]) {
+    const page = await openDemo(t, {
+      width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", total: sc.total,
+      query: "ha=update&clean",
+      upgradeProgress: { done: sc.done },
+    });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.mode, "updating", `${sc.label}: mode`);
+    assert.equal(m.pill.tone, "info", `${sc.label}: tone`);
+    assert.equal(m.pill.text, `${sc.done}/${sc.total}`, `${sc.label}: exact ratio`);
+    assertNoClipWith4Icons(m, sc.label);
+  }
+
+  // P2-1: Lagging only (12/12 online) -> 222px shows amber dot + "滞后" / "Lag", aria-label has consistent 12/12 + lagging
+  for (const lang of ["zh", "en"]) {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang, total: 12, query: "ha=lagging&clean" });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillTone === "attn");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.tone, "attn", `lagging-${lang}: amber pill`);
+    assert.equal(m.connBg, m.colorAttn, `lagging-${lang}: amber dot`);
+    assert.equal(m.pill.text, lang === "zh" ? "滞后" : "Lag", `lagging-${lang}: concise narrow cue instead of bare 12/12`);
+    assert.ok(m.pill.ariaLabel.includes("12/12"), `lagging-${lang}: aria-label uses consistent 12/12 fleet count (got "${m.pill.ariaLabel}")`);
+    assert.ok(lang === "zh" ? /滞后/.test(m.pill.ariaLabel) : /lag/i.test(m.pill.ariaLabel), `lagging-${lang}: aria-label mentions lagging`);
+    assertNoClipWith4Icons(m, `lagging-${lang}`);
+  }
+
+  // P1-2: Lagging + Upgrading -> pill prioritizes blue updating, aria-label & #ha-pop keep BOTH lagging and updating
+  {
+    const page = await openDemo(t, {
+      width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", total: 8,
+      query: "ha=update&clean", forceLagging: true,
+      initScript: () => { window.__duomuDemoUpdateDelayMs = 4000; },
+    });
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    await page.locator("#nav-devices").tap();
+    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    const popText = await page.locator("#ha-pop").textContent();
+    assert.ok(/滞后/.test(popText) && /升级/.test(popText), `lag+updating popover keeps both states (got "${popText.slice(0, 120)}")`);
+    await page.keyboard.press("Escape");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.mode, "updating", "P1-2: lagging+updating prioritizes updating pill");
+    assert.equal(m.pill.tone, "info");
+    assert.ok(/升级/.test(m.pill.ariaLabel) && /滞后/.test(m.pill.ariaLabel), `P1-2: aria-label includes both updating and lagging (got "${m.pill.ariaLabel}")`);
+    assertNoClipWith4Icons(m, "lag-updating");
+  }
+
+  // P1-2: Lagging + Failed -> pill prioritizes red failed, aria-label & #ha-pop keep BOTH lagging and failed
+  {
+    const page = await openDemo(t, {
+      width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", total: 8,
+      query: "ha=update&clean", forceLagging: true,
+      initScript: () => { window.__duomuDemoUpdateFail = new Set([""]); },
+    });
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    await page.locator("#nav-devices").tap();
+    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+    await page.locator('#ha-pop [data-ha-act="retry-failed"]').waitFor({ state: "visible", timeout: 8000 });
+    const popText = await page.locator("#ha-pop").textContent();
+    assert.ok(/滞后/.test(popText) && /重试|失败/.test(popText), "lag+failed popover keeps both states");
+    await page.keyboard.press("Escape");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.mode, "failed", "P1-2: lagging+failed prioritizes failed pill");
+    assert.equal(m.pill.tone, "bad");
+    assert.ok(/失败/.test(m.pill.ariaLabel) && /滞后/.test(m.pill.ariaLabel), `P1-2: aria-label includes both failed and lagging (got "${m.pill.ariaLabel}")`);
+    assertNoClipWith4Icons(m, "lag-failed");
+  }
+
+  // 0/8 all offline at 222px
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", total: 8, offlineCount: 8, primaryOffline: true });
+    await page.waitForFunction(() => document.querySelector("#foot-pill-narrow")?.textContent?.trim() === "0/8");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.mode, "offline");
+    assert.equal(m.pill.tone, "attn");
+    assert.equal(m.connBg, m.colorAttn);
+    assert.equal(m.pill.text, "0/8");
+    assert.ok(m.pill.ariaLabel.includes("0/8"), `0/8 aria-label (got "${m.pill.ariaLabel}")`);
+    assertNoClipWith4Icons(m, "222-0of8-offline");
+  }
+
+  // Primary hub down (?ha=outage) & failover switching (forceSwitching) at 222px
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", query: "ha=outage&clean" });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "ha" && document.querySelector("#nav-devices")?.dataset.pillTone === "bad");
+    // Hide the full-screen outage recovery shell overlay so elementFromPoint can verify footer hit boxes underneath
+    await page.evaluate(() => { const sh = document.querySelector("#ha-recovery-shell"); if (sh) sh.hidden = true; });
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.tone, "bad");
+    assert.equal(m.pill.text, "断开");
+    assert.ok(/主服失联|断开/.test(m.pill.ariaLabel), `primary down aria-label (got "${m.pill.ariaLabel}")`);
+    assertNoClipWith4Icons(m, "222-primary-down");
+  }
+  {
+    const page = await openDemo(t, { width: 673, height: 730, mobile: true, compactSideW: 222, lang: "zh", forceSwitching: true });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "switching");
+    const m = await readFooterLayout(page);
+    assert.equal(m.pill.tone, "info");
+    assert.equal(m.pill.text, "切换");
+    assert.notEqual(m.spinDisplay, "none");
+    assertNoClipWith4Icons(m, "222-switching");
+  }
+});
+
+test("R2 P1: outage recovery Retry restores footer text, dot, and pill on desktop (1440), phone (390), and foldable (673)", async (t) => {
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie", fold: false },
+    { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/", fold: false },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie", fold: true },
+  ]) {
+    const page = await openDemo(t, {
+      width: vp.width,
+      height: vp.height,
+      mobile: vp.mobile,
+      compactSideW: vp.compactSideW,
+      hash: vp.hash,
+      lang: "zh",
+      total: 8,
+      query: "ha=outage&clean",
+    });
+    await page.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
+    await page.locator('#ha-recovery-shell [data-ha-act="rec-retry"]').click();
+    await page.locator("#ha-recovery-shell").waitFor({ state: "hidden" });
+    if (vp.fold) {
+      const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
+      if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
+        await toggle.tap();
+      }
+      await page.locator("#nav-devices").waitFor({ state: "visible" });
+    }
+    const state = await page.evaluate(() => {
+      const dev = document.querySelector("#nav-devices");
+      const conn = document.querySelector("#conn");
+      const full = document.querySelector("#herdr-status");
+      const narrow = document.querySelector("#foot-pill-narrow");
+      const probe = (v) => {
+        const d = document.createElement("span");
+        d.style.backgroundColor = `var(${v})`;
+        document.body.appendChild(d);
+        const bg = getComputedStyle(d).backgroundColor;
+        d.remove();
+        return bg;
+      };
+      return {
+        isBad: dev.classList.contains("is-bad"),
+        connClass: conn.className,
+        connBg: getComputedStyle(conn).backgroundColor,
+        colorOk: probe("--ok"),
+        fullText: full?.textContent?.trim() || "",
+        pillText: narrow?.textContent?.trim() || "",
+        pillMode: dev.dataset.pillMode || "",
+        pillTone: dev.dataset.pillTone || "",
+        ariaLabel: dev.getAttribute("aria-label"),
+      };
+    });
+    assert.equal(state.isBad, false, `${vp.name}: #nav-devices must clear is-bad after retry`);
+    assert.equal(state.connBg, state.colorOk, `${vp.name}: #conn dot must return to green --ok (class="${state.connClass}")`);
+    assert.ok(!/失联|断开/.test(state.fullText), `${vp.name}: #herdr-status must not stay stuck on outage text (got "${state.fullText}")`);
+    assert.ok(state.fullText.includes("8/8"), `${vp.name}: #herdr-status restores 8/8 online (got "${state.fullText}")`);
+    if (vp.fold) {
+      assert.equal(state.pillMode, "normal", `${vp.name}: pill mode returns to normal`);
+      assert.equal(state.pillTone, "", `${vp.name}: pill tone clears`);
+      assert.equal(state.pillText, "8/8", `${vp.name}: pill text restores 8/8`);
+      assert.ok((state.ariaLabel || "").includes("8/8"), `${vp.name}: foldable aria-label restores 8/8`);
+    } else {
+      assert.equal(state.ariaLabel, null, `${vp.name}: non-foldable keeps main aria-label behavior (null)`);
+    }
+  }
+});

@@ -446,13 +446,13 @@ test("Source audit: every <dialog>, non-dialog .sheet, and grab handle is wired 
   }
 });
 
-test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint crossing (710<->840/1440), and desktop Enter focus", async (t) => {
-  // Part A: 390px and 710px (ZH & EN) swipe, backdrop, Escape, close btn, Back, and P2 unclipped 44x44 hit area
+test("#ha-pop 390px/599px swipe, unclipped 44x44 close hit target, breakpoint crossing (599<->710/1440), and desktop Enter focus", async (t) => {
+  // Part A: 390px and 599px (ZH & EN) swipe, backdrop, Escape, close btn, Back, and P2 unclipped 44x44 hit area
   for (const cfg of [
     { width: 390, height: 844, lang: "zh", route: "?ha=update&clean#/" },
-    { width: 710, height: 844, lang: "zh", route: "?ha=update&clean#/collie" },
+    { width: 599, height: 844, lang: "zh", route: "?ha=update&clean#/" },
     { width: 390, height: 844, lang: "en", route: "?ha=update&clean#/" },
-    { width: 710, height: 844, lang: "en", route: "?ha=update&clean#/collie" },
+    { width: 599, height: 844, lang: "en", route: "?ha=update&clean#/" },
   ]) {
     const { page, cdp } = await openDemo(t, cfg, cfg.route);
     await ensureNavDevicesVisible(page);
@@ -542,15 +542,15 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
     await page.waitForFunction(() => !document.getElementById("ha-pop").open);
   }
 
-  // Part B (P1-2): Crossing 760px breakpoint (710->840 foldable unfold & 1440->710 narrow) keeps #ha-pop open!
+  // Part B (P1-2): Crossing 599.98px breakpoint (599->710 foldable unfold & 1440->599 narrow) keeps #ha-pop open!
   {
-    const { page } = await openDemo(t, { width: 710, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    const { page } = await openDemo(t, { width: 599, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
     await ensureNavDevicesVisible(page);
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    assert.equal(await page.evaluate(() => document.getElementById("ha-pop").matches(":modal")), true, "starts modal at 710px");
+    assert.equal(await page.evaluate(() => document.getElementById("ha-pop").matches(":modal")), true, "starts modal at 599px");
 
-    await page.setViewportSize({ width: 840, height: 844 });
+    await page.setViewportSize({ width: 710, height: 844 });
     await page.waitForTimeout(250);
     const unfolded = await page.evaluate(() => {
       const pop = document.getElementById("ha-pop");
@@ -558,9 +558,9 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
       return { open: pop.open, hidden: pop.hidden, isModal: pop.matches(":modal"), scrimHidden: scrim.hidden };
     });
     assert.deepEqual(unfolded, { open: true, hidden: false, isModal: false, scrimHidden: false },
-      "unfolding 710->840 must keep #ha-pop open as non-modal popover");
+      "unfolding 599->710 must keep #ha-pop open as non-modal popover");
 
-    await page.setViewportSize({ width: 710, height: 844 });
+    await page.setViewportSize({ width: 599, height: 844 });
     await page.waitForTimeout(250);
     const folded = await page.evaluate(() => {
       const pop = document.getElementById("ha-pop");
@@ -568,11 +568,11 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
       return { open: pop.open, hidden: pop.hidden, isModal: pop.matches(":modal"), scrimHidden: scrim.hidden };
     });
     assert.deepEqual(folded, { open: true, hidden: false, isModal: true, scrimHidden: true },
-      "folding 840->710 must keep #ha-pop open as modal drawer");
+      "folding 710->599 must keep #ha-pop open as modal drawer");
   }
 
   // Part C (P1-4 & P1-2): Desktop 1440 keyboard Enter on #nav-devices preserves focus & toggles closed,
-  // and shrinking 1440->710 keeps #ha-pop open.
+  // and shrinking 1440->599 keeps #ha-pop open.
   {
     const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
     await page.locator("#nav-devices").focus();
@@ -591,10 +591,10 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
     await page.waitForTimeout(180);
 
-    // Reopen at 1440 and shrink to 710 -> stays open
+    // Reopen at 1440 and shrink to 599 -> stays open as modal drawer
     await page.keyboard.press("Enter");
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    await page.setViewportSize({ width: 710, height: 844 });
+    await page.setViewportSize({ width: 599, height: 844 });
     await page.waitForTimeout(250);
     const shrunk = await page.evaluate(() => ({
       open: document.getElementById("ha-pop").open,
@@ -602,7 +602,7 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
       isModal: document.getElementById("ha-pop").matches(":modal"),
     }));
     assert.deepEqual(shrunk, { open: true, hidden: false, isModal: true },
-      "shrinking desktop 1440->710 must keep #ha-pop open as modal drawer");
+      "shrinking desktop 1440->599 must keep #ha-pop open as modal drawer");
   }
 });
 

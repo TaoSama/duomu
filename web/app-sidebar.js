@@ -849,6 +849,7 @@ duomuApp.register(function* (shared) {
       devicesLink.classList.toggle("is-split", !!connSum?.isSplit);
     }
     if (typeof shared.syncHaFooterStatus === "function") shared.syncHaFooterStatus();
+    if (typeof shared.syncFoldFooterPill === "function") shared.syncFoldFooterPill();
     if (typeof shared.renderHaPopover === "function") shared.renderHaPopover();
     const baseDocTitle = globalThis.__duomuDemo
       ? (globalThis.DuomuI18n?.t("demo.title", null, "Duomu 演示") ?? "Duomu 演示")
