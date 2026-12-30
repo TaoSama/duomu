@@ -76,6 +76,7 @@ type Trigger struct {
 	OwnerDone              []ownerConfirm      `json:"owner_done,omitempty"`             // the calls that ran, or may have
 	OwnerTell              bool                `json:"owner_tell,omitempty"`             // the hub tells the owner of OwnerResults, while the assistant goes on
 	OwnerTold              string              `json:"owner_told,omitempty"`             // the send that told the owner so
+	OwnerRetold            bool                `json:"owner_retold,omitempty"`           // it failed, and was sent once more
 	OwnerRun               *runInfo            `json:"owner_run,omitempty"`              // what wrote the last of them, for the footer
 	OwnerNoFooter          bool                `json:"owner_no_footer,omitempty"`        // the rule they came in under has the footer off
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub

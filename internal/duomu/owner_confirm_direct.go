@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -350,14 +351,16 @@ func (h *extHost) confirmReceipt(claim *claimedOwnerConfirm, cause error) error 
 func (h *extHost) finishOwnerConfirms(t *Trigger) bool {
 	summary := ownerConfirmSummary(t.OwnerResults)
 	if !t.OwnerGoesOn {
-		err := h.answerOwnerConfirms(t, summary)
+		told, err := h.answerOwnerConfirms(t, summary)
 		if err == nil {
 			if err := h.saveOwnerConfirms(t.ID, func(t *Trigger) {
 				t.Status, t.OwnerDirect, t.PendingWorking, t.WaitForConvWorker = "delivered", false, false, false
+				t.OwnerTold = cmp.Or(told, t.OwnerTold)
 			}); err != nil {
 				log.Printf("ext: finish confirmed request %s: %v", t.ID, err)
 				return false
 			}
+			h.retellOwnerConfirms(t.ID, told)
 			return true
 		}
 		// The owner has to hear it: let the assistant tell them.
@@ -389,6 +392,8 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bo
 		}
 		if err != nil {
 			log.Printf("ext: tell the owner about %s: %v", t.ID, err)
+		} else {
+			h.retellOwnerConfirms(t.ID, told.Ref)
 		}
 	}
 	h.sp.wakeRouterLoop()
@@ -396,15 +401,19 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bo
 	return true
 }
 
-// answerOwnerConfirms answers the request once, even when finishing it is retried.
-func (h *extHost) answerOwnerConfirms(t *Trigger, summary string) error {
+// answerOwnerConfirms answers the request once, even when finishing it is
+// retried, and returns the send that does, if it is this one.
+func (h *extHost) answerOwnerConfirms(t *Trigger, summary string) (string, error) {
 	_, convID, _ := channelOf(t.Thread)
 	told, err := hasActiveTriggerAnswerExec(h.sp.db, convID, t.ID)
 	if err != nil || told {
-		return err
+		return "", err
 	}
-	_, err = h.sendOut(t.Thread, summary, extproto.KindAnswer, t.ownerRun(), t.ID)
-	return err
+	o, err := h.sendOut(t.Thread, summary, extproto.KindAnswer, t.ownerRun(), t.ID)
+	if err != nil {
+		return "", err
+	}
+	return o.Ref, nil
 }
 
 // ownerRun is what wrote the calls the owner approved, for the footer.

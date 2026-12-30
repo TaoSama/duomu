@@ -1224,6 +1224,7 @@ func (h *extHost) handleLarkProgressOutboxTerminal(o *OutboxItem) {
 	if h == nil || o == nil || !strings.HasPrefix(o.Conv, larkxID+":") || o.Trigger == "" {
 		return
 	}
+	go h.retellOwnerConfirms(o.Trigger, o.Ref)
 	if o.Kind == extproto.KindAnswer || o.Kind == extproto.KindResult {
 		h.recallLarkProgressForTrigger(o.Conv, o.Trigger)
 	}

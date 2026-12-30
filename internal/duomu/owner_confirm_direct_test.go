@@ -30,7 +30,9 @@ type directConfirm struct {
 	refuses error // what it answers before doing anything
 
 	beforeRun  func()       // runs as the connector takes a call the hub runs
-	replyFails error        // what the next reply to the owner fails with
+	replyFails []error      // what the next replies to the owner fail with
+	sends      int          // replies tried
+	tried      []string
 	duringSend func()       // runs before the connector answers a send
 	reads      func() error // what reading the approving message back fails with
 }
@@ -93,8 +95,11 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
 			}
-			if err := d.replyFails; err != nil {
-				d.replyFails = nil
+			d.sends++
+			d.tried = append(d.tried, req.Text)
+			if len(d.replyFails) > 0 {
+				err := d.replyFails[0]
+				d.replyFails = d.replyFails[1:]
 				return nil, err
 			}
 			d.replies = append(d.replies, req)
@@ -148,7 +153,7 @@ func (d *directConfirm) asks(request string, calls ...directCall) *Trigger {
 func (d *directConfirm) forget() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.calls, d.replies = nil, nil
+	d.calls, d.replies, d.sends, d.tried = nil, nil, 0, nil
 }
 
 // arrives delivers the owner's message as the connector does.

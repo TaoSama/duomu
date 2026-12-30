@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"reflect"
 	"regexp"
 	"slices"
@@ -153,21 +154,22 @@ func (h *extHost) toldAlready(t *Trigger, text string, reuse bool) (*OutboxItem,
 	if t.OwnerTold != "" {
 		told = h.store.out(t.OwnerTold)
 	}
-	if told == nil || told.State == extproto.DeliveryFailed || told.State == extproto.DeliveryExpired {
+	if told == nil { // never queued: the answer carries them
 		summary := ownerConfirmSummary(t.OwnerResults)
-		if told != nil { // what the hub meant to say
-			summary = strings.TrimSuffix(told.Text, "\n\n"+told.Footer)
-		}
 		if rest := linesNotIn(text, summary); rest != "" {
 			summary += "\n\n" + rest
 		}
 		return nil, summary, nil
 	}
-	if !reuse || linesNotIn(text, told.Text) != "" {
-		return nil, text, nil
+	rest := linesNotIn(text, told.Text)
+	if reuse && rest == "" {
+		told.Kind = extproto.KindAnswer
+		return told, text, h.store.putOut(told)
 	}
-	told.Kind = extproto.KindAnswer
-	return told, text, h.store.putOut(told)
+	if told.State == extproto.DeliveryFailed || told.State == extproto.DeliveryExpired {
+		return nil, cmp.Or(rest, text), nil // retellOwnerConfirms sends them again
+	}
+	return nil, text, nil
 }
 
 // linesNotIn is what text says beyond told, and beyond saying there is nothing left.
