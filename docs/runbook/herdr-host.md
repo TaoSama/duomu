@@ -4,7 +4,7 @@
 
 ## 独立试验
 
-不碰正在用的 herdr：用单独的目录、配置、socket 和 launchd 任务名。整段在普通终端里按顺序执行，不要在 herdr 面板里执行。
+不碰正在用的 herdr：用单独的目录、配置、socket 和 launchd 任务名。整段在同一个终端里按顺序执行；要操作试验用的 herdr，一律用下面的 `h`，直接运行 `herdr` 会动到正式的。
 
 **1. 准备。** 按部署技能配好签名环境变量，构建两个版本：
 
@@ -45,7 +45,7 @@ cat > "$T/job.plist" <<PLIST
 </dict></plist>
 PLIST
 launchctl bootstrap "gui/$(id -u)" "$T/job.plist"
-h() { env -u HERDR_SESSION -u HERDR_PANE_ID XDG_CONFIG_HOME="$T/cfg" XDG_STATE_HOME="$T/state" HERDR_SOCKET_PATH="$T/cfg/herdr/herdr.sock" herdr "$@"; }
+h() { env -u HERDR_SESSION -u HERDR_PANE_ID -u HERDR_CLIENT_SOCKET_PATH XDG_CONFIG_HOME="$T/cfg" XDG_STATE_HOME="$T/state" HERDR_SOCKET_PATH="$T/cfg/herdr/herdr.sock" herdr "$@"; }
 sleep 12; h status server; cat "$T/host.log"
 h workspace create --cwd "$T"; h pane list     # 记下 pane_id
 P=<pane_id>
@@ -57,8 +57,8 @@ P=<pane_id>
 cat > "$T/probe.sh" <<'PROBE'
 cd "$(dirname "$0")" || exit 1
 for d in Downloads Documents; do
-  echo "fd $d $(./bin/fd -u -d 1 . "$HOME/$d" | wc -l) exit-ok"
-  echo "rg $d $(./bin/rg --files -uu --max-depth 1 "$HOME/$d" | wc -l) exit-ok"
+  echo "fd $d $(./bin/fd -u -d 1 . "$HOME/$d" | wc -l)"
+  echo "rg $d $(./bin/rg --files -uu --max-depth 1 "$HOME/$d" | wc -l)"
   echo "python $d $(python3 -c 'import os,sys; print(len(os.listdir(sys.argv[1])))' "$HOME/$d")"
 done
 echo "probe done $1"
@@ -117,4 +117,4 @@ launchctl bootout "gui/$(id -u)/com.duomu.herdr-host"
 rm ~/Library/LaunchAgents/com.duomu.herdr-host.plist
 ```
 
-正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。最后在系统设置里关掉 `duomu` 的权限。
+正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。重跑 `install.sh node` 或 `hub` 会再装回来。最后在系统设置里关掉 `duomu` 的权限。
