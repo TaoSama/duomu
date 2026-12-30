@@ -272,7 +272,10 @@ duomuApp.register(function* (shared) {
     const recallPill = e.auto_recall?.hits?.length && typeof shared.autoRecallPillHTML === "function"
       ? `<div class="msg-recall-row">${shared.autoRecallPillHTML(e)}</div>`
       : "";
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${recallPill}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    const displayText = e.tone === "error" && globalThis.DuomuI18n?.localizeEventText
+      ? globalThis.DuomuI18n.localizeEventText(e.text)
+      : e.text;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(displayText, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${recallPill}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t, container = document.body) {
     if (navigator.clipboard && window.isSecureContext) {

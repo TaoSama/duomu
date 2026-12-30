@@ -154,29 +154,60 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	ensureMap(&args)
 	confirmed := false
+	var confirmClaim *claimedOwnerConfirm
+	confirmSettled := false
 	if confirm := actionString(args, confirmArg); confirm != "" && scope != nil && scope.OwnerRequest != "" {
 		var err error
-		if args, err = h.takeOwnerConfirm(id, name, confirm, scope); err != nil {
+		if args, confirmClaim, err = h.takeOwnerConfirm(id, name, confirm, scope); err != nil {
 			return nil, err
 		}
 		confirmed = true
 	}
+	defer func() {
+		if confirmClaim != nil && !confirmSettled {
+			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateUncertain, "interrupted")
+		}
+	}()
+	restoreConfirm := func() {
+		if confirmClaim != nil && !confirmSettled {
+			h.restoreOwnerConfirm(confirmClaim)
+			confirmSettled = true
+		}
+	}
+	settleConfirm := func(execErr error) {
+		if confirmClaim == nil || confirmSettled {
+			return
+		}
+		switch {
+		case execErr == nil:
+			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateSucceeded, "")
+		case ownerConfirmErrIsDefiniteNotSent(execErr):
+			h.restoreOwnerConfirm(confirmClaim)
+		default:
+			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateUncertain, execErr.Error())
+		}
+		confirmSettled = true
+	}
 	if scope != nil {
 		if err := h.checkExtActionScope(id, name, args, *scope); err != nil {
+			restoreConfirm()
 			return nil, err
 		}
 	}
 	if err := a.checkArgs(args); err != nil {
+		restoreConfirm()
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "%v", err)
 	}
 	if scope != nil {
 		if err := h.precheckExtActionMessageTopic(ctx, r, id, name, args, *scope); err != nil {
+			restoreConfirm()
 			return nil, err
 		}
 	}
 	if isLarkExtension(id) && !a.Readonly {
 		for _, v := range args { // values only: a document id goes in a param named token
 			if larkCredentialType(fmt.Sprint(v)) != "" {
+				restoreConfirm()
 				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
 			}
 		}
@@ -190,6 +221,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		started := time.Now()
 		out, err := h.doUsageAction(ctx, name, args)
 		h.audit(id, name, time.Since(started), err)
+		settleConfirm(err)
 		if err != nil {
 			return nil, err
 		}
@@ -200,6 +232,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		started := time.Now()
 		out, err := h.doLarkPersonalToneAction(name, args)
 		h.audit(id, name, time.Since(started), err)
+		settleConfirm(err)
 		if err != nil {
 			return nil, err
 		}
@@ -212,6 +245,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		started := time.Now()
 		out, err := h.doLarkInboxAction(ctx, name, args, continuation, scope)
 		h.audit(id, name, time.Since(started), err)
+		settleConfirm(err)
 		if err != nil {
 			return nil, err
 		}
@@ -220,6 +254,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	ref, err := newRef()
 	if err != nil {
+		restoreConfirm()
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.wait())
@@ -228,6 +263,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	var out extproto.ActionResult
 	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: m.Contributes.Connector.ID, Name: name, Args: args, RequestID: ref}, &out)
 	h.audit(id, name, time.Since(started), err)
+	settleConfirm(err)
 	if err != nil {
 		return nil, err
 	}

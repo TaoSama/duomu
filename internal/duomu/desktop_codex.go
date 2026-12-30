@@ -256,6 +256,7 @@ type turnState string
 
 const (
 	turnUnmarked turnState = "" // finished, or a log that doesn't say
+	turnRefused  turnState = "refused"
 	turnOpen     turnState = "open"
 	turnCut      turnState = "cut" // interrupted, failed, or silent too long: what it said is no answer
 )

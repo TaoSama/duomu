@@ -2433,13 +2433,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const trig = String(body.trigger_id || "");
       const wName = String(body.worker || "");
       const targetWorker = workers.find((x) => x.name === wName || (trig && x.failed_trigger === trig));
+      let changed = false;
       if (targetWorker) {
         targetWorker.recovery = "";
         targetWorker.failed_trigger = "";
         targetWorker.last_error = "";
         targetWorker.status = "working";
-        pushAll();
+        changed = true;
       }
+      if (trig) {
+        for (const e of entries) {
+          if (e && e.retry_trigger === trig) {
+            delete e.retry_trigger;
+            delete e.retry_ext;
+            delete e.retry_conv;
+            changed = true;
+          }
+        }
+      }
+      if (changed) pushAll();
       return json({ ok: true, trigger_id: trig, channel_id: ch, channel: ch });
     }
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {

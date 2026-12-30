@@ -101,13 +101,21 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	return h.sendOutMessage(thread, text, kind, ri, trig, files, nil)
 }
 
+type progressMode uint8
+
+const (
+	progressNone progressMode = iota
+	progressAuto
+	progressNoAnswer
+)
+
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
-	o, _, _, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, nil, "", 0, false)
+	o, _, _, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, nil, "", 0, progressNone)
 	return o, err
 }
 
 func (h *extHost) sendOutAutoProgress(thread, text, trig string) (*OutboxItem, bool, error) {
-	o, reused, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trig, nil, nil, nil, "", 0, true)
+	o, reused, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trig, nil, nil, nil, "", 0, progressAuto)
 	return o, reused, err
 }
 
@@ -145,11 +153,11 @@ func replyOutcome(o *OutboxItem) (int, map[string]any) {
 // settle > 0 it waits that long for the attempt and returns the send as it
 // then stands, so a rejected send can be reported to the caller.
 func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string, settle time.Duration) (*OutboxItem, *Timer, error) {
-	o, _, wakeTimer, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, wakePlan, wakeOwner, settle, false)
+	o, _, wakeTimer, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, wakePlan, wakeOwner, settle, progressNone)
 	return o, wakeTimer, err
 }
 
-func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string, settle time.Duration, autoProgress bool) (*OutboxItem, bool, *Timer, error) {
+func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string, settle time.Duration, progress progressMode) (*OutboxItem, bool, *Timer, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, false, nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -315,7 +323,8 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	o := &OutboxItem{
 		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
-		AutoProgress:       autoProgress,
+		AutoProgress:       progress == progressAuto,
+		NoAnswer:           progress == progressNoAnswer,
 		WatchRuleID:        watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
 		WatchOriginRootID: watchOriginRootID, WatchOriginTopic: watchOriginTopic, WatchOriginAt: watchOriginAt,
 		WatchDeliveryGroup: watchDeliveryGroup,

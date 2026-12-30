@@ -88,6 +88,10 @@ func (s *Server) nodeLogged(ctx context.Context, machine, pane, probe string, si
 // paneLogged serves promptLogged for this machine's panes.
 func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if session := q.Get("refusal_session"); session != "" {
+		writeJSON(w, 200, s.claudeTurnEvidence(session, q["event"]))
+		return
+	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
 	if ids := q["event"]; len(ids) != 0 {
 		if q.Get("baseline") == "1" {

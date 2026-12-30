@@ -272,6 +272,9 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	h.loadLarkBotViews()
 	h.loadBotAgents()
 	h.loadGitHubWebhook()
+	if h.smallModel != nil {
+		h.smallModel.reloadFromDB()
+	}
 }
 
 // Run starts the enabled extensions and keeps their housekeeping going.

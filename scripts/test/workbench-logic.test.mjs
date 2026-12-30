@@ -920,3 +920,23 @@ test("the assistant reads this page and sends a common question in one tap", asy
   tools.syncPage(current);
   assert.equal(dialog.open, false);
 });
+
+test("turning the workbench off moves a page open inside it to the same page outside", () => {
+  const { duomuWorkbenchShell } = loadWorkbench(["shell"]);
+  const hosted = duomuWorkbenchShell.hostedAt("#/wb/_/memory");
+  assert.equal(hosted.source, "#/auto/memory");
+  assert.equal(duomuWorkbenchShell.hostedAt("#/wb/_/settings"), null);
+  const app = readAppSource(), from = app.indexOf("  const wbOn = "), to = app.indexOf("  function normSup(");
+  const calls = [];
+  const context = vm.createContext({
+    sup: { workbench: false }, view: "auto", hostedPage: hosted, $: () => ({}), narrow: () => false, workbenchInbox: () => false,
+    replaceHash: (hash) => calls.push(hash), route: () => calls.push("route"), workbench: { refreshAgenda: () => calls.push("refresh") },
+  });
+  vm.runInContext(app.slice(from, to), context);
+  vm.runInContext("applyWorkbench()", context);
+  assert.deepEqual(calls, ["#/auto/memory", "route"]);
+  vm.runInContext("sup.workbench = true; applyWorkbench()", context);
+  assert.deepEqual(calls.slice(2), ["refresh"]);
+  vm.runInContext("hostedPage = null; applyWorkbench()", context);
+  assert.equal(calls.length, 3, "the same page outside the workbench is left alone");
+});

@@ -76,6 +76,8 @@ CREATE INDEX IF NOT EXISTS entries_watch_batch ON entries(` + watchEntryBatchExp
     WHERE ` + watchEntryBatchWhere + `;
 CREATE INDEX IF NOT EXISTS entries_watch_delivery_group ON entries(` + watchEntryGroupExpr + `)
     WHERE ` + watchEntryGroupWhere + `;
+CREATE INDEX IF NOT EXISTS entries_retry_trigger ON entries(json_extract(data, '$.retry_trigger'))
+    WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != '';
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
