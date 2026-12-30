@@ -150,7 +150,34 @@
     s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
     s = s.replace(/^定时触发：/, "Timer triggered: ");
-    return s;
+    return localizeRouterSyncText(s);
+  }
+
+  // Notices of directory sync: a heading, then a line per file. The names of
+  // files and computers stay as they are.
+  const routerSyncHeadings = [
+    [/^目录同步发现 (\d+) 份文件在两台电脑上改得不一样，两份都留着，需要合并：$/, (_, n) => `Directory sync: ${n} ${n === "1" ? "file was" : "files were"} edited on both computers. Both versions are kept and need merging:`],
+    [/^目录同步跳过了 (\d+) 份超过 (\d+) MB 的文件，两边都保持原样：$/, (_, n, mb) => `Directory sync skipped ${n} ${n === "1" ? "file" : "files"} over ${mb} MB. Both computers keep what they have:`],
+    [/^(.+) 的磁盘空间不足，目录同步已暂停。请清理这台电脑，之后每 (\d+) 分钟自动再试。$/, (_, name, min) => `${routerSyncComputer(name)} is out of disk space. Directory sync is paused. Free up space there; it retries every ${min} minutes.`],
+    [/^(.+) 的磁盘空间不足，超过 (\d+) MB 的文件暂停同步，其余文件照常。请清理这台电脑，之后每 (\d+) 分钟自动再试。$/, (_, name, mb, min) => `${routerSyncComputer(name)} is out of disk space. Files over ${mb} MB are paused, the rest still sync. Free up space there; it retries every ${min} minutes.`],
+  ];
+  const routerSyncLines = [
+    [/^- router\/(.+)：原位置是 (.+) 的版本，(.+) 的版本在 router\/(.+)$/, (_, p, kept, other, archive) => `- router/${p}: has the version from ${routerSyncComputer(kept)}; the one from ${routerSyncComputer(other)} is in router/${archive}`],
+    [/^- router\/(.+)：在 (.+) 上被删，但 (.+) 上改过，已留下改过的版本$/, (_, p, by, editor) => `- router/${p}: deleted on ${routerSyncComputer(by)} but edited on ${routerSyncComputer(editor)}; the edited version is kept`],
+    [/^- (.+) 上的 router\/(.+)（(\d+) MB）$/, (_, name, p, mb) => `- router/${p} on ${routerSyncComputer(name)} (${mb} MB)`],
+    [/^- 另有 (\d+) 份$/, (_, n) => `- and ${n} more`],
+  ];
+  function routerSyncComputer(name) {
+    return name === "主站" ? "Hub" : name;
+  }
+  function localizeRouterSyncText(text) {
+    const [heading, ...lines] = text.split("\n");
+    const known = routerSyncHeadings.find(([re]) => re.test(heading));
+    if (!known) return text;
+    return [heading.replace(...known), ...lines.map((line) => {
+      const rule = routerSyncLines.find(([re]) => re.test(line));
+      return rule ? line.replace(...rule) : line;
+    })].join("\n");
   }
 
   function localizeServerText(text) {

@@ -12,11 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -329,18 +327,11 @@ func dropXferPull(partPath string) {
 	_ = os.Remove(strings.TrimSuffix(partPath, ".part") + ".pull.json")
 }
 
-func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quota int64) {
+func cleanXferPulls(stageDir string, now time.Time, active map[string]bool) (idle []xferIdle) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
-		return
+		return nil
 	}
-	type item struct {
-		base  string
-		mod   time.Time
-		bytes int64
-	}
-	var live []item
-	var total int64
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
@@ -352,7 +343,7 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quot
 		} else if s, ok := strings.CutSuffix(name, ".pull.json.tmp"); ok {
 			id = s
 		} else if s, ok := strings.CutSuffix(name, ".part"); ok {
-			id = s
+			id = strings.TrimPrefix(s, xferTmpPrefix)
 		} else {
 			continue
 		}
@@ -367,22 +358,11 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quot
 			_ = os.Remove(filepath.Join(stageDir, name))
 			continue
 		}
-		if strings.HasSuffix(name, ".part") {
-			total += fi.Size()
-			live = append(live, item{base: id, mod: fi.ModTime(), bytes: fi.Size()})
+		if name == id+".part" {
+			idle = append(idle, xferIdle{stageDir, fi.ModTime(), fi.Size(), []string{name, id + ".pull.json"}})
 		}
 	}
-	if quota >= 0 && total > quota {
-		sort.Slice(live, func(i, j int) bool { return live[i].mod.Before(live[j].mod) })
-		for _, it := range live {
-			if total <= quota {
-				break
-			}
-			_ = os.Remove(filepath.Join(stageDir, it.base+".part"))
-			_ = os.Remove(filepath.Join(stageDir, it.base+".pull.json"))
-			total -= it.bytes
-		}
-	}
+	return idle
 }
 
 // verifyPullPrefix verifies every already-persisted chunk in partPath against
@@ -478,18 +458,14 @@ func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string)
 // digest verification and full-file source SHA-256 verification. The caller
 // publishes or removes the part and then calls dropXferPull.
 func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
-	return xferPullToFileManaged(ctx, nil, client, rawURL, stageDir, owner, limit)
+	return xferPullToFileManaged(ctx, &xferUploadManager{}, client, rawURL, stageDir, owner, limit)
 }
 
 func xferPullToFileManaged(ctx context.Context, mgr *xferUploadManager, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", 0, "", err
 	}
-	if mgr != nil {
-		mgr.maybeClean(stageDir, false)
-	} else {
-		cleanXferPulls(stageDir, time.Now(), nil, xferStageQuota)
-	}
+	mgr.maybeClean(stageDir, false)
 
 	var metaPath string
 	partPath, metaPath = xferPullKeys(stageDir, owner, rawURL)
@@ -643,11 +619,8 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				n, copyErr := io.Copy(io.MultiWriter(f, chunkHash), xferReader{attemptCtx, io.LimitReader(resp.Body, want+1)})
 				if copyErr != nil || n != want {
 					_ = f.Truncate(offset)
-					if errors.Is(copyErr, syscall.ENOSPC) {
-						return copyErr // this disk, not the network
-					}
 					if copyErr != nil {
-						return &xferNetworkError{copyErr}
+						return xferCopyError(copyErr)
 					}
 					return &xferNetworkError{io.ErrUnexpectedEOF}
 				}
@@ -669,7 +642,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if resp.ContentLength > limit {
 					return fmt.Errorf("larger than %d bytes", limit)
 				}
-				if mgr != nil && resp.ContentLength > 0 {
+				if resp.ContentLength > 0 {
 					rel, qerr := mgr.reserveSpace(stageDir, partPath, resp.ContentLength)
 					if qerr != nil {
 						return qerr
@@ -685,7 +658,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if copyErr != nil {
 					_ = os.Remove(partPath)
 					_ = os.Remove(metaPath)
-					return &xferNetworkError{copyErr}
+					return xferCopyError(copyErr)
 				}
 				if n > limit {
 					_ = os.Remove(partPath)

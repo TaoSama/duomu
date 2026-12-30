@@ -101,6 +101,8 @@ func (s *Server) serveRouterFile(w http.ResponseWriter, r *http.Request, dir, p,
 		conflict(fmt.Errorf("%w: %s", errRouterFileChanged, p))
 		return
 	}
+	// The cache fills itself the same way, one full read per file later. Were
+	// this digest outdated, the hub's check of the whole file would reject it.
 	s.xferHashes.put(fileVersionTag(f, fi), digest)
 	s.serveRangeFile(w, r, f, fi, full, p)
 }
@@ -234,30 +236,25 @@ func (sp *Super) pullRouterFile(ctx context.Context, peer routerPeer, p string, 
 }
 
 // placeRouterFile publishes f at full through commit, which sees complete,
-// synced content in a temporary file beside it.
+// synced content in a temporary file. Staged content first leaves the name
+// that a transfer resumes: commit may link it, and a later resume must not
+// write to the published file. A crash leaves it to the staging cleanup.
 func placeRouterFile(full string, f routerFile, commit func(tmp, dest string) error) error {
 	if f.staged == "" {
 		return writeAtomicFile(full, f.Data, 0600, commit)
 	}
-	tmp, err := stageArchiveFile(full, nil, 0600)
-	if err != nil {
+	tmp := filepath.Join(filepath.Dir(f.staged), xferTmpPrefix+filepath.Base(f.staged))
+	if err := os.Rename(f.staged, tmp); err != nil {
 		return err
 	}
-	if err = os.Rename(f.staged, tmp); errors.Is(err, unix.EXDEV) {
-		// router/ is a volume of its own.
-		src, openErr := os.Open(f.staged)
-		if openErr != nil {
-			return errors.Join(openErr, os.Remove(tmp))
+	err := commit(tmp, full)
+	if errors.Is(err, unix.EXDEV) { // router/ is a volume of its own
+		var src *os.File
+		if src, err = os.Open(tmp); err == nil {
+			err = errors.Join(writeAtomicReader(full, src, 0600, commit), src.Close())
 		}
-		if err = errors.Join(writeAtomicReader(full, src, 0600, commit), src.Close(), os.Remove(tmp)); err != nil {
-			return err
-		}
-		return os.Remove(f.staged)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(tmp))
-	}
-	if err = commit(tmp, full); err != nil {
 		return errors.Join(err, os.Rename(tmp, f.staged))
 	}
 	if err = os.Remove(tmp); errors.Is(err, os.ErrNotExist) {
@@ -416,8 +413,12 @@ type routerBackgroundSync struct{}
 var errRouterSyncHeld = errors.New("router sync waits for disk space")
 
 func routerErrorStatus(err error, status int) int {
-	if errors.Is(err, unix.ENOSPC) {
+	switch {
+	case isDiskFull(err):
 		return http.StatusInsufficientStorage
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrExist): // the folder changed
+	case isFileError(err):
+		return http.StatusInternalServerError
 	}
 	return status
 }
@@ -441,7 +442,7 @@ func (sp *Super) routerPhaseFailed(machine string, phase int, err error) error {
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusInsufficientStorage:
 		full = sp.machineLabel(machine)
-	case errors.Is(err, unix.ENOSPC), errors.Is(err, errXferQuotaExceeded):
+	case isDiskFull(err), errors.Is(err, errXferQuotaExceeded):
 		full = hubLabel
 	default:
 		return err

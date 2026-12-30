@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -731,5 +734,88 @@ func TestRouterXferLimitBoundary(t *testing.T) {
 				t.Fatalf("second notice: %q", got)
 			}
 		})
+	}
+}
+
+// A computer that cannot write is not retried within a sync, is not called
+// full, and catches up once it can write again.
+func TestRouterXferStorageError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	for _, side := range []string{"node", "hub"} {
+		t.Run(side, func(t *testing.T) {
+			sp, hub, node := remoteRig(t)
+			from, to, scope := hub, node, routerXferScope
+			if side == "hub" {
+				from, to, scope = node, hub, routerPullScope
+			}
+			stage := routerStageDir(to, scope)
+			must(t, os.MkdirAll(stage, 0o700))
+			must(t, os.Chmod(stage, 0o500))
+			t.Cleanup(func() { must(t, os.Chmod(stage, 0o700)) })
+			var tries int
+			var codes []int
+			faultRouterNode(sp, func(r *http.Request, next http.RoundTripper) (*http.Response, error) {
+				resp, err := next.RoundTrip(r)
+				if strings.HasPrefix(r.URL.Path, routerXferPath) && err == nil && resp.StatusCode >= 500 {
+					codes = append(codes, resp.StatusCode)
+				}
+				if isRouterChunk(r) {
+					tries++
+				}
+				return resp, err
+			})
+			old, data := []byte("old"), largeContent(1, 9<<20)
+			writeTestFile(t, to, largeNote, old)
+			writeTestFile(t, from, largeNote, old)
+			mustSyncRouter(t, sp)
+			writeTestFile(t, from, largeNote, data)
+			if err := sp.syncRouter(t.Context()); err == nil {
+				t.Fatal("synced to a folder that cannot be written")
+			}
+			if tries > 1 || side == "node" && !slices.Equal(codes, []int{http.StatusInternalServerError}) {
+				t.Fatalf("%d chunk tries, statuses %v", tries, codes)
+			}
+			if !bytes.Equal(readTestFile(t, to, largeNote), old) || !bytes.Equal(readTestFile(t, from, largeNote), data) {
+				t.Fatal("a copy changed")
+			}
+			if got := routerNotices(sp, "空间不足"); len(got) != 0 {
+				t.Fatalf("notices: %q", got)
+			}
+			must(t, os.Chmod(stage, 0o700))
+			mustSyncRouter(t, sp)
+			if !bytes.Equal(readTestFile(t, to, largeNote), data) {
+				t.Fatal("not synced afterwards")
+			}
+		})
+	}
+}
+
+func TestRouterErrorStatus(t *testing.T) {
+	const other = http.StatusConflict
+	for err, want := range map[error]int{
+		&fs.PathError{Op: "write", Path: "a", Err: syscall.ENOSPC}:          http.StatusInsufficientStorage,
+		&fs.PathError{Op: "write", Path: "a", Err: syscall.EDQUOT}:          http.StatusInsufficientStorage,
+		&fs.PathError{Op: "sync", Path: "a", Err: syscall.EIO}:              http.StatusInternalServerError,
+		&os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EROFS}: http.StatusInternalServerError,
+		&os.LinkError{Op: "link", Old: "a", New: "b", Err: syscall.EEXIST}:  other,
+		&fs.PathError{Op: "open", Path: "a", Err: syscall.ENOENT}:           other,
+		errRouterFileChanged: other,
+	} {
+		if got := routerErrorStatus(err, other); got != want {
+			t.Errorf("%v: %d, want %d", err, got, want)
+		}
+	}
+}
+
+func TestXferCopyErrorKeepsDiskErrors(t *testing.T) {
+	var network *xferNetworkError
+	disk := errors.Join(&fs.PathError{Op: "write", Path: "a", Err: syscall.EIO})
+	if err := xferCopyError(disk); errors.As(err, &network) || !errors.Is(err, syscall.EIO) {
+		t.Fatalf("disk error became %v", err)
+	}
+	if err := xferCopyError(io.ErrUnexpectedEOF); !errors.As(err, &network) {
+		t.Fatalf("broken connection became %v", err)
 	}
 }
