@@ -94,6 +94,26 @@ func TestDaySummaryLeavesOutPrivateParts(t *testing.T) {
 	}
 }
 
+// A point about a Leader opens its message, or nothing when it has none.
+func TestDaySummaryLeaderLinks(t *testing.T) {
+	d := newDaySummaryHub(t)
+	d.leaders.runs = map[string]leaderRun{}
+	for id, run := range map[string]leaderRun{"card": {Card: "e1", Decision: "e2"}, "decision": {Decision: "e3"}, "neither": {}} {
+		run.Title, run.State, run.FinishedAt = id, "completed", daySummaryAt(9, 9, 0)
+		d.leaders.runs[id] = run
+	}
+	items, err := d.daySummaryItems(t.Context(), daySummaryDayAt(daySummaryAt(9, 12, 0)))
+	if err != nil || len(items) != 3 {
+		t.Fatalf("%+v %v", items, err)
+	}
+	want := map[string]string{"card": routerEntryHash("e1"), "decision": routerEntryHash("e3"), "neither": ""}
+	for _, item := range items {
+		if item.href != want[item.title] {
+			t.Errorf("%s links to %q, want %q", item.title, item.href, want[item.title])
+		}
+	}
+}
+
 // Made-up people; the hub learns names from accounts and talk while it runs.
 func TestDaySummaryHidesMailboxNames(t *testing.T) {
 	d := newDaySummaryHub(t)

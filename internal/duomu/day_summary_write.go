@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -141,9 +142,9 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 	}
 	for _, run := range sp.leaders.runs {
 		if run.Parent == "" && run.State == "completed" && day.includes(run.FinishedAt) {
-			href := "#/collie"
-			if run.Card != "" {
-				href += "?entry=" + url.QueryEscape(run.Card)
+			href := ""
+			if entry := cmp.Or(run.Card, run.Decision); entry != "" {
+				href = routerEntryHash(entry)
 			}
 			items = append(items, daySummaryItem{kind: "done", label: "已结案", title: run.Title, href: href, at: run.FinishedAt})
 		}
@@ -197,7 +198,7 @@ func (sp *Super) daySummaryItems(ctx context.Context, day daySummaryDay) ([]dayS
 		text := strings.TrimSuffix(humanText(entry.Text), "📎")
 		if text = mask.hide(daySummaryPlain(text)); text != "" {
 			items = append(items, daySummaryItem{label: label, title: clipSearchRunes(text, daySummaryTitleRunes),
-				href: "#/collie?entry=" + url.QueryEscape(entry.ID), text: clipSearchRunes(text, daySummaryItemRunes), at: entry.At})
+				href: routerEntryHash(entry.ID), text: clipSearchRunes(text, daySummaryItemRunes), at: entry.At})
 		}
 	}
 	for i := range items {
