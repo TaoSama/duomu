@@ -1802,6 +1802,54 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
     { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
   ];
+  const demoSmallModelFailover = {
+    policy: {
+      version: 1,
+      enabled: true,
+      base_cooldown_minutes: 15,
+      auto_restore: true,
+      chain: [
+        { id: "fb_demo_1", enabled: true, provider_id: "sm_demo_alt", model: "claude-haiku-fast" },
+        { id: "fb_demo_2", enabled: true, provider_id: "sm_demo_fast", model: "gpt-fast-nano" },
+      ],
+    },
+    takeovers: [],
+    probes: {
+      fb_demo_1: { status: "healthy", latency_ms: 142 },
+      fb_demo_2: { status: "healthy", latency_ms: 186 },
+    },
+    textOnlyModels: { sm_demo_fast: ["gpt-fast-nano"] },
+  };
+  function demoSmallModelFailoverRefCounts() {
+    const out = {};
+    for (const s of demoSmallModelFailover.policy.chain) {
+      if (s.provider_id) out[s.provider_id] = (out[s.provider_id] || 0) + 1;
+    }
+    return out;
+  }
+  function demoSmallModelFailoverView() {
+    const provById = new Map(demoSmallModelProviders.map((p) => [p.id, p]));
+    const activeIds = new Set(demoSmallModelFailover.takeovers.map((tk) => tk.slot_id));
+    const slots = demoSmallModelFailover.policy.chain.map((slot, i) => {
+      const p = provById.get(slot.provider_id);
+      const pr = demoSmallModelFailover.probes[slot.id];
+      let status = !slot.enabled ? "disabled" : !p ? "unbound" : !p.has_api_key ? "no_key"
+        : (p.models.length && !p.models.includes(slot.model)) ? "model_unavailable"
+        : activeIds.has(slot.id) ? "active" : (pr?.status || "unknown");
+      return {
+        id: slot.id, number: i + 1, enabled: !!slot.enabled,
+        provider_id: slot.provider_id, provider_name: p?.name || "", model: slot.model,
+        status, cooldown_end: pr?.cooldown_end || "", error_summary: pr?.error_summary || "",
+        text_only: (demoSmallModelFailover.textOnlyModels[slot.provider_id] || []).includes(slot.model),
+      };
+    });
+    return {
+      policy: { ...demoSmallModelFailover.policy, chain: demoSmallModelFailover.policy.chain.map((s) => ({ ...s })) },
+      slots,
+      active_takeovers: demoSmallModelFailover.takeovers.map((tk) => ({ ...tk })),
+      text_only_models: demoSmallModelFailover.textOnlyModels,
+    };
+  }
   let demoUsageFocus = "auto";
   const demoHeaderStatusSlot = () => {
     const isAll = demoUsageFocus === "all";
@@ -3202,9 +3250,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (existing) Object.assign(existing, prov);
         else demoSmallModelProviders.push(prov);
         if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
-        return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
+        return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts(), failover: demoSmallModelFailoverView(), enabled: !!smExt?.setting.enabled });
       }
-      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled, machines: extData.machines, default_machine: demoSmallModelDefaultMachine() });
+      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts(), failover: demoSmallModelFailoverView(), enabled: !!smExt?.setting.enabled, machines: extData.machines, default_machine: demoSmallModelDefaultMachine() });
     }
     if ((m = p.match(/^\/api\/ext\/small-model\/providers\/([^/]+)\/delete$/)) && method === "POST") {
       const pid = decodeURIComponent(m[1]);
@@ -3212,9 +3260,48 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (idx < 0) return json({ error: "找不到该提供方" }, 404);
       demoSmallModelProviders.splice(idx, 1);
       const affected = demoWatches.filter((w) => w.semantic?.provider_id === pid).length;
+      const affectedFb = demoSmallModelFailover.policy.chain.filter((s) => s.provider_id === pid).length;
+      demoSmallModelFailover.takeovers = demoSmallModelFailover.takeovers.filter((tk) => tk.primary_provider_id !== pid && tk.backup_provider_id !== pid);
       const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
       if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
-      return json({ ok: true, affected_rules: affected, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts() });
+      return json({ ok: true, affected_rules: affected, affected_failover_slots: affectedFb, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), failover_ref_counts: demoSmallModelFailoverRefCounts(), failover: demoSmallModelFailoverView() });
+    }
+    if (p === "/api/ext/small-model/failover") {
+      if (method === "POST") {
+        const pol = body.policy || body;
+        if (Number(pol.version ?? demoSmallModelFailover.policy.version) !== demoSmallModelFailover.policy.version) {
+          return json({ error: "备用通道配置已在其他设备更新，请刷新后重试", code: "conflict", failover: demoSmallModelFailoverView() }, 409);
+        }
+        demoSmallModelFailover.policy = {
+          version: demoSmallModelFailover.policy.version + 1,
+          enabled: !!pol.enabled,
+          base_cooldown_minutes: Number(pol.base_cooldown_minutes || 15),
+          auto_restore: pol.auto_restore !== undefined ? !!pol.auto_restore : true,
+          chain: Array.isArray(pol.chain) ? pol.chain.slice(0, 3).map((s) => ({
+            id: String(s.id || "fb_" + (++seq)),
+            enabled: !!s.enabled,
+            provider_id: String(s.provider_id || ""),
+            model: String(s.model || ""),
+          })) : [],
+        };
+        return json({ failover: demoSmallModelFailoverView(), failover_ref_counts: demoSmallModelFailoverRefCounts() });
+      }
+      return json({ failover: demoSmallModelFailoverView(), failover_ref_counts: demoSmallModelFailoverRefCounts() });
+    }
+    if (p === "/api/ext/small-model/failover/probe" && method === "POST") {
+      await wait(160);
+      const chain = (body.policy?.chain || demoSmallModelFailover.policy.chain).map((s) => {
+        const p = demoSmallModelProviders.find((x) => x.id === s.provider_id);
+        const status = !s.enabled ? "disabled" : !p ? "unbound" : !p.has_api_key ? "no_key" : (p.models.length && !p.models.includes(s.model)) ? "model_unavailable" : "healthy";
+        demoSmallModelFailover.probes[s.id] = { status, latency_ms: 128 };
+        return { id: s.id, provider_id: s.provider_id, model: s.model, status, latency_ms: 128 };
+      });
+      return json({ chain, failover: demoSmallModelFailoverView() });
+    }
+    if ((p === "/api/ext/small-model/failover/probe-primary" || p === "/api/ext/small-model/failover/restore") && method === "POST") {
+      await wait(160);
+      demoSmallModelFailover.takeovers = demoSmallModelFailover.takeovers.filter((tk) => !(tk.primary_provider_id === body.provider_id && tk.primary_model === body.model));
+      return json({ provider_id: body.provider_id, model: body.model, status: "healthy", restored: true, latency_ms: 112, failover: demoSmallModelFailoverView() });
     }
     if (p === "/api/ext/small-model/fetch-models" && method === "POST") {
       await wait(180);

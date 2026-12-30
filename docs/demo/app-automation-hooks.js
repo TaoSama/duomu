@@ -53,6 +53,9 @@ duomuApp.register(function* (shared) {
         toast: (...a) => (0, shared.toast)(...a),
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
+        enhance: (sel) => (0, shared.enhance)?.(sel),
+        syncPick: (sel) => (0, shared.syncPick)?.(sel),
+        ico: (name) => (0, shared.ico)?.(name) || "",
         onChange: () => (0, shared.fetchAuto)("ext").catch(() => {}),
       });
     }
