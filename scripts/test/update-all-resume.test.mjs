@@ -107,7 +107,14 @@ function createHarness({ apiImpl, sessionStorage = createStorage(), lang = "zh",
     updateMobileBadgesCalls: 0,
     checkUpdatesCalls: 0,
     loadHAStatusCalls: 0,
-    renderSide() { shared.renderSideCalls++; },
+    renderSide() {
+      shared.renderSideCalls++;
+      // Mirror web/app-sidebar.js:822 — real renderSide() calls onConnUpdateStateFrame().
+      if (!shared._inRenderSide) {
+        shared._inRenderSide = true;
+        try { shared.onConnUpdateStateFrame?.(); } finally { shared._inRenderSide = false; }
+      }
+    },
     renderHaPopover() { shared.renderHaPopoverCalls++; },
     drawFleetUp() { shared.drawFleetUpCalls++; },
     updateMobileBadges() { shared.updateMobileBadgesCalls++; },
@@ -413,18 +420,16 @@ test("Issue 1b: Hub POST 502 + /api/version failures during restart resumes rema
   assert.equal(h.sessionStorage.getItem("duomu.upgradeDispatch.v1"), null, "dispatch owner clears after allDone");
 });
 
-test("Issue 1c: Hub stream drop and >90s download AbortError wait through downloading/restarting/version failures and continue", async () => {
-  for (const mode of ["drop_upgraded", "abort_slow_download"]) {
-    const cluster = makeFleetCluster({ hubPostBehavior: mode, versionFailsDuringHubRestart: 2 });
-    const h = createHarness({ apiImpl: cluster.api });
+test("Issue 1c: Hub stream drop waits through restarting/version failures and continues remaining nodes", async () => {
+  const cluster = makeFleetCluster({ hubPostBehavior: "drop_upgraded", versionFailsDuringHubRestart: 2 });
+  const h = createHarness({ apiImpl: cluster.api });
 
-    h.shared.handleConnUpdateAction("update-all");
-    await h.flush(100);
+  h.shared.handleConnUpdateAction("update-all");
+  await h.flush(100);
 
-    const updates = cluster.events.filter((e) => e.kind === "update");
-    assert.deepEqual(updates.map((e) => e.target), ["hub", "node-a", "router-node"], `${mode} must continue in order`);
-    assert.equal(h.toasts.filter((x) => x.tone === "attn").length, 0, `${mode} must not pop error toast`);
-  }
+  const updates = cluster.events.filter((e) => e.kind === "update");
+  assert.deepEqual(updates.map((e) => e.target), ["hub", "node-a", "router-node"], "drop_upgraded must continue in order");
+  assert.equal(h.toasts.filter((x) => x.tone === "attn").length, 0, "drop_upgraded must not pop error toast");
 });
 
 test("Issue 1d: Hub POST 502 when Hub truly did NOT upgrade reports failure, clears owner, and stops remaining nodes", async () => {
@@ -973,107 +978,49 @@ test("Review #3: Hub never returns after 502 -> plain-language timeout toast (ZH
   }
 });
 
-test("Review #4: slow Hub download (>90s browser abort, >3m real download) waits while downloading and resumes remaining nodes", async () => {
+test("R2 scope: slow download (>90s AbortError) fails like main and re-enables Update all without resuming", async () => {
   const oldVer = "v2026.1230.1";
   const newVer = "v2026.1230.2";
   const machines = {
     "": { id: "", name: "hub-primary", local: true, online: true, version: oldVer, is_router: false, conn_state: "online" },
     "node-a": { id: "node-a", name: "node-a", local: false, online: true, version: oldVer, is_router: false, conn_state: "online" },
-    "router-node": { id: "router-node", name: "router-node", local: false, online: true, version: oldVer, is_router: true, conn_state: "online" },
   };
-  let h;
-  let downloadStartAt = 0;
-  let hubDownloadDoneAt = 0;
-  let hubBackAt = 0;
-  let wave = null;
   const posts = [];
+  let h;
 
   const api = async (p, opts = {}) => {
     const u = new URL(p, "http://hub.local");
     const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
     if (u.pathname === "/api/update/run" && method === "DELETE") return { ok: true };
     if (u.pathname === "/api/version") {
-      if (wave && wave.items[0].status === "downloading" && h.now >= hubDownloadDoneAt) {
-        wave.items[0].status = "restarting";
-      }
-      if (wave && wave.items[0].status === "restarting") {
-        if (h.now < hubBackAt) {
-          throw Object.assign(new Error("HTTP 502"), { status: 502 });
-        }
-        machines[""].version = newVer;
-        wave.items[0].version = newVer;
-        wave.items[0].status = "done";
-      }
       const list = Object.values(machines).map((m) => ({ ...m, outdated: m.online && m.version !== newVer }));
-      return {
-        version: machines[""].version,
-        latest: newVer,
-        outdated: list.filter((m) => m.outdated).map((m) => m.name),
-        machines: list,
-        ...(wave ? {
-          upgrade: {
-            run: wave.run,
-            target_version: newVer,
-            active: true,
-            running: wave.items.some((i) => i.status !== "done"),
-            done: wave.items.filter((i) => i.status === "done").length,
-            total: wave.items.length,
-            failed: 0,
-            all_done: wave.items.every((i) => i.status === "done"),
-            updated_at: new Date(h.now).toISOString(),
-            items: wave.items.map((i) => ({ ...i })),
-          },
-        } : {}),
-      };
+      return { version: oldVer, latest: newVer, outdated: list.map((m) => m.name), machines: list };
     }
     if (u.pathname === "/api/update" && method === "POST") {
-      const target = u.searchParams.get("machine") || "";
-      const run = u.searchParams.get("run") || "";
-      posts.push({ target: target || "hub", run });
-      if (!target) {
-        downloadStartAt = h.now;
-        // Total download takes 5m (within Hub's 6m download timeout, exceeding 90s POST + 3m restart wait).
-        hubDownloadDoneAt = downloadStartAt + 300_000;
-        hubBackAt = hubDownloadDoneAt + 4_500;
-        wave = {
-          run,
-          items: [
-            { id: "", name: "hub-primary", local: true, phase: 1, version: oldVer, status: "downloading" },
-            { id: "node-a", name: "node-a", local: false, phase: 2, version: oldVer, status: "waiting" },
-            { id: "router-node", name: "router-node", local: false, is_router: true, phase: 3, version: oldVer, status: "waiting" },
-          ],
-        };
-        // Real 90s browser AbortController fires on opts.signal while Hub keeps downloading.
-        return await new Promise((_resolve, reject) => {
-          opts.signal?.addEventListener("abort", () => {
-            const abortErr = new Error("aborted");
-            abortErr.name = "AbortError";
-            reject(abortErr);
-          });
-          h.advance(90_000);
+      posts.push(u.searchParams.get("machine") || "hub");
+      return await new Promise((_resolve, reject) => {
+        opts.signal?.addEventListener("abort", () => {
+          const abortErr = new Error("aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
         });
-      }
-      const it = wave.items.find((x) => x.id === target);
-      it.status = "done";
-      it.version = newVer;
-      machines[target].version = newVer;
-      return { ok: true, from: oldVer, version: newVer };
+        h.advance(90_000);
+      });
     }
     throw new Error(`unexpected ${method} ${p}`);
   };
 
   h = createHarness({ apiImpl: api });
   h.shared.handleConnUpdateAction("update-all");
-  await h.flush(1500);
+  await h.flush(60);
 
-  assert.deepEqual(posts.map((x) => x.target), ["hub", "node-a", "router-node"],
-    "slow download >90s and >3m must wait through downloading and then upgrade remaining nodes in order");
-  assert.equal(new Set(posts.map((x) => x.run)).size, 1);
-  assert.equal(h.toasts.filter((x) => x.tone === "attn").length, 0,
-    `slow download that succeeds must not show failure toast: ${JSON.stringify(h.toasts)}`);
-  assert.equal(machines[""].version, newVer);
-  assert.equal(machines["node-a"].version, newVer);
-  assert.equal(machines["router-node"].version, newVer);
+  assert.deepEqual(posts, ["hub"], "90s download abort must not continue to node-a");
+  assert.equal(h.toasts.filter((x) => x.tone === "attn").length, 1);
+  assert.match(h.toasts[0].msg, /超时/);
+  assert.equal(h.sessionStorage.getItem("duomu.upgradeDispatch.v1"), null);
+  const popFoot = h.shared.renderHaPopFooterHTML({ primary: { version: oldVer, latest: newVer } }, true);
+  assert.match(popFoot.html, /data-ha-act="update-all"/);
+  assert.doesNotMatch(popFoot.html, /data-ha-act="update-all"[^>]*disabled/);
 });
 
 test("Review #5: refresh only resumes own run; mismatched or missing run stays read-only bystander", async () => {
@@ -1245,5 +1192,243 @@ test("Review #6 (P2): failover to standby reports promptly without 3m wait; manu
     const updates = cluster.events.filter((e) => e.kind === "update");
     assert.deepEqual(updates.map((e) => e.target), ["hub", "router-node"],
       "manually upgraded node-a must be skipped without sending POST /api/update");
+  }
+});
+
+test("R2 #1: full flow — finish wave (.1 -> .2), newer release (.3) arrives, clicking Update all upgrades entire fleet to .3", async () => {
+  const v1 = "v2026.1230.1";
+  const v2 = "v2026.1230.2";
+  const v3 = "v2026.1230.3";
+  let latest = v2;
+  const machines = {
+    "": { id: "", name: "hub-primary", local: true, online: true, version: v1, is_router: false, conn_state: "online" },
+    "node-a": { id: "node-a", name: "node-a", local: false, online: true, version: v1, is_router: false, conn_state: "online" },
+    "router-node": { id: "router-node", name: "router-node", local: false, online: true, version: v1, is_router: true, conn_state: "online" },
+  };
+  let wave = null;
+  const posts = [];
+  let h;
+
+  const snap = () => {
+    const list = Object.values(machines).map((m) => ({ ...m, outdated: m.online && m.version !== latest }));
+    const res = {
+      version: machines[""].version,
+      latest,
+      outdated: list.filter((m) => m.outdated).map((m) => m.name),
+      machines: list,
+    };
+    if (wave) {
+      const done = wave.items.filter((i) => i.status === "done").length;
+      const total = wave.items.length;
+      const running = done < total;
+      res.upgrade = {
+        run: wave.run,
+        target_version: wave.target_version,
+        active: true,
+        running,
+        done,
+        total,
+        failed: 0,
+        all_done: done === total,
+        updated_at: new Date(h.now).toISOString(),
+        items: wave.items.map((i) => ({ ...i })),
+      };
+    }
+    return res;
+  };
+
+  const api = async (p, opts = {}) => {
+    const u = new URL(p, "http://hub.local");
+    const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
+    if (u.pathname === "/api/update/run" && method === "DELETE") return { ok: true };
+    if (u.pathname === "/api/version") return snap();
+    if (u.pathname === "/api/update" && method === "POST") {
+      const target = u.searchParams.get("machine") || "";
+      const tag = u.searchParams.get("tag") || latest;
+      const run = u.searchParams.get("run") || "";
+      posts.push({ target: target || "hub", tag, run });
+      if (!wave || wave.target_version !== tag) {
+        wave = {
+          run,
+          target_version: tag,
+          items: Object.values(machines).map((m) => ({
+            id: m.id,
+            name: m.name,
+            local: m.local,
+            is_router: m.is_router,
+            phase: m.local ? 1 : (m.is_router ? 3 : 2),
+            version: m.version,
+            status: "waiting",
+          })),
+        };
+      }
+      machines[target].version = tag;
+      const it = wave.items.find((x) => x.id === target);
+      if (it) { it.version = tag; it.status = "done"; }
+      return { ok: true, version: tag };
+    }
+    throw new Error(`unexpected ${method} ${p}`);
+  };
+
+  h = createHarness({ apiImpl: api });
+  // Wave 1: .1 -> .2
+  h.shared.handleConnUpdateAction("update-all");
+  await h.flush(80);
+  assert.deepEqual(posts.map((x) => `${x.target}@${x.tag}`), [`hub@${v2}`, `node-a@${v2}`, `router-node@${v2}`]);
+
+  // Within 15m, newer release .3 is published: Hub clears old wave (/api/version omits upgrade),
+  // while browser's shared.state.upgrade still holds the previous .2 all_done snapshot.
+  h.advance(2 * 60 * 1000);
+  h.shared.state = {
+    ok: true,
+    machines: Object.values(machines),
+    upgrade: snap().upgrade,
+  };
+  wave = null;
+  latest = v3;
+  h.shared.syncUpdateNote({
+    latest: v3,
+    hub: { name: "hub-primary", version: v2 },
+    devices: [
+      { id: "node-a", name: "node-a", kind: "machine", online: true, version: v2 },
+      { id: "router-node", name: "router-node", kind: "machine", online: true, version: v2 },
+    ],
+  });
+  const updNote = h.dom.get("#update-note");
+  assert.equal(updNote.hidden, false, "newer release .3 must reveal sidebar update-note");
+  const popFoot = h.shared.renderHaPopFooterHTML({ primary: { version: v2, latest: v3 } }, true);
+  assert.match(popFoot.html, /data-ha-act="update-all"/, "popover must show Update all for .3");
+
+  // Click Update all again -> must NOT skip machines due to previous wave's done status!
+  posts.length = 0;
+  h.shared.handleConnUpdateAction("update-all");
+  await h.flush(80);
+
+  assert.deepEqual(posts.map((x) => `${x.target}@${x.tag}`), [`hub@${v3}`, `node-a@${v3}`, `router-node@${v3}`],
+    "second wave to .3 must upgrade hub -> node-a -> router-node without skipping");
+  assert.equal(machines[""].version, v3);
+  assert.equal(machines["node-a"].version, v3);
+  assert.equal(machines["router-node"].version, v3);
+});
+
+test("R2 P2: 502 while SSE stream is stalled and first /api/version hits pre-restart old process still waits and resumes", async () => {
+  const oldVer = "v2026.1230.1";
+  const newVer = "v2026.1230.2";
+  const machines = {
+    "": { id: "", name: "hub-primary", local: true, online: true, version: oldVer, is_router: false, conn_state: "online" },
+    "node-a": { id: "node-a", name: "node-a", local: false, online: true, version: oldVer, is_router: false, conn_state: "online" },
+    "router-node": { id: "router-node", name: "router-node", local: false, online: true, version: oldVer, is_router: true, conn_state: "online" },
+  };
+  let hubPosted = false;
+  let postPolls = 0;
+  const posts = [];
+
+  const api = async (p, opts = {}) => {
+    const u = new URL(p, "http://hub.local");
+    const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
+    if (u.pathname === "/api/update/run" && method === "DELETE") return { ok: true };
+    if (u.pathname === "/api/version") {
+      if (hubPosted && machines[""].version !== newVer) {
+        postPolls++;
+        if (postPolls === 1) {
+          // SSE stream is stalled (no restarting state), and first immediate poll
+          // hits the old process during its 800ms pre-exec window (still oldVer, no upgrade).
+          const list = Object.values(machines).map((m) => ({ ...m, outdated: m.online && m.version !== newVer }));
+          return { version: oldVer, latest: newVer, outdated: list.map((m) => m.name), machines: list };
+        }
+        if (postPolls === 2) {
+          throw Object.assign(new Error("HTTP 502"), { status: 502 });
+        }
+        machines[""].version = newVer;
+      }
+      const list = Object.values(machines).map((m) => ({ ...m, outdated: m.online && m.version !== newVer }));
+      return { version: machines[""].version, latest: newVer, outdated: list.filter((m) => m.outdated).map((m) => m.name), machines: list };
+    }
+    if (u.pathname === "/api/update" && method === "POST") {
+      const target = u.searchParams.get("machine") || "";
+      posts.push(target || "hub");
+      if (!target) {
+        hubPosted = true;
+        throw Object.assign(new Error("HTTP 502"), { status: 502 });
+      }
+      machines[target].version = newVer;
+      return { ok: true, version: newVer };
+    }
+    throw new Error(`unexpected ${method} ${p}`);
+  };
+
+  // SSE stream reports stalled "online" (never "restarting")
+  const h = createHarness({ apiImpl: api, primarySSE: () => "online" });
+  h.shared.handleConnUpdateAction("update-all");
+  await h.flush(100);
+
+  assert.deepEqual(posts, ["hub", "node-a", "router-node"],
+    "stalled SSE + pre-restart 0ms /api/version must not misreport 502 failure");
+  assert.equal(h.toasts.filter((x) => x.tone === "attn").length, 0);
+  assert.equal(machines[""].version, newVer);
+  assert.equal(machines["node-a"].version, newVer);
+  // Also test P2-1 exact repro from review: SSE stream stalled before upgrade
+  // (shared.state has no upgrade), Hub POST returns 502, /api/version returns
+  // Hub online + oldVer + upgrade.restarting for 10s, then newVer.
+  {
+    let posted = false;
+    let polls = 0;
+    const p2Posts = [];
+    const m2 = {
+      "": { id: "", name: "hub-primary", local: true, online: true, version: oldVer, is_router: false, conn_state: "online" },
+      "node-a": { id: "node-a", name: "node-a", local: false, online: true, version: oldVer, is_router: false, conn_state: "online" },
+      "router-node": { id: "router-node", name: "router-node", local: false, online: true, version: oldVer, is_router: true, conn_state: "online" },
+    };
+    const api2 = async (p, opts = {}) => {
+      const u = new URL(p, "http://hub.local");
+      const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
+      if (u.pathname === "/api/update/run" && method === "DELETE") return { ok: true };
+      if (u.pathname === "/api/version") {
+        const list = Object.values(m2).map((m) => ({ ...m, outdated: m.online && m.version !== newVer }));
+        if (!posted) return { version: oldVer, latest: newVer, outdated: list.map((m) => m.name), machines: list };
+        polls++;
+        if (polls <= 6) {
+          return {
+            version: oldVer,
+            latest: newVer,
+            outdated: list.map((m) => m.name),
+            machines: list,
+            upgrade: {
+              run: "web-p2-1",
+              target_version: newVer,
+              active: true,
+              running: true,
+              done: 0,
+              total: 3,
+              failed: 0,
+              items: [
+                { id: "", name: "hub-primary", local: true, phase: 1, version: oldVer, status: "restarting" },
+                { id: "node-a", name: "node-a", local: false, phase: 2, version: oldVer, status: "waiting" },
+                { id: "router-node", name: "router-node", local: false, is_router: true, phase: 3, version: oldVer, status: "waiting" },
+              ],
+            },
+          };
+        }
+        m2[""].version = newVer;
+        const list2 = Object.values(m2).map((m) => ({ ...m, outdated: m.online && m.version !== newVer }));
+        return { version: newVer, latest: newVer, outdated: list2.filter((m) => m.outdated).map((m) => m.name), machines: list2 };
+      }
+      if (u.pathname === "/api/update" && method === "POST") {
+        const target = u.searchParams.get("machine") || "";
+        p2Posts.push(target || "hub");
+        if (!target) { posted = true; throw Object.assign(new Error("HTTP 502"), { status: 502 }); }
+        m2[target].version = newVer;
+        return { ok: true, version: newVer };
+      }
+      throw new Error(`unexpected ${method} ${p}`);
+    };
+    const h2 = createHarness({ apiImpl: api2, primarySSE: () => "online" });
+    // Stalled SSE frame from before upgrade started: no upgrade field on shared.state.
+    h2.shared.state = { ok: true, machines: Object.values(m2) };
+    h2.shared.handleConnUpdateAction("update-all");
+    await h2.flush(120);
+    assert.deepEqual(p2Posts, ["hub", "node-a", "router-node"],
+      "P2-1: stalled SSE (no upgrade) must not wipe /api/version restarting status and abort 502 wait");
+    assert.equal(h2.toasts.filter((x) => x.tone === "attn").length, 0);
   }
 });

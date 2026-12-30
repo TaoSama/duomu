@@ -80,7 +80,7 @@ func TestSelfUpdateConcurrencyMutexAndTempCleanup(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
 	restarted := make(chan string, 1)
@@ -372,7 +372,7 @@ func TestRoutedSelfUpdatePreservesExplicitTagOverStaleCache(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
 	latestRel.Lock()
@@ -490,7 +490,7 @@ func TestStagedUpdateSwitchesWithoutDownloadingAgain(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
 	restarted := make(chan string, 1)
@@ -589,10 +589,10 @@ func TestStandbyUpdatesOnlyItself(t *testing.T) {
 	}
 }
 
-// Review #4: A slow Hub download (>90s browser abort or reverse-proxy 502)
-// cancels the HTTP request context, but selfUpdate must continue downloading,
-// verify, replace the binary, and restart instead of aborting and marking failed.
-func TestSelfUpdateContinuesAfterClientDisconnect(t *testing.T) {
+// R2 scope check: selfUpdate respects r.Context() just like main, so a client
+// disconnect / 90s browser abort stops downloading promptly, unlocks selfUpdateMu,
+// and releases haWriteMu without blocking planned failover or writes.
+func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "duomu")
 	oldTag := "v2026.1230.1"
@@ -625,7 +625,7 @@ func TestSelfUpdateContinuesAfterClientDisconnect(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	srv, _, _, _ := newUpgradeProgressTestServer(t, oldTag)
 	origURL, origExe, origExec := releaseRepoURL, executablePath, execUpdated
@@ -634,6 +634,11 @@ func TestSelfUpdateContinuesAfterClientDisconnect(t *testing.T) {
 	executablePath = func() (string, error) { return exe, nil }
 	execUpdated = func(p string) { restarted <- p }
 	t.Cleanup(func() {
+		select {
+		case <-releaseDownload:
+		default:
+			close(releaseDownload)
+		}
 		releaseRepoURL, executablePath, execUpdated = origURL, origExe, origExec
 		if !selfUpdateMu.TryLock() {
 			selfUpdateMu.Unlock()
@@ -645,47 +650,113 @@ func TestSelfUpdateContinuesAfterClientDisconnect(t *testing.T) {
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/api/update?run=web-slow-1&tag="+newTag, nil).WithContext(reqCtx)
 	rec := httptest.NewRecorder()
+	gated := srv.haLeaseGate(http.HandlerFunc(srv.selfUpdate))
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.selfUpdate(rec, req)
+		gated.ServeHTTP(rec, req)
 	}()
 
 	<-inDownload
-	// Simulate 90s browser AbortController timeout or reverse-proxy 502 disconnect.
 	cancelReq()
-	time.Sleep(40 * time.Millisecond)
 
-	// While download is still in flight, Hub progress must still report downloading (not failed).
-	if snap := srv.upgradeSnapshot(); snap == nil {
-		t.Fatalf("expected active downloading snapshot after client disconnect, got nil")
-	} else if hubItem := findSnapItem(snap, ""); hubItem == nil || hubItem.Status != upgradeStatusDownloading {
-		t.Fatalf("hub status during download after client disconnect = %+v, want downloading", hubItem)
+	// Must abort promptly (not block haWriteMu / planned failover for 5-6m).
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("selfUpdate stayed blocked after client disconnect, holding haWriteMu and selfUpdateMu")
 	}
 
-	close(releaseDownload)
-	<-done
+	// haWriteMu write lock (used by planned failover) must be immediately acquirable.
+	locked := make(chan struct{})
+	go func() {
+		srv.haWriteMu.Lock()
+		srv.haWriteMu.Unlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("haWriteMu still held after client disconnect")
+	}
 
+	if rec.Code != 502 {
+		t.Fatalf("aborted selfUpdate code = %d, want 502: %s", rec.Code, rec.Body.String())
+	}
 	select {
 	case gotExe := <-restarted:
-		if gotExe != exe {
-			t.Fatalf("execUpdated path = %q, want %q", gotExe, exe)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("selfUpdate aborted on client disconnect instead of finishing download and restarting (status=%d body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("aborted selfUpdate must not install or restart (got %q)", gotExe)
+	default:
+	}
+	gotBin, err := os.ReadFile(exe)
+	if err != nil || string(gotBin) != oldScript {
+		t.Fatalf("binary modified after aborted download: %q (err=%v)", string(gotBin), err)
 	}
 
-	gotBin, err := os.ReadFile(exe)
-	if err != nil || string(gotBin) != newScript {
-		t.Fatalf("binary after slow download = %q (err=%v), want new script", string(gotBin), err)
+	// Part B (P1-3): Hub forward to a remote node's selfUpdate; cancelling the
+	// client request cancels the node's download too (no silent install/restart).
+	inNodeDl := make(chan struct{})
+	releaseNodeDl := make(chan struct{})
+	var relTs *httptest.Server
+	relTs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/" + newTag + "/checksums.txt":
+			fmt.Fprintf(w, "%s  %s\n", goodSum, asset)
+		case "/releases/download/" + newTag + "/" + asset:
+			close(inNodeDl)
+			select {
+			case <-releaseNodeDl:
+			case <-r.Context().Done():
+				return
+			}
+			w.Write([]byte(newScript))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(relTs.Close)
+	t.Cleanup(func() {
+		select {
+		case <-releaseNodeDl:
+		default:
+			close(releaseNodeDl)
+		}
+	})
+	releaseRepoURL = relTs.URL
+
+	nodeSrvObj := &Server{node: true}
+	nodeHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nodeSrvObj.selfUpdate(w, r)
+	}))
+	t.Cleanup(nodeHTTP.Close)
+
+	hubSrv, _, _, ms := newUpgradeProgressTestServer(t, oldTag)
+	ms["node-a"].client = &http.Client{Transport: httpForwardTransport(nodeHTTP.URL)}
+
+	fwdCtx, cancelFwd := context.WithCancel(context.Background())
+	fwdDone := make(chan struct{})
+	go func() {
+		defer close(fwdDone)
+		hubSrv.forward(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/update?machine=node-a&tag="+newTag, nil).WithContext(fwdCtx), "node-a", "/api/update", nil, nil)
+	}()
+
+	<-inNodeDl
+	cancelFwd()
+	select {
+	case <-fwdDone:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("forwarded node update did not exit after client cancel")
 	}
-	snap := srv.upgradeSnapshot()
-	if snap == nil {
-		t.Fatalf("expected restarting snapshot after slow download finished")
+	// Release download stream after cancel: node must NOT install or restart.
+	close(releaseNodeDl)
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case gotExe := <-restarted:
+		t.Fatalf("cancelled forwarded node selfUpdate still restarted (%q)", gotExe)
+	default:
 	}
-	if hubItem := findSnapItem(snap, ""); hubItem == nil || hubItem.Status != upgradeStatusRestarting {
-		t.Fatalf("hub item after slow download = %+v, want restarting", hubItem)
+	if gotBin2, err := os.ReadFile(exe); err != nil || string(gotBin2) != oldScript {
+		t.Fatalf("forwarded node modified binary after cancel: %q (err=%v)", string(gotBin2), err)
 	}
-	selfUpdateMu.Unlock()
 }

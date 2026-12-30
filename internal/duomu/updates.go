@@ -402,17 +402,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !installStaged(latest, exe) {
-		// Detach download from client disconnect / 90s browser abort / proxy 502 so
-		// slow downloads finish and restart cleanly; still honor HA lease fencing.
-		dlCtx, dlCancel := context.WithTimeout(context.WithoutCancel(r.Context()), upgradeDownloadTimeout)
-		defer dlCancel()
-		if s.ha != nil {
-			if lease := s.ha.businessLease(); lease != nil {
-				stop := context.AfterFunc(lease.ctx, dlCancel)
-				defer stop()
-			}
-		}
-		if err := downloadRelease(dlCtx, latest, exe); err != nil {
+		if err := downloadRelease(r.Context(), latest, exe); err != nil {
 			msg := "更新失败：" + err.Error()
 			s.failMachineUpgrade("", "", msg)
 			writeJSON(w, 502, map[string]any{"error": msg, "code": updateFailedCode})

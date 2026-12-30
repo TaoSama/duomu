@@ -21,7 +21,6 @@ duomuApp.register(function* (shared) {
   };
 
   const WAIT_TIMEOUT_MS = 3 * 60 * 1000;
-  const DOWNLOAD_WAIT_TIMEOUT_MS = 6 * 60 * 1000;
   const VERSION_TIMEOUT_MS = 15 * 1000;
   const UPDATE_POST_TIMEOUT_MS = 90 * 1000;
   const POLL_INTERVAL_MS = 1500;
@@ -44,6 +43,7 @@ duomuApp.register(function* (shared) {
   let devicesFreshAfterDone = true;
   let staleDevicesBeforeDone = null;
   let syncedDevicesMachines = null;
+  let abortedWave = null;
   const liveConnById = new Map();
 
   function readDispatchOwner() {
@@ -81,41 +81,22 @@ duomuApp.register(function* (shared) {
 
   function currentKnownMachines() {
     const byId = new Map();
-    if (devicesFreshAfterDone) {
-      if (Array.isArray(syncedDevicesMachines)) {
-        for (const m of syncedDevicesMachines) {
-          byId.set(m.id, { ...m });
-        }
-      } else if (shared.lastDevices && typeof shared.machineList === "function") {
-        for (const m of shared.machineList(shared.lastDevices)) {
-          const id = (m.local || m.hub || m.id === "") ? "" : String(m.id || "");
-          byId.set(id, { id, online: (m.local || m.hub) ? true : Boolean(m.online), version: String(m.version || "") });
-        }
-      }
-      if (shared.haStatus?.primary) {
-        const cur = byId.get("") || { id: "", online: true, version: "" };
-        byId.set("", {
-          id: "",
-          online: shared.haStatus.primary.online !== false,
-          version: String(shared.haStatus.primary.version || cur.version || ""),
-        });
-      }
-      if (Array.isArray(shared.haStatus?.machines)) {
-        for (const m of shared.haStatus.machines) {
-          const id = String(m.id || "");
-          const cur = byId.get(id);
-          byId.set(id, { id, online: Boolean(m.online), version: String(m.version || cur?.version || "") });
-        }
-      }
-    }
-    for (const [id, info] of liveConnById.entries()) {
+    const put = (id, online, version) => {
       const cur = byId.get(id);
-      byId.set(id, {
-        id,
-        online: Boolean(info.online),
-        version: String(info.version || cur?.version || ""),
-      });
+      byId.set(id, { id, online: Boolean(online), version: String(version || cur?.version || "") });
+    };
+    if (devicesFreshAfterDone) {
+      const devList = Array.isArray(syncedDevicesMachines)
+        ? syncedDevicesMachines
+        : (shared.lastDevices && typeof shared.machineList === "function" ? shared.machineList(shared.lastDevices) : []);
+      for (const m of devList) {
+        const local = Boolean(m.local || m.hub || m.id === "");
+        put(local ? "" : String(m.id || ""), local ? true : m.online, m.version);
+      }
+      if (shared.haStatus?.primary) put("", shared.haStatus.primary.online !== false, shared.haStatus.primary.version);
+      for (const m of shared.haStatus?.machines || []) put(String(m.id || ""), m.online, m.version);
     }
+    for (const [id, info] of liveConnById.entries()) put(id, info.online, info.version);
     return [...byId.values()];
   }
 
@@ -147,8 +128,25 @@ duomuApp.register(function* (shared) {
     shared.updateMobileBadges?.();
   };
 
+  function isStaleAbortedWave(next) {
+    if (!abortedWave || !next) return false;
+    const s = MODEL().rolloutStats(next);
+    if (!s.running) { abortedWave = null; return false; }
+    const sameTarget = !abortedWave.target || !next.latest || next.latest === abortedWave.target;
+    const sameRun = !abortedWave.run || !next.run || next.run === abortedWave.run;
+    const nextAt = next.updatedAt ? Date.parse(next.updatedAt) || 0 : 0;
+    const notNewer = !nextAt || !abortedWave.updatedAt || nextAt <= abortedWave.updatedAt;
+    if (sameTarget && sameRun && notNewer && s.done <= abortedWave.done && s.failed <= abortedWave.failed) return true;
+    abortedWave = null;
+    return false;
+  }
+
   function applyHubUpgrade(raw, { fromSSE = false } = {}) {
     const next = MODEL().normalizeUpgradeSnapshot(raw);
+    if (isStaleAbortedWave(next)) {
+      if (fromSSE && shared.state && "upgrade" in shared.state) shared.state.upgrade = null;
+      return;
+    }
     const prevKey = hubUpgrade ? JSON.stringify(hubUpgrade) : "";
     const nextKey = next ? JSON.stringify(next) : "";
     const changed = prevKey !== nextKey;
@@ -362,67 +360,63 @@ duomuApp.register(function* (shared) {
     const active = Boolean(hubUpgrade && isFleetRolloutActive());
     const activeChanged = active !== lastRolloutActive;
     lastRolloutActive = active;
+    if (!updBtn) {
+      if (activeChanged) { shared.renderHaPopover?.(); shared.drawFleetUp?.(); shared.updateMobileBadges?.(); }
+      return;
+    }
+    updBtn.classList.remove("is-updating", "is-failed", "is-done");
+    let wide = false;
+    if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
 
-    if (updBtn) {
-      updBtn.classList.remove("is-updating", "is-failed", "is-done");
-      let wide = false;
-      if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
-
-      if (active) {
-        const s = MODEL().rolloutStats(hubUpgrade);
-        if (s.running) {
-          rolloutOwnsUpdateBtn = true;
+    if (active) {
+      const s = MODEL().rolloutStats(hubUpgrade);
+      if (s.running) {
+        rolloutOwnsUpdateBtn = true;
+        updBtn.hidden = false;
+        updBtn.classList.add("is-updating");
+        updBtn.textContent = t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`);
+        wide = true;
+      } else if (s.failed > 0) {
+        rolloutOwnsUpdateBtn = true;
+        updBtn.hidden = false;
+        updBtn.classList.add("is-failed");
+        updBtn.textContent = t("side.updateFail", null, "更新失败");
+        wide = true;
+      } else if (s.allDone) {
+        rolloutOwnsUpdateBtn = true;
+        // Keep a brief green completion pill visible for fast restarts (1-4s) so
+        // users watching a collapsed footer clearly see the upgrade finished.
+        const doneAt = hubUpgrade.updatedAt ? Date.parse(hubUpgrade.updatedAt) : 0;
+        const rem = doneAt > 0 ? (doneAt + RECENT_DONE_PILL_MS - Date.now()) : RECENT_DONE_PILL_MS;
+        if (rem > 0) {
+          const tag = MODEL().shortVerTag(hubUpgrade.latest);
           updBtn.hidden = false;
-          updBtn.classList.add("is-updating");
-          updBtn.textContent = t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`);
+          updBtn.classList.add("is-done");
+          updBtn.textContent = tag
+            ? t("upd.stDone", { ver: tag }, `已升至 ${tag}`)
+            : t("upd.stDonePlain", null, "已完成");
           wide = true;
-        } else if (s.failed > 0) {
-          rolloutOwnsUpdateBtn = true;
-          updBtn.hidden = false;
-          updBtn.classList.add("is-failed");
-          updBtn.textContent = t("side.updateFail", null, "更新失败");
-          wide = true;
-        } else if (s.allDone) {
-          rolloutOwnsUpdateBtn = true;
-          // Keep a brief green completion pill visible for fast restarts (1-4s) so
-          // users watching a collapsed footer clearly see the upgrade finished.
-          const doneAt = hubUpgrade.updatedAt ? Date.parse(hubUpgrade.updatedAt) : 0;
-          const rem = doneAt > 0 ? (doneAt + RECENT_DONE_PILL_MS - Date.now()) : RECENT_DONE_PILL_MS;
-          if (rem > 0) {
-            const tag = MODEL().shortVerTag(hubUpgrade.latest);
-            updBtn.hidden = false;
-            updBtn.classList.add("is-done");
-            updBtn.textContent = tag
-              ? t("upd.stDone", { ver: tag }, `已升至 ${tag}`)
-              : t("upd.stDonePlain", null, "已完成");
-            wide = true;
-            donePillTimer = setTimeout(() => { donePillTimer = 0; syncConnUpdateFooterUI(); shared.updateMobileBadges?.(); }, rem);
-            donePillTimer?.unref?.();
-          } else {
-            updBtn.hidden = true;
-            updBtn.textContent = t("side.updateNote", null, "有新版");
-          }
-        }
-      } else {
-        updBtn.textContent = t("side.updateNote", null, "有新版");
-        if (rolloutOwnsUpdateBtn || (devicesInfo == null && hasLiveOutdatedMachine())) {
-          rolloutOwnsUpdateBtn = false;
-          updBtn.hidden = !hasLiveOutdatedMachine();
+          donePillTimer = setTimeout(() => { donePillTimer = 0; syncConnUpdateFooterUI(); shared.updateMobileBadges?.(); }, rem);
+          donePillTimer?.unref?.();
+        } else {
+          updBtn.hidden = true;
+          updBtn.textContent = t("side.updateNote", null, "有新版");
         }
       }
-
-      if (sideFoot) {
-        const sum = getFleetConnSummary();
-        sideFoot.classList.toggle("has-update-pill", !updBtn.hidden);
-        sideFoot.classList.toggle("has-wide-foot", wide || sum.isSplit);
+    } else {
+      updBtn.textContent = t("side.updateNote", null, "有新版");
+      if (rolloutOwnsUpdateBtn || (devicesInfo == null && hasLiveOutdatedMachine())) {
+        rolloutOwnsUpdateBtn = false;
+        updBtn.hidden = !hasLiveOutdatedMachine();
       }
     }
 
-    if (activeChanged) {
-      shared.renderHaPopover?.();
-      shared.drawFleetUp?.();
-      shared.updateMobileBadges?.();
+    if (sideFoot) {
+      const sum = getFleetConnSummary();
+      sideFoot.classList.toggle("has-update-pill", !updBtn.hidden);
+      sideFoot.classList.toggle("has-wide-foot", wide || sum.isSplit);
     }
+    if (activeChanged) { shared.renderHaPopover?.(); shared.drawFleetUp?.(); shared.updateMobileBadges?.(); }
   }
 
   async function apiWithTimeout(path, opts, timeoutMs) {
@@ -438,9 +432,15 @@ duomuApp.register(function* (shared) {
     return (item.local && v?.version) ? { id: "", local: true, online: true, version: v.version, conn_state: "online" } : null;
   }
 
+  function syncStateUpgrade(v) {
+    if (!v || !shared.state || shared.state === shared.initialPaneState) return;
+    shared.state.upgrade = ("upgrade" in v) ? (v.upgrade || null) : null;
+  }
+
   async function probeVersion(timeoutMs = VERSION_TIMEOUT_MS) {
     const v = await apiWithTimeout("/api/version", {}, timeoutMs);
     recordLiveVersionMachines(v?.machines, v?.latest);
+    syncStateUpgrade(v);
     if (v && "upgrade" in v) applyHubUpgrade(v.upgrade, { fromSSE: false });
     else if (v) {
       if (hubUpgrade) applyHubUpgrade(null, { fromSSE: false });
@@ -450,16 +450,12 @@ duomuApp.register(function* (shared) {
   }
 
   function isTargetReached(live, targetVer) {
-    if (!live?.online || !targetVer || !live.version) return false;
-    return MODEL().isVersionAtLeast(live.version, targetVer);
+    return Boolean(live?.online && targetVer && live.version && MODEL().isVersionAtLeast(live.version, targetVer));
   }
 
+  // Skip only when the machine's live version already meets this wave's target.
   function isItemAlreadyUpdated(item, targetVer) {
-    const upItem = getActiveRolloutItem(item.id);
-    if (upItem?.status === "done") return true;
-    const live = liveConnById.get(item.id);
-    if (live?.online && isTargetReached(live, targetVer)) return true;
-    return false;
+    return isTargetReached(liveConnById.get(item.id), targetVer);
   }
 
   const isStandbyError = (err) => err?.code === "ha_fenced";
@@ -471,47 +467,49 @@ duomuApp.register(function* (shared) {
 
   function formatStandbyUpdateMsg(v) {
     const role = String(v?.ha_role || shared.haStatus?.role || "").trim().toLowerCase();
-    const warm = (shared.haStatus?.warm_standbys || []).find((w) => w.id === shared.haStatus?.active_warm_id)
-      || (shared.haStatus?.warm_standbys || [])[0];
+    const warm = (shared.haStatus?.warm_standbys || []).find((w) => w.id === shared.haStatus?.active_warm_id) || shared.haStatus?.warm_standbys?.[0];
     const sbName = String(warm?.name || "").trim();
-    const failHead = t("side.updateFail", null, "更新失败");
     const sep = globalThis.DuomuI18n?.isEn?.() ? ": " : "：";
-    if (role === "fenced" && !sbName) {
-      return `${failHead}${sep}${t("ha.statusFenced", null, "已隔离")}`;
-    }
-    const target = sbName || t("ha.roleStandby", null, "温备");
-    return `${failHead}${sep}${t("haBanner.standbyTitle", { standby: target }, `当前运行在 ${target}`)}`;
+    const detail = (role === "fenced" && !sbName)
+      ? t("ha.statusFenced", null, "已隔离")
+      : t("haBanner.standbyTitle", { standby: sbName || t("ha.roleStandby", null, "温备") }, `当前运行在 ${sbName || "温备"}`);
+    return `${t("side.updateFail", null, "更新失败")}${sep}${detail}`;
   }
 
   function clearStaleRolloutOnAbort() {
+    if (hubUpgrade) {
+      const s = MODEL().rolloutStats(hubUpgrade);
+      abortedWave = {
+        run: hubUpgrade.run || "",
+        target: hubUpgrade.latest || "",
+        updatedAt: hubUpgrade.updatedAt ? Date.parse(hubUpgrade.updatedAt) || 0 : 0,
+        done: s.done,
+        failed: s.failed,
+      };
+    }
     hubUpgrade = null;
     lastAllDoneKey = "";
     devicesFreshAfterDone = true;
     staleDevicesBeforeDone = null;
+    if (shared.state && "upgrade" in shared.state) shared.state.upgrade = null;
     clearDispatchOwner();
     shared.clearPlannedHubRestart?.();
     refreshAllSurfaces();
   }
 
-  // A 502 with code "update_failed" means the computer kept its old version;
-  // a 503 with code "ha_fenced" means the hub is now standby/fenced. Other
-  // 502/503/504 responses, aborted slow downloads, and network/stream drops
-  // leave the outcome unknown until /api/version confirms it.
+  // Non-update_failed 502/503/504 (excluding ha_fenced) and network/stream drops
+  // leave the outcome uncertain until /api/version confirms it.
   function isUncertainUpdateError(err) {
-    if (!err || isOtherUpgrade(err) || isStandbyError(err)) return false;
-    if (err.code === "update_failed") return false;
-    if (err.status === 401 || err.message === "unauthorized") return false;
-    if (err.name === "AbortError") return true;
-    if (err.status === 502 || err.status === 503 || err.status === 504) return true;
-    if (err.name === "TypeError") return true;
+    if (!err || isOtherUpgrade(err) || isStandbyError(err) || err.code === "update_failed") return false;
+    if (err.status === 401 || err.message === "unauthorized" || err.name === "AbortError") return false;
+    if (err.status === 502 || err.status === 503 || err.status === 504 || err.name === "TypeError") return true;
     return !err.status && err.message !== "the sign-in changed meanwhile" && err.message !== "signed out meanwhile";
   }
 
   async function waitForMachineSettled(item, targetVer, { uncertain = false, immediate = false } = {}) {
-    let deadline = Date.now() + WAIT_TIMEOUT_MS;
-    const downloadCap = Date.now() + DOWNLOAD_WAIT_TIMEOUT_MS;
-    let sawDownloading = false;
+    const deadline = Date.now() + WAIT_TIMEOUT_MS;
     let first = true;
+    let steadyOld = 0;
     while (true) {
       if (!(first && immediate)) {
         const waitRem = deadline - Date.now();
@@ -524,47 +522,42 @@ duomuApp.register(function* (shared) {
       try {
         const v = await probeVersion(Math.min(VERSION_TIMEOUT_MS, Math.max(1000, rem)));
         const live = findVersionEntry(v, item);
-        const upItem = getActiveRolloutItem(item.id);
+        const snapFromV = MODEL().normalizeUpgradeSnapshot(v?.upgrade);
+        const upItem = snapFromV?.items?.find((x) => x.id === item.id) || getActiveRolloutItem(item.id);
         if (upItem?.status === "done" || isTargetReached(live, targetVer)) {
           if (item.local) shared.clearPlannedHubRestart?.();
-          return { ok: true, reason: "done", sawDownloading };
+          return { ok: true, reason: "done" };
         }
         if (upItem?.status === "failed") {
           if (item.local) shared.clearPlannedHubRestart?.();
-          return { ok: false, reason: "failed", sawDownloading };
+          return { ok: false, reason: "failed" };
         }
         if (isSwitchedToStandby(v)) {
           if (item.local) shared.clearPlannedHubRestart?.();
-          return { ok: false, reason: "standby", sawDownloading, version: v };
+          return { ok: false, reason: "standby", version: v };
         }
-        if (upItem?.status === "downloading") {
-          sawDownloading = true;
-          if (Date.now() >= downloadCap) {
-            if (item.local) shared.clearPlannedHubRestart?.();
-            return { ok: false, reason: "timeout", sawDownloading: true };
-          }
-          // While Hub confirms download is still in progress, keep a full restart
-          // window ahead of us so slow downloads (>90s / >3m) never prematurely fail.
-          deadline = Math.max(deadline, Math.min(downloadCap + WAIT_TIMEOUT_MS, Date.now() + WAIT_TIMEOUT_MS));
-        } else if (upItem?.status === "restarting" && item.local) {
-          shared.notePlannedHubRestart?.();
-        }
+        if (upItem?.status === "restarting" && item.local) shared.notePlannedHubRestart?.();
         if (uncertain) {
           const inProgress = upItem?.status === "downloading"
             || upItem?.status === "restarting"
             || (item.local && shared.primarySSEConnState?.() === "restarting");
           if (!inProgress && live?.online) {
-            if (item.local) shared.clearPlannedHubRestart?.();
-            return { ok: false, reason: "not_started", sawDownloading };
+            if (++steadyOld >= 2) {
+              if (item.local) shared.clearPlannedHubRestart?.();
+              return { ok: false, reason: "not_started" };
+            }
+          } else {
+            steadyOld = 0;
           }
         }
       } catch (err) {
         if (err?.status === 401 || err?.message === "unauthorized") throw err;
+        steadyOld = 0;
       }
       if (Date.now() >= deadline) break;
     }
     if (item.local) shared.clearPlannedHubRestart?.();
-    return { ok: false, reason: "timeout", sawDownloading };
+    return { ok: false, reason: "timeout" };
   }
 
   // The hub runs one upgrade at a time and answers this to any other run.
@@ -578,24 +571,18 @@ duomuApp.register(function* (shared) {
       return false;
     }
     if (settled.reason === "timeout") {
-      const timeoutMsg = settled.sawDownloading
-        ? t("upd.errDownloadTimeout", null, "下载超时")
-        : t("upd.errTimeout", null, "等待重启超时");
       if (item.local) {
         let probed = false;
         try { await probeVersion(); probed = true; } catch {}
-        const upItem = getActiveRolloutItem(item.id);
-        if (!probed || upItem?.status === "downloading" || upItem?.status === "restarting") {
-          clearStaleRolloutOnAbort();
-        }
+        const st = getActiveRolloutItem(item.id)?.status;
+        if (!probed || st === "downloading" || st === "restarting") clearStaleRolloutOnAbort();
       }
-      (0, shared.toast)(timeoutMsg, "attn");
+      (0, shared.toast)(t("upd.errTimeout", null, "等待重启超时"), "attn");
       return false;
     }
     if (settled.reason === "failed") {
       const upItem = getActiveRolloutItem(item.id);
-      const msg = (upItem?.status === "failed" && MODEL().formatUpgradeError(upItem, t)) || fallbackMsg();
-      if (item.local) toastIfCollapsed(msg, "attn");
+      if (item.local) toastIfCollapsed((upItem?.status === "failed" && MODEL().formatUpgradeError(upItem, t)) || fallbackMsg(), "attn");
       return false;
     }
     (0, shared.toast)(fallbackMsg(), "attn");
@@ -712,12 +699,15 @@ duomuApp.register(function* (shared) {
 
   async function startUpdateAll() {
     if (dispatchBusy) return;
+    abortedWave = null;
     dispatchBusy = true;
     refreshAllSurfaces();
     try {
       const v = await apiWithTimeout("/api/version?refresh=1", {}, VERSION_TIMEOUT_MS);
       recordLiveVersionMachines(v?.machines, v?.latest);
+      syncStateUpgrade(v);
       if (v && "upgrade" in v) applyHubUpgrade(v.upgrade, { fromSSE: false });
+      else if (v && hubUpgrade) applyHubUpgrade(null, { fromSSE: false });
       const plan = MODEL().planFleetRollout(v.machines || [], v.latest || "", shared.sup?.router?.machine || "");
       const queued = plan.items.filter((x) => x.status === "waiting");
       if (!queued.length) {
@@ -745,6 +735,7 @@ duomuApp.register(function* (shared) {
 
   async function retryFailed(singleId = null) {
     if (!hubUpgrade || dispatchBusy) return;
+    abortedWave = null;
     const targetVer = hubUpgrade.latest || "";
     const failed = hubUpgrade.items.filter((x) => x.status === "failed" && (singleId === null || x.id === singleId));
     if (!failed.length) return;
@@ -756,6 +747,7 @@ duomuApp.register(function* (shared) {
   }
 
   async function dismissDone() {
+    abortedWave = null;
     clearDispatchOwner(); liveConnById.clear(); syncedDevicesMachines = null; hubUpgrade = null; lastAllDoneKey = "";
     rolloutOwnsUpdateBtn = false; lastRolloutActive = false;
     devicesFreshAfterDone = true; staleDevicesBeforeDone = null;

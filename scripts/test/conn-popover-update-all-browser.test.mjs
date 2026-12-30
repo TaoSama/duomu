@@ -770,3 +770,64 @@ test("Update All sends one run id throughout, and stops when another upgrade hol
   assert.equal(new Set(calls.map((c) => c.run)).size, 1);
   assert.ok(calls[0].run && calls[0].run !== refused[0].run);
 });
+
+test("R2 #2: Hub never returns after 502 -> timeout toast, stale late SSE frame cannot restore updating 0/2, Update all re-enables", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await page.locator("#update-note").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  await page.clock.install();
+
+  await page.evaluate(() => {
+    const orig = window.fetch;
+    window.__hubDown = false;
+    window.fetch = (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      const method = (init?.method || "GET").toUpperCase();
+      if (u.includes("/api/update") && method === "POST" && !new URL(u, location.origin).searchParams.get("machine")) {
+        window.__hubDown = true;
+        // Seed Hub-pushed 0/2 updating snapshot right before Hub stops responding.
+        window.__duomuDemoUpgrade = {
+          run: new URL(u, location.origin).searchParams.get("run") || "web-down-1",
+          target_version: "v0.2.42",
+          updated_at: new Date().toISOString(),
+          items: [
+            { id: "", name: "hub-primary", local: true, phase: 1, from_version: "v0.2.41", version: "v0.2.41", status: "restarting", error: "", error_code: "" },
+            { id: "macbook", name: "macbook", local: false, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "waiting", error: "", error_code: "" },
+          ],
+        };
+        window.demoSSEReconnect?.();
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 502, headers: { "Content-Type": "application/json" } }));
+      }
+      if (window.__hubDown && (u.includes("/api/version") || u.includes("/api/update/run"))) {
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 502, headers: { "Content-Type": "application/json" } }));
+      }
+      return orig(input, init);
+    };
+  });
+
+  await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+  await page.locator("#ha-pop-foot.is-progress").waitFor({ state: "visible", timeout: 5000 });
+
+  // Advance just past the 3-minute wait cap while Hub never returns (keep 5s toast visible).
+  await page.clock.runFor(181_500);
+  await page.locator(".toast").last().waitFor({ state: "visible", timeout: 5000 });
+  const toastMsg = await page.locator(".toast").last().textContent();
+  assert.match(toastMsg, /超时/, `expected plain-language timeout toast, got: ${toastMsg}`);
+  assert.notEqual(toastMsg.trim(), "HTTP 502");
+
+  // Simulate a late stale SSE state frame arriving AFTER timeout (carrying the
+  // pre-timeout 0/2 restarting snapshot with the same old updated_at).
+  await page.evaluate(() => { window.demoSSEReconnect?.(); });
+  await page.clock.runFor(500);
+
+  const after = await page.evaluate(() => ({
+    pillClass: document.querySelector("#update-note")?.className || "",
+    pillText: document.querySelector("#update-note")?.textContent.trim() || "",
+    footProgress: document.querySelector("#ha-pop-foot")?.classList.contains("is-progress"),
+    footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+    updateBtn: Boolean(document.querySelector('#ha-pop [data-ha-act="update-all"]:not([disabled])')),
+  }));
+  assert.equal(after.footProgress, false, `popover footer stayed stuck in progress after late SSE frame: ${after.footText}`);
+  assert.equal(after.updateBtn, true, `Update all button must return clickable after timeout + late SSE frame: ${after.footText}`);
+  assert.doesNotMatch(after.pillClass, /\bis-updating\b/, `sidebar pill stayed stuck updating: ${after.pillText}`);
+});
