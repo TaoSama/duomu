@@ -108,11 +108,11 @@
           failed = err;
           if (!state.loaded) state.loadError = err.message;
         }
+        draw(); // also before reading again: edits rely on the page showing what state holds
       } while (readAgain);
       reading = null;
       clearTimeout(timer);
       timer = setTimeout(refreshIfSeen, REFRESH_MS);
-      draw();
       return failed;
     }
     // Resolves to the error, if any, once an answer asked for after this call is in.
@@ -302,14 +302,31 @@
       const el = host.querySelector(`[data-sm-fb-part="${name}"]`);
       el.hidden = !html;
       if (el._html === html) return;
-      const open = el.querySelector('[aria-expanded="true"]')?.dataset.smFbKey;
+      const open = el.querySelector('.pick[aria-expanded="true"]');
       el.innerHTML = el._html = html;
       el.querySelectorAll("select").forEach((sel) => {
         deps.enhance(sel);
         const id = sel.closest("[data-sm-fb-row]")?.dataset.smFbRow;
         sel._pick.dataset.smFbKey = id ? `${id}:${sel.dataset.smFbField}` : sel.dataset.smFbPolicy;
       });
-      if (open) byKey(open)?.click(); // an open menu continues with the new options
+      if (open) reopen(open, byKey(open.dataset.smFbKey));
+    }
+    const chosen = (pick) => [...(pick.closest("[data-sm-fb-row]") || pick.parentElement).querySelectorAll("select")].map((sel) => sel.value).join("\0");
+    // An open menu goes on with the new options and the same one focused, unless
+    // what it was opened for is no longer what is chosen.
+    function reopen(old, pick) {
+      if (!pick || chosen(pick) !== chosen(old)) {
+        old.click(); // closes it
+        focusKey(old.dataset.smFbKey);
+        // Without edits of our own the new choice came from elsewhere.
+        if (!state.draft) toastOutdated();
+        return;
+      }
+      const options = (button) => [...button.previousElementSibling.options];
+      const at = document.activeElement.closest("#pick-pop [data-i]")?.dataset.i, value = options(old)[at]?.value;
+      pick.click();
+      const i = options(pick).findIndex((o) => o.value === value && !o.disabled);
+      if (i >= 0) document.querySelector(`#pick-pop [data-i="${i}"]`).focus();
     }
     const byKey = (name) => host.querySelector(`[data-sm-fb-key="${CSS.escape(name)}"]`);
     // A control that went away or got disabled hands the focus to its row, then to the card.
@@ -366,23 +383,28 @@
     async function withLatest(work) {
       try {
         await readLatest();
-        if (!work()) toastOutdated();
+        if (work()) return;
+        toastOutdated();
       } catch (err) {
         deps.toast(err.message, "attn");
-        host.querySelector('[data-sm-fb-part="list"]')._html = ""; // takes an unsaved choice back
-        draw();
       }
+      host.querySelector('[data-sm-fb-part="list"]')._html = ""; // takes an unsaved choice back
+      draw();
     }
-    const choose = (id, field, value) => withLatest(() => {
-      const { chain } = shown(), slot = chain.find((s) => s.id === id);
-      if (!slot) return false;
-      const p = provider(field === "provider_id" ? value : slot.provider_id);
-      if (!p || (field === "provider_id" && !ready(p))) return false;
-      const free = freeModels(p, chain, id), model = field === "model" ? value : free[0];
-      if (!free.includes(model)) return false;
-      edit((policy) => { Object.assign(policy.chain.find((s) => s.id === id), { provider_id: p.id, model }); });
-      return true;
-    });
+    function choose(id, field, value) {
+      const seen = content(shown());
+      return withLatest(() => {
+        // The choice was made among other settings than the latest.
+        if (content(shown()) !== seen) return false;
+        const { chain } = shown(), slot = chain.find((s) => s.id === id);
+        const p = provider(field === "provider_id" ? value : slot.provider_id);
+        if (!p || (field === "provider_id" && !ready(p))) return false;
+        const free = freeModels(p, chain, id), model = field === "model" ? value : free[0];
+        if (!free.includes(model)) return false;
+        edit((policy) => { Object.assign(policy.chain.find((s) => s.id === id), { provider_id: p.id, model }); });
+        return true;
+      });
+    }
     const add = () => withLatest(() => {
       const { chain } = shown(), from = addable(chain);
       if (!from) return false;

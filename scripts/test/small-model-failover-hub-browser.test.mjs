@@ -67,14 +67,18 @@ async function open(t, { providers = [FAST, ALT], start, lang = "zh", width = 14
     },
   };
 }
-async function pick(ui, select, value) {
+async function openMenu(ui, select) {
   const button = select.locator("xpath=following-sibling::button[1]");
   // A scroll closes an open picker, also the one a click makes to reach it.
   await button.scrollIntoViewIfNeeded();
   await ui.page.waitForTimeout(50);
   await button.click();
+  return ui.page.locator("#pick-pop");
+}
+async function pick(ui, select, value) {
+  const menu = await openMenu(ui, select);
   const index = await select.evaluate((el, v) => [...el.options].findIndex((o) => o.value === v), value);
-  await ui.page.locator(`#pick-pop .po[data-i="${index}"]`).click();
+  await menu.locator(`.po[data-i="${index}"]`).click();
 }
 const until = async (check, what) => {
   for (const end = Date.now() + 8000; Date.now() < end;) {
@@ -272,6 +276,65 @@ test("adding and picking offer what the other device left, not what this page on
   assert.equal(await select.locator("option").count(), 1);
   assert.equal(await ui.page.locator('[data-sm-field="name"]').inputValue(), "typed name");
 });
+
+// Both providers offer the same models, so an old choice also fits the new provider.
+const NORTH = { id: "sm_north", name: "North", protocol: "openai_chat", models: ["a", "b", "d"], default_model: "a", api_key: "fixture" };
+const SOUTH = { ...NORTH, id: "sm_south", name: "South", models: ["c", "d"], default_model: "c" };
+const NORTH_A = { id: "fb_1", enabled: true, provider_id: NORTH.id, model: "a" }, NORTH_B = { ...NORTH_A, id: "fb_2", model: "b" };
+// Opens the menu and lets the refresh that comes with it finish.
+const openSettledMenu = async (ui, select) => {
+  const [menu] = await Promise.all([openMenu(ui, select), ui.page.waitForResponse((res) => res.url().endsWith(PROVIDERS))]);
+  await ui.page.waitForTimeout(100);
+  return menu;
+};
+
+test("a model picked for one provider is not saved to the one another device chose meanwhile", async (t) => {
+  const ui = await open(t, { providers: [NORTH, SOUTH], start: policy({ chain: [NORTH_A] }) });
+  const model = ui.row(1).locator('[data-sm-fb-field="model"]');
+  const menu = await openSettledMenu(ui, model);
+  await otherDevice(() => ({ chain: [{ ...NORTH_A, provider_id: SOUTH.id, model: "c" }] }));
+  await menu.locator(".po", { hasText: /^\s*d\s*$/ }).click();
+  await ui.page.waitForTimeout(800);
+  const now = await saved();
+  assert.deepEqual([now.version, now.chain[0].provider_id, now.chain[0].model], [2, SOUTH.id, "c"], "the other device's choice stands");
+  assert.equal(ui.posts().length, 0);
+  await ui.toast(OUTDATED);
+  assert.deepEqual([await fieldValues(ui, "provider_id"), await fieldValues(ui, "model")], [[SOUTH.id], ["c"]]);
+  await pick(ui, model, "d");
+  await savedAs((p) => p.version === 3 && p.chain[0].provider_id === SOUTH.id && p.chain[0].model === "d", "picking again");
+
+  // The same goes for a change elsewhere in the settings. The list shows the saved model again.
+  await openSettledMenu(ui, model);
+  await otherDevice(() => ({ base_cooldown_minutes: 30 }));
+  await menu.locator(".po", { hasText: "c" }).click();
+  await until(async () => await ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]').inputValue() === "30", "the latest settings");
+  await ui.page.waitForTimeout(300);
+  assert.deepEqual([(await saved()).version, ui.posts().length, await fieldValues(ui, "model")], [4, 1, ["d"]]);
+});
+
+for (const width of [1440, 390]) {
+  test(`an open menu keeps its focused option while the page refreshes (${width}px)`, async (t) => {
+    const ui = await open(t, { providers: [NORTH, SOUTH], start: policy({ chain: [NORTH_A, NORTH_B] }), width, clock: true });
+    const menu = await openSettledMenu(ui, ui.row(1).locator('[data-sm-fb-field="model"]'));
+    const focused = () => ui.page.evaluate(() => document.activeElement.querySelector(".pl > span")?.textContent);
+    await ui.page.keyboard.press("ArrowDown");
+    assert.equal(await focused(), "d");
+    // The new model moves d to another place in the list.
+    const north = (await hub.api(PROVIDERS)).data.providers.find((p) => p.id === NORTH.id);
+    assert.equal((await hub.api(PROVIDERS, { ...north, models: ["z", ...NORTH.models] })).status, 200);
+    await otherDevice((p) => ({ chain: [p.chain[0], { ...p.chain[1], enabled: false }] }));
+    await ui.page.clock.fastForward("01:01");
+    await until(async () => (await statuses(ui))[1] === "已停用", "the refresh");
+    assert.equal(await menu.locator(".po").count(), 4);
+    assert.equal(await focused(), "d");
+    // Once the row itself changes, its open menu is outdated.
+    await otherDevice((p) => ({ chain: [{ ...p.chain[0], provider_id: SOUTH.id, model: "c" }, p.chain[1]] }));
+    await ui.page.clock.fastForward("01:01");
+    await ui.toast(OUTDATED);
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(ui.posts().length, 0);
+  });
+}
 
 test("a conflict with a provider created elsewhere shows that provider, not an unbound backup", async (t) => {
   const ui = await open(t, { start: policy() });
