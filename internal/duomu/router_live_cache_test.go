@@ -395,7 +395,11 @@ func TestSuperStateTargetEOFWithSlowPeerAndInFlightCloseDirectReply(t *testing.T
 				_, _ = c2.Write(append(resp, '\n'))
 				return
 			}
-			switch localMode.Load() {
+			mode := localMode.Load()
+			if req.Method != "agent.list" {
+				mode = 0 // a pane.read left over from the last view must not open the gate
+			}
+			switch mode {
 			case 1:
 				return // immediate EOF on target machine
 			case 2:
