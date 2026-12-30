@@ -56,6 +56,93 @@
     position: absolute; inset: auto 12px calc(100% + 6px); z-index: 25; width: auto; margin: 0;
   }
 
+  /* Filtered topic in landscape: keep the topic bar beside pending below the
+     filter note (without display: contents so #ptx-bar keeps its own box),
+     keep the topic destination strip at the top of .cbox so quick buttons stay
+     inline on the input row, and keep #pending-list above #super-composer
+     instead of inheriting the portrait/desktop #ptx-bar lift (app-composer.css). */
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(46px, auto) auto;
+    column-gap: 8px;
+    align-items: center;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > :is(#notify-stash-wrap, #ptx-bar, #receipt-banner, #prompt-draft-notice, .cbox) {
+    grid-column: 1 / -1;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #notify-stash-wrap {
+    grid-row: 1;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #ptx-bar {
+    grid-row: 2 / 4;
+    margin-bottom: 0;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #receipt-banner {
+    grid-row: 4;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #prompt-draft-notice {
+    grid-row: 5;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox {
+    grid-row: 6;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #ptx-bar > .ptx-bar-note {
+    flex-wrap: nowrap;
+    margin: 0 2px 2px;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #ptx-bar > .ptx-bar-note .ptx-bar-note-t {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #ptx-bar > .ptx-bar-row {
+    min-height: 46px;
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note):has(> #pending-wrap:not([hidden])) > #ptx-bar > .ptx-bar-row {
+    width: calc(50% - 4px);
+  }
+  html:not(.kb-open) #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #pending-wrap {
+    grid-column: 2;
+    grid-row: 3;
+    align-self: center;
+    margin-top: 0;
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > #pending-wrap > #pending-list {
+    bottom: calc(100% + 6px);
+  }
+  #super-composer > #ptx-bar > .ptx-bar-row > .ptx-chips > .ptx-chip.on { max-width: 100%; }
+  #super-composer > #ptx-bar > .ptx-bar-row > .ptx-chips > .ptx-chip.on > .ptx-pill { max-width: 100%; min-width: 0; }
+  #super-composer > #ptx-bar > .ptx-bar-row > .ptx-chips > .ptx-chip.on > .ptx-pill > span:not(.pt-dot, .ptx-chip-x) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #super-composer > #ptx-bar > .ptx-bar-row > .ptx-chips > .ptx-chip.on .ptx-chip-x { flex: none; }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > #super-topic-draft {
+    order: -2;
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: min(34%, max(72px, calc(100% - 360px)));
+    padding-block: 6px;
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock::-webkit-scrollbar {
+    display: none;
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock > .pb-overflow-btn {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background: var(--bg);
+  }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note):not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor {
+    flex: 1 1 88px;
+  }
+
   /* One line at rest; tapping it, or a draft, opens the full composer. */
   .composer .cbox { flex-flow: row wrap; align-items: center; }
   .composer .cbox > * { flex: 1 0 100%; min-width: 0; }

@@ -221,13 +221,21 @@ duomuApp.register(function* (shared) {
     if (headHeight) {
       const chatTop = chat?.getBoundingClientRect?.().top || 0;
       const topLimit = Math.max(headRect.bottom || 0, chatTop);
-      const ptxBar = $("#ptx-bar"), pendingWrap = $("#pending-wrap");
+      const ptxBar = $("#ptx-bar"), pendingWrap = $("#pending-wrap"), notifyWrap = $("#notify-stash-wrap");
       const ptxAnchor = ptxBar && !ptxBar.hidden ? (ptxBar.querySelector?.(".ptx-bar-note, .ptx-bar-row") || ptxBar) : null;
       const ptxRect = ptxAnchor ? ptxAnchor.getBoundingClientRect?.() : null;
       const pendingRect = pendingWrap && !pendingWrap.hidden ? pendingWrap.getBoundingClientRect?.() : null;
+      const notifyRect = notifyWrap && !notifyWrap.hidden ? notifyWrap.getBoundingClientRect?.() : null;
       const ptxVisible = !!(ptxRect && ptxRect.height > 0);
       const pendingVisible = !!(pendingRect && pendingRect.height > 0);
-      const anchorTop = ptxVisible ? ptxRect.top : pendingVisible ? pendingRect.top : (composer?.getBoundingClientRect?.().top || 0);
+      const notifyVisible = !!(notifyRect && notifyRect.height > 0);
+      const landscapeFiltered = !!(
+        ptxBar && !ptxBar.hidden && ptxBar.querySelector?.(".ptx-bar-note") &&
+        globalThis.matchMedia?.("(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)")?.matches
+      );
+      const compTop = composer?.getBoundingClientRect?.().top || 0;
+      const baseAnchor = ptxVisible ? ptxRect.top : pendingVisible ? pendingRect.top : compTop;
+      const anchorTop = landscapeFiltered && notifyVisible && baseAnchor > 0 ? Math.min(baseAnchor, compTop > 0 ? compTop : notifyRect.top) : baseAnchor;
       if (anchorTop > 0) overlayMax = Math.max(0, Math.floor((anchorTop - 6) - (topLimit + 6)));
       if (ptxVisible && pendingVisible) lift = Math.max(0, Math.ceil(pendingRect.top - ptxRect.top));
     }
