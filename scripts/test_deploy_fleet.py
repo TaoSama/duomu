@@ -597,8 +597,8 @@ class DeployFleetTests(unittest.TestCase):
             ("bad request", refuse(400, {"error": "no"}), "HTTP 400"),
             ("server error", refuse(500, {"error": "no"}), "HTTP 500"),
             ("download failed", refuse(502, {"code": "update_failed", "error": "no"}), "HTTP 502"),
-            ("old version", refuse(502, {"error": "answer lost"}), "not back on the new version: b"),
-            ("down", lambda fleet: setattr(fleet, "on_switch", stays_down), "not back on the new version: b"),
+            ("old version", refuse(502, {"error": "answer lost"}), "not back on the expected version: b"),
+            ("down", lambda fleet: setattr(fleet, "on_switch", stays_down), "not back on the expected version: b"),
             ("crash loop", lambda fleet: setattr(fleet, "on_switch", crash_loop), "b keeps restarting"),
         ):
             with self.subTest(name):
@@ -665,6 +665,40 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertTrue(pools)
         self.assertTrue(all(pool._shutdown for pool in pools))
+
+    def test_nodes_left_behind_keep_running_and_can_follow_later(self):
+        self.fleet.kb["machine"] = "a"
+        self.fleet.versions["b"] = "v2026.1211.9"
+        with mock.patch.object(deploy_fleet, "KB_STEADY_SECONDS", 0.05), mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01):
+            self.later("syncs", 1)
+            code, output = self.deploy("--backup-done", "--leave", "a", "--leave", "b")
+            self.assertEqual(code, 0, output)
+            self.assertEqual({target for _, target in self.fleet.events}, {"r", "standby", "local"})
+            self.assertEqual(self.switched(), ["r", "standby", "local"])
+            self.assertEqual(output.count(f"a ({OLD}), b (v2026.1211.9)"), 2, output)
+            self.fleet.events.clear()
+            self.later("syncs", 2)
+            code, output = self.deploy("--backup-done")
+        self.assertEqual(code, 0, output)
+        self.assertCountEqual(self.switched(), ["a", "b"])
+        self.assertNotIn("left as they are", output)
+
+    def test_a_node_left_behind_still_has_to_stay_online_on_its_version(self):
+        def upgraded(target):
+            if target == "local":
+                self.fleet.versions["b"] = NEW
+        self.fleet.on_switch = upgraded
+        with mock.patch.object(deploy_fleet, "SWITCH_TIMEOUT", 0.3):
+            code, output = self.deploy("--backup-done", "--leave", "b")
+        self.assertEqual(code, 20, output)
+        self.assertIn("not back on the expected version: b", output)
+
+    def test_only_known_nodes_can_be_left(self):
+        for name in ("local", "nobody"):
+            code, output = self.deploy("--backup-done", "--leave", name)
+            self.assertEqual(code, 30, output)
+            self.assertIn(f"cannot leave {name}", output)
+        self.assertEqual(self.fleet.events, [])
 
     def test_dry_run_and_repeat_write_nothing_more_than_needed(self):
         self.assertEqual(self.deploy("--dry-run")[0], 0)

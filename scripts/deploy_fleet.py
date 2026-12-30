@@ -205,7 +205,7 @@ class Timer:
 
 
 class Deployment:
-    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False, batch_size=BATCH_SIZE):
+    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False, batch_size=BATCH_SIZE, leave=()):
         self.version = version
         self.hub = hub
         self.standby = standby
@@ -213,6 +213,8 @@ class Deployment:
         self.backup_done = backup_done
         self.ignore_busy = ignore_busy
         self.batch_size = batch_size
+        self.leave = set(leave)
+        self.left = {}  # version of each computer that is left as it is
         self.nodes = []
         self.primary_outdated = False
         self.names = {}
@@ -280,9 +282,22 @@ class Deployment:
         for name, current in versions.items():
             if not VERSION.fullmatch(current) or number(current) > number(self.version):
                 raise DeployError(30, f"{name} runs {current or 'an unknown version'}, cannot go to {self.version}")
-        outdated = [row for row in machines if row["version"] != self.version]
+        nodes = {row["id"]: row for row in machines if not row["local"]}
+        unknown = sorted(self.leave - nodes.keys())
+        if unknown:
+            raise DeployError(30, f"cannot leave {', '.join(unknown)}, the nodes are {', '.join(sorted(nodes))}")
+        self.left = {node: nodes[node]["version"] for node in self.leave if nodes[node]["version"] != self.version}
+        if self.left:
+            print(f"left as they are: {self.describe_left()}", flush=True)
+        outdated = [row for row in machines if row["version"] != self.version and row["id"] not in self.left]
         self.nodes = [row["id"] for row in outdated if not row["local"]]
         self.primary_outdated = any(row["local"] for row in outdated)
+
+    def describe_left(self):
+        return ", ".join(f"{self.names[node]} ({self.left[node]})" for node in sorted(self.left))
+
+    def wanted_version(self, node):
+        return self.left.get(node, self.version)
 
     def check_router_and_kb(self):
         _, router = self.router()
@@ -328,8 +343,8 @@ class Deployment:
         before = self.kb
         if not now or (now["machine"], now["epoch"]) != (before["machine"], before["epoch"]):
             return "its owner changed"
-        if not now["online"] or now["version"] != self.version:
-            return "its computer is not back on the new version"
+        if not now["online"] or now["version"] != self.wanted_version(now["machine"]):
+            return "its computer is not back on the expected version"
         if now["status"] != "on":
             return f"it is {now['status']}"
         if now["pending"] != 0:
@@ -463,11 +478,11 @@ class Deployment:
         late, since = [], {}
         for node in nodes:
             row = rows.get(node)
-            if row and row["online"] and row.get("version") == self.version:
+            if row and row["online"] and row.get("version") == self.wanted_version(node):
                 since[node] = row["since"]
             else:
                 late.append(self.names[node])
-        return "not back on the new version: " + ", ".join(late) if late else "", since
+        return "not back on the expected version: " + ", ".join(late) if late else "", since
 
     def wait(self, what, seconds, check, steady=None):
         """Waits until check() reports no problem for long enough. It returns the
@@ -672,6 +687,8 @@ def main(argv=None):
                         help="restart the Router's computer and the primary hub even while the Router works")
     parser.add_argument("--batch-size", type=positive, default=BATCH_SIZE,
                         help="how many computers restart together (default %(default)s)")
+    parser.add_argument("--leave", action="append", default=[], metavar="ID",
+                        help="leave this node on its version, repeat for more. Run again without it to upgrade the node later")
     parser.add_argument("--dry-run", action="store_true", help="only check that the fleet is ready")
     args = parser.parse_args(argv)
     if not VERSION.fullmatch(args.version):
@@ -687,7 +704,7 @@ def main(argv=None):
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
         deployment = Deployment(args.version, hub, standby,
                                 allow_direct=args.allow_direct, backup_done=args.backup_done,
-                                ignore_busy=args.ignore_busy_router, batch_size=args.batch_size)
+                                ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave)
         deployment.run(args.public_url, args.dry_run, timer)
     except DeployError as error:
         print(f"ERROR: {error}", file=sys.stderr)
@@ -697,7 +714,10 @@ def main(argv=None):
         return 20
     finally:
         timer.report()
-    print("the fleet is ready" if args.dry_run else f"every computer runs {args.version}")
+    done = "the fleet is ready" if args.dry_run else f"every computer runs {args.version}"
+    if deployment.left:
+        done += f", except those left as they are: {deployment.describe_left()}"
+    print(done)
     return 0
 
 
