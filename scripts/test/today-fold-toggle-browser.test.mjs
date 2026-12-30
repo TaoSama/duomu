@@ -1002,7 +1002,7 @@ test("P2 viewport height drop <= 500 and recovery restores sticky collapse immed
   await page.waitForFunction(() => {
     const btn = document.querySelector('[data-wb-more-toggle="activity"]');
     return !!btn && btn.classList.contains("is-sticky") && btn.classList.contains("is-stuck");
-  });
+  }, null, { timeout: 5000 });
   await waitFrames(page);
   const stuckRecovered = await page.evaluate(() => {
     const btn = document.querySelector('[data-wb-more-toggle="activity"]');
