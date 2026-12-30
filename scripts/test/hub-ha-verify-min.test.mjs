@@ -181,13 +181,19 @@ test("writable primary with router sync error shows verify button without claimi
   await h.exports.loadHAStatus();
   assert.equal(h.routerAlert.hidden, false, "router alert must be visible on writable primary with sync error");
   assert.doesNotMatch(h.routerAlert.innerHTML, /只读/, "writable primary alert must not claim read-only");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /请重新核验/, "writable primary alert must not promise verify will resolve it");
+  assert.match(h.routerAlert.innerHTML, /Router 目录同步已暂停/, "zh alert must truthfully state sync is paused");
+  assert.match(h.routerAlert.innerHTML, /missing without a deletion record/, "zh alert must include existing error reason");
   assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "verify button must be rendered on writable primary with sync error");
 
-  // EN parity check without read-only wording.
+  // EN parity check without read-only wording or verify-to-resume promise.
   h.i18n.setLang("en", { persist: false });
   h.exports.renderHaTopAlert();
   assert.equal(/[\u4e00-\u9fff]/.test(h.routerAlert.innerHTML), false, "EN router alert leaked CJK");
   assert.doesNotMatch(h.routerAlert.innerHTML, /read-only/i, "EN writable primary alert must not claim read-only");
+  assert.doesNotMatch(h.routerAlert.innerHTML, /verify again to resume/i, "EN alert must not promise verify will resolve it");
+  assert.match(h.routerAlert.innerHTML, /Router directory sync is paused\./, "EN alert must truthfully state sync is paused");
+  assert.match(h.routerAlert.innerHTML, /missing without a deletion record/, "EN alert must include existing error reason");
 
   // Clicking verify-router triggers POST /api/ha/router/verify and clears the alert.
   h.i18n.setLang("zh", { persist: false });
@@ -195,6 +201,45 @@ test("writable primary with router sync error shows verify button without claimi
   assert.equal(verifyCalls, 1, "clicking verify-router must call /api/ha/router/verify on writable primary");
   assert.equal(h.routerAlert.hidden, true, "router alert must hide after successful verify");
   assert.doesNotMatch(h.toasts.at(-1).msg, /恢复写入/, "writable verify toast should not falsely say writable again");
+  assert.equal(h.toasts.at(-1).msg, "Router 核验通过，目录同步可以恢复", "zh toast must match EN 'can resume' meaning");
+});
+
+test("writable single primary without warm standby hides top router sync alert after standby removal", async () => {
+  const singleErrStatus = {
+    mode: "single",
+    sys: "single",
+    role: "primary",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [],
+    active_warm_id: "",
+    grace_min: 10,
+    lease: { epoch: 1, holder: "hub-main", holder_id: "primary" },
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      error: "capture router: Router file \"memory/notes/lost.md\" missing without a deletion record",
+    },
+    machines: [],
+  };
+  const h = createRouterAlertHarness({
+    lang: "zh",
+    apiImpl: async () => singleErrStatus,
+  });
+
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, true, "single writable primary without standby must not show top router sync alert");
+  assert.equal(h.routerAlert.innerHTML, "", "hidden top alert must stay empty");
+  assert.doesNotMatch(h.haCard.innerHTML, /data-ha-act="verify-router"/, "single writable primary without standby must not show verify button");
+
+  // Read-only single primary must still show the alert and verify button so it can unlock.
+  h.setApi(async () => ({
+    ...singleErrStatus,
+    router: { ...singleErrStatus.router, read_only: true },
+  }));
+  await h.exports.loadHAStatus();
+  assert.equal(h.routerAlert.hidden, false, "read-only single primary must still show top alert");
+  assert.match(h.haCard.innerHTML, /data-ha-act="verify-router"/, "read-only single primary must still show verify button");
 });
 
 test("read-only primary keeps read-only alert copy in zh and en", async () => {
