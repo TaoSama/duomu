@@ -1706,12 +1706,16 @@ func TestSessionSearchBackfillCompletionLogScope(t *testing.T) {
 		t.Fatalf("incremental turn not indexed: len=%d err=%v", len(res.Results), err)
 	}
 
+	// The search above also started a background pass. Let it end, or it takes
+	// one of the sessions written below before the pass under test does.
+	idx := srv.getSessionIndexer()
+	idx.refreshWG.Wait()
+
 	// 3. Draining a real pending backlog logs completion again once pending reaches 0.
 	logs.Reset()
 	writeTurn(sess1, now.Add(10*time.Second), "backlog_marker_three", true)
 	sess2 := filepath.Join(projDir, "11111111-1111-1111-1111-000000000002.jsonl")
 	writeTurn(sess2, now.Add(15*time.Second), "backlog_marker_four", false)
-	idx := srv.getSessionIndexer()
 	idx.candCacheMu.Lock()
 	idx.candCacheAt = time.Time{}
 	idx.candCacheMu.Unlock()
