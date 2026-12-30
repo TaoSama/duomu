@@ -226,6 +226,7 @@ test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist an
     esc: String, sepTime: String, pinDisplaySummary: (p) => p.summary,
     ICON_PIN: "", ICON_X: "", updateSuperJump() {},
     trackOverlay() {}, untrackOverlay() {},
+    noticeShown: (p) => p,
   });
   vm.runInContext(appSection("  function panePrompts(", "  async function dismissPending("), ctx);
 
