@@ -60,14 +60,16 @@ type smallModelCallSample struct {
 }
 
 type smallModelOutcome struct {
-	providerID   string
-	providerName string
-	model        string
-	machine      string
-	caller       string
-	apiKey       string
-	proxyURL     string
-	err          error
+	providerID    string
+	providerName  string
+	model         string
+	machine       string
+	caller        string
+	apiKey        string
+	proxyURL      string
+	err           error
+	backupHandled bool
+	primaryFailed bool // true when primary actually ran & failed before backup caught the call
 }
 
 type smallModelAlertState struct {
@@ -338,6 +340,14 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 	if err == nil {
 		return ""
 	}
+	var allErr *smallModelAllFailedError
+	if errors.As(err, &allErr) {
+		if allErr.backupFailed > 0 {
+			inner := orStr(allErr.safeSummary, summarizeSmallModelErrorForNotice(allErr.cause, apiKey, proxyURL))
+			return fmt.Sprintf("主通道及 %d 个备用通道均失败（%s）", allErr.backupFailed, inner)
+		}
+		return orStr(allErr.safeSummary, summarizeSmallModelErrorForNotice(allErr.cause, apiKey, proxyURL))
+	}
 	var remoteErr *smallModelRemoteError
 	if errors.As(err, &remoteErr) {
 		return orStr(strings.TrimSpace(remoteErr.safe), "调用失败")
@@ -605,7 +615,7 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 	st.incidentFailCount++
 	st.lastFailureAt = now
 	st.lastSafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
-	st.lastRawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+	st.lastRawError = st.lastSafeError
 
 	winTotal, winFails, winFirstFail := countSmallModelWindow(st.samples)
 	byStreak := st.consecutiveFailures >= smallModelAlertConsecutiveFailures
@@ -776,6 +786,27 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	// Successful invocation.
 	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
 	st.consecutiveFailures = 0
+	if out.backupHandled {
+		// A backup channel handled this call: break any consecutive-failure streak
+		// silently without marking primary recovered. If primary actually failed on
+		// this call before backup caught it, reset primary's consecutive-success
+		// counter so 2x primary OK -> primary fail/backup OK -> 1x primary OK does
+		// not falsely emit small_model_ok. When primary was skipped due to cooldown,
+		// simply do not increment consecutiveSuccesses.
+		if out.primaryFailed {
+			st.consecutiveSuccesses = 0
+		}
+		if !st.alerting {
+			if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
+				st.incidentFirstFailAt = time.Time{}
+				st.incidentFailCount = 0
+				st.lastFailureAt = time.Time{}
+				st.lastSafeError = ""
+				st.lastRawError = ""
+			}
+		}
+		return nil
+	}
 	st.consecutiveSuccesses++
 	if !st.alerting {
 		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
@@ -1036,10 +1067,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 	if shortErr == "" {
 		shortErr = "调用失败"
 	}
-	fullErr := tr.lastRawError
-	if fullErr == "" {
-		fullErr = shortErr
-	}
+	fullErr := shortErr
 
 	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
 	noticeText := fmt.Sprintf("小模型失败：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",
@@ -1133,10 +1161,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 	if shortErr == "" {
 		shortErr = "节点隧道断连"
 	}
-	fullErr := tr.lastRawError
-	if fullErr == "" {
-		fullErr = shortErr
-	}
+	fullErr := shortErr
 
 	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
 	noticeText := fmt.Sprintf("节点隧道异常：%s\n模型：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",
