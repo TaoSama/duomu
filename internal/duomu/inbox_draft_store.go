@@ -189,6 +189,10 @@ func (h *extHost) invalidateDrafts(ids []string) {
 // The first accepted outcome owns settlement, even while the transaction
 // must be retried. Lookups only expose committed state.
 func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
+	return h.settleDraftWithCode(id, text, errMsg, "")
+}
+
+func (h *extHost) settleDraftWithCode(id, text, errMsg, errCode string) (bool, error) {
 	h.draftMu.Lock()
 	defer h.draftMu.Unlock()
 	d, err := h.loadDraftLocked(id)
@@ -220,14 +224,14 @@ func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
 	if errMsg != draftAuthCanceled && !now.Before(d.CreatedAt.Add(draftTimeout)) {
 		return false, nil
 	}
-	return true, h.stageDraftLocked(d, text, errMsg)
+	return true, h.stageDraftLocked(d, text, errMsg, errCode)
 }
 
-func (h *extHost) stageDraftLocked(d *inboxDraft, text, errMsg string) error {
+func (h *extHost) stageDraftLocked(d *inboxDraft, text, errMsg, errCode string) error {
 	next := *d
-	next.Status, next.Draft, next.Error, next.WaitFor = "done", strings.TrimSpace(text), errMsg, ""
+	next.Status, next.Draft, next.Error, next.ErrorCode, next.WaitFor = "done", strings.TrimSpace(text), errMsg, "", ""
 	if errMsg != "" {
-		next.Status, next.Draft = "error", ""
+		next.Status, next.Draft, next.ErrorCode = "error", "", errCode
 	}
 	d.staged = &next
 	return h.commitDraftResultLocked(d)
@@ -273,7 +277,7 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 		}
 		delete(h.drafts, d.ID)
 	}
-	d.Status, d.Draft, d.Error, d.WaitFor = next.Status, next.Draft, next.Error, next.WaitFor
+	d.Status, d.Draft, d.Error, d.ErrorCode, d.WaitFor = next.Status, next.Draft, next.Error, next.ErrorCode, next.WaitFor
 	d.staged = nil
 	close(d.done)
 	return nil
@@ -314,9 +318,9 @@ func (h *extHost) advanceActionDrafts(now time.Time) {
 		} else if revoked, rerr := h.draftTriggerRevoked(d.triggerID); rerr != nil {
 			err = rerr
 		} else if revoked {
-			err = h.stageDraftLocked(d, "", draftAuthCanceled)
+			err = h.stageDraftLocked(d, "", draftAuthCanceled, "")
 		} else if !now.Before(d.CreatedAt.Add(draftTimeout)) {
-			err = h.stageDraftLocked(d, "", draftExpired)
+			err = h.stageDraftLocked(d, "", draftExpired, "")
 		}
 		if err != nil {
 			log.Printf("persist draft result %s: %v", id, err)
