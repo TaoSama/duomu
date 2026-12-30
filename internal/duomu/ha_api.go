@@ -43,6 +43,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
 	peer("GET "+haKeysPath, s.haPeerKeys)
+	peer("POST "+haKeysPath, s.haPeerPullKeys)
 	// A downgrade between the health probe and the command must fail closed.
 	// DB-only peers implement only POST and would silently ignore a new header.
 	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
@@ -575,7 +576,7 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 			ha.mu.RLock()
 			snap := ha.standbySnapPath
 			ha.mu.RUnlock()
-			err = ha.pullFinalFiles(r.Context(), primary, ha.PeerToken(), snap)
+			err = ha.pullUploads(r.Context(), primary, ha.PeerToken(), snap)
 		}
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
@@ -639,15 +640,16 @@ func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Epoch  uint64 `json:"epoch"`
-		Action string `json:"action"`
-		Holder string `json:"holder"`
+		Epoch       uint64 `json:"epoch"`
+		Action      string `json:"action"`
+		Holder      string `json:"holder"`
+		KeysVersion string `json:"keys_version"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	lease, err := ha.DemoteLocal(body.Epoch, body.Action, body.Holder)
+	lease, err := ha.demoteLocal(body.Epoch, body.Action, body.Holder, body.KeysVersion)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return

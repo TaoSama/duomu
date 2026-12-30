@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +16,20 @@ import (
 
 // Some API keys are in files, not in the database. No snapshot has them:
 // snapshots are kept and copied. A hub that may take over asks for them after
-// each snapshot, puts them aside and uses them only once it takes over. A hub
-// of an older version does not ask, or answers 404.
+// each snapshot, puts them aside and uses them only once it takes over. A
+// planned switch has them ready before a hub stops writing. A hub of an older
+// version does not ask, or answers 404.
 const (
 	haKeysPath    = "/api/ha/sync/keys"
-	haKeysDir     = "ha-keys" // where they are put aside
+	haKeysDir     = "ha-keys" // a haKeyRecord for each file
 	haKeysLimit   = 1 << 20
 	haKeysTimeout = 10 * time.Second
+
+	haKeyContent = "content"
+	haKeyDeleted = "deleted"
 )
+
+var errHAKeysChanged = errors.New("the API keys changed just now, switch again")
 
 // haKeyFiles are the files to hand over, by the name both hubs know them by.
 // A hub leaves out names that it does not know. Cold backups have a list of
@@ -30,100 +38,45 @@ var haKeyFiles = map[string]func(dataDir string) string{
 	featureSmallModel: smallModelKeysFile,
 }
 
-// haKeys has the content of each file that there is.
+// haKeyRecord is what a hub knows about a file. There is a record once the
+// file was there or came from the other hub, so that a file that was deleted
+// is not taken for one that never was. A state is still to be put into effect.
+type haKeyRecord struct {
+	State   string `json:"state,omitempty"` // haKeyContent, haKeyDeleted
+	Content []byte `json:"content,omitempty"`
+}
+
+// haKeys has the files that there are or were.
 type haKeys struct {
-	Files map[string][]byte `json:"files"`
+	Version string                 `json:"version"`
+	Files   map[string]haKeyRecord `json:"files"`
 }
 
 func smallModelKeysFile(dataDir string) string {
 	return filepath.Join(extDir(dataDir, featureSmallModel), smallModelSecretsFilename)
 }
 
-func (m *haManager) standbyKeysFile(name string) string {
-	return filepath.Join(m.dataDir, haKeysDir, name+".json")
-}
-
-// haPeerKeys answers with the keys this hub uses.
-func (s *Server) haPeerKeys(w http.ResponseWriter, _ *http.Request) {
-	m := s.ensureHA()
-	w.Header().Set("Cache-Control", "no-store")
-	out := haKeys{Files: map[string][]byte{}}
-	for name, file := range haKeyFiles {
-		b, err := os.ReadFile(file(m.dataDir))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		out.Files[name] = b
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// fetchKeys returns nil from a peer that is too old. Its errors never have a
-// part of the answer.
-func (m *haManager) fetchKeys(ctx context.Context, peer, token string) (map[string][]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, haKeysTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peer+haKeysPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set(haPeerTokenHeader, token)
-	client := *m.httpClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+// readKeyRecord returns nil without a record.
+func (m *haManager) readKeyRecord(name string) (*haKeyRecord, error) {
+	b, err := os.ReadFile(filepath.Join(m.dataDir, haKeysDir, name+".json"))
+	if os.IsNotExist(err) {
 		return nil, nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	b, err := readBoundedHA(resp.Body, haKeysLimit)
 	if err != nil {
 		return nil, err
 	}
-	var in haKeys
-	if json.Unmarshal(b, &in) != nil || in.Files == nil {
-		return nil, errors.New("unreadable answer")
+	rec := &haKeyRecord{}
+	if json.Unmarshal(b, rec) != nil {
+		return nil, fmt.Errorf("unreadable record of %s", name) // the error could quote it
 	}
-	return in.Files, nil
+	return rec, nil
 }
 
-// pullFinalFiles gets what a planned switch needs besides the database snap.
-func (m *haManager) pullFinalFiles(ctx context.Context, peer, token, snap string) error {
-	if err := m.pullUploads(ctx, peer, token, snap); err != nil {
-		return fmt.Errorf("sync uploads: %w", err)
-	}
-	return m.pullKeys(ctx, peer, token)
-}
-
-// pullKeys puts the keys of the peer aside. A standby has no others afterwards,
-// so what is deleted on the primary is gone here too. A fenced primary getting
-// them back keeps its own until useKeys.
-func (m *haManager) pullKeys(ctx context.Context, peer, token string) (err error) {
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("sync API keys: %w", err)
-		}
-	}()
-	m.keysMu.Lock()
-	defer m.keysMu.Unlock()
-	m.mu.RLock()
-	role, epoch := m.role, m.cfg.Lease.Epoch
-	m.mu.RUnlock()
-	files, err := m.fetchKeys(ctx, peer, token)
+// writeKeyRecord calls commit to rename the file.
+func (m *haManager) writeKeyRecord(name string, rec haKeyRecord, commit func(src, dst string) error) error {
+	b, err := json.Marshal(rec)
 	if err != nil {
-		return err
-	}
-	if files == nil && role == "standby" {
-		return nil // what it has may still be right
+		return fmt.Errorf("record of %s", name)
 	}
 	dir, err := ensureNoSymlinkSubdir(m.dataDir, haKeysDir)
 	if err != nil {
@@ -139,6 +92,121 @@ func (m *haManager) pullKeys(ctx context.Context, peer, token string) (err error
 			return err
 		}
 	}
+	return writeAtomicWithCommit(dir, name+".json", b, 0o600, nil, commit)
+}
+
+// currentKeys returns the keys this hub uses.
+func (m *haManager) currentKeys() (haKeys, error) {
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
+	out := haKeys{Files: map[string]haKeyRecord{}}
+	for name, file := range haKeyFiles {
+		rec, err := m.readKeyRecord(name)
+		if err != nil {
+			return haKeys{}, err
+		}
+		b, err := os.ReadFile(file(m.dataDir))
+		switch {
+		case err == nil:
+			if rec == nil {
+				if err := m.writeKeyRecord(name, haKeyRecord{}, os.Rename); err != nil {
+					return haKeys{}, err
+				}
+			}
+			out.Files[name] = haKeyRecord{State: haKeyContent, Content: b}
+		case !os.IsNotExist(err):
+			return haKeys{}, err
+		case rec != nil && rec.State != haKeyContent: // else it is not in use yet
+			out.Files[name] = haKeyRecord{State: haKeyDeleted}
+		}
+	}
+	b, err := json.Marshal(out.Files)
+	if err != nil {
+		return haKeys{}, errors.New("version of the API keys")
+	}
+	sum := sha256.Sum256(b)
+	out.Version = hex.EncodeToString(sum[:])
+	return out, nil
+}
+
+// checkKeys fails if the keys are not those of version. "" is for a hub of an
+// older version. The caller keeps them from changing after this.
+func (m *haManager) checkKeys(version string) error {
+	if version == "" {
+		return nil
+	}
+	keys, err := m.currentKeys()
+	if err != nil {
+		return fmt.Errorf("check API keys: %w", err)
+	}
+	if keys.Version != version {
+		return errHAKeysChanged
+	}
+	return nil
+}
+
+func (s *Server) haPeerKeys(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	keys, err := s.ensureHA().currentKeys()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, keys)
+}
+
+// fetchKeys returns nothing from a peer that is too old. Its errors never have
+// a part of the answer.
+func (m *haManager) fetchKeys(ctx context.Context, peer, token string) (haKeys, error) {
+	ctx, cancel := context.WithTimeout(ctx, haKeysTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peer+haKeysPath, nil)
+	if err != nil {
+		return haKeys{}, err
+	}
+	req.Header.Set(haPeerTokenHeader, token)
+	client := *m.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return haKeys{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return haKeys{}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return haKeys{}, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	b, err := readBoundedHA(resp.Body, haKeysLimit)
+	if err != nil {
+		return haKeys{}, err
+	}
+	var in haKeys
+	if json.Unmarshal(b, &in) != nil || in.Files == nil || in.Version == "" {
+		return haKeys{}, errors.New("unreadable answer")
+	}
+	return in, nil
+}
+
+// pullKeys puts the keys of the peer aside and returns their version. A standby
+// has no others afterwards, so what is deleted on the primary is gone here too.
+// A fenced primary getting them back keeps its own until useKeys.
+func (m *haManager) pullKeys(ctx context.Context, peer, token string) (version string, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("sync API keys: %w", err)
+		}
+	}()
+	m.keysPullMu.Lock()
+	defer m.keysPullMu.Unlock()
+	m.mu.RLock()
+	role, epoch := m.role, m.cfg.Lease.Epoch
+	m.mu.RUnlock()
+	keys, err := m.fetchKeys(ctx, peer, token)
+	if err != nil {
+		return "", err
+	}
 	// A switch may have ended the time to wait for this.
 	stillPassive := func(do func() error) error {
 		m.mu.RLock()
@@ -148,23 +216,36 @@ func (m *haManager) pullKeys(ctx context.Context, peer, token string) (err error
 		}
 		return do()
 	}
+	commit := func(src, dst string) error {
+		return stillPassive(func() error { return os.Rename(src, dst) })
+	}
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	for name, file := range haKeyFiles {
-		aside := m.standbyKeysFile(name)
-		if b, ok := files[name]; ok {
-			err = writeAtomicWithCommit(dir, filepath.Base(aside), b, 0o600, nil, func(src, dst string) error {
-				return stillPassive(func() error { return os.Rename(src, dst) })
-			})
-		} else {
-			err = stillPassive(func() error { return removeIfThere(aside) })
+		rec, ok := keys.Files[name]
+		if !ok {
+			// The peer never had this file. Ours stays, but not one that an
+			// earlier try of this switch put aside.
+			if old, err := m.readKeyRecord(name); err != nil {
+				return "", err
+			} else if role == "standby" || old == nil || old.State == "" {
+				continue
+			}
+			rec = haKeyRecord{}
+		} else if rec.State != haKeyContent && rec.State != haKeyDeleted {
+			return "", fmt.Errorf("unknown state of %s", name)
 		}
-		if err == nil && role == "standby" {
-			err = stillPassive(func() error { return removeIfThere(file(m.dataDir)) })
+		if err := m.writeKeyRecord(name, rec, commit); err != nil {
+			return "", err
 		}
-		if err != nil {
-			return err
+		if role != "standby" {
+			continue
+		}
+		if err := stillPassive(func() error { return removeIfThere(file(m.dataDir)) }); err != nil {
+			return "", err
 		}
 	}
-	return nil
+	return keys.Version, nil
 }
 
 func removeIfThere(file string) error {
@@ -174,23 +255,70 @@ func removeIfThere(file string) error {
 	return nil
 }
 
-// useKeys starts to use the keys put aside, if any. The switch goes on without
-// them: they can be entered again.
-func (m *haManager) useKeys() {
+// useKeysLocked puts what was put aside into effect. The switch goes on without
+// it: keys can be entered again. Needs keysMu.
+func (m *haManager) useKeysLocked() {
 	if m.dataDir == "" {
 		return
 	}
 	for name, file := range haKeyFiles {
-		from, to := m.standbyKeysFile(name), file(m.dataDir)
-		if _, err := os.Lstat(from); os.IsNotExist(err) {
-			continue
-		}
-		err := os.MkdirAll(filepath.Dir(to), 0o700)
-		if err == nil {
-			err = os.Rename(from, to)
-		}
-		if err != nil {
-			log.Printf("ha: %s has no API keys here, enter them again: %v", name, err)
+		if err := m.useKeyRecord(name, file(m.dataDir)); err != nil {
+			log.Printf("ha: %s may lack its API keys here, check them: %v", name, err)
 		}
 	}
+}
+
+func (m *haManager) useKeyRecord(name, file string) error {
+	rec, err := m.readKeyRecord(name)
+	if err != nil || rec == nil {
+		return err
+	}
+	switch rec.State {
+	case haKeyContent:
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			return err
+		}
+		if err := writeAtomicWithCommit(filepath.Dir(file), filepath.Base(file), rec.Content, 0o600, nil, os.Rename); err != nil {
+			return err
+		}
+	case haKeyDeleted:
+		if err := removeIfThere(file); err != nil {
+			return err
+		}
+	default:
+		return nil
+	}
+	return m.writeKeyRecord(name, haKeyRecord{}, os.Rename)
+}
+
+// haPeerPullKeys lets the primary make sure, before it stops writing, that this
+// standby has its keys.
+func (s *Server) haPeerPullKeys(w http.ResponseWriter, r *http.Request) {
+	m := s.ensureHA()
+	primary, err := m.normalizeRemoteHAURL(m.opts.PrimaryURL)
+	var version string
+	if err == nil {
+		version, err = m.pullKeys(r.Context(), primary, m.PeerToken())
+	}
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+}
+
+// giveKeys has the standby get the keys now and returns their version. One of
+// an older version cannot.
+func (m *haManager) giveKeys(ctx context.Context, standby WarmStandby) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*haKeysTimeout) // it asks back meanwhile
+	defer cancel()
+	var out struct{ Version string }
+	err := m.callPeer(ctx, m.transferClient(), standby, http.MethodPost, standby.URL+haKeysPath, nil, &out)
+	if isPeerTooOld(err) {
+		return "", nil
+	}
+	if err == nil && out.Version == "" {
+		err = errors.New("sync API keys: the standby has none")
+	}
+	return out.Version, err
 }

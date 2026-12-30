@@ -1291,11 +1291,13 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", errHALeaseExpired)
 	}
 
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	m.mu.Lock()
 	now := m.now()
 	m.cancelActiveStandbyPullLocked()
 	m.primaryDownSince = time.Time{}
-	m.useKeys() // under the lock, or a sync could still put some aside
+	m.useKeysLocked() // under m.mu too, or a sync could still put some aside
 	m.role = "primary"
 	m.routerStatus = router.status
 	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
@@ -1340,6 +1342,12 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 // concurrent attach race), stops active runtime loops, releases any arbiter
 // lease, and persists PersistedRole="standby" + epoch.
 func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease, error) {
+	return m.demoteLocal(epoch, action, newHolder, "")
+}
+
+// demoteLocal leaves this Hub active if its API keys are not those of
+// keysVersion, which the new holder has.
+func (m *haManager) demoteLocal(epoch uint64, action, newHolder, keysVersion string) (HALease, error) {
 	if action == "" {
 		action = "demote"
 	}
@@ -1380,6 +1388,12 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	// nodeConnect can attach after DisconnectAllRemotes().
 	if m.srv != nil {
 		m.srv.haWriteMu.Lock()
+	}
+	if err := m.checkKeys(keysVersion); err != nil {
+		if m.srv != nil {
+			m.srv.haWriteMu.Unlock()
+		}
+		return HALease{}, err
 	}
 	m.mu.Lock()
 	now := m.now()
@@ -1917,6 +1931,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		reconciledNextEpoch   uint64
 		reconciledResumeStage string
 		reconciledDiscardPend bool
+		standbyWrites         bool // it has to be demoted for a failback
 	)
 	if action == "failback" {
 		m.mu.RLock()
@@ -1954,6 +1969,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			if phErr == nil && !ph.Router.Supported {
 				return m.Status(), errHARouterUpgrade
 			}
+			standbyWrites = phErr == nil && ph.Role == "primary"
 			if phErr == nil && ph.Epoch > authoritativeEpoch {
 				authoritativeEpoch = ph.Epoch
 			}
@@ -2055,6 +2071,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	now := m.now()
 	m.failoverOpSeq++
 	opSeq := m.failoverOpSeq
+	before := m.failover
+	primaryWrites := m.role == "primary"
 	m.failover = HAFailoverState{
 		State:     "switching",
 		Action:    action,
@@ -2095,6 +2113,35 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 	}
 
+	// Make sure of the API keys while one hub still takes writes, and leave it
+	// at that if they cannot be had. With none left a switch is the way out, and
+	// missing keys do not stop it.
+	var (
+		keysErr     error
+		keysVersion string
+	)
+	notSwitched := func(err error) (HAStatusResponse, error) {
+		before.Error, before.UpdatedAt = err.Error(), m.now()
+		m.mu.Lock()
+		m.failover = before
+		m.mu.Unlock()
+		return m.Status(), fmt.Errorf("not switched: %w", err)
+	}
+	if action == "failback" {
+		keysVersion, keysErr = m.pullKeys(ctx, standby.URL, m.peerTokenFor(standby))
+	} else {
+		keysVersion, keysErr = m.giveKeys(ctx, standby)
+	}
+	if keysErr != nil && (action == "failback" && standbyWrites || action != "failback" && primaryWrites) {
+		return notSwitched(keysErr)
+	}
+	if keysErr != nil {
+		log.Printf("ha: switching without the API keys: %v", keysErr)
+	}
+	if !standbyWrites && !primaryWrites {
+		keysVersion = "" // nor does it matter if they changed
+	}
+
 	// ───────────────────────────── DRILL / PROMOTE (primary -> standby)
 	if action == "drill" || action == "promote" {
 		if err := m.syncRouterBeforeFence(ctx); err != nil {
@@ -2105,6 +2152,14 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		// no concurrent nodeConnect can attach after DisconnectAllRemotes().
 		if m.srv != nil {
 			m.srv.haWriteMu.Lock()
+		}
+		if primaryWrites {
+			if err := m.checkKeys(keysVersion); err != nil {
+				if m.srv != nil {
+					m.srv.haWriteMu.Unlock()
+				}
+				return notSwitched(err)
+			}
 		}
 		m.mu.Lock()
 		prevEpoch := m.cfg.Lease.Epoch
@@ -2368,10 +2423,18 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 
 		// Step 1: Demote & freeze standby so standby stops accepting writes and drains in-flight requests.
 		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/demote", map[string]any{
-			"epoch":  nextEpoch,
-			"action": "failback",
-			"holder": pName,
+			"epoch":        nextEpoch,
+			"action":       "failback",
+			"holder":       pName,
+			"keys_version": keysVersion,
 		}); err != nil {
+			if err.Error() == errHAKeysChanged.Error() {
+				m.mu.Lock()
+				m.cfg.Pending = nil
+				saveErr := m.saveConfigLocked()
+				m.mu.Unlock()
+				return notSwitched(errors.Join(err, saveErr))
+			}
 			// Reconcile whether standby actually demoted before response was lost.
 			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
 			if herr != nil || ph.Role != "standby" || ph.Epoch < nextEpoch {
@@ -2446,11 +2509,11 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			return m.Status(), routerErr
 		}
 
-		if err := m.pullFinalFiles(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
+		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
 			m.mu.Lock()
 			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
 			m.mu.Unlock()
-			return m.Status(), fmt.Errorf("step 2 reverse files: %w", err)
+			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
 		}
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
 		m.mu.Lock()
@@ -2478,7 +2541,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 				return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
 			}
 		}
-		m.useKeys()
+		m.keysMu.Lock()
+		m.useKeysLocked()
+		m.keysMu.Unlock()
 
 		// Immediately persist failback_installed into local HA journal so a crash
 		// before Step 3 resumes cleanly without reverting to standby!
@@ -2602,7 +2667,26 @@ func (m *haManager) sendStandbyPolicy(ctx context.Context, ws WarmStandby, versi
 	})
 }
 
+// haPeerStatusError is a peer answering, but not with 200.
+type haPeerStatusError struct {
+	code int
+	msg  string
+}
+
+func (e haPeerStatusError) Error() string { return e.msg }
+
+// isPeerTooOld tells an answer of a peer that does not know the request.
+func isPeerTooOld(err error) bool {
+	var status haPeerStatusError
+	return errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+}
+
 func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload any) error {
+	return m.callPeer(ctx, client, ws, method, endpoint, payload, nil)
+}
+
+// callPeer decodes the answer into out, if there is one.
+func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload, out any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -2621,10 +2705,18 @@ func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Cli
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		var eb struct{ Error string }
+		msg := fmt.Sprintf("peer %s returned HTTP %d", endpoint, resp.StatusCode)
 		if json.Unmarshal(body, &eb) == nil && eb.Error != "" {
-			return errors.New(eb.Error)
+			msg = eb.Error
 		}
-		return fmt.Errorf("peer %s returned HTTP %d", endpoint, resp.StatusCode)
+		return haPeerStatusError{resp.StatusCode, msg}
+	}
+	if out != nil {
+		b, err := readBoundedHA(resp.Body, 64<<10)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, out)
 	}
 	return nil
 }
@@ -3496,7 +3588,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	synced := !pulled.Fenced && m.standbySnapEpoch == pulled.Epoch && strings.EqualFold(m.standbySnapSHA, pulled.SHA256)
 	m.mu.RUnlock()
 	if synced { // or the peer may not be the primary any more
-		if err := m.pullKeys(pctx, primaryURL, peerTok); err != nil {
+		if _, err := m.pullKeys(pctx, primaryURL, peerTok); err != nil {
 			log.Printf("ha standby: %v", err)
 		}
 	}

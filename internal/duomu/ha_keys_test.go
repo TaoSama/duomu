@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"io/fs"
 	"log"
@@ -14,11 +15,19 @@ import (
 	"testing"
 )
 
-// keysRig is a primary and a standby. keysAnswer, if set, answers instead of
-// either when they ask each other for keys.
+// keysRig is a primary and a standby. answer, if set, may answer instead of
+// either when they ask each other.
 type keysRig struct {
 	primary, standby *testHAHub
-	keysAnswer       http.HandlerFunc
+	answer           func(http.ResponseWriter, *http.Request) bool
+}
+
+func noKeys(w http.ResponseWriter, req *http.Request) bool {
+	if req.URL.Path != haKeysPath || req.Method != http.MethodGet {
+		return false
+	}
+	http.Error(w, "SECRET", http.StatusInternalServerError)
+	return true
 }
 
 func newKeysRig(t *testing.T) *keysRig {
@@ -26,8 +35,7 @@ func newKeysRig(t *testing.T) *keysRig {
 	r := &keysRig{}
 	front := func(hub **testHAHub) string {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.URL.Path == haKeysPath && r.keysAnswer != nil {
-				r.keysAnswer(w, req)
+			if r.answer != nil && r.answer(w, req) {
 				return
 			}
 			(*hub).ts.Config.Handler.ServeHTTP(w, req)
@@ -65,28 +73,45 @@ func setTestKeys(t *testing.T, h *testHAHub, key string) {
 	must(t, writePrivate(smallModelKeysFile(h.dir), map[string]string{"prov": key}))
 }
 
-// wantKeys checks the key in use and the one put aside ("" for no file).
+// wantKeys checks the key in use and the one put aside. "" is for none, and
+// haKeyDeleted for one that is to be deleted.
 func wantKeys(t *testing.T, h *testHAHub, used, aside string) {
 	t.Helper()
-	for file, want := range map[string]string{smallModelKeysFile(h.dir): used, h.ha.standbyKeysFile(featureSmallModel): aside} {
-		b, err := os.ReadFile(file)
-		if want == "" {
-			if !os.IsNotExist(err) {
-				t.Errorf("%s: %s is still there (%v)", h.ha.primaryName(), file, err)
-			}
-			continue
-		}
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-		if string(b) != `{"prov":"`+want+`"}` {
-			t.Errorf("%s: %s does not have %s", h.ha.primaryName(), file, want)
-		}
-		if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("%s can be read by others: %v %v", file, fi, err)
+	check := func(what string, b []byte, want string) {
+		t.Helper()
+		if want != "" && string(b) != `{"prov":"`+want+`"}` || want == "" && b != nil {
+			t.Errorf("%s: %s is not %q", h.ha.primaryName(), what, want)
 		}
 	}
+	file := smallModelKeysFile(h.dir)
+	b, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		t.Error(err)
+	}
+	check("the key in use", b, used)
+	rec, err := h.ha.readKeyRecord(featureSmallModel)
+	if err != nil {
+		t.Error(err)
+	}
+	if rec == nil {
+		rec = &haKeyRecord{}
+	}
+	if aside == haKeyDeleted {
+		aside = ""
+		if rec.State != haKeyDeleted {
+			t.Errorf("%s: the key is not to be deleted", h.ha.primaryName())
+		}
+	}
+	check("the key put aside", rec.Content, aside)
+	for _, f := range []string{file, testKeyRecord(h)} {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s can be read by others: %v", f, fi.Mode())
+		}
+	}
+}
+
+func testKeyRecord(h *testHAHub) string {
+	return filepath.Join(h.dir, haKeysDir, featureSmallModel+".json")
 }
 
 func TestHAKeysFollowThePrimary(t *testing.T) {
@@ -107,7 +132,7 @@ func TestHAKeysFollowThePrimary(t *testing.T) {
 
 	must(t, os.Remove(smallModelKeysFile(p.dir)))
 	r.sync(t)
-	wantKeys(t, s, "", "")
+	wantKeys(t, s, "", haKeyDeleted)
 
 	setTestKeys(t, p, "last-minute")
 	r.failover(t, "drill")
@@ -123,7 +148,7 @@ func TestHAKeysFollowThePrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantKeys(t, s, "changed-meanwhile", "")
-	if err := s.ha.pullKeys(t.Context(), s.ha.opts.PrimaryURL, "peer"); err == nil {
+	if _, err := s.ha.pullKeys(t.Context(), s.ha.opts.PrimaryURL, "peer"); err == nil {
 		t.Error("an active hub takes keys")
 	}
 }
@@ -132,7 +157,17 @@ func TestHAKeysWithAnOlderVersion(t *testing.T) {
 	r := newKeysRig(t)
 	setTestKeys(t, r.primary, "of-primary")
 	setTestKeys(t, r.standby, "of-standby")
-	r.keysAnswer = http.NotFound
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != haKeysPath {
+			return false
+		}
+		code := http.StatusNotFound
+		if req.Method != http.MethodGet {
+			code = http.StatusMethodNotAllowed // the web files take any GET
+		}
+		http.Error(w, "", code)
+		return true
+	}
 	r.sync(t)
 	wantKeys(t, r.standby, "of-standby", "")
 	r.failover(t, "drill")
@@ -141,8 +176,15 @@ func TestHAKeysWithAnOlderVersion(t *testing.T) {
 	wantKeys(t, r.primary, "of-primary", "")
 
 	// A newer one may have more.
-	r.keysAnswer = func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, haKeys{Files: map[string][]byte{"../../escape": []byte("x"), featureSmallModel: []byte(`{"prov":"new"}`)}})
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != haKeysPath {
+			return false
+		}
+		writeJSON(w, http.StatusOK, haKeys{Version: "v", Files: map[string]haKeyRecord{
+			"../../escape":    {State: haKeyContent, Content: []byte("x")},
+			featureSmallModel: {State: haKeyContent, Content: []byte(`{"prov":"new"}`)},
+		}})
+		return true
 	}
 	r.sync(t)
 	wantKeys(t, r.standby, "", "new")
@@ -152,28 +194,147 @@ func TestHAKeysWithAnOlderVersion(t *testing.T) {
 	}
 }
 
-func TestHAKeysFailedSync(t *testing.T) {
+// wantWritable checks that this hub, and only this one, takes writes.
+func (r *keysRig) wantWritable(t *testing.T, want *testHAHub) {
+	t.Helper()
+	for _, h := range []*testHAHub{r.primary, r.standby} {
+		code, _ := h.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "k", "val": "v"})
+		if (code == http.StatusOK) != (h == want) {
+			t.Errorf("a write to %s gets %d, want only %s to take it", h.ha.primaryName(), code, want.ha.primaryName())
+		}
+	}
+}
+
+func TestHAKeysMissingBeforeASwitch(t *testing.T) {
+	r := newKeysRig(t)
+	p, s := r.primary, r.standby
+	refused := func(action string, stillOn *testHAHub) {
+		t.Helper()
+		before := p.ha.Status().Failover.State
+		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+			if req.Method == http.MethodPut {
+				t.Errorf("%s: %s although there are no keys", action, req.URL.Path)
+			}
+			return noKeys(w, req)
+		}
+		code, body := p.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": action})
+		answer := string(mustMarshalJSON(t, body))
+		if code == http.StatusOK || !strings.Contains(answer, "not switched") || strings.Contains(answer, "SECRET") {
+			t.Fatalf("%s: %d %s", action, code, answer)
+		}
+		if now := p.ha.Status().Failover; now.State != before || now.Error == "" {
+			t.Errorf("%s: the state went from %q to %+v", action, before, now)
+		}
+		r.wantWritable(t, stillOn)
+		r.answer = nil
+	}
+	setTestKeys(t, p, "first")
+	r.sync(t)
+	setTestKeys(t, p, "second")
+	r.answer = noKeys
+	r.sync(t) // the database still comes
+	wantKeys(t, s, "", "first")
+
+	refused("drill", p)
+	refused("promote", p)
+	r.failover(t, "drill")
+	wantKeys(t, s, "second", "")
+	r.wantWritable(t, s)
+
+	setTestKeys(t, s, "third")
+	refused("failback", s)
+	wantKeys(t, p, "second", "")
+	r.failover(t, "failback")
+	wantKeys(t, p, "third", "")
+	r.wantWritable(t, p)
+}
+
+func TestHAKeysOnlyOnTheStandby(t *testing.T) {
+	r := newKeysRig(t)
+	setTestKeys(t, r.standby, "its-own")
+	for range 2 {
+		r.sync(t)
+		wantKeys(t, r.standby, "its-own", "")
+	}
+	r.failover(t, "drill")
+	wantKeys(t, r.standby, "its-own", "")
+	r.failover(t, "failback")
+	wantKeys(t, r.primary, "its-own", "")
+}
+
+func TestHAKeysDeletedOnTheStandby(t *testing.T) {
 	r := newKeysRig(t)
 	setTestKeys(t, r.primary, "first")
 	r.sync(t)
-	setTestKeys(t, r.primary, "second")
-	r.keysAnswer = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "SECRET", http.StatusInternalServerError) }
-	r.sync(t) // the database still comes
-	wantKeys(t, r.standby, "", "first")
-	code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
-	if code == http.StatusOK || !strings.Contains(strings.ToLower(string(mustMarshalJSON(t, body))), "sync api keys") {
-		t.Fatalf("a planned switch with outdated keys: %d %v", code, body)
-	}
-	if strings.Contains(string(mustMarshalJSON(t, body)), "SECRET") {
-		t.Error("the error has the answer")
-	}
-	r.keysAnswer = nil
 	r.failover(t, "drill")
-	wantKeys(t, r.standby, "second", "")
+	must(t, os.Remove(smallModelKeysFile(r.standby.dir)))
+	r.failover(t, "failback")
+	wantKeys(t, r.primary, "", "")
+	r.sync(t)
+	r.failover(t, "drill")
+	wantKeys(t, r.standby, "", "")
+}
+
+// The keys change after the other hub got them, before this one stops writing.
+func TestHAKeysChangeDuringASwitch(t *testing.T) {
+	r := newKeysRig(t)
+	p, s := r.primary, r.standby
+	setTestKeys(t, p, "first")
+	r.sync(t)
+	switchWhileChanging := func(action string, writing *testHAHub) {
+		t.Helper()
+		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+			if req.URL.Path != haKeysPath || req.Method != http.MethodGet {
+				return false
+			}
+			writing.ts.Config.Handler.ServeHTTP(w, req)
+			setTestKeys(t, writing, "changed")
+			return true
+		}
+		code, body := p.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": action})
+		if code == http.StatusOK || !strings.Contains(string(mustMarshalJSON(t, body)), errHAKeysChanged.Error()) {
+			t.Fatalf("%s with outdated keys: %d %v", action, code, body)
+		}
+		r.wantWritable(t, writing)
+		r.answer = nil
+	}
+	switchWhileChanging("drill", p)
+	r.failover(t, "drill")
+	wantKeys(t, s, "changed", "")
+	setTestKeys(t, s, "again")
+	switchWhileChanging("failback", s)
+	r.failover(t, "failback")
+	wantKeys(t, p, "changed", "")
+	r.wantWritable(t, p)
+}
+
+// A switch that broke off left no hub writing. Keys must not be in the way.
+func TestHAKeysMissingWithNoHubWriting(t *testing.T) {
+	r := newKeysRig(t)
+	setTestKeys(t, r.primary, "first")
+	r.sync(t)
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != "/api/ha/promote" {
+			return false
+		}
+		http.Error(w, "", http.StatusBadGateway)
+		return true
+	}
+	if code, _ := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"}); code == http.StatusOK {
+		t.Fatal("the drill went through")
+	}
+	if r.primary.ha.Role() != "fenced" || r.standby.ha.Role() != "standby" {
+		t.Fatalf("roles %s and %s", r.primary.ha.Role(), r.standby.ha.Role())
+	}
+	r.answer = noKeys
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+	wantKeys(t, r.standby, "first", "")
 }
 
 func TestHAKeysAreNowhereElse(t *testing.T) {
 	const secret = "sk-fake-only-for-this-test"
+	encoded := base64.StdEncoding.EncodeToString([]byte(`{"prov":"` + secret + `"}`))
 	logs := &syncBuffer{}
 	old := log.Writer()
 	log.SetOutput(io.MultiWriter(old, logs))
@@ -184,13 +345,13 @@ func TestHAKeysAreNowhereElse(t *testing.T) {
 	look := func(when string) {
 		t.Helper()
 		for _, h := range []*testHAHub{r.primary, r.standby} {
-			allowed := []string{smallModelKeysFile(h.dir), h.ha.standbyKeysFile(featureSmallModel)}
+			allowed := []string{smallModelKeysFile(h.dir), testKeyRecord(h)}
 			must(t, filepath.WalkDir(h.dir, func(p string, d fs.DirEntry, err error) error {
 				if err != nil || !d.Type().IsRegular() || p == allowed[0] || p == allowed[1] {
 					return err
 				}
 				b, err := os.ReadFile(p)
-				if err == nil && bytes.Contains(b, []byte(secret)) {
+				if err == nil && (bytes.Contains(b, []byte(secret)) || bytes.Contains(b, []byte(encoded))) {
 					t.Errorf("%s: the key is in %s", when, p)
 				}
 				return err
@@ -218,8 +379,10 @@ func TestHAKeysAreNowhereElse(t *testing.T) {
 	}
 
 	for _, tok := range []string{"", "p-tok", "wrong"} {
-		if code, body := r.primary.doJSONWithBearer(t, http.MethodGet, haKeysPath, tok, nil); code != http.StatusUnauthorized || body["files"] != nil {
-			t.Errorf("token %q gets %d", tok, code)
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if code, body := r.primary.doJSONWithBearer(t, method, haKeysPath, tok, nil); code != http.StatusUnauthorized || body["files"] != nil {
+				t.Errorf("%s with the token %q gets %d", method, tok, code)
+			}
 		}
 	}
 }
