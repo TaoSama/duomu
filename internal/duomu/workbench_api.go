@@ -131,7 +131,7 @@ func (wb *workbench) views() ([]WBGroup, []wbModuleView, error) {
 	groups := append([]WBGroup{}, wb.cfg.Groups...)
 	mods := make([]wbModuleView, 0, len(wb.cfg.Modules))
 	for _, m := range wb.cfg.Modules {
-		mods = append(mods, wbModuleView{WBModule: m, HasToken: secrets[m.ID] != "", SnapErr: wb.checked[m.ID].err})
+		mods = append(mods, wbModuleView{WBModule: m, HasToken: wbTokenFor(secrets, m) != "", SnapErr: wb.checked[m.ID].err})
 	}
 	wb.mu.Unlock()
 	if err != nil {

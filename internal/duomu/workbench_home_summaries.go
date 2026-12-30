@@ -136,7 +136,7 @@ func (wb *workbench) homeFeedSummaries(ctx context.Context, modules []WBModule) 
 		}
 	}
 	return collectWBHomeSummaries(ctx, feeds, func(ctx context.Context, m WBModule) wbHomeSummary {
-		token, err := wb.token(m.ID)
+		token, err := wb.token(m)
 		if err != nil {
 			return wbHomeSummary{}
 		}

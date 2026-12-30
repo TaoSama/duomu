@@ -3,11 +3,13 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -32,7 +34,7 @@ func (wb *workbench) read(ctx context.Context, m WBModule) (wbReadResult, error)
 	if m.Feed == "" {
 		return wbReadResult{}, fmt.Errorf("「%s」没有给 Agent 的数据地址", m.Title)
 	}
-	tok, err := wb.token(m.ID)
+	tok, err := wb.token(m)
 	if err != nil {
 		return wbReadResult{}, err
 	}
@@ -63,23 +65,76 @@ func fetchFeed(ctx context.Context, c *http.Client, feed, token string) (string,
 	return "```json\n" + out.String() + "\n```\n", nil
 }
 
+var (
+	errWBRedirects = errors.New("跳转次数太多")
+	errWBAddress   = errors.New("网址无效")
+)
+
+// wbNetError says which site a request failed at and how. Go's own words
+// quote the whole address, and an address can hold a key or a login: they go
+// neither to the log nor to the page.
+func wbNetError(address string, err error) error {
+	var timeout net.Error
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	kind := "连不上"
+	switch {
+	case errors.Is(err, errWBRedirects):
+		kind = errWBRedirects.Error()
+	case errors.Is(err, context.Canceled):
+		kind = "已取消"
+	case errors.As(err, &timeout) && timeout.Timeout():
+		kind = "连接超时"
+	case errors.As(err, &dns):
+		kind = "找不到这个网站"
+	case errors.As(err, &cert):
+		kind = "网站的证书有问题"
+	}
+	u, _ := url.Parse(address)
+	var request *url.Error // names where a redirect led, which can be a bare path
+	if errors.As(err, &request) {
+		if to, err := url.Parse(request.URL); err == nil && to.Host != "" {
+			u = to
+		}
+	}
+	if u == nil {
+		return errors.New(kind)
+	}
+	return fmt.Errorf("%s://%s %s", u.Scheme, u.Host, kind)
+}
+
+// wbRedirect follows a redirect. Another site (scheme, host or port) gets
+// neither the token nor the address it came from.
+func wbRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= wbMaxRedirects {
+		return errWBRedirects
+	}
+	if wbOrigin(req.URL.String()) != wbOrigin(via[0].URL.String()) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Referer")
+	}
+	return nil
+}
+
 func fetchFeedBody(ctx context.Context, c *http.Client, feed, token string) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", feed, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, errWBAddress
 	}
 	req.Header.Set("Accept", "text/markdown, application/json;q=0.9, text/plain;q=0.8")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.Do(req)
+	following := *c
+	following.CheckRedirect = wbRedirect
+	resp, err := following.Do(req)
 	if err != nil {
-		return nil, false, err
+		return nil, false, wbNetError(feed, err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, wbMaxBody+1))
 	if err != nil {
-		return nil, false, err
+		return nil, false, wbNetError(feed, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		hint := ""
@@ -139,22 +194,19 @@ func probeEmbed(ctx context.Context, c *http.Client, page, origin string) (wbPro
 	}
 	cc := *c
 	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= wbMaxRedirects {
-			return errors.New("too many redirects")
-		}
 		if req.Response != nil {
 			check(req.Response.Header)
 		}
-		return nil
+		return wbRedirect(req, via)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", page, nil)
 	if err != nil {
-		return wbProbe{}, err
+		return wbProbe{}, errWBAddress
 	}
 	req.Header.Set("Sec-Fetch-Dest", "iframe")
 	resp, err := cc.Do(req)
 	if err != nil {
-		return wbProbe{}, err
+		return wbProbe{}, wbNetError(page, err)
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, wbMaxBody))
 	resp.Body.Close()
