@@ -21,10 +21,12 @@
 .foot-devices > .foot-status.active {
   background: var(--bg-3);
 }
-.foot-status.is-attn:not(.is-split) .status-text,
-.foot-status .foot-transit-part {
+.foot-status.is-attn:not(.is-split) .status-text {
   color: var(--attn);
   font-weight: var(--fw-medium);
+}
+.foot-status .foot-transit-part {
+  color: var(--attn);
 }
 .conn.attn {
   background: var(--attn);

@@ -747,3 +747,54 @@ test("R2 P1: outage recovery Retry restores footer text, dot, and pill on deskto
     }
   }
 });
+
+test("footer transition/updating text matches normal online font-weight on desktop (1440), phone (390), and foldable (673)", async (t) => {
+  const readWeight = (page) => page.evaluate(() => {
+    const dev = document.querySelector("#nav-devices");
+    const visText = [...dev.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
+      .find((el) => getComputedStyle(el).display !== "none");
+    const transit = visText?.querySelector(".foot-transit-part") || null;
+    const probe = (v) => {
+      const d = document.createElement("span");
+      d.style.color = `var(${v})`;
+      document.body.appendChild(d);
+      const c = getComputedStyle(d).color;
+      d.remove();
+      return c;
+    };
+    return {
+      text: visText?.textContent?.trim() || "",
+      baseWeight: visText ? getComputedStyle(visText).fontWeight : "",
+      transitText: transit?.textContent?.trim() || "",
+      transitWeight: transit ? getComputedStyle(transit).fontWeight : "",
+      transitColor: transit ? getComputedStyle(transit).color : "",
+      colorAttn: probe("--attn"),
+    };
+  });
+
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie" },
+    { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/" },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie" },
+  ]) {
+    const pNorm = await openDemo(t, {
+      width: vp.width, height: vp.height, mobile: vp.mobile, compactSideW: vp.compactSideW, hash: vp.hash,
+      lang: "zh", total: 8, query: "clean",
+    });
+    const norm = await readWeight(pNorm);
+
+    // Mixed transition state (downloading + restarting -> "3/8 在线 · 5 过渡中")
+    const pTrans = await openDemo(t, {
+      width: vp.width, height: vp.height, mobile: vp.mobile, compactSideW: vp.compactSideW, hash: vp.hash,
+      lang: "zh", total: 8, query: "ha=update&clean",
+      upgradeProgress: { done: 3 },
+    });
+    const trans = await readWeight(pTrans);
+    assert.equal(trans.baseWeight, norm.baseWeight, `${vp.name}: transition base weight matches normal (${trans.baseWeight} vs ${norm.baseWeight})`);
+    if (vp.name !== "foldable-673") {
+      assert.ok(trans.transitText.length > 0, `${vp.name}: expected .foot-transit-part during transition (got "${trans.text}")`);
+      assert.equal(trans.transitWeight, norm.baseWeight, `${vp.name}: "${trans.transitText}" must not bold vs normal (${trans.transitWeight} vs ${norm.baseWeight})`);
+      assert.equal(trans.transitColor, trans.colorAttn, `${vp.name}: transit text keeps --attn color`);
+    }
+  }
+});
