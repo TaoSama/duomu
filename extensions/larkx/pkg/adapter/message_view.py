@@ -341,6 +341,9 @@ class Tree(CardTree):
             return [node("emoji", label or ("Emoji" if locale_key(self.locale) == "en_us" else "表情"), url=url)]
         if tag == E.MARKDOWN:
             md = prop(E.MarkdownProperty)
+            line = richtext.rainbow_text(md.content)
+            if line is not None:
+                return [node("paragraph", children=[node("text", self.take(line[:TEXT_MOST]))])]
             images = {k: {"token": v.originKey or v.token} for k, v in md.images.items()}
             return self.markdown(md.content[:TEXT_MOST], images)
         if tag == E.CODE_BLOCK_V2:

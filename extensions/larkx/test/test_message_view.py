@@ -323,13 +323,23 @@ class MessageViewTest(unittest.TestCase):
             ]),
         ])])
 
-    def test_rainbow_footer_shares_view_budget_across_color_changes(self):
+    def test_rainbow_footer_shows_as_plain_text(self):
+        footer = "🤖 AI 代答，仅供参考 · Codex · 1分"
+        rt = richtext.build(U.L, "正文", footer, rainbow_footer=True)
+        rt.innerText = ""  # Feishu does not store it.
+        self.assertEqual(richtext.to_text(U.L, protobuf_to_dict(rt)), "正文\n> " + footer)
+        view, preview = message_view.describe(U, {"msg_type": 2, "content_data": {"richText": protobuf_to_dict(rt)}})
+        self.assertEqual(view["nodes"][-1], message_view.node("quote", children=[
+            message_view.node("paragraph", children=[message_view.node("text", footer)])]))
+        self.assertEqual(preview, "正文")
+
+    def test_rainbow_footer_native_line_shares_view_budget_across_color_changes(self):
         footer = "代答" * (message_view.VIEW_NODES // 2)
-        rt = richtext.build(U.L, "正文", footer + " **AI**", rainbow_footer=True)
+        rt = richtext.build(U.L, "正文", footer + " **AI** `x`", rainbow_footer=True)
         view, _ = message_view.describe(U, {"msg_type": 2, "content_data": {"richText": protobuf_to_dict(rt)}})
         quote = view["nodes"][-1]
         self.assertEqual(quote["kind"], "quote")
-        self.assertEqual(quote["children"][0]["children"], [
+        self.assertEqual(quote["children"][0]["children"][:2], [
             {"kind": "text", "text": footer + " "},
             {"kind": "text", "text": "AI", "tone": "bold"},
         ])

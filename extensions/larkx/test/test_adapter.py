@@ -3,7 +3,9 @@
 LARKX_UPSTREAM is a folder holding LarkAgentX's larkx/ at the pinned
 commit; the Python running this has requirements.txt installed.
 """
+import itertools
 import os
+import re
 import sys
 import tempfile
 import types
@@ -336,19 +338,68 @@ class Post(unittest.TestCase):
                 quotes = [elements[eid] for eid in rich.elementIds if elements[eid].tag == E.QUOTE]
                 self.assertEqual(len(quotes), 1 + bool(suffix))
                 self.assertEqual(elements[elements[quotes[0].childIds[0]].childIds[0]].style, {})
-                colored = [element for element in elements.values() if "color" in element.style]
+                self.assertFalse([element for element in elements.values() if "color" in element.style])
+                self.assertEqual(rich.innerText, "正文\n引用" + ("\n" + expected if suffix else ""))
+                markdown = [E.MarkdownProperty.FromString(element.property).content
+                            for element in elements.values() if element.tag == E.MARKDOWN]
+                self.assertEqual(len(rich.markdownIds), len(markdown))
                 if enabled and suffix:
-                    paragraph = elements[quotes[-1].childIds[0]]
-                    runs = [elements[eid] for eid in paragraph.childIds]
-                    colors = [element.style["color"] for element in runs if "color" in element.style]
+                    self.assertEqual(list(quotes[-1].childIds), list(rich.markdownIds))
+                    colors = re.findall(r'<span style="color:(#[0-9A-F]{6})">', markdown[0])
                     self.assertEqual(colors, list(richtext.RAINBOW_COLORS) + [richtext.RAINBOW_COLORS[0]])
-                    self.assertEqual(len(colored), len(colors))
-                    self.assertEqual(E.TextProperty.FromString(runs[0].property).content, "👩‍💻 ")
-                    self.assertEqual(runs[1].style["fontWeight"], "bold")
+                    # An HTML block or <font> shows its tags on one of the clients.
+                    self.assertTrue(markdown[0].startswith('👩‍💻 <span style="color:#DC3B65">A</span>'))
+                    self.assertNotIn("\n", markdown[0])
+                    self.assertNotIn("<font", markdown[0])
                 else:
-                    self.assertFalse(colored)
+                    self.assertFalse(markdown)
                 rendered = richtext.to_text(U.L, protobuf_to_dict(rich))
                 self.assertEqual(rendered, "正文\n> 引用" + ("\n> " + expected if suffix else ""))
+
+    def test_rainbow_footer_round_trips_special_text_and_keeps_native_elements(self):
+        footer = "a_b *c* <x> & `d`\n[文档](https://example.com) AI\n1 [OK]\n———\n末行 | $x$"
+        plain = richtext.build(U.L, "正文", footer, emojis={"OK": ("OK", "")})
+        rich = richtext.build(U.L, "正文", footer, emojis={"OK": ("OK", "")}, rainbow_footer=True)
+        quote = rich.elements.dictionary[rich.elementIds[-1]]
+        self.assertEqual([rich.elements.dictionary[eid].tag for eid in quote.childIds],
+                         [E.P, E.P, E.P, E.P, E.MARKDOWN])
+        self.assertEqual(rich.innerText, plain.innerText)
+        emojis = {"OK": ("OK", "")}
+        self.assertEqual(richtext.to_text(U.L, protobuf_to_dict(rich), emojis=emojis),
+                         richtext.to_text(U.L, protobuf_to_dict(plain), emojis=emojis))
+        for line in ("a_b * <x> & ~ [y] \\ | $x$", "&lt;b&gt;", "- 甲", "# 1", "🤖 AI 代答，仅供参考 · Codex · GPT-6.2 Sol · 1分"):
+            made = richtext._rainbow_line(line, itertools.cycle(richtext.RAINBOW_COLORS))
+            self.assertEqual(richtext.rainbow_text(made), line)
+        for other in ("**正文**", '<span style="color:#DC3B65"><b>x</b></span>', "<font color='red'>x</font>"):
+            self.assertIsNone(richtext.rainbow_text(other))
+
+    def test_rainbow_footer_escapes_names_and_stays_on_one_line(self):
+        for name in ("a_b*c`d", "<b>x</b>", "</span><font color='red'>", "[甲](乙)", "~~x~~ $y$ |z|", "a\\b &lt;",
+                     "x\r# y", "x\u2028y"):
+            footer = "    AI 代答 · " + name + " · 1分"
+            with self.subTest(name=name):
+                content = richtext._rainbow_line(footer, itertools.cycle(richtext.RAINBOW_COLORS))
+                self.assertEqual(content.splitlines(), [content])
+                self.assertFalse(content[0].isspace())
+                visible = re.sub(r'<span style="color:#[0-9A-F]{6}">|</span>', "", content)
+                self.assertNotRegex(re.sub(r"&#[0-9]+;", "", visible), r"[\\`*_~\[\]<>&$|]")
+                self.assertEqual(richtext.rainbow_text(content), " ".join(footer.split()))
+
+    def test_footers_already_sent_with_text_colors_read_the_same(self):
+        rich = richtext.build(U.L, "正文", FOOTER)
+        want = richtext.to_text(U.L, protobuf_to_dict(rich))
+        elements = rich.elements.dictionary
+        paragraph = elements[elements[rich.elementIds[-1]].childIds[0]]
+        del paragraph.childIds[:]
+        for index, run in enumerate(richtext.RAINBOW_RUN.findall(FOOTER)):
+            paragraph.childIds.append("old%d" % index)
+            element = elements["old%d" % index]
+            element.tag = E.TEXT
+            element.property = E.TextProperty(content=run).SerializeToString()
+            element.style["color"] = richtext.RAINBOW_COLORS[index % 7]
+        self.assertEqual(richtext.to_text(U.L, protobuf_to_dict(rich)), want)
+        self.assertEqual(want, richtext.to_text(U.L, protobuf_to_dict(
+            richtext.build(U.L, "正文", FOOTER, rainbow_footer=True))))
 
     def test_post_serializes_only_explicit_mentions_outside_code(self):
         import agent_actions
