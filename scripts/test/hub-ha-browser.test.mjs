@@ -278,7 +278,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
     }),
   }));
   assert.equal(m680.overflowX, false, "680 connect view zero horizontal overflow");
-  assert.ok(m680.plHeights.length >= 4, `680 connect view renders HA pref rows (got ${m680.plHeights.length})`);
+  assert.ok(m680.plHeights.length >= 3, `680 connect view renders HA pref rows (got ${m680.plHeights.length})`);
   assert.ok(m680.plHeights.every((h) => h > 0 && h < 160), `680 column .pref > .pl heights must stay compact, not stretched to 240px (got ${m680.plHeights})`);
 
   const p720 = await open(t, { width: 720, height: 900, lang: "en", theme: "dark" }, "?clean#/devices/connect");
@@ -614,4 +614,195 @@ test("single primary shows read-only Router in chat and Connect, confirms each a
   assert.deepEqual(await page.evaluate(() => window.verifyCalls), [{}, {}, { confirm_archive: "memory/tasks/alpha.md" }]);
   assert.equal(await card.count(), 0);
   assert.ok(await banner.evaluate(el => el.hidden));
+});
+
+test("Connect card folds details quietly when healthy, deduplicates standby Router/latency, and auto-expands with attn on issues", async (t) => {
+  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+  await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+
+  // Inject matching primary & standby Router (standby read_only=true, verified=true) and trigger refresh
+  await page.evaluate(() => {
+    const ha = window.__duomuDemoHA;
+    ha.router = { supported: true, verified: true, read_only: false, epoch: 3, seq: 2735, files: 2182, lag_sec: 0 };
+    ha.warm_standbys[0].router = { supported: true, verified: true, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 2 };
+    const origFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const u = new URL(typeof input === "string" ? input : input.url, location.href);
+      const res = await origFetch(input, init);
+      if (u.pathname.startsWith("/api/ha/")) {
+        const body = await res.json();
+        const target = body.status || body;
+        if (target && typeof target === "object" && target.primary) {
+          target.router = ha.router;
+        }
+        return Response.json(body);
+      }
+      return res;
+    };
+  });
+  await page.locator("#ha-health-btn").click();
+  await page.locator("#ha-health-btn:not([disabled])").waitFor();
+
+  // Healthy state: details & prose stay collapsed; no duplicate 55ms on warm subline; no dangling dot on 390px cold meta
+  const healthy = await page.evaluate(() => ({
+    warmSub: document.querySelector("#ha-warm-row .ha-subline")?.textContent?.trim() || "",
+    primaryRouterHidden: document.querySelector("#ha-connect-card .dev-row .ha-router-status")?.hidden,
+    warmHealthHidden: document.querySelector("#ha-warm-row .ha-health-detail")?.hidden,
+    warmRouterHidden: document.querySelector("#ha-warm-row .ha-router-status")?.hidden,
+    warmRouterAttn: document.querySelector("#ha-warm-row .ha-router-status")?.classList.contains("attn"),
+    warmRouterText: document.querySelector("#ha-warm-row .ha-router-status")?.textContent?.trim() || "",
+    graceDescHidden: document.querySelector("#ha-grace-row .set-row-desc")?.hidden,
+    coldDescHidden: document.querySelector("#ha-cold-row .pl > small")?.hidden,
+    separateHealthRow: document.querySelectorAll("#ha-health-row").length,
+    leaseIsFooter: document.querySelector("#ha-lease-row")?.classList.contains("ha-lease-foot"),
+    coldDotSpans: document.querySelectorAll("#ha-cold-row .ha-cold-meta-inner > span").length,
+    coldStandaloneDot: [...document.querySelectorAll("#ha-cold-row span")].some((s) => s.textContent.trim() === "·"),
+  }));
+  assert.equal(healthy.warmSub.includes("55ms"), false, `standby subline must not repeat latency: ${healthy.warmSub}`);
+  assert.equal(healthy.primaryRouterHidden, true, "healthy primary Router detail is collapsed by default");
+  assert.equal(healthy.warmHealthHidden, true, "healthy warm health detail is collapsed by default");
+  assert.equal(healthy.warmRouterHidden, true, "healthy warm Router detail is collapsed by default");
+  assert.equal(healthy.warmRouterAttn, false, "normal read-only standby Router must NOT be marked orange (.attn)");
+  assert.match(healthy.warmRouterText, /只读.*已校验.*落后 2 秒/, "standby Router keeps read-only/verified/lag");
+  assert.equal(healthy.warmRouterText.includes("3.2735"), false, "standby Router deduplicates identical generation");
+  assert.equal(healthy.warmRouterText.includes("2182"), false, "standby Router deduplicates identical file count");
+  assert.equal(healthy.graceDescHidden, true, "grace explanatory prose is collapsed by default");
+  assert.equal(healthy.coldDescHidden, true, "cold backup explanatory prose is collapsed by default");
+  assert.equal(healthy.separateHealthRow, 0, "separate health row is merged into warm standby section");
+  assert.equal(healthy.leaseIsFooter, true, "lease lock renders as compact bottom footer");
+  assert.equal(healthy.coldDotSpans, 2, "cold meta has 2 wrap-aware items");
+  assert.equal(healthy.coldStandaloneDot, false, "cold meta must not use a standalone · span that dangles on wrap");
+
+  // Issue 1: Lagging + diverged standby Router -> auto-expands & marks .attn & shows full generation/files
+  await page.evaluate(() => {
+    const ha = window.__duomuDemoHA;
+    ha.warm_standbys[0].sync_lag_sec = 210;
+    ha.warm_standbys[0].router = { supported: true, verified: true, read_only: true, epoch: 3, seq: 2718, files: 2179, lag_sec: 210 };
+  });
+  await page.evaluate(() => globalThis.duomuApp && document.querySelector("#ha-grace-seg [data-ha-grace='5']").click());
+  await page.locator("#ha-warm-row .ha-router-status.attn").waitFor({ state: "visible" });
+  const lagging = await page.evaluate(() => ({
+    warmHealthVisible: !document.querySelector("#ha-warm-row .ha-health-detail")?.hidden,
+    warmHealthAttn: document.querySelector("#ha-warm-row .ha-health-detail")?.classList.contains("attn"),
+    warmRouterVisible: !document.querySelector("#ha-warm-row .ha-router-status")?.hidden,
+    warmRouterAttn: document.querySelector("#ha-warm-row .ha-router-status")?.classList.contains("attn"),
+    warmRouterText: document.querySelector("#ha-warm-row .ha-router-status")?.textContent?.trim() || "",
+  }));
+  assert.equal(lagging.warmHealthVisible, true, "lagging auto-expands merged health detail");
+  assert.equal(lagging.warmHealthAttn, true, "lagging marks merged health detail orange");
+  assert.equal(lagging.warmRouterVisible, true, "lagging auto-expands standby Router detail");
+  assert.equal(lagging.warmRouterAttn, true, "lagging marks standby Router detail orange");
+  assert.match(lagging.warmRouterText, /3\.2718.*2179/, "diverged standby Router shows full generation & file count");
+
+  // Issue 2: Unreachable standby -> auto-expands & marks .attn
+  await page.evaluate(() => {
+    const ha = window.__duomuDemoHA;
+    ha.warm_standbys[0].reachable = false;
+    ha.warm_standbys[0].sync_lag_sec = -1;
+    ha.warm_standbys[0].router = { supported: true, verified: false, read_only: true, error: "probe timeout", lag_sec: -1 };
+  });
+  await page.locator("#ha-grace-seg [data-ha-grace='10']").click();
+  await page.waitForFunction(() => (document.querySelector("#ha-warm-row .ha-router-status.attn")?.textContent || "").includes("probe timeout"));
+  assert.match(await page.locator("#ha-warm-row .ha-router-status").textContent(), /未校验.*probe timeout/);
+
+  // Issue 3: Primary Router error -> auto-expands primary Router detail & marks .attn
+  await page.evaluate(() => {
+    window.__duomuDemoHA.router = { supported: true, verified: false, read_only: true, error: "checksum mismatch" };
+  });
+  await page.locator("#ha-grace-seg [data-ha-grace='0']").click();
+  await page.locator("#ha-connect-card .dev-row .ha-router-status.attn").waitFor({ state: "visible" });
+  assert.match(await page.locator("#ha-connect-card .dev-row .ha-router-status").textContent(), /checksum mismatch/);
+});
+
+test("User-expanded folds and in-progress warm form survive automatic HA status refreshes", async (t) => {
+  const page = await open(t, { width: 720, height: 900, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+  // Capture the real 15s HA polling interval on a fresh reload so we exercise the exact auto-refresh path.
+  await page.addInitScript(() => {
+    const orig = window.setInterval;
+    window.__haIntervals = [];
+    window.setInterval = function (fn, ms, ...rest) {
+      if (ms === 15_000) window.__haIntervals.push(fn);
+      return orig.call(this, fn, ms, ...rest);
+    };
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+
+  // Provide primary & standby Router so all 4 fold triggers exist
+  await page.evaluate(() => {
+    const ha = window.__duomuDemoHA;
+    ha.router = { supported: true, verified: true, read_only: false, epoch: 3, seq: 2735, files: 2182, lag_sec: 0 };
+    ha.warm_standbys[0].router = { supported: true, verified: true, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 2 };
+    window.__haStatusFetches = 0;
+    const origFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const u = new URL(typeof input === "string" ? input : input.url, location.href);
+      const res = await origFetch(input, init);
+      if (u.pathname === "/api/ha/status" || u.pathname === "/api/ha/health-check") {
+        if (u.pathname === "/api/ha/status") window.__haStatusFetches += 1;
+        const body = await res.json();
+        const target = body.status || body;
+        if (target && typeof target === "object") target.router = ha.router;
+        return Response.json(body);
+      }
+      return res;
+    };
+  });
+  await page.locator("#ha-health-btn").click();
+  await page.locator("#ha-health-btn:not([disabled])").waitFor();
+
+  // User clicks all 4 fold buttons to open them
+  for (const key of ["primary", "warm", "grace", "cold"]) {
+    await page.locator(`#ha-connect-card [data-ha-fold="${key}"]`).click();
+  }
+  const beforeRefresh = await page.evaluate(() => ({
+    primary: !document.querySelector("#ha-connect-card .dev-row .ha-router-status")?.hidden,
+    warm: !document.querySelector("#ha-warm-row .ha-health-detail")?.hidden && !document.querySelector("#ha-warm-row .ha-router-status")?.hidden,
+    grace: !document.querySelector("#ha-grace-row .set-row-desc")?.hidden,
+    cold: !document.querySelector("#ha-cold-row .pl > small")?.hidden,
+  }));
+  assert.deepEqual(beforeRefresh, { primary: true, warm: true, grace: true, cold: true }, "all 4 user folds open on click");
+
+  // Trigger the real 15s automatic HA refresh with updated lag
+  const fetchesBefore = await page.evaluate(() => window.__haStatusFetches);
+  await page.evaluate(() => {
+    window.__duomuDemoHA.warm_standbys[0].sync_lag_sec = 4;
+    for (const fn of window.__haIntervals) fn();
+  });
+  await page.waitForFunction((n) => window.__haStatusFetches > n, fetchesBefore);
+  await page.waitForTimeout(80);
+
+  const afterRefresh = await page.evaluate(() => ({
+    primary: !document.querySelector("#ha-connect-card .dev-row .ha-router-status")?.hidden,
+    warm: !document.querySelector("#ha-warm-row .ha-health-detail")?.hidden && !document.querySelector("#ha-warm-row .ha-router-status")?.hidden,
+    grace: !document.querySelector("#ha-grace-row .set-row-desc")?.hidden,
+    cold: !document.querySelector("#ha-cold-row .pl > small")?.hidden,
+    warmSub: document.querySelector("#ha-warm-row .ha-subline")?.textContent?.trim() || "",
+  }));
+  assert.equal(afterRefresh.primary, true, "primary fold must stay open after automatic refresh");
+  assert.equal(afterRefresh.warm, true, "warm fold must stay open after automatic refresh");
+  assert.equal(afterRefresh.grace, true, "grace fold must stay open after automatic refresh");
+  assert.equal(afterRefresh.cold, true, "cold fold must stay open after automatic refresh");
+  assert.match(afterRefresh.warmSub, /同步 4s 前/, "automatic refresh still updates live card data");
+
+  // Open warm standby form and type unsaved input -> automatic refresh must NOT discard the form
+  await page.locator("#ha-add-warm-btn").click();
+  await page.locator("#ha-warm-form").waitFor({ state: "visible" });
+  await page.fill("#warm-form-name", "standby-draft");
+  await page.fill("#warm-form-url", "https://draft.example.com");
+
+  const fetchesBeforeForm = await page.evaluate(() => window.__haStatusFetches);
+  await page.evaluate(() => {
+    window.__duomuDemoHA.warm_standbys[0].sync_lag_sec = 7;
+    for (const fn of window.__haIntervals) fn();
+  });
+  await page.waitForFunction((n) => window.__haStatusFetches > n, fetchesBeforeForm);
+  await page.waitForTimeout(80);
+
+  const formAfter = await page.evaluate(() => ({
+    open: Boolean(document.querySelector("#ha-warm-form")),
+    name: document.querySelector("#warm-form-name")?.value || "",
+    url: document.querySelector("#warm-form-url")?.value || "",
+  }));
+  assert.deepEqual(formAfter, { open: true, name: "standby-draft", url: "https://draft.example.com" }, "in-progress warm form must survive automatic refresh");
 });
