@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,58 @@ func TestDreamBlockedStillNotifies(t *testing.T) {
 	sent := strings.Join(got(), "\n")
 	if !strings.Contains(sent, "整理记忆时停在一个确认上") || strings.Contains(sent, "#/d/") {
 		t.Fatalf("dream notice: %q", sent)
+	}
+}
+
+// Every device draws the same pending list: once one of them settles an item,
+// the others stop listing it and a late answer is refused. Handing the item to
+// Duomu is only a message, so it stays open everywhere.
+func TestWorkbenchAnswerSettlesOnEveryDevice(t *testing.T) {
+	say, dismiss, decide := "/api/super/say", "/api/super/dismiss", "/api/super/decide"
+	cases := []struct {
+		name  string
+		opts  []string
+		check bool
+		path  string
+		body  func(id string) map[string]any
+		open  bool
+	}{
+		{name: "pick", opts: []string{"灰度", "全量"}, path: say, body: func(id string) map[string]any {
+			return map[string]any{"text": "灰度", "re": id, "pick": true}
+		}},
+		{name: "ignore", opts: []string{"灰度", "全量"}, path: dismiss, body: func(id string) map[string]any { return map[string]any{"id": id} }},
+		{name: "ack", check: true, path: dismiss, body: func(id string) map[string]any { return map[string]any{"id": id} }},
+		{name: "hand over", opts: []string{"灰度", "全量"}, open: true, path: say, body: func(id string) map[string]any {
+			return map[string]any{"text": "请接手工作台事项「选部署方式」（待确认 " + id + "）。\n\n请给建议"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			e, problem := sp.Reply(mainThread, "选部署方式", "", tc.opts, tc.check)
+			if problem != "" {
+				t.Fatal(problem)
+			}
+			if got := pendingIDs(t, call); !slices.Equal(got, []string{e.ID}) {
+				t.Fatalf("pending before = %v", got)
+			}
+			if rec := call(http.MethodPost, tc.path, tc.body(e.ID)); rec.Code != http.StatusOK {
+				t.Fatalf("first device = %d: %s", rec.Code, rec.Body)
+			}
+			want, code := []string{}, http.StatusConflict
+			if tc.open {
+				want, code = []string{e.ID}, http.StatusOK
+			}
+			if got := pendingIDs(t, call); !slices.Equal(got, want) {
+				t.Fatalf("second device lists %v, want %v", got, want)
+			}
+			late := map[string]any{"id": e.ID}
+			if !tc.check {
+				late["choice"] = "全量"
+			}
+			if rec := call(http.MethodPost, decide, late); rec.Code != code {
+				t.Fatalf("second device answers = %d, want %d: %s", rec.Code, code, rec.Body)
+			}
+		})
 	}
 }

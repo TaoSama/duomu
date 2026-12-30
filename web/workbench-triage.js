@@ -70,13 +70,15 @@
     const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when, activeTz)}</time>` : esc(at);
     const shownSource = source ? String(source).replace(/^Collie(?=$|\s|·)/i, "Duomu") : "";
     const sourceName = shownSource ? `${ico(shownSource.startsWith("Duomu") ? "wb-duomu" : "message-square-text")}<span>${esc(shownSource)}</span>` : "";
-    const review = item.review?.state === "done" ? tx("wb.triageLocalDone", "本机已标记完成") : item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
-    const sourceLine = [sourceName, stamp, review && `<span>${review}</span>`].filter(Boolean)
+    const review = item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
+    const handed = Date.parse(item.handedAt || "");
+    const handedText = Number.isFinite(handed) ? `${tx("wb.triageHanded", "已转交 Duomu")} ${formatTime(handed, activeTz)}` : "";
+    const sourceLine = [sourceName, stamp, handedText && `<span>${handedText}</span>`, review && `<span>${review}</span>`].filter(Boolean)
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
     const choices = (item.options || []).filter(Boolean);
     const worker = item.isWorker || /worker|会话确认|Session prompt/i.test(source || "");
     const sourceRole = worker ? tx("wb.triageWorker", "这是 worker 发起的确认。") : tx("wb.triageNormal", "这项确认正在等你处理。");
-    const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项，请在原决策里选择。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
+    const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
     const judgment = sourceRole + nextStep;
     const draft = choices.length
       ? `请帮我比较这 ${choices.length} 个选项，说明你的建议和依据，等我确认。`
@@ -87,11 +89,17 @@
       quoteParts.push([formatText.markup(quoteWho, esc), formatText.markup(quote.text, esc)].filter(Boolean).join("\n"));
     }
     const original = quoteParts.filter(Boolean).join("\n\n");
-    const options = choices.map((choice) => `<li>${formatText.markup(choice, esc)}</li>`).join("");
+    const options = choices.map((choice) =>
+      `<li><button type="button" class="btn" data-wb-triage-action="pick" data-wb-item="${esc(id)}" data-wb-choice="${esc(choice)}">${esc(choice)}</button></li>`).join("");
     const label = formatText.title(title) || tx("wb.briefSrcPending", "待确认");
     const context = item.context.map(({ label, text }) => `<div class="wb-triage-fact">
       <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}</dd></div>`).join("");
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
+    // The chat card's own buttons: a report is acknowledged, a question without
+    // a required choice can be ignored, a terminal dialog only takes a choice.
+    const settle = item.isWorker ? "" : choices.length
+      ? (item.requireChoice ? "" : action("ignore", tx("chat.dismiss", "忽略")))
+      : item.check ? action("ack", tx("chat.ack", "已看")) : "";
     const draftLabel = tx("wb.triageDraftLabel", "交给 Duomu 的草稿");
     const beforeDraft = `${back}
       ${sourceLine || url ? `<div class="wb-triage-source">${sourceLine}
@@ -115,7 +123,7 @@
         <a class="btn primary" href="${url}">${tx("wb.triageOpenDecision", "打开决策")}</a>
         ${action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
         <span class="wb-triage-actions-spacer"></span>
-        ${action("snooze", tx("wb.tagSnoozed", "稍后"))}${action("done", tx("common.done", "完成"))}
+        ${action("snooze", tx("wb.tagSnoozed", "稍后"))}${settle}
       </div>` : ""}
       ${context || options ? `<section class="wb-triage-context"><h3>${tx("wb.triageContext", "上下文")}</h3>
         ${options ? `<div class="wb-triage-fact"><span>${tx("wb.triageOptions", "选项")}</span><ul class="wb-triage-options" aria-label="${esc(tx("wb.triageOptionsAria", "决策选项"))}">${options}</ul></div>` : ""}
