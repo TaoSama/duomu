@@ -396,15 +396,19 @@ duomuApp.register(function* (shared) {
     }
     function renderPanel() {
       const page = model.panelPage(state.items, state.showAll);
+      const collapsedHidden = state.showAll ? model.panelPage(state.items, false).hidden : page.hidden;
       const status = state.loading ? tx("common.loading", "加载中…") : state.failed ? tx("rail.loadError", "历史提问加载失败，请重试") : state.loaded ? tx("rail.indexed", "历史已索引") : "";
-      const rows = [`<div class="qj-head"><span>${esc(tx("rail.queryNav", "提问导航"))} · ${esc(tx("rail.latestFirst", "最新在前 · 共 {n} 条", { n: state.items.length }))}</span><span>${esc(status)}</span></div>`];
+      const rows = [`<div class="qj-list" data-list-fold-container><div class="qj-head"><span>${esc(tx("rail.queryNav", "提问导航"))} · ${esc(tx("rail.latestFirst", "最新在前 · 共 {n} 条", { n: state.items.length }))}</span><span>${esc(status)}</span></div>`];
       for (const it of page.rows) rows.push(`<button type="button" class="qj-item${it.idx === state.active ? " is-active" : ""}${it.earlier ? " is-earlier" : ""}" data-query-idx="${it.idx}"><span class="qj-num">${it.number}</span><span class="qj-txt">${esc(it.preview)}</span>${it.earlier ? `<span class="qj-badge">${esc(tx("rail.onDemand", "按需加载"))}</span>` : ""}</button>`);
-      if (page.hidden) rows.push(`<button type="button" class="qj-more" data-query-more>${esc(tx("rail.expandEarlier", "展开更早的 {n} 条", { n: page.hidden }))}</button>`);
+      if (page.hidden) rows.push(`<button type="button" class="qj-more" data-query-more data-list-fold-toggle aria-expanded="false">${esc(tx("rail.expandEarlier", "展开更早的 {n} 条", { n: page.hidden }))}</button>`);
+      else if (state.showAll && collapsedHidden > 0) rows.push(`<button type="button" class="qj-more" data-query-more data-list-fold-toggle aria-expanded="true">${esc(tx("common.collapse", "收起"))}</button>`);
       if (state.loading) rows.push(`<div class="qj-loading">${esc(tx("rail.loading", "加载历史提问中…"))}</div>`);
       if (state.failed) rows.push(`<button type="button" class="qj-more" data-query-retry>${esc(tx("common.retry", "重试"))}</button>`);
       if (!state.items.length && !state.loading) rows.push(`<div class="qj-empty">${esc(tx("rail.noQuestions", "还没有提问"))}</div>`);
+      rows.push("</div>");
       const html = rows.join(""); if (panel._html === html) return;
       const scroll = panel.scrollTop; panel.innerHTML = panel._html = html; panel.scrollTop = scroll;
+      if (state.panelOpen) globalThis.duomuListFold?.attach(panel);
     }
     function closePanel() {
       state.panelOpen = false; panel.hidden = true; queryButton.setAttribute("aria-expanded", "false");
@@ -483,10 +487,24 @@ duomuApp.register(function* (shared) {
       cancelPendingRestore();
       if (state.panelOpen) { startPrefetch(true); renderPanel(); }
       panel.hidden = !state.panelOpen; queryButton.setAttribute("aria-expanded", String(state.panelOpen));
+      if (state.panelOpen) globalThis.duomuListFold?.attach(panel);
     });
     panel.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      if (ev.target.closest("[data-query-more]")) { state.showAll = true; renderPanel(); return; }
+      const moreBtn = ev.target.closest("[data-query-more]");
+      if (moreBtn) {
+        const collapsing = !!state.showAll;
+        const oldBtnTop = typeof moreBtn.getBoundingClientRect === "function" ? moreBtn.getBoundingClientRect().top : NaN;
+        state.showAll = !state.showAll;
+        renderPanel();
+        if (collapsing) {
+          globalThis.duomuListFold?.alignCollapsedToggle(panel, "[data-query-more]", oldBtnTop, { focus: true });
+        } else {
+          globalThis.duomuListFold?.attach(panel);
+          panel.querySelector("[data-query-more]")?.focus?.({ preventScroll: true });
+        }
+        return;
+      }
       if (ev.target.closest("[data-query-retry]")) { startPrefetch(true); renderPanel(); return; }
       const b = ev.target.closest("[data-query-idx]"); if (b) { closePanel(); jump(Number(b.dataset.queryIdx)); }
     });

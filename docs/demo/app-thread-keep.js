@@ -98,6 +98,7 @@ duomuApp.register(function* (shared) {
     if (size > MAX_THREAD_ELEMENTS) return;
     // A reopened session starts folded, with no message tapped open.
     el.querySelectorAll("details[data-i][open]").forEach((d) => { d.open = false; });
+    window.duomuWorkerTurns?.collapseMore?.(el);
     el.querySelectorAll(".show-time, .acts-show, .flash").forEach((n) => n.classList.remove("show-time", "acts-show", "flash"));
     settle();
     const rows = document.createDocumentFragment();
