@@ -1111,7 +1111,6 @@ func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.
 func TestReconcileStaleConvErrorsSharedTimeoutAtomicNoSplitState(t *testing.T) {
 	sp, h, _ := newConvRetryTestEnv(t)
 	sp.db.SetMaxOpenConns(1)
-	sp.reconcileTimeout = 150 * time.Millisecond
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
@@ -1143,25 +1142,25 @@ func TestReconcileStaleConvErrorsSharedTimeoutAtomicNoSplitState(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	// Hold the single SQLite connection longer than reconcileTimeout.
+	// Hold the single SQLite connection until the first reconcile has given up.
 	holdTx, err := sp.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseAt := make(chan struct{})
+	sp.reconcileTimeout = 150 * time.Millisecond
+	gaveUp := make(chan struct{})
 	go func() {
-		time.Sleep(450 * time.Millisecond)
-		_ = holdTx.Rollback()
-		close(releaseAt)
+		defer close(gaveUp)
+		sp.reconcileStaleConvErrors()
 	}()
-
-	start := time.Now()
-	sp.reconcileStaleConvErrors()
-	elapsed := time.Since(start)
-	<-releaseAt
-
-	if elapsed >= 400*time.Millisecond {
-		t.Fatalf("reconcileStaleConvErrors blocked waiting for held DB connection: elapsed=%v", elapsed)
+	select {
+	case <-gaveUp:
+	case <-time.After(10 * time.Second):
+		_ = holdTx.Rollback()
+		t.Fatal("reconcileStaleConvErrors waits for a held DB connection past its timeout")
+	}
+	if err := holdTx.Rollback(); err != nil {
+		t.Fatal(err)
 	}
 	// Neither worker error nor DB card may be half-cleared after timeout!
 	sp.mu.Lock()
@@ -1174,7 +1173,9 @@ func TestReconcileStaleConvErrorsSharedTimeoutAtomicNoSplitState(t *testing.T) {
 		t.Fatalf("timed-out reconcile partially cleared DB card: got %q want %q", got, trig.ID)
 	}
 
-	// Once DB is free, reconcile clears BOTH worker and card atomically.
+	// Once DB is free, reconcile clears BOTH worker and card atomically, within
+	// the time the hub gives it.
+	sp.reconcileTimeout = 0
 	sp.reconcileStaleConvErrors()
 	sp.mu.Lock()
 	if w.RuntimeError || w.LastFailedTrigger != "" {

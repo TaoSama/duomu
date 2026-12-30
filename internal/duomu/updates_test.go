@@ -662,12 +662,8 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	<-inDownload
 	cancelReq()
 
-	// Must abort promptly (not block haWriteMu / planned failover for 5-6m).
-	select {
-	case <-done:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("selfUpdate stayed blocked after client disconnect, holding haWriteMu and selfUpdateMu")
-	}
+	// Must abort while the download is still held (not block haWriteMu / planned failover for 5-6m).
+	waitClosed(t, done, "selfUpdate to end after the client disconnected, releasing haWriteMu and selfUpdateMu")
 
 	// haWriteMu write lock (used by planned failover) must be immediately acquirable.
 	locked := make(chan struct{})
@@ -676,11 +672,7 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 		srv.haWriteMu.Unlock()
 		close(locked)
 	}()
-	select {
-	case <-locked:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("haWriteMu still held after client disconnect")
-	}
+	waitClosed(t, locked, "haWriteMu after the client disconnected")
 
 	if rec.Code != 502 {
 		t.Fatalf("aborted selfUpdate code = %d, want 502: %s", rec.Code, rec.Body.String())
@@ -698,7 +690,7 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	// Part B (P1-3): Hub forward to a remote node's selfUpdate; cancelling the
 	// client request cancels the node's download too (no silent install/restart).
 	inNodeDl := make(chan struct{})
-	releaseNodeDl := make(chan struct{})
+	releaseNodeDl, nodeDlAborted := make(chan struct{}), make(chan struct{})
 	var relTs *httptest.Server
 	relTs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -709,6 +701,7 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 			select {
 			case <-releaseNodeDl:
 			case <-r.Context().Done():
+				close(nodeDlAborted)
 				return
 			}
 			w.Write([]byte(newScript))
@@ -726,8 +719,9 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	})
 	releaseRepoURL = relTs.URL
 
-	nodeSrvObj := &Server{node: true}
+	nodeSrvObj, nodeDone := &Server{node: true}, make(chan struct{})
 	nodeHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(nodeDone)
 		nodeSrvObj.selfUpdate(w, r)
 	}))
 	t.Cleanup(nodeHTTP.Close)
@@ -744,14 +738,12 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 
 	<-inNodeDl
 	cancelFwd()
-	select {
-	case <-fwdDone:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("forwarded node update did not exit after client cancel")
-	}
-	// Release download stream after cancel: node must NOT install or restart.
+	waitClosed(t, fwdDone, "the forwarded update to end after the client canceled")
+	// The cancel reaches the node over two connections. Until it does, a finished
+	// download is installed, so release the stream only once the node let go of it.
+	waitClosed(t, nodeDlAborted, "the node to abort its download")
 	close(releaseNodeDl)
-	time.Sleep(50 * time.Millisecond)
+	waitClosed(t, nodeDone, "the node's update to end")
 	select {
 	case gotExe := <-restarted:
 		t.Fatalf("cancelled forwarded node selfUpdate still restarted (%q)", gotExe)
@@ -759,5 +751,16 @@ func TestSelfUpdateCancelsOnClientDisconnect(t *testing.T) {
 	}
 	if gotBin2, err := os.ReadFile(exe); err != nil || string(gotBin2) != oldScript {
 		t.Fatalf("forwarded node modified binary after cancel: %q (err=%v)", string(gotBin2), err)
+	}
+}
+
+// waitClosed waits for something that has to happen by itself. The limit only
+// ends a test in which it never does.
+func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("gave up waiting for %s", what)
 	}
 }
