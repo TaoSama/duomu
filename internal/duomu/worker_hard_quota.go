@@ -311,29 +311,35 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		sp.mu.Unlock()
 		return
 	}
-	createdAt, pane, kind, name, thread := w.CreatedAt, w.PaneID, w.Kind, w.Name, w.Thread
+	createdAt, pane, workspace, kind, name, thread := w.CreatedAt, w.PaneID, w.WorkspaceID, w.Kind, w.Name, w.Thread
 	machine, session, instance := w.Machine, w.Session, w.InstanceID
 	convKey, convTrigger, ownerSession := w.Conv, w.ConvTrigger, w.OwnerSession
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	errMsg := "额度已耗尽：" + clip(msg, 200)
 	if convKey != "" {
-		// Dedicated conversation workers MUST confirm the old session/pane is
-		// stopped before requeuing any fallback, so two sessions never run in
+		// Dedicated conversation workers MUST confirm the old session/pane/workspace
+		// is stopped before requeuing any fallback, so two sessions never run in
 		// parallel when teardown fails, times out, or the machine is offline.
 		w.stopping = true
 		sp.mu.Unlock()
 
 		var (
-			tailText         string
-			tailLines        int
-			stopErr          error
-			cannotVerifyPane bool
+			tailText  string
+			tailLines int
+			stopErr   error
 		)
+		targetPane := pane
+		if targetPane == "" && workspace != "" {
+			targetPane = joinRootPane(workspace)
+		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), workerHardQuotaCloseBudget)
-		if pane != "" {
+		switch {
+		case workspace != "" && targetPane == "":
+			stopErr = fmt.Errorf("cannot resolve pane for workspace %q", workspace)
+		case targetPane != "":
 			if sp.s == nil || sp.s.herdr == nil {
-				cannotVerifyPane = true
+				stopErr = fmt.Errorf("herdr unavailable")
 			} else if _, merr := sp.s.herdr.machine(machine); merr != nil {
 				stopErr = fmt.Errorf("machine %s offline: %w", machine, merr)
 			} else if sp.workerMatchesGeneration(name, w, createdAt) {
@@ -342,22 +348,44 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 					tailTimeout = sp.hardQuotaTailTimeout
 				}
 				tailCtx, tailCancel := context.WithTimeout(closeCtx, tailTimeout)
-				captured, capturedLines, tailErr := sp.s.captureTerminalTail(tailCtx, pane)
+				captured, capturedLines, tailErr := sp.s.captureTerminalTail(tailCtx, targetPane)
 				tailCancel()
 				if tailErr != nil {
 					log.Printf("worker %s: capture terminal tail after hard quota: %v", name, tailErr)
 				} else {
 					tailText, tailLines = captured, capturedLines
 				}
-				_ = sp.s.herdr.SendKeys(closeCtx, pane, "esc")
+				_ = sp.s.herdr.SendKeys(closeCtx, targetPane, "esc")
 				if sp.workerMatchesGeneration(name, w, createdAt) {
-					if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name, instance); err != nil && !notFound(err) {
+					if err := sp.s.herdr.closeWorkerPane(closeCtx, targetPane, name, instance); err != nil && !notFound(err) {
 						log.Printf("worker %s: close pane after hard quota: %v", name, err)
 						stopErr = err
 					}
 				}
+				// When only WorkspaceID was recorded (no PaneID), also verify no
+				// other pane in that workspace remains alive (e.g. a non-root pane).
+				if stopErr == nil && pane == "" && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {
+					panes, answered, perr := sp.s.herdr.PanesListed(closeCtx, machine)
+					if perr != nil {
+						stopErr = fmt.Errorf("verify workspace %s panes: %w", workspace, perr)
+					} else if !answered[machine] {
+						stopErr = fmt.Errorf("machine %q did not answer pane.list for workspace %s", machine, workspace)
+					} else {
+						for _, p := range panes {
+							if p.WorkspaceID != workspace {
+								continue
+							}
+							_ = sp.s.herdr.SendKeys(closeCtx, p.ID, "esc")
+							if err := sp.s.herdr.closeWorkerPane(closeCtx, p.ID, name, instance); err != nil && !notFound(err) {
+								log.Printf("worker %s: close workspace pane %s after hard quota: %v", name, p.ID, err)
+								stopErr = err
+								break
+							}
+						}
+					}
+				}
 			}
-		} else if machine != "" && sp.s != nil && sp.s.herdr != nil {
+		case machine != "" && sp.s != nil && sp.s.herdr != nil:
 			if _, merr := sp.s.herdr.machine(machine); merr != nil {
 				stopErr = fmt.Errorf("machine %s offline: %w", machine, merr)
 			}
@@ -394,11 +422,9 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		w.RuntimeError = true
 		w.LastError = errMsg
 		w.Note = errMsg
-		if !cannotVerifyPane {
-			w.PaneID, w.WorkspaceID = "", ""
-			w.Stopped, w.StopReason = true, workerStopReasonRetry
-			w.BotAgentRetiring = false
-		}
+		w.PaneID, w.WorkspaceID = "", ""
+		w.Stopped, w.StopReason = true, workerStopReasonRetry
+		w.BotAgentRetiring = false
 		var otherLive []*Worker
 		if sp.s != nil && sp.s.ext != nil {
 			if c, ok := sp.s.ext.store.conv(convID); ok {
@@ -415,8 +441,6 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		case len(otherLive) > 0:
 			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
 			sp.notifyConvOldSessionStillRunningLocked(otherLive[0], convID, convTrigger)
-		case cannotVerifyPane:
-			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
 		default:
 			fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
 		}

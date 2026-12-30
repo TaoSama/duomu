@@ -19,6 +19,9 @@ func newConvRetryTestEnvWithHerdr(t *testing.T, herdr *Herdr) (*Super, *extHost,
 	srv := &Server{herdr: herdr}
 	sp, h, _ := newExtTestHubOn(t, srv)
 	sp.mu.Lock()
+	ensureMap(&sp.lastScreen)
+	ensureMap(&sp.lastAnswer)
+	ensureMap(&sp.noAgent)
 	sp.st.Settings.WorkerKind = "claude"
 	sp.st.Settings.WorkerMachine = ""
 	sp.st.Settings.WorkerAlias = ""

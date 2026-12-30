@@ -32,6 +32,81 @@ type convStopResult struct {
 	Err     error
 }
 
+// convRetryWorkerBinding durably binds a retried/fallback trigger to the
+// specific replacement worker instance launched for it. Only that exact live
+// instance may receive the replayed trigger, including after a Hub restart.
+type convRetryWorkerBinding struct {
+	Worker     string    `json:"worker"`
+	InstanceID string    `json:"instance_id,omitempty"`
+	CreatedAt  time.Time `json:"created_at,omitzero"`
+}
+
+func cloneConvRetryWorkerBinding(in *convRetryWorkerBinding) *convRetryWorkerBinding {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func newConvRetryWorkerBinding(w *Worker) *convRetryWorkerBinding {
+	if w == nil || w.Name == "" || (w.InstanceID == "" && w.CreatedAt.IsZero()) {
+		return nil
+	}
+	return &convRetryWorkerBinding{
+		Worker:     w.Name,
+		InstanceID: w.InstanceID,
+		CreatedAt:  w.CreatedAt,
+	}
+}
+
+func (b *convRetryWorkerBinding) matches(w *Worker) bool {
+	if b == nil || w == nil || b.Worker == "" || w.Name != b.Worker {
+		return false
+	}
+	if b.InstanceID == "" && b.CreatedAt.IsZero() {
+		return false
+	}
+	if w.Ended || w.Stopped || w.BotAgentRetiring {
+		return false
+	}
+	if b.InstanceID != "" && w.InstanceID != b.InstanceID {
+		return false
+	}
+	if !b.CreatedAt.IsZero() && !w.CreatedAt.Equal(b.CreatedAt) {
+		return false
+	}
+	return true
+}
+
+func (sp *Super) convRetryBindingActiveLocked(t *Trigger) bool {
+	if sp == nil || t == nil || t.ConvRetryWorker == nil {
+		return false
+	}
+	return t.ConvRetryWorker.matches(sp.st.Workers[t.ConvRetryWorker.Worker])
+}
+
+// convRetryBindingOwnedLocked reports whether t is already owned by a live
+// bound replacement worker that has not failed this trigger (either queued
+// awaiting delivery or already handed off and handling it). Replaying the same
+// retry click must return 409 without stopping or replacing that new worker.
+func (sp *Super) convRetryBindingOwnedLocked(t *Trigger) bool {
+	if sp == nil || t == nil || t.ConvRetryWorker == nil {
+		return false
+	}
+	w := sp.st.Workers[t.ConvRetryWorker.Worker]
+	if !t.ConvRetryWorker.matches(w) {
+		return false
+	}
+	if t.Status == "queued" && t.WaitForConvWorker {
+		return true
+	}
+	if !w.RuntimeError && w.LastFailedTrigger != t.ID && (len(t.Deliveries) > 0 || w.ConvTrigger == t.ID || t.Status == "delivered") {
+		return true
+	}
+	return false
+}
+
 // convWorkerHasLiveSessionLocked reports whether w may still have an unstopped
 // underlying session. Any worker that is running, retiring, launching, stopping,
 // or still attached to a pane/workspace is treated as not confirmed stopped.
@@ -132,6 +207,9 @@ func (sp *Super) stopConvWorkersForRetry(ctx context.Context, targets []convRetr
 		paneID := cur.PaneID
 		if paneID == "" {
 			paneID = target.PaneID
+		}
+		if paneID == "" && cur.WorkspaceID != "" {
+			paneID = cur.workerRootPane()
 		}
 		machine := cur.Machine
 		if machine == "" {
@@ -617,6 +695,7 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		}
 		tr.ConvSameChannelKey = ""
 		tr.ConvSameChannelRetries = 0
+		tr.ConvRetryWorker = nil
 		cp := target
 		tr.ConvChannel = &cp
 	})
@@ -653,6 +732,7 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.ConvRetried = true
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
+		tr.ConvRetryWorker = nil
 		cp := target
 		tr.ConvChannel = &cp
 	})

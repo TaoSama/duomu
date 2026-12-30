@@ -426,6 +426,14 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			selected = coldDeliveryTail{gen: pending.Gen, text: text}
 		}
 	}
+	for _, t := range list {
+		if t.WaitForConvWorker && (t.ConvRetried || t.ConvChannel != nil) {
+			w := sp.st.Workers[target]
+			if !t.ConvRetryWorker.matches(w) || (pane != "" && w.PaneID != pane) {
+				return larkDelivery{}, false, 0, false
+			}
+		}
+	}
 	if !sp.beginDeliveryWithTailLocked(target, pane, list, fresh, selected.gen, baseline...) {
 		return larkDelivery{}, false, 0, false
 	}

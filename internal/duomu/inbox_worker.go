@@ -170,7 +170,52 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	if t.ConvRetried || t.ConvChannel != nil {
 		// Never skip a live or retiring old session to launch a retry/fallback
 		// replacement (including after a Hub restart with persisted retiring state).
-		if liveWorkers := sp.convLiveWorkersForRetryLocked(c, topic, forOwner); len(liveWorkers) > 0 {
+		// Once a replacement worker has been launched and durably bound on t,
+		// allow delivery ONLY to that exact bound worker instance.
+		liveWorkers := sp.convLiveWorkersForRetryLocked(c, topic, forOwner)
+		if t.ConvRetryWorker == nil {
+			if len(liveWorkers) > 0 {
+				return false
+			}
+		} else {
+			var bound *Worker
+			for _, lw := range liveWorkers {
+				if t.ConvRetryWorker.matches(lw) {
+					bound = lw
+					continue
+				}
+				return false
+			}
+			if bound == nil || bound.stopping || sp.isPendingStartingRecoveryLocked(bound) {
+				return false
+			}
+			if c.Ext == larkxID {
+				if req := t.LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger || bound.Restricted) {
+					if _, allowed := sp.larkDeliveryLocked(t); !allowed {
+						return false
+					}
+				}
+				if bound.ConvTrigger != "" && (bound.Restricted || (t.LarkRequest != nil && t.LarkRequest.Doc != nil)) {
+					return false
+				}
+				if bound.Restricted {
+					return false
+				}
+			}
+			if c.Ext == larkBotID {
+				botRoute := h.larkBotRoute(c, h.setting(larkBotID))
+				targetMachine := botRoute.machine
+				if bound.FollowedFallback {
+					targetMachine = bound.Machine
+				}
+				if !botRoute.matches(bound) || (botRoute.profile.Enabled && !h.s.validBotAgentMachine(targetMachine)) {
+					return false
+				}
+			}
+			if _, present := live[bound.Name]; present {
+				t.Targets = []string{bound.Name}
+				return true
+			}
 			return false
 		}
 	}
@@ -314,9 +359,13 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 			(spec.Machine != latestRoute.machine || spec.Cwd != latestRoute.profile.WorkerCwd) {
 			h.sp.mu.Lock()
 			if cur := h.sp.st.trigger(t.ID); cur != nil {
-				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) { tr.ConvChannel = nil })
+				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {
+					tr.ConvChannel = nil
+					tr.ConvRetryWorker = nil
+				})
 			} else {
 				t.ConvChannel = nil
+				t.ConvRetryWorker = nil
 			}
 			h.sp.mu.Unlock()
 			if t.ConvManualChannel || (plan.convCh != nil && plan.convCh.Manual) {
@@ -333,12 +382,16 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		if len(liveWorkers) > 0 {
 			if cur := h.sp.st.trigger(t.ID); cur != nil {
 				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {
+					tr.Status = "failed"
+					tr.Targets = nil
 					tr.ConvChannel = nil
-					tr.WaitForConvWorker = false
+					tr.ConvRetryWorker = nil
 				})
 			} else {
+				t.Status = "failed"
+				t.Targets = nil
 				t.ConvChannel = nil
-				t.WaitForConvWorker = false
+				t.ConvRetryWorker = nil
 			}
 			h.sp.notifyConvOldSessionStillRunningLocked(liveWorkers[0], conv.ID, t.ID)
 			h.sp.mu.Unlock()
@@ -387,6 +440,7 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 			}
 		})
 	})
+	wakeAfterClear = true
 }
 
 // The first queued request also carries the worker's instructions. Saving
@@ -432,6 +486,7 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 	failed := sp.updateDeliveryLocked([]*Trigger{t}, nil, func(t *Trigger) {
 		t.Status = "failed"
 		t.ConvChannel = nil
+		t.ConvRetryWorker = nil
 	})
 	if failed {
 		e := sp.addEntryLocked("event", mainThread, fmt.Sprintf("没能为外部会话「%s」（%s）启动专属助手：%s", label, conv.ID, reason), t.ID, "error")

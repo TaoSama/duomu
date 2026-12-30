@@ -221,7 +221,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	key, forOwner := conv.convKey(topic), servesOwner(conv, trig)
 	_, convStarting := s.ext.starting.Load(key)
-	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && trig.ConvChannel != nil) {
+	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && (trig.ConvChannel != nil || sp.convRetryBindingActiveLocked(trig))) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
 		return
@@ -265,6 +265,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			"error":         formatOwnerConfirmNoPendingMsg(plan),
 			"confirm_items": plan.Items,
 		})
+		return
+	}
+	if sp.convRetryBindingOwnedLocked(trig) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
 		return
 	}
 	old := sp.convWorkerForLocked(conv, topic, forOwner)
@@ -318,7 +323,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.mu.Lock()
 		// Re-check latest trigger/channel state after releasing lock for alias probe.
 		curTrig, curErr := sp.deliveryTriggerLocked(body.TriggerID)
-		if curErr != nil || curTrig == nil || len(curTrig.Deliveries) > 0 || (curTrig.Status == "queued" && curTrig.WaitForConvWorker && curTrig.ConvChannel != nil) {
+		if curErr != nil || curTrig == nil || len(curTrig.Deliveries) > 0 || (curTrig.Status == "queued" && curTrig.WaitForConvWorker && (curTrig.ConvChannel != nil || sp.convRetryBindingActiveLocked(curTrig))) || sp.convRetryBindingOwnedLocked(curTrig) {
 			delete(sp.convRetryInFlight, trig.ID)
 			inFlightHeld = false
 			sp.mu.Unlock()
