@@ -62,11 +62,14 @@ duomuApp.register(function* (shared) {
     return box.height && box.bottom > top && box.top < bottom;
   }
   // A list that was read again gives up only what it says is gone or switched.
+  // What still waits was chosen from the list before: choose again.
   function recheck() {
+    queue = [];
     for (const [id, read] of [...running]) {
       const c = convOf(id);
       if (!c || !!c.on !== read.on) drop(id);
     }
+    look();
   }
   function dropOffScreen(list) {
     if (!running.size) return;

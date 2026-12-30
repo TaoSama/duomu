@@ -380,6 +380,8 @@ duomuApp.register(function* (shared) {
           lark: prev.lark,
           outbox: d.outbox ?? prev.outbox,
           history_loaded: true,
+          // Still the messages of a copy, whatever this answer added.
+          ...(prev.kept && { kept: true }),
           ...(prev.ahead && { ahead: true }),
         };
       }

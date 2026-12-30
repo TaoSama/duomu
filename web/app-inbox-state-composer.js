@@ -205,13 +205,23 @@ duomuApp.register(function* (shared) {
     },
     commit: commitInboxConv,
   });
+  // While someone types, a newer answer waits to be drawn: of its messages only
+  // those that read the same on the screen can have been seen.
+  function drawnOf(shown, latest) {
+    if (shown.msgs === latest.msgs) return latest;
+    const drawn = new Map((shown.msgs || []).map((m) => [m.id, m]));
+    const reads = (m) => JSON.stringify([m.text, m.view]);
+    return { ...latest, msgs: (latest.msgs || []).filter((m) => drawn.has(m.id) && reads(drawn.get(m.id)) === reads(m)) };
+  }
   // Everything that tells the source how far someone read goes through here. A
   // kept copy is not what the conversation holds now, so it counts for nothing,
   // and neither does the answer to the read until it is drawn over that copy.
   function inboxReadView() {
-    if (!shared.inboxShown || shared.inboxShown.kept || !inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
+    const shown = shared.inboxShown;
+    if (!shown || shown.kept || shown.ahead || shown.history_unavailable) return null;
+    if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
     const list = (0, shared.$)("#inbox-detail .conv-msgs");
-    return list ? { detail: inboxDetail, list } : null;
+    return list ? { detail: drawnOf(shown, inboxDetail), list } : null;
   }
   async function writeInboxRead(id, message, seenIds = [], seenOnly = false) {
     const body = { id, message_id: message.id, position: message.inbox_position };

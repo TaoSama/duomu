@@ -208,6 +208,20 @@ test("a list that was read again cancels only a chat that is gone or was switche
   assert.equal(f.reads[0].signal.aborted, true, "its row moved off the screen");
 });
 
+test("what waited is chosen again from the new list, not sent from the old one", async () => {
+  const f = fixture();
+  for (const c of f.convs) c.on = false;
+  f.look();
+  assert.deepEqual(f.ids(), ["c0"]);
+  f.convs.splice(0, 2); // c0 is gone, and c1, which waited, is hidden
+  f.shared.inboxPreload.recheck();
+  await tick();
+  assert.deepEqual(f.ids(), ["c0"]);
+  assert.equal(f.reads[0].signal.aborted, true);
+  f.rest();
+  assert.deepEqual(f.ids(), ["c0", "c2"]);
+});
+
 test("a finger on the list starts nothing and lets nothing new in line until it is up", async () => {
   const f = fixture();
   const inList = { target: { closest: () => ({}) } };
