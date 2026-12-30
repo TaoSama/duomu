@@ -1089,6 +1089,7 @@ func TestHAColdBackupInitialScheduleBundleAndEmptyDirRestore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(primary.dir, "ext", "demo", "config-secrets.json"), []byte(`{"api_key":"demo"}`), 0o600); err != nil {
 		t.Fatalf("write ext secret: %v", err)
 	}
+	must(t, writePrivate(filepath.Join(primary.dir, "ext", "small-model", "provider-secrets.json"), map[string]string{"prov": "key"}))
 	if code, _ := primary.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "cold_k", "val": "cold_v"}); code != http.StatusOK {
 		t.Fatalf("biz-write = %d", code)
 	}
@@ -1226,6 +1227,13 @@ func TestHAColdBackupInitialScheduleBundleAndEmptyDirRestore(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(emptyRestoreDir, "ext", "demo", "config-secrets.json")); err != nil || string(b) != `{"api_key":"demo"}` {
 		t.Fatalf("restored ext secret mismatch: err=%v val=%q", err, string(b))
+	}
+
+	keys := filepath.Join(emptyRestoreDir, "ext", "small-model", "provider-secrets.json")
+	if b, err := os.ReadFile(keys); err != nil || string(b) != `{"prov":"key"}` {
+		t.Errorf("restored small-model keys: %q %v", b, err)
+	} else if fi, err := os.Stat(keys); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("restored small-model keys: %v %v", fi, err)
 	}
 
 	// Advance clock by 3 days: daily becomes overdue; switching to weekly preserves last_ok_at & clears overdue!

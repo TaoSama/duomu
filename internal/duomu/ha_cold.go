@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -51,13 +52,17 @@ type coldCurrentPointer struct {
 	CreatedAt      string `json:"created_at"`
 }
 
+// coldSecretFiles are what the hub keeps secret in ext/<id>/: the config of an
+// extension and the API keys of the small models.
+var coldSecretFiles = []string{"config-secrets.json", smallModelSecretsFilename}
+
 // buildColdBackupBundle constructs the metadata and DB portion of a tar.gz
 // cold backup bundle containing:
 //   - herd.db (consistent VACUUM INTO + PRAGMA quick_check)
 //   - token (0600, if present)
 //   - ha_token (0600, if present)
 //   - router/** (handbook, memory/, etc.; regular files only, no symlinks)
-//   - ext/*/config-secrets.json (0600, regular files only, no symlinks)
+//   - the coldSecretFiles of ext/* (0600, regular files only, no symlinks)
 func (m *haManager) buildColdBackupBundle(ctx context.Context) ([]byte, []string, error) {
 	return m.buildColdBundle(ctx, nil)
 }
@@ -150,7 +155,6 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 				})
 			}
 
-			// ext/*/config-secrets.json
 			extDir := filepath.Join(realDataDir, "ext")
 			if fi, err := os.Lstat(extDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
 				if dirs, err := os.ReadDir(extDir); err == nil {
@@ -158,14 +162,8 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 						if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 							continue
 						}
-						secPath := filepath.Join(extDir, d.Name(), "config-secrets.json")
-						sfi, err := os.Lstat(secPath)
-						if err != nil || !sfi.Mode().IsRegular() {
-							continue
-						}
-						if b, err := os.ReadFile(secPath); err == nil {
-							rel := path.Join("ext", d.Name(), "config-secrets.json")
-							entries = append(entries, entry{rel: rel, mode: 0o600, data: b})
+						for _, name := range coldSecretFiles {
+							addSingle(path.Join("ext", d.Name(), name), 0o600)
 						}
 					}
 				}
@@ -228,7 +226,7 @@ func validateColdRelPath(raw string) (string, error) {
 		return raw, nil
 	case strings.HasPrefix(raw, "router/"):
 		return raw, nil
-	case strings.HasPrefix(raw, "ext/") && strings.HasSuffix(raw, "/config-secrets.json"):
+	case strings.HasPrefix(raw, "ext/") && slices.Contains(coldSecretFiles, path.Base(raw)):
 		parts := strings.Split(raw, "/")
 		if len(parts) == 3 && parts[1] != "" && parts[1] != "." && parts[1] != ".." {
 			return raw, nil
