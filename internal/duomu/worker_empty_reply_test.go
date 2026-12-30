@@ -84,6 +84,7 @@ func TestConvWorkerEmptyTurnReportsNoAnswer(t *testing.T) {
 	w := &Worker{Name: "larkx-empty", Kind: "codex", Thread: thread, PaneID: pane,
 		Session: "empty-turn", Conv: conv, Status: "done"}
 	request := sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask")
+	request.Action = "respond"
 	request.LarkRequest = &larkRequest{Actor: larkOwner}
 	w.ConvTrigger = request.ID
 	writeFiles(t, s.home, map[string]string{

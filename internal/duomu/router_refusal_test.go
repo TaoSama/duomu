@@ -29,7 +29,10 @@ func TestRouterRefusal(t *testing.T) {
 		{"retry rate limit", blockedOutput, "clean", true, true, false},
 		{"rate then refusal", blockedOutput, "rate", true, false, false},
 		{"unknown tool", blockedOutput, "unknown", true, false, false},
-		{"synthetic error", "API Error: " + blockedOutput, "api", true, false, false},
+		{"synthetic error", "API Error: " + blockedOutput, "api", false, false, true},
+		{"connection dropped", "API Error: Connection dropped", "api", false, false, true},
+		{"overloaded", "API Error: Overloaded", "api", false, false, true},
+		{"unmarked error", "❯", "api", false, false, false},
 		{"quoted continuation", "⏺ The error reads:\n" + blockedOutput, "quote", false, false, false},
 		{"rate limit", "429", "api", false, false, true},
 		{"quotation", "⏺ The error reads:\n  " + blockedOutput, "reply", false, false, false},
@@ -207,7 +210,7 @@ func TestRefusalQuotedOutput(t *testing.T) {
 }
 
 func TestRouterRefusalLark(t *testing.T) {
-	for _, mode := range []string{"synthetic", "empty", "candidate"} {
+	for _, mode := range []string{"synthetic", "empty", "candidate", "disconnect"} {
 		t.Run(mode, func(t *testing.T) {
 			s, f, pane := chatServer(t, 0, "claude")
 			sp, h, _ := newExtTestHubOn(t, s)
@@ -226,9 +229,18 @@ func TestRouterRefusalLark(t *testing.T) {
 				appendLog(t, f.panes[pane].log, `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: Output blocked by content filtering policy"}]}}`+"\n")
 			}
 			f.panes[pane].screen = "API Error: " + blockedOutput + "\n❯"
+			if mode == "disconnect" {
+				f.panes[pane].screen = "API Error: Stream disconnected\n❯"
+			}
 			sp.routerSettled(t.Context(), pane, "5e55-1d")
 			sp.routerSettled(t.Context(), pane, "5e55-1d")
 			outs := h.store.outs("conv = ?", "larkx:example")
+			if mode == "disconnect" {
+				if len(outs) != 0 || sp.routerTurn == nil || sp.routerTurn.RetryAt.IsZero() {
+					t.Fatalf("lost retry, outs=%d turn=%+v", len(outs), sp.routerTurn)
+				}
+				return
+			}
 			if mode == "candidate" {
 				if len(outs) != 0 {
 					t.Fatal("notified optional request")
@@ -279,6 +291,21 @@ func TestClaudeRefusalBelongsToLatestRequest(t *testing.T) {
 	for _, id := range []string{"t1", "t2"} {
 		if got := sp.s.claudeTurnEvidence(session, []string{id}); got.Stop != turnUnmarked {
 			t.Fatalf("%s: %+v", id, got)
+		}
+	}
+}
+
+func TestNoAnswerPreservesProviderFailures(t *testing.T) {
+	for _, msg := range []string{
+		"API Error: Connection dropped", "API Error: Overloaded", "API Error: Stream disconnected",
+		"API Error: Fetch failed", "API Error: ECONNRESET", "API Error: Request timed out",
+		"API Error: Internal server error", "API Error: Bad gateway", "API Error: Service unavailable",
+		"API Error: Gateway timeout", "operation canceled", "API Error: Invalid API key",
+		"API Error: User location is not supported", "API Error: 429 Too Many Requests",
+	} {
+		_, kind := classifyRouterFailure(msg)
+		if noSpecificFailure(msg, kind) {
+			t.Errorf("lost failure %q", msg)
 		}
 	}
 }

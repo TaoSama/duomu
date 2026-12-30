@@ -213,7 +213,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...str
 		}
 	}
 	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied, sp.st.Settings.RouterFailover.Enabled)
-	if evidence.Stop == turnRefused || (evidence.Stop == turnCut || evidence.Empty) && noSpecificFailure(fullMsg, kind) {
+	if (evidence.Stop == turnRefused || evidence.Stop == turnCut || evidence.Empty) && noSpecificFailure(fullMsg, kind) {
 		if sp.settleRefusalLocked(turn, session, evidence) {
 			return
 		}

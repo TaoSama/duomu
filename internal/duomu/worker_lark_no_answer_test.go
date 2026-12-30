@@ -38,6 +38,9 @@ func TestLarkWorkerRefusalNotice(t *testing.T) {
 		answered, retry        bool
 	}{
 		{"API error", `{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: Output blocked by content filtering policy"}]}}`, "❯", false, false},
+		{"fetch failed", "", "API Error: Fetch failed\n❯", false, true},
+		{"connection dropped", "", "API Error: Connection dropped\n❯", false, true},
+		{"candidate", "", "❯", false, false},
 		{"no assistant record", "", "API Error: Output blocked by content filtering policy\n❯", false, false},
 		{"synthetic error with screen", `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[]}}`, "API Error: Output blocked by content filtering policy\n❯", false, false},
 		{"rate limit", `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[]}}`, "API Error: 429 Too Many Requests\n❯", false, true},
@@ -51,6 +54,9 @@ func TestLarkWorkerRefusalNotice(t *testing.T) {
 			withLog(t, sp, f.panes[pane])
 			request := larkNoAnswerRequest(t, sp, h, "worker")
 			w := &Worker{Name: "worker", Kind: "claude", Thread: request.Thread, PaneID: pane, Conv: "larkx:example", Status: "done", Session: "5e55-1d"}
+			if tc.name == "candidate" {
+				request.Action = "candidate"
+			}
 			w.ConvTrigger = request.ID
 			sp.st.Workers[w.Name] = w
 			appendLog(t, f.panes[pane].log, `{"type":"user","message":{"content":"[collie] 1 new event\n\n#`+request.ID+` · ext:larkx · 10:00\n  question"}}`+"\n"+tc.response+"\n")
@@ -63,9 +69,15 @@ func TestLarkWorkerRefusalNotice(t *testing.T) {
 			sp.workerSettled(t.Context(), w, false)
 			sp.workerSettled(t.Context(), w, false)
 			outs := h.store.outs("conv = ?", w.Conv)
+			if tc.name == "candidate" {
+				if len(outs) != 0 {
+					t.Fatalf("optional request sent %d notices", len(outs))
+				}
+				return
+			}
 			if tc.retry {
 				if len(outs) != 0 || w.ConvTrigger != request.ID || w.ResumeAt.IsZero() || w.Resumed != 1 {
-					t.Fatalf("expected one rate retry, got outbox %v, trigger %q, resumed %d", outs, w.ConvTrigger, w.Resumed)
+					t.Fatalf("expected one retry, got outbox %v, trigger %q, resumed %d", outs, w.ConvTrigger, w.Resumed)
 				}
 				return
 			}
@@ -80,5 +92,20 @@ func TestLarkWorkerRefusalNotice(t *testing.T) {
 				t.Fatalf("unexpected retry: %s %v", w.ConvTrigger, w.ResumeAt)
 			}
 		})
+	}
+}
+
+func TestLarkNoAnswerReentry(t *testing.T) {
+	s, _, _ := chatServer(t, 0, "claude")
+	sp, h, _ := newExtTestHubOn(t, s)
+	request := larkNoAnswerRequest(t, sp, h, "worker")
+	if _, err := h.sendOut(request.Thread, "正在处理", extproto.KindProgress, runInfo{}, request.ID); err != nil {
+		t.Fatal(err)
+	}
+	sp.notifyLarkNoAnswer(request)
+	sp.notifyLarkNoAnswer(request)
+	outs := h.store.outs("conv = ?", "larkx:example")
+	if len(outs) != 2 {
+		t.Fatalf("expected one ordinary update and one failure notice, got %d", len(outs))
 	}
 }

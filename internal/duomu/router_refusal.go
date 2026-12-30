@@ -16,13 +16,15 @@ type claudeEvidence struct {
 	Empty    bool      `json:"empty,omitempty"`
 }
 
-// Keep explicit HTTP failures (including 429) on the provider retry path.
+// Only an unclassified diagnostic may fall back to the empty-turn notice.
 func noSpecificFailure(msg string, kind agentStop) bool {
 	if msg == "" {
 		return true
 	}
 	_, explicit := extractExplicitHTTPStatus(msg)
-	return kind == stopBlip && !explicit
+	return kind == stopBlip && !explicit &&
+		!routerServerBackoffErrRe.MatchString(msg) && !routerQuickTransientErrRe.MatchString(msg) &&
+		!routerPermanentErrRe.MatchString(msg) && !isRegionRestrictedError(msg)
 }
 
 func (sp *Super) settleRefusalLocked(turn *routerTurn, session string, evidence claudeEvidence) bool {
@@ -33,13 +35,13 @@ func (sp *Super) settleRefusalLocked(turn *routerTurn, session string, evidence 
 			log.Printf("read Router request %s: %v", id, err)
 			continue
 		}
-		if larkChatRequest(t) && t.Status == "delivered" && t.Action == "respond" {
+		if larkChatRequest(t) && t.Status == "delivered" {
 			snapshot := *t
 			requests = append(requests, &snapshot)
 		}
 	}
 	var unanswered []*Entry
-	if evidence.Stop != turnUnmarked {
+	if evidence.Stop == turnRefused {
 		_, unanswered = sp.quietChatTurnLocked(turn)
 	}
 	if len(unanswered) == 0 && len(requests) == 0 {
