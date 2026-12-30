@@ -693,8 +693,43 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(code, 20, output)
         self.assertIn("not back on the expected version: b", output)
 
+    def test_leaving_everything_that_could_be_upgraded_is_an_error(self):
+        everyone = ["--leave", "a", "--leave", "b", "--leave", "r"]
+        for dry in ([], ["--dry-run"]):
+            code, output = self.deploy("--backup-done", *everyone, *dry)
+            self.assertEqual(code, 30, output)
+            self.assertIn("every node is left behind", output)
+        self.fleet.versions.update(local=NEW, standby=NEW, a=NEW, r=NEW)
+        code, output = self.deploy("--backup-done", "--leave", "b")
+        self.assertEqual(code, 30, output)
+        self.assertIn("nothing to upgrade", output)
+        self.assertEqual(self.fleet.events, [])
+
+    def test_the_hubs_can_follow_when_other_nodes_already_run_the_version(self):
+        self.fleet.versions.update(a=NEW, r=NEW)
+        code, output = self.deploy("--backup-done", "--leave", "b")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.switched(), ["standby", "local"])
+
+    def test_a_node_left_behind_may_run_a_development_build_but_must_be_online(self):
+        self.fleet.versions["b"] = "dev"
+        self.assertEqual(self.deploy("--backup-done")[0], 30)
+        self.fleet.offline.add("b")
+        code, output = self.deploy("--backup-done", "--leave", "b")
+        self.assertEqual(code, 30, output)
+        self.assertIn("offline: b", output)
+        self.fleet.offline.clear()
+        self.fleet.versions["b"] = ""
+        self.assertEqual(self.deploy("--backup-done", "--leave", "b")[0], 30)
+        self.assertEqual(self.fleet.events, [])
+        self.fleet.versions["b"] = "dev"
+        code, output = self.deploy("--backup-done", "--leave", "b")
+        self.assertEqual(code, 0, output)
+        self.assertIn("left as they are: b (dev)", output)
+        self.assertEqual(self.fleet.versions["b"], "dev")
+
     def test_only_known_nodes_can_be_left(self):
-        for name in ("local", "nobody"):
+        for name in ("local", "standby", "nobody"):
             code, output = self.deploy("--backup-done", "--leave", name)
             self.assertEqual(code, 30, output)
             self.assertIn(f"cannot leave {name}", output)

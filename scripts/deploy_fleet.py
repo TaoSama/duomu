@@ -273,7 +273,12 @@ class Deployment:
         offline = [row["name"] for row in machines if not row["online"]]
         if offline:
             raise DeployError(30, f"offline: {', '.join(offline)}")
-        versions = {row["name"]: row.get("version", "") for row in machines}
+        nodes = {row["id"]: row for row in machines if not row["local"]}
+        unknown = sorted(self.leave - nodes.keys())
+        if unknown:
+            raise DeployError(30, f"cannot leave {', '.join(unknown)}, the nodes are {', '.join(sorted(nodes))}")
+        # a node that stays may run a development build, it only has to say which
+        versions = {row["name"]: row.get("version", "") for row in machines if row["id"] not in self.leave or not row.get("version")}
         if self.standby:
             role = self.standby.json("/api/ha/probe")["role"]
             if role != "standby":
@@ -282,16 +287,17 @@ class Deployment:
         for name, current in versions.items():
             if not VERSION.fullmatch(current) or number(current) > number(self.version):
                 raise DeployError(30, f"{name} runs {current or 'an unknown version'}, cannot go to {self.version}")
-        nodes = {row["id"]: row for row in machines if not row["local"]}
-        unknown = sorted(self.leave - nodes.keys())
-        if unknown:
-            raise DeployError(30, f"cannot leave {', '.join(unknown)}, the nodes are {', '.join(sorted(nodes))}")
         self.left = {node: nodes[node]["version"] for node in self.leave if nodes[node]["version"] != self.version}
         if self.left:
             print(f"left as they are: {self.describe_left()}", flush=True)
         outdated = [row for row in machines if row["version"] != self.version and row["id"] not in self.left]
         self.nodes = [row["id"] for row in outdated if not row["local"]]
         self.primary_outdated = any(row["local"] for row in outdated)
+        if self.left and not self.nodes:
+            if len(self.left) == len(nodes):
+                raise DeployError(30, "every node is left behind, the hubs do not go first")
+            if not self.primary_outdated and versions.get("standby hub", self.version) == self.version:
+                raise DeployError(30, "nothing to upgrade, everything else already runs this version")
 
     def describe_left(self):
         return ", ".join(f"{self.names[node]} ({self.left[node]})" for node in sorted(self.left))
