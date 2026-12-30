@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 EXTENSION = Path(__file__).resolve().parents[1] / "extensions/larkx"
 
 
@@ -43,6 +44,8 @@ def main():
         parser.error("LARKX_UPSTREAM must point to the upstream cache")
     with tempfile.TemporaryDirectory() as directory:
         prepare_upstream(Path(upstream), Path(directory))
+        for key in PROXY_KEYS:
+            os.environ.pop(key, None)
         os.environ["LARKX_UPSTREAM"] = directory
         suite = unittest.defaultTestLoader.discover(str(EXTENSION / "test"))
         result = unittest.TextTestRunner().run(suite)

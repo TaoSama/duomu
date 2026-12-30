@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import check
+import check_larkx
 import ci_reuse
 import ci_runs
 import go_test_shards as shards
@@ -30,6 +31,21 @@ def package(import_path, *imports):
 
 
 class LarkxGateTests(unittest.TestCase):
+    def test_proxy_is_available_only_until_upstream_is_ready(self):
+        proxies = {key: key for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                                        "http_proxy", "https_proxy", "no_proxy")}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(check, "run") as run:
+            check.run_larkx({"PATH": os.environ["PATH"], **proxies}, home, "all")
+            child = run.call_args.kwargs["env"]
+            with mock.patch.dict(os.environ, child, clear=True), mock.patch.object(sys, "argv", ["check_larkx.py"]), \
+                    mock.patch.object(check_larkx, "prepare_upstream") as prepare, \
+                    mock.patch.object(unittest.defaultTestLoader, "discover") as discover:
+                prepare.side_effect = lambda *_: self.assertLessEqual(proxies.items(), os.environ.items())
+                discover.side_effect = lambda *_: self.assertFalse(proxies.keys() & os.environ.keys())
+                with mock.patch.object(unittest.TextTestRunner, "run", return_value=mock.Mock(skipped=[], testsRun=1)):
+                    self.assertEqual(check_larkx.main(), 0)
+                discover.assert_called_once()
+
     def test_rejects_missing_upstream_skipped_modules_and_bad_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

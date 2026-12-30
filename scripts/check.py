@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from check_larkx import PROXY_KEYS
 from go_test_shards import assign, isolated_test_env, positive_int
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -608,6 +609,7 @@ def run_larkx(env, temp_home, component):
         "PATH": env["PATH"], "HOME": temp_home, "TMPDIR": temp_home,
         "PYTHONPATH": str(deps), "PYTHONDONTWRITEBYTECODE": "1",
         "LARKX_UPSTREAM": upstream,
+        **{key: env[key] for key in PROXY_KEYS if key in env},
     })
 
 
