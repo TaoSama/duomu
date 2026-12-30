@@ -102,8 +102,9 @@ type workbench struct {
 
 	executing sync.Map // module IDs with an action in flight
 
-	tokenRecords  map[string]wbTokenRecord // module → its token's site; nil until loaded
-	tokensUnbound bool                     // no version has bound tokens to sites yet
+	tokenRecords  map[string]wbTokenRecord // module → its token's site
+	tokensBound   bool                     // bindTokens is through
+	tokensUnbound bool                     // it failed the first time ever: tokens are still in use as they were
 
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
 

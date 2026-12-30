@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -23,6 +24,11 @@ import (
 // and left alone by versions that know nothing of it. A token works only while
 // the two agree. One that they do not agree on, as after an older version
 // changed the layout, stays in the file unused until a new one is entered.
+//
+// herd.db reaches a standby hub, secrets.json never does. Tokens stored before
+// there were versions therefore get one that names nothing but their site, the
+// same on both. One entered later also gets a random part: on a hub that only
+// has the token before it, the record matches nothing.
 
 const (
 	wbTokenKV      = "workbench_tokens"
@@ -70,60 +76,85 @@ func (wb *workbench) tokenForLocked(secrets map[string]string, m WBModule) strin
 	return secrets[m.ID]
 }
 
-// bindTokens loads the records. The first time ever there are none: tokens
-// stored so far then belong to where their modules read now.
+// bindTokens loads the records. The first time this hub's secrets.json is
+// seen, the tokens in it belong to where their modules read now; a file kept
+// beside it says that has been done, whatever becomes of the database.
 func (wb *workbench) bindTokens() error {
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
-	if wb.tokenRecords != nil {
+	if wb.tokensBound {
 		return nil
 	}
 	var raw string
+	records := map[string]wbTokenRecord{}
 	err := wb.db.QueryRow(`SELECT v FROM kv WHERE k=?`, wbTokenKV).Scan(&raw)
-	wb.tokensUnbound = errors.Is(err, sql.ErrNoRows)
-	if !wb.tokensUnbound {
-		if err != nil {
-			return err
-		}
-		records := map[string]wbTokenRecord{}
-		if err := json.Unmarshal([]byte(raw), &records); err != nil {
-			return fmt.Errorf("%s: %w", wbTokenKV, err)
-		}
-		wb.tokenRecords = records
-		return nil
+	unrecorded := errors.Is(err, sql.ErrNoRows)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &records)
 	}
+	if err != nil && !unrecorded {
+		return fmt.Errorf("%s: %w", wbTokenKV, err)
+	}
+	wb.tokenRecords = records
+
+	marker := filepath.Join(wb.dir, "tokens-bound")
+	_, err = os.Stat(marker)
+	unseen := errors.Is(err, os.ErrNotExist)
+	if err != nil && !unseen {
+		return err
+	}
+	wb.tokensUnbound = unrecorded && unseen
 	secrets, err := wb.secrets()
 	if err != nil {
 		return err
 	}
-	records := map[string]wbTokenRecord{}
-	for _, m := range wb.cfg.Modules {
-		if secrets[m.ID] != "" {
-			records[m.ID] = newTokenRecord(m)
-			secrets[m.ID+wbTokenVersion] = records[m.ID].Version
+	if unseen {
+		bound := maps.Clone(secrets)
+		for _, m := range wb.cfg.Modules {
+			if secrets[m.ID] != "" && secrets[m.ID+wbTokenVersion] == "" {
+				bound[m.ID+wbTokenVersion] = wbTokenSite(m)
+			}
 		}
-	}
-	if len(records) > 0 {
-		if err := wb.writeSecrets(secrets); err != nil {
+		if !maps.Equal(bound, secrets) {
+			if err := wb.writeSecrets(bound); err != nil {
+				return err
+			}
+			secrets = bound
+		}
+		if err := writePrivate(marker, true); err != nil {
 			return err
 		}
 	}
-	return wb.keepTokenRecordsLocked(records)
+	if unrecorded {
+		for _, m := range wb.cfg.Modules {
+			version := secrets[m.ID+wbTokenVersion]
+			if site, _, _ := strings.Cut(version, " "); site == wbTokenSite(m) {
+				records[m.ID] = wbTokenRecord{Site: wbFeedSite(m), Version: version}
+			}
+		}
+		if err := wb.keepTokenRecordsLocked(records); err != nil {
+			return err
+		}
+	}
+	wb.tokensBound, wb.tokensUnbound = true, false
+	return nil
 }
 
-func newTokenRecord(m WBModule) wbTokenRecord {
-	rec := wbTokenRecord{Version: rand.Text()}
-	if m.Feed != "" {
-		rec.Site = wbOrigin(m.Feed)
+func wbFeedSite(m WBModule) string {
+	if m.Feed == "" {
+		return ""
 	}
-	return rec
+	return wbOrigin(m.Feed)
 }
+
+// wbTokenSite is the site as a version starts with it.
+func wbTokenSite(m WBModule) string { return cmp.Or(wbFeedSite(m), "-") }
 
 func (wb *workbench) keepTokenRecordsLocked(records map[string]wbTokenRecord) error {
 	if err := putWBKV(wb.db, wbTokenKV, records); err != nil {
 		return err
 	}
-	wb.tokenRecords, wb.tokensUnbound = records, false
+	wb.tokenRecords = records
 	return nil
 }
 
@@ -204,7 +235,7 @@ func (wb *workbench) setToken(id, token string) error {
 	delete(secrets, id)
 	delete(secrets, id+wbTokenVersion)
 	if token != "" {
-		records[id] = newTokenRecord(m)
+		records[id] = wbTokenRecord{Site: wbFeedSite(m), Version: wbTokenSite(m) + " " + rand.Text()}
 		secrets[id], secrets[id+wbTokenVersion] = token, records[id].Version
 	}
 	if err := wb.writeSecrets(secrets); err != nil {

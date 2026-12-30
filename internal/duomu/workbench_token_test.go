@@ -81,11 +81,19 @@ func upgradedWorkbench(t *testing.T, feed string) (*workbench, *wbFakeWeb) {
 		t.Fatal(err)
 	}
 	web := &wbFakeWeb{}
-	// Such a version leaves no records either.
+	forgetTokenBinding(t, wb)
+	return restartedWorkbench(wb, web), web
+}
+
+// forgetTokenBinding: a hub that has only run older versions.
+func forgetTokenBinding(t *testing.T, wb *workbench) {
+	t.Helper()
 	if _, err := wb.db.Exec(`DELETE FROM kv WHERE k=?`, wbTokenKV); err != nil {
 		t.Fatal(err)
 	}
-	return restartedWorkbench(wb, web), web
+	if err := os.Remove(filepath.Join(wb.dir, "tokens-bound")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func restartedWorkbench(wb *workbench, web *wbFakeWeb) *workbench {
