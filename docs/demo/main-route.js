@@ -1,5 +1,5 @@
-// The main chat's address, in one place. Loaded before every other script, so
-// the rest of the page only ever sees the current name.
+// The main chat's address, in one place. The first of the page's scripts, so
+// the rest only ever sees the current name.
 //
 // Links saved under the old name (notifications, bookmarks, Feishu cards,
 // phone apps) must keep opening for good: they are renamed in the address bar
@@ -45,8 +45,8 @@
     history.replaceState(canonicalState(history.state), "", hash);
     arrivedByOldLink = true;
   }
-  renameAddress();
-  arrivedByOldLink = false; // opening the page adds no entry
+  // index.html has already renamed the address this page opened at.
+  if (history.state) history.replaceState(canonicalState(history.state), "");
   addEventListener("popstate", renameAddress);
   addEventListener("hashchange", renameAddress);
   // Rename a link in a message or from the hub first: handlers match on the href, and following it

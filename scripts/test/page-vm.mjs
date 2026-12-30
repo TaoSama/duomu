@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/main-route.js", import.meta.url), "utf8");
-const page = { location: { hash: "" }, addEventListener() {} };
+const page = { location: { hash: "" }, history: { state: null }, addEventListener() {} };
 vm.runInNewContext(source, page);
 export const duomuMainRoute = page.duomuMainRoute;
 

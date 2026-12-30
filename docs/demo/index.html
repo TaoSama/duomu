@@ -10,8 +10,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Duomu">
   <title>Duomu 演示</title>
-  <!-- Before anything is painted: an old address must not show. -->
-  <script src="main-route.js"></script>
+  <script>
+    // Inline, so an old address never shows while the scripts load; the rest is in main-route.js.
+    if (/^#\/collie(?=\?|$)/.test(location.hash)) history.replaceState(history.state, "", location.hash.replace("#/collie", "#/duomu"));
+  </script>
   <link rel="icon" href="icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="icon-512.png">
@@ -501,6 +503,7 @@
   </form>
 </dialog>
 
+<script src="main-route.js"></script>
 <script src="i18n.js"></script>
 <script src="i18n-core.js"></script>
 <script src="i18n-chat.js"></script>

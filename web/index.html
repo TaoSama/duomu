@@ -10,6 +10,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Duomu">
   <title>Duomu</title>
+  <script>
+    // Inline, so an old address never shows while the scripts load; the rest is in main-route.js.
+    if (/^#\/collie(?=\?|$)/.test(location.hash)) history.replaceState(history.state, "", location.hash.replace("#/collie", "#/duomu"));
+  </script>
   <script id="early-api">
     // Ask for what boot() needs while the page's scripts load. api() takes each
     // answer once (app-hubs.js), so the paths must match the ones boot() uses.
@@ -20,7 +24,7 @@
       if (!q.has("t") && !q.has("pair")) {
         let snap = false;
         try { snap = ["duomu.snap", "collie.snap"].some((k) => localStorage.getItem(k)); } catch { /* storage blocked: no snapshot */ }
-        const startup = !snap && ["", "#/", "#/duomu", "#/collie"].includes(location.hash);
+        const startup = !snap && ["", "#/", "#/duomu"].includes(location.hash);
         const early = globalThis.duomuEarlyAPI = new Map();
         const authGen = () => { try { return localStorage.getItem("duomu.auth-gen"); } catch { return null; } };
         const gen = authGen(), channel = window.BroadcastChannel && new BroadcastChannel("duomu-drafts");
@@ -40,8 +44,6 @@
       }
     }
   </script>
-  <!-- Before anything is painted: an old address must not show. -->
-  <script src="/main-route.js"></script>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/icon-512.png">
@@ -532,6 +534,7 @@
   </form>
 </dialog>
 
+<script src="/main-route.js"></script>
 <script src="/i18n.js"></script>
 <script src="/i18n-core.js"></script>
 <script src="/i18n-chat.js"></script>

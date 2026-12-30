@@ -1,6 +1,7 @@
 // The main chat's address and its old name (web/main-route.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import vm from "node:vm";
 import { readWeb } from "./kb-harness.mjs";
 import { duomuMainRoute as route } from "./page-vm.mjs";
 
@@ -14,10 +15,19 @@ test("old main chat addresses are renamed with their parameters; other routes ar
   assert.equal(route.entryLink.exec(route.entry("e12"))[1], "e12");
 });
 
-test("index.html, which runs before the module, uses the same address and loads it before painting", () => {
+test("index.html renames the address it opens at as the module does, before anything loads", () => {
   const page = readWeb("index.html");
-  assert.ok(page.includes(`["", "#/", "${route.home}", "#/collie"].includes(location.hash)`));
+  const script = page.match(/<script>([^]*?)<\/script>/)[1];
+  assert.ok(page.indexOf(script) < page.search(/<link|<script [^>]*src=|<script id="early-api"/));
+  for (const hash of ["", "#/", "#/collie", "#/collie?entry=e12", "#/collie?delivery=tasks%2Fa%20b.md", "#/collie-x", "#/collie/x", "#/duomu"]) {
+    const location = { hash }, state = {};
+    vm.runInNewContext(script, { location, history: { state, replaceState(kept, _title, to) { assert.equal(kept, state); location.hash = to; } } });
+    assert.equal(location.hash, route.canonical(hash));
+  }
+  assert.ok(page.includes(`["", "#/", "${route.home}"].includes(location.hash)`));
   assert.equal(page.match(new RegExp(`href="${route.home}"`, "g")).length, 2);
   assert.doesNotMatch(page, /href="#\/collie/);
-  assert.ok(page.indexOf('<script src="/main-route.js"></script>') < page.indexOf('rel="stylesheet"'));
+  // First of the scripts at the end of the body: in their bundle, not a request of its own.
+  assert.match(page, /<body[^]*<script src="\/main-route\.js"><\/script>\n<script src="\/i18n\.js">/);
+  assert.equal(page.match(/<script src="([^"]+)"/)[1], "/main-route.js");
 });
