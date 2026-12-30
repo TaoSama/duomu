@@ -42,7 +42,6 @@ duomuApp.register(function* (shared) {
   const inboxTakesStep = () => (0, shared.narrow)() || !!touchOneColumnMQ?.matches;
 
   function openInboxConv(id, pushStep = true, preview = false) {
-    window.duomuInboxEmoji?.stopPreload?.();
     const seq = ++inboxOpenSeq;
     const active = () => seq === inboxOpenSeq && shared.inboxCur === id && (0, shared.inboxOpen)();
     shared.inboxList.cancelRead(id);

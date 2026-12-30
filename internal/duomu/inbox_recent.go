@@ -155,7 +155,6 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	}
 	result.history = recent.History
 	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
-		s.rememberLarkEmojiCatalog(recent.Lark)
 		s.inboxEmojiURLs(*c, recent.Lark)
 		result.lark = recent.Lark
 	}

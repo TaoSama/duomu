@@ -7,15 +7,12 @@
   const touchPointer = (event) => event?.pointerType === "touch" || (event?.pointerType !== "mouse" && coarsePointer());
   const saveDataEnabled = () => typeof navigator !== "undefined" && Boolean(navigator.connection?.saveData);
   const hasFailed = (picker) => Boolean(picker?.querySelector?.("img.im-emoji.failed"));
-  const EAGER_ALL_COUNT = 36, HYDRATE_MARGIN = 120, WARM_DELAY_MS = 100, PRELOAD_CONCURRENCY = 4;
-  const INBOX_PRELOAD_DELAY_MS = 1500, INBOX_PRELOAD_TIMEOUT_MS = 5000, WARM_POOL_MAX = 48;
+  const EAGER_ALL_COUNT = 36, HYDRATE_MARGIN = 120, WARM_DELAY_MS = 100, WARM_CONCURRENCY = 4, WARM_POOL_MAX = 48;
   const DBLCLICK_GUARD_MS = 380, DBLCLICK_GUARD_PX = 12;
 
   const labels = new WeakMap(), warmedURLs = new Set(), warmPool = new Map();
-  const inboxPreloadTried = new Set(), preloadInflight = new Map();
   let cachedPicker = null, activePicker = null, lastPick = null;
   let warmTimer = 0, warmFrame = 0, warmEpoch = 0;
-  let preloadEpoch = 0, preloadTimer = 0, preloadFrame = 0, preloadAbort = null, preloadPending = false;
 
   function byLabel(lark) {
     if (!labels.has(lark)) {
@@ -69,27 +66,12 @@
     warmFrame = 0;
   }
 
-  function stopPreload() {
-    preloadEpoch++;
-    if (preloadTimer && typeof clearTimeout === "function") clearTimeout(preloadTimer);
-    if (preloadFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(preloadFrame);
-    preloadTimer = preloadFrame = 0;
-    if (preloadAbort) { preloadAbort.abort(); preloadAbort = null; }
-    preloadPending = false;
-    for (const [img, url] of preloadInflight) {
-      img.onload = img.onerror = null;
-      img.src = "";
-      warmedURLs.delete(url);
-    }
-    preloadInflight.clear();
-  }
-
   function keepWarmImage(url, img) {
     if (warmPool.size >= WARM_POOL_MAX && !warmPool.has(url)) warmPool.delete(warmPool.keys().next().value);
     warmPool.set(url, img);
   }
 
-  function warmURLs(urls, { concurrency = PRELOAD_CONCURRENCY, abortable = false, isActive = null, epoch = 0 } = {}) {
+  function warmURLs(urls, epoch) {
     if (typeof Image !== "function" || saveDataEnabled()) return;
     const queue = [], seen = new Set();
     for (const url of urls || []) {
@@ -106,15 +88,9 @@
       else run();
     };
     let cursor = 0, inflight = 0;
-    const stillAllowed = () => {
-      if (!abortable) return epoch === warmEpoch && !activePicker;
-      if (epoch !== preloadEpoch) return false;
-      if (isActive && !isActive()) { stopPreload(); return false; }
-      return true;
-    };
     const pump = () => {
-      while (inflight < concurrency && cursor < queue.length) {
-        if (!stillAllowed()) return;
+      while (inflight < WARM_CONCURRENCY && cursor < queue.length) {
+        if (epoch !== warmEpoch || activePicker) return;
         const url = queue[cursor++];
         if (warmedURLs.has(url)) continue;
         warmedURLs.add(url);
@@ -122,9 +98,8 @@
         const img = new Image();
         img.decoding = "async";
         if ("fetchPriority" in img) img.fetchPriority = "low";
-        if (abortable) preloadInflight.set(img, url);
-        img.onload = () => { if (abortable) preloadInflight.delete(img); inflight--; keepWarmImage(url, img); scheduleDecode(img); pump(); };
-        img.onerror = () => { if (abortable) preloadInflight.delete(img); inflight--; warmedURLs.delete(url); warmPool.delete(url); pump(); };
+        img.onload = () => { inflight--; keepWarmImage(url, img); scheduleDecode(img); pump(); };
+        img.onerror = () => { inflight--; warmedURLs.delete(url); warmPool.delete(url); pump(); };
         img.src = url;
       }
     };
@@ -142,39 +117,10 @@
     if (!urls.length) return;
     cancelWarm();
     const epoch = warmEpoch;
-    const run = () => { warmTimer = warmFrame = 0; if (epoch === warmEpoch && !activePicker) warmURLs(urls, { concurrency: PRELOAD_CONCURRENCY, abortable: false, epoch }); };
+    const run = () => { warmTimer = warmFrame = 0; if (epoch === warmEpoch && !activePicker) warmURLs(urls, epoch); };
     const later = () => { warmFrame = 0; if (typeof setTimeout === "function") warmTimer = setTimeout(run, WARM_DELAY_MS); else run(); };
     if (typeof requestAnimationFrame === "function") warmFrame = requestAnimationFrame(() => { warmFrame = requestAnimationFrame(later); });
     else later();
-  }
-
-  function preloadInbox(account = "", isActive = null) {
-    if (saveDataEnabled() || typeof fetch !== "function" || typeof Image !== "function" || (isActive && !isActive())) return;
-    const key = String(account || "");
-    if (inboxPreloadTried.has(key) || preloadPending || preloadTimer || preloadFrame) return;
-    const epoch = preloadEpoch;
-    const runFetch = () => {
-      preloadTimer = 0;
-      if (epoch !== preloadEpoch || (isActive && !isActive()) || inboxPreloadTried.has(key)) return;
-      inboxPreloadTried.add(key);
-      preloadPending = true;
-      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
-      preloadAbort = ctrl;
-      const timeoutId = ctrl && typeof setTimeout === "function" ? setTimeout(() => ctrl.abort(), INBOX_PRELOAD_TIMEOUT_MS) : 0;
-      const finish = () => { if (timeoutId && typeof clearTimeout === "function") clearTimeout(timeoutId); if (preloadAbort === ctrl) preloadAbort = null; preloadPending = false; };
-      fetch("/api/inbox/emoji-preload", { credentials: "same-origin", priority: "low", ...(ctrl ? { signal: ctrl.signal } : {}) })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          finish();
-          if (epoch !== preloadEpoch || (isActive && !isActive())) return;
-          const urls = Array.isArray(data?.urls) ? data.urls.filter(proxyURL) : [];
-          if (urls.length) warmURLs(urls, { concurrency: PRELOAD_CONCURRENCY, abortable: true, isActive, epoch });
-        })
-        .catch(finish);
-    };
-    const arm = () => { preloadFrame = 0; if (epoch !== preloadEpoch || (isActive && !isActive())) return; if (typeof setTimeout === "function") preloadTimer = setTimeout(runFetch, INBOX_PRELOAD_DELAY_MS); else runFetch(); };
-    if (typeof requestAnimationFrame === "function") preloadFrame = requestAnimationFrame(() => { preloadFrame = requestAnimationFrame(arm); });
-    else arm();
   }
 
   const button = (lark, disabled = false) => {
@@ -476,5 +422,5 @@
       warmPool.delete(src);
     }
   }, true);
-  window.duomuInboxEmoji = { text, icon, button, click, preloadInbox, stopPreload };
+  window.duomuInboxEmoji = { text, icon, button, click };
 })();

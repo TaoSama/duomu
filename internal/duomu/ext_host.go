@@ -95,10 +95,6 @@ type extHost struct {
 	inboxOutages     map[string]*channelOutage
 	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
 	inboxList        inboxListCache
-	emojiPreloadMu   sync.Mutex
-	emojiPreload     *extproto.LarkInbox
-	emojiPreloadAt   time.Time
-	emojiPreloadAcct string
 
 	// Serializes receipt sweeps across reconnect and outbox events.
 	progressReceipts sync.Mutex
