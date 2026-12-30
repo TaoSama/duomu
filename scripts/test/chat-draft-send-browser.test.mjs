@@ -47,6 +47,13 @@ const card = (page) => page.evaluate(() => {
     footer: at(".approval-preview-truncated")?.textContent, button: at("[data-draft-send]")?.textContent, disabled: at("[data-draft-send]")?.disabled,
     link: at(".draft-acts a")?.getAttribute("href"), pill: at(".draft-acts .settled-pill")?.textContent, hint: at(".draft-hint")?.textContent };
 });
+// The hub pushes a newer draft with the chat.
+const push = (page, change) => page.evaluate((change) => {
+  hub.set({ send: {}, ...change });
+  const { rev, draft, send } = hub.draft;
+  testShared.sup.entries = testShared.sup.entries.map((e) => (e.id === "e990001" ? { ...e, inbox_reminder: { ...e.inbox_reminder, rev, draft, send } } : e));
+  testShared.renderSuper();
+}, change);
 const waitCard = (page, sel) => page.waitForSelector(`.msg[data-id="e990001"] ${sel}`);
 
 test("a Feishu draft is shown whole and sent once to the message it answers", { skip, timeout: 60000 }, async (t) => {
@@ -64,9 +71,18 @@ test("a Feishu draft is shown whole and sent once to the message it answers", { 
   await page.evaluate(() => { document.querySelector("[data-draft-send]").click(); hub.release(); });
   await waitCard(page, ".settled-pill");
   const done = await card(page);
-  assert.deepEqual([done.pill, done.button, done.link], ["已发送", undefined, "#/inbox/larkx/71/7001?draft=e990001"]);
+  assert.deepEqual([done.pill, done.button, done.link, done.footer], ["已发送", undefined, "#/inbox/larkx/71/7001?draft=e990001", GROUP.footer]);
   assert.deepEqual(await page.evaluate(() => hub.calls), [{ path: "/api/inbox/reply", body: { id: "larkx:71", text: "收到，今晚 20:00 我来盯。",
     reply_to: "7001", reply_mode: "quote", read_seen_ids: [], reminder_entry_id: "e990001", draft_direct: true } }]);
+});
+
+test("a sent draft keeps the footer it went out with", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP); // the settings now say GROUP.footer
+  const shows = async (send) => { await push(page, { send }); return (await card(page)).footer; };
+  const at = new Date().toISOString();
+  assert.equal(await shows({ state: "sent", at, footer: "当时的尾标" }), "当时的尾标");
+  assert.equal(await shows({ state: "sent", at }), undefined);
+  assert.equal(await shows({ state: "uncertain", at }), undefined);
 });
 
 test("a GitHub draft goes out as a comment", { skip, timeout: 60000 }, async (t) => {
@@ -134,15 +150,9 @@ test("failures, unknown results and what happened meanwhile are told apart", { s
 
   // The hub pushes newer drafts with the chat: edited, discarded.
   const other = await openDraft(t, DESKTOP);
-  const push = (change) => other.evaluate((change) => {
-    hub.set({ send: {}, ...change });
-    const { rev, draft, send } = hub.draft;
-    testShared.sup.entries = testShared.sup.entries.map((e) => (e.id === "e990001" ? { ...e, inbox_reminder: { ...e.inbox_reminder, rev, draft, send } } : e));
-    testShared.renderSuper();
-  }, change);
-  await push({ draft: "改过的回复" });
+  await push(other, { draft: "改过的回复" });
   assert.equal((await card(other)).text, "改过的回复");
-  await push({ send: { state: "discarded" } });
+  await push(other, { send: { state: "discarded" } });
   const dropped = await card(other);
   assert.deepEqual([dropped.button, dropped.hint, !!dropped.link], [undefined, "草稿已在收件箱放弃", true]);
 });

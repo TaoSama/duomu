@@ -274,7 +274,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		docError(w, http.StatusBadRequest, "无效的文档评论操作", "")
 		return
 	}
-	ctx, draftRef := r.Context(), ""
+	ctx, draftRef, draftFooter := r.Context(), "", ""
 	if req.Action == "reply" && strings.TrimSpace(body.ReminderEntryID) != "" {
 		text := orStr(strings.TrimSpace(body.DraftText), req.Text)
 		if body.DraftDirect { // the draft as the hub holds it, and the footer it carries now
@@ -294,13 +294,14 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 		if draftRef = ref; ref != "" {
 			ctx, req.Ref = context.WithoutCancel(ctx), ref
+			draftFooter = strings.TrimSpace(strings.TrimPrefix(req.Text, text))
 		}
 	}
 	res, err := s.callLarkDoc(ctx, c, req)
 	if draftRef != "" {
 		confirmed := err == nil && docReplyReadBack(res, req)
 		err = draftCallError(body.ReminderEntryID, err, confirmed, docReplyRefused)
-		s.settleDraftCall(body.ReminderEntryID, draftRef, err)
+		s.settleDraftCall(body.ReminderEntryID, draftRef, draftFooter, err)
 	}
 	if err != nil {
 		s.clearLarkDocSearchOnRevocation(c, larkDocErrorCode(err))

@@ -347,6 +347,13 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 			if got := x.sentTexts(); len(got) != 1 || got[0] != want || strings.Contains(got[0], "AI 代发（Duomu）") {
 				t.Fatalf("sent %q, want %q", got, want)
 			}
+			// The card keeps the footer that went out, whatever the settings become.
+			x.sp.mu.Lock()
+			x.sp.st.Settings.ExtFooter = "后来的尾标"
+			x.sp.mu.Unlock()
+			if got := x.view(e.ID).Send; got.State != draftSent || got.Footer != tc.want {
+				t.Fatalf("the card holds %+v, want footer %q", got, tc.want)
+			}
 		})
 	}
 }
@@ -449,6 +456,23 @@ func TestDraftSentFromTheInboxKeepsItsFooterChoice(t *testing.T) {
 	}
 	if state, draft := x.state(id); state != draftSent || draft != "手动改的甲" {
 		t.Fatalf("the chat shows %q %q", state, draft)
+	}
+	if got := x.view(id).Send.Footer; got != "" {
+		t.Fatalf("the card holds a footer that was not sent: %q", got)
+	}
+	id = x.draft("#/inbox/larkx/g1", "草稿乙")
+	if rec := x.reply(map[string]any{"id": x.conv, "text": "草稿乙", "reminder_entry_id": id, "ai_footer": true}); rec.Code != 200 {
+		t.Fatalf("inbox send: %d %s", rec.Code, rec.Body)
+	}
+	if got, sent := x.view(id).Send.Footer, x.sentTexts(); got == "" || sent[1] != "草稿乙\n\n"+got {
+		t.Fatalf("the card holds footer %q, sent %q", got, sent[1])
+	}
+	// Nobody knows whether this one went out, so nothing is said of its footer.
+	x.fail = extproto.ErrTimeout
+	id = x.draft("#/inbox/larkx/g1", "草稿丙")
+	x.reply(map[string]any{"id": x.conv, "text": "草稿丙", "reminder_entry_id": id, "ai_footer": true})
+	if got := x.view(id).Send; got.State != draftUncertain || got.Footer != "" {
+		t.Fatalf("after a lost answer the card holds %+v", got)
 	}
 }
 
@@ -590,7 +614,7 @@ func TestDraftSendOutcomes(t *testing.T) {
 				if state, _ := x.state(id); state != draftSent || len(refs) != 2 || refs[0] == refs[1] {
 					t.Fatalf("state %q, refs %q", state, refs)
 				}
-				x.sp.settleDraftSend(id, refs[0], draftFailed, "late") // the first send's receipt
+				x.sp.settleDraftSend(id, refs[0], draftSend{State: draftFailed, Error: "late"}) // the first send's receipt
 				if state, _ := x.state(id); state != draftSent {
 					t.Fatalf("an old receipt made it %q", state)
 				}

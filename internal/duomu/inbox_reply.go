@@ -403,7 +403,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	}
 	o, err := s.ext.sendInboxReplyInternal(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, draft, useVisibleReplyRead)
 	if err != nil {
-		s.sup.settleDraftSend(body.ReminderEntryID, draft.Ref, draftFailed, err.Error()) // refused before anything was queued
+		s.sup.settleDraftSend(body.ReminderEntryID, draft.Ref, draftSend{State: draftFailed, Error: err.Error()}) // refused before anything was queued
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {
 			status = http.StatusBadRequest

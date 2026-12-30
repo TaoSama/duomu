@@ -316,8 +316,16 @@ func TestDraftDocCommentAfterALostHub(t *testing.T) {
 	if rec := x.sendDoc(id, long, long); rec.Code != 200 || out[1].Text != long {
 		t.Fatalf("long draft: %d, sent %d characters", rec.Code, len([]rune(out[1].Text)))
 	}
-	if x.sendDoc(x.draft(href, "正文"), "正文", "正文\n\n多出的一段"); strings.Contains(out[2].Text, "多出的一段") || !strings.HasPrefix(out[2].Text, "正文\n\n") {
-		t.Fatalf("sent %q", out[2].Text)
+	if got := x.view(id).Send; got.State != draftSent || got.Footer != "" {
+		t.Fatalf("the card holds %+v for a comment without a footer", got)
+	}
+	id = x.draft(href, "短评")
+	want := x.view(id).Footer
+	if x.sendDoc(id, "短评", "短评"); want == "" || out[2].Text != "短评\n\n"+want || x.view(id).Send.Footer != want {
+		t.Fatalf("sent %q, the card holds %+v, want footer %q", out[2].Text, x.view(id).Send, want)
+	}
+	if x.sendDoc(x.draft(href, "正文"), "正文", "正文\n\n多出的一段"); strings.Contains(out[3].Text, "多出的一段") || !strings.HasPrefix(out[3].Text, "正文\n\n") {
+		t.Fatalf("sent %q", out[3].Text)
 	}
 	// Feishu shows another text than the one sent: nobody knows what is there.
 	for name, change := range map[string]func(*extproto.LarkDocResult){

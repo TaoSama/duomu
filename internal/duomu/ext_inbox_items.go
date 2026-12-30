@@ -116,7 +116,7 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		var receipt struct{ OK bool }
 		confirmed := err == nil && json.Unmarshal(out, &receipt) == nil && receipt.OK // what the extension answers a posted comment
 		err = draftCallError(draftID, err, confirmed, commentRefused)
-		s.settleDraftCall(draftID, draftRef, err)
+		s.settleDraftCall(draftID, draftRef, "", err)
 	}
 	if err != nil {
 		status := http.StatusBadGateway

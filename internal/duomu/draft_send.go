@@ -48,6 +48,9 @@ type draftSend struct {
 	At    time.Time `json:"at,omitzero"`
 	Error string    `json:"error,omitempty"`
 	Try   int       `json:"try,omitempty"` // counts claims, never back, so a receipt is matched to its own
+	// Footer is what the sent message carried below the draft. The view's footer is
+	// worked out from today's settings, so it cannot say this afterwards.
+	Footer string `json:"footer,omitempty"`
 }
 
 type draftSendError struct{ Code, Message string }
@@ -399,23 +402,23 @@ func (sp *Super) claimDraftSend(c draftClaim, text string) (ref string, err erro
 // settleDraftSend records how the claimed send ref ended; draftSending keeps
 // waiting for the extension's delivery event. A receipt of another send says
 // nothing about this one.
-func (sp *Super) settleDraftSend(id, ref, state, reason string) {
-	if id = strings.TrimSpace(id); id == "" || state == draftSending {
+func (sp *Super) settleDraftSend(id, ref string, end draftSend) {
+	if id = strings.TrimSpace(id); id == "" || end.State == draftSending {
 		return
 	}
 	sp.mu.Lock()
-	err := sp.settleDraftSendLocked(id, ref, state, reason)
+	err := sp.settleDraftSendLocked(id, ref, end)
 	syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
 	sp.mu.Unlock()
 	if err != nil && !errors.Is(err, errDraftMissing) {
-		log.Printf("draft %s: record %s: %v", id, state, err)
+		log.Printf("draft %s: record %s: %v", id, end.State, err)
 	}
 	if syncTaskIndex {
 		sp.triggerRouterSync()
 	}
 }
 
-func (sp *Super) settleDraftSendLocked(id, ref, state, reason string) error {
+func (sp *Super) settleDraftSendLocked(id, ref string, end draftSend) error {
 	e, err := sp.draftEntryLocked(id)
 	if err != nil || ref != draftRef(e) {
 		return err
@@ -425,14 +428,16 @@ func (sp *Super) settleDraftSendLocked(id, ref, state, reason string) error {
 		if rem.Send.State != draftSending && rem.Send.State != draftUncertain {
 			return nil
 		}
-		if state != draftFailed {
-			reason = ""
-		}
-		settled = state == draftSent
-		if rem.Send.State != state {
+		if rem.Send.State != end.State {
 			rem.Send.At = sp.now()
 		}
-		rem.Send.State, rem.Send.Error = state, reason
+		rem.Send.State, rem.Send.Error, rem.Send.Footer = end.State, "", ""
+		switch end.State {
+		case draftSent:
+			settled, rem.Send.Footer = true, end.Footer
+		case draftFailed:
+			rem.Send.Error = end.Error
+		}
 		return nil
 	})
 	if err != nil {
@@ -457,7 +462,7 @@ func (sp *Super) doubtAbandonedDraft(id string) {
 	if err != nil || sp.draftSends[id] || e.InboxReminder.Send.State != draftSending {
 		return
 	}
-	if err := sp.settleDraftSendLocked(id, draftRef(e), draftUncertain, ""); err != nil {
+	if err := sp.settleDraftSendLocked(id, draftRef(e), draftSend{State: draftUncertain}); err != nil {
 		log.Printf("draft %s: record an abandoned send: %v", id, err)
 	}
 }
@@ -499,7 +504,7 @@ func draftStateOf(delivery string) string {
 
 func (h *extHost) settleDraftOut(o *OutboxItem) {
 	if o.ReminderEntry != "" && h.sp != nil {
-		h.sp.settleDraftSend(o.ReminderEntry, o.Ref, draftStateOf(o.State), o.Reason)
+		h.sp.settleDraftSend(o.ReminderEntry, o.Ref, draftSend{State: draftStateOf(o.State), Error: o.Reason, Footer: o.Footer})
 	}
 }
 
@@ -871,15 +876,16 @@ func draftCallError(id string, err error, confirmed bool, refused func(error) bo
 	return extproto.Errorf(extproto.ErrUncertain, "%s", errDraftUnclear.Message)
 }
 
-// settleDraftCall settles the send ref by what draftCallError made of its answer.
-func (s *Server) settleDraftCall(id, ref string, err error) {
+// settleDraftCall settles the send ref, which carried footer, by what
+// draftCallError made of its answer.
+func (s *Server) settleDraftCall(id, ref, footer string, err error) {
 	switch {
 	case err == nil:
-		s.sup.settleDraftSend(id, ref, draftSent, "")
+		s.sup.settleDraftSend(id, ref, draftSend{State: draftSent, Footer: footer})
 	case extproto.IsCode(err, extproto.ErrUncertain):
-		s.sup.settleDraftSend(id, ref, draftUncertain, "")
+		s.sup.settleDraftSend(id, ref, draftSend{State: draftUncertain})
 	default:
-		s.sup.settleDraftSend(id, ref, draftFailed, err.Error())
+		s.sup.settleDraftSend(id, ref, draftSend{State: draftFailed, Error: err.Error()})
 	}
 }
 

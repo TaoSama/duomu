@@ -123,8 +123,9 @@ duomuApp.register(function* (shared) {
     const { draft, send, view } = current(entry), id = entry.id;
     if (!view && !closed(send.state)) want(id);
     const open = expanded.has(id), problem = sending.has(id) ? "" : problems.get(id), hint = hintText(send, view, problem);
-    const footer = !closed(send.state) && send.state !== "uncertain" && view?.sendable && view.footer
-      ? `<p class="approval-preview-truncated">${esc(view.footer)}</p>` : "";
+    const unsent = view?.sendable && !["uncertain", "discarded"].includes(send.state);
+    const carried = send.state === "sent" ? send.footer : unsent ? view.footer : "";
+    const footer = carried ? `<p class="approval-preview-truncated">${esc(carried)}</p>` : "";
     return `<section class="approval-context approval-preview draft-card${open ? " expanded" : ""}" data-draft-card="${esc(id)}"${closed(send.state) ? "" : ` data-draft-open="${esc(id)}"`} aria-label="${esc(tx("draft.title", "回复草稿"))}">${targetHTML(view)}
         <div class="approval-context-text">${draftHTML(draft)}</div>${footer}
         <div class="approval-context-actions" hidden><button type="button" class="btn small ghost" data-context-toggle aria-expanded="${open}" hidden>${esc(open ? tx("common.collapse", "收起") : tx("common.expand", "展开"))}</button></div>
@@ -239,7 +240,8 @@ duomuApp.register(function* (shared) {
       const res = await (0, shared.api)(path, { body, hub: false });
       if (sent(res)) {
         (0, shared.markInboxReminderUsed)?.(id);
-        views.set(id, { at: Date.now(), view: { ...views.get(id).view, send: { state: "sent", at: new Date().toISOString() } } });
+        const now = views.get(id).view; // the hub's own record, with the footer it sent, follows with the chat
+        views.set(id, { at: Date.now(), view: { ...now, send: { state: "sent", at: new Date().toISOString(), footer: now.footer } } });
       } else {
         failedAs("uncertain"); // until the hub says how this send went
         if (res?.reason) (0, shared.toast)(res.reason, "attn");
