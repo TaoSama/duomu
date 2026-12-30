@@ -102,6 +102,9 @@ type workbench struct {
 
 	executing sync.Map // module IDs with an action in flight
 
+	tokenRecords  map[string]wbTokenRecord // module → its token's site; nil until loaded
+	tokensUnbound bool                     // no version has bound tokens to sites yet
+
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
 
 	snapping  atomic.Bool
@@ -117,6 +120,7 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 	}
 	var raw string
 	err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, wbKV).Scan(&raw)
+	loaded := err == nil || errors.Is(err, sql.ErrNoRows)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		wb.cfg = defaultWBConfig()
@@ -126,13 +130,17 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 	default:
 		if err := json.Unmarshal([]byte(raw), &wb.cfg); err != nil {
 			log.Printf("workbench: parse: %v", err)
+			loaded = false
 			wb.cfg = defaultWBConfig()
 		} else if err := wb.migrateDefaultLayout(); err != nil {
 			log.Printf("workbench: migrate default layout: %v", err)
 		}
 	}
-	if err := wb.bindTokens(); err != nil {
-		log.Printf("workbench: tokens: %v", err)
+	if loaded { // else the modules that tokens belong to are unknown
+		if err := wb.bindTokens(); err != nil {
+			log.Printf("workbench: tokens: %v", err)
+		}
+		wb.dropTokens()
 	}
 	return wb
 }
@@ -237,19 +245,14 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 		}
 		m.Sensitive = m.Sensitive || t.Sensitive
 	}
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
 	if err := wb.bindTokens(); err != nil {
 		return err
 	}
-	if err := wb.saveLayout(c, b); err != nil {
+	wb.dropTokens() // left over from the last save
+	if err := wb.saveLayout(c); err != nil {
 		return err
 	}
-	if err := wb.dropTokens(c); err != nil {
-		return err
-	}
+	wb.dropTokens()
 	for _, id := range purge {
 		if err := wb.purge(id); err != nil {
 			return err
@@ -258,12 +261,35 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 	return wb.writeIndex()
 }
 
-func (wb *workbench) saveLayout(c wbConfig, b []byte) error {
-	if _, err := wb.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, wbKV, string(b)); err != nil {
+// putWBKV stores v as JSON under a kv key.
+func putWBKV(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, string(b))
+	return err
+}
+
+// saveLayout stores the layout and what it means for the tokens as one.
+func (wb *workbench) saveLayout(c wbConfig) error {
+	records := wb.tokenRecordsFor(c)
+	tx, err := wb.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := errors.Join(putWBKV(tx, wbKV, c), putWBKV(tx, wbTokenKV, records)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
+	wb.tokenRecords = records
 	if err := wb.dropJarsLocked(c); err != nil {
 		return err
 	}

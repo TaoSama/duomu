@@ -134,7 +134,7 @@ func fetchFeedBody(ctx context.Context, c *http.Client, feed, token string) ([]b
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, wbMaxBody+1))
 	if err != nil {
-		return nil, false, wbNetError(feed, err)
+		return nil, false, wbNetError(resp.Request.URL.String(), err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		hint := ""
