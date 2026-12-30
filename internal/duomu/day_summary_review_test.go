@@ -42,6 +42,7 @@ func TestDaySummaryHoldsBackCredentials(t *testing.T) {
 		"another word for it":     "口令 mysecretpass",
 		"in English":              "password mysecretpass",
 		"passwd, wide space":      "passwd　correct-horse",
+		"wide space after 是":      "密码是　correcthorse",
 		"one-time code":           "验证码：402817",
 	}
 	i := 0

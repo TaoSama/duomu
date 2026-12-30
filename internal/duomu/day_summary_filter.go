@@ -24,7 +24,7 @@ var daySummarySecrets = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:gh[pousr]_\w{12,}|github_pat_\w+|glpat-[\w-]{12,}|xox[abprs]-[\w-]+|(?:AKIA|ASIA)[0-9A-Z]{12,}|AIza[\w-]{20,}|ops_\w{20,}|ark-[0-9a-f]{8}-[\w-]+|[tu]-[\w.-]{24,})`),
 	regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]*:[^\s/@]+@`),
 	regexp.MustCompile(`(?i)[?&][\w-]*(?:token|sig|signature|key|secret|password|pair|code|ticket)=[\w%.+/~-]{6,}`),
-	regexp.MustCompile("(?i)(?:密码|口令|验证码|配对码|授权码|(?:\\b|_)(?:passwords?|passwd|passcode|pwd))[\"'`]?\\s*(?:是|为|\\bis\\b|[:：=])\\s*[\"'`“]?[!-~]{4,}"),
+	regexp.MustCompile("(?i)(?:密码|口令|验证码|配对码|授权码|(?:\\b|_)(?:passwords?|passwd|passcode|pwd))[\"'`]?[\\s\\p{Zs}]*(?:是|为|\\bis\\b|[:：=])[\\s\\p{Zs}]*[\"'`“]?[!-~]{4,}"),
 }
 
 // With only a space in between, a password is anything long or with a digit in
