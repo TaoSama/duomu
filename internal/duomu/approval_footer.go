@@ -128,7 +128,7 @@ func isWhitelistedApprovalFooterLine(line string) bool {
 		strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") {
 		return false
 	}
-	if claudeApprovalCountdown.MatchString(line) {
+	if loc := claudeApprovalCountdown.FindStringIndex(line); loc != nil && loc[0] == 0 && loc[1] == len(line) {
 		return true
 	}
 	if approvalProxyFooterRe.MatchString(trimmed) {

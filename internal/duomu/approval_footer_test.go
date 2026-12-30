@@ -223,4 +223,77 @@ func TestApprovalFooterWhitelistRegressions(t *testing.T) {
 			t.Fatalf("sent %d keystrokes across random prose suite, want 0", writes)
 		}
 	})
+
+	t.Run("new line before or after Claude wrapped countdown rejects stale Yes", func(t *testing.T) {
+		head := []string{
+			"────────────────────────────────────────────────────────────────────────────────",
+			" Bash command",
+			"   echo very-long-command-line-that-widens-terminal-width-beyond-the-footer-wrap-column",
+			" Do you want to proceed?",
+			" ❯ 1. Yes",
+			"   2. No",
+			"",
+			" Esc to cancel · Tab to amend ·",
+			" ctrl+e to explain",
+		}
+		countdown := []string{
+			" ⚠ Claude Code will automatically block this request in 1:30,",
+			" to avoid holding up an unattended session",
+		}
+		baseScreen := strings.Join(append(append([]string(nil), head...), countdown...), "\n")
+
+		prompts := []struct {
+			name string
+			line string
+		}{
+			{"Chinese question", "是否发布到生产环境？"},
+			{"colon branch prompt", "Enter the branch name:"},
+			{"numeric window prose", "200K window used by the job"},
+			{"English question", "Should I push this change?"},
+			{"plain command prose", "git push origin main"},
+		}
+		positions := []string{"before", "after"}
+
+		for _, pos := range positions {
+			for _, p := range prompts {
+				t.Run(pos+"_"+p.name, func(t *testing.T) {
+					sp, f, w, _ := decisionTestSuper(t)
+					f.mu.Lock()
+					f.panes[w.PaneID].kind = "claude"
+					f.panes[w.PaneID].screen = baseScreen
+					f.mu.Unlock()
+
+					sigBase, aBase := readAsk(t, sp, w.PaneID)
+					if !slices.Equal(choiceLabels(aBase), []string{"Yes", "No"}) {
+						t.Fatalf("base choices = %v, want [Yes No]", choiceLabels(aBase))
+					}
+
+					lines := append([]string(nil), head...)
+					if pos == "before" {
+						lines = append(lines, p.line)
+						lines = append(lines, countdown...)
+					} else {
+						lines = append(lines, countdown...)
+						lines = append(lines, p.line)
+					}
+					nextScreen := strings.Join(lines, "\n")
+
+					f.mu.Lock()
+					f.panes[w.PaneID].screen = nextScreen
+					f.mu.Unlock()
+
+					if a, visible := visibleApproval(nextScreen); visible || len(a.Choices) != 0 {
+						t.Fatalf("stale Yes survived with %q %s countdown: visible=%v choices=%+v", p.line, pos, visible, a.Choices)
+					}
+					code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "choice": "Yes", "sig": sigBase})
+					if code != http.StatusConflict {
+						t.Fatalf("stale Yes with %q %s countdown = %d (%v), want 409 Conflict", p.line, pos, code, out)
+					}
+					if writes := f.count("pane.send_keys"); writes != 0 {
+						t.Fatalf("sent %d keystrokes with %q %s countdown, want 0", writes, p.line, pos)
+					}
+				})
+			}
+		}
+	})
 }

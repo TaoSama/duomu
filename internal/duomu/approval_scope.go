@@ -267,7 +267,8 @@ func claudeCountdownSpan(lines []string, idx int) int {
 		if strings.TrimSpace(lines[idx+span-1]) == "" {
 			break
 		}
-		if claudeApprovalCountdown.MatchString(strings.Join(lines[idx:idx+span], "\n")) {
+		block := strings.Join(lines[idx:idx+span], "\n")
+		if loc := claudeApprovalCountdown.FindStringIndex(block); loc != nil && loc[0] == 0 && loc[1] == len(block) {
 			return span
 		}
 	}
