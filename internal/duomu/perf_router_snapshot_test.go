@@ -3,6 +3,7 @@ package duomu
 import (
 	"bufio"
 	"context"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,6 +44,7 @@ func TestSuperChatSnapshotDoesNotWaitForUnrelatedMachine(t *testing.T) {
 func TestSuperSSEAndRouterDispatchWhileRemoteListingStalls(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 	router := f.panes[pane]
 	router.sim = true
@@ -113,18 +116,28 @@ func TestSuperSSEAndRouterDispatchWhileRemoteListingStalls(t *testing.T) {
 		t.Fatalf("say = %d %s", rec.Code, rec.Body.String())
 	}
 	waitFrame(msg)
-	ticked := make(chan struct{})
-	go func() {
-		defer close(ticked)
-		sp.tick(ctx)
-	}()
-	select {
-	case <-ticked:
-	case <-time.After(900 * time.Millisecond):
-		t.Fatal("slow machine blocked the healthy Router's scheduling tick")
+	stalled := func() *tickAgentPoll {
+		sp.tickAgentPolls.mu.Lock()
+		defer sp.tickAgentPolls.mu.Unlock()
+		return sp.tickAgentPolls.poll["slow"]
 	}
-	if got := strings.Join(snapshotSaid(f, router), "\n"); !strings.Contains(got, msg) {
-		t.Fatalf("healthy Router did not receive its task: %q", got)
+	sp.tick(ctx)
+	first := stalled()
+	if first == nil {
+		t.Fatal("the tick waited for the slow machine to give up")
+	}
+	// On a busy computer even the healthy list may miss the first tick.
+	waitFor(t, "the healthy Router to get its task", func() bool {
+		if strings.Contains(strings.Join(snapshotSaid(f, router), "\n"), msg) {
+			return true
+		}
+		sp.tick(ctx)
+		return false
+	})
+	select {
+	case <-first.done:
+		t.Fatal("the healthy Router got its task only after the slow machine gave up")
+	default:
 	}
 }
 
@@ -172,8 +185,30 @@ func TestSuperColdRouterRefreshCoalescesAndPublishesRecovery(t *testing.T) {
 	}
 }
 
+// Other tests raise this wait. A hub that sets none has its answer after 150 ms.
+func TestTickWaits150MillisecondsForASlowMachine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHerdr("", "test", t.TempDir())
+		h.local.conn.dial = newFakeHerdr(t).dial
+		addOnlineRemoteMachine(h, "slow", t.TempDir(), func(ctx context.Context) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		sp := &Super{s: &Server{herdr: h}}
+		start := time.Now()
+		_, answered, _, _ := sp.pollTickAgents(t.Context(), start, tickAgentFences{machines: map[string]tickAgentFence{}})
+		if waited := time.Since(start); waited != 150*time.Millisecond {
+			t.Errorf("the tick waited %v, want 150ms", waited)
+		}
+		if !maps.Equal(answered, map[string]bool{"": true}) {
+			t.Errorf("answered: %v, want only this machine", answered)
+		}
+	})
+}
+
 func TestTickDeliversAfterSlowMachineReturnsItsList(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	f := newFakeHerdr(t)
 	dir := t.TempDir()
 	pane := f.add("worker", "worker workspace", "worker", "claude", dir)
@@ -221,6 +256,7 @@ func TestTickDeliversAfterSlowMachineReturnsItsList(t *testing.T) {
 
 func TestTickDiscardsLateAgentListStartedBeforeWorkerSettled(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
 	f := newFakeHerdr(t)
 	dir := t.TempDir()
 	pane := f.add("w1", "worker workspace", "", "", dir)

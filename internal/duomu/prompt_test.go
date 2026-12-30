@@ -1,12 +1,14 @@
 package duomu
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -418,8 +420,17 @@ func TestTickKeepsWorkerThatStartedDuringTheList(t *testing.T) {
 // the workers on it keep their events until it answers.
 func TestTickDeliversPastAHangingComputer(t *testing.T) {
 	_, sp, p := simAgent(t)
+	sp.tickAgentPolls.wait = 0 // as in the hub: a slow list is left to a later tick
+	var asked atomic.Int32
 	hang := func(context.Context) (net.Conn, error) {
-		c, _ := net.Pipe() // nobody answers
+		c, computer := net.Pipe()
+		go func() { // it reads and never answers
+			for in := bufio.NewScanner(computer); in.Scan(); {
+				if strings.Contains(in.Text(), `"agent.list"`) {
+					asked.Add(1)
+				}
+			}
+		}()
 		return c, nil
 	}
 	h := sp.s.herdr
@@ -433,13 +444,27 @@ func TestTickDeliversPastAHangingComputer(t *testing.T) {
 	near := sp.ingestLocked("chat", mainThread, "you", "hello near", "", "worker-1", "")
 	toFar := sp.ingestLocked("chat", mainThread, "you", "hello far", "", "far", "")
 	sp.mu.Unlock()
-	start := time.Now()
-	sp.tick(context.Background())
-	if d := time.Since(start); d > tickListWait+3*time.Second {
-		t.Errorf("tick took %v", d)
+	// On a busy computer even the near list may miss the first tick.
+	waitFor(t, "the near worker to get its message", func() bool {
+		sp.tick(t.Context())
+		return near.Status == "delivered"
+	})
+	sp.tickAgentPolls.mu.Lock()
+	first := sp.tickAgentPolls.poll["slow"]
+	sp.tickAgentPolls.mu.Unlock()
+	pending := first != nil && asked.Load() == 1
+	if pending {
+		select {
+		case <-first.done:
+			pending = false
+		default:
+		}
 	}
-	if near.Status != "delivered" || len(p.said) != 1 {
-		t.Errorf("near: %s, said %q", near.Status, p.said)
+	if !pending {
+		t.Error("delivered only after giving up on the hanging computer")
+	}
+	if len(p.said) != 1 {
+		t.Errorf("near: said %q", p.said)
 	}
 	if far.Ended || toFar.Status != "queued" || len(toFar.Targets) != 1 || toFar.Targets[0] != "far" {
 		t.Errorf("far worker ended=%v, its message %s → %v", far.Ended, toFar.Status, toFar.Targets)

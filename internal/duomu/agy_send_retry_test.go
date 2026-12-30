@@ -136,14 +136,14 @@ func TestRouterRetriesRejectedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	if turn := sp.routerTurn; len(sent) != 1 || turn == nil || turn.RetryAt.IsZero() || tr.Status != "queued" {
 		t.Fatalf("first Router rejection: sends=%d turn=%+v trigger=%s", len(sent), turn, tr.Status)
 	}
 	sp = reopenRouterHub(t, sp)
 	saved := sp.st.trigger(tr.ID)
 	ageRouterTurn(t, sp, true)
-	sp.tick(t.Context())
+	tickFully(t, sp)
 	base, marker := "", ""
 	if len(sent) == 2 {
 		base, marker = splitRetryMarker(sent[1])
