@@ -9,7 +9,7 @@ duomuApp.register(function* (shared) {
 
   const MOST_IN_VIEW = 4, MOST = 8, AT_ONCE = 2;
   const SETTLE_MS = 300;
-  const TIMEOUT_MS = 10_000;
+  const TIMEOUT_MS = 16_000; // the hub gives up a little earlier (inboxOpenWait)
   const AGAIN_MS = 60_000; // a busy chat is not read again for every message
   const PAUSE_MS = 30_000; // after a failure: the line is slow or down
 
@@ -17,12 +17,16 @@ duomuApp.register(function* (shared) {
   const tried = new Map(); // id → when
   let queue = [], timer, pausedUntil = 0;
 
-  const allowed = () => Date.now() >= pausedUntil && !navigator.connection?.saveData && !document.hidden &&
+  // An opening under way has the line to itself: a read given up here still
+  // sends its answer from the extension to the hub.
+  const allowed = () => Date.now() >= pausedUntil && !(0, shared.inboxConvReading)() && !navigator.connection?.saveData && !document.hidden &&
     (0, shared.inboxOpen)() && !(shared.inboxCur && (0, shared.inboxOneColumn)()) && !(0, shared.showGitHubInbox)();
   const convOf = (id) => shared.autoData.inbox?.convs?.find((c) => c.id === id);
   // Documents are read through their own request, which can mark them read.
-  // A chat Duomu does not handle is not read until someone opens it.
-  const readable = (c) => !!c?.on && c.kind !== "doc" && !running.has(c.id);
+  const readable = (c) => c && c.kind !== "doc" && !running.has(c.id);
+  // A chat Duomu does not handle is read only while its row is on the screen,
+  // and only where the hub answers for one.
+  const aheadOfView = (c) => !!c.on, inViewOnly = (c) => !c.on && c.ext === "larkx";
   function outdated(c) {
     const kept = shared.inboxDetails.get(c.id)?.detail.conv;
     return !kept || kept.last_at !== c.last_at || kept.preview !== c.preview;
@@ -50,18 +54,36 @@ duomuApp.register(function* (shared) {
       if (readable(c)) read(c.id);
     }
   }
+  function within(row, top, bottom) {
+    const box = row.getBoundingClientRect();
+    return box.height && box.bottom > top && box.top < bottom;
+  }
+  // Sliding on: nothing new starts, and what has left the screen is given up.
+  function slid(list) {
+    queue = [];
+    if (running.size) {
+      const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
+      for (const id of [...running.keys()]) {
+        const c = convOf(id);
+        if (c && aheadOfView(c)) continue;
+        const row = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")].find((el) => el.dataset.conv === id);
+        if (!row || !within(row, view.top, bottom)) drop(id);
+      }
+    }
+    look();
+  }
   function choose() {
     if (!allowed()) return;
     const list = (0, shared.$)("#auto-body .inbox-list");
     if (!list) return;
     const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
     const rows = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")];
-    const inView = rows.filter((row) => {
-      const box = row.getBoundingClientRect();
-      return box.height && box.bottom > view.top && box.top < bottom;
-    });
+    const inView = rows.filter((row) => within(row, view.top, bottom));
     const convs = (some) => some.map((row) => convOf(row.dataset.conv)).filter(Boolean);
-    const wanted = new Set([...convs(inView).slice(0, MOST_IN_VIEW), ...convs(rows).filter((c) => c.unread && !c.muted)]);
+    const wanted = new Set([
+      ...convs(inView).slice(0, MOST_IN_VIEW).filter((c) => aheadOfView(c) || inViewOnly(c)),
+      ...convs(rows).filter((c) => aheadOfView(c) && c.unread && !c.muted),
+    ]);
     queue = [...wanted].slice(0, MOST)
       .filter((c) => readable(c) && outdated(c) && Date.now() - (tried.get(c.id) || 0) > AGAIN_MS).map((c) => c.id);
     pump();
@@ -87,7 +109,7 @@ duomuApp.register(function* (shared) {
     for (const id of [...running.keys()]) drop(id);
   }
 
-  document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("inbox-list")) look(); }, { capture: true, passive: true });
+  document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("inbox-list")) slid(e.target); }, { capture: true, passive: true });
   document.addEventListener("visibilitychange", () => (document.hidden ? stop() : look()));
 
   const inboxPreload = { look, drop, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };

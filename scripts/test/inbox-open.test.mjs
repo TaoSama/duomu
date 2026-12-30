@@ -806,7 +806,7 @@ test("a slow read says so after a while and stops saying it once it lands", asyn
   const opening = f.openInboxConv("one");
   assert.equal(f.loadSlowNow(), false);
   f.slowTimers[0].fn();
-  assert.equal(f.slowTimers[0].ms, 3000);
+  assert.equal(f.slowTimers[0].ms, 5000);
   assert.equal(f.loadSlowNow(), true);
   f.reads[0].resolve(f.detail(0, "history"));
   await opening;
@@ -1055,7 +1055,7 @@ test("a copy read ahead never counts as read: not when the reader engages it, no
   assert.deepEqual(f.seen, []);
 });
 
-test("a chat Duomu does not handle: a read ahead is not kept, the person's own opening is, for five minutes", async (t) => {
+test("a chat Duomu does not handle is kept for five minutes, read ahead or opened", async (t) => {
   const f = fixture();
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
@@ -1063,7 +1063,10 @@ test("a chat Duomu does not handle: a read ahead is not kept, the person's own o
   const ahead = f.preloadInboxConv("one", new AbortController().signal);
   f.reads[0].resolve(f.detail(0, "ahead"));
   await ahead;
-  assert.equal(f.kept().size, 0);
+  now += 5 * 60_000;
+  const [first] = f.slowTimers.filter((timer) => timer.ms === 5 * 60_000);
+  first.fn();
+  assert.equal(f.kept().size, 0, "read ahead and never opened: gone too");
 
   const opening = f.openInboxConv("one");
   f.reads[1].resolve(f.detail(0, "opened"));
@@ -1075,7 +1078,7 @@ test("a chat Duomu does not handle: a read ahead is not kept, the person's own o
   f.closeInboxConv();
 
   now += 60_000;
-  const timers = f.slowTimers.filter((timer) => timer.ms === 5 * 60_000);
+  const timers = f.slowTimers.filter((timer) => timer.ms === 5 * 60_000 && timer !== first);
   assert.equal(timers.length, 1, "one timer however many are kept");
   timers[0].fn();
   assert.equal(f.kept().size, 0, "gone from memory, not only from view");

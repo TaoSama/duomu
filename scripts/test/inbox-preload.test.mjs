@@ -8,17 +8,18 @@ const source = readFileSync(new URL("../../web/app-inbox-preload.js", import.met
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // Twelve rows of 100px in a 600px list: six are in view.
-function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, on: true, last_at: "1", preview: "p" }))) {
+function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: true, last_at: "1", preview: "p" }))) {
   const reads = [], timers = new Set(), listeners = {};
   let now = 1_000_000;
-  const row = (c, i) => ({ dataset: { conv: c.id }, getBoundingClientRect: () => ({ top: i * 100, bottom: i * 100 + 100, height: 100 }) });
+  let top = 0;
+  const row = (c, i) => ({ dataset: { conv: c.id }, getBoundingClientRect: () => ({ top: i * 100 - top, bottom: i * 100 + 100 - top, height: 100 }) });
   const list = { classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 0, bottom: 600 }), querySelectorAll: () => convs.map(row) };
   const document = { hidden: false, addEventListener: (type, fn) => { listeners[type] = fn; } };
   const navigator = {};
   // Reading ahead may use these and nothing else: a write or a read mark would throw.
   const shared = {
-    open: true, github: false, inboxCur: "", autoData: { inbox: { convs } }, inboxDetails: new Map(),
-    inboxOpen: () => shared.open, inboxOneColumn: () => true, showGitHubInbox: () => shared.github, $: () => list,
+    open: true, github: false, reading: false, inboxCur: "", autoData: { inbox: { convs } }, inboxDetails: new Map(),
+    inboxOpen: () => shared.open, inboxOneColumn: () => shared.oneColumn, inboxConvReading: () => shared.reading, oneColumn: true, showGitHubInbox: () => shared.github, $: () => list,
     preloadInboxConv: (id, signal) => new Promise((resolve, reject) => {
       const read = { id, signal, reject, land() {
         shared.inboxDetails.set(id, { detail: { conv: { ...convs.find((c) => c.id === id) } } });
@@ -42,7 +43,9 @@ function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, on
   return { shared, convs, reads, document, navigator, listeners,
     ids: () => reads.map((r) => r.id),
     look() { shared.inboxPreload.look(); fire(300); },
-    expire: () => fire(10_000),
+    slide(to) { top = to; listeners.scroll({ target: list }); },
+    rest: () => fire(300),
+    expire: () => fire(16_000),
     wait: (ms) => { now += ms; },
     async landAll() { for (let i = 0; i < reads.length; i++) { reads[i].land(); await tick(); } },
   };
@@ -129,13 +132,44 @@ test("data saver turns reading ahead off", () => {
   assert.deepEqual(f.ids(), []);
 });
 
-test("a chat Duomu does not handle is not read ahead", async () => {
+test("a chat Duomu does not handle is read ahead only while its row is in view, and only a Feishu one", async () => {
   const f = fixture();
-  for (const i of [0, 2, 8]) f.convs[i].on = false;
+  for (const i of [0, 2, 3, 8]) f.convs[i].on = false;
+  f.convs[3].ext = "wechat";
   f.convs[8].unread = 1;
   f.look();
   await f.landAll();
-  assert.deepEqual(f.ids(), ["c1", "c3"]);
+  assert.deepEqual(f.ids(), ["c0", "c1", "c2"]);
+});
+
+test("sliding on stops what is waiting and gives up the rows that left, not those still in view", async () => {
+  const f = fixture();
+  for (const c of f.convs) c.on = false;
+  f.look();
+  assert.deepEqual(f.ids(), ["c0", "c1"]);
+  f.slide(150);
+  assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, false]);
+  await tick();
+  assert.equal(f.reads.length, 2, "nothing starts while it moves");
+  f.slide(700);
+  assert.equal(f.reads[1].signal.aborted, true);
+  await tick();
+  f.rest();
+  assert.deepEqual(f.ids().slice(2), ["c7", "c8"]);
+});
+
+test("while an opened conversation is being read nothing is read ahead, and what waited does not start", async () => {
+  const f = fixture();
+  Object.assign(f.shared, { oneColumn: false, inboxCur: "c9", reading: true });
+  f.look();
+  assert.equal(f.reads.length, 0);
+  f.shared.reading = false;
+  f.look();
+  assert.equal(f.reads.length, 2);
+  f.shared.reading = true;
+  f.reads[0].land();
+  await tick();
+  assert.equal(f.reads.length, 2);
 });
 
 test("switching a chat off cancels its read under way and leaves the others", () => {

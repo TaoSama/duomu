@@ -25,6 +25,7 @@ import (
 const (
 	capInboxRecent     = "inbox_recent"
 	inboxRecentWait    = 8 * time.Second
+	inboxOpenWait      = 12 * time.Second // the page waits a little longer: INBOX_CONV_TRY_MS
 	inboxActionWait    = 15 * time.Second
 	inboxMediaMost     = 20 << 20
 	inboxHistoryCursor = "history_cursor"
@@ -86,7 +87,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		}
 		return result
 	}
-	ctx, cancel := context.WithTimeout(ctx, inboxRecentWait)
+	ctx, cancel := context.WithTimeout(ctx, inboxOpenWait)
 	defer cancel()
 	var recent extproto.InboxRecentResult
 	started := time.Now()
@@ -123,8 +124,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
 	canonical := recent.Messages
+	unopened := prefetch && !c.On // nothing of it is written down here
 	if req.Lang != "" {
-		s.syncRecentMessageViews(c, recent.Messages, false)
+		if !unopened {
+			s.syncRecentMessageViews(c, recent.Messages, false)
+		}
 		canonical = nil
 		if before == "" && !prefetch {
 			current := *c
@@ -144,7 +148,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			}
 		}
 	}
-	if c.Ext != larkBotID {
+	if c.Ext != larkBotID && !unopened {
 		s.syncRecentMessageViews(c, canonical, true)
 	}
 	if before != "" {

@@ -107,9 +107,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
-	// Nobody has opened it: a chat Duomu does not handle is not read ahead.
+	// Nobody has opened it. Of the chats Duomu does not handle only Feishu's are
+	// read ahead, straight from there: the answer goes to the page and stays nowhere.
 	prefetch := query.Get("prefetch") == "1"
-	if prefetch && !c.On {
+	if prefetch && !c.On && c.Ext != larkxID {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -130,7 +131,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		msgs = sent
 	}
 	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
-	if now, ok := s.ext.store.conv(id); prefetch && (!ok || !now.On) { // switched off meanwhile
+	if now, ok := s.ext.store.conv(id); prefetch && (!ok || c.On && !now.On) { // switched off meanwhile
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

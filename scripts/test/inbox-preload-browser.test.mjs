@@ -124,13 +124,38 @@ test("a copy read ahead never reports a read position; the real answer does once
   assert.ok(answered && reported - answered >= 290, `reported ${Math.round(reported - answered)} ms after the real answer`);
 });
 
-test("a chat Duomu does not handle is not read ahead, and one the reader opened stays in memory only", async (t) => {
+test("chats in view that Duomu does not handle are read ahead: nothing is written, and the copy is in memory only", async (t) => {
+  const page = await openInbox(t, () => {
+    // Everything the page sends that is not a plain read, wherever it goes.
+    const { fetch } = window, beacon = navigator.sendBeacon?.bind(navigator);
+    window.sent = [];
+    window.fetch = (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || input.method || "GET";
+      if (method !== "GET" || /read|seen|open/.test(url.pathname + url.search)) window.sent.push(`${method} ${url.pathname}`);
+      return fetch(input, init);
+    };
+    navigator.sendBeacon = (url, data) => { window.sent.push(`beacon ${url}`); return beacon(url, data); };
+  });
+  const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc" && c.ext === "larkx").map((c) => c.id)));
+  const before = await badges(page), shown = before.slice(0, 4).map(([id]) => id).filter((id) => closed.includes(id));
+  assert.ok(shown.length, "the demo shows such chats first");
+  await page.waitForFunction((ids) => ids.every((id) => window.ahead.includes(id)), shown);
+  await page.waitForTimeout(1500);
+  assert.deepEqual(await page.evaluate(() => window.sent.filter((line) => line.includes("/api/inbox"))), []);
+  assert.deepEqual(await badges(page), before);
+
+  // It opens at once while the network is busy, and only then is anything marked read.
+  await page.evaluate(() => { window.held = new Promise(() => {}); });
+  await page.locator(`#inbox-rows .inbox-row[data-conv="${shown[0]}"]`).tap();
+  await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible", timeout: 1000 });
+  await page.waitForTimeout(700);
+  assert.deepEqual(await page.evaluate(() => window.sent.filter((line) => line.includes("/api/inbox"))), [], "a copy read ahead marks nothing even when opened");
+});
+
+test("a chat Duomu does not handle that the reader opened stays in memory only", async (t) => {
   const page = await openInbox(t);
   const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc").map((c) => c.id)));
   assert.ok(closed.length, "the demo has such chats");
-  await page.waitForTimeout(2500);
-  const ahead = await page.evaluate(() => window.ahead);
-  assert.deepEqual(ahead.filter((id) => closed.includes(id)), []);
 
   // One the reader opened shows at once on return, while the network is still busy.
   const row = page.locator(`#inbox-rows .inbox-row[data-conv="${closed.find((id) => id.startsWith("larkx:"))}"]`), messages = page.locator("#inbox-detail .conv-msgs [data-msg-id]");
@@ -163,9 +188,10 @@ function twoAccounts() {
       return json({ ...list, channel_sync: { ...list.channel_sync, larkx: { ...list.channel_sync?.larkx, state: "ok", account_key: window.account } } });
     }
     if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+    if (url.searchParams.has("prefetch")) (window.asked ||= []).push(url.searchParams.get("id"));
     const text = `${url.searchParams.has("prefetch") ? "kept" : "real"} of ${window.account}`;
     if (!url.searchParams.has("prefetch")) await new Promise((resolve) => window.answers.push(resolve));
-    else if (window.slowAhead) await new Promise((resolve) => setTimeout(resolve, 4500)); // cancelled or not, it answers
+    else if (window.slowAhead && url.searchParams.get("id") === "larkx:oc_1") await new Promise((resolve) => setTimeout(resolve, 4500)); // cancelled or not, it answers
     const data = await (await before(input, init)).json();
     delete data.history;
     if (data.msgs) data.msgs = data.msgs.slice(0, 1).map((m) => ({ ...m, view: undefined, text }));
@@ -212,7 +238,7 @@ test("typing over the kept copy: the new messages are not marked read until they
 
 test("a read ahead that answers after the real one does not bring the old messages back", async (t) => {
   const page = await openInbox(t, `(${twoAccounts})(); window.slowAhead = true;`);
-  await page.waitForTimeout(700); // the read ahead is out
+  await page.waitForFunction(() => window.asked?.includes("larkx:oc_1"));
   const row = page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]'), list = page.locator("#inbox-detail .conv-msgs");
   const release = setInterval(() => page.evaluate(() => { for (const answer of window.answers.splice(0)) answer(); }).catch(() => {}), 100);
   t.after(() => clearInterval(release));

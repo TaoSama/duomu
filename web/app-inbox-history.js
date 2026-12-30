@@ -15,6 +15,7 @@ duomuApp.register(function* (shared) {
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
     get preloadInboxConv() { return preloadInboxConv; },
+    get inboxConvReading() { return inboxConvReading; },
     get openingReadsAll() { return openingReadsAll; },
     get retryInboxConv() { return retryInboxConv; },
     get setConv() { return setConv; },
@@ -64,7 +65,7 @@ duomuApp.register(function* (shared) {
     }) : "";
     u.jump = false;
   }
-  const INBOX_HISTORY_TIMEOUT_MS = 10_000;
+  const INBOX_HISTORY_TIMEOUT_MS = 14_000;
   const inboxLang = () => globalThis.DuomuI18n?.getLang?.() ?? "zh";
   const localizedLarkConv = (id) => id?.startsWith("larkx:") && !id.startsWith("larkx:doc:");
   const inboxConvURL = (id, lang) => "/api/inbox/conv?id=" + encodeURIComponent(id) + (lang ? "&lang=" + lang : "");
@@ -206,15 +207,15 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  // Usually a read takes 1–1.5 s and rarely 4 s (docs/pitfall/web-latency.md);
-  // one still open long after that was held up on the way. Someone waiting at
-  // an empty page gets two short tries: the extension keeps reading when the
-  // first is given up, so the second finds its answer.
-  const INBOX_CONV_TRY_MS = [6000, 4000];
+  // A first read takes about 3 s and up to 8 s when the line between the hub and
+  // the extension's computer is bad (docs/pitfall/web-latency.md). Giving one up
+  // early sends its answer over that line twice, so the first try outlasts the
+  // hub's own limit (inboxOpenWait, 12 s); the extension still has the answer
+  // for the second. A line that is down fails at once, not after these.
+  const INBOX_CONV_TRY_MS = [14_000, 8000];
   const INBOX_CONV_RETRY_MS = 300;
-  const INBOX_CONV_SLOW_MS = 3000;
-  // Behind messages already shown the hub's own 8 s limit may run out first.
-  const INBOX_CONV_REFRESH_MS = 12_000;
+  const INBOX_CONV_SLOW_MS = 5000;
+  const INBOX_CONV_REFRESH_MS = 14_000;
   const retryableRead = (err) => !err.status || err.status >= 500 || err.status === 429;
   const readErrorText = (err) => err.name === "TimeoutError"
     ? (globalThis.DuomuI18n?.t("inbox.loadConvTimeout") ?? "读取会话超时") : err.message;
@@ -244,6 +245,7 @@ duomuApp.register(function* (shared) {
   const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && !d.kept && d.conv.kind !== "doc" && !d.history_unavailable &&
     (!d.history?.read || !d.conv.read_source);
   let inboxLoading = null;
+  const inboxConvReading = () => !!inboxLoading;
   let inboxConvEpoch = 0;
   const inboxConvVersions = new Map();
   function invalidateInboxConvs(ids) {
@@ -260,8 +262,8 @@ duomuApp.register(function* (shared) {
     return invalidatedLoadingCur;
   }
   const KEPT_CONVS = 30, KEPT_CHARS = 4_000_000;
-  // A chat Duomu does not handle is never read ahead. One the person opened stays
-  // in this page's memory for a few minutes, and nowhere else.
+  // A chat Duomu does not handle, opened or read ahead, stays in this page's
+  // memory for a few minutes, and nowhere else.
   const CLOSED_KEEP_MS = 5 * 60_000;
   let closedTimer = 0;
   function expireClosedInboxConvs() {
@@ -312,7 +314,7 @@ duomuApp.register(function* (shared) {
     const lang = localizedLarkConv(id) ? inboxLang() : "", version = inboxConvVersions.get(id) || 0, account = (0, shared.inboxAccount)(id);
     const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal });
     if (d.history_unavailable) throw new Error("history unavailable"); // it pauses, as after any failure
-    if (signal.aborted || d.conv?.id !== id || !d.conv.on || (inboxConvVersions.get(id) || 0) !== version ||
+    if (signal.aborted || d.conv?.id !== id || (inboxConvVersions.get(id) || 0) !== version ||
         (lang && lang !== inboxLang())) return;
     d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
     if (lang) d.inboxLang = lang;
@@ -430,6 +432,7 @@ duomuApp.register(function* (shared) {
       if (inboxLoading !== request) return;
       inboxLoading = null;
       shared.inboxLoadSlow = false;
+      shared.inboxPreload.look();
     });
     return request.promise;
   }
