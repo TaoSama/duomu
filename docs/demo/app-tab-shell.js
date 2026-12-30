@@ -154,7 +154,8 @@ duomuApp.register(function* (shared) {
     const tab = tabOf(view, id), methods = tabs.get(tab), node = nodes.get(tab);
     const kept = !!node && node === viewNode(view);
     // Several pages share one view element; whichever opens takes it over.
-    for (const [other, host] of nodes) if (host === viewNode(view)) unpark(other);
+    const taken = [viewNode(view), shared.hostedPage && viewNode("wb")];
+    for (const [other, host] of nodes) if (taken.includes(host)) unpark(other);
     active = tab;
     painted = false;
     afterPaint(() => {});

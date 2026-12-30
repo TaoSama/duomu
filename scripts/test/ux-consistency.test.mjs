@@ -138,7 +138,7 @@ test("back and forward restore the scroll snapshot for the destination pane mode
   const ctx = paneContext({ paneModes: [["A", "screen"]] }, {
     current: "B", history, location, navCur: 0, navTrail: new Map(), normHash: (hash) => hash,
     takeQuickviewScroll: () => null, dropRepeatedOldLink: () => false,
-    duomuShare: { request: () => false }, sharePicker: { sync: noop }, decidedAt: null, inboxLink: () => false,
+    duomuShare: { request: () => false }, sharePicker: { sync: noop }, decidedAt: null, hostedPage: null, inboxLink: () => false,
     duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/ },
     keepFeedbackFile: false, activeInboxLink: false, lastSideRow: "", workbenchInbox: () => false,
     taskDelivery: { reset: noop }, readPlacement: 0, readOpenPending: false, pendingOpen: false,
