@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -363,10 +364,10 @@ func TestRouterStorageNoticeEndsWithARealMove(t *testing.T) {
 					t.Fatalf("notices: %q, want %d", got, want)
 				}
 			}
-			// The old computer cannot read its disk any more. The first request
-			// to the new one shows what the move itself left behind.
+			// The old computer cannot read its disk any more. The first sync with
+			// the new one shows what the move itself left behind.
 			var atFirst []string
-			asked := false
+			var first sync.Once
 			remote := sp.s.herdr.remote
 			next := remote["new"].client.Transport
 			remote["old"].client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -375,8 +376,8 @@ func TestRouterStorageNoticeEndsWithARealMove(t *testing.T) {
 				return w.Result(), nil
 			})}
 			remote["new"].client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if !asked {
-					asked, atFirst = true, routerNotices(sp, "读写文件出错")
+				if r.URL.Path == "/api/router/files" {
+					first.Do(func() { atFirst = routerNotices(sp, "读写文件出错") })
 				}
 				return next.RoundTrip(r)
 			})}
