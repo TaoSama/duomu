@@ -441,6 +441,18 @@ func isMachineResourceRoute(r *http.Request) bool {
 	return false
 }
 
+// bypassesOwnerConfirm lists the writes that get around owner_confirm.go: speaking or
+// deciding as the owner in the main chat, and message rules, which can answer
+// in any chat.
+func bypassesOwnerConfirm(r *http.Request) bool {
+	switch p := r.URL.Path; p {
+	case "/api/super/say", "/api/super/decide", "/api/super/decided":
+		return true
+	default:
+		return r.Method != http.MethodGet && strings.HasPrefix(p, "/api/super/watches")
+	}
+}
+
 func isRouterControlPlaneRoute(r *http.Request) bool {
 	p := r.URL.Path
 	switch {
@@ -497,9 +509,14 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 			return http.StatusForbidden
 		}
 		sc := sp.workerCallerScopeLocked(w)
-		isolated := workerUsesIsolatedHomeLocked(w)
 		sp.mu.Unlock()
-		if sc.enforceConvScope() || isolated {
+		if sc.OwnerRequest != "" && bypassesOwnerConfirm(r) {
+			return http.StatusForbidden
+		}
+		if sc.OwnerTurn {
+			return 0
+		}
+		if sc.enforceConvScope() {
 			if isScopedWorkerAllowedRoute(r) {
 				return 0
 			}

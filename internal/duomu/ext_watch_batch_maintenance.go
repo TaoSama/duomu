@@ -581,7 +581,7 @@ func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
 		return commitWatchReplyRefusal(tx, err)
 	}
 	if needTriggerDedup {
-		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger); err != nil {
+		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.answers()); err != nil {
 			return err
 		} else if dup {
 			return errDuplicateTriggerReply

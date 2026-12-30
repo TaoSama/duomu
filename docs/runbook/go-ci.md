@@ -54,7 +54,7 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 - 主分支每个提交各跑各的，互不排队、互不取消，因为任何一个都可能被选去发版；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
 - `release` 分支 push 不重复检查，只用来触发发布，见 `docs/runbook/release-branch.md`。
 
-`actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
+`.github/actions/setup-go` 按 `go.mod` 装 Go，并恢复依赖的源码和编译结果。这份缓存只由 `main` 上的 `go-cache.yml` 写，依赖变化时更新，每天检查一次是否还在；分支只读。以前每个分支各存一份，加起来超过 10 GB 上限，会互相顶掉。缓存键包含 runner 镜像版本，镜像更新后由 `main` 另存一份。缓存不在或没恢复完整时清空重来，只是慢一些。本项目自己的包每次都变，不存。所有 CI 组件和本地入口调用同一组 Python 脚本。
 
 ### 复用同一代码树的结果
 
@@ -91,7 +91,19 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 - 没有可识别失败用例，或出现 panic、fatal error、超时、data race、build failed 等包级错误时，不自动重试。
 - 分片使用独立测试进程。新增测试不得依赖固定端口、共享临时路径或跨用例执行顺序。
 
+## 飞书扩展测试
+
+全量检查自动准备临时目录。单独运行时，指定一个可写的上游缓存目录，使用装有 pip 的 Python 和 curl。
+
+```bash
+LARKX_UPSTREAM="$HOME/.cache/duomu/larkx/$(git hash-object extensions/larkx/duomu-extension.json)" sh scripts/check.sh --component larkx
+```
+
+CI 的 `larkx` 作业等 `plan` 选中后才占用一台机器，与其他检查并行。它按 `extensions/larkx/requirements.in` 安装依赖，按扩展清单锁定的提交下载上游文件，缓存命中也逐个核对 SHA-256。测试只加载通过校验的文件，无需登录。没有发现用例或任何用例跳过都会失败。
+
 ## 增量规则
+
+飞书测试单独选择。无基线时全跑，有基线时仅在改动 `extensions/larkx/`、扩展协议 `internal/extproto/`、扩展嵌入入口或相关门禁代码（见 `scripts/check.py` 的 `selects_larkx`）时运行。下表的全量范围指 Go 和前端。
 
 | 改动路径 | 执行内容 |
 | --- | --- |

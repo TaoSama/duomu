@@ -1,0 +1,286 @@
+package duomu
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+// An action the account owner asks for in Feishu that reaches people outside
+// the chat it was asked in, or that destroys something, runs only after the
+// owner approves it there. The hub keeps the exact call, shows it under the
+// answer, and runs what it kept once the owner's next message agrees.
+
+const (
+	confirmArg        = "confirm" // duomu ext do … --arg confirm=ID runs an approved call
+	errNeedsConfirm   = "needs_confirm"
+	ownerConfirmsMost = 20
+	ownerConfirmRunes = 4000 // what one answer can show in full
+	ownerConfirmKeep  = 24 * time.Hour
+)
+
+type ownerConfirm struct {
+	ID       string         `json:"id"`
+	Ext      string         `json:"ext"`
+	Action   string         `json:"action"`
+	Args     map[string]any `json:"args"`
+	Request  string         `json:"request"` // the owner's request that asked for it
+	At       time.Time      `json:"at"`
+	Answer   string         `json:"answer,omitempty"` // the send that shows it to the owner
+	Approved bool           `json:"approved,omitempty"`
+}
+
+const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
+
+var (
+	// The whole message has to agree: one that adds or changes anything gets a new answer first.
+	ownerAgrees    = regexp.MustCompile(`(?i)^(?:` + agreeWord + `[\s，。,.!！、；;~～]*)+$`)
+	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
+)
+
+// expired reports whether the owner's word on c is too old to act on.
+func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
+
+func ownerApproves(text string) bool { return ownerAgrees.MatchString(strings.TrimSpace(text)) }
+
+func (c ownerConfirm) command(bin string) string {
+	return fmt.Sprintf("%s ext do %s %s --arg %s=%s", bin, c.Ext, c.Action, confirmArg, c.ID)
+}
+
+// agreesPlainly reports whether request, the text after the trigger word,
+// agrees and is all there is to the message. The connector also puts earlier
+// messages' attachments in MediaRefs, which the owner did not choose to send.
+// settleOwnerConfirms looks at what it quotes.
+func (in incomingMsg) agreesPlainly(request string) bool {
+	switch {
+	case !ownerApproves(request):
+		return false
+	case in.View != nil && in.View.Forward != nil, len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0:
+		return false
+	}
+	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
+}
+
+// settleOwnerConfirms applies anything the owner says in the conversation to
+// the calls shown there before. Agreement approves them; the rest drops them.
+// An approved call waits for its turn unless the owner holds back. Quoting an
+// answer agrees to that one only, and quoting any other message to none. saw
+// maps the answers the owner has seen to their messages.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
+	holds := ownerHoldsBack.MatchString(text)
+	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
+	var kept []ownerConfirm
+	for _, c := range a.Confirms {
+		message, seen := saw[c.Answer]
+		switch {
+		case c.expired(now), c.Approved && holds:
+			continue
+		case !c.Approved && seen && !agrees:
+			continue
+		case !c.Approved && seen && (quoted == "" || quoted == message):
+			c.Approved = true
+			approved = append(approved, c)
+		}
+		kept = append(kept, c)
+	}
+	a.Confirms = kept
+	return approved
+}
+
+// ownerSaw maps the answers holding confirmations that reached the chat before
+// at to their messages. Call it before opening a write transaction.
+func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]string {
+	saw := map[string]string{}
+	for _, c := range confirms {
+		if _, known := saw[c.Answer]; known || c.Answer == "" {
+			continue
+		}
+		// Feishu stamps messages by the second.
+		if o := h.store.out(c.Answer); o != nil && o.State == extproto.DeliverySent && !at.Before(o.DoneAt.Truncate(time.Second)) {
+			saw[c.Answer] = o.MessageID
+		}
+	}
+	return saw
+}
+
+// writeApprovedConfirms tells the assistant, which may be a new one, what to run.
+func writeApprovedConfirms(b *strings.Builder, list []*Trigger, bin string) {
+	var approved []ownerConfirm
+	for _, t := range list {
+		approved = append(approved, t.OwnerApproved...)
+	}
+	if len(approved) == 0 {
+		return
+	}
+	b.WriteString("\n本人刚确认了下面的动作，逐条原样执行，内容以 Duomu 存下的为准：\n")
+	for _, c := range approved {
+		fmt.Fprintf(b, "- `%s`\n", c.command(bin))
+	}
+}
+
+// ownerActionNeedsConfirm follows the action's own declaration. Answering in
+// the chat, or the topic, the request came from is not reaching out.
+func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[string]any, scope *extCallerScope) bool {
+	if a.Readonly || a.Name == "download_media" { // it only replaces the extension's own copy of the file
+		return false
+	}
+	if a.Destructive == nil || *a.Destructive || a.Name == larkActionSetTone { // the tone applies to every conversation
+		return true
+	}
+	if !a.OpenWorld {
+		return false
+	}
+	_, origin, _ := channelOf(scope.OwnerThread)
+	if id != larkxID || convID(larkxID, strings.TrimSpace(actionString(args, "chat"))) != origin {
+		return true
+	}
+	topic := topicOf(scope.OwnerThread)
+	if mode := actionString(args, "reply_mode"); mode != "" && mode != "comment" && topic != "" {
+		return true // lands in the group, outside the topic
+	}
+	switch a.Name {
+	case "react_message":
+		return false
+	case "send_message", "send_images", "send_files":
+		if topic == "" {
+			return false
+		}
+		replyTo := strings.TrimSpace(actionString(args, "reply_to"))
+		if replyTo == topic {
+			return false
+		}
+		c, ok := h.store.conv(origin)
+		if !ok || replyTo == "" {
+			return true
+		}
+		roots, threads := h.resolvedAllowedTopics(c, *scope)
+		found, same := h.localMsgTopicStatus(origin, replyTo, roots, threads)
+		return !found || !same
+	}
+	return true
+}
+
+// takeOwnerConfirm returns the kept call the owner approved, once, to the
+// assistant answering the owner there.
+func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCallerScope) (map[string]any, error) {
+	_, conv, _ := channelOf(scope.OwnerThread)
+	now := h.sp.now()
+	var args map[string]any
+	_, saved := h.store.update(conv, func(c *InboxConv) {
+		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
+			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
+				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
+			})
+			if i >= 0 {
+				args = a.Confirms[i].Args
+				a.Confirms = slices.Delete(slices.Clone(a.Confirms), i, i+1)
+			}
+		})
+	})
+	if args == nil || !saved {
+		return nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
+	}
+	return args, nil
+}
+
+// askOwnerConfirm keeps the call and refuses it for now.
+func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope *extCallerScope) error {
+	_, conv, _ := channelOf(scope.OwnerThread)
+	c, ok := h.store.conv(conv)
+	if !ok || c.Kind == "doc" {
+		return extproto.Errorf(errNeedsConfirm, "%s.%s 需要本人确认，文档评论里不能确认，请本人在飞书会话或 Duomu 里发起", ext, action)
+	}
+	ref, err := newRef()
+	if err != nil {
+		return err
+	}
+	want := ownerConfirm{ID: ref, Ext: ext, Action: action, Args: maps.Clone(args), Request: scope.OwnerRequest, At: h.sp.now()}
+	same := func(p ownerConfirm) bool {
+		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
+	}
+	n := utf8.RuneCountInString(h.describeConfirm(want))
+	for _, p := range c.askOf(topicOf(scope.OwnerThread)).Confirms {
+		if p.Request == want.Request && p.Answer == "" && !same(p) { // shown in the same answer
+			n += utf8.RuneCountInString(h.describeConfirm(p))
+		}
+	}
+	if n > ownerConfirmRunes {
+		return extproto.Errorf(errNeedsConfirm, "内容 %d 字，超过 %d 字就没法完整给本人看，不能确认。请缩短，或写成文档再发链接", n, ownerConfirmRunes)
+	}
+	h.store.update(conv, func(c *InboxConv) {
+		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
+			if slices.ContainsFunc(a.Confirms, same) {
+				return // asked again in the same turn
+			}
+			a.Confirms = append(slices.Clone(a.Confirms), want)
+			a.Confirms = a.Confirms[max(0, len(a.Confirms)-ownerConfirmsMost):]
+		})
+	})
+	return extproto.Errorf(errNeedsConfirm, "已记下，等本人确认，现在没有执行。把其余要确认的动作也都调用一遍，一次问清；Duomu 会把完整内容附在你的答复后面。本人同意后你会收到执行命令。")
+}
+
+// ownerConfirmText lists what the answer to request must put to the owner.
+func (h *extHost) ownerConfirmText(ask ConvAsk, request string) (string, []string) {
+	var b strings.Builder
+	var ids []string
+	for _, c := range ask.Confirms {
+		if c.Answer != "" || c.Request != request {
+			continue
+		}
+		ids = append(ids, c.ID)
+		fmt.Fprintf(&b, "\n%d. %s", len(ids), h.describeConfirm(c))
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	word, _ := h.sp.settings().triggerWords()
+	return fmt.Sprintf("**等你确认，还没有执行：**%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
+}
+
+// Shown, not sent: a mention in the text must not ping anyone yet.
+var showLiteral = strings.NewReplacer("<", "＜", ">", "＞", "\n", "\n     ")
+
+func (h *extHost) describeConfirm(c ownerConfirm) string {
+	title := c.Action
+	if m := h.manifest(c.Ext); m != nil {
+		if a := m.action(c.Action); a != nil && a.Description != "" {
+			title, _, _ = strings.Cut(a.Description, "。")
+		}
+	}
+	lines := []string{title}
+	for _, k := range slices.Sorted(maps.Keys(c.Args)) {
+		v := fmt.Sprint(c.Args[k])
+		switch k {
+		case "chat", "target":
+			if conv, ok := h.store.conv(convID(c.Ext, v)); ok && conv.Name != "" {
+				v = conv.Name + "（" + v + "）"
+			}
+		}
+		lines = append(lines, "   - "+k+"："+showLiteral.Replace(v))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// markOwnerConfirmsShown ties the listed calls to the send that shows them.
+func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	h.store.update(conv, func(c *InboxConv) {
+		c.setAsk(topic, func(a *ConvAsk) {
+			a.Confirms = slices.Clone(a.Confirms)
+			for i := range a.Confirms {
+				if slices.Contains(ids, a.Confirms[i].ID) {
+					a.Confirms[i].Answer = answer
+				}
+			}
+		})
+	})
+}

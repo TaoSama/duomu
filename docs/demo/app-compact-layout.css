@@ -211,6 +211,15 @@
     .side-foot .foot-status .foot-pill-narrow { display: none; }
     .side-foot .foot-status .foot-pill-wide { display: inline; }
   }
+  /* Unfold #nav-changelog once side-foot content reaches 312px (sidebar 333px = 312 + 20px padding + 1px border):
+     5 icons (5*32 + 4*2 = 168px) + footer gap (4px) + widest pill across ZH/EN & all 4 skins
+     ("Updated 1230.13" 135.5px, "100/100 · New" 134.5px, "100/100 · 新版" 133px, "12/12 · 新版" 119.7px,
+      "Primary down" 118.7px, "Update failed" 113.8px, "Upd 10/12" 98.4px, "Syncing…" 90.5px) = 307.5px + 4.5px margin -> 312px. */
+  @container side-foot (min-width: 312px) {
+    .side-foot .foot-actions > #nav-changelog:not([hidden]) { display: inline-grid; }
+    .side-foot .foot-menu-folded,
+    .side-foot .foot-menu-folded-sep { display: none; }
+  }
 
   body.show-main .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); --view-safe-left: env(safe-area-inset-left); }
   body.show-main .app.sidebar-collapsed > .side { display: none; }

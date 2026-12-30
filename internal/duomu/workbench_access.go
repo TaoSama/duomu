@@ -78,7 +78,7 @@ func (sp *Super) workerOnExternalLocked(w *Worker, extensionWrite bool) bool {
 	}
 	ownThread := ""
 	if strings.HasPrefix(w.Thread, extThreadPrefix) {
-		if !extensionWrite {
+		if !extensionWrite && sp.ownerFeishuRequestLocked(w) == nil {
 			return true
 		}
 		request := anchor

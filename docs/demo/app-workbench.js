@@ -115,6 +115,7 @@ duomuApp.register(function* (shared) {
 
   const workbenchAgendaInputs = () => ({
     pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
+    day_summary_rev: shared.sup.day_summary_rev,
   });
 
   function workbenchAgenda(workerProgress) {
@@ -133,11 +134,50 @@ duomuApp.register(function* (shared) {
     };
   }
 
+  function todayUploadTarget() {
+    const t = typeof shared.targetNow === "function" ? (0, shared.targetNow)() : {};
+    const machine = t?.machine && t.machine !== "local" ? t.machine : "";
+    const hub = typeof shared.hubOf === "function" ? (0, shared.hubOf)(machine) : null;
+    return { machine, hub };
+  }
+
+  function createTodayFileBox(getDraft, onDraw, onSave) {
+    if (typeof shared.bindFiles !== "function") return null;
+    const form = document.createElement("form");
+    form.innerHTML = `<div class="files"></div><button type="button" class="attach"></button><input type="file"><textarea></textarea>`;
+    return (0, shared.bindFiles)(form, getDraft, () => getDraft().files, onDraw, onSave);
+  }
+
   // A shortcut module opens one of Duomu's pages on a given tab.
   const workbench = window.duomuWorkbench.mount({
     // The assistant needs room for a third column in addition to navigation and content.
     narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
-    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    todayCapture: {
+      toast: shared.toast,
+      sendSuper: (...args) => (0, shared.sendSuper)(...args),
+      submitSuperSay: (...args) => (0, shared.submitSuperSay)(...args),
+      pendingSays: () => shared.pendingSays || [],
+      chatEntries: () => (typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : shared.sup?.entries || []),
+      createFileBox: createTodayFileBox,
+      withFiles: (...args) => (0, shared.withFiles)(...args),
+      getUploadTarget: todayUploadTarget,
+      optBusy: {
+        has: (id) => !!shared.optBusy?.has?.(id),
+        add: (id) => shared.optBusy?.add?.(id),
+        delete: (id) => shared.optBusy?.delete?.(id),
+      },
+      optSettledLocal: {
+        get: (id) => shared.optSettledLocal?.get?.(id),
+        set: (id, val) => shared.optSettledLocal?.set?.(id, val),
+      },
+      markJustSettled: (id) => shared.markJustSettled?.(id),
+      cancelAutoPickOnDraft: (id) => (typeof shared.cancelAutoPickOnDraft === "function" ? (0, shared.cancelAutoPickOnDraft)(id) : true),
+      dismissPending: (id) => shared.dismissPending?.(id),
+      renderMarkdown: (text) => (typeof shared.md === "function" ? (0, shared.md)(text) : null),
+      getDraftStorage: () => shared.draftStorage || globalThis.duomuShareStorage || null,
+      getDraftSession: () => shared.draftSession,
+    },
     onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },

@@ -520,7 +520,7 @@ duomuApp.register(function* (shared) {
   }
   // The default model and effort belong to the default kind of agent; any
   // other kind starts from that agent's own settings.
-  const modelDefaults = (t) => t.kind === targetDefault.kind && t.alias === targetDefault.alias ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
+  const modelDefaults = (t) => targetDefault && t.kind === targetDefault.kind && t.alias === targetDefault.alias ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.alias ? "" : t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   // The effort chip follows the model the agent and alias picker settled on.
   let chipSeq = 0;

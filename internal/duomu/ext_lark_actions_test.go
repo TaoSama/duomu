@@ -98,10 +98,12 @@ func putLarkActionConv(t *testing.T, sp *Super, h *extHost, c InboxConv) {
 
 func TestLarkInboxActionsListAndSearchWithoutRun(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
-	loadBuiltinLarkxManifest(t, h)
-	if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = true }); err != nil {
-		t.Fatal(err)
-	}
+	m := loadBuiltinLarkxManifest(t, h)
+	// Not through configure, which would install and start the real extension.
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	h.runs[larkxID] = &extRun{h: h, man: m, proc: extProcState{State: extStarting}}
+	h.mu.Unlock()
 	now := time.Now()
 	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_self", Ext: larkxID, Chat: "c_self", Name: "和自己", Kind: "self", On: true, LastAt: now})
 	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_group", Ext: larkxID, Chat: "c_group", Name: "项目群", Kind: "group", LastAt: now})
@@ -163,9 +165,6 @@ func TestLarkInboxActionsListAndSearchWithoutRun(t *testing.T) {
 func TestLarkDraftActionCompletesWithoutSending(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := loadBuiltinLarkxManifest(t, h)
-	if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = true }); err != nil {
-		t.Fatal(err)
-	}
 	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_self", Ext: larkxID, Chat: "c_self", Name: "和自己", Kind: "self", On: true, Handler: handlerCollie})
 
 	hubConn, extConn := net.Pipe()
@@ -181,6 +180,7 @@ func TestLarkDraftActionCompletesWithoutSending(t *testing.T) {
 	go peer.Serve(t.Context())
 	go remote.Serve(t.Context())
 	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true} // configure would start the real one
 	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
 	h.mu.Unlock()
 

@@ -133,6 +133,7 @@ type Super struct {
 	routerDebounceDisabled    bool
 	webTyping                 map[string]time.Time
 	nowFn                     func() time.Time
+	daySummary                daySummaries
 	privateAskPane            string // latest prompt in this Router pane belongs to a private Workbench turn
 	routerScreen              screenMark
 	routerNudged              bool // the watchdog interrupted this turn once already
@@ -609,6 +610,7 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			re, e.Re = q, q
 		}
 	}
+	e.TurnReplyTo = sp.turnReplyTargetLocked(thread, reID, e, sources)
 	if err := sp.clearSilentAckLocked(e, reID); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err

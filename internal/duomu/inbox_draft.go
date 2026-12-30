@@ -182,6 +182,13 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		UnknownLabel: "对方",
 	}
 	var authScope *draftAuthScope
+	if sc := body.callerScope; sc != nil && sc.OwnerTurn && sc.AllowedConvs[c.ID] {
+		// The result arrives after the turn, when the assistant is confined
+		// to this conversation again: bind the draft so it can still read it.
+		own := *sc
+		own.Tier = callerTierOwnerExt
+		body.callerScope = &own
+	}
 	if body.callerScope != nil && body.callerScope.enforceConvScope() &&
 		(body.callerScope.IsWorker || body.callerScope.HasNonOwnerLarkRequest || body.callerScope.AllowedConvs[c.ID]) {
 		var scopeErr error
@@ -202,7 +209,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		draftTopic = authScope.TopicID
 	}
 	s.sup.mu.Lock()
-	cand := s.sup.convWorkerLocked(c, draftTopic)
+	cand := s.sup.convWorkerForLocked(c, draftTopic, authScope != nil && callerTier(authScope.CallerTier) == callerTierOwnerExt)
 	var candName string
 	if cand != nil && !cand.Ended {
 		if body.continuation == nil || cand.Name != body.continuation.Target {

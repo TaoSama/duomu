@@ -75,7 +75,7 @@ func testConvRetryHistoricalRequest(t *testing.T, worker string, live, busyDurin
 	newer.Status, newer.WaitForConvWorker, newer.LarkRequest = "failed", true, older.LarkRequest
 	sp.publishTriggerLocked(newer, th)
 	current := &Worker{
-		Name: "current-worker", Kind: "claude", Thread: thread, Conv: conv.ID,
+		Name: "current-worker", Kind: "claude", Thread: thread, Conv: conv.ID, OwnerSession: true,
 		Status: "error", Ended: !live, CreatedAt: time.Now(),
 		RuntimeError: true, LastError: "HTTP 403 Forbidden", LastFailedTrigger: newer.ID,
 	}
@@ -85,13 +85,13 @@ func testConvRetryHistoricalRequest(t *testing.T, worker string, live, busyDurin
 		current.PaneID = f.add(current.WorkspaceID, "label", current.Name, current.Kind, t.TempDir())
 	}
 	historical := &Worker{
-		Name: "historical-worker", Kind: "claude", Thread: thread, Conv: conv.ID,
+		Name: "historical-worker", Kind: "claude", Thread: thread, Conv: conv.ID, OwnerSession: true,
 		Status: "error", Ended: true, CreatedAt: current.CreatedAt.Add(-time.Minute),
 		RuntimeError: true, LastError: "HTTP 401 Unauthorized", LastFailedTrigger: older.ID,
 	}
 	sp.st.Workers[current.Name] = current
 	sp.st.Workers[historical.Name] = historical
-	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.Worker = current.Name }) })
+	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.OwnerWorker = current.Name }) })
 	sp.mu.Unlock()
 	var startDelivery sync.Once
 	hrd.local.conn.dial = func(ctx context.Context) (net.Conn, error) {

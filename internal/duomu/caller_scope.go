@@ -47,6 +47,9 @@ type extCallerScope struct {
 	Restricted             bool
 	External               bool // matches paneCaller(r, pane, true)
 	HasNonOwnerLarkRequest bool
+	OwnerRequest           string // the owner's own Feishu request it works on, see ownerFeishuRequestLocked
+	OwnerThread            string // the conversation OwnerRequest came from
+	OwnerTurn              bool   // it is the assistant answering OwnerRequest
 	draftMachine           string
 	draft                  *Trigger
 	AllowedConvs           map[string]bool            // conv IDs e.g. "larkx:chat_example_123"
@@ -330,6 +333,9 @@ func (sp *Super) workerCallerScopeLocked(w *Worker) extCallerScope {
 		if strings.HasPrefix(id, extThreadPrefix) && slices.Contains(th.Subscribers, w.Name) {
 			sc.allowThread(id)
 		}
+	}
+	if t := sp.ownerFeishuRequestLocked(w); t != nil {
+		sc.Tier, sc.OwnerRequest, sc.OwnerThread, sc.OwnerTurn = callerTierOwner, t.ID, t.Thread, w.ConvTrigger != ""
 	}
 	return sc
 }
