@@ -689,7 +689,7 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		if len(triedKeys) > 0 {
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
-		tr.ConvPriorWork = target.Manual && (tr.ConvPriorWork || priorWork)
+		tr.ConvPriorWork = tr.ConvPriorWork || priorWork // only a click passes priorWork
 		tr.ConvAutoSwitched = ""
 		if !target.Manual {
 			tr.ConvAutoSwitched = routerFallbackLabel(target.targetRef())

@@ -933,3 +933,21 @@ func TestTurnProofPaneRunsAnotherSession(t *testing.T) {
 		t.Fatalf("another session in the pane gave %+v", p)
 	}
 }
+
+// A kept answer is sent by a person; no automatic switch runs the request again.
+func TestConvReplayKeptAnswerIsNotRerun(t *testing.T) {
+	for _, mode := range replayModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newReplayEnv(t, "")
+			proveConvTurn(e.sp, e.w, e.trig)
+			e.sp.mu.Lock()
+			e.trig.ConvUnsentAnswer = "FINAL"
+			e.sp.mu.Unlock()
+			e.auto(mode)
+			e.wantStay("kept answer")
+			if mode == "settle" && e.w.Stopped {
+				t.Fatal("stopped a session whose answer is ready")
+			}
+		})
+	}
+}
