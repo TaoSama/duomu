@@ -338,6 +338,14 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 	if err == nil {
 		return ""
 	}
+	var allErr *smallModelAllFailedError
+	if errors.As(err, &allErr) {
+		if allErr.backupFailed > 0 {
+			inner := orStr(allErr.safeSummary, summarizeSmallModelErrorForNotice(allErr.cause, apiKey, proxyURL))
+			return fmt.Sprintf("主通道及 %d 个备用通道均失败（%s）", allErr.backupFailed, inner)
+		}
+		return orStr(allErr.safeSummary, summarizeSmallModelErrorForNotice(allErr.cause, apiKey, proxyURL))
+	}
 	var remoteErr *smallModelRemoteError
 	if errors.As(err, &remoteErr) {
 		return orStr(strings.TrimSpace(remoteErr.safe), "调用失败")
@@ -605,7 +613,7 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 	st.incidentFailCount++
 	st.lastFailureAt = now
 	st.lastSafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
-	st.lastRawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+	st.lastRawError = st.lastSafeError
 
 	winTotal, winFails, winFirstFail := countSmallModelWindow(st.samples)
 	byStreak := st.consecutiveFailures >= smallModelAlertConsecutiveFailures
@@ -1036,10 +1044,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 	if shortErr == "" {
 		shortErr = "调用失败"
 	}
-	fullErr := tr.lastRawError
-	if fullErr == "" {
-		fullErr = shortErr
-	}
+	fullErr := shortErr
 
 	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
 	noticeText := fmt.Sprintf("小模型失败：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",
@@ -1133,10 +1138,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 	if shortErr == "" {
 		shortErr = "节点隧道断连"
 	}
-	fullErr := tr.lastRawError
-	if fullErr == "" {
-		fullErr = shortErr
-	}
+	fullErr := shortErr
 
 	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
 	noticeText := fmt.Sprintf("节点隧道异常：%s\n模型：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",

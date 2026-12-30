@@ -306,15 +306,30 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 	callCtx, cancel := context.WithTimeout(ctx, daySummaryTimeout)
 	defer cancel()
 	sm := sp.s.ext.smallModel
-	reply, err := sm.callProtocol(callCtx, smallModelCall{
-		proto: job.model.provider.Protocol, baseURL: job.model.provider.BaseURL, proxyURL: job.model.provider.ProxyURL,
-		machine: sm.defaultMachine(), apiKey: job.model.key, model: job.model.model,
-		sysPrompt: strings.TrimSpace(system), userPrompt: input, maxTokens: daySummaryMaxTokens,
-	})
-	if err != nil {
-		return nil, err
+	var summary *daySummaryText
+	var perAttempt time.Duration
+	hasBackup := sm.hasEligibleBackup(job.model.provider.ID, job.model.model)
+	if hasBackup {
+		perAttempt = daySummaryTimeout / 2
 	}
-	summary, err := daySummaryFromReply(reply, input, given)
+	_, err = sm.callWithFallback(callCtx, smallModelFallbackOpts{
+		primaryProvider:      job.model.provider,
+		primaryAPIKey:        job.model.key,
+		primaryModel:         job.model.model,
+		machine:              sm.defaultMachine(),
+		caller:               "今日总结",
+		sysPrompt:            strings.TrimSpace(system),
+		userPrompt:           input,
+		maxTokens:            daySummaryMaxTokens,
+		perAttemptTimeout:    perAttempt,
+		backupAttemptTimeout: perAttempt,
+		validateReply: func(reply string) error {
+			var verr error
+			summary, verr = daySummaryFromReply(reply, input, given)
+			return verr
+		},
+		alertOnAllFailed: hasBackup,
+	})
 	if err != nil {
 		return nil, err
 	}

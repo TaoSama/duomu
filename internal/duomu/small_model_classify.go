@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -205,12 +206,27 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 
 	// Prepare images outside the per-call model timeout so decode/resize latency
 	// never eats into smallModelClassifyTimeout.
+	failoverOn := sm.shouldUseFailoverFor(prov.ID, model)
 	knownTextOnly := totalImageCount > 0 && sm.isModelTextOnly(prov.ID, model)
+	var failoverPlan smallModelFailoverPlan
+	needImages := !knownTextOnly && totalImageCount > 0
+	if failoverOn && totalImageCount > 0 {
+		failoverPlan = sm.resolveFailoverPlan(prov.ID, model, true)
+		defer failoverPlan.Release()
+		if !needImages {
+			for _, c := range failoverPlan.Candidates {
+				if !c.TextOnly {
+					needImages = true
+					break
+				}
+			}
+		}
+	}
 	var loadedImages []smallModelImage
 	var localImagePaths []string
 	var localImageBudget int
 	var omittedImages int
-	if !knownTextOnly && totalImageCount > 0 {
+	if needImages {
 		if len(nodeImagePaths) == 0 {
 			// Pure Hub images (Plan A).
 			loadedImages, omittedImages, _ = sm.prepareHubImagesWithSlots(ctx, ev, imagePaths, min(len(imagePaths), smallModelMaxImages))
@@ -351,6 +367,22 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if timeout <= 0 {
 		timeout = smallModelClassifyTimeout
 	}
+	caller := watchRuleUsageLabel(rule)
+	if failoverOn {
+		hasMeaningfulText := len(classifierContextLines) > 0 ||
+			strings.TrimSpace(ev.Quote) != "" ||
+			len(fileNames) > 0 ||
+			smallModelHasMeaningfulMessageText(ingressEventBody(ev))
+		return sm.classifyWithFailover(ctx, classifyFailoverInput{
+			ev: ev, primary: prov, apiKey: apiKey, model: model,
+			execMachine: execMachine, caller: caller, timeout: timeout,
+			basePrompt: basePrompt, textOnlyNote: textOnlyNote,
+			imagePaths: imagePaths, totalImageCount: totalImageCount,
+			loadedImages: loadedImages, localImagePaths: localImagePaths,
+			localImageBudget: localImageBudget, omittedImages: omittedImages,
+			hasMeaningfulText: hasMeaningfulText, plan: failoverPlan,
+		})
+	}
 	newCallCtx := func(hasLocalImgs bool) (context.Context, context.CancelFunc) {
 		budget := timeout
 		if execMachine != "" && sm.supportsNodeLocalImages(execMachine) {
@@ -405,14 +437,13 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 			call.userPrompt = basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]", totalImageCount)
 		}
 		log.Printf("small-model classify: multimodal request rejected for %s/%s (%s), falling back to text-only",
-			prov.Protocol, model, scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
+			prov.Protocol, model, summarizeSmallModelErrorForNotice(err, apiKey, prov.ProxyURL))
 		call.images = nil
 		call.localImagePaths = nil
 		call.localImageBudget = 0
 		reply, err = sm.callProtocol(cctx, call)
 	}
 	latency := time.Since(start).Milliseconds()
-	caller := watchRuleUsageLabel(rule)
 	if err != nil {
 		if !isContextCanceledOnly(cctx.Err()) {
 			sm.observeCallOutcome(smallModelOutcome{
@@ -420,7 +451,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 				caller: caller, apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
 			})
 		}
-		return IngressSemanticResult{LatencyMs: latency}, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
+		return IngressSemanticResult{LatencyMs: latency}, errors.New(summarizeSmallModelErrorForNotice(err, apiKey, prov.ProxyURL))
 	}
 	matched, reason, err := parseBinaryClassifierVerdict(reply)
 	if err != nil {
@@ -450,12 +481,471 @@ func smallModelShouldFallbackTextOnly(err error) bool {
 	if !errors.As(err, &callErr) || callErr.failure == smallModelCallModelNotFound {
 		return false
 	}
-	switch callErr.httpStatus {
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+	// Quota / billing errors (including HTTP 400 with insufficient_quota) are
+	// never image-capability rejections and must trigger normal failover.
+	if smallModelIsQuotaMessage(callErr.message) {
+		return false
+	}
+	if smallModelShouldCacheTextOnly(err) {
 		return true
+	}
+	switch callErr.httpStatus {
+	case http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		return true
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		msg := strings.ToLower(callErr.message)
+		for _, tok := range []string{
+			"image", "vision", "multimodal", "media_type", "media type",
+			"mime", "base64", "data:image", "data url", "file format",
+			"pixel", "dimension", "resolution", "decode", "corrupt",
+			"webp", "png", "jpeg", "jpg", "gif", "too large",
+		} {
+			if strings.Contains(msg, tok) {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
+}
+
+func smallModelHasMeaningfulMessageText(body string) bool {
+	s := strings.TrimSpace(body)
+	if s == "" {
+		return false
+	}
+	for _, ph := range []string{
+		"[附件]", "[图片]", "[图像]", "[图片消息]", "[表情]", "[贴纸]",
+		"[image]", "[photo]", "[attachment]", "[sticker]",
+	} {
+		for {
+			idx := strings.Index(strings.ToLower(s), ph)
+			if idx < 0 {
+				break
+			}
+			s = strings.TrimSpace(s[:idx] + " " + s[idx+len(ph):])
+		}
+	}
+	return strings.TrimSpace(s) != ""
+}
+
+var errSmallModelPureImageLoadFailed = errors.New("纯图消息图片加载失败，无法判定")
+
+type classifyFailoverInput struct {
+	ev                IngressEvent
+	primary           SmallModelProvider
+	apiKey            string
+	model             string
+	execMachine       string
+	caller            string
+	timeout           time.Duration
+	basePrompt        string
+	textOnlyNote      string
+	imagePaths        []string
+	totalImageCount   int
+	loadedImages      []smallModelImage
+	localImagePaths   []string
+	localImageBudget  int
+	omittedImages     int
+	hasMeaningfulText bool
+	plan              smallModelFailoverPlan
+}
+
+func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyFailoverInput) (IngressSemanticResult, error) {
+	start := time.Now()
+	if ctx.Err() != nil {
+		return IngressSemanticResult{LatencyMs: 0}, ctx.Err()
+	}
+
+	// Keep total wall-clock failover latency close to single-attempt main (15s ->
+	// 20s in production, vs 45-50s unbounded) so hanging models cannot stall
+	// queued watch messages behind the 4-slot semantic concurrency limit.
+	nodeHeadroom := time.Duration(0)
+	if in.execMachine != "" && sm.supportsNodeLocalImages(in.execMachine) {
+		nodeHeadroom = smallModelNodeTunnelHeadroom(in.timeout)
+		if len(in.localImagePaths) > 0 {
+			nodeHeadroom += sm.nodePrepBudget()
+		}
+	}
+	totalBudget := in.timeout + min(in.timeout/3, 5*time.Second) + nodeHeadroom
+	primaryTO := in.timeout
+	backupTO := max(in.timeout*2/3, 20*time.Millisecond)
+	if sm.hasEligibleBackup(in.primary.ID, in.model) {
+		primaryTO = max(in.timeout*2/3, 20*time.Millisecond)
+	}
+
+	// Fast text-only path shares callWithFallback directly.
+	if in.totalImageCount == 0 {
+		var matched bool
+		var reason string
+		res, err := sm.callWithFallback(ctx, smallModelFallbackOpts{
+			primaryProvider:      in.primary,
+			primaryAPIKey:        in.apiKey,
+			primaryModel:         in.model,
+			machine:              in.execMachine,
+			caller:               in.caller,
+			sysPrompt:            smallModelClassifierSystemPrompt,
+			userPrompt:           in.basePrompt,
+			maxTokens:            160,
+			perAttemptTimeout:    primaryTO,
+			backupAttemptTimeout: backupTO,
+			totalBudget:          totalBudget,
+			validateReply: func(reply string) error {
+				var perr error
+				matched, reason, perr = parseBinaryClassifierVerdict(reply)
+				return perr
+			},
+			observeAlerts: true,
+		})
+		latency := time.Since(start).Milliseconds()
+		if err != nil {
+			return IngressSemanticResult{LatencyMs: latency}, errors.New(summarizeSmallModelErrorForNotice(err, res.APIKey, res.Provider.ProxyURL))
+		}
+		verdict := watchActionIgnore
+		if matched {
+			verdict = watchActionWake
+		}
+		return IngressSemanticResult{
+			Verdict:   verdict,
+			Summary:   clip(oneLine(reason), 200),
+			LatencyMs: latency,
+		}, nil
+	}
+
+	// Multimodal path: try all vision-capable candidates first (in user order),
+	// learn text-only capability without cooling text channels, then—only if the
+	// message carries meaningful text/quote/context—fall back to text-only
+	// candidates sorted by SlotNumber (#0 primary, #1 -> #2 -> #3). Pure-image
+	// messages fail closed when images fail to load or no vision model succeeds.
+	loadedImages := in.loadedImages
+	localImagePaths := in.localImagePaths
+	localImageBudget := in.localImageBudget
+	omittedImages := in.omittedImages
+	hubFallbackLoaded := false
+
+	if !in.hasMeaningfulText && len(loadedImages) == 0 && len(localImagePaths) == 0 {
+		return IngressSemanticResult{LatencyMs: time.Since(start).Milliseconds()}, errSmallModelPureImageLoadFailed
+	}
+
+	budgetCtx, budgetCancel := context.WithTimeout(ctx, totalBudget)
+	defer budgetCancel()
+
+	formatImagePrompt := func(attachedCount, omitted int) string {
+		if attachedCount > 0 && omitted > 0 {
+			return in.basePrompt + fmt.Sprintf("\n[Note: %d of %d attached image(s) are included below; %d could not be attached.]",
+				attachedCount, in.totalImageCount, omitted)
+		}
+		if in.totalImageCount > 0 && attachedCount == 0 {
+			return in.basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]",
+				in.totalImageCount)
+		}
+		return in.basePrompt
+	}
+
+	newAttemptCtx := func(attemptTO time.Duration, hasLocalImgs bool) (context.Context, context.CancelFunc) {
+		if attemptTO <= 0 {
+			return budgetCtx, func() {}
+		}
+		budget := attemptTO
+		if in.execMachine != "" && sm.supportsNodeLocalImages(in.execMachine) {
+			budget += smallModelNodeTunnelHeadroom(attemptTO)
+			if hasLocalImgs {
+				budget += sm.nodePrepBudget()
+			}
+		}
+		return context.WithTimeout(budgetCtx, budget)
+	}
+
+	rawCandidates := in.plan.Candidates
+	if len(rawCandidates) == 0 && len(in.plan.TextOnlyFallback) == 0 {
+		rawCandidates = []smallModelCandidate{{
+			IsPrimary: true, Provider: in.primary, APIKey: in.apiKey, Model: in.model,
+			TextOnly:    sm.isModelTextOnly(in.primary.ID, in.model),
+			ConfigEpoch: sm.providerEpoch(in.primary.ID),
+		}}
+	}
+
+	type textOnlyCandidate struct {
+		cand     smallModelCandidate
+		perImage bool
+	}
+	var visionCandidates []smallModelCandidate
+	var textOnlyPool []textOnlyCandidate
+	textOnlySeen := map[string]bool{}
+	addTextOnly := func(c smallModelCandidate, perImage bool) {
+		k := smallModelTargetKey(c.Provider.ID, c.Model)
+		if !textOnlySeen[k] {
+			textOnlySeen[k] = true
+			textOnlyPool = append(textOnlyPool, textOnlyCandidate{cand: c, perImage: perImage})
+		}
+	}
+
+	primaryImageOnlySkip := false
+	for _, c := range rawCandidates {
+		if c.TextOnly {
+			if c.IsPrimary {
+				primaryImageOnlySkip = true
+			}
+			addTextOnly(c, false)
+			continue
+		}
+		visionCandidates = append(visionCandidates, c)
+	}
+
+	primarySkipped := in.plan.PrimaryCooling || in.plan.PrimaryManual || in.plan.PrimaryProbeBusy || primaryImageOnlySkip
+	var firstPrimaryErr error
+	var lastErr error
+	var lastKey, lastProxy string = in.apiKey, in.primary.ProxyURL
+	attempted := 0
+	backupFailed := 0
+
+	finishOK := func(cand smallModelCandidate, matched bool, reason string) (IngressSemanticResult, error) {
+		latency := time.Since(start).Milliseconds()
+		if cand.IsPrimary {
+			restored := sm.recordPrimarySuccessWithEpoch(cand.Provider.ID, cand.Model, cand.ConfigEpoch)
+			sm.logPrimaryRestored(cand.Provider, cand.Model, restored)
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: cand.Provider.ID, providerName: cand.Provider.Name, model: cand.Model,
+				machine: in.execMachine, caller: in.caller,
+			})
+		} else {
+			if !primaryImageOnlySkip {
+				if sm.recordBackupSuccess(in.primary.ID, in.model, cand, firstPrimaryErr, in.apiKey, in.primary.ProxyURL) {
+					sm.logSwitchToBackup(in.primary, in.model, cand, firstPrimaryErr, in.apiKey)
+				}
+			}
+			// Backup handled the request cleanly: record non-failure so alternating
+			// outages and backup successes do not trigger a false alert streak.
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
+				machine: in.execMachine, caller: in.caller,
+			})
+		}
+		verdict := watchActionIgnore
+		if matched {
+			verdict = watchActionWake
+		}
+		return IngressSemanticResult{
+			Verdict:   verdict,
+			Summary:   clip(oneLine(reason), 200),
+			LatencyMs: latency,
+		}, nil
+	}
+
+	callOne := func(cand smallModelCandidate, attemptTO time.Duration, withImages bool, prompt string) (string, error) {
+		useLocal := withImages && len(localImagePaths) > 0
+		cctx, cancel := newAttemptCtx(attemptTO, useLocal)
+		call := smallModelCall{
+			proto: cand.Provider.Protocol, baseURL: cand.Provider.BaseURL, proxyURL: cand.Provider.ProxyURL,
+			machine: in.execMachine, apiKey: cand.APIKey, model: cand.Model,
+			sysPrompt: smallModelClassifierSystemPrompt, userPrompt: prompt, maxTokens: 160,
+			upstreamTimeout: attemptTO,
+		}
+		if withImages {
+			call.images = loadedImages
+			if useLocal {
+				call.localImagePaths = localImagePaths
+				call.localImageBudget = localImageBudget
+			}
+		}
+		reply, err := sm.callProtocol(cctx, call)
+		cancel()
+		if err != nil && useLocal && errors.Is(err, errSmallModelLocalImageFallback) {
+			if !hubFallbackLoaded {
+				loadedImages, omittedImages = sm.fallbackLoadAllHubImages(budgetCtx, in.ev, in.imagePaths)
+				localImagePaths = nil
+				localImageBudget = 0
+				hubFallbackLoaded = true
+			}
+			if !in.hasMeaningfulText && len(loadedImages) == 0 {
+				return "", errSmallModelPureImageLoadFailed
+			}
+			cctx, cancel = newAttemptCtx(attemptTO, false)
+			call.localImagePaths = nil
+			call.localImageBudget = 0
+			call.images = loadedImages
+			call.userPrompt = formatImagePrompt(len(loadedImages), omittedImages)
+			reply, err = sm.callProtocol(cctx, call)
+			cancel()
+		}
+		return reply, err
+	}
+
+	stoppedEarly := false
+	for idx, cand := range visionCandidates {
+		if ctx.Err() != nil {
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			stoppedEarly = true
+			break
+		}
+		if budgetCtx.Err() != nil {
+			if lastErr == nil {
+				lastErr = budgetCtx.Err()
+			}
+			stoppedEarly = true
+			break
+		}
+		attempted++
+		lastKey, lastProxy = cand.APIKey, cand.Provider.ProxyURL
+		attemptTO := smallModelAttemptTimeout(budgetCtx, primaryTO, backupTO, idx, len(visionCandidates), cand.IsPrimary, primarySkipped)
+
+		prompt := formatImagePrompt(len(loadedImages)+len(localImagePaths), omittedImages)
+		reply, err := callOne(cand, attemptTO, true, prompt)
+		if errors.Is(err, errSmallModelPureImageLoadFailed) {
+			return IngressSemanticResult{LatencyMs: time.Since(start).Milliseconds()}, errSmallModelPureImageLoadFailed
+		}
+
+		if err != nil && smallModelShouldFallbackTextOnly(err) && ctx.Err() == nil && budgetCtx.Err() == nil {
+			cached := smallModelShouldCacheTextOnly(err)
+			if cached {
+				sm.markModelTextOnly(cand.Provider.ID, cand.Model)
+			}
+			if cand.IsPrimary {
+				primaryImageOnlySkip = true
+			}
+			// Do not cool text capability or degrade to text-only before all
+			// vision-capable candidates have been tried.
+			addTextOnly(cand, !cached)
+			continue
+		}
+
+		if err == nil {
+			matched, reason, perr := parseBinaryClassifierVerdict(reply)
+			if perr == nil {
+				return finishOK(cand, matched, reason)
+			}
+			err = &smallModelCallError{message: perr.Error(), failure: smallModelCallInvalidReply, cause: perr}
+		}
+
+		lastErr = err
+		if cand.IsPrimary {
+			firstPrimaryErr = err
+		} else {
+			backupFailed++
+		}
+		if ctx.Err() != nil || budgetCtx.Err() != nil {
+			stoppedEarly = true
+			break
+		}
+		if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
+			stoppedEarly = true
+			break
+		}
+		action, _, _ := classifySmallModelFailoverError(err)
+		if action == smFailoverNone {
+			stoppedEarly = true
+			break
+		}
+		forceCool := cand.IsPrimary && in.plan.PrimaryProbeReserved
+		sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, err, cand.ConfigEpoch, forceCool)
+	}
+
+	// All vision-capable candidates exhausted; consider text-only candidates in
+	// strict user order (primary 0, then #1 -> #2 -> #3) only when not stopped
+	// by tunnel/cancel/local error and the message carries meaningful text.
+	if !stoppedEarly {
+		for _, c := range in.plan.TextOnlyFallback {
+			addTextOnly(c, false)
+		}
+		slices.SortFunc(textOnlyPool, func(a, b textOnlyCandidate) int {
+			if a.cand.SlotNumber != b.cand.SlotNumber {
+				return cmp.Compare(a.cand.SlotNumber, b.cand.SlotNumber)
+			}
+			return strings.Compare(a.cand.SlotID, b.cand.SlotID)
+		})
+		if len(textOnlyPool) > 0 {
+			if !in.hasMeaningfulText {
+				if lastErr == nil {
+					lastErr = errors.New("纯图消息无可用视觉通道，已跳过纯文本备用")
+				}
+			} else {
+				for idx, item := range textOnlyPool {
+					cand := item.cand
+					if ctx.Err() != nil {
+						if lastErr == nil {
+							lastErr = ctx.Err()
+						}
+						break
+					}
+					if budgetCtx.Err() != nil {
+						if lastErr == nil {
+							lastErr = budgetCtx.Err()
+						}
+						break
+					}
+					attempted++
+					lastKey, lastProxy = cand.APIKey, cand.Provider.ProxyURL
+					attemptTO := smallModelAttemptTimeout(budgetCtx, primaryTO, backupTO, idx, len(textOnlyPool), cand.IsPrimary, primarySkipped)
+					note := in.textOnlyNote
+					if item.perImage {
+						note = fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]", in.totalImageCount)
+					}
+					reply, err := callOne(cand, attemptTO, false, in.basePrompt+note)
+					if err == nil {
+						matched, reason, perr := parseBinaryClassifierVerdict(reply)
+						if perr == nil {
+							return finishOK(cand, matched, reason)
+						}
+						err = &smallModelCallError{message: perr.Error(), failure: smallModelCallInvalidReply, cause: perr}
+					}
+					lastErr = err
+					if cand.IsPrimary {
+						firstPrimaryErr = err
+					} else {
+						backupFailed++
+					}
+					if ctx.Err() != nil || budgetCtx.Err() != nil {
+						break
+					}
+					if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
+						break
+					}
+					action, _, _ := classifySmallModelFailoverError(err)
+					if action == smFailoverNone {
+						break
+					}
+					forceCool := cand.IsPrimary && in.plan.PrimaryProbeReserved
+					sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, err, cand.ConfigEpoch, forceCool)
+				}
+			}
+		} else if primaryImageOnlySkip && lastErr == nil {
+			lastErr = errors.New("纯图消息无可用视觉通道")
+		}
+	}
+
+	latency := time.Since(start).Milliseconds()
+	if lastErr == nil {
+		lastErr = errors.New("小模型分类失败")
+	}
+	reportErr := lastErr
+	if backupFailed > 0 {
+		if _, _, isTunnel := isSmallModelTunnelFailure(lastErr); !isTunnel {
+			reportErr = newSmallModelAllFailedError(lastErr, backupFailed, lastKey, lastProxy)
+		}
+	}
+	_, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr)
+	if attempted > 0 && ctx.Err() == nil && (!primaryImageOnlySkip || lastIsTunnel) {
+		alertErr := firstPrimaryErr
+		if lastIsTunnel {
+			alertErr = lastErr
+		} else if alertErr == nil {
+			alertErr = lastErr
+		}
+		if backupFailed > 0 {
+			if _, _, isTunnel := isSmallModelTunnelFailure(alertErr); !isTunnel {
+				alertErr = newSmallModelAllFailedError(alertErr, backupFailed, in.apiKey, in.primary.ProxyURL)
+			}
+		}
+		sm.observeCallOutcome(smallModelOutcome{
+			providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
+			machine: in.execMachine, caller: in.caller,
+			apiKey: in.apiKey, proxyURL: in.primary.ProxyURL, err: alertErr,
+		})
+	}
+	return IngressSemanticResult{LatencyMs: latency}, errors.New(summarizeSmallModelErrorForNotice(reportErr, lastKey, lastProxy))
 }
 
 // smallModelShouldCacheTextOnly reports whether err explicitly indicates that
