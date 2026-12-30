@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -107,7 +108,14 @@ func defaultLocalUIProxyOptions() localUIProxyOptions {
 }
 
 type localUIProxyTransport struct {
+	mu   sync.RWMutex
 	base *http.Transport
+}
+
+func (t *localUIProxyTransport) current() *http.Transport {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.base
 }
 
 func newLocalUIProxyTransport(opts localUIProxyOptions) *localUIProxyTransport {
@@ -143,10 +151,15 @@ func newLocalUIProxyTransport(opts localUIProxyOptions) *localUIProxyTransport {
 	return &localUIProxyTransport{base: base}
 }
 
+// resetConnections makes every later request dial anew. Closing idle connections
+// is not enough: one that still carries a stream, such as the page's event
+// stream, stays in the pool, and requests would hang on it until a ping fails.
 func (t *localUIProxyTransport) resetConnections() {
-	if t != nil && t.base != nil {
-		t.base.CloseIdleConnections()
-	}
+	t.mu.Lock()
+	old := t.base
+	t.base = old.Clone()
+	t.mu.Unlock()
+	old.CloseIdleConnections()
 }
 
 func canRetryLocalUIRead(req *http.Request) bool {
@@ -171,12 +184,13 @@ func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, er
 		},
 	}
 	tracedReq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-	resp, err := t.base.RoundTrip(tracedReq)
+	base := t.current()
+	resp, err := base.RoundTrip(tracedReq)
 	if err == nil || req.Context().Err() != nil {
 		return resp, err
 	}
 	// Evict any other stale idle connections left over from the same outage.
-	t.base.CloseIdleConnections()
+	base.CloseIdleConnections()
 	// Only retry safe read requests that failed on a reused pooled connection;
 	// never double-dial when the hub itself is unreachable.
 	if !reused.Load() || !canRetryLocalUIRead(req) {
@@ -184,7 +198,7 @@ func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, er
 	}
 	retryReq := req.Clone(req.Context())
 	retryReq.Body = http.NoBody
-	return t.base.RoundTrip(retryReq)
+	return t.current().RoundTrip(retryReq)
 }
 
 func (s *Server) setLocalUIReset(fn func()) {

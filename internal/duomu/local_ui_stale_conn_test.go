@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -257,6 +258,58 @@ func TestLocalUIResetConnectionsOnTunnelDisconnectAndReconnect(t *testing.T) {
 	})
 	if got := resetCalls.Load(); got < 2 {
 		t.Fatalf("runNodeSessionAttempt resetLocalUIConns calls = %d, want >= 2 (connect + disconnect)", got)
+	}
+}
+
+func TestLocalUIResetLeavesConnectionThatStillStreams(t *testing.T) {
+	hub := newTestH2Hub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/events" {
+			writeJSON(w, http.StatusOK, map[string]any{"proto": r.Proto})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: 1\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	bd := &blackholeDialer{}
+	nodeSrv := &Server{node: true}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts := defaultLocalUIProxyOptions()
+	opts.tlsConfig = hub.Client().Transport.(*http.Transport).TLSClientConfig
+	opts.dialContext = bd.dial
+	local := startLocalUIWithOptions(ctx, "127.0.0.1:0", hub.URL, nodeSrv, http.NotFoundHandler(), opts)
+	if local == "" {
+		t.Fatal("startLocalUIWithOptions failed to bind")
+	}
+
+	events, err := http.Get(local + "/api/events")
+	if err != nil {
+		t.Fatalf("event stream failed: %v", err)
+	}
+	defer events.Body.Close()
+	if _, err := io.ReadFull(events.Body, make([]byte, len("data: 1\n\n"))); err != nil {
+		t.Fatalf("event stream sent nothing: %v", err)
+	}
+
+	bd.blackholeFirst()
+	// The hub cannot shut down until its side of the dead connection ends.
+	defer bd.conns[0].Close()
+	nodeSrv.resetLocalUIConns()
+
+	// Well under the ~20s a ping needs to find the dead connection.
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(local + "/api/ping")
+	if err != nil {
+		t.Fatalf("request after reset used the dead connection: %v", err)
+	}
+	defer resp.Body.Close()
+	var got struct{ Proto string }
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || got.Proto != "HTTP/2.0" {
+		t.Fatalf("proto after reset = %q (%v), want HTTP/2.0", got.Proto, err)
+	}
+	if got := bd.count(); got != 2 {
+		t.Fatalf("dials = %d, want 2", got)
 	}
 }
 
