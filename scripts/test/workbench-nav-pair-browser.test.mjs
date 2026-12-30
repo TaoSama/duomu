@@ -149,7 +149,7 @@ for (const lang of ["zh", "en"]) test(`the web address is a plain setting: saved
       if (path === "/api/ext/homeassistant" && init?.method === "POST") {
         const body = JSON.parse(init.body);
         window.sent.push(body);
-        if (!body.config.web_url.startsWith("https:")) return new Response(JSON.stringify({ error: "网页地址要填 https 地址或本机地址，只填到域名，例如 https://home.example.com", code: "bad_web_url" }), { status: 400, headers: { "Content-Type": "application/json" } });
+        if (!body.config.web_url.startsWith("https:")) return new Response(JSON.stringify({ error: "网页地址要填 https 地址或本机地址，可以带路径，不带 ? 和 # 后面的内容，例如 https://home.example.com", code: "bad_web_url" }), { status: 400, headers: { "Content-Type": "application/json" } });
         Object.assign(home.setting.config, body.config);
         return new Response(JSON.stringify({ setting: home.setting, view: home }), { headers: { "Content-Type": "application/json" } });
       }

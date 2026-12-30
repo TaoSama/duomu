@@ -72,7 +72,14 @@ func TestWBHomeAssistantWebAddressPairs(t *testing.T) {
 		{"no reading address saved", map[string]any{"web_url": site + "/"}, []WBModule{house}, "house", true},
 		{"loopback page said to be it", map[string]any{"base_url": local, "web_url": local}, []WBModule{web("house", "Home Assistant", local)}, "house", true},
 		{"other site, no fallback", map[string]any{"base_url": site, "web_url": "https://other.example.org"}, []WBModule{house}, "", false},
-		{"other name", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "Dashboard", site)}, "", false},
+		{"other name", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "客厅", site+"/lovelace/0")}, "house", true},
+		{"same path", map[string]any{"base_url": local, "web_url": site + "/lovelace/0"}, []WBModule{web("house", "Home Assistant", site+"/lovelace/0/")}, "house", true},
+		{"the only page, another path", map[string]any{"base_url": local, "web_url": site + "/lovelace/0"}, []WBModule{web("house", "客厅", site+"/energy")}, "house", true},
+		{"several, one at the path", map[string]any{"base_url": local, "web_url": site + ":443/lovelace/1"}, []WBModule{house, web("room", "客厅", site+"/lovelace/1?kiosk")}, "room", true},
+		{"several, one at the root", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("room", "客厅", site+"/lovelace/1"), web("house", "家", site+"/")}, "house", true},
+		{"several, none at the path", map[string]any{"base_url": local, "web_url": site + "/lovelace/2"}, []WBModule{house, web("room", "客厅", site+"/lovelace/1")}, "", false},
+		{"other port", map[string]any{"base_url": local, "web_url": site + ":8123"}, []WBModule{house}, "", false},
+		{"other scheme", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "Home Assistant", "http://home.example.org")}, "", false},
 		{"page removed", map[string]any{"base_url": local, "web_url": site}, nil, "", false},
 		{"two pages of the site", map[string]any{"base_url": local, "web_url": site}, []WBModule{house, web("again", "Home Assistant", site)}, "", false},
 		{"stored value is unusable", map[string]any{"base_url": site, "web_url": "ftp://x"}, []WBModule{house}, "", false},
@@ -127,7 +134,7 @@ func TestHomeAssistantWebAddressSetting(t *testing.T) {
 		t.Fatalf("companions = %v", got)
 	}
 	for _, bad := range []any{"http://home.example.org", "http://192.168.1.4:8123", "home.example.org", "https://", "https://:443", "https://me:pw@home.example.org",
-		site + "/lovelace/0", site + "/?a=1", site + "/#a", "ftp://home.example.org", "javascript:alert(1)", 5} {
+		site + ":99999", site + ":65536", site + ":0", site + "/lovelace/0?a=1", site + "/?a=1", site + "/#a", "ftp://home.example.org", "javascript:alert(1)", 5} {
 		rec := save(bad)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), codeBadWebURL) {
 			t.Fatalf("%v: %d %s", bad, rec.Code, rec.Body)
@@ -140,11 +147,38 @@ func TestHomeAssistantWebAddressSetting(t *testing.T) {
 	if _, sent := manifest.programConfig(config)[wbHomeAssistantWebURL]; sent {
 		t.Fatal("the program gets the web address")
 	}
-	for _, good := range []string{"http://127.0.0.1:8123", "http://[::1]:8123", "http://localhost:8123", "https://192.168.1.4:8123", ""} {
+	for _, good := range []string{"http://127.0.0.1:8123", "http://[::1]:8123", "http://localhost:8123", "https://192.168.1.4:8123", site + ":65535", site + "/lovelace/0", ""} {
 		if rec := save(good); rec.Code != http.StatusOK {
 			t.Fatalf("%q: %d %s", good, rec.Code, rec.Body)
 		}
 	}
+	// Switched off or removed, the extension gives the web page its card back.
+	paired := func() bool { return wb.companionPages(wb.config().Modules)["house"] == view.ID }
+	if save(site); !paired() {
+		t.Fatal("not paired")
+	}
+	enable := func(on bool) {
+		host.mu.Lock()
+		set := host.sets[manifest.ID]
+		set.Enabled = on
+		host.sets[manifest.ID] = set
+		host.mu.Unlock()
+	}
+	if enable(false); paired() {
+		t.Fatal("paired while switched off")
+	}
+	if enable(true); !paired() {
+		t.Fatal("not paired again")
+	}
+	host.mu.Lock()
+	delete(host.cat, manifest.ID)
+	host.mu.Unlock()
+	if paired() {
+		t.Fatal("paired without the extension")
+	}
+	host.mu.Lock()
+	host.cat[manifest.ID] = manifest
+	host.mu.Unlock()
 	if stopped || host.run(manifest.ID) != run {
 		t.Fatal("the program was restarted")
 	}

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -18,10 +19,10 @@ const (
 	codeBadWebURL = "bad_web_url"
 )
 
-var errBadWebURL = errors.New("网页地址要填 https 地址或本机地址，只填到域名，例如 https://home.example.com")
+var errBadWebURL = errors.New("网页地址要填 https 地址或本机地址，可以带路径，不带 ? 和 # 后面的内容，例如 https://home.example.com")
 
-// normalizeWBWebURL checks a site's address as you type it: https, or http on
-// this computer, without a path. Empty stays empty.
+// normalizeWBWebURL checks a page's address as you type it: https, or http on
+// this computer, without a query. Empty stays empty.
 func normalizeWBWebURL(value any) (string, error) {
 	raw, ok := value.(string)
 	if !ok {
@@ -31,14 +32,27 @@ func normalizeWBWebURL(value any) (string, error) {
 		return "", nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !httpURL(raw) || u.Hostname() == "" || !wbSiteRoot(u) || (u.Scheme != "https" && !wbLoopback(u)) {
+	if err != nil || !httpURL(raw) || u.Hostname() == "" || !wbPort(u) || !wbPathOnly(u) || (u.Scheme != "https" && !wbLoopback(u)) {
 		return "", errBadWebURL
 	}
-	return u.Scheme + "://" + u.Host, nil
+	return u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// wbPort: a browser opens no address with a port out of range.
+func wbPort(u *url.URL) bool {
+	if u.Port() == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && n > 0
+}
+
+func wbPathOnly(u *url.URL) bool {
+	return !u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
 }
 
 func wbSiteRoot(u *url.URL) bool {
-	return (u.Path == "/" || u.Path == "") && u.RawPath == "" && !u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
+	return (u.Path == "/" || u.Path == "") && u.RawPath == "" && wbPathOnly(u)
 }
 
 func wbLoopback(u *url.URL) bool {
@@ -46,24 +60,50 @@ func wbLoopback(u *url.URL) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
 }
 
-// wbHomeAssistantOrigin is the site a web module has to be of: the web address
-// if there is one (webFirst), else the address the figures are read from. ""
-// pairs nothing.
-func wbHomeAssistantOrigin(config map[string]any) (origin string, webFirst bool) {
-	if webURL, _ := config[wbHomeAssistantWebURL].(string); webURL != "" { // checked when saved
-		return wbOrigin(webURL), true
-	}
+// wbHomeAssistantOrigin is the site the figures are read from. "" pairs nothing.
+func wbHomeAssistantOrigin(config map[string]any) string {
 	baseURL, ok := config["base_url"].(string)
 	if !ok || !httpURL(baseURL) {
-		return "", false
+		return ""
 	}
 	base, err := url.Parse(baseURL)
 	// A loopback address on the extension computer and one on the browser
 	// or hub may point to different instances.
 	if err != nil || !wbSiteRoot(base) || wbLoopback(base) {
-		return "", false
+		return ""
 	}
-	return wbOrigin(baseURL), false
+	return wbOrigin(baseURL)
+}
+
+// wbWebAt is the web module an address stands for, whatever its title: the only
+// one of that site, or the only one at that very path among several.
+func wbWebAt(modules []wbModuleView, address string) *wbModuleView {
+	pagePath := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		return path.Clean("/" + u.Path)
+	}
+	origin, want := wbOrigin(address), pagePath(address)
+	var site, exact []*wbModuleView
+	for i := range modules {
+		m := &modules[i]
+		if m.Kind != wbKindWeb || !httpURL(m.URL) || wbOrigin(m.URL) != origin {
+			continue
+		}
+		site = append(site, m)
+		if pagePath(m.URL) == want {
+			exact = append(exact, m)
+		}
+	}
+	switch {
+	case len(site) == 1:
+		return site[0]
+	case len(exact) == 1:
+		return exact[0]
+	}
+	return nil
 }
 
 // Associate the pinned overview with its unique matching web module. The
@@ -71,10 +111,6 @@ func wbHomeAssistantOrigin(config map[string]any) (origin string, webFirst bool)
 // settings are used independently of the extension. Layout reads never
 // rewrite the stored module or move its data to another module.
 func setWBHomeAssistantWeb(modules []wbModuleView, config map[string]any) {
-	origin, webFirst := wbHomeAssistantOrigin(config)
-	if origin == "" {
-		return
-	}
 	var overview *wbModuleView
 	for i := range modules {
 		m := &modules[i]
@@ -84,6 +120,19 @@ func setWBHomeAssistantWeb(modules []wbModuleView, config map[string]any) {
 		}
 	}
 	if overview == nil || overview.ExtView.Title == "" {
+		return
+	}
+	if webURL, _ := config[wbHomeAssistantWebURL].(string); webURL != "" { // checked when saved
+		if overview.ExtView.State == "disabled" {
+			return // no figures to stand for the page
+		}
+		if web := wbWebAt(modules, webURL); web != nil {
+			overview.OpenWebID, overview.OpenWebFirst = web.ID, true
+		}
+		return
+	}
+	origin := wbHomeAssistantOrigin(config)
+	if origin == "" {
 		return
 	}
 	var web *wbModuleView
@@ -99,7 +148,7 @@ func setWBHomeAssistantWeb(modules []wbModuleView, config map[string]any) {
 		web = m
 	}
 	if web != nil {
-		overview.OpenWebID, overview.OpenWebFirst = web.ID, webFirst
+		overview.OpenWebID = web.ID
 	}
 }
 
