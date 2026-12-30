@@ -145,17 +145,17 @@ function loadWorkbenchActivity(globals) {
 test("Today uses persisted progress outside chat history and prefers a newer report in the same run", () => {
   const created = "2026-11-30T08:00:00Z";
   const reportAt = "2026-11-30T09:00:00Z";
-  const worker = { name: "check", created_at: created, status: "working" };
+  const worker = { name: "check", topic: "配置体检", created_at: created, status: "working" };
   const sup = { workers: [worker], entries: [] };
   const activity = loadWorkbenchActivity({
     sup, state: { agents: [] }, ext: [], STATUS_LABEL: { working: "工作中" },
     liveWorkerPane: () => ({ pane_id: "p1" }), workerStatus: (w) => w.status,
     workingStatus: (status) => status === "working", workerLabel: (w) => w.name,
-    panePresentation: () => ({ sub: "会话" }), workerHref: (_, pane) => "#/p/" + pane,
+    panePresentation: () => ({ sub: "会话 · 刚刚", subTime: "刚刚" }), workerHref: (_, pane) => "#/p/" + pane,
   });
   const saved = { check: { created_at: created, task: "核对配置", last_report: "已通过首轮核对", report_at: reportAt } };
   let [row] = activity(saved);
-  assert.equal(row.title, "核对配置");
+  assert.equal(row.title, "配置体检", "the topic names the work, never the dispatch text");
   assert.equal(row.detail, "已通过首轮核对");
   assert.equal(row.at, reportAt);
   assert.equal(row.href, "#/p/p1");
@@ -165,6 +165,7 @@ test("Today uses persisted progress outside chat history and prefers a newer rep
   assert.equal(row.detail, "开始回归");
 
   worker.created_at = "2026-11-30T11:00:00Z";
+  delete worker.topic;
   [row] = activity(saved);
   assert.equal(row.title, "check");
   assert.equal(row.detail, "会话");
@@ -204,6 +205,23 @@ test("Today keeps running sessions with the same ID from different agent kinds",
     extName: (session) => session.id,
   });
   assert.deepEqual(Array.from(activity(), (row) => row.href), ["#/x/other-agent"]);
+});
+
+test("Today shows the conclusion itself and drops a sentence the hub cut short", () => {
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
+  const start = new Date(2026, 10, 30), end = new Date(2026, 11, 1);
+  const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
+  const say = (id, hours, text) => ({ id, role: "collie", at: at(hours), text });
+  const rows = duomuWorkbenchTodayData.outcomeItems({ workers: [], pending: [], entries: [
+    say("e1", 9, "结论：今晚可以放量。\n北京时间 1 …"),
+    say("e2", 10, "结论：\n缓存键漏了锁文件。\n已补上。"),
+    say("e3", 11, "结论：排序稳定。\n两个边界都跑过。剩下的明天 1…"),
+  ] }, [], start, end);
+  assert.deepEqual(Array.from(rows, ({ title, detail }) => [title, detail]).sort(), [
+    ["结论：今晚可以放量。", ""],
+    ["结论：排序稳定。", "两个边界都跑过。"],
+    ["结论：缓存键漏了锁文件。", "已补上。"],
+  ].sort());
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
@@ -717,7 +735,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
 });
 
 test("triage says a question once when the original already opens with it", () => {
-  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "snooze", "today-data", "triage"]);
   const html = (item) => duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", context: [], href: "#/d/e1", ...item } });
   const long = "旧脚本整理完了，那三个从没在生产环境跑过的回滚脚本要怎么处理才合适，是移走留档还是直接删掉，你来定一下就行？";
   assert.match(html({ title: long, body: long }), /<h2 id="wb-triage-title" class="visually-hidden">/);
