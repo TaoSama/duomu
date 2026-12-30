@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import nullcontext
 from contextvars import copy_context
 
@@ -25,6 +26,7 @@ from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
 RECENT_TTL = 30
+ACTIVE_READ_WAIT = 8  # seconds, as long as the hub waits for a window
 OLDER_PREVIEW_TTL = 65
 RECENT_CHATS = 16
 MEDIA_MOST = 20 << 20
@@ -261,20 +263,29 @@ class History:
         with self.lock:
             cached = self.cache.get(key)
             siblings = {k: v for k, v in self.cache.items() if k[0] == chat}
-            if (cached and cached[0] > time.monotonic()) or key in self.active:
+            fetch = reading = None
+            if cached and (cached[0] > time.monotonic() or key in self.active):
                 # A poll or second browser can reuse the last window while one request refreshes it.
-                window, topic_mode, history = cached[1:] if cached else ([], False, None)
-                fetch = None
-                if cached and key not in self.active and chat not in self.receipt_reads:
+                window, topic_mode, history = cached[1:]
+                if key not in self.active and chat not in self.receipt_reads:
                     receipt_changes = self.receipts.take_changes(chat)
                     if receipt_changes:
                         self.receipt_reads.add(chat)
+            elif key in self.active:
+                reading = self.active[key]
             else:
-                fetch = self.active[key] = object()
+                fetch = self.active[key] = Future()
                 self.receipts.take_changes(chat)  # the full window rereads all watched IDs
+        if reading is not None:
+            # With no window to show yet, an empty one would pass for an empty chat.
+            try:
+                window, topic_mode, history = reading.result(timeout=ACTIVE_READ_WAIT)
+            except FutureTimeout as exc:
+                raise Error("timeout", "读取飞书消息超时") from exc
         if fetch is not None:
             try:
                 window, topic_mode, history = self._read(chat, locale=locale)
+                fetch.set_result((window, topic_mode, history))
                 with self.lock:
                     if self.active.get(key) is fetch:
                         for receipt_key in ("group_reads", "peer_reads"):
@@ -284,6 +295,10 @@ class History:
                         self.cache.move_to_end(key)
                         while len(self.cache) > RECENT_CHATS:
                             self.cache.popitem(last=False)
+            except Exception as exc:
+                if not fetch.done():
+                    fetch.set_exception(exc)
+                raise
             finally:
                 with self.lock:
                     if self.active.get(key) is fetch:

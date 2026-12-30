@@ -9,6 +9,7 @@ duomuApp.register(function* (shared) {
     get larkThreadOpen() { return larkThreadOpen; }, set larkThreadOpen(value) { larkThreadOpen = value; },
     get inboxCur() { return inboxCur; }, set inboxCur(value) { inboxCur = value; },
     get inboxDetail() { return inboxDetail; }, set inboxDetail(value) { inboxDetail = value; },
+    get inboxLoadError() { return inboxLoadError; }, set inboxLoadError(value) { inboxLoadError = value; },
     get inboxPreview() { return inboxPreview; }, set inboxPreview(value) { inboxPreview = value; },
     get extLogin() { return extLogin; }, set extLogin(value) { extLogin = value; },
     get inboxPreviewSelection() { return inboxPreviewSelection; }, set inboxPreviewSelection(value) { inboxPreviewSelection = value; },
@@ -117,6 +118,7 @@ duomuApp.register(function* (shared) {
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
   let inboxPreviewSelection = false;
+  let inboxLoadError = ""; // why the open conversation has nothing to show
   let botWizard = null;
   const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;

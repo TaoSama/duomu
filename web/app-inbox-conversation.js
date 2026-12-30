@@ -53,6 +53,7 @@ duomuApp.register(function* (shared) {
     shared.inboxCur = id;
     shared.inboxCfgOpen = false;
     shared.inboxSentBanner = "";
+    shared.inboxLoadError = "";
     if (switching) {
       if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
       globalThis.duomuInboxMention?.clear?.(id);
@@ -104,8 +105,12 @@ duomuApp.register(function* (shared) {
     (0, shared.drawAuto)(autoData.inbox);
     if (switching && typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
     const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
-    return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async () => {
+    return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async (loaded) => {
       if (!active()) return;
+      if (loaded === false) {
+        (0, shared.drawAuto)(autoData.inbox, null, true);
+        return;
+      }
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
       if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && shared.inboxDetail.conv.kind !== "doc" && !shared.inboxDetail.history_unavailable &&
           (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
@@ -427,6 +432,7 @@ duomuApp.register(function* (shared) {
     if (!used.includes(id)) shared.store.set("usedInboxReminders", [...used, id].slice(-300));
   }
 
+  const LINK_WAIT_MS = 500;
   async function openInboxLink(link) {
     activeInboxLink = link;
     shared.store.set("autoTab", shared.autoTab = "inbox");
@@ -450,6 +456,8 @@ duomuApp.register(function* (shared) {
         link.targetMessageId = "";
         try {
           await loaded;
+          // A failed read is tried again by the poll or the reader; the target opens after it.
+          while (active() && shared.inboxCur === conv && !shared.inboxDetail) await (0, shared.sleep)(LINK_WAIT_MS);
           if (!active() || shared.inboxCur !== conv) return;
           if (shared.inboxDetail?.conv.kind === "doc") {
             linkedDoc = await openDocLink(shared.inboxDetail, link.topic);

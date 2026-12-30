@@ -171,6 +171,13 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (b.hasAttribute("data-conv-close")) { (0, shared.leaveInboxLink)(); (0, shared.closeInboxConv)(); return; }
+    if (b.hasAttribute("data-conv-retry")) {
+      shared.inboxLoadError = "";
+      (0, shared.drawAuto)(shared.autoData.inbox);
+      await (0, shared.loadConv)(true);
+      if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true);
+      return;
+    }
     if (b.hasAttribute("data-inbox-older")) { (0, shared.loadInboxOlder)(); return; }
     if (b.hasAttribute("data-conv-cfg")) { shared.inboxCfgOpen = !shared.inboxCfgOpen; (0, shared.drawAuto)(shared.autoData.inbox); return; }
     if (b.dataset.convOutAlertClose) {

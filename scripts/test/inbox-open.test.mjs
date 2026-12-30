@@ -41,7 +41,7 @@ function fixture(ids = ["one", "two"]) {
     api: (path, options) => {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
       const requests = path.endsWith("&preview=1") ? previews : reads;
-      return new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
+      return new Promise((resolve, reject) => requests.push({ path, options, resolve, reject }));
     },
     autoTimer: null, wbInboxSelectFirst: false, inboxSearchRequest: null,
     inboxSearchTimer: null, clearInterval() {}, clearTimeout() {},
@@ -89,7 +89,7 @@ function fixture(ids = ["one", "two"]) {
     section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loadErrorNow: () => inboxLoadError, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
@@ -680,10 +680,11 @@ test("failed and connecting polls keep loaded history, merge local messages, and
   assert.equal(f.detailNow().history_unavailable, true);
   assert.equal(f.detailNow().history_connecting, undefined);
 
-  // Switching away and back does not serve a stale cached success that hides the ongoing failure.
+  // Switching away and back shows what was read, with the ongoing failure still on it.
   f.openInboxConv("two");
   f.openInboxConv("one");
-  assert.equal(f.draws.at(-1).detail, null);
+  assert.deepEqual(Array.from(f.draws.at(-1).detail.msgs, (m) => m.text), ["完整历史", "新到的消息", "第三轮新消息"]);
+  assert.equal(f.draws.at(-1).detail.history_unavailable, true);
   const recover = f.loaded();
   f.reads.at(-1).resolve({
     conv: { ...f.convs[0] },
@@ -718,4 +719,74 @@ test("cached Lark detail preserves its localized name while the list name stays 
   assert.equal(f.draws.at(-1).detail.conv.name, "Renamed");
   f.reads[2].resolve(f.detail(0, "New message"));
   await renamed;
+});
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a conversation that cannot be read is tried once more, then says why and stays open", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one");
+  assert.ok(f.reads[0].options.signal instanceof AbortSignal, "a lost request must end");
+  f.reads[0].reject(new DOMException("signal timed out", "TimeoutError"));
+  await tick();
+  assert.equal(f.reads.length, 1, "the retry waits a moment");
+  assert.equal(f.draws.at(-1).preview.conv.preview, "latest");
+  f.previewDelays.shift()();
+  await tick();
+  assert.equal(f.reads.length, 2);
+  f.reads[1].reject(Object.assign(new Error("bad gateway"), { status: 502 }));
+  await opening;
+  assert.equal(f.reads.length, 2, "one retry only");
+  assert.equal(f.draws.at(-1).id, "one");
+  assert.equal(f.loadErrorNow(), "bad gateway");
+  assert.deepEqual(f.seen, []);
+
+  const poll = f.loadConv();
+  f.reads[2].resolve(f.detail(0, "recovered"));
+  await poll;
+  assert.equal(f.loadErrorNow(), "");
+  assert.equal(f.detailNow().msgs[0].text, "recovered");
+});
+
+test("a retry that succeeds opens the conversation as usual", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one");
+  f.reads[0].reject(new TypeError("Failed to fetch"));
+  await tick();
+  f.previewDelays.shift()();
+  await tick();
+  f.reads[1].resolve(f.detail(0, "history"));
+  await opening;
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "history");
+  assert.deepEqual(f.seen, ["one"]);
+});
+
+test("a failed refresh keeps the messages on screen and never marks the conversation read", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  f.reads[0].resolve(f.detail(0, "history"));
+  await f.loaded();
+  f.openInboxConv("two");
+  const seen = f.seen.length;
+  const reopening = f.openInboxConv("one");
+  f.reads[2].reject(Object.assign(new Error("bad gateway"), { status: 502 }));
+  await reopening;
+  assert.equal(f.draws.at(-1).id, "one");
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "history");
+  assert.equal(f.loadErrorNow(), "");
+  assert.equal(f.seen.length, seen);
+});
+
+test("a retry pending when the reader leaves is dropped, and a deleted conversation closes", async () => {
+  const f = fixture();
+  const left = f.openInboxConv("one");
+  f.reads[0].reject(new TypeError("Failed to fetch"));
+  await tick();
+  f.openInboxConv("two");
+  f.previewDelays.shift()();
+  await left;
+  assert.deepEqual(f.reads.map((r) => r.path), ["/api/inbox/conv?id=one", "/api/inbox/conv?id=two"]);
+  f.reads[1].reject(Object.assign(new Error("no conversation two"), { status: 404 }));
+  await f.loaded();
+  assert.equal(f.draws.at(-1).id, "");
 });

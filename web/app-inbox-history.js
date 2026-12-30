@@ -201,6 +201,28 @@ duomuApp.register(function* (shared) {
       }
     }
   }
+  // The hub gives the extension 8 s and then answers with what it has. A request
+  // still open after this was lost on the way and would never settle.
+  const INBOX_CONV_TIMEOUT_MS = 12_000;
+  const INBOX_CONV_RETRY_MS = 500;
+  const INBOX_CONV_SLOW_MS = 3000;
+  const retryableRead = (err) => !err.status || err.status >= 500 || err.status === 429;
+  const readErrorText = (err) => err.name === "TimeoutError"
+    ? (globalThis.DuomuI18n?.t("inbox.loadConvTimeout") ?? "读取会话超时") : err.message;
+  async function readConv(url, options, retry) {
+    const started = Date.now();
+    try {
+      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.timeout(INBOX_CONV_TIMEOUT_MS) });
+      const elapsed = Date.now() - started;
+      if (elapsed >= INBOX_CONV_SLOW_MS) globalThis.duomuFeedbackDiagnostics?.recordAPI(url, options.method || "GET", "slow", elapsed);
+      return d;
+    } catch (err) {
+      if (!retryableRead(err) || !retry()) throw err;
+      await (0, shared.sleep)(INBOX_CONV_RETRY_MS);
+      if (!retry()) throw err;
+      return readConv(url, options, () => false);
+    }
+  }
   let inboxLoading = null;
   let inboxConvEpoch = 0;
   const inboxConvVersions = new Map();
@@ -217,6 +239,8 @@ duomuApp.register(function* (shared) {
     }
     return invalidatedLoadingCur;
   }
+  // Resolves to false when the conversation could not be read. What is already
+  // on screen stays there; with nothing to show, the page says why and offers a retry.
   function loadConv(preview = false, openDoc = false) {
     const id = shared.inboxCur;
     if (!id) return Promise.resolve();
@@ -228,9 +252,10 @@ duomuApp.register(function* (shared) {
     const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
     inboxLoading = request;
     const url = inboxConvURL(id, lang);
+    const entering = !shared.inboxDetail && !shared.inboxLoadError;
     const fresh = openDoc
-      ? (0, shared.api)(url.replace("/conv?", "/conv/open?"), { method: "POST" })
-      : (0, shared.api)(url);
+      ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST" }, () => false)
+      : readConv(url, {}, () => entering && !stale());
     // The list preview paints immediately. A small local window can arrive
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
@@ -263,7 +288,7 @@ duomuApp.register(function* (shared) {
       d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
       if (lang) d.inboxLang = lang;
       shared.inboxDetails.delete(id);
-      if (!d.history_unavailable) {
+      if (!d.history_unavailable || d.history_loaded) { // a kept window reopens with the failure still shown
         shared.inboxDetails.set(id, { detail: d, sourceName, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
         if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
       }
@@ -279,16 +304,22 @@ duomuApp.register(function* (shared) {
       }
       shared.inboxDetail = d;
       shared.inboxPreview = null;
+      shared.inboxLoadError = "";
       refreshInboxUnread(d);
       resolveInboxUnread(d);
       await shared.inboxLark.refreshTopic();
       await shared.inboxLark.refreshReply?.();
     }).catch((err) => {
-      if (!stale()) {
+      if (stale()) return;
+      if (err.status === 404) {
         shared.inboxDetails.delete(id);
         shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxLark.reset(); (0, shared.toast)(err.message, "attn");
         if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
+        return false;
       }
+      if (shared.inboxDetail) console.debug("refreshing conversation:", err.message);
+      else shared.inboxLoadError = readErrorText(err);
+      return false;
     }).finally(() => {
       if (inboxLoading === request) inboxLoading = null;
     });

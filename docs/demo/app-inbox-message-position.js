@@ -22,6 +22,7 @@ duomuApp.register(function* (shared) {
       settingsOpen: shared.inboxCfgOpen,
       workbench: (0, shared.workbenchInbox)(),
       preview: shared.inboxDetail ? null : shared.inboxPreview,
+      loadError: shared.inboxDetail ? "" : shared.inboxLoadError,
       unreadAnchor: u?.anchorId || "",
       unreadCount: u?.count || 0,
       unreadExact: !!u?.exact,

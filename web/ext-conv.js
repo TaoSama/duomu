@@ -14,11 +14,11 @@
       extLabel, kindLabel, outLine, dayLabel, avatar, avatarImage, SQUARE,
     } = deps;
 
-    function convPreviewHTML(d, linkedStatus) {
+    function convPreviewHTML(d, linkedStatus, loadError) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
       const preview = clean(c?.preview), messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
       const backLabel = tx("inbox.backList", null, "返回会话列表");
-      return `<div class="card conv-card" data-inbox-conv-preview aria-busy="true">
+      return `<div class="card conv-card" data-inbox-conv-preview${loadError ? "" : ' aria-busy="true"'}>
         <div class="card-h conv-head">
           <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(backLabel)}" data-tip="${esc(backLabel)}">${ico("chevron-left")}</button>
           ${c ? `<div class="conv-title">${avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
@@ -27,7 +27,7 @@
           <div class="conv-preview-msgs">
             ${messages.length ? `<ul class="rows" aria-label="${esc(tx("inbox.localPreviewAria", null, "本地已保留消息"))}">${messages.map((text) => `<li class="empty-row">${esc(text)}</li>`).join("")}</ul>` : preview ? `<div class="empty-row">${esc(preview)}</div>` : ""}
           </div>
-          <div class="conv-banner" role="status">${esc(linkedStatus || (messages.length ? tx("inbox.syncingHistory", null, "正在同步完整历史，暂显示本地已保留消息…") : tx("inbox.loadingConv", null, "正在读取会话…")))}</div>
+          ${loadError ? `<div class="conv-banner warn" role="alert"><span>${esc(loadError)}</span><button type="button" class="btn small" data-conv-retry>${esc(tx("common.retry", null, "重试"))}</button></div>` : `<div class="conv-banner" role="status">${esc(linkedStatus || (messages.length ? tx("inbox.syncingHistory", null, "正在同步完整历史，暂显示本地已保留消息…") : tx("inbox.loadingConv", null, "正在读取会话…")))}</div>`}
         </div>
       </div>`;
     }
@@ -97,7 +97,7 @@
       }).join("");
     }
 
-    const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus)
+    const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus, opts.loadError)
       : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>${esc(tx("inbox.pickConvTitle", null, "选一个会话"))}</b><span class="muted">${esc(tx("inbox.pickConvSub", null, "查看时间正序历史、直接回复、AI 帮回或带上下文发给 Duomu"))}</span></div></div></div>`;
 
     const inboxHistoryHTML = (older, topicFeed) => (older?.next || older?.error)
