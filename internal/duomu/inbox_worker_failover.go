@@ -175,13 +175,30 @@ func (h *extHost) clearConvLaunchFailureStateLocked(w *Worker, key string, t *Tr
 			t.ConvChannel = nil
 		}
 	}
+	var clearTrigs []string
+	if t != nil && t.ID != "" {
+		clearTrigs = append(clearTrigs, t.ID)
+	}
+	changed := false
 	for _, prev := range h.sp.st.Workers {
-		if prev == w || prev.Conv != key {
+		if prev == nil || prev == w || prev.Conv != key {
 			continue
 		}
-		if prev.LastFailedTrigger != "" {
-			prev.LastFailedTrigger = ""
-			h.sp.changed()
+		sameTrigger := t != nil && t.ID != "" && prev.LastFailedTrigger == t.ID
+		orphanedErr := prev.LastFailedTrigger == "" && (w == nil || prev.OwnerSession == w.OwnerSession) &&
+			(prev.RuntimeError || prev.LastError != "" || !prev.ResumeAt.IsZero() || prev.Resumed != 0)
+		if !sameTrigger && !orphanedErr {
+			continue
 		}
+		if prev.RuntimeError || prev.LastFailedTrigger != "" || prev.LastError != "" || !prev.ResumeAt.IsZero() || prev.Resumed != 0 {
+			prev.clearResume()
+			changed = true
+		}
+	}
+	if len(clearTrigs) > 0 && h.sp.clearConvRetryEntriesLocked(clearTrigs) {
+		changed = true
+	}
+	if changed {
+		h.sp.changed()
 	}
 }

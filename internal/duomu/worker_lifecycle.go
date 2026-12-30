@@ -322,7 +322,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		} else {
 			answerQueued = true
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
-			sp.clearWorkerRecovery(w)
+			sp.clearWorkerConvSuccess(w, trigger)
 		}
 		return
 	}
