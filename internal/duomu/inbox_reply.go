@@ -411,6 +411,12 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if useVisibleReplyRead {
+		hasReadSnap := body.ReadPosition != nil || body.ReadSeenIDs != nil || body.ReadMessageID != ""
+		if !hasReadSnap {
+			if plan, ok := s.ext.store.markConvRead(c.ID); ok && plan.had && !plan.pending.at.IsZero() {
+				s.ext.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
+			}
+		}
 		s.applyInboxReplyRead(c, replyTo, body.ReplyMode, body.ReadMessageID, body.ReadPosition, body.ReadSeenIDs)
 	}
 	updated, _ := s.ext.store.conv(c.ID)

@@ -105,3 +105,73 @@ test("snapshot for direct reply collects visible messages and replyTo without sk
   assert.equal(snap.message, null);
   assert.deepEqual([...snap.seenIds], ["114", "115", "112"]);
 });
+
+test("hidden or unfocused page snapshot must not report visible rows", () => {
+  const hiddenWindow = { addEventListener() {} };
+  const hiddenDocument = { visibilityState: "hidden", hasFocus: () => false, addEventListener() {} };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-read-progress.js", import.meta.url), "utf8"), {
+    window: hiddenWindow, document: hiddenDocument, setTimeout, clearTimeout,
+  });
+  const mk = (id, p) => ({ id: String(id), inbox_position: { stream: "m", position: p, badge: p, badged: true, proof: "p" + p } });
+  const rowEl = (id, top) => ({ dataset: { msgId: String(id) }, getBoundingClientRect: () => ({ top, bottom: top + 60, height: 60 }) });
+  const detail = {
+    conv: { id: "c", read_source: { stream: "m", account: "u", position: 10, last_position: 11, badge: 10, last_badge: 11 } },
+    msgs: [mk(111, 11)],
+  };
+  const ctrl = hiddenWindow.duomuInboxReadProgress.bind({
+    current: () => ({ detail, list: { getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }), children: [rowEl(111, 10)] } }),
+    write: async () => ({}),
+    notify() {},
+  });
+  const snap = ctrl.snapshot("");
+  assert.equal(snap?.seenIds?.length ?? 0, 0);
+});
+
+async function runVisibleBrowse(source, visiblePositions, readThrough = null) {
+  const wnd = { addEventListener() {} };
+  const doc = { visibilityState: "visible", hasFocus: () => true, addEventListener() {} };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-read-progress.js", import.meta.url), "utf8"), {
+    window: wnd, document: doc, setTimeout, clearTimeout, console,
+  });
+  const mk = (p) => ({ id: String(100 + p), inbox_position: { stream: "m", position: p, badge: p, badged: true, proof: "p" + p } });
+  const rowEl = (p, i) => ({ dataset: { msgId: String(100 + p) }, getBoundingClientRect: () => ({ top: i * 60, bottom: i * 60 + 60, height: 60 }) });
+  const writes = [];
+  const detail = { conv: { id: "c", read_source: source, read_through: readThrough }, msgs: [11, 12, 13, 14, 15].map(mk) };
+  const ctrl = wnd.duomuInboxReadProgress.bind({
+    current: () => ({ detail, list: { getBoundingClientRect: () => ({ top: 0, bottom: 300, height: 300 }), children: visiblePositions.map(rowEl) } }),
+    write: async (id, m, seenIds, seenOnly) => {
+      writes.push({ msgId: m.id, seenIds: [...seenIds], seenOnly: !!seenOnly });
+      return {};
+    },
+    notify() {},
+  });
+  ctrl.schedule();
+  await new Promise((r) => setTimeout(r, 380));
+  return { writes, ctrl };
+}
+
+test("opened at bottom: visible 14,15 reported as seen-only without advancing past unseen 11-13", async () => {
+  const { writes } = await runVisibleBrowse({ stream: "m", account: "u", position: 10, last_position: 15, badge: 10, last_badge: 15 }, [14, 15]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].seenOnly, true);
+  assert.deepEqual(writes[0].seenIds, ["114", "115"]);
+});
+
+test("after own reply moved position to 16, scrolling up to view 11-13 reports once and deduplicates", async () => {
+  const { writes, ctrl } = await runVisibleBrowse({ stream: "m", account: "u", position: 16, last_position: 16, badge: 15, last_badge: 15 }, [11, 12, 13]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].seenOnly, true);
+  assert.deepEqual(writes[0].seenIds, ["111", "112", "113"]);
+  // Second dwell on same visible rows must not re-report.
+  ctrl.schedule();
+  await new Promise((r) => setTimeout(r, 380));
+  assert.equal(writes.length, 1);
+});
+
+test("control: contiguous 11,12 advances read position and reports seenIds", async () => {
+  const { writes } = await runVisibleBrowse({ stream: "m", account: "u", position: 10, last_position: 15, badge: 10, last_badge: 15 }, [11, 12]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].seenOnly, false);
+  assert.equal(writes[0].msgId, "112");
+  assert.deepEqual(writes[0].seenIds, ["111", "112"]);
+});

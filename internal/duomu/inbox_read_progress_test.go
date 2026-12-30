@@ -644,3 +644,264 @@ func TestInboxMarkReadPositionedPushSetsExactTargetPosition(t *testing.T) {
 		t.Fatalf("expected MaxBadge=11, got %+v", plan.target)
 	}
 }
+
+func setupR1ReadSync(t *testing.T, handler func(context.Context, string, json.RawMessage) (any, error)) (*Server, *extHost, *extRun, InboxConv) {
+	t.Helper()
+	sp, host, _ := newExtTestHub(t)
+	man := fakeManifest(larkxID, "receive")
+	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capRead, capSend, capLarkInbox)
+	man.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	client := extproto.NewPeer(a, a, "h", nil, nil)
+	conn := extproto.NewPeer(b, b, "p", handler, nil)
+	go client.Serve(t.Context())
+	go conn.Serve(t.Context())
+	run := &extRun{
+		h:      host,
+		man:    man,
+		peer:   client,
+		cancel: func() {},
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	cfg := man.configWithDefaults(map[string]any{"read_back": true})
+	cfg[larkPersonalToneKey] = ""
+	cfg[larkInstructionsKey] = ""
+	host.mu.Lock()
+	host.cat[larkxID] = man
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Config: cfg}
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+	conv, _, err := host.fileIncoming(man, incomingMsg{Chat: "123", ID: "113", Text: "x", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(15)
+	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 10, LastPosition: &tail, Badge: 10, LastBadge: 15,
+	})
+	return sp.s, host, run, conv
+}
+
+func postSignedReadThrough(t *testing.T, s *Server, conv InboxConv, p int64, seenOnly bool, ids ...string) {
+	t.Helper()
+	m := InboxMsg{ID: "113", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+		Stream: "m", Position: p, Badge: p, Badged: true,
+	}}}
+	s.signInboxRead(conv, &m)
+	body := map[string]any{"id": conv.ID, "message_id": m.ID, "position": m.InboxPosition, "seen_ids": ids}
+	if seenOnly {
+		body["seen_only"] = true
+	}
+	b, _ := json.Marshal(body)
+	w := httptest.NewRecorder()
+	s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(b)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("read-through: %d %s", w.Code, w.Body)
+	}
+}
+
+// P1-3: Read fails once, then own reply/mobile read moves Feishu's position to tail;
+// undelivered messageIds must survive with Position=-1 and be delivered on replay.
+func TestInboxReadThroughFailedIDsSurviveSourceAdvance(t *testing.T) {
+	calls := make(chan extproto.ReadThrough, 9)
+	failNext := make(chan bool, 4)
+	failNext <- true
+	failNext <- false
+	s, host, run, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		if m != extproto.MReadThrough {
+			return extproto.ReadStates{}, nil
+		}
+		var r extproto.ReadThrough
+		_ = json.Unmarshal(raw, &r)
+		calls <- r
+		if <-failNext {
+			return nil, extproto.Errorf("x", "429")
+		}
+		return struct{}{}, nil
+	})
+	postSignedReadThrough(t, s, conv, 13, false, "111", "112", "113")
+	<-calls
+	for i := 0; i < 100; i++ {
+		c, _ := host.store.conv(conv.ID)
+		if c.PendingReadThrough != nil && c.PendingReadThrough.Attempts == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tail := int64(16)
+	c, _ := host.store.conv(conv.ID)
+	s.observeInboxRead(c, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 16, LastPosition: &tail, Badge: 15, LastBadge: 15,
+	})
+	c, _ = host.store.conv(conv.ID)
+	if c.PendingReadThrough == nil || c.PendingReadThrough.Position != -1 || len(c.PendingReadThrough.MessageIDs) != 3 {
+		t.Fatalf("undelivered message IDs lost or position not trimmed: %+v", c.PendingReadThrough)
+	}
+	_, _, _ = host.store.changeConv(conv.ID, func(cur *InboxConv) error {
+		cur.PendingReadThrough.NextRetryAt = time.Time{}
+		return nil
+	})
+	run.syncRead(t.Context())
+	select {
+	case req := <-calls:
+		if req.Position != -1 || !reflect.DeepEqual(req.MessageIDs, []string{"111", "112", "113"}) {
+			t.Fatalf("replayed %+v, want pos=-1 ids=[111 112 113]", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("undelivered message IDs were not replayed after source advance")
+	}
+	c, _ = host.store.conv(conv.ID)
+	if c.PendingReadThrough != nil {
+		t.Fatalf("pending not cleared after delivery: %+v", c.PendingReadThrough)
+	}
+}
+
+// P1-1: Turning read_back off immediately drops pending backlog so re-enabling
+// before the next periodic sync never sends pre-disable messages.
+func TestInboxReadThroughOffOnDropsBacklog(t *testing.T) {
+	calls := make(chan extproto.ReadThrough, 9)
+	s, host, run, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		if m != extproto.MReadThrough {
+			return extproto.ReadStates{}, nil
+		}
+		var r extproto.ReadThrough
+		_ = json.Unmarshal(raw, &r)
+		calls <- r
+		return nil, extproto.Errorf("x", "429")
+	})
+	postSignedReadThrough(t, s, conv, 13, false, "113")
+	<-calls
+	for i := 0; i < 100; i++ {
+		c, _ := host.store.conv(conv.ID)
+		if c.PendingReadThrough != nil && c.PendingReadThrough.Attempts == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := host.configure(larkxID, func(set *ExtSetting) { set.Config["read_back"] = false }); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := host.store.conv(conv.ID); c.PendingReadThrough != nil {
+		t.Fatalf("disabling read_back did not clear backlog immediately: %+v", c.PendingReadThrough)
+	}
+	if _, err := host.configure(larkxID, func(set *ExtSetting) { set.Config["read_back"] = true }); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = host.store.changeConv(conv.ID, func(c *InboxConv) error {
+		if c.PendingReadThrough != nil {
+			c.PendingReadThrough.NextRetryAt = time.Time{}
+		}
+		return nil
+	})
+	run.syncRead(t.Context())
+	select {
+	case r := <-calls:
+		t.Fatalf("backlog from before switch-off was sent: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// P1-5: Concurrent read-through updates and conversation list serialization must be race-free.
+func TestInboxReadThroughConcurrentSerializeRace(t *testing.T) {
+	s, host, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		return nil, extproto.Errorf("x", "429")
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 500; i++ {
+			for _, c := range host.store.list(larkxID) {
+				_, _ = json.Marshal(c)
+			}
+		}
+	}()
+	for i := 0; i < 30; i++ {
+		postSignedReadThrough(t, s, conv, 11+int64(i%5), false, "11"+string(rune('0'+i%10)))
+	}
+	<-done
+}
+
+// P2-2 + P2-3: New seen IDs arriving while an RPC is in flight drain immediately after
+// settlement without waiting 30s; exceeding 200 IDs retains the newest 200.
+func TestInboxReadThroughCoalescesInflightAndKeepsNewestIDs(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	calls := make(chan extproto.ReadThrough, 4)
+	callNum := 0
+	s, _, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		if m != extproto.MReadThrough {
+			return struct{}{}, nil
+		}
+		var r extproto.ReadThrough
+		_ = json.Unmarshal(raw, &r)
+		callNum++
+		calls <- r
+		if callNum == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		return struct{}{}, nil
+	})
+	postSignedReadThrough(t, s, conv, 12, true, "112")
+	<-firstStarted
+	postSignedReadThrough(t, s, conv, 14, true, "114")
+	close(releaseFirst)
+
+	got1 := <-calls
+	if got1.Position != -1 || !reflect.DeepEqual(got1.MessageIDs, []string{"112"}) {
+		t.Fatalf("first call = %+v, want pos=-1 ids=[112]", got1)
+	}
+	select {
+	case got2 := <-calls:
+		if got2.Position != -1 || !reflect.DeepEqual(got2.MessageIDs, []string{"114"}) {
+			t.Fatalf("second coalesced call = %+v, want pos=-1 ids=[114]", got2)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight seen IDs did not drain immediately after settlement")
+	}
+
+	// P2-3: keeping newest 200 when > 200 IDs are sanitized.
+	many := make([]string, 205)
+	for i := range many {
+		many[i] = string(rune('1'+(i/100))) + string(rune('0'+((i/10)%10))) + string(rune('0'+(i%10)))
+	}
+	kept := sanitizeLarkReadIDs(many)
+	if len(kept) != 200 || kept[0] != many[5] || kept[199] != many[204] {
+		t.Fatalf("expected newest 200 IDs [%s..%s], got len=%d [%s..%s]",
+			many[5], many[204], len(kept), kept[0], kept[len(kept)-1])
+	}
+}
+
+// P2-4: Reply without read snapshot fields (e.g. prompt-button preview) clears local
+// unread immediately without triggering a Feishu read-mark RPC.
+func TestInboxReplyWithoutSnapshotClearsLocalUnreadWithoutFeishuRPC(t *testing.T) {
+	readRPCs := make(chan string, 4)
+	s, host, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		switch m {
+		case extproto.MChannelSend:
+			return extproto.SendResult{MessageID: "9002"}, nil
+		case extproto.MReadThrough, extproto.MReadMark:
+			readRPCs <- m
+			return struct{}{}, nil
+		default:
+			return struct{}{}, nil
+		}
+	})
+	body, _ := json.Marshal(map[string]any{"id": conv.ID, "text": "quick preview reply"})
+	w := httptest.NewRecorder()
+	s.inboxReply(w, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("reply: %d %s", w.Code, w.Body)
+	}
+	saved, _ := host.store.conv(conv.ID)
+	if saved.Unread != 0 {
+		t.Fatalf("reply without snapshot left stale local unread=%d", saved.Unread)
+	}
+	select {
+	case m := <-readRPCs:
+		t.Fatalf("reply without snapshot must not send Feishu read RPC %s", m)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

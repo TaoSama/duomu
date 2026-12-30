@@ -200,6 +200,9 @@ duomuApp.register(function* (shared) {
     const buttonHTML = button.innerHTML;
     const composerPanel = typeof button.closest === "function" ? (confirmDraft ? button.closest(".conv-draft") : button.hasAttribute("data-conv-ai-direct") ? button.closest(".conv-dock") : null) : null;
     const composerControls = composerPanel ? [...composerPanel.querySelectorAll("textarea, button, input")] : [];
+    const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
+      ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
+      : null;
     inboxReplies.add(id);
     (0, shared.busy)(button, true, globalThis.DuomuI18n?.t("inbox.sending") ?? "发送中…");
     for (const control of composerControls) control.disabled = true;
@@ -212,12 +215,9 @@ duomuApp.register(function* (shared) {
         if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
-      const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
-        ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
-        : null;
       const readReplyPayload = readSnap ? {
         ...(readSnap.message?.inbox_position?.proof ? { read_message_id: readSnap.message.id, read_position: readSnap.message.inbox_position } : {}),
-        ...(readSnap.seenIds?.length ? { read_seen_ids: readSnap.seenIds } : {}),
+        read_seen_ids: readSnap.seenIds || [],
       } : {};
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, ...larkReply, ...readReplyPayload, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
       if (reminder) {

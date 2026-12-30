@@ -137,7 +137,7 @@ type extRun struct {
 	pull              chan struct{}
 	pulling           sync.Mutex
 	readSyncGate        chan struct{}
-	readThroughInflight map[string]struct{}
+	readThroughInflight map[string]bool
 	readPass            uint64
 	readHotSeen       map[string]uint64
 	readHotCycle      uint64
@@ -488,6 +488,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 			x.EnabledAt = time.Now()
 		}
 	}
+	dropPendingRead := !m.readBack(x.Config) || !x.Enabled
 	h.sets[id] = x
 	h.wakeExtensionAlerts()
 	h.saveSetsLocked()
@@ -499,6 +500,9 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 		old = nil
 	}
 	h.mu.Unlock()
+	if dropPendingRead && h.store != nil {
+		h.store.clearPendingReadThroughExt(id)
+	}
 	// The old program stops before a new one starts: two at once would
 	// steal each other's messages.
 	if old != nil {

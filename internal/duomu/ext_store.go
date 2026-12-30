@@ -484,6 +484,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	}
 	before := *current
 	c := before
+	c.PendingReadThrough = c.PendingReadThrough.clone()
 	if err := fn(&c); err != nil {
 		return before, true, err
 	}
@@ -493,6 +494,31 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	st.convs[c.ID] = &c
 	notify = larkPendingMaybeDiffers(&before, &c)
 	return c, true, nil
+}
+
+func (st *extStore) clearPendingReadThroughExt(ext string) {
+	if st == nil || ext == "" {
+		return
+	}
+	st.mu.Lock()
+	var ids []string
+	for id, c := range st.convs {
+		if c.Ext == ext && c.PendingReadThrough != nil {
+			ids = append(ids, id)
+		}
+	}
+	st.mu.Unlock()
+	for _, id := range ids {
+		if _, _, err := st.changeConv(id, func(c *InboxConv) error {
+			if c.PendingReadThrough == nil {
+				return errInboxReadUnchanged
+			}
+			c.PendingReadThrough = nil
+			return nil
+		}); err != nil && !errors.Is(err, errInboxReadUnchanged) {
+			log.Printf("ext %s: clear pending read through %s: %v", ext, id, err)
+		}
+	}
 }
 
 func (st *extStore) list(ext string) []InboxConv {

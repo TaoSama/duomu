@@ -428,8 +428,8 @@ class FeishuConversations:
             if mid and mid not in seen:
                 seen.add(mid)
                 want.append(mid)
-                if len(want) >= MARK_READ_MSG_WINDOW:
-                    break
+        if len(want) > MARK_READ_MSG_WINDOW:
+            want = want[-MARK_READ_MSG_WINDOW:]
         if not want:
             return []
 

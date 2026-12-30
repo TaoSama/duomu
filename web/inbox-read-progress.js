@@ -91,18 +91,14 @@
   function bind({ current, write, notify }) {
     let session, timer;
 
-    function resolveState(requireFocus = true) {
+    function active() {
       const state = current();
       if (!state?.detail?.conv.read_source) return null;
-      if (requireFocus && (document.visibilityState !== "visible" || !document.hasFocus())) return null;
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return null;
       const { id, read_source: source } = state.detail.conv;
       const key = JSON.stringify([id, source.account, source.stream]);
-      if (!session || session.key !== key) session = { key, seen: new Map(), ack: null, pending: null };
+      if (!session || session.key !== key) session = { key, seen: new Map(), reportedIds: new Set(), ack: null, pending: null };
       return state;
-    }
-
-    function active() {
-      return resolveState(true);
     }
 
     function currentFrom(detail, reading) {
@@ -141,13 +137,14 @@
       return visibleNow;
     }
 
-    function submit(message, state, explicit, seenIds = []) {
+    function submit(message, state, explicit, seenIds = [], seenOnly = false) {
       const reading = session;
       if (reading.pending || !message?.inbox_position?.proof) return;
-      reading.pending = write(state.detail.conv.id, message, seenIds).then((res) => {
+      reading.pending = write(state.detail.conv.id, message, seenIds, seenOnly).then((res) => {
+        for (const id of seenIds) reading.reportedIds.add(id);
         const source = state.detail.conv.read_source;
-        const through = source.stream.startsWith("r:") ? res.read_topics?.[source.stream] : res.read_through;
-        if (through?.stream === source.stream && newer(through, reading.ack)) reading.ack = through;
+        const through = source.stream.startsWith("r:") ? res?.read_topics?.[source.stream] : res?.read_through;
+        if (!seenOnly && through?.stream === source.stream && newer(through, reading.ack)) reading.ack = through;
       }).catch((err) => {
         if (explicit) notify(err.message, "attn");
         else console.debug("Inbox read progress:", err.message);
@@ -155,22 +152,44 @@
       return reading.pending;
     }
 
+    function collectSeenIds(visibleNow, candidate, from, reading, skipReported) {
+      const ids = [];
+      const seen = new Set();
+      const add = (id) => {
+        const s = String(id || "");
+        if (RAW_MSG_ID.test(s) && (!skipReported || !reading.reportedIds.has(s)) && !seen.has(s)) {
+          seen.add(s);
+          ids.push(s);
+        }
+      };
+      if (candidate) {
+        for (const id of seenMessageIds(reading.seen.values(), from, candidate.inbox_position.position)) add(id);
+      }
+      for (const m of visibleNow) {
+        if (m.inbox_position?.stream === "m" && isSyncablePeerMessage(m)) add(m.id);
+      }
+      return { ids, add };
+    }
+
     function check() {
       const state = active();
       if (!state) return;
       const { boundary, from } = currentFrom(state.detail, session);
-      if (!sourceUnread(boundary, from)) return;
       for (const [position, message] of session.seen) {
         if (position <= (from.position ?? -1) || message.inbox_position.badge < from.badge) session.seen.delete(position);
       }
-      collectVisible(state, session, from, boundary);
-      const candidate = visibleThrough(session.seen.values(), from);
-      if (candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from)) {
-        const seenIds = boundary.stream === "m"
-          ? seenMessageIds(session.seen.values(), from, candidate.inbox_position.position)
-          : [];
+      const visibleNow = collectVisible(state, session, from, boundary);
+      const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
+      const advances = !!(candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from));
+      const newSeenIds = boundary.stream === "m"
+        ? collectSeenIds(visibleNow, advances ? candidate : null, from, session, true).ids
+        : [];
+      const target = advances
+        ? candidate
+        : (newSeenIds.length ? [...visibleNow].reverse().find((m) => m.inbox_position?.stream === "m" && m.inbox_position?.proof) : null);
+      if (target) {
         if (session.pending) void session.pending.then(() => schedule());
-        else void submit(candidate, state, false, seenIds);
+        else void submit(target, state, false, newSeenIds, !advances);
       }
     }
 
@@ -195,33 +214,17 @@
             seenIds.push(String(message.id));
           }
         }
-        await submit(message, nextState, true, seenIds);
+        await submit(message, nextState, true, seenIds, false);
       }
     }
 
     function snapshot(replyTo = "") {
-      const state = resolveState(false);
+      const state = active();
       if (!state || state.detail.conv.read_source?.stream !== "m") return null;
       const { boundary, from } = currentFrom(state.detail, session);
       const visibleNow = collectVisible(state, session, from, boundary);
       const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
-      const ids = [];
-      const seen = new Set();
-      const add = (id) => {
-        const s = String(id || "");
-        if (RAW_MSG_ID.test(s) && !seen.has(s)) {
-          seen.add(s);
-          ids.push(s);
-        }
-      };
-      if (candidate) {
-        for (const id of seenMessageIds(session.seen.values(), from, candidate.inbox_position.position)) add(id);
-      }
-      for (const m of visibleNow) {
-        const pos = m.inbox_position;
-        if (pos?.stream === "m" && pos.position <= boundary.position) continue;
-        if (isSyncablePeerMessage(m)) add(m.id);
-      }
+      const { ids, add } = collectSeenIds(visibleNow, candidate, from, session, false);
       if (RAW_MSG_ID.test(String(replyTo || ""))) {
         const target = (state.detail.msgs || []).find((m) => String(m.id) === String(replyTo));
         if (!target || isSyncablePeerMessage(target)) add(replyTo);

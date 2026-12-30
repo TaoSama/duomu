@@ -686,20 +686,31 @@ func (r *extRun) markReadThrough(c InboxConv) {
 	r.markReadThroughCtx(ctx, c)
 }
 
-func (r *extRun) acquireReadThrough(convID string) (func(), bool) {
+func (r *extRun) acquireReadThrough(convID string) (func(retryIfDirty bool) bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.readThroughInflight == nil {
-		r.readThroughInflight = map[string]struct{}{}
+		r.readThroughInflight = map[string]bool{}
 	}
 	if _, busy := r.readThroughInflight[convID]; busy {
+		r.readThroughInflight[convID] = true
 		return nil, false
 	}
-	r.readThroughInflight[convID] = struct{}{}
-	return func() {
+	r.readThroughInflight[convID] = false
+	released := false
+	return func(retryIfDirty bool) bool {
 		r.mu.Lock()
+		defer r.mu.Unlock()
+		if released {
+			return false
+		}
+		if retryIfDirty && r.readThroughInflight[convID] {
+			r.readThroughInflight[convID] = false
+			return true
+		}
 		delete(r.readThroughInflight, convID)
-		r.mu.Unlock()
+		released = true
+		return false
 	}, true
 }
 
@@ -707,88 +718,96 @@ func (r *extRun) markReadThroughCtx(ctx context.Context, c InboxConv) bool {
 	if !r.running() || !r.h.readBackEnabled(r.man.ID) {
 		return false
 	}
-	release, ok := r.acquireReadThrough(c.ID)
+	finish, ok := r.acquireReadThrough(c.ID)
 	if !ok {
 		return false
 	}
-	defer release()
+	defer finish(false)
 
-	cur, found := r.h.store.conv(c.ID)
-	if !found {
-		cur = c
+	sent := false
+	for ctx.Err() == nil && r.running() && r.h.readBackEnabled(r.man.ID) {
+		cur, found := r.h.store.conv(c.ID)
+		if !found {
+			cur = c
+		}
+		pending := cur.PendingReadThrough.trimCaughtUp(cur.ReadSource)
+		if pending == nil {
+			if cur.PendingReadThrough != nil {
+				r.clearPendingReadThrough(cur.ID)
+			}
+			return sent
+		}
+		sentIDs := slices.Clone(pending.MessageIDs)
+		in := extproto.ReadThrough{
+			Contribution: r.man.Contributes.Connector.ID,
+			Chat:         cur.Chat,
+			Account:      pending.Account,
+			Position:     pending.Position,
+			MessageIDs:   sentIDs,
+		}
+		if err := r.call(ctx, extproto.MReadThrough, in, nil); err != nil {
+			log.Printf("ext %s: mark read through chat=%s position=%d ids=%d: %v",
+				r.man.ID, cur.Chat, pending.Position, len(sentIDs), err)
+			r.notePendingReadThroughFailure(cur.ID, pending.Account)
+			return sent
+		}
+		sent = true
+		hasMore := r.settlePendingReadThrough(cur.ID, pending.Account, pending.Position, sentIDs)
+		if !hasMore && !finish(true) {
+			return true
+		}
 	}
-	if cur.PendingReadThrough == nil || cur.ReadSource == nil ||
-		cur.ReadSource.Stream != "m" || cur.ReadSource.Account == "" ||
-		cur.PendingReadThrough.Account != cur.ReadSource.Account {
-		return false
-	}
-	pending := *cur.PendingReadThrough
-	sentIDs := slices.Clone(pending.MessageIDs)
-	if pending.Position < 0 && len(sentIDs) == 0 {
-		r.clearPendingReadThrough(cur.ID, "", 0)
-		return false
-	}
-	in := extproto.ReadThrough{
-		Contribution: r.man.Contributes.Connector.ID,
-		Chat:         cur.Chat,
-		Account:      pending.Account,
-		Position:     pending.Position,
-		MessageIDs:   sentIDs,
-	}
-	if err := r.call(ctx, extproto.MReadThrough, in, nil); err != nil {
-		log.Printf("ext %s: mark read through chat=%s position=%d ids=%d: %v",
-			r.man.ID, cur.Chat, pending.Position, len(sentIDs), err)
-		r.notePendingReadThroughFailure(cur.ID, pending.Account)
-		return false
-	}
-	r.settlePendingReadThrough(cur.ID, pending.Account, pending.Position, sentIDs)
-	return true
+	return sent
 }
 
-func (r *extRun) settlePendingReadThrough(convID, account string, sentPos int64, sentIDs []string) {
+func (r *extRun) settlePendingReadThrough(convID, account string, sentPos int64, sentIDs []string) bool {
 	sentSet := make(map[string]struct{}, len(sentIDs))
 	for _, id := range sentIDs {
 		sentSet[id] = struct{}{}
 	}
+	hasMore := false
 	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
-		if c.PendingReadThrough == nil || c.PendingReadThrough.Account != account {
+		p := c.PendingReadThrough
+		if p == nil || p.Account != account {
 			return errInboxReadUnchanged
 		}
 		var remain []string
-		for _, id := range c.PendingReadThrough.MessageIDs {
+		for _, id := range p.MessageIDs {
 			if _, ok := sentSet[id]; !ok {
 				remain = append(remain, id)
 			}
 		}
-		if c.PendingReadThrough.Position <= sentPos && len(remain) == 0 {
+		nextPos := p.Position
+		if nextPos <= sentPos {
+			nextPos = -1
+		}
+		if nextPos < 0 && len(remain) == 0 {
 			c.PendingReadThrough = nil
 			return nil
 		}
-		if c.PendingReadThrough.Position <= sentPos {
-			c.PendingReadThrough.Position = -1
-		}
-		c.PendingReadThrough.MessageIDs = remain
-		c.PendingReadThrough.Attempts = 0
-		c.PendingReadThrough.NextRetryAt = time.Time{}
+		p.Position, p.MessageIDs, p.Attempts, p.NextRetryAt = nextPos, remain, 0, time.Time{}
+		hasMore = true
 		return nil
 	})
 	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
 		log.Printf("ext %s: settle pending read through %s: %v", r.man.ID, convID, err)
 	}
+	return hasMore
 }
 
 func (r *extRun) notePendingReadThroughFailure(convID, account string) {
 	now := time.Now()
 	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
-		if c.PendingReadThrough == nil || c.PendingReadThrough.Account != account {
+		p := c.PendingReadThrough
+		if p == nil || p.Account != account {
 			return errInboxReadUnchanged
 		}
-		c.PendingReadThrough.Attempts++
-		if c.PendingReadThrough.Attempts >= pendingReadThroughMaxAttempts {
+		p.Attempts++
+		if p.Attempts >= pendingReadThroughMaxAttempts {
 			c.PendingReadThrough = nil
 			return nil
 		}
-		c.PendingReadThrough.NextRetryAt = now.Add(pendingReadThroughBackoff(c.PendingReadThrough.Attempts))
+		p.NextRetryAt = now.Add(pendingReadThroughBackoff(p.Attempts))
 		return nil
 	})
 	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
@@ -796,12 +815,9 @@ func (r *extRun) notePendingReadThroughFailure(convID, account string) {
 	}
 }
 
-func (r *extRun) clearPendingReadThrough(convID, account string, position int64) {
+func (r *extRun) clearPendingReadThrough(convID string) {
 	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
 		if c.PendingReadThrough == nil {
-			return errInboxReadUnchanged
-		}
-		if account != "" && (c.PendingReadThrough.Account != account || c.PendingReadThrough.Position > position) {
 			return errInboxReadUnchanged
 		}
 		c.PendingReadThrough = nil
@@ -829,10 +845,8 @@ func (r *extRun) replayReadThrough(ctx context.Context) {
 			continue
 		}
 		expired := (!p.At.IsZero() && now.Sub(p.At) > pendingReadThroughTTL) || p.Attempts >= pendingReadThroughMaxAttempts
-		invalid := c.ReadSource == nil || c.ReadSource.Stream != "m" || c.ReadSource.Account != p.Account
-		caughtUp := !invalid && p.Position >= 0 && c.ReadSource.Position >= p.Position
-		if !enabled || expired || invalid || caughtUp {
-			r.clearPendingReadThrough(c.ID, "", 0)
+		if !enabled || expired || p.trimCaughtUp(c.ReadSource) == nil {
+			r.clearPendingReadThrough(c.ID)
 			continue
 		}
 		if !p.NextRetryAt.IsZero() && now.Before(p.NextRetryAt) {
