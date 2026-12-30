@@ -196,6 +196,7 @@ BROWSER_TESTS = (
     "scripts/test/paste-cards.test.mjs",
     "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/landscape-topic-pending-browser.test.mjs",
+    "scripts/test/mobile-composer-spacing-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {

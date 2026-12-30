@@ -77,7 +77,6 @@ for (const [name, viewport] of [["mouse", DESKTOP], ["touch", PHONE]]) {
       const page = await openChat(t, viewport);
       if (side) await goto(page, pane(1), "#thread");
       const at = await aim(page, side ? "#thread" : "#super-thread", ".re-btn"), hand = await finger(page, touch);
-      const scroll = await page.evaluate((sel) => { const el = testShared.scroller(document.querySelector(sel)); return el.scrollTop; }, side ? "#thread" : "#super-thread");
       await hand.down(at);
       await update(page, side, "等一等");
       await wait(500);
@@ -89,13 +88,14 @@ for (const [name, viewport] of [["mouse", DESKTOP], ["touch", PHONE]]) {
       if (!(touch && !side)) { await hand.up(); await wait(200); }
 
       const again = await aim(page, side ? "#thread" : "#super-thread", ".re-btn");
+      const beforeDrag = await page.evaluate((sel) => testShared.scroller(document.querySelector(sel)).scrollTop, side ? "#thread" : "#super-thread");
       await hand.down(again);
       await update(page, side, "拖一拖");
       for (let i = 1; i <= 6; i++) { await hand.move({ x: again.x, y: again.y + i * 12 }); await wait(16); }
       await wait(200);
       assert.equal(await shows(page, side, "拖一拖"), true, "shown while still dragging");
       await hand.up();
-      if (touch) assert.notEqual(await page.evaluate((sel) => testShared.scroller(document.querySelector(sel)).scrollTop, side ? "#thread" : "#super-thread"), scroll, "it scrolled");
+      if (touch) assert.notEqual(await page.evaluate((sel) => testShared.scroller(document.querySelector(sel)).scrollTop, side ? "#thread" : "#super-thread"), beforeDrag, "it scrolled");
     });
   }
 }
