@@ -1,8 +1,6 @@
 package duomu
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,50 +10,11 @@ import (
 	"time"
 )
 
-func newSearchPromoteHub(t *testing.T) *Server {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
-	srv := &Server{herdr: newHerdr("", "hub", dir), token: "tok", dataDir: dir, home: dir}
-	sp, err := openTestSuper(t, srv, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.setSuper(sp)
-	srv.auths = newAuth(sp.db, "tok")
-	srv.ha = newHAManager(srv, sp.db, dir, HAOptions{PeerToken: "peer"})
-	srv.setHARuntimeFactory(context.Background(), func(ctx context.Context) { srv.currentSuper().Run(ctx) })
-	t.Cleanup(func() {
-		srv.stopActiveRuntime()
-		last := srv.currentSuper() // a snapshot may have replaced the one opened above
-		waitSearchBackfillEnd(t, last)
-		last.releaseHubLiveLock()
-		last.db.Close()
-		stopRouterDeletionWatch(last.routerDir())
-	})
-	return srv
-}
-
-func writeSearchPromoteSession(t *testing.T, srv *Server, id, text string) {
-	t.Helper()
-	dir := filepath.Join(srv.home, "claude-home", "projects", "promote-proj")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	line := fmt.Sprintf(`{"type":"user","sessionId":%q,"cwd":"/projects/promote","timestamp":%q,"message":{"content":%q}}`,
-		id, time.Now().UTC().Format(time.RFC3339), text)
-	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // indexPassWaitsForSuper reports whether an index pass is blocked on Super.mu.
 func indexPassWaitsForSuper() bool {
 	buf := make([]byte, 4<<20)
 	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-		if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, ").workerBlockedForSessionIndex(") {
+		if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, ").blockedForSessionIndex(") {
 			return true
 		}
 	}

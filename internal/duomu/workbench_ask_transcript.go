@@ -59,8 +59,8 @@ func (s *Server) workbenchRouterDir() string {
 	if s.node {
 		return nodeRouterDir()
 	}
-	if s.sup != nil {
-		return s.sup.routerDir()
+	if sup := s.currentSuper(); sup != nil {
+		return sup.routerDir()
 	}
 	return ""
 }
