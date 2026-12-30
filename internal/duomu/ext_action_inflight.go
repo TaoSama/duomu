@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -30,7 +29,7 @@ type inFlightActionSend struct {
 	normTexts    []string
 	footer       string
 	startedAt    time.Time
-	markup       bool // a chat message whose rendered text is not known up front
+	words        *regexp.Regexp // echoWords of a chat message whose rendered text is not known up front
 }
 
 func (f *inFlightActionSend) matchesNorm(normText string) bool {
@@ -49,12 +48,51 @@ func (f *inFlightActionSend) matchesNorm(normText string) bool {
 // emphasis, code, links, emoji, mentions, quotes, headings and list bullets.
 var larkMarkupRE = regexp.MustCompile("(?m)[*_`~\\[\\]<>#]|^\\s*[-+]")
 
+var (
+	larkFenceRE = regexp.MustCompile("(?m)^\\s{0,3}(?:```+|~~~+).*$")
+	larkAtRE    = regexp.MustCompile(`<at user_id=["'][^"'\n]*["']>(.*?)</at>`)
+	larkLinkRE  = regexp.MustCompile(`\[([^\]\n]+)\]\((https?://[^\s)]+)\)`)
+	larkTokenRE = regexp.MustCompile(`\[[^\[\]\n]*\]`) // [OK], [图片], a task's [x]
+)
+
+const atMark = "\x00"
+
+// echoWords reduces a message to its letters and digits, leaving out what larkx
+// may render differently, so Markdown and its rendering come out the same.
+func echoWords(text string) string {
+	text = larkFenceRE.ReplaceAllString(text, "")
+	text = larkAtRE.ReplaceAllString(text, "@$1")
+	text = larkLinkRE.ReplaceAllStringFunc(text, func(link string) string {
+		if m := larkLinkRE.FindStringSubmatch(link); m[1] != m[2] {
+			return m[1] + m[2]
+		}
+		return link[strings.Index(link, "](")+2:]
+	})
+	text = larkTokenRE.ReplaceAllString(text, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '@' || r == 0 {
+			return r
+		}
+		return -1
+	}, text)
+}
+
+// echoWordsRE matches the echoWords of any rendering of text. Feishu may show a
+// mention under another name, and one of yourself is dropped.
+func echoWordsRE(text string) *regexp.Regexp {
+	parts := strings.Split(echoWords(larkAtRE.ReplaceAllString(text, atMark)), atMark)
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	return regexp.MustCompile("^" + strings.Join(parts, "(?:@.{0,64})?") + "$")
+}
+
 // mayEcho reports whether a self-sent message could be this send's echo. A chat
-// message with markup reads back differently, so until the connector says how it
-// renders, any message there could be it: the notice may come late or not at
-// all, and then only the receipt's ID can tell.
+// message with markup reads back differently, and the connector's notice of how
+// may come late or not at all: until then the words alone are compared, and the
+// receipt's ID decides.
 func (f *inFlightActionSend) mayEcho(normText string) bool {
-	return f.matchesNorm(normText) || (f.markup && f.renderedText == "")
+	return f.matchesNorm(normText) || (f.words != nil && f.renderedText == "" && f.words.MatchString(echoWords(normText)))
 }
 
 // isSelfActionEchoCandidate reports whether an incoming message was sent by the
@@ -406,7 +444,9 @@ func (h *extHost) beginActionSend(ext, action, ref string, args map[string]any, 
 		normTexts: normTexts,
 		footer:    strings.TrimSpace(footer),
 		startedAt: now,
-		markup:    comment == "" && larkMarkupRE.MatchString(fullText),
+	}
+	if comment == "" && larkMarkupRE.MatchString(fullText) {
+		entry.words = echoWordsRE(fullText)
 	}
 	h.actionEchoMu.Lock()
 	if h.inFlightActions == nil {
@@ -451,8 +491,7 @@ func (h *extHost) recordActionSendingRendered(ext, ref, chatID, renderedText str
 
 // settleHeldEchoes replays, in arrival order, the held messages of one target
 // that no in-flight send can account for any more, plus those a receipt
-// confirmed. One caller at a time replays a target; what arrives meanwhile is
-// held behind it (chatEchoBusyLocked) and picked up here.
+// confirmed. One caller at a time replays a target, so they keep their order.
 func (h *extHost) settleHeldEchoes(conv, comment string, confirmedIDs map[string]bool) {
 	target := conv + "\x00" + comment
 	h.actionEchoMu.Lock()
@@ -485,37 +524,18 @@ func (h *extHost) settleHeldEchoes(conv, comment string, confirmedIDs map[string
 	}
 }
 
-// nextSettledEchoLocked picks the message to replay next: a settled one (its
-// receipt or its deadline came) at once, any other only from the head, so a
-// chat's messages keep their order.
+// nextSettledEchoLocked picks the earliest message that need not wait any more.
 func (h *extHost) nextSettledEchoLocked(conv, comment string) *heldActionEcho {
-	var queue []*heldActionEcho
+	var next *heldActionEcho
 	for _, held := range h.heldActionEchoes {
-		if held.conv == conv && held.comment == comment {
-			queue = append(queue, held)
+		if held.conv != conv || held.comment != comment || (next != nil && next.seq < held.seq) {
+			continue
+		}
+		if held.settled || !h.hasInFlightActionLocked(conv, comment, held.normText) {
+			next = held
 		}
 	}
-	sort.Slice(queue, func(i, j int) bool { return queue[i].seq < queue[j].seq })
-	for i, held := range queue {
-		if held.settled || ((i == 0 || comment != "") && !h.hasInFlightActionLocked(conv, comment, held.normText)) {
-			return held
-		}
-	}
-	return nil
-}
-
-// chatEchoBusyLocked reports whether a self-sent chat message has to wait: a
-// send may account for it, or an earlier one of the same chat is still waiting.
-func (h *extHost) chatEchoBusyLocked(conv, normText string) bool {
-	if h.hasInFlightActionLocked(conv, "", normText) || h.replayingEchoes[conv+"\x00"] {
-		return true
-	}
-	for _, held := range h.heldActionEchoes {
-		if held.conv == conv && held.comment == "" {
-			return true
-		}
-	}
-	return false
+	return next
 }
 
 // finishActionSend records any confirmed receipt message/reply ID(s) into
@@ -742,11 +762,11 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 	if normText == "" {
 		return false, nil
 	}
-	// Fast path: nothing in flight this could echo, nothing held before it.
+	// Fast path: nothing in flight this could echo.
 	h.actionEchoMu.Lock()
-	busy := h.chatEchoBusyLocked(conv, normText)
+	mayEcho := h.hasInFlightActionLocked(conv, "", normText)
 	h.actionEchoMu.Unlock()
-	if !busy {
+	if !mayEcho {
 		return false, nil
 	}
 	// If the receipt already landed in ext_outbox, let oursAt reconcile directly.
@@ -785,7 +805,7 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 
 	timeout := h.actionEchoHoldDuration()
 	h.actionEchoMu.Lock()
-	if !h.chatEchoBusyLocked(conv, normText) {
+	if !h.hasInFlightActionLocked(conv, "", normText) {
 		// In-flight send settled while we wrote to SQLite; remove hold and run now.
 		h.actionEchoMu.Unlock()
 		h.deleteActionEchoHoldDB(holdKey)

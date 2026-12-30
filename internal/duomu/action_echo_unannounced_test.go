@@ -116,7 +116,7 @@ func TestUnannouncedEchoWaitsForReceipt(t *testing.T) {
 	})
 }
 
-func TestOwnMessagesWaitOnlyForUnannouncedMarkup(t *testing.T) {
+func TestOwnMessagesWaitOnlyForPossibleEchoes(t *testing.T) {
 	b := newEchoBench(t, t.TempDir())
 	defer b.close()
 	now := func(what string, refs ...string) {
@@ -134,20 +134,23 @@ func TestOwnMessagesWaitOnlyForUnannouncedMarkup(t *testing.T) {
 	finish("800")
 
 	finish = b.send("markup", echoSource)
+	b.receive("801", echoRendered)
+	b.receive("3", "/ai 好的")
+	now("other words, no notice yet", "1", "2", "3")
 	b.h.recordActionSendingRendered(larkxID, "markup", "group", echoRendered)
-	b.receive("3", "/ai 第三件事")
-	now("markup already announced", "1", "2", "3")
+	b.receive("4", "/ai 第四件事")
+	now("markup already announced", "1", "2", "3", "4")
 	finish("801")
-	b.receive("4", "/ai 发完了")
-	now("nothing in flight any more", "1", "2", "3", "4")
+	b.receive("5", "/ai 发完了")
+	now("nothing in flight any more", "1", "2", "3", "4", "5")
 }
 
-func TestNoticeFreesUnrelatedOwnMessages(t *testing.T) {
+func TestNoticeFreesNearlySameOwnMessages(t *testing.T) {
 	b := newEchoBench(t, t.TempDir())
 	defer b.close()
 	finish := b.send("a", echoSource)
-	b.receive("1", "/ai 第一件")
-	b.receive("2", "/ai 第二件")
+	b.receive("1", "/ai 请核对预算！")
+	b.receive("2", "/ai 请核对，预算")
 	b.h.recordActionSendingRendered(larkxID, "a", "group", echoRendered)
 	b.want("the notice arrived, the receipt has not", "1", "2")
 	finish("900")
@@ -166,7 +169,7 @@ func TestHeldOwnMessagesKeepOrderAndRunOnce(t *testing.T) {
 	began := time.Now()
 	for i := range 2 { // every one is pushed twice
 		for _, ref := range refs {
-			b.receive(ref, "/ai 事项 "+ref)
+			b.receive(ref, echoRendered)
 		}
 		if i == 0 && len(b.triggered()) != 0 {
 			t.Fatalf("ran before the receipt: %v", b.triggered())
@@ -180,18 +183,19 @@ func TestHeldOwnMessagesKeepOrderAndRunOnce(t *testing.T) {
 	b.want("after the send failed", refs...)
 }
 
-func TestLaterOwnMessageDoesNotOvertakeHeldOne(t *testing.T) {
+// Typed by hand with the reply's own words: only the receipt can tell, so it
+// runs late, after what followed, but it runs, and once.
+func TestOwnMessageWithSameWordsRunsLateButOnce(t *testing.T) {
 	b := newEchoBench(t, t.TempDir())
 	defer b.close()
 	finish := b.send("a", echoSource)
-	b.h.recordActionSendingRendered(larkxID, "a", "group", echoRendered)
-	b.receive("1", echoRendered) // typed by hand, same words: only the receipt can tell
+	b.receive("1", echoRendered)
 	b.receive("2", "/ai 接着做")
-	if got := b.triggered(); len(got) != 0 {
-		t.Fatalf("overtaken: %v", got)
-	}
+	b.receive("900", echoRendered)
+	b.want("before the receipt", "2")
 	finish("900")
-	b.want("order", "1", "2")
+	b.receive("1", echoRendered) // pushed again
+	b.want("after the receipt", "2", "1")
 }
 
 func TestRestartKeepsHeldOwnMessages(t *testing.T) {
@@ -200,7 +204,7 @@ func TestRestartKeepsHeldOwnMessages(t *testing.T) {
 	b.send("a", echoSource)
 	refs := []string{"5", "3", "9"}
 	for _, ref := range refs {
-		b.receive(ref, "/ai 事项 "+ref)
+		b.receive(ref, echoRendered)
 	}
 	if got := b.triggered(); len(got) != 0 {
 		t.Fatalf("not held: %v", got)
@@ -211,7 +215,7 @@ func TestRestartKeepsHeldOwnMessages(t *testing.T) {
 	defer b.close()
 	b.want("after the restart", refs...)
 	for _, ref := range refs {
-		b.receive(ref, "/ai 事项 "+ref)
+		b.receive(ref, echoRendered)
 	}
 	b.want("pushed again", refs...)
 }
@@ -221,7 +225,7 @@ func TestEditOfHeldOwnMessageIsKept(t *testing.T) {
 	defer b.close()
 	no, yes := false, true
 	finish := b.send("a", echoSource)
-	b.receive("1", "/ai 原文")
+	b.receive("1", "/ai 请核对，预算")
 	receiveLarkxMessage(t, b.h, extproto.Message{
 		ChatID: "group", ChatKind: chatGroup, ID: "1", Owner: &yes, Thread: "root_1", Text: "/ai 改过的",
 		At: time.Now().Format(time.RFC3339), OtherMention: &no, HumanSender: &yes, Updated: true,
@@ -231,5 +235,39 @@ func TestEditOfHeldOwnMessageIsKept(t *testing.T) {
 	msgs := b.h.store.msgs(convID(larkxID, "group"), time.Time{})
 	if len(msgs) != 1 || msgs[0].Text != "/ai 改过的" {
 		t.Fatalf("the edit was lost: %+v", msgs)
+	}
+}
+
+// What larkx's richtext.build and to_text make of each source, footer included.
+func TestEchoWordsMatchRenderedMarkup(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"# 标题\n\n正文 *斜* ~~删~~ __粗__", "标题\n \n正文 斜 删 粗"},
+		{"/ai 看[表](https://example.com/a_b)", "/ai 看[表](https://example.com/a_b)"},
+		{"/ai [https://example.com/b](https://example.com/b)", "/ai https://example.com/b"},
+		{"/ai 看 https://example.com/a_b。", "/ai 看 https://example.com/a_b。"},
+		{"- 一\n- [x] 二\n* [ ] 三\n  + 四\n1. 五", "• 一\n☑ 二\n☐ 三\n  • 四\n1. 五"},
+		{"/ai `go test ./...` 好", "/ai `go test ./...` 好"},
+		{"```go\nfmt.Println(a[0])\n```\n完", "```\nfmt.Println(a[0])\n```\n完"},
+		{"~~~\nx\n~~~", "```\nx\n```"},
+		{"> 引用 **粗**\n回复", "> 引用 粗\n回复"},
+		{`/ai <at user_id="123">张三</at> 看下`, "/ai @张三 看下"},
+		{`/ai <at user_id="123">张三</at> 看下`, "/ai @张三（出差） 看下"},
+		{`/ai <at user_id="123">本人</at> 看下`, "/ai  看下"},
+		{`<at user_id="123">A&amp;B</at>`, "@A&B"},
+		{`    <at user_id="1">x</at>`, `<at user_id="1">x</at>`},
+		{"/ai [OK] 收到[赞]", "/ai [表情] 收到[Like]"},
+		{"前\n---\n后", "前\n────────\n后"},
+		{"/ai ```code``` 后", "/ai `code` 后"},
+		{"```x```\n后", "```\n后\n```"},
+	} {
+		words := echoWordsRE(tc[0] + "\n\nCodex 为你代答")
+		if !words.MatchString(echoWords(tc[1] + "\n> Codex 为你代答")) {
+			t.Errorf("%q does not match its rendering %q", tc[0], tc[1])
+		}
+		for _, other := range []string{"/ai 好的", "好的", tc[1] + " 再加一句"} {
+			if words.MatchString(echoWords(other)) {
+				t.Errorf("%q would hold %q", tc[0], other)
+			}
+		}
 	}
 }
