@@ -3,6 +3,8 @@ package duomu
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,5 +43,50 @@ func TestMachineTokenCannotUseExtensionActionRoutes(t *testing.T) {
 				t.Fatalf("status=%d, want %d: %s", res.Code, tc.want, res.Body)
 			}
 		})
+	}
+}
+
+// A marketplace extension that runs on a node is installed from the hub's copy
+// with that node's own token.
+func TestMachineTokenFetchesMarketplacePackageFiles(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	s := sp.s
+	s.web = web.FS
+	s.auths = newAuth(sp.db, "master")
+	code, _ := s.auths.newCode("machine")
+	_, token, err := s.auths.redeem(code, "machine", "runner", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ext.mu.Lock()
+	s.ext.cat["tool"] = &ExtManifest{ID: "tool", Version: "1.0.0", Market: &ExtMarketRef{Files: map[string]string{"bin/run": "sum"}}}
+	s.ext.mu.Unlock()
+	dir := filepath.Join(marketPackagesDir(s.ext.home), "tool", "1.0.0", "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"run", "unlisted"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("program"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	s.extRoutes(mux)
+	get := func(path, token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, r)
+		return res
+	}
+	const base = "/api/super/ext-pkg/tool/1.0.0/bin/"
+	if res := get(base+"run", token); res.Code != http.StatusOK || res.Body.String() != "program" {
+		t.Fatalf("status=%d body=%q", res.Code, res.Body)
+	}
+	if res := get(base+"unlisted", token); res.Code != http.StatusNotFound {
+		t.Fatalf("unlisted file: status=%d, want 404", res.Code)
+	}
+	if res := get(base+"run", "wrong"); res.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token: status=%d, want 401", res.Code)
 	}
 }

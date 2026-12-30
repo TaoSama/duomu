@@ -434,7 +434,8 @@ func isMachineResourceRoute(r *http.Request) bool {
 			return true
 		}
 		return isSingleSegmentPath(p, "/api/super/kb/show/", "") ||
-			isSingleSegmentPath(p, "/api/super/wb/read/", "")
+			isSingleSegmentPath(p, "/api/super/wb/read/", "") ||
+			strings.HasPrefix(p, "/api/super/ext-pkg/") // a node installs marketplace extensions from the hub
 	case http.MethodPost:
 		return p == "/api/super/kb/note" || p == "/api/super/lark-artifact/read"
 	}
