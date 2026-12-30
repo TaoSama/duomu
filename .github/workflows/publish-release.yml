@@ -77,6 +77,23 @@ jobs:
           set -euo pipefail
           version=$(node scripts/release-ci.mjs --revision "$(git rev-parse HEAD)")
           echo "value=$version" >> "$GITHUB_OUTPUT"
+      # Written while the release is built: a background process outlives its step.
+      # Until it finishes, the file holds the installation notes alone.
+      - name: Start bilingual release notes
+        if: steps.version.outputs.value != ''
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/duomu-release-notes.md"
+          DUOMU_RELEASE_INSTALL_NOTES_ONLY=1 sh scripts/release-notes.sh > "$notes"
+          nohup bash -c '
+            node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$(git rev-parse HEAD)" > "$1.new" &&
+              mv "$1.new" "$1"
+          ' notes "$notes" < /dev/null > /dev/null 2> "$notes.log" &
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.version.outputs.value != ''
         with:
@@ -114,14 +131,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: sh scripts/release-smoke.sh "$VERSION"
-      - name: Generate bilingual release notes
-        if: steps.version.outputs.value != ''
-        env:
-          VERSION: ${{ steps.version.outputs.value }}
-          GH_TOKEN: ${{ github.token }}
-          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
-        run: |
-          node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$(git rev-parse HEAD)" > "$RUNNER_TEMP/duomu-release-notes.md"
       - name: Publish release
         if: steps.version.outputs.value != ''
         env:
@@ -145,6 +154,20 @@ jobs:
           set -euo pipefail
           source scripts/release-ci-macos.sh
           remove_release_leaf
+      # The release is public by now. Notes that were late or fell back get one
+      # more try here; notes that are fine are left alone.
+      - name: Complete the release notes
+        if: steps.version.outputs.value != ''
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: |
+          cat "$RUNNER_TEMP/duomu-release-notes.md.log" >&2
+          node scripts/release-ai-notes.mjs --version "$VERSION" --backfill
 
   backfill:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'

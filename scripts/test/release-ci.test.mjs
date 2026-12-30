@@ -19,7 +19,7 @@ const asset = (name, index) => ({
   digest: "sha256:" + createHash("sha256").update(name).digest("hex"),
 });
 
-function fixture(t, { item = null, createFailure = null, tagged = true, largeHistory = false, loudUpload = false } = {}) {
+function fixture(t, { item = null, createFailure = null, tagged = true, largeHistory = false, loudUpload = false, badUpload = null } = {}) {
   const temp = makeTempRoot(t, "duomu-release-ci-");
   const checkout = path.join(temp, "checkout");
   const bare = path.join(temp, "origin");
@@ -32,7 +32,7 @@ function fixture(t, { item = null, createFailure = null, tagged = true, largeHis
   fs.mkdirSync(path.join(checkout, "dist"));
   for (const name of names) fs.writeFileSync(path.join(checkout, "dist", name), name);
   const statePath = path.join(temp, "release.json");
-  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, largeHistory, loudUpload, writes: [] }));
+  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, largeHistory, loudUpload, badUpload, uploadCalls: [], writes: [] }));
   fs.writeFileSync(path.join(temp, "gh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -86,13 +86,22 @@ if (args[0] === "api" && args.includes("--include")) {
   if (failure) fail("HTTP 500");
 } else if (args[0] === "release" && args[1] === "upload") {
   if (args[2] !== state.item.tag_name) fail("wrong release");
-  const name = path.basename(args[3]);
-  if (state.item.assets.some(asset => asset.name === name)) fail("duplicate upload");
-  const data = fs.readFileSync(args[3]);
-  state.writes.push("upload:" + name);
-  state.item.assets.push({ name, size: data.length, state: "uploaded",
-    digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
+  const files = args.slice(3, args.indexOf("--repo"));
+  state.uploadCalls.push(files.map(file => path.basename(file)));
+  let failed = false;
+  for (const source of files) {
+    const name = path.basename(source);
+    if (state.item.assets.some(asset => asset.name === name)) fail("duplicate upload");
+    if (name === "checksums.txt" && state.item.assets.length !== 9) fail("manifest uploaded before its payloads");
+    const bad = state.badUpload?.name === name && state.badUpload.times-- > 0;
+    if (bad && !state.badUpload.silent) { failed = true; continue; }
+    const data = fs.readFileSync(source);
+    state.writes.push("upload:" + name);
+    state.item.assets.push({ id: 100 + state.writes.length, name, size: data.length, state: bad ? "starter" : "uploaded",
+      digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
+  }
   save();
+  if (failed) fail("HTTP 502");
   if (state.loudUpload) console.log("x".repeat(2 * 1024 * 1024));
 } else if (args[0] === "release" && args[1] === "edit") {
   if (args[2] !== state.item.tag_name || state.item.assets.length !== 10) fail("incomplete draft");
@@ -152,6 +161,34 @@ test("publication drains verbose uploads without hitting the child-process outpu
   assert.equal(result.stdout, "");
   assert.deepEqual(fx.state().writes, ["create:" + version, ...names.map(name => "upload:" + name), "publish:" + version]);
 });
+
+test("payloads go up in one call and the manifest alone after them", t => {
+  const fx = fixture(t);
+  assert.equal(fx.run("--publish", version, "--notes", "Install").status, 0);
+  assert.deepEqual(fx.state().uploadCalls, [names.slice(0, -1), ["checksums.txt"]]);
+});
+
+test("one failed upload is retried alone, and the release opens only after it", t => {
+  const fx = fixture(t, { badUpload: { name: names[2], times: 1 } });
+  const result = fx.run("--publish", version, "--notes", "Install");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fx.state().uploadCalls, [names.slice(0, -1), [names[2]], ["checksums.txt"]]);
+  assert.equal(fx.state().writes.at(-1), "publish:" + version);
+});
+
+for (const [label, badUpload] of [
+  ["keeps failing", { name: names[2], times: 99 }],
+  ["is reported done but never arrives whole", { name: names[2], times: 99, silent: true }],
+  ["fails for the manifest", { name: "checksums.txt", times: 99 }],
+]) {
+  test(`a release stays a draft when one upload ${label}`, t => {
+    const fx = fixture(t, { badUpload });
+    const result = fx.run("--publish", version, "--notes", "Install");
+    assert.notEqual(result.status, 0);
+    assert.equal(fx.state().item.draft, true);
+    assert.ok(!fx.state().writes.includes("publish:" + version));
+  });
+}
 
 test("publication preserves a complete release from a different signed build of the same tag", t => {
   const uploaded = names.map((name, index) => ({ ...asset(name, index), digest: asset("signed:" + name, index).digest }));

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNotes, requestOpenAI } from "../release-ai-notes.mjs";
+import { TransientCopyError } from "../release-copy.mjs";
 import { git, initRepo, makeCommit, makeTempRoot, tag } from "./release-publish-harness.mjs";
 
 const entries = [{ type: "fix", description: "retain search filters" }];
@@ -86,17 +88,100 @@ test("invalid review output and invalid revision JSON never prevent publishing a
   assert.match(body, /保留筛选条件.*Search filters/s);
 });
 
-test("missing or rejected model output falls back to bilingual Git facts", async () => {
+test("missing or rejected model output falls back to the public commit titles", async () => {
   let calls = 0;
   const body = await buildNotes({
-    entries, warn: () => {},
+    entries: [...entries, { type: "fix", description: "restart the worker" }], warn: () => {},
     compareURL: "https://github.com/example/fixture/compare/v2026.1212.1...v2026.1212.3",
     complete: async () => { calls++; throw new Error("OpenAI HTTP 401"); },
   });
   assert.equal(calls, 1);
-  assert.match(body, /此版本包含 1 项.*This release includes 1 feature or fix commit topic/s);
+  assert.match(body, /此版本包含 2 项.*\n- retain search filters\n.*This release includes 2 .*\n- retain search filters\n/s);
   assert.match(body, /View all changes.*example\/fixture\/compare/);
-  assert.doesNotMatch(body, /retain search filters/);
+  assert.doesNotMatch(body, /worker/);
+});
+
+const manyEntries = Array.from({ length: 61 }, (_, i) => ({ type: "fix", description: `improve screen number ${i}.` }));
+const asked = prompt => manyEntries.filter(entry => prompt.includes(`] ${entry.description}`)).map(entry => entry.description);
+const copyOf = titles => ({
+  zh: titles.map(title => ({ kind: "fix", title: `中文 ${title}`, description: "已改进。" })),
+  en: titles.map(title => ({ kind: "fix", title: `Better ${title}`, description: "It is improved." })),
+});
+
+test("a big release is written in short parts at the same time and keeps every change in order", async () => {
+  const sizes = [];
+  let running = 0;
+  let most = 0;
+  const body = await buildNotes({
+    entries: manyEntries,
+    async complete(prompt, type) {
+      if (type === "release_review") return { approved: true, issues: [] };
+      const titles = asked(prompt);
+      sizes.push(titles.length);
+      most = Math.max(most, ++running);
+      await new Promise(resolve => setImmediate(resolve));
+      running--;
+      return copyOf(titles);
+    },
+  });
+  assert.ok(Math.max(...sizes) <= 12, `one request had to describe ${Math.max(...sizes)} changes`);
+  assert.equal(most, sizes.length);
+  assert.deepEqual([...body.matchAll(/Better improve screen number (\d+)\./g)].map(match => Number(match[1])),
+    manyEntries.map((_, i) => i));
+});
+
+test("a part that keeps failing lists its titles beside the copy of the others", async () => {
+  const warnings = [];
+  const body = await buildNotes({
+    entries: manyEntries, warn: message => warnings.push(message),
+    async complete(prompt, type) {
+      if (type === "release_review") return { approved: true, issues: [] };
+      const titles = asked(prompt);
+      if (titles.includes("improve screen number 0.")) throw new TransientCopyError("OpenAI request timed out");
+      return copyOf(titles);
+    },
+  });
+  const [zh, en] = body.split("<!-- duomu-release:en -->");
+  for (const [part, copy] of [[zh, "中文"], [en, "Better"]]) {
+    assert.match(part, /\n- improve screen number 0\.\n/);
+    assert.match(part, new RegExp(`${copy} improve screen number 60\\.`));
+  }
+  assert.ok(body.endsWith("\n<!-- duomu-release:end -->"));
+  assert.doesNotMatch(body, /此版本包含/);
+  assert.match(warnings[0], /12 of 61 changes/);
+});
+
+test("the release build neither waits for the notes nor fails with them", t => {
+  const workflow = fs.readFileSync(new URL("../../.github/workflows/publish-release.yml", import.meta.url), "utf8");
+  const step = name => {
+    const text = workflow.slice(workflow.indexOf(`- name: ${name}\n`)).split(/\n(?=      (?:- |# )|  \S)/)[0];
+    return { text, script: text.split("run: |\n")[1]?.replace(/^ {10}/gm, "") ?? "" };
+  };
+  const start = step("Start bilingual release notes");
+  const order = ["Start bilingual release notes", "Build candidate", "Publish release", "Complete the release notes"];
+  const places = order.map(name => workflow.indexOf(`- name: ${name}\n`));
+  assert.deepEqual(places, places.toSorted((a, b) => a - b));
+  assert.ok(places[0] > 0);
+  assert.match(step("Complete the release notes").text, /continue-on-error: true/);
+
+  for (const [label, node, expected] of [
+    ["slow", "sleep 5; echo late", /ci-install-only/],
+    ["failed", "echo partial; exit 1", /ci-install-only/],
+    ["ready", "echo real notes", /^real notes$/],
+  ]) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "duomu-notes-step-"));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(temp, "node"), `#!/bin/sh\n${node}\n`, { mode: 0o755 });
+    const began = Date.now();
+    const result = spawnSync("bash", ["-c", start.script], {
+      cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8",
+      env: { ...process.env, PATH: temp + path.delimiter + process.env.PATH, RUNNER_TEMP: temp, VERSION: "v2026.1212.3" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Date.now() - began < 3000, `${label} notes held the build`);
+    if (label !== "slow") spawnSync("sleep", ["1"]);
+    assert.match(fs.readFileSync(path.join(temp, "duomu-release-notes.md"), "utf8").trim(), expected, label);
+  }
 });
 
 for (const [name, failure] of [
@@ -184,6 +269,12 @@ test("CI notes and historical backfill use the last actually published ancestor"
   const unchanged = run(["--backfill"]);
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.equal(unchanged.stdout, "");
+
+  // Releases made before the titles were listed carry only the number of changes.
+  const item = JSON.parse(fs.readFileSync(record));
+  const countOnly = item.body.replace(/\n## [^\n]+(?:\n- [^\n]+)+/g, "");
+  assert.notEqual(countOnly, item.body);
+  fs.writeFileSync(record, JSON.stringify({ ...item, body: countOnly }));
 
   const upgraded = run(["--backfill"], true);
   assert.equal(upgraded.status, 0, upgraded.stderr);

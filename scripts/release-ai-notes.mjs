@@ -3,7 +3,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
-import { buildReleasePrompt, COPY_SCHEMA, isTransientCopyError, ReleaseCopyError, renderBilingualMarkdown, TransientCopyError } from "./release-copy.mjs";
+import {
+  buildReleasePrompt, COPY_SCHEMA, isTransientCopyError, LIMITS, ReleaseCopyError, renderBilingualMarkdown,
+  scanForbidden, TransientCopyError, validateCopy,
+} from "./release-copy.mjs";
 import { collectReleaseEntries, dedupeTopics, isDateReleaseTag, isMainEntry } from "./release-notes.mjs";
 
 const model = "gpt-6-luna";
@@ -15,8 +18,9 @@ const gitSummaryPrefix = "此版本包含 ";
 const maxPatchChars = 120_000;
 const requestAttempts = 3;
 const generationAttempts = 3;
+const entriesPerRequest = 12;
 const revisionAttempts = 2;
-const requestTimeoutMs = 20_000;
+const requestTimeoutMs = 40_000;
 const reviewSchema = {
   type: "object",
   additionalProperties: false,
@@ -88,36 +92,85 @@ export async function requestOpenAI(prompt, name, schema, {
   }
 }
 
-function fallbackNotes(entries, compareURL) {
+// Earlier releases published this alone when no copy could be generated.
+function countNotes(entries, compareURL, zhList = "", enList = "") {
   const count = entries.length;
   const zh = count ? `${gitSummaryPrefix}${count} 项功能或修复提交主题。` : "本版本没有单独列出的变更。";
   const en = count ? `This release includes ${count} feature or fix commit ${count === 1 ? "topic" : "topics"}.` :
     "There are no individual changes listed for this release.";
   const zhLink = compareURL ? `\n\n[查看完整改动](${compareURL})` : "";
   const enLink = compareURL ? `\n\n[View all changes](${compareURL})` : "";
-  return `${bilingualMarker}\n${zh}${zhLink}\n<!-- duomu-release:en -->\n${en}${enLink}\n${bilingualEnd}`;
+  return `${bilingualMarker}\n${zh}${zhList}${zhLink}\n<!-- duomu-release:en -->\n${en}${enList}${enLink}\n${bilingualEnd}`;
 }
 
-export async function buildNotes({ entries, evidence, compareURL, complete = requestOpenAI, warn = console.warn }) {
-  const fallback = fallbackNotes(entries, compareURL);
-  if (!entries.length) return fallback;
+function publicTitles(entries) {
+  return entries.map(entry => entry.description).filter(title => {
+    try {
+      scanForbidden(title, "提交标题");
+      return true;
+    } catch (error) {
+      if (error instanceof ReleaseCopyError) return false;
+      throw error;
+    }
+  });
+}
+
+function titleList(heading, entries) {
+  const titles = publicTitles(entries);
+  return titles.length ? `\n## ${heading}\n${titles.map(title => `- ${title}`).join("\n")}` : "";
+}
+
+function fallbackNotes(entries, compareURL) {
+  return countNotes(entries, compareURL, titleList("改动标题（英文原文）", entries), titleList("Changes", entries));
+}
+
+async function draftCopy(entries, complete) {
   const prompt = buildReleasePrompt(entries);
   let rejection;
-  let summary;
-  for (let attempt = 1; attempt <= generationAttempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     try {
       const input = rejection ? `${prompt}\n\n上次生成的文案未通过本地校验，请重新生成。校验问题：${rejection}` : prompt;
-      summary = renderBilingualMarkdown(await complete(input, "release_copy", COPY_SCHEMA)).trim();
-      break;
+      return validateCopy(await complete(input, "release_copy", COPY_SCHEMA));
     } catch (error) {
-      if (!(error instanceof ReleaseCopyError) || attempt === generationAttempts) {
-        warn(`Release notes generation failed: ${error.message}. Publishing a bilingual summary from Git.`);
-        return fallback;
-      }
+      if (!(error instanceof ReleaseCopyError) || attempt === generationAttempts) throw error;
       rejection = error.message;
     }
   }
-  if (!summary) return fallbackNotes([], compareURL);
+}
+
+// The time a request takes grows with the copy it has to write, so a big
+// release is written in parts. A part that fails keeps its commit titles.
+async function draftNotes(entries, complete, warn) {
+  const parts = [];
+  for (let i = 0; i < entries.length; i += entriesPerRequest) parts.push(entries.slice(i, i + entriesPerRequest));
+  const drafts = await Promise.allSettled(parts.map(part => draftCopy(part, complete)));
+  const copies = drafts.filter(draft => draft.status === "fulfilled").map(draft => draft.value);
+  const failed = parts.filter((_, i) => drafts[i].status === "rejected").flat();
+  const errors = [...new Set(drafts.filter(draft => draft.status === "rejected").map(draft => draft.reason.message))];
+  if (errors.length) warn(`Release notes generation failed for ${failed.length} of ${entries.length} changes: ${errors.join("; ")}. Listing their commit titles.`);
+  const merged = { zh: copies.flatMap(copy => copy.zh), en: copies.flatMap(copy => copy.en) };
+  if (merged.zh.length > LIMITS.maxItems) {
+    warn(`Release notes keep ${LIMITS.maxItems} of ${merged.zh.length} items.`);
+    for (const language of ["zh", "en"]) merged[language].length = LIMITS.maxItems;
+  }
+  return { summary: renderBilingualMarkdown(merged).trim(), failed };
+}
+
+function withTitles(summary, entries) {
+  const english = "\n<!-- duomu-release:en -->";
+  return summary
+    .replace(english, () => titleList("其他改动（英文原文）", entries) + english)
+    .replace(`\n${bilingualEnd}`, () => `${titleList("Other changes", entries)}\n${bilingualEnd}`);
+}
+
+export async function buildNotes({ entries, evidence, compareURL, complete = requestOpenAI, warn = console.warn }) {
+  if (!entries.length) return fallbackNotes(entries, compareURL);
+  const { summary, failed } = await draftNotes(entries, complete, warn);
+  if (!summary) return fallbackNotes(failed.length ? entries : [], compareURL);
+  return withTitles(await reviewNotes(summary, evidence, complete, warn), failed);
+}
+
+async function reviewNotes(summary, evidence, complete, warn) {
   let issues;
   for (let attempt = 0; attempt <= revisionAttempts; attempt++) {
     if (issues === undefined) {
@@ -179,7 +232,8 @@ async function releaseNotes(repo, version, revision, existingSummary) {
   const { base, tag } = previousRelease(repo, version, revision);
   const compareURL = `https://github.com/${repo}/compare/${tag}...${version}`;
   const entries = dedupeTopics(await collectReleaseEntries({ from: base, to: revision }));
-  if (existingSummary !== undefined && existingSummary !== fallbackNotes(entries, compareURL)) return;
+  const generated = [fallbackNotes(entries, compareURL), countNotes(entries, compareURL)];
+  if (existingSummary !== undefined && !generated.includes(existingSummary)) return;
   if (!entries.length) return buildNotes({ entries, compareURL });
   const patch = run("git", ["diff", "--no-ext-diff", "--unified=1", base, revision, "--", ".", ":(exclude)docs/demo/**"]);
   const notes = await buildNotes({

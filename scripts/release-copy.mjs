@@ -192,7 +192,7 @@ export function buildReleasePrompt(entries) {
   return lines.join("\n");
 }
 
-function scanForbidden(text, location) {
+export function scanForbidden(text, location) {
   const checks = [
     [SHA_RE, "提交号/SHA"],
     [HASH_LABEL_RE, "提交号/SHA"],
