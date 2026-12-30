@@ -684,18 +684,84 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   button.update-note { position: relative; padding: 0 6px; }
   button.update-note::after { content: ""; position: absolute; inset: -10px 0; }
   .ha-form input { font-size: var(--fs-lead); }
-  .ha-pop-mobile-head .icon-btn { margin-right: 0; }
   .ha-pop-link, .ha-pop-ver-new { position: relative; }
   .ha-pop-link::after, .ha-pop-ver-new::after { content: ""; position: absolute; inset: -6px 0; }
   .ha-rec-manual summary { min-height: 44px; padding: 4px 0; }
   .ha-oob-check { min-height: 44px; }
 }
 
+/* ─── Touch & sheet connection popover consistency (desktop fine-pointer stays pixel-unchanged) ─── */
+@media (max-width: 760px), (pointer: coarse) {
+  .ha-pop .ha-pop-sec { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0; }
+  .ha-pop .ha-pop-sec > * { min-width: 0; }
+  .ha-pop .ha-pop-sec-head { padding-bottom: 2px; }
+  .ha-pop .ha-pop-hub-row {
+    align-items: flex-start;
+    padding: 3px 0;
+  }
+  .ha-pop .ha-pop-hub-text { flex: 1; min-width: 0; }
+  .ha-pop .ha-pop-hub-title b {
+    font-family: var(--sans);
+    font-size: var(--fs-meta);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-ui);
+  }
+  .ha-pop .ha-pop-hub-l small,
+  .ha-pop .ha-pop-hub-l small.mono {
+    font-family: var(--sans);
+    font-size: var(--fs-small);
+    line-height: var(--lh-ui);
+  }
+  .ha-pop .ha-pop-hub-title .tag,
+  .ha-pop .ha-pop-m-name-tag {
+    font: var(--fw-medium) var(--fs-tiny)/1 var(--sans);
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 2px 5px;
+    border-radius: calc(5px * var(--round));
+    white-space: nowrap;
+  }
+  .ha-pop .ha-pop-m-name-tag { margin-inline-start: -2px; }
+  .ha-pop .ha-pop-machines { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ha-pop .ha-pop-machines > li { min-width: 0; }
+  .ha-pop .ha-pop-m-row {
+    padding: 3px 0;
+    font-size: var(--fs-meta);
+  }
+  .ha-pop .ha-pop-m-l {
+    flex: 1;
+    min-width: 0;
+  }
+  .ha-pop .ha-pop-m-name {
+    font-family: var(--sans);
+    font-size: var(--fs-meta);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-ui);
+  }
+  .ha-pop .ha-pop-m-err { padding-left: 16px; }
+  .ha-pop .ha-pop-hub-r,
+  .ha-pop .ha-pop-m-ms {
+    min-height: calc(var(--fs-meta) * var(--lh-ui));
+    font-size: var(--fs-small);
+    line-height: var(--lh-ui);
+  }
+  .ha-pop .ha-pop-hub-r.bad { font-family: var(--sans); }
+  .ha-pop .ha-pop-hub-r.off { font-family: var(--sans); color: var(--fg-4); }
+  .ha-pop .ha-upd-st {
+    font-size: var(--fs-small);
+    line-height: var(--lh-ui);
+  }
+  .ha-pop .ha-pop-link,
+  .ha-pop .ha-pop-ver-new {
+    height: var(--ctl-h);
+  }
+  .ha-pop .ha-pop-link { margin-inline-end: -4px; }
+}
+
 /* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .ha-form-grid { grid-template-columns: 1fr; }
   .ha-form input { font-size: var(--fs-lead); }
-  .ha-pop-mobile-head .icon-btn { margin-right: 0; }
   .ha-pop-scrim { background: var(--scrim); backdrop-filter: blur(2px); }
   .ha-pop {
     position: fixed;
@@ -715,9 +781,25 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-pop::backdrop { background: var(--scrim); backdrop-filter: blur(2px); }
   .ha-pop[open] { animation: ha-sheet-up .18s cubic-bezier(.22, 1, .36, 1); }
   .ha-pop > .ha-pop-handle { display: block; }
-  .ha-pop > .ha-pop-mobile-head { display: flex; }
-  .ha-pop-m-row { padding: 2px 0; }
-  .ha-pop-foot { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
+  .ha-pop > .ha-pop-mobile-head {
+    display: flex;
+    padding: 10px var(--card-px);
+  }
+  .ha-pop > .ha-pop-mobile-head h3 {
+    font-size: var(--fs-lead);
+    font-weight: var(--fw-strong);
+    letter-spacing: var(--ls-title);
+    line-height: calc(var(--lh-ui) - 0.15);
+  }
+  .ha-pop > .ha-pop-mobile-head .icon-btn {
+    margin-inline-end: -7px;
+  }
+  .ha-pop-body { padding: 10px var(--card-px); }
+  .ha-pop-divider { margin: 10px calc(var(--card-px) * -1); }
+  .ha-pop .ha-steps { margin: 6px calc(var(--card-px) * -1) -4px; padding: 10px var(--card-px); }
+  .ha-pop-foot { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
+  .ha-pop .ha-pop-foot.is-progress { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
+  .ha-pop .ha-pop-link { margin-inline-end: -8px; }
   .ha-ta-row { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
   .ha-ta-acts { margin-inline-start: auto; }
   .ha-recovery-row { flex-wrap: wrap; }
