@@ -1000,16 +1000,16 @@ duomuApp.register(function* (shared) {
     anchor.classList.remove("is-bad", "is-info");
 
     const st = haStatus;
-    if (!st || st.mode === "single" || st.sys === "healthy" || st.sys === "single") {
+    if (!outageActive && (!st || st.mode === "single" || st.sys === "healthy" || st.sys === "single")) {
       if (typeof shared.syncConnUpdateFooterUI === "function") shared.syncConnUpdateFooterUI();
       return;
     }
     anchor.classList.remove("is-attn");
 
-    const machines = st.machines || [];
+    const machines = st?.machines || [];
     const on = machines.filter((m) => m.online).length;
     const total = machines.length;
-    const warm = activeWarmOf(st);
+    const warm = st ? activeWarmOf(st) : null;
     const sbName = warm?.name || "";
 
     if (outageActive) {

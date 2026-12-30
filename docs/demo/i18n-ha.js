@@ -168,6 +168,8 @@ globalThis.DuomuI18n?.add({
   "side.pillSyncing": ["同步中…", "Syncing…"],
   "side.pillDown": ["断开", "Down"],
   "side.pillSwitch": ["切换", "Switch"],
+  "side.pillLagging": ["滞后", "Lag"],
+  "side.pillStandby": ["接管", "Stby"],
   "side.pillUpdating": ["升级 {ratio}", "Upd {ratio}"],
   "side.pillUpdateReady": ["{online}/{total} · 新版", "{online}/{total} · New"],
   "side.pillOfflineRatio": ["{online}/{total} 离线", "{online}/{total} off"],

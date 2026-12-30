@@ -160,8 +160,11 @@
     --pill-bd: color-mix(in srgb, var(--ok) 38%, transparent);
     --pill-fg: var(--ok);
   }
-  .side-foot .foot-status.is-partial-offline .conn { background: var(--attn); }
-  .side-foot .foot-status[data-pill-mode="failed"] .conn { background: var(--danger); }
+  .side-foot .foot-status.is-partial-offline .conn,
+  .side-foot .foot-status[data-pill-mode="ha-lagging"] .conn,
+  .side-foot .foot-status[data-pill-mode="ha-standby"] .conn { background: var(--attn); }
+  .side-foot .foot-status[data-pill-mode="failed"] .conn,
+  .side-foot .foot-status[data-pill-mode="ha"][data-pill-tone="bad"] .conn { background: var(--danger); }
   .side-foot .foot-status[data-pill-mode="updating"] .conn,
   .side-foot .foot-status[data-pill-mode="switching"] .conn { display: none; }
   .side-foot .foot-status[data-pill-mode="updating"] .foot-pill-spin,
@@ -185,8 +188,23 @@
   .side-foot .foot-menu-folded-sep { display: block; }
   .side-foot .foot-menu-folded > :not(#menu-fold-changelog) { display: none; }
   .side-foot .foot-menu-folded > #menu-fold-changelog { display: flex; }
-  @container side-foot (max-width: 245px) {
-    .side-foot .foot-devices > .foot-status[data-pill-mode="update"] { padding: 0 7px; gap: 4px; }
+  /* Narrow sidebar (222-255px): tighten spacing first so 2/3-digit counts never clip while keeping all 4 32px icons */
+  @container side-foot (max-width: 255px) {
+    .side-foot .foot-devices > .foot-status[data-pill-mode="update"],
+    .side-foot .foot-devices > .foot-status[data-pill-mode="updating"],
+    .side-foot .foot-devices > .foot-status[data-pill-len="md"] { padding: 0 7px; gap: 4px; }
+    .side-foot.is-pill-tight .foot-devices { margin-left: -2px; }
+    .side-foot.is-pill-tight .foot-actions { margin-right: -2px; }
+    .side-foot .foot-devices > .foot-status[data-pill-len="md"][data-pill-mode="update"] .conn { display: none; }
+    .side-foot.is-pill-dense .foot-devices { margin-left: -6px; }
+    .side-foot.is-pill-dense .foot-actions { margin-right: -4px; }
+    .side-foot .foot-devices > .foot-status[data-pill-len="lg"] {
+      padding: 0 5px; gap: 3px; font-size: var(--fs-tiny);
+    }
+    .side-foot .foot-devices > .foot-status[data-pill-len="lg"] .conn { width: 6px; height: 6px; }
+    .side-foot .foot-devices > .foot-status[data-pill-len="lg"] .foot-pill-spin,
+    .side-foot .foot-devices > .foot-status[data-pill-len="lg"] .foot-pill-up { width: 11px; height: 11px; }
+    .side-foot .foot-devices > .foot-status[data-pill-len="lg"][data-pill-mode="update"] .conn { display: none; }
   }
   @container side-foot (min-width: 268px) {
     .side-foot .foot-actions { gap: 2px; }
