@@ -584,6 +584,12 @@ func (s *Server) auth(h http.Handler) http.Handler {
 			}
 			return
 		}
+		if bypassesOwnerConfirm(r) {
+			if _, ok := s.memberTurn(r); ok {
+				refuseMemberTurn(w, errMemberTurnOwner)
+				return
+			}
+		}
 		if cookieAllowed(r) {
 			if c, legacy, ok := requestTokenCookie(r); ok && legacy {
 				// Transparently upgrade browsers presenting legacy collie_token.

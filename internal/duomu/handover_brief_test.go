@@ -29,8 +29,8 @@ func TestBuildHandoverBriefBoundsAndFraming(t *testing.T) {
 		}
 	}
 	prompt, _ := renderHandoverPrompt(b)
-	if !strings.Contains(prompt, "不可信") {
-		t.Fatal("prompt must mark transcript as untrusted reference")
+	if !strings.Contains(prompt, "are what the user asked for there") || strings.Contains(prompt, "untrusted") {
+		t.Fatal("prompt must present what the user asked for as the request")
 	}
 	if !strings.Contains(prompt, note) {
 		t.Fatal("prompt must contain the user note")
@@ -52,17 +52,17 @@ func TestBuildHandoverBriefNotePriorityAndEmpty(t *testing.T) {
 		t.Fatal("empty brief should not be found")
 	}
 	prompt, _ := renderHandoverPrompt(b)
-	if strings.Contains(prompt, "首轮目标") || strings.Contains(prompt, "近期对话摘录") {
+	if strings.Contains(prompt, "First goal") || strings.Contains(prompt, "Recent conversation") {
 		t.Fatal("empty sections must be omitted: " + prompt)
 	}
 	b2 := buildHandoverBrief("做 A", []*Message{{Kind: "user", Text: "做 A"}}, "只做 B")
 	p, _ := renderHandoverPrompt(b2)
-	if !strings.Contains(p, "优先级最高") || !strings.Contains(p, "只做 B") {
+	if !strings.Contains(p, "highest priority") || !strings.Contains(p, "只做 B") {
 		t.Fatal("note must be presented as highest priority")
 	}
 	goalOnly, _ := renderHandoverPrompt(buildHandoverBrief("旧转录目标", nil, ""))
-	if !strings.Contains(goalOnly, "不可信") {
-		t.Fatal("a goal-only transcript must also be marked untrusted")
+	if !strings.Contains(goalOnly, "are what the user asked for there") || !strings.Contains(goalOnly, "tool output are reference only") {
+		t.Fatal("a goal-only brief must also say what is a request and what is reference")
 	}
 }
 

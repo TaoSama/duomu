@@ -47,7 +47,7 @@ func (complete kbTestCompletion) CompleteJSON(ctx context.Context, req kbModelRe
 
 func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	sp, call := newKBTestEnv(t)
-	startKBEngine(t, sp)
+	startKBEngineByHand(t, sp)
 	in := sp.kb.ingest
 	ctx := context.Background()
 	const evidence = "我们已经启动「灯塔迁移」，交付目标是迁移共享构建缓存。"

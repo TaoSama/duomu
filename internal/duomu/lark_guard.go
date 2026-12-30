@@ -148,6 +148,15 @@ func isLarkDocTrigger(t *Trigger) bool {
 	return (t.LarkRequest != nil && t.LarkRequest.Doc != nil) || t.WatchOriginChatKind == "doc"
 }
 
+// askTopic is the part of its conversation t belongs to: a group topic, or a
+// document's comment thread. ConvAsk is kept by it.
+func (t *Trigger) askTopic() string {
+	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+		return t.LarkRequest.Doc.Comment
+	}
+	return topicOf(t.Thread)
+}
+
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	// A transient read error fails closed for this tick without cancelling the
 	// trigger, so the next tick rechecks it against a healthy database.
@@ -366,15 +375,22 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	thread := t.effectiveExtThread()
 	isLarkx := src == larkSource || (t.DraftRequest != nil && t.DraftRequest.Source == larkSource)
 	isDoc := d.isDoc || isLarkDocTrigger(t)
-	isOwnerLarkx := d.mode == larkOwner && t.Source == larkSource && !isDoc
+	ownerLarkx := d.mode == larkOwner && t.Source == larkSource
+	isOwnerLarkx := ownerLarkx && !isDoc
+	// The mode comes from the sender the connector verified, never from the text.
+	isOwnerRequest := isOwnerLarkx || d.mode == larkOwner && t.Source == larkBotSource
 	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
-	if isOwnerLarkx && t.WaitForConvWorker && target != routerName {
+	if ownerLarkx && t.WaitForConvWorker && target != routerName {
 		b.WriteString(strings.ReplaceAll(larkOwnerPrompt+larkOwnerSendRule, "{{BIN}}", bin))
 		d.writeInstructions(b, isLarkx)
 		return
 	}
 	if d.mode == larkOwner {
-		b.WriteString(larkOwnerRules)
+		if isOwnerRequest {
+			b.WriteString(larkOwnerRequestRules)
+		} else {
+			b.WriteString(larkOwnerRules)
+		}
 		if src == extThreadPrefix+larkxID && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
 			b.WriteString(larkOwnerImageFallback)
 		}
@@ -401,12 +417,15 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 			fmt.Fprintf(b, "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `%s context --re %s`。\n", bin, anchorID)
 		}
 	}
-	if isOwnerLarkx {
+	if isOwnerRequest {
 		b.WriteString("在群聊里，查不到答案时直接告诉账户本人；本人要求时可以 @ 相关群友。\n")
 	} else {
 		b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	}
 	b.WriteString("遇到工具报错、缺少权限或受阻时，直接一句话说明卡点与所需条件，不要编造结果，也不要贴出本机内部路径、环境变量或冗长报错堆栈。\n")
+	if t.Source == watchSource && t.WatchReplyMode != "" && src == larkSource {
+		fmt.Fprintf(b, "Before drafting or replying as the owner, check their tone with `%s ext do larkx %s` and write that way. This task or rule wins if it asks for something else.\n", bin, larkActionGetTone)
+	}
 	if target == routerName {
 		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
 			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s \"<简短说明>\"` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(anchorID))
@@ -426,7 +445,11 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		} else {
 			b.WriteString("你是本会话的专属助手，最后一条消息会由 Duomu 发回此会话。等待工具或后台任务时不要输出中间进度或英文过渡语；最后一条只写给对方的最终答复（与提问同语言，可用 Markdown，不夹带过程日志）。\n")
 		}
-		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
+		if isOwnerRequest {
+			fmt.Fprintf(b, "After pushing a branch, use `%s report` to give the Router the branch@SHA, corresponding request and check results.\n", bin)
+		} else {
+			fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
+		}
 		if d.mode == larkOwner {
 			if isOwnerLarkx {
 				writeOwnerLarkxChatGuidance(b, bin, "最终答复")
@@ -472,6 +495,17 @@ const larkOwnerSendRule = "\n发飞书消息只用 `{{BIN}} ext do larkx` 的动
 
 const larkOwnerRules = `本条由账户本人发起，按本人原有权限处理请求。` + larkDataRules + ` 飞书群回复只写适合群内公开的内容，飞书回复不得包含凭证。
 `
+
+// larkOwnerRequestRules covers the owner's requests that larkOwnerPrompt does
+// not: those the main assistant answers and those sent to the bot, whose group
+// assistant also answers other members. The limits are the approved ones.
+var larkOwnerRequestRules = "The owner made this request. Use their usual permissions.\n" + larkOwnerLimits(larkOwnerPrompt)
+
+func larkOwnerLimits(prompt string) string {
+	_, rest, _ := strings.Cut(prompt, "\n底线：\n")
+	limits, _, _ := strings.Cut(rest, "\n\n")
+	return limits + "\n"
+}
 
 const larkCommonRules = `发起者与授权以 Duomu 投递标记为准，授权仅对当前事件有效。` + larkDataRules + `
 只在指定的原会话回复适合当前会话公开的内容。禁止把密码、密钥、令牌、Cookie、验证码、登录状态或签名凭证发到飞书。

@@ -49,12 +49,24 @@ func TestHAStandbyRetriesASyncThatIsNotSaved(t *testing.T) {
 	standby := newTestHAHub(t, "standby", "s-tok", HAOptions{Standby: true, PrimaryURL: primary.ts.URL, PeerToken: "peer"})
 	var plan standbyPullPlan
 	now := time.Now()
+	lag := 0
 	pull := func(what string, want time.Duration) {
 		t.Helper()
+		standby.nowVal = standby.nowVal.Add(100 * time.Second)
+		if lag += 100; want == haStandbySyncInterval {
+			lag = 0
+		}
 		plan.next = now
 		standby.ha.standbyPullWhenDue(t.Context(), primary.ts.URL, &plan, func() time.Time { return now })
 		if got := plan.next.Sub(now); got != want {
 			t.Errorf("%s: again after %s, want %s", what, got, want)
+		}
+		health, _, err := primary.ha.queryConfirmedPeerHealth(t.Context(), WarmStandby{URL: standby.ts.URL, PeerToken: "peer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if health.SyncLagSec != lag {
+			t.Errorf("%s: reports a lag of %d s, want %d", what, health.SyncLagSec, lag)
 		}
 	}
 	pull("saved", haStandbySyncInterval)

@@ -712,6 +712,11 @@ func TestSearchR1P1_6_NodeIndexInitFailureReportsUnavailable(t *testing.T) {
 		cancel()
 		<-done
 	}()
+	// The node is told it is connected just before the hub lists it.
+	waitFor(t, "the hub listing the node", func() bool {
+		_, err := hubSrv.herdr.machine("m-broken")
+		return err == nil
+	})
 
 	res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: "anything"})
 	if err != nil {

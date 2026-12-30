@@ -295,6 +295,8 @@ type haManager struct {
 	leaseOpSem                    chan struct{}
 	leaseRenewGen                 uint64
 	standbyPullCancel             context.CancelFunc
+	deltaMu                       sync.Mutex // the files in haDeltaDir
+	pullKind                      string     // how the last snapshot came, for the log
 	leaseTTLOverride              time.Duration
 	transferTimeoutOverride       time.Duration
 	standbySyncIntervalOverride   time.Duration
@@ -347,6 +349,8 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
+	m.cleanDeltaDir()
+	m.tidyDeltaBases()
 	m.restoreRouterStatus()
 	// On startup/re-entry, require exclusive lease / peer arbitration before
 	// opening business writes whenever an external lease arbiter is configured
