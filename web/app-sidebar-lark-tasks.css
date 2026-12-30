@@ -1,20 +1,16 @@
-/* Virtual sidebar folder collecting Feishu-message-task sessions. It carries
-   the .proj class so its header inherits the approved project-group tokens
-   (--fs-proj / --fw-medium / --t-proj, no uppercase); these rules only adjust
-   the connector-specific bits. */
+/* Virtual sidebar section collecting Feishu-message-task sessions. It uses the
+   plain .group section header (--fs-group / --fw-group / --tt-group / --t-group)
+   like 置顶 and 进行中; these rules only adjust the connector-specific bits. */
 
-.lark-task-fold > summary h2 { align-items: center; gap: 6px; text-transform: none; }
-
-/* The connector logo replaces the plain folder glyph; keep it on the quiet
-   icon scale and let it sit on the shared logo backdrop. */
+/* The connector logo replaces the section glyph; match .grp-ico's 13px height
+   and center inside the rows' 26px glyph column with the 10px gap so every
+   section head shares one icon column and one text column. */
 .lark-task-fold .src-logo {
-  width: 16px;
-  height: 16px;
+  width: 13px;
+  height: 13px;
   flex: none;
   align-self: center;
-  /* centered in the rows' 26px glyph column; with the title's 6px gap the
-     name starts where every group name and row title does */
-  margin: 0 9px 0 5px;
+  margin: -2px 16.5px -2px 6.5px;
 }
 
 /* Reconnect state: amber means "recovering", not an error. It only appears
@@ -24,15 +20,20 @@
 .lark-task-fold .lark-conn-label {
   min-width: 0;
   flex: 0 1 auto;
+  margin-left: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--attn);
 }
 .lark-task-fold .dot.lark-conn-down {
   flex: none;
+  align-self: center;
+  margin: 0 2px 0 6px;
   background: var(--attn);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
 }

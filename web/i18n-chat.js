@@ -211,6 +211,7 @@ globalThis.DuomuI18n?.add({
     "chat.authCompleteInTerminal": ["在终端完成登录", "Complete login in terminal"],
     "chat.startupPausedBar": ["自动拉起已暂停", "Auto-relaunch paused"],
     "chat.restartStartup": ["重新启动", "Restart"],
+    "chat.askCut": ["内容没有显示完整，请在终端里确认", "Not shown in full. Confirm in the terminal."],
     "chat.askChecking": ["正在核对选项…", "Verifying choices…"],
     "chat.askEnter": ["确认 ↵", "Confirm ↵"],
 
@@ -456,6 +457,7 @@ globalThis.DuomuI18n?.add({
     // Delivery receipts
     "rcpt.sending": ["发送中…", "Sending…"],
     "rcpt.delivered": ["已送达", "Delivered"],
+    "rcpt.refused": ["这次模型没有回答", "The model did not answer this time"],
     "rcpt.interrupted": ["处理受阻", "Interrupted"],
     "rcpt.in_session": ["已送进会话", "In session"],
     "rcpt.unknown": ["不确定送进去没有", "Delivery uncertain"],
@@ -663,6 +665,7 @@ globalThis.DuomuI18n?.add({
     "larkReader.source": ["来源", "Source"],
     "larkReader.sourceMessage": ["来源消息", "Source message"],
     "larkReader.locateMessage": ["在会话中定位来源消息", "Locate the source message in the conversation"],
+    "larkReader.locateMessageShort": ["定位原消息", "Find in chat"],
     "larkReader.sourceUnavailable": ["来源消息未加载或暂不可定位，请在飞书收件箱打开对应会话后重试。", "The source message is not loaded or cannot be located. Open the conversation in the Feishu inbox and try again."],
     "larkReader.sourceMissing": ["找不到这条来源消息，可能已删除或不在当前会话。", "The source message was not found; it may have been deleted or moved."],
     "larkReader.loading": ["正在读取飞书内容…", "Reading Feishu content…"],

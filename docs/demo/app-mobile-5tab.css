@@ -403,13 +403,13 @@
     inset: -8px 0;
   }
   body.mob-5tab.show-main #side-groups > .group {
-    margin-top: 0;
+    --group-gap-top: 0px;
   }
   body.mob-5tab.show-main #side-groups > .group:first-child {
-    margin-top: 2px;
+    --group-gap-top: 2px;
   }
   body.mob-5tab.show-main #side-groups > .group[open] + .group {
-    margin-top: 6px;
+    --group-gap-top: 6px;
   }
   body.mob-5tab.show-main .group.has-projects > .group.proj {
     margin-top: 0;

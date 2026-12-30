@@ -162,6 +162,23 @@ test("workbench header counts the visible filters and displays channel health wi
   assert.doesNotMatch(messages.header(data, undefined, format), /wb-messages-channel/);
 });
 
+test("compact workbench header leads with three filters and names the button after a chosen menu filter", () => {
+  const keys = (html) => [...html.matchAll(/data-wb-inbox-filter="(\w+)"/g)].map((m) => m[1]);
+  const wide = messages.header(data, "need", format);
+  assert.deepEqual(keys(wide), ["need", "all", "unread", "at", "dm", "group", "doc", "alarm"]);
+  assert.doesNotMatch(wide, /wb-messages-filter-menu/);
+  const split = (html) => html.split('id="wb-messages-filter-menu"');
+  const [row, menu] = split(messages.header(data, "need", format, { compact: true }));
+  assert.deepEqual(keys(row), ["need", "unread", "all"]);
+  assert.deepEqual(keys(menu), ["at", "dm", "group", "doc", "alarm"]);
+  assert.match(row, /data-menu="wb-messages-filter-menu"[^>]* aria-label="更多筛选"><span>更多<\/span>/);
+  assert.match(menu, /data-wb-inbox-filter="at"><span>@我<\/span><span class="inbox-nav-n attn">1</);
+  const [picked, pickedMenu] = split(messages.header(data, "group", format, { compact: true }));
+  assert.match(picked, /class="inbox-chip on" data-menu="wb-messages-filter-menu"[^>]*"><span>群聊<\/span><span class="inbox-nav-n info">3</);
+  assert.match(pickedMenu, /data-wb-inbox-filter="group" class="on" aria-current="true"/);
+  assert.deepEqual(keys(split(messages.header(data, "need", format, { compact: true, scope: "wechat" }))[1]), ["pinned", "at", "dm", "group"]);
+});
+
 test("workbench detail shares sender avatars, bubbles and conversation settings", () => {
   const conv = convs.find((c) => c.id === "read");
   const at = "2026-11-30T16:40:00+08:00";

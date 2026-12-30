@@ -251,6 +251,7 @@ duomuApp.register(function* (shared) {
       (0, shared.$)("#wb-messages-overview")._markup = "";
     }
     shared.workbench.reset();
+    shared.inboxPreload.reset();
     shared.inboxDetails.clear();
     shared.inboxLoading = null;
     shared.inboxDetail = shared.inboxPreview = null;
@@ -277,18 +278,22 @@ duomuApp.register(function* (shared) {
     if (shared.activeInboxLink) (0, shared.endInboxLink)();
     shared.view = undefined;
     // Give a fresh delivery link a chat page to return to. A phone opened
-    // straight into another view gets the session list underneath.
+    // straight into another view gets the session list underneath, or the
+    // module list when that view is open inside the workbench.
     const deep = location.hash;
     const delivery = duomuTaskDelivery.deliveryLink.test(deep);
     if ((delivery || (0, shared.narrow)()) && typeof history.state?.duomuIdx !== "number" && deep.length > 2) {
-      const parent = delivery ? duomuMainRoute.home : "#/";
+      const parent = delivery ? duomuMainRoute.home : shared.hostedRoute(deep) ? window.duomuWorkbenchShell.modulesPath : "#/";
+      // A page inside Integrations goes back to Integrations first.
+      const steps = [parent, ...(deep.startsWith("#/auto/hooks/") ? ["#/auto/hooks"] : []), (0, shared.normHash)(deep)];
       history.replaceState({ duomuIdx: 0 }, "", parent);
       shared.navTrail.clear();
-      shared.navTrail.set(0, parent);
-      history.pushState({ duomuIdx: 1, duomuPrev: parent }, "", deep);
-      shared.navCur = 1;
-      shared.navHash = (0, shared.normHash)(deep);
-      shared.navTrail.set(1, shared.navHash);
+      steps.forEach((hash, i) => {
+        if (i) history.pushState({ duomuIdx: i, duomuPrev: steps[i - 1] }, "", i === steps.length - 1 ? deep : hash);
+        shared.navTrail.set(i, hash);
+      });
+      shared.navCur = steps.length - 1;
+      shared.navHash = steps.at(-1);
     }
     (0, shared.route)();
     (0, shared.renderSessions)();

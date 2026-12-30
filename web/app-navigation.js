@@ -19,6 +19,8 @@ duomuApp.register(function* (shared) {
     get openTaskDelivery() { return openTaskDelivery; },
     get clearDeliveryLink() { return clearDeliveryLink; },
     get route() { return route; },
+    get hostedPage() { return hostedPage; },
+    get hostedRoute() { return hostedRoute; },
   };
 
   // ───────────────────────────── routing & scroll restoration
@@ -37,6 +39,7 @@ duomuApp.register(function* (shared) {
   const navTrail = new Map([[navCur, navHash]]);
   const fileHistory = new Map();
   let booted = false;
+  let hostedPage = null; // the Duomu page now open inside the workbench (workbench-shell.js)
   function discardForwardFiles() {
     for (const k of fileHistory.keys()) if (k > navCur) fileHistory.delete(k);
   }
@@ -116,6 +119,7 @@ duomuApp.register(function* (shared) {
   }
   function fallbackHash() {
     if (shared.view === "wb" && shared.current) return "#/wb";
+    if (hostedPage) return globalThis.duomuWorkbenchShell.modulesPath;
     if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
       const mobDest = typeof shared.mobile5TabFallbackHash === "function" ? shared.mobile5TabFallbackHash() : "";
       if (mobDest) return mobDest;
@@ -266,6 +270,10 @@ duomuApp.register(function* (shared) {
     ["#v-changelog", "changelog"], ["#v-wb", "wb"], ["#v-ext", "ext"], ["#detail", "pane"], ["#v-file", "file"],
     ["#v-tasks", "tasks"], ["#v-more", "more"], ["#v-today", "today"],
   ];
+  const hostedRoute = (h) => {
+    const hosted = globalThis.duomuWorkbenchShell?.hostedAt?.(h);
+    return hosted && (0, shared.wbOn)() ? hosted : null;
+  };
   function route() { routeView(); shared.syncAsideEntries?.(); }
   function routeView() {
     if ((0, shared.$)("#app").hidden || dropRepeatedOldLink()) return;
@@ -297,6 +305,8 @@ duomuApp.register(function* (shared) {
       void (0, shared.loadTargetDefault)().then(shared.sharePicker.refresh);
       h = (0, shared.narrow)() ? "#/" : duomuMainRoute.home;
     }
+    const hosted = hostedRoute(h);
+    if (hosted) h = hosted.source;
     let next = null, id = null;
     const entry = duomuEntryLink.exec(h), delivery = deliveryLink.test(h), settings = settingsRoute.exec(h);
     syncDeliveryLayer(!delivery && (h === duomuMainRoute.home || entry) ? history.state?.delivery : null);
@@ -376,10 +386,11 @@ duomuApp.register(function* (shared) {
       if (!booted && !h) {
         let last = settingsAlias(duomuMainRoute.canonical(shared.store.get("last", duomuMainRoute.home)));
         if (kbLegacySettings(last)) last = kbSettings;
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === duomuMainRoute.home || last === shared.legacyInboxPath || settingsRoute.test(last) || /^#\/(auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === duomuMainRoute.home || last === shared.legacyInboxPath || settingsRoute.test(last) || /^#\/(auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|timers|memory|machines|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
+      if (hostedRoute(dest)) { route(); return; }
       h = dest;
       if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
       else if (h === shared.legacyInboxPath) { next = "auto"; id = "inbox"; }
@@ -404,7 +415,7 @@ duomuApp.register(function* (shared) {
       replaceHash("#/auto");
     }
     const requestedDevTab = next === "devices" && id && devTabs.has(id) ? id : "";
-    if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? duomuMainRoute.home : h);
+    if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? duomuMainRoute.home : hosted?.path || h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);
     if (shared.decidedAt && (shared.decidedAt.view !== next || shared.decidedAt.id !== id)) (0, shared.hideDecided)();
     const fromDrawer = next === "devices" && requestedDevTab === "stats" && !!(history.state?.fromDrawer || shared.statsFromDrawer);
@@ -420,7 +431,7 @@ duomuApp.register(function* (shared) {
         }
       }
     } else shared.statsFromDrawer = false;
-    if (next === shared.view && id === (next === "ext" ? shared.extCur : shared.current)) {
+    if (next === shared.view && hosted === hostedPage && id === (next === "ext" ? shared.extCur : shared.current)) {
       if (next === "auto" && (requestedAutoTab || activityRoute)) {
         const tabChanged = requestedAutoTab && shared.autoTab !== requestedAutoTab;
         if (tabChanged) shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
@@ -467,7 +478,7 @@ duomuApp.register(function* (shared) {
     if (shared.view === "pane" && (next !== "pane" || id !== shared.current)) (0, shared.closeStream)();
     if (shared.activeInboxLink && id !== shared.current) (0, shared.endInboxLink)();
     if (shared.view === "auto" && next !== "auto") {
-      clearInterval(shared.autoTimer); shared.inboxLark.close(); (0, shared.closeBotWizard)();
+      clearInterval(shared.autoTimer); shared.inboxPreload.stop(); shared.inboxLark.close(); (0, shared.closeBotWizard)();
       // The hidden auto view keeps its DOM connected; stop the KB settings
       // poll explicitly so a detached-looking card cannot keep requesting.
       shared.stopKBSettingsPoll?.();
@@ -485,7 +496,8 @@ duomuApp.register(function* (shared) {
     if ((0, shared.workbenchInbox)() && (next !== "wb" || id !== shared.wbMessagesPage)) (0, shared.closeWorkbenchInbox)();
     // A root phone tab stays drawn when another view covers it.
     const parked = next !== prevView && !!shared.tabShell?.leave(prevView, prevId);
-    if (shared.view === "wb" && next !== "wb" && !parked) shared.workbench.close();
+    if ((prevView === "wb" || hostedPage) && next !== "wb" && !hosted && !parked) shared.workbench.close();
+    hostedPage = hosted;
     if (next !== "collie") {
       shared.taskDelivery.reset();
       shared.readPlacement++;
@@ -525,13 +537,16 @@ duomuApp.register(function* (shared) {
     shared.syncInboxChrome?.();
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
-    document.body.classList.toggle("workbench-active", next === "wb");
+    document.body.classList.toggle("workbench-active", next === "wb" || !!hosted);
+    document.body.classList.toggle("wb-hosted", !!hosted);
     if (prevView !== next && (prevView === "pane" || prevView === "ext")) shared.measureThread?.((0, shared.$)(prevView === "pane" ? "#thread" : "#x-thread"));
     for (const [id, v] of VIEW_IDS) {
       const node = (0, shared.$)(id);
-      if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
+      const off = next !== v && !(hosted && v === "wb");
+      if (node && node.hidden !== off) node.hidden = off;
     }
     const kept = !!shared.tabShell?.enter(next, id);
+    if (hosted) void shared.workbench.open(hosted.page);
     // Named by ID: a page-wide search would walk every parked tab.
     const openView = VIEW_IDS.find(([, v]) => v === next)?.[0];
     const head = openView && (0, shared.$)(`.main > ${openView} ${next === "file" ? ".rv-head-inner" : "> .d-head"}`);

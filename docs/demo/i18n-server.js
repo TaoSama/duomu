@@ -143,6 +143,27 @@
     return localizeQuotaSegment(raw);
   }
 
+  function localizeConfirmCounts(s) {
+    return String(s || "")
+      .replace(/已办\s+(\d+)\s*项/g, "$1 done")
+      .replace(/重试未办\s+(\d+)\s*项/g, "retrying $1 pending")
+      .replace(/不确定\s+(\d+)\s*项未重放/g, "$1 uncertain (not replayed)")
+      .replace(/不确定\s+(\d+)\s*项/g, "$1 uncertain")
+      .replace(/已取消\s+(\d+)\s*项/g, "$1 canceled")
+      .replace(/已过期\s+(\d+)\s*项/g, "$1 expired")
+      .replace(/，/g, ", ");
+  }
+
+  function localizeConfirmItems(s) {
+    return String(s || "")
+      .replace(/：未办（将重试）/g, ": pending (will retry)")
+      .replace(/：不确定（不重放，请核对）/g, ": uncertain (not replayed — please check)")
+      .replace(/：已办/g, ": done")
+      .replace(/：已取消/g, ": canceled")
+      .replace(/：已过期/g, ": expired")
+      .replace(/；/g, "; ");
+  }
+
   function localizeEventText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
@@ -150,6 +171,12 @@
     s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
     s = s.replace(/^定时触发：/, "Timer triggered: ");
+    s = s.replace(/^「(.+?)」在回复前已停止，这条请求未发回外部会话。$/, "“$1” was stopped before replying, so this request was not sent back.");
+    s = s.replace(/^该外部会话在回复前已停止，这条请求未发回外部会话。$/, "This external conversation was stopped before replying, so this request was not sent back.");
+    const partialRetry = s.match(/^已切至 (.+?) 只重试未办确认动作（([^）]+)）：(.+)$/);
+    if (partialRetry) {
+      return `Switched to ${partialRetry[1]} to retry pending confirmed actions only (${localizeConfirmCounts(partialRetry[2])}): ${localizeConfirmItems(partialRetry[3])}`;
+    }
     return localizeRouterSyncText(s);
   }
 
@@ -203,6 +230,7 @@
       "无法确认原会话属于当前 Duomu": "Could not confirm the session belongs to this Duomu",
       "未能关闭原会话": "Could not close the session",
       "已经处理过了": "Already resolved",
+      "内容没有显示完整，请在终端里确认": "Not shown in full. Confirm in the terminal.",
       "这条确认已经处理": "This confirmation has already been resolved",
       "请从卡片上选择一项": "Please select an option from the card",
       "没有这个选项": "Option not found",
@@ -240,6 +268,8 @@
       "飞书会话授权已变更，无法重试": "Feishu conversation authorization changed and cannot be retried",
       "该飞书机器人已配置独立专属通道": "This Feishu bot uses its own dedicated channel",
       "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",
+      "这个确认动作已经办过了，无需再重试": "This confirmed action has already been completed — no need to retry",
+      "这个确认动作结果不明，暂不重放，请先到飞书核对是否已发出": "Outcome of this confirmed action is uncertain — not replaying. Please check Feishu first.",
       "未知通道，请刷新后重试": "Unknown channel — refresh and try again",
       "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
       "无法加载待重放请求": "Could not load the request to replay",
@@ -254,6 +284,14 @@
     if (missingAgent) return `Target computer does not have ${missingAgent[1]} installed`;
     const unconfirmed = raw.match(/^选择结果未确认，请查看终端（(.+)）$/);
     if (unconfirmed) return `Selection not confirmed — check the terminal (${unconfirmed[1]})`;
+    const uncertainBlocked = raw.match(/^确认动作结果不明，暂不重放，请先到飞书核对（([^）]+)）：(.+)$/);
+    if (uncertainBlocked) {
+      return `Outcome of confirmed actions is uncertain — not replaying. Please check Feishu first (${localizeConfirmCounts(uncertainBlocked[1])}): ${localizeConfirmItems(uncertainBlocked[2])}`;
+    }
+    const noPendingConfirm = raw.match(/^没有可重试的待办确认动作（([^）]+)）：(.+)$/);
+    if (noPendingConfirm) {
+      return `No pending confirmed actions left to retry (${localizeConfirmCounts(noPendingConfirm[1])}): ${localizeConfirmItems(noPendingConfirm[2])}`;
+    }
     const timeoutPrefix = raw.match(/^timeout:\s*(.+)$/);
     if (timeoutPrefix) return localizeServerText(timeoutPrefix[1]);
     return localizeQuotaText(raw);

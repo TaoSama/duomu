@@ -471,3 +471,628 @@ test("a project with no session on main lists its sessions one level in, under a
     await browser.close();
   }
 });
+
+test("section group headings share one font size, line height, chevron spacing and vertical rhythm", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  const originalDemo = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+  const stoppedMarker = 'return p.endsWith("/counts") ? json({ stopped: 0, archived: sessions.length, archived_total: demoArchives.size })';
+  assert.ok(originalDemo.includes(stoppedMarker), "demo lifecycle counts injection point exists");
+  const demoWithStopped = originalDemo.replace(
+    stoppedMarker,
+    'return p.endsWith("/counts") ? json({ stopped: 5225, archived: sessions.length, archived_total: demoArchives.size })',
+  );
+  const UA_ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+  const cases = [
+    { id: "1440-zh", width: 1440, height: 900, mobile: false, lang: "zh" },
+    { id: "1440-en", width: 1440, height: 900, mobile: false, lang: "en" },
+    { id: "768-zh", width: 768, height: 900, mobile: true, lang: "zh" },
+    { id: "390-zh", width: 390, height: 844, mobile: true, lang: "zh" },
+  ];
+  try {
+    for (const c of cases) {
+      const context = await browser.newContext({
+        viewport: { width: c.width, height: c.height },
+        isMobile: c.mobile,
+        hasTouch: c.mobile,
+        ...(c.mobile ? { userAgent: UA_ANDROID } : {}),
+        serviceWorkers: "block",
+        locale: c.lang === "en" ? "en-US" : "zh-CN",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(context);
+      await context.addInitScript(({ lg }) => {
+        localStorage.clear();
+        localStorage.setItem("duomu.lang", JSON.stringify(lg));
+        localStorage.setItem("duomu.theme", JSON.stringify("light"));
+        localStorage.removeItem("duomu.skin");
+      }, { lg: c.lang });
+      const page = await context.newPage();
+      await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demoWithStopped }));
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto("http://collie-test.local/?lark-r2#/duomu", { waitUntil: "networkidle" });
+      await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+      if (c.mobile && c.width >= 600 && await page.locator("#app.sidebar-collapsed").count()) {
+        await page.locator(".sidebar-toggle").tap();
+        await page.locator(".side").waitFor({ state: "visible" });
+      } else if (c.mobile && c.width < 600 && !(await page.locator("#session-sidebar").isVisible().catch(() => false))) {
+        await page.locator("#v-duomu .back").tap();
+        await page.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
+      }
+      await page.waitForSelector("#side-groups .group");
+      await view(page, "status");
+      await page.waitForTimeout(150);
+      await page.evaluate(() => {
+        document.querySelectorAll("#side-groups > .group").forEach((d) => { d.open = false; });
+      });
+      await page.waitForTimeout(50);
+
+      const m = await page.evaluate(() => {
+        const glyphRect = (el) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const node = walker.nextNode();
+          if (!node || !node.textContent.trim()) return el.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rs = [...range.getClientRects()];
+          return rs.length ? { top: Math.min(...rs.map((x) => x.top)), bottom: Math.max(...rs.map((x) => x.bottom)) } : el.getBoundingClientRect();
+        };
+        const groups = [...document.querySelectorAll("#side-groups > .group")].filter((el) => el.checkVisibility());
+        return groups.map((g) => {
+          const sum = g.querySelector(":scope > summary");
+          const h2 = sum.querySelector(":scope > h2");
+          const gname = h2.querySelector(".gname");
+          const ico = h2.querySelector(":scope > :is(.gico, .src-logo)");
+          const cnt = h2.querySelector(":scope > .count:not(.count-dual)");
+          const hcs = getComputedStyle(h2);
+          const acs = getComputedStyle(h2, "::after");
+          const sr = sum.getBoundingClientRect();
+          const hr = h2.getBoundingClientRect();
+          const ir = ico.getBoundingClientRect();
+          const nr = gname.getBoundingClientRect();
+          const tr = glyphRect(gname);
+          const cr = cnt ? cnt.getBoundingClientRect() : null;
+          const h2Gap = parseFloat(hcs.columnGap) || 0;
+          return {
+            fold: g.dataset.fold,
+            isProj: g.classList.contains("proj"),
+            fontSize: hcs.fontSize,
+            fontWeight: hcs.fontWeight,
+            letterSpacing: hcs.letterSpacing,
+            textTransform: hcs.textTransform,
+            color: hcs.color,
+            lineHeight: hcs.lineHeight,
+            h2Gap,
+            chevPos: acs.position,
+            chevMarginLeft: parseFloat(acs.marginLeft) || 0,
+            nameToCount: cr ? +(cr.left - nr.right).toFixed(2) : null,
+            icoH: +ir.height.toFixed(1),
+            icoMidX: +(ir.left + ir.width / 2).toFixed(1),
+            nameX: +nr.left.toFixed(1),
+            sumH: +sr.height.toFixed(2),
+            h2H: +hr.height.toFixed(2),
+            textTop: +tr.top.toFixed(2),
+            textBottom: +tr.bottom.toFixed(2),
+          };
+        });
+      });
+
+      const folds = m.map((r) => r.fold);
+      for (const need of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:stopped", "status:archived"]) {
+        assert.ok(folds.includes(need), `${c.id}: expected group ${need} in ${folds}`);
+      }
+      const ref = m.find((r) => r.fold === "status:pinned");
+      for (const row of m) {
+        assert.equal(row.fontSize, ref.fontSize, `${c.id} ${row.fold}: font-size matches 置顶 (${row.fontSize} vs ${ref.fontSize})`);
+        assert.equal(row.fontWeight, ref.fontWeight, `${c.id} ${row.fold}: font-weight matches 置顶`);
+        assert.equal(row.letterSpacing, ref.letterSpacing, `${c.id} ${row.fold}: letter-spacing matches 置顶`);
+        assert.equal(row.textTransform, ref.textTransform, `${c.id} ${row.fold}: text-transform matches 置顶`);
+        assert.equal(row.color, ref.color, `${c.id} ${row.fold}: color matches 置顶`);
+        assert.equal(row.lineHeight, ref.lineHeight, `${c.id} ${row.fold}: line-height matches 置顶 (${row.lineHeight} vs ${ref.lineHeight})`);
+        assert.equal(row.h2Gap, 0, `${c.id} ${row.fold}: h2 uses no extra flex gap`);
+        assert.equal(row.chevPos, "static", `${c.id} ${row.fold}: chevron flows inline after count`);
+        assert.equal(row.chevMarginLeft, ref.chevMarginLeft, `${c.id} ${row.fold}: chevron margin matches 置顶`);
+        assert.equal(row.icoH, ref.icoH, `${c.id} ${row.fold}: icon height matches 置顶 (${row.icoH} vs ${ref.icoH})`);
+        assert.ok(Math.abs(row.icoMidX - ref.icoMidX) <= 0.6, `${c.id} ${row.fold}: icon centers on shared column (${row.icoMidX} vs ${ref.icoMidX})`);
+        assert.ok(Math.abs(row.nameX - ref.nameX) <= 0.6, `${c.id} ${row.fold}: name starts on shared column (${row.nameX} vs ${ref.nameX})`);
+        if (row.nameToCount !== null) {
+          assert.ok(Math.abs(row.nameToCount - 4) <= 0.5, `${c.id} ${row.fold}: plain count sits 4px after name (${row.nameToCount})`);
+        }
+        assert.equal(row.isProj, false, `${c.id} ${row.fold}: section heading must not carry .proj`);
+      }
+      // Single-line adjacent collapsed headings share identical summary height and vertical rhythm.
+      const singleLine = (r) => r.h2H <= parseFloat(ref.lineHeight) + 1;
+      const pitches = [];
+      const gaps = [];
+      for (let i = 1; i < m.length; i++) {
+        if (!singleLine(m[i - 1]) || !singleLine(m[i])) continue;
+        assert.ok(Math.abs(m[i].sumH - ref.sumH) <= 0.5, `${c.id} ${m[i].fold}: summary height matches 置顶 (${m[i].sumH} vs ${ref.sumH})`);
+        pitches.push({ pair: `${m[i - 1].fold}->${m[i].fold}`, v: +(m[i].textTop - m[i - 1].textTop).toFixed(2) });
+        gaps.push({ pair: `${m[i - 1].fold}->${m[i].fold}`, v: +(m[i].textTop - m[i - 1].textBottom).toFixed(2) });
+      }
+      assert.ok(pitches.length >= 4, `${c.id}: measured multiple single-line adjacent pairs`);
+      const pitchVals = pitches.map((p) => p.v);
+      const gapVals = gaps.map((g) => g.v);
+      assert.ok(Math.max(...pitchVals) - Math.min(...pitchVals) <= 1, `${c.id}: adjacent row pitch must be equal (${JSON.stringify(pitches)})`);
+      assert.ok(Math.max(...gapVals) - Math.min(...gapVals) <= 1, `${c.id}: adjacent visual gaps must be equal (${JSON.stringify(gaps)})`);
+
+      // Expanding 已归档 keeps its heading height unchanged and keeps 删除全部归档 level.
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      const openArch = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const s = g.querySelector(":scope > summary");
+        const h = s.querySelector(":scope > h2");
+        const b = g.querySelector(":scope > [data-archive-delete]");
+        const hr = h.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return {
+          lh: getComputedStyle(h).lineHeight,
+          sumH: +s.getBoundingClientRect().height.toFixed(2),
+          dy: +Math.abs((hr.top + hr.height / 2) - (br.top + br.height / 2)).toFixed(2),
+        };
+      });
+      assert.equal(openArch.lh, ref.lineHeight, `${c.id}: expanded 已归档 keeps normal line-height`);
+      assert.ok(Math.abs(openArch.sumH - ref.sumH) <= 0.5, `${c.id}: expanded 已归档 keeps normal summary height`);
+      assert.ok(openArch.dy <= 1, `${c.id}: 删除全部归档 sits level with 已归档 (dy=${openArch.dy})`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("section heading hit areas fill blank gaps without overlapping rows, and Feishu heading keeps non-select and focus ring", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  try {
+    // 1. Desktop (1440 and 960) elementFromPoint sweep: Feishu & archived headings reach ~36px,
+    //    archive delete button reaches >=36px and owns the right edge exclusively, and neither
+    //    bleeds into the previous group or the first archived session row.
+    for (const [id, w, h] of [["1440", 1440, 900], ["960", 960, 900]]) {
+      const { context, page, errors } = await openDemo(browser, [w, h, false]);
+      await view(page, "status");
+      await page.waitForTimeout(150);
+
+      // Collapse every group so all section headings sit in one column, then measure hit spans.
+      await page.evaluate(() => {
+        for (const g of document.querySelectorAll("#side-groups > details.group")) g.open = false;
+      });
+      await page.waitForTimeout(80);
+      const collapsedHits = await page.evaluate(() => {
+        const sweep = (x, y0, y1, match) => {
+          let first = null, last = null, count = 0;
+          for (let y = y0; y <= y1; y += 0.5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && match(el)) {
+              if (first === null) first = y;
+              last = y;
+              count++;
+            }
+          }
+          return { first, last, span: first !== null ? +(last - first + 0.5).toFixed(2) : 0, count };
+        };
+        const out = {};
+        for (const fold of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:archived"]) {
+          const g = document.querySelector(`#side-groups > .group[data-fold="${fold}"]`);
+          const s = g.querySelector(":scope > summary");
+          const prev = g.previousElementSibling;
+          const next = g.nextElementSibling;
+          const sr = s.getBoundingClientRect();
+          const x = Math.round(sr.left + 40);
+          const sw = sweep(x, Math.floor(sr.top - 20), Math.ceil(sr.bottom + 10), (el) => s.contains(el));
+          const pr = prev?.getBoundingClientRect();
+          const nr = next?.getBoundingClientRect();
+          const abovePrev = pr ? document.elementFromPoint(x, pr.bottom - 1) : null;
+          const belowNext = nr ? document.elementFromPoint(x, sr.bottom + 1) : null;
+          out[fold] = {
+            ...sw,
+            prevHitOwn: Boolean(abovePrev && prev.contains(abovePrev) && !s.contains(abovePrev)),
+            belowDoesNotHitSelf: Boolean(!belowNext || !s.contains(belowNext)),
+          };
+        }
+        return out;
+      });
+      assert.ok(collapsedHits["lark:tasks"].span >= 35.5, `${id} lark:tasks hit span >= 35.5 (${collapsedHits["lark:tasks"].span})`);
+      assert.ok(collapsedHits["status:archived"].span >= 35.5, `${id} status:archived hit span >= 35.5 (${collapsedHits["status:archived"].span})`);
+      for (const fold of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:archived"]) {
+        assert.ok(collapsedHits[fold].span >= 35.5, `${id} ${fold}: hit span >= 35.5 (${collapsedHits[fold].span})`);
+        assert.equal(collapsedHits[fold].prevHitOwn, true, `${id} ${fold}: does not steal previous group hit`);
+        assert.equal(collapsedHits[fold].belowDoesNotHitSelf, true, `${id} ${fold}: does not bleed past summary bottom`);
+      }
+
+      // Open 已归档 and sweep both the left summary and the right delete button with elementFromPoint.
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      await page.waitForTimeout(80);
+      const openHit = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const prev = g.previousElementSibling;
+        const s = g.querySelector(":scope > summary");
+        const btn = g.querySelector(":scope > [data-archive-delete]");
+        const firstItem = g.querySelector(":scope > .list .item");
+        const gr = g.getBoundingClientRect();
+        const pr = prev.getBoundingClientRect();
+        const sr = s.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const ir = firstItem.getBoundingClientRect();
+        const sweep = (x, y0, y1, match) => {
+          let first = null, last = null;
+          for (let y = y0; y <= y1; y += 0.5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && match(el)) {
+              if (first === null) first = y;
+              last = y;
+            }
+          }
+          return { first, last, span: first !== null ? +(last - first + 0.5).toFixed(2) : 0 };
+        };
+        const sx = Math.round(sr.left + 40);
+        const bx = Math.round(br.left + br.width / 2);
+        const rx = Math.floor(gr.right - 2);
+        const bcy = br.top + br.height / 2;
+        const isBtn = (el) => el === btn || btn.contains(el);
+        const isItem = (el) => el === firstItem || firstItem.contains(el);
+        return {
+          sumSweep: sweep(sx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), (el) => s.contains(el)),
+          btnSweep: sweep(bx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), isBtn),
+          rightEdgeSweep: sweep(rx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), isBtn),
+          btnCenterUp15IsBtn: isBtn(document.elementFromPoint(bx, bcy - 15)),
+          btnNearBottomIsBtn: isBtn(document.elementFromPoint(bx, ir.top - 1)),
+          btnPrevRowNotStolen: Boolean(document.elementFromPoint(bx, pr.bottom - 1) && prev.contains(document.elementFromPoint(bx, pr.bottom - 1))),
+          firstItemTopIsItem: isItem(document.elementFromPoint(bx, ir.top + 1)),
+          firstItemMidIsItem: isItem(document.elementFromPoint(bx, ir.top + 6)),
+          firstItemLeftIsItem: isItem(document.elementFromPoint(sx, ir.top + 1)),
+          rightEdgeNotSummary: !s.contains(document.elementFromPoint(rx, bcy)),
+        };
+      });
+      assert.ok(openHit.sumSweep.span >= 35.5, `${id}: open archived summary hit span >= 35.5 (${openHit.sumSweep.span})`);
+      assert.ok(openHit.btnSweep.span >= 36, `${id}: archive delete hit span >= 36 (${openHit.btnSweep.span})`);
+      assert.ok(openHit.rightEdgeSweep.span >= 36, `${id}: right edge exclusively hits delete button (${openHit.rightEdgeSweep.span})`);
+      assert.equal(openHit.btnCenterUp15IsBtn, true, `${id}: 15px above delete button center still hits delete button`);
+      assert.equal(openHit.btnNearBottomIsBtn, true, `${id}: blank space above first archived row hits delete button`);
+      assert.equal(openHit.btnPrevRowNotStolen, true, `${id}: delete button does not steal previous group`);
+      assert.equal(openHit.firstItemTopIsItem, true, `${id}: first archived session top under delete button stays clickable`);
+      assert.equal(openHit.firstItemMidIsItem, true, `${id}: first archived session body stays clickable`);
+      assert.equal(openHit.firstItemLeftIsItem, true, `${id}: first archived session left stays clickable`);
+      assert.equal(openHit.rightEdgeNotSummary, true, `${id}: right edge belongs exclusively to delete button`);
+
+      // 2. Feishu task fold drag-selection & keyboard focus-visible in all view (matching origin/main).
+      await view(page, "all");
+      await page.waitForTimeout(150);
+      const larkNameBox = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        const n = s.querySelector(".gname");
+        const r = n.getBoundingClientRect();
+        return { x0: r.left + 2, x1: r.right - 2, y: r.top + r.height / 2, userSelect: getComputedStyle(s).userSelect };
+      });
+      assert.equal(larkNameBox.userSelect, "none", `${id}: Feishu summary disables text selection`);
+      await page.mouse.move(larkNameBox.x0, larkNameBox.y);
+      await page.mouse.down();
+      await page.mouse.move(larkNameBox.x1, larkNameBox.y, { steps: 8 });
+      await page.mouse.up();
+      const selected = await page.evaluate(() => window.getSelection()?.toString() || "");
+      assert.equal(selected, "", `${id}: dragging across Feishu heading selects no text (got ${JSON.stringify(selected)})`);
+
+      // Keyboard focus in all view restores the 2px inset focus ring instead of browser default outline.
+      await page.locator("#side-groups > .group.lark-task-fold > summary").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(40);
+      const focusStyle = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        const cs = getComputedStyle(s);
+        return { active: document.activeElement === s, outlineStyle: cs.outlineStyle, boxShadow: cs.boxShadow, radius: cs.borderRadius };
+      });
+      assert.equal(focusStyle.active, true, `${id}: Feishu summary stays focused after Enter`);
+      assert.equal(focusStyle.outlineStyle, "none", `${id}: Feishu summary suppresses browser default outline`);
+      assert.match(focusStyle.boxShadow, /inset/i, `${id}: Feishu summary keeps inset focus ring (${focusStyle.boxShadow})`);
+      assert.match(focusStyle.boxShadow, /2px/, `${id}: Feishu summary focus ring is 2px (${focusStyle.boxShadow})`);
+
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 3. Coarse pointer (768 foldable & 390 phone) keeps 44px touch hits and non-select on Feishu heading.
+    for (const [id, w, h] of [["768", 768, 900], ["390", 390, 844]]) {
+      const { context, page, errors } = await openDemo(browser, [w, h, true]);
+      await view(page, "status");
+      await page.waitForTimeout(150);
+      const larkTouch = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        return { h: +s.getBoundingClientRect().height.toFixed(1), userSelect: getComputedStyle(s).userSelect };
+      });
+      assert.ok(larkTouch.h >= TOUCH, `${id}: Feishu summary keeps 44px touch height (${larkTouch.h})`);
+      assert.equal(larkTouch.userSelect, "none", `${id}: Feishu summary keeps user-select: none`);
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      await page.waitForTimeout(80);
+      const archTouch = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const s = g.querySelector(":scope > summary");
+        const btn = g.querySelector(":scope > [data-archive-delete]");
+        const firstItem = g.querySelector(":scope > .list .item");
+        const sr = s.getBoundingClientRect(), br = btn.getBoundingClientRect(), ir = firstItem.getBoundingClientRect();
+        const bx = Math.round(br.left + br.width / 2);
+        let first = null, last = null;
+        for (let y = Math.floor(sr.top - 4); y <= Math.ceil(ir.top + 4); y += 0.5) {
+          const el = document.elementFromPoint(bx, y);
+          if (el && (el === btn || btn.contains(el))) {
+            if (first === null) first = y;
+            last = y;
+          }
+        }
+        const atItem = document.elementFromPoint(bx, ir.top + 1);
+        return {
+          sumH: +sr.height.toFixed(1),
+          btnSpan: first !== null ? +(last - first + 0.5).toFixed(1) : 0,
+          itemClickable: Boolean(atItem && (atItem === firstItem || firstItem.contains(atItem))),
+        };
+      });
+      assert.ok(archTouch.sumH >= TOUCH, `${id}: archived summary keeps 44px touch height (${archTouch.sumH})`);
+      assert.ok(archTouch.btnSpan >= 43.5, `${id}: archive delete button keeps ~44px touch hit (${archTouch.btnSpan})`);
+      assert.equal(archTouch.itemClickable, true, `${id}: first archived session remains clickable under delete button`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("every section heading text center hits itself across 1440/960/768/390/360 with mouse and touch", { skip: !hasBrowser }, async () => {
+  const originalDemo = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+  const stoppedMarker = 'return p.endsWith("/counts") ? json({ stopped: 0, archived: sessions.length, archived_total: demoArchives.size })';
+  assert.ok(originalDemo.includes(stoppedMarker), "demo lifecycle counts injection point exists");
+  const demoWithStopped = originalDemo.replace(
+    stoppedMarker,
+    'return p.endsWith("/counts") ? json({ stopped: 5225, archived: sessions.length, archived_total: demoArchives.size })',
+  );
+  const browser = await launchBrowser();
+  const matrix = [
+    [1440, 900],
+    [960, 900],
+    [768, 900],
+    [390, 844],
+    [360, 800],
+  ];
+  try {
+    for (const [w, h] of matrix) {
+      for (const touch of [false, true]) {
+        const tag = `${w}x${h}-${touch ? "touch" : "mouse"}`;
+        const context = await browser.newContext({
+          viewport: { width: w, height: h },
+          isMobile: touch,
+          hasTouch: touch,
+          serviceWorkers: "block",
+          locale: "zh-CN",
+          reducedMotion: "reduce",
+        });
+        await installDemoRoute(context);
+        const page = await context.newPage();
+        await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demoWithStopped }));
+        const errors = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.goto("http://collie-test.local/?lark-r2#/duomu", { waitUntil: "networkidle" });
+        await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+        if (!(await page.locator("#session-sidebar").isVisible().catch(() => false))) {
+          const toggle = page.locator("#v-duomu .sidebar-toggle");
+          const back = page.locator("#v-duomu .back");
+          if (await toggle.isVisible().catch(() => false)) {
+            if (touch) await toggle.tap();
+            else await toggle.click();
+            await page.locator("#session-sidebar").waitFor({ state: "visible" });
+          } else {
+            if (touch) await back.tap();
+            else await back.click();
+            await page.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
+          }
+        }
+        await page.waitForSelector("#side-groups .group");
+        await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); });
+        await view(page, "status");
+        await page.waitForTimeout(120);
+
+        // Collapse every group through its summary click handler so app fold state stays in sync.
+        await page.evaluate(() => {
+          for (const g of document.querySelectorAll("#side-groups > details.group[open]")) {
+            g.querySelector(":scope > summary")?.click();
+          }
+        });
+        await page.waitForTimeout(60);
+        const collapsedHits = await page.evaluate(() => {
+          const rows = [];
+          for (const g of document.querySelectorAll("#side-groups > details.group")) {
+            if (!g.checkVisibility()) continue;
+            g.scrollIntoView({ block: "center" });
+            const s = g.querySelector(":scope > summary");
+            const n = s.querySelector(".gname");
+            const r = n.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const hitGroup = el?.closest("#side-groups > details.group")?.dataset.fold || null;
+            rows.push({
+              fold: g.dataset.fold,
+              hitSelf: Boolean(el && s.contains(el)),
+              hitGroup,
+              gapVar: getComputedStyle(g).getPropertyValue("--group-gap-top").trim(),
+              marginTop: getComputedStyle(g).marginTop,
+            });
+          }
+          return rows;
+        });
+        assert.ok(collapsedHits.length >= 6, `${tag}: rendered section groups (${collapsedHits.length})`);
+        for (const r of collapsedHits) {
+          assert.equal(r.hitSelf, true, `${tag} ${r.fold}: text center must hit itself, got ${r.hitGroup} (gap=${r.gapVar}, mt=${r.marginTop})`);
+          assert.equal(parseFloat(r.gapVar), parseFloat(r.marginTop), `${tag} ${r.fold}: --group-gap-top (${r.gapVar}) matches margin-top (${r.marginTop})`);
+        }
+
+        // Open 已归档: verify previous heading (已停止) is not stolen by 已归档 or its delete button,
+        // and the delete button does not invade the previous row or first archived session.
+        const archSum = page.locator('#side-groups > .group[data-fold="status:archived"] > summary');
+        await archSum.scrollIntoViewIfNeeded();
+        await archSum.click();
+        await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+        await page.waitForTimeout(60);
+        const openCheck = await page.evaluate(() => {
+          const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+          const prev = g.previousElementSibling;
+          g.scrollIntoView({ block: "center" });
+          const ps = prev.querySelector(":scope > summary");
+          const pn = ps.querySelector(".gname");
+          const s = g.querySelector(":scope > summary");
+          const n = s.querySelector(".gname");
+          const btn = g.querySelector(":scope > [data-archive-delete]");
+          const firstItem = g.querySelector(":scope > .list .item");
+          const pnr = pn.getBoundingClientRect();
+          const pr = prev.getBoundingClientRect();
+          const nr = n.getBoundingClientRect();
+          const br = btn.getBoundingClientRect();
+          const ir = firstItem.getBoundingClientRect();
+          const bx = Math.round(br.left + br.width / 2);
+          const atPrevText = document.elementFromPoint(pnr.left + pnr.width / 2, pnr.top + pnr.height / 2);
+          const atPrevRight = document.elementFromPoint(bx, pr.bottom - 1);
+          const atArchText = document.elementFromPoint(nr.left + nr.width / 2, nr.top + nr.height / 2);
+          const atBtn = document.elementFromPoint(bx, br.top + br.height / 2);
+          const atFirstItem = document.elementFromPoint(bx, ir.top + 1);
+          return {
+            prevFold: prev.dataset.fold,
+            prevTextHitsPrev: Boolean(atPrevText && ps.contains(atPrevText)),
+            prevTextGot: atPrevText?.closest("button, details.group")?.dataset?.fold || atPrevText?.tagName || null,
+            prevRightNotBtn: Boolean(atPrevRight && !(atPrevRight === btn || btn.contains(atPrevRight)) && prev.contains(atPrevRight)),
+            archTextHitsArch: Boolean(atArchText && s.contains(atArchText)),
+            btnCenterHitsBtn: Boolean(atBtn && (atBtn === btn || btn.contains(atBtn))),
+            firstItemSafe: Boolean(atFirstItem && (atFirstItem === firstItem || firstItem.contains(atFirstItem))),
+          };
+        });
+        assert.equal(openCheck.prevTextHitsPrev, true, `${tag}: ${openCheck.prevFold} text center still hits itself when archived is open (got ${openCheck.prevTextGot})`);
+        assert.equal(openCheck.prevRightNotBtn, true, `${tag}: archive delete button does not invade ${openCheck.prevFold} above`);
+        assert.equal(openCheck.archTextHitsArch, true, `${tag}: archived text center hits itself`);
+        assert.equal(openCheck.btnCenterHitsBtn, true, `${tag}: archive delete button center hits button`);
+        assert.equal(openCheck.firstItemSafe, true, `${tag}: first archived session below delete button stays clickable`);
+
+        // Real-mouse drawer regression checks at 390x844 fine pointer:
+        // clicking 置顶/已停止/已停止-right must never open 飞书/已归档/删除确认框,
+        // and the last row of an expanded 置顶 stays clickable 1/3/6px above its bottom.
+        if (w === 390 && !touch) {
+          const collapseAll = () => page.evaluate(() => {
+            for (const g of document.querySelectorAll("#side-groups > details.group[open]")) {
+              g.querySelector(":scope > summary")?.click();
+            }
+          });
+          await collapseAll();
+          await page.waitForTimeout(40);
+          const pinPt = await page.evaluate(() => {
+            const g = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
+            g.scrollIntoView({ block: "center" });
+            const r = g.querySelector(":scope > summary .gname").getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          });
+          await page.mouse.click(pinPt.x, pinPt.y);
+          await page.waitForTimeout(40);
+          const afterPin = await page.evaluate(() => ({
+            pinOpen: document.querySelector('#side-groups > .group[data-fold="status:pinned"]').open,
+            larkOpen: document.querySelector('#side-groups > .group[data-fold="lark:tasks"]').open,
+          }));
+          assert.deepEqual(afterPin, { pinOpen: true, larkOpen: false }, `${tag}: clicking 置顶 opens 置顶, not 飞书`);
+
+          // Last row of expanded 置顶: 1/3/6px above its bottom must hit that session, not 飞书.
+          const lastPinRow = await page.evaluate(() => {
+            const pin = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
+            const items = [...pin.querySelectorAll(":scope > .list .item")];
+            const last = items[items.length - 1];
+            last.scrollIntoView({ block: "center" });
+            const r = last.getBoundingClientRect();
+            const x = Math.round(r.left + r.width / 2);
+            return [1, 3, 6].map((dy) => {
+              const el = document.elementFromPoint(x, r.bottom - dy);
+              return { dy, hitsItem: Boolean(el && (el === last || last.contains(el))), got: el?.closest("details.group")?.dataset?.fold || el?.tagName };
+            });
+          });
+          for (const pt of lastPinRow) {
+            assert.equal(pt.hitsItem, true, `${tag}: last pinned session bottom-${pt.dy}px must hit itself (got ${pt.got})`);
+          }
+
+          // Collapse all, click 已停止 text center -> opens 已停止, not 已归档.
+          await collapseAll();
+          await page.waitForTimeout(40);
+          const stopPt = await page.evaluate(() => {
+            const g = document.querySelector('#side-groups > .group[data-fold="status:stopped"]');
+            g.scrollIntoView({ block: "center" });
+            const r = g.querySelector(":scope > summary .gname").getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          });
+          await page.mouse.click(stopPt.x, stopPt.y);
+          await page.waitForTimeout(40);
+          const afterStop = await page.evaluate(() => ({
+            stopOpen: document.querySelector('#side-groups > .group[data-fold="status:stopped"]').open,
+            archOpen: document.querySelector('#side-groups > .group[data-fold="status:archived"]').open,
+          }));
+          assert.deepEqual(afterStop, { stopOpen: true, archOpen: false }, `${tag}: clicking 已停止 opens 已停止, not 已归档`);
+
+          // Collapse all, open 已归档, click right side of 已停止 (aligned with delete button left+8, stopTop+11):
+          // must open 已停止 and never trigger the delete-all-archived confirm dialog.
+          await collapseAll();
+          await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+          await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+          await page.waitForTimeout(40);
+          const stopRightPt = await page.evaluate(() => {
+            const stop = document.querySelector('#side-groups > .group[data-fold="status:stopped"]');
+            const btn = document.querySelector('#side-groups > .group[data-fold="status:archived"] > [data-archive-delete]');
+            stop.scrollIntoView({ block: "center" });
+            const sr = stop.querySelector(":scope > summary").getBoundingClientRect();
+            const br = btn.getBoundingClientRect();
+            return { x: br.left + 8, y: sr.top + 11 };
+          });
+          await page.mouse.click(stopRightPt.x, stopRightPt.y);
+          await page.waitForTimeout(60);
+          const afterStopRight = await page.evaluate(() => ({
+            stopOpen: document.querySelector('#side-groups > .group[data-fold="status:stopped"]').open,
+            askOpen: Boolean(document.querySelector("#ask")?.open),
+          }));
+          assert.deepEqual(afterStopRight, { stopOpen: true, askOpen: false }, `${tag}: clicking right of 已停止 must not trigger delete-all-archived dialog`);
+        }
+
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
+    }
+
+    // Kami skin + ?lark-offline at 390x844 mouse drawer: offline dot center must hit the dot itself, not 进行中.
+    const kamiCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: false,
+      hasTouch: false,
+      serviceWorkers: "block",
+      locale: "zh-CN",
+      reducedMotion: "reduce",
+    });
+    await installDemoRoute(kamiCtx);
+    await kamiCtx.addInitScript(() => { localStorage.setItem("duomu.skin", "kami"); });
+    const kamiPage = await kamiCtx.newPage();
+    await kamiPage.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demoWithStopped }));
+    await kamiPage.goto("http://collie-test.local/?lark-offline#/duomu", { waitUntil: "networkidle" });
+    await kamiPage.locator("#app:not([hidden])").waitFor({ state: "visible" });
+    if (!(await kamiPage.locator("#session-sidebar").isVisible().catch(() => false))) {
+      await kamiPage.locator("#v-duomu .back").click();
+      await kamiPage.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
+    }
+    await kamiPage.waitForSelector("#side-groups .group");
+    await kamiPage.evaluate(() => { document.querySelector(".demo-badge")?.remove(); });
+    await view(kamiPage, "status");
+    await kamiPage.waitForTimeout(120);
+    await kamiPage.evaluate(() => {
+      for (const g of document.querySelectorAll("#side-groups > details.group")) g.open = false;
+    });
+    await kamiPage.waitForTimeout(50);
+    const kamiDot = await kamiPage.evaluate(() => {
+      const dot = document.querySelector("#side-groups > .group.lark-task-fold .dot.lark-conn-down");
+      dot.scrollIntoView({ block: "center" });
+      const r = dot.getBoundingClientRect();
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { hitDot: el === dot, got: el?.closest("details.group")?.dataset?.fold || el?.className || null };
+    });
+    assert.equal(kamiDot.hitDot, true, `390x844-mouse kami offline dot center must hit dot itself (got ${kamiDot.got})`);
+    await kamiCtx.close();
+  } finally {
+    await browser.close();
+  }
+});

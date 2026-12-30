@@ -20,8 +20,6 @@ duomuApp.register(function* (shared) {
     get signupAvatar() { return signupAvatar; }, set signupAvatar(value) { signupAvatar = value; },
     get inboxDetails() { return inboxDetails; },
     get inboxOlder() { return inboxOlder; }, set inboxOlder(value) { inboxOlder = value; },
-    get INBOX_DETAIL_CACHE_SIZE() { return INBOX_DETAIL_CACHE_SIZE; },
-    get INBOX_DETAIL_TTL_MS() { return INBOX_DETAIL_TTL_MS; },
     get inboxQuery() { return inboxQuery; }, set inboxQuery(value) { inboxQuery = value; },
     get inboxHelpOpen() { return inboxHelpOpen; }, set inboxHelpOpen(value) { inboxHelpOpen = value; },
     get inboxCfgOpen() { return inboxCfgOpen; }, set inboxCfgOpen(value) { inboxCfgOpen = value; },
@@ -74,6 +72,7 @@ duomuApp.register(function* (shared) {
     get shownInboxConvs() { return shownInboxConvs; },
     get inboxFilters() { return inboxFilters; },
     get wbInboxFilters() { return wbInboxFilters; },
+    get wbFilterMenu() { return wbFilterMenu; },
     get inboxList() { return inboxList; },
     get scheduleInboxReads() { return scheduleInboxReads; },
     get resetInboxReads() { return resetInboxReads; },
@@ -123,10 +122,9 @@ duomuApp.register(function* (shared) {
   let botWizard = null;
   const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;
+  // Conversations read before, by id, oldest first. Only in this page's memory: gone on reload and sign-out.
   const inboxDetails = new Map();
   let inboxOlder = null;
-  const INBOX_DETAIL_CACHE_SIZE = 20;
-  const INBOX_DETAIL_TTL_MS = 5 * 60_000;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true, inboxAiFooterManual = false;
@@ -186,11 +184,14 @@ duomuApp.register(function* (shared) {
     }
     const r = shared.autoData.inbox;
     if (r?.convs) shared.autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
-    if (shared.view === "wb") shared.workbench.refreshInboxCount();
+    if (shared.view === "wb" || shared.hostedPage) shared.workbench.refreshInboxCount();
     shared.tabShell?.recheck();
   }
   const inboxFilters = duomuInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
   const wbInboxFilters = duomuInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
+  const wbFilterMenu = duomuInboxFilters.bindMenu((0, shared.$)("#wb-messages-overview"), "wb-messages-filter-menu", () => {
+    if (shared.autoData.inbox) (0, shared.updateWorkbenchInboxHeader)(shared.inboxList.present(shared.autoData.inbox), true);
+  });
   const inboxList = duomuInboxList.bind((0, shared.$)("#auto-body"), {
     data: () => shared.autoData.inbox, api:shared.api, toast:shared.toast,
     active: () => inboxOpen() ? inboxCur : "",
@@ -200,10 +201,13 @@ duomuApp.register(function* (shared) {
     },
     commit: commitInboxConv,
   });
+  // Everything that tells the source how far someone read goes through here. A
+  // kept copy is not what the conversation holds now, so it counts for nothing,
+  // and neither does the answer to the read until it is drawn over that copy.
   function inboxReadView() {
-    if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
+    if (!shared.inboxShown || shared.inboxShown.kept || !inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
     const list = (0, shared.$)("#inbox-detail .conv-msgs");
-    return list && inboxDetail ? { detail: inboxDetail, list } : null;
+    return list ? { detail: inboxDetail, list } : null;
   }
   async function writeInboxRead(id, message, seenIds = [], seenOnly = false) {
     const body = { id, message_id: message.id, position: message.inbox_position };
@@ -259,7 +263,7 @@ duomuApp.register(function* (shared) {
   function engageInboxPreview() {
     if (!inboxPreviewSelection) return;
     inboxPreviewSelection = false;
-    if ((0, shared.openingReadsAll)(inboxDetail)) inboxList.seen(inboxCur);
+    if ((0, shared.openingReadsAll)(shared.inboxShown)) inboxList.seen(inboxCur);
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;

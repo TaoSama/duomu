@@ -69,7 +69,7 @@
 }
 
 .side-scroll { flex: 1; overflow: auto; padding: 0 8px 16px; border-top: var(--bw) solid var(--line); margin-top: 4px; }
-.group { margin-top: 14px; }
+.group { --group-gap-top: 14px; margin-top: var(--group-gap-top); }
 .group h2, .group > summary, .group-label {
   font-size: var(--fs-group); font-weight: var(--fw-group); text-transform: var(--tt-group); letter-spacing: calc(var(--ls-caps) * 2);
   color: var(--t-group); margin: 0; padding: 0 var(--row-px) 6px; list-style: none;
@@ -127,7 +127,17 @@
 /* The count: figures all one width. */
 .side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
-#side-groups > .group:first-child { margin-top: 10px; }
+#side-groups > .group:first-child { --group-gap-top: 10px; }
+/* Expand each section heading's click target across the blank gap above it so
+   fine pointers get ~36.5px height without changing the 36.5px visual pitch or
+   overlapping adjacent rows. Coarse pointers get 44px directly on summary. */
+#side-groups > .group:not(.proj) > summary { position: relative; }
+#side-groups > .group:not(.proj) > summary::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--group-gap-top)) 0 0;
+}
+#side-groups > .group:not(.proj) > summary > h2 { position: relative; }
 /* Rows off screen behind a dialog (app-offscreen.js), at the size they last
    had. The length is for a row that has never been laid out. */
 :where(#side-groups, .thread, .inbox-list) > * { contain-intrinsic-size: auto 80px; }

@@ -19,6 +19,7 @@
 .wb-agenda-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-bottom: 2px; }
 .wb-agenda-head h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
 .wb-agenda-search { display: none; }
+.wb-agenda-head:not(:has(+ .wb-agenda-sub)) { margin-bottom: 14px; }
 .wb-agenda-sub { margin: 0 0 20px; color: var(--t-meta); font-size: 13px; }
 .wb-agenda svg { width: 16px; height: 16px; stroke-width: 1.5; }
 
@@ -86,6 +87,8 @@
 .wb-agenda-section button:hover { color: var(--fg); }
 .wb-agenda-task-results { margin: 14px 0 20px; scroll-margin-top: 8px; }
 .wb-completed-back { margin-bottom: 6px; }
+.wb-agenda-task-results h2:focus { outline: none; }
+.wb-agenda-task-results h2:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
 .wb-agenda-task-results h2 { font-size: var(--fs-body); }
 
 .wb-agenda-row, .wb-agenda-now {

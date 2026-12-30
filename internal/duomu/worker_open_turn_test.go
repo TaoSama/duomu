@@ -68,6 +68,7 @@ func TestCodexConversationWaitsForOpenTurn(t *testing.T) {
 			sp, h, write := openTurnWorker(t, w)
 			seedTestConv(h.store, &InboxConv{ID: conv, Ext: larkxID, Chat: "c_open", Name: "示例"})
 			request := sp.Ingest(larkSource, w.Thread, "owner", "request", "", w.Name, "ask")
+			request.Action = "respond"
 			request.LarkRequest = &larkRequest{Actor: larkOwner}
 			w.ConvTrigger = request.ID
 			log := codexTurnStarted + strings.Replace(emptyTurnRollout, "#t2", "#"+request.ID, 1) + tc.during
@@ -98,7 +99,8 @@ func TestCodexConversationWaitsForOpenTurn(t *testing.T) {
 			sp.workerSettled(t.Context(), w, false)
 			outs := h.store.outs("conv = ?", conv)
 			if tc.want == "" {
-				if len(outs) != 0 || errors() != 1 {
+				checkLarkNoAnswer(t, outs, request)
+				if errors() != 1 {
 					t.Fatalf("aborted turn: outs=%d errors=%d, want one notice", len(outs), errors())
 				}
 				return

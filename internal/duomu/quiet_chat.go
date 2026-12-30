@@ -11,6 +11,10 @@ import (
 // turn. A reply without an explicit reference covers the active batch: it
 // would be misleading to mark one of those messages separately as noted.
 func (sp *Super) quietChatTurnLocked(turn *routerTurn) (human bool, unanswered []*Entry) {
+	return sp.chatTurnEntriesLocked(turn, false)
+}
+
+func (sp *Super) chatTurnEntriesLocked(turn *routerTurn, answered bool) (human bool, entries []*Entry) {
 	for _, id := range turn.Triggers {
 		t, err := sp.deliveryTriggerLocked(id)
 		if err != nil {
@@ -30,11 +34,11 @@ func (sp *Super) quietChatTurnLocked(turn *routerTurn) (human bool, unanswered [
 		if t.Receipt.Started != nil {
 			after = *t.Receipt.Started
 		}
-		if !sp.chatAnsweredSinceLocked(e.ID, after) {
-			unanswered = append(unanswered, e)
+		if sp.chatAnsweredSinceLocked(e.ID, after) == answered {
+			entries = append(entries, e)
 		}
 	}
-	return human, unanswered
+	return human, entries
 }
 
 func (sp *Super) chatAnsweredSinceLocked(id string, after time.Time) bool {
@@ -55,6 +59,18 @@ func (sp *Super) finishRouterTurnLocked(turn *routerTurn) bool {
 		return sp.saveRouterProgressLocked(nil, sp.routerFresh)
 	}
 	progress := routerProgress{fresh: sp.routerFresh, fallback: sp.healthyRouterFallbackLocked()}
+	if turn.RefusalRetried {
+		_, answered := sp.chatTurnEntriesLocked(turn, true)
+		var rows []*Entry
+		for _, e := range answered {
+			if e.ModelRefused {
+				next := *e
+				next.ModelRefused = false
+				rows = append(rows, &next)
+			}
+		}
+		return sp.saveChatTurnLocked(progress, rows)
+	}
 	if !sp.st.Settings.QuietChat {
 		return sp.finishRouterProgressLocked(progress)
 	}
@@ -73,8 +89,12 @@ func (sp *Super) finishRouterTurnLocked(turn *routerTurn) bool {
 		next.SilentAck = true
 		rows = append(rows, &next)
 	}
+	return sp.saveChatTurnLocked(progress, rows)
+}
+
+func (sp *Super) saveChatTurnLocked(progress routerProgress, rows []*Entry) bool {
 	if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress, rows...); err != nil {
-		log.Printf("settle quiet chat turn: %v", err)
+		log.Printf("settle chat turn: %v", err)
 		return false
 	}
 	for _, row := range rows {

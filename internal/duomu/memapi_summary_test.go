@@ -597,3 +597,46 @@ func TestSuperMemoryMetaOnlyFiltersGeneratedTaskIndexHeaders(t *testing.T) {
 		})
 	}
 }
+
+// The page names a card by the title the hub sends, whether or not the body
+// came with it, so opening one never renames it.
+func TestMemoryTitleIsTheSameWithAndWithoutTheBody(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	want := map[string]string{
+		"tasks/heading.md": "二级标题",
+		"tasks/code.md":    "",
+		"notes/heading.md": "二级标题",
+		"notes/code.md":    "",
+	}
+	for name := range want {
+		body := "\n## 二级标题 ##\n正文\n"
+		if strings.HasSuffix(name, "code.md") {
+			body = "先看命令\n```sh\n# restart hub\n```\n"
+		}
+		p := filepath.Join(sp.memDir(), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, _, _, _, err := sp.memSummaryFiles(false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, f := range files {
+		title, ok := want[f.Name]
+		if !ok {
+			continue
+		}
+		seen++
+		if f.Title != title || f.SummaryOnly != strings.HasPrefix(f.Name, "notes/") {
+			t.Errorf("%s: title %q, summary only %v", f.Name, f.Title, f.SummaryOnly)
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("listed %d of %d files", seen, len(want))
+	}
+}

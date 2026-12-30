@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 )
 
 // switchHandoverWorker stops the old Duomu-managed worker through Super and
@@ -35,7 +36,7 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 	sp.mu.Unlock()
 
 	if old != nil && !old.Stopped {
-		if err := s.stopWorkerForce(ctx, name, true); err != nil {
+		if err := s.stopWorkerWithReason(ctx, name, true, time.Time{}, workerStopReasonHandover); err != nil {
 			switch {
 			case errors.Is(err, errUnknownWorker):
 				// Already gone: fall through to a fresh spawn.

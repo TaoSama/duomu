@@ -4,6 +4,7 @@
   const states = {
     sending: ["run", "loader-circle", "rcpt.sending", "发送中…"],
     delivered: ["ok", "check", "rcpt.delivered", "已送达"],
+    refused: ["bad", "circle-alert", "rcpt.refused", "这次模型没有回答"],
     interrupted: ["bad", "circle-alert", "rcpt.interrupted", "处理受阻"],
     in_session: ["ok", "check", "rcpt.in_session", "已送进会话"],
     unknown: ["warn", "circle-alert", "rcpt.unknown", "不确定送进去没有"],
@@ -72,7 +73,7 @@
     } else if (r.state === "offline") {
       extra = reason + act("cancel", esc(tx("common.cancel", "取消"))) + extra;
     }
-    return status(r.state, extra, silentAck);
+    return e.model_refused ? status("refused", extra) : status(r.state, extra, silentAck);
   }
 
   function status(state, extra = "", silentAck = false) {
@@ -116,7 +117,8 @@
         : r.submitted ? tx("rcpt.stepHerdr", "herdr 接受输入") : r.started ? tx("rcpt.stepTrying", "尝试写入会话") : tx("rcpt.stepWrote", "写入会话"), reached || r.started),
       readBack,
     ];
-    if (r.state === "interrupted") steps.push(["bad", tx("rcpt.stepInterrupted", "Duomu 处理消息时出错")]);
+    if (e.model_refused) steps.push(["bad", tx("rcpt.refused", "这次模型没有回答")]);
+    else if (r.state === "interrupted") steps.push(["bad", tx("rcpt.stepInterrupted", "Duomu 处理消息时出错")]);
     const itemList = items.length > 1 ? `<ul class="receipt-failed-items">${items.map((it) => {
       const ir = it.receipt;
       const label = it.preview ? `#${it.trigger_id}「${it.preview}」` : `#${it.trigger_id}`;

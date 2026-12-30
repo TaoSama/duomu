@@ -452,7 +452,25 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 	return s.stopWorkerGeneration(ctx, name, force, time.Time{})
 }
 
+type workerStopReason string
+
+const (
+	workerStopReasonManual   workerStopReason = "manual"
+	workerStopReasonIdle     workerStopReason = "idle"
+	workerStopReasonRetry    workerStopReason = "retry"
+	workerStopReasonHandover workerStopReason = "handover"
+)
+
 func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bool, expectedCreatedAt time.Time) error {
+	return s.stopWorkerWithReason(ctx, name, force, expectedCreatedAt, workerStopReasonManual)
+}
+
+func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bool, expectedCreatedAt time.Time, reason workerStopReason) error {
+	if reason == "" {
+		reason = workerStopReasonManual
+	}
+	notifyStoppedBeforeReply := reason == workerStopReasonManual
+	preserveRetryEntries := reason == workerStopReasonRetry || reason == workerStopReasonIdle
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
@@ -557,16 +575,24 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 				sp.markWorkerPaneClosedByStopLocked(wk)
 			}
 		}
+		var droppedConvTrigs []string
+		if wk.Conv != "" && notifyStoppedBeforeReply && wk.ConvTrigger != "" && sp.isPendingExternalConvReplyLocked(wk, wk.ConvTrigger) {
+			droppedConvTrigs = append(droppedConvTrigs, wk.ConvTrigger)
+		}
 		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
 		sp.invalidateBypassVerificationLocked(wk.PaneID)
-		wk.markEnded(time.Now())
-		wk.Stopped, wk.Status = true, "gone"
+		wk.markEnded(sp.now())
+		wk.Stopped, wk.StopReason, wk.Status = true, reason, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""
 		if wk.ShellCleanup == shellCleanupPending {
 			wk.ShellCleanup = shellCleanupDone
 		}
 		wk.Background, wk.BotAgentRetiring = nil, false
+		prevFailed := wk.LastFailedTrigger
 		wk.clearResume()
+		if !preserveRetryEntries {
+			sp.clearStoppedWorkerRetryEntriesLocked(wk, prevFailed)
+		}
 		wk.resumeSending = false
 		delete(sp.noAgent, name)
 		delete(sp.lastScreen, name)
@@ -583,10 +609,17 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 		for _, t := range sp.st.Triggers {
 			if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
 				t.cancelWorkerDelivery(name)
+				if wk.Conv != "" && notifyStoppedBeforeReply && len(t.Targets) == 0 &&
+					sp.isPendingExternalConvReplyLocked(wk, t.ID) && !slices.Contains(droppedConvTrigs, t.ID) {
+					droppedConvTrigs = append(droppedConvTrigs, t.ID)
+				}
 				if t.Source == "timer" && len(t.Targets) == 0 {
 					sp.settleTimerRunByTriggerLocked(t.ID, timerRunStatusFailed, timerRunWorkerStoppedSummary, timerRunWorkerStoppedSummary, "", sp.now())
 				}
 			}
+		}
+		for _, trigID := range droppedConvTrigs {
+			sp.notifyConvErrorLocked(wk, trigID, sp.convStoppedBeforeReplyMsgLocked(wk))
 		}
 		sp.settleTimerRunForWorkerLocked(name, "", timerRunStatusFailed, timerRunWorkerStoppedSummary, timerRunWorkerStoppedSummary, sp.now())
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
@@ -715,7 +748,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	var none noChoiceError
 	switch {
 	case errors.Is(err, errDialogNeedsHuman):
-		writeDialogNeedsHuman(w)
+		writeDialogNeedsHuman(w, err)
 		return
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})

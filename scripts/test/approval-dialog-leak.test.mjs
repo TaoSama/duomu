@@ -78,3 +78,12 @@ test("legitimate checkmark prose remains in the dialog", () => {
   assert.equal(result.blocks.some((block) => block.text.includes("Changes ready to commit:")), true);
   assert.equal(result.blocks.some((block) => block.text.includes("All unit tests passed")), true);
 });
+
+test("a command keeps its own line breaks and spaces, and terminal wraps still reflow", () => {
+  const read = (lines) => JSON.parse(JSON.stringify(readDialog(lines.join("\n"))));
+  assert.deepEqual(read([" Bash command", "   echo", "   git push origin  main", " Do you want to proceed?"]),
+    { q: "Do you want to proceed?", blocks: [{ code: false, text: "Bash command" }, { code: true, text: "echo\ngit push origin  main" }] });
+  assert.deepEqual(read(["  $ echo", "  git push origin main", "", "  Would you like to run it?"]),
+    { q: "Would you like to run it?", blocks: [{ code: false, text: "$ echo\ngit push origin main" }] });
+  assert.deepEqual(read(["This tool wants to read every file under the", "folder and send a summary to you."]).blocks, []);
+});

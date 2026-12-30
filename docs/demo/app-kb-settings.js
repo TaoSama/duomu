@@ -102,7 +102,7 @@ duomuApp.register(function* (shared) {
     <div class="kb-set-actions">
       <span class="muted" style="font-size:var(--fs-small)" id="kb-rules-status">${esc(t("kb.rulesSynced", "规则版本 v{n} · 已同步", { n: savedVersion }))}</span>
       <div style="display:flex;gap:8px">
-        <button type="button" class="btn small" id="kb-rules-reload" disabled>${esc(t("kb.discardChanges", "放弃更改"))}</button>
+        <button type="button" class="btn small" id="kb-rules-reload" aria-label="${esc(t("kb.discardChanges", "放弃更改"))}" disabled><span class="narrow-hide">${esc(t("kb.discardChanges", "放弃更改"))}</span><span class="narrow-only">${esc(t("kb.discardChangesShort", "放弃更改"))}</span></button>
         <button type="button" class="btn primary small" id="kb-rules-save" disabled>${esc(t("kb.saveRules", "保存规则"))}</button>
       </div>
     </div>`;

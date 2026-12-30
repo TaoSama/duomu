@@ -28,6 +28,8 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── workbench (workbench.js)
   function workbenchActivity(workerProgress) {
+    // The row shows its own time.
+    const paneDetail = ({ sub, subTime }) => subTime && sub.endsWith(" · " + subTime) ? sub.slice(0, -subTime.length - 3) : sub;
     const workers = shared.sup.workers.filter((w) => !w.ended);
     const workerPanes = new Set(), workerSessions = new Set();
     const launches = new Map(), reports = new Map();
@@ -49,11 +51,10 @@ duomuApp.register(function* (shared) {
       const details = workerProgress?.[w.name];
       const recorded = details?.created_at === w.created_at ? details : null;
       const useRecorded = recorded?.last_report && (!report || Date.parse(recorded.report_at) >= Date.parse(report.at));
-      const task = recorded?.task || launch?.text?.replace(/^.*?）：/, "");
       const progress = useRecorded ? recorded.last_report : report?.text?.slice(w.name.length + " 回报：".length);
       const progressAt = useRecorded ? recorded.report_at : report?.at;
       rows.push({
-        title: task || (0, shared.workerLabel)(w), detail: progress || (pane ? (0, shared.panePresentation)(pane, { includeMachine: false }).sub : ""),
+        title: w.topic || (0, shared.workerLabel)(w), detail: progress || (pane ? paneDetail((0, shared.panePresentation)(pane, { includeMachine: false })) : ""),
         status, statusLabel: shared.STATUS_LABEL[status], at: progressAt || w.created_at,
         href: (0, shared.workerHref)(w, pane?.pane_id || "") || (launch ? duomuMainRoute.entry(launch.id) : duomuMainRoute.home),
       });
@@ -64,7 +65,7 @@ duomuApp.register(function* (shared) {
       if (workerPanes.has(pane.pane_id) || (0, shared.isLocalRouter)(pane) || !(0, shared.workingStatus)(pane.status)) continue;
       const presentation = (0, shared.panePresentation)(pane, { includeMachine: false });
       rows.push({
-        title: presentation.name, detail: presentation.sub,
+        title: presentation.name, detail: paneDetail(presentation),
         status: pane.status, statusLabel: shared.STATUS_LABEL[pane.status],
         href: "#/p/" + encodeURIComponent(pane.pane_id),
       });
@@ -113,8 +114,18 @@ duomuApp.register(function* (shared) {
       .visible.filter((item) => item && item.sev !== "info");
   }
 
+  // An answer the hub never confirmed: it may have arrived, so it can only be sent again as it was.
+  const unsentPick = (id) => (shared.pendingSays || []).find((m) => m.body?.pick && m.re?.entry === id && m.receipt?.state === "unknown");
+  function workbenchPending() {
+    const open = new Set((0, shared.activePending)());
+    return (shared.sup.pending || []).flatMap((item) => {
+      const unsent = open.has(item) ? null : unsentPick(item.id);
+      return open.has(item) ? [item] : unsent ? [{ ...item, unsent: unsent.text }] : [];
+    });
+  }
+
   const workbenchAgendaInputs = () => ({
-    pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
+    pending: workbenchPending(), entries: shared.sup.entries, workers: shared.sup.workers,
     day_summary_rev: shared.sup.day_summary_rev,
   });
 
@@ -146,6 +157,30 @@ duomuApp.register(function* (shared) {
     const form = document.createElement("form");
     form.innerHTML = `<div class="files"></div><button type="button" class="attach"></button><input type="file"><textarea></textarea>`;
     return (0, shared.bindFiles)(form, getDraft, () => getDraft().files, onDraw, onSave);
+  }
+
+  async function answerDecision(id, send) {
+    if (shared.optBusy.has(id)) return false;
+    shared.optBusy.add(id);
+    try {
+      const sent = await send();
+      if (sent.receipt.state === "conflict") return true; // answered elsewhere; the send said so
+      if (sent.receipt.state !== "queued") throw new Error(sent.receipt.reason);
+      shared.markJustSettled(id);
+      return true;
+    } finally { shared.optBusy.delete(id); }
+  }
+  function pickDecision({ id }, choice) {
+    return answerDecision(id, () => {
+      const entry = (0, shared.chatEntries)().find((e) => e.id === id);
+      return (0, shared.sendSuper)(choice,
+        { entry: id, who: "Duomu", text: entry?.text || "", ...(entry?.topic ? { topic: entry.topic } : {}) },
+        choice, null, { pick: true });
+    });
+  }
+  function resendDecision(id) {
+    const say = unsentPick(id);
+    return say ? answerDecision(id, async () => { await (0, shared.submitSuperSay)(say); return say; }) : false;
   }
 
   // A shortcut module opens one of Duomu's pages on a given tab.
@@ -187,6 +222,14 @@ duomuApp.register(function* (shared) {
     refreshMessages: () => (0, shared.loadAuto)(),
     // Drawn while another tab is on screen, it uses what is already loaded.
     load: (src) => shared.tabShell?.isParked("today") && shared.autoData[src] ? Promise.resolve(shared.autoData[src]) : (0, shared.fetchAuto)(src),
+    // Answering here is answering the chat's card, so every device settles with it.
+    dialogCard: (pane) => (0, shared.dialogCard)(pane),
+    decisions: {
+      ack: (id) => (0, shared.dismissPending)(id),
+      ignore: (id) => (0, shared.dismissReplyReminder)(id),
+      pick: pickDecision,
+      resend: resendDecision,
+    },
     review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
     exit() {
       // On mobile the Duomu tab returns to the app. Keep the session list

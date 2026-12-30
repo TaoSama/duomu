@@ -115,7 +115,8 @@
     return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
   }
   const moduleHref = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
-    : m.url === "auto:inbox" ? window.duomuWorkbenchShell.messagesPath : "#/" + (LINKS[m.url]?.[0] || "collie");
+    : m.url === "auto:inbox" ? window.duomuWorkbenchShell.messagesPath
+      : window.duomuWorkbenchShell.hostedPages[m.url]?.path || "#/" + (LINKS[m.url]?.[0] || "collie");
 
   function mount(app) {
     const { toast, esc, ask, openLink } = app;
@@ -220,7 +221,7 @@
       if (!viewReady && pendingScroll) return;
       markUserScroll();
     }, { passive: true });
-    const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
+    const { messagesPage, completedTasksPage, hostedPages, pages, shell } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -233,10 +234,12 @@
     const mod = (id) => cfg?.modules.find((m) => m.id === id);
     const icon = (m) => moduleIcon(m, esc);
     const href = moduleHref;
-    const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
+    const linkAttr = (m) => m.kind === "link" && !href(m).startsWith("#/wb/") ? ` data-wb-link="${esc(m.url)}"` : "";
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, navigationConfig, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
     const onAgenda = () => !cur || !!detailID() || cur === completedTasksPage;
+    // The page is drawn by the app beside this navigation, not in #wb-main.
+    const isHosted = () => Object.values(hostedPages).some(({ page }) => page === cur);
     const isOverview = () => cur === "_/modules" || cur === "_/overview";
     const overviewSummaries = () => !cur || cur === completedTasksPage || isOverview();
     const rawSnapshot = app.agenda || (() => ({}));
@@ -253,11 +256,11 @@
     const agenda = window.duomuWorkbenchToday.mount({
       api: agendaAPI, esc, ico, toast, snapshot, arrange, href, linkAttr,
       completedTasks: app.completedTasks, loadCompletedTasks: app.loadCompletedTasks, openTaskFile: app.openTaskFile,
-      capture: app.todayCapture || null,
+      capture: app.todayCapture || null, dialogCard: app.dialogCard,
     });
     const review = window.duomuWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,
-      storage: app.review, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
+      storage: app.review, decisions: app.decisions, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
       module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
@@ -274,8 +277,10 @@
     async function openTab(m) {
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
       const w = window.open("", "_blank"); // before the await, or it counts as a popup
+      // Blocked: the module page has the button, and that button then opens the site right here.
+      if (!w && cur !== m.id) { location.hash = moduleHref(m); return; }
       if (w) w.opener = null;
-      try { const url = await enterURL(m); if (w) w.location = url; } catch (err) { w?.close(); toast(err.message, "attn"); }
+      try { (w || window).location = await enterURL(m); } catch (err) { w?.close(); toast(err.message, "attn"); }
     }
 
     function pageHTML(m) {
@@ -309,7 +314,7 @@
       const prepared = agenda.prepare(data || agendaInputs(), today);
       updateShell(m, prepared.items.active, data ? data.inbox.unread : inboxUnread());
       const main = $("#wb-main");
-      if (cur === messagesPage) {
+      if (cur === messagesPage || isHosted()) {
         if (main._key !== cur) { unmountView(); main.replaceChildren(); main._key = cur; }
         return;
       }
@@ -472,7 +477,8 @@
           loadErr = err?.message || "";
           review.syncPage(null);
           unmountView();
-          renderLoadError(restoreRetryFocus);
+          if (isHosted()) toast(loadErr, "attn");
+          else renderLoadError(restoreRetryFocus);
         }
       } finally {
         if (coldView === prefetched) coldView = null;
@@ -695,6 +701,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;

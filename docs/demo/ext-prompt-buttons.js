@@ -110,17 +110,18 @@
       <div class="pb-row-main">
         <div class="pb-row-top">
           <span class="pb-row-name" title="${esc(name)}">${esc(name)}</span>
-          <span class="pill plain">${esc(modePill(item.mode))}</span>
-          ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
+          <span class="pill plain" title="${esc(modePill(item.mode))}">${esc(modePill(item.mode))}</span>
+          ${mounts.map((t, i) => `<span class="pill plain pb-mount${i ? " pb-mount-rest" : ""}" title="${esc(t)}">${esc(t)}</span>`).join("")}
+          ${mounts.length > 1 ? `<span class="pill plain pb-mount-count" title="${esc(mounts.join(" · "))}">+${mounts.length - 1}</span>` : ""}
           ${item.builtin && item.modified ? `<span class="pill info">${esc(tx("pb.modified", null, "已修改"))}</span>` : ""}
         </div>
         <div class="pb-row-snippet" title="${esc(fullPrompt)}">${esc(snippet)}</div>
       </div>
       <div class="pb-row-acts">
         ${orderControls}
-        ${item.builtin && item.modified ? `<button type="button" class="btn ghost small" data-pb-reset-one="${esc(item.id)}">${esc(tx("pb.resetOne", null, "还原默认"))}</button>` : ""}
+        ${item.builtin && item.modified ? `<button type="button" class="btn ghost small" data-pb-reset-one="${esc(item.id)}" aria-label="${esc(tx("pb.resetOne", null, "还原默认"))}">${ico("undo-2", "narrow-only")}<span class="narrow-hide">${esc(tx("pb.resetOne", null, "还原默认"))}</span></button>` : ""}
         <button type="button" class="btn ghost small" data-pb-edit="${esc(item.id)}">${esc(tx("pb.editBtn", null, "编辑"))}</button>
-        ${!item.builtin ? `<button type="button" class="btn ghost small danger" data-pb-delete="${esc(item.id)}">${esc(tx("pb.deleteBtn", null, "删除"))}</button>` : ""}
+        ${!item.builtin ? `<button type="button" class="btn ghost small danger" data-pb-delete="${esc(item.id)}" aria-label="${esc(tx("pb.deleteBtn", null, "删除"))}">${ico("trash-2", "narrow-only")}<span class="narrow-hide">${esc(tx("pb.deleteBtn", null, "删除"))}</span></button>` : ""}
         <input type="checkbox" class="switch" role="switch" data-pb-toggle="${esc(item.id)}" aria-label="${esc(name)}"${item.enabled ? " checked" : ""}>
       </div>
     </div>`;
@@ -298,9 +299,9 @@
           </div>
           <div class="pb-h-acts">
             <button type="button" class="btn ghost small" data-pb-defaults-toggle="${defaultsEnabled ? "off" : "on"}">${esc(defaultsEnabled ? tx("pb.hideDefaults", null, "隐藏未改默认") : tx("pb.showDefaults", null, "恢复未改默认"))}</button>
-            ${anyModified ? `<button type="button" class="btn ghost small" data-pb-reset-all>${esc(tx("pb.resetAll", null, "全部还原默认"))}</button>` : ""}
-            <button type="button" class="btn ghost small" data-pb-export>${esc(tx("pb.exportBtn", null, "导出 JSON"))}</button>
-            <button type="button" class="btn ghost small" data-pb-import-open>${esc(tx("pb.importBtn", null, "导入 JSON"))}</button>
+            ${anyModified ? `<button type="button" class="btn ghost small" data-pb-reset-all aria-label="${esc(tx("pb.resetAll", null, "全部还原默认"))}">${ico("undo-2", "narrow-only")}<span class="narrow-hide">${esc(tx("pb.resetAll", null, "全部还原默认"))}</span></button>` : ""}
+            <button type="button" class="btn ghost small" data-pb-export aria-label="${esc(tx("pb.exportBtn", null, "导出 JSON"))}">${ico("download", "narrow-only")}<span class="narrow-hide">${esc(tx("pb.exportBtn", null, "导出 JSON"))}</span></button>
+            <button type="button" class="btn ghost small" data-pb-import-open aria-label="${esc(tx("pb.importBtn", null, "导入 JSON"))}">${ico("upload", "narrow-only")}<span class="narrow-hide">${esc(tx("pb.importBtn", null, "导入 JSON"))}</span></button>
           </div>
         </div>
         ${defaultsBody}

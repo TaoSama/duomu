@@ -32,6 +32,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
       { id: "settled", role: "collie", text: "可以继续吗？", options: ["可以"], at: at(-2) },
       { id: "answer", role: "user", at: at(-1), re: { entry: "settled" } },
       { id: "e42", role: "event", text: "部署失败", tone: "error", at: at(0) },
+      { id: "handoff", role: "user", text: "请接手工作台事项「检查配置」（待确认 gated）。\n\n请核对", at: at(-0.5) },
       { id: "removed", role: "event", text: "已删除的错误", tone: "error", at: at(0), removed: true },
     ],
     workers: [{ name: "worker", status: "blocked" }],
@@ -46,12 +47,13 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     { enabled: true, text: "定时检查：按 /data/config/check.md 处理", next_run: at(2) },
   ];
   const result = duomuWorkbenchTodayData.agendaItems(snapshot, timers, now);
-  assert.equal(result.active, 3);
+  // A "done" mark kept by an older version hides nothing: only an answer settles.
+  assert.equal(result.active, 4);
   assert.deepEqual(Array.from(result.ordered, ({ kind, title }) => [kind, title]), [
     ["need", "检查配置"],
+    ["need", "处理报告"],
     ["need", "Worker 请求确认"],
     ["done", "已触发的定时"],
-    ["done", "处理报告"],
     ["done", "可以继续吗？"],
     ["need", "确认提醒"],
     ["alert", "部署失败"],
@@ -64,7 +66,10 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
   assert.equal(due.href, "#/wb/_/item/due");
   assert.equal(due.actionHref, "#/d/due");
   assert.equal(result.pending.get("due").review, undefined);
-  assert.equal(result.pending.get("done").review.state, "done");
+  assert.equal(result.pending.get("done").review, undefined);
+  // Handing over is read from the shared chat, and leaves the item open.
+  assert.equal(result.pending.get("gated").handedAt, at(-0.5));
+  assert.equal(result.pending.get("due").handedAt, undefined);
   assert.equal(result.pending.get("snoozed").review.state, "snoozed");
 });
 
@@ -140,17 +145,17 @@ function loadWorkbenchActivity(globals) {
 test("Today uses persisted progress outside chat history and prefers a newer report in the same run", () => {
   const created = "2026-11-30T08:00:00Z";
   const reportAt = "2026-11-30T09:00:00Z";
-  const worker = { name: "check", created_at: created, status: "working" };
+  const worker = { name: "check", topic: "配置体检", created_at: created, status: "working" };
   const sup = { workers: [worker], entries: [] };
   const activity = loadWorkbenchActivity({
     sup, state: { agents: [] }, ext: [], STATUS_LABEL: { working: "工作中" },
     liveWorkerPane: () => ({ pane_id: "p1" }), workerStatus: (w) => w.status,
     workingStatus: (status) => status === "working", workerLabel: (w) => w.name,
-    panePresentation: () => ({ sub: "会话" }), workerHref: (_, pane) => "#/p/" + pane,
+    panePresentation: () => ({ sub: "会话 · 刚刚", subTime: "刚刚" }), workerHref: (_, pane) => "#/p/" + pane,
   });
   const saved = { check: { created_at: created, task: "核对配置", last_report: "已通过首轮核对", report_at: reportAt } };
   let [row] = activity(saved);
-  assert.equal(row.title, "核对配置");
+  assert.equal(row.title, "配置体检", "the topic names the work, never the dispatch text");
   assert.equal(row.detail, "已通过首轮核对");
   assert.equal(row.at, reportAt);
   assert.equal(row.href, "#/p/p1");
@@ -160,6 +165,7 @@ test("Today uses persisted progress outside chat history and prefers a newer rep
   assert.equal(row.detail, "开始回归");
 
   worker.created_at = "2026-11-30T11:00:00Z";
+  delete worker.topic;
   [row] = activity(saved);
   assert.equal(row.title, "check");
   assert.equal(row.detail, "会话");
@@ -199,6 +205,23 @@ test("Today keeps running sessions with the same ID from different agent kinds",
     extName: (session) => session.id,
   });
   assert.deepEqual(Array.from(activity(), (row) => row.href), ["#/x/other-agent"]);
+});
+
+test("Today shows the conclusion itself and drops a sentence the hub cut short", () => {
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const start = new Date(2026, 10, 30), end = new Date(2026, 11, 1);
+  const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
+  const say = (id, hours, text) => ({ id, role: "collie", at: at(hours), text });
+  const rows = duomuWorkbenchTodayData.outcomeItems({ workers: [], pending: [], entries: [
+    say("e1", 9, "结论：今晚可以放量。\n北京时间 1 …"),
+    say("e2", 10, "结论：\n缓存键漏了锁文件。\n已补上。"),
+    say("e3", 11, "结论：排序稳定。\n两个边界都跑过。剩下的明天 1…"),
+  ] }, [], start, end);
+  assert.deepEqual(Array.from(rows, ({ title, detail }) => [title, detail]).sort(), [
+    ["结论：今晚可以放量。", ""],
+    ["结论：排序稳定。", "两个边界都跑过。"],
+    ["结论：缓存键漏了锁文件。", "已补上。"],
+  ].sort());
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
@@ -298,7 +321,7 @@ test("workbench readouts count visible unread conversations, today-only data and
     router: { context: 42 },
   });
   assert.equal(projected.inbox.unread, 2);
-  assert.equal(projected.collie.pending, 2);
+  assert.equal(projected.collie.pending, 3);
   assert.equal(projected.collie.running, 2);
   assert.equal(projected.collie.context, 42);
   assert.deepEqual(Array.from(projected.metrics.work, ({ label, value, tone }) => [label, value, tone]), [
@@ -440,19 +463,28 @@ test("Today holds a line for each reading and summary the hub is going to answer
   assert.deepEqual(lines(), [["用电", "18"], ["今日定时", "0"]]);
 });
 
-test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
+test("snooze records prune expired entries, restore prior marks and ignore stale undo", async () => {
   let now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
   const { duomuWorkbenchTools } = loadWorkbench(["tools"], { Date: Clock });
   const earlier = { state: "snoozed", at: now + hour };
   let records = {
-    expired: { state: "done", at: now - 7 * day },
-    recent: { state: "done", at: now - 7 * day + 1 },
+    expired: { state: "snoozed", at: now - 7 * day },
+    recent: { state: "snoozed", at: now - 7 * day + 1 },
     current: earlier,
   };
-  const undo = [];
+  const undo = [], nodes = new Map();
+  const $ = (key) => {
+    if (!nodes.has(key)) nodes.set(key, {
+      listeners: new Map(),
+      addEventListener(type, fn) { this.listeners.set(type, fn); },
+      showModal() { this.open = true; }, close() { this.open = false; },
+      querySelector: () => ({ focus() {} }), querySelectorAll: () => [],
+    });
+    return nodes.get(key);
+  };
   const tools = duomuWorkbenchTools.mount({
-    $: () => ({ addEventListener() {} }),
+    $, esc: String,
     viewport: { addEventListener() {} },
     storage: { read: () => records, write: (next) => { records = next; } },
     item: (id) => ({ id }),
@@ -461,21 +493,98 @@ test("triage records prune expired entries, restore prior marks and ignore stale
     refresh() {},
     toast: (_text, _tone, { action }) => undo.push(action.onClick),
   });
-  const done = (id) => tools.handleReview({ dataset: { wbItem: id, wbTriageAction: "done" } });
-  await done("current");
+  const snooze = async (id, at) => {
+    await tools.handleReview({ dataset: { wbItem: id, wbTriageAction: "snooze" } });
+    $("#wb-snooze").listeners.get("click")({ target: { closest: (key) => key === "[data-wb-snooze-at]" ? { dataset: { wbSnoozeAt: String(at) } } : null } });
+  };
+  await snooze("current", now + 2 * hour);
   assert.equal(records.expired, undefined);
-  assert.equal(records.recent.state, "done");
-  assert.equal(records.current.state, "done");
+  assert.equal(records.recent.state, "snoozed");
+  assert.equal(records.current.at, now + 2 * hour);
   undo[0]();
   assert.equal(records.current, earlier);
   assert.equal(records.expired, undefined);
 
-  await done("new");
+  await snooze("new", now + hour);
   const staleUndo = undo.at(-1);
-  now += 1;
-  await done("new");
+  await snooze("new", now + 3 * hour);
   staleUndo();
-  assert.equal(records.new.at, now);
+  assert.equal(records.new.at, now + 3 * hour);
+});
+
+test("a triage answer goes to the shared decision, never to this browser's marks", async () => {
+  const { duomuWorkbenchTools } = loadWorkbench(["text", "today-data", "tools"]);
+  const calls = [], writes = [], toasts = [];
+  let home = 0, settles = true, release;
+  const draft = { value: "请核对后说明", focus() {} };
+  const tools = duomuWorkbenchTools.mount({
+    $: (key) => key === "#wb-triage-draft" ? draft : { addEventListener() {} },
+    viewport: { addEventListener() {} },
+    storage: { read: () => ({}), write: (next) => writes.push(next) },
+    item: (id) => ({ id, title: "选部署方式", options: ["灰度", "全量"] }),
+    active: () => true, goHome: () => { home += 1; }, refresh() {}, busy() {}, ask: async () => true,
+    toast: (text) => toasts.push(text),
+    api: async (path, { body }) => { calls.push([path, body.text]); },
+    decisions: {
+      ack: async (id) => { calls.push(["ack", id]); return settles; },
+      ignore: async (id) => { calls.push(["ignore", id]); return settles; },
+      pick: (item, choice) => { calls.push(["pick", item.id, choice]); return new Promise((done) => { release = () => done(true); }); },
+    },
+  });
+  const act = (wbTriageAction, wbChoice) => tools.handleReview({ dataset: { wbItem: "e1", wbTriageAction, wbChoice } });
+  await act("ack");
+  await act("ignore");
+  assert.equal(home, 2);
+
+  settles = false; // a failed answer keeps the item on screen
+  await act("ack");
+  assert.equal(home, 2);
+
+  const first = act("pick", "灰度");
+  await act("pick", "全量"); // a second tap while the first is in flight
+  await act("ignore");
+  release();
+  await first;
+  assert.equal(home, 3);
+  await act("pick", "没有的选项");
+
+  await act("delegate");
+  assert.equal(home, 4);
+  assert.deepEqual(toasts, ["已交给 Duomu"]);
+  assert.deepEqual(calls, [
+    ["ack", "e1"], ["ignore", "e1"], ["ack", "e1"], ["pick", "e1", "灰度"],
+    ["/api/super/say", "请接手工作台事项「选部署方式」（待确认 e1）。\n\n请核对后说明"],
+  ]);
+  assert.deepEqual(writes, []);
+});
+
+test("triage says a question once when the original already opens with it", () => {
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const html = (item) => duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", context: [], href: "#/d/e1", ...item } });
+  const long = "旧脚本整理完了，那三个从没在生产环境跑过的回滚脚本要怎么处理才合适，是移走留档还是直接删掉，你来定一下就行？";
+  assert.match(html({ title: long, body: long }), /<h2 id="wb-triage-title" class="visually-hidden">/);
+  assert.match(html({ title: "发布说明", body: "写好了，要直接开 PR 吗？" }), /<h2 id="wb-triage-title">发布说明/);
+  assert.match(html({ title: "合并 PR #12", body: "合并 PR #123 前要先看测试" }), /<h2 id="wb-triage-title">合并 PR #12</);
+  assert.match(html({ title: "合并 PR #12", body: "合并 PR #12？测试都过了" }), /class="visually-hidden"/);
+  assert.match(html({ title: "发布说明", body: "" }), /<h2 id="wb-triage-title">发布说明/);
+  assert.match(html({ title: long, body: long }), /Duomu 的判断[^]*这项确认正在等你处理。/);
+});
+
+test("triage offers the same settling buttons as the chat card", () => {
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const actions = (extra) => {
+    const html = duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", title: "事项", context: [], href: "#/d/e1", ...extra } });
+    return Array.from(html.matchAll(/data-wb-triage-action="([a-z]+)"/g), (m) => m[1]).sort();
+  };
+  const choices = { options: ["是", "否"] };
+  assert.deepEqual(actions({ check: true }), ["ack", "delegate", "snooze"]);
+  assert.deepEqual(actions(choices), ["delegate", "ignore", "pick", "pick", "snooze"]);
+  assert.deepEqual(actions({ ...choices, requireChoice: true }), ["delegate", "pick", "pick", "snooze"]);
+  // A terminal dialog is answered on its own card, and only next to what it asks.
+  const terminal = { ...choices, isWorker: true };
+  for (const dialog of [undefined, { loading: true }, { missing: true }, { html: "<div class=ask></div>" }]) {
+    assert.deepEqual(actions({ ...terminal, dialog }), ["delegate", "snooze"]);
+  }
 });
 
 test("the assistant reads this page, suggests a question and sends only after submission", async () => {
@@ -590,4 +699,24 @@ test("the assistant reads this page, suggests a question and sends only after su
   current = source;
   tools.syncPage(current);
   assert.equal(dialog.open, false);
+});
+
+test("turning the workbench off moves a page open inside it to the same page outside", () => {
+  const { duomuWorkbenchShell } = loadWorkbench(["shell"]);
+  const hosted = duomuWorkbenchShell.hostedAt("#/wb/_/memory");
+  assert.equal(hosted.source, "#/auto/memory");
+  assert.equal(duomuWorkbenchShell.hostedAt("#/wb/_/settings"), null);
+  const app = readAppSource(), from = app.indexOf("  const wbOn = "), to = app.indexOf("  function normSup(");
+  const calls = [];
+  const context = vm.createContext({
+    sup: { workbench: false }, view: "auto", hostedPage: hosted, $: () => ({}), narrow: () => false, workbenchInbox: () => false,
+    replaceHash: (hash) => calls.push(hash), route: () => calls.push("route"), workbench: { refreshAgenda: () => calls.push("refresh") },
+  });
+  vm.runInContext(app.slice(from, to), context);
+  vm.runInContext("applyWorkbench()", context);
+  assert.deepEqual(calls, ["#/auto/memory", "route"]);
+  vm.runInContext("sup.workbench = true; applyWorkbench()", context);
+  assert.deepEqual(calls.slice(2), ["refresh"]);
+  vm.runInContext("hostedPage = null; applyWorkbench()", context);
+  assert.equal(calls.length, 3, "the same page outside the workbench is left alone");
 });

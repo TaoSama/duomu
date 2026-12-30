@@ -26,6 +26,8 @@ type transcript struct {
 	tools          map[string]*Message
 	pending        []*Message // agy: tool calls waiting for their output, in order
 	claudeQueue    []claudeQueueItem
+	claudeStop     turnState
+	unknownAction  bool
 	lastID         string
 	dropped        int        // messages trimmed off the front, so positions stay stable
 	partial        bool       // offset may be mid-line: skip to the next line first
@@ -58,8 +60,8 @@ const (
 	maxTailTurnMessages = 400
 	maxTailTurnBytes    = 4 << 20
 	minInitialUserTurns = 5
-	maxOutput = 1600
-	maxInput  = 400
+	maxOutput           = 1600
+	maxInput            = 400
 )
 
 // Resolve the file before opening it or comparing it with a cached transcript.
@@ -272,7 +274,7 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = isWBAskPrompt(m.Text)
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
-		t.replyTrigger, t.turnReply = "", nil
+		t.replyTrigger, t.turnReply, t.claudeStop = "", nil, turnUnmarked
 		if !t.wbTurn {
 			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)
@@ -327,13 +329,23 @@ func (t *transcript) replyStateForTrigger(trigger string) (text string, noReply 
 	return t.turnReply.Text, false
 }
 
-// turnState is how the last turn stands. Only Codex marks turns. Ask before
-// loading the messages, so that a turn ending in between is read whole.
+// Sample Codex before loading messages so a turn ending in between is read whole.
+// Claude records its stop on the assistant message itself.
 func (t *transcript) turnState() turnState {
 	if t.format != "codex" {
 		return turnUnmarked
 	}
 	return codexTurnState(t.path)
+}
+
+func (t *transcript) loadedTurnState(trigger string, before turnState) turnState {
+	if trigger != "" && t.replyTrigger != trigger {
+		return turnUnmarked
+	}
+	if trigger != "" && t.claudeStop != turnUnmarked {
+		return t.claudeStop
+	}
+	return before
 }
 
 func (t *transcript) publicMessages() []*Message {

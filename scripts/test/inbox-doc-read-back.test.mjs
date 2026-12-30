@@ -7,13 +7,12 @@ test("opening a document replaces an in-flight preview with the explicit read re
   const { source } = readAppFiles().find(({ name }) => name === "app-inbox-history.js");
   const requests = [], id = "larkx:doc:sample";
   const ctx = {
-    inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(),
-    INBOX_DETAIL_TTL_MS: 100, INBOX_DETAIL_CACHE_SIZE: 10,
+    autoData: {}, inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(), inboxPreload: { look() {}, drop() {}, stop() {}, reset() {} }, inboxAccount: () => undefined,
     inboxLark: { async refreshTopic() {} },
     api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
   };
   vm.runInNewContext(source, {
-    AbortController, AbortSignal, setTimeout, clearTimeout,
+    AbortController, AbortSignal, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); if (ms > 60_000) timer.unref(); return timer; }, clearTimeout,
     duomuInboxHistory: { applyReceipts: (rows) => rows },
     duomuApp: { register(module) {
       const bindings = module(ctx);

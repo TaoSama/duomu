@@ -47,6 +47,10 @@ func Main(v string) {
 			runNode(os.Args[2:])
 			return
 		}
+		if os.Args[1] == herdrHostCommand {
+			runHerdrHost(os.Args[2:])
+			return
+		}
 		if run := builtinExts[strings.TrimPrefix(os.Args[1], "ext-")]; run != nil && strings.HasPrefix(os.Args[1], "ext-") {
 			os.Exit(run(os.Args[2:]))
 		}
@@ -63,6 +67,7 @@ func Main(v string) {
 
 const serveUsageHeader = "usage: duomu [serve] [flags]          run the hub\n" +
 	"       duomu node --hub <addr> --code <c>   join this computer to a hub\n" +
+	"       duomu herdr-host                     keep herdr running under duomu (macOS background service)\n" +
 	"       duomu pair [--computer]              new pairing code\n" +
 	"       duomu version|license                print version or MIT license\n" +
 	"       duomu search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
@@ -135,6 +140,7 @@ func serve() {
 	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
 	sup.wb.ext = srv.ext
+	sup.reconcileStaleConvErrors()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
 	srv.dataDir = dir

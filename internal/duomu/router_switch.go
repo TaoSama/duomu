@@ -78,16 +78,20 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superRestartWithHandover(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
+	target := sp.routerRestartSelectionLocked()
+	sp.mu.Unlock()
+	s.requestRouterSwitch(w, r.Context(), target)
+}
+
+func (sp *Super) routerRestartSelectionLocked() routerSelection {
 	cfg := routerSettings(sp.st.Settings)
 	effective := routerSettingsFor(sp.effectiveRouterSettingsLocked())
-	target := routerSelection{
+	return routerSelection{
 		Kind: effective.kind, Machine: effective.machine, Alias: effective.alias,
 		Model: effective.model, Effort: effective.effort, Args: effective.args,
 		source: sp.routerLaunchLocked(), configured: cfg, effectiveBase: effective, fallbackGen: sp.routerFallback.SwitchGen,
 		restart: true, useSavedSettings: true,
 	}
-	sp.mu.Unlock()
-	s.requestRouterSwitch(w, r.Context(), target)
 }
 
 func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context, target routerSelection) {

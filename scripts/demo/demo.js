@@ -279,6 +279,9 @@
   const larkPending = new URLSearchParams(location.search).has("lark-pending");
   const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23), ended_at: ago(60 * 20), busy_since: "", report_at: "", last_report: "" };
   const blockedWorker = { name: "codex-1", kind: "codex", task: "确认订单页码越界时的处理方案", thread: "chat:main", pane_id: "w3:p1", workspace_id: "w3", machine: "", created_at: ago(30), status: "blocked" };
+  // ?worker-dialog: a worker waits on a terminal dialog; =gone reads nothing from it.
+  const workerDialog = new URLSearchParams(location.search).get("worker-dialog");
+  if (workerDialog !== null) workers.push(blockedWorker);
   if (workerPreview) {
     workers.push(endedWorker, blockedWorker);
     const pagination = agents.find((a) => a.name === "fix-flaky-test");
@@ -348,6 +351,8 @@
     }),
     entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
+  if (workerDialog !== null) entries.push({ id: "e190", role: "event", tone: "blocked", ref: "codex-1", thread: "chat:main", at: ago(1),
+    text: "codex-1 等你确认：允许 / 不允许", ask: { pane: "w3:p1", sig: "demo-run-orders-tests", choices: ["允许", "不允许，告诉它怎么做"] } });
   // ?auto-pick adds stable scheduled + fired examples for screenshots and the
   // auto-pick UI. The countdown is anchored at load time (29:42) and every
   // state transition is answered locally; no real Hub is involved.
@@ -1363,7 +1368,7 @@
     }
     return { total: list.length, active, paused, closed };
   };
-  const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
+  const memFile = (name, text, min, size) => ({ name, title: /^#{1,2}\s+(.+)$/.exec(text.trim().split("\n")[0])?.[1] || "", text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
     dir: "~/.duomu", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
       { name: "2026-11-18.md", text: "从 fix-flaky-test 里记下了分页测试的坑，写进 shop-api.md；合并了两条重复的笔记\n\n- shop-api.md：同一秒内的订单按 created_at 排序不稳定，要加 id 兜底\n- agents.md：Codex 在 devbox 上跑 shop-api 的测试更稳\n- 你更喜欢先在 devbox 上跑测试，再在 Mac 上看界面（inferred）" },
@@ -2421,13 +2426,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const trig = String(body.trigger_id || "");
       const wName = String(body.worker || "");
       const targetWorker = workers.find((x) => x.name === wName || (trig && x.failed_trigger === trig));
+      let changed = false;
       if (targetWorker) {
         targetWorker.recovery = "";
         targetWorker.failed_trigger = "";
         targetWorker.last_error = "";
         targetWorker.status = "working";
-        pushAll();
+        changed = true;
       }
+      if (trig) {
+        for (const e of entries) {
+          if (e && e.retry_trigger === trig) {
+            delete e.retry_trigger;
+            delete e.retry_ext;
+            delete e.retry_conv;
+            changed = true;
+          }
+        }
+      }
+      if (changed) pushAll();
       return json({ ok: true, trigger_id: trig, channel_id: ch, channel: ch });
     }
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
@@ -4649,7 +4666,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) {
-      const id = decodeURIComponent(m[1]), approval = approvals[id];
+      const id = decodeURIComponent(m[1]), approval = workerDialog === "gone" ? null : approvals[id];
       return json(approval && agents.find((a) => a.pane_id === id)?.status === "blocked"
         ? { asking: true, approval, sig: approval.sig } : { asking: false });
     }

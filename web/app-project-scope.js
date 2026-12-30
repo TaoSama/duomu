@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get openScopeSettings() { return openScopeSettings; },
     get closeScopeSettings() { return closeScopeSettings; },
+    get refreshScopeProjects() { return refreshScopeProjects; },
     get refreshScopeSettingsForLang() { return refreshScopeSettingsForLang; },
     get openScopeSheet() { return openScopeSheet; },
     get closeScopeSheet() { return closeScopeSheet; },
@@ -27,6 +28,8 @@ duomuApp.register(function* (shared) {
   let scopeLoading = null;
   let selectedKey = "";
   let settingsActive = false;
+  let editingProject = "";
+  let renderedNames = [];
   let sheetReturnFocus = null;
   let sheetCurrentKey = "";
   let sheetFallbackCwd = "";
@@ -174,21 +177,48 @@ duomuApp.register(function* (shared) {
     return allScopeItems().find((it) => String(it.key || "").toLowerCase() === low) || null;
   }
 
-  function ensureSelection(preferredKey = "") {
-    if (preferredKey) {
-      const hit = findScopeItem(preferredKey);
-      if (hit) { selectedKey = hit.key; return hit; }
-      // Allow opening a brand-new topic/project key that is not yet in list.
-      if (/^(project|topic):.+/.test(preferredKey)) {
-        selectedKey = preferredKey;
-        return syntheticItemForKey(preferredKey);
+  // Sidebar roots are per machine, but saved scopes are keyed only by name.
+  // Keep the full API response for the sheet, topic picker and search.
+  function settingsProjects(names) {
+    const projects = scopeData.projects || [];
+    const known = new Map(projects.map((p) => [p.key, p]));
+    const visible = new Map();
+    for (const name of names) {
+      const key = "project:" + name.toLowerCase();
+      if (visible.has(key)) {
+        visible.get(key).shared = true;
+        continue;
       }
+      visible.set(key, { ...(known.get(key) || syntheticItemForKey("project:" + name)) });
     }
-    const cur = findScopeItem(selectedKey);
-    if (cur) return cur;
-    const first = allScopeItems()[0] || null;
-    selectedKey = first ? first.key : "";
-    return first;
+    const linked = new Set((scopeData.topics || []).map((topic) => topic.config?.project?.toLowerCase()));
+    for (const p of projects) {
+      if (!visible.has(p.key) && (p.config || linked.has(p.name.toLowerCase()))) visible.set(p.key, p);
+    }
+    if (editingProject && !visible.has(editingProject)) {
+      visible.set(editingProject, known.get(editingProject) || syntheticItemForKey(editingProject));
+    }
+    return [...visible.values()];
+  }
+
+  function refreshScopeProjects() {
+    if (!settingsActive || !scopeData) return;
+    const names = shared.allProjectNames();
+    if (names.length === renderedNames.length && names.every((name, i) => name === renderedNames[i])) return;
+    const body = (0, shared.$)("#scopes-settings-body");
+    const list = body?.querySelector("[data-scope-projects]");
+    if (!list) return;
+    renderedNames = names;
+    const projects = settingsProjects(names);
+    if (!selectedKey || (selectedKey.startsWith("project:") && !projects.some((p) => p.key === selectedKey))) {
+      const draft = captureContainerDraft(body);
+      renderSettingsPage();
+      restoreContainerDraft(body, draft);
+      return;
+    }
+    // A background session change must not replace an active editor or IME.
+    body.querySelector("[data-scope-project-count]").textContent = projects.length;
+    list.innerHTML = projectRowsHTML(projects);
   }
 
   function syntheticItemForKey(rawKey, fallbackCwd = "") {
@@ -397,6 +427,26 @@ duomuApp.register(function* (shared) {
     </form>`;
   }
 
+  function projectRowsHTML(projects) {
+    // Note: project rows strictly never render topic Mark done / Reopen actions.
+    return projects.length
+      ? projects.map((p) => {
+        const isOn = selectedKey === p.key;
+        const badge = p.shared ? `<span class="pill plain">${esc(t("scopes.shared", undefined, "共用"))}</span>` : "";
+        const lock = p.effective?.strict_project_scope
+          ? `<span class="scopes-lock-ico" title="${esc(t("scopes.strictBadge", undefined, "严格隔离"))}" aria-label="${esc(t("scopes.strictBadge", undefined, "严格隔离"))}">${ico("lock")}</span>`
+          : "";
+        return `<button type="button" class="scopes-item${isOn ? " is-active" : ""}" data-scope-select="${esc(p.key)}"${isOn ? ' aria-current="true"' : ""}>
+          <span class="scopes-item-ico" aria-hidden="true">${shared.FOLDER_SVG || ico("folder")}</span>
+          <span class="scopes-item-main">
+            <span class="scopes-item-title-row"><span class="scopes-item-name">${esc(p.name)}</span>${badge}${lock}</span>
+            <span class="scopes-item-sub">${esc(projectSubtitle(p))}</span>
+          </span>
+        </button>`;
+      }).join("")
+      : `<div class="empty-row">${esc(t("scopes.noProjects", undefined, "还没有项目配置"))}</div>`;
+  }
+
   function renderSettingsPage() {
     const body = (0, shared.$)("#scopes-settings-body");
     if (!body || body.hidden) return;
@@ -404,26 +454,12 @@ duomuApp.register(function* (shared) {
       body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${esc(t("auto.loading", undefined, "加载中…"))}</span></div></div>`;
       return;
     }
-    const projects = scopeData.projects || [];
+    renderedNames = shared.allProjectNames();
+    const projects = settingsProjects(renderedNames);
     const topics = scopeData.topics || [];
-    const active = ensureSelection();
-
-    // Note: project rows strictly never render topic Mark done / Reopen actions.
-    const projRows = projects.length
-      ? projects.map((p) => {
-        const isOn = active && active.key === p.key;
-        const lock = p.effective?.strict_project_scope
-          ? `<span class="scopes-lock-ico" title="${esc(t("scopes.strictBadge", undefined, "严格隔离"))}" aria-label="${esc(t("scopes.strictBadge", undefined, "严格隔离"))}">${ico("lock")}</span>`
-          : "";
-        return `<button type="button" class="scopes-item${isOn ? " is-active" : ""}" data-scope-select="${esc(p.key)}"${isOn ? ' aria-current="true"' : ""}>
-          <span class="scopes-item-ico" aria-hidden="true">${shared.FOLDER_SVG || ico("folder")}</span>
-          <span class="scopes-item-main">
-            <span class="scopes-item-title-row"><span class="scopes-item-name">${esc(p.name)}</span>${lock}</span>
-            <span class="scopes-item-sub">${esc(projectSubtitle(p))}</span>
-          </span>
-        </button>`;
-      }).join("")
-      : `<div class="empty-row">${esc(t("scopes.noProjects", undefined, "还没有项目配置"))}</div>`;
+    const active = projects.find((p) => p.key === selectedKey) || topics.find((t) => t.key === selectedKey)
+      || projects[0] || topics[0];
+    selectedKey = active?.key || "";
 
     const topicRows = topics.length
       ? topics.map((tp) => {
@@ -442,9 +478,9 @@ duomuApp.register(function* (shared) {
     body.innerHTML = `<div class="scopes-grid">
       <div class="scopes-list-col">
         <div>
-          <div class="scopes-group-head"><span>${esc(t("scopes.groupProjects", undefined, "项目"))}</span><span>${projects.length}</span></div>
+          <div class="scopes-group-head"><span>${esc(t("scopes.groupProjects", undefined, "项目"))}</span><span data-scope-project-count>${projects.length}</span></div>
           <div class="card">
-            <div class="scopes-group-list" role="list">${projRows}</div>
+            <div class="scopes-group-list" role="list" data-scope-projects>${projectRowsHTML(projects)}</div>
             <form class="scopes-add-row" data-scope-add-project>
               <label class="input-hit"><input type="text" name="project_name" placeholder="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" aria-label="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" autocomplete="off" spellcheck="false"></label>
               <button type="submit" class="btn small">${esc(t("scopes.addProjectBtn", undefined, "添加"))}</button>
@@ -469,7 +505,10 @@ duomuApp.register(function* (shared) {
 
   async function openScopeSettings(restore, preferredKey = "") {
     settingsActive = true;
-    if (preferredKey) selectedKey = preferredKey;
+    if (preferredKey) {
+      selectedKey = preferredKey;
+      editingProject = preferredKey.startsWith("project:") ? preferredKey : "";
+    }
     renderSettingsPage();
     try {
       await ensureProjectScopesLoaded(true);
@@ -487,6 +526,7 @@ duomuApp.register(function* (shared) {
 
   function closeScopeSettings() {
     settingsActive = false;
+    editingProject = "";
   }
 
   function captureContainerDraft(container) {
@@ -772,6 +812,7 @@ duomuApp.register(function* (shared) {
         },
       });
       await ensureProjectScopesLoaded(true);
+      if (editingProject === key) editingProject = "";
       (0, shared.toast)(t("scopes.saved", undefined, "已保存配置"));
       shared.renderSessions?.();
       shared.renderSuper?.();
@@ -798,6 +839,7 @@ duomuApp.register(function* (shared) {
     try {
       await (0, shared.api)("/api/super/project-scopes/delete", { body: { key } });
       await ensureProjectScopesLoaded(true);
+      if (editingProject === key) editingProject = "";
       (0, shared.toast)(t("scopes.cleared", undefined, "已清空配置"));
       shared.renderSessions?.();
       shared.renderSuper?.();
@@ -827,6 +869,9 @@ duomuApp.register(function* (shared) {
 
   // ── Global delegated listeners ──
   document.addEventListener("input", (e) => {
+    if (settingsActive && selectedKey.startsWith("project:") && e.target.closest?.("#scopes-settings-body [data-scope-form]")) {
+      editingProject = selectedKey;
+    }
     if (e.target.matches?.("[data-scope-form] textarea[name='instructions']")) {
       syncFormByteCounter(e.target);
     }
@@ -859,9 +904,7 @@ duomuApp.register(function* (shared) {
         return;
       }
       const key = `project:${raw.toLowerCase()}`;
-      if (!findScopeItem(key)) {
-        scopeData.projects = [...(scopeData.projects || []), syntheticItemForKey(key)];
-      }
+      editingProject = key;
       selectedKey = key;
       addForm.reset();
       renderSettingsPage();
@@ -891,7 +934,10 @@ duomuApp.register(function* (shared) {
         sheetDialog.close();
       }
       shared.closeMenus?.();
-      if (fromKey) selectedKey = fromKey;
+      if (fromKey) {
+        selectedKey = fromKey;
+        editingProject = fromKey.startsWith("project:") ? fromKey : "";
+      }
       const go = () => {
         if (location.hash === "#/settings/scopes") shared.route?.();
         else location.hash = "#/settings/scopes";
@@ -906,6 +952,7 @@ duomuApp.register(function* (shared) {
     const selectBtn = e.target.closest?.("[data-scope-select]");
     if (selectBtn) {
       selectedKey = selectBtn.dataset.scopeSelect || "";
+      if (editingProject !== selectedKey) editingProject = "";
       renderSettingsPage();
       return;
     }

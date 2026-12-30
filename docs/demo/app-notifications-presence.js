@@ -209,10 +209,13 @@ duomuApp.register(function* (shared) {
   const wbOn = () => shared.sup.workbench !== false;
   function applyWorkbench() {
     (0, shared.$)("#nav-wb").hidden = !wbOn();
-    if (shared.view !== "wb") return;
+    if (shared.view !== "wb" && !shared.hostedPage) return;
     if (wbOn()) shared.workbench.refreshAgenda();
     else if ((0, shared.workbenchInbox)()) {
       (0, shared.replaceHash)(shared.legacyInboxPath);
+      (0, shared.route)();
+    } else if (shared.hostedPage) {
+      (0, shared.replaceHash)(shared.hostedPage.source);
       (0, shared.route)();
     } else location.hash = (0, shared.narrow)() ? "" : duomuMainRoute.home;
   }

@@ -112,8 +112,8 @@ duomuApp.register(function* (shared) {
     if (view === "today") return "today";
     if (view === "wb") {
       const cur = shared.current || "";
-      if (cur === "_/modules" || cur === "_/settings" || cur === "_/overview") return "more";
-      return "today";
+      if (cur === "_/messages") return "inbox";
+      return !cur || cur === "_/completed/all" || cur.startsWith("_/item/") ? "today" : "more";
     }
     if (view === "tasks") return "tasks";
     if (view === "collie" || view === "pane" || view === "ext") return "chat";
@@ -185,17 +185,18 @@ duomuApp.register(function* (shared) {
     if (!vAuto) return;
     const titleEl = vAuto.querySelector(":scope > .d-head .d-name");
     const metaEl = vAuto.querySelector(":scope > .d-head .d-meta");
-    if (!isMobile5Tab()) {
-      delete vAuto.dataset.mobRoot;
+    const mobile = isMobile5Tab();
+    if (!mobile) delete vAuto.dataset.mobRoot;
+    if (!mobile && metaEl) {
+      metaEl.textContent = t("auto.subtitle", "Always-on：事件进来，Duomu 决定谁去做");
+      metaEl.hidden = false;
+    }
+    if (!mobile && !shared.hostedPage) {
       if (titleEl) titleEl.textContent = t("auto.title", "自动化");
-      if (metaEl) {
-        metaEl.textContent = t("auto.subtitle", "Always-on：事件进来，Duomu 决定谁去做");
-        metaEl.hidden = false;
-      }
       return;
     }
     const tab = shared.autoTab || "inbox";
-    vAuto.dataset.mobRoot = tab === "inbox" ? "1" : "0";
+    if (mobile) vAuto.dataset.mobRoot = tab === "inbox" ? "1" : "0";
     const TITLES = {
       inbox: ["auto.tabInbox", "收件箱"],
       timers: ["auto.tabTimers", "定时"],
@@ -207,7 +208,13 @@ duomuApp.register(function* (shared) {
     };
     const pair = TITLES[tab] || ["auto.title", "自动化"];
     if (titleEl) titleEl.textContent = t(pair[0], pair[1]);
-    if (metaEl) metaEl.hidden = true;
+    if (mobile && metaEl) metaEl.hidden = true;
+  }
+
+  // Inside the workbench the tabs are gone, so the title names the page.
+  function syncDevHeader() {
+    const title = (0, shared.$)("#v-devices > .d-head .d-name");
+    if (title) title.textContent = shared.hostedPage ? t("dev.tabMachines", "电脑") : t("dev.title", "设备");
   }
 
   function syncWorkbenchRootMarker() {
@@ -418,6 +425,7 @@ duomuApp.register(function* (shared) {
     syncTabbarDOM();
     syncDuomuHeaderButton();
     syncAutoHeader();
+    syncDevHeader();
     syncWorkbenchRootMarker();
     shared.refreshInboxBadge?.();
     if (isMobile5Tab() && shared.view === "more") shared.ensureMoreCounts?.();

@@ -41,7 +41,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
-  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture }) {
+  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture, dialogCard }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
@@ -105,7 +105,7 @@
     function rowHTML(row, longDate = false, tz) {
       const tag = row.tag || (row.kind === "alert" ? tx("inbox.alertBadge", "告警") : "");
       const selected = row.id === detail;
-      const suggestion = row.suggestion ? `<span class="wb-agenda-suggestion">${ico("sparkles")}<span>${esc(row.suggestion)}</span>
+      const suggestion = row.action ? `<span class="wb-agenda-suggestion">
         <a class="wb-agenda-action" href="${esc(row.actionHref || row.href)}"${row.attrs || ""} aria-label="${esc(row.action + " " + row.title)}">${row.action}</a>
       </span>` : "";
       return `<div class="wb-agenda-row is-${row.kind}${selected ? " is-selected" : ""}" data-wb-row-key="${esc(rowAnchorKey(row))}">
@@ -172,7 +172,8 @@
           const summary = summaries[module.id];
           const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
           const wait = summary?.text ? "" : state.summaryWaits?.[module.id];
-          if (!summary?.text && !wait) return [];
+          // A module whose own reading arrived does not also say its summary failed.
+          if (!summary?.text && (!wait || (wait === "error" && state.moduleMetrics?.[module.id]))) return [];
           return [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary?.text || waitText(wait),
             empty: !!wait || summary.empty, summary: true, wash, wait, id: module.id }];
         }) : [],
@@ -240,9 +241,9 @@
         return `<a href="${esc(row.href)}"${row.attrs || ""}>${esc(label)}</a>`;
       };
       const least = first
-        ? tx("wb.briefPending", "时间线有 {n} 件待你确认，最早的一件来自 {time}，可以先看 {link}", { n: needs.length, time: timeFormat(first.date, tz), link: shortLink(first) })
-        : tx("wb.briefNoPending", "这天的时间线暂无待确认记录");
-      const pendingSentence = least + (earlier ? tx("wb.briefEarlier", '，另有 <a href="{href}">{n} 件较早的事</a>待确认。', { n: earlier, href: duomuMainRoute.home }) : end);
+        ? tx("wb.briefPending", "{n} 件事等你确认，最早的是 {time} 的 {link}", { n: needs.length, time: timeFormat(first.date, tz), link: shortLink(first) })
+        : "";
+      const pendingSentence = earlier ? least + (least ? comma : "") + tx("wb.briefEarlier", '另有 <a href="{href}">{n} 件较早的事</a>等你确认', { n: earlier, href: duomuMainRoute.home }) + end : least && least + end;
 
       const scheduled = rows.filter((row) => row.kind === "event" && (row.sourceKind === "timer" || row.source === "定时") && row.date > now);
       const next = scheduled[0] || future.find((row) => row.kind === "event");
@@ -251,10 +252,10 @@
       if (scheduleState === "ready") {
         if (scheduled.length) {
           scheduleSentence = day === 1
-            ? tx("wb.briefTimersTomorrow", "明天有 {n} 项定时，最近的一项 {time} 触发：{link}。", { n: scheduled.length, time: timeFormat(next.date, tz), link: shortLink(next) })
-            : tx("wb.briefTimersToday", "这天还有 {n} 项定时，最近的一项 {time} 触发：{link}。", { n: scheduled.length, time: timeFormat(next.date, tz), link: shortLink(next) });
+            ? tx("wb.briefTimersTomorrow", "明天有 {n} 项定时，第一项 {time} {link}。", { n: scheduled.length, time: timeFormat(next.date, tz), link: shortLink(next) })
+            : tx("wb.briefTimersToday", "今天还有 {n} 项定时，接下来 {time} {link}。", { n: scheduled.length, time: timeFormat(next.date, tz), link: shortLink(next) });
         } else if (next) {
-          scheduleSentence = tx("wb.briefNextTimer", "下一项定时是 {date} {time} 的 {link}。", { date: shortDate(next.date, tz), time: timeFormat(next.date, tz), link: shortLink(next) });
+          scheduleSentence = tx("wb.briefNextTimer", "下一项定时：{date} {time} {link}。", { date: shortDate(next.date, tz), time: timeFormat(next.date, tz), link: shortLink(next) });
         } else {
           scheduleSentence = rows.some((row) => row.sourceKind === "timer_done" || row.source === "定时 · 已触发")
             ? tx("wb.briefTimerRan", "已有定时触发，时间线里可以查看记录。")
@@ -264,18 +265,17 @@
 
       const alerts = rows.filter((row) => row.kind === "alert").length;
       const live = day === 0;
-      const hasInboxCount = live && Number.isFinite(state.inbox?.unread);
-      const currentWork = live ? tx("wb.briefRunning", "Duomu 当前有 {n} 项任务在运行", { n: activeCount(state) }) : "";
-      const unread = hasInboxCount ? tx("wb.briefUnread", '<a href="{href}">消息</a>有 {n} 个未读会话', { href: messagesPath, n: state.inbox.unread }) : "";
+      const running = live ? activeCount(state) : 0;
+      const currentWork = running ? tx("wb.briefRunning", "Duomu 正在做 {n} 件事", { n: running }) : "";
       const done = rows.filter((row) => row.kind === "done" && row.sourceKind !== "timer_done" && row.source !== "定时 · 已触发").length;
       const followups = rows.filter((row) => row.kind === "event" && (row.sourceKind === "followup" || row.source === "任务跟进")).length;
       const daySummary = day === -1
         ? (agendaState === "loading" ? tx("wb.briefYestLoading", "正在读取昨日完成记录") : agendaState === "error" ? tx("wb.briefYestErr", "暂时无法读取昨日完成记录") : tx("wb.briefYestDone", "完成 {n} 项任务或确认", { n: done }))
         : day === 1 && followups ? tx("wb.briefFollowups", "另有 {n} 项任务跟进", { n: followups }) : "";
-      const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
+      const activitySentence = [daySummary, currentWork, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
       const briefPaw = window.duomuWorkbenchCollage?.PAW_SVG ? window.duomuWorkbenchCollage.PAW_SVG(15) : "";
-      const fallbackHTML = `<p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
+      const fallbackHTML = `<p tabindex="-1">${[pendingSentence, scheduleSentence, activitySentence && activitySentence + end].filter(Boolean).join("<br>")}</p>
         <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>`;
       const briefMod = window.duomuWorkbenchTodayBrief;
       if (briefMod && dailyBrief) {
@@ -313,7 +313,7 @@
         attrs: ` data-wb-task-file="${esc(task.path)}"`,
       }, false, tz)).join("");
       const notice = summary.error ? tx("wb.readFail", "读取失败：{err}", { err: esc(summary.error) }) : summary.tasks ? tx("wb.completedEmpty", "今天还没有完成的任务") : tx("common.loading", "加载中…");
-      return `<section class="wb-agenda-task-results" aria-labelledby="wb-agenda-task-heading">
+      return `<section class="wb-agenda-task-results" data-wb-anchor-key="completed" aria-labelledby="wb-agenda-task-heading">
         <a class="btn small wb-completed-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>
         <div class="wb-agenda-section"><h2 id="wb-agenda-task-heading" tabindex="-1">${tx("wb.completedTitle", "今日完成的任务")}${summary.tasks ? " " + tasks.length : ""}</h2></div>
         ${rows ? `<div class="wb-agenda-timeline">${rows}</div>` : `<p class="wb-agenda-empty" role="status">${notice}</p>`}
@@ -327,6 +327,9 @@
       return out;
     }
 
+    // A terminal dialog is drawn from its screen, by the chat's own card.
+    const dialogItem = (item) => item?.isWorker ? { ...item, dialog: dialogCard?.(item.pane) || { missing: true } } : item;
+
     function displaySignature({ now, state, items }, rows, taskSummary, tz) {
       const visible = hideDone ? rows.filter((row) => row.kind !== "done") : rows;
       const cut = day === 0 ? visible.findIndex((row) => row.date > now) : -2;
@@ -338,10 +341,11 @@
         timerState, filesState, cut,
         dailyBrief ? dailyBrief.signature(currentBriefDateKey(now), day) : "",
         items.sig || "",
+        detail ? dialogItem(items.pending.get(detail))?.dialog : null,
         date ? [
           date.from,
           date.state,
-          listSig(date.rows, (r) => `${r?.id || ""}|${r?.key || ""}|${r?.kind || ""}|${r?.at || ""}|${r?.title || ""}|${r?.source || ""}|${r?.sourceKind || ""}|${r?.href || ""}|${r?.link || ""}|${r?.tag || ""}|${r?.suggestion || ""}|${r?.action || ""}|${r?.actionHref || ""}`),
+          listSig(date.rows, (r) => `${r?.id || ""}|${r?.key || ""}|${r?.kind || ""}|${r?.at || ""}|${r?.title || ""}|${r?.source || ""}|${r?.sourceKind || ""}|${r?.href || ""}|${r?.link || ""}|${r?.tag || ""}|${r?.action || ""}|${r?.actionHref || ""}`),
         ] : null,
         [...openPanels].sort(),
         [...openSummaries].sort(),
@@ -376,13 +380,13 @@
       const shownTasks = new Set(taskSummary?.tasks?.map((task) => task.path));
       const outcomeFiles = shownTasks.size ? files.filter((file) => !shownTasks.has(file.name)) : files;
       const needs = rows.filter((row) => row.kind === "need").length;
-      const sub = needs ? tx("wb.subNeeds", "还有 {n} 件事需要你确认", { n: needs }) : [tx("wb.subYest", "昨天 · 已记录"), tx("wb.subToday", "今天 · 无待确认条目"), tx("wb.subTomorrow", "明天 · 已知安排")][day + 1];
+      const sub = needs ? tx("wb.subNeeds", "{n} 件事等你确认", { n: needs }) : "";
       const scrollInner = `${daysHTML("wb-agenda-mobile-days")}
           <div class="wb-agenda-page">
             <header class="wb-agenda-head"><h1>${dateText(start, tz)}</h1>${daysHTML("wb-agenda-days")}
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
             </header>
-            <p class="wb-agenda-sub">${sub}</p>
+            ${sub ? `<p class="wb-agenda-sub">${sub}</p>` : ""}
             ${day === 0 ? `${mobileGlanceHTML(glance)}${inlineCapture ? '<div class="wb-cap-slot" data-wb-cap-slot></div>' : `<a class="wb-agenda-capture" href="${duomuMainRoute.home}" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>`}` : ""}
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading", tz)}
@@ -402,7 +406,7 @@
         glanceAria: tx("wb.glanceAria", "一眼概览"),
         glanceFull: glanceHTML(glance),
         glanceWaiting: glance.some((group) => [...group.rows, ...group.summaries].some((row) => row.wait === "loading")),
-        triageItem: detail ? pending.get(detail) : null,
+        triageItem: dialogItem(detail ? pending.get(detail) : null),
       };
     }
 
@@ -482,8 +486,8 @@
     }
 
     function captureScrollAnchor(scroller) {
-      return globalThis.duomuListFold?.captureScrollAnchor(scroller, {
-        rowSelector: "[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]",
+      const capture = (rowSelector) => globalThis.duomuListFold?.captureScrollAnchor(scroller, {
+        rowSelector,
         topInset: stickyDaysOffset,
         getAttrAndKey: (row) => {
           const isRowKey = row.hasAttribute("data-wb-row-key");
@@ -492,7 +496,9 @@
             key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
           };
         },
-      }) || null;
+      });
+      // The finished tasks are what was opened: while in view, their own rows arriving move nothing above them.
+      return (completionsFirst && capture(".wb-agenda-task-results")) || capture("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]") || null;
     }
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {

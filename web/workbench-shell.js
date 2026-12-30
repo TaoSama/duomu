@@ -25,12 +25,24 @@
   const messagesPage = "_/messages";
   const messagesPath = "#/wb/" + messagesPage;
   const inboxPath = "#/auto/inbox";
+  // Duomu pages shown beside the workbench's own navigation: the route and
+  // address inside the workbench, and the address of the same page outside it.
+  const hostedPages = {
+    "auto:timers": { page: "_/timers", path: "#/wb/_/timers", source: "#/auto/timers" },
+    "auto:memory": { page: "_/memory", path: "#/wb/_/memory", source: "#/auto/memory" },
+    "devices:machines": { page: "_/machines", path: "#/wb/_/machines", source: "#/devices/machines" },
+  };
+  const hostedAt = (path) => Object.values(hostedPages).find((hosted) => hosted.path === path) || null;
+  const opens = (m, cur) => cur === m.id || (m.kind === "link" && !!cur && hostedPages[m.url]?.page === cur);
   const PAGE_DEFS = Object.assign(Object.create(null), {
     "": ["wb.pageToday", "今天"],
     "_/modules": ["wb.pageOverview", "概览"],
     "_/overview": ["wb.pageOverview", "概览"],
     "_/settings": ["wb.pageSettings", "设置"],
     [messagesPage]: ["wb.pageMessages", "消息"],
+    "_/timers": ["auto.tabTimers", "定时"],
+    "_/memory": ["auto.tabMemory", "记忆"],
+    "_/machines": ["dev.tabMachines", "电脑"],
   });
   const pages = new Proxy(PAGE_DEFS, {
     get(target, prop) {
@@ -79,13 +91,22 @@
 
     const moduleKind = (m) => m.showKind ? ` <small class="wb-module-meta">${m.kind === "extension" ? tx("wb.kindReadings", "读数") : tx("wb.srcWeb", "网页")}</small>` : "";
 
+    // A page kept out of the workbench opens its site from the navigation. With
+    // shared sign-in the address needs a ticket, so a plain click asks for one
+    // (workbench.js) and the browser's own new-tab gestures open the module page.
+    function navTarget(m) {
+      const direct = m.kind === "web" && m.embed !== "iframe" && /^https?:\/\//i.test(m.url) && host(m.url);
+      if (!direct) return `href="${href(m)}"${linkAttr(m)}`;
+      return `href="${esc(m.hub_login ? href(m) : m.url)}" target="_blank" rel="noopener noreferrer"${m.hub_login ? ` data-wb-open-mod="${esc(m.id)}"` : ""}`;
+    }
+
     function navModule(m, cur) {
       const label = modTitle(m);
       const collage = window.duomuWorkbenchCollage;
       const iconHTML = m.kind !== "link" && collage
         ? `<span class="wb-nav-swatch" style="${collage.washStyle(m)}">${icon(m)}</span>`
         : `<span class="wb-ico wb-module-icon">${icon(m)}</span>`;
-      return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(label)}">
+      return `<a class="wb-item${opens(m, cur) ? " on" : ""}"${currentAttr(opens(m, cur))} ${navTarget(m)} title="${esc(label)}">
         ${iconHTML}<span>${esc(label)}${moduleKind(m)}</span>
         ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${esc(m.snap_err ? tx("wb.snapFailed", "快照失败") : tx("wb.shareColon", "给 Agent：{share}", { share: share[m.share] }))}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
@@ -123,11 +144,13 @@
       ]) + results("jumps", tx("wb.cmdJumps", "跳转"), [
         jump(homePath, tx("wb.cmdHome", "工作台首页"), tx("wb.pageToday", "今天"), currentAttr(cur === "") + " data-wb-home"),
         jump(messagesPath, tx("wb.pageMessages", "消息"), "", currentAttr(cur === messagesPage)),
+        jump(modulesPath, tx("wb.pageOverview", "概览"), "", currentAttr(isOverview(cur))),
+        jump(settingsPath, tx("wb.pageSettings", "设置"), "", currentAttr(cur === "_/settings")),
         ...groups.flatMap((g) => {
           const gTitle = grpTitle(g);
           return g.modules.map((m) => {
             const mTitle = modTitle(m);
-            return jump(href(m), mTitle, gTitle, currentAttr(cur === m.id) + linkAttr(m), [...new Set([mTitle, m.title, gTitle, g.title, moduleMeta(m)])].filter(Boolean).join(" "));
+            return jump(href(m), mTitle, gTitle, currentAttr(opens(m, cur)) + linkAttr(m), [...new Set([mTitle, m.title, gTitle, g.title, moduleMeta(m)])].filter(Boolean).join(" "));
           });
         }),
       ]) + `<p class="wb-command-empty" data-wb-search-empty hidden>${tx("wb.cmdEmpty", "没有匹配，回车编辑要问 Duomu 的问题")}</p>`;
@@ -389,5 +412,5 @@
     return { update, updateTodayCount, updateInboxCount, pickerHTML, pageHTML };
   }
 
-  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
+  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, modulesPath, hostedPages, hostedAt, pages, shell };
 })();

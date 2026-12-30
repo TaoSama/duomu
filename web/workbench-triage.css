@@ -109,7 +109,11 @@
   line-height: calc(var(--lh-ui) + .1);
   resize: vertical;
 }
-.wb-triage-options { margin: 0; padding-inline-start: 1em; }
+.wb-triage .ask { margin-top: 22px; }
+.wb-triage .ask-q .ctx { max-height: none; }
+.wb-triage .wb-triage-dialog-note { margin-top: 12px; color: var(--t-meta); font-size: var(--fs-small); }
+.wb-triage-options { --hit-gap: 8px; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.wb-triage-options .btn { height: auto; min-height: var(--ctl-h); text-align: start; white-space: normal; }
 .wb-triage-actions { display: flex; align-items: center; gap: 4px; margin-top: 28px; }
 .wb-triage-actions-spacer { flex: 1; }
 .wb-triage-actions .btn { min-width: 0; height: var(--ctl-h); padding-inline: 12px; }

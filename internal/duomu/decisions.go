@@ -131,10 +131,12 @@ func askSig(a Approval) string {
 
 func approvalSignature(a Approval, includeDescriptions bool) string {
 	h := sha1.New()
-	fmt.Fprintln(h, oneLine(a.Title), oneLine(claudeApprovalCountdown.ReplaceAllString(a.Question, "${1}<countdown>${2}")))
+	// Line breaks and spaces can change what a command does, so they count as
+	// they are on screen: a resize that wraps it differently asks again.
+	fmt.Fprintln(h, oneLine(a.Title), claudeApprovalCountdown.ReplaceAllString(a.Question, "<countdown>"))
 	for _, c := range a.Choices {
-		fmt.Fprintln(h, oneLine(c.Label))
-		if desc := oneLine(c.Desc); includeDescriptions && desc != "" {
+		fmt.Fprintln(h, strings.TrimSpace(c.Label))
+		if desc := strings.TrimSpace(c.Desc); includeDescriptions && desc != "" {
 			fmt.Fprintln(h, "\x00"+desc)
 		}
 	}

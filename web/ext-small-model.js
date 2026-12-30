@@ -255,8 +255,8 @@
           ${testBox}
           <div class="mt-actions">
             <button type="button" class="btn primary small" data-sm-save>${esc(tx("sm.saveBtn", null, "保存提供方"))}</button>
-            <button type="button" class="btn small" data-sm-test>${esc(tx("sm.testBtn", null, "连通测试"))}</button>
-            ${!d.isNew && d.id ? `<button type="button" class="btn small danger" data-sm-del>${esc(tx("sm.delBtn", null, "删除提供方"))}</button>` : ""}
+            <button type="button" class="btn small" data-sm-test aria-label="${esc(tx("sm.testBtn", null, "连通测试"))}"><span class="narrow-hide">${esc(tx("sm.testBtn", null, "连通测试"))}</span><span class="narrow-only">${esc(tx("sm.testBtnShort", null, "连通测试"))}</span></button>
+            ${!d.isNew && d.id ? `<button type="button" class="btn small danger" data-sm-del aria-label="${esc(tx("sm.delBtn", null, "删除提供方"))}"><span class="narrow-hide">${esc(tx("sm.delBtn", null, "删除提供方"))}</span><span class="narrow-only">${esc(tx("sm.delBtnShort", null, "删除提供方"))}</span></button>` : ""}
           </div>
         </div>
       </div>

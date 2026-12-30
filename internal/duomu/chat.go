@@ -317,10 +317,12 @@ func (t *transcript) claudeLine(line []byte) bool {
 		DurationMS       int64           `json:"durationMs"`
 		IsMeta           bool            `json:"isMeta"`
 		Sidechain        bool            `json:"isSidechain"`
+		APIError         bool            `json:"isApiErrorMessage"`
 		IsCompactSummary bool            `json:"isCompactSummary"`
 		Message          struct {
-			ID      string          `json:"id"`
-			Content json.RawMessage `json:"content"`
+			StopReason string          `json:"stop_reason"`
+			ID         string          `json:"id"`
+			Content    json.RawMessage `json:"content"`
 		} `json:"message"`
 		Origin *struct {
 			Kind string `json:"kind"`
@@ -336,7 +338,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 			} `json:"origin"`
 		} `json:"attachment"`
 	}
-	if json.Unmarshal(line, &e) != nil || e.Sidechain {
+	if err := json.Unmarshal(line, &e); err != nil {
+		t.unknownAction = true
+		return false
+	}
+	if e.Sidechain {
 		return false
 	}
 	if e.Type == "queue-operation" {
@@ -364,6 +370,20 @@ func (t *transcript) claudeLine(line []byte) bool {
 		t.add(&Message{Kind: "user", Text: strings.TrimSpace(text), LoggedAt: timestampMillis(e.Timestamp)})
 		t.lastID = ""
 		return true
+	}
+	// Synthetic errors can contain provider diagnostics, never a reply.
+	if e.Type == "assistant" && !e.IsMeta {
+		switch {
+		case e.Message.StopReason == "refusal" || e.Message.StopReason == "content_filter":
+			t.claudeStop, t.turnReply = turnRefused, nil
+		case e.APIError:
+			t.claudeStop, t.turnReply = turnCut, nil
+		default:
+			t.claudeStop = turnUnmarked
+		}
+		if e.APIError && t.claudeStop != turnRefused {
+			return false
+		}
 	}
 	if len(e.Message.Content) == 0 {
 		return false
@@ -439,12 +459,20 @@ func (t *transcript) claudeLine(line []byte) bool {
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		}
-		json.Unmarshal(e.Message.Content, &blocks)
+		if err := json.Unmarshal(e.Message.Content, &blocks); err != nil {
+			t.unknownAction = true
+			return false
+		}
 		changed := false
 		msgTime := timestampMillis(e.Timestamp)
 		for _, b := range blocks {
 			switch b.Type {
+			case "thinking", "redacted_thinking":
+				continue
 			case "text":
+				if t.claudeStop == turnRefused {
+					continue
+				}
 				if strings.TrimSpace(b.Text) == "" {
 					continue
 				}
@@ -472,6 +500,8 @@ func (t *transcript) claudeLine(line []byte) bool {
 				t.tools[b.ID] = m
 				t.add(m)
 				changed = true
+			default:
+				t.unknownAction = true
 			}
 		}
 		t.lastID = e.Message.ID
@@ -944,6 +974,7 @@ type Choice struct {
 type Approval struct {
 	Title           string           `json:"title"`
 	TerminalOnly    bool             `json:"terminal_only,omitempty"`
+	Truncated       bool             `json:"truncated,omitempty"` // where the dialog begins can't be told: part of it may be missing
 	AuthCLI         string           `json:"auth_cli,omitempty"`
 	Question        string           `json:"question"`
 	Choices         []Choice         `json:"choices"`
@@ -979,6 +1010,7 @@ var (
 	approvalToolLeadRe    = regexp.MustCompile(`^\s*[●⏺]\s+(?:[A-Z][A-Za-z0-9 _.-]{0,40}\(|(?:Stop\s+Task|Monitor|Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Called|Fetched|Checked|Bash|Task|Agent|Skill|Grep|Glob|Edit|Write|WebFetch|WebSearch|NotebookEdit|TodoWrite|Subagent)\b)`)
 	approvalToolSummaryRe = regexp.MustCompile(`(?i)^\s*(?:[●⏺•]\s+)?(?:Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Checked|Fetched)\s+\d+\s+(?:files?|commands?|matches?|patterns?|lines?|tools?|tasks?|searches?)\b`)
 	approvalToolExpandRe  = regexp.MustCompile(`(?i)\(ctrl\+o\s+to\s+expand\)\s*$`)
+	approvalHeadingRe     = regexp.MustCompile(`^\s{0,4}(?:Would you like to (?:run|make|grant)\b|Do you want to approve\b|(?:✨\s*)?Update available\b|Requesting permission for:|Allow (?:network access|access to)\b|Folder access\s*$|Bash command\s*$)`) // how a dialog drawn without a rule above it begins
 	approvalToolResultRe  = regexp.MustCompile(`^\s*⎿`)
 	// approvalRunningBarRe matches Antigravity's live run footer. It combines
 	// "esc to cancel" with the running subagent count; a real dialog hint never
@@ -1027,17 +1059,18 @@ func isApprovalToolOutputLine(line string) bool {
 
 // approvalQuestion keeps the current dialog bounded by its nearest upper rule.
 // Rules inside or below the options are never candidates for that boundary.
-func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
+// Without a boundary only the last lines are kept, and complete is false
+// unless that is the whole screen, starting at the margin: an indented first
+// row is the middle of a dialog whose top scrolled away.
+func approvalQuestion(lines []string, rules []approvalRule, limit int) (question string, complete bool) {
 	limit = max(0, min(limit, len(lines)))
 	from := max(0, limit-18)
 	ruleTitle := ""
+	bounded := false
 	for i := len(rules) - 1; i >= 0; i-- {
 		rule := rules[i]
 		if rule.idx > limit {
 			continue
-		}
-		if limit-rule.idx > 48 {
-			break
 		}
 		// A titleless separator or box edge with no text between it and the
 		// options is the dialog's lower edge: the question lies above it. Skip
@@ -1048,7 +1081,18 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 		}
 		from = rule.idx
 		ruleTitle = rule.title
+		bounded = true
 		break
+	}
+
+	if !bounded {
+		for i := 0; i < limit; i++ {
+			// The first heading: a later one may be quoted by the command itself.
+			if approvalHeadingRe.MatchString(lines[i]) {
+				from, bounded = i, true
+				break
+			}
+		}
 	}
 
 	foundBoundary := false
@@ -1104,20 +1148,22 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 			if len(trimBlank(lines[cut:limit])) > 0 {
 				from = cut
 				ruleTitle = ""
+				foundBoundary = true
 			}
 			break
 		}
 	}
 
+	complete = bounded || foundBoundary || from == 0 && len(lines) > 0 && approvalIndent(lines[0]) < 2
 	body := trimBlank(lines[from:limit])
 	if ruleTitle == "" {
-		return strings.Join(body, "\n")
+		return strings.Join(body, "\n"), complete
 	}
 	if len(body) == 0 {
-		return ruleTitle
+		return ruleTitle, complete
 	}
 	if strings.EqualFold(strings.TrimSpace(body[0]), ruleTitle) || approvalTabLineRe.MatchString(body[0]) {
-		return strings.Join(body, "\n")
+		return strings.Join(body, "\n"), complete
 	}
 	minIndent := -1
 	for _, line := range body {
@@ -1130,7 +1176,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 		}
 	}
 	body = append([]string{strings.Repeat(" ", max(0, minIndent)) + ruleTitle, ""}, body...)
-	return strings.Join(body, "\n")
+	return strings.Join(body, "\n"), complete
 }
 
 // moveKeys builds the arrow+Enter keystrokes from cur to target idx.
@@ -1160,7 +1206,8 @@ func parseApproval(screen string) Approval {
 		width = max(width, cells(strings.TrimRight(l, " ")))
 		l = strings.TrimRight(strings.Trim(strings.TrimRight(l, " "), "│┃"), " ")
 		if frameRe.MatchString(l) {
-			if ruleRe.MatchString(l) {
+			// Indented like the dialog's text, it is part of the text.
+			if ruleRe.MatchString(l) && approvalIndent(l) < 2 {
 				rules = append(rules, approvalRule{idx: len(lines)})
 			}
 			if len(lines) > 0 && lines[len(lines)-1] != "" {
@@ -1341,7 +1388,10 @@ func parseApproval(screen string) Approval {
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
-	a.Question = approvalQuestion(lines, rules, start)
+	question, complete := approvalQuestion(lines, rules, start)
+	a.Question = question
+	_, quota := agyQuotaExhaustedDialog(a) // its options say all of it
+	a.Truncated = (!complete || strings.TrimSpace(question) == "") && !quota
 	return a
 }
 
@@ -1775,6 +1825,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			turn = tr.loadedTurnState(trigger, turn)
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}

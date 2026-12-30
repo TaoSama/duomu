@@ -9,7 +9,23 @@
     return !v ? fb : isDuomuActor(v) ? "Duomu" : v;
   };
 
-  function decisionItem(pending, entry) {
+  const decisionAction = (item) => item.options.length ? tx("wb.briefGoSelect", "去选择") : tx("wb.view", "查看");
+
+  // Handing an item to Duomu is a chat message naming its id, so every device
+  // sees it from the shared history. The item itself stays open.
+  const handoffPrefix = "请接手工作台事项「";
+  const handoffText = (title, id, request) => `${handoffPrefix}${title}」（待确认 ${id}）。\n\n${request}`;
+  function handoffs(entries) {
+    const at = new Map();
+    for (const entry of entries) {
+      if (entry.role !== "user" || !entry.text?.startsWith(handoffPrefix)) continue;
+      const id = /」（待确认 ([a-z0-9-]+)）。/.exec(entry.text)?.[1];
+      if (id) at.set(id, entry.at);
+    }
+    return at;
+  }
+
+  function decisionItem(pending, entry, handedAt) {
     const id = pending.id;
     const terminal = !!entry?.ask;
     const task = displayActor(pending.task || entry?.ref);
@@ -20,8 +36,8 @@
     const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
       id, key: "decision:" + id, title, canonicalTitle, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
+      check: !!pending.check, requireChoice: !!pending.require_choice, unsent: pending.unsent || "", handedAt,
       source: terminal ? tx("wb.srcSessionConfirm", "Duomu · 会话确认") : task ? tx("wb.srcTaskConfirm", "Duomu · 任务确认") : tx("wb.srcPending", "Duomu · 待确认"),
-      suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
       tag: tx("wb.glancePending", "待你确认"),
       body: entry?.text?.trim() === title ? "" : entry?.text || "",
       quote,
@@ -61,7 +77,7 @@
     return s.length + ":" + (h >>> 0).toString(36);
   }
   const listHash = (arr) => (Array.isArray(arr) && arr.length ? arrayFingerprint(arr, textTag) : "0");
-  const pendingSigOf = (list) => arrayFingerprint(list, (p) => `${p?.id || ""}|${p?.at || ""}|${p?.task || ""}|${textTag(p?.summary)}|${listHash(p?.options)}`);
+  const pendingSigOf = (list) => arrayFingerprint(list, (p) => `${p?.id || ""}|${p?.at || ""}|${p?.task || ""}|${textTag(p?.summary)}|${listHash(p?.options)}|${p?.unsent || ""}`);
   const entriesSigOf = (list) => arrayFingerprint(list, (e) => `${e?.id || ""}|${e?.removed ? 1 : 0}|${e?.role || ""}|${e?.tone || ""}|${e?.ref || ""}|${e?.at || ""}|${e?.ask?.pane || ""}|${e?.ask?.done?.at || ""}|${listHash(e?.ask?.choices)}|${e?.re?.entry || ""}|${textTag(e?.re?.who)}|${textTag(e?.re?.text)}|${listHash(e?.options)}|${e?.check ? 1 : 0}|${textTag(e?.text)}`);
   const workersSigOf = (list) => arrayFingerprint(list, (w) => `${w?.name || ""}|${w?.ended ? 1 : 0}|${w?.status || ""}|${w?.created_at || ""}`);
   const timersSigOf = (list) => arrayFingerprint(list, (t) => `${t?.id || ""}|${t?.enabled ? 1 : 0}|${t?.paused ? 1 : 0}|${t?.last_run || ""}|${t?.next_run || ""}|${t?.title || ""}|${textTag(t?.text)}`);
@@ -92,7 +108,8 @@
 
     const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
     const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
-    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
+    const handed = handoffs(entries.values());
+    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id), handed.get(item.id))]));
     const terminalPanes = new Set();
     const handled = new Set();
     const rows = [];
@@ -106,7 +123,7 @@
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
-          pending.set(entry.id, decisionItem(entry, entry));
+          pending.set(entry.id, decisionItem(entry, entry, handed.get(entry.id)));
         }
       } else if (!timeline) {
         continue;
@@ -121,7 +138,7 @@
         }
       } else if (entry.role === "event" && entry.tone === "error") {
         const refLabel = isDuomuActor(entry.ref) ? "" : compact(entry.ref, 28);
-        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: duomuMainRoute.entry(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
+        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: duomuMainRoute.entry(entry.id), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
@@ -129,7 +146,7 @@
       if (timer.last_run) rows.push({ ...base, key: timer.id ? "timer-done:" + timer.id + ":" + timer.last_run : undefined, at: timer.last_run, sourceKind: "timer_done", source: tx("wb.srcTimerDone", "定时 · 已触发"), kind: "done" });
       if (timer.enabled && !timer.paused && timer.next_run) {
         rows.push({ ...base, key: timer.id ? "timer:" + timer.id + ":" + timer.next_run : undefined, at: timer.next_run, kind: "event", sourceKind: "timer", source: tx("wb.srcTimer", "定时"),
-          suggestion: tx("wb.sugTimer", "在定时页查看执行安排"), action: tx("wb.view", "查看") });
+          action: tx("wb.view", "查看") });
       }
     }
     let active = 0;
@@ -137,10 +154,7 @@
     let maxExpiredSnoozeAt = -Infinity;
     for (const item of pending.values()) {
       const review = snapshot.triageReview?.[item.id];
-      if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
-        item.review = review;
-        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: tx("wb.srcTriaged", "{source} · 已整理", { source: item.source }), href: itemPath(item.id) });
-      } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
+      if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > nowMs;
         if (later) {
           item.review = review;
@@ -150,10 +164,10 @@
           if (review.at > maxExpiredSnoozeAt) maxExpiredSnoozeAt = review.at;
         }
         if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? tx("wb.tagSnoozed", "稍后") : item.tag,
-          href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
+          href: itemPath(item.id), actionHref: item.href, action: decisionAction(item) });
       } else {
         active++;
-        if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
+        if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: decisionAction(item) });
       }
     }
     const result = !timeline
@@ -191,6 +205,12 @@
     return action === "发布" || action === "发版" ? tx("wb.tagReleased", "已发布") : "";
   }
 
+  // The hub cuts long messages with "…": keep the sentences that are whole.
+  const wholeSentences = (line) => {
+    const text = String(line ?? "").trim();
+    return /…$/.test(text) ? /^.*[。；！？]|^.*[.;!?](?=\s)/.exec(text)?.[0] || "" : text;
+  };
+
   let outcomeCache = null;
 
   function outcomeItems(state, files, start, end) {
@@ -223,6 +243,8 @@
       if (!report && entry.role !== "collie") continue;
       const text = String(entry.text ?? "");
       const lines = (report ? text.slice(entry.ref.length + " 回报：".length) : text).split("\n").filter((line) => line.trim());
+      // "结论：" alone on its line introduces the conclusion below it.
+      if (lines.length > 1 && /^[^，。]{0,8}(?:结论|结果)[：:]$/.test(compact(lines[0]))) lines.splice(0, 2, compact(lines[0]) + compact(lines[1]));
       const first = compact(lines[0], 140);
       const released = releaseTag(first);
       const concluded = /^(?:结论|验收结果|验证结果|排查结果)[：:]|^已查明/.test(first);
@@ -232,7 +254,7 @@
       if (!released && !concluded && !lastReport) continue;
       const tag = released || (concluded ? tx("wb.tagConclusion", "结论") : tx("wb.tagReport", "任务回报"));
       const outcomeKind = released ? "release" : concluded ? "conclusion" : "report";
-      items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, outcomeKind, tag,
+      items.push({ title: first, detail: compact(wholeSentences(lines[1]), 135), at: entry.at, outcomeKind, tag,
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
         href: duomuMainRoute.entry(entry.id) });
     }
@@ -241,5 +263,5 @@
     return result;
   }
 
-  window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
+  window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath, handoffText };
 })();

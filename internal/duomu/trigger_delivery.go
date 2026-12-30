@@ -237,7 +237,9 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 			next.clearConvProgressState()
 		}
 		if !retry && failure == "" {
-			next.clearResume()
+			if next.Conv == "" || next.LastFailedTrigger == "" || deliveryListContainsTrigger(list, next.LastFailedTrigger) {
+				next.clearResume()
+			}
 			if turnAt := deliveryTurnAt(list, target, sp.now()); turnAt.After(next.TurnAt) {
 				next.TurnAt = turnAt
 			}
@@ -407,9 +409,13 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)
 	}
-	if failure == "" && len(staged) > 0 {
+	if !retry && failure == "" {
 		if w := sp.st.Workers[target]; w != nil {
-			w.clearResume()
+			if w.Conv != "" {
+				sp.clearConvDeliveryErrorsLocked(w, list)
+			} else if len(staged) > 0 {
+				w.clearResume()
+			}
 		}
 	}
 	sp.syncRouterProblemLocked(progress, clearRegion)

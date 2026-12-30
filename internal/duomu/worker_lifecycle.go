@@ -207,6 +207,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := reply.text
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		msg := sp.workerAgentError(ctx, &snapshot, text)
+		// A structured refusal is final. A generic API error over an
+		// empty Lark turn does not establish a transient failure.
+		if (reply.turn == turnRefused || reply.noReply && larkChatRequest(request)) && noSpecificFailure(msg, classifyStop(msg)) {
+			msg = ""
+		}
 		if reply.turn != turnOpen || msg != "" {
 			sp.mu.Lock()
 			endWait()
@@ -269,8 +274,26 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.mu.Unlock()
 			return
 		}
+		sp.mu.Lock()
+		// Re-check the live generation after the transcript IO. Only a real
+		// generation change (the worker was replaced, its pane/session moved)
+		// means a newer turn owns the pane and this transcript read would
+		// answer the wrong request. A same-turn settled refresh (done -> idle)
+		// or a CompletionSeq advance does not supersede the read, so Status and
+		// CompletionSeq are deliberately excluded. An unregistered worker
+		// (transient harness call) keeps the branch's trust-the-caller behavior.
+		cur := sp.st.Workers[snapshot.Name]
+		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
+			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session || cur.ConvTrigger != trigger)
+		sp.mu.Unlock()
+		if staleness {
+			// A newer turn already owns the pane: publishing this transcript
+			// read would answer the wrong request. The new turn settles itself.
+			return
+		}
 		if text == "" {
 			if reply.noReply {
+				sp.notifyLarkNoAnswer(request)
 				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
 				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
@@ -291,23 +314,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		sp.mu.Lock()
-		// Re-check the live generation after the transcript IO. Only a real
-		// generation change (the worker was replaced, its pane/session moved)
-		// means a newer turn owns the pane and this transcript read would
-		// answer the wrong request. A same-turn settled refresh (done -> idle)
-		// or a CompletionSeq advance does not supersede the read, so Status and
-		// CompletionSeq are deliberately excluded. An unregistered worker
-		// (transient harness call) keeps the branch's trust-the-caller behavior.
-		cur := sp.st.Workers[snapshot.Name]
-		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
-			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session)
-		sp.mu.Unlock()
-		if staleness {
-			// A newer turn already owns the pane: publishing this transcript
-			// read would answer the wrong request. The new turn settles itself.
-			return
-		}
 		if out, err := sp.s.ext.sendOutMessage(snapshot.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
 			return sp.workerRunInfo(ctx, &snapshot)
 		}); err != nil {
@@ -322,7 +328,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		} else {
 			answerQueued = true
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
-			sp.clearWorkerRecovery(w)
+			sp.clearWorkerConvSuccess(w, trigger)
 		}
 		return
 	}

@@ -25,6 +25,9 @@ type Super struct {
 	bin string
 	dir string // ~/.duomu
 
+	codexResumesBusy atomic.Bool
+	codexResumes     codexResumes // only touched while codexResumesBusy
+
 	mu                    sync.Mutex
 	msgWriteMu            sync.Mutex
 	searchSyncMu          sync.Mutex
@@ -133,6 +136,7 @@ type Super struct {
 	routerDebounceDisabled    bool
 	webTyping                 map[string]time.Time
 	nowFn                     func() time.Time
+	reconcileTimeout          time.Duration
 	daySummary                daySummaries
 	privateAskPane            string // latest prompt in this Router pane belongs to a private Workbench turn
 	routerScreen              screenMark

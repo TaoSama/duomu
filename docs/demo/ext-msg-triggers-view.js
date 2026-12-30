@@ -529,7 +529,7 @@
         ${metric(tx("mt.miniManual", null, "审批"), "manual_replied", st.manual_replied)}
       </span>
       <span class="mt-row-ops">
-        <button type="button" class="btn small ghost" data-mt-logs="${esc(rule.id)}">${icon("file-text", "mt-ico")}<span>${esc(tx("mt.filterRecords", null, "过滤记录"))}</span></button>
+        <button type="button" class="btn small ghost" data-mt-logs="${esc(rule.id)}" aria-label="${esc(tx("mt.filterRecords", null, "过滤记录"))}">${icon("file-text", "mt-ico")}<span class="narrow-hide">${esc(tx("mt.filterRecords", null, "过滤记录"))}</span></button>
         <button type="button" class="btn small" data-mt-open="${esc(rule.id)}" data-mt-tab="config">${esc(tx("mt.edit", null, "编辑"))}</button>
         <button type="button" class="switch" data-mt-inline="${esc(rule.id)}" role="switch" aria-checked="${rule.enabled !== false}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
       </span>
@@ -964,11 +964,11 @@
       <div class="mt-sheet-head">
         <div class="mt-sheet-title">
           ${icon("filter", "mt-ico")}
-          <h3 id="mt-sheet-title">${esc(title)}</h3>
+          <h3 id="mt-sheet-title">${d.isNew ? `<span class="narrow-hide">${esc(title)}</span><span class="narrow-only">${esc(tx("mt.newRuleSheetTitleShort", null, "新建消息回复规则"))}</span>` : esc(title)}</h3>
           ${d.isNew ? "" : renderStatusPill(d, state.providers || [], !!state.smEnabled, state.readiness?.[d.id])}
         </div>
         <div class="mt-sheet-head-right">
-          <span class="mt-step-hint">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
+          <span class="mt-step-hint narrow-hide">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
           <button type="button" class="switch" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
           <button type="button" class="icon-btn" data-mt-sheet-close aria-label="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}" data-tip="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}">${icon("x", "mt-ico")}</button>
         </div>

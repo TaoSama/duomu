@@ -95,18 +95,34 @@ type SmallModelTestResult struct {
 }
 
 type smallModelHost struct {
-	h                  *extHost
-	nodeDataDir        string
-	mu                 sync.Mutex
-	providers          []SmallModelProvider
-	httpClient         *http.Client
-	proxyClients       map[string]*http.Client
-	textOnlyModels     map[string]bool
-	localImgCache      *smallModelLocalImageCache
-	loadImagesHook     func(context.Context, []string) ([]smallModelImage, int) // optional test hook
-	nodeLoadImagesHook func(context.Context, []string, int) ([]smallModelImage, bool, error)
-	classifyTO         time.Duration
-	nodePrepTO         time.Duration
+	h                     *extHost
+	nodeDataDir           string
+	mu                    sync.Mutex
+	providers             []SmallModelProvider
+	failoverPolicy        SmallModelFailoverPolicy
+	failoverRuntime       smallModelFailoverRuntime
+	failoverNow           func() time.Time // optional test clock hook
+	epochSeq              uint64
+	globalEpoch           uint64
+	providerEpochs        map[string]uint64
+	inFlightPrimaryProbes map[string]uint64
+	probeInFlight         map[string]*smallModelProbeFlight
+	probeSem              chan struct{}
+	httpClient            *http.Client
+	proxyClients          map[string]*http.Client
+	textOnlyModels        map[string]bool
+	localImgCache         *smallModelLocalImageCache
+	loadImagesHook        func(context.Context, []string) ([]smallModelImage, int) // optional test hook
+	nodeLoadImagesHook    func(context.Context, []string, int) ([]smallModelImage, bool, error)
+	classifyTO            time.Duration
+	nodePrepTO            time.Duration
+}
+
+func (sm *smallModelHost) now() time.Time {
+	if sm != nil && sm.failoverNow != nil {
+		return sm.failoverNow()
+	}
+	return time.Now()
 }
 
 func (sm *smallModelHost) isModelTextOnly(providerID, model string) bool {
@@ -137,11 +153,36 @@ func newSmallModelHost(h *extHost) *smallModelHost {
 		httpClient: &http.Client{},
 		classifyTO: smallModelClassifyTimeout,
 	}
+	sm.mu.Lock()
+	sm.globalEpoch = sm.nextEpochLocked()
 	sm.loadLocked()
+	sm.mu.Unlock()
 	return sm
 }
 
+// reloadFromDB drops in-memory provider/failover caches and reloads from the
+// newly installed SQLite database (e.g., after HA snapshot restore/failback).
+func (sm *smallModelHost) reloadFromDB() {
+	if sm == nil {
+		return
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.globalEpoch = sm.nextEpochLocked()
+	sm.providerEpochs = nil
+	sm.providers = nil
+	sm.textOnlyModels = nil
+	sm.inFlightPrimaryProbes = nil
+	sm.probeInFlight = nil
+	for _, client := range sm.proxyClients {
+		client.CloseIdleConnections()
+	}
+	sm.proxyClients = nil
+	sm.loadLocked()
+}
+
 func (sm *smallModelHost) loadLocked() {
+	sm.loadFailoverLocked()
 	raw := sm.h.store.kv(smallModelKVKey)
 	if raw == "" {
 		return
@@ -344,9 +385,11 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 		UpdatedAt:    time.Now(),
 	}
 	idx := -1
+	var prev SmallModelProvider
 	for i := range sm.providers {
 		if sm.providers[i].ID == id {
 			idx = i
+			prev = sm.providers[i]
 			break
 		}
 	}
@@ -376,6 +419,21 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 	if secretsChanged {
 		if err := sm.writeSecretsLocked(secrets); err != nil {
 			return SmallModelProvider{}, err
+		}
+	}
+	runtimeChanged := false
+	endpointOrSecretChanged := idx < 0 || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || secretsChanged
+	if endpointOrSecretChanged {
+		sm.bumpProviderEpochLocked(id)
+	}
+	if idx >= 0 && endpointOrSecretChanged {
+		runtimeChanged = sm.clearFailoverRuntimeForProviderLocked(id)
+	} else if idx >= 0 && len(p.Models) > 0 {
+		runtimeChanged = sm.pruneFailoverRuntimeForProviderModelsLocked(id, p.Models)
+	}
+	if runtimeChanged {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after provider upsert: %v", err)
 		}
 	}
 	p.HasAPIKey = strings.TrimSpace(secrets[id]) != ""
@@ -411,6 +469,12 @@ func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 		if err := sm.writeSecretsLocked(secrets); err != nil {
 			sm.mu.Unlock()
 			return false, err
+		}
+	}
+	sm.bumpProviderEpochLocked(id)
+	if sm.clearFailoverRuntimeForProviderLocked(id) {
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after provider delete: %v", err)
 		}
 	}
 	sm.mu.Unlock()

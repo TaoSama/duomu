@@ -14,7 +14,7 @@
       extLabel, kindLabel, outLine, dayLabel, avatar, avatarImage, SQUARE,
     } = deps;
 
-    function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow }) {
+    function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow, skeleton = "" }) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
       const preview = clean(c?.preview), messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
       const backLabel = tx("inbox.backList", null, "返回会话列表");
@@ -30,6 +30,7 @@
         <div class="conv-stage">
           <div class="conv-preview-msgs">
             ${messages.length ? `<ul class="rows" aria-label="${esc(tx("inbox.localPreviewAria", null, "本地已保留消息"))}">${messages.map((text) => `<li class="empty-row">${esc(text)}</li>`).join("")}</ul>` : preview ? `<div class="empty-row">${esc(preview)}</div>` : ""}
+            ${messages.length || loadError ? "" : skeleton}
           </div>
           ${banner}
         </div>
@@ -93,7 +94,8 @@
         const topicAttrs = topic ? ` data-kb-topic-root="${esc(topic)}" data-kb-topic-thread="${esc(m.thread_id || "")}"` : "";
         const locateLabel = tx("larkReader.locateMessage", null, "在会话中定位来源消息");
         const origin = c.ext === "larkx" && c.id?.startsWith("larkx:") && m.id
-          ? `<button type="button" class="conv-chip-btn" data-kb-locate-message${topicAttrs} title="${esc(locateLabel)}">${ico(topic ? "message-square-text" : "search")}<span>${esc(topic ? tx("lark.topicFallback", null, "话题") : locateLabel)}</span></button>` : "";
+          ? `<button type="button" class="conv-chip-btn" data-kb-locate-message${topicAttrs} title="${esc(locateLabel)}"${topic ? "" : ` aria-label="${esc(locateLabel)}"`}>${ico(topic ? "message-square-text" : "search")}${topic ? `<span>${esc(tx("lark.topicFallback", null, "话题"))}</span>`
+            : `<span class="narrow-hide">${esc(locateLabel)}</span><span class="narrow-only">${esc(tx("larkReader.locateMessageShort", null, "定位原消息"))}</span>`}</button>` : "";
         const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${m.at ? `<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time>` : ""}</div>` : "";
         return `${dayEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-conv-id="${esc(c.id || "")}" data-msg-id="${esc(m.id || "")}"${forwardAttr}${readerAttr}>
           ${mine ? "" : senderAvatar(c, head, ai, pic, name)}

@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -103,6 +102,10 @@ type workbench struct {
 
 	executing sync.Map // module IDs with an action in flight
 
+	tokenRecords  map[string]wbTokenRecord // module → its token's site
+	tokensBound   bool                     // bindTokens is through
+	tokensUnbound bool                     // it failed the first time ever: tokens are still in use as they were
+
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
 
 	snapping  atomic.Bool
@@ -118,6 +121,7 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 	}
 	var raw string
 	err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, wbKV).Scan(&raw)
+	loaded := err == nil || errors.Is(err, sql.ErrNoRows)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		wb.cfg = defaultWBConfig()
@@ -127,10 +131,17 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 	default:
 		if err := json.Unmarshal([]byte(raw), &wb.cfg); err != nil {
 			log.Printf("workbench: parse: %v", err)
+			loaded = false
 			wb.cfg = defaultWBConfig()
 		} else if err := wb.migrateDefaultLayout(); err != nil {
 			log.Printf("workbench: migrate default layout: %v", err)
 		}
+	}
+	if loaded { // else the modules that tokens belong to are unknown
+		if err := wb.bindTokens(); err != nil {
+			log.Printf("workbench: tokens: %v", err)
+		}
+		wb.dropTokens()
 	}
 	return wb
 }
@@ -208,8 +219,9 @@ func (wb *workbench) checkRouterWritable() error {
 	return wb.owner.checkRouterWritable()
 }
 
-// save validates and stores a whole layout. Modules that are gone lose their
-// token, and their login when the hub no longer keeps it; purge also deletes their snapshots and notes.
+// save validates and stores a whole layout. Modules that are gone, or read
+// from another site, lose their token, and their login when the hub no longer
+// keeps it; purge also deletes their snapshots and notes.
 func (wb *workbench) save(c wbConfig, purge []string) error {
 	wb.saveMu.Lock()
 	defer wb.saveMu.Unlock()
@@ -234,16 +246,14 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 		}
 		m.Sensitive = m.Sensitive || t.Sensitive
 	}
-	b, err := json.Marshal(c)
-	if err != nil {
+	if err := wb.bindTokens(); err != nil {
 		return err
 	}
-	if err := wb.saveLayout(c, b); err != nil {
+	wb.dropTokens() // left over from the last save
+	if err := wb.saveLayout(c); err != nil {
 		return err
 	}
-	if err := wb.dropTokens(c); err != nil {
-		return err
-	}
+	wb.dropTokens()
 	for _, id := range purge {
 		if err := wb.purge(id); err != nil {
 			return err
@@ -252,12 +262,35 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 	return wb.writeIndex()
 }
 
-func (wb *workbench) saveLayout(c wbConfig, b []byte) error {
-	if _, err := wb.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, wbKV, string(b)); err != nil {
+// putWBKV stores v as JSON under a kv key.
+func putWBKV(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, string(b))
+	return err
+}
+
+// saveLayout stores the layout and what it means for the tokens as one.
+func (wb *workbench) saveLayout(c wbConfig) error {
+	records := wb.tokenRecordsFor(c)
+	tx, err := wb.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := errors.Join(putWBKV(tx, wbKV, c), putWBKV(tx, wbTokenKV, records)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
+	wb.tokenRecords = records
 	if err := wb.dropJarsLocked(c); err != nil {
 		return err
 	}
@@ -354,82 +387,6 @@ func (c *wbConfig) normalize() error {
 func httpURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
-}
-
-// ---------------------------------------------------------------- secrets
-
-func (wb *workbench) secretsPath() string { return filepath.Join(wb.dir, "secrets.json") }
-
-func (wb *workbench) secrets() (map[string]string, error) {
-	m := map[string]string{}
-	b, err := os.ReadFile(wb.secretsPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return m, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("%s: %w", wb.secretsPath(), err)
-	}
-	return m, nil
-}
-
-func (wb *workbench) writeSecrets(m map[string]string) error {
-	return writePrivate(wb.secretsPath(), m)
-}
-
-// dropTokens forgets the tokens of modules no longer in c.
-func (wb *workbench) dropTokens(c wbConfig) error {
-	wb.mu.Lock()
-	defer wb.mu.Unlock()
-	secrets, err := wb.secrets()
-	if err != nil {
-		return err
-	}
-	keep := map[string]bool{}
-	for _, m := range c.Modules {
-		keep[m.ID] = true
-	}
-	dropped := false
-	for id := range secrets {
-		if !keep[id] {
-			delete(secrets, id)
-			dropped = true
-		}
-	}
-	if !dropped {
-		return nil
-	}
-	return wb.writeSecrets(secrets)
-}
-
-func (wb *workbench) setToken(id, token string) error {
-	if len(token) > wbMaxToken || strings.ContainsAny(token, "\r\n") {
-		return errors.New("token 太长或含换行")
-	}
-	wb.mu.Lock()
-	defer wb.mu.Unlock()
-	if !slices.ContainsFunc(wb.cfg.Modules, func(m WBModule) bool { return m.ID == id }) {
-		return fmt.Errorf("没有模块 %q", id)
-	}
-	m, err := wb.secrets()
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		delete(m, id)
-	} else {
-		m[id] = token
-	}
-	return wb.writeSecrets(m)
-}
-
-func (wb *workbench) token(id string) (string, error) {
-	wb.mu.Lock()
-	defer wb.mu.Unlock()
-	m, err := wb.secrets()
-	return m[id], err
 }
 
 // ---------------------------------------------------------------- access
