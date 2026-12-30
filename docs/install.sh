@@ -209,6 +209,7 @@ migrate_dropin_conf() {
 }
 
 HERDR_HOST=herdr-host
+HERDR_HOST_PLIST=$HOME/Library/LaunchAgents/com.duomu.$HERDR_HOST.plist
 
 # service <name> <args…>: run `duomu <args…>` in the background, now and
 # after every login (macOS) or boot (Linux, with linger).
@@ -254,7 +255,8 @@ $args
     old_plist=$HOME/Library/LaunchAgents/com.collie.$name.plist
     mkdir -p "$(dirname "$plist")"
     # Never unload herdr-host: that would cut the running herdr off from its
-    # permission. Load it only when launchd says it isn't there (113).
+    # permission. Load it only when launchd says it isn't there (113). Node and
+    # hub work without it.
     if [ "$name" = "$HERDR_HOST" ]; then
       loaded=0
       launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || loaded=$?
@@ -262,19 +264,20 @@ $args
         0)
           printf '%s\n' "$unit" > "$plist"
           step "后台服务已在运行，保持不动（launchd: ${label}）"
-          return ;;
+          return 0 ;;
         113) ;;
-        *) die "查不到 $label 的状态（launchctl print 返回 ${loaded}），没有动它，安装停在这里。稍后重试" ;;
+        *)
+          warn "查不到 $label 的状态（launchctl print 返回 ${loaded}），没有动它；重跑安装脚本可重试"
+          return 1 ;;
       esac
-      had_plist=""
-      [ ! -f "$plist" ] || had_plist=1
       printf '%s\n' "$unit" > "$plist"
       if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
-        [ -n "$had_plist" ] || rm -f "$plist"
-        die "没能启动 ${label}，安装停在这里"
+        rm -f "$plist" # node and hub leave herdr to it while this file exists
+        warn "没能启动 ${label}，读「下载」「文稿」仍会逐个弹窗；重跑安装脚本可重试"
+        return 1
       fi
       step "已作为后台服务运行（launchd: ${label}）"
-      return
+      return 0
     fi
     printf '%s\n' "$unit" > "$plist"
     launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
@@ -401,7 +404,6 @@ herdr_up() { "$1" status 2>/dev/null | grep -q "status: running"; }
 
 # find_herdr: set hb to the herdr CLI, installing it if needed.
 find_herdr() {
-  [ -z "${hb:-}" ] || return 0
   hb=$(command -v herdr 2>/dev/null || true)
   [ -z "$hb" ] && [ -x "$HOME/.local/bin/herdr" ] && hb=$HOME/.local/bin/herdr
   # Duomu talks to herdr (the CLI at herdr.dev/install.sh), not to the Herdr
@@ -424,35 +426,37 @@ find_herdr() {
 }
 
 # start_herdr_host <node or hub args…>: on macOS, before node or hub: whoever
-# starts herdr first owns its permissions.
+# starts herdr first owns its permissions. Only registers it, so that nothing
+# here can keep node or hub from starting.
 herdr_host=""
 start_herdr_host() {
   [ "$os" = darwin ] && [ -z "$NO_HERDR" ] || return 0
   case " $* " in
     *" --socket"* | *" -socket"*) return 0 ;; # someone else runs that herdr
   esac
-  herdr_host=1
-  find_herdr || return 0
-  if herdr_up "$hb"; then say "    herdr 已在运行，不会动它；下次重启 herdr 后由 Duomu 拉起"; fi
-  service "$HERDR_HOST" "$HERDR_HOST"
-  [ -z "$DRY_SERVICE" ] || return 0
-  w=0
-  while [ "$w" -lt 15 ] && ! herdr_up "$hb"; do sleep 1; w=$((w + 1)); done
-  herdr_up "$hb" || warn "herdr 服务端还没起来，看日志：tail -n 30 $HOME/Library/Logs/duomu-$HERDR_HOST.log"
-  say "    想让 agent 读「下载」「文稿」时不再逐个弹窗：系统设置 → 隐私与安全性 → 完全磁盘访问权限，加入 $BIN"
-  [ -z "$from_source" ] || say "    源码编译的版本没有固定签名，换版本后要重新授权；用 DUOMU_BINARY 指定发布版可避免"
+  if ! "$BIN" "$HERDR_HOST" --help >/dev/null 2>&1; then # an older duomu: it starts herdr itself
+    rm -f "$HERDR_HOST_PLIST"
+    return 0
+  fi
+  if service "$HERDR_HOST" "$HERDR_HOST"; then herdr_host=1; fi
 }
 
 # check_herdr: Duomu drives agents through herdr. Install herdr, start its
 # server, and install missing agent integrations unless opted out.
 check_herdr() {
   [ -z "$NO_HERDR" ] || return 0
-  if [ -n "$herdr_host" ]; then
-    [ -n "$hb" ] && [ -z "$DRY_SERVICE" ] || return 0
-  else
-    find_herdr || return 0
-  fi
-  if [ -z "$herdr_host" ] && ! herdr_up "$hb"; then
+  find_herdr || return 0
+  if [ "$os" = darwin ] && { [ -n "$mode" ] || [ -f "$HERDR_HOST_PLIST" ]; }; then
+    # herdr-host starts herdr, or node and hub do when they need it.
+    if [ -n "$herdr_host" ] && [ -z "$DRY_SERVICE" ]; then
+      w=0
+      while [ "$w" -lt 15 ] && ! herdr_up "$hb"; do sleep 1; w=$((w + 1)); done
+      herdr_up "$hb" || warn "herdr 服务端还没起来，看日志：tail -n 30 $HOME/Library/Logs/duomu-$HERDR_HOST.log"
+      say "    想让 agent 读「下载」「文稿」时不再逐个弹窗：系统设置 → 隐私与安全性 → 完全磁盘访问权限，加入 $BIN"
+      say "    安装前就在运行的 herdr，重启它之后才生效"
+      [ -z "$from_source" ] || say "    源码编译的版本没有固定签名，换版本后要重新授权；用 DUOMU_BINARY 指定发布版可避免"
+    fi
+  elif ! herdr_up "$hb"; then
     # Duomu needs herdr's server (its socket), not a terminal UI.
     if needs_linux_headless_ssh; then SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" nohup "$hb" server >/dev/null 2>&1 </dev/null &
     else nohup "$hb" server >/dev/null 2>&1 </dev/null & fi

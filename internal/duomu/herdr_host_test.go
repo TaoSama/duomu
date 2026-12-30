@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -43,7 +42,7 @@ func TestHerdrHostStartsOnlyWhenHerdrIsGone(t *testing.T) {
 			h := &herdrHost{
 				dial:    func() error { return tc.dials[i] },
 				held:    func() (bool, error) { return i < tc.held, tc.check },
-				start:   func() { starts++ },
+				start:   func() error { starts++; return nil },
 				changed: func() bool { return false },
 				now:     func() time.Time { return now },
 			}
@@ -73,7 +72,7 @@ func TestHerdrHostFollowsEachUpdateOnce(t *testing.T) {
 	updates := 0
 	h := &herdrHost{
 		dial:    func() error { return nil },
-		start:   func() { t.Fatal("started a second herdr") },
+		start:   func() error { t.Fatal("started a second herdr"); return nil },
 		changed: binaryChanged(exe),
 		update:  func() { updates++ },
 		now:     time.Now,
@@ -196,50 +195,26 @@ func TestHerdrHoldsSeesServerWithoutSocketFile(t *testing.T) {
 	check(socket, false)
 }
 
-func TestHerdrHostLoaded(t *testing.T) {
-	was := launchctlPrint
-	t.Cleanup(func() { launchctlPrint = was })
-	exit := func(code int) error {
-		if code == 0 {
-			return nil
-		}
-		return exec.Command("/bin/sh", "-c", "exit "+strconv.Itoa(code)).Run()
+func TestHerdrHostOwnsHerdrWhileItsPlistExists(t *testing.T) {
+	home := t.TempDir()
+	if herdrHostPlistExists(home) {
+		t.Fatal("counted as set up without a plist")
 	}
-	for _, tc := range []struct {
-		name  string
-		codes []int // of each `launchctl print`; the last one repeats
-		plist bool
-		want  bool
-		calls int
-	}{
-		{name: "loaded, running or waiting to start", codes: []int{0}, want: true, calls: 1},
-		{name: "never installed", codes: []int{launchctlNoService}, calls: 1},
-		{name: "no desktop session", codes: []int{launchctlNoDomain}, calls: 1},
-		{name: "node came first at login", codes: []int{launchctlNoService, 0}, plist: true, want: true, calls: 2},
-		{name: "unloaded by hand", codes: []int{launchctlNoService}, plist: true, calls: 2},
-		{name: "unknown state starts nothing", codes: []int{5}, want: true, calls: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			if tc.plist {
-				dir := filepath.Join(home, "Library", "LaunchAgents")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, herdrHostLabel+".plist"), nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			calls := 0
-			launchctlPrint = func(string) error {
-				code := tc.codes[min(calls, len(tc.codes)-1)]
-				calls++
-				return exit(code)
-			}
-			if got := herdrHostLoaded(home, 0); got != tc.want || calls != tc.calls {
-				t.Fatalf("loaded = %v after %d calls, want %v after %d", got, calls, tc.want, tc.calls)
-			}
-		})
+	plist := filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist")
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plist, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !herdrHostPlistExists(home) { // however long launchd takes to load it
+		t.Fatal("not counted as set up")
+	}
+	if err := os.Remove(plist); err != nil {
+		t.Fatal(err)
+	}
+	if herdrHostPlistExists(home) {
+		t.Fatal("still counted as set up after removal")
 	}
 }
 
@@ -250,16 +225,21 @@ func TestMacInstallerSetsUpHerdrHostWithoutTouchingHerdr(t *testing.T) {
 		hostLoaded string // exit status of `launchctl print` for herdr-host
 		bootstrap  string // exit status of `launchctl bootstrap` for it
 		args       []string
+		oldDuomu   bool // the given duomu has no herdr-host
+		herdrDown  bool
+		hadPlist   bool
 		wantLoad   bool
-		wantFail   bool
+		wantPlist  bool
 	}{
-		{name: "first install", mode: "node", hostLoaded: "113", wantLoad: true},
-		{name: "hub", mode: "hub", hostLoaded: "113", wantLoad: true},
-		{name: "reinstall keeps the running host", mode: "node", hostLoaded: "0"},
-		{name: "unknown state changes nothing", mode: "node", hostLoaded: "5", wantFail: true},
-		{name: "host can't be loaded", mode: "node", hostLoaded: "113", bootstrap: "5", wantLoad: true, wantFail: true},
-		{name: "herdr on another socket", mode: "node", hostLoaded: "113", args: []string{"--socket", "/tmp/other.sock"}},
+		{name: "first install", mode: "node", hostLoaded: "113", wantLoad: true, wantPlist: true},
+		{name: "hub", mode: "hub", hostLoaded: "113", wantLoad: true, wantPlist: true},
+		{name: "reinstall keeps the running host", mode: "node", hostLoaded: "0", hadPlist: true, wantPlist: true},
+		{name: "unknown state", mode: "node", hostLoaded: "5"},
+		{name: "host can't be loaded", mode: "node", hostLoaded: "113", bootstrap: "5", wantLoad: true},
+		{name: "herdr on another socket", mode: "node", hostLoaded: "113", args: []string{"--socket", "/tmp/other.sock"}, herdrDown: true},
+		{name: "back to an older duomu", mode: "node", hostLoaded: "0", oldDuomu: true, hadPlist: true},
 		{name: "binary only", hostLoaded: "113"},
+		{name: "binary only keeps the running host", hostLoaded: "0", herdrDown: true, hadPlist: true, wantPlist: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -272,9 +252,18 @@ func TestMacInstallerSetsUpHerdrHostWithoutTouchingHerdr(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(home, ".duomu", "node.json"), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			build := writeHerdrTestCommand(t, home, "duomu-build", "printf 'duomu test\\n'\n")
+			build := writeHerdrTestCommand(t, home, "duomu-build", "[ \"$1\" != herdr-host ] || exit "+map[bool]string{false: "0", true: "2"}[tc.oldDuomu]+"\nprintf 'duomu test\\n'\n")
+			plistPath := filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist")
+			if tc.hadPlist {
+				if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(plistPath, []byte("old"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			writeHerdrTestCommand(t, bin, "uname", "case \"$1\" in -m) echo arm64 ;; *) echo Darwin ;; esac\n")
-			writeHerdrTestCommand(t, bin, "herdr", "printf '%s\\n' \"$*\" >> \"$HOME/herdr.log\"\nprintf 'status: running\\n'\n")
+			writeHerdrTestCommand(t, bin, "herdr", "printf 'herdr %s\\n' \"$*\" >> \"$HOME/launchctl.log\"\nprintf 'status: "+map[bool]string{false: "running", true: "not running"}[tc.herdrDown]+"\\n'\n")
 			writeHerdrTestCommand(t, bin, "launchctl", `
 printf '%s\n' "$*" >> "$HOME/launchctl.log"
 [ "$1" != print ] || exit `+tc.hostLoaded+`
@@ -291,8 +280,8 @@ case "$*" in bootstrap*herdr-host*) exit `+cmp.Or(tc.bootstrap, "0")+" ;; esac\n
 				"DUOMU_BINARY="+build, "DUOMU_BIN_DIR="+bin,
 				"DUOMU_NO_HERDR=", "DUOMU_NO_INTEGRATION=1", "DUOMU_NO_OPEN=1", "DUOMU_DRY_SERVICE=",
 			)
-			if out, err := cmd.CombinedOutput(); (err != nil) != tc.wantFail {
-				t.Fatalf("install: %v, want failure = %v\n%s", err, tc.wantFail, out)
+			if out, err := cmd.CombinedOutput(); err != nil { // node and hub install whatever happens to herdr-host
+				t.Fatalf("install: %v\n%s", err, out)
 			}
 			want, _ := os.ReadFile(build)
 			if got, err := os.ReadFile(filepath.Join(bin, "duomu")); err != nil || !bytes.Equal(got, want) {
@@ -303,25 +292,27 @@ case "$*" in bootstrap*herdr-host*) exit `+cmp.Or(tc.bootstrap, "0")+" ;; esac\n
 			}
 
 			calls, _ := os.ReadFile(filepath.Join(home, "launchctl.log"))
-			loaded := strings.Contains(string(calls), "bootstrap") && strings.Contains(string(calls), herdrHostLabel+".plist")
+			loaded := regexp.MustCompile(`bootstrap .*herdr-host`).Match(calls)
 			if loaded != tc.wantLoad {
 				t.Fatalf("herdr-host loaded = %v, want %v:\n%s", loaded, tc.wantLoad, calls)
 			}
 			if regexp.MustCompile(`bootout .*herdr-host`).Match(calls) {
 				t.Fatalf("unloaded herdr-host:\n%s", calls)
 			}
-			if tc.wantFail && strings.Contains(string(calls), "com.duomu.node") {
-				t.Fatalf("went on to node without herdr-host:\n%s", calls)
+			if tc.mode != "" {
+				host, main := strings.Index(string(calls), herdrHostLabel), regexp.MustCompile(`bootstrap .*com\.duomu\.`+tc.mode).FindIndex(calls)
+				if main == nil || host > main[0] {
+					t.Fatalf("%s must start, after herdr-host:\n%s", tc.mode, calls)
+				}
+				if herdr := strings.Index(string(calls), "herdr status"); herdr >= 0 && herdr < main[0] { // it may hang
+					t.Fatalf("%s waited for herdr:\n%s", tc.mode, calls)
+				}
 			}
-			if tc.wantLoad && !tc.wantFail && strings.Index(string(calls), herdrHostLabel) > strings.Index(string(calls), "com.duomu."+tc.mode) {
-				t.Fatalf("%s came before herdr-host:\n%s", tc.mode, calls)
+			plist, err := os.ReadFile(plistPath)
+			if (err == nil) != tc.wantPlist {
+				t.Fatalf("herdr-host plist: err = %v, want one = %v", err, tc.wantPlist)
 			}
-			plist, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist"))
-			wantPlist := tc.mode != "" && !tc.wantFail && tc.args == nil
-			if (err == nil) != wantPlist {
-				t.Fatalf("herdr-host plist: err = %v, want one = %v", err, wantPlist)
-			}
-			if wantPlist {
+			if tc.wantPlist && tc.mode != "" {
 				for _, want := range []string{
 					"<string>" + filepath.Join(bin, "duomu") + "</string>\n    <string>herdr-host</string>",
 					"<key>KeepAlive</key><true/>",
@@ -336,11 +327,8 @@ case "$*" in bootstrap*herdr-host*) exit `+cmp.Or(tc.bootstrap, "0")+" ;; esac\n
 					t.Fatalf("main service changed: %v\n%s", err, node)
 				}
 			}
-			herdrCalls, _ := os.ReadFile(filepath.Join(home, "herdr.log"))
-			for _, call := range strings.Split(strings.TrimSpace(string(herdrCalls)), "\n") {
-				if call == "server" || strings.HasPrefix(call, "server ") {
-					t.Fatalf("installer touched a running herdr:\n%s", herdrCalls)
-				}
+			if strings.Contains(string(calls), "herdr server") {
+				t.Fatalf("installer started or stopped herdr itself:\n%s", calls)
 			}
 		})
 	}
