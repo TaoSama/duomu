@@ -327,8 +327,8 @@ async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, h
     if (msg.type() === "error" && !/status of (400|500)\b/.test(msg.text())) errors.push(msg.text());
   });
   await page.addInitScript(({ t, l }) => {
-    localStorage.setItem("duomu.theme", t);
-    localStorage.setItem("duomu.lang", l);
+    localStorage.setItem("duomu.theme", JSON.stringify(t));
+    localStorage.setItem("duomu.lang", JSON.stringify(l));
     localStorage.removeItem("duomu.skin");
   }, { t: theme, l: lang });
   await page.goto(`${hubUrl}/#/wb`, { waitUntil: "domcontentloaded" });
@@ -610,19 +610,25 @@ test("Behavior 5 & 6: draft survives tab switch & reload, no duplicate send, IME
     await page.evaluate(() => globalThis.DuomuI18n?.setLang?.("zh"));
     await page.waitForFunction(() => document.querySelector("[data-wb-cap-open-chat]")?.textContent?.includes("在对话里看"));
 
-    // Check responsive viewports + dark mode: zero overflow & 32px desktop controls
-    for (const vp of [
-      { width: 673, height: 740, isMobile: true },
-      { width: 667, height: 375, isMobile: true },
-      { width: 1440, height: 900, isMobile: false },
-    ]) {
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.waitForTimeout(100);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-      assert.equal(overflow, false, `no horizontal overflow at ${vp.width}x${vp.height}`);
-      if (vp.width === 1440) {
-        const sendH = await page.locator("[data-wb-cap-send]").evaluate((el) => Math.round(el.getBoundingClientRect().height));
-        assert.equal(sendH, 32, "desktop send button stays 32px (no 44px inflation)");
+    // Check responsive viewports in both themes: zero overflow & 32px desktop controls
+    for (const theme of ["light", "dark"]) {
+      await page.addInitScript((t) => localStorage.setItem("duomu.theme", JSON.stringify(t)), theme);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".wb-cap-expanded");
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+      for (const vp of [
+        { width: 673, height: 740, isMobile: true },
+        { width: 667, height: 375, isMobile: true },
+        { width: 1440, height: 900, isMobile: false },
+      ]) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.waitForTimeout(100);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+        assert.equal(overflow, false, `no horizontal overflow at ${vp.width}x${vp.height}`);
+        if (vp.width === 1440) {
+          const sendH = await page.locator("[data-wb-cap-send]").evaluate((el) => Math.round(el.getBoundingClientRect().height));
+          assert.equal(sendH, 32, "desktop send button stays 32px (no 44px inflation)");
+        }
       }
     }
     assert.equal(errors.length, 0);
@@ -1407,6 +1413,82 @@ test("no loss · attachments go to the computer Duomu runs on", { skip: !playwri
     await press(page);
     await page.waitForSelector(DELIVERED);
     assert.deepEqual(hub.uploadCalls.map((u) => u.machine), ["studio"]);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("no loss · editing a refused message keeps its attachments in front of the newer ones", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, net } = await lossPage(hub);
+  const attach = async (name, tab = page) => {
+    const [chooser] = await Promise.all([tab.waitForEvent("filechooser"), tab.click("[data-wb-cap-attach]")]);
+    await chooser.setFiles({ name, mimeType: "text/plain", buffer: Buffer.from(`body of ${name}`) });
+    await tab.waitForFunction((n) => [...document.querySelectorAll(".wb-cap-files .file:not(.busy) .fn")].some((e) => e.textContent === n), name);
+  };
+  try {
+    await page.click("[data-wb-cap-open]");
+    await attach("a.txt");
+    await page.fill(INPUT, "图一");
+    net.say = "refuse";
+    await press(page);
+    await page.waitForSelector(BAD);
+    await attach("b.txt");
+    await page.fill(INPUT, "图二");
+    await pause(400);
+    const { page: other } = await lossPage(hub, { context });
+    await attach("c.txt", other);
+    await pause(400);
+    await page.bringToFront();
+    await page.click("[data-wb-cap-edit]");
+    const both = { text: "图一\n图二", files: ["a.txt", "b.txt", "c.txt"] };
+    assert.deepEqual(await box(page), both);
+    await pause(400);
+    assert.deepEqual(await box(page), both, "still in order once it is stored");
+    await reload(page);
+    assert.deepEqual(await box(page), both, "and after a reload");
+    net.say = "";
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [{ text: both.text, files: ["body of a.txt", "body of b.txt", "body of c.txt"] }]);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("no loss · a refused own answer is there again after collapsing the card and reloading", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, net } = await lossPage(hub);
+  const own = "[data-wb-cap-custom-input]", answer = "我自己的答案";
+  try {
+    await compose(page, "text");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    const id = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    hub.pushEntry({ role: "collie", text: "选哪个", turn_reply_to: id, options: ["甲", "乙"] }, { addPending: true });
+    await page.click("[data-wb-cap-write]");
+    await page.fill(own, answer);
+    net.say = "refuse";
+    await page.click("[data-wb-cap-custom-send]");
+    await page.waitForSelector(own);
+    await page.click("[data-wb-cap-collapse]");
+    await reload(page);
+    hub.pushEntry({ role: "collie", text: "迟到的回复", turn_reply_to: id });
+    await pause(300);
+    assert.equal(await page.locator("[data-wb-cap-open]").count(), 1, "stays collapsed until it is opened");
+    await page.click("[data-wb-cap-open]");
+    await page.waitForSelector(own, { timeout: 2000 });
+    assert.equal(await page.locator(own).inputValue(), answer);
+    net.say = "";
+    await page.click("[data-wb-cap-custom-send]");
+    await page.waitForSelector(".wb-cap-settled");
+    assert.deepEqual(received(hub).map((m) => m.text), [TEXT, answer]);
+    await page.click("[data-wb-cap-collapse]");
+    await page.click("[data-wb-cap-open]");
+    assert.deepEqual(await box(page), empty);
+    assert.equal(await page.locator(".wb-cap-expanded").count(), 0, "an answered card does not come back");
   } finally {
     await context.close();
     await hub.close();
