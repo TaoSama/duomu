@@ -11,10 +11,12 @@ import doc_comments
 import doc_draft
 import doc_web_comments
 import peer
+from pending_messages import RETRYABLE_RECEIVE
 
 log = logging.getLogger("larkx")
 READ_BACK = "doc_read_back"
 REF_TTL = 7 * 86400
+RECONCILE_DEBOUNCE = 10.0
 
 
 class DocumentInbox:
@@ -24,6 +26,10 @@ class DocumentInbox:
         self.drafts = doc_draft.Drafts()
         self.mu = threading.Lock()
         self._web_session = None
+        self.needs_reconcile = False
+        self._reconciling = False
+        self._reconcile_after = 0.0
+        self.reconcile_debounce = RECONCILE_DEBOUNCE
         self.claims = self._read("doc-actions.json")
         self.checkpoints = self._read("doc-checkpoints.json")
 
@@ -52,6 +58,8 @@ class DocumentInbox:
     def clear_web_session(self):
         with self.mu:
             self._web_session = None
+            self.needs_reconcile = False
+            self._reconcile_after = 0.0
 
     def _csrf_scope(self, backend, account, client):
         from requests.cookies import RequestsCookieJar
@@ -80,17 +88,53 @@ class DocumentInbox:
             # A newer sign-in owns the next reconciliation.
             return
 
+        retryable_failed = [""]
+
         def receive(event):
-            if stop.is_set():
+            if stop.is_set() or retryable_failed[0]:
                 return False
             try:
                 self.ext.peer.call("channel.receive", {"contribution": "larkx", "message": event})
                 return True
             except peer.Error as exc:
+                if exc.code in RETRYABLE_RECEIVE:
+                    retryable_failed[0] = exc.code
                 log.info("could not deliver document scan page: %s", exc.code)
                 return False
 
-        backend.doc_feed.scan(receive, self.checkpoints, lambda data: self._write("doc-checkpoints.json", data), stop)
+        completed = backend.doc_feed.scan(
+            receive, self.checkpoints, lambda data: self._write("doc-checkpoints.json", data), stop
+        )
+        with self.mu:
+            if retryable_failed[0]:
+                self.needs_reconcile = True
+                if retryable_failed[0] == "timeout":
+                    self._reconcile_after = max(self._reconcile_after, time.monotonic() + self.reconcile_debounce)
+            elif completed and not stop.is_set():
+                self.needs_reconcile = False
+                self._reconcile_after = 0.0
+
+    def maybe_reconcile(self, backend, stop):
+        if backend is None or not hasattr(backend, "doc_feed") or stop.is_set():
+            return False
+        if backend.doc_feed.scan_lock.locked():
+            return False
+        now = time.monotonic()
+        with self.mu:
+            if not self.needs_reconcile or self._reconciling or now < self._reconcile_after:
+                return False
+            self._reconciling = True
+            self._reconcile_after = now + self.reconcile_debounce
+
+        def run():
+            try:
+                self.reconcile(backend, stop)
+            finally:
+                with self.mu:
+                    self._reconciling = False
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
     def claim(self, ref, digest=""):
         with self.mu:

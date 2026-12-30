@@ -489,3 +489,170 @@ class DocumentURLTest(unittest.TestCase):
                 self.assertEqual(doc_comments._web_url(f"https://example.test/raw{char}path"), "")
         encoded = "https://example.test/encoded%20space"
         self.assertEqual(doc_comments._web_url(encoded), encoded)
+
+
+class DocumentReconcileRetryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.ext = main.Extension()
+        self.ext.data = temp.name
+        self.ext.account = "示例账号"
+        self.ext.link = "up"
+        self.backend = MockFeed()
+        self.ext.backend = self.backend
+        self.inbox = doc_inbox.DocumentInbox(self.ext, {})
+        self.ext.documents = self.inbox
+
+    def _wait_until(self, predicate, timeout=2.0):
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def test_reconcile_marks_pending_on_hub_unavailable_and_retries_debounced_on_recovery(self):
+        offline = [True]
+        delivered = []
+        scan_runs = []
+        orig_scan = self.backend.doc_feed.scan
+
+        def tracked_scan(*args, **kwargs):
+            scan_runs.append(1)
+            return orig_scan(*args, **kwargs)
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            if offline[0]:
+                raise peer.Error("hub_unavailable", "restarting")
+            delivered.append(params["message"])
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        with patch.object(self.backend.doc_feed, "scan", side_effect=tracked_scan):
+            with self.assertLogs("larkx", level="INFO") as logs:
+                self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertTrue(any("hub_unavailable" in line for line in logs.output))
+            self.assertTrue(self.inbox.needs_reconcile)
+            self.assertEqual(self.inbox.checkpoints, {})
+            self.assertEqual(len(scan_runs), 1)
+
+            # While link is down or receiving only local ping, do not retry.
+            offline[0] = False
+            self.ext.link = "down"
+            self.ext.handle("connector.status", {})
+            self.ext.link = "up"
+            self.ext.handle("ping", {})
+            self.assertEqual(len(scan_runs), 1)
+            self.assertTrue(self.inbox.needs_reconcile)
+
+            # Hub recovers and sends a burst of RPCs: debounce to a single async retry.
+            self.ext.handle("connector.status", {})
+            self.ext.handle("channel.interest", {})
+            self.ext.handle("connector.status", {})
+            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile),
+                            "debounced retry should finish and clear needs_reconcile")
+            self.assertEqual(len(scan_runs), 2)
+            self.assertEqual({ev["id"] for ev in delivered}, {"doc:" + MID, "doc:" + OTHER})
+            self.assertTrue(all("live" not in ev["doc"] for ev in delivered),
+                            "scan events must never carry live=True")
+            self.assertTrue(self.inbox.checkpoints[ACCOUNT + ":done"]["complete"])
+
+            # Subsequent RPCs after completion do not re-run reconcile.
+            self.ext.handle("connector.status", {})
+            self.ext.handle("channel.interest", {})
+            self.assertEqual(len(scan_runs), 2)
+
+    def test_reconcile_retry_debounce_blocks_burst_failures_and_timeout_and_logout(self):
+        fail_code = ["hub_unavailable"]
+        scan_runs = []
+        orig_scan = self.backend.doc_feed.scan
+
+        def tracked_scan(*args, **kwargs):
+            scan_runs.append(1)
+            return orig_scan(*args, **kwargs)
+
+        def call(method, params):
+            if method == "channel.receive" and fail_code[0]:
+                raise peer.Error(fail_code[0], "busy")
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        clock = [100.0]
+        with patch.object(self.backend.doc_feed, "scan", side_effect=tracked_scan), \
+                patch.object(doc_inbox.time, "monotonic", side_effect=lambda: clock[0]):
+            # 1. Initial failure on hub_unavailable -> retry triggers once, fails again -> debounced for 10s.
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertTrue(self.inbox.needs_reconcile)
+            self.ext.handle("connector.status", {})
+            self.assertTrue(self._wait_until(lambda: len(scan_runs) == 2 and not self.inbox._reconciling))
+            self.assertTrue(self.inbox.needs_reconcile)
+            # Within 10s debounce window, further RPCs do not retry.
+            clock[0] = 105.0
+            self.ext.handle("connector.status", {})
+            self.assertEqual(len(scan_runs), 2)
+            # After 10s debounce elapses and hub recovers, next RPC retries and succeeds.
+            clock[0] = 110.5
+            fail_code[0] = None
+            self.ext.handle("connector.status", {})
+            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
+            self.assertEqual(len(scan_runs), 3)
+
+            # 2. Timeout failure enforces debounce before retrying.
+            fail_code[0] = "timeout"
+            clock[0] = 200.0
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertTrue(self.inbox.needs_reconcile)
+            clock[0] = 205.0
+            fail_code[0] = None
+            self.ext.handle("connector.status", {})
+            self.assertEqual(len(scan_runs), 4)
+            clock[0] = 210.5
+            self.ext.handle("connector.status", {})
+            self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
+            self.assertEqual(len(scan_runs), 5)
+
+            # 3. Busy scan_lock must not clear needs_reconcile.
+            fail_code[0] = "hub_unavailable"
+            self.inbox.reconcile(self.backend, self.ext.stop)
+            self.assertTrue(self.inbox.needs_reconcile)
+            with self.backend.doc_feed.scan_lock:
+                self.inbox.reconcile(self.backend, self.ext.stop)
+                self.assertTrue(self.inbox.needs_reconcile)
+
+            # 4. Logout clears needs_reconcile and does not trigger retry.
+            self.backend.logout = lambda: None
+            self.ext.handle("connector.logout", {})
+            self.assertFalse(self.inbox.needs_reconcile)
+
+    def test_reconcile_retry_recovers_partial_page_without_duplicate_comment_reply(self):
+        fail_other = [True]
+        received_ids = []
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            mid = params["message"]["id"]
+            if fail_other[0] and mid == "doc:" + OTHER:
+                raise peer.Error("hub_unavailable", "restarting")
+            received_ids.append(mid)
+
+        self.ext.peer = types.SimpleNamespace(call=call, notify=lambda *a, **kw: None, closed=threading.Event())
+        self.inbox.reconcile(self.backend, self.ext.stop)
+        self.assertTrue(self.inbox.needs_reconcile)
+        self.assertIn("doc:" + MID, received_ids)
+        self.assertNotIn("doc:" + OTHER, received_ids)
+
+        # Hub recovers -> retry delivers missed OTHER notice and completes checkpoints.
+        fail_other[0] = False
+        self.ext.handle("connector.status", {})
+        self.assertTrue(self._wait_until(lambda: not self.inbox.needs_reconcile))
+        self.assertIn("doc:" + OTHER, received_ids)
+
+        # Comment reply ledger still guarantees at-most-once reply for the same ref.
+        docs = MockDocs()
+        req = {"action": "reply", "comment": "example_comment", "text": "示例回复", "ref": "reconcile_ref"}
+        first = self.inbox._comments(self.backend, ACCOUNT, docs, TOKEN, docs.identity, req)
+        second = self.inbox._comments(self.backend, ACCOUNT, docs, TOKEN, docs.identity, req)
+        self.assertEqual(first, second)
+        self.assertEqual(len(docs.calls), 1)

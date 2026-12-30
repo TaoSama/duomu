@@ -248,17 +248,21 @@ class DocFeed:
 
     def scan(self, receive, state, save, stop):
         if not self.scan_lock.acquire(blocking=False):
-            return
+            return False
         try:
             client = self.backend.client
             account = self.backend._personal_account(client)
             if not account:
-                return
+                return False
+            completed = True
             for name, feed_type in FEED_TYPES.items():
                 try:
-                    self._scan_stream(client, account, name, feed_type, receive, state, save, stop)
+                    if not self._scan_stream(client, account, name, feed_type, receive, state, save, stop):
+                        return False
                 except (OSError, peer.Error, ValueError) as exc:
+                    completed = False
                     log.warning("document notification %s scan interrupted: %s", name, type(exc).__name__)
+            return completed
         finally:
             self.scan_lock.release()
 
@@ -270,18 +274,18 @@ class DocFeed:
         limit = checkpoint.get("remaining") or (RECONNECT_PAGES if checkpoint.get("complete") else FIRST_PAGES)
         for index in range(limit):
             if stop.is_set() or client is not self.backend.client:
-                return
+                return False
             try:
                 feeds, messages, next_cursor = self._page(client, feed_type, cursor)
             except (OSError, peer.Error, ValueError):
                 if not cursor or restarted:
                     raise
                 if stop.is_set() or client is not self.backend.client:
-                    return
+                    return False
                 cursor, restarted = "", True
                 feeds, messages, next_cursor = self._page(client, feed_type, cursor)
             if self.deliver(client, account, feeds, messages, receive) is False:
-                return
+                return False
             complete = not next_cursor or next_cursor == cursor or index + 1 == limit
             checkpoint = {"cursor": "" if complete else next_cursor, "remaining": limit - index - 1,
                           "complete": complete or bool(checkpoint.get("complete")),
@@ -290,8 +294,9 @@ class DocFeed:
             save({**state, key: checkpoint})
             state[key] = checkpoint
             if complete:
-                return
+                return True
             cursor = next_cursor
+        return True
 
     def mark_read(self, source, ids, client):
         from lark_inbox import _request

@@ -85,6 +85,7 @@ class Extension(PendingMessages):
             return {}
         if method != "connector.logout":
             self._wake_pending()
+            self._wake_doc_reconcile()
         if method == "connector.status":
             return self.status()
         if method == "connector.login.step":
@@ -571,10 +572,20 @@ class Extension(PendingMessages):
             with self.mu:
                 self.account, self.expired, self.link = account, "", ""
                 self.starting, self.restoring = False, False
-            self.stop = threading.Event()
-            threading.Thread(target=self._listen, args=(self.stop,), daemon=True).start()
+                self.stop = threading.Event()
+                stop = self.stop
+            threading.Thread(target=self._listen, args=(stop,), daemon=True).start()
         self.changed()
         self.wake_outbox()
+
+    def _wake_doc_reconcile(self):
+        with self.mu:
+            ready = self.link == "up" and self.backend is not None and self.documents is not None
+            backend = self.backend
+            documents = self.documents
+            stop = self.stop
+        if ready:
+            documents.maybe_reconcile(backend, stop)
 
     def _listen(self, stop):
         try:
