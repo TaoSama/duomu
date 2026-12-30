@@ -269,6 +269,8 @@ describe("unsent text and signing out", { concurrency: 3 }, () => {
         CacheStorage.prototype.keys = function () { return globalThis.holdClearing ? new Promise(() => {}) : keys.call(this); };
         addEventListener("storage", (e) => {
           if (e.key !== "duomu.account" || e.newValue || !globalThis.leaveBy) return;
+          // The save on a timer may have crossed the clearing, which deletes the snapshot once more. Look only at what leaving stores.
+          localStorage.removeItem("duomu.snap");
           if (globalThis.leaveBy === "is hidden") Object.defineProperty(document, "hidden", { configurable: true, value: true });
           (globalThis.leaveBy === "is hidden" ? document : globalThis).dispatchEvent(new Event(globalThis.leaveBy === "is hidden" ? "visibilitychange" : "pagehide"));
           localStorage.setItem("test.left", localStorage.getItem("duomu.snap") ? "stored a snapshot" : "stored none");
