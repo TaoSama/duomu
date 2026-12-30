@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -82,17 +83,54 @@ func (m *haManager) writeKeyRecord(name string, rec haKeyRecord, commit func(src
 	if err != nil {
 		return err
 	}
-	// Nobody else writes here: these are from a hub that was killed.
-	left, err := filepath.Glob(filepath.Join(dir, ".tmp-ha-*"))
+	return writeAtomicWithCommit(dir, name+".json", b, 0o600, nil, commit)
+}
+
+// cleanKeyTemps runs when the hub starts: files being written then are from one
+// that was killed, and have keys.
+func (m *haManager) cleanKeyTemps() {
+	if m.dataDir == "" {
+		return
+	}
+	dirs := []string{filepath.Join(m.dataDir, haKeysDir)}
+	for _, file := range haKeyFiles {
+		dirs = append(dirs, filepath.Dir(file(m.dataDir)))
+	}
+	for _, dir := range dirs {
+		if err := cleanAtomicTemps(dir); err != nil {
+			log.Printf("ha: remove unfinished API key files: %v", err)
+		}
+	}
+}
+
+// cleanAtomicTemps removes what writeAtomicWithCommit left in dir.
+func cleanAtomicTemps(dir string) error {
+	if fi, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil
+	} else if err != nil || !fi.IsDir() { // a link leads to somebody else's files
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	for _, e := range entries {
+		n, temp := strings.CutPrefix(e.Name(), haAtomicTempPrefix)
+		if temp && e.Type().IsRegular() && n != "" && strings.Trim(n, "0123456789") == "" { // as os.CreateTemp names them
+			err = errors.Join(err, os.Remove(filepath.Join(dir, e.Name())))
+		}
+	}
+	return err
+}
+
+// checkWritable makes sure that useKeyRecord will be able to write file.
+func checkWritable(file string) error {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, haAtomicTempPrefix+"*")
 	if err != nil {
 		return err
 	}
-	for _, f := range left {
-		if err := os.Remove(f); err != nil {
-			return err
-		}
-	}
-	return writeAtomicWithCommit(dir, name+".json", b, 0o600, nil, commit)
+	return errors.Join(f.Close(), os.Remove(f.Name()))
 }
 
 // currentKeys returns the keys this hub uses.
@@ -234,6 +272,11 @@ func (m *haManager) pullKeys(ctx context.Context, peer, token string) (version s
 			rec = haKeyRecord{}
 		} else if rec.State != haKeyContent && rec.State != haKeyDeleted {
 			return "", fmt.Errorf("unknown state of %s", name)
+		}
+		if rec.State != "" {
+			if err := checkWritable(file(m.dataDir)); err != nil {
+				return "", fmt.Errorf("%s cannot be written here: %w", name, err)
+			}
 		}
 		if err := m.writeKeyRecord(name, rec, commit); err != nil {
 			return "", err

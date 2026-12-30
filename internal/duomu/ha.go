@@ -349,6 +349,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
+	m.cleanKeyTemps()
 	m.restoreRouterStatus()
 	// On startup/re-entry, require exclusive lease / peer arbitration before
 	// opening business writes whenever an external lease arbiter is configured

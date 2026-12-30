@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"io/fs"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -124,11 +126,8 @@ func TestHAKeysFollowThePrimary(t *testing.T) {
 	wantKeys(t, p, "first", "")
 
 	setTestKeys(t, p, "second") // the database is the same as before
-	left := filepath.Join(s.dir, haKeysDir, ".tmp-ha-killed")
-	must(t, os.WriteFile(left, []byte("first"), 0o600))
 	r.sync(t)
 	wantKeys(t, s, "", "second")
-	assertFileExists(t, left, false)
 
 	must(t, os.Remove(smallModelKeysFile(p.dir)))
 	r.sync(t)
@@ -247,6 +246,85 @@ func TestHAKeysMissingBeforeASwitch(t *testing.T) {
 	r.failover(t, "failback")
 	wantKeys(t, p, "third", "")
 	r.wantWritable(t, p)
+}
+
+func TestHAKeysTargetNotWritable(t *testing.T) {
+	r := newKeysRig(t)
+	p, s := r.primary, r.standby
+	setTestKeys(t, p, "first")
+	r.sync(t)
+	readOnly := func(h *testHAHub) func() {
+		dir := filepath.Dir(smallModelKeysFile(h.dir))
+		must(t, os.MkdirAll(dir, 0o700))
+		must(t, os.Chmod(dir, 0o500))
+		if f, err := os.CreateTemp(dir, ""); err == nil {
+			must(t, errors.Join(f.Close(), os.Remove(f.Name()), os.Chmod(dir, 0o700)))
+			t.Skip("this user can write anywhere")
+		}
+		return func() { must(t, os.Chmod(dir, 0o700)) }
+	}
+	refused := func(action string, writing *testHAHub) {
+		t.Helper()
+		code, body := p.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": action})
+		if answer := string(mustMarshalJSON(t, body)); code == http.StatusOK || !strings.Contains(answer, "cannot be written") {
+			t.Fatalf("%s: %d %s", action, code, answer)
+		}
+		r.wantWritable(t, writing)
+	}
+	undo := readOnly(s)
+	refused("drill", p)
+	undo()
+	r.failover(t, "drill")
+	setTestKeys(t, s, "second")
+	undo = readOnly(p)
+	refused("failback", s)
+	undo()
+	r.failover(t, "failback")
+	wantKeys(t, p, "second", "")
+}
+
+func TestHAKeysUnfinishedFilesGoAtTheStart(t *testing.T) {
+	r := newKeysRig(t)
+	h := r.standby
+	elsewhere := t.TempDir()
+	var gone, stay []string
+	for _, dir := range []string{filepath.Join(h.dir, haKeysDir), filepath.Dir(smallModelKeysFile(h.dir))} {
+		must(t, os.MkdirAll(dir, 0o700))
+		gone = append(gone, filepath.Join(dir, haAtomicTempPrefix+"123"))
+		stay = append(stay, filepath.Join(dir, haAtomicTempPrefix+"mine"), filepath.Join(dir, "notes.txt"))
+	}
+	stay = append(stay, filepath.Join(elsewhere, haAtomicTempPrefix+"123"))
+	for _, f := range slices.Concat(gone, stay) {
+		must(t, os.WriteFile(f, []byte("x"), 0o600))
+	}
+	newHAManager(h.srv, h.ha.db, h.dir, h.ha.opts)
+	for _, f := range gone {
+		assertFileExists(t, f, false)
+	}
+	must(t, os.RemoveAll(filepath.Join(h.dir, haKeysDir)))
+	must(t, os.Symlink(elsewhere, filepath.Join(h.dir, haKeysDir)))
+	newHAManager(h.srv, h.ha.db, h.dir, h.ha.opts)
+	for _, f := range stay[2:] {
+		assertFileExists(t, f, true)
+	}
+}
+
+func TestHAColdBackupNeedsEveryKey(t *testing.T) {
+	h := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: "peer"})
+	setTestKeys(t, h, "first")
+	file := smallModelKeysFile(h.dir)
+	must(t, os.Chmod(file, 0))
+	if _, err := os.ReadFile(file); err == nil {
+		t.Skip("this user can read anything")
+	}
+	if _, _, err := h.ha.buildColdBackupBundle(t.Context()); err == nil || !strings.Contains(err.Error(), "provider-secrets.json") {
+		t.Errorf("a backup without the keys: %v", err)
+	}
+	must(t, os.Chmod(file, 0o600))
+	_, files, err := h.ha.buildColdBackupBundle(t.Context())
+	if err != nil || !slices.Contains(files, "ext/small-model/provider-secrets.json") {
+		t.Errorf("%q %v", files, err)
+	}
 }
 
 func TestHAKeysOnlyOnTheStandby(t *testing.T) {

@@ -379,6 +379,8 @@ func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode,
 	return writeAtomicWithCommitReader(dir, finalName, bytes.NewReader(data), perm, verifyFn, commit)
 }
 
+const haAtomicTempPrefix = ".tmp-ha-"
+
 func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {
 	if strings.TrimSpace(finalName) == "" || strings.ContainsAny(finalName, `/\`) || finalName == "." || finalName == ".." {
 		return errors.New("invalid target filename")
@@ -391,7 +393,7 @@ func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.Fil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".tmp-ha-*")
+	f, err := os.CreateTemp(dir, haAtomicTempPrefix+"*")
 	if err != nil {
 		return err
 	}

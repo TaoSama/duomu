@@ -111,13 +111,21 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 	if m.dataDir != "" {
 		realDataDir, err := evalExistingOrCreateDir(m.dataDir)
 		if err == nil {
+			// A backup without a key that there is would pass for a whole one.
+			var secretsErr error
 			addSingle := func(name string, mode int64) {
 				full := filepath.Join(realDataDir, name)
 				fi, err := os.Lstat(full)
-				if err != nil || !fi.Mode().IsRegular() {
+				if os.IsNotExist(err) || err == nil && !fi.Mode().IsRegular() {
 					return
 				}
-				if b, err := os.ReadFile(full); err == nil && len(b) > 0 {
+				var b []byte
+				if err == nil {
+					b, err = os.ReadFile(full)
+				}
+				if err != nil {
+					secretsErr = errors.Join(secretsErr, err)
+				} else if len(b) > 0 {
 					entries = append(entries, entry{rel: name, mode: mode, data: b})
 				}
 			}
@@ -157,7 +165,9 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 
 			extDir := filepath.Join(realDataDir, "ext")
 			if fi, err := os.Lstat(extDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-				if dirs, err := os.ReadDir(extDir); err == nil {
+				if dirs, err := os.ReadDir(extDir); err != nil {
+					secretsErr = errors.Join(secretsErr, err)
+				} else {
 					for _, d := range dirs {
 						if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 							continue
@@ -167,6 +177,9 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 						}
 					}
 				}
+			}
+			if secretsErr != nil {
+				return nil, nil, fmt.Errorf("read keys for the cold backup: %w", secretsErr)
 			}
 		}
 	}
