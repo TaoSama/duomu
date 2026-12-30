@@ -192,7 +192,7 @@ test("the reader and the keyboard take the bottom edge from the tab bar and the 
   await go(page, "#/duomu");
   await expectStates(page, "chat", { on: ["view-duomu"], off: ["reading-file"], tabbar: true });
   const composerGap = () => page.locator("#super-composer").evaluate((el) => getComputedStyle(el).paddingBottom);
-  assert.equal(await composerGap(), "8px");
+  assert.equal(await composerGap(), "4px");
   await page.locator("#super-input").focus();
   await page.setViewportSize({ width: 390, height: 420 });
   await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"));
