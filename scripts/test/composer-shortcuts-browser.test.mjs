@@ -148,8 +148,18 @@ for (const width of [1440, 960, 390]) {
       }
       async function enterQuote(messageBody = body, quoteButton = quote) {
         await waitStablePosition(messageBody);
-        if (mobile) await messageBody.tap();
-        else await messageBody.hover();
+        if (mobile) {
+          // Under CPU throttling, locator.tap() awaits the main-thread touchStart
+          // ACK before dispatching touchEnd; if that round-trip crosses Chromium's
+          // long-press threshold, Blink selects the word under the finger instead
+          // of toggling .show-time. click() runs the same hit-test/visibility
+          // checks and triggers the same (hover: none) click handler cleanly.
+          await messageBody.click();
+          await quoteButton.waitFor({ state: "visible" });
+          await waitStablePosition(quoteButton);
+        } else {
+          await messageBody.hover();
+        }
         await quoteButton.click();
         await box.locator(".re-draft").waitFor();
       }
