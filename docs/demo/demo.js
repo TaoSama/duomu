@@ -3761,7 +3761,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/wb/cards") {
       const en = !!window.DuomuI18n?.isEn?.();
       const t = (zh, text) => en ? text : zh;
-      const card = (minutes, metrics, note) => ({ state: "ready", at: ago(minutes), note, metrics });
+      const card = (minutes, metrics) => ({ state: "ready", at: ago(minutes), metrics });
       return json({ reading: [], cards: {
         [wbDemoReading.route_id]: card(18, [
           { label: t("在读", "Reading"), value: t("3 本", "3 books") },

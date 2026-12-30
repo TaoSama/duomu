@@ -97,7 +97,7 @@
         }
       }
       if (Array.isArray(memory?.files)) {
-        add("auto:memory", tx("wb.figNotes", "笔记"), memory.files.length);
+        add("auto:memory", tx("wb.figNotes", "笔记"), memory.files.filter((file) => file.name.startsWith("notes/")).length);
         if (Date.parse(memory.last_dream) > 0) add("auto:memory", tx("wb.figDreamt", "上次整理"), window.duomuWorkbenchReading.ago(memory.last_dream));
       }
       if (machines?.length) {

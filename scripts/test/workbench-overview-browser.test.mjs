@@ -20,7 +20,7 @@ const meters = (...values) => ({ state: "ready", at: "2026-12-30T15:50:00Z",
   metrics: values.map(([value, date]) => power(value, date)) });
 
 // The overview with cards in place of the sample ones: { module id: card }.
-async function openOverview(t, cards, { lang = "zh", width = 1440, height = 900, time = "2026-12-30T23:58:00+08:00", zone = "Asia/Shanghai", hash = "#/wb/_/modules", render } = {}) {
+async function openOverview(t, cards, { lang = "zh", width = 1440, height = 900, time = "2026-12-30T23:58:00+08:00", zone = "Asia/Shanghai", hash = "#/wb/_/modules", render, modules = {} } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, isMobile: width < 600, hasTouch: width < 600,
     timezoneId: zone, locale: lang === "en" ? "en-US" : "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" });
   t.after(() => context.close());
@@ -35,27 +35,33 @@ async function openOverview(t, cards, { lang = "zh", width = 1440, height = 900,
   t.after(() => assert.deepEqual(errors, []));
   await page.goto("http://collie-test.local/#/duomu");
   await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
-  await page.evaluate(({ cards, render }) => {
+  await page.evaluate(({ cards, render, modules }) => {
     window.testCards = cards;
+    window.cardReads = [];
     const demo = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.href);
       const json = (body) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-      if (url.pathname.endsWith("/api/wb/cards")) return json({ cards: window.testCards, reading: [] });
+      if (url.pathname.endsWith("/api/wb/cards")) {
+        window.cardReads.push(url.search);
+        if (window.testCardsDown) return new Response("{}", { status: 500 });
+        return json({ cards: window.testCards, reading: window.testReading || [] });
+      }
       if (render && url.pathname.endsWith("/render")) return json({ state: "ready", view: render });
       if (url.pathname.endsWith("/api/wb")) {
         const data = await (await demo(input, init)).json();
         for (const m of data.modules) if (window.testCards[m.id]?.state === "signin") m.has_token = true;
+        for (const m of data.modules) Object.assign(m, modules[m.id]);
         return json(data);
       }
       return demo(input, init);
     };
-  }, { cards, render });
+  }, { cards, render, modules });
   await page.evaluate((h) => { location.hash = h; }, hash);
   return page;
 }
 
-const fig = (page, id) => page.locator(`[data-wb-tile="${id}"] .wb-fig`).evaluateAll((all) => all.map((el) => {
+const fig = (page, id) => page.locator(`:is([data-wb-tile="${id}"], [data-wb-shortcut="${id}"]) .wb-fig`).evaluateAll((all) => all.map((el) => {
   const shown = [...el.querySelectorAll("dt > :not(.visually-hidden)")].map((x) => x.textContent).join(" ");
   return `${shown}=${el.querySelector("dd").textContent}`;
 }));
@@ -120,7 +126,7 @@ test("numbers keep their size, weight and colour", async (t) => {
       const colors = ["--fg", "--attn", "--danger", "--fg"];
       return {
         hero: read(".wb-tile.is-hero .wb-fig dd b"), heroWant: colors.map((c) => like("--fs-title", "--fw-bold", c)),
-        other: read(".wb-tile:not(.is-hero) .wb-fig dd b"), otherWant: colors.map((c) => like("--fs-lead", "--fw-bold", c)),
+        other: read(".wb-tile:not(.is-hero) .wb-fig dd b"), otherWant: colors.map((c) => like(innerWidth < 600 ? "--fs-body" : "--fs-lead", "--fw-bold", c)),
         shortcut: read(".wb-shortcut-card .wb-fig dd:not([data-tone]) b"), shortcutSize: like("--fs-meta", "--fw-strong", "--fg").split(" ").slice(0, 2).join(" "),
       };
     });
@@ -176,4 +182,99 @@ test("what is wrong with a card leads to where it is put right", async (t) => {
   await page.evaluate(() => { window.testCards = { ...window.testCards, ledger: { state: "ready", at: new Date().toISOString(), metrics: [{ label: "Rows", value: "7" }] } }; });
   await card("ledger").getByRole("button", { name: "重试" }).click();
   await card("ledger").locator(".wb-fig b", { hasText: "7" }).waitFor();
+});
+
+test("when the hub does not answer, the figures stay, say so, and recover", async (t) => {
+  const page = await openOverview(t, { books: { state: "ready", at: "2026-12-30T15:50:00Z", metrics: [{ label: "New", value: "7" }] }, ledger: { state: "loading" } });
+  const card = (id) => page.locator(`[data-wb-tile="${id}"]`);
+  await card("books").locator(".wb-card-state", { hasText: "8 分钟前更新" }).waitFor();
+  await page.evaluate(() => { window.testCardsDown = true; });
+  await page.clock.runFor(61_000);
+  await card("books").locator(".is-bad", { hasText: "暂时连不上，数据是9 分钟前的" }).waitFor();
+  assert.deepEqual(await fig(page, "books"), ["New=7"]);
+  await card("ledger").locator(".is-bad", { hasText: "暂时连不上" }).waitFor(); // not loading for ever
+  assert.equal(await card("ledger").locator(".spinner").count(), 0);
+
+  await page.evaluate(() => { window.testCardsDown = false; window.cardReads.length = 0; window.testCards.ledger = { state: "ready", at: new Date().toISOString(), metrics: [{ label: "Rows", value: "3" }] }; });
+  await card("ledger").getByRole("button", { name: "重试" }).click();
+  await card("ledger").locator(".wb-fig b", { hasText: "3" }).waitFor();
+  assert.equal(await page.locator(".wb-bento .is-bad").count(), 0);
+  assert.equal(await page.evaluate(() => window.cardReads[0]), "?refresh=ledger", "a card's retry reads that card");
+});
+
+test("a hidden page asks for nothing until it shows again", async (t) => {
+  const page = await openOverview(t, { books: { state: "loading" } });
+  await page.waitForSelector('[data-wb-tile="books"] .spinner');
+  const hide = (hidden) => page.evaluate((hidden) => {
+    window.testReading = ["books"];
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await page.clock.runFor(61_000); // the hub now says it is reading: short waits
+  await hide(true);
+  await page.clock.runFor(70_000);
+  const before = await page.evaluate(() => window.cardReads.length);
+  await page.clock.runFor(5 * 60_000);
+  assert.equal(await page.evaluate(() => window.cardReads.length), before);
+  await hide(false);
+  await page.waitForFunction((n) => window.cardReads.length > n, before);
+});
+
+test("the memory shortcut counts the notes the memory page lists", async (t) => {
+  const page = await openOverview(t, {});
+  const notes = await page.evaluate(async () => (await (await fetch("/api/super/memory")).json()).files.filter((f) => f.name.startsWith("notes/")).length);
+  await page.locator('[data-wb-shortcut="memory"] .wb-fig', { hasText: "笔记" }).waitFor();
+  assert.equal((await fig(page, "memory"))[0], "笔记=" + notes);
+});
+
+test("the main card opens its page in one step and says when archiving failed", async (t) => {
+  const page = await openOverview(t, { ledger: { state: "ready", at: "2026-12-30T15:50:00Z", metrics: [{ label: "Rows", value: "3" }] } },
+    { modules: { ledger: { embed: "tab", hub_login: false, url: "https://ledger.example.com/", snap_err: "https://ledger.example.com 连接超时" } } });
+  const card = page.locator('[data-wb-tile="ledger"].is-hero');
+  await card.locator(".wb-fig").waitFor();
+  assert.match(await card.innerText(), /存档没成功/);
+  assert.doesNotMatch(await card.innerHTML(), /连接超时/);
+  await page.evaluate(() => { window.open = (...args) => { window.opened = args; return {}; }; });
+  await card.getByRole("button", { name: "在新标签打开" }).click();
+  await page.waitForFunction(() => window.opened);
+});
+
+test("the preview writes days and missing figures as the card does", async (t) => {
+  const page = await openOverview(t, { books: { state: "ready", at: "2026-12-30T15:50:00Z", metrics: [
+    { label: "Power 1", value: "", date: "2026-12-29" }, { label: "Power 2", value: "0.001 kWh", date: "2026-12-28" }, { label: "Temp", value: "21.0 °C", at: "2026-12-30T10:00:00Z" }] } });
+  await page.locator('[data-wb-tile="books"] [data-wb-peek]').click();
+  const rows = await page.locator(".wb-peek-item").allInnerTexts();
+  assert.deepEqual(rows.map((x) => x.replace(/\s+/g, " ").trim()), ["Power 昨天 暂无数据", "Power 前天 0.001 kWh", "Temp 5 小时前 21 °C"]);
+});
+
+for (const [width, height] of [[768, 1000], [360, 780], [390, 844], [1440, 900]]) test(`names, figures and buttons keep clear of each other and of the picture at ${width}`, async (t) => {
+  const at = "2026-12-30T11:00:00Z";
+  const long = (n) => ({ state: "ready", at, metrics: Array.from({ length: n }, (_, i) => ({ label: "Meter " + i, value: "-99999.99 kWh" })) });
+  const plain = (n) => ({ state: "ready", at, metrics: Array.from({ length: n }, (_, i) => ({ label: "Reading " + i, value: `${20 + i}.5 °C` })) });
+  const sets = [{ books: plain(6), ledger: { ...long(4), state: "signin" }, router: { state: "unset" } },
+    { books: { ...long(5), state: "signin" }, ledger: plain(2), router: { ...plain(3), state: "failed" } }];
+  for (const lang of ["zh", "en"]) for (const cards of sets) {
+    const page = await openOverview(t, cards, { lang, width, height });
+    await page.waitForSelector('[data-wb-tile="ledger"] .wb-fig');
+    const bad = await page.evaluate(() => {
+      const seen = (el) => !!el && getComputedStyle(el).display !== "none" && el.getClientRects().length > 0;
+      const out = [];
+      for (const tile of document.querySelectorAll(".wb-tile")) {
+        const id = tile.dataset.wbTile, box = tile.getBoundingClientRect();
+        const parts = [...tile.querySelectorAll(".wb-tile-name, .wb-card-state > span:not(.spinner), .wb-card-act, .wb-tile-snap, .wb-sticker-btn, .wb-fig dd, .wb-tile-art")].filter(seen)
+          .map((el) => { const r = document.createRange(); r.selectNodeContents(el); const own = el.getBoundingClientRect(); const b = el.matches(".wb-fig dd") ? r.getBoundingClientRect() : own; return { is: el.getAttribute("class") || el.tagName, x: b.left, y: b.top, r: b.right, b: b.bottom }; });
+        for (const p of parts) if (p.r > box.right || p.b > box.bottom + 1) out.push(`${id}: ${p.is} leaves the card`);
+        parts.forEach((p, i) => parts.slice(i + 1).forEach((q) => {
+          if (Math.min(p.r, q.r) - Math.max(p.x, q.x) > 1 && Math.min(p.b, q.b) - Math.max(p.y, q.y) > 1) out.push(`${id}: ${p.is} over ${q.is}`);
+        }));
+        const name = tile.querySelector(".wb-tile-name > span:last-child");
+        if (name.clientWidth < Math.min(name.scrollWidth, 48)) out.push(`${id}: name ${name.clientWidth}px`);
+        const problem = tile.querySelector(".is-bad > span");
+        if (problem && problem.scrollWidth > problem.clientWidth + 1) out.push(`${id}: cut "${problem.textContent}"`);
+      }
+      return out;
+    });
+    assert.deepEqual(bad, [], lang);
+    await page.context().close();
+  }
 });

@@ -6,10 +6,10 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const R = window.duomuWorkbenchReading, { ago } = R;
 
-  // When the figures last changed at their source, where it tells; otherwise
-  // when they were read.
+  // When the figures last changed at their source, where it tells for one of
+  // them or for all; otherwise when they were read.
   const newestAt = (card) => (card.metrics || []).map((m) => m.at).filter(Boolean)
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0] || card.at;
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0] || card.source_at || card.at;
 
   // What a card says beside its name, and the button that helps. Each act
   // names an existing way in: data-wb-edit opens the module's settings,
@@ -17,7 +17,7 @@
   // here: it is said on the module's own page, so no link to it.
   function cardState(m, card, { now = Date.now(), here = false } = {}) {
     const id = m.id;
-    const retry = { label: tx("common.retry", "重试"), attr: "data-wb-card-retry", value: "" };
+    const retry = { label: tx("common.retry", "重试"), attr: "data-wb-card-retry", value: id };
     const hooks = (label) => ({ label, attr: "data-wb-link", value: "auto:hooks" });
     const settings = (label, field) => ({ label, attr: "data-wb-edit", value: id, field });
     const old = card?.at && card.metrics?.length ? ago(card.at, now) : "";
@@ -59,22 +59,15 @@
     const button = !act ? "" : act.href
       ? `<a class="wb-card-act" href="${esc(act.href)}">${esc(act.label)}</a>`
       : `<button type="button" class="wb-card-act" ${act.attr}="${esc(act.value)}"${act.field ? ` data-wb-field="${act.field}"` : ""}>${esc(act.label)}</button>`;
-    return `<div class="wb-card-state${state.bad ? " is-bad" : ""}">${state.busy ? '<span class="spinner small" aria-hidden="true"></span>' : ""}<span>${esc(state.text)}</span>${button}</div>`;
+    return `<div class="wb-card-state${state.bad ? " is-bad" : ""}">${state.busy ? '<span class="spinner small" aria-hidden="true"></span>' : ""}<span title="${esc(state.text)}">${esc(state.text)}</span>${button}</div>`;
   }
 
-  // An overview card stands for a web page and the extension view of the same
-  // site together: the view has the figures, the page is one tap away.
-  function companions(modules) {
-    const pairs = new Map();
-    const title = (m) => (m.title || "").trim().toLowerCase();
-    for (const view of modules) {
-      if (view.kind !== "extension") continue;
-      const web = modules.find((m) => m.id === view.open_web_id) ||
-        modules.find((m) => m.kind === "web" && !m.feed && title(m) && title(m) === title(view));
-      if (web && ![...pairs.values()].includes(web.id)) pairs.set(view.id, web.id);
-    }
-    return pairs;
-  }
+  // An overview card stands for a web page and an extension view together when
+  // the hub found them to be one site (open_web_id): the view has the figures,
+  // the page is one tap away. A page with a data address keeps its own card.
+  const companions = (modules) => new Map(modules
+    .filter((view) => modules.some((m) => m.id === view.open_web_id && !m.feed))
+    .map((view) => [view.id, view.open_web_id]));
 
   const POLL_MS = 60_000;
   const READING_MS = [400, 800, 1500, 3000, 5000, 5000];
@@ -87,39 +80,57 @@
       request.signal.addEventListener("abort", resolve, { once: true });
     });
 
+    // Nobody looks at a hidden page: it asks once it shows again.
+    const shown = (request) => new Promise((resolve) => {
+      if (!document.hidden) { resolve(); return; }
+      const done = () => {
+        if (document.hidden && !request.signal.aborted) return;
+        document.removeEventListener("visibilitychange", done);
+        resolve();
+      };
+      document.addEventListener("visibilitychange", done);
+      request.signal.addEventListener("abort", done, { once: true });
+    });
+
     // The hub answers with what it has. Ask again while it is still reading,
     // then once a minute.
-    async function read(request, force) {
+    async function read(request, refresh) {
       for (let step = 0; active === request; step++) {
         let next;
         try {
-          next = await api("/api/wb/cards" + (force ? "?refresh=1" : ""), { signal: request.signal });
+          next = await api("/api/wb/cards" + (refresh ? "?refresh=" + encodeURIComponent(refresh) : ""), { signal: request.signal });
         } catch (err) {
           if (active === request) console.warn("读取工作台卡片失败", err);
         }
         if (active !== request) return;
-        force = false;
+        refresh = "";
         failed = !next;
         if (next) cards = next.cards || {};
         onChange?.(); // the same figures too: "3 min ago" and "Yesterday" move on
         if (!next?.reading?.length || step >= READING_MS.length) break;
         await pause(request, READING_MS[step]);
+        await shown(request);
       }
       if (active === request) schedule(request);
     }
-    function schedule(request) {
-      timer = setTimeout(() => {
-        if (active !== request) return;
-        if (document.hidden) schedule(request);
-        else void read(request, false);
-      }, POLL_MS);
+    async function schedule(request) {
+      await pause(request, POLL_MS);
+      await shown(request);
+      if (active === request) void read(request);
     }
 
-    function start(force) {
+    // Without an answer from the hub the last figures stay, and say so.
+    const SETTLED = new Set(["unset", "signin", "offline", "disabled", "incompatible", "unavailable"]);
+    function get(id) {
+      const card = cards?.[id];
+      return failed && !SETTLED.has(card?.state) ? { ...card, state: "failed" } : card;
+    }
+
+    function start(refresh) {
       stop();
       const controller = new AbortController();
       const request = active = { signal: controller.signal, abort: () => controller.abort() };
-      return read(request, force);
+      return read(request, refresh);
     }
     function stop() {
       clearTimeout(timer);
@@ -127,12 +138,12 @@
       active = null;
     }
     return {
-      open: () => start(false),
-      refresh: () => start(true),
+      open: () => start(),
+      refresh: (id = "all") => start(id),
       stop,
       reset() { stop(); cards = null; failed = false; },
-      get: (id) => cards ? cards[id] : failed ? { state: "failed" } : undefined,
-      all: () => cards || {},
+      get,
+      all: () => ({ failed, cards }), // what a drawing depends on
     };
   }
 

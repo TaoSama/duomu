@@ -58,6 +58,11 @@ test("numbers are grouped, shortened when long, and apart from their unit", () =
   const parts = (page, value) => { const { number, unit } = page.splitValue(value); return [number, unit]; };
   assert.deepEqual(parts(zh, "11.50 kWh"), ["11.5", "kWh"]);
   assert.deepEqual(parts(zh, "1286"), ["1,286", ""]);
+  assert.deepEqual(parts(zh, "0.001 kWh"), ["0.001", "kWh"]);
+  assert.deepEqual(parts(zh, "-0.00456 kWh"), ["-0.0046", "kWh"]);
+  assert.deepEqual(parts(zh, "0 kWh"), ["0", "kWh"]);
+  assert.deepEqual(parts(en, "1e+26 B"), ["1E26", "B"]);
+  assert.deepEqual(parts(en, "2.5e-9 A"), ["2.5E-9", "A"]);
   assert.deepEqual(parts(zh, "42600000"), ["4260", "万"]);
   assert.deepEqual(parts(en, "42600000 tokens"), ["42.6", "M tokens"]);
   assert.deepEqual(parts(zh, "3 / 5 本"), ["3 / 5", "本"]);

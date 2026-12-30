@@ -361,7 +361,7 @@
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const tz = readTzKey();
       const daySummarySupported = Number.isFinite(agendaInputs().day_summary_rev);
-      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cur === "_/settings" && daySummarySupported, cfg, overview && [collageState, data.linkFigures, data.collie, data.moduleViews, cards.all(), Math.floor(Date.now() / 60_000)]]);
+      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cur === "_/settings" && daySummarySupported, cfg, overview && [collageState, data.linkFigures, data.moduleMetrics, data.collie, data.moduleViews, cards.all(), Math.floor(Date.now() / 60_000)]]);
       if (main._key === key) {
         if (cur === "_/settings" && focusBriefModel) {
           focusBriefModel = false;
@@ -645,7 +645,7 @@
         const result = await api(path + "/execute", { body: { ticket: preview.ticket }, signal: ctrl.signal });
         if (ctrl.signal.aborted || !isStillValid()) return;
         if (result?.message) toast(result.message);
-        await Promise.all([readouts.refreshModule?.(m.id), cards.refresh()]);
+        await Promise.all([readouts.refreshModule?.(m.id), cards.refresh(m.id)]);
       } catch (err) {
         if (err?.name === "AbortError" || ctrl.signal.aborted || !isStillValid()) return;
         throw err;
@@ -677,15 +677,9 @@
 
     function cycleHero() {
       if (!cfg) return;
-      const primary = (cfg.modules || []).filter((m) => {
-        if (m.kind === "link") return false;
-        if (collageState.groupFilter === "agent") return m.share !== "off";
-        if (collageState.groupFilter !== "all") return m.group === collageState.groupFilter;
-        return true;
-      });
-      if (primary.length < 2) return;
-      const curIdx = Math.max(0, primary.findIndex((m) => m.id === collageState.heroId));
-      const next = primary[(curIdx + 1) % primary.length];
+      const { shown, hero } = window.duomuWorkbenchCollage.visibleCards(arrange(cfg), collageState, cards.get);
+      if (shown.length < 2) return;
+      const next = shown[(shown.indexOf(hero) + 1) % shown.length];
       collageState.heroId = next.id;
       if (collageState.peekModId) collageState.peekModId = next.id;
       writeHeroId(next.id);
@@ -762,7 +756,7 @@
       if (cardRetry) {
         if (!cardRetry.hasAttribute("aria-busy")) guard(async () => {
           busy(cardRetry, true);
-          try { await cards.refresh(); } finally { busy(cardRetry, false); }
+          try { await cards.refresh(cardRetry.dataset.wbCardRetry); } finally { busy(cardRetry, false); }
         })();
         return;
       }

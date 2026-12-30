@@ -47,6 +47,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
         { id: "inbox", title: "消息", kind: "link", url: "auto:inbox", share: "off" },
         { id: "timers", title: "定时", kind: "link", url: "auto:timers", share: "off" },
         { id: "machines", title: "电脑", kind: "link", url: "devices:machines", share: "off" },
+        { id: "errors", title: "事件", kind: "link", url: "auto:events", share: "off" },
       ],
     },
   ];
@@ -61,6 +62,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
           sections: [{ rows: [{ kind: "metric", label: "岛屿的形状", value: "3 / 5 本", trend: [2, 3, 5], action: { id: "mark-read", label: "标记读完" } }] }],
         },
       },
+      moduleMetrics: { errors: { label: "今日错误", value: "1", tone: "bad", kind: "metric" } },
       linkFigures: {
         "auto:inbox": [{ label: "未读会话", value: "4" }],
         "auto:timers": [{ label: "今日定时", value: "3" }],
@@ -68,7 +70,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
       },
       cards: (id) => ({
         "ext-reading": { state: "ready", at: new Date().toISOString(), metrics: [{ label: "本月读完", value: "3 / 5 本", trend: [2, 3, 5] }] },
-        "custom-site": { state: "ready", at: new Date().toISOString(), note: "运行正常 · 99.9%" },
+        "custom-site": { state: "ready", at: new Date().toISOString(), metrics: [{ label: "可用率", value: "99.9%" }] },
         ledger: { state: "empty", metrics: [{ key: "records", label: "记录", value: "0" }] },
         "custom-tool": { state: "unset" },
       })[id],
@@ -113,10 +115,11 @@ test("workbench-collage renders all user modules (web, extension, link) without 
   );
   // A card says its own figures and state; what it cannot show names a way to fix it.
   const tile = (id) => html.slice(html.indexOf(`data-wb-tile="${id}"`)).split("</article>")[0];
-  assert.match(tile("custom-site"), /运行正常 · 99\.9%/);
+  assert.match(tile("custom-site"), /可用率[\s\S]*<b>99\.9<\/b><span>%<\/span>/);
   assert.match(tile("ledger"), /<b>0<\/b>/);
   assert.match(tile("ledger"), /还没有记录/);
   assert.match(tile("custom-tool"), /还没连接数据[\s\S]*data-wb-edit="custom-tool" data-wb-field="feed">去连接/);
+  assert.match(html, /data-wb-shortcut="errors"[\s\S]*?今日错误[\s\S]*?data-tone="bad"><b>1<\/b>/, "a target without its own set keeps its one figure");
   assert.match(html, /data-wb-shortcut="inbox"[\s\S]*?未读会话[\s\S]*?<b>4<\/b>/);
 });
 
@@ -157,4 +160,25 @@ test("workbench-collage supports group and Agent-readable filters and English mo
   assert.match(html, /data-wb-tile="m1"/);
   assert.doesNotMatch(html, /data-wb-tile="m2"/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "EN collage HTML must contain zero Han characters");
+});
+
+test("only pages the hub matched to an extension share its card, and stepping follows what is shown", () => {
+  const { companions } = loadCollage().window.duomuWorkbenchCards;
+  const { visibleCards } = loadCollage().window.duomuWorkbenchCollage;
+  const web = (id, more) => ({ id, title: "Meter", kind: "web", share: "off", ...more });
+  const view = (id, more) => ({ id, title: "Meter", kind: "extension", share: "off", ...more });
+  assert.equal(companions([web("a"), web("b"), view("v")]).size, 0, "a name does not make one site of two");
+  assert.deepEqual([...companions([web("a"), web("b"), view("v", { open_web_id: "b" })])].map(String), ["v,b"]);
+  assert.equal(companions([web("b", { feed: "https://x.example.com" }), view("v", { open_web_id: "b" })]).size, 0);
+
+  const groups = [
+    { id: "one", modules: [web("gateway"), view("v", { open_web_id: "page" }), web("trips")] },
+    { id: "two", modules: [web("page"), { id: "l", kind: "link", url: "auto:inbox", share: "off" }] },
+  ];
+  const cards = (id) => id === "v" ? { metrics: [{ label: "T", value: "1" }] } : undefined;
+  const step = (state) => { const { shown, hero } = visibleCards(groups, state, cards); return shown[(shown.indexOf(hero) + 1) % shown.length].id; };
+  assert.equal(visibleCards(groups, {}, cards).hero.id, "v", "the first card with figures leads");
+  assert.equal(step({}), "trips", "the first press moves on from the card on top");
+  assert.equal(step({ heroId: "trips" }), "gateway", "and never lands on the hidden page");
+  assert.equal(visibleCards(groups, { groupFilter: "two" }, cards).shown.map((m) => m.id).join(), "v");
 });

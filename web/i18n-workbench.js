@@ -198,7 +198,7 @@
     "wb.figNoData": ["暂无数据", "No data yet"],
     "wb.cardNoData": ["还没有数据", "No data yet"],
     "wb.cardSetup": ["去设置", "Set up"],
-    "wb.cardUnset": ["还没连接数据", "No data connected"],
+    "wb.cardUnset": ["还没连接数据", "Not connected"],
     "wb.cardConnect": ["去连接", "Connect"],
     "wb.cardSignedOut": ["登录已失效", "Signed out"],
     "wb.cardSignIn": ["重新登录", "Sign in again"],

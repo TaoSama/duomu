@@ -8,7 +8,7 @@
   const locale = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
   const STALE_AFTER = 6 * HOUR;
-  const COMPACT_FROM = 100_000;
+  const COMPACT_FROM = 100_000, HUGE = 1e15, TINY = 1e-6; // beyond them a number is written as a power of ten
   const CARD_FIGURES = 6;
   const TIMESTAMP = /(?:[^\s·]+\s*·\s*)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d))/;
   const NO_VALUE = /^(?:|-|—|暂无|暂无数据|不可用|unknown|unavailable)$/i;
@@ -26,12 +26,15 @@
   // "11.50 kWh" is 11.5 and kWh, "3 / 5 本" is 3 / 5 and 本.
   function splitValue(value) {
     const text = String(value ?? "").trim();
-    const match = /^([-+]?\d[\d,]*(?:\.\d+)?)(\s*\/\s*\d[\d,]*(?:\.\d+)?)?\s*(.*)$/.exec(text);
+    const match = /^([-+]?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?)(\s*\/\s*\d[\d,]*(?:\.\d+)?)?\s*(.*)$/.exec(text);
     if (!match || /^[-:.]\d/.test(match[3])) return { number: text, unit: "" }; // a time or a version is no number
     const [, head, of = "", unit] = match;
     const n = Number(head.replaceAll(",", ""));
     if (of) return { number: head + of, unit };
-    if (Math.abs(n) < COMPACT_FROM) return { number: new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(n), unit };
+    const size = Math.abs(n), format = (options) => new Intl.NumberFormat(locale(), options).format(n);
+    if (size && (size < TINY || size >= HUGE)) return { number: format({ notation: "scientific", maximumSignificantDigits: 3 }), unit };
+    if (size && size < 0.01) return { number: format({ maximumSignificantDigits: 2 }), unit };
+    if (size < COMPACT_FROM) return { number: format({ maximumFractionDigits: 2 }), unit };
     const parts = new Intl.NumberFormat(locale(), { notation: "compact", maximumFractionDigits: 1 }).formatToParts(n);
     const scale = parts.filter((part) => part.type === "compact").map((part) => part.value).join("");
     return { number: parts.filter((part) => part.type !== "compact").map((part) => part.value).join("").trim(), unit: [scale, unit].filter(Boolean).join(" ") };
@@ -51,6 +54,14 @@
   // "Power 2"): beside the day it says nothing.
   const seriesName = (m) => m.date ? String(m.label).replace(/\s*\d+$/, "") || m.label : m.label;
   const figureLabel = (m) => m.key === "records" ? tx("wb.figRecords", "记录") : seriesName(m);
+
+  // figureText is a reading in one line, for a list.
+  function figureText(value) {
+    const { number, unit } = figureParts(value);
+    return [number, unit].filter(Boolean).join(" ");
+  }
+  const isMissing = (value) => NO_VALUE.test(String(value ?? "").trim());
+  const figureParts = (value) => isMissing(value) ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(value);
 
   function sparkSVG(points) {
     const nums = (points || []).map(Number).filter(Number.isFinite);
@@ -83,14 +94,13 @@
     const shown = (metrics || []).slice(0, max);
     if (!shown.length) return "";
     return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
-      const missing = NO_VALUE.test(String(m.value ?? "").trim());
-      const { number, unit } = missing ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(m.value);
-      return `<div class="wb-fig">
+      const missing = isMissing(m.value), { number, unit } = figureParts(m.value);
+      return `<div class="wb-fig${m.date ? " is-dated" : ""}">
         <dt>${headHTML(m, shown[i - 1] || previous, esc, now)}</dt>
         <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${missing ? ' class="is-missing"' : ""}><b>${esc(number)}</b>${unit ? `<span>${esc(unit)}</span>` : ""}</dd>
         ${sparkSVG(m.trend)}</div>`;
     }).join("")}</dl>`;
   }
 
-  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figuresHTML, CARD_FIGURES };
+  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, figuresHTML, CARD_FIGURES };
 })();
