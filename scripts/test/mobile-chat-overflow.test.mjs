@@ -65,7 +65,7 @@ test("delivery events wrap inside the main conversation on mobile", { skip: !end
       });
 
       const page = await context.newPage();
-      await page.goto(origin + "/#/collie");
+      await page.goto(origin + "/#/duomu");
       const thread = page.locator("#super-thread");
       const bubble = thread.locator('[data-id="e505"]');
       await bubble.waitFor();

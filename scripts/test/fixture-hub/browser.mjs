@@ -23,7 +23,7 @@ async function checkDecisionLayout(page, mobile) {
       <div class="q">${longToken}</div>
       <section class="approval-context expanded">
         <div class="approval-context-text">${longToken}</div>
-        <div class="approval-context-actions"><a class="btn small ghost approval-context-source" href="#/collie">View source message</a></div>
+        <div class="approval-context-actions"><a class="btn small ghost approval-context-source" href="#/duomu">View source message</a></div>
       </section></div>
       <div class="choices"><button class="choice"><span class="n">1</span><span class="l">${longToken}</span></button></div>
     </section>`;
@@ -268,7 +268,7 @@ try {
         const errors = [];
         page.on("pageerror", error => errors.push(error.message));
         const connected = page.waitForResponse(response => response.url().includes("/api/events?"));
-        await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded", timeout: 15000 });
+        await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded", timeout: 15000 });
         await page.locator("#super-thread").getByText("Fixture: snapshot is ready", { exact: true })
           .waitFor({ timeout: 15000 });
         await connected;

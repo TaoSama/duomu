@@ -2,7 +2,7 @@ import { readAppSource } from "./app-source.cjs";
 import { tabShellStub } from "./tab-shell-stub.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const app = readAppSource();
 function section(start, end) {
@@ -130,7 +130,7 @@ test("share groups index live targets once and opening rechecks availability", a
     "({ shareGroups, openShareTarget })",
   ].join("\n"), context);
   const [main, group] = shareGroups();
-  assert.deepEqual(Array.from(main.rows, (r) => r.href), ["#/collie"]);
+  assert.deepEqual(Array.from(main.rows, (r) => r.href), ["#/duomu"]);
   assert.deepEqual(Array.from(group.rows, (r) => r.id), [
     ...Array.from({ length: 500 }, (_, i) => "ext" + i), "offline", "agent", "shell",
   ]);

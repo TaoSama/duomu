@@ -176,7 +176,7 @@ test("usage panel restores exact section order after failures, expiry, and repea
       await page.addInitScript(installClock);
       currentSlot = usageSlot(82);
       responseGate = null;
-      await page.goto(`${server.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${server.origin}/#/duomu`, { waitUntil: "domcontentloaded" });
       const wrap = page.locator("#v-duomu .hs-wrap[data-hs-id='usage']");
       const toggle = wrap.locator("[data-hs-toggle='usage']");
       const body = wrap.locator(".hs-body");

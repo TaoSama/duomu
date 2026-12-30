@@ -117,6 +117,9 @@ type Server struct {
 	timersDigestSeq     uint64
 	timersDigestAt      time.Time
 	timersDigestVal     string
+	inboxVersionMu       sync.Mutex
+	inboxVersionAt       time.Time
+	inboxVersionVal      string
 	superFrameMu        sync.Mutex
 	superFrames         map[superFrameKey]*superFrameEntry
 	superFrameBuilt     atomic.Int64
@@ -618,6 +621,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	if device := s.readerDevice(r); device != "" {
 		s.readerFiles.discard(device, "")
+		s.larkMedia.discardPrincipal(device)
 	}
 	w.Header().Set("Clear-Site-Data", `"cache"`)
 	for _, name := range []string{cookieName, legacyCookieName} {

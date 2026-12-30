@@ -25,7 +25,7 @@ const closeSearch = async (page) => {
 const searchReady = `document.querySelector("#super-search")?.open && ${shown("#super-search-list [role=option]")}`;
 const openFile = (path, ready) => ({
   reset: async (page) => {
-    await go("#/collie", "#super-thread .msg")(page);
+    await go("#/duomu", "#super-thread .msg")(page);
     // Closing goes back a history step, which arrives later.
     const close = page.locator("#file-view [data-fv-close]:visible");
     if (await close.count()) {
@@ -122,14 +122,14 @@ const openPage = (from, hash, ready) => ({
   settle: 500, act: tap("#bench-nav"), ready: `location.hash.startsWith(${JSON.stringify(hash)}) && ${shown(ready)}`,
 });
 const pages = {
-  ...Object.fromEntries(PAGES.map(([name, hash, ready]) => ["page." + name, openPage("#/collie", hash, ready)])),
-  "page.chat": openPage("#/settings/general", "#/collie", "#super-thread .msg"),
+  ...Object.fromEntries(PAGES.map(([name, hash, ready]) => ["page." + name, openPage("#/duomu", hash, ready)])),
+  "page.chat": openPage("#/settings/general", "#/duomu", "#super-thread .msg"),
 };
 
 const desktop = {
   ...search, ...files, ...pages,
   "side.filter": {
-    reset: async (page) => { await closeSearch(page); await go("#/collie", "#super-thread .msg")(page); await page.locator("#side-search-input").fill(""); await page.locator("#side-search-input").focus(); },
+    reset: async (page) => { await closeSearch(page); await go("#/duomu", "#super-thread .msg")(page); await page.locator("#side-search-input").fill(""); await page.locator("#side-search-input").focus(); },
     event: "input", act: key("7"), ready: `document.querySelectorAll("#side-groups mark").length > 0`,
   },
   "side.fold": {
@@ -153,11 +153,11 @@ const desktop = {
 };
 const mobile = {
   ...files, ...pages,
-  "search.open": { ...search["search.open"], reset: async (page) => { await closeSearch(page); await go("#/collie", "#super-thread .msg")(page); }, event: "click", act: tap("#super-search-btn") },
+  "search.open": { ...search["search.open"], reset: async (page) => { await closeSearch(page); await go("#/duomu", "#super-thread .msg")(page); }, event: "click", act: tap("#super-search-btn") },
   "search.type": search["search.type"],
   "search.scope-all": search["search.scope-all"],
   "drawer.open": {
-    reset: async (page) => { await go("#/collie", "#super-thread .msg")(page); if (await page.evaluate(() => document.body.className.includes("drawer"))) await page.keyboard.press("Escape"); },
+    reset: async (page) => { await go("#/duomu", "#super-thread .msg")(page); if (await page.evaluate(() => document.body.className.includes("drawer"))) await page.keyboard.press("Escape"); },
     act: tap("#v-duomu .back"), ready: `document.querySelector("#session-sidebar").getBoundingClientRect().left > -8 && ${shown("#side-groups .item")}`,
   },
 };

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { mainChatScrollStub } from "./main-chat-stubs.mjs";
 
 export const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -341,7 +341,7 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
     duomuRichText: { replaceThread(el, html) { el.innerHTML = html; } },
     duomuApp: { register(fn) { mods.push(fn); } },
     duomuChatUnread: { atOrAfter: () => false },
-    document: doc, location: { hash: "#/collie" },
+    document: doc, location: { hash: "#/duomu" },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     history: { state: {}, replaceState(s) { this.state = s; }, pushState(_a, _b, h) { win.location.hash = h; }, back() {} },
     getComputedStyle: () => ({ paddingLeft: "20px", paddingRight: "20px" }),

@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import check
+import check_larkx
 import ci_reuse
 import ci_runs
 import go_test_shards as shards
@@ -28,6 +30,55 @@ def package(import_path, *imports):
     }
 
 
+class LarkxGateTests(unittest.TestCase):
+    def test_proxy_is_available_only_until_upstream_is_ready(self):
+        proxies = {key: key for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                                        "http_proxy", "https_proxy", "no_proxy")}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(check, "run") as run:
+            check.run_larkx({"PATH": os.environ["PATH"], **proxies}, home, "all")
+            child = run.call_args.kwargs["env"]
+            with mock.patch.dict(os.environ, child, clear=True), mock.patch.object(sys, "argv", ["check_larkx.py"]), \
+                    mock.patch.object(check_larkx, "prepare_upstream") as prepare, \
+                    mock.patch.object(unittest.defaultTestLoader, "discover") as discover:
+                prepare.side_effect = lambda *_: self.assertLessEqual(proxies.items(), os.environ.items())
+                discover.side_effect = lambda *_: self.assertFalse(proxies.keys() & os.environ.keys())
+                with mock.patch.object(unittest.TextTestRunner, "run", return_value=mock.Mock(skipped=[], testsRun=1)):
+                    self.assertEqual(check_larkx.main(), 0)
+                discover.assert_called_once()
+
+    def test_rejects_missing_upstream_skipped_modules_and_bad_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "scripts/check_larkx.py"
+            script.parent.mkdir()
+            script.write_bytes((check.ROOT / "scripts/check_larkx.py").read_bytes())
+            extension = root / "extensions/larkx"
+            tests = extension / "test"
+            tests.mkdir(parents=True)
+            upstream = root / "cache"
+            upstream.mkdir()
+            source = {"files": {"adapter.py": hashlib.sha256(b"").hexdigest()}}
+            (extension / "duomu-extension.json").write_text(json.dumps({"source": source}))
+            (upstream / "adapter.py").write_bytes(b"")
+            (tests / "test_example.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_ok(self): pass\n"
+            )
+
+            def run(**env):
+                return subprocess.run([sys.executable, script], env=env, capture_output=True, text=True)
+
+            self.assertNotEqual(run().returncode, 0)
+            self.assertEqual(run(LARKX_UPSTREAM=str(upstream)).returncode, 0)
+            (tests / "test_skip.py").write_text("import unittest\nraise unittest.SkipTest('missing source')\n")
+            skipped = run(LARKX_UPSTREAM=str(upstream))
+            self.assertNotEqual(skipped.returncode, 0)
+            self.assertIn("skipped 1", skipped.stderr)
+            (upstream / "adapter.py").write_bytes(b"changed")
+            corrupt = run(LARKX_UPSTREAM=str(upstream))
+            self.assertNotEqual(corrupt.returncode, 0)
+            self.assertIn("SHA-256 mismatch", corrupt.stderr)
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.packages = [
@@ -37,6 +88,20 @@ class PlanTests(unittest.TestCase):
             package(check.MODULE + "/internal/extproto"),
             package(check.MODULE + "/web"),
         ]
+
+    def test_larkx_selection_is_independent_of_go_and_browser_fallbacks(self):
+        self.assertTrue(check.full_plan([], self.packages)["larkx"])
+        for path in ("extensions/larkx/pkg/adapter/lark.py", "internal/extproto/peer.go",
+                     "scripts/check_larkx.py", ".github/workflows/go.yml"):
+            with self.subTest(path=path):
+                self.assertTrue(check.make_plan([path], self.packages)["larkx"])
+        for paths in ([], ["docs/a.md"], ["web/app.js"], ["internal/duomu/chat.go"],
+                      ["extensions/wechat/main.py"], ["scripts/demo.sh"]):
+            with self.subTest(paths=paths), mock.patch.object(check, "run") as run:
+                plan = check.make_plan(paths, self.packages)
+                self.assertFalse(plan["larkx"])
+                check.execute(plan, "larkx")
+                run.assert_not_called()
 
     def test_web_only_runs_frontend_and_build_without_go_tests(self):
         plan = check.make_plan(["web/app.js"], self.packages)
@@ -320,7 +385,7 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual([count for _, count in matrices], ["2", "8"], "more runners make a release wait for a free one")
+        self.assertEqual([count for _, count in matrices], ["3", "11"], "more runners make a release wait for a free one")
 
     def test_the_short_checks_share_the_build_runner(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
@@ -496,7 +561,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(self.find(self.green_run(), self.plan(), expired=True), "")
 
     def test_a_narrower_earlier_plan_is_not_reused(self):
-        for changes in ({"build": False}, {"internal_duomu": False}, {"frontend": False}, {"go_packages": []}):
+        for changes in ({"build": False}, {"internal_duomu": False}, {"frontend": False}, {"larkx": False}, {"go_packages": []}):
             with self.subTest(changes):
                 self.assertEqual(self.find(self.green_run(), self.plan(**changes)), "")
         needed = self.plan(frontend=False, go_packages=[])

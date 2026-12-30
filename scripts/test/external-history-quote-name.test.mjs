@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const source = readFileSync(new URL("../../web/app-external-session-actions.js", import.meta.url), "utf8");
 
@@ -18,7 +18,7 @@ function fixture({ historyEntry, histName } = {}) {
     markKey: () => "k", plainLine: (v) => String(v || "").replace(/\n/g, " ").trim(),
     esc: (v) => String(v), ico: () => "", toast() {}, copyText: async () => true,
     setReply: (value) => { reply = value; }, replayClass() {},
-    route() { if (location.hash === "#/collie") { shared.view = "collie"; shared.extCur = null; } },
+    route() { if (location.hash === "#/duomu") { shared.view = "collie"; shared.extCur = null; } },
   };
   const context = vm.createContext({
     document: { addEventListener() {} }, window: { addEventListener() {} }, location,

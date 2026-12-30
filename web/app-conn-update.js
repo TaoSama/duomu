@@ -295,7 +295,7 @@ duomuApp.register(function* (shared) {
   const connDotClass = (connState, fallback = "online") => MODEL().connDotClass(connState, fallback);
   const connBadgeInfo = (m) => MODEL().connBadgeInfo(m, t);
 
-  function renderConnRightHTML(machineId, connState, latencyMs, isPrimary) {
+  function renderConnRightHTML(machineId, connState, latencyMs, isPrimary, latencyHTML = "") {
     const id = isPrimary ? "" : String(machineId || "");
     const effective = getMachineConnState(id, { conn_state: connState, online: connState === "online" });
     const ri = isFleetRolloutActive() ? getActiveRolloutItem(id) : null;
@@ -303,7 +303,7 @@ duomuApp.register(function* (shared) {
       id, effective, ri,
       rolloutLatest: hubUpgrade?.latest || "",
       rolloutBusy: dispatchBusy,
-      latencyMs, isPrimary, t, esc, ico,
+      latencyMs, latencyHTML, t, esc, ico,
     });
   }
 

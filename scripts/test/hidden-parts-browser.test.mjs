@@ -18,7 +18,7 @@ async function openPage(t) {
   await installDemoRoute(context);
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.goto(DEMO_URL + "?clean#/duomu");
   await page.locator("#super-thread .msg-acts").first().waitFor({ state: "attached" });
   return page;
 }

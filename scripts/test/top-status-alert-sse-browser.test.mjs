@@ -173,7 +173,7 @@ test("native SSE: truncated & bare {} frames keep snoozes/recall, authoritative 
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${srv.origin}/#/duomu`, { waitUntil: "domcontentloaded" });
   t.after(() => assert.deepEqual(errors, [], "native SSE page errors"));
 
   const waitDeadline = Date.now() + 5000;
@@ -316,7 +316,7 @@ test("native SSE: Hub restart/upgrade stays silent while real sustained outage a
     page.setDefaultTimeout(6000);
     page.on("pageerror", (err) => errors.push(err.message));
     await page.clock.install();
-    await page.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${srv.origin}/#/duomu`, { waitUntil: "domcontentloaded" });
     t.after(() => assert.deepEqual(errors, [], `native SSE restart errors (${lang})`));
 
     const waitSSE = async (wantConnected = true) => {

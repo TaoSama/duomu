@@ -25,7 +25,7 @@ async function openApp(t, {
   width,
   height,
   touch = true,
-  hash = "#/collie",
+  hash = "#/duomu",
   storage = {},
   probeFlash = false,
 } = {}) {
@@ -42,7 +42,7 @@ async function openApp(t, {
   t.after(() => context.close());
   const errors = [];
   await context.route("**/*", (route) => route.abort());
-  await installDemoRoute(context);
+  await installDemoRoute(context, { separateScripts: true });
   await context.addInitScript(({ entries, enableFlashProbe }) => {
     // Only seed on the first load of a context; subsequent reload() calls keep
     // whatever the app persisted in localStorage.
@@ -279,7 +279,7 @@ test("navigating between session detail, tasks, inbox, and chat never pops sideb
   await page.locator("#v-auto > .d-head").waitFor({ state: "visible" });
   assert.equal((await readSidebarState(page)).sideWidth, 0, "inbox keeps sidebar hidden");
   assert.equal((await readSidebarState(page)).toggleVisible, true, "inbox keeps sidebar toggle accessible");
-  await page.goto(demo + "#/collie");
+  await page.goto(demo + "#/duomu");
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   assert.equal((await readSidebarState(page)).sideWidth, 0, "returning from inbox keeps sidebar hidden");
 });

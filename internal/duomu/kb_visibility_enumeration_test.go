@@ -24,6 +24,7 @@ const (
 	enumDepthEnv     = "DUOMU_KB_ENUM_DEPTH"
 	enumShardEnv     = "DUOMU_KB_ENUM_SHARD" // "i/n" runs every nth sequence, for several processes
 	enumDefaultDepth = 2
+	enumParts        = 3 // tests that share the sequences, so that several processes can run them
 )
 
 type enumText struct {
@@ -410,7 +411,11 @@ func runKBEnumeration(t *testing.T, sequence string) {
 	r.verify("after upkeep")
 }
 
-func TestKBVisibilityInEveryOrder(t *testing.T) {
+func TestKBVisibilityInEveryOrderPart1(t *testing.T) { runKBEnumerationPart(t, 0) }
+func TestKBVisibilityInEveryOrderPart2(t *testing.T) { runKBEnumerationPart(t, 1) }
+func TestKBVisibilityInEveryOrderPart3(t *testing.T) { runKBEnumerationPart(t, 2) }
+
+func runKBEnumerationPart(t *testing.T, part int) {
 	depth, shard, shards := enumDefaultDepth, 0, 1
 	if v := os.Getenv(enumDepthEnv); v != "" {
 		var err error
@@ -428,7 +433,7 @@ func TestKBVisibilityInEveryOrder(t *testing.T) {
 		sequences = append(sequences, enumLongSequences...)
 	}
 	for i, sequence := range sequences {
-		if i%shards != shard {
+		if i%enumParts != part || i/enumParts%shards != shard {
 			continue
 		}
 		t.Run(strings.ReplaceAll(sequence, " ", "-"), func(t *testing.T) {

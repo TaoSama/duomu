@@ -88,7 +88,7 @@ const cases = {
     const out = [];
     for (let i = 0; i < n; i++) {
       await goto(page, paneHash("b0:p1"), "#thread"); await quiet(page);
-      out.push(await goto(page, "#/collie", "#super-thread")); await quiet(page);
+      out.push(await goto(page, "#/duomu", "#super-thread")); await quiet(page);
     }
     return out;
   },
@@ -102,7 +102,7 @@ const cases = {
     const out = [];
     await goto(page, paneHash("b1:p1"), "#thread"); await quiet(page);
     for (let i = 0; i < n; i++) {
-      await goto(page, "#/collie", "#super-thread"); await quiet(page);
+      await goto(page, "#/duomu", "#super-thread"); await quiet(page);
       out.push(await goto(page, paneHash("b1:p1"), "#thread")); await quiet(page);
     }
     return out;
@@ -125,7 +125,7 @@ const cases = {
   },
   async "main-older"(page, n) {
     const out = [];
-    await goto(page, "#/collie", "#super-thread"); await quiet(page);
+    await goto(page, "#/duomu", "#super-thread"); await quiet(page);
     for (let i = 0; i < Math.min(n, 9); i++) {
       out.push(await page.evaluate(async () => {
         const el = document.querySelector("#super-thread"), view = (el.closest(".viewer.chatbg") || el);
@@ -140,7 +140,7 @@ const cases = {
     return out;
   },
   async "type-main"(page, n) {
-    await goto(page, "#/collie", "#super-thread"); await quiet(page);
+    await goto(page, "#/duomu", "#super-thread"); await quiet(page);
     return typing(page, "#super-input", n);
   },
   async "type-pane"(page, n) {
@@ -148,7 +148,7 @@ const cases = {
     return typing(page, "#input", n);
   },
   async "send-main"(page, n) {
-    await goto(page, "#/collie", "#super-thread"); await quiet(page);
+    await goto(page, "#/duomu", "#super-thread"); await quiet(page);
     return sending(page, "#super-composer", "#super-input", "#super-thread", n);
   },
   async "send-pane"(page, n) {
@@ -171,7 +171,7 @@ const cases = {
   },
   // Main-thread time of one unchanged background snapshot.
   async "super-idle"(page, n) {
-    await goto(page, "#/collie", "#super-thread"); await quiet(page);
+    await goto(page, "#/duomu", "#super-thread"); await quiet(page);
     const out = [];
     for (let i = 0; i < n; i++) { out.push(await page.evaluate(() => window.benchRun(() => window.benchSuper(), () => true))); await page.waitForTimeout(60); }
     return out;
@@ -179,7 +179,7 @@ const cases = {
   async "option-tap"(page, n) {
     const out = [];
     for (let i = 0; i < Math.min(n, 5); i++) {
-      await page.reload({ waitUntil: "load" }); await page.waitForSelector("#super-thread .msg"); await goto(page, "#/collie", "#super-thread"); await quiet(page);
+      await page.reload({ waitUntil: "load" }); await page.waitForSelector("#super-thread .msg"); await goto(page, "#/duomu", "#super-thread"); await quiet(page);
       out.push(await page.evaluate(() => {
         const button = document.querySelector("#super-thread .reply-opt");
         return window.benchRun(() => button.click(), () => !button.isConnected || button.disabled);
@@ -189,7 +189,7 @@ const cases = {
   },
   // Longest gap between frames over one fling through the history.
   async "scroll-main"(page, n) {
-    await goto(page, "#/collie", "#super-thread"); await quiet(page);
+    await goto(page, "#/duomu", "#super-thread"); await quiet(page);
     return scrolling(page, "#super-thread", n);
   },
   async "scroll-pane"(page, n) {
@@ -267,7 +267,7 @@ try {
         page.setDefaultTimeout(60000);
         page.on("pageerror", (err) => failures.push({ version: version.name, name, error: err.message.split("\n")[0] }));
         try {
-          await page.goto(ORIGIN + "/#/collie", { waitUntil: "load" });
+          await page.goto(ORIGIN + "/#/duomu", { waitUntil: "load" });
           await page.waitForSelector("#super-thread .msg");
           const cdp = await context.newCDPSession(page);
           await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });

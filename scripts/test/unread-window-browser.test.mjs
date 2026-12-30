@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const skip = !playwrightPath;
@@ -263,7 +264,7 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
       return res.end("not found");
     }
     res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
-    res.end(readFileSync(file));
+    res.end(rel === "index.html" ? pageWithScripts(webRoot) : readFileSync(file));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -381,7 +382,7 @@ test("unread 0, 40, 70, 200 (and 200+events): cold open and warm reload always s
       const expectedAnchor = "e" + readCursor;
 
       // 1. First (cold) open via startup=1
-      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(
         (id) => document.querySelector("#super-thread .msg[data-id]:last-of-type")?.dataset.id === id ||
           [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
@@ -436,7 +437,7 @@ test("reading middle/unread messages: SSE live stitch & incoming messages never 
     t.after(() => hub.close());
     const { page, errors } = await openContext(browser, t, MOBILE);
 
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     // Wait until unread anchor e600 is rendered and positioned (before or after SSE).
     await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e600"]'), null, { timeout: 4000 });
     await page.waitForFunction(
@@ -486,7 +487,7 @@ test("switching sessions, disconnect/reconnect, and deep history jump all behave
     t.after(() => hub.close());
     const { page, errors } = await openContext(browser, t, DESKTOP);
 
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(
       () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e670",
       null,
@@ -498,7 +499,7 @@ test("switching sessions, disconnect/reconnect, and deep history jump all behave
     await page.waitForTimeout(250);
     const whileAway = hub.appendTalk("arrived-while-in-pane-session");
     await page.waitForTimeout(150);
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForFunction(
       (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
       whileAway.id,
@@ -534,8 +535,8 @@ test("switching sessions, disconnect/reconnect, and deep history jump all behave
     assert.ok(Math.abs(topAfterReconnect - topBeforeDrop) <= 2,
       `reconnect must not jump while reading unread anchor (before=${topBeforeDrop}, after=${topAfterReconnect})`);
 
-    // 3. Deep history jump (#/collie?entry=e10) must stay a bounded history window (not auto-bridged).
-    await page.evaluate(() => { location.hash = "#/collie?entry=e10"; });
+    // 3. Deep history jump (#/duomu?entry=e10) must stay a bounded history window (not auto-bridged).
+    await page.evaluate(() => { location.hash = "#/duomu?entry=e10"; });
     await page.waitForFunction(
       () => !!document.querySelector('#super-thread .msg[data-id="e10"]') &&
         !!document.querySelector("#super-thread [data-load-newer]"),
@@ -593,7 +594,7 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       t.after(() => hub.close());
       const { page, errors } = await openContext(browser, t, tc.device);
 
-      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(
         () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e820",
         null,
@@ -666,7 +667,7 @@ test("P1-2: disconnect with >200 new messages keeps reading position, shows load
       const { page, errors } = await openContext(browser, t, tc.device);
       const initLatest = hub.readObj().latest;
 
-      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(
         (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
         initLatest,
@@ -804,7 +805,7 @@ test("switching principal in the same page without reload clears prior user's ma
       const rel = decodeURIComponent(p.slice(1)) || "index.html";
       const file = normalize(join(webRoot, rel));
       res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
-      res.end(readFileSync(file));
+      res.end(rel === "index.html" ? pageWithScripts(webRoot) : readFileSync(file));
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     t.after(() => new Promise((r) => { for (const c of sse) c.end(); server.closeAllConnections?.(); server.close(r); }));
@@ -812,9 +813,9 @@ test("switching principal in the same page without reload clears prior user's ma
     const { page, errors } = await openContext(browser, t, DESKTOP);
 
     // 1. Alice opens main chat and loads a deep history window.
-    await page.goto(url + "/#/collie", { waitUntil: "load" });
+    await page.goto(url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(() => document.body.textContent.includes("ALICE-SECRET-e370"), null, { timeout: 5000 });
-    await page.evaluate(() => { location.hash = "#/collie?entry=e10"; });
+    await page.evaluate(() => { location.hash = "#/duomu?entry=e10"; });
     await page.waitForFunction(() => document.body.textContent.includes("ALICE-SECRET-e10"), null, { timeout: 4000 });
 
     // 2. Session expires (401) -> login form appears in the same page without reload.
@@ -858,7 +859,7 @@ test("R2 matrix: at-bottom / scrolled-up / had-unread x +190/+210/+260/+500 on m
           const initLatest = hub.readObj().latest;
 
           try {
-            await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+            await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
             await page.waitForFunction(
               (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
               initLatest,
@@ -985,7 +986,7 @@ test("R2 self-check: background/lock-screen return and reload/reopen use pre-sna
       const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
       const { ctx, page, errors } = await openContext(browser, t, dev.cfg);
       try {
-        await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+        await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
         await page.waitForFunction(
           () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
           null,
@@ -1041,7 +1042,7 @@ test("R2 self-check: background/lock-screen return and reload/reopen use pre-sna
       const hub = await startMockHub(entries, readCursor, { sseDelayMs: 60, fullSuperDelayMs: 60 });
       const { ctx, page, errors } = await openContext(browser, t, MOBILE);
       try {
-        await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+        await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
         await page.waitForFunction(
           () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
           null,
@@ -1091,14 +1092,14 @@ test("parked on old message when >1 page (+260) arrives: jump-to-latest, search/
       const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 0 });
       const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
       const { ctx, page, errors } = await openContext(browser, t, devCfg);
-      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(
         () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
         null,
         { timeout: 5000 },
       );
       // Park reader on an older message and prepend one older page (same shape as real reading).
-      await page.evaluate(() => { location.hash = "#/collie?entry=e550"; });
+      await page.evaluate(() => { location.hash = "#/duomu?entry=e550"; });
       await page.waitForTimeout(250);
       await page.evaluate(() => document.querySelector("#super-thread")._loadMore());
       await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e381"]'), null, { timeout: 4000 });
@@ -1167,10 +1168,10 @@ test("parked on old message when >1 page (+260) arrives: jump-to-latest, search/
         } finally { await s.ctx.close(); await s.hub.close(); }
       }
 
-      // 2. Search/entry jump (#/collie?entry=e950 in live, #/collie?entry=e730 in gap) and notification link (#/d/e950).
+      // 2. Search/entry jump (#/duomu?entry=e950 in live, #/duomu?entry=e730 in gap) and notification link (#/d/e950).
       for (const [tag, hash, targetId] of [
-        ["entry-live", "#/collie?entry=e950", "e950"],
-        ["entry-gap", "#/collie?entry=e730", "e730"],
+        ["entry-live", "#/duomu?entry=e950", "e950"],
+        ["entry-gap", "#/duomu?entry=e730", "e730"],
         ["decision-notify", "#/d/e950", "e950"],
       ]) {
         const s = await setupParked(devCfg, { markReadOnBurst: false });
@@ -1243,8 +1244,8 @@ test("SE30-01: >200 unread history load failure preserves unread, cancels landin
       page.on("pageerror", (err) => errors.push(err.message));
       await page.addInitScript((lang) => { localStorage.setItem("duomu.lang", lang); }, tc.lang);
 
-      // Start at bottom of an empty/earlier view or cold open directly into #/collie with 280 unreads while around= fails.
-      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      // Start at bottom of an empty/earlier view or cold open directly into #/duomu with 280 unreads while around= fails.
+      await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(
         () => [...document.querySelectorAll("#toasts .toast")].some((el) => el.textContent.trim().length > 0),
         null,
@@ -1306,7 +1307,7 @@ test("SE30-01 P1-1: hanging around= protects 280 unreads on bottom scroll & leav
     t.after(() => hub.close());
     const { page, errors } = await openContext(browser, t, DESKTOP);
 
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(
       () => !!document.querySelector('#super-thread .msg[data-id="e681"]') &&
         [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e880",
@@ -1330,7 +1331,7 @@ test("SE30-01 P1-1: hanging around= protects 280 unreads on bottom scroll & leav
     // 2. Leave chat mid-load and return, then user-scroll to bottom again: unread MUST STILL stay preserved.
     await page.evaluate(() => { location.hash = "#/auto/inbox"; });
     await page.waitForTimeout(200);
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForTimeout(250);
     await page.evaluate(() => {
       const sc = document.querySelector("#super-thread").parentElement;
@@ -1391,7 +1392,7 @@ test("SE30-01 P1-2: desktop 200 unread with first_unread in window and read.id p
     const { page, errors } = await openContext(browser, t, DESKTOP);
 
     // 1. User is caught up at bottom of chat (e600), then leaves for another view.
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(
       () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e600",
       null,
@@ -1408,7 +1409,7 @@ test("SE30-01 P1-2: desktop 200 unread with first_unread in window and read.id p
     await page.waitForTimeout(200);
 
     // 3. Return to chat while around=e600 fails: must land at first_unread e601 (NOT stay at bottom e800).
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e800"]'), null, { timeout: 5000 });
     await page.waitForTimeout(350);
 
@@ -1450,7 +1451,7 @@ test("SE30-01 R2 P1-1: normal unread load never flashes unread-return pill befor
       });
     });
 
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e601"]'), null, { timeout: 5000 });
     await page.waitForTimeout(200);
 
@@ -1468,7 +1469,7 @@ test("SE30-01 R2 P1-2: after scrolling mid-hang and landing via #super-jump, sen
     const { page, errors } = await openContext(browser, t, DESKTOP);
 
     // 1. Open chat while around= hangs, then user scrolls mid-load (cancels openSuperRead nav).
-    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
     await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e681"]'), null, { timeout: 5000 });
     for (let i = 0; i < 40 && hub.pendingAroundCount() < 1; i++) await page.waitForTimeout(25);
     await page.evaluate(() => {
@@ -1509,7 +1510,7 @@ test("SE30-01 R2 P1-2: after scrolling mid-hang and landing via #super-jump, sen
     // Leave to another view and return: must stay near latest (NOT get yanked back to e601).
     await page.evaluate(() => { location.hash = "#/auto/inbox"; });
     await page.waitForTimeout(200);
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForTimeout(350);
     const afterReturn = await chatState(page);
     assert.ok(afterReturn.visibleIds.some((id) => Number(id.slice(1)) >= 850),

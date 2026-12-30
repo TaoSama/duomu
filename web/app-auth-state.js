@@ -775,6 +775,15 @@ duomuApp.register(function* (shared) {
       if (lastTimersVersion !== undefined && e.data !== lastTimersVersion) shared.timersVersionChanged?.();
       lastTimersVersion = e.data;
     });
+    ev.addEventListener("inbox-version", (e) => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
+      shared.inboxVersionChanged?.();
+    });
     const reopen = () => { if (current()) connect(); };
     onPatchedEvent(ev, "super", (e) => {
       if (!current()) return;

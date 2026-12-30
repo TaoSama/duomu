@@ -122,7 +122,7 @@ const viewports = [
 for (const vp of viewports) {
   test(`failover banner stays compact with >=44px edge hit targets at ${vp.name}`, async (t) => {
     for (const phase of ["active", "primary_ready", "exhausted", "same_alias_active"]) {
-      const page = await open(t, vp, `?failover=${phase}#/collie`);
+      const page = await open(t, vp, `?failover=${phase}#/duomu`);
       const res = await assertBannerButtons(page, '#resource-alert-bar .ta-row[data-alert-source="failover"]', ".ta-acts button", {
         label: `${vp.name}/${phase}`,
         expectBtnH: vp.expectBtnH,
@@ -190,7 +190,7 @@ for (const vp of [viewports[1], viewports[2], viewports[3]]) {
 test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions at 390px and 720px", async (t) => {
   // 1. 390x844 zh exhausted "备用设置" opens #/settings/duomu on both top -5.5px and bottom +5.5px taps
   for (const edge of ["top", "bottom"]) {
-    const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?failover=exhausted#/collie");
+    const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?failover=exhausted#/duomu");
     const btn = page.locator('#resource-alert-bar [data-fallback-settings-link]');
     await btn.waitFor({ state: "visible" });
     await page.locator("#duomu-hdr-slots:not([hidden])").waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
@@ -231,7 +231,7 @@ test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions 
 
 test("English failover labels stay single-row without overflow at 390px and 720px", async (t) => {
   for (const vp of [viewports[2], viewports[3]]) {
-    const page = await open(t, { ...vp, lang: "en", theme: "dark" }, "?failover=primary_ready#/collie");
+    const page = await open(t, { ...vp, lang: "en", theme: "dark" }, "?failover=primary_ready#/duomu");
     await assertBannerButtons(page, '#resource-alert-bar .ta-row[data-alert-source="failover"]', ".ta-acts button", {
       label: `${vp.name}/en-primary_ready`,
       expectBtnH: vp.expectBtnH,
@@ -241,7 +241,7 @@ test("English failover labels stay single-row without overflow at 390px and 720p
 });
 
 test("foldable failover banner reveals the full clipped title on tap", async (t) => {
-  const page = await open(t, { width: 720, height: 900, mobile: true }, "?failover=active#/collie");
+  const page = await open(t, { width: 720, height: 900, mobile: true }, "?failover=active#/duomu");
   await page.locator("#v-duomu .sidebar-toggle").tap();
   await page.locator(".side").waitFor({ state: "visible" });
   const title = page.locator('#resource-alert-bar [data-alert-source="failover"] .ta-title');

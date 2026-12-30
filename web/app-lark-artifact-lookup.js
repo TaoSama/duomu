@@ -12,8 +12,9 @@
   if (!C) return;
 
   const ENDPOINT = "/api/super/lark-artifact/lookup";
-  // The hub's batch limit for people and for groups (lark_artifact_people.go).
+  // The hub's batch limit for people, groups, and table meta (lark_artifact_people.go).
   const MAX_BATCH = 30;
+  const MAX_TABLES = 12;
   const DAY_MS = 864e5;
 
   const chunks = (list, size) => {
@@ -22,12 +23,13 @@
     return out;
   };
 
-  function defaultPost(body) {
+  function defaultPost(body, opts = {}) {
     return fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
       cache: "no-store",
+      signal: opts.signal,
       body: JSON.stringify(body),
     }).then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(res.statusText), { status: res.status }))));
   }
@@ -40,7 +42,7 @@
 
     function cache() {
       const key = langKey();
-      if (!known.has(key)) known.set(key, { users: new Map(), chats: new Map(), docs: new Map(), pictured: new Set(), asked: new Set() });
+      if (!known.has(key)) known.set(key, { users: new Map(), chats: new Map(), docs: new Map(), tables: new Map(), pictured: new Set(), asked: new Set() });
       return known.get(key);
     }
 
@@ -114,7 +116,9 @@
         if (label && g.joined) label.textContent = tx("larkReader.groupCardJoined", "群名片（已加入）");
       }
       const meta = body.querySelector("[data-lk-doc-meta]");
-      const m = meta && c.docs.get(meta.dataset.lkDocMeta);
+      const docId = meta?.dataset.lkDocMeta || "";
+      const docRev = meta?.dataset.lkDocRev || "0";
+      const m = meta && c.docs.get(docId);
       if (m && !meta.childElementCount) {
         const doc = meta.ownerDocument;
         // Someone contact search cannot find (left, or hidden) gets no empty chip.
@@ -127,6 +131,22 @@
           when.className = "lk-meta-time";
           when.textContent = modified(m.modified_at);
           meta.append(when);
+        }
+      }
+      if (docId) {
+        for (const box of body.querySelectorAll("[data-lk-table]")) {
+          const t = c.tables.get(`${docId}:${docRev}:${box.dataset.lkTable}`);
+          if (!t) continue;
+          if (t.header_column) {
+            for (const td of box.querySelectorAll("td[data-lk-col0]")) {
+              if (!td.closest || td.closest("[data-lk-table]") === box) td.classList.add("lk-th-col");
+            }
+          }
+          if (t.header_row) {
+            for (const td of box.querySelectorAll("td[data-lk-row0]")) {
+              if (!td.closest || td.closest("[data-lk-table]") === box) td.classList.add("lk-th-row");
+            }
+          }
         }
       }
       return renamed;
@@ -159,10 +179,22 @@
     }
 
     let queue = Promise.resolve();
+    let tableJob = null; // { ctrl, docId, docRev, keys, c }
 
-    // Ask for what the drawn body names and nobody asked for yet. Requests run
-    // one after another; each answer lands in whatever body is shown then.
+    function cancelTables() {
+      if (!tableJob) return;
+      const prev = tableJob;
+      tableJob = null;
+      prev.ctrl.abort();
+      for (const key of prev.keys) prev.c.asked.delete(`table:${key}`);
+    }
+
+    // Ask for what the drawn body names and nobody asked for yet. Names,
+    // groups, and document owner land first; table header metadata follows in
+    // its own cancellable request so slow tables never delay names/owner or
+    // queue behind a closed/switched document.
     function fill() {
+      cancelTables();
       const body = currentBody();
       if (!body) return;
       apply(body);
@@ -176,16 +208,68 @@
       };
       const users = [...new Set([...body.querySelectorAll("[data-lk-user]")].map((el) => el.dataset.lkUser))];
       const chats = [...new Set([...body.querySelectorAll("[data-lk-chat]")].map((el) => el.dataset.lkChat))];
-      const docId = body.querySelector("[data-lk-doc-meta]")?.dataset.lkDocMeta || "";
+      const metaEl = body.querySelector("[data-lk-doc-meta]");
+      const docId = metaEl?.dataset.lkDocMeta || "";
+      const docRev = metaEl?.dataset.lkDocRev || "0";
+      const tables = docId
+        ? [...new Set([...body.querySelectorAll("[data-lk-table]")].map((el) => el.dataset.lkTable).filter(Boolean))].slice(0, MAX_TABLES)
+        : [];
       const unnamed = users.filter((id) => !c.users.has(id) && fresh("name", id));
       const unknownChats = chats.filter((id) => !c.chats.has(id) && fresh("chat", id));
+      const unknownTables = tables.filter((id) => !c.tables.has(`${docId}:${docRev}:${id}`));
       const doc = docId && !c.docs.has(docId) && fresh("doc", docId) ? docId : "";
-      queue = queue.then(() => lookUp(c, language, { users, unnamed, unknownChats, doc, docId, fresh, mine }));
+      queue = queue.then(() => lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }));
     }
 
-    async function lookUp(c, language, { users, unnamed, unknownChats, doc, docId, fresh, mine }) {
+    function fetchTables(c, language, { docId, docRev, unknownTables }) {
+      if (!docId || !unknownTables.length) return;
+      const activeMeta = currentBody()?.querySelector?.("[data-lk-doc-meta]");
+      if (!activeMeta || activeMeta.dataset.lkDocMeta !== docId || (activeMeta.dataset.lkDocRev || "0") !== docRev) return;
+      const pendingIds = [];
+      const keys = [];
+      for (const id of unknownTables) {
+        const key = `${docId}:${docRev}:${id}`;
+        if (c.tables.has(key) || c.asked.has(`table:${key}`)) continue;
+        c.asked.add(`table:${key}`);
+        pendingIds.push(id);
+        keys.push(key);
+      }
+      if (!pendingIds.length) return;
+      cancelTables();
+      const ctrl = new AbortController();
+      const job = { ctrl, docId, docRev, keys, c };
+      tableJob = job;
+      post({
+        users: [],
+        chats: [],
+        doc: docId,
+        doc_rev: Number(docRev) || 0,
+        tables: pendingIds,
+        tables_only: true,
+        lang: language,
+      }, { signal: ctrl.signal }).then((res) => {
+        if (tableJob === job) tableJob = null;
+        if (ctrl.signal.aborted) return;
+        const retryTables = new Set(res?.retry?.tables || []);
+        for (const id of pendingIds) {
+          const key = `${docId}:${docRev}:${id}`;
+          if (retryTables.has(id)) c.asked.delete(`table:${key}`);
+          else c.tables.set(key, res?.tables?.[id] || {});
+        }
+        const body = currentBody();
+        if (body) apply(body);
+      }).catch((err) => {
+        if (tableJob === job) tableJob = null;
+        for (const key of keys) c.asked.delete(`table:${key}`);
+        if (!ctrl.signal.aborted && err?.name !== "AbortError" && err?.status !== 404) {
+          console.warn("lark table lookup", err);
+        }
+      });
+    }
+
+    async function lookUp(c, language, { users, unnamed, unknownChats, unknownTables, doc, docId, docRev, fresh, mine }) {
       try {
-        // Names (with the owner) and groups, then one pass over the page.
+        // Names (with the owner) and groups land first without waiting on tables.
         const nameBatches = chunks(unnamed, MAX_BATCH), chatBatches = chunks(unknownChats, MAX_BATCH);
         const rounds = Math.max(nameBatches.length, chatBatches.length, doc ? 1 : 0);
         for (let i = 0; i < rounds; i++) {
@@ -198,6 +282,9 @@
           const body = currentBody();
           if (body) keepPlace(currentScroller(), () => apply(body));
         }
+        // Start table header metadata in its own cancellable request right after
+        // names and owner are settled, without blocking future documents' queue.
+        fetchTables(c, language, { docId, docRev, unknownTables });
         // Pictures, a batch at a time; avatars keep their size.
         const meta = c.docs.get(docId);
         const unpictured = [...new Set([...users, meta?.owner, meta?.modifier].filter(Boolean))]
@@ -217,7 +304,7 @@
       }
     }
 
-    return { apply, fill };
+    return { apply, fill, cancelTables };
   }
 
   Object.assign(C, { createLookup });

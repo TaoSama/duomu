@@ -55,7 +55,7 @@ async function openPage(t, viewport) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.goto(DEMO_URL + "?clean#/duomu");
   await page.locator("#super-thread .msg").first().waitFor();
   await page.evaluate(serveLongFiles, LINES);
   t.after(() => assert.deepEqual(errors, []));

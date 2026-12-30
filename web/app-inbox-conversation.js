@@ -337,6 +337,9 @@ duomuApp.register(function* (shared) {
     if (sub === "webhooks") return ["settings"];
     return ["settings", "ext", "inbox"];
   }
+  // A forced request replaces the one in flight, so others wait on it: sent
+  // down a dead connection it would never be answered and hold them all up.
+  const INBOX_FORCE_MS = 15000;
   function fetchAuto(src, opts = {}) {
     const autoVersion = autoInflight._ver || (autoInflight._ver = {});
     const autoStartedVersion = autoInflight._started || (autoInflight._started = {});
@@ -350,7 +353,7 @@ duomuApp.register(function* (shared) {
     autoStartedVersion[src] = Math.max(autoStartedVersion[src] || 0, reqVersion);
     if (src === "inbox" && inboxKnown.authVersion !== authVersion) inboxKnown = { authVersion };
     const request = src === "settings" ? (0, shared.readSuperSettings)()
-      : src === "inbox" ? (0, shared.api)(AUTO_PATH.inbox, { known: inboxKnown }) : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
+      : src === "inbox" ? (0, shared.api)(AUTO_PATH.inbox, { known: inboxKnown, signal: opts.force ? AbortSignal.timeout(INBOX_FORCE_MS) : undefined }) : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const authChanged = () => authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
     const superseded = () => (autoVersion[src] || 0) !== reqVersion || autoInflight[src] !== p;
     const p = request.then((r) => {

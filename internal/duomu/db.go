@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS ext_progress_receipts (
 );
 CREATE INDEX IF NOT EXISTS ext_progress_receipts_at ON ext_progress_receipts(created_at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
-` + inboxSearchChangeSchema + inboxListChangeSchema + `
+` + inboxSearchChangeSchema + inboxListChangeSchema + inboxUnreadChangeSchema + `
 CREATE TABLE IF NOT EXISTS inbox_drafts (
   id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL,
   receipt TEXT NOT NULL, data TEXT NOT NULL
@@ -282,7 +282,7 @@ func openDB(path string) (*sql.DB, error) {
 	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
 		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
 	}
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema + reportReceiptSchema + reportInstanceSchema + dreamSkillSchema + bookmarksSchema + timerHistorySchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema + reportReceiptSchema + reportInstanceSchema + dreamSkillSchema + bookmarksSchema + timerHistorySchema + daySummarySchema); err != nil {
 		db.Close()
 		return nil, err
 	}

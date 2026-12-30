@@ -51,14 +51,14 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     closest: (selector) => selector === fileSelector && open() ? sheet : selector === ".fv-head" && header ? target : null,
   };
   const env = {
-    location: { hash: "#/collie" }, innerHeight: 844, performance: { now: () => 0 },
+    location: { hash: "#/duomu" }, innerHeight: 844, performance: { now: () => 0 },
     window: { getSelection: () => null }, matchMedia: () => ({ matches: false }),
     requestAnimationFrame: (callback) => callback(),
     getComputedStyle: (node) => ({ overflowY: node === target ? "auto" : "hidden" }),
     document: {
       addEventListener: (type, callback) => listeners.set(type, callback),
     },
-    navCur: 1, navHash: "#/collie", navTrail: new Map(), fileHistory: new Map(), fileSeq: 0, fileUrl: "",
+    navCur: 1, navHash: "#/duomu", navTrail: new Map(), fileHistory: new Map(), fileSeq: 0, fileUrl: "",
     runOpen: nestedRun ? { root: "e12" } : null,
     $: (selector) => ({
       "#app": { classList: classes, style }, "#file-view": sheet, "#file-view .fv-inner": fileInner,
@@ -354,7 +354,7 @@ test("replacing a wide run after shrinking the window restores the prior file at
 test("opening a quote's reply target leaves the reader visible when both panes cannot fit", () => {
   const { env, open } = fixture({ width: 1440 });
   const fileIdx = env.navCur;
-  env.focusFeedback({ id: "run:e12", scope: "e12", hash: "#/collie", form: { id: "run-composer", _refreshQuotes() {} } });
+  env.focusFeedback({ id: "run:e12", scope: "e12", hash: "#/duomu", form: { id: "run-composer", _refreshQuotes() {} } });
   assert.equal(env.navCur, fileIdx);
   assert.equal(env.runOpen, null);
   assert.equal(open(), true);
@@ -431,7 +431,7 @@ test("Back to the first linked file does not reopen the explicitly closed run", 
 test("an old run history entry can still be explicitly closed before a file", () => {
   const { env, open } = fixture({ width: 2000, nestedFiles: 0, nestedRun: true });
   assert.equal(env.history.state.runStart, undefined);
-  env.history.replaceState({ ...env.history.state, duomuPrev: "#/collie" });
+  env.history.replaceState({ ...env.history.state, duomuPrev: "#/duomu" });
   env.showFilePane("attachment.apk");
   env.dismissRun();
   env.dismissFile();
@@ -480,7 +480,7 @@ test("closing a carried reader keeps its destination route and preserves the ori
   assert.equal(env.navCur, index);
   assert.equal(open(), false);
   assert.equal(env.history.state.file, null);
-  env.navHash = "#/collie";
+  env.navHash = "#/duomu";
   env.history.back();
   assert.equal(open(), true);
   assert.equal(env.history.state, origin);
@@ -506,7 +506,7 @@ test("closing a linked carried reader keeps the destination and preserves browse
   assert.equal(env.navCur, destination);
   assert.equal(env.history.state.file, null);
   assert.equal(open(), false);
-  env.navHash = "#/collie";
+  env.navHash = "#/duomu";
   env.history.back();
   assert.equal(env.history.state, origin);
   assert.equal(open(), true);
@@ -529,7 +529,7 @@ test("a cross-conversation quote replaces the menu step with the destination rea
   assert.equal(env.history.state.overlays, undefined);
   assert.equal(env.history.state.file.path, origin.file.path);
   assert.equal(open(), true);
-  env.navHash = "#/collie";
+  env.navHash = "#/duomu";
   env.history.back();
   assert.equal(env.history.state, origin);
 });
@@ -548,7 +548,7 @@ test("a browser Back during the exit animation cannot trigger a second traversal
 test("delivery opened from the task list owns one mobile history step", () => {
   const layerSource = app.slice(app.indexOf("  let deliveryLayer"), app.indexOf("  function clearDeliveryLink("));
   const env = {
-    navCur: 1, taskAuthenticated: true, location: { hash: "#/collie" },
+    navCur: 1, taskAuthenticated: true, location: { hash: "#/duomu" },
     narrow: () => true, clearDeliveryLink() {},
     layerStep(state) { env.navCur++; env.history.state = state; },
     history: {

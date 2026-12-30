@@ -276,12 +276,19 @@ class HistoryModifiedTest(unittest.TestCase):
             **raw_anon_group,
             "id": "602", "rootId": "600", "threadId": "700",
             "threadMessageType": fake_entities.Message.THREAD_REPLY_MESSAGE,
-            "anonymousInfo": {"isAnonymous": True},
+            "anonymousInfo": {"anonymousChatterId": "89"},
+        }
+        raw_live_normal = {
+            **raw_anon_group,
+            "id": "603",
+            "anonymousInfo": {"isAnonymous": True, "isSender": False},
         }
         decoded_group = message_view.decode(fake_U, raw_anon_group)
         decoded_topic = message_view.decode(fake_U, raw_anon_topic)
+        decoded_normal = message_view.decode(fake_U, raw_live_normal)
         self.assertTrue(decoded_group.get("anonymous"))
         self.assertTrue(decoded_topic.get("anonymous"))
+        self.assertFalse(decoded_normal.get("anonymous"))
 
         f = lark.Feishu(fake_U, "feishu", lambda _: None)
         f.me = "11"
@@ -302,17 +309,21 @@ class HistoryModifiedTest(unittest.TestCase):
              patch.object(lark.request_context, "enrich", return_value=None):
             live_group = f.normalize(decoded_group)
             live_topic = f.normalize(decoded_topic)
+            live_normal = f.normalize(decoded_normal)
             self.assertFalse(live_group.get("profile_sender", False))
             self.assertFalse(live_topic.get("profile_sender", False))
+            self.assertTrue(live_normal.get("profile_sender", False))
 
         with patch.object(history.reply_view, "parent_id", return_value=""), \
              patch.object(history.reply_view, "enrich", return_value=None), \
              patch.object(history, "recallable", return_value=False), \
              patch.object(history, "remember", return_value=None):
-            rendered = f.history.render_rows("99", [raw_anon_group, raw_anon_topic])
-        self.assertEqual(len(rendered), 2)
-        for row in rendered:
-            self.assertFalse(row.get("profile_sender", False))
+            rendered = f.history.render_rows("99", [raw_anon_group, raw_anon_topic, raw_live_normal])
+        self.assertEqual(len(rendered), 3)
+        by_id = {row["id"]: row for row in rendered}
+        self.assertFalse(by_id["601"].get("profile_sender", False))
+        self.assertFalse(by_id["602"].get("profile_sender", False))
+        self.assertTrue(by_id["603"].get("profile_sender", False))
 
     def test_live_recall_push_emits_recalled_view_and_clears_profile_sender(self):
         import lark
@@ -598,7 +609,8 @@ class HistoryModifiedTest(unittest.TestCase):
             self.assertEqual(by_ids_decoded["chatters"][43]["type"], 1)
             self.assertEqual(by_ids_decoded["chatters"][44]["type"], 2)
 
-            # Build real cmd 43 protobuf response covering absent, 0 (FROMTYPE_UNSPECIFIED), and explicit USER/BOT/SYSTEM.
+            # Build real cmd 43 protobuf response covering absent, 0 (FROMTYPE_UNSPECIFIED), and explicit USER/BOT/SYSTEM,
+            # with live-captured field 54 wire bytes (08011000 -> {"isAnonymous": True, "isSender": False}) on normal rows.
             msg_pb = pos_resp_cls()
             msg_specs = [
                 # (pos, mid, from_id, from_type, msg_type, expected_clickable)
@@ -613,6 +625,7 @@ class HistoryModifiedTest(unittest.TestCase):
                 (9, "909", "47", 0, 4, False),     # 0 fromType + 0 Chatter.type + botConfig
                 (10, "910", "48", 0, 4, False),    # 0 fromType + 0 Chatter.type + isAnonymous
                 (11, "911", "43", 1, 6, False),    # explicit SYSTEM message
+                (12, "912", "44", 1, 14, False),   # live-observed bot card with fromType=1 but Chatter.type=2
             ]
             for pos, mid, uid, ftype, mtype, _ in msg_specs:
                 m = msg_pb.messages[pos]
@@ -624,10 +637,12 @@ class HistoryModifiedTest(unittest.TestCase):
                 m.chatType = 2
                 m.position = pos
                 m.createTime = 1_700_000_000 + pos
+                m.anonymousInfo.ParseFromString(b"\x08\x01\x10\x00")
                 if ftype is not None:
                     m.fromType = ftype
             pos_decoded = sdk.gateway.response_to_dict(pos_resp_cls, msg_pb.SerializeToString())
             raws = [pos_decoded["messages"][pos] for pos, *_ in msg_specs]
+            self.assertEqual(raws[0]["anonymousInfo"], {"isAnonymous": True, "isSender": False})
             self.assertNotIn("fromType", raws[0])
             self.assertEqual(raws[1]["fromType"], 0)
             self.assertEqual(raws[2]["fromType"], 1)

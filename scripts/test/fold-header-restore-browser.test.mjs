@@ -56,7 +56,7 @@ const LONG_QUOTA = {
   },
 };
 
-async function openPage(t, { width, height, touch = true, lang = "zh", collapsed = false, sideW = 268 }, hash = "#/collie") {
+async function openPage(t, { width, height, touch = true, lang = "zh", collapsed = false, sideW = 268 }, hash = "#/duomu") {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -333,9 +333,11 @@ test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ex
 test("non-session pages and collapsed foldable views keep baseline header heights unchanged", async (t) => {
   // Non-session pages at 710x780 (both collapsed and expanded) stay at 57px compact header height.
   for (const collapsed of [true, false]) {
-    const page = await openPage(t, { width: 710, height: 780, touch: true, lang: "zh", collapsed, sideW: 268 }, "#/collie");
+    const page = await openPage(t, { width: 710, height: 780, touch: true, lang: "zh", collapsed, sideW: 268 }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     if (collapsed) {
+      // The quota row, which arrives after the page, is part of this height.
+      await page.locator("#duomu-hdr-slots .hs-trigger").waitFor({ state: "visible" });
       const dm = await measureHeader(page, "#v-duomu > .d-head");
       assert.ok(Math.abs(dm.head.height - 102) <= 2, `710 collapsed duomu header keeps 102px baseline (got ${dm.head.height})`);
     }
@@ -413,7 +415,7 @@ test("foldable 600-760 sidebar search row and filter strip keep main position (4
     { width: 1024, sideW: null, touch: false },
     { width: 1440, sideW: null, touch: false },
   ]) {
-    const page = await openPage(t, { width: vp.width, height: 780, touch: vp.touch, lang: "zh", collapsed: false, sideW: vp.sideW }, "#/collie");
+    const page = await openPage(t, { width: vp.width, height: 780, touch: vp.touch, lang: "zh", collapsed: false, sideW: vp.sideW }, "#/duomu");
     await page.locator(".side-filter-row").waitFor({ state: "visible" });
     await page.waitForTimeout(60);
     const m = await page.evaluate(() => {

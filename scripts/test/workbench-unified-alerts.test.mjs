@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { loadAlerts } from "./resource-alerts-harness.mjs";
 
 function loadWorkbenchStatus(globals = {}) {
@@ -552,7 +552,7 @@ test("inline snooze state stays scoped to its active view and never leaks into p
   h.exported.renderResourceAlerts();
   staleCalls.length = 0;
 
-  // Opening inline snooze from #resource-alert-bar on #/collie keeps topAlertInlineSnoozeId null
+  // Opening inline snooze from #resource-alert-bar on #/duomu keeps topAlertInlineSnoozeId null
   // so a background-warmed/parked Today view (#v-wb) never paints a duplicate .ta-inline-snooze.
   const barBtn = { dataset: { taSnoozeOpen: "bulk:0" }, closest: (sel) => (sel === "#resource-alert-bar" ? {} : null) };
   await h.exported.handleTopAlertClick({
@@ -569,7 +569,7 @@ test("inline snooze state stays scoped to its active view and never leaks into p
     stopPropagation() {},
     target: { closest: (sel) => (sel === "[data-ta-pick]" ? pickBtn : null) },
   });
-  assert.deepEqual(staleCalls, [["today"]], "committing snooze on #/collie must mark parked Today stale");
+  assert.deepEqual(staleCalls, [["today"]], "committing snooze on #/duomu must mark parked Today stale");
 
   // Restore and switch to Today: opening inline snooze in #v-wb does not paint a duplicate capsule in #resource-alert-bar.
   const M = h.model;

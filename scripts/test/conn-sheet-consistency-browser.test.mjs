@@ -23,7 +23,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPop(t, { width, height, mobile = true, lang = "zh", theme = "light", query = "?clean#/collie", customHA = null }) {
+async function openPop(t, { width, height, mobile = true, lang = "zh", theme = "light", query = "?clean#/duomu", customHA = null }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -142,6 +142,7 @@ async function auditPopover(page) {
     const closeSvg = pop.querySelector("#ha-pop-close svg");
     const verEl = pop.querySelector("#ha-pop-ver");
     const linkSvg = pop.querySelector(".ha-pop-link svg");
+    const moreSvg = pop.querySelector("#ha-pop-more svg");
 
     const hitHeight = (el) => {
       const r = el.getBoundingClientRect();
@@ -169,6 +170,7 @@ async function auditPopover(page) {
       tags,
       secHeads,
       secMetas,
+      moreSvg: moreSvg ? styleOf(moreSvg) : null,
       dots,
       hubRows,
       mRows,
@@ -269,7 +271,8 @@ test("connection sheet has consistent fonts, sizes, edges, and row alignment acr
     }
     const rightEdgeRef = m.secMetas[0].right;
     const rightTargets = [
-      ...m.secMetas,
+      m.secMetas[0],
+      ...(m.moreSvg ? [m.moreSvg] : m.secMetas),
       ...m.hubRows.filter((r) => r.right).map((r) => r.right),
       ...m.mRows.map((r) => r.right),
       ...(m.linkSvg ? [m.linkSvg] : []),
@@ -304,7 +307,7 @@ test("connection sheet stays aligned without overflow across EN/dark, long names
     ],
   };
   for (const vp of [{ width: 390, height: 844 }, { width: 673, height: 729 }]) {
-    const pEn = await openPop(t, { ...vp, mobile: true, lang: "en", theme: "dark", query: "?ha=update&clean#/collie", customHA: longPatch });
+    const pEn = await openPop(t, { ...vp, mobile: true, lang: "en", theme: "dark", query: "?ha=update&clean#/duomu", customHA: longPatch });
     const m = await auditPopover(pEn);
     assert.equal(m.popOverflowX, false, `EN dark long-name ${vp.width}px: zero popover overflow`);
     assert.equal(m.bodyOverflowX, false, `EN dark long-name ${vp.width}px: zero body overflow`);
@@ -324,7 +327,7 @@ test("connection sheet stays aligned without overflow across EN/dark, long names
   }
 
   // Single-Hub (no standby)
-  const pSingle = await openPop(t, { width: 673, height: 729, mobile: true, lang: "zh", theme: "light", query: "?ha=single&clean#/collie" });
+  const pSingle = await openPop(t, { width: 673, height: 729, mobile: true, lang: "zh", theme: "light", query: "?ha=single&clean#/duomu" });
   const mSingle = await auditPopover(pSingle);
   assert.equal(mSingle.popOverflowX, false, "single-hub 673px: zero overflow");
   assert.equal(mSingle.secHeads.length, 2, "single-hub renders 2 sections");

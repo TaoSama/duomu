@@ -1,5 +1,5 @@
 // Shared real-browser harness for the reader e2e tests: serves the real web/
-// tree with harness.js injected before boot, and opens a page on #/collie.
+// tree with harness.js injected before boot, and opens a page on #/duomu.
 import { createServer } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -58,7 +58,7 @@ export async function launch(chromium, viewport, touch = false) {
   return {
     context, page, errors,
     async goto(origin) {
-      await page.goto(origin + "/#/collie", { waitUntil: "load" });
+      await page.goto(origin + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
       await page.evaluate(() => window.__e2e.nextFrame());
     },

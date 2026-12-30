@@ -41,7 +41,7 @@ func (s *Server) superLarkArtifactRead(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), larkArtifactReadTimeout)
+	ctx, cancel := context.WithTimeout(withLarkReaderPrincipal(r.Context(), s.readerDevice(r)), larkArtifactReadTimeout)
 	defer cancel()
 	ref, err := s.resolveLarkArtifactSource(ctx, req)
 	if err == nil && !s.larkArtifactsEnabled() {

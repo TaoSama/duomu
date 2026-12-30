@@ -21,7 +21,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { width, height, mobile = true, lang = "zh", theme = "light", waitUntil = "networkidle" }, path = "#/collie") {
+async function open(t, { width, height, mobile = true, lang = "zh", theme = "light", waitUntil = "networkidle" }, path = "#/duomu") {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -231,7 +231,7 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
   ];
 
   for (const c of cases) {
-    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/collie");
+    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     await seedDuomuHeader(page, {
       lang: c.lang,
@@ -299,7 +299,7 @@ test("medium-wide phone 431px/480px/500px/559px zh/en (standard + dense): drops 
   ];
 
   for (const c of cases) {
-    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang }, "#/collie");
+    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     await seedDuomuHeader(page, {
       lang: c.lang,
@@ -363,7 +363,7 @@ test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title me
   }
 
   // Topic reader header at 720x800 truncates long title cleanly without overlapping actions.
-  const page = await open(t, { width: 720, height: 800, mobile: true, lang: "zh" }, "#/collie");
+  const page = await open(t, { width: 720, height: 800, mobile: true, lang: "zh" }, "#/duomu");
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   await page.locator(".ptx-chip").first().click();
   await page.locator(".ptx-bar-note .pt-link").first().click();
@@ -397,7 +397,7 @@ test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title me
 });
 
 test("narrow phone 390px solo context preserves label when status and queue are absent", async (t) => {
-  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/collie");
+  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/duomu");
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   await seedDuomuHeader(page, { lang: "zh", idle: false, statusText: "", queue: "", badgeCount: 1, where: "host-a" });
   const m = await inspectHeader(page, "#v-duomu > .d-head");

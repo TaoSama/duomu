@@ -150,7 +150,7 @@ function installFixtureShim(docText, inboxText) {
   };
 }
 
-async function openFixturePage({ width, height, theme, lang, touch = false, hash = "#/collie" }) {
+async function openFixturePage({ width, height, theme, lang, touch = false, hash = "#/duomu" }) {
   const context = await browser.newContext({
     viewport: { width, height },
     isMobile: touch,
@@ -363,7 +363,7 @@ for (const tc of MATRIX) {
 
     // 2. In-app side file reader (#file-view / #fv-body)
     {
-      const { context, page, pageErrors } = await openFixturePage({ ...tc, hash: "#/collie" });
+      const { context, page, pageErrors } = await openFixturePage({ ...tc, hash: "#/duomu" });
       try {
         await page.waitForSelector("#super-thread", { timeout: 15000 });
         await page.evaluate(() => {
@@ -414,7 +414,7 @@ test("Feishu .md attachment preview renders Mermaid + SVG safely with zero XSS e
     { name: "inbox-light-zh", width: 1440, height: 900, theme: "light", lang: "zh" },
     { name: "inbox-dark-en", width: 1440, height: 900, theme: "dark", lang: "en" },
   ]) {
-    const { context, page, pageErrors } = await openFixturePage({ ...tc, hash: "#/collie" });
+    const { context, page, pageErrors } = await openFixturePage({ ...tc, hash: "#/duomu" });
     try {
       await page.waitForSelector("#super-thread", { timeout: 15000 });
       await page.evaluate(() => {

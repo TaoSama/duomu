@@ -136,7 +136,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   }, kind);
 
   await t.test("new Duomu messages do not replace the quickview reading anchor", async () => {
-    const { context, page, errors } = await openPage(834, "#/collie");
+    const { context, page, errors } = await openPage(834, "#/duomu");
     try {
       await page.locator('#super-thread [data-id="e101"]').waitFor({ state: "attached" });
       await page.evaluate(() => {
@@ -154,7 +154,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.waitForFunction(() => location.hash.startsWith("#/auto/hooks/ext/"));
       await page.evaluate(() => window.rvNewMessage());
       await back(page);
-      await page.waitForFunction(() => location.hash === "#/collie");
+      await page.waitForFunction(() => location.hash === "#/duomu");
       await page.waitForFunction((before) => {
         const thread = document.querySelector("#super-thread");
         const scroller = thread.parentElement;
@@ -220,7 +220,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   }
 
   await t.test("same-route search Back restores the closed source search", async () => {
-    const { context, page, errors } = await openPage(834, "#/collie");
+    const { context, page, errors } = await openPage(834, "#/duomu");
     try {
       assert.equal(await page.locator("#super-search").isHidden(), true);
       await openDrawer(page);
@@ -228,7 +228,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search-input").fill("验收");
       await page.waitForTimeout(400);
       await back(page);
-      await page.waitForFunction(() => history.state.duomuIdx === 0 && location.hash === "#/collie");
+      await page.waitForFunction(() => history.state.duomuIdx === 0 && location.hash === "#/duomu");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
       assert.equal(await page.locator(".search-results").isHidden(), true);
@@ -238,7 +238,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   });
 
   await t.test("Forward-reopened drawer restores same-route search on Back", async () => {
-    const { context, page, errors } = await openPage(834, "#/collie");
+    const { context, page, errors } = await openPage(834, "#/duomu");
     try {
       await openDrawer(page);
       await back(page);
@@ -249,7 +249,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search").waitFor({ state: "visible" });
       await page.locator("#super-search-input").fill("回归样本");
       await back(page);
-      await page.waitForFunction(() => history.state?.duomuIdx === 0 && location.hash === "#/collie");
+      await page.waitForFunction(() => history.state?.duomuIdx === 0 && location.hash === "#/duomu");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
       assert.equal(await page.locator(".search-results").isHidden(), true);
@@ -259,7 +259,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   });
 
   await t.test("closing search opened from the drawer leaves no dead step", async () => {
-    const { context, page, errors } = await openPage(834, "#/collie");
+    const { context, page, errors } = await openPage(834, "#/duomu");
     const at = (idx) => page.waitForFunction((want) => history.state?.duomuIdx === want, idx);
     const search = page.locator("#super-search");
     try {
@@ -286,7 +286,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search-close").click();
       await search.waitFor({ state: "hidden" });
       await page.waitForTimeout(200);
-      assert.equal(await page.evaluate(() => location.hash), "#/collie");
+      assert.equal(await page.evaluate(() => location.hash), "#/duomu");
       await page.locator("#super-search-btn").click();
       await search.waitFor({ state: "visible" });
       await at(3);
@@ -300,7 +300,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   });
 
   await t.test("Forward-reopened drawer captures source changes made after the first Back", async () => {
-    const { context, page, errors } = await openPage(834, "#/collie");
+    const { context, page, errors } = await openPage(834, "#/duomu");
     try {
       await page.locator("#side-search-input").fill("shop-web");
       await openDrawer(page);
@@ -315,7 +315,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator(".qv-ext").first().click();
       await page.waitForFunction(() => location.hash.startsWith("#/auto/hooks/ext/"));
       await back(page);
-      await page.waitForFunction(() => location.hash === "#/collie" && history.state?.duomuIdx === 0);
+      await page.waitForFunction(() => location.hash === "#/duomu" && history.state?.duomuIdx === 0);
       await page.waitForTimeout(500);
 
       assert.equal(await page.locator("#side-search-input").inputValue(), "shop-api");

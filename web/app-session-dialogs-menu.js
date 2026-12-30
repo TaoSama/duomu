@@ -80,7 +80,7 @@ duomuApp.register(function* (shared) {
         shared.lifecycleCounts.request?.abort();
         shared.lifecycleCounts.request = null;
         page.rows = page.rows.filter((h) => h.id !== id);
-        if (closeCurrent) location.hash = (0, shared.narrow)() ? "#/" : "#/collie";
+        if (closeCurrent) location.hash = (0, shared.narrow)() ? "#/" : duomuMainRoute.home;
         (0, shared.loadVisibleLifecycle)();
         (0, shared.renderSessions)();
       },
@@ -689,7 +689,7 @@ duomuApp.register(function* (shared) {
     if (!await ask({ title: globalThis.DuomuI18n?.t("ctx.closeTermTitle", { name: r.term }) ?? `关闭终端「${r.term}」？`, text: globalThis.DuomuI18n?.t("ctx.closeTermText") ?? "里面在跑的进程会被结束。", ok: globalThis.DuomuI18n?.t("common.close") ?? "关闭", warn: true })) return;
     await (0, shared.postPaneChecked)(r.id, (0, shared.paneURL)(r.id, "close"), {}, "close");
     shared.state = { ...shared.state, shells: shared.state.shells.filter((a) => a.pane_id !== r.id) };
-    if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
+    if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", duomuMainRoute.home);
     if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
     (0, shared.renderSessions)();
     (0, shared.toast)(globalThis.DuomuI18n?.t("ctx.closed") ?? "已关闭");

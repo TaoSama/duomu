@@ -382,8 +382,8 @@
           const result = await ask(state, "handoff", { comment, notice: comment ? "" : notice?.id || "", text, excerpts,
             source_link: parts.some(([id]) => id === "link") && !confirmed.omit.includes("link") });
           discardDraft(state, key);
-          const href = result.href || "";
-          const action = /^#\/collie(?:\?entry=e[0-9]+)?$/.test(href)
+          const href = duomuMainRoute.canonical(result.href || "");
+          const action = href === duomuMainRoute.home || duomuMainRoute.entryLink.test(href)
             ? { label: tx("doc.openDuomu", "打开 Duomu"), onClick: () => { location.hash = href; } } : undefined;
           toast(tx("doc.handedOff", "已交办给 Duomu"), "", { action });
         }

@@ -65,7 +65,7 @@ async function open(t, viewport, hash) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" });
   t.after(() => context.close());
   await context.route("**/*", (route) => route.abort());
-  await installDemoRoute(context);
+  await installDemoRoute(context, { separateScripts: true });
   // The app keeps its functions private; publish them so a walk can start a
   // state the demo has no button for.
   const modules = readFileSync(`${demoDir}/app-modules.js`, "utf8").replace("const state = ", "const state = window.__app = ");
@@ -130,7 +130,7 @@ test("the update bar follows the chat header while the view and its status slots
     await expectStates(page, `${size} settings`, { off: ["view-duomu", "has-update"] });
     await offerUpdate(page);
     await expectStates(page, `${size} offered`, { on: ["has-update"], off: ["view-duomu"] });
-    await go(page, "#/collie");
+    await go(page, "#/duomu");
     await expectStates(page, `${size} chat`, { on: ["has-update", "view-duomu"] });
     for (const hidden of [false, true, false]) {
       await page.locator("#duomu-hdr-slots").evaluate((el, h) => { el.hidden = h; }, hidden);
@@ -163,7 +163,7 @@ test("conversation details hide the tab bar and give it back however they close"
 
   // Leaving by a link instead of Back, for example to the chat or a session.
   const session = await page.evaluate(() => document.querySelector('a[href^="#/p/"]').getAttribute("href"));
-  for (const hash of ["#/collie", session, "#/tasks"]) {
+  for (const hash of ["#/duomu", session, "#/tasks"]) {
     await go(page, "#/auto/inbox");
     await page.locator("#v-auto").locator(row).first().click();
     await expectStates(page, `inbox detail before ${hash}`, { on: ["conv-detail-open"], tabbar: false });
@@ -182,14 +182,14 @@ test("conversation details hide the tab bar and give it back however they close"
   await expectStates(page, "workbench after Back", { off: ["conv-detail-open"], tabbar: true });
   await page.locator("#v-wb").locator(row).first().click();
   await expectStates(page, "workbench detail again", { on: ["conv-detail-open"], tabbar: false });
-  await go(page, "#/collie");
+  await go(page, "#/duomu");
   await expectStates(page, "chat from a workbench detail", { on: ["view-duomu"], off: ["conv-detail-open"], tabbar: true });
 });
 
 test("the reader and the keyboard take the bottom edge from the tab bar and the composer", async (t) => {
   const page = await open(t, PHONE, WIDE_FILE);
   await expectStates(page, "file on load", { on: ["reading-file"], off: ["view-duomu"], tabbar: false });
-  await go(page, "#/collie");
+  await go(page, "#/duomu");
   await expectStates(page, "chat", { on: ["view-duomu"], off: ["reading-file"], tabbar: true });
   const composerGap = () => page.locator("#super-composer").evaluate((el) => getComputedStyle(el).paddingBottom);
   assert.equal(await composerGap(), "8px");
@@ -208,7 +208,7 @@ test("the reader and the keyboard take the bottom edge from the tab bar and the 
 test("the Feishu reader marks the pane only while it is the open file", async (t) => {
   for (const viewport of [PHONE, DESKTOP]) {
     const size = `${viewport.width}px`;
-    const page = await open(t, viewport, "#/collie");
+    const page = await open(t, viewport, "#/duomu");
     await expectStates(page, `${size} chat`, { on: ["view-duomu"], off: ["has-file", "has-lark-file"] });
     const openLark = () => page.evaluate(() => void window.duomuLarkReader.openLink({ url: "https://team.feishu.cn/docx/DOC1", title: "Plan", kind: "docx" }));
     await openLark();
@@ -227,7 +227,7 @@ test("the Feishu reader marks the pane only while it is the open file", async (t
 });
 
 test("prompt buttons use one hover tip, the page's own", async (t) => {
-  const page = await open(t, DESKTOP, "#/collie");
+  const page = await open(t, DESKTOP, "#/duomu");
   const button = page.locator(".prompt-buttons-dock [data-prompt-button][data-prompt-tip]:visible").first();
   const ownTip = () => button.evaluate((el) => getComputedStyle(el, "::after").content);
   if (!await has(page, "icon-tips")) assert.notEqual(await ownTip(), "none", "without the page's tip the button draws one");
@@ -239,7 +239,7 @@ test("prompt buttons use one hover tip, the page's own", async (t) => {
 
 test("every page starts with the right states when it is loaded directly", async (t) => {
   for (const [hash, on, tabbar] of [
-    ["#/collie", ["view-duomu"], true], ["#/today", [], true], ["#/tasks", [], true], ["#/more", [], true],
+    ["#/duomu", ["view-duomu"], true], ["#/today", [], true], ["#/tasks", [], true], ["#/more", [], true],
     ["#/auto/inbox", [], true], ["#/devices/machines", [], true], ["#/settings/general", [], true],
     [WIDE_FILE, ["reading-file"], false],
   ]) {
@@ -254,7 +254,7 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
   const seen = (page) => page.evaluate(() => [...window.__seen]);
   for (const viewport of [PHONE, DESKTOP]) {
     const size = `${viewport.width}px`;
-    const page = await open(t, viewport, "#/collie");
+    const page = await open(t, viewport, "#/duomu");
     await expectStates(page, `${size} chat`, { on: ["view-duomu"] });
     // Filtering by topic hides rows, so another row becomes the last one.
     const topics = await page.locator("#ptx-bar [data-ptx-filter]").evaluateAll((els) => [...new Set(els.map((el) => el.dataset.ptxFilter))].filter(Boolean));
@@ -278,9 +278,9 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
       assert.equal(await row.evaluate((el) => el.classList.contains("has-state")), state, `${size} dispatch ${JSON.stringify(change)}`);
     }
     const sessions = await page.evaluate(() => ["#/p/", "#/x/"].map((kind) => document.querySelector(`a[href^="${kind}"]`)?.getAttribute("href")));
-    for (const hash of [...sessions, "#/collie"]) {
+    for (const hash of [...sessions, "#/duomu"]) {
       await go(page, hash);
-      await expectStates(page, `${size} ${hash}`, hash === "#/collie" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
+      await expectStates(page, `${size} ${hash}`, hash === "#/duomu" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
       if (!hash.startsWith("#/x/")) continue;
       for (const status of ["working", "idle", "blocked"]) {
         await page.evaluate((status) => {

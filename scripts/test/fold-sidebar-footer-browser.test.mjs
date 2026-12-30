@@ -45,6 +45,7 @@ function buildPatchedDemo({
   forceLagging = false,
   forceSwitching = false,
   upgradeProgress = null,
+  apiDelayMs = 0,
 } = {}) {
   const remoteTotal = Math.max(0, total - 1);
   const remoteOffline = primaryOffline ? Math.max(0, offlineCount - 1) : offlineCount;
@@ -119,6 +120,16 @@ function buildPatchedDemo({
       `  window.__duomuDemoUpgrade = ${JSON.stringify(wave)};\n  const demoUpgradeSnapshot = () => {`,
     );
   }
+  if (apiDelayMs > 0) {
+    body = body.replace(
+      'if (p === "/api/ha/status") return json(haStatus());',
+      `if (p === "/api/ha/status") { await new Promise((r) => setTimeout(r, ${apiDelayMs})); return json(haStatus()); }`,
+    );
+    body = body.replace(
+      'if (p === "/api/devices") {',
+      `if (p === "/api/devices") { await new Promise((r) => setTimeout(r, ${apiDelayMs}));`,
+    );
+  }
   return body;
 }
 
@@ -132,7 +143,7 @@ async function openDemo(
     theme = "light",
     textScale = "",
     compactSideW = 222,
-    hash = "#/collie",
+    hash = "#/duomu",
     query = "clean",
     total = 8,
     offlineCount = 0,
@@ -140,6 +151,8 @@ async function openDemo(
     forceLagging = false,
     forceSwitching = false,
     upgradeProgress = null,
+    apiDelayMs = 0,
+    reducedMotion = "reduce",
     initScript = null,
   } = {},
 ) {
@@ -152,11 +165,11 @@ async function openDemo(
     locale: lang === "en" ? "en-US" : "zh-CN",
     colorScheme: theme,
     serviceWorkers: "block",
-    reducedMotion: "reduce",
+    reducedMotion,
   });
   t.after(() => context.close());
   const errors = [];
-  const demoBody = buildPatchedDemo({ total, offlineCount, primaryOffline, forceLagging, forceSwitching, upgradeProgress });
+  const demoBody = buildPatchedDemo({ total, offlineCount, primaryOffline, forceLagging, forceSwitching, upgradeProgress, apiDelayMs });
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -195,7 +208,7 @@ async function openDemo(
   const fullUrl = `${origin}/?${effectiveQuery}${hash}`;
   await page.goto(fullUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#app").waitFor();
-  if (hash === "#/collie" && (!mobile || width >= 600)) {
+  if (hash === "#/duomu" && (!mobile || width >= 600)) {
     const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
     if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
       await toggle.click();
@@ -316,10 +329,13 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
     assert.equal(m.footOverflowY, false, `${tag}: no footer Y overflow`);
     assert.equal(m.docOverflowX, false, `${tag}: no page X overflow`);
     assert.ok(m.footH >= 46 && m.footH <= 52, `${tag}: single-row footer height ~49px (got ${m.footH}px)`);
+    const expectedIcons = cfg.compactSideW >= 333
+      ? ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"]
+      : ["nav-wb", "nav-machines", "nav-prefs", "foot-more"];
     assert.deepEqual(
       m.icons.map((b) => b.id),
-      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
-      `${tag}: exact 4 icons in order (changelog moved to More)`,
+      expectedIcons,
+      `${tag}: expected ${expectedIcons.length} icons in order`,
     );
     assert.equal(m.updVisible, false, `${tag}: separate #update-note hidden on foldable`);
     assert.equal(m.pill.ownHit, true, `${tag}: pill center hits itself`);
@@ -389,7 +405,7 @@ test("foldable unfolded: 3 targeted fixes (sticky hover gray bg, partial-offline
     await page.waitForFunction(() => location.hash === "#/changelog");
 
     // Keyboard focus on pill
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#nav-devices").focus();
     const activeId = await page.evaluate(() => document.activeElement?.id || "");
     assert.equal(activeId, "nav-devices", "status pill must be keyboard focusable");
@@ -684,9 +700,9 @@ test("R1 fixes (P1-1, P1-2, P2-1): 222px 2/3-digit counts never clip, lagging+up
 
 test("R2 P1: outage recovery Retry restores footer text, dot, and pill on desktop (1440), phone (390), and foldable (673)", async (t) => {
   for (const vp of [
-    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie", fold: false },
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/duomu", fold: false },
     { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/", fold: false },
-    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie", fold: true },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/duomu", fold: true },
   ]) {
     const page = await openDemo(t, {
       width: vp.width,
@@ -744,6 +760,332 @@ test("R2 P1: outage recovery Retry restores footer text, dot, and pill on deskto
       assert.ok((state.ariaLabel || "").includes("8/8"), `${vp.name}: foldable aria-label restores 8/8`);
     } else {
       assert.equal(state.ariaLabel, null, `${vp.name}: non-foldable keeps main aria-label behavior (null)`);
+    }
+  }
+});
+
+test("footer transition/updating text matches normal online font-weight on desktop (1440), phone (390), and foldable (673)", async (t) => {
+  const readWeight = (page) => page.evaluate(() => {
+    const dev = document.querySelector("#nav-devices");
+    const visText = [...dev.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
+      .find((el) => getComputedStyle(el).display !== "none");
+    const transit = visText?.querySelector(".foot-transit-part") || null;
+    const probe = (v) => {
+      const d = document.createElement("span");
+      d.style.color = `var(${v})`;
+      document.body.appendChild(d);
+      const c = getComputedStyle(d).color;
+      d.remove();
+      return c;
+    };
+    return {
+      text: visText?.textContent?.trim() || "",
+      baseWeight: visText ? getComputedStyle(visText).fontWeight : "",
+      transitText: transit?.textContent?.trim() || "",
+      transitWeight: transit ? getComputedStyle(transit).fontWeight : "",
+      transitColor: transit ? getComputedStyle(transit).color : "",
+      colorAttn: probe("--attn"),
+    };
+  });
+
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, mobile: false, compactSideW: 0, hash: "#/collie" },
+    { name: "phone-390", width: 390, height: 844, mobile: true, compactSideW: 0, hash: "#/" },
+    { name: "foldable-673", width: 673, height: 730, mobile: true, compactSideW: 222, hash: "#/collie" },
+  ]) {
+    const pNorm = await openDemo(t, {
+      width: vp.width, height: vp.height, mobile: vp.mobile, compactSideW: vp.compactSideW, hash: vp.hash,
+      lang: "zh", total: 8, query: "clean",
+    });
+    const norm = await readWeight(pNorm);
+
+    // Mixed transition state (downloading + restarting -> "3/8 在线 · 5 过渡中")
+    const pTrans = await openDemo(t, {
+      width: vp.width, height: vp.height, mobile: vp.mobile, compactSideW: vp.compactSideW, hash: vp.hash,
+      lang: "zh", total: 8, query: "ha=update&clean",
+      upgradeProgress: { done: 3 },
+    });
+    const trans = await readWeight(pTrans);
+    assert.equal(trans.baseWeight, norm.baseWeight, `${vp.name}: transition base weight matches normal (${trans.baseWeight} vs ${norm.baseWeight})`);
+    if (vp.name !== "foldable-673") {
+      assert.ok(trans.transitText.length > 0, `${vp.name}: expected .foot-transit-part during transition (got "${trans.text}")`);
+      assert.equal(trans.transitWeight, norm.baseWeight, `${vp.name}: "${trans.transitText}" must not bold vs normal (${trans.transitWeight} vs ${norm.baseWeight})`);
+      assert.equal(trans.transitColor, trans.colorAttn, `${vp.name}: transit text keeps --attn color`);
+    }
+  }
+});
+
+test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping More), dragging narrower folds it back, and longest status texts never clip", async (t) => {
+  const readMoreItems = async (page) => {
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const info = await page.evaluate(() => {
+      const menu = document.querySelector("#foot-menu");
+      const vis = [...menu.querySelectorAll('[role="menuitem"]')].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      );
+      const sep = menu.querySelector(".foot-menu-folded-sep");
+      return {
+        firstId: vis[0]?.id || "",
+        hasFoldChangelog: vis.some((el) => el.id === "menu-fold-changelog"),
+        sepVisible: Boolean(sep && getComputedStyle(sep).display !== "none" && sep.getBoundingClientRect().height > 0),
+      };
+    });
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu").waitFor({ state: "hidden" });
+    return info;
+  };
+
+  const setCompactW = async (page, w) => {
+    await page.evaluate((val) => {
+      document.querySelector("#app").style.setProperty("--compact-side-w", `${val}px`);
+    }, w);
+    await page.waitForFunction(
+      (target) => Math.abs(document.querySelector(".side").getBoundingClientRect().width - target) < 0.05,
+      w,
+      { timeout: 1500 },
+    );
+  };
+
+  // 1) Drag wider & drag narrower via real pointer drag on #side-grip (820x900, zh)
+  {
+    const page = await openDemo(t, { width: 820, height: 900, mobile: true, compactSideW: 222, lang: "zh" });
+    const narrow = await readFooterLayout(page);
+    assert.deepEqual(narrow.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"], "narrow 222px hides #nav-changelog");
+    const moreNarrow = await readMoreItems(page);
+    assert.equal(moreNarrow.firstId, "menu-fold-changelog", "narrow More puts changelog first");
+    assert.equal(moreNarrow.hasFoldChangelog, true);
+    assert.equal(moreNarrow.sepVisible, true);
+
+    // Drag #side-grip right from 222px to ~356px
+    const grip = await page.locator("#side-grip").boundingBox();
+    assert.ok(grip, "side-grip exists");
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    for (let dx = 16; dx <= 140; dx += 16) {
+      await page.mouse.move(grip.x + grip.width / 2 + dx, grip.y + grip.height / 2);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+
+    const wide = await readFooterLayout(page);
+    assert.ok(wide.footW >= 340, `dragged wider (got footW=${wide.footW})`);
+    assert.equal(wide.footH, 49, "row height stays 49px after dragging wider");
+    assert.equal(wide.footOverflowX, false);
+    assert.equal(wide.pill.textClipped, false);
+    assert.deepEqual(
+      wide.icons.map((b) => b.id),
+      ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+      "wide sidebar reveals #nav-changelog in exact order",
+    );
+    // Check identical icon size and uniform gaps across all 5 icons
+    const gaps = [];
+    for (let i = 0; i < wide.icons.length; i++) {
+      const b = wide.icons[i];
+      assert.ok(Math.abs(b.width - 32) <= 0.5 && Math.abs(b.height - 32) <= 0.5, `${b.id} stays 32x32`);
+      assert.ok(b.hitH >= 43.5, `${b.id} keeps >=44px vertical touch hit`);
+      if (i > 0) gaps.push(Math.round((b.left - wide.icons[i - 1].right) * 10) / 10);
+    }
+    assert.ok(gaps.every((g) => Math.abs(g - gaps[0]) <= 0.5), `uniform icon spacing across all 5 icons: ${JSON.stringify(gaps)}`);
+
+    const moreWide = await readMoreItems(page);
+    assert.equal(moreWide.hasFoldChangelog, false, "wide More must NOT duplicate changelog");
+    assert.equal(moreWide.sepVisible, false, "wide More hides folded separator");
+    assert.equal(moreWide.firstId, "menu-connect", "wide More starts directly with Connect");
+
+    // Drag #side-grip back narrower to ~230px -> changelog hides and reappears in More
+    const grip2 = await page.locator("#side-grip").boundingBox();
+    await page.mouse.move(grip2.x + grip2.width / 2, grip2.y + grip2.height / 2);
+    await page.mouse.down();
+    for (let dx = -16; dx >= -130; dx -= 16) {
+      await page.mouse.move(grip2.x + grip2.width / 2 + dx, grip2.y + grip2.height / 2);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+
+    const backNarrow = await readFooterLayout(page);
+    assert.deepEqual(
+      backNarrow.icons.map((b) => b.id),
+      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+      "dragging narrower hides #nav-changelog again",
+    );
+    assert.equal(backNarrow.footH, 49);
+    const moreBack = await readMoreItems(page);
+    assert.equal(moreBack.firstId, "menu-fold-changelog", "dragging narrower restores changelog in More");
+  }
+
+  // 2) R1 #1: Real pointer drag 288<->289px (ZH 8/8 online) & 332<->333px threshold: zero flicker at 288<->289px and clean fixed CSS cutoff at 333px
+  {
+    const page = await openDemo(t, { width: 820, height: 900, mobile: true, compactSideW: 288, lang: "zh" });
+    const grip = await page.locator("#side-grip").boundingBox();
+    assert.ok(grip, "side-grip exists at 288px");
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    for (let i = 0; i < 4; i++) {
+      await page.mouse.move(grip.x + grip.width / 2 + 1, grip.y + grip.height / 2);
+      await page.waitForTimeout(20);
+      const w1 = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
+      assert.equal(w1, 0, `288->289px pass ${i}: #nav-changelog stays steadily hidden`);
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.waitForTimeout(20);
+      const w0 = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
+      assert.equal(w0, 0, `289->288px pass ${i}: #nav-changelog stays steadily hidden`);
+    }
+    await page.mouse.up();
+
+    // Fixed container threshold: 332px (311px content) hidden, 333px (312px content) visible
+    await setCompactW(page, 332);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 0, "332px stays folded");
+    await setCompactW(page, 333);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 32, "333px reveals #nav-changelog");
+  }
+
+  // 3) R1 #2: Focus handoff when #menu-fold-changelog or #nav-changelog hides across breakpoint (never drops to BODY)
+  {
+    const page = await openDemo(t, { width: 660, height: 900, mobile: true, compactSideW: 340, lang: "zh" });
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    await page.keyboard.press("Home");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "menu-fold-changelog", "Home focuses #menu-fold-changelog when narrow");
+    // Widen viewport -> 340px unclamped -> #menu-fold-changelog hides while menu stays open -> focus hands off to next visible menuitem (#menu-connect)
+    await page.setViewportSize({ width: 820, height: 900 });
+    await page.waitForFunction(() => document.activeElement?.id === "menu-connect");
+    assert.equal(await page.evaluate(() => !document.querySelector("#foot-menu").hidden), true, "More menu stays open on widen");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "menu-connect", "focus hands off from hidden #menu-fold-changelog to #menu-connect");
+    await page.keyboard.press("Escape");
+
+    // Reverse: focus #nav-changelog at 820x900 (340px), narrow viewport to 660x900 -> focus hands off to #foot-more
+    await page.locator("#nav-changelog").focus();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "nav-changelog");
+    await page.setViewportSize({ width: 660, height: 900 });
+    await page.waitForFunction(() => document.activeElement?.id === "foot-more");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "foot-more", "focus hands off from hidden #nav-changelog to #foot-more");
+  }
+
+  // 4) R1 #3: First-paint / refresh stability with 650ms delayed /api/ha/status & /api/devices (no show-then-hide flash)
+  for (const cfg of [
+    { sideW: 295, expectW: 0, label: "295px-delayed-update" },
+    { sideW: 340, expectW: 32, label: "340px-delayed-update" },
+  ]) {
+    const page = await openDemo(t, {
+      width: 820, height: 900, mobile: true, compactSideW: cfg.sideW, lang: "zh",
+      query: "ha=update&clean", apiDelayMs: 650,
+    });
+    const samples = [];
+    for (let i = 0; i < 16; i++) {
+      samples.push(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)));
+      await page.waitForTimeout(60);
+    }
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    samples.push(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)));
+    assert.ok(
+      samples.every((w) => w === cfg.expectW),
+      `${cfg.label}: #nav-changelog width must stay constant (${cfg.expectW}) across 650ms delayed load, got [${samples.join(",")}]`,
+    );
+  }
+
+  // 5) R1 #4: English "Upd 10/12" with NORMAL animations (not reducedMotion) dragging 297<->299px & 333-360px: zero spinner-bbox flicker
+  {
+    const page = await openDemo(t, {
+      width: 820, height: 900, mobile: true, compactSideW: 297, lang: "en", total: 12,
+      query: "ha=update&clean", upgradeProgress: { done: 10 }, reducedMotion: "no-preference",
+    });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    const grip = await page.locator("#side-grip").boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    for (let i = 0; i < 12; i++) {
+      const dx = i % 2 === 0 ? 2 : 0;
+      await page.mouse.move(grip.x + grip.width / 2 + dx, grip.y + grip.height / 2);
+      await page.waitForTimeout(25);
+      const clW = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
+      assert.equal(clW, 0, `EN Upd 10/12 live-spin drag 297<->299 step ${i} must stay hidden (got ${clW})`);
+    }
+    await page.mouse.up();
+    await setCompactW(page, 333);
+    for (let i = 0; i < 8; i++) {
+      await page.waitForTimeout(35);
+      const m = await readFooterLayout(page);
+      assert.ok(m.icons.some((b) => b.id === "nav-changelog"), `EN Upd 10/12 live-spin @333px frame ${i} stays visible`);
+      assert.equal(m.pill.textClipped, false, `EN Upd 10/12 live-spin @333px frame ${i} pill never clips`);
+    }
+  }
+
+  // 6) Longest status texts (online, syncing, partial offline, updating 10/12, update 12/12 & 100/100, failed) in both ZH and EN
+  const scenarios = [
+    { name: "syncing-zh", lang: "zh", setup: "syncing" },
+    { name: "syncing-en", lang: "en", setup: "syncing" },
+    { name: "partial-offline-en", lang: "en", setup: "normal", total: 12, offlineCount: 2 },
+    { name: "updating-10of12-zh", lang: "zh", setup: "updating", total: 12, upgradeProgress: { done: 10 } },
+    { name: "updating-10of12-en", lang: "en", setup: "updating", total: 12, upgradeProgress: { done: 10 } },
+    { name: "update-12of12-zh", lang: "zh", setup: "update", total: 12, query: "ha=update&clean" },
+    { name: "update-12of12-en", lang: "en", setup: "update", total: 12, query: "ha=update&clean" },
+    { name: "update-100of100-en", lang: "en", setup: "update", total: 100, query: "ha=update&clean" },
+    { name: "failed-en", lang: "en", setup: "failed", total: 8, query: "ha=update&clean" },
+  ];
+
+  for (const sc of scenarios) {
+    const page = await openDemo(t, {
+      width: 820, height: 900, mobile: true, compactSideW: 222,
+      lang: sc.lang,
+      total: sc.total || 8,
+      offlineCount: sc.offlineCount || 0,
+      query: sc.query || "clean",
+      upgradeProgress: sc.upgradeProgress || null,
+      initScript: sc.setup === "failed"
+        ? () => { window.__duomuDemoUpdateFail = new Set([""]); }
+        : sc.setup === "syncing"
+          ? () => {
+              const origES = window.EventSource;
+              window.EventSource = class extends origES {
+                constructor() { super("about:blank"); }
+              };
+            }
+          : null,
+    });
+    if (sc.setup === "syncing") {
+      await page.evaluate(() => {
+        const dev = document.querySelector("#nav-devices");
+        dev.dataset.pillMode = "syncing";
+        dev.dataset.pillTone = "";
+        document.querySelector("#foot-pill-narrow").textContent = "…";
+        document.querySelector("#foot-pill-wide").textContent = document.documentElement.lang === "en" ? "Syncing…" : "同步中…";
+      });
+    } else if (sc.setup === "update") {
+      await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    } else if (sc.setup === "updating") {
+      await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    } else if (sc.setup === "failed") {
+      await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+      await page.locator("#nav-devices").tap();
+      await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+      await page.locator('#ha-pop [data-ha-act="retry-failed"]').waitFor({ state: "visible", timeout: 8000 });
+      await page.keyboard.press("Escape");
+    }
+
+    // Sweep narrow -> threshold-1 -> threshold (333) -> max (360): pill NEVER clips, exact cutoff at 333px
+    for (const w of [222, 268, 332, 333, 360]) {
+      await setCompactW(page, w);
+      const m = await readFooterLayout(page);
+      assert.equal(m.footOverflowX, false, `${sc.name}@${w}: no footer X overflow`);
+      assert.equal(m.pill.textClipped, false, `${sc.name}@${w}: pill "${m.pill.text}" must never clip to ellipsis`);
+      assert.equal(m.pill.pillClipped, false, `${sc.name}@${w}: pill box not clipped`);
+      assert.equal(m.footH, 49, `${sc.name}@${w}: row height stays 49px`);
+      assert.ok(m.pill.right <= m.icons[0].left + 0.5, `${sc.name}@${w}: pill never overlaps first icon`);
+      if (w < 333) {
+        assert.deepEqual(m.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"], `${sc.name}@${w}: <333px keeps 4 icons`);
+      } else {
+        assert.deepEqual(
+          m.icons.map((b) => b.id),
+          ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+          `${sc.name}@${w}: >=333px shows all 5 icons including changelog`,
+        );
+        if (w === 360) {
+          const more = await readMoreItems(page);
+          assert.equal(more.hasFoldChangelog, false, `${sc.name}@360: More must not duplicate changelog`);
+          assert.equal(more.sepVisible, false, `${sc.name}@360: More hides folded separator`);
+        }
+      }
     }
   }
 });

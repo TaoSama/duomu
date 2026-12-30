@@ -72,10 +72,10 @@
 
   function alertHref(item) {
     if (item.href) return item.href;
-    if (item.entryId) return "#/collie?entry=" + encodeURIComponent(item.entryId);
+    if (item.entryId) return duomuMainRoute.entry(item.entryId);
     if (item.kind === "small_model_fail") return "#/auto/hooks/ext/small-model";
     if (item.source === "resource" && !RUNTIME_ALERT_KINDS.has(item.kind)) return "#/auto/events/logs?cat=alert";
-    return "#/collie";
+    return duomuMainRoute.home;
   }
 
   function alertTag(sev) {
@@ -155,7 +155,7 @@
     }
 
     const pillTones = { attention: "attn", inbox: "info", activity: "info", error: "bad" };
-    function itemHTML(row) {
+    function itemHTML(row, listKey) {
       const date = new Date(row.at);
       const valid = Number.isFinite(date.getTime()) && date.getTime() > 0;
       let stamp = "";
@@ -179,7 +179,8 @@
       const alertAttrs = row.alert
         ? ` data-wb-alert="1" data-alert-id="${esc(row.alert.id)}" data-sev="${esc(row.sev || "error")}"`
         : "";
-      return `<li class="wb-today-item"${row.tone ? ` data-tone="${row.tone}"` : ""}${alertAttrs}>
+      const anchorKey = `item:${listKey}:${row.id || row.href || row.title}`;
+      return `<li class="wb-today-item"${row.tone ? ` data-tone="${row.tone}"` : ""} data-wb-anchor-key="${esc(anchorKey)}"${alertAttrs}>
         <a href="${esc(row.href)}" class="row"${row.attrs || ""}${row.id && row.id === detail ? ' aria-current="true"' : ""}>${text}</a>
         ${row.alert ? alertActionsHTML(row.alert) : ""}
         ${row.original ? `<a class="icon-btn wb-today-original" href="${esc(row.original)}" aria-label="${esc(tx("wb.openOrigAria", "打开原决策 {title}", { title: row.title }))}" title="${esc(tx("wb.openOrigTitle", "打开原决策"))}">${ico("external-link")}</a>` : ""}
@@ -191,11 +192,12 @@
       const visible = rows.slice(0, max), rest = rows.slice(max);
       const lazy = openPanels instanceof Set;
       const expanded = !lazy || openPanels.has(key);
-      return `<ul class="rows">${visible.map(itemHTML).join("")}</ul>
-        ${rest.length ? `<details class="wb-today-more" data-wb-agenda-panel="${key}"${lazy && expanded ? " open" : ""}>
-          <summary>${tx("wb.moreCount", "另有 {n} 项", { n: rest.length })}${ico("chevron-right")}</summary>
-          ${expanded ? `<ul class="rows">${rest.map(itemHTML).join("")}</ul>` : ""}
-        </details>` : ""}`;
+      const listId = `wb-today-more-${key}`;
+      return `<ul class="rows">${visible.map((row) => itemHTML(row, key)).join("")}</ul>
+        ${rest.length ? `<div class="wb-today-more" data-wb-agenda-panel="${key}" data-open="${expanded ? "1" : "0"}">
+          <ul class="rows wb-today-more-rows" id="${listId}"${expanded ? "" : " hidden"}>${expanded ? rest.map((row) => itemHTML(row, key)).join("") : ""}</ul>
+          <button type="button" class="wb-today-more-toggle" data-wb-more-toggle="${key}" aria-expanded="${expanded}" aria-controls="${listId}"><span>${expanded ? tx("wb.showLess", "收起") : tx("wb.moreCount", "另有 {n} 项", { n: rest.length })}</span>${ico("chevron-right")}</button>
+        </div>` : ""}`;
     }
 
     function sectionHead(title) {

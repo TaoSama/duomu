@@ -168,7 +168,7 @@ for (const viewport of [
           const close = reader.locator("[data-run-close]:visible");
           await page.evaluate(() => { location.hash = "#/prefs"; });
           await page.locator("#v-settings").waitFor();
-          await page.evaluate(() => { location.hash = "#/collie"; });
+          await page.evaluate(() => { location.hash = "#/duomu"; });
           if (kind === "bookmark") {
             await page.locator("#task-btn").click();
             await page.locator("#task-panel [data-task-tab=bookmarks]").click();

@@ -2,7 +2,8 @@ name: Go
 
 on:
   push:
-    branches: ['**']
+    # Other branches run on request (gh workflow run) or through a pull request.
+    branches: [main, release, 'ship/**', 'ci/**']
   pull_request:
   workflow_dispatch:
 
@@ -27,6 +28,7 @@ jobs:
       internal_duomu: ${{ steps.select.outputs.internal_duomu }}
       go_other: ${{ steps.select.outputs.go_other }}
       frontend: ${{ steps.select.outputs.frontend }}
+      larkx: ${{ steps.select.outputs.larkx }}
       reused: ${{ steps.select.outputs.reused }}
       tree: ${{ steps.select.outputs.tree }}
     steps:
@@ -34,10 +36,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - id: select
         shell: bash
         env:
@@ -58,6 +57,10 @@ jobs:
               base="origin/$DEFAULT_BRANCH"
             fi
           fi
+          # One commit for every job, however far the default branch moves meanwhile.
+          if [[ -n "$base" ]]; then
+            base=$(git merge-base "$base" HEAD)
+          fi
           # A release push selects nothing here: its commit is on main already, and
           # scripts/release_gate.py requires the results from main before publishing.
           python3 scripts/check.py --plan --base "$base" > "$RUNNER_TEMP/plan.json"
@@ -70,11 +73,11 @@ jobs:
           fi
           if [[ -n "$reused" ]]; then
             echo "This exact source tree already passed every selected check: $reused" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq '.build = false | .internal_duomu = false | .frontend = false | .go_packages = []' \
-              "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/selected.json"
+            keep='.build = false | .internal_duomu = false | .frontend = false | .larkx = false | .go_packages = []'
           else
-            cp "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/selected.json"
+            keep='.'
           fi
+          jq --arg base "$base" "$keep | .base = \$base" "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/selected.json"
           {
             printf 'base=%s\n' "$base"
             printf 'tree=%s\n' "$tree"
@@ -83,7 +86,15 @@ jobs:
             printf 'internal_duomu=%s\n' "$(jq -r .internal_duomu "$RUNNER_TEMP/selected.json")"
             printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/selected.json")"
             printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/selected.json")"
+            printf 'larkx=%s\n' "$(jq -r .larkx "$RUNNER_TEMP/selected.json")"
           } >> "$GITHUB_OUTPUT"
+      # scripts/ci_selection.py hands this to the shards that started meanwhile.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # A shard of a repeated run must not take the answer of an earlier attempt.
+          name: go-selection-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/selected.json
+          retention-days: 7
       - if: github.event_name == 'push' && github.ref_name != 'release' && steps.select.outputs.reused == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -172,15 +183,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-          # A cache of its own, saved with the compiled packages. The shared one
-          # is saved by the first job to finish, which compiles nothing.
-          cache-dependency-path: |
-            go.sum
-            .github/workflows/go.yml
+      - uses: ./.github/actions/setup-go
       - name: Build, vet, and test the gate scripts
         shell: bash
         env:
@@ -205,66 +208,117 @@ jobs:
           set -euo pipefail
           python3 scripts/check.py --base "$CHECK_BASE" --component other
 
+  # The shards start beside the plan and read what it selected once their computer
+  # is ready. On the default branch they wait for it instead: most pushes there
+  # reuse the results of the branch they came from, and a release needs the runners.
   internal-duomu:
-    needs: plan
-    if: needs.plan.outputs.internal_duomu == 'true'
+    if: &beside-plan github.ref_name != github.event.repository.default_branch && github.ref_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
+    permissions: &shard-permissions
+      actions: read
+      contents: read
+    strategy: &go-shards
       fail-fast: false
       matrix:
         # Keep each shard list in sync with its --shard-count.
-        shard: [0, 1]
-    steps:
+        shard: [0, 1, 2]
+    steps: &go-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
+      - name: Read what the plan selected
+        id: selection
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_selection.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --part internal_duomu >> "$GITHUB_OUTPUT"
       - name: Test internal/duomu shard ${{ matrix.shard }}
+        if: steps.selection.outputs.selected == 'true'
         run: |
           python3 scripts/go_test_shards.py \
             --package ./internal/duomu \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 2 \
+            --shard-count 3 \
             --procs 4
 
-  browser:
+  internal-duomu-main:
     needs: plan
-    if: needs.plan.outputs.frontend == 'true'
+    if: github.ref_name == github.event.repository.default_branch && needs.plan.outputs.internal_duomu == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: *shard-permissions
+    strategy: *go-shards
+    steps: *go-steps
+
+  browser:
+    if: *beside-plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
+    permissions: *shard-permissions
+    strategy: &browser-shards
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    steps:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps: &browser-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-          # Two suites compile the hub: take what the build job saved.
-          cache-dependency-path: |
-            go.sum
-            .github/workflows/go.yml
+      - uses: ./.github/actions/setup-go
       - uses: ./.github/actions/setup-browser
-      - name: Test browser shard ${{ matrix.shard }}
+      - name: Read what the plan selected
+        id: selection
         shell: bash
         env:
-          CHECK_BASE: ${{ needs.plan.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_selection.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --part frontend >> "$GITHUB_OUTPUT"
+      - name: Test browser shard ${{ matrix.shard }}
+        if: steps.selection.outputs.selected == 'true'
+        shell: bash
+        env:
+          CHECK_BASE: ${{ steps.selection.outputs.base }}
         run: |
           set -euo pipefail
           python3 scripts/check.py --base "$CHECK_BASE" --component browser \
-            --shard-index ${{ matrix.shard }} --shard-count 8
+            --shard-index ${{ matrix.shard }} --shard-count 11
+
+  browser-main:
+    needs: plan
+    if: github.ref_name == github.event.repository.default_branch && needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: *shard-permissions
+    strategy: *browser-shards
+    steps: *browser-steps
+
+  larkx:
+    needs: plan
+    if: needs.plan.outputs.larkx == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/larkx-upstream
+          key: larkx-${{ hashFiles('extensions/larkx/duomu-extension.json') }}
+      - name: Test the Lark adapter
+        env:
+          LARKX_UPSTREAM: ${{ runner.temp }}/larkx-upstream
+        run: python3 scripts/check.py --component larkx
 
   verify:
-    needs: [plan, build, internal-duomu, browser]
+    needs: [plan, build, internal-duomu, internal-duomu-main, browser, browser-main, larkx]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -273,15 +327,23 @@ jobs:
         shell: bash
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
+          LARKX_RESULT: ${{ needs.larkx.result }}
+          LARKX_SELECTED: ${{ needs.plan.outputs.larkx }}
           BUILD_RESULT: ${{ needs.build.result }}
-          INTERNAL_RESULT: ${{ needs.internal-duomu.result }}
-          BROWSER_RESULT: ${{ needs.browser.result }}
+          INTERNAL_RESULTS: ${{ needs.internal-duomu.result }} ${{ needs.internal-duomu-main.result }}
+          BROWSER_RESULTS: ${{ needs.browser.result }} ${{ needs.browser-main.result }}
+          INTERNAL_SELECTED: ${{ needs.plan.outputs.internal_duomu }}
+          BROWSER_SELECTED: ${{ needs.plan.outputs.frontend }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RESULT" == "success" ]]
-          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$BROWSER_RESULT"; do
+          for result in $BUILD_RESULT $LARKX_RESULT $INTERNAL_RESULTS $BROWSER_RESULTS; do
             [[ "$result" == "success" || "$result" == "skipped" ]]
           done
+          [[ "$LARKX_SELECTED" != "true" || "$LARKX_RESULT" == "success" ]]
+          # One of the two jobs with these shards has to have run.
+          [[ "$INTERNAL_SELECTED" != "true" || "$INTERNAL_RESULTS" == *success* ]]
+          [[ "$BROWSER_SELECTED" != "true" || "$BROWSER_RESULTS" == *success* ]]
           printf 'All selected Go workflow checks passed.\n'
       # The tree-named record is what scripts/ci_reuse.py accepts as proof.
       - if: github.event_name == 'push' && github.ref_name != 'release' && needs.plan.outputs.reused == ''

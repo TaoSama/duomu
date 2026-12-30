@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
@@ -568,7 +568,7 @@ test("ask Duomu routes to the main chat and prefills the archive summary", async
   shared.kbState.detail.set("proj-1", { entry: sampleEntries[0], summary: "archive body", provenance: [], links: [] });
   shared.kbState.selectedId = "proj-1";
   await shared.kbAskDuomu(shared.kbState.detail.get("proj-1"));
-  assert.equal(hashed, "#/collie");
+  assert.equal(hashed, "#/duomu");
   assert.ok(routed);
   assert.match(appended[0], /Atlas/);
   assert.match(appended[0], /archive body/);

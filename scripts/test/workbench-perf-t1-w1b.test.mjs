@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
@@ -703,11 +703,12 @@ test("#9 s12#3: Today reuses Intl.DateTimeFormat, skips unchanged SSE recompute,
   assert.equal(titleCalls, 0, "unchanged SSE frames must NOT recompute/re-sort agenda items");
   assert.equal(h.doc._stats.innerHTMLWrites, writesBefore, "unchanged SSE frames must do 0 DOM writes");
 
-  // Expanding collapsed details lazily renders the 78 hidden rows
-  collapsedDetails.open = true;
-  collapsedDetails.dispatchEvent({ type: "toggle", bubbles: false });
+  // Expanding collapsed panel lazily renders the 78 hidden rows
+  const moreToggle = collapsedDetails.querySelector('[data-wb-more-toggle="attention-1"]');
+  assert.ok(moreToggle, "expected attention-1 toggle button");
+  moreToggle.dispatchEvent({ type: "click", bubbles: true, button: 0 });
   const expandedDetails = h.main.querySelector('[data-wb-agenda-panel="attention-1"]');
-  assert.equal(expandedDetails.querySelectorAll("li.wb-today-item").length, 78, "expanding details should render the 78 remaining items");
+  assert.equal(expandedDetails.querySelectorAll("li.wb-today-item").length, 78, "expanding panel should render the 78 remaining items");
 });
 
 function populateWorkbenchShell(doc) {

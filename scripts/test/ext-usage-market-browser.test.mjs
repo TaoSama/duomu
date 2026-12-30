@@ -93,7 +93,7 @@ for (const width of [1440, 960, 390]) {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", err => errors.push(err.message));
-        await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "domcontentloaded" });
+        await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "domcontentloaded" });
         await page.locator('[data-hs-toggle="usage"]:visible').click();
         const panel = page.locator(".hs-panel:visible");
         const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
@@ -222,7 +222,7 @@ test("usage card handles long plan, pinned header time, extreme amounts, and nat
 `,
       }));
       const page = await context.newPage();
-      await page.goto("http://collie-test.local/#/collie", { waitUntil: "domcontentloaded" });
+      await page.goto("http://collie-test.local/#/duomu", { waitUntil: "domcontentloaded" });
       await page.locator('[data-hs-toggle="usage"]:visible').click();
       const panel = page.locator(".hs-panel:visible");
       await panel.getByText("19:14", { exact: true }).waitFor();

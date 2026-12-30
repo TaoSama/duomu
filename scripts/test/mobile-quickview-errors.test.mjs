@@ -101,7 +101,7 @@ function mount(options = {}) {
   Object.assign(shared, options.shared);
 
   const sandbox = {
-    console, history, location: { hash: "#/collie" },
+    console, history, location: { hash: "#/duomu" },
     document: {
       documentElement: { dataset: { theme: "light" } },
       body: { append(node) { dialog.appended = node; } },

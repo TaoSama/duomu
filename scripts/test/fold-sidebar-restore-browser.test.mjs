@@ -101,7 +101,7 @@ before(async () => {
 
 after(async () => { await browser?.close(); });
 
-async function openDemo(t, { width, height, os = "android", lang = "zh", hash = "#/collie", safe = null, demoBody = patchedDemoJs } = {}) {
+async function openDemo(t, { width, height, os = "android", lang = "zh", hash = "#/duomu", safe = null, demoBody = patchedDemoJs } = {}) {
   const mobile = Boolean(os);
   const context = await browser.newContext({
     viewport: { width, height },

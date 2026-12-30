@@ -28,7 +28,7 @@ async function readable(page, sel) {
   return { count, all: nodeIds.length };
 }
 
-for (const [name, viewport, hash, sel, least] of [["phone session", PHONE, pane(1), "#thread", 30], ["desktop main chat", DESKTOP, "#/collie", "#super-thread", 100]]) {
+for (const [name, viewport, hash, sel, least] of [["phone session", PHONE, pane(1), "#thread", 30], ["desktop main chat", DESKTOP, "#/duomu", "#super-thread", 100]]) {
   test(`${name}: a screen reader reaches every loaded message`, { skip, timeout: 60000 }, async (t) => {
     const page = await open(t, viewport);
     if (sel === "#thread") await goto(page, hash, sel);
@@ -43,7 +43,7 @@ for (const [name, viewport, hash, sel, least] of [["phone session", PHONE, pane(
 }
 
 for (const [name, viewport] of [["phone", PHONE], ["desktop", DESKTOP]]) {
-  for (const [via, away] of [["another session", pane(2)], ["the main chat", "#/collie"]]) {
+  for (const [via, away] of [["another session", pane(2)], ["the main chat", "#/duomu"]]) {
     test(`${name}: a session reopened from ${via} has its exact layout at once and is laid out in full by itself`, { skip, timeout: 60000 }, async (t) => {
       const page = await open(t, viewport);
       await goto(page, pane(1), "#thread");
@@ -105,7 +105,7 @@ test("sizes from another width or text size are not reused", { skip, timeout: 60
   const page = await open(t, DESKTOP);
   for (const change of [() => page.setViewportSize({ width: 1100, height: 900 }), () => page.evaluate(() => { document.documentElement.dataset.text = "large"; })]) {
     await goto(page, pane(1), "#thread");
-    await goto(page, "#/collie", "#super-thread");
+    await goto(page, "#/duomu", "#super-thread");
     await change();
     const waiting = await page.evaluate(async (hash) => {
       location.hash = hash;
@@ -189,7 +189,7 @@ for (const how of ["another tab signs out", "another tab signs out while offline
     if (how.endsWith("offline")) await page.evaluate(() => window.benchEvents("onerror"));
     if (how.startsWith("another")) {
       const other = await page.context().newPage();
-      await other.goto(ORIGIN + "/#/collie");
+      await other.goto(ORIGIN + "/#/duomu");
       await other.waitForFunction(() => window.testShared?.notifyDraftChange);
       await other.evaluate(() => testShared.notifyDraftChange(null));
     } else {

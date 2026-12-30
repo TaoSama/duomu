@@ -1,6 +1,6 @@
 // Shared VM harness for web/app-resource-alerts.js unit tests.
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 export const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const modelSource = readWeb("top-alert-model.js");

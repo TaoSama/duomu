@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
@@ -153,7 +153,7 @@ test("Task panel counts, tally, and empty states stay consistent with filtered L
     setInterval() {},
     CSS: { escape: String },
     history: { state: null, replaceState() {} },
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     AbortSignal,
   });
   const panelGen = panelMod(shared);
@@ -250,7 +250,7 @@ test("Leader chat cards render structured header, semantic status tones, and loc
   const wait = shared.leaderCardHTML({ id: "e4", tone: "leader", ref: "r4" });
   assert.match(wait, /class="tp-st wait"><span class="dot blocked"><\/span>等你<\/span>/);
   assert.match(wait, /class="leader-summary attn">会话正在等待终端确认<\/span>/);
-  assert.match(wait, /class="btn small primary" href="#\/collie\?entry=e-dec">去对话确认<\/a>/);
+  assert.match(wait, /class="btn small primary" href="#\/duomu\?entry=e-dec">去对话确认<\/a>/);
 
   const off = shared.leaderCardHTML({ id: "e5", tone: "leader-off", ref: "u5", text: "实验性「Leader 模式」未开启。" });
   assert.match(off, /class="leader-off-card"/);

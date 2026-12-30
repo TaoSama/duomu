@@ -202,7 +202,7 @@ duomuApp.register(function* (shared) {
     const t = h().tt;
     const entry = bundle?.entry || {};
     const title = h().entryDisplayTitle(entry, bundle?.provenance) || st.selectedId || "";
-    shared.replaceHash?.("#/collie");
+    shared.replaceHash?.(duomuMainRoute.home);
     shared.route?.();
     if (shared.loadTargetDefault) {
       try { await shared.loadTargetDefault(); } catch { /* the composer can still be opened lazily */ }

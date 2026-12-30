@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -267,10 +268,27 @@ func runLarkCLI(ctx context.Context, home string, args []string) ([]byte, error)
 func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, larkArtifactReadTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
+	runArgs := slices.Clone(args)
+	mediaDir := ""
+	if slices.Contains(runArgs, "+media-preview") || slices.Contains(runArgs, "+media-download") {
+		// Newer lark-cli restricts --output to paths under cwd; run inside the
+		// private temp dir with a relative ./media path.
+		for i := 0; i+1 < len(runArgs); i++ {
+			if runArgs[i] == "--output" && filepath.IsAbs(runArgs[i+1]) {
+				mediaDir = filepath.Dir(runArgs[i+1])
+				runArgs[i+1] = "./" + filepath.Base(runArgs[i+1])
+				break
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, bin, runArgs...)
+	if mediaDir != "" {
+		cmd.Dir = mediaDir
+	}
 	// docs +fetch may write sidecars to its working directory even without
 	// output flags. Give each invocation its own directory.
-	if slices.Contains(args, "+fetch") {
+	fetchDir := ""
+	if slices.Contains(runArgs, "+fetch") {
 		dir, err := os.MkdirTemp("", "duomu-lark-doc-")
 		if err != nil {
 			return nil, err
@@ -280,6 +298,7 @@ func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, erro
 				log.Printf("lark reader: clean up document resources: %v", err)
 			}
 		}()
+		fetchDir = dir
 		cmd.Dir = dir
 	}
 	stdout := &larkArtifactCappedWriter{max: maxLarkArtifactOutput}
@@ -295,8 +314,8 @@ func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, erro
 	if err != nil && len(stderr.Bytes()) > 0 {
 		return stdout.Bytes(), &larkCLIExecError{err: err, stderr: stderr.Bytes()}
 	}
-	if err == nil && cmd.Dir != "" {
-		resolved, resolveErr := resolveLarkHTMLSidecars(stdout.Bytes(), cmd.Dir)
+	if err == nil && fetchDir != "" {
+		resolved, resolveErr := resolveLarkHTMLSidecars(stdout.Bytes(), fetchDir)
 		if resolveErr != nil || len(resolved) > maxLarkArtifactOutput {
 			log.Printf("lark reader: HTML sidecars unavailable (size %d): %v", len(resolved), resolveErr)
 			return stdout.Bytes(), nil

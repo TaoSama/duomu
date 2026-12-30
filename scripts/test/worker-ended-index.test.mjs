@@ -23,7 +23,7 @@ function loadPresence() {
     console, Date, Set, Map, WeakMap, URLSearchParams,
     CSS: { escape: (s) => s },
     document: { hidden: false, addEventListener() {}, documentElement: { dataset: {} } },
-    window: {}, location: { hash: "#/collie" }, navigator: {},
+    window: {}, location: { hash: "#/duomu" }, navigator: {},
     addEventListener() {}, setInterval: () => 0, setTimeout, clearTimeout,
     duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };

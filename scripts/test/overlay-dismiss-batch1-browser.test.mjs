@@ -3,7 +3,7 @@
 //   across 844x390 (landscape mobile & desktop), 823x514 (1440x900 @ 175% zoom), 412x520, and 390x500
 // - R2 P1-1: Partially visible buttons & switches activate on the first pointer click without scrolling away
 // - R2 P1-2: Virtual keyboard open keeps focused textarea fully visible across landscape, portrait, and foldables
-// - Item 9.3 / P2-2: "+" attach menu and pending list dismiss on Back without leaving #/collie
+// - Item 9.3 / P2-2: "+" attach menu and pending list dismiss on Back without leaving #/duomu
 // - P2-1: Pending list Escape restores focus to [data-toggle-pending]
 // Supports Chromium (default, CI) and WebKit (COLLIE_TEST_BROWSER=webkit).
 import assert from "node:assert/strict";
@@ -30,7 +30,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function withDemo({ hash = "#/collie", width = 1440, height = 900, lang = "zh", theme = "light", mobile = false }, run) {
+async function withDemo({ hash = "#/duomu", width = 1440, height = 900, lang = "zh", theme = "light", mobile = false }, run) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -77,7 +77,7 @@ test("Item 17 / P1-1: scope-sheet pinned footer keeps Save visible and never cov
   ];
 
   for (const vp of cases) {
-    await withDemo({ hash: "#/collie", ...vp }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp }, async (page) => {
       await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
       await page.locator("#duomu-menu [data-scope-sheet-open]").click();
       await page.locator("#scope-sheet[open] .scopes-form-foot").waitFor();
@@ -207,7 +207,7 @@ test("Item 9.3 / P2-2: '+' attach menu Back dismissal preserves draft and restor
       draft: document.getElementById("super-input")?.value,
       focusedAttach: !!document.activeElement?.classList?.contains("attach"),
     }));
-    assert.equal(afterFirstBack.hash, "#/collie", "first Back closes attach menu without leaving #/collie");
+    assert.equal(afterFirstBack.hash, "#/duomu", "first Back closes attach menu without leaving #/duomu");
     assert.equal(afterFirstBack.draft, "draft kept across attach back", "draft preserved after closing attach menu");
     assert.equal(afterFirstBack.focusedAttach, true, "focus returns to '+' attach button");
 
@@ -217,7 +217,7 @@ test("Item 9.3 / P2-2: '+' attach menu Back dismissal preserves draft and restor
 });
 
 test("P2-1: pending list Escape closes list and restores focus to toggle button", async () => {
-  await withDemo({ hash: "#/collie", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
     const toggle = page.locator("#pending-bar [data-toggle-pending]");
     await toggle.waitFor({ state: "visible" });
     await toggle.focus();
@@ -238,7 +238,7 @@ test("P2-1: pending list Escape closes list and restores focus to toggle button"
 
 test("R2 P1-1: clicking a partially visible button or switch activates on the first click without scrolling away", async () => {
   // 1) 360x800 mobile: without scrolling, "在记忆中编辑" is partially exposed at the bottom of .scope-sheet-body.
-  await withDemo({ hash: "#/collie", width: 360, height: 800, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 360, height: 800, mobile: true, lang: "zh" }, async (page) => {
     await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("#scope-sheet[open] [data-scope-open-note]").waitFor();
@@ -280,7 +280,7 @@ test("R2 P1-1: clicking a partially visible button or switch activates on the fi
   });
 
   // 2) 823x514 (175% zoom desktop): half-visible switch toggles and half-visible note button activates on first click.
-  await withDemo({ hash: "#/collie", width: 823, height: 514, mobile: false, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 823, height: 514, mobile: false, lang: "zh" }, async (page) => {
     await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator('#scope-sheet[open] input[name="strict_project_scope"]').waitFor();
@@ -336,7 +336,7 @@ test("R2 P1-2 & safe-area: virtual keyboard keeps focused instructions textarea 
   ];
 
   for (const c of kbCases) {
-    await withDemo({ hash: "#/collie", width: c.width, height: c.height, mobile: true, lang: "zh" }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: c.width, height: c.height, mobile: true, lang: "zh" }, async (page) => {
       await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
       await page.locator("#duomu-menu [data-scope-sheet-open]").click();
       await page.locator('#scope-sheet[open] textarea[name="instructions"]').waitFor();
