@@ -94,7 +94,11 @@ type ownerConfirm struct {
 	At              time.Time      `json:"at"`
 	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
 	Approved        bool           `json:"approved,omitempty"`
+	Digests         string         `json:"digests,omitempty"` // of the files it sends, see confirmDigests
 }
+
+// ownerConfirmHeading starts what the hub adds below the assistant's own answer.
+const ownerConfirmHeading = "**等你确认，还没有执行：**"
 
 const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
 
@@ -345,6 +349,7 @@ func ownerConfirmErrIsDefiniteNotSent(err error) bool {
 		extproto.ErrNoContribution, extproto.ErrNotRunning, extproto.ErrNotReady,
 		extproto.ErrNotSignedIn, extproto.ErrCannotSend,
 		extproto.ErrMessageNotFound, extproto.ErrMessageUnreadable,
+		extproto.ErrHubUnavailable, // it was never handed to the extension's program
 		errNeedsConfirm, "forbidden", "unknown_action", "disabled", "unsupported":
 		return true
 	default:
@@ -376,7 +381,7 @@ func (h *extHost) shortConfirmLabel(c ownerConfirm) string {
 }
 
 // askOwnerConfirm keeps the call and refuses it for now.
-func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope *extCallerScope) error {
+func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, digests string, scope *extCallerScope) error {
 	_, conv, _ := channelOf(scope.OwnerThread)
 	c, ok := h.store.conv(conv)
 	if !ok {
@@ -399,7 +404,7 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 	want := ownerConfirm{
 		ID: ref, Ext: ext, Action: action, Args: maps.Clone(args),
 		Request: scope.OwnerRequest, WatchRuleID: watchRuleID, WatchNoAIFooter: watchNoAIFooter,
-		At: h.sp.now(),
+		At: h.sp.now(), Digests: digests,
 	}
 	same := func(p ownerConfirm) bool {
 		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
@@ -419,10 +424,14 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 	}
 	h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(scope.OwnerTopic, func(a *ConvAsk) {
-			if slices.ContainsFunc(a.Confirms, same) {
-				return // asked again in the same turn
+			a.Confirms = slices.Clone(a.Confirms)
+			if i := slices.IndexFunc(a.Confirms, same); i >= 0 { // asked again in the same turn
+				if a.Confirms[i].Answer == "" {
+					a.Confirms[i].Digests = digests
+				}
+				return
 			}
-			a.Confirms = append(slices.Clone(a.Confirms), want)
+			a.Confirms = append(a.Confirms, want)
 			a.Confirms = a.Confirms[max(0, len(a.Confirms)-ownerConfirmsMost):]
 		})
 	})
@@ -444,7 +453,7 @@ func (h *extHost) ownerConfirmText(ask ConvAsk, request string) (string, []strin
 		return "", nil
 	}
 	word, _ := h.sp.settings().triggerWords()
-	return fmt.Sprintf("**等你确认，还没有执行：**%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
+	return fmt.Sprintf(ownerConfirmHeading+"%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
 }
 
 // Shown, not sent: a mention in the text must not ping anyone yet.

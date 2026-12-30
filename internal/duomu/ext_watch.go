@@ -2757,7 +2757,7 @@ func watchTakeoverRecordedTx(tx *sql.Tx, msgKey string) (bool, error) {
 func (sp *Super) recoverHeldSelfMentionTriggers() {
 	held := make([]*Trigger, 0)
 	for _, trig := range sp.st.Triggers {
-		if trig.Status == triggerStatusHeld {
+		if trig.Status == triggerStatusHeld && !trig.OwnerDirect {
 			held = append(held, trig)
 		}
 	}

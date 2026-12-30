@@ -86,6 +86,7 @@ type extHost struct {
 	docDraftsByClientRef  map[string]*activeDocDraft
 	canceledDocClientRefs map[string]time.Time
 	deciding         sync.Map // cards whose terminal submission is in progress
+	ownerConfirmRuns sync.Map // approving requests whose calls are being run
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex
@@ -831,6 +832,9 @@ func (r *extRun) refreshStatus(ctx context.Context) {
 		st = extproto.Status{State: extproto.StateError, Error: err.Error()}
 	}
 	r.rememberStatus(st, now)
+	if r.man.ID == larkxID && st.State == extproto.StateOK {
+		r.h.resumeOwnerConfirms()
+	}
 }
 
 func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Status {

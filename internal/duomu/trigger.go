@@ -13,6 +13,9 @@ import (
 // is invisible to delivery; it is released back to "queued" when every rule
 // declines, revoked to "ignored" when one takes over, and released by startup
 // recovery if the hub stopped while it was held.
+//
+// With OwnerDirect set it is parked for another reason: the hub is running the
+// calls the owner approved, see owner_confirm_direct.go.
 const triggerStatusHeld = "held"
 
 // triggerAcceptsWorkingHint reports whether a trigger in status s is an
@@ -65,6 +68,10 @@ type Trigger struct {
 	LarkText               string              `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest            *larkRequest        `json:"lark_request,omitempty"`
 	OwnerApproved          []ownerConfirm      `json:"owner_approved,omitempty"`         // calls this message agreed to, see owner_confirm.go
+	OwnerDirect            bool                `json:"owner_direct,omitempty"`           // held while the hub runs OwnerApproved, see owner_confirm_direct.go
+	OwnerGoesOn            bool                `json:"owner_goes_on,omitempty"`          // the assistant has more to do once they ran
+	OwnerEpoch             uint64              `json:"owner_epoch,omitempty"`            // the hub lease the approval came in under
+	OwnerResults           []string            `json:"owner_results,omitempty"`          // what became of the calls already run
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media

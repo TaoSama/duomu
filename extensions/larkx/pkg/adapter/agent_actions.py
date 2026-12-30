@@ -8,6 +8,7 @@ reuse the signed-in backend. Documents use ``DocumentInbox.action``.
 """
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import mimetypes
@@ -159,6 +160,21 @@ def _read_blobs(paths, kind):
         blobs.append({"name": os.path.basename(path), "mime": mimetypes.guess_type(path)[0] or "",
                       "data": base64.b64encode(content).decode("ascii")})
     return blobs
+
+def _file_digests(args):
+    """For the host: fingerprints of the files a send names, in order."""
+    lines = []
+    for path in _split_paths(args.get("paths")):
+        _validate_local_path(path)
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError as exc:
+            raise ValueError("文件无法读取：%s" % path) from exc
+        lines.append("%s %s" % (digest.hexdigest(), path))
+    return _result("\n".join(lines))
 
 def _mime_ext(mime):
     mime = str(mime or "").split(";")[0].strip().lower()
@@ -665,6 +681,8 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, record
     """
     try:
         action = str(name or "")
+        if action == "file_digests":  # not in the manifest: agents cannot call it
+            return _file_digests(_as_args(args))
         handler = HANDLERS.get(action)
         if handler is None:
             raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)

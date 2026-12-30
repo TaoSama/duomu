@@ -280,6 +280,18 @@ class MediaPathTests(unittest.TestCase):
                 self.assertEqual((ext.send_calls[0]["text"], ext.send_calls[0]["footer"]), ("", ""))
                 self.assertTrue(ext.send_calls[0][kind])
 
+    def test_file_digests_follow_the_content(self):
+        paths = "%s\n%s" % (self.img, self.file)
+        first = execute(FakeExt(), "file_digests", {"paths": paths})["text"]
+        self.assertEqual(first, execute(FakeExt(), "file_digests", {"paths": paths})["text"])
+        self.assertEqual([line.split(" ", 1)[1] for line in first.splitlines()], [self.img, self.file])
+        with open(self.file, "ab") as handle:
+            handle.write(b"x")
+        self.assertNotEqual(first, execute(FakeExt(), "file_digests", {"paths": paths})["text"])
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(), "file_digests", {"paths": "/nonexistent"})
+        self.assertEqual(cm.exception.code, "invalid_params")
+
     def test_files_blob_limit_and_injection(self):
         self.assertGreater(aa._file_limit(), 0)
         ext = FakeExt()

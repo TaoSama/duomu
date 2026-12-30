@@ -25,6 +25,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
+	epoch := h.leaseEpoch()
 	var (
 		watchWake, watchNotify bool
 		watchSem               []watchSemanticDispatch
@@ -229,6 +230,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		ownerSpoke = !echo
 	}
 	ownerSaw := h.ownerSaw(pendingConfirms, in.At)
+	var goesOn map[string]bool
+	if ownerSpoke && in.agreesPlainly(reqStr) {
+		goesOn = h.confirmsGoOnLocked(pendingConfirms)
+	}
 	prevSeq := sp.st.Seq
 	// Resolve classifier gates before opening the transaction: hook lookup
 	// takes extension/provider locks whose holders may need this DB connection.
@@ -341,6 +346,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				// every matched semantic rule has reported its verdict.
 				t.Status = triggerStatusHeld
 				selfMention.triggerID = t.ID
+			}
+			if !holdLegacy && t.Status == "queued" && runsDirectly(t.OwnerApproved) {
+				t.Status, t.OwnerDirect, t.OwnerEpoch = triggerStatusHeld, true, epoch
+				t.OwnerGoesOn = slices.ContainsFunc(t.OwnerApproved, func(c ownerConfirm) bool { return goesOn[c.ID] })
 			}
 			sp.stageTriggerThreadLocked(stagedThreads, t, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {

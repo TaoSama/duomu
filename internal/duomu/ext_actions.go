@@ -215,7 +215,18 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		}
 	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
-		return nil, h.askOwnerConfirm(id, name, args, scope)
+		digests, err := h.confirmDigests(ctx, r, name, args)
+		if extproto.IsCode(err, "unknown_action") { // an extension from before it could tell
+			err = nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, h.askOwnerConfirm(id, name, args, digests, scope)
+	}
+	if err := h.checkConfirmDigests(ctx, r, confirmClaim); err != nil {
+		restoreConfirm()
+		return nil, err
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
@@ -254,9 +265,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		out.Untrusted = a.Untrusted
 		return out, nil
 	}
-	ref, err := newRef()
-	if err != nil {
-		restoreConfirm()
+	var ref string
+	var err error
+	if confirmClaim != nil {
+		ref = confirmClaim.confirm.ID // the connector sends one ref once and keeps its receipt
+	} else if ref, err = newRef(); err != nil {
 		return nil, err
 	}
 	callArgs := args

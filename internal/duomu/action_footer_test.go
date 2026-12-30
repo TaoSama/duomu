@@ -58,7 +58,9 @@ func newActionFooterFixture(t *testing.T) (*Super, *extHost, *http.ServeMux, *[]
 			if err := json.Unmarshal(raw, &call); err != nil {
 				return nil, err
 			}
-			calls = append(calls, call)
+			if call.Name != "file_digests" { // the hub checking the files, not a call the owner asked for
+				calls = append(calls, call)
+			}
 		}
 		return extproto.ActionResult{
 			Text:  "ok",
