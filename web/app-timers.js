@@ -530,7 +530,7 @@ duomuApp.register(function* (shared) {
         </div>
       </div>
       <div class="card"><ul class="rows">${mainList.length ? mainList.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${(0, shared.esc)(emptyText)}</div></li>`}</ul></div>
-      ${filter === "all" && closed.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.closedFold") ?? "已关闭")}<span class="muted tnum">${closed.length}</span></summary>
+      ${filter === "all" && closed.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h touch-hit">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.closedFold") ?? "已关闭")}<span class="muted tnum">${closed.length}</span></summary>
         <div class="card"><ul class="rows">${closed.map(timerRow).join("")}</ul></div></details>` : ""}`;
   }
 
@@ -637,6 +637,7 @@ duomuApp.register(function* (shared) {
       if (historyState.openTimerId) renderTimerHistoryDrawer();
     });
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
+      <div id="tm-list-region">${timerListRegionHTML(ts)}</div>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
           <div class="tm-field set-row set-row-flush set-row-has-seg">
@@ -672,8 +673,7 @@ duomuApp.register(function* (shared) {
               <button type="submit" class="btn primary small">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button>
             </span>
           </div>
-        </form></div>
-      <div id="tm-list-region">${timerListRegionHTML(ts)}</div>`;
+        </form></div>`;
   }
   // Timer form: mode, days, multi-clocks and quick times are buttons; everything re-describes the spec.
   (0, shared.$)("#auto-body").addEventListener("click", (e) => {
