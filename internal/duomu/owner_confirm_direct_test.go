@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -19,18 +20,21 @@ type directConfirm struct {
 	*ownerConfirmFixture
 	mu      sync.Mutex
 	calls   []extproto.ActionsDo
+	checked int // of calls, how many it checked first
 	replies []extproto.Send
 	fail    map[string]error // by the text sent
 	sent    map[string]bool  // refs the connector holds a receipt for
 	digest  string
-	old     bool // the connector knows nothing of digests
+	old     bool // the connector knows nothing of digests or accounts
+	account string
+	refuses error // what it answers before doing anything
 
 	duringSend func()       // runs before the connector answers a send
 	reads      func() error // what reading the approving message back fails with
 }
 
 func newDirectConfirm(t *testing.T) *directConfirm {
-	d := &directConfirm{fail: map[string]error{}, sent: map[string]bool{}, digest: "d1"}
+	d := &directConfirm{fail: map[string]error{}, sent: map[string]bool{}, digest: "d1", account: "feishu:u1"}
 	f := &ownerConfirmFixture{t: t}
 	f.sp, f.h, _, f.mux, _ = newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		d.mu.Lock()
@@ -41,12 +45,22 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
 			}
-			hidden := req.Name == "file_digests" || strings.HasPrefix(req.Name, "send_checked_")
-			if hidden && d.old {
+			if d.old && (req.Name == "file_digests" || req.Name == runConfirmedAction) {
 				return nil, extproto.Errorf(errUnknownAction, "未知的飞书动作：%s", req.Name)
 			}
-			if hidden && req.Name != "file_digests" && req.Args["digests"] != d.digest {
-				return nil, extproto.Errorf(extproto.ErrInvalidParams, "文件内容在确认之后变了")
+			if req.Name == runConfirmedAction {
+				if d.refuses != nil {
+					return nil, d.refuses
+				}
+				if req.Args["account"] != d.account {
+					return nil, extproto.Errorf(errAccountChanged, "飞书账号换过了")
+				}
+				digests := req.Args["digests"]
+				req.Name, req.Args = req.Args["action"].(string), req.Args["args"].(map[string]any)
+				if sendsFiles(req.Name) && digests != d.digest {
+					return nil, extproto.Errorf(extproto.ErrInvalidParams, "文件内容在确认之后变了")
+				}
+				d.checked++
 			}
 			if req.Name == "file_digests" {
 				return extproto.ActionResult{Text: d.digest}, nil
@@ -67,7 +81,7 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 			item, _ := json.Marshal(extproto.SendResult{MessageID: "m_" + req.RequestID})
 			return extproto.ActionResult{Text: "ok", Items: []json.RawMessage{item}}, d.fail[text]
 		case extproto.MStatus:
-			return extproto.Status{State: extproto.StateOK}, nil
+			return extproto.Status{State: extproto.StateOK, AccountID: d.account}, nil
 		case extproto.MChannelSend:
 			var req extproto.Send
 			if err := json.Unmarshal(raw, &req); err != nil {
@@ -92,7 +106,7 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 	}
 	r := f.h.run(larkxID)
 	r.mu.Lock()
-	r.status.State = extproto.StateOK
+	r.status.State, r.status.AccountID = extproto.StateOK, d.account
 	r.mu.Unlock()
 	d.ownerConfirmFixture = f
 	return d
@@ -110,16 +124,21 @@ func sendElsewhere(text string) directCall {
 // asks has the assistant ask for the calls and the owner see the answer.
 func (d *directConfirm) asks(request string, calls ...directCall) *Trigger {
 	d.t.Helper()
+	d.forget()
 	asked := d.says(true, request)
 	for _, c := range calls {
 		d.do(assistantFor(asked), c.action, c.args)
 	}
 	d.answer(asked)
 	d.waitReply()
-	d.mu.Lock()
-	d.calls, d.replies = nil, nil
-	d.mu.Unlock()
+	d.forget()
 	return asked
+}
+
+func (d *directConfirm) forget() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls, d.replies = nil, nil
 }
 
 // arrives delivers the owner's message as the connector does.
@@ -209,7 +228,7 @@ func TestOwnerConfirmReportsEachOutcome(t *testing.T) {
 	d.asks("/ai 发四条给另一个群", sendElsewhere("一"), sendElsewhere("二"), sendElsewhere("三"), sendElsewhere("四"))
 	id := d.arrives("/ai 确认")
 	reply := d.waitReply()
-	if got := strings.Join(d.texts(), ""); got != "一二三四" {
+	if got := strings.Join(d.texts(), ""); got != "一二三" {
 		t.Fatalf("ran %q", got)
 	}
 	lines := strings.Split(reply, "\n")
@@ -218,11 +237,16 @@ func TestOwnerConfirmReportsEachOutcome(t *testing.T) {
 		for _, state := range []string{"已成功", "失败，没有执行", "结果不明"} {
 			if strings.Contains(l, state) {
 				got = append(got, l[:1]+state)
+				break // the reason may name another state
 			}
 		}
 	}
-	if strings.Join(got, " ") != "1已成功 2失败，没有执行 3结果不明 4已成功" || !strings.Contains(reply, "对方已离职") {
+	if strings.Join(got, " ") != "1已成功 2失败，没有执行 3结果不明 4失败，没有执行" || !strings.Contains(reply, "对方已离职") ||
+		!strings.Contains(reply, "4. 发消息（elsewhere群）：失败，没有执行。原因：前面的发消息（elsewhere群）“三”结果不明，排在它后面的都没有执行。请先到飞书会话“elsewhere群”核对，再重新提") {
 		t.Errorf("told %q", reply)
+	}
+	if left := d.pending(); len(left) != 0 {
+		t.Errorf("still approved: %+v", left)
 	}
 	d.waitStatus(id, "delivered")
 }
@@ -231,7 +255,12 @@ func TestOwnerConfirmReportsEachOutcome(t *testing.T) {
 func TestOwnerConfirmWakesTheAssistantForTheRest(t *testing.T) {
 	for request, goesOn := range map[string]bool{
 		"/ai 发给另一个群":              false,
-		"/ai 把今天的进展整理一下，发到另一个群":   false,
+		"/ai 发给另一个群。":             false,
+		"/ai 发给另一个群，明天上午十点催他们交表":  true,
+		"/ai 发给另一个群 催他们交表":        true,
+		"/ai 明天上午十点发给另一个群":        true,
+		"/ai 先发给另一个群、再拉个会":        true,
+		"/ai 把今天的进展整理一下，发到另一个群":   true, // cannot tell
 		"/ai 跟另一个群说，我明天晚点到":       true, // names no send
 		"/ai 发给另一个群，然后把话题收尾":      true,
 		"/ai 发给另一个群，把他们的回复告诉我":    true,
@@ -297,22 +326,53 @@ func (d *directConfirm) ours(message string) bool {
 	return ours
 }
 
-// The footer is the owner's own, and follows the rule the request came in under.
-func TestOwnerConfirmFooterFollowsTheSource(t *testing.T) {
-	for _, off := range []bool{false, true} {
-		d := newDirectConfirm(t)
-		d.sp.mu.Lock()
-		d.sp.st.Settings.ExtFooter = "—— 小助手代笔"
-		d.sp.mu.Unlock()
-		asked := d.asks("/ai 发给另一个群", sendElsewhere("你好"))
-		d.sp.mu.Lock()
-		asked.WatchNoAIFooter = off
-		d.sp.mu.Unlock()
-		d.arrives("/ai 确认")
-		d.waitReply()
-		call := d.calls[0]
-		if off != (call.Args["ai_footer"] == false) || off != (call.Footer == "") || !off && call.Footer != "—— 小助手代笔" {
-			t.Errorf("off=%v: footer %q, args %v", off, call.Footer, call.Args)
-		}
+// What the hub sends and what it reports carry the footer of the answer that
+// asked, but for the time taken, and none when the rule it came in under says so.
+func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting string
+		run           runInfo
+		off           bool
+		want          string // of the answer, without the time taken
+	}{
+		{name: "default", run: runInfo{Agent: "Codex", Model: "GPT-5.4"}, want: "🤖 AI 代答，仅供参考 · Codex · GPT-5.4"},
+		{name: "own template", setting: "小助手代笔 · {agent} · {model} · {effort} · {machine} · {by}",
+			run: runInfo{Agent: "Codex", Model: "GPT-5.4", Effort: "high", Machine: "m1"}, want: "小助手代笔 · Codex · GPT-5.4 · high · m1 · you"},
+		{name: "model unknown", run: runInfo{Agent: "Codex"}, want: "🤖 AI 代答，仅供参考 · Codex"},
+		{name: "nothing known", want: "🤖 AI 代答，仅供参考"},
+		{name: "rule off", run: runInfo{Agent: "Codex", Model: "GPT-5.4"}, off: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.sp.mu.Lock()
+			d.sp.st.Settings.ExtFooter = tc.setting
+			d.sp.mu.Unlock()
+			asked := d.says(true, "/ai 发给另一个群")
+			d.do(assistantFor(asked), "send_message", sendElsewhere("你好").args)
+			answer := d.answers(asked, "准备好了", tc.run)
+			d.waitReply()
+			d.mu.Lock()
+			d.replies = nil
+			d.mu.Unlock()
+			d.sp.mu.Lock()
+			asked.WatchNoAIFooter = tc.off
+			d.sp.mu.Unlock()
+			d.arrives("/ai 确认")
+			d.waitReply()
+			sent, told := d.calls[0], d.replies[0]
+			if tc.off {
+				if sent.Footer != "" || sent.Args["ai_footer"] != false || told.Footer != "" || strings.Contains(told.Text, "代答") {
+					t.Fatalf("sent %+v, told %+v", sent, told)
+				}
+				return
+			}
+			for what, footer := range map[string]string{"answer": answer.Footer, "message": sent.Footer, "receipt": told.Footer} {
+				if got := footerElapsed.ReplaceAllString(footer, ""); got != tc.want {
+					t.Errorf("the %s ends in %q, want %q", what, footer, tc.want)
+				}
+			}
+		})
 	}
 }
+
+var footerElapsed = regexp.MustCompile(` · \d+秒$`)

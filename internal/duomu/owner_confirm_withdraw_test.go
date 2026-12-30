@@ -50,7 +50,7 @@ func TestOwnerConfirmWithdrawnBeforeItRuns(t *testing.T) {
 			if len(d.pending()) != 0 {
 				t.Fatal("still approved once the change was filed")
 			}
-			d.h.runOwnerConfirms(approved.ID, false)
+			d.h.runOwnerConfirms(approved.Thread, approved.ID)
 			d.wantNotRun(d.waitReply())
 			d.waitStatus(approved.Ref, "delivered") // the rest of the task went with it
 			if at := d.replies[0].ReplyTo; name == "recalled" && at != "root_1" {
@@ -71,7 +71,7 @@ func TestOwnerConfirmRecalledHalfway(t *testing.T) {
 		d.recalls(approved.Ref)
 		close(recalled)
 	}
-	d.h.runOwnerConfirms(approved.ID, false)
+	d.h.runOwnerConfirms(approved.Thread, approved.ID)
 	<-recalled
 	lines := strings.Split(d.waitReply(), "\n")
 	if got := strings.Join(d.texts(), ""); got != "一" || !strings.Contains(lines[2], "已成功") ||
@@ -88,7 +88,7 @@ func TestOwnerConfirmRecallRacesTheClaim(t *testing.T) {
 		approved := d.approves()
 		var wg sync.WaitGroup
 		wg.Go(func() { d.recalls(approved.Ref) })
-		wg.Go(func() { d.h.runOwnerConfirms(approved.ID, false) })
+		wg.Go(func() { d.h.runOwnerConfirms(approved.Thread, approved.ID) })
 		wg.Wait()
 		if reply := d.waitReply(); strings.Contains(reply, "已成功") != (len(d.texts()) == 1) ||
 			strings.Contains(reply, "没有执行") != (len(d.texts()) == 0) || len(d.pending()) != 0 {
@@ -126,12 +126,12 @@ func TestOwnerConfirmRecallHeardAfterARestart(t *testing.T) {
 		d.asks("/ai 发给另一个群", sendElsewhere("一"))
 		approved := d.approves()
 		d.reads = func() error { return errors.New("timeout") }
-		d.h.runOwnerConfirms(approved.ID, true)
+		d.h.runOwnerConfirms(approved.Thread, "")
 		if got := d.request(approved.Ref); got.Status != triggerStatusHeld || len(d.texts()) != 0 {
 			t.Fatalf("ran without knowing: %+v, sent %v", got, d.texts())
 		}
 		d.reads = nil
-		d.h.runOwnerConfirms(approved.ID, true)
+		d.h.runOwnerConfirms(approved.Thread, "")
 		if len(d.texts()) != 1 {
 			t.Fatalf("ran %v once it could tell", d.texts())
 		}
@@ -158,6 +158,6 @@ func TestOwnerConfirmChecksTheMessageWhenTaken(t *testing.T) {
 	d.asks("/ai 发给另一个群", sendElsewhere("一"))
 	approved := d.approves()
 	d.h.store.updateMsgView(convID(larkxID, "group"), approved.Ref, "/ai 取消", nil)
-	d.h.runOwnerConfirms(approved.ID, false)
+	d.h.runOwnerConfirms(approved.Thread, approved.ID)
 	d.wantNotRun(d.waitReply())
 }

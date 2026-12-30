@@ -30,6 +30,27 @@ class DirectedSettings(unittest.TestCase):
         self.assertFalse(backend.other_trigger_enabled)
         self.assertEqual(backend.working_reaction, "")
 
+    def test_no_account_switch_while_a_confirmed_action_runs(self):
+        from main import Extension
+
+        ext, finished = Extension(), threading.Event()
+        ext.lark, ext.qr, ext.shutting_down = lark, "qr", True
+        ext.loaded.set()
+
+        def finish():
+            finished.set()
+            return "示例账号"
+
+        ext.backend = types.SimpleNamespace(login_poll=lambda: lark.QR_DONE, login_finish=finish, stop=lambda: None,
+                                            personal_account=lambda: "feishu:u2" if finished.is_set() else "feishu:u1")
+        login = threading.Thread(target=ext.login_step, args=("poll",))
+        with ext.account_kept(), ext.account_kept():
+            login.start()
+            self.assertFalse(finished.wait(0.3))
+            self.assertEqual(ext.backend.personal_account(), "feishu:u1")
+        self.assertTrue(finished.wait(5))
+        login.join(5)
+
 
 class Session(unittest.TestCase):
     """The receive loop against a local websocket server: compressed frames, acks, document comments."""

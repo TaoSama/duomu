@@ -758,18 +758,7 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 			}
 		}
 	}
-	if c != nil {
-		if err := putInboxConv(tx, c); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if c != nil {
-		st.convs[c.ID] = c
-	}
-	return nil
+	return st.commitWithConvLocked(tx, c)
 }
 
 func (st *extStore) trimRecallTombstones(now time.Time) {

@@ -86,7 +86,7 @@ type extHost struct {
 	docDraftsByClientRef  map[string]*activeDocDraft
 	canceledDocClientRefs map[string]time.Time
 	deciding         sync.Map // cards whose terminal submission is in progress
-	ownerConfirmRuns sync.Map // approving requests whose calls are being run
+	ownerConfirmRuns sync.Map // thread -> *sync.Mutex held while its approved calls run
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex

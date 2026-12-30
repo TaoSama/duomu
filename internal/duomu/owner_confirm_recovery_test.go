@@ -3,6 +3,7 @@ package duomu
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -45,10 +46,11 @@ func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 	d.sent[approved.OwnerApproved[0].ID] = true
 	d.restarts()
 	reply := d.waitReply()
-	if got := d.texts(); len(got) != 1 || got[0] != "三" {
-		t.Fatalf("ran %v, want only the call nobody had taken", got)
+	if got := d.texts(); len(got) != 0 {
+		t.Fatalf("ran %v past a call nobody knows about", got)
 	}
-	if lines := strings.Split(reply, "\n"); !strings.Contains(lines[2], "已成功") || !strings.Contains(lines[3], "结果不明") || !strings.Contains(lines[4], "已成功") {
+	if lines := strings.Split(reply, "\n"); !strings.Contains(lines[2], "已成功") || !strings.Contains(lines[3], "结果不明") ||
+		!strings.Contains(lines[4], "没有执行。原因：前面的发消息（elsewhere群）“二”结果不明") {
 		t.Errorf("told %q", reply)
 	}
 	if !d.ours("m") {
@@ -56,7 +58,7 @@ func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 	}
 	d.waitStatus(approved.Ref, "delivered")
 	d.restarts()
-	if len(d.texts()) != 1 || len(d.replies) != 1 {
+	if len(d.texts()) != 0 || len(d.replies) != 1 {
 		t.Errorf("a second restart ran it again: %v, told %d times", d.texts(), len(d.replies))
 	}
 }
@@ -76,23 +78,95 @@ func TestOwnerConfirmNeverRunsAfterAFailover(t *testing.T) {
 }
 
 func TestOwnerConfirmWaitsForFeishu(t *testing.T) {
-	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群", sendElsewhere("一"))
-	approved := d.approves()
-	r := d.h.run(larkxID)
-	r.mu.Lock()
-	r.status.State = extproto.StateNotSignedIn
-	r.mu.Unlock()
-	d.h.runOwnerConfirms(approved.ID, false)
-	if got := d.request(approved.Ref); got.Status != triggerStatusHeld || len(got.OwnerApproved) != 1 || len(d.texts()) != 0 {
-		t.Fatalf("ran while signed out: %+v", got)
+	for name, st := range map[string]extproto.Status{
+		"signed out":   {State: extproto.StateNotSignedIn},
+		"restoring":    {State: extproto.StateOK, SyncState: extproto.SyncPending},
+		"connecting":   {State: extproto.StateOK, AccountID: "feishu:u1", SyncState: extproto.SyncPending},
+		"disconnected": {State: extproto.StateOK, AccountID: "feishu:u1", SyncState: extproto.SyncDisconnected},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.asks("/ai 发给另一个群", sendElsewhere("一"))
+			approved := d.approves()
+			r := d.h.run(larkxID)
+			r.rememberStatus(st, time.Now())
+			d.h.resumeOwnerConfirms()
+			d.h.runOwnerConfirms(approved.Thread, approved.ID)
+			if got := d.request(approved.Ref); got.Status != triggerStatusHeld || len(got.OwnerApproved) != 1 || len(d.texts()) != 0 || d.checked != 0 {
+				t.Fatalf("ran before it was through: %+v", got)
+			}
+			r.refreshStatus(t.Context()) // it is now, and that alone sets it off
+			if reply := d.waitReply(); !strings.Contains(reply, "已成功") || len(d.texts()) != 1 {
+				t.Fatalf("told %q, ran %v once it was through", reply, d.texts())
+			}
+		})
 	}
-	r.mu.Lock()
-	r.status.State = extproto.StateOK
-	r.mu.Unlock()
-	d.h.runOwnerConfirms(approved.ID, false)
-	if len(d.texts()) != 1 {
-		t.Fatalf("ran %v once signed in", d.texts())
+}
+
+// The hub's view of the connection may lag. Only the connector's own word that
+// it did nothing keeps the call waiting; anything vaguer is never tried again.
+func TestOwnerConfirmRetriesOnlyWhatDidNotStart(t *testing.T) {
+	for code, waits := range map[string]bool{
+		errNotConnected:          true,
+		extproto.ErrNotRunning:   true,
+		extproto.ErrNotReady:     false,
+		extproto.ErrNotSignedIn:  false,
+		extproto.ErrTimeout:      false,
+		extproto.ErrUncertain:    false,
+		"something_else_in_time": false,
+	} {
+		t.Run(code, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.asks("/ai 发给另一个群", sendElsewhere("一"))
+			approved := d.approves()
+			d.refuses = extproto.Errorf(code, "飞书正在启动连接")
+			d.h.runOwnerConfirms(approved.Thread, approved.ID)
+			d.refuses = nil
+			if !waits {
+				if reply := d.waitReply(); !strings.Contains(reply, "结果不明") || len(d.pending()) != 0 {
+					t.Fatalf("told %q, still approved %v", reply, d.pending())
+				}
+				d.restarts()
+				if len(d.texts()) != 0 {
+					t.Fatalf("tried again: %v", d.texts())
+				}
+				return
+			}
+			if got := d.request(approved.Ref); got.Status != triggerStatusHeld || len(d.pending()) != 1 || len(d.replies) != 0 {
+				t.Fatalf("gave up on it: %+v", got)
+			}
+			d.h.run(larkxID).refreshStatus(t.Context())
+			if reply := d.waitReply(); !strings.Contains(reply, "已成功") || len(d.texts()) != 1 {
+				t.Fatalf("told %q, ran %v", reply, d.texts())
+			}
+		})
+	}
+}
+
+// What the owner approved as one account never goes out as another.
+func TestOwnerConfirmStaysWithItsAccount(t *testing.T) {
+	for name, meet := range map[string]func(*directConfirm, *Trigger){
+		"before it ran":     func(d *directConfirm, a *Trigger) { d.h.runOwnerConfirms(a.Thread, a.ID) },
+		"across a restart":  func(d *directConfirm, a *Trigger) { d.restarts() },
+		"the hub knows too": func(d *directConfirm, a *Trigger) { d.h.run(larkxID).refreshStatus(d.t.Context()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.asks("/ai 发给另一个群", sendElsewhere("一"), sendElsewhere("二"))
+			approved := d.approves()
+			d.account = "feishu:u2"
+			d.reads = func() error { return extproto.Errorf(extproto.ErrMessageNotFound, "这个账号看不到") }
+			meet(d, approved)
+			reply := d.waitReply()
+			if strings.Count(reply, "没有执行。原因：飞书账号换过了") != 2 || len(d.texts()) != 0 || len(d.pending()) != 0 {
+				t.Fatalf("told %q, ran %v, still approved %v", reply, d.texts(), d.pending())
+			}
+			d.account = "feishu:u1" // back again: it is over all the same
+			d.restarts()
+			if len(d.texts()) != 0 {
+				t.Fatalf("ran %v later", d.texts())
+			}
+		})
 	}
 }
 
@@ -101,7 +175,7 @@ func TestOwnerConfirmCalledOffBeforeItRuns(t *testing.T) {
 	d.asks("/ai 发给另一个群", sendElsewhere("一"))
 	approved := d.approves()
 	d.says(true, "/ai 先别发")
-	d.h.runOwnerConfirms(approved.ID, false)
+	d.h.runOwnerConfirms(approved.Thread, approved.ID)
 	if reply := d.waitReply(); !strings.Contains(reply, "没有执行") || len(d.texts()) != 0 {
 		t.Fatalf("told %q, ran %v", reply, d.texts())
 	}
@@ -124,16 +198,16 @@ func TestOwnerConfirmSendsTheFilesTheOwnerSaw(t *testing.T) {
 				continue
 			}
 			// The send itself carries the digests: nothing is checked apart from it.
-			if len(d.calls) != 1 || d.calls[0].Name != checkedSendActions[action] || d.calls[0].Args["digests"] != "d1" {
+			if len(d.calls) != 1 || d.calls[0].Name != action || d.checked != 1 {
 				t.Errorf("%s: ran %+v", action, d.calls)
 			}
 		}
 	}
 }
 
-// A connector that cannot check files, when asked or by the time it is
-// approved, gets nothing from the hub: the assistant runs what is left.
-func TestOwnerConfirmLeavesUncheckedFilesToTheAssistant(t *testing.T) {
+// A connector that cannot check, when asked or by the time it is approved, runs
+// nothing for the hub: the assistant does, as before.
+func TestOwnerConfirmLeavesUncheckedCallsToTheAssistant(t *testing.T) {
 	for _, oldWhenAsked := range []bool{true, false} {
 		d := newDirectConfirm(t)
 		d.old = oldWhenAsked
@@ -141,23 +215,16 @@ func TestOwnerConfirmLeavesUncheckedFilesToTheAssistant(t *testing.T) {
 		d.old = true
 		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
 		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
-		left, ran := 2, 0
-		if !oldWhenAsked { // the text went out before the files were turned down
-			left, ran = 1, 1
-			if reply := d.waitReply(); !strings.Contains(reply, "已成功") || !strings.Contains(prompt, reply) {
-				t.Errorf("told %q, the assistant got\n%s", reply, prompt)
-			}
-		}
-		if strings.Count(prompt, confirmArg+"=") != left || len(d.texts()) != ran || len(d.pending()) != left {
+		if strings.Count(prompt, confirmArg+"=") != 2 || len(d.texts()) != 0 || len(d.pending()) != 2 {
 			t.Fatalf("old when asked %v: ran %v, still approved %d:\n%s", oldWhenAsked, d.texts(), len(d.pending()), prompt)
 		}
 		// Its own run goes on as before.
-		file := got.OwnerApproved[left-1]
+		file := got.OwnerApproved[1]
 		if _, err := d.h.doAction(t.Context(), larkxID, file.Action, map[string]any{confirmArg: file.ID}, false,
 			&extCallerScope{Tier: callerTierOwner, OwnerRequest: got.ID, OwnerThread: got.Thread, OwnerTurn: true}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if last := d.calls[len(d.calls)-1]; last.Name != "send_files" || last.Args["digests"] != nil {
+		if last := d.calls[len(d.calls)-1]; last.Name != "send_files" || len(last.Args) != 2 {
 			t.Errorf("the assistant's run sent %+v", last)
 		}
 	}

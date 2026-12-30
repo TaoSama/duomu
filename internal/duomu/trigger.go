@@ -69,9 +69,12 @@ type Trigger struct {
 	LarkRequest            *larkRequest        `json:"lark_request,omitempty"`
 	OwnerApproved          []ownerConfirm      `json:"owner_approved,omitempty"`         // calls this message agreed to, see owner_confirm.go
 	OwnerDirect            bool                `json:"owner_direct,omitempty"`           // held while the hub runs OwnerApproved, see owner_confirm_direct.go
+	OwnerAfter             bool                `json:"owner_after,omitempty"`            // not for the hub to run, only held until what it runs before is through
 	OwnerGoesOn            bool                `json:"owner_goes_on,omitempty"`          // the assistant has more to do once they ran
 	OwnerEpoch             uint64              `json:"owner_epoch,omitempty"`            // the hub lease the approval came in under
 	OwnerResults           []string            `json:"owner_results,omitempty"`          // what became of the calls already run
+	OwnerRun               *runInfo            `json:"owner_run,omitempty"`              // what wrote the last of them, for the footer
+	OwnerNoFooter          bool                `json:"owner_no_footer,omitempty"`        // the rule they came in under has the footer off
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media

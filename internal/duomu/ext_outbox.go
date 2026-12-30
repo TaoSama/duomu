@@ -494,6 +494,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			if t.WatchOriginSource != "" {
 				askMsg = t.WatchOriginMsgID
 			}
+			watchNoAIFooter = t.OwnerNoFooter
 			if len(t.OwnerResults) > 0 && h.store.recalled(conv.ID, askMsg) {
 				askMsg = topic // nothing can answer it there any more, but the owner has to hear what ran
 			}
@@ -656,7 +657,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
-	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, confirmIDs)
+	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, ri, confirmIDs)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)

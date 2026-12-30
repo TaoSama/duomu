@@ -22,16 +22,6 @@ import (
 
 const confirmWithdrawn = "确认消息已撤回或改过"
 
-// approvedBy remembers the message that approved the calls.
-func (a *ConvAsk) approvedBy(approved []ownerConfirm, message, text string) {
-	for i := range approved {
-		approved[i].By, approved[i].ByText = message, text
-		if j := slices.IndexFunc(a.Confirms, func(c ownerConfirm) bool { return c.ID == approved[i].ID }); j >= 0 {
-			a.Confirms[j].By, a.Confirms[j].ByText = message, text
-		}
-	}
-}
-
 func (a *ConvAsk) dropConfirm(i int, reason string, now time.Time) {
 	a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
 		ID: a.Confirms[i].ID, State: ownerConfirmStateCanceled, Reason: reason, At: now,
@@ -92,6 +82,11 @@ func (st *extStore) updateIncomingLocked(conv string, in incomingMsg) error {
 	if _, err := updateInboxMsgView(tx, conv, in.ID, in.Text, in.View); err != nil {
 		return err
 	}
+	return st.commitWithConvLocked(tx, c)
+}
+
+// commitWithConvLocked commits tx with c, if any, and then publishes c.
+func (st *extStore) commitWithConvLocked(tx *sql.Tx, c *InboxConv) error {
 	if c != nil {
 		if err := putInboxConv(tx, c); err != nil {
 			return err
@@ -149,6 +144,9 @@ func (h *extHost) askConfirmStands(ctx context.Context, t *Trigger) error {
 	r := h.run(ext)
 	if ext != larkxID || !ok || r == nil || t.OwnerApproved[0].By == "" || t.Ref == "" || h.sp.now().Sub(t.At) > ownerConfirmKeep {
 		return nil // only larkx can look; an old one is refused anyway
+	}
+	if t.OwnerApproved[0].Account != h.larkAccountID() {
+		return nil // another account may not see it; the calls are refused for that
 	}
 	var out extproto.ActionResult
 	err := r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,

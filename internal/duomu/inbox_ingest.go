@@ -319,8 +319,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			applyTriggerContextWindow(t, &ctxWin)
 			if ownerSpoke && t.Status != "ignored" {
 				c.setAsk(topic, func(a *ConvAsk) {
-					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.LarkMessage.QuotedID, in.Text, now, ownerSaw)
-					a.approvedBy(t.OwnerApproved, in.ID, in.Text)
+					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.LarkMessage.QuotedID, in.ID, in.Text, now, ownerSaw)
 				})
 				ownerSpoke = false
 			}
@@ -348,9 +347,13 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				t.Status = triggerStatusHeld
 				selfMention.triggerID = t.ID
 			}
-			if !holdLegacy && t.Status == "queued" && runsDirectly(t.OwnerApproved) {
-				t.Status, t.OwnerDirect, t.OwnerEpoch = triggerStatusHeld, true, epoch
-				t.OwnerGoesOn = slices.ContainsFunc(t.OwnerApproved, func(c ownerConfirm) bool { return goesOn[c.ID] })
+			if !holdLegacy && t.Status == "queued" && len(t.OwnerApproved) > 0 {
+				afterHub, afterAssistant := sp.runsAfterLocked(t.Thread, c.askOf(topic), t.OwnerApproved)
+				direct := !afterAssistant && runsDirectly(t.OwnerApproved)
+				if direct || afterHub {
+					t.Status, t.OwnerDirect, t.OwnerAfter, t.OwnerEpoch = triggerStatusHeld, true, !direct, epoch
+					t.OwnerGoesOn = slices.ContainsFunc(t.OwnerApproved, func(c ownerConfirm) bool { return goesOn[c.ID] })
+				}
 			}
 			sp.stageTriggerThreadLocked(stagedThreads, t, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
@@ -362,7 +365,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 	if ownerSpoke { // not a request, so it agrees to nothing
-		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.Text, now, ownerSaw) })
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.ID, in.Text, now, ownerSaw) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)

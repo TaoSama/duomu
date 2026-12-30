@@ -1,15 +1,14 @@
 package duomu
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -35,20 +34,29 @@ var directConfirmActions = map[string]string{
 	"set_doc_comment_status": "更新文档评论状态",
 }
 
-// checkedSendActions maps the sends that read files to the connector's own
-// version that sends only the content the owner approved. It checks the bytes it
-// has read against the digests and sends those, never reading the path again.
-var checkedSendActions = map[string]string{
-	"send_images": "send_checked_images",
-	"send_files":  "send_checked_files",
-}
+// runConfirmedAction is the connector's own way to run them, not in its
+// manifest. It first checks that it is connected as the account that asked, and
+// that the files are those the owner approved.
+const runConfirmedAction = "run_confirmed"
 
-// errCannotCheck: the extension is too old to check files. Nothing was sent.
-const errCannotCheck = "cannot_check"
+const (
+	errCannotCheck    = "cannot_check"    // the extension is too old to check; it did nothing
+	errNotConnected   = "not_connected"   // from the extension, before it did anything
+	errAccountChanged = "account_changed" // the same
+)
+
+func sendsFiles(action string) bool { return action == "send_images" || action == "send_files" }
 
 func (c ownerConfirm) runsDirectly() bool {
-	return c.Ext == larkxID && directConfirmActions[c.Action] != "" &&
-		(checkedSendActions[c.Action] == "" || c.Digests != "")
+	return c.Ext == larkxID && directConfirmActions[c.Action] != "" && c.Account != "" &&
+		(!sendsFiles(c.Action) || c.Digests != "")
+}
+
+// checkedCall has the connector run c only as it was approved.
+func (c ownerConfirm) checkedCall(call extproto.ActionsDo) extproto.ActionsDo {
+	call.Args = map[string]any{"action": call.Name, "args": call.Args, "account": c.Account, "digests": c.Digests}
+	call.Name = runConfirmedAction
+	return call
 }
 
 func runsDirectly(approved []ownerConfirm) bool {
@@ -62,73 +70,127 @@ func (h *extHost) resumeOwnerConfirms() {
 		return
 	}
 	h.sp.mu.Lock()
-	var ids []string
+	var threads []string
 	for _, t := range h.sp.st.Triggers {
-		if t.OwnerDirect && t.Status == triggerStatusHeld {
-			ids = append(ids, t.ID)
+		if t.OwnerDirect && t.Status == triggerStatusHeld && !slices.Contains(threads, t.Thread) {
+			threads = append(threads, t.Thread)
 		}
 	}
 	h.sp.mu.Unlock()
-	for _, id := range ids {
-		go h.runOwnerConfirms(id, true)
+	for _, thread := range threads {
+		go h.runOwnerConfirms(thread, "")
 	}
+}
+
+// startOwnerConfirms runs what t approved, if the hub is to run it.
+func (h *extHost) startOwnerConfirms(t *Trigger) {
+	h.sp.mu.Lock()
+	thread, id, direct := t.Thread, t.ID, t.OwnerDirect
+	h.sp.mu.Unlock()
+	if direct {
+		go h.runOwnerConfirms(thread, id)
+	}
+}
+
+// threadAsk is what is open in the conversation, or topic, a thread is for.
+func (h *extHost) threadAsk(thread string) ConvAsk {
+	_, id, _ := channelOf(thread)
+	conv, _ := h.store.conv(id)
+	return conv.askOf(topicOf(thread))
 }
 
 // ownerConfirmsReady: the connector that runs the calls and carries the outcome
-// is up, and this hub is the one that may act.
+// is through to Feishu, not merely signed in, and this hub is the one that may act.
 func (h *extHost) ownerConfirmsReady() bool {
 	r := h.run(larkxID)
-	return r != nil && r.running() && r.signedIn() && (h.s == nil || h.s.ha == nil || h.s.ha.AcceptsBusinessWrites())
+	if r == nil || !r.running() || h.s != nil && h.s.ha != nil && !h.s.ha.AcceptsBusinessWrites() {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status.State == extproto.StateOK && r.status.AccountID != "" && r.status.SyncState == ""
 }
 
-// runOwnerConfirms runs the calls the trigger approved. resumed: it was filed a
-// while ago, so its message may have changed without the hub hearing of it.
-func (h *extHost) runOwnerConfirms(id string, resumed bool) {
-	if _, running := h.ownerConfirmRuns.LoadOrStore(id, true); running {
+// runOwnerConfirms runs what was approved in a thread, one batch after another
+// in the order it was approved. fresh is the approval that just came in; without
+// one, a run that is under way is left to it.
+func (h *extHost) runOwnerConfirms(thread, fresh string) {
+	lane, _ := h.ownerConfirmRuns.LoadOrStore(thread, &sync.Mutex{})
+	mu := lane.(*sync.Mutex)
+	if fresh != "" {
+		mu.Lock()
+	} else if !mu.TryLock() {
 		return
 	}
-	defer h.ownerConfirmRuns.Delete(id)
+	defer mu.Unlock()
+	for {
+		h.sp.mu.Lock()
+		i := slices.IndexFunc(h.sp.st.Triggers, func(t *Trigger) bool {
+			return t.OwnerDirect && t.Status == triggerStatusHeld && t.Thread == thread
+		})
+		id := ""
+		if i >= 0 {
+			id = h.sp.st.Triggers[i].ID
+		}
+		h.sp.mu.Unlock()
+		if id == "" || !h.runOwnerConfirmBatch(id, id != fresh) {
+			return
+		}
+	}
+}
+
+// runOwnerConfirmBatch runs the calls one trigger approved, and reports whether
+// it is through with them. resumed: it was filed a while ago, so its message may
+// have changed without the hub hearing of it.
+func (h *extHost) runOwnerConfirmBatch(id string, resumed bool) bool {
 	sp := h.sp
 	for {
 		if !h.ownerConfirmsReady() {
-			return // resumed once the connector reports itself up
+			return false // resumed once the connector reports itself up
 		}
 		sp.mu.Lock()
 		cur := sp.triggerInMemoryLocked(id)
 		if cur == nil || !cur.OwnerDirect || cur.Status != triggerStatusHeld {
 			sp.mu.Unlock()
-			return
+			return true
 		}
 		t := *cur
 		sp.mu.Unlock()
+		if t.OwnerAfter && h.confirmsStoppedBy(&t) == nil {
+			return h.wakeForOwnerConfirms(&t, "", false)
+		}
 		if resumed && len(t.OwnerApproved) > 0 {
 			if err := h.askConfirmStands(context.Background(), &t); err != nil {
 				log.Printf("ext: ask about the message that approved %s: %v", id, err)
-				return // asked again when the connector next reports itself up
+				return false // asked again when the connector next reports itself up
 			}
 			resumed = false
 		}
 		if len(t.OwnerApproved) == 0 {
-			h.finishOwnerConfirms(&t)
-			return
+			return h.finishOwnerConfirms(&t)
 		}
 		c := t.OwnerApproved[0]
 		result, err := h.runOwnerConfirm(&t, c)
-		if err != nil {
-			log.Printf("ext %s: confirmed %s %s goes to the assistant: %v", c.Ext, c.Action, c.ID, err)
-			h.wakeForOwnerConfirms(&t, strings.Join(t.OwnerResults, "\n"), true)
-			return
+		if errors.Is(err, errConfirmWaits) {
+			logConfirm(c, "waits", err)
+			return false // resumed with the connector's next status
 		}
+		if err != nil {
+			logConfirm(c, "goes to the assistant", err)
+			return h.wakeForOwnerConfirms(&t, strings.Join(t.OwnerResults, "\n"), true)
+		}
+		noFooter := h.actionFooterSuppressed(c.Ext, nil, c)
 		if err := h.saveOwnerConfirms(id, func(t *Trigger) {
 			t.OwnerApproved = slices.Clone(t.OwnerApproved[1:])
 			t.OwnerResults = append(slices.Clone(t.OwnerResults), result)
+			t.OwnerRun, t.OwnerNoFooter = &c.Run, t.OwnerNoFooter || noFooter
 			if h.confirmWasWithdrawn(t, c.ID) {
 				t.OwnerGoesOn = false // so was the rest of the task
 			}
 		}); err != nil {
 			// The call is taken, so trying again later only looks up its outcome.
-			log.Printf("ext %s: save the outcome of confirmed %s %s: %v", c.Ext, c.Action, c.ID, err)
-			return
+			logConfirm(c, "ran, but its outcome was not saved", err)
+			return false
 		}
 	}
 }
@@ -152,19 +214,22 @@ func (h *extHost) saveOwnerConfirms(id string, change func(*Trigger)) error {
 	return nil
 }
 
+// errConfirmWaits: nothing was done because the connector is not up, and the
+// call stays approved until it is.
+var errConfirmWaits = errors.New("waits for the connector")
+
 // runOwnerConfirm runs one approved call, unless it may have run already. An
-// error means it did not run and stays approved for the assistant.
+// error means it did not run and stays approved, for the assistant unless it is
+// errConfirmWaits.
 func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 	_, convID, _ := channelOf(t.Thread)
 	topic := topicOf(t.Thread)
-	conv, _ := h.store.conv(convID)
-	ask := conv.askOf(topic)
 	claim := &claimedOwnerConfirm{conv: convID, topic: topic, confirm: c}
 	// The hub that took the message may have run the call without this one
 	// having seen it.
 	tookOver := h.leaseEpoch() != t.OwnerEpoch
-	errTookOver := errors.New("主备刚切换过，切换前可能已经执行")
-	if past, ok := findConfirmState(ask.ConfirmStates, c.ID); ok {
+	errTookOver := extproto.Errorf(extproto.ErrUncertain, "主备刚切换过，切换前可能已经执行")
+	if past, ok := findConfirmState(h.threadAsk(t.Thread).ConfirmStates, c.ID); ok {
 		switch past.State {
 		case ownerConfirmStateSucceeded:
 			return h.confirmResult(c, nil), nil
@@ -173,17 +238,13 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 				return h.confirmResult(c, h.confirmReceipt(claim, errTookOver)), nil
 			}
 			if past.Reason != "" { // it failed just before the hub stopped
-				return h.confirmResult(c, extproto.Errorf(errRefused, "%s", past.Reason)), nil
+				return h.confirmResult(c, confirmTold(past.Reason)), nil
 			}
 			return h.confirmResult(c, extproto.Errorf(errNeedsConfirm, "canceled")), nil
 		}
-		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("执行到一半时中断了"))), nil
+		return h.confirmResult(c, h.confirmReceipt(claim, extproto.Errorf(extproto.ErrUncertain, "执行到一半时中断了"))), nil
 	}
 	scope := &extCallerScope{Tier: callerTierOwner, OwnerRequest: t.ID, OwnerThread: t.Thread, OwnerTurn: true, Direct: true}
-	// The footer names who wrote what goes out: the assistant that asked.
-	if scope.Who, scope.IsWorker = ask.OwnerWorker, true; scope.Who == "" {
-		scope.Who, scope.IsWorker = routerName, false
-	}
 	if tookOver {
 		// Claim it, so nothing runs it later either.
 		if _, _, err := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); extproto.IsCode(err, errNeedsConfirm) {
@@ -192,36 +253,76 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 		return h.confirmResult(c, h.confirmReceipt(claim, errTookOver)), nil
 	}
 	var err error
-	if c.runsDirectly() {
+	if unclear := h.confirmsStoppedBy(t); unclear != nil {
+		err = confirmTold(fmt.Sprintf("前面的%s结果不明，排在它后面的都没有执行。请先到%s核对，再重新提", unclear.What, unclear.Where))
+	} else if c.runsDirectly() {
 		_, err = h.doAction(context.Background(), c.Ext, c.Action, map[string]any{confirmArg: c.ID}, false, scope, nil)
 	} else { // filed by another version of the hub, which ran more than this one
-		err = extproto.Errorf(errRefused, "这个动作现在不能直接执行，还要做的话请重新提")
+		err = confirmTold("这个动作现在不能直接执行，还要做的话请重新提")
 	}
 	switch {
 	case extproto.IsCode(err, errCannotCheck):
 		return "", err
+	case extproto.IsCode(err, errNotConnected), extproto.IsCode(err, extproto.ErrNotRunning), extproto.IsCode(err, extproto.ErrHubUnavailable):
+		return "", fmt.Errorf("%w: %v", errConfirmWaits, err)
 	case err == nil, extproto.IsCode(err, errNeedsConfirm):
-	case !ownerConfirmErrIsDefiniteNotSent(err):
+	case !scope.definitelyNotSent(err):
+		logConfirm(c, "is unclear", err)
 		err = h.confirmReceipt(claim, err)
 	default:
+		logConfirm(c, "did not run", err)
 		// It is still approved, but the owner is about to hear that it did not
 		// run: nobody may run it after that.
 		if _, dropped, takeErr := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); takeErr == nil {
-			h.finishOwnerConfirm(dropped, ownerConfirmStateCanceled, err.Error())
+			h.finishOwnerConfirm(dropped, ownerConfirmStateCanceled, confirmReason(err))
 		}
 	}
 	return h.confirmResult(c, err), nil
 }
 
+// confirmsStoppedBy finds a call in the thread that ended with nobody knowing
+// how after the owner approved these: they were meant to follow it, so the owner
+// has to look first.
+func (h *extHost) confirmsStoppedBy(t *Trigger) *ownerConfirmState {
+	states := h.threadAsk(t.Thread).ConfirmStates
+	if i := slices.IndexFunc(states, func(s ownerConfirmState) bool {
+		return s.State == ownerConfirmStateUncertain && s.At.After(t.At)
+	}); i >= 0 {
+		return &states[i]
+	}
+	return nil
+}
+
+// runsAfterLocked tells how the calls just approved wait for those approved
+// before them in the thread: behind the hub's, or, when the assistant still has
+// some to run, with the assistant too. Callers hold sp.mu.
+func (sp *Super) runsAfterLocked(thread string, a ConvAsk, approved []ownerConfirm) (hub, assistant bool) {
+	for _, t := range sp.st.Triggers {
+		hub = hub || t.OwnerDirect && t.Status == triggerStatusHeld && t.Thread == thread
+	}
+	assistant = slices.ContainsFunc(a.Confirms, func(p ownerConfirm) bool {
+		return p.Approved && !p.expired(sp.now()) && !slices.ContainsFunc(approved, func(c ownerConfirm) bool { return c.ID == p.ID }) &&
+			!slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
+				return t.OwnerDirect && !t.OwnerAfter && t.Status == triggerStatusHeld && t.Thread == thread && t.Ref == p.By
+			})
+	})
+	return hub, assistant
+}
+
 func (h *extHost) confirmWasWithdrawn(t *Trigger, confirm string) bool {
-	_, id, _ := channelOf(t.Thread)
-	conv, _ := h.store.conv(id)
-	st, ok := findConfirmState(conv.askOf(topicOf(t.Thread)).ConfirmStates, confirm)
+	st, ok := findConfirmState(h.threadAsk(t.Thread).ConfirmStates, confirm)
 	return ok && st.Reason == confirmWithdrawn
 }
 
-// uncertainConfirm marks an outcome nobody can tell.
-type uncertainConfirm struct{ error }
+// definitelyNotSent reports whether err leaves an approved call free to run
+// again. In a call the hub runs, the connector has said so itself when it is
+// not connected, so any other word on that may come from halfway through.
+func (scope *extCallerScope) definitelyNotSent(err error) bool {
+	if scope != nil && scope.Direct && (extproto.IsCode(err, extproto.ErrNotReady) || extproto.IsCode(err, extproto.ErrNotSignedIn)) {
+		return false
+	}
+	return ownerConfirmErrIsDefiniteNotSent(err)
+}
 
 // confirmReceipt settles a call that may have gone out. Only the connector's
 // receipt for its ID proves it did; without one it stays uncertain.
@@ -245,44 +346,9 @@ func (h *extHost) confirmReceipt(claim *claimedOwnerConfirm, cause error) error 
 	return uncertainConfirm{cause}
 }
 
-func (h *extHost) confirmResult(c ownerConfirm, err error) string {
-	what := cmp.Or(directConfirmActions[c.Action], c.Action)
-	if to := cmp.Or(actionString(c.Args, "target"), actionString(c.Args, "chat")); to != "" {
-		what += "（" + h.convLabel(convID(c.Ext, to)) + "）"
-	}
-	reason := ""
-	if err != nil {
-		reason = err.Error()
-		if e := (*extproto.Error)(nil); errors.As(err, &e) {
-			reason = e.Message
-		}
-	}
-	switch {
-	case err == nil:
-		return what + "：已成功"
-	case errors.As(err, new(uncertainConfirm)):
-		return what + "：结果不明，可能已经执行，不会自动重试，请到飞书核对。原因：" + reason
-	case extproto.IsCode(err, errNeedsConfirm):
-		reason = "确认已撤回或过期"
-	}
-	return what + "：失败，没有执行。原因：" + reason
-}
-
-func ownerConfirmSummary(results []string) string {
-	if len(results) == 1 {
-		return "按你的确认处理完了。\n\n" + results[0]
-	}
-	var b strings.Builder
-	b.WriteString("按你的确认处理完了：\n")
-	for i, r := range results {
-		fmt.Fprintf(&b, "\n%d. %s", i+1, r)
-	}
-	return b.String()
-}
-
 // finishOwnerConfirms tells the owner what happened, at the message that
 // approved it, and wakes the assistant only if the task goes on.
-func (h *extHost) finishOwnerConfirms(t *Trigger) {
+func (h *extHost) finishOwnerConfirms(t *Trigger) bool {
 	summary := ownerConfirmSummary(t.OwnerResults)
 	if !t.OwnerGoesOn {
 		err := h.answerOwnerConfirms(t, summary)
@@ -291,24 +357,26 @@ func (h *extHost) finishOwnerConfirms(t *Trigger) {
 				t.Status, t.OwnerDirect, t.PendingWorking, t.WaitForConvWorker = "delivered", false, false, false
 			}); err != nil {
 				log.Printf("ext: finish confirmed request %s: %v", t.ID, err)
+				return false
 			}
-			return
+			return true
 		}
 		// The owner has to hear it: let the assistant tell them.
 		log.Printf("ext: tell the owner about %s: %v", t.ID, err)
 	}
-	h.wakeForOwnerConfirms(t, summary, t.OwnerGoesOn)
+	return h.wakeForOwnerConfirms(t, summary, t.OwnerGoesOn)
 }
 
 // wakeForOwnerConfirms hands the request to the assistant with what came of the
 // calls so far, and with those still approved. tell also shows that to the owner,
 // since the assistant's answer is still to come.
-func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) {
+func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bool {
 	if err := h.saveOwnerConfirms(t.ID, func(t *Trigger) {
 		t.Status, t.OwnerDirect, t.PromptNote = "queued", false, summary
+		t.OwnerAfter = false
 	}); err != nil {
 		log.Printf("ext: continue confirmed request %s: %v", t.ID, err)
-		return
+		return false
 	}
 	if tell && summary != "" {
 		if _, err := h.sendOut(t.Thread, summary, extproto.KindProgress, runInfo{}, t.ID); err != nil {
@@ -317,6 +385,7 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) {
 	}
 	h.sp.wakeRouterLoop()
 	h.flushPendingWorking()
+	return true
 }
 
 // answerOwnerConfirms answers the request once, even when finishing it is retried.
@@ -326,58 +395,12 @@ func (h *extHost) answerOwnerConfirms(t *Trigger, summary string) error {
 	if err != nil || told {
 		return err
 	}
-	_, err = h.sendOut(t.Thread, summary, extproto.KindAnswer, runInfo{Agent: "Duomu", Model: "直接执行"}, t.ID)
+	run := runInfo{}
+	if t.OwnerRun != nil {
+		run = *t.OwnerRun
+	}
+	_, err = h.sendOut(t.Thread, summary, extproto.KindAnswer, run, t.ID)
 	return err
-}
-
-var (
-	confirmVerbs = map[string]*regexp.Regexp{
-		"recall_message":         regexp.MustCompile(`(?i)撤|recall`),
-		"set_doc_comment_status": regexp.MustCompile(`(?i)解决|关|重开|resolve|reopen`),
-	}
-	confirmSendVerb = regexp.MustCompile(`(?i)发|转|回复|告诉|通知|\b(?:send|forward|reply|tell)\b`)
-	// What the task still wants once the first call has run.
-	confirmGoesOn = regexp.MustCompile(`(?i)\n|然后|接着|随后|之后|以后|最后|再|[发做弄说]完|完成|继续|下一步|后续|步骤|顺便|同时|另外|还有|还要|并|` +
-		`等.{0,12}(?:回|完|好|后|了)|如果|要是|告诉我|通知我|提醒|跟我|给我|回我|跟进|盯|` +
-		`(?:^|[，,。；;、！!？?])\s*(?:把|帮|查|看|整理|总结|汇总|写|建|创建|更新|改|删|跑|记|约|拉|部署|提)|` +
-		`\b(?:then|after|next|also|once|when|and|if)\b`)
-	// The answer that asked for the approval is prose about the calls, so only plain words for a next step count.
-	confirmAnswerGoesOn = regexp.MustCompile(`(?i)然后|接着|随后|[发做]完|(?:发送|发出|完成|执行)[后之]|发好|下一步|后续|继续|剩下|剩余|接下来|再(?:去|把|做|发|给|整|继)|\b(?:then|next|remaining|continue)\b`)
-)
-
-// confirmsGoOnLocked marks the calls whose task has more to it. Only a request
-// that names its own send, and nothing past it, ends there; anything unclear
-// goes on, which costs a turn but loses no step. Callers hold sp.mu and have no
-// write transaction open.
-func (h *extHost) confirmsGoOnLocked(confirms []ownerConfirm) map[string]bool {
-	goesOn := map[string]bool{}
-	for _, c := range confirms {
-		goesOn[c.ID] = h.confirmGoesOnLocked(c, confirms)
-	}
-	return goesOn
-}
-
-func (h *extHost) confirmGoesOnLocked(c ownerConfirm, all []ownerConfirm) bool {
-	asked, err := h.sp.deliveryTriggerLocked(c.Request)
-	shown := h.store.out(c.Answer)
-	if err != nil || asked == nil || shown == nil {
-		return true
-	}
-	if answer, _, _ := strings.Cut(shown.Text, ownerConfirmHeading); confirmAnswerGoesOn.MatchString(answer) {
-		return true
-	}
-	text := asked.LarkText
-	for _, other := range all { // the words to send are not instructions
-		if body := strings.TrimSpace(actionString(other.Args, "text")); other.Request == c.Request && body != "" {
-			text = strings.Replace(text, body, "", 1)
-		}
-	}
-	at := cmp.Or(confirmVerbs[c.Action], confirmSendVerb).FindStringIndex(text)
-	if at == nil {
-		return true
-	}
-	rest := strings.Trim(text[at[1]:], " \t，。,.!！：:“”\"「」")
-	return rest == "" && confirmVerbs[c.Action] == nil || confirmGoesOn.MatchString(rest)
 }
 
 func (h *extHost) leaseEpoch() uint64 {
@@ -390,7 +413,7 @@ func (h *extHost) leaseEpoch() uint64 {
 // confirmDigests fingerprints the files a call sends, on the computer that
 // holds them, so what the owner approved is what goes out.
 func (h *extHost) confirmDigests(ctx context.Context, r *extRun, action string, args map[string]any) (string, error) {
-	if checkedSendActions[action] == "" {
+	if !sendsFiles(action) {
 		return "", nil
 	}
 	var out extproto.ActionResult

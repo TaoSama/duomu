@@ -186,7 +186,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		switch {
 		case execErr == nil:
 			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateSucceeded, "")
-		case ownerConfirmErrIsDefiniteNotSent(execErr):
+		case scope.definitelyNotSent(execErr):
 			h.restoreOwnerConfirm(confirmClaim)
 		default:
 			h.finishOwnerConfirm(confirmClaim, ownerConfirmStateUncertain, execErr.Error())
@@ -311,15 +311,14 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		RecordedFooter: recordedFooter,
 		RequestID:      ref,
 	}
-	if checked := checkedSendActions[name]; checked != "" && takenConfirm.Digests != "" {
-		call.Name, call.Args = checked, maps.Clone(callArgs)
-		call.Args["digests"] = takenConfirm.Digests
+	if takenConfirm.runsDirectly() {
+		call = takenConfirm.checkedCall(call)
 	}
 	err = r.call(ctx, extproto.MActionsDo, call, &out)
-	if call.Name != name && extproto.IsCode(err, errUnknownAction) { // it sent nothing: it cannot check files
+	if call.Name != name && extproto.IsCode(err, errUnknownAction) { // it did nothing: it cannot check
 		if scope.Direct {
 			restoreConfirm()
-			return nil, extproto.Errorf(errCannotCheck, "扩展还不能核对要发的文件")
+			return nil, extproto.Errorf(errCannotCheck, "扩展还不能核对账号和文件")
 		}
 		call.Name, call.Args = name, callArgs
 		err = r.call(ctx, extproto.MActionsDo, call, &out)
@@ -505,6 +504,8 @@ func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope, c
 
 	var ri runInfo
 	switch {
+	case scope != nil && scope.Direct:
+		ri = confirm.Run
 	case wSnap != nil:
 		ri = sp.workerRunInfo(ctx, wSnap)
 	case isRtr:

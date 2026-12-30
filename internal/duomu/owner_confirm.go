@@ -38,6 +38,8 @@ type ownerConfirmState struct {
 	ID     string    `json:"id"`
 	State  string    `json:"state"` // claimed | succeeded | uncertain | canceled
 	Reason string    `json:"reason,omitempty"`
+	What   string    `json:"what,omitempty"`  // of an uncertain one: which call it was
+	Where  string    `json:"where,omitempty"` // and where the owner can look
 	At     time.Time `json:"at,omitzero"`
 }
 
@@ -96,6 +98,8 @@ type ownerConfirm struct {
 	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
 	Approved        bool           `json:"approved,omitempty"`
 	Digests         string         `json:"digests,omitempty"` // of the files it sends, see confirmDigests
+	Account         string         `json:"account,omitempty"` // the Feishu account it was asked for
+	Run             runInfo        `json:"run,omitzero"`      // what wrote the answer that shows it, for the footer
 	By              string         `json:"by,omitempty"`      // the message that approved it, see owner_confirm_withdraw.go
 	ByText          string         `json:"by_text,omitempty"` // what that message said
 }
@@ -139,13 +143,14 @@ func (in incomingMsg) nothingAttached() bool {
 // the calls shown there before. Agreement approves them; the rest drops them.
 // An approved call waits for its turn unless the owner holds back. Quoting an
 // answer agrees to that one only, and quoting any other message to none. saw
-// maps the answers the owner has seen to their messages.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
+// maps the answers the owner has seen to their messages; message is the one
+// that says it.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
 	holds := ownerHoldsBack.MatchString(text)
 	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
 	var kept []ownerConfirm
 	for _, c := range a.Confirms {
-		message, seen := saw[c.Answer]
+		shownBy, seen := saw[c.Answer]
 		switch {
 		case c.expired(now):
 			continue
@@ -156,8 +161,8 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time
 			continue
 		case !c.Approved && seen && !agrees:
 			continue
-		case !c.Approved && seen && (quoted == "" || quoted == message):
-			c.Approved = true
+		case !c.Approved && seen && (quoted == "" || quoted == shownBy):
+			c.Approved, c.By, c.ByText = true, message, text
 			approved = append(approved, c)
 		}
 		kept = append(kept, c)
@@ -311,11 +316,13 @@ func (h *extHost) finishOwnerConfirm(claim *claimedOwnerConfirm, state, reason s
 	if h.sp != nil {
 		now = h.sp.now()
 	}
+	st := ownerConfirmState{ID: claim.confirm.ID, State: state, Reason: clip(reason, 200), At: now}
+	if state == ownerConfirmStateUncertain {
+		st.What, st.Where = h.confirmWhatWhere(claim.confirm)
+	}
 	h.store.update(claim.conv, func(c *InboxConv) {
 		c.setAsk(claim.topic, func(a *ConvAsk) {
-			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-				ID: claim.confirm.ID, State: state, Reason: clip(reason, 200), At: now,
-			})
+			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, st)
 		})
 	})
 }
@@ -367,34 +374,12 @@ func ownerConfirmErrIsDefiniteNotSent(err error) bool {
 		extproto.ErrNotSignedIn, extproto.ErrCannotSend,
 		extproto.ErrMessageNotFound, extproto.ErrMessageUnreadable,
 		extproto.ErrHubUnavailable, // it was never handed to the extension's program
+		errNotConnected, errAccountChanged,
 		errNeedsConfirm, "forbidden", "unknown_action", "disabled", "unsupported":
 		return true
 	default:
 		return false
 	}
-}
-
-func (h *extHost) shortConfirmLabel(c ownerConfirm) string {
-	title := c.Action
-	if h != nil {
-		if m := h.manifest(c.Ext); m != nil {
-			if a := m.action(c.Action); a != nil && a.Description != "" {
-				title, _, _ = strings.Cut(a.Description, "。")
-				title, _, _ = strings.Cut(title, "，")
-			}
-		}
-	}
-	for _, key := range []string{"chat", "target"} {
-		if raw := strings.TrimSpace(actionString(c.Args, key)); raw != "" {
-			if h != nil && h.store != nil {
-				if conv, ok := h.store.conv(convID(c.Ext, raw)); ok && conv.Name != "" {
-					return fmt.Sprintf("%s（%s）", title, conv.Name)
-				}
-			}
-			break
-		}
-	}
-	return title
 }
 
 // askOwnerConfirm keeps the call and refuses it for now.
@@ -423,6 +408,9 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, diges
 		Request: scope.OwnerRequest, WatchRuleID: watchRuleID, WatchNoAIFooter: watchNoAIFooter,
 		At: h.sp.now(), Digests: digests,
 	}
+	if ext == larkxID {
+		want.Account = h.larkAccountID()
+	}
 	same := func(p ownerConfirm) bool {
 		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
 	}
@@ -444,7 +432,7 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, diges
 			a.Confirms = slices.Clone(a.Confirms)
 			if i := slices.IndexFunc(a.Confirms, same); i >= 0 { // asked again in the same turn
 				if a.Confirms[i].Answer == "" {
-					a.Confirms[i].Digests = digests
+					a.Confirms[i].Digests, a.Confirms[i].Account = digests, want.Account
 				}
 				return
 			}
@@ -497,8 +485,9 @@ func (h *extHost) describeConfirm(c ownerConfirm) string {
 	return strings.Join(lines, "\n")
 }
 
-// markOwnerConfirmsShown ties the listed calls to the send that shows them.
-func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, ids []string) {
+// markOwnerConfirmsShown ties the listed calls to the send that shows them, and
+// to what wrote it.
+func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, run runInfo, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -507,7 +496,7 @@ func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, ids []strin
 			a.Confirms = slices.Clone(a.Confirms)
 			for i := range a.Confirms {
 				if slices.Contains(ids, a.Confirms[i].ID) {
-					a.Confirms[i].Answer = answer
+					a.Confirms[i].Answer, a.Confirms[i].Run = answer, run
 				}
 			}
 		})

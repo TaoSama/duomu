@@ -1,5 +1,6 @@
 """Offline tests for adapter/agent_actions.py (#5-27); no network/account."""
 import base64
+import contextlib
 import json
 import os
 import stat
@@ -106,6 +107,9 @@ class FakeExt:
         self.send_result = {"message_id": "sent-1"}
     def _backend(self):
         return self.backend
+    @contextlib.contextmanager
+    def account_kept(self):
+        yield
     def send(self, params):
         self.send_calls.append(params)
         if self.send_error is not None:
@@ -127,6 +131,9 @@ def execute(ext, name, args=None, rid="r1", footer=None):
     if footer is None:
         return aa.execute(ext, name, args or {}, rid)
     return aa.execute(ext, name, args or {}, rid, footer=footer)
+
+def confirmed(ext, action, args, account="feishu:u1", **checks):
+    return execute(ext, "run_confirmed", {"action": action, "args": args, "account": account, **checks}, footer=HOST_FOOTER)
 
 class DispatchTests(unittest.TestCase):
     def test_registry_covers_28_actions(self):
@@ -318,13 +325,13 @@ class MediaPathTests(unittest.TestCase):
                             write_file(first, b"XXX")
                             return send(params)
                         ext.send = overwritten
-                    args = {"chat": "41", "paths": paths, "digests": digests}
+                    args = {"chat": "41", "paths": paths}
                     if change in ("none", "during send"):
-                        execute(ext, "send_checked_" + kind, args)
+                        confirmed(ext, "send_" + kind, args, digests=digests)
                         self.assertEqual([base64.b64decode(b["data"]) for b in ext.send_calls[0][kind]], [b"AAA", b"BBB"])
                     else:
                         with self.assertRaises(peer.Error) as cm:
-                            execute(ext, "send_checked_" + kind, args)
+                            confirmed(ext, "send_" + kind, args, digests=digests)
                         self.assertEqual((cm.exception.code, cm.exception.message),
                                          ("invalid_params", "文件内容在确认之后变了"))
                         self.assertEqual(ext.send_calls, [])
@@ -338,12 +345,46 @@ class MediaPathTests(unittest.TestCase):
             opened.append(path)
             return real(path, *args, **kwargs)
         with patch.object(aa, "open", counting, create=True):
-            execute(FakeExt(data=self.data), "send_checked_files", {"chat": "41", "paths": self.file, "digests": digests})
+            confirmed(FakeExt(data=self.data), "send_files", {"chat": "41", "paths": self.file}, digests=digests)
         self.assertEqual(opened.count(self.file), 1)
         ext = FakeExt(data=self.data)
         with self.assertRaises(peer.Error) as cm:
-            execute(ext, "send_checked_files", {"chat": "41", "paths": self.file})
+            confirmed(ext, "send_files", {"chat": "41", "paths": self.file}, digests="")
         self.assertEqual((cm.exception.code, ext.send_calls), ("invalid_params", []))
+
+    def test_confirmed_runs_as_the_plain_action(self):
+        plain, checked = FakeExt(), FakeExt()
+        args = {"chat": "41", "text": "你好", "reply_to": "m9"}
+        self.assertEqual(execute(plain, "send_message", args, footer=HOST_FOOTER), confirmed(checked, "send_message", args))
+        self.assertEqual(plain.send_calls, checked.send_calls)
+
+    def test_confirmed_does_nothing_for_another_account_or_offline(self):
+        doc = {"token": "T", "feed_id": "1", "comment": "c1", "text": "好"}
+        for action, args in (("send_message", {"chat": "41", "text": "你好"}), ("recall_message", {"chat": "41", "message_id": "m1"}),
+                             ("reply_doc_comment", doc)):
+            for code in ("not_ready", "not_signed_in", "account_changed"):
+                with self.subTest(action=action, code=code):
+                    ext = FakeExt()
+                    ext.documents = FakeDocs()
+                    account = "feishu:u1"
+                    if code == "account_changed":
+                        account = "feishu:u2"
+                    else:
+                        ext._backend = lambda: (_ for _ in ()).throw(err(code, "飞书正在启动连接"))
+                    with self.assertRaises(peer.Error) as cm:
+                        confirmed(ext, action, args, account=account)
+                    self.assertEqual(cm.exception.code, code if code == "account_changed" else "not_connected")
+                    self.assertEqual((ext.send_calls, ext.backend.native_inbox.calls, ext.documents.calls), ([], [], []))
+        with self.assertRaises(peer.Error) as cm:  # document comments are still loading
+            confirmed(FakeExt(), "reply_doc_comment", doc)
+        self.assertEqual(cm.exception.code, "not_connected")
+
+    def test_confirmed_leaves_the_actions_own_errors_alone(self):
+        for code in ("not_ready", "not_signed_in", "uncertain"):
+            ext = FakeExt(send_error=err(code, "这条消息正在发送"))
+            with self.assertRaises(peer.Error) as cm:
+                confirmed(ext, "send_message", {"chat": "41", "text": "你好"})
+            self.assertEqual(cm.exception.code, code)
 
     def test_files_blob_limit_and_injection(self):
         self.assertGreater(aa._file_limit(), 0)
