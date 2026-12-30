@@ -127,6 +127,13 @@ func (sp *Super) activeWorkersOnMachineLocked(machineID string) (running int, id
 	return running, idleCandidates
 }
 
+// The resource circuit breaker also reports "capacity". Only a worker
+// slot limit is recoverable by hibernating one session on this machine.
+type machineWorkerLimitError struct {
+	machine string
+	error
+}
+
 // checkMachineCapacityLocked rejects a spawn when the target machine is at or
 // above its concurrency limit. Must be called with sp.mu held.
 func (sp *Super) checkMachineCapacityLocked(m Machine, cachedCores map[string]int) error {
@@ -171,7 +178,10 @@ func (sp *Super) checkMachineCapacityLocked(m Machine, cachedCores map[string]in
 	if len(hints) > 0 {
 		advice = strings.Join(hints, " ")
 	}
-	return launchError("capacity", fmt.Errorf("machine %s at worker limit (%d/%d); %s", label, running, limit, advice))
+	return launchError("capacity", &machineWorkerLimitError{
+		machine: m.ID,
+		error:   fmt.Errorf("machine %s at worker limit (%d/%d); %s", label, running, limit, advice),
+	})
 }
 
 // checkMachineCapacity pre-checks concurrency before any directory, session, or

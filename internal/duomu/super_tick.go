@@ -247,6 +247,9 @@ func (sp *Super) tick(parent context.Context) {
 	var pendingMediaIDs, expiredMediaIDs, canceledDraftIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
+		if !paused && t.Status == "failed" && t.ConvCapacityNotified {
+			sp.notifyCapacityFailureLocked(t)
+		}
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
 		}

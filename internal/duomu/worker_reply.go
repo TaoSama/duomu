@@ -27,6 +27,9 @@ func (sp *Super) notifyConvErrorForTrigger(w *Worker, trigger, text string) {
 }
 
 func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
+	if trigger != "" {
+		sp.notifyCapacityFailureLocked(sp.st.trigger(trigger))
+	}
 	e := sp.addEntryReplyLocked("collie", mainThread, text, w.Name, "error", nil, nil, true)
 	if e != nil && trigger != "" {
 		e.RetryTrigger = trigger

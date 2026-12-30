@@ -26,6 +26,7 @@ const (
 type workerGCState struct {
 	startedAt, lastSweep time.Time
 	running              bool
+	capacityRunning      map[string]bool
 	activity             map[string]time.Time // worker name → last observed activity
 	backoff              map[string]time.Time // worker name → retry-after
 
@@ -35,6 +36,7 @@ type workerGCState struct {
 }
 
 type workerGCOpts struct {
+	capacity      bool
 	emergency     bool
 	filterMachine bool
 	machine       string
@@ -43,6 +45,7 @@ type workerGCOpts struct {
 }
 
 type workerGCCandidate struct {
+	capacity  bool
 	worker    *Worker
 	name      string
 	machine   string
@@ -213,7 +216,7 @@ func (sp *Super) runWorkerGC(ctx context.Context, live map[string]liveAgent, ans
 
 	var candidates []workerGCCandidate
 	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || w.Stopped || w.launching || w.stopping || w.BotAgentRetiring || !isManagedWorker(w) {
+		if w == nil || w.Ended || w.Stopped || w.launching || w.stopping || w.BotAgentRetiring || (!opts.capacity && !isManagedWorker(w)) {
 			continue
 		}
 		if opts.filterMachine && w.Machine != opts.machine {
@@ -241,6 +244,13 @@ func (sp *Super) runWorkerGC(ctx context.Context, live map[string]liveAgent, ans
 			continue
 		}
 		lastAct := sp.workerLastActiveLocked(w)
+		if opts.capacity {
+			var safe bool
+			lastAct, safe = sp.capacityIdleSinceLocked(w)
+			if !safe {
+				continue
+			}
+		}
 		idleFor := now.Sub(lastAct)
 		effLimit := idleLimit
 		reason := opts.reason
@@ -255,7 +265,7 @@ func (sp *Super) runWorkerGC(ctx context.Context, live map[string]liveAgent, ans
 		}
 		candidates = append(candidates, workerGCCandidate{
 			worker: w, name: w.Name, machine: w.Machine, paneID: w.PaneID, wsID: w.WorkspaceID,
-			createdAt: w.CreatedAt, lastAct: lastAct, reason: reason,
+			createdAt: w.CreatedAt, lastAct: lastAct, reason: reason, capacity: opts.capacity,
 		})
 	}
 	sp.mu.Unlock()
@@ -280,6 +290,9 @@ func (sp *Super) runWorkerGC(ctx context.Context, live map[string]liveAgent, ans
 		}
 		if sp.hibernateWorker(ctx, c, now) {
 			hibernated++
+			if opts.capacity {
+				break
+			}
 		}
 	}
 	return hibernated
@@ -294,7 +307,8 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	w, ok := sp.workerMatchesGenerationLocked(c.name, c.worker, c.createdAt)
 	if !ok || w.Ended || w.Stopped || w.launching || w.stopping || w.PaneID != c.paneID || w.WorkspaceID != c.wsID ||
 		(w.Status != "idle" && w.Status != "done") || strings.TrimSpace(w.Session) == "" ||
-		w.Background != nil || w.DraftTrigger != "" || w.RetryBrief != "" || sp.workerHasPendingTriggerLocked(c.name) {
+		w.Background != nil || w.DraftTrigger != "" || w.RetryBrief != "" || sp.workerHasPendingTriggerLocked(c.name) ||
+		(c.capacity && !sp.capacityCandidateCurrentLocked(w, c)) {
 		sp.mu.Unlock()
 		return false
 	}
@@ -321,6 +335,10 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 		backoff()
 		return false
 	}
+	if c.capacity && !sp.capacityPaneIdle(closeCtx, &snapshot, agent) {
+		backoff()
+		return false
+	}
 	if agent.PaneID != "" {
 		kind := kinds[snapshot.Kind]
 		plain := plainClaudeEffort(screen)
@@ -337,14 +355,6 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 		}
 		// Safety veto 2: only close an exclusive 1-pane workspace.
 		if !sp.workspaceHasSinglePane(closeCtx, snapshot.WorkspaceID, snapshot.PaneID) {
-			backoff()
-			return false
-		}
-		// Safety veto 3: abort if a trigger was queued (e.g. via superSend) while probing.
-		sp.mu.Lock()
-		queuedNow := sp.workerHasPendingTriggerLocked(c.name)
-		sp.mu.Unlock()
-		if queuedNow {
 			backoff()
 			return false
 		}
@@ -368,8 +378,18 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 				tailKey = key
 			}
 		}
-		if err := sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name, snapshot.InstanceID); err != nil {
-			log.Printf("worker gc: close pane %s for %s: %v", snapshot.PaneID, snapshot.Name, err)
+		// Recheck after all probing and tail I/O, immediately before closing.
+		veto := c.capacity && !sp.capacityPaneUnchanged(closeCtx, snapshot, agent, screen)
+		sp.mu.Lock()
+		veto = veto || sp.workerHasPendingTriggerLocked(c.name) || (c.capacity && !sp.capacityCandidateCurrentLocked(w, c))
+		sp.mu.Unlock()
+		if !veto {
+			err = sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name, snapshot.InstanceID)
+		}
+		if veto || err != nil {
+			if err != nil {
+				log.Printf("worker gc: close pane %s for %s: %v", snapshot.PaneID, snapshot.Name, err)
+			}
 			if tailKey != "" {
 				sp.s.deleteTerminalTail(tailKey)
 			}
@@ -440,27 +460,6 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 		sp.flush()
 	}
 	return true
-}
-
-func (sp *Super) workspaceHasSinglePane(ctx context.Context, workspaceID, paneID string) bool {
-	if sp == nil || sp.s == nil || sp.s.herdr == nil || workspaceID == "" {
-		return false
-	}
-	panes, err := sp.s.herdr.Panes(ctx)
-	if err != nil {
-		return false
-	}
-	count := 0
-	foundTarget := false
-	for _, p := range panes {
-		if p.WorkspaceID == workspaceID {
-			count++
-			if p.ID == paneID {
-				foundTarget = true
-			}
-		}
-	}
-	return count == 1 && foundTarget
 }
 
 func (sp *Super) rememberHibernatedWorker(w *Worker, reason string, now time.Time) {

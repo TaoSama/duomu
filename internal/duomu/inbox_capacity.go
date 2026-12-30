@@ -1,0 +1,154 @@
+package duomu
+
+import (
+	"context"
+	"errors"
+	"log"
+	"time"
+)
+
+const (
+	convCapacityRetry       = 5 * time.Second
+	convCapacityTimeout     = 30 * time.Minute
+	convCapacityNoticeDelay = 10 * time.Second
+	convCapacityWaitingText = "正在排队，有空位后会自动处理，无需重发。"
+	convCapacityExpiredText = "排队已超时，这次请求没有执行。如仍需要，请重新发送。"
+	convCapacityFailedText  = "这次请求未能完成，请稍后重试。"
+)
+
+// Keep the original durable trigger. Retrying through the router rechecks
+// permissions, existing workers and the launch plan after the unlocked probe.
+func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool) {
+	var full *machineWorkerLimitError
+	if !errors.As(err, &full) {
+		return false, false
+	}
+	sp.mu.Lock()
+	if sp.st.trigger(t.ID) != t || t.Status != "queued" || !t.WaitForConvWorker || len(t.Deliveries) != 0 {
+		sp.mu.Unlock()
+		return true, false
+	}
+	now := sp.now()
+	t.convCapacityRetryAt = now.Add(convCapacityRetry)
+	if !t.ConvCapacityNotified && !t.ConvCapacitySince.IsZero() {
+		due := t.ConvCapacitySince.Add(convCapacityNoticeDelay)
+		if now.Before(due) && t.convCapacityRetryAt.After(due) {
+			t.convCapacityRetryAt = due
+		}
+	}
+	if t.ConvCapacitySince.IsZero() {
+		if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) { cur.ConvCapacitySince = now }) {
+			sp.mu.Unlock()
+			return true, false
+		}
+		log.Printf("ext: trigger %s waiting for worker slot on %q", t.ID, full.machine)
+	}
+	sp.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), workerGCCloseTimeout)
+	defer cancel()
+	if !sp.hibernateForCapacity(ctx, full.machine) {
+		return true, false
+	}
+	sp.mu.Lock()
+	t.convCapacityRetryAt = time.Time{}
+	sp.mu.Unlock()
+	return true, true
+}
+
+// A recalled request must not launch a worker or produce a timeout notice.
+func (sp *Super) holdCapacityWaitLocked(t *Trigger, conv, key string, paused bool) bool {
+	h := sp.s.ext
+	recalled, err := h.store.isMsgRecalledLocked(conv, t.Ref)
+	if err != nil {
+		log.Printf("ext: check recall for queued trigger %s: %v", t.ID, err)
+		t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
+		return true
+	}
+	if recalled {
+		sp.cancelCapacityWaitLocked(t, "recalled")
+		return true
+	}
+	if sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
+		return false
+	}
+	if !paused {
+		sp.startCapacityNoticeLocked(t, key, true)
+	}
+	return true
+}
+
+func capacityQueueEligible(t *Trigger) bool {
+	return !isLarkDocTrigger(t) && t.WatchRuleID == "" && t.DraftRequest == nil && isLarkSource(t.Source)
+}
+
+// Serialize notifications with launch. The outbox deduplicates by trigger
+// even after a crash between enqueueing a notice and saving the trigger.
+func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool) bool {
+	if t.ConvCapacitySince.IsZero() {
+		return false
+	}
+	if sp.now().Before(t.convCapacityNoticeRetryAt) {
+		return expired
+	}
+	if !expired && (t.ConvCapacityNotified || sp.now().Sub(t.ConvCapacitySince) < convCapacityNoticeDelay) {
+		return false
+	}
+	h := sp.s.ext
+	tok := h.startingSeq.Add(1)
+	if _, busy := h.starting.LoadOrStore(key, tok); busy {
+		return true
+	}
+	text := convCapacityWaitingText
+	if expired {
+		text = convCapacityExpiredText
+	}
+	go func(id, thread string, since time.Time) {
+		err := h.sendCapacityNotice(thread, id, text, expired)
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		h.starting.CompareAndDelete(key, tok)
+		if sp.st.trigger(id) != t || t.Status != "queued" || len(t.Deliveries) != 0 || t.ConvCapacitySince != since {
+			return
+		}
+		if err != nil {
+			log.Printf("ext: queue capacity notice for %s: %v", id, err)
+			t.convCapacityNoticeRetryAt = sp.now().Add(convCapacityRetry)
+			sp.wakeRouterLoop()
+			return
+		}
+		if expired {
+			sp.cancelCapacityWaitLocked(t, "capacity-timeout")
+		} else if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) { cur.ConvCapacityNotified = true }) {
+			sp.wakeRouterLoop()
+		}
+	}(t.ID, t.Thread, t.ConvCapacitySince)
+	return true
+}
+
+func (sp *Super) notifyCapacityFailureLocked(t *Trigger) {
+	if t == nil || !t.ConvCapacityNotified || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
+		return
+	}
+	t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
+	go func(thread, id string) {
+		if err := sp.s.ext.sendCapacityNotice(thread, id, convCapacityFailedText, true); err != nil {
+			log.Printf("ext: queue failure notice for %s: %v", id, err)
+			return
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if sp.st.trigger(id) == t && t.ConvCapacityNotified {
+			sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) { cur.ConvCapacityNotified = false })
+		}
+	}(t.Thread, t.ID)
+}
+
+func (sp *Super) cancelCapacityWaitLocked(t *Trigger, reason string) {
+	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) {
+		cur.Status, cur.CancelReason = "ignored", reason
+		cur.ConvChannel, cur.Targets = nil, nil
+	}) {
+		sp.changed()
+	}
+}

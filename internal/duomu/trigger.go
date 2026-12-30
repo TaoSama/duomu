@@ -90,7 +90,12 @@ type Trigger struct {
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
-	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
+	WaitForConvWorker    bool      `json:"wait_for_conv_worker,omitempty"`
+	ConvCapacitySince    time.Time `json:"conv_capacity_since,omitzero"`
+	ConvCapacityNotified bool      `json:"conv_capacity_notified,omitempty"`
+	// Only throttle launch attempts in memory. A restart retries the durable queued trigger immediately.
+	convCapacityRetryAt       time.Time
+	convCapacityNoticeRetryAt time.Time
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
 	Alias string `json:"alias,omitempty"`
 	// ConvFallbackTried records that this dedicated conversation trigger has

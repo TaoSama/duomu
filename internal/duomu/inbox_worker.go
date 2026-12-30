@@ -167,6 +167,16 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		return false
 	}
 	w := sp.convWorkerForLocked(c, topic, servesOwner(c, t))
+	if !t.ConvCapacitySince.IsZero() {
+		// A follow-up may already have started this conversation's worker.
+		// Back off new launches only, so it cannot overtake the original turn.
+		if (w == nil || w.Ended) && sp.now().Before(t.convCapacityRetryAt) && sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
+			return false
+		}
+		if sp.holdCapacityWaitLocked(t, c.ID, key, paused) {
+			return false
+		}
+	}
 	if w != nil && (w.stopping || sp.isPendingStartingRecoveryLocked(w)) {
 		return false // wait for the stop or startup recovery result before choosing a destination
 	}
@@ -217,6 +227,9 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		}
 	}
 	if !paused {
+		if sp.startCapacityNoticeLocked(t, key, false) {
+			return false
+		}
 		tok := h.startingSeq.Add(1)
 		if _, starting := h.starting.LoadOrStore(key, tok); !starting {
 			var previous Worker
@@ -322,6 +335,12 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started
+	} else if capacityQueueEligible(t) {
+		// Only a synchronous rejection proves no worker was launched.
+		if handled, wake := h.sp.waitForConvCapacity(t, err); handled {
+			wakeAfterClear = wake
+			return
+		}
 	}
 	if err != nil {
 		if handled, wake := h.handleConvStartError(conv, t, plan, attempted, err, false); handled {
