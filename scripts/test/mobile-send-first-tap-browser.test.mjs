@@ -77,7 +77,7 @@ async function installSendRecorder(page) {
   });
 }
 
-async function openMobile(t, hash = "#/collie", simOpts = {}) {
+async function openMobile(t, hash = "#/duomu", simOpts = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
@@ -130,7 +130,7 @@ async function cdpTouchGesture(page, startX, startY, endX, endY, { steps = 4 } =
 }
 
 test("mobile main chat: first tap sends immediately and dismisses keyboard despite viewport jump, no duplicate or ghost click, fast second tap works", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -185,7 +185,7 @@ test("mobile main chat: first tap sends immediately and dismisses keyboard despi
 });
 
 test("mobile main chat: no duplicate send when viewport does not jump and native click also fires", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: false });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: false });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -256,7 +256,7 @@ test("mobile external session (#x-composer): first tap sends immediately and blu
 });
 
 test("mobile reply thread (#run-composer) & linked decision custom reply: first tap sends once and blurs keyboard", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   await page.locator("#super-input").waitFor();
 
   // 1. Linked decision option custom reply inside #super-composer.
@@ -312,7 +312,7 @@ test("mobile reply thread (#run-composer) & linked decision custom reply: first 
 });
 
 test("mobile side chat (dialog.aside-sheet): first tap sends once and blurs keyboard", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   await page.locator("#super-input").waitFor();
 
   // Open side chat through an existing assistant message selection or saved aside resume.
@@ -384,7 +384,7 @@ test("mobile inbox conversation composer: first tap sends immediately and blurs 
 });
 
 test("mobile IME composition + drag-off cancel + empty/disabled boundaries", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -448,7 +448,7 @@ test("desktop mouse click, Enter, and IME Enter do not regress", { skip: !playwr
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript(installMobileKeyboard, { jumpOnBlur: false });
-  await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "networkidle" });
+  await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "networkidle" });
   await installSendRecorder(page);
 
   const input = page.locator("#super-input");
@@ -479,7 +479,7 @@ test("desktop mouse click, Enter, and IME Enter do not regress", { skip: !playwr
 });
 
 test("mobile P1-1: multi-touch second finger, pen secondary button, short drag-off, and long-press never send", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -565,7 +565,7 @@ test("mobile P1-1: multi-touch second finger, pen secondary button, short drag-o
 });
 
 test("mobile P1-2: delayed IME compositionend waits for final text; unconfirmed IME preserves draft without sending spelling", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -641,7 +641,7 @@ test("mobile P1-2: delayed IME compositionend waits for final text; unconfirmed 
 });
 
 test("mobile P1-3: keyboard Enter after touch send is never swallowed, and unrelated pointerdown keeps old ghost-click guard alive", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -759,7 +759,7 @@ test("mobile P2-1: inbox delayed IME keeps dock locked across blur/rAF redraw, a
 });
 
 test("mobile R2 P1-1: pending IME blocks concurrent second tap and keyboard Enter so only final committed text sends once", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -822,7 +822,7 @@ test("mobile R2 P1-1: pending IME blocks concurrent second tap and keyboard Ente
 });
 
 test("mobile R2 P1-2: touch+mouse interleave, window blur before touchEnd, and contextmenu tail click never leak or send", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();
@@ -863,7 +863,7 @@ test("mobile R2 P1-2: touch+mouse interleave, window blur before touchEnd, and c
     await page.locator("#mob-drawer-close").click();
   }
   if (!(await input.isVisible())) {
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await input.waitFor({ state: "visible" });
   }
 
@@ -992,7 +992,7 @@ test("mobile R3 P1-1: unconfirmed IME timeout in inbox stays blocked after poll 
 });
 
 test("mobile R3 P1-2: cancelled pen contact with reused pointerId does not block next independent pen click", { skip: !playwright }, async (t) => {
-  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const { page, errors } = await openMobile(t, "#/duomu", { jumpOnBlur: true });
   const input = page.locator("#super-input");
   const sendBtn = page.locator("#super-composer .send");
   await input.waitFor();

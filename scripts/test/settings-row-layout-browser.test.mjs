@@ -442,7 +442,7 @@ test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & 
       const html = globalThis.__duomuShared?.agentKindHTML?.("router", "claude", "Agent") || "";
       return html;
     });
-    await pDuomu.goto(demo + "?clean#/collie", { waitUntil: "networkidle" });
+    await pDuomu.goto(demo + "?clean#/duomu", { waitUntil: "networkidle" });
     const menuBtn = pDuomu.locator("#v-duomu .d-head [data-menu]").first();
     if (await menuBtn.count()) {
       await menuBtn.click();

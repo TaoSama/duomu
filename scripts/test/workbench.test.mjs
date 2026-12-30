@@ -4,7 +4,7 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const ctx = { window: {}, URL };
 vm.runInNewContext(readFileSync(new URL("../../web/workbench-edit.js", import.meta.url), "utf8"), ctx);
@@ -238,17 +238,17 @@ test("returning from a workbench module pops its parent route or replaces the de
   h3.history.back();
   assert.equal(h3.location.hash, "#/");
 
-  // 5) Jump directly from #/collie to #/wb/books -> goWbHome replaces, then back goes to #/collie.
+  // 5) Jump directly from #/duomu to #/wb/books -> goWbHome replaces, then back goes to #/duomu.
   const h4 = createHarness([{ hash: "#/", state: null }], 0, false);
   h4.runRoute();
   h4.api.setBooted(true);
-  h4.location.hash = "#/collie";
+  h4.location.hash = "#/duomu";
   h4.location.hash = "#/wb/books";
   h4.api.goWbHome();
   assert.equal(h4.location.hash, "#/wb");
   assert.equal(h4.entries.length, 3);
   h4.history.back();
-  assert.equal(h4.location.hash, "#/collie");
+  assert.equal(h4.location.hash, "#/duomu");
 
   // 6) Mobile module list remembers its history entry, even after opening a detail.
   const h5 = createHarness([{ hash: "#/wb", state: null }], 0, false);

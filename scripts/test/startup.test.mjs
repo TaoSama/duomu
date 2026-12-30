@@ -3,7 +3,7 @@ import { tabShellStub } from "./tab-shell-stub.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const app = readAppSource();
 const link = app.match(/^  const duomuEntryLink = .*$/m)[0];
@@ -37,7 +37,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
     showApp() {
       paints.push([context.location.hash, context.sup?.entries]);
       appNode.hidden = false;
-      context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
+      context.view = hash === "#/duomu" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
     },
     api: async (path) => {
       requests.push(path);
@@ -68,7 +68,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
 }
 
 test("cold main chat is available while device state is still loading", async () => {
-  const run = startup("#/collie");
+  const run = startup("#/duomu");
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, false);
   assert.ok(run.requests.includes("/api/super?workers=summary&startup=1"));
@@ -103,7 +103,7 @@ test("a cold pane link still waits for its device state before routing", async (
 });
 
 test("a warm open keeps the regular chat window when refreshing its snapshot", async () => {
-  const run = startup("#/collie", true);
+  const run = startup("#/duomu", true);
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, false);
   assert.ok(run.requests.includes("/api/super?workers=summary"));
@@ -122,7 +122,7 @@ test("a Workbench completion deep link loads from a cached snapshot before the e
 });
 
 test("a chat entry link waits for live history even with a cached snapshot", async () => {
-  const run = startup("#/collie?entry=e42", true);
+  const run = startup("#/duomu?entry=e42", true);
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, true);
   assert.ok(run.requests.includes("/api/super?workers=summary"));
@@ -169,7 +169,7 @@ test("an unauthorized decision entry keeps its cached chat hidden", async () => 
 });
 
 test("delivery link keeps its hash through an unauthorized boot and routes after login", async () => {
-  const hash = "#/collie?delivery=tasks%2Freview.md";
+  const hash = "#/duomu?delivery=tasks%2Freview.md";
   const run = startup(hash, true, false);
   await run.result;
   assert.equal(run.appNode.hidden, true);
@@ -370,7 +370,7 @@ function startupWithBootRuntime({
       paints.push([context.location.hash, context.sup?.entries]);
       appNode.hidden = false;
       context.setBootScreen("hidden");
-      context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
+      context.view = hash === "#/duomu" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
     },
     api: async (path, opts) => {
       requests.push(path);
@@ -543,7 +543,7 @@ test("cold start aborts a hung /api/session request after timeout and enters ret
 test("cold start caps stalled /api/super and ignores late response once SSE updates freshness", async () => {
   let resolveSuper;
   const run = startupWithBootRuntime({
-    hash: "#/collie",
+    hash: "#/duomu",
     apiImpl: async (path) => {
       if (path.startsWith("/api/super")) {
         return new Promise((resolve) => { resolveSuper = resolve; });
@@ -568,7 +568,7 @@ test("cold start caps stalled /api/super and ignores late response once SSE upda
 
 test("warm start from snapshot never shows #boot-screen and 401 unauthorized hides it immediately", async () => {
   const warm = startupWithBootRuntime({
-    hash: "#/collie",
+    hash: "#/duomu",
     fromSnap: true,
     apiImpl: async (path) => {
       if (path === "/api/state") return { ok: true, agents: [], shells: [] };

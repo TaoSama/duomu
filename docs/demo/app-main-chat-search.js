@@ -430,7 +430,7 @@ duomuApp.register(function* (shared) {
 
   function quoteSearchHit(who, text) {
     if (shared.view !== "collie") {
-      (0, shared.followHash)("#/collie");
+      (0, shared.followHash)(duomuMainRoute.home);
       if (shared.view !== "collie") (0, shared.route)();
     }
     (0, shared.setReply)({ who, text });
@@ -440,13 +440,13 @@ duomuApp.register(function* (shared) {
     if (hit.href) { (0, shared.followHash)(hit.href); return; }
     if (hit.bookmark) {
       if (shared.view !== "collie") {
-        (0, shared.followHash)("#/collie");
+        (0, shared.followHash)(duomuMainRoute.home);
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       }
       if (shared.view === "collie") await shared.jumpToBookmark(hit.bookmark);
       return;
     }
     if (shared.view === "collie") await shared.jumpToEntry(hit.id, highlightQuery ? { highlightQuery } : undefined);
-    else (0, shared.followHash)("#/collie?entry=" + encodeURIComponent(hit.id));
+    else (0, shared.followHash)(duomuMainRoute.entry(hit.id));
   }
 });

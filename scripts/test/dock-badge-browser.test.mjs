@@ -208,7 +208,7 @@ test("3-mode switching, error+ alert summation, warn/info/unread exclusion, SSE 
 });
 
 test("failover fatal escalation vs info exclusion and zero-count clearAppBadge", async (t) => {
-  const page = await open(t, { initialMode: "pending_alerts" }, "?failover=active&resource-alert=all#/collie");
+  const page = await open(t, { initialMode: "pending_alerts" }, "?failover=active&resource-alert=all#/duomu");
   await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
 
   // Wait until initial badge count > 0 is set (failover=active is info -> excluded; 2 error+ resource alerts counted)
@@ -309,7 +309,7 @@ test("cross-tab snooze and restore keep Dock badge consistent across tabs on sto
 
   const pageA = await context.newPage();
   attachErrorListeners(pageA, "tabA");
-  await pageA.goto(demo + "?failover=active&resource-alert=all#/collie", { waitUntil: "networkidle" });
+  await pageA.goto(demo + "?failover=active&resource-alert=all#/duomu", { waitUntil: "networkidle" });
   await pageA.evaluate(() => {
     localStorage.setItem("duomu.theme", JSON.stringify("light"));
     localStorage.setItem("duomu.lang", JSON.stringify("zh"));
@@ -324,7 +324,7 @@ test("cross-tab snooze and restore keep Dock badge consistent across tabs on sto
   // Open same-origin tab B with the same pending_alerts mode
   const pageB = await context.newPage();
   attachErrorListeners(pageB, "tabB");
-  await pageB.goto(demo + "?failover=active&resource-alert=all#/collie", { waitUntil: "networkidle" });
+  await pageB.goto(demo + "?failover=active&resource-alert=all#/duomu", { waitUntil: "networkidle" });
   await pageB.locator('#resource-alert-bar .ta-row[data-sev="fatal"]').first().waitFor({ state: "visible" });
   await pageB.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount);
 
@@ -428,7 +428,7 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   // Both tabs start with failover=active (zero pending, zero resource alerts, zero 404s)
   const pageA = await context.newPage();
   attachErrorListeners(pageA, "tabA");
-  await pageA.goto(demo + "?failover=active#/collie", { waitUntil: "networkidle" });
+  await pageA.goto(demo + "?failover=active#/duomu", { waitUntil: "networkidle" });
   await pageA.evaluate(() => {
     localStorage.setItem("duomu.theme", JSON.stringify("light"));
     localStorage.setItem("duomu.lang", JSON.stringify("zh"));
@@ -440,7 +440,7 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
 
   const pageB = await context.newPage();
   attachErrorListeners(pageB, "tabB");
-  await pageB.goto(demo + "?failover=active#/collie", { waitUntil: "networkidle" });
+  await pageB.goto(demo + "?failover=active#/duomu", { waitUntil: "networkidle" });
   await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
 
   // Only Tab A receives a new authoritative frame with fatal (new1) + error (second); Tab B lags with []

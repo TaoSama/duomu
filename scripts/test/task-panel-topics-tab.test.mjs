@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { readAppSource } from "./app-source.cjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
@@ -64,7 +64,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
     CSS: { escape: (s) => s },
     document: { activeElement: null },
     history: { state: null, replaceState(s) { this.state = s; }, go() {} },
-    location: { hash: "#/collie" },
+    location: { hash: "#/duomu" },
     URLSearchParams,
     Date,
     sup,

@@ -44,7 +44,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     window: null, globalThis: null, DuomuI18n: i18n,
     document: { hidden: false, addEventListener() {} },
     navigator: {},
-    location: { hash: "#/collie", origin: "https://crew.test" },
+    location: { hash: "#/duomu", origin: "https://crew.test" },
     addEventListener() {},
     setInterval: () => 0,
     duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
@@ -240,7 +240,7 @@ test("headless Chromium: fold, expand, urgent promotion, whole-strip switch, the
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
         if (viewport.mobile) await context.addInitScript(() => localStorage.setItem("duomu.crewStrip.mobile", "true"));
-        await page.goto(origin + "/#/collie");
+        await page.goto(origin + "/#/duomu");
         const toggle = page.locator("[data-crew-external-toggle]");
         await toggle.waitFor();
         const capture = async (state) => {

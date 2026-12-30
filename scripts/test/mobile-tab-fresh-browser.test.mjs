@@ -21,7 +21,7 @@ for (const [name, launch] of Object.entries(engines)) {
   after(async () => { await browser?.close(); });
 
   // Tabs drawn ahead are parked. The page's clock can be moved and answers replaced.
-  async function open(t, { hash = "#/collie", parked = 2, setup = () => {} } = {}) {
+  async function open(t, { hash = "#/duomu", parked = 2, setup = () => {} } = {}) {
     const { context, page } = await openMobile5TabDemo(browser, t, {}, hash);
     await context.addInitScript(() => {
       const Real = Date;
@@ -121,7 +121,7 @@ for (const [name, launch] of Object.entries(engines)) {
     await page.evaluate(() => window.__answers.set("/api/inbox", (r) => ({ ...r, convs: r.convs.map((c) => ({ ...c, name: "New " + (c.name || c.id) })) })));
     await page.waitForTimeout(4500); // read again behind the keyboard
     // A link followed from the keyboard, so the box still has the focus as the page changes.
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.waitForTimeout(400);
     const shown = await firstFrame(page, "inbox");
     assert.ok(shown.first.length && shown.first.every((row) => row.includes("New ")), shown.first.join(" / ").slice(0, 200));

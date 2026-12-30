@@ -481,7 +481,7 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail (left 5-tab rai
 });
 
 test("R3 P1-2: same-page background home-summaries refresh does NOT abort in-flight /prepare and still opens #wb-confirm", async (t) => {
-  const page = await openWb(t, { width: 1440, height: 900, hash: "#/collie" });
+  const page = await openWb(t, { width: 1440, height: 900, hash: "#/duomu" });
 
   await page.evaluate(() => {
     window.__releaseFeed = null;
@@ -557,7 +557,7 @@ test("R2 P1-5: leaving Workbench while delayed /prepare is in-flight cancels con
 
   await page.click('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
   // Immediately navigate away from Workbench to Duomu main view before /prepare resolves.
-  await page.evaluate(() => { location.hash = "#/collie"; });
+  await page.evaluate(() => { location.hash = "#/duomu"; });
   await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
   await page.waitForTimeout(550);
 

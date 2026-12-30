@@ -607,12 +607,18 @@ def topic_root(message, mid, root, thread_type, *, topic_mode=False, position=No
 
 
 def is_anonymous(raw):
-    """Message-level anonymous flag carried on a decoded protobuf Message dict."""
+    """Message-level anonymous flag carried on a decoded protobuf Message dict.
+
+    Live Feishu cmd 8/43/thread replies populate field 54 (anonymousInfo) with
+    wire bytes 08011000 -> {"isAnonymous": True, "isSender": False} and no
+    anonymousChatterId on normal messages (including self, bots, system, and DMs).
+    Treat message-level anonymousInfo as anonymous only when anonymousChatterId is
+    present and non-zero; Chatter.isAnonymous in cmd 5023/44/5031 remains
+    authoritative for anonymous chatters.
+    """
     info = raw.get("anonymousInfo") if isinstance(raw, dict) else None
     if not isinstance(info, dict):
         return False
-    if info.get("isAnonymous") is not None:
-        return bool(info.get("isAnonymous"))
     chatter = str(info.get("anonymousChatterId") or "").strip()
     return bool(chatter and chatter != "0")
 

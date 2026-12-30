@@ -253,7 +253,7 @@ for (const scenario of cases) {
       localStorage.setItem("duomu.theme", JSON.stringify(theme));
       localStorage.setItem("duomu.topicWashes", JSON.stringify(washes));
     }, { theme, washes });
-    await page.goto("http://collie-test.local/#/collie");
+    await page.goto("http://collie-test.local/#/duomu");
     await page.locator('#super-thread [data-id="e4"] .reply-opt').first().waitFor();
     await page.evaluate(() => document.fonts.ready);
     const data = {};

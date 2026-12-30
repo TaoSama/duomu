@@ -465,7 +465,7 @@
       actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
     }
     if (item.entryId || NON_MUTABLE_KINDS.has(item.kind)) {
-      const href = item.entryId ? `#/collie?entry=${encodeURIComponent(item.entryId)}` : "#/collie";
+      const href = item.entryId ? duomuMainRoute.entry(item.entryId) : duomuMainRoute.home;
       actions.push(`<a class="btn small ghost ta-biz" href="${esc(href)}">${esc(tx("wb.view", "查看"))}</a>`);
       return actions.join("");
     }

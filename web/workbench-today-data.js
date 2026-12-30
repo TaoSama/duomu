@@ -121,7 +121,7 @@
         }
       } else if (entry.role === "event" && entry.tone === "error") {
         const refLabel = isDuomuActor(entry.ref) ? "" : compact(entry.ref, 28);
-        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
+        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: duomuMainRoute.entry(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
@@ -234,7 +234,7 @@
       const outcomeKind = released ? "release" : concluded ? "conclusion" : "report";
       items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, outcomeKind, tag,
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
-        href: "#/collie?entry=" + encodeURIComponent(entry.id) });
+        href: duomuMainRoute.entry(entry.id) });
     }
     const result = items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
     outcomeCache = { sig, result };

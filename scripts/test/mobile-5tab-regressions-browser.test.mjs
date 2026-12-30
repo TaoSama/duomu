@@ -33,7 +33,7 @@ test("R1 P1-1: browser Back closes open session drawer and releases main.inert w
   assert.equal(await page.evaluate(() => document.body.classList.contains("mob-drawer-open")), true, "closing Quickview keeps drawer open");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "quickview-btn", "closing Quickview returns focus to #quickview-btn");
 
-  // First Back closes the session drawer (tracked overlay) and releases main.inert while staying on #/collie.
+  // First Back closes the session drawer (tracked overlay) and releases main.inert while staying on #/duomu.
   await page.goBack();
   await page.waitForFunction(() => !document.body.classList.contains("mob-drawer-open"));
   const closedState = await page.evaluate(() => ({
@@ -41,11 +41,11 @@ test("R1 P1-1: browser Back closes open session drawer and releases main.inert w
     inert: document.querySelector("main.main").inert,
     scrimHidden: document.getElementById("mob-drawer-scrim").hidden,
   }));
-  assert.equal(closedState.hash, "#/collie", "first Back closes drawer without leaving #/collie");
+  assert.equal(closedState.hash, "#/duomu", "first Back closes drawer without leaving #/duomu");
   assert.equal(closedState.inert, false, "main.inert must be released after browser Back closes drawer");
   assert.equal(closedState.scrimHidden, true, "drawer scrim hidden after browser Back");
 
-  // Second Back leaves #/collie back to #/more.
+  // Second Back leaves #/duomu back to #/more.
   await page.goBack();
   await page.waitForFunction(() => location.hash === "#/more");
   const state = await page.evaluate(() => ({
@@ -166,7 +166,7 @@ test("R1 P1-3: Mobile 390px Inbox detail & Timers interactive controls meet >=44
 });
 
 test("R1 P1-4: 5-Tab badges achieve WCAG AA >= 4.5:1 contrast across all 4 skins in both light and dark themes", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, theme: "dark" }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, theme: "dark" }, "#/duomu");
   await page.locator("#mob-tabbar").waitFor({ state: "visible" });
 
   const results = await page.evaluate(() => {
@@ -263,7 +263,7 @@ test("R2 P1: timers-version SSE refreshes #/more count both in-place and after l
   await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim() === "2");
   assert.equal(await page.evaluate(() => window.__testTimerGets), 2, "in-place timers-version on #/more refetches exactly once");
 
-  // 2. Navigate away to #/collie, simulate another device pausing activeIds[1] + SSE "3" while away
+  // 2. Navigate away to #/duomu, simulate another device pausing activeIds[1] + SSE "3" while away
   await page.locator('#mob-tabbar [data-mob-tab="chat"]').click();
   await page.locator("#v-duomu").waitFor({ state: "visible" });
   await page.evaluate((id) => {
@@ -315,7 +315,7 @@ const assertSignedOut = async (page) => {
 const tapTab = (page, id) => page.locator(`#mob-tabbar [data-mob-tab="${id}"]`).tap();
 
 test("Tasks tab shows its content from every tab, after repeated switches, and on browser Back", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/duomu");
 
   await tapTab(page, "tasks");
   await assertTasksShown(page, "chat -> tasks");
@@ -338,7 +338,7 @@ test("Tasks tab shows its content from every tab, after repeated switches, and o
 });
 
 test("Tasks tab opens as a page after the chat's own task popover was open", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/duomu");
   await page.evaluate(() => document.getElementById("task-btn").click());
   await page.waitForFunction(() => !document.getElementById("task-panel").hidden);
   await page.evaluate(() => { location.hash = "#/tasks"; });
@@ -346,7 +346,7 @@ test("Tasks tab opens as a page after the chat's own task popover was open", asy
 });
 
 test("Desktop task panel: open, close, pin, visiting another project's session, and signing out", async (t) => {
-  const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/collie");
+  const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/duomu");
   const panel = page.locator("#task-panel");
   const goto = async (hash, view) => {
     await page.evaluate((h) => { location.hash = h; }, hash);
@@ -363,7 +363,7 @@ test("Desktop task panel: open, close, pin, visiting another project's session, 
   await panel.waitFor({ state: "visible" });
   await goto("#/auto/timers", "#v-auto");
   assert.equal((await tasksPage(page)).hidden, true, "unpinned panel closes with the chat");
-  await goto("#/collie", "#v-duomu");
+  await goto("#/duomu", "#v-duomu");
   assert.equal((await tasksPage(page)).hidden, true, "unpinned panel stays closed on return");
 
   // A pinned panel is hidden on other pages and restored with the chat.
@@ -375,7 +375,7 @@ test("Desktop task panel: open, close, pin, visiting another project's session, 
   for (const href of [sessions[0], sessions.at(-1)]) {
     await goto(href, "#detail");
     assert.equal((await tasksPage(page)).hidden, true, "pinned panel is hidden in a session");
-    await goto("#/collie", "#v-duomu");
+    await goto("#/duomu", "#v-duomu");
     await page.waitForFunction(() => !document.getElementById("task-panel").hidden && document.getElementById("task-panel").hasAttribute("data-pinned"));
   }
   await panel.locator('[data-task-control="close"]').click();
@@ -384,7 +384,7 @@ test("Desktop task panel: open, close, pin, visiting another project's session, 
   // #/tasks has no page on a wide window: it opens the panel beside the chat.
   await page.evaluate(() => { location.hash = "#/tasks"; });
   await panel.waitFor({ state: "visible" });
-  assert.equal(await page.evaluate(() => location.hash), "#/collie");
+  assert.equal(await page.evaluate(() => location.hash), "#/duomu");
   await assertSignedOut(page);
 });
 

@@ -67,7 +67,13 @@ func (n notice) needsYou() bool {
 	return n.tone == "blocked" || len(n.options) > 0 || n.check || n.remind != "" || n.routerUrgent
 }
 
-func routerEntryHash(id string) string { return "#/collie?entry=" + url.QueryEscape(id) }
+// mainChatHash is the main chat's address in links the hub hands out. The page
+// itself uses #/duomu and renames this one on arrival. Pages and phone apps
+// from before the rename only know this name; when it can change is in
+// docs/runbook/main-chat-route.md.
+const mainChatHash = "#/collie"
+
+func routerEntryHash(id string) string { return mainChatHash + "?entry=" + url.QueryEscape(id) }
 
 func (n notice) label() string {
 	switch {
@@ -241,7 +247,7 @@ func (sp *Super) sendNotificationsForce(force bool) {
 			}
 			link := ""
 			if base != "" {
-				link = strings.TrimRight(base, "/") + "/#/collie"
+				link = strings.TrimRight(base, "/") + "/" + mainChatHash
 			}
 			return larkSend(ctx, ready, link)
 		})

@@ -211,7 +211,7 @@ duomuApp.register(function* (shared) {
       anchor = null;
       feedbackClientID = duomuShareStorage.newID();
       dialog.close("sent");
-      location.hash = "#/collie";
+      location.hash = duomuMainRoute.home;
       (0, shared.toast)((0, shared.tx)("feedback.sent", "已交给 Duomu 排查 · #{id} · 查明后发来确认卡", { id: result.entry }));
     } catch (err) {
       if (err.message === "unauthorized") {

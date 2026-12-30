@@ -21,10 +21,10 @@ duomuApp.register(function* (shared) {
         onConfig: (cfg) => shared.applyPromptButtonsConfig?.(cfg),
         openFinder: () => shared.openPromptButtonFinder?.(),
         openPromptLibrary: () => {
-          location.hash = "#/collie";
+          location.hash = duomuMainRoute.home;
           shared.route?.();
           setTimeout(() => {
-            if (location.hash && location.hash !== "#/collie") return;
+            if (location.hash && location.hash !== duomuMainRoute.home) return;
             const form = (0, shared.$)("#super-composer");
             const input = (0, shared.$)("#super-input");
             if (!form || !input) return;

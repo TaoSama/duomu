@@ -114,7 +114,7 @@ for (const width of [1440, 960, 390]) {
       page.on("pageerror", (error) => errors.push(error.message));
       page.on("console", (message) => { if (message.type() === "error") errors.push(message.location().url + " " + message.text()); });
       await page.addInitScript(seedTopic, theme);
-      await page.goto("http://collie-test.local/?clean#/collie");
+      await page.goto("http://collie-test.local/?clean#/duomu");
       const box = page.locator("#super-composer .cbox");
       const dock = box.locator(".prompt-buttons-dock");
       const strip = box.locator(".topic-draft");

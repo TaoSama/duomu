@@ -32,6 +32,7 @@ DEFAULT_BROWSER_WEIGHT = 20
 BROWSER_PROCS = 3
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
+    "scripts/test/main-route-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",
     "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",
@@ -67,6 +68,7 @@ BROWSER_TESTS = (
     "scripts/test/chat-press-hold-browser.test.mjs",
     "scripts/test/chat-row-patch-browser.test.mjs",
     "scripts/test/composer-draft-flush-browser.test.mjs",
+    "scripts/test/mobile-inbox-badge-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
@@ -592,6 +594,7 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
         if component in ("all", "build") and plan["build"]:
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"], env=env)
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_find_candidate.py"], env=env)
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_ci_workflow.py"], env=env)
             run(["go", "build", "./..."], env=env)
             run(["go", "vet", "./..."], env=env)
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)

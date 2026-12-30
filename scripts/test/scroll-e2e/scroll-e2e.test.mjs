@@ -78,7 +78,7 @@ async function launchBrowser(chromium, viewport, theme, mobile = false) {
   return {
     context, page, errors,
     async goto(origin) {
-      await page.goto(origin + "/#/collie", { waitUntil: "load" });
+      await page.goto(origin + "/#/duomu", { waitUntil: "load" });
       await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
       await page.evaluate(() => window.__e2e.nextFrame());
     },
@@ -102,7 +102,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         const ids = await page.evaluate(() => window.__e2e.dom.seedConversation(40));
         await nf(page);
         const target = ids[29];
-        await page.evaluate((id) => { location.hash = "#/collie?entry=" + id; }, target);
+        await page.evaluate((id) => { location.hash = "#/duomu?entry=" + id; }, target);
         await page.waitForTimeout(800);
         const landed = await page.evaluate((id) => window.__e2e.dom.metrics(id), target);
         const vp = await page.evaluate(() => window.__e2e.dom.viewport());
@@ -140,7 +140,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         await nf(page);
         await page.evaluate(() => { const s = window.__e2e.dom.scroller(); s.scrollTop = s.scrollHeight; });
         const jump = page.evaluate((id) => new Promise((resolve) => {
-          location.hash = "#/collie?entry=" + id;
+          location.hash = "#/duomu?entry=" + id;
           setTimeout(() => resolve(window.__e2e.dom.metrics(id)), 1500);
         }), longIds[5]);
         await page.waitForTimeout(150);
@@ -192,7 +192,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         const bIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
         const bTarget = bIds[20];
-        await page.evaluate((id) => { location.hash = "#/collie?entry=" + id; }, bTarget);
+        await page.evaluate((id) => { location.hash = "#/duomu?entry=" + id; }, bTarget);
         await page.waitForTimeout(700);
         const bb = await page.evaluate((id) => window.__e2e.dom.metrics(id), bTarget);
         await page.evaluate(() => { document.querySelector("#decided").hidden = false; });
@@ -210,7 +210,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         const oIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
         const oWatch = oIds[10];
-        await page.evaluate((id) => { location.hash = "#/collie?entry=" + id; }, oWatch);
+        await page.evaluate((id) => { location.hash = "#/duomu?entry=" + id; }, oWatch);
         await page.waitForTimeout(700);
         const ob = await page.evaluate((id) => window.__e2e.dom.metrics(id), oWatch);
         await page.evaluate(() => {
@@ -294,7 +294,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         // echo that still reports unread must not flip the arrow back to unread.
         // Drop any ?entry= hash left by earlier steps: a reload would otherwise
         // retry that jump and raise a "message gone" toast over the jump button.
-        await page.evaluate(() => { location.hash = "#/collie"; });
+        await page.evaluate(() => { location.hash = "#/duomu"; });
         await nf(page);
         const u2 = await page.evaluate(() => window.__e2e.dom.seedConversation(30, 22));
         await nf(page); await page.waitForTimeout(200);
@@ -399,7 +399,7 @@ test("mobile 390x844 light+dark: jump anchoring, growth, overflow, read-echo sep
           const ids = await page.evaluate(() => window.__e2e.dom.seedConversation(40));
           await nf(page);
           const target = ids[29];
-          await page.evaluate((id) => { location.hash = "#/collie?entry=" + id; }, target);
+          await page.evaluate((id) => { location.hash = "#/duomu?entry=" + id; }, target);
           await page.waitForTimeout(800);
           const landed = await page.evaluate((id) => window.__e2e.dom.metrics(id), target);
           const vp = await page.evaluate(() => window.__e2e.dom.viewport());
@@ -453,7 +453,7 @@ async function openHandledChat(chromium, origin) {
 
 const openHandled = async (page, id) => {
   await page.evaluate((key) => { location.hash = "#/d/" + key; }, id);
-  await page.waitForFunction(() => !document.querySelector("#decided").hidden && location.hash === "#/collie");
+  await page.waitForFunction(() => !document.querySelector("#decided").hidden && location.hash === "#/duomu");
 };
 
 // Scrolls up like a reader and returns the id of a message in view.

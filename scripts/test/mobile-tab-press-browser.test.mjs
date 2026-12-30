@@ -88,7 +88,7 @@ for (const [name, launch] of Object.entries(engines)) {
     await pressAndSlideOff(page, "more");
     const calls = await page.evaluate(() => window.__calls);
     assert.deepEqual(calls.filter((call) => /timers|\/api\/ext\b/.test(call)), []);
-    assert.equal(await page.evaluate(() => location.hash), "#/collie");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu");
   });
 
   test(`${name}: a task's status that changed while parked is current in the first frame after a press`, async (t) => {

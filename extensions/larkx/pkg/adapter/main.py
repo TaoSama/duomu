@@ -131,6 +131,7 @@ class Extension(PendingMessages):
                 raise
             except Exception as e:
                 if params.get("action") == "get_user_profile":
+                    log.warning("get_user_profile failed: %s", type(e).__name__)
                     raise peer.Error("internal", "飞书名片暂不可用") from e
                 raise peer.Error("internal", str(e))
         if method == "connector.inbox.media":

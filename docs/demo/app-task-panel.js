@@ -76,7 +76,7 @@ duomuApp.register(function* (shared) {
         if (closeForDraft?.() === false) return;
         if (!shared.taskDock.pinned && !taskPanel.hidden && !popsTaskPanel) dismissTaskPanel();
         if (shared.view !== "collie") {
-          shared.replaceHash?.("#/collie");
+          shared.replaceHash?.(duomuMainRoute.home);
           shared.route?.();
         }
         const inChat = () => auth === shared.signOutVersion && shared.view === "collie";
@@ -955,7 +955,7 @@ duomuApp.register(function* (shared) {
       const name = topicFilterBtn.dataset.ptxFilter || "";
       const go = () => {
         if (shared.view === "tasks") {
-          location.hash = "#/collie";
+          location.hash = duomuMainRoute.home;
           requestAnimationFrame(() => { if (typeof shared.selectTopicFilter === "function") (0, shared.selectTopicFilter)(name, true); });
           return;
         }

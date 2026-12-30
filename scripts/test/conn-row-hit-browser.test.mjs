@@ -44,7 +44,7 @@ async function withDemo({ width, height = 900, mobile = true }, run) {
     page.setDefaultTimeout(8000);
     page.on("pageerror", (err) => errors.push(err.message));
     page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
-    await page.goto(origin + "/?clean#/collie");
+    await page.goto(origin + "/?clean#/duomu");
     await page.locator("#app").waitFor();
     await run(page);
     assert.deepEqual(errors, [], `unexpected console/page errors: ${errors.join("; ")}`);

@@ -19,7 +19,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function withDemo({ hash = "#/collie", width = 1440, height = 900, lang = "zh", mobile = false, coarse = false }, run) {
+async function withDemo({ hash = "#/duomu", width = 1440, height = 900, lang = "zh", mobile = false, coarse = false }, run) {
   const context = await browser.newContext({
     viewport: { width, height: mobile ? 844 : height },
     deviceScaleFactor: 2,
@@ -104,7 +104,7 @@ test("Settings -> Projects & Topics deep link, 2-col layout, 2048B validation, n
   }));
 
 test("Main chat quick scope sheet Esc focus return (R2 P2-1), desktop 32px topic Config btn (R2 P2-3), recall popover & strict search + word <mark>", () =>
-  withDemo({ hash: "#/collie", width: 1440, lang: "zh" }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 1440, lang: "zh" }, async (page) => {
     await page.locator("#super-thread .msg").first().waitFor();
 
     // Top bar preserves exact 3 native buttons: Search, Tasks, More.
@@ -240,7 +240,7 @@ test("R1 P1 #7: Live i18n zh->en preserves unsaved drafts in Settings & Quick Sh
     assert.equal(labelText?.trim(), "Standing instructions");
 
     // Navigate to main chat (switch back to zh first), test Quick Sheet draft preservation & open recall popover in-place update.
-    await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); location.hash = "#/collie"; });
+    await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); location.hash = "#/duomu"; });
     await page.locator("#super-thread .msg").first().waitFor();
 
     // Quick Scope Sheet draft preservation across zh -> en.
@@ -315,7 +315,7 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
     assert.ok(triMetrics.hitH >= 44, `topic tri-state .pick transparent hit height >=44px, got ${triMetrics.hitH}`);
 
     // Go to main chat: check Quick Sheet pick/close/save & Search strict button & Agent boundary without prior strict.
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#super-thread .msg").first().waitFor();
     await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
@@ -355,7 +355,7 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
   }));
 
 test("EN Task Panel Bookmarks tab (R2 P1): End key & scroll+click keep Bookmarks fully visible in 390 mobile and 1440 desktop, zero Chinese residue", () =>
-  withDemo({ hash: "#/collie", width: 390, lang: "en", mobile: true }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 390, lang: "en", mobile: true }, async (page) => {
     await page.locator("#task-btn").click();
     await page.locator("#task-panel:not([hidden])").waitFor();
 
@@ -450,7 +450,7 @@ test("R2 P1 #6 & #7: 1440 coarse & 390 mobile hit-test >=44px on recall/topics a
     };
 
     // Go to main chat on 1440 coarse pointer: check recall pill, popover actions, and Tasks -> Topics footer button.
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator(".mem-cite[data-auto-recall-entry]").first().waitFor();
     await assertHitTarget44(".mem-cite[data-auto-recall-entry]", "1440 coarse .mem-cite");
 
@@ -469,7 +469,7 @@ test("R2 P1 #6 & #7: 1440 coarse & 390 mobile hit-test >=44px on recall/topics a
   }));
 
 test("R2 P1 #6 mobile 390: recall sheet action buttons & topics footer pass 44px hit-test", () =>
-  withDemo({ hash: "#/collie", width: 390, lang: "en", mobile: true }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 390, lang: "en", mobile: true }, async (page) => {
     await page.locator(".mem-cite[data-auto-recall-entry]").first().waitFor();
     await page.locator(".mem-cite[data-auto-recall-entry]").first().click();
     await page.locator("#mem-cite-sheet[open]").waitFor();
@@ -494,7 +494,7 @@ test("R2 P1 #6 mobile 390: recall sheet action buttons & topics footer pass 44px
   }));
 
 test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & session context menus, locked-dir-bar, Esc focus return, and live zh->en 0-CJK", () =>
-  withDemo({ hash: "#/collie", width: 1440, lang: "zh" }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 1440, lang: "zh" }, async (page) => {
     await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
 
     // 1. Flat shadowless 24x24px [+] [···] on desktop, and status view hides [+].

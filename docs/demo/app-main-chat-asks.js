@@ -92,7 +92,7 @@ duomuApp.register(function* (shared) {
     const sourceText = globalThis.DuomuI18n?.t("chat.approvalSource") ?? "查看来源消息";
     const expandText = globalThis.DuomuI18n?.t("common.expand") ?? "展开";
     // Tagged pane IDs belong to another hub; its Entry ID is not a local URL.
-    const source = origin.entry && !shared.hubSuffix(pane) ? `<a class="btn small ghost approval-context-source" href="#/collie?entry=${encodeURIComponent(origin.entry)}">${(0, shared.esc)(sourceText)}</a>` : "";
+    const source = origin.entry && !shared.hubSuffix(pane) ? `<a class="btn small ghost approval-context-source" href="${duomuMainRoute.entry(origin.entry)}">${(0, shared.esc)(sourceText)}</a>` : "";
     return `<section class="approval-context" aria-label="${(0, shared.esc)(label)}">
       <div class="approval-context-label">${(0, shared.esc)(label)}</div>
       <div class="approval-context-text">${(0, shared.esc)(text)}</div>

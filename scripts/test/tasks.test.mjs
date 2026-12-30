@@ -4,7 +4,7 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { appStyles } from "./app-assets.mjs";
 
 const ctx = { window: {}, AbortController, AbortSignal, URLSearchParams };
@@ -26,7 +26,7 @@ function appSection(start, end) {
 
 test("task memory jumps keep the tab, project folds and scroll on the originating chat history entry", () => {
   const closedGroup = "done:project:web";
-  const chatHash = "#/collie?entry=e12";
+  const chatHash = "#/duomu?entry=e12";
   const taskPath = "tasks/done/archived & reviewed.md";
   const renders = [];
   const panel = vm.createContext({
@@ -41,7 +41,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
     location: { hash: chatHash },
     memoryHash: (file) => "#/auto/memory?" + new URLSearchParams({ file }),
     history: {
-      state: { duomuIdx: 3, duomuPrev: "#/collie" },
+      state: { duomuIdx: 3, duomuPrev: "#/duomu" },
       replaceState(state) { this.state = state; },
     },
   });
@@ -52,7 +52,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
   panel.openTaskFile(taskPath, true);
   assert.equal(panel.taskPanel.hidden, true);
   assert.equal(panel.history.state.duomuIdx, 3);
-  assert.equal(panel.history.state.duomuPrev, "#/collie");
+  assert.equal(panel.history.state.duomuPrev, "#/duomu");
   const query = panel.location.hash.split("?")[1];
   assert.equal(new URLSearchParams(query).get("file"), taskPath);
   assert.equal(panel.scrollByRoute.has("auto:memory"), false);

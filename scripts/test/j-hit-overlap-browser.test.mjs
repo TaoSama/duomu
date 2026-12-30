@@ -19,7 +19,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function withDemo({ hash = "#/collie", width = 390, height = 844, mobile = true }, run) {
+async function withDemo({ hash = "#/duomu", width = 390, height = 844, mobile = true }, run) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -70,7 +70,7 @@ test("1 & 4: prompt-buttons-dock & opt-link-bar never steal composer textarea ta
     { width: 360, height: 800, mobile: true },
     { width: 844, height: 390, mobile: true },
   ]) {
-    await withDemo({ hash: "#/collie", ...vp }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp }, async (page) => {
       await page.locator(".prompt-buttons-dock [data-prompt-button]").first().waitFor({ state: "visible" });
       if (vp.width === 844) {
         // Trigger landscape writing state where textarea stacks above dock
@@ -134,7 +134,7 @@ test("2: pending-list pin-only deferred items never steal row 1 taps, title hits
     { width: 360, height: 800, mobile: true },
     { width: 844, height: 390, mobile: true },
   ]) {
-    await withDemo({ hash: "#/collie", ...vp }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp }, async (page) => {
       await page.locator("#pending-wrap").waitFor({ state: "attached" });
       const res = await page.evaluate((fnSrc) => {
         const measure = eval("(" + fnSrc + ")");
@@ -199,7 +199,7 @@ test("3 & 5: phone #side-search-input and foldable #super-search-input are never
     assert.ok(res.firstHit.hitH >= 43, `390px .side-views button keeps >=44px hit, got ${JSON.stringify(res.firstHit)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 710, height: 900, mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 710, height: 900, mobile: true }, async (page) => {
     await openFoldableSidebar(page);
     await page.evaluate(() => document.querySelector("#super-search-btn")?.click());
     await page.locator("#super-search[open]").waitFor({ state: "visible" });
@@ -223,7 +223,7 @@ test("3 & 5: phone #side-search-input and foldable #super-search-input are never
 
 test("6 & 7: quota panel .hs-row-main & .hs-ref and workbench #wb-messages-menu items never steal neighbour taps", async () => {
   for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }]) {
-    await withDemo({ hash: "#/collie", ...vp, mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp, mobile: true }, async (page) => {
       if (vp.width >= 600) await openFoldableSidebar(page);
       await page.locator("#duomu-hdr-slots .hs-trigger").click();
       await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
@@ -288,7 +288,7 @@ test("8 & 9: foldable machine card .mc-diag vs .mc-tg and message image vs .mem-
     assert.ok(res.diagHit.hitH >= 43 && res.tgHit.hitH >= 43, `680px .mc-diag/.mc-tg >=44px hit: ${JSON.stringify(res)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 710, height: 900, mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 710, height: 900, mobile: true }, async (page) => {
     await openFoldableSidebar(page);
     await page.locator(".mem-cite").first().waitFor({ state: "attached" });
     const res = await page.evaluate((fnSrc) => {
@@ -375,7 +375,7 @@ test("11 & bonuses: session #composer textarea bottom, decision card .reply-dism
     });
   }
 
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true }, async (page) => {
     await page.locator(".reply-dismiss").first().waitFor({ state: "visible" });
     const res = await page.evaluate((fnSrc) => {
       const measure = eval("(" + fnSrc + ")");
@@ -457,7 +457,7 @@ test("11 & bonuses: session #composer textarea bottom, decision card .reply-dism
     for (const item of segRes) assert.ok(item.own && item.hit.hitH >= 44, `larkx seg "${item.text}" 44px without overlap: ${JSON.stringify(item)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true }, async (page) => {
     await page.evaluate(() => document.querySelector("#launch").showModal());
     await page.locator("#dir-up").waitFor({ state: "visible" });
     const hit = await page.evaluate((fnSrc) => eval("(" + fnSrc + ")")(document.querySelector("#dir-up")), measureTouchHit.toString());
@@ -494,7 +494,7 @@ test("12: foldable 710 open-sidebar #mode-seg & .search-strict-btn never steal h
     assert.ok(res.segHit.hitH >= 43, `710px #mode-seg button hitH >= 43px: ${JSON.stringify(res.segHit)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 710, height: 900, mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 710, height: 900, mobile: true }, async (page) => {
     const tg = page.locator(".sidebar-toggle:visible").first();
     if (await tg.isVisible().catch(() => false) && await page.locator("#app.sidebar-collapsed").count()) {
       await tg.click();
@@ -584,7 +584,7 @@ test("12: foldable 710 open-sidebar #mode-seg & .search-strict-btn never steal h
 
 test("13: automatic clearance guard across 390/844x390/710 — spacious controls >=43px, no neighbor hogging, no silent skips", async () => {
   const routes = [
-    "#/collie",
+    "#/duomu",
     "#/p/w16%3Ap1",
     "#/tasks",
     "#/settings/duomu",
@@ -792,7 +792,7 @@ test("13: automatic clearance guard across 390/844x390/710 — spacious controls
   ];
   const results = await Promise.all(viewports.map(async (vp) => {
     const bad = [], unhit = [];
-    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: vp.width, height: vp.height, mobile: true }, async (page) => {
       // Demo-only floating badge does not exist in production UI
       await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
       for (const route of routes) {
@@ -803,13 +803,13 @@ test("13: automatic clearance guard across 390/844x390/710 — spacious controls
         unhit.push(...r.unhit);
       }
       // Also scan quota panel overlay
-      await page.evaluate(() => { location.hash = "#/collie"; });
+      await page.evaluate(() => { location.hash = "#/duomu"; });
       await page.waitForTimeout(100);
       await page.locator("#duomu-hdr-slots .hs-trigger").click();
       await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
       await page.waitForTimeout(60);
       {
-        const r = await scanCurrentPage(page, vp.label, "#/collie(quota)");
+        const r = await scanCurrentPage(page, vp.label, "#/duomu(quota)");
         bad.push(...r.bad);
         unhit.push(...r.unhit);
       }
@@ -831,7 +831,7 @@ test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge nei
 
   // 14a: Pending row with 「忽略」(.pending-x) + 「钉住免扰」(.pending-x.pending-defer) side by side
   for (const vp of viewports) {
-    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: vp.width, height: vp.height, mobile: true }, async (page) => {
       await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
       const toggle = page.locator("[data-toggle-pending]").first();
       await toggle.waitFor({ state: "visible" });
@@ -927,13 +927,13 @@ test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge nei
   const theftChecks = [
     { name: "wb-today", hash: "#/wb/_/today" },
     { name: "timers-custom", hash: "#/auto/timers", prep: async (p) => { await p.locator('#timer-form button[data-mode="custom"]').click(); await p.locator("#timer-form [data-add-clock]").click(); } },
-    { name: "collie-pending", hash: "#/collie", prep: async (p) => { await p.locator("[data-toggle-pending]").first().click(); } },
-    { name: "collie-bookmarks", hash: "#/collie", prep: async (p) => { await p.locator("#task-btn").click(); await p.locator('[data-task-tab="bookmarks"]').click(); } },
+    { name: "collie-pending", hash: "#/duomu", prep: async (p) => { await p.locator("[data-toggle-pending]").first().click(); } },
+    { name: "collie-bookmarks", hash: "#/duomu", prep: async (p) => { await p.locator("#task-btn").click(); await p.locator('[data-task-tab="bookmarks"]').click(); } },
     { name: "inbox-detail", hash: "#/auto/inbox", prep: async (p) => { await p.locator(".inbox-item").first().click(); } },
   ];
   const stolenAll = [];
   for (const vp of [viewports[0], viewports[2]]) {
-    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: vp.width, height: vp.height, mobile: true }, async (page) => {
       await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
       for (const sc of theftChecks) {
         await page.evaluate((h) => { location.hash = h; }, sc.hash);

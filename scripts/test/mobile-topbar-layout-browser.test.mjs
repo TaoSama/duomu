@@ -22,7 +22,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { width, height, mobile = false, lang = "zh", theme = "light" }, path = "#/collie") {
+async function open(t, { width, height, mobile = false, lang = "zh", theme = "light" }, path = "#/duomu") {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -185,7 +185,7 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
   ];
 
   for (const c of cases) {
-    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/collie");
+    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     const m = await inspectHeader(page, "#v-duomu > .d-head", {
       kind: c.kind,
@@ -282,7 +282,7 @@ test("mobile 360px/390px sub-session (#detail), external session (#v-ext), and t
   }
 
   // Topic reader header with a very long title must truncate cleanly without colliding with close actions.
-  const page = await open(t, { width: 360, height: 780, mobile: true, lang: "zh" }, "#/collie");
+  const page = await open(t, { width: 360, height: 780, mobile: true, lang: "zh" }, "#/duomu");
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   await page.locator(".ptx-chip").first().click();
   await page.locator(".ptx-bar-note .pt-link").first().click();
@@ -318,7 +318,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
     { name: "desktop-1440", width: 1440, height: 900 },
     { name: "half-900", width: 900, height: 760 },
   ]) {
-    const page = await open(t, { width: vp.width, height: vp.height, mobile: false, lang: "zh", theme: "light" }, "#/collie");
+    const page = await open(t, { width: vp.width, height: vp.height, mobile: false, lang: "zh", theme: "light" }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     await page.evaluate((fixture) => window.seedDuomuHeader(fixture), {
       kind: "antigravity",
@@ -357,7 +357,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
   // Half-screen 900x760 with sidebar expanded and Team Quota pinned: both engine badge and
   // compact quota amount must remain completely untruncated with zero overlap.
   {
-    const page = await open(t, { width: 900, height: 760, mobile: false, lang: "zh", theme: "light" }, "#/collie");
+    const page = await open(t, { width: 900, height: 760, mobile: false, lang: "zh", theme: "light" }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     await page.locator("#duomu-hdr-slots [data-hs-toggle]").click();
     await page.locator("#duomu-hdr-slots .hs-row", { hasText: "Team Quota" }).locator(".hs-row-main").click();

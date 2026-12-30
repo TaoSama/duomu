@@ -52,7 +52,7 @@ after(async () => {
   if (server) server.close();
 });
 
-async function openPage(t, { width, height, mobile = true, lang = "zh", theme = "light", query = "?ha=update&clean#/collie", customHA = null, initFn = null }) {
+async function openPage(t, { width, height, mobile = true, lang = "zh", theme = "light", query = "?ha=update&clean#/duomu", customHA = null, initFn = null }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -179,8 +179,8 @@ test("unfolded foldable widths (600/673/720/760) use bottom-left popover; 599 an
     { width: 760, height: 823 },
   ]) {
     const { page } = await openPage(t, { ...vp, mobile: true, query: "?ha=update&clean#/changelog" });
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await page.waitForFunction(() => location.hash === "#/duomu");
     await page.waitForTimeout(120);
 
     await openNavDevicesPop(page);
@@ -222,14 +222,14 @@ test("unfolded foldable widths (600/673/720/760) use bottom-left popover; 599 an
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
 
-    // Back closes popover and stays on #/collie
+    // Back closes popover and stays on #/duomu
     await openNavDevicesPop(page);
     await page.evaluate(() => new Promise((done) => {
       addEventListener("popstate", () => setTimeout(done, 80), { once: true });
       history.back();
     }));
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", `${vp.width}px: Back closes popover without leaving page`);
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", `${vp.width}px: Back closes popover without leaving page`);
   }
 
   // 2. 599px still uses bottom-anchored modal sheet
@@ -264,8 +264,8 @@ test("breakpoint crossing (fold/unfold & rotate), sidebar widths/collapse, long 
   // 1. Live fold/unfold (599 <-> 673) + rotate to short landscape (740x360) and back while open
   {
     const { page } = await openPage(t, { width: 599, height: 844, mobile: true, query: "?ha=update&clean#/changelog" });
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await page.waitForFunction(() => location.hash === "#/duomu");
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, true, "starts modal at 599px");
 
@@ -307,7 +307,7 @@ test("breakpoint crossing (fold/unfold & rotate), sidebar widths/collapse, long 
       history.back();
     }));
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", "Back after multiple crossings closes popover and stays on page");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", "Back after multiple crossings closes popover and stays on page");
   }
 
   // 2. Long machine list scrolls inside #ha-pop-body with sticky footer + narrowest/widest sidebar + collapsed sidebar
@@ -373,7 +373,7 @@ test("breakpoint crossing (fold/unfold & rotate), sidebar widths/collapse, long 
       mobile: true,
       lang: "zh",
       theme: "dark",
-      query: "?ha=update&clean#/collie",
+      query: "?ha=update&clean#/duomu",
     });
     await page.evaluate(() => { window.__duomuDemoUpdateFail = new Set([""]); });
     await openNavDevicesPop(page);
@@ -438,8 +438,8 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
   // 1. Fold (673 -> 599) while #ask (from "演练切主") is open on top of floating #ha-pop
   {
     const { page } = await openPage(t, { width: 673, height: 729, mobile: true, query: "?ha=update&clean#/changelog" });
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await page.waitForFunction(() => location.hash === "#/duomu");
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, false, "starts as floating popover at 673px");
 
@@ -464,19 +464,19 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     assert.equal(afterBack1.open, true, "fold Back #1: #ha-pop stays open");
     assert.equal(afterBack1.isModal, true, "fold Back #1: #ha-pop promotes to modal bottom sheet once #ask closes");
     assert.equal(afterBack1.scrimHidden, true, "fold Back #1: modal bottom sheet hides #ha-pop-scrim");
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", "fold Back #1: stays on #/collie");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", "fold Back #1: stays on #/duomu");
 
-    // Back #2 closes #ha-pop and stays on #/collie
+    // Back #2 closes #ha-pop and stays on #/duomu
     await goBack(page);
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", "fold Back #2: closes #ha-pop and stays on #/collie");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", "fold Back #2: closes #ha-pop and stays on #/duomu");
   }
 
   // 2. Unfold (599 -> 673) while #ask (from "演练切主") is open on top of modal #ha-pop
   {
     const { page } = await openPage(t, { width: 599, height: 844, mobile: true, query: "?ha=update&clean#/changelog" });
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await page.waitForFunction(() => location.hash === "#/duomu");
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, true, "starts as modal sheet at 599px");
 
@@ -501,15 +501,15 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     assert.equal(afterBack1.isModal, false, "unfold Back #1: #ha-pop switches to non-modal popover once #ask closes");
     assert.equal(afterBack1.scrimHidden, false, "unfold Back #1: transparent scrim restored");
 
-    // Back #2 closes #ha-pop and stays on #/collie
+    // Back #2 closes #ha-pop and stays on #/duomu
     await goBack(page);
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
-    assert.equal(await page.evaluate(() => location.hash), "#/collie", "unfold Back #2: closes #ha-pop and stays on #/collie");
+    assert.equal(await page.evaluate(() => location.hash), "#/duomu", "unfold Back #2: closes #ha-pop and stays on #/duomu");
   }
 
   // 3. Rotate (673x729 -> 740x360 and 740x360 -> 673x729) with ANY secondary modal <dialog> (not hardcoded to #ask)
   {
-    const { page } = await openPage(t, { width: 673, height: 729, mobile: true, query: "?ha=update&clean#/collie" });
+    const { page } = await openPage(t, { width: 673, height: 729, mobile: true, query: "?ha=update&clean#/duomu" });
     await openNavDevicesPop(page);
     await page.evaluate(() => {
       const d = document.createElement("dialog");

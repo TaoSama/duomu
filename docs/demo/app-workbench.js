@@ -55,7 +55,7 @@ duomuApp.register(function* (shared) {
       rows.push({
         title: task || (0, shared.workerLabel)(w), detail: progress || (pane ? (0, shared.panePresentation)(pane, { includeMachine: false }).sub : ""),
         status, statusLabel: shared.STATUS_LABEL[status], at: progressAt || w.created_at,
-        href: (0, shared.workerHref)(w, pane?.pane_id || "") || (launch ? "#/collie?entry=" + encodeURIComponent(launch.id) : "#/collie"),
+        href: (0, shared.workerHref)(w, pane?.pane_id || "") || (launch ? duomuMainRoute.entry(launch.id) : duomuMainRoute.home),
       });
     }
     const paneSessions = new Set();
@@ -150,9 +150,9 @@ duomuApp.register(function* (shared) {
     exit() {
       // On mobile the Duomu tab returns to the app. Keep the session list
       // immediately below the conversation for its header Back button.
-      if ((0, shared.narrow)() && (0, shared.prevHistoryHash)() === "#/") { (0, shared.replaceHash)("#/collie"); (0, shared.route)(); return; }
+      if ((0, shared.narrow)() && (0, shared.prevHistoryHash)() === "#/") { (0, shared.replaceHash)(duomuMainRoute.home); (0, shared.route)(); return; }
       if ((0, shared.narrow)()) (0, shared.replaceHash)("#/");
-      location.hash = "#/collie";
+      location.hash = duomuMainRoute.home;
     },
     openLink([v, tab]) {
       if (v === "auto") { shared.autoTab = tab; shared.store.set("autoTab", tab); }

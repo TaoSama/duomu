@@ -60,7 +60,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         page = await context.newPage();
         errors = [];
         page.on("pageerror", (err) => errors.push(err.message));
-        await page.goto(origin + "/demo/?worker-preview&clean#/collie");
+        await page.goto(origin + "/demo/?worker-preview&clean#/duomu");
         capture = async (feature) => {
           if (!screenshots) return;
           await mkdir(screenshots, { recursive: true });
@@ -100,7 +100,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await recent.press("Enter");
         await page.waitForURL(hashIs("#/h/h1"));
         await page.goBack();
-        await page.waitForURL(hashIs("#/collie"));
+        await page.waitForURL(hashIs("#/duomu"));
         await open();
         await input.focus();
         await recent.waitFor();
@@ -127,7 +127,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.equal(await page.locator("#worker-error").isVisible(), false);
         await capture("retry-note");
         await page.goBack();
-        await page.waitForURL(hashIs("#/collie"));
+        await page.waitForURL(hashIs("#/duomu"));
         await open();
         await input.fill("VERIFY-PAGINATION");
         await ended.locator("mark").filter({ hasText: "verify-pagination" }).waitFor();
@@ -135,7 +135,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await page.waitForURL(hashIs("#/h/h1"));
         await page.locator("#x-thread").getByText("已补齐订单分页的边界用例，回归通过。").waitFor();
         await page.goBack();
-        await page.waitForURL(hashIs("#/collie"));
+        await page.waitForURL(hashIs("#/duomu"));
         await open();
         await input.fill("等我");
         await options.filter({ hasText: "修复 /orders 分页的边界问题" }).waitFor();
@@ -236,7 +236,7 @@ async function verifySearchRestarts(page) {
   await taskOption(panel.getByRole("option"), "重试中").press("Enter");
   await page.waitForURL((url) => url.hash === "#/p/w5%3Ap1");
   await page.goBack();
-  await page.waitForURL((url) => url.hash === "#/collie");
+  await page.waitForURL((url) => url.hash === "#/duomu");
   await reopen();
   await ended.waitFor();
   assert.equal(await calls("订单分页"), 2, "stopped by leaving, and asked again on return");
@@ -252,5 +252,5 @@ async function verifySearchRestarts(page) {
   await panel.locator(".search-empty [data-search-refresh]").click();
   await taskOption(panel.getByRole("option"), "重试中").waitFor();
   assert.equal(await calls("修复订单分页"), 2);
-  assert.equal(new URL(page.url()).hash, "#/collie");
+  assert.equal(new URL(page.url()).hash, "#/duomu");
 }

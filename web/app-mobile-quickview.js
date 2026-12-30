@@ -42,7 +42,7 @@ duomuApp.register(function* (shared) {
   copyStatic();
   entry.addEventListener("click", openQuickview);
   (0, shared.$)("#qv-close", dialog).addEventListener("click", requestClose);
-  (0, shared.$)("#qv-search", dialog).addEventListener("click", () => go("#/collie", true));
+  (0, shared.$)("#qv-search", dialog).addEventListener("click", () => go(duomuMainRoute.home, true));
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); requestClose(); });
   dialog.addEventListener("click", (event) => { if (event.target === dialog) requestClose(); });
 
