@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 )
@@ -32,6 +33,42 @@ func TestHAStandbyPullPlan(t *testing.T) {
 	if got := p.next.Sub(now); got != haStandbyRetryInterval {
 		t.Errorf("after a success the first failure waits %s", got)
 	}
+	for range 6 {
+		p.done(now, 1, false, interval)
+	}
+	p.done(now, 2, false, interval)
+	if got := p.next.Sub(now); got != haStandbyRetryInterval {
+		t.Errorf("after a switch the first failure waits %s", got)
+	}
+}
+
+// A sync whose result cannot be saved is lost with a restart, so it is tried
+// again soon, both with a new snapshot and with an unchanged one.
+func TestHAStandbyRetriesASyncThatIsNotSaved(t *testing.T) {
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: "peer"})
+	standby := newTestHAHub(t, "standby", "s-tok", HAOptions{Standby: true, PrimaryURL: primary.ts.URL, PeerToken: "peer"})
+	var plan standbyPullPlan
+	now := time.Now()
+	pull := func(what string, want time.Duration) {
+		t.Helper()
+		plan.next = now
+		standby.ha.standbyPullWhenDue(t.Context(), primary.ts.URL, &plan, func() time.Time { return now })
+		if got := plan.next.Sub(now); got != want {
+			t.Errorf("%s: again after %s, want %s", what, got, want)
+		}
+	}
+	pull("saved", haStandbySyncInterval)
+
+	state := standby.ha.localStatePath()
+	saved := state + ".saved"
+	must(t, os.Rename(state, saved))
+	must(t, os.Mkdir(state, 0o700)) // nothing can be saved there
+	pull("unchanged but not saved", haStandbyRetryInterval)
+	must(t, testKVSet(primary.ha.db, "key", "new"))
+	pull("new but not saved", 2*haStandbyRetryInterval)
+	must(t, os.Remove(state))
+	must(t, os.Rename(saved, state))
+	pull("saved again", haStandbySyncInterval)
 }
 
 // A switch that is planned loses nothing, however old the standby's last
@@ -63,8 +100,8 @@ func TestHAPlannedSwitchTakesWhatWasWrittenSinceTheLastSync(t *testing.T) {
 				t.Fatalf("add standby: %d %v", code, body)
 			}
 
-			// Just before the next pull.
-			later(haStandbySyncInterval - time.Second)
+			// Just before the next pull, which is every five minutes.
+			later(299 * time.Second)
 			if st := primary.ha.Status(); st.Sys != "healthy" {
 				t.Errorf("%s between two pulls", st.Sys)
 			}

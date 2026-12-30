@@ -275,6 +275,7 @@ type haManager struct {
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string
 	standbySyncAt                 time.Time
+	standbySyncs                  uint64 // syncs that are saved for good
 	standbySyncBytes              int64
 	standbySnapPath               string
 	standbySnapSHA                string
