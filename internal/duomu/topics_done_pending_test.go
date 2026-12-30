@@ -131,7 +131,7 @@ func TestTopicDoneAtFromDecisionResolutionPersistsAcrossRestart(t *testing.T) {
 	}
 
 	// Restart reloads persisted kv['topic_done_at'].
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	}
 
 	// Immediate restart BEFORE any periodic flush must preserve done_at == t1 and the original Collie card.
-	restarted1, err := newSuper(sp.s, sp.dir)
+	restarted1, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	if len(vAfterDup) != 1 || vAfterDup[0].State != topicDone || !vAfterDup[0].DoneAt.Equal(t1) {
 		t.Fatalf("duplicate answer pushed done_at: got %+v, want %v", vAfterDup, t1)
 	}
-	restarted2, err := newSuper(sp.s, sp.dir)
+	restarted2, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
 	if stillDismissed || len(vMem) != 1 || vMem[0].State != topicPending || !vMem[0].DoneAt.IsZero() {
 		t.Fatalf("in-memory state mutated on failed Dismiss: dismissed=%v views=%+v", stillDismissed, vMem)
 	}
-	restartedFail, err := newSuper(sp.s, sp.dir)
+	restartedFail, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
 		t.Fatalf("retry Dismiss after recovery: %v", err)
 	}
 
-	restartedOK, err := newSuper(sp.s, sp.dir)
+	restartedOK, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *test
 	}
 
 	// Immediate restart without flush: optID is resolved, checkID & otherID remain pending, no topic_done_at["same"].
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *test
 		t.Fatalf("retry Dismiss after recovery: %v", err)
 	}
 
-	restarted2, err := newSuper(sp.s, sp.dir)
+	restarted2, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

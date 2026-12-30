@@ -244,7 +244,7 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 
 	checkTopicPending("in-memory after dismiss", sp, tDismiss1)
 
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 	if err := restarted.Dismiss(e1.ID); err != nil {
 		t.Fatalf("dismiss held %s: %v", e1.ID, err)
 	}
-	restarted2, err := newSuper(sp.s, sp.dir)
+	restarted2, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestDismissFailurePreservesColdHeldCacheAndTopicChatRecompute(t *testing.T)
 	}
 	sp.mu.Unlock()
 
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

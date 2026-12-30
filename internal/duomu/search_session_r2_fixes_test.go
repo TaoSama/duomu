@@ -96,14 +96,10 @@ func TestSearchR2P0_1_RemotePurgeFailureDoesNotBlockStartupAndRetries(t *testing
 	// Reopening via newSuper must NOT fail or block Hub startup.
 	home := t.TempDir()
 	srv := &Server{home: home, herdr: newHerdr("", "hub-test", home)}
-	sup, err := newSuper(srv, dir)
+	sup, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper must not fail when remote purge fails: %v", err)
 	}
-	t.Cleanup(func() {
-		srv.stopSessionSearchIndexer()
-		_ = sup.db.Close()
-	})
 	srv.setSuper(sup)
 
 	// During the outage, local Hub queries must still work and exclude remote rows.
@@ -735,6 +731,7 @@ func TestSearchR2P1_3_HubDeleteHistoryAtomicRollbackAndRetry(t *testing.T) {
 
 	freshSrv := &Server{home: srv.home, herdr: newHerdr("", "hub-test", srv.home)}
 	freshSrv.setSuper(sp)
+	t.Cleanup(freshSrv.stopSessionSearchIndexer) // its search starts a refresh of its own
 	res, err := freshSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: "r2_p13_atomic_delete_tok", Limit: 10})
 	if err != nil {
 		t.Fatalf("fresh Server SearchSessions: %v", err)

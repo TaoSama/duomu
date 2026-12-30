@@ -75,7 +75,7 @@ func TestTopicBatchWithdrawalFailurePreservesPendingRecomputeAcrossRestart(t *te
 		t.Fatal(err)
 	}
 
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
