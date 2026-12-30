@@ -18,11 +18,11 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openAt(t, hash, { width = 360, height = 800, lang = "zh", setup } = {}) {
+async function openAt(t, hash, { width = 360, height = 800, lang = "zh", setup, reducedMotion = "reduce" } = {}) {
   const touch = width <= 1000;
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: touch, isMobile: touch,
-    locale: lang === "en" ? "en-US" : "zh-CN", serviceWorkers: "block", reducedMotion: "reduce",
+    locale: lang === "en" ? "en-US" : "zh-CN", serviceWorkers: "block", reducedMotion,
   });
   t.after(() => context.close());
   await context.route("**/*", (route) => route.abort());
@@ -65,7 +65,7 @@ test("timers lead with the list, and Edit brings the form into view", async (t) 
 });
 
 // Answers are changed from the first request on, since pages are fetched ahead.
-const openWith = (t, hash, lang, rewrite) => openAt(t, hash, { lang, setup: (context) => context.addInitScript((source) => {
+const openWith = (t, hash, lang, rewrite, options = {}) => openAt(t, hash, { ...options, lang, setup: (context) => context.addInitScript((source) => {
   const change = new Function("path", "data", source);
   const wrap = (answer) => async (input, init) => {
     const res = await answer(input, init);
@@ -114,6 +114,91 @@ test("New timer above the list goes to an empty form, in either language", async
     assert.equal(await page.locator("#timer-form [name=title_text]").inputValue(), "draft");
     await page.context().close();
   }
+});
+
+const SCREENS = [[360, 800], [712, 790], [1440, 900]];
+const titleReady = () => {
+  const field = document.querySelector("#timer-form [name=title_text]"), box = field.getBoundingClientRect();
+  return document.activeElement === field && box.top > 0 && box.bottom < innerHeight;
+};
+const DISCARD = { zh: ["放弃未保存修改？", "放弃修改"], en: ["Discard unsaved changes?", "Discard changes"] };
+const pickAnother = (select) => {
+  select.value = [...select.options].map((option) => option.value).find((value) => value !== select.value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+};
+// One change to each part of the form.
+const EDITS = {
+  title: (form) => form.locator("[name=title_text]").fill("changed"),
+  text: (form) => form.locator("[name=text]").fill("changed"),
+  time: (form) => form.locator("[data-mode=every]").click(),
+  target: (form) => form.locator("[name=target]").evaluate(pickAnother),
+  channel: (form) => form.locator("[name=channel]").evaluate(pickAnother),
+};
+
+test("New timer asks before dropping changes to the timer being edited", async (t) => {
+  await Promise.all(SCREENS.map(async ([width, height]) => { for (const lang of ["zh", "en"]) {
+    const page = await openAt(t, "#/wb/_/timers", { width, height, lang });
+    const form = page.locator("#timer-form"), button = page.locator("[data-new-timer]"), dialog = page.locator("dialog[open]");
+    const contents = () => form.evaluate((f) => JSON.stringify([f.dataset.editId, f.dataset.mode, ...[...f.elements].map((el) => el.value)]));
+    for (const [part, change] of Object.entries(EDITS).slice(0, width === 360 && lang === "zh" ? undefined : 1)) {
+      const at = `${width}/${lang}/${part}`;
+      await page.locator("[data-edit-timer]").first().click();
+      await change(form);
+      const typed = await contents();
+      await button.click();
+      await dialog.waitFor();
+      const said = await dialog.innerText();
+      for (const words of DISCARD[lang]) assert.ok(said.includes(words), `${at}: ${said}`);
+      const top = await page.locator("#auto-body").evaluate((body) => body.scrollTop);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await page.waitForTimeout(300);
+      assert.equal(await contents(), typed, at);
+      assert.equal(await page.locator("#auto-body").evaluate((body) => body.scrollTop), top, at);
+      await button.click();
+      await dialog.getByRole("button", { name: DISCARD[lang][1] }).click();
+      await page.waitForFunction(titleReady);
+      assert.equal(await form.getAttribute("data-edit-id"), null, at);
+      assert.equal(await form.locator("[name=title_text]").inputValue() + await form.locator("[name=text]").inputValue(), "", at);
+    }
+    // A new timer half written is kept, and nothing is asked.
+    await form.locator("[name=text]").fill("draft");
+    await form.locator("[data-mode=every]").click();
+    const draft = await contents();
+    await button.click();
+    await page.waitForFunction(titleReady);
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await contents(), draft);
+    await page.context().close();
+  } }));
+});
+
+test("a long list does not stop the scroll to the form halfway", async (t) => {
+  const many = "return path.endsWith('timers') ? { ...data, timers: Array.from({ length: 30 }, (_, i) => ({ ...data.timers[i % 3], id: 'many' + i })) } : data;";
+  await Promise.all(SCREENS.map(async ([width, height]) => { for (const lang of ["zh", "en"]) for (const opener of ["[data-new-timer]", "[data-edit-timer]"]) {
+    const page = await openWith(t, "#/wb/_/timers", lang, many, { width, height, reducedMotion: "no-preference" });
+    await page.locator(".row.tm-card").nth(29).waitFor({ state: "attached" });
+    await page.locator(opener).first().click();
+    const box = await page.evaluate(async () => {
+      const body = document.querySelector("#auto-body"), until = performance.now() + 5000;
+      let last = -1, since = performance.now();
+      while (performance.now() - since < 600 && performance.now() < until) {
+        if (body.scrollTop !== last) { last = body.scrollTop; since = performance.now(); }
+        await new Promise(requestAnimationFrame);
+      }
+      const top = (node) => node.getBoundingClientRect().top;
+      const card = document.querySelector("#timer-form").closest(".card");
+      return { moved: last, off: top(card) - top(body), room: body.scrollHeight - body.clientHeight - last };
+    });
+    const at = `${width}/${lang}/${opener}: ${JSON.stringify(box)}`;
+    assert.ok(box.moved > 0 && (Math.abs(box.off) <= 2 || box.off > 0 && box.room <= 1), at);
+    if (opener === "[data-new-timer]") assert.ok(await page.evaluate(titleReady), at);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".row.tm-card")).contentVisibility === "auto");
+    await page.waitForTimeout(200);
+    const settled = await page.evaluate(() => document.querySelector("#timer-form").closest(".card").getBoundingClientRect().top - document.querySelector("#auto-body").getBoundingClientRect().top);
+    assert.ok(Math.abs(settled - box.off) <= 2, `${at} then ${settled}`);
+    await page.context().close();
+  } }));
 });
 
 test("without timers the form leads and needs no button; the first one puts the list ahead", async (t) => {

@@ -408,13 +408,38 @@ duomuApp.register(function* (shared) {
     syncTimerForm(f);
     revealTimerForm(f);
   }
+  // Rows off screen have only a guessed height, which would leave the scroll
+  // short of the form; they keep their real ones until it ends.
+  const REVEAL_MAX_MS = 2000; // for browsers without scrollend, or no way to go
+  let endReveal = null;
   function revealTimerForm(f) {
+    endReveal?.();
+    const body = (0, shared.$)("#auto-body"), region = (0, shared.$)("#tm-list-region");
+    const done = () => {
+      clearTimeout(limit);
+      body.removeEventListener("scrollend", done);
+      region?.classList.remove("is-measured");
+      endReveal = null;
+    };
+    const limit = setTimeout(done, REVEAL_MAX_MS);
+    body.addEventListener("scrollend", done);
+    endReveal = done;
+    region?.classList.add("is-measured");
     f.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  // A half-typed new timer stays as it is; an open edit gives way to a new one.
-  function newTimer() {
-    const f = (0, shared.$)("#timer-form");
+  // A half-typed new timer stays as it is; an open edit gives way to a new
+  // one, after asking when it has changes a save would send.
+  async function newTimer() {
+    let f = (0, shared.$)("#timer-form");
     if (!f) return;
+    if (timerEditing && Object.keys(timerUpdatePayload(f, {})).length) {
+      const discard = await (0, shared.ask)({
+        title: (0, shared.tx)("mt.discardTitle", "放弃未保存修改？"), ok: (0, shared.tx)("mt.discardOk", "放弃修改"), warn: true,
+      });
+      if (!discard) return;
+      f = (0, shared.$)("#timer-form"); // the page may have been drawn again meanwhile
+      if (!f) return;
+    }
     if (timerEditing) resetTimerForm(f);
     // Phones raise the keyboard only for a focus made during the tap itself.
     f.title_text.focus({ preventScroll: true });
