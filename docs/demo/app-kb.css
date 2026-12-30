@@ -183,7 +183,7 @@
 .kb-d-actions { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* project timeline */
-.kb-tl { overflow: hidden; }
+.kb-tl { overflow: clip; }
 .kb-tl-row {
   display: grid; grid-template-columns: 56px 10px minmax(0, 1fr); gap: 10px;
   align-items: baseline; padding: 10px 14px;
@@ -196,6 +196,7 @@
 .kb-tl-text { font-size: var(--fs-meta); line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; }
 .kb-tl-src { display: flex; flex-wrap: wrap; gap: 6px; }
 .kb-tl-more {
+  --list-fold-bg: var(--bg-2);
   display: block; width: 100%; min-height: 34px; padding: 6px 14px;
   border: 0; border-top: var(--bw) solid var(--line); background: var(--bg-2);
   color: var(--info); font-size: var(--fs-small); font-weight: var(--fw-medium);
@@ -252,7 +253,7 @@ button.kb-cite:hover { border-color: var(--line-2); color: var(--fg); background
 .kb-mem-h .muted { font-weight: var(--fw-normal); font-size: var(--fs-small); margin-left: 6px; }
 
 /* sources and links */
-.kb-rel-group { margin-bottom: 10px; overflow: hidden; }
+.kb-rel-group { margin-bottom: 10px; overflow: clip; }
 .kb-rel-group:last-of-type { margin-bottom: 0; }
 .kb-rel-group-h {
   display: flex; align-items: center; gap: 6px;

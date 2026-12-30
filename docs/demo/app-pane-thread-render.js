@@ -126,7 +126,7 @@ duomuApp.register(function* (shared) {
     const w = el.id === "thread" && (0, shared.workerAtPane)(shared.current);
     const worker = (w || el._historyWorker) && window.duomuWorkerTurns;
     const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
-    const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
+    const open = new Set((0, shared.$$)('details[data-i][open], .worker-turn-more[data-i][data-open="1"]', el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
     const isHistory = el.id === "x-thread" && (el._historyWorker || (typeof shared.extCur === "string" && shared.extCur.startsWith("h:")));
     const extItem = el.id === "x-thread" && !isHistory
@@ -423,6 +423,10 @@ duomuApp.register(function* (shared) {
       el._anchored = true;
     } else {
       (0, shared.stick)(el, was);
+    }
+    if (el.querySelector?.('.worker-turn-more[data-open="1"]')) {
+      const scroller = globalThis.duomuListFold?.findScroller(el);
+      if (scroller) globalThis.duomuListFold.attach(scroller);
     }
     fillShortHistory(el, earlier);
   }

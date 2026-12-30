@@ -1,7 +1,10 @@
 
 /* sidebar: 最近 shows a few, the rest behind a row */
+.side { --list-fold-bg: var(--bg-2); }
 .more-row { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 6px 10px 6px calc(var(--row-px) + 36px); font-size: var(--fs-small); color: var(--t-meta); border-radius: calc(8px * var(--round)); }
 .more-row:hover { color: var(--t-secondary); background: var(--bg-3); }
+.more-row:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; }
+.more-row-item.is-stuck .more-row { border-radius: 0; }
 
 /* a newer web app is on the hub */
 #update-bar { position: fixed; z-index: 80; left: 50%; width: max-content; max-width: calc(100vw - 32px); top: calc(env(safe-area-inset-top) + 8px); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: var(--fs-meta); box-shadow: var(--shadow-sm); animation: rise .2s; }

@@ -97,7 +97,7 @@
   border-radius: calc(14px * var(--round));
   background: var(--bg);
   box-shadow: var(--shadow-sm);
-  overflow: hidden;
+  overflow: clip;
 }
 
 /* ─── Section 1: Token Usage ─── */
@@ -268,6 +268,7 @@
   padding: 6px 8px; border-radius: calc(8px * var(--round)); text-align: left; justify-self: start;
   cursor: pointer;
 }
+.tu-more-btn.is-sticky { width: 100%; justify-self: stretch; }
 .tu-more-btn:hover { background: var(--bg-2); color: var(--fg); }
 
 .tu-mchart { margin-bottom: 12px; padding: 10px 10px 6px; border-radius: calc(10px * var(--round)); background: var(--bg-2); }

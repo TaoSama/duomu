@@ -807,7 +807,7 @@ duomuApp.register(function* (shared) {
       const moreHTML = cold ? (cold.kind === sideKind && cold.next
         ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
         : g.key !== "pinned" && ended.length > shared.RECENT_N
-          ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起") : (globalThis.DuomuI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : "";
+          ? `<li class="more-row-item" data-list-fold-sticky><button type="button" class="more-row" data-act="ext-more" data-list-fold-toggle aria-expanded="${extAll ? "true" : "false"}">${(0, shared.esc)(extAll ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起") : (globalThis.DuomuI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : "";
       if (moreHTML) listItems.push({ key: "more", sig: moreHTML, html: moreHTML });
       const hasList = listItems.length > 0 || !pinnedProjects.length;
       const listClass = hasList ? `list${g.key === "attn" ? " attn" : ""}` : null;
@@ -930,6 +930,20 @@ duomuApp.register(function* (shared) {
     bar.hidden = !chipsHTML;
     (0, shared.syncSideSelect)();
     shared.sharePicker.refresh();
+    syncSidebarFoldScroller(box);
+  }
+  function syncSidebarFoldScroller(box = (0, shared.$)("#side-groups")) {
+    if (!box) return;
+    const foldScroller = globalThis.duomuListFold?.findScroller(box) || null;
+    if (box._foldScroller && box._foldScroller !== foldScroller) {
+      globalThis.duomuListFold?.detach?.(box._foldScroller);
+    }
+    box._foldScroller = foldScroller;
+    if (foldScroller) globalThis.duomuListFold.attach(foldScroller);
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const sideNarrowMQ = window.matchMedia("(max-width: 760px)");
+    sideNarrowMQ.addEventListener?.("change", () => syncSidebarFoldScroller());
   }
   // Look up the open session again in a moment (a few times at most).
 });

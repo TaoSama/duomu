@@ -432,6 +432,7 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   // 2. Reachable but unsynced (?ha=unsynced, synced=false, sync_lag_sec=-1): shows unsynced title ONLY, NO false "180s threshold" reason and NO "-1s" copy.
   const pUnsyncedZh = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?ha=unsynced&clean#/devices/connect");
   await pUnsyncedZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  await pUnsyncedZh.waitForFunction(() => Boolean(document.querySelector("#ha-connect-card")?.textContent?.trim()));
   const unsyncedZh = await pUnsyncedZh.evaluate(() => ({
     title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
     reasonCount: document.querySelectorAll("#dev-top-alert .ha-ta-reason").length,
@@ -458,6 +459,7 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
 
   const pUnsyncedEn = await open(t, { width: 960, height: 900, lang: "en", theme: "dark" }, "?ha=unsynced&clean#/devices/connect");
   await pUnsyncedEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  await pUnsyncedEn.waitForFunction(() => Boolean(document.querySelector("#ha-connect-card")?.textContent?.trim()));
   const unsyncedEn = await pUnsyncedEn.evaluate(() => ({
     title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
     reasonCount: document.querySelectorAll("#dev-top-alert .ha-ta-reason").length,
@@ -483,6 +485,7 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   // 3. Unreachable (?ha=unreachable): shows unreachable title + probe-failed reason, no threshold claim; catchup returns healthy.
   const pUnreachZh = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=unreachable&clean#/devices/connect");
   await pUnreachZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  await pUnreachZh.waitForFunction(() => Boolean(document.querySelector("#ha-connect-card")?.textContent?.trim()));
   const unreachZh = await pUnreachZh.evaluate(() => ({
     title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
     reason: document.querySelector("#dev-top-alert .ha-ta-reason")?.textContent || "",
@@ -504,6 +507,7 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
 
   const pUnreachEn = await open(t, { width: 1440, height: 900, lang: "en", theme: "dark" }, "?ha=unreachable&clean#/devices/connect");
   await pUnreachEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  await pUnreachEn.waitForFunction(() => Boolean(document.querySelector("#ha-connect-card")?.textContent?.trim()));
   const unreachEn = await pUnreachEn.evaluate(() => ({
     title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
     reason: document.querySelector("#dev-top-alert .ha-ta-reason")?.textContent || "",

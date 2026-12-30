@@ -408,51 +408,12 @@
 
     function syncStickyFolds() {
       const scroller = scrollEl || target?.querySelector(".wb-agenda-scroll");
-      if (!scroller || typeof scroller.getBoundingClientRect !== "function") return;
-      const toggles = [...scroller.querySelectorAll('.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]')];
-      if (!toggles.length) return;
-      const sr = scroller.getBoundingClientRect();
-      const vvH = window.visualViewport?.height;
-      const shortViewport = !sr || !Number.isFinite(sr.height) || sr.height <= 500
-        || (Number.isFinite(vvH) && vvH > 0 && vvH <= 500)
-        || (typeof window.matchMedia === "function" && window.matchMedia("(max-height: 500px)").matches);
-      if (shortViewport) {
-        for (const btn of toggles) {
-          btn.classList.remove("is-sticky");
-          btn.classList.remove("is-stuck");
-        }
-        return;
-      }
-      const candidates = [];
-      for (const btn of toggles) {
-        const container = btn.closest(".wb-today-more, .wb-agenda-later, .wb-agenda-timeline");
-        const groupScope = btn.closest(".wb-today-attention-group, .wb-today-activity, .wb-today-outcomes, .wb-agenda-later, .wb-agenda-timeline") || container;
-        if (!container || !groupScope) {
-          btn.classList.remove("is-sticky");
-          btn.classList.remove("is-stuck");
-          continue;
-        }
-        const cr = container.getBoundingClientRect();
-        const gr = groupScope.getBoundingClientRect();
-        const br = btn.getBoundingClientRect();
-        const btnH = br && br.height > 0 ? br.height : 44;
-        const tall = gr.height > sr.height;
-        const wouldStick = tall && cr.top < sr.bottom - btnH && cr.bottom > sr.bottom + 1;
-        const visibleOverlap = Math.max(0, Math.min(cr.bottom, sr.bottom) - Math.max(cr.top, sr.top));
-        candidates.push({ btn, tall, wouldStick, visibleOverlap });
-      }
-      const stuckCandidates = candidates.filter((c) => c.wouldStick);
-      let activeStuck = null;
-      if (stuckCandidates.length) {
-        stuckCandidates.sort((a, b) => b.visibleOverlap - a.visibleOverlap);
-        activeStuck = stuckCandidates[0];
-      }
-      for (const c of candidates) {
-        const conflictsWithWinner = activeStuck && activeStuck !== c && c.wouldStick;
-        const enableSticky = c.tall && !conflictsWithWinner;
-        c.btn.classList.toggle("is-sticky", enableSticky);
-        c.btn.classList.toggle("is-stuck", enableSticky && c === activeStuck);
-      }
+      if (!scroller) return;
+      globalThis.duomuListFold?.syncSticky(scroller, {
+        toggleSelector: '.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]',
+        containerSelector: ".wb-today-more, .wb-agenda-later, .wb-agenda-timeline",
+        scopeSelector: ".wb-today-attention-group, .wb-today-activity, .wb-today-outcomes, .wb-agenda-later, .wb-agenda-timeline",
+      });
     }
 
     function scheduleStickySync() {
@@ -521,75 +482,35 @@
     }
 
     function captureScrollAnchor(scroller) {
-      if (!scroller || scroller.scrollTop <= 0 || typeof scroller.getBoundingClientRect !== "function") return null;
-      const sr = scroller.getBoundingClientRect();
-      if (!sr || !Number.isFinite(sr.top)) return null;
-      const effectiveTop = sr.top + stickyDaysOffset(scroller, sr);
-      const rows = scroller.querySelectorAll("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]");
-      const anchors = [];
-      for (const row of rows) {
-        const rr = row.getBoundingClientRect();
-        if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
-        if (rr.bottom > effectiveTop + 1 && rr.top < sr.bottom - 1) {
+      return globalThis.duomuListFold?.captureScrollAnchor(scroller, {
+        rowSelector: "[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]",
+        topInset: stickyDaysOffset,
+        getAttrAndKey: (row) => {
           const isRowKey = row.hasAttribute("data-wb-row-key");
-          anchors.push({
+          return {
             attr: isRowKey ? "data-wb-row-key" : "data-wb-anchor-key",
             key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
-            offset: rr.top - sr.top,
-          });
-        }
-      }
-      return anchors.length ? { anchors, oldScrollTop: scroller.scrollTop } : null;
+          };
+        },
+      }) || null;
     }
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {
       if (!scroller) return;
-      if (anchor?.anchors?.length && typeof scroller.getBoundingClientRect === "function") {
-        scroller.scrollTop = anchor.oldScrollTop;
-        const sr = scroller.getBoundingClientRect();
-        const deltas = [];
-        for (const item of anchor.anchors) {
-          const match = scroller.querySelector(`[${item.attr}="${CSS.escape(item.key)}"]`);
-          if (!match) continue;
-          const rr = match.getBoundingClientRect();
-          if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
-          const d = (rr.top - sr.top) - item.offset;
-          if (Number.isFinite(d)) deltas.push(d);
-        }
-        if (deltas.length) {
-          deltas.sort((a, b) => a - b);
-          const mid = deltas.length >> 1;
-          const delta = deltas.length % 2 === 1
-            ? deltas[mid]
-            : (Math.abs(deltas[mid - 1]) <= Math.abs(deltas[mid]) ? deltas[mid - 1] : deltas[mid]);
-          if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-            scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
-          }
-          programmaticScrollActual = scroller.scrollTop;
-          return;
-        }
+      if (globalThis.duomuListFold) {
+        globalThis.duomuListFold.applyScrollAnchor(scroller, anchor, fallbackTop);
+      } else {
+        scroller.scrollTop = fallbackTop;
       }
-      scroller.scrollTop = fallbackTop;
       programmaticScrollActual = scroller.scrollTop;
     }
 
     function alignCollapsedToggle(scroller, selector, oldBtnTop) {
-      if (!scroller || !selector || typeof scroller.getBoundingClientRect !== "function") return;
-      const btn = scroller.querySelector(selector);
-      if (!btn || typeof btn.getBoundingClientRect !== "function") return;
-      const sr = scroller.getBoundingClientRect();
-      const br = btn.getBoundingClientRect();
-      if (!sr || !br || !Number.isFinite(br.top) || br.height <= 0) return;
-      const safeTop = sr.top + stickyDaysOffset(scroller, sr) + 12;
-      const safeBottom = sr.bottom - 12;
-      if (br.top >= safeTop && br.bottom <= safeBottom) return;
-      const maxTop = Math.max(safeTop, safeBottom - br.height);
-      const desiredTop = Math.min(Math.max(Number.isFinite(oldBtnTop) ? oldBtnTop : safeTop, safeTop), maxTop);
-      const delta = br.top - desiredTop;
-      if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-        scroller.scrollTop = Math.max(0, Math.round(scroller.scrollTop + delta));
-        programmaticScrollActual = scroller.scrollTop;
-      }
+      if (!scroller || !selector) return;
+      globalThis.duomuListFold?.alignCollapsedToggle(scroller, selector, oldBtnTop, {
+        topInset: stickyDaysOffset,
+      });
+      programmaticScrollActual = scroller.scrollTop;
     }
 
     function preserveFocus(scope = target) {
