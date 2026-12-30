@@ -11,7 +11,7 @@
     return at >= 0 && at === text.lastIndexOf(appended) ? at : -1;
   };
 
-  function createPicker({ dialog, esc, ico, fmtSize, groups, renderRow, groupTitle, recent, defaultTarget, openTarget, leave, toast }) {
+  function createPicker({ dialog, esc, ico, fmtSize, groups, renderRow, groupTitle, recent, defaultTarget, openTarget, leave, toast, draftSession }) {
     const storage = duomuShareStorage;
     const $ = (id) => document.getElementById("share-" + id);
     const search = $("search"), list = $("list"), go = $("go"), dest = $("dest");
@@ -19,6 +19,13 @@
     const radio = '<span class="sh-radio" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
     const link = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>';
     let id, parcel, selected = "", authorized, loggingIn, timer, committing, blocked;
+
+    // Signed in, only this account's shares; before that the form says one waits.
+    async function readShare(key, consume = false) {
+      if (!authorized) return storage.getShare(key, consume);
+      const session = await draftSession();
+      return session == null ? null : storage.getShare(key, consume, session);
+    }
 
     function drawItems() {
       const items = parcel.items;
@@ -155,7 +162,7 @@
       id = key;
       selected = defaultTarget;
       try {
-        const record = await storage.getShare(key);
+        const record = await readShare(key);
         if (key !== id) return;
         if (!record) { expired(); return; }
         parcel = record;
@@ -175,7 +182,7 @@
       committing = true;
       drawList();
       try {
-        if (!await storage.getShare(key, true)) { if (id === key) expired(); return; }
+        if (!await readShare(key, true)) { if (id === key) expired(); return; }
         if (id !== key) return;
         const items = parcel.items.filter((it) => !it.big);
         const text = items.filter((it) => it.text).map((it) => it.text).join("\n\n");

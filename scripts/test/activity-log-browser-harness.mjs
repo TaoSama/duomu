@@ -31,6 +31,15 @@ export async function connectBrowser() {
 // Serve the generated demo tree over a stable host so route/hash handling
 // behaves like a real static deploy; the demo's own fake fetch/SSE stays in
 // charge of /api and /api/events.
+// Pictures that sample documents show from docs/img, which the test site leaves out.
+// Their 404 can arrive long after the page opened.
+const UNSERVED_PICTURES = new Set(["agent.webp", "architecture-light.svg", "hero-dark.webp", "hero-light.webp", "screen.webp"]
+  .map((name) => `http://collie-test.local/img/${name}`));
+
+// Whether the console reports an error, other than one of those pictures missing.
+export const isPageError = (message) => message.type() === "error"
+  && !(message.text().startsWith("Failed to load resource") && UNSERVED_PICTURES.has(message.location().url));
+
 export function installDemoRoute(context) {
   return context.route("http://collie-test.local/**", (route) => {
     const url = new URL(route.request().url());
@@ -65,6 +74,8 @@ export async function openDemoPage(browser, options = {}) {
   const page = await context.newPage();
   const suffix = query ? `?${query}` : "";
   await page.goto(`http://collie-test.local/${suffix}${hash}`, { waitUntil: "networkidle" });
+  // The demo answers /api without the network, so an idle network does not mean the app has started.
+  await page.waitForFunction(() => !document.querySelector("#app").hidden);
   return { context, page };
 }
 

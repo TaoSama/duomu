@@ -35,12 +35,18 @@
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + var(--update-bar-h, 48px) + 16px);
   }
 }
-/* The decided banner floats above the chat (position: absolute on .decided):
-   showing or hiding it must never change .d-head layout and shift content. */
+/* Reserve space below .d-head for stacked floating banners on touch/narrow
+   portrait viewports so #decided never covers #resource-alert-bar or .crew-strip. */
 @media (max-width: 760px) and (min-height: 501px),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   body.has-update #v-duomu > .d-head {
     margin-bottom: calc(var(--update-bar-h, 48px) + 16px);
+  }
+  body.has-decided #v-duomu > .d-head {
+    margin-bottom: calc(var(--decided-h, 48px) + 16px);
+  }
+  body.has-update.has-decided #v-duomu > .d-head {
+    margin-bottom: calc(var(--update-bar-h, 48px) + var(--decided-h, 48px) + 24px);
   }
 }
 .ask-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 0; font-size: var(--fs-small); color: var(--t-meta); }

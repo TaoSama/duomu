@@ -38,7 +38,8 @@
   function sup() {
     return {
       entries: state.entries,
-      read: state.read,
+      // The hub always sends a read cursor; default to everything read.
+      read: state.read || buildRead(state.entries.at(-1)?.id || ""),
       workers: state.workers,
       pending: state.pending,
       pinned: state.pinned,

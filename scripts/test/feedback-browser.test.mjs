@@ -5,8 +5,9 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM;
 const preserveShots = !!process.env.COLLIE_FEEDBACK_SCREENSHOTS;
 let shots = "";
 const require = createRequire(import.meta.url);
@@ -165,7 +166,7 @@ async function desktopFlow(browser) {
     assert.match(payload.entry, /^e\d+$/);
     assert.ok(payload.client_id);
     assert.equal(payload.screenshot_machine, "macbook");
-    assert.match(payload.screenshot, /^\/Users\/alex\/\.collie\/uploads\//);
+    assert.match(payload.screenshot, /^\/Users\/alex\/\.duomu\/uploads\//);
     assert.equal(payload.diagnostics.route, "#/collie");
     assert.ok(!JSON.stringify(payload).includes("automatic-secret"));
     assert.ok(!JSON.stringify(payload).includes("?token="));
@@ -209,8 +210,7 @@ async function mobileFlow(browser) {
     await dispatchFileEvent(page, "#feedback-description", "paste", { name: "pasted.png", mime: "image/png", screenshot });
     await page.waitForSelector("#feedback-attachment:not([hidden])");
     await checkScreenshotPreview(page);
-    const closeSize = await page.locator("#feedback-close").evaluate((el) => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height }));
-    assert.ok(closeSize.width >= 44 && closeSize.height >= 44);
+    await assertTappable(page.locator("#feedback-close"), "close");
     await page.locator("#feedback-file").setInputFiles({
       name: "Screenshot_2026-12-10_21-15-30_com.example.longpackage.name.png", mimeType: "image/png", buffer: screenshot,
     });
@@ -219,7 +219,7 @@ async function mobileFlow(browser) {
       const rect = el.getBoundingClientRect();
       return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, viewport: innerWidth };
     });
-    assert.ok(remove.width >= 44 && remove.height >= 44, `remove hit target=${remove.width}x${remove.height}`);
+    await assertTappable(page.locator("#feedback-remove"), "remove");
     assert.ok(remove.left >= 0 && remove.right <= remove.viewport, `remove button outside viewport: ${JSON.stringify(remove)}`);
     await checkOverflow(page);
     await page.screenshot({ path: path.join(shots, "after-dialog-mobile.png"), fullPage: true });
@@ -241,8 +241,7 @@ async function mobileFlow(browser) {
     await message.click();
     const button = message.locator("[data-feedback-entry]");
     await button.waitFor({ state: "visible" });
-    const hitHeight = await button.evaluate((el) => parseFloat(getComputedStyle(el, "::after").height));
-    assert.ok(hitHeight >= 44, `message feedback touch height=${hitHeight}`);
+    await assertTappable(button, "message feedback");
     await button.click();
     await page.waitForSelector("#feedback-dialog[open]");
     assert.equal(await page.locator("#feedback-anchor").isVisible(), true);
@@ -265,7 +264,7 @@ async function narrowDemoFlow(browser) {
   }
 }
 
-test("real browser feedback flow on desktop and mobile demo", { skip: !executablePath }, async () => {
+test("real browser feedback flow on desktop and mobile demo", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   shots = preserveShots ? process.env.COLLIE_FEEDBACK_SCREENSHOTS : mkdtempSync(path.join(tmpdir(), "collie-feedback-"));
   mkdirSync(shots, { recursive: true });

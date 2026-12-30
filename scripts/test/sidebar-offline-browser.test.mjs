@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
 const HOLD_MS = 700;
 
@@ -82,7 +82,7 @@ async function hold(page, cdp, locator) {
 const toastText = (page) => page.locator("#toasts").innerText();
 const menuOpen = (page) => page.locator(".ctx-menu:not(.attach-menu)").evaluate((el) => !el.hidden);
 
-test("holding an offline computer's session on a touch screen never writes to the hub", { skip: !executablePath }, async () => {
+test("holding an offline computer's session on a touch screen never writes to the hub", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -129,7 +129,7 @@ test("holding an offline computer's session on a touch screen never writes to th
   }
 });
 
-test("an offline computer's project can still be pinned and unpinned; its archive and cached rows stay look-only", { skip: !executablePath }, async () => {
+test("an offline computer's project can still be pinned and unpinned; its archive and cached rows stay look-only", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {

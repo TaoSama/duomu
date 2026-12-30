@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,7 +138,11 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 		return nil, err
 	}
 	defer tx.Rollback()
-	inv, err := sp.readTopicInventoryTx(tx)
+	inv := topicInventory{workers: map[string]topicRow{}, timers: map[string]topicRow{}}
+	if err := sp.readTopicOwnersTx(tx, &inv); err != nil {
+		return nil, err
+	}
+	stored, err := sp.countTopicEntriesTx(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +165,19 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 			cur.LastAt = &at
 		}
 	}
-	for _, row := range inv.entries {
-		get(row.topic).Entries++
-		note(row)
+	for _, group := range stored {
+		get(group.topic).Entries += group.count
+		note(topicRow{topic: group.topic, at: group.latest})
+	}
+	counted := make(map[string]bool, len(sp.st.Entries))
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e == nil || e.ID == "" || counted[e.ID] {
+			continue
+		}
+		counted[e.ID] = true
+		get(e.Topic).Entries++
+		note(topicRow{topic: e.Topic, at: e.At})
 	}
 	for _, row := range inv.workers {
 		get(row.topic).Workers++
@@ -187,4 +202,72 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 		return a.Topic < b.Topic
 	})
 	return out[:min(len(out), limit)], nil
+}
+
+type topicEntryCount struct {
+	topic  string
+	count  int
+	latest time.Time
+}
+
+const (
+	topicTaggedCountQuery = `SELECT data->>'topic', count(*), max(at) FROM entries
+		WHERE data->>'topic' IS NOT NULL AND id NOT IN (SELECT value FROM json_each(?))
+		GROUP BY data->>'topic'`
+	topicUntaggedLatestQuery = `SELECT at FROM entries
+		WHERE COALESCE(data->>'topic', '') = '' AND id NOT IN (SELECT value FROM json_each(?))
+		ORDER BY at DESC LIMIT 1`
+)
+
+// countTopicEntriesTx counts the stored entries of each topic, leaving out
+// those in memory, whose copies win. Listing runs under sp.mu, so tagged rows
+// come from the topic index and the rest from a count, without parsing them all.
+func (sp *Super) countTopicEntriesTx(tx *sql.Tx) ([]topicEntryCount, error) {
+	ids := make([]string, 0, len(sp.st.Entries))
+	for _, e := range sp.st.Entries {
+		if e != nil && e.ID != "" {
+			ids = append(ids, e.ID)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	inMemory := string(raw)
+	var untagged topicEntryCount
+	if err := tx.QueryRow(`SELECT (SELECT count(*) FROM entries) -
+		(SELECT count(*) FROM entries WHERE id IN (SELECT value FROM json_each(?)))`, inMemory).Scan(&untagged.count); err != nil {
+		return nil, err
+	}
+	var out []topicEntryCount
+	rows, err := tx.Query(topicTaggedCountQuery, inMemory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var group topicEntryCount
+		var latest int64
+		if err := rows.Scan(&group.topic, &group.count, &latest); err != nil {
+			return nil, err
+		}
+		if group.topic == "" {
+			continue
+		}
+		group.latest = topicTime(latest)
+		untagged.count -= group.count
+		out = append(out, group)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if untagged.count == 0 {
+		return out, nil
+	}
+	var latest int64
+	if err := tx.QueryRow(topicUntaggedLatestQuery, inMemory).Scan(&latest); err != nil {
+		return nil, err
+	}
+	untagged.latest = topicTime(latest)
+	return append(out, untagged), nil
 }

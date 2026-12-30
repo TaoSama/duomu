@@ -223,17 +223,12 @@ test("C9-07 headless: manual redaction stays pinned to the reply block after swi
         const { canvas } = T.renderShareCanvas(model, pal, {});
         const scale = canvas.width / layout.totalW;
         const ctx = canvas.getContext("2d");
+        // Rasterize the color: the palette may come back as rgb(), oklab() or color().
         const toRgb = (c) => {
-          if (c.startsWith("#")) {
-            return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)].join(",");
-          }
-          // Chrome may return comma rgb(), space rgb(), or color(srgb <0..1>).
-          const srgb = c.match(/color\(srgb\s+([\d.]+)[\s]+([\d.]+)[\s]+([\d.]+)/);
-          if (srgb) {
-            return [1, 2, 3].map((i) => Math.round(parseFloat(srgb[i]) * 255)).join(",");
-          }
-          const m = c.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
-          return m ? `${m[1]},${m[2]},${m[3]}` : c;
+          const swatch = document.createElement("canvas").getContext("2d");
+          swatch.fillStyle = c;
+          swatch.fillRect(0, 0, 1, 1);
+          return [...swatch.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(",");
         };
         const maskColors = [toRgb(pal.redactBg), toRgb(pal.redactStripe)];
         const sample = (x, y) => {

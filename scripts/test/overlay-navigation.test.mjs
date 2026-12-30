@@ -224,7 +224,7 @@ function tasksFixture() {
   let detail, panelClick;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
-    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
+    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true, inSteppedDialog: () => false,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
@@ -378,4 +378,102 @@ test("device detail history restores its tab and the list scroll", () => {
   assert.equal(env.machineDetail.id, "node");
   assert.equal(env.machineDetail.tab, "disk");
   assert.equal(index, 1);
+});
+
+test("a click counts as inside a dialog while any dialog is open", () => {
+  let open = null;
+  const context = {
+    duomuApp: { register(generator) {
+      const module = generator({ narrow: () => true });
+      context.api = module.next().value;
+      module.next();
+    } },
+    location: { hash: "#/collie" }, history: { state: null }, window: {},
+    document: { documentElement: {}, querySelector: (selector) => (selector === "dialog[open]" ? open : null) },
+    MutationObserver: class { observe() {} },
+  };
+  vm.runInNewContext(source, context);
+  const outside = { closest: () => null };
+  assert.equal(context.api.inSteppedDialog(outside), false);
+  open = {};
+  assert.equal(context.api.inSteppedDialog(outside), true);
+});
+
+test("modal dialogs get an overlay step only when they do not already own a history step", () => {
+  const entries = [{ duomuIdx: 0 }];
+  let index = 0, observerCb;
+  const shared = {
+    narrow: () => true,
+    get navCur() { return index; },
+    navHash: "#/auto",
+    navTrail: new Map([[0, "#/auto"]]),
+    dismissDialog: (dlg) => { dlg.open = false; },
+    isSheetSubmitting: () => false,
+    hasCustomSheetGuard: () => false,
+    hasUnsavedSheetEdits: () => false,
+    layerStep(state) {
+      const next = { ...entries[index], ...state, duomuIdx: ++index };
+      if (!state.inboxMenu) delete next.inboxMenu;
+      entries.splice(index, entries.length, next);
+    },
+  };
+  const location = { hash: "#/auto" };
+  const history = {
+    get state() { return entries[index]; },
+    replaceState(st) { entries[index] = st; },
+    back() { index = Math.max(0, index - 1); },
+  };
+  const makeDialog = ({ id = "", classes = [] } = {}) => ({
+    id, localName: "dialog", open: true, isConnected: true,
+    matches(sel) {
+      if (sel === ":modal") return true;
+      if (sel === ".lark-inbox-menu") return classes.includes("lark-inbox-menu");
+      return false;
+    },
+    closest() { return null; },
+  });
+  vm.runInNewContext(source, {
+    duomuApp: { register(gen) { const m = gen(shared); m.next(); m.next(); } },
+    location, history, window: {},
+    duomuTaskDelivery: { deliveryLink: /^#\/d\// },
+    duomuShare: { request: (h) => h.startsWith("#/share?") ? new URLSearchParams(h.slice(8)) : null },
+    document: { documentElement: {}, querySelector: () => null },
+    MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} },
+    setTimeout() {}, clearTimeout() {},
+  });
+
+  // Inbox forward-detail owns history.state.inboxMenu -> observer must NOT push a second step.
+  entries.splice(++index, entries.length, { duomuIdx: index, inboxMenu: { kind: "forward-detail", id: "m1" } });
+  const inboxFwd = makeDialog({ classes: ["lark-inbox-menu", "im-forward-dialog"] });
+  observerCb([{ type: "attributes", target: inboxFwd }]);
+  assert.equal(index, 1, "inbox forward-detail with inboxMenu keeps a single history step");
+  assert.equal(history.state.overlays, undefined);
+
+  // Archived forward-detail has NO history.state.inboxMenu -> observer MUST assign one step.
+  entries.splice(++index, entries.length, { duomuIdx: index });
+  const archivedFwd = makeDialog({ classes: ["lark-inbox-menu", "im-forward-dialog"] });
+  observerCb([{ type: "attributes", target: archivedFwd }]);
+  assert.equal(index, 3, "archived forward-detail without inboxMenu receives one overlay step");
+  assert.equal(history.state.overlays?.length, 1);
+
+  // #quickview-dialog owns history.state.quickView -> no duplicate step.
+  entries.splice(++index, entries.length, { duomuIdx: index, quickView: { at: 1 } });
+  observerCb([{ type: "attributes", target: makeDialog({ id: "quickview-dialog" }) }]);
+  assert.equal(index, 4, "quickview with quickView state does not get a second step");
+
+  // #share-sheet on #/share? route -> no duplicate step.
+  location.hash = "#/share?id=abc";
+  entries.splice(++index, entries.length, { duomuIdx: index });
+  observerCb([{ type: "attributes", target: makeDialog({ id: "share-sheet" }) }]);
+  assert.equal(index, 5, "share-sheet on #/share? route does not get a second step");
+
+  // #task-delivery with history.state.delivery -> no duplicate step; without -> gets one step.
+  location.hash = "#/collie";
+  entries.splice(++index, entries.length, { duomuIdx: index, delivery: { start: index } });
+  observerCb([{ type: "attributes", target: makeDialog({ id: "task-delivery" }) }]);
+  assert.equal(index, 6, "task-delivery with delivery state does not get a second step");
+
+  entries.splice(++index, entries.length, { duomuIdx: index });
+  observerCb([{ type: "attributes", target: makeDialog({ id: "task-delivery" }) }]);
+  assert.equal(index, 8, "task-delivery without delivery state or link receives one overlay step");
 });

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -438,10 +439,35 @@ func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
 	sp.rsync.run.Unlock()
 }
 
+// On the wall clock a stall before the last trigger leaves room for one more sync,
+// which the bound counts as a broken throttle. The bubble's clock ignores stalls.
 func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 	nodeHome := t.TempDir()
 	t.Setenv("COLLIE_HOME", nodeHome)
+	hub := t.TempDir()
+	hubDir := filepath.Join(hub, "router")
 	nodeDir := filepath.Join(nodeHome, "router")
+	for _, dir := range []string{hubDir, nodeDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ROUTER.md"), []byte("doc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Start OS deletion watchers outside the synctest bubble so fsnotify's
+		// epoll/kqueue goroutines do not prevent the bubble's virtual clock from advancing.
+		startRouterDeletionWatch(dir)
+	}
+	t.Cleanup(func() {
+		stopRouterDeletionWatch(hubDir)
+		stopRouterDeletionWatch(nodeDir)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		testTriggerRouterSyncThrottlesSustainedBursts(t, hub, hubDir, nodeDir)
+	})
+}
+
+func testTriggerRouterSyncThrottlesSustainedBursts(t *testing.T, hub, hubDir, nodeDir string) {
 	var inFlight, maxConcurrent, calls atomic.Int32
 
 	node := &Server{node: true}
@@ -460,15 +486,15 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 		node.getRouterFiles(w, r)
 	})
 	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-
-	target, _ := url.Parse(ts.URL)
-	client := &http.Client{Transport: rewriteHost{target.Host}}
+	// In process: waiting on a socket would stop the bubble's clock.
+	client := &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}
 	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
 		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
 	}}
-	hub := t.TempDir()
 	db, err := openDB(filepath.Join(hub, "herd.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +508,16 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 	sp.rsync.machine = "mac"
 	sp.rsync.minGap = minGap
 	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
-	cleanupRouterTestSync(t, sp, ts, nodeDir)
+	t.Cleanup(func() {
+		// Let a sync still under way finish: waiting for its lock would stop the clock.
+		time.Sleep(time.Second)
+		sp.rsync.mu.Lock()
+		sp.rsync.again = false
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
 
 	writeFile := func(dir, rel, body string) {
 		p := filepath.Join(dir, rel)
@@ -493,7 +528,7 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
+	writeFile(hubDir, "ROUTER.md", "doc")
 	writeFile(nodeDir, "ROUTER.md", "doc")
 
 	// Hammer triggerRouterSync every 15ms for 450ms (~30 bursts).

@@ -332,6 +332,7 @@ duomuApp.register(function* (shared) {
       button.setAttribute("aria-controls", pop.id);
       renderAutoRecallPop(details);
       pop.hidden = false;
+      shared.syncBackLayer?.(pop, true, () => closePop(true));
       position();
       if (focus) pop.focus({ preventScroll: true });
       return;
@@ -346,6 +347,7 @@ duomuApp.register(function* (shared) {
     button.setAttribute("aria-controls", pop.id);
     renderPop(citation);
     pop.hidden = false;
+    shared.syncBackLayer?.(pop, true, () => closePop(true));
     position();
     void loadDetail(citation, button);
     if (focus) pop.focus({ preventScroll: true });
@@ -357,6 +359,7 @@ duomuApp.register(function* (shared) {
     const button = active;
     active = null; activeAutoEntryId = ""; mode = ""; pinned = false;
     pop.hidden = true;
+    shared.syncBackLayer?.(pop, false);
     deactivate(button);
     if (refocus && button.isConnected) button.focus({ preventScroll: true });
   }
