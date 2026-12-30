@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -375,6 +376,44 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stdout)
                 self.assertIn(reason, result.stdout)
 
+    def test_a_browser_suite_stuck_before_its_first_test_says_so(self):
+        result = self.run_suite_file('await new Promise(() => createServer().listen(0));\ntest("never begun", () => {});', 3)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not over after 3s; it had not begun its first test\n", result.stdout)
+
+    def test_a_stopped_browser_suite_leaves_no_process_behind(self):
+        # As a browser does: one leads its own group, the other's parent is gone as well.
+        sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+        with tempfile.TemporaryDirectory(prefix="browser-pids-") as directory, subprocess.Popen(sleeper) as other:
+            pids = Path(directory, "pids")
+            orphan = ("import os, subprocess, sys; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+                      f"start_new_session=True); open({str(pids)!r}, 'a').write(f'{{child.pid}}\\n')")
+            result = self.run_suite_file(f'''
+                import {{ spawn }} from "node:child_process";
+                import {{ appendFileSync }} from "node:fs";
+                test("stuck", async () => {{
+                  const own = spawn({json.dumps(sys.executable)}, {json.dumps(sleeper[1:])}, {{ detached: true, stdio: "ignore" }});
+                  appendFileSync({json.dumps(str(pids))}, `${{own.pid}}\\n`);
+                  await new Promise((done) => spawn({json.dumps(sys.executable)}, ["-c", {json.dumps(orphan)}], {{ stdio: "ignore" }}).on("exit", done));
+                  await new Promise(() => createServer().listen(0));
+                }});''', 5)
+            started = [int(pid) for pid in pids.read_text().split()]
+            left = [pid for pid in started if self.runs(pid)]
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
+            beside = other.poll()
+            other.kill()
+        self.assertIn("still running: stuck", result.stdout)
+        self.assertEqual(len(started), 2)
+        # Only Linux tells whose child an orphan was.
+        self.assertEqual([pid for pid in left if sys.platform == "linux" or pid == started[0]], [])
+        self.assertIsNone(beside, "a process the suite did not start was stopped")
+
+    @staticmethod
+    def runs(pid):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
+
     def test_a_browser_suite_has_no_limit_per_test(self):
         result = self.run_suite_file('''
             test("one", () => sleep(700));
@@ -389,18 +428,43 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(command[:4], ["node", "scripts/test/with-cdp-browser.mjs", suite, "--"])
         self.assertEqual(command[4:], check.browser_command("other.mjs", "/tmp/running")[2:-1])
 
-    def test_a_shard_in_ci_ends_before_its_job_is_canceled(self):
+    def test_a_browser_suite_gets_the_same_time_whatever_is_recorded(self):
         limits = {}
         def run(suite, limit, *, env):
             limits[suite] = limit
             return subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
 
         with self.with_browser_times({"long.mjs": 900, "mid.mjs": 10}), mock.patch.object(check, "run_browser_suite", side_effect=run):
-            for env, longest in (({}, check.BROWSER_SUITE_SLACK + 2700), ({"GITHUB_ACTIONS": "true"}, check.BROWSER_SHARD_SECONDS)):
-                with contextlib.redirect_stdout(io.StringIO()):
+            for env, shard, longest in (({}, 200, 360), ({"GITHUB_ACTIONS": "true"}, 480, 360), ({"GITHUB_ACTIONS": "true"}, 200, 200)):
+                limits.clear()
+                with mock.patch.object(check, "BROWSER_SHARD_SECONDS", shard), contextlib.redirect_stdout(io.StringIO()):
                     check.run_browser_suites(check.BROWSER_TESTS, env=env)
-                self.assertAlmostEqual(limits["scripts/test/long.mjs"], longest, delta=5)
-                self.assertAlmostEqual(limits["scripts/test/mid.mjs"], check.BROWSER_SUITE_SLACK + 30, delta=5)
+                self.assertEqual(len(limits), 4)
+                for limit in limits.values():
+                    self.assertAlmostEqual(limit, longest, delta=5)
+
+    def test_a_shard_out_of_time_starts_nothing_more(self):
+        limits = {}
+        def run(suite, limit, *, env):
+            limits[suite] = limit
+            time.sleep(limit)
+            return subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
+
+        first, *others = (f"scripts/test/{name}.mjs" for name in ("long", "mid", "new", "short"))
+        output = io.StringIO()
+        with (
+            self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5}),
+            mock.patch.multiple(check, BROWSER_PROCS=1, BROWSER_SHARD_SECONDS=0.3, run_browser_suite=run),
+            contextlib.redirect_stdout(output),
+            self.assertRaises(check.CheckError) as failure,
+        ):
+            check.run_browser_suites([first, *others], env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(list(limits), [first])
+        self.assertLessEqual(limits[first], 0.3)
+        for suite in others:
+            self.assertIn(f"{suite} was not started", output.getvalue())
+            self.assertIn(suite, str(failure.exception))
+        self.assertNotIn("(-", output.getvalue())
 
     def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
         result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")

@@ -9,7 +9,6 @@ import math
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ from pathlib import Path
 
 from check_larkx import PROXY_KEYS
 from go_test_shards import assign, isolated_test_env, positive_int
+from run_and_reap import TIMED_OUT
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
@@ -30,9 +30,13 @@ CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
-# A suite may take this many seconds, plus three times what it usually takes. In CI all
-# of a shard also has to end before the job is canceled, which would name nothing.
-BROWSER_SUITE_SLACK = 60
+RUN_AND_REAP = ROOT / "scripts" / "run_and_reap.py"
+# The slowest suite in 1700 runs of CI took 266 seconds. The recorded times are no base for
+# a limit: they grow old, and a suite has taken six times its own. One that hangs still
+# leaves the others of BROWSER_PROCS enough of the shard's time for the rest.
+BROWSER_SUITE_SECONDS = 360
+# From the first suite on. It starts within 90 seconds, and the job is canceled, naming
+# nothing, after 600. The slowest shard that passed took 442.
 BROWSER_SHARD_SECONDS = 480
 # Each suite drives its own Chromium. More of them starve a four-core runner.
 BROWSER_PROCS = 3
@@ -537,24 +541,24 @@ def run_browser_suite(suite, limit, *, env):
     is not over after limit seconds has failed; the output then says what it was doing."""
     with tempfile.TemporaryDirectory(prefix="duomu-browser-suite-") as directory:
         running, output = Path(directory) / "running", Path(directory) / "output"
-        command = browser_command(suite, running)
+        command = [sys.executable, str(RUN_AND_REAP), "--limit", str(limit), "--", *browser_command(suite, running)]
         with output.open("wb") as sink:
-            process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                code = process.wait(max(1, limit))
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                code = None
+            code = subprocess.run(command, cwd=ROOT, env=env, stdout=sink, stderr=subprocess.STDOUT).returncode
         text = output.read_text(encoding="utf-8", errors="replace")
-        if code is not None:
+        if code != TIMED_OUT:
             return subprocess.CompletedProcess(command, code, text)
         lines = running.read_text(encoding="utf-8").splitlines() if running.is_file() else []
-        state = json.loads(lines[-1]) if lines else {"running": [], "failed": []}
+        states = [json.loads(line) for line in lines]
         # The file itself counts as a test around the others.
-        names = [name for name in state["running"] if name != suite]
-        doing = f"still running: {', '.join(names)}" if names else "no test was running, so it left a server, timer or process behind"
-        notice = "\n".join([*state["failed"], f"{suite} was not over after {round(limit)}s; {doing}"])
+        tests = [[name for name in state["running"] if name != suite] for state in states]
+        if not any(tests):
+            doing = "it had not begun its first test"
+        elif tests[-1]:
+            doing = f"still running: {', '.join(tests[-1])}"
+        else:
+            doing = "no test was running, so it left a server, timer or process behind"
+        failed = states[-1]["failed"] if states else []
+        notice = "\n".join([*failed, f"{suite} was not over after {round(limit)}s; {doing}"])
         return subprocess.CompletedProcess(command, 1, f"{text}{notice}\n")
 
 
@@ -585,22 +589,24 @@ def check_cjk_font(env):
 
 
 def run_browser_suites(suites, *, env):
-    weights, unrecorded = browser_weights()
+    _, unrecorded = browser_weights()
     end = time.monotonic() + (BROWSER_SHARD_SECONDS if env.get("GITHUB_ACTIONS") else math.inf)
 
     def run_suite(suite):
         started = time.monotonic()
-        limit = BROWSER_SUITE_SLACK + 3 * weights.get(suite, DEFAULT_BROWSER_WEIGHT)
-        result = run_browser_suite(suite, min(limit, end - started), env=env)
+        if started >= end:
+            notice = f"{suite} was not started: the {BROWSER_SHARD_SECONDS}s of this shard were over\n"
+            return suite, subprocess.CompletedProcess([], 1, notice), None
+        result = run_browser_suite(suite, min(BROWSER_SUITE_SECONDS, end - started), env=env)
         return suite, result, time.monotonic() - started
 
     failures = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
         for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
             suite, result, seconds = future.result()
-            print(f"--- {suite} ({seconds:.1f}s) ---")
+            print(f"--- {suite} ({'not started' if seconds is None else f'{seconds:.1f}s'}) ---")
             print(result.stdout, end="", flush=True)
-            if suite in unrecorded:
+            if suite in unrecorded and seconds is not None:
                 prefix = "::warning title=Browser suite without a recorded time::" if env.get("GITHUB_ACTIONS") else "WARNING: "
                 print(f"{prefix}{suite} took {max(1, round(seconds))}s and has no time in {BROWSER_WEIGHTS.relative_to(ROOT)}. Record it to balance the shards.")
             idle = idle_browser_suite(suite, result.stdout)
