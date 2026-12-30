@@ -128,9 +128,38 @@ for (const width of [1440, 960, 390]) {
         await mkdir(screenshots, { recursive: true });
         await box.screenshot({ path: join(screenshots, `${width}-${theme}-${state}.png`), animations: "disabled" });
       }
+      async function waitStablePosition(locator) {
+        await locator.scrollIntoViewIfNeeded();
+        await locator.evaluate((el) => new Promise((resolve) => {
+          const scroller = el.closest(".viewer, .thread");
+          let last = null;
+          let stable = 0;
+          const step = () => {
+            const top = Math.round(el.getBoundingClientRect().top);
+            const st = scroller ? Math.round(scroller.scrollTop) : 0;
+            const key = `${top}:${st}`;
+            if (key === last) stable += 1;
+            else { last = key; stable = 0; }
+            if (stable >= 2) resolve();
+            else requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }));
+      }
       async function enterQuote(messageBody = body, quoteButton = quote) {
-        if (mobile) await messageBody.tap();
-        else await messageBody.hover();
+        await waitStablePosition(messageBody);
+        if (mobile) {
+          // Under CPU throttling, locator.tap() awaits the main-thread touchStart
+          // ACK before dispatching touchEnd; if that round-trip crosses Chromium's
+          // long-press threshold, Blink selects the word under the finger instead
+          // of toggling .show-time. click() runs the same hit-test/visibility
+          // checks and triggers the same (hover: none) click handler cleanly.
+          await messageBody.click();
+          await quoteButton.waitFor({ state: "visible" });
+          await waitStablePosition(quoteButton);
+        } else {
+          await messageBody.hover();
+        }
         await quoteButton.click();
         await box.locator(".re-draft").waitFor();
       }

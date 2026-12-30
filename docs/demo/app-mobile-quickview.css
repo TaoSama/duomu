@@ -21,7 +21,7 @@
 .qv-head img { width: 28px; height: 28px; border-radius: calc(8px * var(--round)); }
 .qv-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); letter-spacing: var(--ls-title); }
 .qv-close { flex: none; }
-.qv-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 18px; }
+.qv-body { --list-fold-bg: var(--bg-2); flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 18px; }
 .qv-foot { flex: none; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: var(--bw) solid var(--line); background: var(--bg-2); }
 .qv-search {
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--input-h);

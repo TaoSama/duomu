@@ -375,6 +375,8 @@ test("failover CSS enforces design-system type scale, half-screen 2-col layout, 
   assert.match(settingsCss, /--fb-columns:\s*minmax\(\d+px,\s*auto\)\s+minmax\(13[4-9]px,/, "desktop Agent column must reserve >=134px so Antigravity does not truncate at 1440px");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*78[0-9]px\)\s*\{[\s\S]*?\.fb-list-head\s*\{\s*display:\s*none;/, "wide-table breakpoint must switch before minimum tracks squeeze right padding");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.fb-row\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/, "half-screen container must switch backup rows to 2 columns");
+  assert.match(settingsCss, /@media\s*\(max-width:\s*599\.98px\)\s*\{[\s\S]*?\.fb-cell\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[\s\S]*?\.set-sec\s+\.fb-cell\s+\.pick:not\(\.compact\)\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/, "narrow-screen (<600px) failover cell pickers must outrank .set-sec .pick:not(.compact) without affecting 600-720px foldables");
+  assert.doesNotMatch(settingsCss.split("@media (max-width: 599.98px)")[0], /\.set-sec\s+\.fb-cell\s+\.pick:not\(\.compact\)/, "foldable/desktop CSS must not override .set-sec .pick:not(.compact) outside <600px");
   const appCss = readWeb("app.css");
   const rowCss = readWeb("app-settings-row.css");
   assert.match(appCss, /--ctl-h:\s*32px/, "shared app.css keeps 32px visible control height");

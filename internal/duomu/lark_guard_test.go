@@ -190,10 +190,17 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	}
 	dedicatedOwner := queue("dedicated-owner", true)
 	sp.deliver(t.Context(), worker.name, []*Trigger{dedicatedOwner})
-	if len(worker.said) != 2 || !strings.Contains(worker.said[1], "最后一条消息会由 Duomu 发回此会话") {
-		t.Fatal("the dedicated owner prompt should explain how its reply is sent")
+	if len(worker.said) != 2 || !strings.Contains(worker.said[1], strings.ReplaceAll(larkOwnerPrompt, "{{BIN}}", sp.bin)) {
+		t.Fatalf("the dedicated owner did not get the owner prompt:\n%s", worker.said[1])
 	}
-	checkOwnerPrompt(worker.said[1])
+	for _, rule := range []string{"当前是受限请求", "只在指定的原会话", "请勿自行发消息", "不得自行合并"} {
+		if strings.Contains(worker.said[1], rule) {
+			t.Errorf("the owner's prompt contains the member restriction %q", rule)
+		}
+	}
+	if strings.Contains(worker.said[0], "这是账户本人交给你的活") {
+		t.Error("a member got the owner's prompt")
+	}
 	bot := sp.deliveryPrompt("feishu-bot-worker", "collie", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
 		larkDelivery{actor: larkMember, mode: larkRestricted}, false, 300)
 	mustInclude(t, bot, "推送代码分支后，必须用 `collie report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。")
@@ -203,7 +210,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 			t.Errorf("the non-owner Feishu prompt must keep strict no-@ guidance: %q", prompt)
 		}
 	}
-	for _, prompt := range []string{router.said[1], worker.said[1]} {
+	for _, prompt := range []string{router.said[1]} {
 		if !strings.Contains(prompt, "在群聊里，查不到答案时直接告诉账户本人；本人要求时可以 @ 相关群友。") {
 			t.Errorf("the owner Feishu prompt must allow @ when owner requests: %q", prompt)
 		}
@@ -222,7 +229,6 @@ func TestLarkPromptTuning(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
 	}{
-		{name: "owner", mode: larkOwner},
 		{name: "allowed", mode: larkAllowed},
 		{name: "restricted", mode: larkRestricted},
 	} {
@@ -408,7 +414,7 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 		ownerWorker := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
 			ID: "t-ow-wk", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true,
 		})
-		if !strings.Contains(ownerWorker, "在最终答复或 `send_message` 中写 `<at user_id=\"数字ID\">显示名</at>`") || strings.Contains(ownerWorker, "执行只读动作") {
+		if !strings.Contains(ownerWorker, "@ 人写 `<at user_id=\"数字ID\">名字</at>`") || !strings.Contains(ownerWorker, "`duomu spawn`") || strings.Contains(ownerWorker, "执行只读动作") {
 			t.Fatalf("unexpected owner larkx worker prompt:\n%s", ownerWorker)
 		}
 		ownerRouter := render(routerName, larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{

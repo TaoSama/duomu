@@ -99,6 +99,11 @@ async function openMobile(t, hash = "#/duomu", simOpts = {}) {
   return { context, page, errors };
 }
 
+const waitForSends = (page, count) => page.waitForFunction((n) => window.__mobileSendTest.sent.length >= n, count);
+
+// Stops the page's clock, so it stays in the moment when a word may still be committed.
+const holdClock = (page) => page.evaluate(() => { const at = performance.now(); performance.now = () => at; });
+
 async function realTouchTap(page, locator) {
   const box = await locator.boundingBox();
   assert.ok(box && box.width > 0 && box.height > 0, "target button must be visible");
@@ -608,6 +613,7 @@ test("mobile P1-2: delayed IME compositionend waits for final text; unconfirmed 
   });
   await realTouchTap(page, sendBtn);
   await page.waitForTimeout(280);
+  await holdClock(page);
   state = await page.evaluate(() => ({
     sent: window.__mobileSendTest.sent,
     value: document.querySelector("#super-input")?.value || "",
@@ -782,7 +788,8 @@ test("mobile R2 P1-1: pending IME blocks concurrent second tap and keyboard Ente
   await realTouchTap(page, sendBtn);
   await page.waitForTimeout(50);
   await realTouchTap(page, sendBtn);
-  await page.waitForTimeout(300);
+  await waitForSends(page, 1);
+  await page.waitForTimeout(300); // a second copy would show up here
   let state = await page.evaluate(() => ({
     sent: window.__mobileSendTest.sent,
     value: document.querySelector("#super-input")?.value || "",
@@ -810,7 +817,8 @@ test("mobile R2 P1-1: pending IME blocks concurrent second tap and keyboard Ente
   await page.waitForTimeout(50);
   await sendBtn.focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(300);
+  await waitForSends(page, 2);
+  await page.waitForTimeout(300); // a second copy would show up here
   state = await page.evaluate(() => ({
     sent: window.__mobileSendTest.sent,
     value: document.querySelector("#super-input")?.value || "",
@@ -925,6 +933,7 @@ test("mobile R3 P1-1: unconfirmed IME timeout in inbox stays blocked after poll 
   });
   await realTouchTap(page, sendBtn);
   await page.waitForTimeout(300);
+  await holdClock(page);
   assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0);
 
   // 2. Simulate incoming message on poll redraw replacing #inbox-detail textarea node while preserving draft "nihao".
@@ -1151,6 +1160,7 @@ test("mobile R4 P1: GitHub PR comment and dispatch drafts isolate unconfirmed IM
     });
     await realTouchTap(page, sendBtn);
     await page.waitForTimeout(310);
+    await holdClock(page);
 
     // Retrying send in comment mode without editing stays blocked (confirm dialog must not open).
     await realTouchTap(page, sendBtn);
@@ -1221,4 +1231,106 @@ test("mobile R4 P1: GitHub PR comment and dispatch drafts isolate unconfirmed IM
     assert.equal(sent[1].body.text, "你好");
     assert.deepEqual(errors, []);
   }
+});
+
+// The word being composed when Send is tapped, across composers, commit times and event orders.
+const IME_SPELLING = "nihao", IME_WORD = "你好", IME_SLOW_MS = 600;
+const IME_COMPOSERS = {
+  "main chat": { hash: "#/duomu", input: "#super-input", send: "#super-composer .send" },
+  session: { hash: "#/p/w5%3Ap1", input: "#input", send: "#composer .send" },
+  "inbox reply": { hash: "#/auto", conv: '[data-conv="larkx:oc_2"]', input: "#inbox-detail [data-conv-input]", send: "#inbox-detail [data-conv-send-reply]" },
+};
+const IME_ACTIONS = {
+  "one tap": { commitAfter: 45 },
+  "two quick taps": { commitAfter: 175, then: ({ tapSend }) => tapSend() },
+  "tap, then Enter": { commitAfter: 175, then: async ({ page, send }) => { await send.focus(); await page.keyboard.press("Enter"); } },
+  "slow commit": { commitAfter: IME_SLOW_MS },
+  "slow commit, two taps": { commitAfter: IME_SLOW_MS, then: async ({ page, tapSend }) => { await page.waitForTimeout(250); await tapSend(); } },
+  "no commit": { commitAfter: null },
+};
+for (const [where, spec] of Object.entries(IME_COMPOSERS)) {
+  for (const order of ["input, compositionend", "compositionend, input"]) {
+    test(`a word still being composed is sent once · ${where} · ${order}`, { skip: !playwright }, async (t) => {
+      const { page, errors } = await openMobile(t, spec.hash);
+      if (spec.conv) await page.locator(spec.conv).first().tap();
+      const input = page.locator(spec.input), send = page.locator(spec.send).first();
+      await input.waitFor();
+      const tapSend = () => realTouchTap(page, send);
+      const sent = () => page.evaluate(() => window.__mobileSendTest.sent.map((s) => s.body.text));
+      const expected = [];
+      for (const [name, { commitAfter, then }] of Object.entries(IME_ACTIONS)) {
+        await page.evaluate(() => document.querySelectorAll(".toast").forEach((el) => el.remove()));
+        await input.tap();
+        await input.evaluate((ta, { spelling, word, commitAfter, order }) => {
+          ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+          ta.value = spelling;
+          ta.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+          if (commitAfter == null) return;
+          const fire = {
+            input: () => { ta.value = word; ta.dispatchEvent(new InputEvent("input", { bubbles: true })); },
+            compositionend: () => ta.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: word })),
+          };
+          ta.addEventListener("blur", () => setTimeout(() => { for (const step of order.split(", ")) fire[step](); }, commitAfter), { once: true });
+        }, { spelling: IME_SPELLING, word: IME_WORD, commitAfter, order });
+        await tapSend();
+        await then?.({ page, send, tapSend });
+        if (commitAfter == null) {
+          await page.waitForTimeout(1500);
+          assert.deepEqual(await sent(), expected, `${name}: the spelling is not sent by itself`);
+          assert.equal(await input.inputValue(), IME_SPELLING, `${name}: the text stays`);
+          await tapSend();
+        }
+        expected.push(commitAfter == null ? IME_SPELLING : IME_WORD);
+        await waitForSends(page, expected.length);
+        await page.waitForTimeout(300); // a second copy would show up here
+        assert.deepEqual(await sent(), expected, name);
+        await page.waitForFunction((sel) => document.querySelector(sel)?.value === "", spec.input); // the inbox empties it on the reply
+      }
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+test("a word composed through the browser's own IME is sent once", { skip: !playwright }, async (t) => {
+  const { context, page, errors } = await openMobile(t);
+  const input = page.locator("#super-input");
+  await input.tap();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: IME_WORD, selectionStart: 2, selectionEnd: 2 });
+  assert.equal(await input.inputValue(), IME_WORD);
+  await realTouchTap(page, page.locator("#super-composer .send"));
+  await waitForSends(page, 1);
+  await page.waitForTimeout(300);
+  assert.deepEqual(await page.evaluate(() => window.__mobileSendTest.sent.map((s) => s.body.text)), [IME_WORD]);
+  assert.equal(await input.inputValue(), "");
+  assert.deepEqual(errors, []);
+});
+
+test("a word that is never committed does not hold up new inbox messages", { skip: !playwright }, async (t) => {
+  const NEWS = "等落词时收到的新消息";
+  const { page, errors } = await openMobile(t, "#/auto");
+  await page.locator('[data-conv="larkx:oc_2"]').first().tap();
+  const input = page.locator("#inbox-detail [data-conv-input]"), send = page.locator("#inbox-detail [data-conv-send-reply]").first();
+  await input.tap();
+  await input.evaluate((ta, { spelling, news }) => {
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    ta.value = spelling;
+    ta.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    const real = window.fetch;
+    window.fetch = async (url, init) => {
+      const res = await real(url, init);
+      if (new URL(url.url || url, location.href).pathname !== "/api/inbox/conv") return res;
+      const data = await res.json();
+      data.msgs = [...(data.msgs || []), { id: "while-waiting", at: new Date().toISOString(), sender_name: "同事", text: news, mine: false }];
+      return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+  }, { spelling: IME_SPELLING, news: NEWS });
+  await realTouchTap(page, send);
+  await page.locator("#inbox-detail .conv-msgs", { hasText: NEWS }).waitFor();
+  assert.equal(await input.inputValue(), IME_SPELLING, "the text stays");
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0);
+  await realTouchTap(page, send);
+  await waitForSends(page, 1);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent[0].body.text), IME_SPELLING);
+  assert.deepEqual(errors, []);
 });

@@ -220,6 +220,7 @@ duomuApp.register(function* (shared) {
   function renderOffline(q) {
     const col = shared.$("#kb-detail-col");
     if (!col) return;
+    globalThis.duomuListFold?.detachInside?.(col);
     col.innerHTML = `<div class="kb-detail-bar"><span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
       <div class="kb-empty" style="flex:1"><div class="kb-empty-ico">${ico("library")}</div>
       <h3>${esc(h().tt("kb.detailEmpty", "暂无可预览档案"))}</h3><p>${esc(h().tt("kb.detailEmptyDesc", "选择任意档案查看摘要、来源与关联。"))}</p></div>`;
@@ -342,10 +343,10 @@ duomuApp.register(function* (shared) {
       </div>`;
     }).join("");
     const toggle = timeline.length > LIMIT
-      ? `<button type="button" class="kb-tl-more" data-kb-tl-toggle>${esc(rem > 0 ? t("kb.timelineMore", "展开其余 {n} 条", { n: rem }) : t("kb.timelineLess", "收起时间线"))}</button>`
+      ? `<button type="button" class="kb-tl-more" data-kb-tl-toggle data-list-fold-toggle aria-expanded="${expanded ? "true" : "false"}">${esc(rem > 0 ? t("kb.timelineMore", "展开其余 {n} 条", { n: rem }) : t("kb.timelineLess", "收起时间线"))}</button>`
       : "";
     return `<div class="kb-mem-h"><span>${esc(t("kb.sectionTimeline", "项目时间线"))}<span class="muted">${timeline.length}</span></span></div>
-      <div class="card kb-tl">${rows}${toggle}</div>`;
+      <div class="card kb-tl" data-list-fold-container>${rows}${toggle}</div>`;
   }
 
   function renderTopicPoints(topic, q) {
@@ -418,6 +419,7 @@ duomuApp.register(function* (shared) {
       if (seq !== detailSeq) return;
     } catch (err) {
       if (seq !== detailSeq) return;
+      globalThis.duomuListFold?.detachInside?.(col);
       col.innerHTML = `<div class="kb-detail-bar">
         <button type="button" class="icon-btn back-btn" data-kb-back aria-label="${esc(h().tt("kb.backToList", "返回列表"))}" title="${esc(h().tt("kb.backToList", "返回列表"))}">${ico("chevron-left")}</button>
         <span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
@@ -455,6 +457,7 @@ duomuApp.register(function* (shared) {
     const documentCard = extURL ? archiveDocumentCard(extURL, e.title, bundle.documentSource) : "";
     const hasTopicPoints = e.kind === "topic" && bundle.topic?.points?.length > 0;
 
+    globalThis.duomuListFold?.detachInside?.(col);
     col.innerHTML = `
       <div class="kb-detail-bar">
         <button type="button" class="icon-btn back-btn" data-kb-back aria-label="${esc(t("kb.backToList", "返回列表"))}" title="${esc(t("kb.backToList", "返回列表"))}">${ico("chevron-left")}</button>
@@ -507,6 +510,8 @@ duomuApp.register(function* (shared) {
       </div></div>`;
     restoreScroll?.();
     if (focusSel) col.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    const detailScroller = col.querySelector?.(".kb-detail-scroll");
+    if (detailScroller) globalThis.duomuListFold?.attach(detailScroller);
     const material = col.querySelector?.("details.kb-material");
     material?.addEventListener("toggle", async () => {
       if (!material.open) return;
@@ -621,9 +626,9 @@ duomuApp.register(function* (shared) {
         <button type="button" class="kb-person-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
       </span>`).join("");
       const more = items.length > LIMIT
-        ? `<button type="button" class="kb-tl-more" data-kb-people-toggle>${esc(peopleExpanded ? t("kb.peopleLess", "收起人员") : t("kb.peopleMore", "查看全部 {n} 人", { n: items.length }))}</button>`
+        ? `<button type="button" class="kb-tl-more" data-kb-people-toggle data-list-fold-toggle aria-expanded="${peopleExpanded ? "true" : "false"}">${esc(peopleExpanded ? t("kb.peopleLess", "收起人员") : t("kb.peopleMore", "查看全部 {n} 人", { n: items.length }))}</button>`
         : "";
-      return `<div class="card kb-rel-group">
+      return `<div class="card kb-rel-group" data-list-fold-container>
         <div class="kb-rel-group-h"><span>${esc(label)}</span><span class="muted">${items.length}</span></div>
         <div class="kb-people">${chips}</div>${more}
       </div>`;
@@ -869,16 +874,32 @@ duomuApp.register(function* (shared) {
       if (b.dataset.kbTlToggle !== undefined) {
         const bundle = st.detail.get(st.selectedId);
         if (bundle) {
+          const collapsing = Boolean(bundle._tlExpanded);
+          const oldBtnTop = typeof b.getBoundingClientRect === "function" ? b.getBoundingClientRect().top : NaN;
           bundle._tlExpanded = !bundle._tlExpanded;
           await renderKBDetail(st.selectedId, st.query.trim(), bundle);
+          const scroller = shared.$("#kb-detail-col")?.querySelector?.(".kb-detail-scroll");
+          if (collapsing && scroller) {
+            globalThis.duomuListFold?.alignCollapsedToggle(scroller, "[data-kb-tl-toggle]", oldBtnTop, { focus: true });
+          } else {
+            scroller?.querySelector?.("[data-kb-tl-toggle]")?.focus?.({ preventScroll: true });
+          }
         }
         return;
       }
       if (b.dataset.kbPeopleToggle !== undefined) {
         const bundle = st.detail.get(st.selectedId);
         if (bundle) {
+          const collapsing = Boolean(bundle._peopleExpanded);
+          const oldBtnTop = typeof b.getBoundingClientRect === "function" ? b.getBoundingClientRect().top : NaN;
           bundle._peopleExpanded = !bundle._peopleExpanded;
           await renderKBDetail(st.selectedId, st.query.trim(), bundle);
+          const scroller = shared.$("#kb-detail-col")?.querySelector?.(".kb-detail-scroll");
+          if (collapsing && scroller) {
+            globalThis.duomuListFold?.alignCollapsedToggle(scroller, "[data-kb-people-toggle]", oldBtnTop, { focus: true });
+          } else {
+            scroller?.querySelector?.("[data-kb-people-toggle]")?.focus?.({ preventScroll: true });
+          }
         }
         return;
       }

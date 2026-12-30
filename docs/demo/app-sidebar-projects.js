@@ -429,7 +429,7 @@ duomuApp.register(function* (shared) {
       : ""}<button type="button" class="proj-act-btn${moreActive ? " on" : ""}" data-proj-more="${(0, shared.esc)(g.key)}" aria-haspopup="menu" aria-expanded="${moreActive ? "true" : "false"}" title="${(0, shared.esc)(moreLabel)}" aria-label="${(0, shared.esc)(moreLabel)}">${shared.ico("ellipsis")}</button></span>`;
     // Keep the collapse entry whenever the history overflows, in both states.
     const more = ended.length > recentN
-      ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll
+      ? `<li class="more-row-item" data-list-fold-sticky><button type="button" class="more-row" data-act="ext-more" data-list-fold-toggle aria-expanded="${extAll ? "true" : "false"}">${(0, shared.esc)(extAll
         ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起")
         : tSide("side.moreCount", `还有 ${ended.length - recentN} 个`, { n: ended.length - recentN }))}</button></li>` : "";
     const hashSig = typeof shared.sideHashSig === "function" ? shared.sideHashSig : (s) => s;

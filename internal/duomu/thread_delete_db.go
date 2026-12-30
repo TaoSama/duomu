@@ -244,8 +244,8 @@ func removeThreadConversationLinks(tx *sql.Tx, store *extStore, threads, workers
 		if threads[conv.thread()] {
 			conv.setAsk("", func(a *ConvAsk) { *a = ConvAsk{} })
 			updated = true
-		} else if workers[conv.Worker] {
-			conv.Worker = ""
+		} else if workers[conv.Worker] || workers[conv.OwnerWorker] {
+			conv.setAsk("", func(a *ConvAsk) { a.dropWorkers(workers) })
 			updated = true
 		}
 		for topic, ask := range current.Topics {
@@ -254,8 +254,8 @@ func removeThreadConversationLinks(tx *sql.Tx, store *extStore, threads, workers
 				conv.Topics = maps.Clone(conv.Topics)
 				delete(conv.Topics, topic)
 				updated = true
-			case ask != nil && workers[ask.Worker]:
-				conv.setAsk(topic, func(a *ConvAsk) { a.Worker = "" })
+			case ask != nil && (workers[ask.Worker] || workers[ask.OwnerWorker]):
+				conv.setAsk(topic, func(a *ConvAsk) { a.dropWorkers(workers) })
 				updated = true
 			}
 		}

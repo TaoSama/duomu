@@ -111,6 +111,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
+		sp.checkDaySummary(parent)
 	}
 	if sp.hasStartingRecoveryPending() {
 		sp.startStartingRecovery(parent)
@@ -619,7 +620,7 @@ func (sp *Super) fireTimerLocked(t *Timer, now time.Time) {
 		sp.reopenManualCloseLocked(cleanTopic(t.Topic))
 	}
 	tr, th := sp.prepareTriggerLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
-	tr.Title = t.displayTitle()
+	tr.Title, tr.LarkRequestTrigger = t.displayTitle(), t.LarkRequestTrigger
 	sp.publishTriggerLocked(tr, th)
 	sp.recordTimerRunStartLocked(t, tr, now)
 }

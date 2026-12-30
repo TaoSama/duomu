@@ -41,7 +41,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
-  function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
+  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile, capture }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
@@ -53,8 +53,41 @@
     let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
     let pendingRestore = null, programmaticScrollActual = null, stickyFrame = 0, scrollResizeObserver = null;
+    const dailyBrief = window.duomuWorkbenchTodayBrief?.createController?.({ api, toast, onChange: () => paint() }) || null;
+    let lastBriefRev = null, lastBriefPendingSig = null, lastBriefLang = null, lastBriefDateKey = "";
+    const hasDaySummarySupport = (state) => Number.isFinite(state?.day_summary_rev);
+    const currentBriefDateKey = (now = new Date()) =>
+      window.duomuWorkbenchTodayBrief?.dateKeyOf?.(dayStart(now, day)) || "";
+    const formatBriefTime = (raw, tz) => {
+      if (typeof raw === "string" && /^\d{1,2}:\d{2}$/.test(raw.trim())) return raw.trim();
+      const d = raw instanceof Date ? raw : new Date(raw);
+      return Number.isFinite(d.getTime()) ? timeFormat(d, tz) : String(raw || "");
+    };
+    const formatBriefFinalized = (raw, tz) => {
+      const d = raw instanceof Date ? raw : new Date(raw);
+      if (!Number.isFinite(d.getTime())) return String(raw || "");
+      const datePart = globalThis.DuomuI18n?.isEn?.()
+        ? getFmt("en-US", "md", { month: "short", day: "numeric" }, tz).format(d)
+        : `${d.getMonth() + 1}月${d.getDate()}日`;
+      return `${datePart} ${timeFormat(d, tz)}`;
+    };
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
+
+    let deferredCapturePaint = false;
+    const inlineCapture = capture && typeof window !== "undefined" && window.duomuWorkbenchTodayCapture?.mount
+      ? window.duomuWorkbenchTodayCapture.mount({
+          ...capture,
+          esc,
+          ico,
+          onUpdate: () => paint(),
+          onCompositionEnd: () => {
+            if (!deferredCapturePaint) return;
+            deferredCapturePaint = false;
+            paint();
+          },
+        })
+      : null;
 
     function prepare(state = snapshot() || {}, timeline = true) {
       state = { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
@@ -242,10 +275,31 @@
       const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
       const briefPaw = window.duomuWorkbenchCollage?.PAW_SVG ? window.duomuWorkbenchCollage.PAW_SVG(15) : "";
+      const fallbackHTML = `<p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
+        <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>`;
+      const briefMod = window.duomuWorkbenchTodayBrief;
+      if (briefMod && dailyBrief) {
+        const key = currentBriefDateKey(now);
+        const supported = hasDaySummarySupport(state);
+        return briefMod.renderCard({
+          day,
+          briefPaw,
+          title: briefTitles[day + 1],
+          fallbackHTML,
+          briefOpen,
+          view: supported ? dailyBrief.getView(key, day) : null,
+          supported,
+          loading: supported && dailyBrief.isLoading(key, day),
+          savedHeight: supported ? (dailyBrief.getSavedHeight?.(day) || 0) : 0,
+          esc,
+          ico,
+          formatTime: (v) => formatBriefTime(v, tz),
+          formatFinalized: (v) => formatBriefFinalized(v, tz),
+        });
+      }
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Duomu 概况"))}">
         <div class="wb-agenda-brief-label">${briefPaw}<span>${briefTitles[day + 1]}</span></div>
-        <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
-        <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>
+        ${fallbackHTML}
       </section>`;
     }
 
@@ -282,6 +336,7 @@
       return JSON.stringify([
         lang, tz, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
         timerState, filesState, cut,
+        dailyBrief ? dailyBrief.signature(currentBriefDateKey(now), day) : "",
         items.sig || "",
         date ? [
           date.from,
@@ -328,7 +383,7 @@
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
             </header>
             <p class="wb-agenda-sub">${sub}</p>
-            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="${duomuMainRoute.home}" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>` : ""}
+            ${day === 0 ? `${mobileGlanceHTML(glance)}${inlineCapture ? '<div class="wb-cap-slot" data-wb-cap-slot></div>' : `<a class="wb-agenda-capture" href="${duomuMainRoute.home}" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>`}` : ""}
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading", tz)}
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
@@ -353,51 +408,12 @@
 
     function syncStickyFolds() {
       const scroller = scrollEl || target?.querySelector(".wb-agenda-scroll");
-      if (!scroller || typeof scroller.getBoundingClientRect !== "function") return;
-      const toggles = [...scroller.querySelectorAll('.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]')];
-      if (!toggles.length) return;
-      const sr = scroller.getBoundingClientRect();
-      const vvH = window.visualViewport?.height;
-      const shortViewport = !sr || !Number.isFinite(sr.height) || sr.height <= 500
-        || (Number.isFinite(vvH) && vvH > 0 && vvH <= 500)
-        || (typeof window.matchMedia === "function" && window.matchMedia("(max-height: 500px)").matches);
-      if (shortViewport) {
-        for (const btn of toggles) {
-          btn.classList.remove("is-sticky");
-          btn.classList.remove("is-stuck");
-        }
-        return;
-      }
-      const candidates = [];
-      for (const btn of toggles) {
-        const container = btn.closest(".wb-today-more, .wb-agenda-later, .wb-agenda-timeline");
-        const groupScope = btn.closest(".wb-today-attention-group, .wb-today-activity, .wb-today-outcomes, .wb-agenda-later, .wb-agenda-timeline") || container;
-        if (!container || !groupScope) {
-          btn.classList.remove("is-sticky");
-          btn.classList.remove("is-stuck");
-          continue;
-        }
-        const cr = container.getBoundingClientRect();
-        const gr = groupScope.getBoundingClientRect();
-        const br = btn.getBoundingClientRect();
-        const btnH = br && br.height > 0 ? br.height : 44;
-        const tall = gr.height > sr.height;
-        const wouldStick = tall && cr.top < sr.bottom - btnH && cr.bottom > sr.bottom + 1;
-        const visibleOverlap = Math.max(0, Math.min(cr.bottom, sr.bottom) - Math.max(cr.top, sr.top));
-        candidates.push({ btn, tall, wouldStick, visibleOverlap });
-      }
-      const stuckCandidates = candidates.filter((c) => c.wouldStick);
-      let activeStuck = null;
-      if (stuckCandidates.length) {
-        stuckCandidates.sort((a, b) => b.visibleOverlap - a.visibleOverlap);
-        activeStuck = stuckCandidates[0];
-      }
-      for (const c of candidates) {
-        const conflictsWithWinner = activeStuck && activeStuck !== c && c.wouldStick;
-        const enableSticky = c.tall && !conflictsWithWinner;
-        c.btn.classList.toggle("is-sticky", enableSticky);
-        c.btn.classList.toggle("is-stuck", enableSticky && c === activeStuck);
-      }
+      if (!scroller) return;
+      globalThis.duomuListFold?.syncSticky(scroller, {
+        toggleSelector: '.wb-today-more[data-open="1"] > .wb-today-more-toggle, .wb-agenda-later[data-open="1"] > .wb-agenda-later-toggle, .wb-agenda-fold[data-wb-agenda-done="bottom"]',
+        containerSelector: ".wb-today-more, .wb-agenda-later, .wb-agenda-timeline",
+        scopeSelector: ".wb-today-attention-group, .wb-today-activity, .wb-today-outcomes, .wb-agenda-later, .wb-agenda-timeline",
+      });
     }
 
     function scheduleStickySync() {
@@ -423,9 +439,20 @@
         }
       }
       const button = target?.querySelector("[data-wb-agenda-brief]");
-      if (!button) return;
-      const text = button.previousElementSibling;
-      button.hidden = briefOpen || text.scrollHeight <= text.clientHeight;
+      if (button) {
+        const text = button.previousElementSibling;
+        button.hidden = briefOpen || text.scrollHeight <= text.clientHeight;
+      }
+      const briefCard = target?.querySelector(".wb-agenda-brief");
+      if (briefCard && !briefCard.classList?.contains?.("is-brief-loading") && day !== 1 && hasDaySummarySupport(snapshot?.())) {
+        const key = currentBriefDateKey();
+        if (dailyBrief?.getView(key, day)) {
+          const rect = briefCard.getBoundingClientRect?.();
+          if (rect && Number.isFinite(rect.height) && rect.height > 40) {
+            dailyBrief.rememberHeight?.(day, rect.height);
+          }
+        }
+      }
     }
 
     function updateMore() {
@@ -455,75 +482,35 @@
     }
 
     function captureScrollAnchor(scroller) {
-      if (!scroller || scroller.scrollTop <= 0 || typeof scroller.getBoundingClientRect !== "function") return null;
-      const sr = scroller.getBoundingClientRect();
-      if (!sr || !Number.isFinite(sr.top)) return null;
-      const effectiveTop = sr.top + stickyDaysOffset(scroller, sr);
-      const rows = scroller.querySelectorAll("[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]");
-      const anchors = [];
-      for (const row of rows) {
-        const rr = row.getBoundingClientRect();
-        if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
-        if (rr.bottom > effectiveTop + 1 && rr.top < sr.bottom - 1) {
+      return globalThis.duomuListFold?.captureScrollAnchor(scroller, {
+        rowSelector: "[data-wb-anchor-key], .wb-agenda-row[data-wb-row-key]",
+        topInset: stickyDaysOffset,
+        getAttrAndKey: (row) => {
           const isRowKey = row.hasAttribute("data-wb-row-key");
-          anchors.push({
+          return {
             attr: isRowKey ? "data-wb-row-key" : "data-wb-anchor-key",
             key: isRowKey ? row.dataset.wbRowKey : row.dataset.wbAnchorKey,
-            offset: rr.top - sr.top,
-          });
-        }
-      }
-      return anchors.length ? { anchors, oldScrollTop: scroller.scrollTop } : null;
+          };
+        },
+      }) || null;
     }
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {
       if (!scroller) return;
-      if (anchor?.anchors?.length && typeof scroller.getBoundingClientRect === "function") {
-        scroller.scrollTop = anchor.oldScrollTop;
-        const sr = scroller.getBoundingClientRect();
-        const deltas = [];
-        for (const item of anchor.anchors) {
-          const match = scroller.querySelector(`[${item.attr}="${CSS.escape(item.key)}"]`);
-          if (!match) continue;
-          const rr = match.getBoundingClientRect();
-          if (!rr || !Number.isFinite(rr.top) || rr.height <= 0) continue;
-          const d = (rr.top - sr.top) - item.offset;
-          if (Number.isFinite(d)) deltas.push(d);
-        }
-        if (deltas.length) {
-          deltas.sort((a, b) => a - b);
-          const mid = deltas.length >> 1;
-          const delta = deltas.length % 2 === 1
-            ? deltas[mid]
-            : (Math.abs(deltas[mid - 1]) <= Math.abs(deltas[mid]) ? deltas[mid - 1] : deltas[mid]);
-          if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-            scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
-          }
-          programmaticScrollActual = scroller.scrollTop;
-          return;
-        }
+      if (globalThis.duomuListFold) {
+        globalThis.duomuListFold.applyScrollAnchor(scroller, anchor, fallbackTop);
+      } else {
+        scroller.scrollTop = fallbackTop;
       }
-      scroller.scrollTop = fallbackTop;
       programmaticScrollActual = scroller.scrollTop;
     }
 
     function alignCollapsedToggle(scroller, selector, oldBtnTop) {
-      if (!scroller || !selector || typeof scroller.getBoundingClientRect !== "function") return;
-      const btn = scroller.querySelector(selector);
-      if (!btn || typeof btn.getBoundingClientRect !== "function") return;
-      const sr = scroller.getBoundingClientRect();
-      const br = btn.getBoundingClientRect();
-      if (!sr || !br || !Number.isFinite(br.top) || br.height <= 0) return;
-      const safeTop = sr.top + stickyDaysOffset(scroller, sr) + 12;
-      const safeBottom = sr.bottom - 12;
-      if (br.top >= safeTop && br.bottom <= safeBottom) return;
-      const maxTop = Math.max(safeTop, safeBottom - br.height);
-      const desiredTop = Math.min(Math.max(Number.isFinite(oldBtnTop) ? oldBtnTop : safeTop, safeTop), maxTop);
-      const delta = br.top - desiredTop;
-      if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-        scroller.scrollTop = Math.max(0, Math.round(scroller.scrollTop + delta));
-        programmaticScrollActual = scroller.scrollTop;
-      }
+      if (!scroller || !selector) return;
+      globalThis.duomuListFold?.alignCollapsedToggle(scroller, selector, oldBtnTop, {
+        topInset: stickyDaysOffset,
+      });
+      programmaticScrollActual = scroller.scrollTop;
     }
 
     function preserveFocus(scope = target) {
@@ -543,6 +530,8 @@
       }
       if (active.dataset.wbSummary) return () => scope.querySelector(`[data-wb-summary="${CSS.escape(active.dataset.wbSummary)}"]`);
       if (active.matches("[data-wb-agenda-later]")) return () => scope.querySelector("[data-wb-agenda-later]");
+      if (active.matches("[data-wb-brief-refresh]")) return () => scope.querySelector("[data-wb-brief-refresh]");
+      if (active.matches("[data-wb-brief-dismiss]")) return () => scope.querySelector("[data-wb-brief-dismiss]");
       if (active.dataset.wbMoreToggle) {
         const panel = active.dataset.wbMoreToggle;
         return () => scope.querySelector(`[data-wb-more-toggle="${CSS.escape(panel)}"]`);
@@ -601,16 +590,36 @@
     function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared, scrollAction = null } = {}) {
       if (!target) return;
       const prep = prepared || prepare();
-      const { now, state, items: { ordered } } = prep;
+      const { now, state, items: { ordered, pending } } = prep;
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
       const rows = dayRows(ordered, date?.rows, start, end, day === 1);
       const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
 
+      if (dailyBrief && day !== 1) {
+        const rev = hasDaySummarySupport(state) ? state.day_summary_rev : null;
+        const pendingKey = pending ? [...pending.keys()].sort().join("\x1f") : "";
+        const curLang = globalThis.DuomuI18n?.getLang?.() || "zh";
+        const dateKey = currentBriefDateKey(now);
+        const revAppeared = rev !== null && lastBriefRev === null && !dailyBrief.getView(dateKey, day);
+        const revChanged = rev !== null && lastBriefRev !== null && rev !== lastBriefRev;
+        const pendingChanged = rev !== null && lastBriefPendingSig !== null && pendingKey !== lastBriefPendingSig;
+        const langChanged = rev !== null && lastBriefLang !== null && curLang !== lastBriefLang;
+        const dateChanged = rev !== null && lastBriefDateKey !== "" && dateKey !== lastBriefDateKey;
+        lastBriefRev = rev;
+        lastBriefPendingSig = pendingKey;
+        lastBriefLang = curLang;
+        lastBriefDateKey = dateKey;
+        if (revAppeared || revChanged || pendingChanged || langChanged || dateChanged) {
+          void dailyBrief.load(dateKey, day, { force: revChanged || pendingChanged || langChanged || dateChanged });
+        }
+      }
+
       const tz = readTzKey();
       const sig = displaySignature(prep, rows, taskSummary, tz);
       const minuteKey = Math.floor(now.getTime() / 60_000);
       if (sig === lastDisplaySig && !resetDay && !focusDetail && !focusTasks) {
+        inlineCapture?.sync?.(state, tz);
         if (day !== 0 || minuteKey === lastMinuteKey) return;
         const nowLine = target.querySelector(".wb-agenda-now-line");
         if (nowLine) {
@@ -618,6 +627,11 @@
           lastMinuteKey = minuteKey;
           return;
         }
+      }
+      if (hasRealDOM() && inlineCapture?.isComposing?.() && !resetDay && !focusDetail && !focusTasks) {
+        deferredCapturePaint = true;
+        inlineCapture.sync?.(state, tz);
+        return;
       }
       lastDisplaySig = sig;
       lastMinuteKey = minuteKey;
@@ -633,7 +647,9 @@
           const oldMobileLeft = scrollEl.querySelector(".wb-agenda-mobile-glance")?.scrollLeft || 0;
           const anchor = !resetDay && !pendingRestore && !scrollAction ? captureScrollAnchor(scrollEl) : null;
           const focused = preserveFocus(scrollEl);
+          inlineCapture?.beforeRepaint?.();
           scrollEl.innerHTML = lastScrollHTML = sections.scrollInner;
+          inlineCapture?.attach?.(scrollEl.querySelector("[data-wb-cap-slot]"), state, tz);
           syncInlineControls();
           if (resetDay) {
             pendingRestore = null;
@@ -656,6 +672,9 @@
           if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
         } else if (pendingRestore) {
           applyPendingRestore();
+          inlineCapture?.sync?.(state, tz);
+        } else {
+          inlineCapture?.sync?.(state, tz);
         }
 
         // 2) Update .wb-agenda-glance independently
@@ -796,6 +815,7 @@
         pendingRestore = null;
         paint({ resetDay: true });
         loadDateAgenda();
+        if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
         const doneBtn = event.target.closest("[data-wb-agenda-done]");
@@ -824,6 +844,11 @@
         briefOpen = true;
         paint();
         target.querySelector(".wb-agenda-brief p")?.focus({ preventScroll: true });
+      } else if (event.target.closest("[data-wb-brief-refresh]")) {
+        void dailyBrief?.refresh(currentBriefDateKey(), day);
+      } else if (event.target.closest("[data-wb-brief-dismiss]")) {
+        const btn = event.target.closest("[data-wb-brief-dismiss]");
+        void dailyBrief?.dismissHint(currentBriefDateKey(), day, btn.dataset.wbBriefDismiss || "unconfigured");
       }
     }
 
@@ -950,7 +975,17 @@
       startClock();
       loadTimers();
       loadClosed();
+      if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
     }
+
+    function retryBriefIfStale(state = snapshot?.(), { minGapMs = 0 } = {}) {
+      if (!target || !clock || document.hidden) return;
+      if (day !== 1 && hasDaySummarySupport(state)) {
+        void dailyBrief?.retryStale?.(currentBriefDateKey(), day, { minGapMs });
+      }
+    }
+    function handleBriefOnline() { retryBriefIfStale(snapshot?.(), { minGapMs: 0 }); }
+    function handleBriefVisibility() { if (!document.hidden) retryBriefIfStale(snapshot?.(), { minGapMs: 0 }); }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
@@ -966,6 +1001,8 @@
         target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
         window.addEventListener("resize", handleViewportResize);
         window.visualViewport?.addEventListener?.("resize", handleViewportResize);
+        window.addEventListener?.("online", handleBriefOnline);
+        document.addEventListener?.("visibilitychange", handleBriefVisibility);
         if (restore) applyRestoreState(restore);
         startClock();
       } else if (restore && !focusCompleted) {
@@ -983,9 +1020,11 @@
       if (newTarget) {
         loadTimers();
         loadClosed();
+        if (hasDaySummarySupport(prepared?.state || snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
         if (day !== 0) loadDateAgenda();
       } else if (restoredSameShell && day !== 0) {
         loadDateAgenda();
+        if (hasDaySummarySupport(prepared?.state || snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
       }
     }
 
@@ -996,6 +1035,9 @@
       dateRequest = dateAgenda = null;
       filesRequest?.abort();
       filesRequest = null;
+      dailyBrief?.reset();
+      lastBriefRev = lastBriefPendingSig = lastBriefLang = null;
+      lastBriefDateKey = "";
       files = [];
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
@@ -1010,8 +1052,11 @@
       scrollResizeObserver = null;
       if (stickyFrame && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(stickyFrame);
       stickyFrame = 0;
+      window.removeEventListener?.("online", handleBriefOnline);
+      document.removeEventListener?.("visibilitychange", handleBriefVisibility);
       clearInterval(clock);
       clock = null;
+      inlineCapture?.detach?.();
       target = cfg = null;
       agendaRoot = scrollEl = glanceEl = statusEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
@@ -1031,6 +1076,17 @@
 
     return {
       show, hide, park, resume, prepare, captureState,
+      prefetchBrief() {
+        return dailyBrief && day !== 1 && hasDaySummarySupport(snapshot?.())
+          ? dailyBrief.load(currentBriefDateKey(), day)
+          : null;
+      },
+      invalidateBrief() {
+        dailyBrief?.invalidate?.();
+      },
+      resetCapture() {
+        inlineCapture?.reset?.();
+      },
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);
@@ -1038,6 +1094,7 @@
       },
       refresh(prepared) {
         paint({ prepared });
+        retryBriefIfStale(prepared?.state || snapshot?.(), { minGapMs: 30_000 });
         if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       },
     };

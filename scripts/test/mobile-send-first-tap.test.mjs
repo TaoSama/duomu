@@ -15,7 +15,6 @@ function createHarness() {
   let visibilityState = "visible";
   let nextTimerId = 1;
   const timers = new Map();
-  const microtasks = [];
 
   function makeEvent(type, props = {}) {
     return {
@@ -130,13 +129,6 @@ function createHarness() {
     return event;
   }
 
-  function flushMicrotasks() {
-    while (microtasks.length) {
-      const fn = microtasks.shift();
-      fn();
-    }
-  }
-
   function runTimersUpTo(targetNow) {
     while (true) {
       let nextId = null;
@@ -151,7 +143,6 @@ function createHarness() {
       timers.delete(nextId);
       now = Math.max(now, nextEntry.at);
       nextEntry.fn();
-      flushMicrotasks();
     }
     now = Math.max(now, targetNow);
   }
@@ -180,7 +171,6 @@ function createHarness() {
     Map,
     Math,
     performance: { now: () => now },
-    queueMicrotask: (fn) => { microtasks.push(fn); },
     setTimeout: (fn, ms = 0) => {
       const id = nextTimerId++;
       timers.set(id, { fn, at: now + Math.max(0, ms) });
@@ -214,13 +204,14 @@ function createHarness() {
     makeEvent,
     dispatchDoc,
     dispatchWin,
-    flushMicrotasks,
     setActive(el) { activeElement = el; },
     getActive() { return activeElement; },
     setKbOpen(v) { kbOpen = v; },
     setVVOffsetTop(v) { vvOffsetTop = v; },
     setVisibility(v) { visibilityState = v; },
     advance(ms) { runTimersUpTo(now + ms); },
+    // Time passes while the page is busy, so no timer runs.
+    stall(ms) { now += ms; },
   };
 }
 
@@ -415,7 +406,7 @@ test("P1-2: delayed IME compositionend waits for final text; unconfirmed IME tim
   input.value = "你好";
   input.dispatchEvent(h.makeEvent("input", { target: input }));
   input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
-  h.flushMicrotasks();
+  h.advance(0);
   assert.deepEqual(sent, ["你好"], "must send final committed text once");
   assert.equal(h.exports.mobileSendTapActive(form), false, "lock releases after IME commit");
 
@@ -428,12 +419,88 @@ test("P1-2: delayed IME compositionend waits for final text; unconfirmed IME tim
   h.advance(300);
   assert.deepEqual(sent, ["你好"], "unconfirmed IME must not send raw spelling on timeout");
   assert.equal(input.value, "pinyin", "draft preserved for retry");
-  assert.equal(h.exports.mobileSendTapActive(form), false, "lock released after timeout");
+  assert.equal(h.exports.mobileSendTapActive(form), true, "a redraw would drop the word, so none for now");
+  h.advance(700);
+  assert.equal(h.exports.mobileSendTapActive(form), false, "without a commit redraws go on");
 
-  // Stale compositionend after timeout must not send.
+  // A commit that comes later still sends, with the committed text.
+  input.value = "拼音";
   input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "拼音" }));
-  h.flushMicrotasks();
-  assert.deepEqual(sent, ["你好"], "stale compositionend after timeout must not trigger send");
+  h.advance(0);
+  assert.deepEqual(sent, ["你好", "拼音"], "a slow commit still sends once");
+  assert.equal(h.exports.mobileSendTapActive(form), false, "no lock after the commit");
+});
+
+test("the wait for the IME starts once the keyboard has closed, however long that takes", () => {
+  const CLOSING_MS = 120, COMMIT_MS = 175; // together longer than the wait itself
+  const h = createHarness();
+  const sent = [];
+  const input = h.makeNode("textarea", { value: "" });
+  const form = h.makeNode("form", { id: "super-composer", queryMap: { ".composer-editor textarea": input } });
+  form.requestSubmit = () => { sent.push(input.value); input.value = ""; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  input.parentElement = form;
+  const blur = input.blur;
+  input.blur = () => { blur(); h.stall(CLOSING_MS); };
+
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(COMMIT_MS);
+  input.value = "你好";
+  input.dispatchEvent(h.makeEvent("input", { target: input }));
+  input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
+  h.advance(0);
+  h.advance(1000);
+  assert.deepEqual(sent, ["你好"]);
+});
+
+function composeAndTap() {
+  const h = createHarness();
+  const sent = [];
+  const input = h.makeNode("textarea", { value: "" });
+  const form = h.makeNode("form", { id: "super-composer", queryMap: { ".composer-editor textarea": input } });
+  form.requestSubmit = () => { sent.push(input.value); input.value = ""; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  input.parentElement = form;
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  const commit = () => {
+    input.value = "你好";
+    input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
+    h.advance(0);
+  };
+  const enter = () => h.dispatchDoc("click", h.makeEvent("click", { pointerId: -1, pointerType: "", detail: 0, target: btn, clientX: 0, clientY: 0 }));
+  return { h, sent, input, commit, enter };
+}
+
+test("a slow commit does not send once the user has moved on", () => {
+  for (const [what, leave] of [
+    ["another chat", ({ h }) => h.dispatchWin("hashchange", h.makeEvent("hashchange"))],
+    ["back in the box", ({ h, input }) => h.dispatchDoc("focusin", h.makeEvent("focusin", { target: input }))],
+    ["sent as shown", ({ enter }) => assert.equal(enter().defaultPrevented, false)],
+  ]) {
+    const c = composeAndTap();
+    c.h.advance(1000);
+    leave(c);
+    c.commit();
+    assert.deepEqual(c.sent, [], what);
+  }
+});
+
+test("without a commit the button works again after a moment", () => {
+  const { h, sent, enter } = composeAndTap();
+  h.advance(600);
+  assert.equal(enter().defaultPrevented, true, "a quick repeat still waits");
+  h.advance(400);
+  assert.equal(enter().defaultPrevented, false);
+  assert.equal(h.exports.mobileSendTapActive(), false, "and the page may redraw");
+  assert.deepEqual(sent, [], "never sent by itself");
 });
 
 test("P1-3: keyboard Enter click is never swallowed after touch, and unrelated pointerdown keeps old ghost-click guard alive", () => {
@@ -552,7 +619,7 @@ test("R2 P1-1: pending IME coalesces duplicate touch and keyboard Enter/submit, 
   input.value = "你好";
   input.dispatchEvent(h.makeEvent("input", { target: input }));
   input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
-  h.flushMicrotasks();
+  h.advance(0);
   assert.deepEqual(sent, ["你好"], "pending IME must send committed text exactly once");
 
   // 2. Unconfirmed IME timeout keeps unconfirmed guard across 280ms retry until real edit or compositionend.
@@ -573,6 +640,7 @@ test("R2 P1-1: pending IME coalesces duplicate touch and keyboard Enter/submit, 
 
   // New non-composing input confirms the text and re-enables sending.
   h.setActive(input);
+  h.dispatchDoc("focusin", h.makeEvent("focusin", { target: input }));
   input.value = "拼音";
   input.dispatchEvent(h.makeEvent("input", { target: input, isComposing: false }));
   h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 44, target: btn, clientX: 350, clientY: 460 }));

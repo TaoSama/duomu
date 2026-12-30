@@ -90,6 +90,29 @@ async function openPage(t, { width, height, mobile = true, lang = "zh", theme = 
   return { context, page };
 }
 
+// The bottom sheet slides up 24px as it opens. On a busy runner that ends late, so a
+// fixed wait can look at it halfway.
+async function popAtRest(page) {
+  await page.waitForFunction(() => new Promise((resolve) => {
+    const pop = document.getElementById("ha-pop");
+    const place = () => { const r = pop.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].join(); };
+    let last = "", still = 0;
+    const look = () => {
+      const now = place();
+      still = now === last && !pop.getAnimations().length ? still + 1 : 0;
+      last = now;
+      if (still >= 5) resolve(true);
+      else requestAnimationFrame(look);
+    };
+    look();
+  }));
+}
+
+async function resize(page, viewport) {
+  await page.setViewportSize(viewport);
+  await popAtRest(page);
+}
+
 async function openNavDevicesPop(page) {
   const nav = page.locator("#nav-devices");
   if (!(await nav.isVisible())) {
@@ -103,7 +126,7 @@ async function openNavDevicesPop(page) {
   else await page.evaluate(() => document.querySelector("#nav-devices")?.click());
   await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
   await page.locator("#ha-pop .ha-pop-sec").first().waitFor({ state: "visible" });
-  await page.waitForTimeout(180);
+  await popAtRest(page);
 }
 
 async function inspectPop(page) {
@@ -270,8 +293,7 @@ test("breakpoint crossing (fold/unfold & rotate), sidebar widths/collapse, long 
     assert.equal((await inspectPop(page)).isModal, true, "starts modal at 599px");
 
     // Unfold 599 -> 673
-    await page.setViewportSize({ width: 673, height: 729 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 673, height: 729 });
     const unfolded = await inspectPop(page);
     assert.equal(unfolded.open, true, "599->673 keeps #ha-pop open");
     assert.equal(unfolded.isModal, false, "599->673 switches to non-modal popover");
@@ -280,26 +302,22 @@ test("breakpoint crossing (fold/unfold & rotate), sidebar widths/collapse, long 
     assert.equal(unfolded.inViewport, true, "599->673 stays in viewport");
 
     // Rotate 673x729 -> 740x360 (short landscape)
-    await page.setViewportSize({ width: 740, height: 360 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 740, height: 360 });
     const land = await inspectPop(page);
     assert.equal(land.open, true, "673x729->740x360 keeps #ha-pop open");
     assert.equal(land.isModal, true, "740x360 switches to modal sheet");
     assert.equal(land.inViewport, true, "740x360 fits viewport");
 
     // Rotate back 740x360 -> 673x729
-    await page.setViewportSize({ width: 673, height: 729 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 673, height: 729 });
     const backPop = await inspectPop(page);
     assert.equal(backPop.open, true, "740x360->673x729 keeps #ha-pop open");
     assert.equal(backPop.isModal, false, "740x360->673x729 switches back to popover");
 
     // Fold 673 -> 599 and back to 673, then verify Back still closes #ha-pop without leaving page
-    await page.setViewportSize({ width: 599, height: 844 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 599, height: 844 });
     assert.equal((await inspectPop(page)).isModal, true, "673->599 switches back to modal sheet");
-    await page.setViewportSize({ width: 673, height: 729 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 673, height: 729 });
     assert.equal((await inspectPop(page)).isModal, false, "599->673 switches to popover again");
 
     await page.evaluate(() => new Promise((done) => {
@@ -443,14 +461,14 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, false, "starts as floating popover at 673px");
 
-    await page.locator('#ha-pop [data-ha-act="ask-drill"]').click();
+    await page.locator("#ha-pop-more").click();
+    await page.locator('#ha-pop-menu [data-ha-act="ask-drill"]').click();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(120);
     assert.equal((await hitTopDialogId(page, "#ask")).hitId, "ask", "#ask sits on top before folding");
 
     // Fold 673 -> 599 while #ask is open
-    await page.setViewportSize({ width: 599, height: 844 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 599, height: 844 });
     const foldedWithAsk = await hitTopDialogId(page, "#ask");
     assert.equal(foldedWithAsk.askOpen, true, "fold 673->599: #ask stays open");
     assert.equal(foldedWithAsk.hitId, "ask", `fold 673->599: #ask must stay visually above #ha-pop (got hitId=${foldedWithAsk.hitId})`);
@@ -480,13 +498,13 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     await openNavDevicesPop(page);
     assert.equal((await inspectPop(page)).isModal, true, "starts as modal sheet at 599px");
 
-    await page.locator('#ha-pop [data-ha-act="ask-drill"]').click();
+    await page.locator("#ha-pop-more").click();
+    await page.locator('#ha-pop-menu [data-ha-act="ask-drill"]').click();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(120);
 
     // Unfold 599 -> 673 while #ask is open
-    await page.setViewportSize({ width: 673, height: 729 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 673, height: 729 });
     const unfoldedWithAsk = await hitTopDialogId(page, "#ask");
     assert.equal(unfoldedWithAsk.askOpen, true, "unfold 599->673: #ask stays open");
     assert.equal(unfoldedWithAsk.hitId, "ask", `unfold 599->673: #ask must stay visually on top (got hitId=${unfoldedWithAsk.hitId})`);
@@ -522,8 +540,7 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
     await page.waitForTimeout(100);
 
     // Rotate 673x729 -> 740x360 (short landscape) while secondary dialog is open
-    await page.setViewportSize({ width: 740, height: 360 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 740, height: 360 });
     const rot1 = await hitTopDialogId(page, "#test-secondary-modal");
     assert.equal(rot1.hitId, "test-secondary-modal", `rotate to landscape: secondary dialog stays on top (got ${rot1.hitId})`);
     assert.equal(rot1.popModal, false, "rotate to landscape: #ha-pop defers modal switch while secondary dialog is open");
@@ -535,8 +552,7 @@ test("secondary modal dialog above #ha-pop stays on top across fold/unfold/rotat
 
     // Reopen secondary dialog in landscape, rotate back to 673x729, close -> flushes back to popover
     await page.evaluate(() => document.getElementById("test-secondary-modal").showModal());
-    await page.setViewportSize({ width: 673, height: 729 });
-    await page.waitForTimeout(240);
+    await resize(page, { width: 673, height: 729 });
     const rot2 = await hitTopDialogId(page, "#test-secondary-modal");
     assert.equal(rot2.hitId, "test-secondary-modal", `rotate back to portrait: secondary dialog stays on top (got ${rot2.hitId})`);
     assert.equal(rot2.popModal, true, "rotate back to portrait: #ha-pop defers switch while secondary dialog is open");

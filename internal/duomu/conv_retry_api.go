@@ -187,7 +187,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该请求正在投递中，请稍候")
 		return
 	}
-	key := conv.convKey(topic)
+	key, forOwner := conv.convKey(topic), servesOwner(conv, trig)
 	_, convStarting := s.ext.starting.Load(key)
 	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && trig.ConvChannel != nil) {
 		sp.mu.Unlock()
@@ -216,10 +216,10 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
 	}
-	old := sp.convWorkerLocked(conv, topic)
+	old := sp.convWorkerForLocked(conv, topic, forOwner)
 	var reqWorker *Worker
 	if body.Worker != "" {
-		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
+		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key && cand.OwnerSession == forOwner {
 			reqWorker = cand
 			if old == nil {
 				old = cand
@@ -298,11 +298,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	var curReqWorker *Worker
 	if body.Worker != "" {
-		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
+		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key && cand.OwnerSession == forOwner {
 			curReqWorker = cand
 		}
 	}
-	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, sp.convWorkerLocked(conv, topic), curReqWorker) {
+	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, sp.convWorkerForLocked(conv, topic, forOwner), curReqWorker) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
 		return

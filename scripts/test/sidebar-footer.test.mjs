@@ -8,6 +8,7 @@ const footer = shell.match(/<footer class="side-foot">[\s\S]*?<\/footer>/)?.[0] 
 const layout = readWeb("app-layout.css");
 const responsive = readWeb("app-responsive.css");
 const devices = readWeb("app-devices.css");
+const connUpdate = readWeb("app-conn-update.css");
 const compact = readWeb("app-compact-layout.css");
 const menus = readWeb("app-menus.js");
 const sidebar = readWeb("app-sidebar.js");
@@ -68,6 +69,8 @@ test("footer layout stays compact on desktop, shortens status in a narrow contai
   assert.match(compact, /\.side \.side-foot,[\s\S]*?flex-wrap:\s*nowrap;[\s\S]*?container-name:\s*side-foot;/);
   assert.match(compact, /\.side-foot \.foot-actions > #nav-changelog\s*\{\s*display:\s*none;\s*\}/);
   assert.match(compact, /\.side-foot \.foot-menu-folded > #menu-fold-changelog\s*\{\s*display:\s*flex;\s*\}/);
+  assert.match(compact, /@container side-foot \(min-width:\s*312px\)\s*\{[\s\S]*?\.side-foot \.foot-actions > #nav-changelog:not\(\[hidden\]\)\s*\{\s*display:\s*inline-grid;\s*\}[\s\S]*?\.side-foot \.foot-menu-folded,[\s\S]*?\.side-foot \.foot-menu-folded-sep\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(connUpdate, /@container side-foot \(min-width:\s*312px\)\s*\{[\s\S]*?\.side-foot\.has-wide-foot \.foot-actions > #nav-changelog:not\(\[hidden\]\)\s*\{\s*display:\s*inline-grid;\s*\}[\s\S]*?\.side-foot\.has-wide-foot \.foot-menu-folded,[\s\S]*?\.side-foot\.has-wide-foot \.foot-menu-folded-sep\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("computer highlight follows both route changes and in-page tab clicks", () => {
@@ -82,7 +85,7 @@ test("changelog entry highlights its internal route", () => {
 test("More uses the shared overlay lifecycle and exposes its expanded state", () => {
   assert.match(menus, /\(0, shared\.\$\)\(`\[data-menu="\$\{menu\.id\}"\]`\)/);
   assert.match(menus, /opener\?\.setAttribute\("aria-expanded", String\(open\)\)/);
-  assert.match(menus, /e\.key === "Escape"[\s\S]*?setMenu\(footMenu, false\)[\s\S]*?focus\(\{ preventScroll: true \}\)/);
+  assert.match(menus, /e\.key === "Escape"[\s\S]*?setMenu\(menu, false\)[\s\S]*?focus\(\{ preventScroll: true \}\)/);
   assert.match(menus, /e\.key === "ArrowDown"[\s\S]*?e\.key === "ArrowUp"[\s\S]*?items\[next\]\.focus\(\{ preventScroll: true \}\)/);
   assert.match(footer, /id="foot-menu"[^>]*role="menu"[^>]*data-i18n-aria="common.more"[^>]*aria-label="更多"/);
   assert.match(menus, /#menu-hard-reload[\s\S]*?shared\.hardReload/);

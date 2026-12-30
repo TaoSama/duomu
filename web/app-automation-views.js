@@ -173,6 +173,7 @@ duomuApp.register(function* (shared) {
     // The KB tab opts the shared body into edge-to-edge layout; every other
     // tab restores the standard centered reading column.
     body.classList?.toggle?.("kb-full", tab === "kb");
+    if (tab !== "kb") globalThis.duomuListFold?.detachInside?.(body);
     if (shared.botWizard && !(0, shared.botSettingsOpen)()) (0, shared.closeBotWizard)();
     // The memory tab's nodes are kept while another tab is open: parsing
     // them again is the slowest part of a switch.
