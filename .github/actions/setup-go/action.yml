@@ -23,13 +23,21 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        printf 'prefix=go-deps-%s-%s\n' "$ImageOS" "$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+        # The image holds the C compiler and library that net, os/user and runtime/cgo
+        # were built with. Go itself does not notice a change of the library.
+        printf 'prefix=go-deps-%s-%s-%s\n' "$ImageOS" "$ImageVersion" "$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
         printf 'paths<<END\n%s\n%s\nEND\n' "$(go env GOMODCACHE)" "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.paths }}
         key: ${{ steps.key.outputs.prefix }}-${{ hashFiles('go.mod', 'go.sum', 'scripts/go-deps.sh') }}
+    # A download that breaks off counts as a miss but leaves what it unpacked, and
+    # Go trusts a module directory it finds.
+    - name: Drop what an incomplete restore left
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: go clean -modcache -cache
     # Go drops results nothing used for five days, checking once a day. Without
     # this the first command here would drop what the next ones are about to use.
     - shell: bash
