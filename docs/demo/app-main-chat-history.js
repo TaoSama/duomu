@@ -363,6 +363,7 @@ duomuApp.register(function* (shared) {
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
     if (hadFocus) sc.focus({ preventScroll: true });
+    if ((0, shared.$)("#toasts")?.childElementCount) (0, shared.syncToastPos)?.();
   }
 
   function superAtBottom(sc = (0, shared.viewScroller)("collie")) {
@@ -450,13 +451,14 @@ duomuApp.register(function* (shared) {
     const rows = [...box.querySelectorAll(".msg[data-id]")];
     return rows.find((row) => duomuChatUnread.atOrAfter(row.dataset.id, id)) || rows.at(-1);
   }
-  async function loadSuperReadAnchor(id, current) {
+  async function loadSuperReadAnchor(id, current, opts = {}) {
     if (id && !superMessage(id) && !runs.folded.has(id)) {
-      return await (0, shared.loadAround)(id, current, true, { forUnread: true });
+      return await (0, shared.loadAround)(id, current, true, { forUnread: true, ...opts });
     }
     return true;
   }
 
+  let unreadLoadPending = false;
   async function openSuperRead(saved = shared.scrollByRoute.get("collie"), quickReturn = false) {
     const read = shared.superRead.read;
     if (!read) return;
@@ -464,8 +466,9 @@ duomuApp.register(function* (shared) {
     const token = shared.mainChatScroll.beginNavigation("open-read");
     // A parked chat is put in place ahead of time; only a visible one marks messages read.
     const current = () => shared.mainChatScroll.valid(token) && (shared.view === "collie" || !!shared.tabShell?.isParked("chat"));
+    const retryPendingLoad = unreadLoadPending && !!shared.superRead.skippedUnread;
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
-    const restoreSaved = !!(saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline));
+    const restoreSaved = !retryPendingLoad && !!(saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline));
     if (saved && !saved.history) {
       const keepDetached = restoreSaved && saved.anchorId &&
         !(typeof shared.liveEntries === "function" && (0, shared.liveEntries)().some((e) => e.id === saved.anchorId)) &&
@@ -473,27 +476,33 @@ duomuApp.register(function* (shared) {
       if (!keepDetached) (0, shared.leaveHistory)();
     }
     if (restoreSaved) {
+      let heldForRestore = false;
       if (saved.anchorId && !(0, shared.duomuAnchorElement)(saved)) {
+        if (shared.superRead.unread && read.first_unread && !superMessage(read.first_unread) && !shared.superRead.skippedUnread) {
+          shared.superRead.holdSkipped(read.id || read.first_unread, read.first_unread);
+          heldForRestore = true;
+          updateSuperJump();
+        }
         const loaded = await (0, shared.loadAround)(saved.anchorId, current, true);
         if (loaded === false) {
           shared.mainChatScroll.cancelNavigation(token);
-          if (shared.superRead.unread && read.first_unread && !superMessage(read.first_unread)) {
-            shared.superRead.holdSkipped(read.id || read.first_unread, read.first_unread);
-            updateSuperJump();
-          }
+          updateSuperJump();
           return false;
         }
       }
       if (!current()) return false;
+      if (heldForRestore) shared.superRead.clearSkipped();
       (0, shared.renderSuper)({ force: true });
       // Restore the saved viewport-absolute position (anchor offset or raw
       // scrollTop) and close the navigation without marking the position as a
       // jump pin.
       shared.mainChatScroll.landSnapshot(token, saved);
       if (typeof shared.bridgeUnreadHistory === "function") void (0, shared.bridgeUnreadHistory)();
+      if (heldForRestore) updateSuperJump();
       return true;
     }
     if (!shared.superRead.unread) {
+      unreadLoadPending = false;
       (0, shared.leaveHistory)();
       (0, shared.renderSuper)({ force: true, scrollBottom: true });
       shared.mainChatScroll.land(token, { mode: "bottom" });
@@ -502,19 +511,30 @@ duomuApp.register(function* (shared) {
     (0, shared.renderSuper)({ force: true });
     const id = read.id || read.first_unread;
     const missingFirstUnread = !!(read.first_unread && !superMessage(read.first_unread) && !runs.folded.has(read.first_unread));
-    const loaded = missingFirstUnread && id && superMessage(id)
-      ? await (0, shared.loadAround)(id, current, true, { forUnread: true })
-      : await loadSuperReadAnchor(id, current);
+    const needAround = !!(id && (missingFirstUnread || (!superMessage(id) && !runs.folded.has(id))));
+    let loaded = true;
+    if (needAround) {
+      if (read.first_unread && !shared.superRead.skippedUnread) {
+        shared.superRead.holdSkipped(id, read.first_unread);
+        updateSuperJump();
+      }
+      if (missingFirstUnread) unreadLoadPending = true;
+      loaded = missingFirstUnread && superMessage(id)
+        ? await (0, shared.loadAround)(id, current, true, { forUnread: true })
+        : await loadSuperReadAnchor(id, current, { silent: !missingFirstUnread });
+    }
     if (!current()) return false;
-    if (loaded === false) {
+    const hasFirstUnread = !!(read.first_unread && (superMessage(read.first_unread) || runs.folded.has(read.first_unread)));
+    if (loaded === false && !hasFirstUnread) {
+      unreadLoadPending = false;
       shared.mainChatScroll.cancelNavigation(token);
-      if (read.first_unread && !superMessage(read.first_unread)) {
+      if (read.first_unread && !shared.superRead.skippedUnread) {
         shared.superRead.holdSkipped(id, read.first_unread);
       }
       updateSuperJump();
       return false;
     }
-    const target = superReadAnchor(id);
+    const target = superReadAnchor(loaded === false ? read.first_unread : id);
     if (!target) { shared.mainChatScroll.cancelNavigation(token); return false; }
     const sc = (0, shared.viewScroller)("collie");
     const top = sc.scrollTop + target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
@@ -526,7 +546,8 @@ duomuApp.register(function* (shared) {
       el: target,
       align: "top",
     });
-    if (res.cancelled || !current()) return;
+    if (res.cancelled || !current()) return false;
+    unreadLoadPending = false;
     // Re-entering the chat at the saved boundary supersedes any held unread.
     shared.superRead.clearSkipped();
     shared.mainChatScroll.land(token, {

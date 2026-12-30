@@ -923,3 +923,171 @@ test("openSuperRead cancels navigation, preserves unread, and toasts localized h
   assert.equal(gone.navOps.some((op) => op[0] === "land" && op[1] === "anchor" && op[2] === "e701"), true,
     "missing target (null) must retain fallback to nearest surviving row");
 });
+
+test("SE30-01 P1-1 & P1-2: hanging loadAround protects unread before response and times out; in-window first_unread still positions", async () => {
+  const { readFileSync } = await import("node:fs");
+  const unreadSrc = readFileSync(new URL("../../web/chat-unread.js", import.meta.url), "utf8");
+  const i18nSrc = readFileSync(new URL("../../web/i18n.js", import.meta.url), "utf8");
+  const i18nChatSrc = readFileSync(new URL("../../web/i18n-chat.js", import.meta.url), "utf8");
+  const openStart = app.indexOf("  function superMessage(");
+  const openEnd = app.indexOf("  function answersPending(", openStart);
+  assert.ok(openStart >= 0 && openEnd > openStart);
+
+  function buildClockHarness({
+    entries = ["e681", "e880"],
+    domEntries = entries,
+    read = { id: "e600", first_unread: "e601", latest: "e880", unread: 280 },
+    mode = "hang",
+  } = {}) {
+    let now = 0, tid = 0;
+    const timers = new Map();
+    const signals = [];
+    const activeToasts = new Set();
+    const toastLog = [];
+    const navOps = [];
+    let currentNav = null;
+    const rows = domEntries.map((id, i) => ({
+      dataset: { id },
+      getBoundingClientRect: () => ({ top: 100 + i * 40, bottom: 136 + i * 40 }),
+    }));
+    const sc = { scrollTop: 500, scrollHeight: 1200, clientHeight: 600, getBoundingClientRect: () => ({ top: 0 }) };
+    const ctx = vm.createContext({
+      window: {},
+      CSS: { escape: (s) => s },
+      AbortController,
+      setTimeout: (fn, ms = 0) => { const id = ++tid; timers.set(id, { fn, at: now + ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      localStorage: { getItem: () => "zh", setItem() {}, removeItem() {} },
+      document: { documentElement: { lang: "", dataset: {} } },
+      navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      pendingSays: [],
+      view: "collie",
+      tabShell: { isParked: () => false },
+      scrollByRoute: new Map(),
+      readOpenPending: true,
+      runs: { folded: new Set() },
+      sup: { entries: entries.map((id) => ({ id, role: "collie", text: id })), earlier: true },
+      $: (sel) => {
+        if (sel === "#super-thread") return { parentElement: sc, querySelectorAll: () => rows, querySelector: () => null };
+        const m = sel.match(/data-id="([^"]+)"/);
+        if (m) return rows.find((r) => r.dataset.id === m[1]) || null;
+        return null;
+      },
+      viewScroller: () => sc,
+      duomuAnchorElement: () => null,
+      renderSuper() {},
+      markSuperRead() {},
+      updateSuperJump() {},
+      toast(msg, kind, opts) {
+        const rec = { msg, kind, opts, closed: false };
+        toastLog.push(rec);
+        activeToasts.add(rec);
+        return () => { rec.closed = true; activeToasts.delete(rec); };
+      },
+      api(_path, opts) {
+        if (opts?.signal) signals.push(opts.signal);
+        if (mode === "error") return Promise.reject(new Error("HTTP 502"));
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener?.("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+        });
+      },
+      mainChatScroll: {
+        get navigating() { return !!currentNav && !currentNav.cancelled; },
+        beginNavigation(kind) {
+          if (currentNav) currentNav.cancelled = true;
+          const token = { kind, cancelled: false };
+          currentNav = token;
+          navOps.push(["begin", kind]);
+          return token;
+        },
+        valid(token) { return !!token && currentNav === token && !token.cancelled; },
+        cancelNavigation(token) {
+          if (!token || currentNav === token) { if (currentNav) currentNav.cancelled = true; currentNav = null; }
+          navOps.push(["cancel"]);
+        },
+        async scrollToTarget(_token, spec) { navOps.push(["scroll", spec.el?.dataset?.id || ""]); return { cancelled: false }; },
+        land(_token, landing) { currentNav = null; navOps.push(["land", landing.mode, landing.id || ""]); return true; },
+        landSnapshot(_token, snap) { currentNav = null; navOps.push(["landSnapshot", snap.anchorId || ""]); return true; },
+      },
+    });
+    vm.runInContext(unreadSrc, ctx);
+    vm.runInContext("var duomuChatUnread = window.duomuChatUnread;", ctx);
+    vm.runInContext(i18nSrc, ctx);
+    vm.runInContext(i18nChatSrc, ctx);
+    vm.runInContext("var DuomuI18n = globalThis.DuomuI18n;", ctx);
+    const api = vm.runInContext(
+      app.slice(start, end) + "\n" + app.slice(openStart, openEnd) + `
+      const superRead = duomuChatUnread.create();
+      superRead.receive(${JSON.stringify(read)});
+      ({ openSuperRead, loadSuperReadAnchor, superRead, cancelUserScroll: () => { if (mainChatScroll.navigating) mainChatScroll.cancelNavigation(); } });
+      `,
+      ctx,
+    );
+    async function advance(ms) {
+      now += ms;
+      for (;;) {
+        const next = [...timers.entries()].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        timers.delete(next[0]);
+        next[1].fn();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      }
+    }
+    return { ...api, advance, signals, activeToasts, toastLog, navOps };
+  }
+
+  // P1-1a: Hanging request protects unread BEFORE response arrives, then times out with localized hint.
+  const hang = buildClockHarness({ mode: "hang" });
+  const pending = hang.openSuperRead(null, false);
+  await Promise.resolve();
+  assert.equal(hang.superRead.skippedUnread?.unreadFirstId, "e601", "must protect unread before loadAround settles");
+  assert.equal(hang.superRead.seeLatest(), false, "scrolling to bottom during hang must not clear unread");
+  assert.equal(hang.superRead.unread, 280);
+  await hang.advance(10_500);
+  assert.equal(await pending, false, "hanging loadAround must time out as failure");
+  assert.equal(hang.signals[0]?.aborted, true, "timeout must abort hanging request signal");
+  assert.equal(hang.activeToasts.size, 1, "timeout must show localized hint");
+  assert.match([...hang.activeToasts][0].msg, /未读.*失败|保留未读/);
+  assert.equal(hang.superRead.unread, 280);
+
+  // P1-1b: User scrolls during hang (cancelling nav) -> unread stays protected AND timeout still hints in collie.
+  const hangScroll = buildClockHarness({ mode: "hang" });
+  const pending2 = hangScroll.openSuperRead(null, false);
+  await Promise.resolve();
+  hangScroll.cancelUserScroll();
+  assert.equal(hangScroll.superRead.seeLatest(), false, "unread must stay protected after user scrolls mid-hang");
+  await hangScroll.advance(10_500);
+  assert.equal(await pending2, false);
+  assert.equal(hangScroll.activeToasts.size, 1, "timeout after user scrolled mid-hang must still show hint in chat");
+
+  // P2-2: Repeated failures deduplicate unread-fail toast instead of stacking.
+  const dup = buildClockHarness({ mode: "error" });
+  await dup.openSuperRead(null, false);
+  await dup.openSuperRead(null, false);
+  await dup.openSuperRead(null, false);
+  assert.equal(dup.toastLog.length, 3);
+  assert.equal(dup.activeToasts.size, 1, "repeated unread load failures must not stack multiple toasts");
+
+  // P1-2: first_unread (e601) is already in window while read.id (e600) just fell off edge -> land at e601 normally.
+  const edge = buildClockHarness({
+    entries: ["e601", "e800"],
+    domEntries: ["e601", "e800"],
+    read: { id: "e600", first_unread: "e601", latest: "e800", unread: 200 },
+    mode: "error",
+  });
+  const edgeRes = await edge.openSuperRead(null, false);
+  assert.notEqual(edgeRes, false, "must not enter failure branch when first_unread is already in window");
+  assert.equal(edge.navOps.some((op) => op[0] === "land" && op[1] === "anchor" && op[2] === "e601"), true,
+    "must land on first_unread e601 when read.id e600 fell off edge and around= failed");
+  assert.equal(edge.activeToasts.size, 0, "must not show failure toast when first_unread was positioned");
+  assert.equal(edge.superRead.skippedUnread, null, "temporary unread protection clears on successful landing");
+  assert.equal(edge.superRead.unread, 200);
+
+  // P2-4: Remote partial read advances held skippedUnread anchor so next jump targets new first_unread.
+  const rem = buildClockHarness({ mode: "error" });
+  await rem.openSuperRead(null, false);
+  assert.equal(rem.superRead.skippedUnread?.unreadFirstId, "e601");
+  rem.superRead.receive({ id: "e750", first_unread: "e751", latest: "e880", unread: 130 });
+  assert.equal(rem.superRead.skippedUnread?.unreadFirstId, "e751",
+    "held skippedUnread must advance when another device marks older unreads read");
+});

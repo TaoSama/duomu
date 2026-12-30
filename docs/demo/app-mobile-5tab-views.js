@@ -338,18 +338,19 @@ duomuApp.register(function* (shared) {
     },
     reset() { if (shared.view !== "wb") shared.workbench.close(); },
   });
-  let chatPlaced = "", placing = null;
+  let chatPlaced = "", chatPlaceFailed = false, placing = null;
   // Draws what changed since the chat was left. New unread messages open it at
   // the first of them, like a fresh visit; otherwise the place is kept, also in
   // an older part of the chat, where a card may have been settled meanwhile.
   function redrawChat() {
     const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
     chatPlaced = latest;
+    chatPlaceFailed = false;
     if (moved && shared.superRead.unread && !shared.readingHistory) {
       return Promise.resolve((0, shared.openSuperRead)()).then((ok) => {
         if (ok === false) {
           chatPlaced = "";
-          if (shared.tabShell?.isParked("chat")) shared.tabShell.parkedStale("chat");
+          chatPlaceFailed = true;
         }
         return ok;
       });
@@ -359,14 +360,21 @@ duomuApp.register(function* (shared) {
   shared.tabShell.register("chat", {
     async warm() {
       chatPlaced = shared.superRead.read?.latest || "";
+      chatPlaceFailed = false;
       if (await (0, shared.openSuperRead)() === false) {
         chatPlaced = "";
-        if (shared.tabShell?.isParked("chat")) shared.tabShell.parkedStale("chat");
+        chatPlaceFailed = true;
       }
     },
-    hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    hide() {
+      if (!shared.mainChatScroll?.navigating && !chatPlaceFailed) {
+        chatPlaced = shared.superRead.read?.latest || "";
+      }
+    },
     // Also when a redraw was put off and never came: old cards must not be answered.
-    show({ stale }) { placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null; },
+    show({ stale }) {
+      placing = stale || shared.drawnSup !== shared.sup || (!chatPlaced && shared.superRead.unread) ? redrawChat() : null;
+    },
     async refresh({ parked, entered }) {
       if (parked) return redrawChat();
       if (!entered) return;

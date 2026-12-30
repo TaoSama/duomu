@@ -62,8 +62,10 @@ function makeConversation({ readCount = 600, unreadTalk = 70, interleavedEvents 
   return { entries, readCursor };
 }
 
-function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, fullSuperDelayMs = 80, failAround = false } = {}) {
+function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, fullSuperDelayMs = 80, failAround = false, hangAround = false } = {}) {
   let shouldFailAround = !!failAround;
+  let shouldHangAround = !!hangAround;
+  const pendingAround = new Set();
   const entries = [...initialEntries];
   let readCursor = initialReadCursor;
   const isTalk = (e) => !e.removed && (e.role === "user" || e.role === "collie");
@@ -168,6 +170,11 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
           const after = entryNum(url.searchParams.get("after"));
           let slice = [], more = false, newer = false;
           if (around > 0) {
+            if (shouldHangAround) {
+              pendingAround.add(res);
+              res.on("close", () => pendingAround.delete(res));
+              return;
+            }
             if (shouldFailAround) {
               res.statusCode = 502;
               return res.end(JSON.stringify({ error: "bad gateway" }));
@@ -244,6 +251,14 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
         requests,
         readObj,
         setFailAround(v) { shouldFailAround = !!v; },
+        setHangAround(v) { shouldHangAround = !!v; },
+        pendingAroundCount: () => pendingAround.size,
+        markReadElsewhere(id) {
+          const n = entryNum(id);
+          if (n > readCursor) readCursor = n;
+          const payload = `event: super\ndata: ${JSON.stringify(superSnap(false))}\n\n`;
+          for (const c of sseClients) if (!c.writableEnded) c.write(payload);
+        },
         appendTalk(text, role = "collie", { push = true, markRead = false } = {}) {
           const id = "e" + (entryNum(entries.at(-1)?.id) + 1);
           const item = { id, role, thread: "chat:main", text, at: new Date().toISOString() };
@@ -261,7 +276,7 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
           }
           sseClients.clear();
         },
-        close: () => new Promise((r) => { for (const c of sseClients) c.end(); server.closeAllConnections?.(); server.close(r); }),
+        close: () => new Promise((r) => { for (const c of pendingAround) c.end(); pendingAround.clear(); for (const c of sseClients) c.end(); server.closeAllConnections?.(); server.close(r); }),
       });
     });
   });
@@ -1261,4 +1276,137 @@ test("SE30-01: >200 unread history load failure preserves unread, cancels landin
       assert.equal(hub.readObj().id, "e600", `${tc.label}: landing at unread start must not clear unread`);
       assert.deepEqual(errors, [], `${tc.label}: zero page errors`);
     }
+  });
+
+test("SE30-01 P1-1: hanging around= protects 280 unreads on bottom scroll & leave/return, times out with hint above #super-jump",
+  { skip, timeout: 60000 }, async (t) => {
+    const { entries, readCursor } = makeConversation({ readCount: 600, unreadTalk: 280 });
+    const hub = await startMockHub(entries, readCursor, { sseDelayMs: 50, fullSuperDelayMs: 50, hangAround: true });
+    t.after(() => hub.close());
+    const { page, errors } = await openContext(browser, t, DESKTOP);
+
+    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.waitForFunction(
+      () => !!document.querySelector('#super-thread .msg[data-id="e681"]') &&
+        [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e880",
+      null,
+      { timeout: 5000 },
+    );
+    for (let i = 0; i < 40 && hub.pendingAroundCount() < 1; i++) await page.waitForTimeout(25);
+    assert.ok(hub.pendingAroundCount() >= 1, "around= request should still be hanging");
+
+    // 1. Real user wheel + scroll all the way to bottom while request is hanging: unread MUST NOT be cleared.
+    await page.evaluate(() => {
+      const sc = document.querySelector("#super-thread").parentElement;
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: 800, bubbles: true }));
+      sc.scrollTop = sc.scrollHeight;
+      sc.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(350);
+    assert.equal(hub.readObj().id, "e600", "scrolling to bottom during hanging request must not clear read cursor");
+    assert.equal(hub.readObj().unread, 280, "all 280 unreads must stay preserved during hang");
+
+    // 2. Leave chat mid-load and return, then user-scroll to bottom again: unread MUST STILL stay preserved.
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      const sc = document.querySelector("#super-thread").parentElement;
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: 800, bubbles: true }));
+      sc.scrollTop = sc.scrollHeight;
+      sc.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(350);
+    assert.equal(hub.readObj().id, "e600", "leaving mid-load and returning must not clear read cursor");
+    assert.equal(hub.readObj().unread, 280, "all 280 unreads must stay preserved after leave & return");
+
+    // 3. Wait for request timeout -> localized hint toast appears and does NOT cover #super-jump (P2-3).
+    await page.waitForFunction(
+      () => [...document.querySelectorAll("#toasts .toast")].some((el) => /未读.*失败|保留未读/.test(el.textContent)),
+      null,
+      { timeout: 15000 },
+    );
+    const geom = await page.evaluate(() => {
+      const toast = document.querySelector("#toasts .toast");
+      const jump = document.querySelector("#super-jump");
+      return {
+        toastCount: document.querySelectorAll("#toasts .toast").length,
+        toastBottom: toast?.getBoundingClientRect().bottom ?? 0,
+        jumpTop: jump && !jump.hidden ? jump.getBoundingClientRect().top : 0,
+      };
+    });
+    assert.equal(geom.toastCount, 1, "timeout must show single localized hint toast");
+    assert.ok(geom.jumpTop > 0 && geom.toastBottom <= geom.jumpTop + 1,
+      `toast must sit above #super-jump without covering it (toastBottom=${geom.toastBottom}, jumpTop=${geom.jumpTop})`);
+    assert.equal(hub.readObj().id, "e600");
+    assert.equal(hub.readObj().unread, 280);
+
+    // 4. Remote partial read elsewhere advances held anchor so 1 click lands directly on new first_unread (P2-4).
+    hub.setHangAround(false);
+    hub.markReadElsewhere("e750");
+    await page.waitForFunction(
+      () => document.querySelector("#super-unread-separator")?.textContent.includes("130"),
+      null,
+      { timeout: 3000 },
+    );
+    await page.click("#super-jump");
+    await page.waitForFunction(() => {
+      const sc = document.querySelector("#super-thread")?.parentElement;
+      const el = document.querySelector('#super-thread .msg[data-id="e751"]');
+      if (!sc || !el) return false;
+      const sr = sc.getBoundingClientRect(), mr = el.getBoundingClientRect();
+      return mr.bottom > sr.top && mr.top < sr.bottom;
+    }, null, { timeout: 4000 });
+    assert.equal(hub.readObj().id, "e750");
+    assert.deepEqual(errors, []);
+  });
+
+test("SE30-01 P1-2: desktop 200 unread with first_unread in window and read.id pushed out lands at first_unread on around= failure",
+  { skip, timeout: 60000 }, async (t) => {
+    const { entries, readCursor } = makeConversation({ readCount: 600, unreadTalk: 0 });
+    const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40, failAround: true });
+    t.after(() => hub.close());
+    const { page, errors } = await openContext(browser, t, DESKTOP);
+
+    // 1. User is caught up at bottom of chat (e600), then leaves for another view.
+    await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+    await page.waitForFunction(
+      () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e600",
+      null,
+      { timeout: 5000 },
+    );
+    await page.waitForTimeout(150);
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.waitForTimeout(150);
+
+    // 2. While away, 200 new messages arrive (e601..e800): e601 is in live window, e600 just fell off edge.
+    for (let i = 1; i <= 200; i++) {
+      hub.appendTalk(`away-msg-${i}`, i % 2 === 1 ? "user" : "collie", { push: i === 200 });
+    }
+    await page.waitForTimeout(200);
+
+    // 3. Return to chat while around=e600 fails: must land at first_unread e601 (NOT stay at bottom e800).
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e800"]'), null, { timeout: 5000 });
+    await page.waitForTimeout(350);
+
+    const landed = await chatState(page);
+    assert.ok(landed.visibleIds.includes("e601"),
+      `desktop 200-unread boundary must position at first_unread e601 (visible=${landed.visibleIds.slice(0, 6)})`);
+    assert.equal(hub.readObj().id, "e600");
+    assert.equal(hub.readObj().unread, 200);
+    const toastCount = await page.evaluate(() => document.querySelectorAll("#toasts .toast").length);
+    assert.equal(toastCount, 0, "should not show failure toast when first_unread is already in window");
+
+    // 4. Scroll up by 30px: unread must stay 200 (must NOT drop to ~9 as in ca735db1).
+    await page.evaluate(() => {
+      const sc = document.querySelector("#super-thread").parentElement;
+      sc.scrollTop = Math.max(0, sc.scrollTop - 30);
+      sc.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(400);
+    assert.equal(hub.readObj().id, "e600", "scrolling up 30px must not advance read cursor");
+    assert.equal(hub.readObj().unread, 200, "all 200 unreads must remain intact after scrolling up 30px");
+    assert.deepEqual(errors, []);
   });
