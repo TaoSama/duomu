@@ -338,7 +338,7 @@ html[lang="en"] .ha-pop-hub-r {
     padding: 0 10px;
   }
   .ha-pop-foot.is-progress {
-    padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+    padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom));
   }
 }
 

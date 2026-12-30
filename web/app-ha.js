@@ -807,7 +807,7 @@ duomuApp.register(function* (shared) {
                 <small class="${overdue ? "attn" : ""}">${esc(t("haPop.coldLast", { when: cWhen }))}</small>
               </div>
             </div>
-            <span class="ha-pop-hub-r">${esc(cOnline && cMs > 0 ? `${cMs}ms` : cOnline ? t("dev.online") : t("dev.offline"))}</span>
+            <span class="ha-pop-hub-r${!cOnline ? " off" : ""}">${esc(cOnline && cMs > 0 ? `${cMs}ms` : cOnline ? t("dev.online") : t("dev.offline"))}</span>
           </div>`;
       }
 
