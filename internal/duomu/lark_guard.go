@@ -148,6 +148,15 @@ func isLarkDocTrigger(t *Trigger) bool {
 	return (t.LarkRequest != nil && t.LarkRequest.Doc != nil) || t.WatchOriginChatKind == "doc"
 }
 
+// askTopic is the part of its conversation t belongs to: a group topic, or a
+// document's comment thread. ConvAsk is kept by it.
+func (t *Trigger) askTopic() string {
+	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+		return t.LarkRequest.Doc.Comment
+	}
+	return topicOf(t.Thread)
+}
+
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	// A transient read error fails closed for this tick without cancelling the
 	// trigger, so the next tick rechecks it against a healthy database.
@@ -366,9 +375,10 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	thread := t.effectiveExtThread()
 	isLarkx := src == larkSource || (t.DraftRequest != nil && t.DraftRequest.Source == larkSource)
 	isDoc := d.isDoc || isLarkDocTrigger(t)
-	isOwnerLarkx := d.mode == larkOwner && t.Source == larkSource && !isDoc
+	ownerLarkx := d.mode == larkOwner && t.Source == larkSource
+	isOwnerLarkx := ownerLarkx && !isDoc
 	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
-	if isOwnerLarkx && t.WaitForConvWorker && target != routerName {
+	if ownerLarkx && t.WaitForConvWorker && target != routerName {
 		b.WriteString(strings.ReplaceAll(larkOwnerPrompt+larkOwnerSendRule, "{{BIN}}", bin))
 		d.writeInstructions(b, isLarkx)
 		return

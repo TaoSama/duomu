@@ -319,7 +319,12 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if conv.Kind == "doc" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文档评论会话不支持聊天上下文深拉"})
+		msg := "文档评论会话不支持聊天上下文深拉"
+		if conv.Doc != nil {
+			msg += fmt.Sprintf("，请用 duomu ext do %s read_doc_comments --arg account=%s --arg token=%s --arg feed_id=%s 读取评论（加 --arg comment=ID 只读一条评论串）",
+				conv.Ext, shellQuote(conv.Doc.Account), shellQuote(conv.Doc.Token), shellQuote(conv.Doc.FeedID))
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 		return
 	}
 

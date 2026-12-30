@@ -204,6 +204,15 @@ func (a *ConvAsk) dropWorkers(gone map[string]bool) {
 	}
 }
 
+// lastAt is when the topic was last used, a confirmation included.
+func (a *ConvAsk) lastAt() time.Time {
+	at := a.AskAt
+	for _, c := range a.Confirms {
+		at = maxTime(at, c.At)
+	}
+	return at
+}
+
 // setAsk changes the chat's own request and agent, or a topic's.
 func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 	a := c.askOf(topic)
@@ -220,7 +229,7 @@ func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 	for len(c.Topics) > topicsMost {
 		oldest := ""
 		for k, v := range c.Topics {
-			if oldest == "" || v.AskAt.Before(c.Topics[oldest].AskAt) {
+			if oldest == "" || v.lastAt().Before(c.Topics[oldest].lastAt()) {
 				oldest = k
 			}
 		}

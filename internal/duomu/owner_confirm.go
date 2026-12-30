@@ -110,6 +110,24 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]str
 	return saw
 }
 
+// settleDocConfirms is settleOwnerConfirms for a document: what the owner newly
+// wrote in a comment thread decides the calls shown in that thread. It returns
+// the calls each reply agreed to, and changes c.
+func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[docFloorKey][]ownerConfirm {
+	approved := map[docFloorKey][]ownerConfirm{}
+	for _, reply := range owned {
+		pending := c.askOf(reply.floor.comment).Confirms
+		if len(pending) == 0 {
+			continue
+		}
+		saw := h.ownerSaw(pending, reply.at)
+		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
+			approved[reply.floor] = a.settleOwnerConfirms(reply.agrees, "", reply.text, h.sp.now(), saw)
+		})
+	}
+	return approved
+}
+
 // writeApprovedConfirms tells the assistant, which may be a new one, what to run.
 func writeApprovedConfirms(b *strings.Builder, list []*Trigger, bin string) {
 	var approved []ownerConfirm
@@ -141,7 +159,7 @@ func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[stri
 	if id != larkxID || convID(larkxID, strings.TrimSpace(actionString(args, "chat"))) != origin {
 		return true
 	}
-	topic := topicOf(scope.OwnerThread)
+	topic := scope.OwnerTopic
 	if mode := actionString(args, "reply_mode"); mode != "" && mode != "comment" && topic != "" {
 		return true // lands in the group, outside the topic
 	}
@@ -174,7 +192,7 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 	now := h.sp.now()
 	var args map[string]any
 	_, saved := h.store.update(conv, func(c *InboxConv) {
-		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
+		c.setAsk(scope.OwnerTopic, func(a *ConvAsk) {
 			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
 				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
 			})
@@ -194,8 +212,8 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope *extCallerScope) error {
 	_, conv, _ := channelOf(scope.OwnerThread)
 	c, ok := h.store.conv(conv)
-	if !ok || c.Kind == "doc" {
-		return extproto.Errorf(errNeedsConfirm, "%s.%s 需要本人确认，文档评论里不能确认，请本人在飞书会话或 Duomu 里发起", ext, action)
+	if !ok {
+		return extproto.Errorf(errNeedsConfirm, "%s.%s 需要本人确认，但找不到发起它的会话", ext, action)
 	}
 	ref, err := newRef()
 	if err != nil {
@@ -206,16 +224,20 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
 	}
 	n := utf8.RuneCountInString(h.describeConfirm(want))
-	for _, p := range c.askOf(topicOf(scope.OwnerThread)).Confirms {
+	for _, p := range c.askOf(scope.OwnerTopic).Confirms {
 		if p.Request == want.Request && p.Answer == "" && !same(p) { // shown in the same answer
 			n += utf8.RuneCountInString(h.describeConfirm(p))
 		}
 	}
-	if n > ownerConfirmRunes {
-		return extproto.Errorf(errNeedsConfirm, "内容 %d 字，超过 %d 字就没法完整给本人看，不能确认。请缩短，或写成文档再发链接", n, ownerConfirmRunes)
+	most := ownerConfirmRunes
+	if c.Kind == "doc" {
+		most = docReplyLimit / 2 // the rest is for the answer
+	}
+	if n > most {
+		return extproto.Errorf(errNeedsConfirm, "内容 %d 字，超过 %d 字就没法完整给本人看，不能确认。请缩短，或写成文档再发链接", n, most)
 	}
 	h.store.update(conv, func(c *InboxConv) {
-		c.setAsk(topicOf(scope.OwnerThread), func(a *ConvAsk) {
+		c.setAsk(scope.OwnerTopic, func(a *ConvAsk) {
 			if slices.ContainsFunc(a.Confirms, same) {
 				return // asked again in the same turn
 			}

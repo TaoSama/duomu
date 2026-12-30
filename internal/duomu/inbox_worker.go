@@ -102,7 +102,7 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 // own. It holds what those turns read, so nobody else's request may ever run in
 // it. Sessions from before the split stay with everyone else.
 func servesOwner(c InboxConv, t *Trigger) bool {
-	return c.Ext == larkxID && c.Kind != "doc" && t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner
+	return c.Ext == larkxID && t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner
 }
 
 func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
