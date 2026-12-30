@@ -12,7 +12,8 @@ let browser;
 before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
-// delays: one per request, the last one repeats. An "error" stands for a broken connection.
+// delays: one per request, the last one repeats. Instead of a number: "error" is a broken
+// connection, "login" a redirect to a sign-in service, "html" a web page served with 200.
 async function open(t, { ha = "", lang = "zh", mobile = false, delays = [40], hash = "#/collie" } = {}) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
@@ -39,7 +40,9 @@ async function open(t, { ha = "", lang = "zh", mobile = false, delays = [40], ha
       probe.urls.push(url.origin);
       return new Promise((resolve, reject) => {
         if (delay === "error") { reject(new TypeError("Failed to fetch")); return; }
-        const timer = setTimeout(() => resolve(new Response('{"ok":true}')), delay);
+        if (delay === "login" && init.redirect === "error") { reject(new TypeError("Failed to fetch")); return; }
+        const body = delay === "html" ? "<!doctype html><title>Sign in</title>" : '{"ok":true}';
+        const timer = setTimeout(() => resolve(new Response(body)), Number(delay) || 20);
         init.signal.addEventListener("abort", () => { probe.aborted++; clearTimeout(timer); reject(init.signal.reason); });
       });
     };
@@ -125,7 +128,7 @@ describe("device latency", { concurrency: 3 }, () => {
   test("a page on the standby measures the primary, and a switch moves the number to the active standby", async (t) => {
     const page = await open(t, { delays: [50] });
     // Any request creates the demo's HA state.
-    await page.evaluate(async () => { await fetch("/api/ha/status"); window.__duomuDemoHA.role = "standby"; });
+    await page.evaluate(async () => { await fetch("/api/ha/status"); window.__duomuDemoHA.role = "standby"; window.__duomuDemoHA.primary.url += "/"; });
     await show(page);
     await page.waitForFunction(() => window.probe.urls.at(-1) === "https://hub.example.com");
     await measured(page);
@@ -153,7 +156,9 @@ describe("device latency", { concurrency: 3 }, () => {
     const page = await open(t, { ha: "standby", delays: [50] });
     await show(page);
     await measured(page, WARM);
-    assert.equal(await page.evaluate(() => window.probe.urls.every((url) => url === "https://standby-east.example.com")), true);
+    const urls = await page.evaluate(() => window.probe.urls);
+    assert.ok(urls.length >= 4, `expected a full round, got ${urls.length}`);
+    assert.deepEqual([...new Set(urls)], ["https://standby-east.example.com"]);
   });
 
   test("a page that does not know the primary's address shows a dash instead of measuring its own Hub", async (t) => {
@@ -162,10 +167,32 @@ describe("device latency", { concurrency: 3 }, () => {
     await page.evaluate(() => fetch("/api/ha/status"));
     await show(page);
     await page.waitForFunction((s) => document.querySelector(s)?.innerText.trim() === "—", PRIMARY);
-    const before = await calls(page);
-    await page.waitForTimeout(5500);
-    assert.equal(await calls(page), before);
+    await staysQuiet(page, "no request without an address");
   });
+
+  test("a page opened from the primary uses its own address, not the configured one", async (t) => {
+    const page = await open(t);
+    await page.evaluate(async () => {
+      await fetch("/api/ha/status");
+      window.__duomuDemoHA.role = "standby";
+      window.__duomuDemoHA.primary.url = `https://${location.host}/`;
+    });
+    await show(page);
+    await measured(page);
+    const urls = await page.evaluate(() => window.probe.urls);
+    assert.ok(urls.length >= 4, `expected a full round, got ${urls.length}`);
+    assert.deepEqual([...new Set(urls)], ["http://collie-test.local"]);
+  });
+
+  for (const [answer, name] of [["login", "a redirect to a sign-in page"], ["html", "a web page answering 200"]]) {
+    test(`${name} is not a latency`, async (t) => {
+      const page = await open(t, { delays: [answer] });
+      await show(page);
+      await page.waitForFunction((s) => /^(—|\d+ms)$/.test(document.querySelector(s)?.innerText.trim()), PRIMARY);
+      assert.equal(await text(page, PRIMARY), "—");
+      assert.ok(await calls(page) >= 1);
+    });
+  }
 
   const CARD = "#ha-connect-card .ha-node-end";
   test("the Connect card shows the same number, only measures on screen, and does not redraw for it", async (t) => {

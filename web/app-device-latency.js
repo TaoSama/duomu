@@ -55,13 +55,14 @@ duomuApp.register(function* (shared) {
 
   async function roundTrip(signal) {
     const started = performance.now();
-    const res = await fetch(hub.url + PROBE_PATH, {
-      cache: "no-store", credentials: "same-origin",
+    const res = await fetch(hub.url.replace(/\/+$/, "") + PROBE_PATH, {
+      cache: "no-store", credentials: "same-origin", redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
     });
     const took = performance.now() - started;
-    await res.text(); // frees the connection for the next request
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    // A proxy's sign-in page can answer in the Hub's place. Reading it all also frees the connection.
+    const { ok } = await res.json();
+    if (!res.ok || ok !== true) throw new Error(`not a Hub's answer: HTTP ${res.status}`);
     return took;
   }
 

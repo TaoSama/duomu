@@ -464,7 +464,9 @@ duomuApp.register(function* (shared) {
     const url = st.sys === "standby"
       ? (st.role === "primary" ? "" : activeWarmOf(st)?.url || null)
       : (st.role === "standby" ? st.primary?.url || null : "");
-    return (0, shared.deviceLatencyHTML)(st.lease?.holder_id || "primary", url);
+    // The configured address may redirect; the page's own has already proved to work.
+    const own = url && hostOfUrl(url) === location.host;
+    return (0, shared.deviceLatencyHTML)(st.lease?.holder_id || "primary", own ? "" : url);
   }
 
   function renderHaCardHTML(devResp) {
