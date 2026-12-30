@@ -431,7 +431,7 @@ func TestLarkDocAIFullPublicSettings(t *testing.T) {
 	var prompt strings.Builder
 	d, _ := sp.larkDeliveryLocked(router)
 	d.writePrompt(&prompt, router, routerName, "collie")
-	if !strings.Contains(prompt.String(), "原飞书文档评论串") || !strings.Contains(prompt.String(), router.ID) {
+	if !strings.Contains(prompt.String(), "the original Feishu document comment thread") || !strings.Contains(prompt.String(), router.ID) {
 		t.Fatal("router prompt lacks original reply destination")
 	}
 	if _, err := h.sendOut(router.Thread, "路由回评", extproto.KindAnswer, runInfo{}, router.ID); err != nil {

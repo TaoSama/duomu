@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const larkOwnerImageFallback = `如果任务需要查看图片，先读取本次投递的图片附件。若只有图片占位或附件不可读，可用已获授权的 Lark CLI 用户身份回拉。用 lark-cli im +messages-search 按当前会话和触发消息正文定位原消息，再用 lark-cli im +messages-mget --download-resources 读取触发消息及其引用的附件。只读当前请求相关消息。Lark CLI 使用开放平台消息 ID，无法定位或无权限时说明卡点。
+const larkOwnerImageFallback = `For images, read the attached files first. If you see only placeholders or can't read the files, you may fetch them as the authorized Lark CLI user. Find the original message by chat and message text with lark-cli im +messages-search. Use lark-cli im +messages-mget --download-resources to read attachments on that message and its quotes. Read only messages relevant to this request. Lark CLI uses Open Platform message IDs. Say if you can't locate the message or lack access.
 `
 
 func (d larkDelivery) writeRequestImages(b *strings.Builder) {
