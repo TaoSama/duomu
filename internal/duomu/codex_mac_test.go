@@ -4,34 +4,66 @@ import (
 	"context"
 	"net"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
 
 func TestCodexOnMacRunsWithoutSharedDaemon(t *testing.T) {
-	plain, _ := parseLauncher("cx", `codex -m gpt-6 --`)
-	pinned, _ := parseLauncher("cxnd", `codex --no-daemon`)
+	aliases := func(defs ...string) (rep aliasReport) {
+		for _, def := range defs {
+			name, command, _ := strings.Cut(def, "=")
+			a, ok := parseLauncher(name, command)
+			if !ok {
+				t.Fatalf("not a launcher: %s", def)
+			}
+			rep.Aliases = append(rep.Aliases, a)
+		}
+		return rep
+	}
 	for _, tc := range []struct {
-		name, os, kind string
-		alias          *LauncherAlias
-		args           []string
-		want           bool
+		name, os string
+		aliases  []string // the first one starts Codex, unless it is codex itself
+		args     []string
+		want     string // the line the shell gets, without the pane's own settings
 	}{
-		{name: "Mac", os: "darwin/arm64", kind: "codex", want: true},
-		{name: "Mac resume", os: "darwin/arm64", kind: "codex", args: []string{"resume", "abc"}, want: true},
-		{name: "Mac through an alias", os: "darwin/amd64", kind: "codex", alias: &plain, want: true},
-		{name: "alias has it", os: "darwin/arm64", kind: "codex", alias: &pinned},
-		{name: "Linux", os: "linux/amd64", kind: "codex"},
-		{name: "Claude", os: "darwin/arm64", kind: "claude"},
+		{name: "no alias", os: "darwin/arm64", want: "codex --no-daemon"},
+		{name: "resume", os: "darwin/arm64", args: []string{"resume", "abc"}, want: "codex resume abc --no-daemon"},
+		{name: "Leader sets it", os: "darwin/arm64", args: []string{"--no-daemon"}, want: "codex --no-daemon"},
+		{name: "after -- it is a prompt", os: "darwin/arm64", args: []string{"--", "--no-daemon"}, want: "codex --no-daemon -- --no-daemon"},
+		{name: "remote", os: "darwin/arm64", args: []string{"--remote", "ws://localhost:1"}, want: "codex --remote ws://localhost:1"},
+		{name: "Linux", os: "linux/amd64", want: "codex"},
+		{name: "alias", os: "darwin/amd64", aliases: []string{"cx=codex -m m"}, want: "cx --no-daemon"},
+		{name: "alias ends in --", os: "darwin/arm64", aliases: []string{"cx=codex -m m --"}, want: "codex -m m --no-daemon --"},
+		{name: "alias has it", os: "darwin/arm64", aliases: []string{"cx=codex --no-daemon"}, want: "cx"},
+		{name: "alias has it after --", os: "darwin/arm64", aliases: []string{"cx=codex -- --no-daemon"}, want: "codex --no-daemon -- --no-daemon"},
+		{name: "alias is remote", os: "darwin/arm64", aliases: []string{"cx=codex --remote=ws://localhost:1"}, want: "cx"},
+		{name: "alias codex has it", os: "darwin/arm64", aliases: []string{"codex=codex --no-daemon"}, want: "codex"},
+		{name: "nested alias has it", os: "darwin/arm64", aliases: []string{"cx=A=1 codex -m m", "codex=codex --no-daemon"}, want: "cx"},
+		{name: "command skips alias codex", os: "darwin/arm64", aliases: []string{"cx=command codex -m m", "codex=codex --no-daemon"}, want: "cx --no-daemon"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{herdr: &Herdr{local: &Machine{OS: tc.os, epoch: 1, snap: &listSnap{}}}}
-			got := s.codexLaunchArgs(tc.kind, "w1:p1", tc.alias, tc.args, nil)
-			if slices.Contains(got, codexNoDaemonFlag) != tc.want {
-				t.Fatalf("args = %q, want the flag: %v", got, tc.want)
+			rep := aliases(tc.aliases...)
+			s.aliases.put("", rep, nil)
+			alias := &LauncherAlias{Name: "codex", Kind: "codex"}
+			var launch *LauncherAlias
+			if len(rep.Aliases) > 0 && rep.Aliases[0].Name != "codex" {
+				alias, launch = &rep.Aliases[0], &rep.Aliases[0]
 			}
-			if again := s.codexLaunchArgs(tc.kind, "w1:p1", tc.alias, got, nil); len(again) != len(got) {
-				t.Fatalf("flag added twice: %q", again)
+			args := s.codexLaunchArgs(t.Context(), "codex", "w1:p1", launch, tc.args, nil)
+			overrides, _, _ := splitCodexShellEnvArgs(args)
+			pane := slices.DeleteFunc(slices.Clone(overrides), func(w string) bool { return w == codexNoDaemonFlag })
+			line, err := aliasLaunchLine("codex", alias, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i+1 < len(pane); i += 2 {
+				line = strings.Replace(line, " "+pane[i]+" "+shellQuote(pane[i+1]), "", 1)
+			}
+			if line != tc.want {
+				t.Fatalf("shell gets %q, want %q", line, tc.want)
 			}
 		})
 	}
@@ -61,10 +93,20 @@ func TestCodexOnMacResumesWithoutSharedDaemon(t *testing.T) {
 			mu.Unlock()
 		}}, nil
 	}
-	codex, claude := "codex", "claude"
+	sp.s.aliases.put("", aliasReport{}, nil)
+	for i, argv := range [][]string{{"codex", "--no-daemon"}, {"codex"}, {"codex", "--no-daemon"}, {"claude"}, {"codex"}} {
+		id := "w" + strconv.Itoa(i+1) + ":p1"
+		f.panes[id] = &fakePane{kind: argv[0], foregroundName: argv[0], foregroundArgv: argv, foregroundPID: 100 + i, shellPID: 50 + i}
+	}
+	codex, claude, worker, theirs := "codex", "claude", "worker", "theirs"
+	sp.s.herdr.Remember("w1:p1", worker)
+	sp.s.herdr.Remember("w5:p1", worker+"-5")
+	fifth := worker + "-5"
 	agents := func(session string) []Agent {
 		return []Agent{
-			{PaneID: "w1:p1", Agent: &codex, Session: &agentSession{Kind: "id", Value: session}},
+			{PaneID: "w3:p1", Agent: &codex, Name: &theirs, Session: &agentSession{Kind: "id", Value: "u1"}}, // not Duomu's
+			{PaneID: "w5:p1", Agent: &codex, Name: &fifth, Session: &agentSession{Kind: "id", Value: "u2"}},  // restarted by the user
+			{PaneID: "w1:p1", Agent: &codex, Name: &worker, Session: &agentSession{Kind: "id", Value: session}},
 			{PaneID: "w2:p1", Agent: &codex}, // started in the background server: herdr has no session to resume
 			{PaneID: "w3:p1", Agent: &claude, Session: &agentSession{Kind: "id", Value: "c1"}},
 		}
@@ -97,6 +139,11 @@ func TestCodexOnMacResumesWithoutSharedDaemon(t *testing.T) {
 	told["w1:p1"] = codexResume{session: "s1"}
 	told = sp.tellCodexResumes(t.Context(), told, agents("s1"))
 	expect()
-	sp.tellCodexResumes(t.Context(), told, agents("s2")) // /new in the same pane
+	told = sp.tellCodexResumes(t.Context(), told, agents("s2")) // /new in the same pane
 	expect([]string{"w1:p1", "codex", "--no-daemon", "resume", "s2"})
+
+	alias, _ := parseLauncher("codex", "codex --no-daemon") // herdr's own command already has it
+	sp.s.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+	sp.tellCodexResumes(t.Context(), nil, agents("s3"))
+	expect()
 }

@@ -16,13 +16,57 @@ const codexNoDaemonFlag = "--no-daemon"
 const codexResumeTimeout = 5 * time.Second
 
 // codexLaunchArgs completes the args Duomu starts an agent with in paneID.
-func (s *Server) codexLaunchArgs(herdrKind, paneID string, alias *LauncherAlias, args []string, env map[string]string) []string {
+func (s *Server) codexLaunchArgs(ctx context.Context, herdrKind, paneID string, alias *LauncherAlias, args []string, env map[string]string) []string {
 	args = codexPaneEnvArgs(herdrKind, paneID, args, env)
-	if herdrKind != "codex" || !s.paneOnMac(paneID) || slices.Contains(args, codexNoDaemonFlag) ||
-		alias != nil && slices.Contains(alias.launchArgs(), codexNoDaemonFlag) {
+	if herdrKind != "codex" || !s.paneOnMac(paneID) {
+		return args
+	}
+	_, machine := split(paneID)
+	if alias == nil {
+		alias = s.codexAlias(ctx, machine, "codex", "")
+	}
+	if codexModeSet(args) || codexModeSet(s.codexAliasArgs(ctx, machine, alias)) {
 		return args
 	}
 	return insertBeforeDoubleDash(args, []string{codexNoDaemonFlag})
+}
+
+// codexModeSet: args already say where Codex runs. It refuses the flag twice
+// and next to --remote; past "--" the same words are part of the prompt.
+func codexModeSet(args []string) bool {
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[:i]
+	}
+	return slices.ContainsFunc(args, func(w string) bool {
+		return w == codexNoDaemonFlag || w == "--remote" || strings.HasPrefix(w, "--remote=")
+	})
+}
+
+func (s *Server) codexAlias(ctx context.Context, machine, name, via string) *LauncherAlias {
+	a := s.findAliasOn(ctx, machine, name)
+	if a == nil || a.Name != name || a.Kind != "codex" || a.Via != via {
+		return nil
+	}
+	return a
+}
+
+// codexAliasArgs is what typing a's name puts after codex: the shell expands
+// the command an alias starts with again, unless it is the alias itself.
+func (s *Server) codexAliasArgs(ctx context.Context, machine string, a *LauncherAlias) []string {
+	var args []string
+	for seen := map[string]bool{}; a != nil && !seen[a.Name]; {
+		seen[a.Name] = true
+		args = append(args, a.launchArgs()...)
+		words, err := shellSplit(a.Command)
+		for len(words) > 0 && assignRe.MatchString(words[0].text) {
+			words = words[1:]
+		}
+		if err != nil || len(words) == 0 || words[0].quotedLead {
+			break
+		}
+		a = s.codexAlias(ctx, machine, words[0].text, a.Via)
+	}
+	return args
 }
 
 func (s *Server) paneOnMac(paneID string) bool {
@@ -39,13 +83,15 @@ type codexResume struct {
 	failed  bool
 }
 
-// tellCodexResumes has herdr reopen Codex sessions on Macs with the flag after
-// it restarts; its own `codex resume` would go back to the background server.
-// herdr keeps the command when the pane's session changes, so tell it again.
+// tellCodexResumes has herdr reopen the Codex sessions Duomu started on Macs
+// with the flag after it restarts; its own `codex resume` would go back to the
+// background server. herdr keeps the command when the pane's session changes,
+// so tell it again.
 func (sp *Super) tellCodexResumes(ctx context.Context, told codexResumes, agents []Agent) codexResumes {
 	next := codexResumes{}
 	for _, a := range agents {
-		if deref(a.Agent) != "codex" || a.Session == nil || a.Session.Kind != "id" || !sp.s.paneOnMac(a.PaneID) {
+		if deref(a.Agent) != "codex" || a.Session == nil || a.Session.Kind != "id" ||
+			a.Name == nil || sp.s.herdr.namedFor(a.PaneID) != *a.Name || !sp.s.paneOnMac(a.PaneID) {
 			continue
 		}
 		was, id := told[a.PaneID], a.Session.Value
@@ -53,18 +99,37 @@ func (sp *Super) tellCodexResumes(ctx context.Context, told codexResumes, agents
 			next[a.PaneID] = was
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, codexResumeTimeout)
-		err := sp.s.herdr.Call(callCtx, "pane.report_agent_session", map[string]any{
-			"pane_id": a.PaneID, "source": "duomu", "agent": "codex",
-			"resume_argv": []string{"codex", codexNoDaemonFlag, "resume", id},
-		}, nil)
-		cancel()
+		err := sp.s.tellCodexResume(ctx, a.PaneID, id)
 		if err != nil && was.session != id { // tried again on the next tick, logged once
 			log.Printf("codex in %s: herdr would resume it in the background server: %v", a.PaneID, err)
 		}
 		next[a.PaneID] = codexResume{session: id, failed: err != nil}
 	}
 	return next
+}
+
+func (s *Server) tellCodexResume(ctx context.Context, paneID, session string) error {
+	ctx, cancel := context.WithTimeout(ctx, codexResumeTimeout)
+	defer cancel()
+	// The pane may run a Codex the user started since, under the old name.
+	info, err := s.herdr.PaneProcessInfo(ctx, paneID)
+	if err != nil {
+		return err
+	}
+	running := false
+	for _, p := range info.ForegroundProcesses {
+		running = running || slices.Contains(p.Argv, codexNoDaemonFlag)
+	}
+	// herdr types the command into the shell, which expands an alias codex.
+	_, machine := split(paneID)
+	bound := s.codexAliasArgs(ctx, machine, s.codexAlias(ctx, machine, "codex", ""))
+	if !running || codexModeSet(bound) || slices.Contains(bound, "--") {
+		return nil
+	}
+	return s.herdr.Call(ctx, "pane.report_agent_session", map[string]any{
+		"pane_id": paneID, "source": "duomu", "agent": "codex",
+		"resume_argv": []string{"codex", codexNoDaemonFlag, "resume", session},
+	}, nil)
 }
 
 func (sp *Super) startTellingCodexResumes(ctx context.Context, agents []Agent) {

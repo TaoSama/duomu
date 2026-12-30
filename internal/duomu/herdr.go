@@ -357,8 +357,9 @@ type PaneProcessInfo struct {
 	TTY                 string `json:"tty"`
 	ForegroundGroup     *int   `json:"foreground_process_group_id"`
 	ForegroundProcesses []struct {
-		PID  int    `json:"pid"`
-		Name string `json:"name"`
+		PID  int      `json:"pid"`
+		Name string   `json:"name"`
+		Argv []string `json:"argv"`
 	} `json:"foreground_processes"`
 }
 
