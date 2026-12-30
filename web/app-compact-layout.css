@@ -124,6 +124,12 @@
     padding-right: 4px;
   }
   .side .list .item { padding-right: 2px; }
+  /* The same for the room a selected row holds for its actions and a parent row for its fold button. */
+  .side .list .srow {
+    --row-acts-w: calc(3px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n));
+    --leader-pad-end: calc(3px + var(--leader-toggle-width) + var(--row-gap));
+  }
+  .side .list .row-acts { right: 4px; }
   :is(.side, .sh-list) .item .glyph { width: 16px; grid-area: 1 / 1; margin-top: 1px; }
   :is(.side, .sh-list) .item > .body { grid-area: 1 / 2 / span 2; }
   :is(.side, .sh-list) .item .item-end { grid-area: 2 / 1; flex-wrap: wrap; justify-content: center; gap: 0; }
@@ -131,6 +137,7 @@
   .derived-group > summary { margin-left: 0; }
   /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */
   .leader-parent-line { --leader-end: 0px; --leader-rest-pad: var(--leader-pad-end); --leader-end-ms: 0px; }
+  .side .list .leader-parent-line { --leader-toggle-me: calc(4px + var(--leader-end)); }
   :is(.side, .sh-list) .item .sched-ico svg, :is(.side, .sh-list) .item .glyph > svg { width: 14px; height: 14px; }
   :is(.side, .sh-list) .item .name:not(:has(.by-duomu)), :is(.side, .sh-list) .item .nm {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;

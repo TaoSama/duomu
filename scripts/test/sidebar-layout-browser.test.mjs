@@ -1671,3 +1671,52 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
     await browser.close();
   }
 });
+
+test("foldable selected and parent rows keep the room their names had, so none wraps or clips sooner", { skip: !hasBrowser }, async () => {
+  // taken: what the name leaves of the sidebar's width, for the row's actions or its fold button.
+  const CASES = [
+    { selected: true, widths: [231, 232], taken: 133, name: "修复 /orders 分页的边界问题" },
+    { selected: false, widths: [271, 272], taken: 101, name: "Leader: 首页暗色模式改造" },
+  ];
+  const browser = await launchBrowser();
+  try {
+    for (const lang of ["zh", "en"]) {
+      const { context, page, errors } = await openDemo(browser, [710, 900, true], { leaders: true });
+      await page.evaluate((l) => localStorage.setItem("duomu.lang", JSON.stringify(l)), lang);
+      await page.reload({ waitUntil: "networkidle" });
+      await page.waitForSelector(".leader-parent-line");
+      for (const { selected, widths, taken, name } of CASES) {
+        const rows = await page.evaluate(({ selected, widths, taken, name }) => {
+          const nameOf = (item) => item.querySelector(".nm") || item.querySelector(".name");
+          const item = [...document.querySelectorAll("#side-groups .srow > .item")]
+            .find((el) => el.checkVisibility() && nameOf(el).textContent.trim() === name);
+          document.querySelectorAll("#side-groups .item.active").forEach((el) => el.classList.remove("active"));
+          item.classList.toggle("active", selected);
+          const el = nameOf(item);
+          const size = () => ({ shown: el.clientHeight, needed: el.scrollHeight });
+          return widths.map((w) => {
+            document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`);
+            const room = el.getBoundingClientRect().width;
+            const now = size();
+            // The same name in the earlier width, with the font in use.
+            el.style.width = `${w - taken}px`;
+            const earlier = size();
+            el.style.width = "";
+            return { w, room, now, earlier, parent: item.parentElement.classList.contains("leader-parent-line") };
+          });
+        }, { selected, widths, taken, name });
+        for (const { w, room, now, earlier, parent } of rows) {
+          const tag = `${lang} ${w}px ${name}`;
+          assert.equal(parent, !selected, `${tag}: the case covers a ${selected ? "plain" : "parent"} row`);
+          assert.ok(room >= w - taken - 0.1, `${tag}: the name has ${room}px, at least ${w - taken}px`);
+          assert.ok(now.shown <= earlier.shown, `${tag}: no extra line (${now.shown}px, was ${earlier.shown}px)`);
+          assert.ok(now.needed - now.shown <= Math.max(1, earlier.needed - earlier.shown), `${tag}: nothing newly clipped`);
+        }
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
