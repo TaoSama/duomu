@@ -68,15 +68,16 @@ const setHidden = (page, hidden) => page.evaluate((value) => {
 // Each case waits out the refresh interval in its own context.
 describe("device latency", { concurrency: 3 }, () => {
   test("shows a placeholder, then the median without the first connection, and refreshes while open", async (t) => {
-    const page = await open(t, { delays: [700, 40, 400, 60, 200] });
+    const page = await open(t, { delays: [2400, 40, 3000, 60, 200] });
     assert.equal(await calls(page), 0, "nothing is measured while the popover is closed");
     await show(page);
     assert.equal(await text(page, PRIMARY), "…");
     await measured(page);
     const first = parseInt(await text(page, PRIMARY), 10);
-    assert.ok(first >= 59 && first < 200, `expected the 60ms median, got ${first}`);
+    // The average, the slowest and the median with the first connection are above a second.
+    assert.ok(first >= 59 && first < 1000, `expected the 60ms median, got ${first}`);
     assert.equal(await calls(page), 4);
-    await page.waitForFunction(() => parseInt(document.querySelector("[data-device-latency]").textContent, 10) >= 199);
+    await page.waitForFunction(() => window.probe.urls.length >= 8 && parseInt(document.querySelector("[data-device-latency]").textContent, 10) >= 199);
     assert.equal(await page.evaluate(() => new Set(window.probe.urls).size === 1 && window.probe.urls[0] === location.origin), true);
 
     const el = page.locator("[data-device-latency]");
@@ -196,7 +197,17 @@ describe("device latency", { concurrency: 3 }, () => {
 
   const CARD = "#ha-connect-card .ha-node-end";
   test("the Connect card shows the same number, only measures on screen, and does not redraw for it", async (t) => {
-    const page = await open(t, { delays: [120], hash: "#/devices/connect" });
+    // Opened from the chat, so that no request leaves before the test counts them.
+    const page = await open(t, { delays: [120] });
+    await page.evaluate(() => {
+      const later = window.setTimeout;
+      window.setTimeout = (run, ms, ...args) => {
+        if (run?.name !== "measure") return later(run, ms, ...args);
+        window.nextRound = () => { window.setTimeout = later; return run(); };
+        return 0;
+      };
+      location.hash = "#/devices/connect";
+    });
     await page.waitForFunction((s) => /^在线 · \d+ms$/.test(document.querySelector(s)?.innerText.trim()), CARD);
     await page.waitForFunction(() => window.probe.urls.length >= 4);
     await page.waitForFunction((s) => parseInt(document.querySelector(s).textContent, 10) >= 119, `${CARD} [data-device-latency]`);
@@ -204,11 +215,15 @@ describe("device latency", { concurrency: 3 }, () => {
       "a changing number must stay out of the markup the page compares before redrawing");
 
     // Both places at once take one round of requests between them.
-    await page.waitForFunction(() => window.probe.urls.length % 4 === 0);
+    await page.waitForFunction(() => window.nextRound);
     await show(page);
     await page.waitForTimeout(300);
+    assert.equal(await calls(page), 4, "opening the popover does not start another round");
+    // Until the round is over: the number of the round before may be as high.
+    await page.evaluate(() => { window.probe.delays = [240]; return window.nextRound(); });
+    assert.ok(parseInt(await text(page, `${CARD} [data-device-latency]`), 10) >= 239, "the card shows the new round");
     assert.equal(await text(page, PRIMARY), await text(page, `${CARD} [data-device-latency]`));
-    assert.equal((await calls(page)) % 4, 0, "opening the popover does not start another round");
+    assert.equal(await calls(page), 8, "one round serves both places");
     await page.keyboard.press("Escape");
     await page.locator("#ha-pop").waitFor({ state: "hidden" });
 
