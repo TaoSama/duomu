@@ -356,6 +356,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}()
 
+	m.tidyDeltaBases()
 	unlock := m.lockRouterSnapshot()
 	defer unlock()
 	m.mu.RLock()

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // deltaRig is a primary and a standby with a proxy between them that says how
@@ -22,7 +23,6 @@ type deltaRig struct {
 	came             []string // of the last pull: "whole", "changes", "nothing new"
 	bytes            int
 	cutAt            int                 // the connection breaks after this many bytes
-	fails            bool                // the next pull is expected to fail
 	ask              func(*http.Request) // changes what the standby asks
 	n                int
 }
@@ -100,9 +100,6 @@ func (r *deltaRig) pull(t *testing.T, want ...string) {
 		if r.bytes <= r.cutAt {
 			t.Fatalf("only %d bytes, not cut at %d", r.bytes, r.cutAt)
 		}
-		return
-	}
-	if r.fails {
 		return
 	}
 	r.checkSnapshot(t, val)
@@ -228,36 +225,157 @@ func TestHADeltaBrokenConnection(t *testing.T) {
 }
 
 func TestHADeltaProgramFails(t *testing.T) {
+	stuck := filepath.Join(t.TempDir(), "stuck")
+	if err := os.WriteFile(stuck, []byte("#!/bin/sh\nexec sleep 20\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, program := range map[string]string{"fails": "/bin/false", "is stuck": stuck} {
+		t.Run(name, func(t *testing.T) {
+			r := newDeltaRig(t)
+			r.pull(t, "whole")
+			exe, limit := executablePath, haDeltaTimeout
+			t.Cleanup(func() { executablePath, haDeltaTimeout = exe, limit })
+			executablePath = func() (string, error) { return program, nil }
+			haDeltaTimeout = 200 * time.Millisecond
+			start := time.Now()
+			r.pull(t, "whole") // at once, not with the next sync
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("waited %v", took)
+			}
+			if kept := r.kept(t); len(kept) != 0 {
+				t.Errorf("keeps %q, would try again with the next sync", kept)
+			}
+			executablePath, haDeltaTimeout = exe, limit
+			r.pull(t, "whole")
+			r.pull(t, "changes")
+		})
+	}
+}
+
+// The standby or a proxy may give up before the time for the changes is over.
+func TestHADeltaStandbyGivesUpWaiting(t *testing.T) {
 	r := newDeltaRig(t)
 	r.pull(t, "whole")
-	last := strings.Repeat("v", r.n)
-	real := executablePath
-	t.Cleanup(func() { executablePath = real })
-	executablePath = func() (string, error) { return "/bin/false", nil }
-	r.fails = true
-	r.pull(t, "changes")
-	r.checkSnapshot(t, last)
-	r.fails = false
-	r.pull(t, "whole") // does not try the same again
-	executablePath = real
-	r.pull(t, "changes")
+	exe := executablePath
+	t.Cleanup(func() { executablePath = exe })
+	giveUp := func() {}
+	executablePath = func() (string, error) { giveUp(); return exe() }
+	r.ask = func(req *http.Request) {
+		ctx, cancel := context.WithCancel(req.Context())
+		giveUp = cancel
+		*req = *req.WithContext(ctx)
+	}
+	r.pull(t, "whole")
+	if kept := r.kept(t); len(kept) != 0 {
+		t.Errorf("keeps %q, would try again with the next sync", kept)
+	}
 }
 
 func TestHADeltaKeepsNothingOnAFullDisk(t *testing.T) {
 	r := newDeltaRig(t)
 	r.pull(t, "whole")
+	r.pull(t, "changes")
 	real := haDeltaFreeGB
 	t.Cleanup(func() { haDeltaFreeGB = real })
-	haDeltaFreeGB = func(string) int64 { return haDeltaMinFreeGB - 1 }
-	r.pull(t, "changes")
-	if kept := r.kept(t); len(kept) != 0 {
-		t.Errorf("keeps %q", kept)
+	full := func(string) int64 { return haDeltaMinFreeGB - 1 }
+	keepsNothing := func(when string) {
+		t.Helper()
+		if kept := r.kept(t); len(kept) != 0 {
+			t.Errorf("%s: keeps %q", when, kept)
+		}
 	}
+	again := func() { // and the disk is fine
+		t.Helper()
+		haDeltaFreeGB = real
+		r.pull(t, "whole")
+		r.pull(t, "changes")
+		if kept := r.kept(t); len(kept) != 2 {
+			t.Fatalf("keeps %q, want two snapshots", kept)
+		}
+		haDeltaFreeGB = full
+	}
+
+	haDeltaFreeGB = full
+	r.primary.ha.tidyDeltaBases()
+	keepsNothing("between two syncs")
+
+	again()
+	if _, same, err := r.primary.ha.buildVersionedDBSnapshotFile(t.Context(), r.standby.ha.standbySnapSHA, 0); err != nil || !same {
+		t.Fatalf("not modified: %v %v", same, err)
+	}
+	keepsNothing("nothing new to send")
+
+	again()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // stands for a disk without room for another snapshot
+	if _, _, err := r.primary.ha.buildVersionedDBSnapshotFile(ctx, "", 0); err == nil {
+		t.Fatal("made a snapshot")
+	}
+	keepsNothing("before a new snapshot")
+
+	again()
 	r.pull(t, "whole")
+	keepsNothing("after a new snapshot")
 	r.pull(t, "whole")
-	haDeltaFreeGB = real
-	r.pull(t, "whole")
-	r.pull(t, "changes")
+}
+
+func TestHADeltaLeavesOtherFilesAlone(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	fill := func(t *testing.T, dir string) (files []string) {
+		t.Helper()
+		for _, name := range []string{sha, haSnapTempPrefix + "12/herd.db", "notes.txt", haSnapTempPrefix + "mine/a", haSnapTempPrefix + "34", "sub/" + sha} {
+			f := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+		return files
+	}
+	check := func(t *testing.T, files []string, gone int) {
+		t.Helper()
+		for i, f := range files {
+			if _, err := os.Stat(f); (err != nil) != (i < gone) {
+				t.Errorf("%s: %v", f, err)
+			}
+		}
+	}
+	clean := func(m *haManager) {
+		m.cleanDeltaDir()
+		m.tidyDeltaBases()
+	}
+	t.Run("the folder is a link", func(t *testing.T) {
+		elsewhere, data := t.TempDir(), t.TempDir()
+		files := fill(t, elsewhere)
+		if err := os.Symlink(elsewhere, filepath.Join(data, haDeltaDir)); err != nil {
+			t.Fatal(err)
+		}
+		m := &haManager{dataDir: data, role: "primary"}
+		clean(m)
+		check(t, files, 0)
+		if _, err := m.keepDeltaBase(versionedSnapshotFile{}, sha); err == nil {
+			t.Error("uses the link")
+		}
+		check(t, files, 0)
+	})
+	t.Run("in the folder", func(t *testing.T) {
+		elsewhere, data := t.TempDir(), t.TempDir()
+		dir := filepath.Join(data, haDeltaDir)
+		files := fill(t, dir)
+		outside := fill(t, elsewhere)
+		links := []string{filepath.Join(dir, strings.Repeat("cd", 32)), filepath.Join(dir, haSnapTempPrefix+"56")}
+		for i, to := range []string{outside[0], elsewhere} {
+			if err := os.Symlink(to, links[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clean(&haManager{dataDir: data, role: "primary"})
+		check(t, files, 2) // the snapshot and the unfinished one
+		check(t, append(outside, links...), 0)
+	})
 }
 
 func TestHADeltaAfterRestart(t *testing.T) {

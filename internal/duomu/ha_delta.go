@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,8 +31,10 @@ const (
 )
 
 var (
-	errHADelta    = errors.New("changes do not fit the standby's snapshot")
-	haDeltaFreeGB = diskFreeGB
+	errHADelta     = errors.New("changes do not fit the standby's snapshot")
+	errHADeltaDir  = errors.New(haDeltaDir + " is not a folder of the data folder, leaving it alone")
+	haDeltaFreeGB  = diskFreeGB
+	haDeltaTimeout = time.Minute // finding the changes takes about 5 seconds
 )
 
 // runHADelta writes the changes between the files 3 and 4 to stdout.
@@ -56,7 +60,7 @@ func runHADelta() int {
 
 // writeHADelta does the work in a process of its own, on one core and after
 // everything else, so that the hub stays responsive.
-func writeHADelta(ctx context.Context, w io.Writer, old, cur *os.File) error {
+func writeHADelta(ctx context.Context, out, old, cur *os.File) error {
 	exe, err := executablePath()
 	if err != nil {
 		return err
@@ -65,12 +69,16 @@ func writeHADelta(ctx context.Context, w io.Writer, old, cur *os.File) error {
 	if nice, err := exec.LookPath("nice"); err == nil {
 		args = append([]string{nice, "-n", "19"}, args...)
 	}
+	ctx, cancel := context.WithTimeout(ctx, haDeltaTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"GOMAXPROCS=1"}
 	cmd.ExtraFiles = []*os.File{old, cur}
-	cmd.Stdout, cmd.Stderr = w, os.Stderr
-	cmd.WaitDelay = 5 * time.Second
-	return cmd.Run()
+	cmd.Stdout, cmd.Stderr = out, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	return nil
 }
 
 // sendDelta answers with the changes to the snapshot the standby has, and
@@ -85,29 +93,29 @@ func (m *haManager) sendDelta(w http.ResponseWriter, r *http.Request, f *os.File
 		return false
 	}
 	defer old.Close()
+	// Into a file first: a slow connection must not count as a stuck process,
+	// and the whole snapshot can still be sent instead.
+	out, err := os.OpenFile(filepath.Join(filepath.Dir(snap.path), "changes"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		log.Printf("ha: find snapshot changes: %v", err)
+		return false
+	}
+	defer out.Close()
+	err = writeHADelta(r.Context(), out, old, f)
+	info, statErr := out.Stat()
+	if err := errors.Join(err, statErr); err != nil {
+		// Even when the standby hung up: it may have waited too long for this.
+		log.Printf("ha: find snapshot changes: %v; this sync and the next are whole", err)
+		m.forgetDeltaBases()
+		return false
+	}
 	w.Header().Set(haDeltaHeader, haDeltaFormat)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.WriteHeader(http.StatusOK)
-	out := &answerWriter{w: w}
-	if err := writeHADelta(r.Context(), out, old, f); err != nil {
-		if !out.broken && r.Context().Err() == nil { // not the connection
-			log.Printf("ha: send snapshot changes: %v; the next sync is whole", err)
-			_ = os.Remove(old.Name())
-		}
-		panic(http.ErrAbortHandler) // the standby must not take this for the end
+	if _, err := io.Copy(w, io.NewSectionReader(out, 0, info.Size())); err != nil {
+		log.Printf("ha: send snapshot changes: %v", err)
 	}
 	return true
-}
-
-// answerWriter remembers whether the connection broke.
-type answerWriter struct {
-	w      io.Writer
-	broken bool
-}
-
-func (a *answerWriter) Write(b []byte) (int, error) {
-	n, err := a.w.Write(b)
-	a.broken = a.broken || err != nil
-	return n, err
 }
 
 // keepDeltaBase opens the kept snapshot called have, if any, and keeps it and
@@ -126,41 +134,70 @@ func (m *haManager) keepDeltaBase(snap versionedSnapshotFile, have string) (*os.
 		}
 	}
 	if haDeltaFreeGB(dir) < haDeltaMinFreeGB {
-		return old, errors.Join(errors.New("not enough free disk"), m.dropDeltaBases(dir))
+		return old, errors.Join(errors.New("not enough free disk"), m.dropDeltaBases())
 	}
 	if err := os.Rename(snap.path, filepath.Join(dir, snap.sha256)); err != nil {
 		return old, err
 	}
-	return old, m.dropDeltaBases(dir, snap.sha256, have)
+	return old, m.dropDeltaBases(snap.sha256, have)
 }
 
-// dropDeltaBases removes the kept snapshots except these.
-func (m *haManager) dropDeltaBases(dir string, except ...string) error {
-	entries, err := os.ReadDir(dir)
+// removeInDeltaDir removes what is ours by name and type. It never follows a
+// link: a folder put elsewhere, or anything else in it, belongs to somebody.
+func (m *haManager) removeInDeltaDir(ours func(os.DirEntry) bool) error {
+	if m.dataDir == "" {
+		return nil
+	}
+	path := filepath.Join(m.dataDir, haDeltaDir)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
+	if !info.IsDir() {
+		return errHADeltaDir
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) { // replaced just now
+		return errors.Join(errHADeltaDir, err)
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
 	for _, e := range entries {
-		if e.IsDir() || slices.Contains(except, e.Name()) { // a directory is a snapshot being made
-			continue
+		if ours(e) {
+			err = errors.Join(err, root.RemoveAll(e.Name()))
 		}
-		err = errors.Join(err, os.Remove(filepath.Join(dir, e.Name())))
 	}
 	return err
 }
 
-// tidyDeltaBases frees the disk of a hub that has nobody to send snapshots to.
+// dropDeltaBases removes the kept snapshots except these. Needs deltaMu.
+func (m *haManager) dropDeltaBases(except ...string) error {
+	return m.removeInDeltaDir(func(e os.DirEntry) bool {
+		return e.Type().IsRegular() && validHARouterDigest(e.Name()) && !slices.Contains(except, e.Name())
+	})
+}
+
+// tidyDeltaBases frees the disk when it gets full or when this hub has nobody
+// to send snapshots to. It runs before each snapshot, which needs the room.
 func (m *haManager) tidyDeltaBases() {
 	m.mu.RLock()
 	sends := m.role == "primary" && m.cfg.ActiveWarmID != ""
 	m.mu.RUnlock()
-	if sends || m.dataDir == "" {
-		return
+	if !sends || haDeltaFreeGB(m.dataDir) < haDeltaMinFreeGB {
+		m.forgetDeltaBases()
 	}
+}
+
+func (m *haManager) forgetDeltaBases() {
 	m.deltaMu.Lock()
 	defer m.deltaMu.Unlock()
-	dir := filepath.Join(m.dataDir, haDeltaDir)
-	if err := m.dropDeltaBases(dir); err != nil && !os.IsNotExist(err) {
+	if err := m.dropDeltaBases(); err != nil && !errors.Is(err, errHADeltaDir) { // cleanDeltaDir logged that
 		log.Printf("ha: remove kept snapshots: %v", err)
 	}
 }
@@ -168,13 +205,10 @@ func (m *haManager) tidyDeltaBases() {
 // cleanDeltaDir runs before this hub makes a snapshot: whatever is being made
 // there was left by one that was killed.
 func (m *haManager) cleanDeltaDir() {
-	if m.dataDir == "" {
-		return
-	}
-	left, err := filepath.Glob(filepath.Join(m.dataDir, haDeltaDir, haSnapTempPrefix+"*"))
-	for _, dir := range left {
-		err = errors.Join(err, os.RemoveAll(dir))
-	}
+	err := m.removeInDeltaDir(func(e os.DirEntry) bool {
+		n, temp := strings.CutPrefix(e.Name(), haSnapTempPrefix)
+		return temp && e.IsDir() && n != "" && strings.Trim(n, "0123456789") == "" // as os.MkdirTemp names them
+	})
 	if err != nil {
 		log.Printf("ha: remove unfinished snapshots: %v", err)
 	}
