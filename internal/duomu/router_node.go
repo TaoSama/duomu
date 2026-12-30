@@ -27,6 +27,10 @@ func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := nodeRouterDir()
+	if q := r.URL.Query(); q.Get("raw") == "1" {
+		s.serveRouterFile(w, r, dir, q.Get("file"), q.Get("sha"))
+		return
+	}
 	s.routerFilesMu.Lock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		s.routerFilesMu.Unlock()
@@ -65,7 +69,7 @@ func routerPeerSnapshot(dir string) (routerFiles, error) {
 	if err != nil {
 		return routerFiles{}, err
 	}
-	snapshot := routerFiles{Protocol: routerPeerProtocol, Dir: dir, Files: files, Deleted: deleted, Receipt: receipt.ID, Applying: receipt.Applying, RetryDelete: map[string]bool{}}
+	snapshot := routerFiles{Protocol: routerPeerProtocol, Chunked: true, Dir: dir, Files: files, Deleted: deleted, Receipt: receipt.ID, Applying: receipt.Applying, RetryDelete: map[string]bool{}}
 	for p, old := range receipt.Deleting {
 		if _, exists := files[p]; !exists {
 			continue
@@ -112,11 +116,17 @@ func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUpgradeRequired, map[string]string{"error": errRouterPeerUpgrade.Error()})
 		return
 	}
+	done, err := s.claimRouterStages(r.Context(), nodeRouterDir(), c.Commit)
+	if err != nil {
+		writeJSON(w, routerErrorStatus(err, http.StatusConflict), map[string]any{"error": err.Error()})
+		return
+	}
 	s.routerFilesMu.Lock()
 	receipt, err := applyRouterCommit(nodeRouterDir(), c)
 	s.routerFilesMu.Unlock()
+	done(err == nil)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		writeJSON(w, routerErrorStatus(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, receipt)

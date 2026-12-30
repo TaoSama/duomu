@@ -104,6 +104,7 @@ func remoteRigWith(t *testing.T, wrap func(http.Handler) http.Handler) (sp *Supe
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/router/files", node.getRouterFiles)
 	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	mux.HandleFunc(routerXferPath, node.routerXfer)
 	var handler http.Handler = mux
 	if wrap != nil {
 		handler = wrap(mux)

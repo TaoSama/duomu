@@ -82,7 +82,7 @@ func nodeXferDo(client *http.Client) func(context.Context, string, string, io.Re
 		if size >= 0 {
 			req.ContentLength = size
 		}
-		req.Header.Set(xferOwnerHeader, "internal:hub-copy")
+		req.Header.Set(xferOwnerHeader, xferHubOwner)
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
@@ -183,35 +183,24 @@ func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, er
 		return "", err
 	}
 	pullURL := "http://node/api/file?download=1&uploads=1&path=" + url.QueryEscape(p)
-	pullPartPath, _ := xferPullKeys(stageDir, "copy:"+src, pullURL)
-	pullID := strings.TrimSuffix(filepath.Base(pullPartPath), ".part")
-	releaseCopy, err := s.xferUploads.acquire(ctx, stageDir+"\x00"+pullID)
+	partPath, size, sha, release, err := s.xferUploads.pullHeld(ctx, srcClient, pullURL, stageDir, "copy:"+src, xferUploadMax)
 	if err != nil {
 		return "", err
 	}
-	defer releaseCopy()
-
-	partPath, size, sha, err := xferPullToFileManaged(ctx, &s.xferUploads, srcClient, pullURL, stageDir, "copy:"+src, xferUploadMax)
-	if err != nil {
-		return "", err
-	}
+	defer release()
 	if dst == "" {
-		dstPath, err := publishStagedUpload(partPath, name)
-		if err != nil {
-			_ = os.Remove(partPath)
-			return "", err
-		}
-		return dstPath, nil
+		defer dropXferPull(partPath)
+		return publishStagedUpload(partPath, name)
 	}
 	dstClient, err := s.herdr.Client(dst)
 	if err != nil {
-		_ = os.Remove(partPath)
+		dropXferPull(partPath)
 		return "", err
 	}
 	outPath, err := pushLocalFileToNode(ctx, dstClient, dst, partPath, name, sha, size)
 	if err != nil {
 		return "", err
 	}
-	_ = os.Remove(partPath)
+	dropXferPull(partPath)
 	return outPath, nil
 }

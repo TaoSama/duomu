@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -323,6 +324,11 @@ func xferPullKeys(stageDir, owner, rawURL string) (partPath, metaPath string) {
 	return filepath.Join(stageDir, id+".part"), filepath.Join(stageDir, id+".pull.json")
 }
 
+func dropXferPull(partPath string) {
+	_ = os.Remove(partPath)
+	_ = os.Remove(strings.TrimSuffix(partPath, ".part") + ".pull.json")
+}
+
 func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quota int64) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
@@ -342,6 +348,8 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quot
 		name := e.Name()
 		id := ""
 		if s, ok := strings.CutSuffix(name, ".pull.json"); ok {
+			id = s
+		} else if s, ok := strings.CutSuffix(name, ".pull.json.tmp"); ok {
 			id = s
 		} else if s, ok := strings.CutSuffix(name, ".part"); ok {
 			id = s
@@ -467,7 +475,8 @@ func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string)
 
 // xferPullToFile downloads rawURL into a resumable staging .part file inside
 // stageDir using Range + If-Range chunks (4 MiB per request) with per-chunk
-// digest verification and full-file source SHA-256 verification.
+// digest verification and full-file source SHA-256 verification. The caller
+// publishes or removes the part and then calls dropXferPull.
 func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
 	return xferPullToFileManaged(ctx, nil, client, rawURL, stageDir, owner, limit)
 }
@@ -496,6 +505,21 @@ func xferPullToFileManaged(ctx context.Context, mgr *xferUploadManager, client *
 		_ = os.Remove(metaPath)
 	}
 	return "", 0, "", err
+}
+
+// pullHeld is xferPullToFileManaged with the part kept from cleanup and from
+// other pulls of the same file until release.
+func (m *xferUploadManager) pullHeld(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, release func(), err error) {
+	partPath, _ = xferPullKeys(stageDir, owner, rawURL)
+	release, err = m.acquire(ctx, stageDir+"\x00"+strings.TrimSuffix(filepath.Base(partPath), ".part"))
+	if err != nil {
+		return "", 0, "", nil, err
+	}
+	if partPath, size, sha, err = xferPullToFileManaged(ctx, m, client, rawURL, stageDir, owner, limit); err != nil {
+		release()
+		return "", 0, "", nil, err
+	}
+	return partPath, size, sha, release, nil
 }
 
 var errXferPullVerifyRetry = errors.New("pulled file checksum mismatch, retrying from start")
@@ -527,7 +551,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	saveMeta := func() {
 		meta.UpdatedAt = time.Now()
 		if b, merr := json.Marshal(meta); merr == nil {
-			_ = os.WriteFile(metaPath, b, 0o600)
+			// A torn record would restart the whole transfer.
+			if os.WriteFile(metaPath+".tmp", b, 0o600) == nil {
+				_ = os.Rename(metaPath+".tmp", metaPath)
+			}
 		}
 	}
 
@@ -616,6 +643,9 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				n, copyErr := io.Copy(io.MultiWriter(f, chunkHash), xferReader{attemptCtx, io.LimitReader(resp.Body, want+1)})
 				if copyErr != nil || n != want {
 					_ = f.Truncate(offset)
+					if errors.Is(copyErr, syscall.ENOSPC) {
+						return copyErr // this disk, not the network
+					}
 					if copyErr != nil {
 						return &xferNetworkError{copyErr}
 					}
@@ -774,7 +804,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	if xferHashValid(meta.SHA256) && sha != meta.SHA256 {
 		return 0, "", errXferPullVerifyRetry
 	}
-	_ = os.Remove(metaPath)
+	// The record stays until the caller has published the file and drops both:
+	// a crash in between only checks the staged copy again.
+	meta.SHA256, meta.PendingVerify = sha, false
+	saveMeta()
 	return meta.Size, sha, nil
 }
 

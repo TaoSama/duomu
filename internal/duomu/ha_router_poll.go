@@ -74,6 +74,10 @@ func (p *haRouterPoll) checkFile(root *os.Root, name string, info os.FileInfo) (
 	return routerFile{Mod: info.ModTime(), Size: info.Size(), SHA: want.SHA}, nil
 }
 
+func routerStampSettled(st uploadStamp) bool {
+	return st.ctime < time.Now().Add(-haTimestampWindow).UnixNano()
+}
+
 func routerPollStamp(path string) (uploadStamp, error) {
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil {

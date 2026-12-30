@@ -36,6 +36,10 @@ const routerSyncEvery = 10 * time.Second
 // instead of looping back-to-back over the tunnel.
 const routerSyncMinGap = 2 * time.Second
 
+// routerSyncTimeout bounds one background sync. Large files continue in the
+// next one, provided that a chunk (retried for up to a minute) got through.
+const routerSyncTimeout = 75 * time.Second
+
 // maxRouterFile bounds inline data and generated agent instructions. Larger notes travel separately.
 const maxRouterFile = 1 << 20
 
@@ -46,11 +50,14 @@ type routerFile struct {
 	SHA     string    `json:"sha,omitempty"` // deferred content, verified before publication
 	Mod     time.Time `json:"mod"`
 	Replace string    `json:"replace,omitempty"` // expected old task index hash
-	Big     bool      `json:"big,omitempty"`     // oversized generated instructions: preserve without replacing
+	Big     bool      `json:"big,omitempty"`     // not mirrored (oversized): preserve without replacing
+
+	staged string // complete, verified content waiting on this computer (router_xfer.go)
 }
 
 type routerFiles struct {
 	Protocol    int                   `json:"protocol"`
+	Chunked     bool                  `json:"chunked,omitempty"` // takes and serves large files in chunks
 	Receipt     string                `json:"receipt,omitempty"`
 	Applying    string                `json:"applying,omitempty"`
 	RetryDelete map[string]bool       `json:"retry_delete,omitempty"`
@@ -82,8 +89,11 @@ type routerSync struct {
 	machine  string
 	dir      string // the folder on that computer, once a sync has told us
 	base     map[string]string
-	last     time.Time // last attempt
-	again    bool      // a trigger arrived while a sync was running or within minGap
+	oversize string       // as router_oversize in kv, likewise
+	full     string       // as router_full in kv, "-" for none: a full disk may not take that row
+	fullFor  [2]time.Time // until when background syncs leave each phase alone
+	last     time.Time    // last attempt
+	again    bool         // a trigger arrived while a sync was running or within minGap
 	minGap   time.Duration
 	timer    *time.Timer
 	timerGen uint64
@@ -237,6 +247,10 @@ func (sp *Super) startRouterSync(force bool) {
 	rs := &sp.rsync
 	rs.mu.Lock()
 	now := time.Now()
+	if now.Before(rs.fullFor[0]) {
+		rs.mu.Unlock()
+		return
+	}
 	if force {
 		rs.again = true
 		if wait := rs.minGapDuration() - now.Sub(rs.last); wait > 0 {
@@ -306,11 +320,13 @@ func (sp *Super) runRouterSyncLoop(machine string) {
 	rs := &sp.rsync
 	for {
 		if machine == sp.routerOn() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), routerBackgroundSync{}, true), routerSyncTimeout)
 			known := sp.routerCwd(machine) != ""
 			err := sp.syncRouterWith(ctx, machine)
 			cancel()
-			if err != nil {
+			if errors.Is(err, errRouterSyncHeld) {
+				// Said and logged when the space ran out.
+			} else if err != nil {
 				log.Printf("router sync with %s: %v", machine, err)
 			} else if !known { // now ROUTER.md can carry that computer's paths
 				if err := sp.writeRouterFiles(); err != nil {
@@ -356,6 +372,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	rs.mu.Lock()
 	if rs.machine != machine {
 		rs.machine, rs.dir, rs.base = machine, "", nil
+		rs.full, rs.fullFor = "", [2]time.Time{}
 	}
 	base := rs.base
 	rs.mu.Unlock()
@@ -419,6 +436,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if err != nil {
 		return err
 	}
+	sp.holdOversizeRouterFiles(machine, local, remote.Files)
 	push, pull, planned, geminiConflictErr, geminiBigErr := planRouterSyncDetailed(local, remote.Files, base, deleted, remote.Deleted, stalePeer)
 	if geminiConflictErr != nil {
 		return geminiConflictErr
@@ -426,22 +444,47 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if geminiBigErr != nil && sp.routerNeedsGeminiRules() {
 		return geminiBigErr
 	}
-	if err := sp.preserveRouterConflicts(ctx, client, local, remote.Files, base, deleted, remote.Deleted, planned, push, pull); err != nil {
+	changed := stalePeer || base == nil || !push.empty() || !maps.Equal(base, planned)
+	conflicts, err := sp.preserveRouterDeletions(machine, local, remote.Files, base, deleted, remote.Deleted, planned, push)
+	if err != nil {
 		return err
 	}
-	if !push.empty() {
-		if err := sp.publishRouterPush(ctx, machine, client, base, &remote, push, deleted, stalePeer); err != nil {
+	// Each finished batch moves the baseline on: what an interrupted sync
+	// already brought level must not look like a conflict after the next edit.
+	if changed {
+		base = agreedRouterBase(base, planned, local, remote.Files)
+	}
+	peer := routerPeer{machine, client, remote.Chunked}
+	for i, phase := range splitRouterPhases(push, pull, local, remote.Files) {
+		push, pull := phase[0], phase[1]
+		if push.empty() && pull.empty() && i > 0 {
+			break
+		}
+		if err := rs.heldPhase(ctx, i); err != nil {
 			return err
 		}
-	}
-	if err := sp.applyRouterPull(ctx, client, pull, local, base, planned, snapGen); err != nil {
-		return err
+		exchange := func() error {
+			edits, err := sp.preserveRouterEdits(ctx, peer, local, remote.Files, base, planned, push, pull)
+			if err != nil {
+				return err
+			}
+			sp.noteRouterConflicts(append(conflicts, edits...))
+			conflicts = nil
+			if base, err = sp.publishRouterPush(ctx, peer, base, &remote, push, deleted, stalePeer); err != nil {
+				return err
+			}
+			base, err = sp.applyRouterPull(ctx, peer, pull, local, base, planned, snapGen)
+			return err
+		}
+		if err := exchange(); err != nil {
+			return sp.routerPhaseFailed(machine, i, err)
+		}
 	}
 	if err := sp.checkRouterWritable(); err != nil {
 		return err
 	}
 	next = planned
-	if stalePeer || base == nil || !maps.Equal(base, next) || !push.empty() {
+	if changed {
 		if err := sp.finishRouterPush(machine, next, remote.Receipt); err != nil {
 			return err
 		}
@@ -449,6 +492,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	rs.mu.Lock()
 	rs.dir, rs.base = remote.Dir, next
 	rs.mu.Unlock()
+	sp.routerSpaceBack(machine)
 	return nil
 }
 
@@ -886,7 +930,7 @@ func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile,
 		if !fi.Mode().IsRegular() || strings.HasPrefix(fi.Name(), ".duomu-archive-") || strings.HasPrefix(fi.Name(), ".collie-archive-") {
 			return nil
 		}
-		f, err := readRouterEntry(full, p, fi)
+		f, err := scanRouterEntry(full, p, fi)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -931,7 +975,7 @@ func readRouterFiles(dir string) (map[string]routerFile, error) {
 			return err
 		}
 		key := filepath.ToSlash(rel)
-		f, err := readRouterEntry(p, key, fi)
+		f, err := scanRouterEntry(p, key, fi)
 		if err != nil {
 			return err
 		}

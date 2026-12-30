@@ -23,6 +23,7 @@ const (
 	replyFilesXferPath = "/api/super/reply-files/xfer/"
 	xferUploadsHeader  = "X-Duomu-Xfer-Uploads"
 	xferOwnerHeader    = "X-Duomu-Xfer-Owner"
+	xferHubOwner       = "internal:hub-copy"
 	xferCleanInterval  = 5 * time.Minute
 )
 
@@ -247,10 +248,12 @@ func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 			filepath.Join(root, "uploads"),
 			filepath.Join(root, "reply-files"),
 			filepath.Join(root, "copy"),
+			filepath.Join(root, routerXferScope),
+			filepath.Join(root, routerPullScope),
 		}
 	}
 	for _, sub := range subDirs {
-		if filepath.Base(sub) == "copy" {
+		if base := filepath.Base(sub); base == "copy" || base == routerPullScope {
 			cleanXferPulls(sub, now, m.activeSet(sub), quota)
 		} else {
 			cleanXferStage(sub, now, m.activeSet(sub), quota, func(id string) bool {

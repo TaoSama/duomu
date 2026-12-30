@@ -13,6 +13,13 @@ import (
 	"sort"
 )
 
+// routerPeer is the computer a sync talks to.
+type routerPeer struct {
+	machine string
+	client  *http.Client
+	chunked bool
+}
+
 // Commit is deliberately nested: even if the node is downgraded between
 // discovery and publication, a legacy decoder sees no Put or Del.
 const (
@@ -176,6 +183,23 @@ func advanceRouterBase(base, after map[string]string) {
 	}
 }
 
+// What both sides already hold alike is common ground, whatever happens to
+// the rest of the sync.
+func agreedRouterBase(base, planned map[string]string, local, remote map[string]routerFile) map[string]string {
+	next := maps.Clone(base)
+	if next == nil {
+		next = map[string]string{}
+	}
+	for p, l := range local {
+		if r, ok := remote[p]; ok && !l.Big && !r.Big {
+			if h := hashOf(l, true); h == hashOf(r, true) && planned[p] == h {
+				next[p] = h
+			}
+		}
+	}
+	return next
+}
+
 func (c routerChanges) targets() map[string]string {
 	result := make(map[string]string)
 	for p, f := range c.Put {
@@ -237,13 +261,13 @@ func routerBatches(push routerChanges) []routerChanges {
 	return batches
 }
 
-func (sp *Super) publishRouterPush(ctx context.Context, machine string, client *http.Client, base map[string]string, remote *routerFiles, push routerChanges, deleted map[string]string, stale bool) error {
+func (sp *Super) publishRouterPush(ctx context.Context, peer routerPeer, base map[string]string, remote *routerFiles, push routerChanges, deleted map[string]string, stale bool) (map[string]string, error) {
 	parent := remote.Receipt
 	batches := routerBatches(push)
 	for i, batch := range batches {
 		batches[i] = routerChanges{}
 		if err := ctx.Err(); err != nil {
-			return err
+			return base, err
 		}
 		after := batch.targets()
 		req := routerCommit{ID: randomToken(), Parent: parent, Expect: map[string]string{}, Commit: batch}
@@ -251,7 +275,7 @@ func (sp *Super) publishRouterPush(ctx context.Context, machine string, client *
 			req.Deleted = make(map[string]string, len(batch.Del))
 			for _, p := range batch.Del {
 				if deleted[p] == "" {
-					return errors.New("router deletion missing witness: " + p)
+					return base, errors.New("router deletion missing witness: " + p)
 				}
 				req.Deleted[p] = deleted[p]
 			}
@@ -262,10 +286,14 @@ func (sp *Super) publishRouterPush(ctx context.Context, machine string, client *
 		}
 		for _, puts := range []map[string]routerFile{batch.Put, batch.Replace} {
 			for p, f := range puts {
-				if f.SHA != "" {
+				if peer.chunked && routerFileChunked(f) {
+					if err := sp.stageRouterFile(ctx, peer.client, p, f); err != nil {
+						return base, err
+					}
+				} else if f.SHA != "" {
 					value, err := readRouterPayload(sp.routerDir(), p, f.SHA)
 					if err != nil {
-						return err
+						return base, err
 					}
 					value.Replace = f.Replace
 					puts[p] = value
@@ -273,23 +301,23 @@ func (sp *Super) publishRouterPush(ctx context.Context, machine string, client *
 			}
 		}
 		if err := sp.checkRouterWritable(); err != nil {
-			return err
+			return base, err
 		}
-		if err := sp.prepareRouterPush(machine, routerPending{ID: req.ID, Parent: req.Parent, After: after}); err != nil {
-			return err
+		if err := sp.prepareRouterPush(peer.machine, routerPending{ID: req.ID, Parent: req.Parent, After: after}); err != nil {
+			return base, err
 		}
 		if err := sp.checkRouterWritable(); err != nil {
-			return err
+			return base, err
 		}
 		var ack routerReceipt
-		if err := nodeJSON(ctx, client, http.MethodPost, routerPeerURL, req, &ack); err != nil {
-			return err
+		if err := nodeJSON(ctx, peer.client, http.MethodPost, routerPeerURL, req, &ack); err != nil {
+			return base, err
 		}
 		if err := sp.checkRouterWritable(); err != nil {
-			return err
+			return base, err
 		}
 		if ack.ID != req.ID {
-			return errRouterPeerUpgrade
+			return base, errRouterPeerUpgrade
 		}
 		next := maps.Clone(base)
 		if next == nil {
@@ -302,13 +330,13 @@ func (sp *Super) publishRouterPush(ctx context.Context, machine string, client *
 			// the entire prior baseline as belonging to this newer generation.
 			receipt = ""
 		}
-		if err := sp.finishRouterPush(machine, next, receipt); err != nil {
-			return err
+		if err := sp.finishRouterPush(peer.machine, next, receipt); err != nil {
+			return base, err
 		}
 		base, parent = next, req.ID
 		remote.Receipt = req.ID
 	}
-	return nil
+	return base, nil
 }
 
 func routerReceiptDir(dir string) (string, error) {

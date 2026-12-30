@@ -1,0 +1,517 @@
+package duomu
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Large files of the router folder travel through the resumable transfers
+// that attachments use, into .xfer/ next to router/. They are published by
+// the same checked commits as everything else, which then carry only their
+// digest, so a partial file is never visible in the folder.
+const (
+	routerXferPath  = "/api/router/files/xfer/"
+	routerXferScope = "router"      // stage of a node
+	routerPullScope = "router-pull" // stage of a hub
+)
+
+var errRouterFileChanged = errors.New("router file changed during transfer")
+
+// A file of a single chunk has nothing to resume and stays in the batches.
+func routerFileChunked(f routerFile) bool { return f.SHA != "" && f.Size > xferChunk }
+
+func routerStageDir(dir, name string) string {
+	return filepath.Join(filepath.Dir(dir), ".xfer", name)
+}
+
+func (s *Server) routerXfer(w http.ResponseWriter, r *http.Request) {
+	if !s.node {
+		http.NotFound(w, r)
+		return
+	}
+	stage := routerStageDir(nodeRouterDir(), routerXferScope)
+	s.serveXferUpload(w, r, routerXferPath, xferUploadConfig{
+		scope:    routerXferScope,
+		stageDir: func() (string, error) { return stage, nil },
+		limit:    func() int64 { return xferUploadMax },
+		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
+			part, _ := meta.Result["part"].(string)
+			return part != "" && xferPublishedFileValid(ctx, filepath.Join(stage, filepath.Base(part)), meta)
+		},
+		// It stays staged, still subject to expiry, until a commit names it.
+		publish: func(part string, _ xferSessionMeta, sha string) (map[string]any, error) {
+			return map[string]any{"part": filepath.Base(part), "sha256": sha}, nil
+		},
+	})
+}
+
+// serveRouterFile streams one large file of the node's folder with ranges.
+func (s *Server) serveRouterFile(w http.ResponseWriter, r *http.Request, dir, p, digest string) {
+	conflict := func(err error) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	}
+	full, err := routerCheckedPath(dir, p)
+	if err != nil {
+		conflict(err)
+		return
+	}
+	f, err := os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		conflict(err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		conflict(err)
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		conflict(fmt.Errorf("not a regular router file: %s", p))
+		return
+	}
+	// Stop at the first chunk after an edit: the next sync has the new digest.
+	// The hub verifies the whole, so a digest just taken is good enough here.
+	now, err := routerEntryDigest(full, p, fi, false)
+	if err != nil {
+		conflict(err)
+		return
+	}
+	if hashOf(now, true) != digest {
+		conflict(fmt.Errorf("%w: %s", errRouterFileChanged, p))
+		return
+	}
+	s.xferHashes.put(fileVersionTag(f, fi), digest)
+	s.serveRangeFile(w, r, f, fi, full, p)
+}
+
+// claimRouterStages attaches the staged content to the large files of a
+// commit and keeps it from expiring until done, which drops what a
+// successful commit used.
+func (s *Server) claimRouterStages(ctx context.Context, dir string, c routerChanges) (done func(applied bool), err error) {
+	type claim struct {
+		files map[string]routerFile
+		p, id string
+	}
+	var claims []claim
+	for _, files := range []map[string]routerFile{c.Put, c.Replace} {
+		for p, f := range files {
+			if f.SHA != "" {
+				claims = append(claims, claim{files, p, xferSessionID(routerXferScope, xferHubOwner, p, uploadName(p), f.Size, f.SHA)})
+			}
+		}
+	}
+	slices.SortFunc(claims, func(a, b claim) int { return strings.Compare(a.id, b.id) })
+	stage := routerStageDir(dir, routerXferScope)
+	var release []func()
+	var used []xferSessionMeta
+	done = func(applied bool) {
+		if applied {
+			for _, meta := range used {
+				removeXferSessionFiles(stage, meta, xferUploadMax)
+			}
+		}
+		for _, fn := range release {
+			fn()
+		}
+	}
+	defer func() {
+		if err != nil {
+			done(false)
+			done = nil
+		}
+	}()
+	for _, c := range claims {
+		unlock, err := s.xferUploads.acquire(ctx, stage+"\x00"+c.id)
+		if err != nil {
+			return done, err
+		}
+		release = append(release, unlock)
+		f := c.files[c.p]
+		meta, err := readXferMeta(stage, c.id)
+		if err != nil {
+			return done, fmt.Errorf("router file %q is not staged: %w", c.p, err)
+		}
+		part, err := xferSessionPart(stage, meta, xferUploadMax)
+		if err != nil {
+			return done, err
+		}
+		part.sha = f.SHA
+		if !meta.Committed || meta.Size != f.Size {
+			return done, fmt.Errorf("router file %q is not staged completely", c.p)
+		}
+		if err := part.verify(ctx); err != nil {
+			if ctx.Err() == nil { // unusable: the next sync sends it again
+				removeXferSessionFiles(stage, meta, xferUploadMax)
+			}
+			return done, fmt.Errorf("staged router file %q: %w", c.p, err)
+		}
+		f.staged = part.path
+		c.files[c.p] = f
+		used = append(used, meta)
+	}
+	return done, nil
+}
+
+// stageRouterFile sends a large file of the hub's folder to the node, from
+// where the last attempt at this same content stopped.
+func (sp *Super) stageRouterFile(ctx context.Context, client *http.Client, p string, f routerFile) error {
+	full, err := routerCheckedPath(sp.routerDir(), p)
+	if err != nil {
+		return err
+	}
+	before, err := routerPollStamp(full)
+	if err != nil {
+		return err
+	}
+	if before.size != f.Size {
+		return fmt.Errorf("%w: %s", errRouterFileChanged, p)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	do := nodeXferDo(client)
+	push := xferPushClient{prefix: routerXferPath, do: func(ctx context.Context, method, path string, body io.Reader, size int64, headers map[string]string) (*http.Response, error) {
+		if now, err := routerPollStamp(full); err != nil || now != before {
+			err = errors.Join(fmt.Errorf("%w: %s", errRouterFileChanged, p), err)
+			cancel(err) // retrying cannot help
+			return nil, err
+		}
+		resp, err := do(ctx, method, path, body, size, headers)
+		if err == nil && resp.StatusCode == http.StatusInsufficientStorage {
+			err = errors.Join(&nodeStatusError{Code: resp.StatusCode, msg: "node: " + resp.Status}, resp.Body.Close())
+			cancel(err)
+			return nil, err
+		}
+		return resp, err
+	}}
+	if _, err = push.pushFile(ctx, full, p, p, f.SHA); err != nil && context.Cause(ctx) != nil {
+		return context.Cause(ctx)
+	}
+	return err
+}
+
+// pullRouterFile brings a large file of the node's folder into the hub's
+// staging area. release ends its protection from expiry.
+func (sp *Super) pullRouterFile(ctx context.Context, peer routerPeer, p string, f routerFile) (_ routerFile, release func(), err error) {
+	stage := routerStageDir(sp.routerDir(), routerPullScope)
+	rawURL := "http://node" + routerPeerURL + "&raw=1&file=" + url.QueryEscape(p) + "&sha=" + url.QueryEscape(f.SHA)
+	part, _, sha, unlock, err := sp.s.xferUploads.pullHeld(ctx, peer.client, rawURL, stage, peer.machine, xferUploadMax)
+	if err == nil && sha != f.SHA {
+		dropXferPull(part)
+		unlock()
+		err = errRouterFileChanged
+	}
+	if err != nil {
+		return f, nil, fmt.Errorf("router file %q from node: %w", p, err)
+	}
+	f.staged = part
+	return f, func() {
+		if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) { // published
+			dropXferPull(part)
+		}
+		unlock()
+	}, nil
+}
+
+// placeRouterFile publishes f at full through commit, which sees complete,
+// synced content in a temporary file beside it.
+func placeRouterFile(full string, f routerFile, commit func(tmp, dest string) error) error {
+	if f.staged == "" {
+		return writeAtomicFile(full, f.Data, 0600, commit)
+	}
+	tmp, err := stageArchiveFile(full, nil, 0600)
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.staged, tmp); errors.Is(err, unix.EXDEV) {
+		// router/ is a volume of its own.
+		src, openErr := os.Open(f.staged)
+		if openErr != nil {
+			return errors.Join(openErr, os.Remove(tmp))
+		}
+		if err = errors.Join(writeAtomicReader(full, src, 0600, commit), src.Close(), os.Remove(tmp)); err != nil {
+			return err
+		}
+		return os.Remove(f.staged)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err = commit(tmp, full); err != nil {
+		return errors.Join(err, os.Rename(tmp, f.staged))
+	}
+	if err = os.Remove(tmp); errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return err
+}
+
+// routerScanHashes remembers the digests of large files between scans, so an
+// idle sync does not read them again. The identity includes the inode.
+var routerScanHashes = struct {
+	sync.Mutex
+	sha map[uploadStamp]routerScanHash
+}{sha: map[uploadStamp]routerScanHash{}}
+
+const routerScanHashCap = 4096
+
+type routerScanHash struct {
+	sha string
+	// Hashed long enough after the last write that no other write can hide
+	// behind the same timestamp.
+	settled bool
+}
+
+func scanRouterEntry(full, rel string, fi os.FileInfo) (routerFile, error) {
+	return routerEntryDigest(full, rel, fi, true)
+}
+
+func routerEntryDigest(full, rel string, fi os.FileInfo, needSettled bool) (routerFile, error) {
+	if fi.Size() <= maxRouterFile {
+		return readRouterEntry(full, rel, fi)
+	}
+	stamp, err := routerPollStamp(full)
+	if err != nil {
+		return routerFile{}, err
+	}
+	routerScanHashes.Lock()
+	known := routerScanHashes.sha[stamp]
+	routerScanHashes.Unlock()
+	if known.sha != "" && (known.settled || !needSettled) && stamp.size == fi.Size() {
+		return routerFile{Mod: fi.ModTime(), Size: stamp.size, SHA: known.sha}, nil
+	}
+	settledNow := routerStampSettled(stamp)
+	f, err := readRouterEntry(full, rel, fi)
+	if err != nil || f.SHA == "" {
+		return f, err
+	}
+	after, err := routerPollStamp(full)
+	if err != nil {
+		return routerFile{}, err
+	}
+	if after == stamp {
+		routerScanHashes.Lock()
+		if len(routerScanHashes.sha) >= routerScanHashCap {
+			clear(routerScanHashes.sha)
+		}
+		routerScanHashes.sha[stamp] = routerScanHash{f.SHA, settledNow}
+		routerScanHashes.Unlock()
+	}
+	return f, nil
+}
+
+// A sync first exchanges everything but the large files, so that they never
+// hold the notes up. Removals wait for a large file going the same way: it
+// may be the new place of what is removed.
+func splitRouterPhases(push, pull routerChanges, local, remote map[string]routerFile) [][2]routerChanges {
+	large := func(p string) bool { return routerFileChunked(local[p]) || routerFileChunked(remote[p]) }
+	split := func(c routerChanges) (first, last routerChanges) {
+		first = routerChanges{Put: map[string]routerFile{}, Replace: c.Replace, DelIfHash: c.DelIfHash}
+		last.Put = map[string]routerFile{}
+		for p, f := range c.Put {
+			if large(p) {
+				last.Put[p] = f
+			} else {
+				first.Put[p] = f
+			}
+		}
+		for _, p := range c.Del {
+			if len(last.Put) > 0 && !isRemoteGeminiRulePath(p) {
+				last.Del = append(last.Del, p)
+			} else {
+				first.Del = append(first.Del, p)
+			}
+		}
+		return first, last
+	}
+	push1, push2 := split(push)
+	pull1, pull2 := split(pull)
+	return [][2]routerChanges{{push1, pull1}, {push2, pull2}}
+}
+
+// holdOversizeRouterFiles leaves files above the transfer limit alone on
+// both sides and says so once per file, computer and excess.
+func (sp *Super) holdOversizeRouterFiles(machine string, local, remote map[string]routerFile) {
+	line := map[string]string{}
+	for _, side := range []struct {
+		name  string
+		files map[string]routerFile
+	}{{hubLabel, local}, {sp.machineLabel(machine), remote}} {
+		for p, f := range side.files {
+			if f.Size > xferUploadMax {
+				f.Big = true
+				side.files[p] = f
+				line[side.name+"\x00"+p] = fmt.Sprintf("- %s 上的 router/%s（%d MB）", side.name, p, f.Size>>20)
+			}
+		}
+	}
+	over := slices.Sorted(maps.Keys(line))
+	raw, err := json.Marshal(over)
+	if err != nil {
+		log.Printf("router oversize files: %v", err)
+		return
+	}
+	rs := &sp.rsync
+	rs.mu.Lock()
+	same := rs.oversize == machine+string(raw)
+	rs.oversize = machine + string(raw)
+	rs.mu.Unlock()
+	if same {
+		return
+	}
+	key := "router_oversize:" + machine
+	saved, err := kbKVString(sp.db, key)
+	if err != nil {
+		log.Printf("router oversize files: %v", err)
+		return
+	}
+	if cmp.Or(saved, "null") == string(raw) {
+		return
+	}
+	var told []string
+	if err := json.Unmarshal([]byte(cmp.Or(saved, "null")), &told); err != nil {
+		log.Printf("router oversize files: %v", err)
+	}
+	var lines []string
+	for _, id := range over {
+		if !slices.Contains(told, id) {
+			lines = append(lines, line[id])
+		}
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(lines) > 0 {
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("目录同步跳过了 %d 份超过 %d MB 的文件，它们只留在原来的电脑上，没有改动：\n%s",
+			len(lines), xferUploadMax>>20, routerNoticeList(lines)), "", "info")
+	}
+	if err := sp.saveStateDeltaLocked(sp.st, map[string]string{key: string(raw)}); err != nil {
+		log.Printf("router oversize files: %v", err)
+	}
+}
+
+const routerFullRetry = 10 * time.Minute
+
+type routerBackgroundSync struct{}
+
+var errRouterSyncHeld = errors.New("router sync waits for disk space")
+
+func routerErrorStatus(err error, status int) int {
+	if errors.Is(err, unix.ENOSPC) {
+		return http.StatusInsufficientStorage
+	}
+	return status
+}
+
+// heldPhase keeps background syncs from filling a full disk again and again.
+// Without room for the large files the notes still go back and forth.
+func (rs *routerSync) heldPhase(ctx context.Context, phase int) error {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if ctx.Value(routerBackgroundSync{}) != nil && time.Now().Before(rs.fullFor[phase]) {
+		return errRouterSyncHeld
+	}
+	return nil
+}
+
+// routerPhaseFailed says which computer is out of space, once until a sync
+// goes through again.
+func (sp *Super) routerPhaseFailed(machine string, phase int, err error) error {
+	var full string
+	var status *nodeStatusError
+	switch {
+	case errors.As(err, &status) && status.Code == http.StatusInsufficientStorage:
+		full = sp.machineLabel(machine)
+	case errors.Is(err, unix.ENOSPC), errors.Is(err, errXferQuotaExceeded):
+		full = hubLabel
+	default:
+		return err
+	}
+	rs := &sp.rsync
+	rs.mu.Lock()
+	rs.fullFor[phase] = time.Now().Add(routerFullRetry)
+	same := rs.full == full
+	rs.full = full
+	rs.mu.Unlock()
+	if same {
+		return err
+	}
+	key := "router_full:" + machine
+	told, qerr := kbKVString(sp.db, key)
+	if qerr != nil {
+		return errors.Join(err, qerr)
+	}
+	if told == full {
+		return err
+	}
+	what := "目录同步已暂停"
+	if phase > 0 {
+		what = fmt.Sprintf("超过 %d MB 的文件暂停同步，其余文件照常", xferChunk>>20)
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.addEntryLocked("event", mainThread, fmt.Sprintf("%s 的磁盘空间不足，%s。请清理这台电脑，之后每 %d 分钟自动再试。", full, what, int(routerFullRetry.Minutes())), "", "error")
+	return errors.Join(err, sp.saveStateDeltaLocked(sp.st, map[string]string{key: full}))
+}
+
+func (sp *Super) routerSpaceBack(machine string) {
+	rs := &sp.rsync
+	rs.mu.Lock()
+	known := rs.full == "-"
+	rs.full, rs.fullFor = "-", [2]time.Time{}
+	rs.mu.Unlock()
+	if known {
+		return
+	}
+	if _, err := sp.db.Exec(`DELETE FROM kv WHERE k=?`, "router_full:"+machine); err != nil {
+		log.Printf("router space notice: %v", err)
+	}
+}
+
+// noteRouterConflicts tells the human where both versions are. A sync that
+// is interrupted afterwards finds the same conflicts again.
+func (sp *Super) noteRouterConflicts(lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	slices.Sort(lines)
+	text := fmt.Sprintf("目录同步发现 %d 份文件在两台电脑上改得不一样，两份都留着，需要合并：\n%s", len(lines), routerNoticeList(lines))
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, e := range sp.st.Entries {
+		if e.Role == "event" && e.Text == text {
+			return
+		}
+	}
+	sp.addEntryLocked("event", mainThread, text, "", "info")
+	if err := sp.saveStateDeltaLocked(sp.st, nil); err != nil {
+		log.Printf("router conflict notice: %v", err)
+	}
+}
+
+const (
+	hubLabel           = "主站"
+	routerNoticeListed = 10
+)
+
+func routerNoticeList(lines []string) string {
+	if more := len(lines) - routerNoticeListed; more > 0 {
+		lines = append(slices.Clone(lines[:routerNoticeListed]), fmt.Sprintf("- 另有 %d 份", more))
+	}
+	return strings.Join(lines, "\n")
+}
