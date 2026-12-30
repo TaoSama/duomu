@@ -364,7 +364,7 @@ func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
 				d.mu.Lock()
 				sent, told := d.calls[0], d.replies[0]
 				d.mu.Unlock()
-				if o := d.h.store.out(told.Ref); o == nil || o.Kind != wantKind || o.Trigger != id {
+				if o := d.h.store.out(told.Ref); o == nil || o.Kind != wantKind || o.Trigger != d.request(id).ID {
 					t.Fatalf("told as %+v, want kind %s", o, wantKind)
 				}
 				if tc.off {
