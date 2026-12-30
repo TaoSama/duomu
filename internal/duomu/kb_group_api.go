@@ -167,11 +167,24 @@ type kbGroupGrant struct {
 	asker                 *Trigger // the request the calling assistant is answering
 	settings, departments string   // as they are stored
 	takeover              uint64
+	groups                map[string]string // extHost.kbGroupNames
 }
 
 func (g kbGroupGrant) holds(now kbGroupGrant) bool {
 	return g.asker != nil && now.asker != nil && g.asker.ID == now.asker.ID &&
-		g.settings == now.settings && g.departments == now.departments && g.takeover == now.takeover
+		g.settings == now.settings && g.departments == now.departments && g.takeover == now.takeover &&
+		g.named(now)
+}
+
+// named tells whether every group is still called what it was: a new name can
+// say that it is confidential. A group that only now got one changes nothing.
+func (g kbGroupGrant) named(now kbGroupGrant) bool {
+	for ref, name := range g.groups {
+		if now.groups[ref] != name {
+			return false
+		}
+	}
+	return true
 }
 
 // kbGroupGrantLocked reads the settings and lists under the lock they are saved
@@ -185,7 +198,7 @@ func (sp *Super) kbGroupGrantLocked(bc boundCaller, takeover uint64) (g kbGroupG
 			g.asker = &copied
 		}
 	}
-	g.takeover = takeover
+	g.takeover, g.groups = takeover, sp.s.ext.kbGroupNames()
 	if g.settings, err = kbKVString(sp.db, kbGroupSettingsKey); err == nil {
 		g.departments, err = kbKVString(sp.db, askerDepartmentsKey)
 	}
@@ -216,6 +229,7 @@ func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		cfg, err = decodeKBGroupSettings(grant.settings)
 	}
+	departments, wrong := decodeAskerDepartments(grant.departments)
 	var refused string
 	var reply kbGroupReply
 	switch {
@@ -227,13 +241,15 @@ func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
 		refused = "总开关没开"
 	case cfg.Takeover != grant.takeover:
 		refused = "主备切换后还没核对名单"
+	case wrong != nil || len(departments.Departments) == 0:
+		refused = "部门名单有误或是空的"
 	default:
 		// Both take a while. Nothing found leaves this function, the log
 		// included, before the asker is known to be allowed.
 		allowed := make(chan bool, 1)
-		go func() { allowed <- s.ext.askerInDepartment(grant.asker) }()
+		go func() { allowed <- s.ext.askerInDepartment(grant.asker, grant.departments, grant.takeover) }()
 		var found kbGroupReply
-		found, err = s.kbGroupLookup(r.Context(), kbGroupQuery{Query: query, Block: cfg.Block, Groups: s.ext.kbGroupNames()})
+		found, err = s.kbGroupLookup(r.Context(), kbGroupQuery{Query: query, Block: cfg.Block, Groups: grant.groups})
 		switch {
 		case !<-allowed:
 			refused = "提问人不在可看内部资料的部门，或没查到"
@@ -262,7 +278,7 @@ func (s *Server) settleKBGroupSearch(bc boundCaller, grant kbGroupGrant, query, 
 	defer sp.mu.Unlock()
 	if refused == "" {
 		if now, err := sp.kbGroupGrantLocked(bc, takeover); err != nil || !grant.holds(now) {
-			refused = "查询期间设置、名单或提问变了"
+			refused = "查询期间设置、名单、群名或提问变了"
 		}
 	}
 	if refused != "" {
@@ -286,6 +302,9 @@ func writeKBGroupResults(w http.ResponseWriter, results []kbGroupResult) {
 // inbox also calls a conversation without one after whoever wrote in it.
 func (h *extHost) kbGroupNames() map[string]string {
 	names := map[string]string{}
+	if h == nil {
+		return names
+	}
 	for _, c := range h.store.list(larkxID) {
 		if c.Kind == chatGroup && c.Named {
 			names[c.ID] = c.Name

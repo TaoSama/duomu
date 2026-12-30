@@ -74,9 +74,11 @@ func TestKBGroupNeedsTheGroupsOwnName(t *testing.T) {
 	r.sp.s.ext.store.mu.Lock()
 	delete(r.sp.s.ext.store.convs, "larkx:gone")
 	r.sp.s.ext.store.mu.Unlock()
+	r.chat("blank", "group", " \u3000")
+	r.conv("blank", "group", " \u3000", true)
 	r.chat("renamed", "group", "普通群")
 	r.conv("renamed", "group", "普通群（保密）", true)
-	for _, chat := range []string{"open", "sender", "number", "gone", "renamed"} {
+	for _, chat := range []string{"open", "sender", "number", "gone", "blank", "renamed"} {
 		r.project("p-"+chat, "压测"+chat, [2]string{kbGroupChatID(chat), "压测结论来自" + chat})
 	}
 	r.mark("")
@@ -95,9 +97,11 @@ func TestInboxKnowsAChatsOwnName(t *testing.T) {
 	if !c.Named {
 		t.Error("a name from the app was not told apart")
 	}
-	c = inboxConversation(m, incomingMsg{Chat: "c", SenderName: "同事丁"}, &c)
-	if c.Name != "同事丙" || !c.Named {
-		t.Errorf("a message without the name lost it: %q named %t", c.Name, c.Named)
+	for _, name := range []string{"", " \u3000\t"} {
+		later := inboxConversation(m, incomingMsg{Chat: "c", ChatName: name, SenderName: "同事丁"}, &c)
+		if later.Name != "同事丙" || later.Named {
+			t.Errorf("after a message with the name %q: %q named %t", name, later.Name, later.Named)
+		}
 	}
 	r := newKBGroupRig(t)
 	r.conv("c", chatGroup, "同事丙", false)
@@ -422,8 +426,11 @@ func TestKBGroupSearchChecksAgainBeforeItAnswers(t *testing.T) {
 		"a line was added": func(r kbGroupRig) {
 			r.exec(`UPDATE kv SET v=json_set(v,'$.block[#]',json('{"text":"压测"}'),'$.version',2) WHERE k=?`, kbGroupSettingsKey)
 		},
-		"the list broke":      func(r kbGroupRig) { r.exec(`UPDATE kv SET v='{' WHERE k=?`, kbGroupSettingsKey) },
-		"departments changed": func(r kbGroupRig) { r.exec(`DELETE FROM kv WHERE k=?`, askerDepartmentsKey) },
+		"the list broke":          func(r kbGroupRig) { r.exec(`UPDATE kv SET v='{' WHERE k=?`, kbGroupSettingsKey) },
+		"departments changed":     func(r kbGroupRig) { r.exec(`DELETE FROM kv WHERE k=?`, askerDepartmentsKey) },
+		"departments broke":       func(r kbGroupRig) { r.exec(`UPDATE kv SET v='{' WHERE k=?`, askerDepartmentsKey) },
+		"the group was renamed":   func(r kbGroupRig) { r.conv("open", chatGroup, "【保密】周会群", true) },
+		"the group lost its name": func(r kbGroupRig) { r.conv("open", chatGroup, "周会群", false) },
 		"another request": func(r kbGroupRig) {
 			r.ask(member)
 			r.sp.mu.Lock()
@@ -452,5 +459,103 @@ func TestKBGroupSearchChecksAgainBeforeItAnswers(t *testing.T) {
 				t.Errorf("log = %q %q", summary, raw)
 			}
 		})
+	}
+}
+
+// The same request can search again; what let it through the first time has to
+// hold every time.
+func TestKBGroupChecksTheDepartmentsEveryTime(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+	r.mark("")
+	asked := 0
+	*r.during = func() { asked++ }
+	good, err := kbKVString(r.sp.db, askerDepartmentsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := func(step string, want, wantAsked int) {
+		t.Helper()
+		if got := r.results("压测"); len(got) != want || asked != wantAsked {
+			t.Errorf("%s: given %v, asked %d times", step, got, asked)
+		}
+	}
+	given("first", 1, 1)
+	given("again", 1, 1)
+	r.exec(`UPDATE kv SET v='{' WHERE k=?`, askerDepartmentsKey)
+	given("damaged", 0, 1)
+	r.exec(`UPDATE kv SET v=json_set(?,'$.departments',json('[]')) WHERE k=?`, good, askerDepartmentsKey)
+	given("empty", 0, 1)
+	r.exec(`DELETE FROM kv WHERE k=?`, askerDepartmentsKey)
+	given("gone", 0, 1)
+	storeAskerDepartments(t, r.sp.db, askerDepartmentsKey, "1002")
+	given("another list", 1, 2)
+	r.exec(`UPDATE kv SET v=json_set(v,'$.takeover',3) WHERE k=?`, kbGroupSettingsKey)
+	r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: 3}}}
+	given("after a takeover", 1, 3)
+}
+
+// A document that isn't given isn't linked to either.
+func TestKBGroupLinksToDocumentsThatAreNotGiven(t *testing.T) {
+	const second = "https://example.feishu.cn/docx/DocTokenExample02"
+	for name, tc := range map[string]struct {
+		change func(kbGroupRig)
+		want   []string
+	}{
+		"both given":          {func(kbGroupRig) {}, []string{"压测公开进展", "压测见 " + kbGroupTestDoc, "压测见 " + second, "压测方案摘要", "压测报告摘要"}},
+		"confidential group":  {func(r kbGroupRig) { r.link("doc", kbGroupChatID("secret"), "derived_from") }, []string{"压测公开进展", "压测见 " + second, "压测报告摘要"}},
+		"title on the list":   {func(r kbGroupRig) { r.exec(`UPDATE kb_objects SET title='X计划方案' WHERE object_id='doc'`) }, []string{"压测公开进展", "压测见 " + second, "压测报告摘要"}},
+		"hidden by the owner": {func(r kbGroupRig) { r.exec(`UPDATE kb_objects SET status='trashed' WHERE object_id='doc'`) }, []string{"压测公开进展", "压测见 " + second, "压测报告摘要"}},
+		"one links to another": {func(r kbGroupRig) {
+			r.link("doc", kbGroupChatID("secret"), "derived_from")
+			r.exec(`UPDATE kb_entity_meta SET note=? WHERE object_id='other'`, "压测报告，方案见 "+kbGroupTestDoc)
+		}, []string{"压测公开进展"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newKBGroupRig(t)
+			open := kbGroupChatID("open")
+			r.doc("doc", "压测方案", kbGroupTestDoc, "压测方案摘要", "open")
+			r.doc("other", "压测报告", second, "压测报告摘要", "open")
+			r.project("p", "压测", [2]string{open, "压测公开进展"}, [2]string{open, "压测见 " + kbGroupTestDoc}, [2]string{open, "压测见 " + second})
+			tc.change(r)
+			r.mark("")
+			got := r.results("压测")
+			for _, text := range tc.want {
+				if _, ok := got[text]; !ok {
+					t.Errorf("%q is missing", text)
+				}
+				delete(got, text)
+			}
+			if len(got) != 0 {
+				t.Errorf("given all the same: %v", got)
+			}
+		})
+	}
+	t.Run("not checked yet", func(t *testing.T) {
+		r := newKBGroupRig(t)
+		r.project("p", "压测", [2]string{kbGroupChatID("open"), "压测见 " + kbGroupTestDoc})
+		r.mark("")
+		r.doc("doc", "压测方案", kbGroupTestDoc, "压测方案摘要", "open")
+		if got := r.results("压测"); len(got) != 0 {
+			t.Errorf("given %v", got)
+		}
+	})
+}
+
+// A title that isn't given can still be what a group itself wrote. That line is
+// given if all it comes from may be, and not at all otherwise.
+func TestKBGroupWordsOfAWithheldTitle(t *testing.T) {
+	r := newKBGroupRig(t)
+	open, dm := kbGroupChatID("open"), kbGroupChatID("dm")
+	r.topic("t", "鲸鱼", map[string][]string{"鲸鱼公开的要点": {open}, "鲸鱼混来的要点": {open, dm}, "鲸鱼私下的要点": {dm}})
+	r.mark("")
+	got := r.results("鲸鱼")
+	if len(got) != 1 {
+		t.Fatalf("given %v, want only the line a group wrote", got)
+	}
+	for text, result := range got {
+		if !strings.Contains(text, "鲸鱼公开的要点") || result.Title != "" {
+			t.Errorf("given %q under %q", text, result.Title)
+		}
 	}
 }

@@ -1,6 +1,8 @@
 package duomu
 
 import (
+	"context"
+	"database/sql"
 	"regexp"
 	"slices"
 	"strings"
@@ -249,6 +251,42 @@ var (
 	// Private addresses, and any with a port: a bare "16.3.0.1" is a version.
 	kbGroupAddressRe = regexp.MustCompile(`(?:^|[^\d.])(?:(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}(?:$|[^\d.])|\d{1,3}(?:\.\d{1,3}){3}[:：]\d)|\[[0-9a-fA-F:]+:[0-9a-fA-F:]*\]:\d|(?i:\bssh\s+\S+@)`)
 )
+
+// addDocuments has the policy withhold every text with a link to a document
+// that isn't given itself, whatever the reason, also one that isn't shown to
+// the owner any more. That can rule out further documents.
+func (p *kbGroupPolicy) addDocuments(ctx context.Context, db *sql.DB, units []kbGroupUnit, verdict func(*kbGroupUnit) string) error {
+	documents := map[string]*kbGroupUnit{} // by token; nil if not among the units
+	err := kbGroupRows(ctx, db, `SELECT canonical_url FROM kb_items`, func(scan func(...any) error) error {
+		var link string
+		if err := scan(&link); err != nil {
+			return err
+		}
+		if token, ok := strings.CutPrefix(kbGroupDocKey(link), kbGroupDocKeyPrefix); ok {
+			documents[token] = nil
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := range units {
+		if token, ok := strings.CutPrefix(kbGroupDocKey(units[i].URL), kbGroupDocKeyPrefix); ok {
+			documents[token] = &units[i]
+		}
+	}
+	for more := true; more; {
+		more = false
+		for token, u := range documents {
+			if u == nil || verdict(u) != "" {
+				p.tokens = append(p.tokens, token)
+				delete(documents, token)
+				more = true
+			}
+		}
+	}
+	return nil
+}
 
 // withhold tells why the entry stays hidden, or "".
 func (p *kbGroupPolicy) withhold(u *kbGroupUnit) string {

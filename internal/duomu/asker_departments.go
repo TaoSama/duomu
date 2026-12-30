@@ -91,7 +91,14 @@ func loadAskerDepartments(ctx context.Context, db *sql.DB, key string) (askerDep
 	if err != nil {
 		return askerDepartmentList{}, err
 	}
+	return decodeAskerDepartments(raw)
+}
+
+func decodeAskerDepartments(raw string) (askerDepartmentList, error) {
 	var l askerDepartmentList
+	if raw == "" {
+		return l, nil
+	}
 	if json.Unmarshal([]byte(raw), &l) != nil || l.check() != nil || l.At.IsZero() {
 		return askerDepartmentList{}, errors.New("the stored department list is damaged")
 	}
@@ -259,6 +266,5 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		queuedWriteError(w, err)
 		return
 	}
-	s.ext.departments.answers.Clear() // they are for the list before
 	s.writeAskerDepartments(w, r)
 }

@@ -75,6 +75,12 @@ func TestDeliveryBatchKeepsAskersApart(t *testing.T) {
 	}
 }
 
+// askerInside asks with the list that is stored now.
+func askerInside(h *extHost, t *Trigger) bool {
+	raw, err := kbKVString(h.sp.db, askerDepartmentsKey)
+	return err == nil && h.askerInDepartment(t, raw, 0)
+}
+
 // departmentHost is a host whose larkx extension answers asker_in_department
 // with reply.
 func departmentHost(t *testing.T, reply func(uid string) (bool, error)) (h *extHost, asked chan extproto.InboxLarkActionRequest) {
@@ -115,7 +121,7 @@ func TestAskerInDepartment(t *testing.T) {
 		n++
 		tr := departmentQuestion(fmt.Sprintf("t%d", n), inside)
 		change(tr)
-		return h.askerInDepartment(tr)
+		return askerInside(h, tr)
 	}
 	if !ask(func(*Trigger) {}) {
 		t.Fatal("someone in the department was refused")
@@ -175,7 +181,7 @@ func TestAskerInDepartmentHoldsOneAnswerPerQuestion(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if !h.askerInDepartment(first) {
+			if !askerInside(h, first) {
 				t.Error("refused")
 			}
 		})
@@ -186,31 +192,31 @@ func TestAskerInDepartmentHoldsOneAnswerPerQuestion(t *testing.T) {
 	}
 
 	inside.Store(false) // a transfer
-	if !h.askerInDepartment(first) {
+	if !askerInside(h, first) {
 		t.Error("the answer changed within a question")
 	}
-	if h.askerInDepartment(departmentQuestion("t2", "u1")) {
+	if askerInside(h, departmentQuestion("t2", "u1")) {
 		t.Error("the next question still got the old answer")
 	}
 
 	inside.Store(true)
 	fails.Store(true)
 	failed := departmentQuestion("t3", "u1")
-	if h.askerInDepartment(failed) {
+	if askerInside(h, failed) {
 		t.Error("allowed on a failure")
 	}
 	fails.Store(false)
-	if h.askerInDepartment(failed) {
+	if askerInside(h, failed) {
 		t.Error("a question refused on a failure was let through later")
 	}
 
 	before := len(asked)
 	h.departments.started = time.Now() // a restart
 	h.departments.answers.Clear()
-	if h.askerInDepartment(first) || h.askerInDepartment(failed) || len(asked) != before {
+	if askerInside(h, first) || askerInside(h, failed) || len(asked) != before {
 		t.Error("a question from before a restart was let through")
 	}
-	if !h.askerInDepartment(departmentQuestion("t4", "u1")) {
+	if !askerInside(h, departmentQuestion("t4", "u1")) {
 		t.Error("a question after the restart was refused")
 	}
 }
@@ -220,11 +226,11 @@ func TestAskerInDepartmentLateAnswerIsNo(t *testing.T) {
 	h, _ := departmentHost(t, func(string) (bool, error) { <-release; return true, nil })
 	h.departments.wait = 50 * time.Millisecond
 	q := departmentQuestion("t1", "u1")
-	if h.askerInDepartment(q) {
+	if askerInside(h, q) {
 		t.Error("allowed without an answer")
 	}
 	close(release)
-	if h.askerInDepartment(q) {
+	if askerInside(h, q) {
 		t.Error("the late answer counted")
 	}
 }
@@ -240,7 +246,7 @@ func TestAskerInDepartmentWaitsCountTowardsTheDeadline(t *testing.T) {
 		held := lock(h)
 		held.Lock()
 		time.AfterFunc(150*time.Millisecond, held.Unlock)
-		if h.askerInDepartment(q) || h.askerInDepartment(q) {
+		if askerInside(h, q) || askerInside(h, q) {
 			t.Errorf("%s: allowed past the deadline", name)
 		}
 	}
@@ -250,7 +256,7 @@ func TestAskerInDepartmentLogsNoNames(t *testing.T) {
 	for code, want := range map[string]string{"internal": "internal", "not_signed_in": "not_signed_in", "甲在示例部门": "internal"} {
 		h, _ := departmentHost(t, func(string) (bool, error) { return true, extproto.Errorf(code, "甲 u1 示例部门 1001") })
 		logged := captureUsageLogs(t)
-		if h.askerInDepartment(departmentQuestion("t1", "u1")) {
+		if askerInside(h, departmentQuestion("t1", "u1")) {
 			t.Error("allowed on a failure")
 		}
 		out := logged.String()
@@ -263,15 +269,15 @@ func TestAskerInDepartmentLogsNoNames(t *testing.T) {
 func TestAskerInDepartmentChecksEachCallersDeadline(t *testing.T) {
 	h, _ := departmentHost(t, func(string) (bool, error) { return true, nil })
 	q := departmentQuestion("t1", "u1")
-	if !h.askerInDepartment(q) {
+	if !askerInside(h, q) {
 		t.Fatal("refused")
 	}
 	h.departments.wait = time.Nanosecond
-	if h.askerInDepartment(q) {
+	if askerInside(h, q) {
 		t.Error("a known answer was given past the deadline")
 	}
 	h.departments.wait = 0
-	if h.askerInDepartment(q) {
+	if askerInside(h, q) {
 		t.Error("let through after a no")
 	}
 }
@@ -295,7 +301,7 @@ func (c *lateContext) Err() error {
 func TestAskerInDepartmentDropsAnAnswerAfterTheDeadline(t *testing.T) {
 	ctx := &lateContext{Context: t.Context()}
 	h, _ := departmentHost(t, func(string) (bool, error) { ctx.late.Store(true); return true, nil })
-	if inside, err := h.lookUpDepartment(ctx, "larkx:11", "u1"); inside || !errors.Is(err, context.DeadlineExceeded) {
+	if inside, err := h.lookUpDepartment(ctx, "larkx:11", "u1", askerDepartmentList{}); inside || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a late answer counted: %t, %v", inside, err)
 	}
 }
@@ -316,7 +322,7 @@ func TestAskerInDepartmentIgnoresAReplacedExtension(t *testing.T) {
 		var run *extRun
 		h, _ = departmentHost(t, func(string) (bool, error) { replace(h, run); return true, nil })
 		run = h.run(larkxID)
-		if h.askerInDepartment(departmentQuestion("t1", "u1")) {
+		if askerInside(h, departmentQuestion("t1", "u1")) {
 			t.Errorf("%s: the old connection's answer counted", name)
 		}
 	}
@@ -326,21 +332,29 @@ func TestAskerInDepartmentForgetsOldAnswers(t *testing.T) {
 	h, asked := departmentHost(t, func(string) (bool, error) { return true, nil })
 	h.departments.started = time.Time{}
 	old := departmentQuestion("t1", "u1")
-	if !h.askerInDepartment(old) {
+	if !askerInside(h, old) {
 		t.Fatal("refused")
 	}
 	<-asked
-	kept, _ := h.departments.answers.Load("t1")
+	kept := func(id string) (answer *larkDepartmentAnswer) {
+		h.departments.answers.Range(func(q, a any) bool {
+			if q.(larkDepartmentQuestion).trigger == id {
+				answer = a.(*larkDepartmentAnswer)
+			}
+			return true
+		})
+		return answer
+	}
 	past := time.Now().Add(-larkDepartmentLife - time.Second)
-	old.At, kept.(*larkDepartmentAnswer).asked = past, past
-	if !h.askerInDepartment(departmentQuestion("t2", "u1")) {
+	old.At, kept("t1").asked = past, past
+	if !askerInside(h, departmentQuestion("t2", "u1")) {
 		t.Fatal("refused")
 	}
 	<-asked
-	if _, ok := h.departments.answers.Load("t1"); ok {
+	if kept("t1") != nil {
 		t.Error("the old answer is still kept")
 	}
-	if h.askerInDepartment(old) || len(asked) != 0 {
+	if askerInside(h, old) || len(asked) != 0 {
 		t.Error("an old question was looked up again")
 	}
 }

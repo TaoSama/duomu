@@ -195,7 +195,7 @@ func (l *kbGroupLibrary) conversations(object *kbGroupObject) kbGroupOrigin {
 		o.trouble = kbGroupUnknownOrigin
 	}
 	for _, c := range object.chats {
-		name := l.groups[c.ref]
+		name := strings.TrimSpace(l.groups[c.ref])
 		one := kbGroupOrigin{current: []string{name}}
 		if _, number, ok := strings.Cut(c.ref, ":"); ok {
 			one.ids = []string{kbGroupChatKey(number)}

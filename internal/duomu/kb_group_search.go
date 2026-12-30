@@ -98,21 +98,27 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 	if err != nil {
 		return reply, err
 	}
+	verdict := func(u *kbGroupUnit) string {
+		if reason := policy.withhold(u); reason != "" {
+			return reason
+		}
+		switch mark, ok := marks[u.ref]; {
+		case !ok || mark.digest == "" || mark.digest != u.digest(policy):
+			return kbGroupUnmarked
+		case mark.reason != "":
+			return kbGroupModelRefused
+		}
+		return ""
+	}
+	if err := policy.addDocuments(ctx, e.db, units, verdict); err != nil {
+		return reply, err
+	}
 	archives := kbGroupArchives{store: e.store, read: map[string]string{}}
 	for _, h := range hits {
 		if err := ctx.Err(); err != nil {
 			return reply, err
 		}
-		reason := policy.withhold(h.kbGroupUnit)
-		if reason == "" {
-			mark, ok := marks[h.ref]
-			switch {
-			case !ok || mark.digest == "" || mark.digest != h.digest(policy):
-				reason = kbGroupUnmarked
-			case mark.reason != "":
-				reason = kbGroupModelRefused
-			}
-		}
+		reason := verdict(h.kbGroupUnit)
 		if reason == "" { // last, as it reads files
 			quoted, err := archives.quoted(h.kbGroupUnit)
 			switch {
