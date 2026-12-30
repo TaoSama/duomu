@@ -292,3 +292,38 @@ test("attach shares a single global resize listener and cleans up detached or ex
   assert.equal(win.resizeListenerCount(), 0, "releasing the last scroller removes the window resize listener");
   assert.equal(win.vvResizeListenerCount(), 0, "releasing the last scroller removes the visualViewport resize listener");
 });
+
+test("syncSticky marks data-list-fold-stuck and lifts adjacent session-jump-anchor only while stuck", () => {
+  const { api } = loadListFold({ innerHeight: 900 });
+  const makeStyle = () => {
+    const props = new Map();
+    return {
+      setProperty: (k, v) => props.set(k, v),
+      removeProperty: (k) => props.delete(k),
+      getPropertyValue: (k) => props.get(k) || "",
+    };
+  };
+  const anchor = {
+    classList: makeClassList(["session-jump-anchor"]),
+    style: makeStyle(),
+  };
+  const container = makeNode({ rect: { top: -300, bottom: 1400, left: 0, right: 390, width: 390, height: 1700 }, dataset: { listFoldContainer: "" } });
+  const btn = makeNode({ tagName: "BUTTON", rect: { top: 611, bottom: 646, left: 0, right: 390, width: 390, height: 35 }, parent: container });
+  btn._matches = () => true;
+  const scroller = makeNode({ rect: { top: 96, bottom: 646, left: 0, right: 390, width: 390, height: 550 }, children: [btn] });
+  scroller.style = makeStyle();
+  scroller.nextElementSibling = anchor;
+  container.parentElement = scroller;
+
+  api.syncSticky(scroller);
+  assert.equal(scroller.dataset.listFoldStuck, "1");
+  assert.equal(scroller.style.getPropertyValue("--list-fold-stuck-h"), "35px");
+  assert.equal(anchor.style.getPropertyValue("--list-fold-stuck-h"), "35px");
+
+  // Scroll to bottom so container bottom fits inside scroller -> no longer stuck.
+  container.getBoundingClientRect = () => ({ top: -1054, bottom: 646, left: 0, right: 390, width: 390, height: 1700 });
+  api.syncSticky(scroller);
+  assert.equal(scroller.dataset.listFoldStuck, undefined);
+  assert.equal(scroller.style.getPropertyValue("--list-fold-stuck-h"), "");
+  assert.equal(anchor.style.getPropertyValue("--list-fold-stuck-h"), "");
+});

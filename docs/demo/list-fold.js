@@ -94,6 +94,24 @@
     return new Set(winners);
   }
 
+  function syncStuckHost(scroller, stuckHeight) {
+    if (!scroller) return;
+    const h = Number.isFinite(stuckHeight) && stuckHeight > 0 ? Math.ceil(stuckHeight) : 0;
+    const nextSibling = scroller.nextElementSibling;
+    const liftTarget = nextSibling && (nextSibling.classList?.contains?.("session-jump-anchor") || nextSibling.id === "super-composer")
+      ? nextSibling
+      : null;
+    if (h > 0) {
+      if (scroller.dataset) scroller.dataset.listFoldStuck = "1";
+      scroller.style?.setProperty?.("--list-fold-stuck-h", `${h}px`);
+      liftTarget?.style?.setProperty?.("--list-fold-stuck-h", `${h}px`);
+    } else {
+      if (scroller.dataset) delete scroller.dataset.listFoldStuck;
+      scroller.style?.removeProperty?.("--list-fold-stuck-h");
+      liftTarget?.style?.removeProperty?.("--list-fold-stuck-h");
+    }
+  }
+
   function clearSticky(scroller, toggleSelector) {
     if (!scroller || typeof scroller.querySelectorAll !== "function") return;
     const seen = new Set();
@@ -109,6 +127,7 @@
         el.classList.remove("is-stuck");
       }
     }
+    syncStuckHost(scroller, 0);
   }
 
   function isHiddenInDOM(el, scroller) {
@@ -179,6 +198,7 @@
       candidates.push({
         btn,
         stickyEl,
+        btnH,
         tall,
         wouldStick,
         visibleOverlap,
@@ -195,12 +215,16 @@
     }
 
     const winners = pickColumnWinners(candidates.filter((c) => c.wouldStick));
+    let maxStuckH = 0;
     for (const c of candidates) {
       const conflictsWithWinner = c.wouldStick && !winners.has(c);
       const enableSticky = c.tall && !conflictsWithWinner;
+      const isStuck = enableSticky && winners.has(c);
       c.stickyEl.classList.toggle("is-sticky", enableSticky);
-      c.stickyEl.classList.toggle("is-stuck", enableSticky && winners.has(c));
+      c.stickyEl.classList.toggle("is-stuck", isStuck);
+      if (isStuck && c.btnH > maxStuckH) maxStuckH = c.btnH;
     }
+    syncStuckHost(scroller, maxStuckH);
   }
 
   function observe(scroller, opts = {}) {
@@ -253,6 +277,7 @@
         }
         scroller.removeEventListener("scroll", onScroll);
         scroller.removeEventListener("toggle", onToggle, true);
+        syncStuckHost(scroller, 0);
         ro?.disconnect();
         ro = null;
         activeControllers.delete(ctrl);

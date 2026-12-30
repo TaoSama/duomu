@@ -44,7 +44,7 @@ const waitFrames = (page, n = 3) => page.evaluate(
   n,
 );
 
-function buildExtraDemoScript() {
+function buildExtraDemoScript({ idlePane = false } = {}) {
   let source = readFileSync(path.join(demoDir, "demo.js"), "utf8");
   const now = Date.now();
   const extraHistory = Array.from({ length: 34 }, (_, i) => ({
@@ -77,6 +77,17 @@ function buildExtraDemoScript() {
     { kind: "user", text: `第 ${i + 1} 条提问：请检查迁移脚本 #${i + 1} 的回滚路径`, at: new Date(now - (45 - i) * 60000).toISOString() },
     { kind: "assistant", text: `已核对第 ${i + 1} 项迁移脚本，结论清晰。`, at: new Date(now - (45 - i) * 60000 + 15000).toISOString() },
   ])).flat();
+
+  if (idlePane) {
+    source = source.replace(
+      'pane_id: "w3:p1", workspace_id: "w3", name: "codex-1", kind: "codex", status: "blocked"',
+      'pane_id: "w3:p1", workspace_id: "w3", name: "codex-1", kind: "codex", status: "idle"',
+    );
+    source = source.replace(
+      'const approvals = { "w3:p1": demoApproval };',
+      "const approvals = {};",
+    );
+  }
 
   source = source.replace(
     "  const history = [",
@@ -248,7 +259,7 @@ function buildExtraKBDemoScript() {
   return source + patch;
 }
 
-async function openApp(t, { width = 1440, height = 900, isMobile = false, hasTouch = false, hash = "#/duomu" } = {}) {
+async function openApp(t, { width = 1440, height = 900, isMobile = false, hasTouch = false, hash = "#/duomu", idlePane = false } = {}) {
   const b = await getBrowser();
   const context = await b.newContext({
     viewport: { width, height },
@@ -289,7 +300,7 @@ async function openApp(t, { width = 1440, height = 900, isMobile = false, hasTou
   });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
-  const patchedDemo = buildExtraDemoScript();
+  const patchedDemo = buildExtraDemoScript({ idlePane });
   const patchedKBDemo = buildExtraKBDemoScript();
   await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript; charset=utf-8", body: patchedDemo }));
   await page.route("**/kb-demo.js", (route) => route.fulfill({ contentType: "text/javascript; charset=utf-8", body: patchedKBDemo }));
@@ -641,9 +652,11 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const tr = thread.getBoundingClientRect();
         const br = btn.getBoundingClientRect();
-        const cx = Math.round(br.left + Math.min(80, br.width / 2));
+        const cx = Math.round(br.left + br.width / 2);
         const cy = Math.round(br.top + br.height / 2);
         const hitEl = document.elementsFromPoint(cx, cy)[0];
+        const jumpBtn = document.querySelector("#pane-jump:not([hidden])");
+        const jr = jumpBtn?.getBoundingClientRect() || null;
         resolve({
           text: btn.innerText.trim(),
           afterRows: !!(rowsWrap.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -656,6 +669,8 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
           bottomDiff: Math.abs(br.bottom - tr.bottom),
           inThread: br.top >= tr.top - 1 && br.bottom <= tr.bottom + 2,
           hitToggle: Boolean(hitEl?.closest?.("[data-turn-files-toggle]")),
+          jumpVisible: Boolean(jr),
+          jumpClear: !jr || jr.bottom <= br.top - 10,
           cx,
           cy,
         });
@@ -667,7 +682,8 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
     assert.equal(mid.isStuck, true, `${vp.name}: toggle must get .is-stuck mid-scroll`);
     assert.equal(mid.inThread, true, `${vp.name}: sticky toggle must stay inside #thread (btn=${mid.btnTop}..${mid.btnBottom}, thread=${mid.threadTop}..${mid.threadBottom})`);
     assert.ok(mid.bottomDiff <= 4, `${vp.name}: sticky toggle must sit at #thread bottom (diff=${mid.bottomDiff})`);
-    assert.equal(mid.hitToggle, true, `${vp.name}: sticky toggle coordinates must be directly hittable`);
+    assert.equal(mid.hitToggle, true, `${vp.name}: center of sticky toggle must hit toggle, not jump button`);
+    assert.equal(mid.jumpClear, true, `${vp.name}: #pane-jump must stay clearly above sticky toggle`);
 
     // Regression #2: switching away to another pane and returning resets the
     // expanded file list back to collapsed, matching main's <details> park behavior.
@@ -695,7 +711,7 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
     assert.match(returned.text, /其余 60 个文件/, `${vp.name}: returning to parked pane must restore collapsed label`);
     assert.equal(returned.isStuck, false, `${vp.name}: returning to parked pane must not leave stuck class`);
 
-    // Expand again, scroll mid-list, and tap/click the stuck bar directly to collapse.
+    // Expand again, scroll mid-list, and tap/click the exact center of the stuck bar to collapse.
     const reToggle = page.locator("#thread [data-turn-files-toggle]");
     if (vp.hasTouch) await reToggle.tap();
     else await reToggle.click();
@@ -706,7 +722,7 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
       rows[Math.floor(rows.length / 2)].scrollIntoView({ block: "center" });
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const br = document.querySelector('#thread [data-turn-files-toggle][aria-expanded="true"]').getBoundingClientRect();
-        resolve({ x: Math.round(br.left + Math.min(80, br.width / 2)), y: Math.round(br.top + br.height / 2) });
+        resolve({ x: Math.round(br.left + br.width / 2), y: Math.round(br.top + br.height / 2) });
       })));
     });
     if (vp.hasTouch) await page.touchscreen.tap(tapCoords.x, tapCoords.y);
@@ -726,6 +742,129 @@ test("Real pane session (#/p/<id>) worker turn changed files (65 files) sticks m
     });
     assert.match(after.text, /其余 60 个文件/, `${vp.name}: collapsed text restored`);
     assert.equal(after.visible, true, `${vp.name}: collapsed toggle stays visible inside #thread`);
+    assert.deepEqual(errors, [], `${vp.name}: no page errors`);
+  }
+});
+
+test("Idle pane (#/p/w3:p1 without decision card) lifts #pane-jump above stuck collapse bar with zero overlap across 390/412/1440px", { skip: !hasBrowser }, async (t) => {
+  for (const vp of [
+    { name: "phone-390", width: 390, height: 844, isMobile: true, hasTouch: true },
+    { name: "phone-412", width: 412, height: 915, isMobile: true, hasTouch: true },
+    { name: "desktop-1440", width: 1440, height: 900, isMobile: false, hasTouch: false },
+  ]) {
+    const { page, errors } = await openApp(t, { ...vp, hash: "#/p/w3:p1", idlePane: true });
+    await page.waitForSelector("#detail:not([hidden]) #thread [data-turn-files-toggle]");
+    await waitFrames(page);
+
+    // Baseline when NOT stuck: scrolling up shows #pane-jump at bottom: 12px.
+    const baseJump = await page.evaluate(() => {
+      const thread = document.querySelector("#thread");
+      thread.scrollTop = 0;
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const tr = thread.getBoundingClientRect();
+        const jump = document.querySelector("#pane-jump");
+        const jr = jump.getBoundingClientRect();
+        resolve({
+          stuckAttr: thread.dataset.listFoldStuck || "",
+          jumpHidden: jump.hidden,
+          bottomOffset: Math.round(tr.bottom - jr.bottom),
+        });
+      })));
+    });
+    assert.equal(baseJump.stuckAttr, "", `${vp.name}: baseline must not set data-list-fold-stuck`);
+    assert.equal(baseJump.jumpHidden, false, `${vp.name}: #pane-jump appears when scrolled up`);
+    assert.ok(Math.abs(baseJump.bottomOffset - 12) <= 2, `${vp.name}: unstuck #pane-jump stays at baseline 12px (got ${baseJump.bottomOffset})`);
+
+    // Expand 65 files and scroll row 31 to middle so both stuck bar and #pane-jump show.
+    const toggleLoc = page.locator("#thread [data-turn-files-toggle]");
+    await toggleLoc.scrollIntoViewIfNeeded();
+    if (vp.hasTouch) await toggleLoc.tap();
+    else await toggleLoc.click();
+    await page.waitForSelector('#thread [data-turn-files-toggle][aria-expanded="true"]');
+    await waitFrames(page);
+
+    const mid = await page.evaluate(() => {
+      const thread = document.querySelector("#thread");
+      const rows = [...thread.querySelectorAll(".worker-turn-more-rows .worker-turn-file")];
+      rows[30].scrollIntoView({ block: "center" });
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const btn = thread.querySelector('[data-turn-files-toggle][aria-expanded="true"]');
+        const jump = document.querySelector("#pane-jump");
+        const br = btn.getBoundingClientRect();
+        const jr = jump.getBoundingClientRect();
+        const btnCx = Math.round(br.left + br.width / 2);
+        const btnCy = Math.round(br.top + br.height / 2);
+        const jumpCx = Math.round(jr.left + jr.width / 2);
+        const jumpCy = Math.round(jr.top + jr.height / 2);
+        resolve({
+          isStuck: btn.classList.contains("is-stuck"),
+          stuckAttr: thread.dataset.listFoldStuck || "",
+          jumpHidden: jump.hidden,
+          btnRect: { top: Math.round(br.top), bottom: Math.round(br.bottom) },
+          jumpRect: { top: Math.round(jr.top), bottom: Math.round(jr.bottom) },
+          gap: Math.round(br.top - jr.bottom),
+          centerHitsToggle: Boolean(document.elementsFromPoint(btnCx, btnCy)[0]?.closest?.("[data-turn-files-toggle]")),
+          jumpCenterHitsJump: Boolean(document.elementsFromPoint(jumpCx, jumpCy)[0]?.closest?.("#pane-jump")),
+          btnCx,
+          btnCy,
+          jumpCx,
+          jumpCy,
+          scrollBefore: Math.round(thread.scrollTop),
+        });
+      })));
+    });
+    assert.equal(mid.isStuck, true, `${vp.name}: collapse bar must stick mid-scroll`);
+    assert.equal(mid.stuckAttr, "1", `${vp.name}: #thread must set data-list-fold-stuck="1"`);
+    assert.equal(mid.jumpHidden, false, `${vp.name}: #pane-jump must remain visible mid-scroll`);
+    assert.ok(mid.gap >= 10, `${vp.name}: #pane-jump (bottom=${mid.jumpRect.bottom}) must sit strictly above collapse bar (top=${mid.btnRect.top}, gap=${mid.gap})`);
+    assert.equal(mid.centerHitsToggle, true, `${vp.name}: center of collapse bar must hit toggle, not #pane-jump`);
+    assert.equal(mid.jumpCenterHitsJump, true, `${vp.name}: center of #pane-jump must hit #pane-jump`);
+
+    // Tap/click the exact center of the collapse bar -> must collapse (NOT jump to bottom).
+    if (vp.hasTouch) await page.touchscreen.tap(mid.btnCx, mid.btnCy);
+    else await page.mouse.click(mid.btnCx, mid.btnCy);
+    await page.waitForSelector('#thread [data-turn-files-toggle][aria-expanded="false"]');
+    await waitFrames(page);
+    const afterCollapse = await page.evaluate(() => {
+      const thread = document.querySelector("#thread");
+      const btn = thread.querySelector('[data-turn-files-toggle][aria-expanded="false"]');
+      const tr = thread.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      return {
+        stuckAttr: thread.dataset.listFoldStuck || "",
+        visible: br.top >= tr.top - 1 && br.bottom <= tr.bottom + 1,
+      };
+    });
+    assert.equal(afterCollapse.stuckAttr, "", `${vp.name}: collapse clears data-list-fold-stuck`);
+    assert.equal(afterCollapse.visible, true, `${vp.name}: collapsed toggle stays visible`);
+
+    // Re-expand, scroll mid-list, and tap/click #pane-jump center -> jumps to thread bottom and clears stuck state.
+    if (vp.hasTouch) await toggleLoc.tap();
+    else await toggleLoc.click();
+    await page.waitForSelector('#thread [data-turn-files-toggle][aria-expanded="true"]');
+    await waitFrames(page);
+    const jumpPt = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#thread .worker-turn-more-rows .worker-turn-file")];
+      rows[30].scrollIntoView({ block: "center" });
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const jr = document.querySelector("#pane-jump").getBoundingClientRect();
+        resolve({ x: Math.round(jr.left + jr.width / 2), y: Math.round(jr.top + jr.height / 2) });
+      })));
+    });
+    if (vp.hasTouch) await page.touchscreen.tap(jumpPt.x, jumpPt.y);
+    else await page.mouse.click(jumpPt.x, jumpPt.y);
+    await waitFrames(page, 4);
+    const afterJump = await page.evaluate(() => {
+      const thread = document.querySelector("#thread");
+      return {
+        atBottom: thread.scrollHeight - thread.scrollTop - thread.clientHeight < 10,
+        stuckAttr: thread.dataset.listFoldStuck || "",
+        expanded: thread.querySelector("[data-turn-files-toggle]")?.getAttribute("aria-expanded"),
+      };
+    });
+    assert.equal(afterJump.atBottom, true, `${vp.name}: tapping lifted #pane-jump scrolls to bottom`);
+    assert.equal(afterJump.expanded, "true", `${vp.name}: tapping #pane-jump keeps files expanded`);
+    assert.equal(afterJump.stuckAttr, "", `${vp.name}: reaching bottom clears stuck state`);
     assert.deepEqual(errors, [], `${vp.name}: no page errors`);
   }
 });

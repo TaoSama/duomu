@@ -10,4 +10,10 @@
     border-top: var(--bw) solid var(--line);
     border-radius: 0;
   }
+  [data-list-fold-stuck="1"] + .session-jump-anchor > .session-jump {
+    bottom: calc(var(--list-fold-stuck-h, 36px) + 12px);
+  }
+  [data-list-fold-stuck="1"] + #super-composer > #super-jump {
+    bottom: calc(100% + var(--list-fold-stuck-h, 36px) + 12px);
+  }
 }
