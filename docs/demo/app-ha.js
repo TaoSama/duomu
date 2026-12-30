@@ -406,7 +406,37 @@ duomuApp.register(function* (shared) {
   }
 
   function canVerifyRouter(st) {
-    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && st.router?.read_only;
+    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && Boolean(st.router?.read_only || (!st.router?.verified && st.router?.error));
+  }
+
+  function formatRouterLockFiles(lock) {
+    const files = Array.isArray(lock?.files) ? lock.files.filter(Boolean) : [];
+    if (!files.length) return "";
+    const list = files.join(", ");
+    const total = Number.isInteger(lock?.total) ? lock.total : files.length;
+    return total > files.length ? t("ha.routerLockMoreFiles", { files: list, total }) : list;
+  }
+
+  function formatRouterLockReason(lock, fallbackError) {
+    const reason = lock?.reason || "";
+    const files = formatRouterLockFiles(lock);
+    const detail = fallbackError || "";
+    if (reason === "missing_files" && files) {
+      return t("ha.routerLockMissingFiles", { files });
+    }
+    if (reason === "missing_dir") {
+      return files ? t("ha.routerLockMissingDir", { files }) : t("ha.routerLockMissingDirEmpty");
+    }
+    if (reason === "corrupt_journal") {
+      return t("ha.routerLockCorruptJournal");
+    }
+    if (reason === "missing_base") {
+      return t("ha.routerLockMissingBase", { detail: detail || "ha-router-base" });
+    }
+    if (reason === "invalid_state" && detail) {
+      return t("ha.routerLockOther", { detail });
+    }
+    return detail;
   }
 
   async function verifyRouter() {
@@ -431,7 +461,8 @@ duomuApp.register(function* (shared) {
       applyHAStatus(result.status);
       (0, shared.toast)(t("ha.routerRestored"));
     } catch (err) {
-      (0, shared.toast)(err.message, "attn");
+      const msg = formatRouterLockReason(err.data?.lock, err.message);
+      (0, shared.toast)(msg || err.message, "attn");
       await loadHAStatus({ force: true });
     } finally {
       verifyingRouter = false;
@@ -455,7 +486,8 @@ duomuApp.register(function* (shared) {
         ? t("ha.routerLag", { sec: router.lag_sec })
         : t("ha.routerLagUnknown"));
     }
-    if (router.error) parts.push(router.error);
+    const reason = formatRouterLockReason(router.lock, router.error);
+    if (reason) parts.push(reason);
     const warn = router.read_only || !router.supported || !router.verified || router.error;
     return `<div class="ha-subline ha-kv ha-router-status${warn ? " attn" : ""}">${esc(parts.join(" · "))}</div>`;
   }
@@ -1025,11 +1057,12 @@ duomuApp.register(function* (shared) {
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
       alert.hidden = !canVerifyRouter(st);
+      const lockReason = alert.hidden ? "" : formatRouterLockReason(st.router.lock, st.router.error);
       alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
           <span class="ha-ta-title">${esc(t("ha.routerAlert"))}</span>
-          ${st.router.error ? `<span class="ha-ta-reason">${esc(st.router.error)}</span>` : ""}
+          ${lockReason ? `<span class="ha-ta-reason">${esc(lockReason)}</span>` : ""}
         </div>
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="pop-goto-connect">${esc(t("haBanner.gotoConnect"))}</button>

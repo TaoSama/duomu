@@ -40,6 +40,8 @@ func saveHARouterManifest(dataDir, name string, data []byte) error {
 	return saveHARouterState(dataDir, name, data[:len(data)-len(body)])
 }
 
+const haRouterMaxLockFiles = 10
+
 func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted map[string]string) error {
 	for _, state := range []string{haRouterBaseName, haRouterPublishedName} {
 		data, err := readHARouterState(dataDir, state)
@@ -56,18 +58,62 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 		if len(body) != 0 {
 			return fmt.Errorf("unexpected data after %s manifest", state)
 		}
+		var missingFiles []string
 		for name := range m.Files {
 			if _, ok := files[name]; !ok && deleted[name] == "" {
-				return fmt.Errorf("Router file %q missing since %s without a deletion record", name, state)
+				missingFiles = append(missingFiles, name)
 			}
 		}
+		if len(missingFiles) > 0 {
+			slices.Sort(missingFiles)
+			return newHARouterMissingFilesError(state, missingFiles, false)
+		}
+		var missingDeleted []string
 		for name := range m.Deleted {
 			if _, ok := files[name]; !ok && deleted[name] == "" {
-				return fmt.Errorf("Router deletion record %q missing since %s", name, state)
+				missingDeleted = append(missingDeleted, name)
 			}
+		}
+		if len(missingDeleted) > 0 {
+			slices.Sort(missingDeleted)
+			return newHARouterMissingFilesError(state, missingDeleted, true)
 		}
 	}
 	return nil
+}
+
+func newHARouterMissingFilesError(state string, missing []string, deletionRecord bool) *haRouterLockError {
+	shown := missing
+	if len(shown) > haRouterMaxLockFiles {
+		shown = shown[:haRouterMaxLockFiles]
+	}
+	quoted := make([]string, len(shown))
+	for i, name := range shown {
+		quoted[i] = fmt.Sprintf("%q", name)
+	}
+	var msg string
+	switch {
+	case len(missing) == 1 && !deletionRecord:
+		msg = fmt.Sprintf("Router file %s missing since %s without a deletion record", quoted[0], state)
+	case len(missing) == 1 && deletionRecord:
+		msg = fmt.Sprintf("Router deletion record %s missing since %s", quoted[0], state)
+	case !deletionRecord && len(missing) > len(shown):
+		msg = fmt.Sprintf("Router files %s (+%d more) missing since %s without a deletion record", strings.Join(quoted, ", "), len(missing)-len(shown), state)
+	case !deletionRecord:
+		msg = fmt.Sprintf("Router files %s missing since %s without a deletion record", strings.Join(quoted, ", "), state)
+	case len(missing) > len(shown):
+		msg = fmt.Sprintf("Router deletion records %s (+%d more) missing since %s", strings.Join(quoted, ", "), len(missing)-len(shown), state)
+	default:
+		msg = fmt.Sprintf("Router deletion records %s missing since %s", strings.Join(quoted, ", "), state)
+	}
+	return &haRouterLockError{
+		detail: HARouterLockDetail{
+			Reason: haRouterLockMissingFiles,
+			Files:  slices.Clone(shown),
+			Total:  len(missing),
+		},
+		msg: msg,
+	}
 }
 
 func saveHARouterState(dir, name string, data []byte) error {

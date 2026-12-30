@@ -342,6 +342,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 			if m.role == "primary" && !m.routerStatus.ReadOnly {
 				m.routerStatus.Verified = false
 				m.routerStatus.Error = resultErr.Error()
+				m.routerStatus.Lock = routerLockDetailFromErr(resultErr)
 			}
 			m.mu.Unlock()
 		}

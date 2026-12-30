@@ -25,6 +25,52 @@ const (
 	haRouterHeaderKey = "ha_router_generation_v1"
 )
 
+const (
+	haRouterLockMissingFiles   = "missing_files"
+	haRouterLockMissingDir     = "missing_dir"
+	haRouterLockCorruptJournal = "corrupt_journal"
+	haRouterLockMissingBase    = "missing_base"
+	haRouterLockInvalidState   = "invalid_state"
+)
+
+type HARouterLockDetail struct {
+	Reason string   `json:"reason"`
+	Files  []string `json:"files,omitempty"`
+	Total  int      `json:"total,omitempty"`
+}
+
+type haRouterLockError struct {
+	detail HARouterLockDetail
+	msg    string
+	cause  error
+}
+
+func (e *haRouterLockError) Error() string { return e.msg }
+func (e *haRouterLockError) Unwrap() error { return e.cause }
+
+func newHARouterLockError(reason, msg string, cause error) error {
+	return &haRouterLockError{
+		detail: HARouterLockDetail{Reason: reason},
+		msg:    msg,
+		cause:  cause,
+	}
+}
+
+func routerLockDetailFromErr(err error) *HARouterLockDetail {
+	if err == nil {
+		return nil
+	}
+	var le *haRouterLockError
+	if errors.As(err, &le) {
+		d := le.detail
+		if len(d.Files) > 0 {
+			d.Files = append([]string(nil), d.Files...)
+		}
+		return &d
+	}
+	return &HARouterLockDetail{Reason: haRouterLockInvalidState}
+}
+
 type HARouterStatus struct {
 	poll      *haRouterPoll // local inventory, never sent or persisted
 	Supported bool          `json:"supported"`
@@ -36,6 +82,7 @@ type HARouterStatus struct {
 	Files     int           `json:"files"`
 	LagSec    int           `json:"lag_sec"`
 	Error     string        `json:"error,omitempty"`
+	Lock      *HARouterLockDetail `json:"lock,omitempty"`
 }
 
 type haRouterSnapshot struct {
@@ -80,7 +127,13 @@ func (m *haManager) restoreRouterStatus() {
 	m.routerStatus = HARouterStatus{Supported: true, LagSec: -1}
 	if m.role == "primary" && m.dataDir != "" {
 		if err := m.restoreActiveRouter(&m.routerStatus, m.opts.Standby); err != nil {
-			m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, LagSec: -1, Error: err.Error()}
+			m.routerStatus = HARouterStatus{
+				Supported: true,
+				ReadOnly:  true,
+				LagSec:    -1,
+				Error:     err.Error(),
+				Lock:      routerLockDetailFromErr(err),
+			}
 		}
 		return
 	}
@@ -125,33 +178,42 @@ func (m *haManager) verifyActiveRouter(ctx context.Context, status *HARouterStat
 			return err
 		}
 		if !installed {
+			published, err := readHARouterState(m.dataDir, haRouterPublishedName)
+			if err != nil || published == nil {
+				return err
+			}
+			filesCount, err := verifyRouterInventory(ctx, m.dataDir, published, request)
+			if err != nil {
+				return err
+			}
+			*status = HARouterStatus{Supported: true, Files: filesCount, LagSec: -1}
 			return nil
 		}
 	}
 	if m.db == nil || len(base) == 0 {
-		return errors.New("missing installed Router checkpoint")
+		return newHARouterLockError(haRouterLockMissingBase, "missing installed Router checkpoint", nil)
 	}
 	var origin, header []byte
 	if err := m.db.QueryRow("SELECT o.v,h.v FROM kv o, kv h WHERE o.k=? AND h.k=?", haRouterOriginKey, haRouterHeaderKey).Scan(&origin, &header); err != nil {
-		return fmt.Errorf("installed Router generation: %w", err)
+		return newHARouterLockError(haRouterLockMissingBase, fmt.Sprintf("installed Router generation: %v", err), err)
 	}
 	if !bytes.Equal(base, origin) {
-		return errors.New("installed Router generation differs from database")
+		return newHARouterLockError(haRouterLockMissingBase, "installed Router generation differs from database", nil)
 	}
 	if err := json.Unmarshal(header, status); err != nil {
 		return err
 	}
 	if !status.Verified || !status.Supported || status.Seq == 0 {
-		return errors.New("invalid installed Router generation")
+		return newHARouterLockError(haRouterLockMissingBase, "invalid installed Router generation", nil)
 	}
 	published, err := readHARouterState(m.dataDir, haRouterPublishedName)
 	if err != nil || published == nil {
-		return errors.Join(errors.New("missing local Router inventory"), err)
+		return newHARouterLockError(haRouterLockMissingBase, errors.Join(errors.New("missing local Router inventory"), err).Error(), err)
 	}
 	if intent != nil && (uploadDigest(intent) != status.Digest || !bytes.HasPrefix(intent, origin)) {
-		return errors.New("unfinished Router installation differs from installed generation")
+		return newHARouterLockError(haRouterLockMissingBase, "unfinished Router installation differs from installed generation", nil)
 	}
-	if err := verifyRouterInventory(ctx, m.dataDir, published, request); err != nil {
+	if _, err := verifyRouterInventory(ctx, m.dataDir, published, request); err != nil {
 		return err
 	}
 	// Installation writes the base after verifying the merged directory and

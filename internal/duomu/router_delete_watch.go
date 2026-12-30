@@ -127,6 +127,8 @@ func startRouterDeletionWatch(dir string) {
 	}
 }
 
+var routerUpgradeFlushTimeout = 500 * time.Millisecond
+
 func stopRouterDeletionWatch(dir string) {
 	routerDeletionWatches.Lock()
 	defer routerDeletionWatches.Unlock()
@@ -143,6 +145,32 @@ func stopRouterDeletionWatch(dir string) {
 		if err := closeRouterDeletionWatch(w); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
+	}
+}
+
+// Drain and persist witnessed deletions before self-update exec without
+// allowing a slow or stuck filesystem to delay or block the upgrade.
+func stopRouterDeletionWatchWithTimeout(dir string, timeout time.Duration) bool {
+	if dir == "" {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stopRouterDeletionWatch(dir)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		log.Printf("router deletion watcher: flush timed out after %v before upgrade; continuing", timeout)
+		return false
 	}
 }
 

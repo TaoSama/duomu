@@ -499,3 +499,124 @@ test("SE29-03 & SE29-04 i18n keys provide complete zh/en parity with zero CJK in
     }
   }
 });
+
+test("SE30-02: router lock alert and card show specific files, reason, and what Verify does in zh and en", async () => {
+  const lockedStatus = {
+    ...sampleStatus,
+    router: {
+      supported: true,
+      verified: false,
+      read_only: true,
+      lag_sec: -1,
+      error: 'Router files "memory/notes/keep.md", "memory/tasks/a.md" missing since ha-router-published without a deletion record',
+      lock: {
+        reason: "missing_files",
+        files: ["memory/notes/keep.md", "memory/tasks/a.md"],
+        total: 2,
+      },
+    },
+  };
+  const h = createHAHarness({
+    lang: "zh",
+    apiImpl: async (p, opts) => {
+      if (p === "/api/ha/status") return lockedStatus;
+      if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+        return {
+          ok: true,
+          status: {
+            ...sampleStatus,
+            router: { supported: true, verified: true, read_only: false, lag_sec: 0, files: 2 },
+          },
+        };
+      }
+      throw new Error("unexpected " + p);
+    },
+  });
+  const alertEl = h.makeEl("ha-router-alert");
+  await h.exports.loadHAStatus();
+
+  assert.equal(alertEl.hidden, false, "top router alert must be visible when read_only");
+  assert.match(alertEl.innerHTML, /memory\/notes\/keep\.md/);
+  assert.match(alertEl.innerHTML, /memory\/tasks\/a\.md/);
+  assert.match(alertEl.innerHTML, /无删除记录/);
+  assert.match(alertEl.innerHTML, /重新核验/);
+  assert.match(alertEl.innerHTML, /自动恢复同步|无需重启/);
+
+  // Switch to EN -> zero CJK, still names files, reason, and what Verify does.
+  h.i18n.setLang("en", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.equal(alertEl.hidden, false);
+  assert.match(alertEl.innerHTML, /memory\/notes\/keep\.md/);
+  assert.match(alertEl.innerHTML, /memory\/tasks\/a\.md/);
+  assert.match(alertEl.innerHTML, /without deletion records/i);
+  assert.match(alertEl.innerHTML, /Verify again/i);
+  assert.match(alertEl.innerHTML, /resumes automatically|no restart/i);
+  assert.equal(/[\u4e00-\u9fff]/.test(alertEl.innerHTML), false, `EN router lock alert leaked CJK: ${alertEl.innerHTML}`);
+
+  // Missing directory reason (zh & en).
+  const missingDirStatus = {
+    ...sampleStatus,
+    router: {
+      supported: true,
+      verified: false,
+      read_only: true,
+      lag_sec: -1,
+      error: 'Router directory missing',
+      lock: { reason: "missing_dir", files: ["memory/notes/keep.md"], total: 1 },
+    },
+  };
+  h.setApi(async (p) => (p === "/api/ha/status" ? missingDirStatus : {}));
+  h.i18n.setLang("zh", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.match(alertEl.innerHTML, /router\/ 目录缺失/);
+  assert.match(alertEl.innerHTML, /memory\/notes\/keep\.md/);
+  assert.match(alertEl.innerHTML, /重新核验/);
+
+  h.i18n.setLang("en", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.match(alertEl.innerHTML, /router\/ directory is missing/i);
+  assert.match(alertEl.innerHTML, /memory\/notes\/keep\.md/);
+  assert.equal(/[\u4e00-\u9fff]/.test(alertEl.innerHTML), false, `EN missing_dir leaked CJK: ${alertEl.innerHTML}`);
+
+  // Corrupt journal reason (zh & en).
+  const corruptStatus = {
+    ...sampleStatus,
+    router: {
+      supported: true,
+      verified: false,
+      read_only: true,
+      lag_sec: -1,
+      error: "decode router deletion journal: unexpected end of JSON input",
+      lock: { reason: "corrupt_journal" },
+    },
+  };
+  h.setApi(async (p) => (p === "/api/ha/status" ? corruptStatus : {}));
+  h.i18n.setLang("zh", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.match(alertEl.innerHTML, /router-deletions\.json/);
+  assert.match(alertEl.innerHTML, /损坏|不完整/);
+
+  h.i18n.setLang("en", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.match(alertEl.innerHTML, /router-deletions\.json/);
+  assert.match(alertEl.innerHTML, /damaged|incomplete/i);
+  assert.equal(/[\u4e00-\u9fff]/.test(alertEl.innerHTML), false, `EN corrupt_journal leaked CJK: ${alertEl.innerHTML}`);
+
+  // Verify button unlocks and shows localized toast mentioning sync resumes without restart.
+  h.setApi(async (p, opts) => {
+    if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+      return {
+        ok: true,
+        status: {
+          ...sampleStatus,
+          router: { supported: true, verified: true, read_only: false, lag_sec: 0, files: 2 },
+        },
+      };
+    }
+    throw new Error("unexpected " + p);
+  });
+  await h.clickAct("verify-router");
+  assert.equal(alertEl.hidden, true, "top alert must hide after verify succeeds");
+  assert.match(h.toasts.at(-1).msg, /resume|without restart|no restart/i);
+  assert.equal(/[\u4e00-\u9fff]/.test(h.toasts.at(-1).msg), false);
+});

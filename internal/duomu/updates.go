@@ -405,7 +405,27 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.beginRestart("upgrade")
 	restarting = true
-	go execUpdated(exe)
+	dir := s.routerDeletionDir()
+	go func() {
+		stopRouterDeletionWatchWithTimeout(dir, routerUpgradeFlushTimeout)
+		execUpdated(exe)
+	}()
+}
+
+func (s *Server) routerDeletionDir() string {
+	if s == nil {
+		return ""
+	}
+	if s.node {
+		return nodeRouterDir()
+	}
+	if sp := s.currentSuper(); sp != nil {
+		return sp.routerDir()
+	}
+	if s.dataDir != "" {
+		return filepath.Join(s.dataDir, "router")
+	}
+	return ""
 }
 
 // downloadRelease puts release tag's binary for this platform at exe.

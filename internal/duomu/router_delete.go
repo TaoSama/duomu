@@ -66,24 +66,29 @@ func validRouterRemoval(dir, p, hash string) error {
 	return nil
 }
 
+var errRouterDeletionJournal = errors.New("corrupt router deletion journal")
+
 func (w *routerDeletionWatch) load() error {
 	data, err := readHARouterState(filepath.Dir(w.dir), filepath.Base(routerDeletionFile(w.dir)))
-	if err != nil || data == nil {
-		return err
+	if err != nil {
+		return fmt.Errorf("%w: %v", errRouterDeletionJournal, err)
+	}
+	if data == nil {
+		return nil
 	}
 	var saved routerRemovalJournal
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return fmt.Errorf("decode router deletion journal: %w", err)
+		return fmt.Errorf("%w: decode router deletion journal: %v", errRouterDeletionJournal, err)
 	}
 	if saved.Deleted == nil || saved.Root.Ino == 0 {
-		return errors.New("invalid router deletion journal")
+		return fmt.Errorf("%w: invalid router deletion journal", errRouterDeletionJournal)
 	}
 	if saved.Root != w.journal.Root {
 		return nil
 	}
 	for p, d := range saved.Deleted {
 		if err := validRouterRemoval(w.dir, p, d.Previous); err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errRouterDeletionJournal, err)
 		}
 	}
 	w.journal = saved
