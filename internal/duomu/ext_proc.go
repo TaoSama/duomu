@@ -70,6 +70,9 @@ type extStartHeader struct {
 	Proxy string `json:"proxy,omitempty"`
 	// MemoryLimitMB optionally overrides the default soft memory limit (0: default, -1: off).
 	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
+	// Gzip: this hub reads compressed answers (extproto.Frame.ResultGzip). About
+	// the connection, not the program, so it is not part of extKey.
+	Gzip bool `json:"gzip,omitempty"`
 	// Purge: stop it and delete its folder on this computer, then answer
 	// "purged" and close (uninstalling).
 	Purge bool `json:"purge,omitempty"`
@@ -107,6 +110,10 @@ type lineWriter struct {
 	w    io.Writer
 	send chan extHubSend // optional bounded queue for async program->hub frames
 	stop chan struct{}   // closed when this hub attachment ends
+	gzip bool            // the hub reads compressed answers
+	// Requests for pictures and files, under extProc.mu: compressing those
+	// again takes time and gains nothing.
+	media map[string]struct{}
 }
 
 func (l *lineWriter) frame(f extproto.Frame) error {
@@ -200,6 +207,7 @@ func (ps *extProcs) serve(conn io.ReadWriteCloser, home string) {
 		w:    conn,
 		send: make(chan extHubSend, extHubSendQueue),
 		stop: make(chan struct{}),
+		gzip: h.Gzip,
 	}
 	p := ps.attach(home, h, hub)
 	defer close(hub.stop)
@@ -491,6 +499,14 @@ func (p *extProc) toProgram(hub *lineWriter, f extproto.Frame) {
 		}
 	}
 	if prog != nil && (state == extRunning || f.Method == "") {
+		if f.Method == extproto.MInboxMedia && f.ID != "" {
+			p.mu.Lock()
+			if hub.media == nil {
+				hub.media = map[string]struct{}{}
+			}
+			hub.media[f.ID] = struct{}{}
+			p.mu.Unlock()
+		}
 		if prog.frame(f) == nil {
 			return
 		}
@@ -574,6 +590,15 @@ func (p *extProc) drainHubSend(hub *lineWriter) {
 }
 
 func (p *extProc) writeToHub(hub, prog *lineWriter, f extproto.Frame, req bool) {
+	p.mu.Lock()
+	_, media := hub.media[f.ID]
+	if f.Method == "" {
+		delete(hub.media, f.ID)
+	}
+	p.mu.Unlock()
+	if hub.gzip && !media {
+		f = f.Compressed()
+	}
 	if hub.frame(f) == nil {
 		return
 	}

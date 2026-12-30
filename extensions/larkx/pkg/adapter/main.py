@@ -20,6 +20,7 @@ import deps  # noqa: E402
 import peer  # noqa: E402
 import recall_cache  # noqa: E402
 from pending_messages import PENDING_WAITS, RETRYABLE_RECEIVE, TIMEOUT_WAITS, PendingMessages  # noqa: E402
+from read_ahead import LogFilter, reading_ahead  # noqa: E402
 
 ID = "larkx"
 DOC_METHOD = "connector.inbox.lark_doc"
@@ -125,8 +126,18 @@ class Extension(PendingMessages):
             return link_cards([u for u in urls if isinstance(u, str)] if isinstance(urls, list) else [])
         if method == "connector.inbox.recent":
             started = time.monotonic()
-            result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "",
-                                                  params.get("lang", ""))
+            ahead = params.get("prefetch") is True
+            if ahead and params.get("before"):
+                raise peer.Error("invalid_params", "预读只读最近的消息")
+            try:
+                with reading_ahead(ahead):
+                    result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "",
+                                                          params.get("lang", ""), keep=not ahead)
+            except Exception as e:
+                if not ahead:
+                    raise
+                # The hub logs the text of an error, which can quote the chat.
+                raise peer.Error(getattr(e, "code", "") or "internal", type(e).__name__) from None
             return {**result, "processing_ms": (time.monotonic() - started) * 1000}
         if method == "connector.inbox.lark_action":
             try:
@@ -221,7 +232,7 @@ class Extension(PendingMessages):
             self.starting = True
         threading.Thread(target=self.start, daemon=True).start()
         return {"protocol": PROTOCOL, "id": ID, "version": self.version,
-                "capabilities": ["read_message_status"]}
+                "capabilities": ["read_message_status", "inbox_prefetch"]}
 
     def status(self):
         with self.mu:
@@ -688,6 +699,8 @@ def _isolate_protocol_stdout():
 def main():
     proto_out = _isolate_protocol_stdout()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(LogFilter())
     try:
         ext = Extension(wr=proto_out)
         try:

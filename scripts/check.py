@@ -205,6 +205,7 @@ BROWSER_TESTS = (
     "scripts/test/unified-settings-browser.test.mjs",
     "scripts/test/worker-search-ui.test.mjs",
     "scripts/test/worker-startup-ui.test.mjs",
+    "scripts/test/inbox-copy-read-browser.test.mjs",
     "scripts/test/inbox-load-failure-browser.test.mjs",
     "scripts/test/inbox-preload-browser.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
