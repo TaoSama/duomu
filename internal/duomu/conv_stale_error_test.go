@@ -974,8 +974,10 @@ func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.
 			a.ConfirmStates = []ownerConfirmState{{ID: "o_leg_consumed", State: ownerConfirmStateSucceeded, At: now}}
 		})
 	})
-	// (d) Legacy already-stopped worker whose card was emitted BEFORE EndedAt -> clears.
+	// (d) Explicitly manually stopped worker whose card was emitted BEFORE EndedAt -> clears.
 	convStop, tStop := seedDedicatedLarkConv(t, sp, h, "oc_leg_stop", larkOwner)
+	// (d2) Pre-upgrade stopped worker with unknown StopReason -> MUST NOT clear!
+	convUnknownStop, tUnknownStop := seedDedicatedLarkConv(t, sp, h, "oc_leg_stop_unk", larkOwner)
 	// (e) Negative control: newer trigger t2 delivered (or healthy new worker created),
 	//     but t1 NEVER answered -> MUST NOT clear t1!
 	convNewer, tOldUnanswered := seedDedicatedLarkConv(t, sp, h, "oc_leg_newer", larkOwner)
@@ -1018,12 +1020,22 @@ func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.
 	tStop.Status = "delivered"
 	wStop := &Worker{
 		Name: "larkx-leg-stop", Kind: "codex", Thread: convStop.threadOf(""), Conv: convStop.ID, OwnerSession: true,
-		Status: "gone", Ended: true, Stopped: true, CreatedAt: now.Add(-time.Hour), EndedAt: now.Add(-time.Minute),
+		Status: "gone", Ended: true, Stopped: true, StopReason: workerStopReasonManual, CreatedAt: now.Add(-time.Hour), EndedAt: now.Add(-time.Minute),
 	}
 	sp.st.Workers[wStop.Name] = wStop
 	sp.notifyConvErrorLocked(wStop, tStop.ID, "stopped card")
 	eStop := sp.st.Entries[len(sp.st.Entries)-1]
 	eStop.At = now.Add(-5 * time.Minute) // emitted BEFORE worker stop
+
+	tUnknownStop.Status = "delivered"
+	wUnknownStop := &Worker{
+		Name: "larkx-leg-stop-unk", Kind: "codex", Thread: convUnknownStop.threadOf(""), Conv: convUnknownStop.ID, OwnerSession: true,
+		Status: "gone", Ended: true, Stopped: true, CreatedAt: now.Add(-time.Hour), EndedAt: now.Add(-time.Minute),
+	}
+	sp.st.Workers[wUnknownStop.Name] = wUnknownStop
+	sp.notifyConvErrorLocked(wUnknownStop, tUnknownStop.ID, "unknown stop reason card")
+	eUnknownStop := sp.st.Entries[len(sp.st.Entries)-1]
+	eUnknownStop.At = now.Add(-5 * time.Minute) // emitted BEFORE stop, but StopReason is empty/unknown
 
 	tOldUnanswered.Status = "delivered"
 	tNewerDeliv, thNewer := sp.prepareTriggerLocked(larkSource, convNewer.threadOf(""), "owner", "后续消息", "om_newer", "", "")
@@ -1083,7 +1095,10 @@ func TestReconcileStaleConvErrorsSingleConnNoDeadlockAndNoFalseClear(t *testing.
 		t.Fatalf("legacy executed confirm not reconciled: worker=%+v entry=%q", wExec, eExec.RetryTrigger)
 	}
 	if eStop.RetryTrigger != "" {
-		t.Fatalf("legacy pre-stop card not reconciled: %q", eStop.RetryTrigger)
+		t.Fatalf("manually stopped pre-stop card not reconciled: %q", eStop.RetryTrigger)
+	}
+	if eUnknownStop.RetryTrigger != tUnknownStop.ID {
+		t.Fatalf("stopped worker with unknown StopReason wrongly cleared card: got %q want %q", eUnknownStop.RetryTrigger, tUnknownStop.ID)
 	}
 	if !wOldFail.RuntimeError || wOldFail.LastFailedTrigger != tOldUnanswered.ID || eOldUnanswered.RetryTrigger != tOldUnanswered.ID {
 		t.Fatalf("unresolved t1 was wrongly cleared just because t2 delivered / healthy worker launched: worker=%+v entry=%q", wOldFail, eOldUnanswered.RetryTrigger)
@@ -1301,6 +1316,8 @@ func TestConvStopWorkerIdleAndOutboxSuppressStopCard(t *testing.T) {
 		sp.st.Workers[w.Name] = w
 		sp.notifyConvErrorLocked(w, tOldFail.ID, "旧失败未处理")
 		oldCard := sp.st.Entries[len(sp.st.Entries)-1]
+		oldCard.At = now.Add(-14 * time.Hour) // emitted well before idle auto-sleep EndedAt
+		oldCardID := oldCard.ID
 		if err := sp.flushLocked(); err != nil {
 			sp.mu.Unlock()
 			t.Fatal(err)
@@ -1310,17 +1327,54 @@ func TestConvStopWorkerIdleAndOutboxSuppressStopCard(t *testing.T) {
 		h.stopIdleConvWorker(w.Name, now.Add(-(convWorkerIdle + time.Hour)))
 
 		sp.mu.Lock()
-		defer sp.mu.Unlock()
-		if !w.Stopped {
-			t.Fatalf("expected idle worker to be stopped")
+		if !w.Stopped || w.StopReason != workerStopReasonIdle {
+			sp.mu.Unlock()
+			t.Fatalf("expected idle worker to be stopped with reason=idle, got stopped=%v reason=%q", w.Stopped, w.StopReason)
 		}
 		for _, e := range sp.st.Entries {
 			if e != nil && e.RetryTrigger == tQueued.ID {
+				sp.mu.Unlock()
 				t.Fatalf("auto-sleep idle stop wrongly emitted stop-before-reply card: %+v", e)
 			}
 		}
 		if oldCard.RetryTrigger != tOldFail.ID {
+			sp.mu.Unlock()
 			t.Fatalf("auto-sleep idle stop wrongly cleared unresolved failure card: %q", oldCard.RetryTrigger)
+		}
+		sp.mu.Unlock()
+
+		// Simulate restarting twice (loadState + reconcileStaleConvErrors):
+		// the unresolved failure card emitted before idle auto-sleep must remain
+		// intact in both memory and SQLite across restarts.
+		for round := 1; round <= 2; round++ {
+			reloaded, err := loadState(sp.db)
+			if err != nil {
+				t.Fatalf("round %d loadState: %v", round, err)
+			}
+			sp.mu.Lock()
+			sp.st = reloaded
+			sp.mu.Unlock()
+			sp.reconcileStaleConvErrors()
+
+			sp.mu.Lock()
+			var foundCard *Entry
+			for _, e := range sp.st.Entries {
+				if e != nil && e.ID == oldCardID {
+					foundCard = e
+					break
+				}
+			}
+			reloadedW := sp.st.Workers[w.Name]
+			sp.mu.Unlock()
+			if reloadedW == nil || !reloadedW.Stopped || reloadedW.StopReason != workerStopReasonIdle {
+				t.Fatalf("round %d reloaded worker lost stop_reason=idle: %+v", round, reloadedW)
+			}
+			if foundCard == nil || foundCard.RetryTrigger != tOldFail.ID {
+				t.Fatalf("round %d reload+reconcile wrongly cleared idle-stopped failure card in memory: %+v", round, foundCard)
+			}
+			if got := loadEntryRetryTriggerFromDB(t, sp, oldCardID); got != tOldFail.ID {
+				t.Fatalf("round %d reload+reconcile wrongly cleared idle-stopped failure card in DB: got %q want %q", round, got, tOldFail.ID)
+			}
 		}
 	})
 

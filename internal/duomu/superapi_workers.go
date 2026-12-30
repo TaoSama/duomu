@@ -582,7 +582,7 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
 		sp.invalidateBypassVerificationLocked(wk.PaneID)
 		wk.markEnded(sp.now())
-		wk.Stopped, wk.Status = true, "gone"
+		wk.Stopped, wk.StopReason, wk.Status = true, reason, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""
 		if wk.ShellCleanup == shellCleanupPending {
 			wk.ShellCleanup = shellCleanupDone

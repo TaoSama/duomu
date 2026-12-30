@@ -698,7 +698,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 			}
 			continue
 		}
-		if w.Stopped || isTriggerResolved(w.Conv, w.LastFailedTrigger) {
+		if (w.Stopped && w.StopReason == workerStopReasonManual) || isTriggerResolved(w.Conv, w.LastFailedTrigger) {
 			if aborted || ctx.Err() != nil {
 				log.Printf("reconcile stale conv errors: timed out during worker pass")
 				return
@@ -748,7 +748,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 			return false
 		}
 		if e.Role == "collie" && e.Ref != "" {
-			if w := sp.st.Workers[e.Ref]; w != nil && w.Stopped && !w.EndedAt.IsZero() && e.At.Before(w.EndedAt) {
+			if w := sp.st.Workers[e.Ref]; w != nil && w.Stopped && w.StopReason == workerStopReasonManual && !w.EndedAt.IsZero() && e.At.Before(w.EndedAt) {
 				return true
 			}
 		}
