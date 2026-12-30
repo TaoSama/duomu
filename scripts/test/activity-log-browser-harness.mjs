@@ -114,9 +114,8 @@ const SETTLE_LIMIT_MS = 8000;
 // draws again in between leaves it with an old element that has no size.
 // measure() sees nothing from outside but arg.
 export async function measureSettled(page, selector, measure, arg = null) {
-  return page.evaluate(`(async (selector, arg, limit) => {
+  const measured = page.evaluate(`(async (selector, arg) => {
     await document.fonts.ready;
-    const deadline = performance.now() + limit;
     for (let last = [], frames = 0; ; ) {
       await new Promise(requestAnimationFrame);
       const elements = [...document.querySelectorAll(selector)];
@@ -125,9 +124,18 @@ export async function measureSettled(page, selector, measure, arg = null) {
       frames = same ? frames + 1 : 1;
       last = now;
       if (now.length && frames >= 3) return (${measure})(elements, arg);
-      if (performance.now() > deadline) throw new Error(selector + " did not settle: " + now.map(({ place }) => place));
     }
-  })(${JSON.stringify(selector)}, ${JSON.stringify(arg)}, ${SETTLE_LIMIT_MS})`);
+  })(${JSON.stringify(selector)}, ${JSON.stringify(arg)})`);
+  // Timed out here, the limit covers the fonts and a page too busy to draw as well.
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${selector} did not settle in ${SETTLE_LIMIT_MS} ms`)), SETTLE_LIMIT_MS); });
+  try { return await Promise.race([measured, limit]); } finally { clearTimeout(timer); }
 }
+
+// The same for a selector that must find exactly one element: measure(element, arg).
+export const measureOneSettled = (page, selector, measure, arg = null) => measureSettled(page, selector, `(elements, arg) => {
+  if (elements.length !== 1) throw new Error("expected one element, found " + elements.length + ": " + ${JSON.stringify(selector)});
+  return (${measure})(elements[0], arg);
+}`, arg);
 
 export const flush = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));
