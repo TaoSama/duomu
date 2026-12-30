@@ -30,7 +30,7 @@
 .ext-head .muted { font-size: var(--fs-meta); }
 .sub-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; }
 .sub-head h3 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-strong); }
-.sub-back { color: var(--t-secondary); text-decoration: none; font-size: var(--fs-meta); flex-basis: 100%; }
+.sub-back { --hit-inset-top: -14px; --hit-inset-bottom: -11px; color: var(--t-secondary); text-decoration: none; font-size: var(--fs-meta); flex-basis: 100%; }
 .sub-back:hover { color: var(--fg); }
 .ext-status { display: flex; align-items: center; gap: 12px; }
 .ext-status > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }

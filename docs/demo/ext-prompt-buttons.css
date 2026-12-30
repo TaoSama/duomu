@@ -214,4 +214,5 @@
   .pb-row[data-pb-item] .pb-row-top > .pill { display: block; flex: none; line-height: var(--pill-h); overflow: hidden; text-overflow: ellipsis; }
   .pb-row[data-pb-item] .pb-row-top > .pb-mount { flex: 0 999 auto; min-width: 2.6em; }
   .pb-row[data-pb-item] .pb-row-top > .pb-mount-rest { display: none; }
+  .pb-h-acts > .btn.ghost { padding-inline: 2px; }
 }

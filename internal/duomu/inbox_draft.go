@@ -52,6 +52,7 @@ type inboxDraft struct {
 	Status         string    `json:"status"` // pending | done | error
 	Draft          string    `json:"draft,omitempty"`
 	Error          string    `json:"error,omitempty"`
+	ErrorCode      string    `json:"error_code,omitempty"`
 	DeliveryStatus string    `json:"delivery_status,omitempty"`
 	WaitFor        string    `json:"wait_for,omitempty"`
 	CreatedAt      time.Time `json:"-"`
@@ -120,7 +121,11 @@ func (h *extHost) lookupDraft(id string) (*inboxDraft, error) {
 }
 
 func (h *extHost) completeDraft(id, text, errMsg string) bool {
-	accepted, err := h.settleDraft(id, text, errMsg)
+	return h.completeDraftWithCode(id, text, errMsg, "")
+}
+
+func (h *extHost) completeDraftWithCode(id, text, errMsg, errCode string) bool {
+	accepted, err := h.settleDraftWithCode(id, text, errMsg, errCode)
 	if err != nil {
 		log.Printf("settle draft %s: %v", id, err)
 	}

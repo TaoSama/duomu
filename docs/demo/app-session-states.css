@@ -276,3 +276,10 @@
 .tag.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 .update-cmd { margin-top: 6px; }
 .update-cmd .pair-hint { margin: 0 0 4px; }
+@media (max-width: 599.98px) {
+  .model-row { flex-wrap: nowrap; gap: 6px; }
+  .model-row > * { flex-basis: 150px; }
+  .model-row > .pick.compact { flex: 0 1 auto; }
+  .model-row > .pick { gap: 4px; padding-inline: 8px 6px; }
+  .model-row > .pick:last-child { flex-shrink: 0; }
+}

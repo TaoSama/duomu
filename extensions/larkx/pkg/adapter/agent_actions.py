@@ -590,7 +590,7 @@ def _doc_source(backend, args, resolve=True):
 
 def _doc_call(ext, args, action, **extra):
     backend = ext._backend()
-    request = {"source": _doc_source(backend, args, resolve=action != "generate"), "action": action}
+    request = {"source": _doc_source(backend, args, resolve=True), "action": action}
     request.update(extra)
     return _documents(ext).action(backend, request) or {}
 
@@ -606,9 +606,7 @@ def _read_doc_comments(ext, args, rid):
     return _result(text, items=[payload])
 
 def _draft_doc_reply(ext, args, rid):
-    payload = _doc_call(ext, args, "generate", ref=rid, text=_text(args, "hint"),
-                        draft_context=_text(args, "context"))
-    return _result("已起草文档回复（未发送）：%s" % _clip(payload.get("draft"), 500), items=[payload])
+    raise peer.Error("hub_upgrade_required", "文档评论起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用")
 
 def _reply_doc_comment(ext, args, rid):
     comment, text = _require(args, "comment"), _require(args, "text")

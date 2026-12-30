@@ -54,6 +54,7 @@ function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
   };
   const autoBody = {
     addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
   };
   const shared = {
     $: (q) => (q === "#auto-body" ? autoBody : q === "#timer-form" ? form : null),
@@ -83,7 +84,7 @@ function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
     },
     duomuExt: { timerChannels: () => '<option value="ext:chat:1">Chat 1</option>' },
     document: { createElement: () => ({ value: "", textContent: "", dataset: {}, remove() {} }) },
-    Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {},
+    Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {}, clearTimeout: () => {},
   });
   vm.runInContext(source, ctx, { filename: "web/app-timers.js" });
   api.timersHTML(initialTimers);

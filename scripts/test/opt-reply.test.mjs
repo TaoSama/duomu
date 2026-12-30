@@ -37,7 +37,7 @@ test("option card renders write and delegate chips under expected rules", () => 
 
   const twoHTML = renderOpts(two, 0);
   assert.match(twoHTML, /class="reply-opt-write" data-opt-write="e1" aria-expanded="false"/);
-  assert.match(twoHTML, /<span>自己写<\/span>/);
+  assert.match(twoHTML, /<span class="narrow-hide">自己写<\/span>/);
   assert.match(twoHTML, /class="reply-opt reply-opt-delegate" data-opt="交给 Duomu" data-delegate="1"/);
   assert.match(twoHTML, /class="reply-delegate-paw"/);
   assert.ok(twoHTML.indexOf("data-opt-write") < twoHTML.indexOf("reply-opt-delegate"));

@@ -21,7 +21,7 @@ function makeTimersHarness() {
   const formHead = { innerHTML: "" };
   const form = {
     dataset: {},
-    closest: () => ({ querySelector: () => formHead }),
+    closest: () => ({ querySelector: () => formHead, before() {} }),
   };
   let activeElement = null;
   const region = {
