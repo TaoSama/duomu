@@ -397,7 +397,7 @@ test("Chat prioritizes the Dock pending total over queued events and Tasks stays
         ? { ...a, ask_muted: a !== blocked || !reply } : a);
       window.__testEventsES.emit("state", { ...state, agents });
       window.__testEventsES.emit("super", {
-        ...sup, queued, router: { ...sup.router, status: "working" },
+        ...sup, queued, queued_router: queued, router: { ...sup.router, status: "working" },
         pending: Array.from({ length: pending }, (_, i) => ({ ...sup.pending[0], id: "fixture-" + i })),
       });
     };

@@ -881,7 +881,7 @@ duomuApp.register(function* (shared) {
     if (navDot && navDot.className !== wantDot) navDot.className = wantDot;
     const pend = (0, shared.activePending)();
     const pendCount = pend.length;
-    const queuedCount = Math.max(0, Math.floor(Number(shared.sup.queued) || 0));
+    const queuedCount = (0, shared.routerQueued)();
     const np = (0, shared.$)("#nav-pending");
     if (np) {
       const wantHidden = pendCount === 0;

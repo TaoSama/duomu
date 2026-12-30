@@ -273,7 +273,8 @@ test("Router header prioritizes paused delivery, its queue, and active workers",
     let sup;
     const workerBusy = (w) => w.status === "working";
     ${app.slice(app.indexOf("  function activeWorkerSummary("), app.indexOf("  const find = (id)"))}
-    ${app.slice(app.indexOf("  const routerQueued ="), app.indexOf("  const pendingSays ="))}
+    ${app.slice(app.indexOf("  const routerQueued ="), app.indexOf("  let freshnessSeq ="))}
+    ${app.slice(app.indexOf("  function routerQueueSummary("), app.indexOf("  const pendingSays ="))}
     (state) => { sup = state; return routerQueueSummary(sup.workers.filter((w) => !w.ended)); };
   `);
   const working = { status: "working" }, idle = { status: "idle" }, ended = { ...working, ended: true };

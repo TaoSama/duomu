@@ -126,10 +126,8 @@ duomuApp.register(function* (shared) {
     }
     return e.tone === "info" && !e.ref && routineMaintenance.test(e.text);
   }
-  // Messages waiting for Duomu itself (an older hub only counts them all).
-  const routerQueued = () => shared.sup.queued_router ?? shared.sup.queued;
   function routerQueueSummary(active) {
-    const queued = routerQueued();
+    const queued = (0, shared.routerQueued)();
     return shared.sup.paused ? (globalThis.DuomuI18n?.t("chat.paused") ?? "已暂停投递") : queued > 0 ? (globalThis.DuomuI18n?.t("chat.queuedCount", { n: queued }) ?? `${queued} 条事件排队中`) : (0, shared.activeWorkerSummary)(active);
   }
   // Messages you sent that the hub's stream hasn't shown yet.

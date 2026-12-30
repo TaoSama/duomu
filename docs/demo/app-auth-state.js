@@ -22,6 +22,7 @@ duomuApp.register(function* (shared) {
     get readOpenPending() { return readOpenPending; }, set readOpenPending(value) { readOpenPending = value; },
     get readSending() { return readSending; }, set readSending(value) { readSending = value; },
     get sup() { return sup; }, set sup(value) { sup = value; },
+    get routerQueued() { return routerQueued; },
     get supFreshness() { return supFreshness; }, set supFreshness(value) { supFreshness = value; },
     get nextFreshness() { return nextFreshness; },
     get markSupFresh() { return markSupFresh; },
@@ -413,6 +414,8 @@ duomuApp.register(function* (shared) {
   }
   let readPlacement = 0, readOpenPending = false, readSending = false;
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+  // Messages waiting for Duomu itself (an older hub only counts them all).
+  const routerQueued = (s = sup) => Math.max(0, Math.floor(Number(s?.queued_router ?? s?.queued) || 0));
   let freshnessSeq = 0, supFreshness = 0;
   function nextFreshness() { return ++freshnessSeq; }
   function markSupFresh() { supFreshness = nextFreshness(); return supFreshness; }
@@ -592,7 +595,7 @@ duomuApp.register(function* (shared) {
       const f = s.follow || {};
       return JSON.stringify([
         r.status, r.replied, !!r.human_turn, r.quiet_background, r.fallback?.phase || "", !!s.quiet_chat,
-        s.worker_title || "", s.queued || 0, !!s.hasPending, f.next || "", f.next_text || "",
+        s.worker_title || "", routerQueued(s), !!s.hasPending, f.next || "", f.next_text || "",
         (s.pending || []).map((p) => p && [p.id, !!p.deferred]),
         (s.other_pending || []).map((p) => p && p.id),
         (s.workers || []).map((w) => w && [
