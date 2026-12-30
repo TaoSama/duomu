@@ -620,3 +620,85 @@ test("SE30-02: router lock alert and card show specific files, reason, and what 
   assert.match(h.toasts.at(-1).msg, /resume|without restart|no restart/i);
   assert.equal(/[\u4e00-\u9fff]/.test(h.toasts.at(-1).msg), false);
 });
+
+test("SE30-02 R1 #4: writable router with sync error must NOT claim read-only in zh or en", async () => {
+  const writableSyncErrStatus = {
+    ...sampleStatus,
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      lag_sec: -1,
+      error: 'capture router: unsupported Router path "extra-link"',
+      lock: { reason: "invalid_state" },
+    },
+  };
+  const h = createHAHarness({
+    lang: "zh",
+    apiImpl: async (p, opts) => {
+      if (p === "/api/ha/status") return writableSyncErrStatus;
+      if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+        return {
+          ok: true,
+          status: {
+            ...sampleStatus,
+            router: { supported: true, verified: true, read_only: false, lag_sec: 0, files: 2 },
+          },
+        };
+      }
+      throw new Error("unexpected " + p);
+    },
+  });
+  const alertEl = h.makeEl("ha-router-alert");
+  await h.exports.loadHAStatus();
+
+  assert.equal(alertEl.hidden, false, "sync issue alert should still be visible");
+  assert.doesNotMatch(alertEl.innerHTML, /只读|解锁写入/, `writable router alert must not claim read-only: ${alertEl.innerHTML}`);
+  assert.match(alertEl.innerHTML, /仍可写入/);
+  assert.match(alertEl.innerHTML, /extra-link/);
+
+  // Switch to EN -> must not claim read-only or leak CJK.
+  h.i18n.setLang("en", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.equal(alertEl.hidden, false);
+  assert.doesNotMatch(alertEl.innerHTML, /read-only|writes unlock/i, `EN writable router alert must not claim read-only: ${alertEl.innerHTML}`);
+  assert.match(alertEl.innerHTML, /writes (still|remain) enabled/i);
+  assert.match(alertEl.innerHTML, /extra-link/);
+  assert.equal(/[\u4e00-\u9fff]/.test(alertEl.innerHTML), false, `EN writable sync alert leaked CJK: ${alertEl.innerHTML}`);
+
+  // Also test missing_files while read_only is false -> must still not claim read-only.
+  const writableMissingStatus = {
+    ...sampleStatus,
+    router: {
+      supported: true,
+      verified: false,
+      read_only: false,
+      lag_sec: -1,
+      error: 'Router file "memory/notes/keep.md" missing since ha-router-published without a deletion record',
+      lock: { reason: "missing_files", files: ["memory/notes/keep.md"], total: 1 },
+    },
+  };
+  h.setApi(async (p, opts) => {
+    if (p === "/api/ha/status") return writableMissingStatus;
+    if (p === "/api/ha/router/verify" && opts?.method === "POST") {
+      return {
+        ok: true,
+        status: {
+          ...sampleStatus,
+          router: { supported: true, verified: true, read_only: false, lag_sec: 0, files: 2 },
+        },
+      };
+    }
+    throw new Error("unexpected " + p);
+  });
+  h.i18n.setLang("zh", { persist: false });
+  await h.exports.loadHAStatus({ force: true });
+  assert.doesNotMatch(alertEl.innerHTML, /只读|解锁写入/);
+  assert.match(alertEl.innerHTML, /仍可写入/);
+  assert.match(alertEl.innerHTML, /memory\/notes\/keep\.md/);
+
+  // Verify toast when it was NOT read_only should not say "恢复写入".
+  await h.clickAct("verify-router");
+  assert.doesNotMatch(h.toasts.at(-1).msg, /恢复写入/);
+  assert.match(h.toasts.at(-1).msg, /同步/);
+});

@@ -698,15 +698,16 @@ func TestSE30_02_SelfUpdateFlushTimeoutDoesNotBlockUpgradeAndLocksAfterRestart(t
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	origVer, origURL, origExe, origExec, origTimeout := version, releaseRepoURL, executablePath, execUpdated, routerUpgradeFlushTimeout
+	origVer, origURL, origExe, origExec, origTimeout, origDelay := version, releaseRepoURL, executablePath, execUpdated, routerUpgradeFlushTimeout, upgradeExecDelay
 	version = "v0.2.41"
 	releaseRepoURL = ts.URL
 	executablePath = func() (string, error) { return exe, nil }
 	routerUpgradeFlushTimeout = 30 * time.Millisecond
+	upgradeExecDelay = 0
 	restarted := make(chan string, 1)
 	execUpdated = func(p string) { restarted <- p }
 	t.Cleanup(func() {
-		version, releaseRepoURL, executablePath, execUpdated, routerUpgradeFlushTimeout = origVer, origURL, origExe, origExec, origTimeout
+		version, releaseRepoURL, executablePath, execUpdated, routerUpgradeFlushTimeout, upgradeExecDelay = origVer, origURL, origExe, origExec, origTimeout, origDelay
 		if !selfUpdateMu.TryLock() {
 			selfUpdateMu.Unlock()
 		} else {
@@ -750,5 +751,296 @@ func TestSE30_02_SelfUpdateFlushTimeoutDoesNotBlockUpgradeAndLocksAfterRestart(t
 	_, lock := haStatusRouterLock(t, r.primary)
 	if lock == nil || lock["reason"] != "missing_files" || !slices.Equal(lockFilesFromMap(lock), []string{recoveryTask}) {
 		t.Fatalf("expected missing_files lock for %s after timed-out flush, got %+v", recoveryTask, lock)
+	}
+}
+
+func copyDirRecursive(t *testing.T, src, dst string) {
+	t.Helper()
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		sp := filepath.Join(src, e.Name())
+		dp := filepath.Join(dst, e.Name())
+		if e.IsDir() {
+			copyDirRecursive(t, sp, dp)
+			continue
+		}
+		b, err := os.ReadFile(sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dp, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// R1 #1: Archiving during the 800ms post-200 selfUpdate delay must still be witnessed on both Hub and Node.
+func TestSE30_02_R1_SelfUpdateArchiveDuringDelayWindowWitnessed(t *testing.T) {
+	for _, isNode := range []bool{false, true} {
+		mode := "hub"
+		if isNode {
+			mode = "node"
+		}
+		t.Run(mode, func(t *testing.T) {
+			const newTag = "v9.9.9"
+			newBin := []byte("#!/bin/sh\necho duomu " + newTag + "\n")
+			sum := sha256.Sum256(newBin)
+			sumHex := hex.EncodeToString(sum[:])
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/checksums.txt") {
+					fmt.Fprintf(w, "%s  duomu-linux-amd64\n%s  duomu-darwin-arm64\n%s  duomu-linux-arm64\n%s  duomu-darwin-amd64\n", sumHex, sumHex, sumHex, sumHex)
+					return
+				}
+				w.Write(newBin)
+			}))
+			defer ts.Close()
+
+			tmp := t.TempDir()
+			exe := filepath.Join(tmp, "duomu")
+			if err := os.WriteFile(exe, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
+			version = "v0.2.41"
+			releaseRepoURL = ts.URL
+			executablePath = func() (string, error) { return exe, nil }
+			restarted := make(chan string, 1)
+			// Keep execUpdated immediate so we measure whether selfUpdate itself keeps the watcher alive during the 800ms delay.
+			execUpdated = func(p string) { restarted <- p }
+			t.Cleanup(func() {
+				version, releaseRepoURL, executablePath, execUpdated = origVer, origURL, origExe, origExec
+				if !selfUpdateMu.TryLock() {
+					selfUpdateMu.Unlock()
+				} else {
+					selfUpdateMu.Unlock()
+				}
+			})
+
+			var routerDir string
+			var srv *Server
+			if isNode {
+				homeDir := filepath.Join(tmp, "node-home")
+				t.Setenv("DUOMU_HOME", homeDir)
+				routerDir = nodeRouterDir()
+				srv = &Server{node: true, dataDir: homeDir}
+			} else {
+				dataDir := filepath.Join(tmp, "hub-home")
+				routerDir = filepath.Join(dataDir, "router")
+				srv = &Server{dataDir: dataDir}
+			}
+			writeTestFile(t, routerDir, recoveryTask, []byte("archive during 800ms window"))
+			startRouterDeletionWatch(routerDir)
+			t.Cleanup(func() { stopRouterDeletionWatch(routerDir) })
+
+			rec := httptest.NewRecorder()
+			srv.selfUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/update?tag="+newTag, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("selfUpdate: %d %s", rec.Code, rec.Body.String())
+			}
+
+			// Wait 150ms into the 800ms grace period and archive the task: watcher must still be alive!
+			time.Sleep(150 * time.Millisecond)
+			done := "memory/" + taskArchivePath(recoveryTask)
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(routerDir, done)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(routerDir, recoveryTask), filepath.Join(routerDir, done)); err != nil {
+				t.Fatal(err)
+			}
+
+			select {
+			case got := <-restarted:
+				if got != exe {
+					t.Fatalf("execUpdated path = %q, want %q", got, exe)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for execUpdated")
+			}
+
+			raw, err := os.ReadFile(routerDeletionFile(routerDir))
+			if err != nil {
+				t.Fatalf("archive during 800ms upgrade delay was missed (no router-deletions.json): %v", err)
+			}
+			var journal routerRemovalJournal
+			if err := json.Unmarshal(raw, &journal); err != nil {
+				t.Fatal(err)
+			}
+			if journal.Deleted[recoveryTask].Previous != uploadDigest([]byte("archive during 800ms window")) {
+				t.Fatalf("archive during 800ms upgrade delay not recorded: %+v", journal.Deleted)
+			}
+		})
+	}
+}
+
+// R1 #2: Copy-restoring router/, replacing tasks/ with an identical copy, or renaming+recreating router/
+// after archiving must NOT lock and Verify must never get stuck in 409 when all manifest files are intact.
+func TestSE30_02_R1_CopyRestoreAndTasksReplaceAndRebuildDoNotLock(t *testing.T) {
+	for _, mode := range []string{"copy_restore_router", "replace_tasks_copy", "rename_and_rebuild_router"} {
+		t.Run(mode, func(t *testing.T) {
+			r, a := newPairedNeverFailedOverPrimary(t, map[string]string{
+				recoveryTask: "queued task",
+				recoveryNote: "keep note",
+			})
+			startRouterDeletionWatch(a.routerDir())
+			done := "memory/" + taskArchivePath(recoveryTask)
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(a.routerDir(), done)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(a.routerDir(), recoveryTask), filepath.Join(a.routerDir(), done)); err != nil {
+				t.Fatal(err)
+			}
+			// Sync so ha-router-published now records done/ in Files and recoveryTask in Deleted.
+			if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+				t.Fatal("standby pull after archive failed")
+			}
+			stopRouterDeletionWatch(a.routerDir())
+
+			routerDir := a.routerDir()
+			switch mode {
+			case "copy_restore_router":
+				cpDir := filepath.Join(t.TempDir(), "router-copy")
+				copyDirRecursive(t, routerDir, cpDir)
+				if err := os.RemoveAll(routerDir); err != nil {
+					t.Fatal(err)
+				}
+				copyDirRecursive(t, cpDir, routerDir)
+			case "replace_tasks_copy":
+				tasksDir := filepath.Join(routerDir, "memory", "tasks")
+				cpTasks := filepath.Join(t.TempDir(), "tasks-copy")
+				copyDirRecursive(t, tasksDir, cpTasks)
+				if err := os.RemoveAll(tasksDir); err != nil {
+					t.Fatal(err)
+				}
+				copyDirRecursive(t, cpTasks, tasksDir)
+			case "rename_and_rebuild_router":
+				oldDir := filepath.Join(t.TempDir(), "router-old")
+				if err := os.Rename(routerDir, oldDir); err != nil {
+					t.Fatal(err)
+				}
+				copyDirRecursive(t, oldDir, routerDir)
+			}
+
+			// Simulate real main.go boot order: startRouterDeletionWatch runs before newHAManager!
+			startRouterDeletionWatch(routerDir)
+			t.Cleanup(func() { stopRouterDeletionWatch(routerDir) })
+
+			st := restartPrimaryWithArbitration(t, r.primary)
+			if st.ReadOnly || st.Error != "" {
+				t.Fatalf("%s locked unexpectedly despite intact content: %+v", mode, st)
+			}
+			if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+				t.Fatalf("%s standby pull failed after restart", mode)
+			}
+
+			// Also verify that if Router were locked and content is intact, POST /api/ha/router/verify succeeds (200).
+			r.primary.ha.mu.Lock()
+			r.primary.ha.routerStatus.ReadOnly = true
+			r.primary.ha.routerStatus.Error = "manual lock test"
+			r.primary.ha.mu.Unlock()
+			if code, res := r.primary.doJSON(t, http.MethodPost, testHARecheck, map[string]any{}); code != http.StatusOK {
+				t.Fatalf("%s verify with intact content must succeed 200, got %d %+v", mode, code, res)
+			}
+			if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+				t.Fatalf("%s standby pull after verify failed", mode)
+			}
+		})
+	}
+}
+
+// R1 #2 (symlink): An extra symlink in router/ must NOT lock Router writes on startup (matches prod).
+func TestSE30_02_R1_ExtraSymlinkDoesNotLockWrites(t *testing.T) {
+	r, a := newPairedNeverFailedOverPrimary(t, map[string]string{
+		recoveryNote: "keep note",
+	})
+	stopRouterDeletionWatch(a.routerDir())
+	if err := os.Symlink(t.TempDir(), filepath.Join(a.routerDir(), "extra-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	st := restartPrimaryWithArbitration(t, r.primary)
+	if st.ReadOnly {
+		t.Fatalf("extra symlink must not lock Router writes: %+v", st)
+	}
+	if err := a.checkRouterWritable(); err != nil {
+		t.Fatalf("router must remain writable with extra symlink: %v", err)
+	}
+
+	// Replacing a tracked manifest file with a symlink MUST still lock!
+	if err := os.Remove(filepath.Join(a.routerDir(), "extra-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(a.routerDir(), recoveryNote)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hosts", filepath.Join(a.routerDir(), recoveryNote)); err != nil {
+		t.Fatal(err)
+	}
+	st = restartPrimaryWithArbitration(t, r.primary)
+	if !st.ReadOnly {
+		t.Fatalf("tracked file replaced by symlink must lock read-only: %+v", st)
+	}
+}
+
+// R1 #3: Archive -> recreate same path -> Hub stops before scan -> file lost offline -> MUST lock!
+func TestSE30_02_R1_RecreatedFileLostOfflineLocks(t *testing.T) {
+	for _, syncAfterArchive := range []bool{false, true} {
+		mode := "before_sync_after_archive"
+		if syncAfterArchive {
+			mode = "after_sync_after_archive"
+		}
+		t.Run(mode, func(t *testing.T) {
+			r, a := newPairedNeverFailedOverPrimary(t, map[string]string{
+				recoveryTask: "v1 task",
+				recoveryNote: "keep note",
+			})
+			startRouterDeletionWatch(a.routerDir())
+			t.Cleanup(func() { stopRouterDeletionWatch(a.routerDir()) })
+
+			done := "memory/" + taskArchivePath(recoveryTask)
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(a.routerDir(), done)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(a.routerDir(), recoveryTask), filepath.Join(a.routerDir(), done)); err != nil {
+				t.Fatal(err)
+			}
+			if syncAfterArchive {
+				if !r.standby.ha.standbyPullOnce(t.Context(), r.primary.ts.URL) {
+					t.Fatal("standby pull after archive failed")
+				}
+			} else {
+				// Wait for the watcher to persist the original archive deletion record.
+				waitFor(t, "archive deletion persisted", func() bool {
+					b, err := os.ReadFile(routerDeletionFile(a.routerDir()))
+					return err == nil && strings.Contains(string(b), recoveryTask)
+				})
+			}
+
+			// Recreate the same path with new content while Hub is running (no scan/sync follows).
+			writeTestFile(t, a.routerDir(), recoveryTask, []byte("v2 recreated task"))
+
+			// Hub stops before any scan runs; during shutdown/offline the recreated file is lost!
+			stopRouterDeletionWatch(a.routerDir())
+			if err := os.Remove(filepath.Join(a.routerDir(), recoveryTask)); err != nil {
+				t.Fatal(err)
+			}
+
+			// Restart: the stale archive deletion record MUST NOT approve the loss of the recreated file!
+			st := restartPrimaryWithArbitration(t, r.primary)
+			if !st.ReadOnly {
+				t.Fatalf("%s: stale deletion record approved real loss of recreated file %s: %+v", mode, recoveryTask, st)
+			}
+			_, lock := haStatusRouterLock(t, r.primary)
+			if lock == nil || lock["reason"] != "missing_files" || !slices.Contains(lockFilesFromMap(lock), recoveryTask) {
+				t.Fatalf("%s: expected missing_files lock listing %s, got %+v", mode, recoveryTask, lock)
+			}
+		})
 	}
 }

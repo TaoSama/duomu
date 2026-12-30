@@ -99,7 +99,7 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		return 0, statErr
 	}
 	var err error
-	files, err = scanHARouterTree(ctx, dir)
+	files, err = scanHARouterRegularFiles(ctx, dir)
 	if err != nil {
 		return 0, err
 	}
@@ -111,6 +111,14 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		return 0, err
 	}
 	err = checkHARouterHistory(dataDir, files, deleted)
+	if err != nil {
+		if recovered, ok, recErr := recoverPublishedDeletions(dataDir, dir, files, deleted, request == nil); recErr != nil {
+			return 0, recErr
+		} else if ok {
+			deleted = recovered
+			err = checkHARouterHistory(dataDir, files, deleted)
+		}
+	}
 	if err != nil && request != nil {
 		// A matching copy alone is not proof of deletion. Only an administrator
 		// may authorize a specific old path after an offline task archive.
@@ -169,4 +177,54 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		}
 	}
 	return len(files), nil
+}
+
+// When a directory or subtree is restored or replaced by a copy, local
+// inode-bound tombstones in router-deletions.json are discarded even though
+// every file in the manifest is present and intact. Re-seed already-published
+// tombstones under the new root so content-complete restores never deadlock.
+func recoverPublishedDeletions(dataDir, dir string, files map[string]routerFile, deleted map[string]string, requireContentMatch bool) (map[string]string, bool, error) {
+	need := map[string]string{}
+	for _, state := range []string{haRouterBaseName, haRouterPublishedName} {
+		data, err := readHARouterState(dataDir, state)
+		if err != nil {
+			return nil, false, err
+		}
+		if data == nil {
+			continue
+		}
+		m, body, err := readHARouterManifest(data)
+		if err != nil || len(body) != 0 {
+			return nil, false, err
+		}
+		for name, entry := range m.Files {
+			f, ok := files[name]
+			if !ok {
+				if deleted[name] == "" {
+					return nil, false, nil
+				}
+				continue
+			}
+			if requireContentMatch && state == haRouterPublishedName && hashOf(f, true) != entry.SHA {
+				return nil, false, nil
+			}
+		}
+		for name, hash := range m.Deleted {
+			if _, ok := files[name]; !ok && deleted[name] == "" {
+				need[name] = hash
+			}
+		}
+	}
+	if len(need) == 0 {
+		return nil, false, nil
+	}
+	merged := maps.Clone(deleted)
+	if merged == nil {
+		merged = make(map[string]string, len(need))
+	}
+	maps.Copy(merged, need)
+	if err := resetRouterDeletionSnapshot(dir, files, merged); err != nil {
+		return nil, false, err
+	}
+	return merged, true, nil
 }

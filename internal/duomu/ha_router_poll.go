@@ -103,7 +103,7 @@ func (p *haRouterPoll) check(ctx context.Context, dir string, source bool) error
 			return nil
 		}
 	}
-	files, err := walkHARouterTree(ctx, dir, p)
+	files, err := walkHARouterTree(ctx, dir, p, false)
 	if err != nil {
 		return err
 	}

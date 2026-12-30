@@ -187,10 +187,14 @@ func captureHARouterTree(ctx context.Context, dataDir string) ([]byte, error) {
 // A missing file or a directory replaced mid-walk invalidates the complete
 // generation. Never turn partial traversal into an empty file or a deletion.
 func scanHARouterTree(ctx context.Context, dir string) (map[string]routerFile, error) {
-	return walkHARouterTree(ctx, dir, nil)
+	return walkHARouterTree(ctx, dir, nil, false)
 }
 
-func walkHARouterTree(ctx context.Context, dir string, poll *haRouterPoll) (files map[string]routerFile, err error) {
+func scanHARouterRegularFiles(ctx context.Context, dir string) (map[string]routerFile, error) {
+	return walkHARouterTree(ctx, dir, nil, true)
+}
+
+func walkHARouterTree(ctx context.Context, dir string, poll *haRouterPoll, skipNonRegular bool) (files map[string]routerFile, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -221,7 +225,13 @@ func walkHARouterTree(ctx context.Context, dir string, poll *haRouterPoll) (file
 		if d.Type().IsRegular() && (strings.HasPrefix(d.Name(), ".duomu-archive-") || strings.HasPrefix(d.Name(), ".collie-archive-")) {
 			return nil
 		}
-		if !validHARouterPath(name) || !d.Type().IsRegular() {
+		if !d.Type().IsRegular() {
+			if skipNonRegular {
+				return nil
+			}
+			return fmt.Errorf("unsupported Router path %q", name)
+		}
+		if !validHARouterPath(name) {
 			return fmt.Errorf("unsupported Router path %q", name)
 		}
 		before, err := d.Info()

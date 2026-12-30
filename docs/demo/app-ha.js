@@ -417,10 +417,19 @@ duomuApp.register(function* (shared) {
     return total > files.length ? t("ha.routerLockMoreFiles", { files: list, total }) : list;
   }
 
-  function formatRouterLockReason(lock, fallbackError) {
+  function formatRouterLockReason(lock, fallbackError, readOnly = true) {
     const reason = lock?.reason || "";
     const files = formatRouterLockFiles(lock);
     const detail = fallbackError || "";
+    if (!readOnly) {
+      if (reason === "missing_files" && files) {
+        return t("ha.routerSyncMissingFiles", { files });
+      }
+      if (detail) {
+        return t("ha.routerSyncError", { detail });
+      }
+      return "";
+    }
     if (reason === "missing_files" && files) {
       return t("ha.routerLockMissingFiles", { files });
     }
@@ -441,6 +450,7 @@ duomuApp.register(function* (shared) {
 
   async function verifyRouter() {
     if (verifyingRouter || !canVerifyRouter(haStatus)) return;
+    const wasReadOnly = Boolean(haStatus?.router?.read_only);
     verifyingRouter = true;
     syncHaUI();
     const verify = body => (0, shared.api)("/api/ha/router/verify", { method: "POST", body });
@@ -459,9 +469,9 @@ duomuApp.register(function* (shared) {
         result = await verify({ confirm_archive: archive });
       }
       applyHAStatus(result.status);
-      (0, shared.toast)(t("ha.routerRestored"));
+      (0, shared.toast)(t(wasReadOnly ? "ha.routerRestored" : "ha.routerSyncRestored"));
     } catch (err) {
-      const msg = formatRouterLockReason(err.data?.lock, err.message);
+      const msg = formatRouterLockReason(err.data?.lock, err.message, wasReadOnly);
       (0, shared.toast)(msg || err.message, "attn");
       await loadHAStatus({ force: true });
     } finally {
@@ -486,7 +496,7 @@ duomuApp.register(function* (shared) {
         ? t("ha.routerLag", { sec: router.lag_sec })
         : t("ha.routerLagUnknown"));
     }
-    const reason = formatRouterLockReason(router.lock, router.error);
+    const reason = formatRouterLockReason(router.lock, router.error, Boolean(router.read_only));
     if (reason) parts.push(reason);
     const warn = router.read_only || !router.supported || !router.verified || router.error;
     return `<div class="ha-subline ha-kv ha-router-status${warn ? " attn" : ""}">${esc(parts.join(" · "))}</div>`;
@@ -1057,11 +1067,12 @@ duomuApp.register(function* (shared) {
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
       alert.hidden = !canVerifyRouter(st);
-      const lockReason = alert.hidden ? "" : formatRouterLockReason(st.router.lock, st.router.error);
+      const isReadOnly = Boolean(st?.router?.read_only);
+      const lockReason = alert.hidden ? "" : formatRouterLockReason(st.router.lock, st.router.error, isReadOnly);
       alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("ha.routerAlert"))}</span>
+          <span class="ha-ta-title">${esc(t(isReadOnly ? "ha.routerAlert" : "ha.routerSyncAlert"))}</span>
           ${lockReason ? `<span class="ha-ta-reason">${esc(lockReason)}</span>` : ""}
         </div>
         <div class="ha-ta-acts">

@@ -37,8 +37,8 @@ var (
 		}
 		return exe, err
 	}
-	execUpdated = func(exe string) {
-		time.Sleep(800 * time.Millisecond)
+	upgradeExecDelay = 800 * time.Millisecond
+	execUpdated      = func(exe string) {
 		err := syscall.Exec(exe, os.Args, append(os.Environ(), updatedEnv+"=1"))
 		log.Printf("restart after update: %v", err) // only reached if exec failed
 		os.Exit(1)
@@ -407,6 +407,9 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 	restarting = true
 	dir := s.routerDeletionDir()
 	go func() {
+		if upgradeExecDelay > 0 {
+			time.Sleep(upgradeExecDelay)
+		}
 		stopRouterDeletionWatchWithTimeout(dir, routerUpgradeFlushTimeout)
 		execUpdated(exe)
 	}()

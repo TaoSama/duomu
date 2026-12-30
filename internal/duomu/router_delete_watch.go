@@ -1,6 +1,8 @@
 package duomu
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -133,15 +135,28 @@ func stopRouterDeletionWatch(dir string) {
 	routerDeletionWatches.Lock()
 	defer routerDeletionWatches.Unlock()
 	if w := routerDeletionWatches.watches[routerWatchKey(dir)]; w != nil {
-		// Drain removals already delivered by the OS before graceful shutdown.
+		// Drain removals and invalidate any tombstones whose paths have
+		// reappeared on disk before graceful shutdown or self-update exec.
 		w.mu.Lock()
-		if w.err != nil {
+		recreated, dirty := w.sweepRecreatedLocked()
+		if dirty || w.err != nil {
 			w.err = w.save()
 		}
 		if err := w.waitForRemovals(nil); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
+		if more, moreDirty := w.sweepRecreatedLocked(); moreDirty {
+			recreated = append(recreated, more...)
+			if err := w.save(); err != nil {
+				log.Printf("router deletion watcher: %v", err)
+			}
+		}
 		w.mu.Unlock()
+		if len(recreated) > 0 {
+			if err := republishRecreatedHARouterFiles(filepath.Dir(w.dir), w.dir, recreated); err != nil {
+				log.Printf("router deletion watcher: %v", err)
+			}
+		}
 		if err := closeRouterDeletionWatch(w); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
@@ -184,7 +199,7 @@ func (w *routerDeletionWatch) run() {
 				events = nil
 				continue
 			}
-			if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) {
+			if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) && !event.Has(fsnotify.Create) && !event.Has(fsnotify.Write) {
 				continue
 			}
 			if w.handleRemovals(event) {
@@ -219,6 +234,7 @@ func (w *routerDeletionWatch) handleRemovals(first fsnotify.Event) bool {
 		return true
 	}
 	rootRemoved, dirty := false, false
+	var recreated []string
 	event := first
 	for n := len(w.watch.Events); ; n-- {
 		if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
@@ -232,6 +248,12 @@ func (w *routerDeletionWatch) handleRemovals(first fsnotify.Event) bool {
 				break
 			}
 			dirty = dirty || changed
+		} else if event.Has(fsnotify.Create) || event.Has(fsnotify.Write) {
+			paths, changed := w.recreated(event.Name, event.Has(fsnotify.Create))
+			if changed {
+				dirty = true
+				recreated = append(recreated, paths...)
+			}
 		}
 		if n == 0 {
 			break
@@ -245,6 +267,11 @@ func (w *routerDeletionWatch) handleRemovals(first fsnotify.Event) bool {
 		log.Printf("router deletion watcher: %v", w.err)
 	}
 	w.mu.Unlock()
+	if len(recreated) > 0 && !rootRemoved {
+		if err := republishRecreatedHARouterFiles(filepath.Dir(w.dir), w.dir, recreated); err != nil {
+			log.Printf("router deletion watcher: %v", err)
+		}
+	}
 	if rootRemoved {
 		routerDeletionWatches.Lock()
 		defer routerDeletionWatches.Unlock()
@@ -300,6 +327,127 @@ func (w *routerDeletionWatch) removed(full string) (bool, error) {
 		return false, err
 	}
 	return w.record(p, old, id), nil
+}
+
+// Invalidate a stale deletion record immediately when its path reappears on
+// disk so an unwitnessed loss before the next scan can never reuse it.
+func (w *routerDeletionWatch) recreated(full string, isCreate bool) ([]string, bool) {
+	if len(w.journal.Deleted) == 0 {
+		return nil, false
+	}
+	p, err := filepath.Rel(w.dir, full)
+	if err != nil {
+		return nil, false
+	}
+	p = filepath.ToSlash(p)
+	if _, ok := w.journal.Deleted[p]; ok {
+		if fi, err := os.Lstat(full); err == nil {
+			delete(w.journal.Deleted, p)
+			if fi.Mode().IsRegular() {
+				if b, rErr := os.ReadFile(full); rErr == nil {
+					w.known[p] = uploadDigest(b)
+				}
+				if pin := w.pins[filepath.Dir(full)]; pin != nil {
+					rememberRouterDeleteEntry(w.watch, pin, filepath.Base(full))
+				}
+			}
+			return []string{p}, true
+		}
+		return nil, false
+	}
+	if !isCreate {
+		return nil, false
+	}
+	fi, err := os.Lstat(full)
+	if err != nil || !fi.IsDir() {
+		return nil, false
+	}
+	prefix := p + "/"
+	var out []string
+	for delPath := range w.journal.Deleted {
+		if !strings.HasPrefix(delPath, prefix) {
+			continue
+		}
+		target := filepath.Join(w.dir, filepath.FromSlash(delPath))
+		if tfi, tErr := os.Lstat(target); tErr == nil {
+			delete(w.journal.Deleted, delPath)
+			if tfi.Mode().IsRegular() {
+				if b, rErr := os.ReadFile(target); rErr == nil {
+					w.known[delPath] = uploadDigest(b)
+				}
+			}
+			out = append(out, delPath)
+		}
+	}
+	return out, len(out) > 0
+}
+
+func (w *routerDeletionWatch) sweepRecreatedLocked() ([]string, bool) {
+	if len(w.journal.Deleted) == 0 {
+		return nil, false
+	}
+	var out []string
+	for p := range w.journal.Deleted {
+		full := filepath.Join(w.dir, filepath.FromSlash(p))
+		if fi, err := os.Lstat(full); err == nil {
+			delete(w.journal.Deleted, p)
+			if fi.Mode().IsRegular() {
+				if b, rErr := os.ReadFile(full); rErr == nil {
+					w.known[p] = uploadDigest(b)
+				}
+			}
+			out = append(out, p)
+		}
+	}
+	return out, len(out) > 0
+}
+
+func republishRecreatedHARouterFiles(dataDir, routerDir string, recreated []string) error {
+	if len(recreated) == 0 {
+		return nil
+	}
+	pub, err := readHARouterState(dataDir, haRouterPublishedName)
+	if err != nil || pub == nil {
+		return err
+	}
+	m, body, err := readHARouterManifest(pub)
+	if err != nil || len(body) != 0 {
+		return err
+	}
+	changed := false
+	for _, p := range recreated {
+		if !validHARouterPath(p) {
+			continue
+		}
+		if _, hadDel := m.Deleted[p]; hadDel {
+			delete(m.Deleted, p)
+			changed = true
+		}
+		if _, hasFile := m.Files[p]; !hasFile {
+			entry := haRouterEntry{SHA: uploadDigest(nil)}
+			full := filepath.Join(routerDir, filepath.FromSlash(p))
+			if fi, err := os.Lstat(full); err == nil && fi.Mode().IsRegular() {
+				if b, rErr := os.ReadFile(full); rErr == nil {
+					entry = haRouterEntry{SHA: uploadDigest(b), Size: len(b), Mod: fi.ModTime().UTC()}
+				}
+			}
+			m.Files[p] = entry
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	header, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	data := make([]byte, 0, len(header)+sha256.Size*2+2)
+	data = append(data, uploadDigest(header)...)
+	data = append(data, '\n')
+	data = append(data, header...)
+	data = append(data, '\n')
+	return saveHARouterState(dataDir, haRouterPublishedName, data)
 }
 
 // Wait only for actual filesystem notifications that can be racing this

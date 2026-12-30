@@ -265,6 +265,29 @@ func (w *routerDeletionWatch) observe(files map[string]routerFile, dirty bool) (
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
+		// Keep existing ancestor folders of tombstones watched so recreating a
+		// deleted path inside an otherwise empty folder still invalidates it.
+		for parent := filepath.Dir(full); ; parent = filepath.Dir(parent) {
+			if _, ok := dirs[parent]; ok {
+				break
+			}
+			id, err := routerDirectoryIdentity(parent)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if w.dirs[parent] != id {
+				if err := w.pin(parent, id); err != nil {
+					return nil, err
+				}
+			}
+			dirs[parent] = id
+			if parent == w.dir {
+				break
+			}
+		}
 		out[p] = d.Previous
 	}
 	if id, err := routerDirectoryIdentity(w.dir); err != nil || id != w.journal.Root {

@@ -65,7 +65,7 @@ func addRouterDeleteWatch(w *routerDeleteBackend, dir *os.File) error {
 		return err
 	}
 	d := &routerWatchedDir{file: dir}
-	if _, err := d.changes(); err != nil {
+	if _, _, err := d.changes(); err != nil {
 		return err
 	}
 	w.forget(dir.Name())
@@ -99,48 +99,50 @@ func (w *routerDeleteBackend) Close() error {
 	return unix.Close(w.queue)
 }
 
-func (d *routerWatchedDir) changes() ([]string, error) {
+func (d *routerWatchedDir) changes() (removed, created []string, err error) {
 	entries, readErr := d.file.Readdirnames(-1)
 	// On Darwin os.File uses fdopendir(dup(fd)). Rewind now to release
 	// that extra descriptor even when this directory stays idle.
 	_, seekErr := d.file.Seek(0, 0)
 	if err := errors.Join(readErr, seekErr); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	next := make(map[string]bool, len(entries))
 	for _, name := range entries {
 		next[name] = true
+		if d.names != nil && !d.names[name] {
+			created = append(created, filepath.Join(d.file.Name(), name))
+		}
 	}
-	var removed []string
 	for name := range d.names {
 		if !next[name] {
 			removed = append(removed, filepath.Join(d.file.Name(), name))
 		}
 	}
 	d.names = next
-	return removed, nil
+	return removed, created, nil
 }
 
-func (w *routerDeleteBackend) removed(e unix.Kevent_t) ([]string, error) {
+func (w *routerDeleteBackend) delta(e unix.Kevent_t) (removed, created []string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	d := w.dirs[e.Ident]
 	if d == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if e.Flags&unix.EV_ERROR != 0 {
-		return nil, unix.Errno(e.Data)
+		return nil, nil, unix.Errno(e.Data)
 	}
 	if e.Fflags&unix.NOTE_REVOKE != 0 {
-		return nil, unix.ESTALE
+		return nil, nil, unix.ESTALE
 	}
 	if e.Fflags&(unix.NOTE_DELETE|unix.NOTE_RENAME) != 0 {
-		return []string{d.file.Name()}, nil
+		return []string{d.file.Name()}, nil, nil
 	}
 	if e.Fflags&unix.NOTE_WRITE != 0 {
 		return d.changes()
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (w *routerDeleteBackend) run() {
@@ -161,7 +163,7 @@ func (w *routerDeleteBackend) run() {
 			if e.Filter == unix.EVFILT_USER {
 				return
 			}
-			removed, err := w.removed(e)
+			removed, created, err := w.delta(e)
 			if err != nil {
 				w.Errors <- err
 				return
@@ -169,6 +171,13 @@ func (w *routerDeleteBackend) run() {
 			for _, name := range removed {
 				select {
 				case w.Events <- fsnotify.Event{Name: name, Op: fsnotify.Remove}:
+				case <-w.done:
+					return
+				}
+			}
+			for _, name := range created {
+				select {
+				case w.Events <- fsnotify.Event{Name: name, Op: fsnotify.Create}:
 				case <-w.done:
 					return
 				}
