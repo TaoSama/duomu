@@ -156,6 +156,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.push.watchForAnswered(list, sp.hasPushTargets(), answered)
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
+	sp.startTellingCodexResumes(parent, list)
 	live := sp.byName(list)
 	if sample, ok := samples[fences.routerMachine]; ok && !sample.sampledAt.IsZero() && time.Since(sample.sampledAt) <= routerLiveCacheTTL {
 		id := routerCacheIdentity{gen: fences.routerGen, machine: fences.routerMachine, name: fences.routerName,

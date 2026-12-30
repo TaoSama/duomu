@@ -259,7 +259,7 @@ func TestReviveHerdrHost(t *testing.T) {
 				t.Fatalf("launchctl %q, want %q", got, tc.want)
 			}
 			err := withHerdrHostTrouble(syscall.ENOENT)
-			if !herdrNotListening(err) || strings.Contains(err.Error(), "登录项") != tc.trouble || strings.Contains(err.Error(), "from before") {
+			if !herdrNotListening(err) || strings.Contains(err.Error(), "登录项") != tc.trouble || strings.Contains(err.Error(), "Login Items") != tc.trouble || strings.Contains(err.Error(), "from before") {
 				t.Fatalf("dial error = %v, want a hint: %v", err, tc.trouble)
 			}
 		})

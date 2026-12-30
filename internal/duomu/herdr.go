@@ -363,14 +363,17 @@ type Rect struct {
 }
 
 type PaneProcessInfo struct {
-	PaneID              string `json:"pane_id"`
-	ShellPID            int    `json:"shell_pid"`
-	TTY                 string `json:"tty"`
-	ForegroundGroup     *int   `json:"foreground_process_group_id"`
-	ForegroundProcesses []struct {
-		PID  int    `json:"pid"`
-		Name string `json:"name"`
-	} `json:"foreground_processes"`
+	PaneID              string        `json:"pane_id"`
+	ShellPID            int           `json:"shell_pid"`
+	TTY                 string        `json:"tty"`
+	ForegroundGroup     *int          `json:"foreground_process_group_id"`
+	ForegroundProcesses []PaneProcess `json:"foreground_processes"`
+}
+
+type PaneProcess struct {
+	PID  int      `json:"pid"`
+	Name string   `json:"name"`
+	Argv []string `json:"argv"`
 }
 
 func (h *Herdr) Workspaces(ctx context.Context) ([]Workspace, error) {

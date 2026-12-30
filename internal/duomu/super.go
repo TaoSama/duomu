@@ -25,6 +25,9 @@ type Super struct {
 	bin string
 	dir string // ~/.duomu
 
+	codexResumesBusy atomic.Bool
+	codexResumes     codexResumes // only touched while codexResumesBusy
+
 	mu                    sync.Mutex
 	msgWriteMu            sync.Mutex
 	searchSyncMu          sync.Mutex

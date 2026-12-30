@@ -264,7 +264,8 @@ func reviveHerdrHost(home string, dial func() error) {
 		if err := launchctl("bootstrap", domain, plist); err == nil {
 			log.Print("herdr-host was not loaded: loaded it")
 		} else if !loaded() {
-			trouble = "herdr-host 没有运行，也加载不了，可能在系统设置的「登录项」里被停用。请重新允许它并重跑安装脚本，或删除 " + plist + " 改由 Duomu 直接启动 herdr"
+			trouble = "herdr-host 没有运行，也加载不了，可能在系统设置的「登录项」里被停用。请重新允许它并重跑安装脚本，或删除 " + plist + " 改由 Duomu 直接启动 herdr" +
+				" / herdr-host is not running and could not be loaded; it may be turned off in System Settings > Login Items. Allow it again and rerun the install script, or delete " + plist + " to have Duomu start herdr directly"
 			log.Printf("herdr-host: %v: %s", err, trouble)
 		}
 	}
