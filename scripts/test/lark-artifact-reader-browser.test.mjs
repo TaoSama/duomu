@@ -1148,3 +1148,115 @@ browserTest("step wheel, slow continuous scroll, and fast fling across 116 image
     await page.close();
   }
 });
+
+browserTest("attachments, auto-numbered headings, bare prose URLs, and table header columns render cleanly across viewports and themes", async (t) => {
+  const { chromium } = createRequire(import.meta.url)(pwPath);
+  const xml = '<title id="D4">内容补齐验证文档</title>' +
+    '<table id="tblMeta"><colgroup><col width="120"/><col width="280"/></colgroup><tbody>' +
+      '<tr><td><p>文档</p></td><td><p>设计说明</p></td></tr>' +
+      '<tr><td><p>更新</p></td><td><p>2026.12.30</p></td></tr>' +
+    '</tbody></table>' +
+    '<h1 id="sec1" seq="auto" seq-marker="1.">录像与附件</h1>' +
+    '<p id="pUrl">原型：https://example.com/design/abc?node=1&amp;t=2。</p>' +
+    '<figure id="vidBlk" view-type="Preview"><source id="vidSrc" name="demo-run.mp4" mime="video/mp4" size="46792" token="TOK_V"/></figure>' +
+    '<figure id="fileBlk" view-type="Preview"><source id="fileSrc" name="actions.jsonl" mime="application/octet-stream" size="5771" token="TOK_F"/></figure>' +
+    '<h1 id="sec2" seq="auto" seq-marker="2.">结构说明</h1>' +
+    '<pre id="codeBlk" lang="json"><code>{"url":"https://example.com/in-code"}</code></pre>';
+
+  let mediaHits = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const send = (code, type, body) => { res.writeHead(code, { "Content-Type": type }); res.end(body); };
+    if (url.pathname === "/") {
+      const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+      return send(200, "text/html; charset=utf-8",
+        `<!doctype html><html lang="zh-CN" data-theme="${theme}"><head><meta name="viewport" content="width=device-width">` +
+        `<style>* { overflow-anchor: none; } #lark-artifact-reader { position: fixed; inset: 0; }</style>` +
+        `${STYLES.map((s) => `<link rel="stylesheet" href="/${s}">`).join("")}</head><body>` +
+        `<script>globalThis.DuomuI18n={getLang:()=>"zh",t:(k,v,zh)=>zh||k};</script>` +
+        `${SCRIPTS.map((s) => `<script src="/${s}"></script>`).join("")}</body></html>`);
+    }
+    if (url.pathname === "/api/super/lark-artifact/read") {
+      return send(200, "application/json", JSON.stringify({
+        artifact: "a", share: "s", kind: "docx", format: "xml",
+        url: "https://team.feishu.cn/docx/D4", browser_url: "https://team.feishu.cn/docx/D4",
+        document_id: "D4", title: "内容补齐验证文档",
+        table_meta: { tblMeta: { header_column: true } },
+        content: xml,
+      }));
+    }
+    if (url.pathname === "/api/super/lark-artifact/lookup") return send(200, "application/json", JSON.stringify({ users: {}, chats: {} }));
+    if (url.pathname === "/api/super/lark-artifact/media") {
+      mediaHits++;
+      return send(403, "application/json", JSON.stringify({ error: "unexpected" }));
+    }
+    const name = url.pathname.slice(1);
+    if ([...SCRIPTS, ...STYLES].includes(name)) return send(200, name.endsWith(".css") ? "text/css" : "text/javascript", web(name));
+    send(404, "text/plain", "");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let browser;
+  t.after(async () => {
+    await browser?.close().catch(() => {});
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined, args: ["--no-sandbox"] });
+  for (const [width, theme, expectedColBg] of [
+    [390, "light", "rgb(245, 246, 247)"],
+    [673, "dark", "rgb(35, 36, 39)"],
+    [1440, "light", "rgb(245, 246, 247)"],
+  ]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/?theme=${theme}`);
+    await page.evaluate(async () => {
+      await globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D4" });
+    });
+    const m = await page.evaluate(() => {
+      const sc = document.querySelector(".lk-scroll");
+      const h1 = document.querySelector('[data-lk-block="sec1"]');
+      const seq = h1.querySelector(".lk-h-seq");
+      const tocBtns = [...document.querySelectorAll(".lk-toc-fold button")].map((b) => b.textContent);
+      const vid = document.querySelector('[data-lk-block="vidBlk"]');
+      const file = document.querySelector('[data-lk-block="fileBlk"]');
+      const urlA = document.querySelector('[data-lk-block="pUrl"] a');
+      const codeLinks = document.querySelectorAll('[data-lk-block="codeBlk"] a').length;
+      const thCol = document.querySelector('[data-lk-block="tblMeta"] td.lk-th-col');
+      const valCell = document.querySelector('[data-lk-block="tblMeta"] td:not(.lk-th-col)');
+      return {
+        overflow: sc.scrollWidth - sc.clientWidth,
+        h1Text: h1.textContent,
+        seqColor: getComputedStyle(seq).color,
+        linkColor: getComputedStyle(urlA).color,
+        tocBtns,
+        vidText: vid?.textContent,
+        vidHref: vid?.querySelector("a.lk-open")?.getAttribute("href"),
+        fileText: file?.textContent,
+        fileHref: file?.querySelector("a.lk-open")?.getAttribute("href"),
+        urlHref: urlA?.getAttribute("href"),
+        pUrlText: document.querySelector('[data-lk-block="pUrl"]').textContent,
+        codeLinks,
+        thColBg: getComputedStyle(thCol).backgroundColor,
+        valBg: getComputedStyle(valCell).backgroundColor,
+      };
+    });
+    assert.equal(m.overflow, 0, `${width}/${theme} overflow=${m.overflow}`);
+    assert.equal(m.h1Text, "1. 录像与附件");
+    assert.equal(m.seqColor, m.linkColor, "heading marker should use Feishu blue link token");
+    assert.deepEqual(m.tocBtns, ["1. 录像与附件", "2. 结构说明"]);
+    assert.match(m.vidText, /demo-run\.mp4[\s\S]*视频 · MP4 · 45\.7 KB/);
+    assert.equal(m.vidHref, "https://team.feishu.cn/docx/D4#vidBlk");
+    assert.match(m.fileText, /actions\.jsonl[\s\S]*文件附件 · JSONL · 5\.6 KB/);
+    assert.equal(m.fileHref, "https://team.feishu.cn/docx/D4#fileBlk");
+    assert.equal(m.urlHref, "https://example.com/design/abc?node=1&t=2");
+    assert.equal(m.pUrlText, "原型：https://example.com/design/abc?node=1&t=2。");
+    assert.equal(m.codeLinks, 0);
+    assert.equal(m.thColBg, expectedColBg);
+    assert.notEqual(m.valBg, expectedColBg);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  assert.equal(mediaHits, 0, "attachment cards must not fetch media endpoint");
+});

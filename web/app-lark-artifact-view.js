@@ -161,6 +161,7 @@
           return child ? sheetHTML({ response: child }, block) : "";
         },
         htmlBlocks: res.html_blocks,
+        tableMeta: res.table_meta,
         host,
         docURL: res.browser_url || res.url || "",
         media: mediaURL,

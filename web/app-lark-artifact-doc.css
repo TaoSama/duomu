@@ -47,6 +47,7 @@
 .lk-doc h2 { font-size: 22px; line-height: 1.4; margin: 22px 0 8px; }
 .lk-doc h3 { font-size: 20px; line-height: 1.4; margin: 20px 0 8px; }
 .lk-doc h4, .lk-doc h5, .lk-doc h6 { font-size: 18px; line-height: 1.4; margin: 18px 0 8px; }
+.lk-h-seq { color: var(--lark-link); }
 .lk-doc b, .lk-doc strong { font-weight: 600; }
 .lk-doc a { color: var(--lark-link); text-decoration: none; }
 .lk-doc a:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -127,7 +128,7 @@
 .lk-table-wrap { margin: 0 0 8px; overflow-x: auto; }
 .lk-table { border-collapse: collapse; table-layout: fixed; max-width: none; font-size: 14px; line-height: 23px; }
 .lk-table th, .lk-table td { padding: 8px; border: 1px solid var(--lark-line); vertical-align: top; text-align: left; font-weight: inherit; }
-.lk-table th:not(.lk-tint) { background: var(--lark-bg-2); }
+.lk-table :is(th, .lk-th-row, .lk-th-col):not(.lk-tint) { background: var(--lark-bg-2); }
 .lk-table p, .lk-table .lk-li { margin: 0 0 4px; }
 .lk-table td > :last-child, .lk-table th > :last-child { margin-bottom: 0; }
 .lk-synced { margin: 0 0 8px; }

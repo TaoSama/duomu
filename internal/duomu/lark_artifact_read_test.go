@@ -450,3 +450,50 @@ func TestLarkArtifactReadDocumentPopulatesTitleFromXMLAndWikiFallback(t *testing
 		t.Fatalf("wiki fallback title = %q, err=%v", got.Title, err)
 	}
 }
+
+func TestLarkArtifactReadDocumentEnrichesTableHeaderColumnAndDegradesGracefully(t *testing.T) {
+	// 1. larkAPIReadAllowed permits reading a docx block and rejects traversal.
+	if !larkAPIReadAllowed([]string{"api", "GET", "/open-apis/docx/v1/documents/doc1/blocks/tbl1", "--as", "user", "--format", "json"}) {
+		t.Fatal("docx block read should be allowed")
+	}
+	if larkAPIReadAllowed([]string{"api", "GET", "/open-apis/docx/v1/documents/doc1/blocks/../secret", "--as", "user", "--format", "json"}) {
+		t.Fatal("path traversal must be rejected")
+	}
+
+	// 2. Document with a table populates TableMeta from the block property.
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1",
+			"content":     `<title id="doc1">信息表测试</title><table id="tbl1"><tbody><tr><td><p>PRD</p></td><td><p>值</p></td></tr></tbody></table>`,
+		}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"block": map[string]any{
+			"block_id": "tbl1",
+			"table": map[string]any{
+				"property": map[string]any{"header_column": true, "header_row": false},
+			},
+		}})},
+	}}
+	s := &Server{larkArtifactRun: cli.run}
+	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	meta, ok := got.TableMeta["tbl1"]
+	if !ok || !meta.HeaderColumn || meta.HeaderRow {
+		t.Fatalf("table_meta = %+v", got.TableMeta)
+	}
+
+	// 3. Failure reading block metadata degrades gracefully without failing the doc read.
+	failCLI := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1",
+			"content":     `<title id="doc1">降级测试</title><table id="tbl2"><tbody><tr><td><p>A</p></td></tr></tbody></table>`,
+		}})},
+		{raw: fakeLarkFailure("user", "api", "forbidden", "unsupported")},
+	}}
+	s = &Server{larkArtifactRun: failCLI.run}
+	got, err = s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	if err != nil || len(got.TableMeta) != 0 || got.Title != "降级测试" {
+		t.Fatalf("degraded read = %+v, err=%v", got.TableMeta, err)
+	}
+}

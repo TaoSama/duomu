@@ -11,11 +11,15 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
 	maxLarkArtifactOutput = 1 << 20
 	maxLarkSheetChars     = 100000
+	maxLarkTableMetaReads = 12
+	larkTableMetaTimeout  = 4 * time.Second
 )
 
 var larkArtifactBlockID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
@@ -23,6 +27,7 @@ var larkArtifactA1Range = regexp.MustCompile(`^\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::
 var larkArtifactHTTPStatus = regexp.MustCompile(`\b(?:http(?:/[0-9.]+)?|status(?:[ _-]?code)?)\s*[:=]?\s*(401|403|404|429)\b`)
 var larkXMLTitleRe = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
 var larkXMLTagRe = regexp.MustCompile(`<[^>]+>`)
+var larkXMLTableIDRe = regexp.MustCompile(`<table\b[^>]*?\bid="([A-Za-z0-9_-]{1,160})"`)
 
 func larkXMLTitle(content string) string {
 	m := larkXMLTitleRe.FindStringSubmatch(content)
@@ -51,10 +56,18 @@ type larkArtifactReadResult struct {
 	ColIndices     []string                 `json:"col_indices,omitempty"`
 	Truncated      bool                     `json:"truncated,omitempty"`
 	HTMLBlocks     map[string]string        `json:"html_blocks,omitempty"`
+	TableMeta      map[string]larkTableMeta `json:"table_meta,omitempty"`
 	EmbeddedSheets []larkArtifactReadResult `json:"embedded_sheets,omitempty"`
 	Sheets         []larkSheetTab           `json:"sheets,omitempty"`
 	SheetStyle     *larkSheetStyle          `json:"sheet_style,omitempty"`
 	Parent         *larkArtifactReadParent  `json:"parent,omitempty"`
+}
+
+// larkTableMeta carries Feishu table header flags that docs +fetch XML omits
+// (notably header_column, which gives the first column a light-grey header fill).
+type larkTableMeta struct {
+	HeaderRow    bool `json:"header_row,omitempty"`
+	HeaderColumn bool `json:"header_column,omitempty"`
 }
 
 type larkArtifactReadParent struct {
@@ -394,7 +407,60 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 	}
 	s.larkMedia.grantFor(larkReaderPrincipal(ctx), payload.Document.Content)
 	s.larkMedia.grantKeys("doc:" + token)
+	result.TableMeta = s.readLarkTableMeta(ctx, token, payload.Document.Content)
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
+}
+
+// readLarkTableMeta best-effort inspects Docx table block properties so tables
+// with header_column=true (or header_row=true without <thead>) preserve their
+// grey header cell fill. Any failure or older node silently degrades.
+func (s *Server) readLarkTableMeta(ctx context.Context, docToken, content string) map[string]larkTableMeta {
+	matches := larkXMLTableIDRe.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 || !larkObjectToken.MatchString(docToken) {
+		return nil
+	}
+	var ids []string
+	seen := map[string]bool{}
+	for _, m := range matches {
+		id := m[1]
+		if !seen[id] && len(ids) < maxLarkTableMetaReads {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	subCtx, cancel := context.WithTimeout(ctx, larkTableMetaTimeout)
+	defer cancel()
+	var mu sync.Mutex
+	var out map[string]larkTableMeta
+	larkEach(ids, func(tableID string) {
+		path := fmt.Sprintf("/open-apis/docx/v1/documents/%s/blocks/%s", docToken, tableID)
+		data, err := s.larkLookupRead(subCtx, "api", "GET", path)
+		if err != nil {
+			return
+		}
+		var payload struct {
+			Block struct {
+				Table struct {
+					Property struct {
+						HeaderRow    bool `json:"header_row"`
+						HeaderColumn bool `json:"header_column"`
+					} `json:"property"`
+				} `json:"table"`
+			} `json:"block"`
+		}
+		if json.Unmarshal(data, &payload) != nil {
+			return
+		}
+		prop := payload.Block.Table.Property
+		if !prop.HeaderRow && !prop.HeaderColumn {
+			return
+		}
+		mu.Lock()
+		ensureMap(&out)
+		out[tableID] = larkTableMeta{HeaderRow: prop.HeaderRow, HeaderColumn: prop.HeaderColumn}
+		mu.Unlock()
+	})
+	return out
 }
 
 type larkWorkbookSheet struct {

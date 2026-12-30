@@ -37,6 +37,70 @@
   }
   const textOf = (node) => (node.type === "text" ? node.text : (node.children || []).map(textOf).join(""));
   const isBlank = (node) => node.type === "text" && !node.text.trim();
+  const headingMarker = (attrs) => {
+    const m = String(attrs?.["seq-marker"] || "").trim();
+    return m && m.length <= 24 ? m : "";
+  };
+
+  function formatBytes(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1024) return `${Math.round(n)} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = n / 1024, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    const text = value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, "");
+    return `${text} ${units[unit]}`;
+  }
+
+  // Bare http(s) URLs in prose become clickable links; trailing punctuation
+  // stays outside the anchor while balanced parentheses stay in the URL.
+  const PROSE_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2018-\u201F]+/gi;
+  const TRAIL_CLOSE = { ")": "(", "]": "[", "}": "{" };
+  function splitTrailingURLPunct(raw) {
+    let url = raw, trail = "";
+    while (url.length > 0) {
+      const last = url[url.length - 1];
+      if (/[.,;:!?]/.test(last)) {
+        trail = last + trail;
+        url = url.slice(0, -1);
+        continue;
+      }
+      const open = TRAIL_CLOSE[last];
+      if (open) {
+        let opens = 0, closes = 0;
+        for (const ch of url) {
+          if (ch === open) opens++;
+          else if (ch === last) closes++;
+        }
+        if (closes > opens) {
+          trail = last + trail;
+          url = url.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    return [url, trail];
+  }
+  function linkifyText(text) {
+    const s = String(text);
+    if (!/https?:\/\//i.test(s)) return esc(s);
+    let out = "", last = 0;
+    for (const m of s.matchAll(PROSE_URL_RE)) {
+      const [candidate, trail] = splitTrailingURLPunct(m[0]);
+      const href = safeHref(candidate);
+      out += esc(s.slice(last, m.index));
+      out += href
+        ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(candidate)}</a>${esc(trail)}`
+        : esc(m[0]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(s.slice(last));
+  }
 
   // Bare https URLs inside inline code read as links, as Feishu shows them.
   function linkifyCode(text) {
@@ -103,6 +167,29 @@
       `<strong title="${esc(name)}">${esc(name)}</strong></div><div class="lk-chat-foot"><span data-lk-chat-label>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
   }
 
+  function sourceAttachment(srcAttrs, ctx, blockAttrs = srcAttrs) {
+    const name = String(srcAttrs.name || "").trim();
+    const mime = String(srcAttrs.mime || "").trim().toLowerCase();
+    const extMatch = /\.([A-Za-z0-9]{1,10})$/.exec(name);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "";
+    const isVideo = mime.startsWith("video/") || /^(mp4|mov|webm|mkv|avi|m4v)$/.test(ext);
+    const isAudio = !isVideo && (mime.startsWith("audio/") || /^(mp3|wav|m4a|ogg|flac|aac)$/.test(ext));
+    const icon = isVideo ? "video" : isAudio ? "volume-2" : "file";
+    const kind = isVideo
+      ? ctx.t("larkReader.video", "视频")
+      : isAudio
+        ? ctx.t("larkReader.audio", "音频")
+        : ctx.t("larkReader.attachment", "文件附件");
+    const mimeSub = mime && mime !== "application/octet-stream" && mime.includes("/")
+      ? mime.split("/")[1].replace(/^x-/, "").replace(/[^a-z0-9.+-]/g, "").toUpperCase().slice(0, 12)
+      : "";
+    const subtype = ext ? ext.toUpperCase() : mimeSub;
+    const sizeText = formatBytes(srcAttrs.size);
+    const body = [kind, subtype, sizeText].filter(Boolean).join(" · ");
+    const id = blockAttrs.id && BLOCK_ID.test(blockAttrs.id) ? blockAttrs.id : srcAttrs.id;
+    return placeholder(ctx, id ? { id } : {}, { icon, title: name || kind, body });
+  }
+
   function figure(attrs, ctx, type) {
     const token = attrs.src || attrs.token || "";
     const caption = String(attrs.caption || "").trim();
@@ -163,23 +250,48 @@
 
   function table(node, ctx) {
     const { attrs } = node;
+    const meta = attrs.id && ctx.tableMeta && Object.hasOwn(ctx.tableMeta, attrs.id) ? ctx.tableMeta[attrs.id] : null;
+    const headerCol = Boolean(meta?.header_column) || attrs["header-column"] === "true";
+    const hasThead = node.children.some((c) => c.tag === "thead");
+    const headerRow = !hasThead && (Boolean(meta?.header_row) || attrs["header-row"] === "true");
     const cols = [];
     for (const group of node.children.filter((c) => c.tag === "colgroup")) {
       for (const col of group.children.filter((c) => c.tag === "col")) cols.push(int(col.attrs.width, 1, 4000));
     }
     const total = cols.reduce((a, b) => a + (b || 100), 0);
     const colgroup = cols.length ? `<colgroup>${cols.map((w) => `<col style="width:${w || 100}px">`).join("")}</colgroup>` : "";
+    const occupied = new Map();
+    let rowIdx = 0;
     const sections = node.children.filter((c) => c.tag === "thead" || c.tag === "tbody" || c.tag === "tr").map((sec) => {
       const rows = sec.tag === "tr" ? [sec] : sec.children.filter((c) => c.tag === "tr");
-      const body = rows.map((tr) => `<tr>${tr.children.filter((c) => c.tag === "td" || c.tag === "th").map((cell) => {
-        const a = cell.attrs;
-        const span = (int(a.rowspan, 2, 1000) ? ` rowspan="${int(a.rowspan, 2, 1000)}"` : "") +
-          (int(a.colspan, 2, 1000) ? ` colspan="${int(a.colspan, 2, 1000)}"` : "");
-        const bg = color(a["background-color"]);
-        const va = ["top", "middle", "bottom"].includes(a["vertical-align"]) ? a["vertical-align"] : "";
-        const style = [bg && `--lk-bg:${bg}`, va && `vertical-align:${va}`].filter(Boolean).join(";");
-        return `<${cell.tag}${span}${bg ? ' class="lk-tint"' : ""}${style ? ` style="${style}"` : ""}>${renderChildren(cell, ctx)}</${cell.tag}>`;
-      }).join("")}</tr>`).join("");
+      const body = rows.map((tr) => {
+        const r = rowIdx++;
+        let colIdx = 0;
+        const cells = tr.children.filter((c) => c.tag === "td" || c.tag === "th").map((cell) => {
+          while (occupied.has(`${r}:${colIdx}`)) colIdx++;
+          const c = colIdx;
+          const a = cell.attrs;
+          const rs = int(a.rowspan, 2, 1000) || 1;
+          const cs = int(a.colspan, 2, 1000) || 1;
+          for (let dr = 0; dr < rs; dr++) {
+            for (let dc = 0; dc < cs; dc++) {
+              if (dr || dc) occupied.set(`${r + dr}:${c + dc}`, true);
+            }
+          }
+          colIdx += cs;
+          const span = (rs > 1 ? ` rowspan="${rs}"` : "") + (cs > 1 ? ` colspan="${cs}"` : "");
+          const bg = color(a["background-color"]);
+          const va = ["top", "middle", "bottom"].includes(a["vertical-align"]) ? a["vertical-align"] : "";
+          const cls = [
+            bg && "lk-tint",
+            headerRow && r === 0 && cell.tag !== "th" && "lk-th-row",
+            headerCol && c === 0 && cell.tag !== "th" && "lk-th-col",
+          ].filter(Boolean).join(" ");
+          const style = [bg && `--lk-bg:${bg}`, va && `vertical-align:${va}`].filter(Boolean).join(";");
+          return `<${cell.tag}${span}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(cell, ctx)}</${cell.tag}>`;
+        }).join("");
+        return `<tr>${cells}</tr>`;
+      }).join("");
       return sec.tag === "thead" ? `<thead>${body}</thead>` : `<tbody>${body}</tbody>`;
     }).join("");
     const width = cols.length ? ` style="width:${total}px"` : "";
@@ -201,22 +313,22 @@
     return `<li${blockAttr(attrs)}${seq}><div class="lk-li">${own || "<br>"}</div>${kids}</li>`;
   }
 
-  function renderNodes(nodes, ctx) {
+  function renderNodes(nodes, ctx, inLink = false) {
     let afterSheet = false;
     return nodes.map((node) => {
       const spacer = afterSheet && node.tag === "p" &&
         node.children.every((child) => isBlank(child) || child.tag === "br");
       if (!spacer && !isBlank(node)) afterSheet = node.tag === "sheet";
-      return renderNode(node, ctx, spacer);
+      return renderNode(node, ctx, spacer, inLink);
     }).join("");
   }
 
-  function renderChildren(node, ctx) {
-    return renderNodes(node.children, ctx);
+  function renderChildren(node, ctx, inLink = false) {
+    return renderNodes(node.children, ctx, inLink);
   }
 
-  function renderNode(node, ctx, spacer = false) {
-    if (node.type === "text") return esc(node.text);
+  function renderNode(node, ctx, spacer = false, inLink = false) {
+    if (node.type === "text") return inLink ? esc(node.text) : linkifyText(node.text);
     const { tag, attrs } = node;
     if (DROP.has(tag)) return "";
     switch (tag) {
@@ -228,54 +340,62 @@
       }
       case "br": return "<br>";
       case "p": {
-        const inner = renderChildren(node, ctx);
+        const inner = renderChildren(node, ctx, inLink);
         const align = ["center", "right"].includes(attrs.align) ? ` style="text-align:${attrs.align}"` : "";
         return `<p${spacer ? ' class="lk-embed-spacer"' : ""}${blockAttr(attrs)}${align}>${inner || "<br>"}</p>`;
       }
       case "a": {
         const href = safeHref(attrs.href || attrs.url);
-        const inner = renderChildren(node, ctx);
+        const inner = renderChildren(node, ctx, true);
         return href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : `<span>${inner}</span>`;
       }
-      case "code": return `<code>${linkifyCode(textOf(node))}</code>`;
+      case "code": return `<code>${inLink ? esc(textOf(node)) : linkifyCode(textOf(node))}</code>`;
       case "span": {
         const fg = color(attrs["text-color"]), bg = color(attrs["background-color"]);
         const style = [fg && `--lk-fg:${fg}`, bg && `--lk-bg:${bg}`].filter(Boolean).join(";");
         const cls = [fg && "lk-ink", bg && "lk-tint"].filter(Boolean).join(" ");
-        return `<span${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(node, ctx)}</span>`;
+        return `<span${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(node, ctx, inLink)}</span>`;
       }
       case "b": case "strong": case "i": case "em": case "u": case "s": case "del":
-        return `<${tag}>${renderChildren(node, ctx)}</${tag}>`;
+        return `<${tag}>${renderChildren(node, ctx, inLink)}</${tag}>`;
       case "cite":
         return mention(attrs["file-type"] === "sheets" ? { ...attrs, type: "doc" } : attrs, ctx);
       case "ul": case "ol":
         return `<${tag}${blockAttr(attrs)}>${node.children.filter((c) => c.tag === "li").map((li) => listItem(li, ctx, tag === "ol")).join("")}</${tag}>`;
       case "li": return `<ul>${listItem(node, ctx, false)}</ul>`;
-      case "blockquote": return `<blockquote${blockAttr(attrs)}>${renderChildren(node, ctx)}</blockquote>`;
+      case "blockquote": return `<blockquote${blockAttr(attrs)}>${renderChildren(node, ctx, inLink)}</blockquote>`;
       case "callout": {
         const bg = color(attrs["background-color"]), line = color(attrs["border-color"]);
         const style = [bg && `--lk-bg:${bg}`, line && `--lk-line:${line}`].filter(Boolean).join(";");
         const emoji = Array.from(String(attrs.emoji || "")).slice(0, 4).join("");
         return `<div class="lk-callout"${blockAttr(attrs)}${style ? ` style="${style}"` : ""}>` +
-          `${emoji ? `<span class="lk-callout-emoji" aria-hidden="true">${esc(emoji)}</span>` : ""}<div class="lk-callout-body">${renderChildren(node, ctx)}</div></div>`;
+          `${emoji ? `<span class="lk-callout-emoji" aria-hidden="true">${esc(emoji)}</span>` : ""}<div class="lk-callout-body">${renderChildren(node, ctx, inLink)}</div></div>`;
       }
       case "grid": {
         const cols = node.children.filter((c) => c.tag === "column");
         return `<div class="lk-grid-cols"${blockAttr(attrs)}>${cols.map((col) => {
           const ratio = Number.parseFloat(col.attrs["width-ratio"]);
           const grow = Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio.toFixed(3) : "1";
-          return `<div class="lk-col"${blockAttr(col.attrs)} style="flex:${grow} 1 0">${renderChildren(col, ctx)}</div>`;
+          return `<div class="lk-col"${blockAttr(col.attrs)} style="flex:${grow} 1 0">${renderChildren(col, ctx, inLink)}</div>`;
         }).join("")}</div>`;
       }
       case "checkbox": {
         const done = attrs.done === "true";
         return `<div class="lk-todo${done ? " done" : ""}"${blockAttr(attrs)}><span class="lk-todo-box" role="img" aria-label="${esc(done ? ctx.t("larkReader.todoDone", "已完成") : ctx.t("larkReader.todoOpen", "未完成"))}"></span>` +
-          `<div class="lk-todo-text">${renderChildren(node, ctx) || "<br>"}</div></div>`;
+          `<div class="lk-todo-text">${renderChildren(node, ctx, inLink) || "<br>"}</div></div>`;
       }
       case "pre": return codeBlock(node, ctx);
       case "table": return table(node, ctx);
       case "img": return figure(attrs, ctx, "image");
       case "whiteboard": return figure(attrs, ctx, "whiteboard");
+      case "source": return sourceAttachment(attrs, ctx, attrs);
+      case "figure": {
+        const kids = node.children.filter((c) => !isBlank(c));
+        if (kids.length === 1 && kids[0].tag === "source") {
+          return sourceAttachment(kids[0].attrs, ctx, attrs);
+        }
+        return renderChildren(node, ctx, inLink);
+      }
       case "chat_card": return chatCard(attrs, ctx);
       case "html5-block": {
         const ref = attrs["data-ref"];
@@ -287,24 +407,27 @@
           : fallback;
       }
       case "readonly-block": {
-        const content = renderChildren(node, ctx).trim();
+        const content = renderChildren(node, ctx, inLink).trim();
         return content ? `<div${blockAttr(attrs)}>${content}</div>`
           : placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.appBlock", "应用内容块") });
       }
       case "bitable": case "base_ref": case "base-ref":
         return placeholder(ctx, attrs, { icon: "table-2", title: ctx.t("larkReader.kindBitable", "多维表格") });
       case "synced-source": case "synced-reference": case "synced_source": case "synced_reference": {
-        const synced = renderChildren(node, ctx).trim();
+        const synced = renderChildren(node, ctx, inLink).trim();
         return synced ? `<div class="lk-synced"${blockAttr(attrs)}>${synced}</div>`
           : placeholder(ctx, attrs, { icon: "link", title: ctx.t("larkReader.syncedBlock", "同步块") });
       }
       default:
         if (Object.hasOwn(PLAIN_BLOCK, tag)) {
-          return tag === "hr" ? `<hr${blockAttr(attrs)}>` : `<${tag}${blockAttr(attrs)}>${renderChildren(node, ctx)}</${tag}>`;
+          if (tag === "hr") return `<hr${blockAttr(attrs)}>`;
+          const marker = headingMarker(attrs);
+          const prefix = marker ? `<span class="lk-h-seq">${esc(marker)}</span> ` : "";
+          return `<${tag}${blockAttr(attrs)}>${prefix}${renderChildren(node, ctx, inLink)}</${tag}>`;
         }
-        if (tag === "div" || tag === "section") return `<div${blockAttr(attrs)}>${renderChildren(node, ctx)}</div>`;
+        if (tag === "div" || tag === "section") return `<div${blockAttr(attrs)}>${renderChildren(node, ctx, inLink)}</div>`;
         // Unknown tags: keep their (escaped) content, drop the wrapper.
-        return renderChildren(node, ctx);
+        return renderChildren(node, ctx, inLink);
     }
   }
 
@@ -326,7 +449,9 @@
         if (n.type !== "element") continue;
         const m = /^h([1-6])$/.exec(n.tag);
         if (m && n.attrs.id && BLOCK_ID.test(n.attrs.id)) {
-          const text = textOf(n).trim();
+          const raw = textOf(n).trim();
+          const marker = headingMarker(n.attrs);
+          const text = raw ? (marker ? `${marker} ${raw}` : raw) : "";
           if (text) out.push({ level: Number(m[1]), id: n.attrs.id, text });
         } else if (n.tag !== "table") walk(n.children);
       }

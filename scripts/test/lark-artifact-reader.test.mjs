@@ -672,3 +672,64 @@ test("captioned images in columns and callouts include captions and failure-reas
   assert.match(html, /<template data-lk-fallback><div class="lk-ph" data-lk-block="i1"[\s\S]*?<p data-lk-ph-reason>[^<]+<\/p>[\s\S]*?data-lk-media-retry/);
   assert.match(html, /class="lk-ph" data-lk-block="i4"[\s\S]*?缺失图[\s\S]*?<p data-lk-ph-reason>[^<]+<\/p>/);
 });
+
+test("video and file attachment blocks render view-only placeholder cards with name, type, size and Feishu link", () => {
+  const ctx = {
+    icon: (name) => `<i data-ico="${name}"></i>`,
+    t: (k, zh) => zh,
+    docURL: "https://team.feishu.cn/docx/D1",
+    media: () => { throw new Error("attachments must not request hub media route"); },
+  };
+  const xml = '<figure id="vid1" view-type="Preview"><source id="vidsrc" name="demo-clip.mp4" mime="video/mp4" size="46792" token="TOK_V"/></figure>' +
+    '<figure id="file1" view-type="Preview"><source id="filesrc" name="trace-log.jsonl" mime="application/octet-stream" size="5771" token="TOK_F"/></figure>' +
+    '<source id="aud1" name="voice-note.m4a" mime="audio/mp4" size="1048576"/>';
+  const html = C.xmlToSafeHTML(xml, ctx);
+  assert.match(html, /class="lk-ph" data-lk-block="vid1"[\s\S]*?data-ico="video"[\s\S]*?<strong>demo-clip\.mp4<\/strong><p>视频 · MP4 · 45\.7 KB<\/p>[\s\S]*?href="https:\/\/team\.feishu\.cn\/docx\/D1#vid1"/);
+  assert.match(html, /class="lk-ph" data-lk-block="file1"[\s\S]*?data-ico="file"[\s\S]*?<strong>trace-log\.jsonl<\/strong><p>文件附件 · JSONL · 5\.6 KB<\/p>[\s\S]*?href="https:\/\/team\.feishu\.cn\/docx\/D1#file1"/);
+  assert.match(html, /class="lk-ph" data-lk-block="aud1"[\s\S]*?data-ico="volume-2"[\s\S]*?<strong>voice-note\.m4a<\/strong><p>音频 · M4A · 1 MB<\/p>[\s\S]*?href="https:\/\/team\.feishu\.cn\/docx\/D1#aud1"/);
+  assert.doesNotMatch(html, /<video|<audio|download=/);
+});
+
+test("auto-numbered headings preserve seq-marker in both body and outline", () => {
+  const xml = '<title id="D1">方案文档</title>' +
+    '<h1 id="h1" seq="auto" seq-marker="1.">总体目标</h1>' +
+    '<h2 id="h2" seq="auto" seq-marker="1.1.">接口契约</h2>' +
+    '<h1 id="h3">附录</h1>';
+  const html = C.xmlToSafeHTML(xml, { icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1" });
+  assert.match(html, /<h1 data-lk-block="h1"><span class="lk-h-seq">1\.<\/span> 总体目标<\/h1>/);
+  assert.match(html, /<h2 data-lk-block="h2"><span class="lk-h-seq">1\.1\.<\/span> 接口契约<\/h2>/);
+  assert.match(html, /<h1 data-lk-block="h3">附录<\/h1>/);
+  assert.deepEqual(C.docOutline(xml), [
+    { level: 1, id: "h1", text: "1. 总体目标" },
+    { level: 2, id: "h2", text: "1.1. 接口契约" },
+    { level: 1, id: "h3", text: "附录" },
+  ]);
+});
+
+test("plain-text http(s) URLs become clickable links while skipping existing links, code blocks, and non-http schemes", () => {
+  const xml = '<p id="p1">设计稿：https://example.com/design/abc?node=1&amp;t=2，参考 (https://example.com/wiki/Foo_(bar))。</p>' +
+    '<p id="p2">忽略 ftp://example.com/a、javascript:alert(1) 和 www.example.com。</p>' +
+    '<p id="p3">已有链接：<a href="https://example.com/keep">https://example.com/keep</a> 与 <a href="https://example.com/c"><code>https://example.com/c</code></a></p>' +
+    '<pre id="c1" lang="json"><code>{"url": "https://example.com/in-code"}</code></pre>';
+  const html = C.xmlToSafeHTML(xml, { icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1" });
+  assert.match(html, /设计稿：<a href="https:\/\/example\.com\/design\/abc\?node=1&amp;t=2" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/design\/abc\?node=1&amp;t=2<\/a>，参考 \(<a href="https:\/\/example\.com\/wiki\/Foo_\(bar\)" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/wiki\/Foo_\(bar\)<\/a>\)。/);
+  assert.doesNotMatch(html, /href="ftp:|href="javascript:|href="http:\/\/www\.example\.com/);
+  assert.match(html, /<a href="https:\/\/example\.com\/keep" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/keep<\/a>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/c" target="_blank" rel="noopener noreferrer"><code>https:\/\/example\.com\/c<\/code><\/a>/);
+  assert.doesNotMatch(html, /lk-code-line[^>]*>[\s\S]*?<a /);
+});
+
+test("table header_column marks only true column-0 cells even with rowspan", () => {
+  const xml = '<table id="tbl1"><colgroup><col width="120"/><col width="240"/></colgroup><tbody>' +
+    '<tr><td rowspan="2"><p>PRD</p></td><td><p>第一行</p></td></tr>' +
+    '<tr><td><p>第二行</p></td></tr>' +
+    '<tr><td background-color="rgb(255,245,157)"><p>备注</p></td><td><p>第三行</p></td></tr>' +
+    '</tbody></table>';
+  const html = C.xmlToSafeHTML(xml, {
+    icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1",
+    tableMeta: { tbl1: { header_column: true } },
+  });
+  assert.match(html, /<td rowspan="2" class="lk-th-col"><p>PRD<\/p><\/td><td><p>第一行<\/p><\/td>/);
+  assert.match(html, /<tr><td><p>第二行<\/p><\/td><\/tr>/);
+  assert.match(html, /<td class="lk-tint lk-th-col" style="--lk-bg:rgb\(255,245,157\)"><p>备注<\/p><\/td>/);
+});
