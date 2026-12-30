@@ -126,7 +126,7 @@ func isHubExtAction(m *ExtManifest, name string) bool {
 }
 
 func hubExtActionNeedsRun(m *ExtManifest, name string) bool {
-	return m.ID == larkxID && name == larkActionDraftMessage
+	return m.ID == larkxID && (name == larkActionDraftMessage || name == larkActionDraftDocReply)
 }
 
 func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {

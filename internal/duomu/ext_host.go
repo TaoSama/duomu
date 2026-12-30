@@ -77,6 +77,9 @@ type extHost struct {
 	drafts           map[string]*inboxDraft
 	draftsRestored   bool
 	draftPrunedAt    time.Time
+	docDraftMu       sync.Mutex // in-flight document comment drafts (cancel & dedup)
+	docDraftsByID    map[string]*activeDocDraft
+	docDraftsByKey   map[docDraftKey]*activeDocDraft
 	deciding         sync.Map // cards whose terminal submission is in progress
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started

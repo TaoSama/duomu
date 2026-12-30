@@ -1,7 +1,18 @@
 (() => {
   "use strict";
-  let states, refreshAI, notifyRedraw, accountRevision = 0;
+  let states, refreshAI, notifyRedraw, accountRevision = 0, draftRunSeq = 0;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const draftErrorText = (code, fallback) => ({
+    not_signed_in: tx("doc.draftErrNotSignedIn", "当前调度模型未登录，请先在对应电脑完成登录后重试"),
+    rate_limited: tx("doc.draftErrRateLimited", "当前调度模型已触发限流或额度不足，请稍后重试"),
+    timeout: tx("doc.draftErrTimeout", "起草超时，请重试"),
+    empty_reply: tx("doc.draftErrEmptyReply", "模型返回了空内容，请重试"),
+    unsupported_engine: tx("doc.draftErrUnsupportedEngine", "文档评论起草仅支持 Codex、Claude 或 Antigravity 调度"),
+    busy: tx("doc.draftErrBusy", "已有草稿正在起草，请稍后重试"),
+    node_upgrade_required: tx("doc.draftErrNodeUpgrade", "调度所在电脑的 Duomu 版本过旧，请升级后再试"),
+    hub_upgrade_required: tx("doc.draftErrHubUpgrade", "文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用"),
+    ext_upgrade_required: tx("doc.draftErrExtUpgrade", "飞书扩展版本过旧，请升级飞书扩展后再试"),
+  })[code] || fallback || tx("doc.draftFailed", "未能起草回复，请稍后重试");
   const drafts = new Map();
   const modes = () => [
     ["direct", "message-square-reply", tx("inbox.modeReplySelf", "我直接回复"), tx("doc.phDirect", "回复此条文档评论…"), tx("doc.hintDirect", "本人身份 · 发送前确认")],
@@ -286,32 +297,53 @@
       dialog.showModal();
     });
 
-    async function generate(state, draft, thread) {
+    async function generate(state, draft, thread, key) {
+      if (draft.waiting) return;
+      const run = ++draftRunSeq, rev = state.accountRevision, docId = state.id, threadId = thread.id;
+      const isCurrent = () => draft.waiting && draft.run === run && state.accountRevision === rev && state.drafts.get(key) === draft;
+      const isViewing = () => state.accountRevision === rev && options(docId) === state && state.thread === threadId && state.mode === "ai";
+      draft.run = run;
       draft.waiting = true;
+      draft.error = "";
       redraw(state);
       try {
-        const res = await ask(state, "draft", { comment: thread.id, text: draft.text || "" });
-        draft.id = res.id;
-        if (!draft.waiting) {
-          await ask(state, "cancel_draft", { ref: res.id });
+        const res = await ask(state, "draft", { comment: threadId, text: draft.text || "" });
+        if (!isCurrent()) {
+          if (res?.id) {
+            try { await ask(state, "cancel_draft", { ref: res.id }); }
+            catch (err) { console.debug("document draft cancellation:", err.message); }
+          }
           return;
         }
+        draft.id = res.id;
         draft.context = res.context;
-        while (draft.waiting) {
+        while (isCurrent()) {
           const reply = await request("/api/inbox/draft?id=" + encodeURIComponent(res.id));
+          if (!isCurrent()) return;
+          if (reply.conv && reply.conv !== docId) return;
           if (reply.status === "done") {
             draft.generated = true;
             draft.text = reply.draft;
             break;
           }
-          if (reply.status === "error") throw new Error(reply.error || tx("doc.draftFailed", "未能起草回复"));
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          if (reply.status === "error") {
+            const err = new Error(draftErrorText(reply.error_code, reply.error));
+            err.code = reply.error_code || "";
+            throw err;
+          }
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => { draft.abortSleep = null; resolve(); }, 1000);
+            draft.abortSleep = () => { clearTimeout(timer); draft.abortSleep = null; resolve(); };
+          });
         }
       } catch (err) {
-        draft.error = err.message;
+        if (isCurrent()) draft.error = draftErrorText(err?.code, err?.message);
       } finally {
-        draft.waiting = false;
-        redraw(state);
+        if (draft.run === run) {
+          draft.waiting = false;
+          draft.abortSleep = null;
+        }
+        if (isViewing()) redraw(state);
       }
     }
 
@@ -439,6 +471,7 @@
       if (docAction === "discard") {
         const queued = draft.waiting && draft.id;
         draft.waiting = false;
+        draft.abortSleep?.();
         discardDraft(state, key);
         redraw(state);
         if (queued) {
@@ -447,7 +480,12 @@
         }
         return;
       }
-      if (docAction === "generate") { drafts.set(state.id, state.drafts); void generate(state, draft, thread); return; }
+      if (docAction === "generate") {
+        if (draft.waiting) return;
+        drafts.set(state.id, state.drafts);
+        void generate(state, draft, thread, key);
+        return;
+      }
       if (state.busy) return;
       state.busy = true;
       button.disabled = true;
@@ -502,7 +540,10 @@
     release(card);
     card?.remove();
     for (const dialog of document.querySelectorAll(".doc-review[open]")) dialog.close("cancel");
-    for (const items of drafts.values()) for (const draft of items.values()) draft.waiting = false;
+    for (const items of drafts.values()) for (const draft of items.values()) {
+      draft.waiting = false;
+      draft.abortSleep?.();
+    }
     drafts.clear();
     states?.clear();
     notifyRedraw?.();

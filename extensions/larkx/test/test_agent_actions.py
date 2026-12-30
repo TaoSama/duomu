@@ -623,6 +623,11 @@ class SmokeTests(unittest.TestCase):
                             {"added": {"status": "ok", "chat": "41", "added_ids": ["1001"], "unconfirmed_ids": []}}
                             if name == "add_chat_members" else {}
                         )
+                        if name == "draft_doc_reply":
+                            with self.assertRaises(peer.Error) as cm:
+                                execute(ext, name, arg, "smoke-" + name)
+                            self.assertEqual(cm.exception.code, "hub_upgrade_required")
+                            continue
                         out = execute(ext, name, arg, "smoke-" + name)
                         self.assertIsInstance(out["text"], str)
                         json.dumps(out, ensure_ascii=False)

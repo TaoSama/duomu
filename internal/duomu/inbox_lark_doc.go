@@ -36,8 +36,11 @@ func docError(w http.ResponseWriter, status int, msg, code string) {
 func (s *Server) callLarkDoc(ctx context.Context, c InboxConv, req extproto.LarkDocRequest) (extproto.LarkDocResult, error) {
 	var result extproto.LarkDocResult
 	run := s.ext.run(larkxID)
-	if run == nil || !run.running() || !run.man.has(capLarkDoc) {
+	if run == nil || !run.running() {
 		return result, extproto.Errorf("offline", "飞书文档详情暂不可用")
+	}
+	if !run.man.has(capLarkDoc) {
+		return result, extproto.Errorf(docDraftErrExtUpgrade, "%s", docDraftErrorMessage(docDraftErrExtUpgrade))
 	}
 	if c.Doc == nil {
 		if req.Action != "emoji" {
@@ -109,6 +112,9 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 				result = current
 				if result.Status == "" {
 					result.Status = "ok"
+				}
+				if result.Status == "ok" || result.Status == "partial" {
+					result.CanDraft = true
 				}
 				s.cacheLarkDocSearch(c, result.Comments)
 			}
@@ -255,12 +261,8 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "cancel_draft":
-		d, ok := s.ext.getDraft(req.Ref)
-		if !ok || d.Conv != c.ID || d.Via != "飞书文档" {
-			docError(w, http.StatusNotFound, "找不到这个草稿", "")
-			return
-		}
-		s.ext.completeDraft(d.ID, "", "已取消起草")
+		s.cancelLarkDocDraft(w, c, req)
+		return
 	case "handoff":
 		s.sendLarkDocHandoff(w, c, req, body.Excerpts, body.SourceLink)
 		return
@@ -279,7 +281,12 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "list", "comment":
+	case "list":
+		if res.Status == "" || res.Status == "ok" || res.Status == "partial" {
+			res.CanDraft = true
+		}
+		s.cacheLarkDocSearch(c, res.Comments)
+	case "comment":
 		s.cacheLarkDocSearch(c, res.Comments)
 	case "replies":
 		s.cacheLarkDocSearch(c, []extproto.LarkDocComment{{ID: req.Comment, Replies: res.Replies}})
@@ -445,60 +452,4 @@ func (s *Server) sendLarkDocHandoff(w http.ResponseWriter, c InboxConv, req extp
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"entry": entry.ID, "trigger": trigger.ID, "href": routerEntryHash(entry.ID)})
-}
-
-func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c InboxConv, req extproto.LarkDocRequest) {
-	if req.Comment == "" {
-		docError(w, http.StatusBadRequest, "请选择一条文档评论", "")
-		return
-	}
-	res, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "comment", Comment: req.Comment})
-	if err != nil {
-		s.writeLarkDocFailure(w, "comment", err)
-		return
-	}
-	items := []string{}
-	for _, comment := range res.Comments {
-		if comment.Quote != "" {
-			items = append(items, "引用："+clip(comment.Quote, 600))
-		}
-		for _, reply := range comment.Replies {
-			items = append(items, reply.Author+"："+clip(reply.Text, 600))
-		}
-	}
-	if len(items) == 0 {
-		docError(w, http.StatusBadRequest, "当前评论没有可用上下文", "")
-		return
-	}
-	d, err := s.ext.newDraft(c.ID, "飞书文档")
-	if err != nil {
-		docError(w, http.StatusInternalServerError, "未能创建草稿", "")
-		return
-	}
-	promptContext := clip(strings.Join(items, "\n"), 4500)
-	go s.generateLarkDocDraft(c, d.ID, req.Text, promptContext)
-	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "context": strings.Split(promptContext, "\n")})
-}
-
-func (s *Server) generateLarkDocDraft(c InboxConv, ref, hint, excerpts string) {
-	run := s.ext.run(larkxID)
-	if c.Doc == nil || run == nil || !run.running() || !run.man.has(capLarkDoc) {
-		s.ext.completeDraft(ref, "", "飞书扩展暂不可用")
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
-	defer cancel()
-	var result extproto.LarkDocResult
-	err := run.call(ctx, extproto.MInboxLarkDoc, extproto.LarkDocRequest{
-		Action: "generate", Source: *c.Doc, Ref: ref, Text: hint, DraftContext: excerpts,
-	}, &result)
-	var connectorErr *extproto.Error
-	switch {
-	case errors.As(err, &connectorErr):
-		s.ext.completeDraft(ref, "", connectorErr.Message)
-	case err != nil || strings.TrimSpace(result.Draft) == "":
-		s.ext.completeDraft(ref, "", "未能起草回复")
-	default:
-		s.ext.completeDraft(ref, result.Draft, "")
-	}
 }

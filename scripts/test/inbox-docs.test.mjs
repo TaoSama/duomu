@@ -595,3 +595,134 @@ test("inbox-docs demo returns footered preview text and validates/saves the same
   const sentPlain = demo.action({ id, action: "reply", comment, text: prepPlain.text, ref: prepPlain.ref, proof: prepPlain.proof });
   assert.equal(sentPlain.reply.text, "纯人工回复。");
 });
+
+test("doc draft localizes all four failure codes in zh and en without leaking internal errors", async () => {
+  const i18nSource = readFileSync(new URL("../../web/i18n-inbox-ext.js", import.meta.url), "utf8");
+  const dict = {};
+  vm.runInNewContext(i18nSource, { globalThis: { DuomuI18n: { add(map) { Object.assign(dict, map); } } } });
+
+  const codes = [
+    ["not_signed_in", "未登录", /sign(?:ed)? in/i],
+    ["rate_limited", "限流", /rate.?limit|quota/i],
+    ["timeout", "超时", /timed? ?out/i],
+    ["empty_reply", "空", /empty/i],
+  ];
+
+  for (const lang of ["zh", "en"]) {
+    const handlers = new Map();
+    const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
+    const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+    const DuomuI18n = {
+      t(key, _vars, fallback) {
+        const pair = dict[key];
+        if (!pair) return fallback;
+        return lang === "en" ? pair[1] : pair[0];
+      },
+    };
+    loadDocs({ window, document, URL, CSS: { escape: String }, DuomuI18n });
+    const docs = window.duomuInboxDocs;
+
+    for (const [code, zhPart, enRe] of codes) {
+      const detail = {
+        conv: { id: `doc:err:${lang}:${code}`, name: "示例文档" },
+        doc: { result: { status: "ok", can_draft: true, comments: [{ id: "t1", quote: "原文", replies: [] }] } },
+      };
+      docs.bind(async (url, options) => {
+        if (url.startsWith("/api/inbox/draft")) {
+          return { status: "error", error_code: code, error: "raw /etc/secret sk-leak-123" };
+        }
+        assert.equal(options.body.action, "draft");
+        return { id: `d-${code}`, context: [] };
+      });
+      const click = (dataset) => handlers.get("click")({
+        target: { closest: () => ({ dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) }) },
+      });
+      docs.render(detail);
+      await click({ docMode: "ai" });
+      await click({ docAction: "generate" });
+      await new Promise(setImmediate);
+      const html = docs.render(detail);
+      assert.doesNotMatch(html, /\/etc\/secret|sk-leak-123/);
+      if (lang === "zh") {
+        assert.ok(html.includes(zhPart), `zh ${code}: ${html}`);
+      } else {
+        assert.match(html, enRe, `en ${code}: ${html}`);
+      }
+    }
+  }
+});
+
+test("doc draft dedupes double-click, cancels cleanly, and isolates drafts across comments and documents", async () => {
+  const handlers = new Map();
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.duomuInboxDocs;
+
+  const docA = {
+    conv: { id: "doc:A", name: "文档 A" },
+    doc: {
+      result: {
+        status: "ok", can_draft: true, can_reply: true,
+        comments: [
+          { id: "c1", quote: "A1", replies: [{ id: "r1", text: "评论 1" }] },
+          { id: "c2", quote: "A2", replies: [{ id: "r2", text: "评论 2" }] },
+        ],
+      },
+    },
+  };
+  const docB = {
+    conv: { id: "doc:B", name: "文档 B" },
+    doc: {
+      result: {
+        status: "ok", can_draft: true, can_reply: true,
+        comments: [{ id: "c1", quote: "B1", replies: [{ id: "r1", text: "文档 B 评论" }] }],
+      },
+    },
+  };
+
+  let draftCalls = 0;
+  const cancels = [];
+  let resolvePoll;
+  docs.bind(async (url, options) => {
+    if (url.startsWith("/api/inbox/draft")) {
+      return new Promise((resolve) => { resolvePoll = resolve; });
+    }
+    if (options.body.action === "draft") {
+      draftCalls++;
+      return { id: `draft-${draftCalls}`, context: ["引用：A1"] };
+    }
+    if (options.body.action === "cancel_draft") {
+      cancels.push(options.body.ref);
+      return {};
+    }
+    return {};
+  });
+  const click = (detail, dataset) => handlers.get("click")({
+    target: { closest: () => ({ dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) }) },
+  });
+
+  docs.render(docA);
+  await click(docA, { docMode: "ai" });
+  // Rapid double-click must only start one draft.
+  await Promise.all([click(docA, { docAction: "generate" }), click(docA, { docAction: "generate" })]);
+  await new Promise(setImmediate);
+  assert.equal(draftCalls, 1);
+
+  // Switch to another comment in docA and to docB: old draft must not bleed across.
+  await click(docA, { docThread: "c2" });
+  await click(docA, { docMode: "ai" });
+  assert.doesNotMatch(docs.render(docA), /正在起草|A1 草稿/);
+  docs.render(docB);
+  await click(docB, { docMode: "ai" });
+  assert.doesNotMatch(docs.render(docB), /正在起草|A1 草稿/);
+
+  // Switch back to docA c1 and cancel while poll is in flight; late done response must be ignored.
+  await click(docA, { docThread: "c1" });
+  await click(docA, { docMode: "ai" });
+  await click(docA, { docAction: "discard" });
+  assert.deepEqual(cancels, ["draft-1"]);
+  resolvePoll({ status: "done", draft: "迟到的旧草稿" });
+  await new Promise(setImmediate);
+  assert.doesNotMatch(docs.render(docA), /迟到的旧草稿/);
+});

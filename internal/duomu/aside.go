@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -36,17 +37,26 @@ const (
 var asideSlots = make(chan struct{}, 2)
 
 // nodeAsidePath runs one side-chat question on a node, through the tunnel.
-const nodeAsidePath = "/api/aside"
+// nodeOneShotPath runs a one-shot prompt with a custom SystemPrompt; keeping
+// it on a separate route prevents an older node from silently falling back to
+// asidePreamble.
+const (
+	nodeAsidePath   = "/api/aside"
+	nodeOneShotPath = "/api/aside/prompt"
+)
+
+var errAsideNoResult = errors.New("model gave no result")
 
 // asideRun is one question for the Router's CLI, launched the way the Router
 // was: through its alias when it has one.
 type asideRun struct {
-	Kind    string `json:"kind"`
-	Alias   string `json:"alias,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	Prompt  string `json:"prompt"`
-	Preview bool   `json:"preview,omitempty"`
+	Kind         string `json:"kind"`
+	Alias        string `json:"alias,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Prompt       string `json:"prompt"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	Preview      bool   `json:"preview,omitempty"`
 }
 
 type asideRequest struct {
@@ -180,7 +190,11 @@ func (s *Server) asideOn(ctx context.Context, machine string, run asideRun) (str
 	var out struct {
 		Reply string `json:"reply"`
 	}
-	err = nodeJSON(ctx, client, http.MethodPost, nodeAsidePath, run, &out)
+	path := nodeAsidePath
+	if run.SystemPrompt != "" {
+		path = nodeOneShotPath
+	}
+	err = nodeJSON(ctx, client, http.MethodPost, path, run, &out)
 	return out.Reply, err
 }
 
@@ -295,6 +309,9 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		}()
 		out := filepath.Join(dir, "reply.txt")
 		args := asideArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
+		if bin == "claude" && run.SystemPrompt != "" {
+			args = append(args, "--system-prompt", run.SystemPrompt)
+		}
 		if bin == "codex" {
 			args = append(append([]string{args[0]}, keep...), args[1:]...) // after `exec`
 		} else {
@@ -310,6 +327,13 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		}
 		cmd.Dir = dir
 		prompt := asidePreamble + run.Prompt
+		if run.SystemPrompt != "" {
+			if bin == "claude" {
+				prompt = run.Prompt
+			} else {
+				prompt = run.SystemPrompt + "\n" + run.Prompt
+			}
+		}
 		cmd.Stdin = strings.NewReader(prompt)
 		if bin == "agy" {
 			cmd.Stdin, err = agyAsideInput(prompt)
@@ -336,13 +360,31 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			return reply, redactAgyError(aerr, cmd.Env)
 		}
 		if err != nil {
-			if msg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env)); msg != "" {
-				return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
+			stderrMsg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env))
+			if bin == "claude" {
+				if _, perr := claudeAsideReply(data, cmd.Env); perr != nil && !strings.Contains(perr.Error(), "gave no result") {
+					if stderrMsg == "" {
+						return "", fmt.Errorf("%w: %s", err, clip(oneLine(perr.Error()), 240))
+					}
+					return "", fmt.Errorf("%w: %s; %s", err, clip(oneLine(perr.Error()), 180), clip(oneLine(stderrMsg), 180))
+				}
+			}
+			if stderrMsg != "" {
+				if bin == "codex" {
+					return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(stderrMsg), 360))
+				}
+				return "", fmt.Errorf("%w: %s", err, clip(oneLine(stderrMsg), 240))
+			}
+			if stdoutMsg := strings.TrimSpace(redactAgyErrorText(string(data), cmd.Env)); stdoutMsg != "" {
+				return "", fmt.Errorf("%w: %s", err, clipTail(oneLine(stdoutMsg), 240))
 			}
 			return "", redactAgyError(err, cmd.Env)
 		}
 		if bin == "codex" {
 			data, err = os.ReadFile(out)
+			if errors.Is(err, os.ErrNotExist) {
+				return "", errAsideNoResult
+			}
 			return string(data), err
 		}
 		return claudeAsideReply(data, cmd.Env)

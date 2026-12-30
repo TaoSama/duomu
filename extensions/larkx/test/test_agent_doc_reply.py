@@ -43,10 +43,18 @@ class DocTests(unittest.TestCase):
                 {"token": "TOK", "feed_id": "1", "comment": "c1", "cursor": "cur"})
         self.assertEqual((self.req()["action"], self.req()["cursor"]), ("replies", "cur"))
     def test_draft_reply_refs_and_status_read(self):
-        execute(self.ext, "draft_doc_reply",
-                {"token": "TOK", "feed_id": "1", "hint": "更简短", "context": "原文"}, "req-doc-1")
-        self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["text"],
-                          self.req()["draft_context"]), ("generate", "req-doc-1", "更简短", "原文"))
+        with self.assertRaises(peer.Error) as draft_err:
+            execute(self.ext, "draft_doc_reply",
+                    {"token": "TOK", "feed_id": "1", "hint": "更简短", "context": "原文"}, "req-doc-1")
+        self.assertEqual(draft_err.exception.code, "hub_upgrade_required")
+        self.assertIn("升级 Duomu 主站", draft_err.exception.message)
+        inbox = doc_inbox.DocumentInbox.__new__(doc_inbox.DocumentInbox)
+        with self.assertRaises(peer.Error) as gen_err:
+            inbox.action(self.backend, {"source": {"account": "feishu:u1", "token": "TOK", "feed_id": "1"},
+                                        "action": "generate", "ref": "r1"})
+        self.assertEqual(gen_err.exception.code, "hub_upgrade_required")
+        self.assertEqual(inbox.action(self.backend, {"source": {"account": "feishu:u1", "token": "TOK", "feed_id": "1"},
+                                                     "action": "cancel_draft", "ref": "r1"}), {})
         execute(self.ext, "reply_doc_comment",
                 {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "收到"}, "req-doc-2")
         self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["comment"]),
