@@ -172,13 +172,12 @@
           const summary = summaries[module.id];
           const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
           const wait = summary?.text ? "" : state.summaryWaits?.[module.id];
-          if (!summary?.text && !wait) return [];
+          // A module whose own reading arrived does not also say its summary failed.
+          if (!summary?.text && (!wait || (wait === "error" && state.moduleMetrics?.[module.id]))) return [];
           return [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary?.text || waitText(wait),
             empty: !!wait || summary.empty, summary: true, wash, wait, id: module.id }];
         }) : [],
-      })).map((group) => group.rows.some((row) => !row.wait) // the readings answered: a failed summary adds nothing
-        ? { ...group, summaries: group.summaries.filter((row) => row.wait !== "error") } : group)
-        .filter((group) => group.rows.length || group.summaries.length);
+      })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
         { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: duomuMainRoute.home },
         { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: duomuMainRoute.home },
