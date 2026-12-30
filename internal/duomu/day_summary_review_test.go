@@ -38,6 +38,10 @@ func TestDaySummaryHoldsBackCredentials(t *testing.T) {
 		"password of only words":  "password: correcthorse",
 		"password without a sign": "密码 hunter22",
 		"password in Chinese":     "密码是 letmein",
+		"words after a space":     "密码 correcthorse",
+		"another word for it":     "口令 mysecretpass",
+		"in English":              "password mysecretpass",
+		"passwd, wide space":      "passwd　correct-horse",
 		"one-time code":           "验证码：402817",
 	}
 	i := 0
@@ -46,6 +50,7 @@ func TestDaySummaryHoldsBackCredentials(t *testing.T) {
 		d.say(fmt.Sprintf("e%d", i), "user", fmt.Sprintf("标记%d号 ", i)+text, daySummaryAt(9, 9, i))
 	}
 	d.say("e91", "user", "对照链接 https://docs.example.com/wiki/Zk3v9Qm2Lx8Rt5Wp7Yc1Bn6Hd4 看这个", daySummaryAt(9, 10, 1))
+	d.say("e93", "user", "对照口令 密码已更新，密码 已经换好了，password 页面照旧", daySummaryAt(9, 10, 3))
 	d.say("e92", "collie", "对照机器 demovm7542972224099999744 已开机", daySummaryAt(9, 10, 2))
 	d.say("e90", "collie", "token 花了 401.28 元，密码页面也改好了，bearer 认证照旧，token: 1200000，见 1Password VPS/demo-2", daySummaryAt(9, 10, 0))
 	items, err := d.daySummaryItems(t.Context(), daySummaryDayAt(daySummaryAt(9, 12, 0)))
@@ -62,7 +67,7 @@ func TestDaySummaryHoldsBackCredentials(t *testing.T) {
 			t.Errorf("sent: %s", item.text)
 		}
 	}
-	if !strings.Contains(all, "对照句照常发出") || !strings.Contains(all, "401.28") || !strings.Contains(all, "对照链接") || !strings.Contains(all, "对照机器") {
+	if !strings.Contains(all, "对照句照常发出") || !strings.Contains(all, "401.28") || !strings.Contains(all, "对照链接") || !strings.Contains(all, "对照机器") || !strings.Contains(all, "对照口令") {
 		t.Errorf("ordinary talk was held back: %s", all)
 	}
 }
@@ -142,6 +147,36 @@ func TestDaySummaryHidesMailboxNames(t *testing.T) {
 	if !strings.Contains(d.asked[0], "demonstration 和 ownership 是普通词") {
 		t.Error("ordinary words were hidden")
 	}
+}
+
+// Common words and short names are not worth hiding, nor is part of a word.
+func TestDaySummaryMailboxNamesAreWholeWords(t *testing.T) {
+	d := newDaySummaryHub(t)
+	d.say("e1", "user", "test@example.com admin@example.com user@example.com support@example.com root@example.com info@example.com "+
+		"noreply@example.com no-reply@example.com short@example.com harbor@example.com", daySummaryAt(9, 9, 0))
+	kept := "test 过了，admin 和 user 权限、support 页、root 目录、info 级别、noreply 与 no-reply 都在，short 也在，" +
+		"harbors harbor-gate old.harbor harbor.md harbor_x 不动"
+	d.say("e2", "user", kept, daySummaryAt(9, 9, 1))
+	d.say("e3", "user", "单独的harbor，Harbor. (harbor) /harbor/ 都遮", daySummaryAt(9, 9, 2))
+	d.expect(daySummaryAt(9, 12, 0), 1)
+	if !strings.Contains(d.asked[0], kept) {
+		t.Errorf("ordinary words were hidden: %s", d.asked[0])
+	}
+	if want := "单独的〔已隐去〕，〔已隐去〕. (〔已隐去〕) /〔已隐去〕/ 都遮"; !strings.Contains(d.asked[0], want) {
+		t.Errorf("a name standing alone was sent: %s", d.asked[0])
+	}
+}
+
+func TestDaySummaryEntryWithoutText(t *testing.T) {
+	d := newDaySummaryHub(t)
+	for i, data := range []string{`{"id":"e1","role":"user","ref":"a@b"}`, `{"id":"e2","role":"user","text":null,"ref":"a@b"}`} {
+		if _, err := d.db.Exec(`INSERT INTO entries(id, n, at, thread, data) VALUES(?, ?, ?, ?, ?)`,
+			fmt.Sprintf("e%d", i+1), i+1, daySummaryAt(8, 9, 0).Unix(), mainThread, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.finish(daySummaryAt(9, 9, 0), 1)
+	d.expect(daySummaryAt(9, 12, 0), 1)
 }
 
 func TestDaySummaryTaskTitles(t *testing.T) {
