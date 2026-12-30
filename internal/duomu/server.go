@@ -57,12 +57,16 @@ type Server struct {
 	restart            serverRestartSignal
 	connExpiry         connExpiryManager
 	upgrade            upgradeTracker
+	upgradeRun         upgradeRunLock
 	bootAt             time.Time
 	bootGraceScheduled atomic.Bool
 
 	nodeRestartTargetMu sync.RWMutex
 	nodeRestartHubURL   string
 	nodeRestartToken    string
+
+	localUIResetMu sync.RWMutex
+	localUIReset   func()
 
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
@@ -258,6 +262,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("POST /api/router/files", wrap(s.putRouterFiles))
 	mux.Handle("GET /api/context", wrap(s.getContextUsage))
 	mux.Handle("POST /api/update", wrap(s.selfUpdate))
+	mux.Handle("POST "+stageUpdatePath, wrap(s.stageUpdate))
 	mux.Handle("GET /api/transcript", wrap(s.getTranscript))
 	mux.Handle("POST /api/transcript/search", wrap(s.historyTranscriptSearch))
 	mux.Handle("POST /api/seen", wrap(s.seenPane))

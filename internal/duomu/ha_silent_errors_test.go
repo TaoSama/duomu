@@ -428,13 +428,13 @@ func TestHAPeerAndOutagePromoteDemoteMalformedJSONFailClosed(t *testing.T) {
 		t.Fatal("expected non-empty outage_promote_token")
 	}
 
-	// 1. POST /api/ha/promote with malformed JSON -> 400, standby stays standby.
-	reqPromote, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/promote", strings.NewReader("{malformed"))
+	// 1. PUT /api/ha/promote with malformed JSON -> 400, standby stays standby.
+	reqPromote, _ := http.NewRequest(http.MethodPut, standby.ts.URL+"/api/ha/promote", strings.NewReader("{malformed"))
 	reqPromote.Header.Set("Content-Type", "application/json")
 	reqPromote.Header.Set(haPeerTokenHeader, peerTok)
 	respPromote, err := http.DefaultClient.Do(reqPromote)
 	if err != nil {
-		t.Fatalf("POST /api/ha/promote: %v", err)
+		t.Fatalf("PUT /api/ha/promote: %v", err)
 	}
 	defer respPromote.Body.Close()
 	if respPromote.StatusCode != http.StatusBadRequest {
@@ -444,13 +444,13 @@ func TestHAPeerAndOutagePromoteDemoteMalformedJSONFailClosed(t *testing.T) {
 		t.Fatalf("standby role mutated to %q on malformed /api/ha/promote", got)
 	}
 
-	// 2. POST /api/ha/demote with malformed JSON -> 400, primary stays primary.
-	reqDemote, _ := http.NewRequest(http.MethodPost, primary.ts.URL+"/api/ha/demote", strings.NewReader("{malformed"))
+	// 2. PUT /api/ha/demote with malformed JSON -> 400, primary stays primary.
+	reqDemote, _ := http.NewRequest(http.MethodPut, primary.ts.URL+"/api/ha/demote", strings.NewReader("{malformed"))
 	reqDemote.Header.Set("Content-Type", "application/json")
 	reqDemote.Header.Set(haPeerTokenHeader, peerTok)
 	respDemote, err := http.DefaultClient.Do(reqDemote)
 	if err != nil {
-		t.Fatalf("POST /api/ha/demote: %v", err)
+		t.Fatalf("PUT /api/ha/demote: %v", err)
 	}
 	defer respDemote.Body.Close()
 	if respDemote.StatusCode != http.StatusBadRequest {

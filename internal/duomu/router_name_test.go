@@ -593,7 +593,10 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
 		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
-	t.Cleanup(func() { sp.routerFilesWG.Wait() })
+	t.Cleanup(func() {
+		sp.routerFilesWG.Wait()
+		stopRouterDeletionWatch(sp.routerDir())
+	})
 	// A tick can start the Router in the background. It writes the manual and
 	// memory under dir, so it has to finish before TempDir removes them.
 	t.Cleanup(func() { waitRouterLaunch(t, sp) })

@@ -140,6 +140,9 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answ
 
 // StartDream puts Duomu to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
 	sp.mu.Lock()
 	if sp.isFallbackExhaustedLocked() {
 		sp.mu.Unlock()
@@ -219,7 +222,10 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			fail(err)
 			return
 		}
-		os.MkdirAll(filepath.Join(sp.routerDir(), "dreams"), 0o700)
+		if err := os.MkdirAll(filepath.Join(sp.routerDir(), "dreams"), 0o700); err != nil {
+			fail(err)
+			return
+		}
 		if err := sp.syncRouter(bg); err != nil {
 			fail(err)
 			return

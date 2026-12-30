@@ -72,6 +72,20 @@ async function installFixture(context, scenario) {
 const center = b => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 const bottom = b => b.y + b.height;
 
+// Scrolls the chat as dragging its scrollbar does. The page puts the chat back
+// where it was after a tap unless a gesture says that the reader is moving it,
+// so a bare scrollIntoView can be undone before its scroll event arrives.
+const reveal = target => target.evaluate(async node => {
+  const scroller = node.closest("#super-thread, #run-thread").parentElement;
+  const press = type => scroller.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerType: "mouse" }));
+  press("pointerdown");
+  const top = scroller.scrollTop;
+  const scrolled = new Promise(resolve => scroller.addEventListener("scroll", resolve, { once: true }));
+  node.scrollIntoView({ block: "center" });
+  if (scroller.scrollTop !== top) await scrolled;
+  press("pointerup");
+});
+
 async function trace(page, message, from, to, stride = 1) {
   // Sweep one CSS pixel per vertical step across the gap (horizontal paths
   // sweep by x). Record actual Chromium mousemove targets, including ancestry.
@@ -122,14 +136,14 @@ async function measure(page, id, mobile, thread = "#super-thread") {
     e4: message.locator(".reply-opts"),
     e7: message.locator(".reply-files"),
   }[id] || message;
-  await body.evaluate(node => node.scrollIntoView({ block: "center" }));
+  await reveal(body);
   if (mobile) {
     const text = { e2: "已确认上游恢复。", e4: "核对完成。", e7: "已生成报告。" }[id];
     const tap = text ? message.getByText(text, { exact: true }).first() : message;
     await tap.tap(id === "e5" ? { position: { x: 18, y: 15 } } : {});
     await row.locator(".msg-acts").waitFor();
     if (id === "e5" || id === "e7") {
-      await row.locator(".msg-acts").evaluate(node => node.scrollIntoView({ block: "center" }));
+      await reveal(row.locator(".msg-acts"));
     }
   }
 
@@ -265,7 +279,7 @@ for (const scenario of cases) {
     ].join(","));
     data.neighbors = [];
     for (const node of await neighbors.all()) {
-      await node.evaluate(el => el.scrollIntoView({ block: "center" }));
+      await reveal(node);
       data.neighbors.push(await hit(page, node, center(await node.boundingBox()), coarse));
     }
     data.overflow = await page.locator("#super-thread").evaluate(node =>
@@ -335,7 +349,7 @@ for (const scenario of cases) {
     }
 
     const mine = page.locator('#super-thread [data-id="e1"]');
-    await mine.evaluate(node => node.scrollIntoView({ block: "center" }));
+    await reveal(mine);
     if (coarse) {
       if (!await mine.evaluate(node => node.classList.contains("show-time"))) await mine.tap();
     } else {

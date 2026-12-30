@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +16,18 @@ import (
 	"github.com/TaoSama/duomu/web"
 )
 
-func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
+type replyFilesTestHarness struct {
+	dir         string
+	db          *sql.DB
+	s           *Server
+	machine     *Machine
+	remoteHerdr *fakeHerdr
+	routerToken string
+	mux         *http.ServeMux
+}
+
+func newReplyFilesTestHarness(t *testing.T) *replyFilesTestHarness {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := openDB(filepath.Join(dir, "herd.db"))
 	if err != nil {
@@ -29,18 +42,69 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine := &Machine{ID: "node-1", Name: "Build report host"}
+	remoteHerdr := newFakeHerdr(t)
+	machine := &Machine{
+		ID:   "node-1",
+		Name: "Build report host",
+		conn: &herdrConn{dial: remoteHerdr.dial},
+	}
 	s := &Server{
 		token: "master", auths: newAuth(db, "master"), home: dir, web: web.FS,
 		herdr: newHerdr(filepath.Join(dir, "herdr.sock"), "hub", dir),
 	}
 	s.herdr.local.conn.dial = newFakeHerdr(t).dial
-	s.herdr.remote[machine.ID] = machine
+	s.herdr.attach(machine)
+	s.herdr.detach(machine.ID, machine)
 	s.auths.devices[hashToken("node-token")] = &Device{ID: machine.ID, Kind: "machine"}
 	s.sup = &Super{s: s, db: db, dir: dir, st: st}
+	t.Cleanup(func() {
+		s.sup.stopRouterViewProbe()
+		rs := &s.sup.rsync
+		rs.mu.Lock()
+		rs.again = false
+		rs.stopTimerLocked()
+		rs.mu.Unlock()
+		rs.run.Lock()
+		rs.run.Unlock()
+	})
 	routerToken := launchRouterTokenForTest(t, s.sup, machine.ID)
+	const remoteRouterCwd = "/work/router"
+	s.sup.rsync.mu.Lock()
+	s.sup.rsync.machine = machine.ID
+	s.sup.rsync.dir = remoteRouterCwd
+	s.sup.rsync.mu.Unlock()
+	s.sup.mu.Lock()
+	routerSession := s.sup.routerLaunchLocked().CallerID
+	routerAgentName := s.sup.routerAgentLocked()
+	s.sup.mu.Unlock()
+	remoteHerdr.ws["router-workspace"] = routerLabel
+	remoteHerdr.panes["router-pane"] = &fakePane{
+		ws:      "router-workspace",
+		name:    routerAgentName,
+		kind:    "codex",
+		cwd:     remoteRouterCwd,
+		session: routerSession,
+	}
 	mux := http.NewServeMux()
 	s.superRoutes(mux)
+	return &replyFilesTestHarness{
+		dir: dir, db: db, s: s, machine: machine, remoteHerdr: remoteHerdr, routerToken: routerToken, mux: mux,
+	}
+}
+
+func (h *replyFilesTestHarness) setRemoteOnline(online bool) {
+	if online {
+		h.s.herdr.mu.Lock()
+		h.machine.Online = true
+		h.s.herdr.mu.Unlock()
+		return
+	}
+	h.s.herdr.detach(h.machine.ID, h.machine)
+}
+
+func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
+	h := newReplyFilesTestHarness(t)
+	dir, db, s, machine, routerToken, mux := h.dir, h.db, h.s, h.machine, h.routerToken, h.mux
 	call := func(method, url, token string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		payload, err := json.Marshal(body)
@@ -102,7 +166,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		{Name: "report & notes.md", Path: filepath.Clean(local), Fallback: true},
 		{Name: "build.html", Path: "/work/build.html", Machine: machine.ID},
 	}
-	machine.Online = true
+	h.setRemoteOnline(true)
 	missing := filepath.Join(dir, "node-only.md")
 	body, err = parseReply([]string{"--file", missing, "--file", "NODE-1:/work/locked.md", "Remote report"}, nil, true)
 	if err != nil {
@@ -118,7 +182,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	}
 
 	serve(200, routerToken, map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
-	machine.Online = false
+	h.setRemoteOnline(false)
 	rec := call("GET", "/api/super", "master", nil)
 	var view superView
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
@@ -145,6 +209,33 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		}) || !slices.Equal(reloaded.Entries[2].Files, remoteWant) ||
 		reloaded.Entries[3].Machine != machine.ID || reloaded.Entries[3].Cwd != "" || len(reloaded.Entries[3].Files) != 0 {
 		t.Fatalf("unexpected stored entries: %+v", reloaded.Entries)
+	}
+}
+
+func TestChatReplyFilesRouterSyncBeforeOnlineReply(t *testing.T) {
+	h := newReplyFilesTestHarness(t)
+	h.setRemoteOnline(true)
+	// Force background routerSync to inspect the newly-online machine before the
+	// router-authenticated reply arrives, invalidating the offline epoch=0 cache
+	// and exercising fanOutSnapshotWithCached("agent.list", "node-1").
+	_ = h.s.sup.syncRouter(context.Background())
+
+	payload, err := json.Marshal(map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/super/reply", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+h.routerToken)
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", rec.Code, rec.Body)
+	}
+	h.remoteHerdr.mu.Lock()
+	sawAgentList := slices.Contains(h.remoteHerdr.calls, "agent.list")
+	h.remoteHerdr.mu.Unlock()
+	if !sawAgentList {
+		t.Fatal("expected refreshRouterAuth to query agent.list on remote herdr after online epoch change")
 	}
 }
 

@@ -28,6 +28,7 @@ duomuApp.register(function* (shared) {
     ? matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)")
     : { matches: false };
   let probingHealth = false;
+  let verifyingRouter = false;
   let coldSnapping = false;
   let bannerDismissed = false;
   let outageActive = false;
@@ -404,6 +405,61 @@ duomuApp.register(function* (shared) {
     return `<select id="ha-cold-select" data-pick="compact" data-title="${esc(t("ha.coldPickTitle"))}" aria-label="${esc(t("ha.coldRowTitle"))}" ${isSwitching ? "disabled" : ""}>${opts}</select>`;
   }
 
+  function canVerifyRouter(st) {
+    return st?.role === "primary" && !isWarmLocked(st) && !st.lease?.fenced && st.router?.read_only;
+  }
+
+  async function verifyRouter() {
+    if (verifyingRouter || !canVerifyRouter(haStatus)) return;
+    verifyingRouter = true;
+    syncHaUI();
+    const verify = body => (0, shared.api)("/api/ha/router/verify", { method: "POST", body });
+    try {
+      let result;
+      try {
+        result = await verify({});
+      } catch (err) {
+        const archive = err.status === 409 && err.data?.archive;
+        if (!archive) throw err;
+        const ok = await (0, shared.ask)({
+          title: t("ha.archiveTitle"), text: t("ha.archiveText", { path: archive }),
+          ok: t("ha.archiveOK"), warn: true,
+        });
+        if (!ok) return;
+        result = await verify({ confirm_archive: archive });
+      }
+      applyHAStatus(result.status);
+      (0, shared.toast)(t("ha.routerRestored"));
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      await loadHAStatus({ force: true });
+    } finally {
+      verifyingRouter = false;
+      syncHaUI();
+    }
+  }
+
+  function renderRouterStatus(router) {
+    if (!router || typeof router.supported !== "boolean") return "";
+    const parts = ["Router"];
+    if (router.read_only) parts.push(t("ha.routerReadOnly"));
+    if (!router.supported) {
+      parts.push(t("ha.routerUnsupported"));
+    } else {
+      parts.push(router.verified ? t("ha.routerVerified") : t("ha.routerUnverified"));
+      if (router.epoch > 0 && router.seq > 0) {
+        parts.push(t("ha.routerGeneration", { epoch: router.epoch, seq: router.seq }));
+      }
+      if (Number.isInteger(router.files) && router.files >= 0) parts.push(t("ha.routerFiles", { n: router.files }));
+      parts.push(Number.isFinite(router.lag_sec) && router.lag_sec >= 0
+        ? t("ha.routerLag", { sec: router.lag_sec })
+        : t("ha.routerLagUnknown"));
+    }
+    if (router.error) parts.push(router.error);
+    const warn = router.read_only || !router.supported || !router.verified || router.error;
+    return `<div class="ha-subline ha-kv ha-router-status${warn ? " attn" : ""}">${esc(parts.join(" · "))}</div>`;
+  }
+
   function renderHaCardHTML(devResp) {
     const st = effectiveStatus(devResp);
     const warm = activeWarmOf(st);
@@ -442,6 +498,7 @@ duomuApp.register(function* (shared) {
         : `<span class="ha-kv ok">${esc(t("ha.statusOnline", { ms: pMs }))}</span>`;
 
     const warmUnsynced = !!(warm && (warm.synced === false || (warm.sync_lag_sec ?? 0) < 0));
+    const warmRouterStatus = renderRouterStatus(warm?.router);
     const warmSubline = warm
       ? `<div class="ha-subline"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${isLagging ? "attn" : isStandby ? "ok" : ""}">${esc(
           isSwitching
@@ -489,6 +546,8 @@ duomuApp.register(function* (shared) {
             <div>
               <div class="meta"><b>${esc(pName)}</b><span class="tag">${esc(primaryRole)}</span></div>
               <div class="text mono">${esc(pHost)}</div>
+              ${st.mode !== "single" || warm || st.router?.read_only || st.router?.error ? renderRouterStatus(st.router) : ""}
+              ${canVerifyRouter(st) ? `<button type="button" class="btn small" data-ha-act="verify-router"${verifyingRouter ? ' disabled aria-busy="true"' : ""}>${esc(verifyingRouter ? t("ha.checking") : t("ha.verifyRouter"))}</button>` : ""}
             </div>
             <div class="ha-node-end">${primaryRight}</div>
           </li>
@@ -503,7 +562,7 @@ duomuApp.register(function* (shared) {
               ${warm ? `<button type="button" class="btn small ghost" id="ha-edit-warm-btn" data-ha-act="open-warm-edit" ${isSwitching ? "disabled" : ""}>${esc(t("common.edit"))}</button>` : ""}
             </div>
           </div>
-          ${warmSubline ? `<div class="set-row-meta">${warmSubline}</div>` : ""}
+          ${warmSubline || warmRouterStatus ? `<div class="set-row-meta">${warmSubline}${warmRouterStatus}</div>` : ""}
           <div class="set-row-fields">
             <div class="set-row-field">
               <span class="set-row-key">${esc(t("ha.warmStandbyLabel"))}</span>
@@ -979,9 +1038,23 @@ duomuApp.register(function* (shared) {
   }
 
   function renderHaTopAlert() {
+    const st = haStatus;
+    const alert = (0, shared.$)("#ha-router-alert");
+    if (alert) {
+      alert.hidden = !canVerifyRouter(st);
+      alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("ha.routerAlert"))}</span>
+          ${st.router.error ? `<span class="ha-ta-reason">${esc(st.router.error)}</span>` : ""}
+        </div>
+        <div class="ha-ta-acts">
+          <button type="button" class="btn small" data-ha-act="pop-goto-connect">${esc(t("haBanner.gotoConnect"))}</button>
+        </div>
+      </div>`;
+    }
     const slot = (0, shared.$)("#dev-top-alert");
     if (!slot) return;
-    const st = haStatus;
     const warm = activeWarmOf(st);
     if (!st || !warm || bannerDismissed || st.sys === "healthy" || st.sys === "single") {
       slot.innerHTML = "";
@@ -1728,6 +1801,9 @@ duomuApp.register(function* (shared) {
         } catch (err) { (0, shared.toast)(err.message, "attn"); }
         break;
       }
+      case "verify-router":
+        void verifyRouter();
+        break;
       case "health-check":
         void runHealthCheck(!!actEl.closest("#ha-pop"));
         break;
@@ -1780,7 +1856,7 @@ duomuApp.register(function* (shared) {
   // Periodic background refresh of HA status & latency when visible
   setInterval(() => {
     if (document.hidden) return;
-    if (popOpen || (shared.view === "devices" && shared.devTab === "connect")) {
+    if (popOpen || canVerifyRouter(haStatus) || (shared.view === "devices" && shared.devTab === "connect")) {
       void loadHAStatus();
     }
   }, 15_000);

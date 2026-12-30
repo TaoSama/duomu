@@ -14,16 +14,17 @@ import (
 
 func TestPutRouterFilesLargeBatch(t *testing.T) {
 	t.Setenv("DUOMU_HOME", t.TempDir())
+	t.Cleanup(func() { stopRouterDeletionWatch(nodeRouterDir()) })
 	data := bytes.Repeat([]byte("x"), 768<<10)
 	changes := routerChanges{Put: map[string]routerFile{
 		"memory/a.md": {Data: data},
 		"memory/b.md": {Data: data},
 	}}
-	body, err := json.Marshal(changes)
+	body, err := json.Marshal(routerCommit{ID: randomToken(), Expect: map[string]string{"memory/a.md": "", "memory/b.md": ""}, Commit: changes})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/api/router/files", bytes.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, routerPeerURL, bytes.NewReader(body))
 	w := httptest.NewRecorder()
 	(&Server{node: true}).putRouterFiles(w, r)
 	if w.Code != http.StatusOK {
@@ -39,6 +40,7 @@ func TestPutRouterFilesLargeBatch(t *testing.T) {
 
 func TestPutRouterFilesBodyLimit(t *testing.T) {
 	t.Setenv("DUOMU_HOME", t.TempDir())
+	t.Cleanup(func() { stopRouterDeletionWatch(nodeRouterDir()) })
 	const limit = 100 << 20
 	padding := strings.Repeat(" ", 1<<20)
 	for _, tc := range []struct {
@@ -53,11 +55,12 @@ func TestPutRouterFilesBodyLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Stream valid JSON with trailing whitespace without allocating a 100 MiB buffer.
-			parts := []io.Reader{strings.NewReader("{}")}
-			for n := int64(2); n < tc.size; n += int64(len(padding)) {
+			const payload = `{"id":"accepted","expect":{"a":""},"commit":{"put":{"a":{}}}}`
+			parts := []io.Reader{strings.NewReader(payload)}
+			for n := int64(len(payload)); n < tc.size; n += int64(len(padding)) {
 				parts = append(parts, strings.NewReader(padding))
 			}
-			r := httptest.NewRequest(http.MethodPost, "/api/router/files", io.LimitReader(io.MultiReader(parts...), tc.size))
+			r := httptest.NewRequest(http.MethodPost, routerPeerURL, io.LimitReader(io.MultiReader(parts...), tc.size))
 			if tc.known {
 				r.ContentLength = tc.size
 			}

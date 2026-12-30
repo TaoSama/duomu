@@ -47,6 +47,14 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
 
+### 发布候选
+
+主分支、`release` 和 `ship/` 开头的集成分支 push 时，`candidate` 与检查同时在 Linux 上编译四个平台，产物只作为未签名的 workflow artifact 保存，名称包含预计版本号和提交。这个作业没有任何密钥，失败也不影响检查结果。
+
+发布作业用 `scripts/find_candidate.py` 查出确切的 artifact 编号再下载。来源必须是本仓库上述分支、同一提交的 Go workflow，由 push 触发且整条成功；同一次运行有多个同名候选时不采用。`release.txt` 不在校验和清单里，由这项来源核对保证可信。下载后用 `scripts/release-candidate.sh` 核对版本号、提交、校验和与构建信息，再签名、装包核验，最后才推标签和公开 Release。候选缺失或核对不通过时，发布作业在 macOS 上编译。`release.yml` 会核对两种系统编出的字节一致。
+
+已有可用候选时，后面的 push 不再编译。期间有别的版本占用了预计版本号，或跨过北京时间零点时，下一次 `main` 或 `release` 的 push 会重新编译。
+
 ### 浏览器缓存
 
 `.github/actions/setup-browser` 缓存固定版本的 Playwright、Chromium Headless Shell 和所需系统包，缓存键包含 runner 镜像版本。命中时不访问网络。未命中时从 npm、Playwright CDN 和 Ubuntu 软件源安装，每步单次限时 60 秒、最多三次，系统包重试时换用镜像列表里的下一个源。安装后立即写缓存，后面的测试失败不影响下次命中。分支只能读到自己和主分支的缓存。
@@ -87,6 +95,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ```bash
 python3 -m unittest discover -s scripts -p 'test_go_ci.py' -v
+python3 -m unittest discover -s scripts -p 'test_find_candidate.py' -v
 ```
 
 覆盖路径分类、反向依赖、分片完整性与稳定性、JSON 失败解析，并用临时 Go 模块实测 flaky 重试和持续失败。临时模块由测试自动清理。

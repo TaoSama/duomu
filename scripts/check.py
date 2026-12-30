@@ -170,6 +170,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/j-hit-overlap-browser.test.mjs",
+    "scripts/test/unread-window-browser.test.mjs",
     "scripts/test/layout-shift-hooks-browser.test.mjs",
     "scripts/test/layout-shift-devices-browser.test.mjs",
     "scripts/test/conn-row-hit-browser.test.mjs",
@@ -554,9 +555,11 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
         env = isolated_test_env(temp_home=temp_home)
         if component in ("all", "build") and plan["build"]:
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"], env=env)
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_find_candidate.py"], env=env)
             run(["go", "build", "./..."], env=env)
             run(["go", "vet", "./..."], env=env)
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_deploy_fleet.py"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
             run_internal_tests(env=env)
         if component in ("all", "other") and plan["go_packages"]:

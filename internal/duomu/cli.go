@@ -110,6 +110,14 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		}
 	} else {
 		base, tok, err = cliTarget()
+		// A Hub ledger edit belongs to the local tree, even if a caller
+		// inherited another Hub URL with the same absolute Router path.
+		if err == nil && path == ledgerWritePath {
+			base = localHubBaseURL(collieDir())
+			if base == "" {
+				return nil, errors.New("local ledger hub unavailable")
+			}
+		}
 	}
 	if err != nil {
 		return nil, err

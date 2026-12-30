@@ -465,6 +465,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
         self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"]}
         self.asked = []
+        self.branch_green = set()  # commits a push to some other branch passed
         self.on_wait = lambda seconds: None
 
     def change(self, path):
@@ -502,11 +503,16 @@ class ReleaseGateTests(unittest.TestCase):
                 answer = {revision: answer}
             return {commit: (state, "https://example.com/run") for commit, state in answer.items()}
 
+        def branch_pass(repo, workflow, commit):
+            self.assertEqual(workflow, "web-e2e.yml")
+            return "https://example.com/branch" if commit in self.branch_green else ""
+
         previous = os.getcwd()
         os.chdir(self.work)
         try:
             with (
                 mock.patch.object(release_gate, "main_runs", side_effect=runs),
+                mock.patch.object(release_gate, "branch_pass", side_effect=branch_pass),
                 mock.patch.object(release_gate, "time", mock.Mock(monotonic=time.monotonic, sleep=self.on_wait)),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -575,6 +581,137 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
             self.decide(latest)
 
+    def test_the_same_commit_need_not_replay_again_on_main(self):
+        code = self.change("web/app.js")
+        self.release(code)
+        self.branch_green = {code}
+        # Still running, not started yet, and not started with an older run on record.
+        for runs in ({code: "running"}, {}, {self.commits[3]: "success"}):
+            with self.subTest(runs):
+                self.states["web-e2e.yml"] = [runs]
+                self.assertTrue(self.decide(code, wait_seconds=-1))
+        docs = self.change("docs/guide.md")
+        self.release(docs)
+        self.states["web-e2e.yml"] = [{code: "running"}]
+        self.assertTrue(self.decide(docs, wait_seconds=-1))
+
+    def test_a_branch_run_does_not_outweigh_main_or_speak_for_a_merge(self):
+        code = self.change("web/app.js")
+        self.release(code)
+        self.branch_green = {code}
+        for runs in ({code: "failure"}, {code: "timed_out"}, {code: "cancelled"}):
+            with self.subTest(runs):
+                self.states["web-e2e.yml"] = [runs]
+                with self.assertRaisesRegex(release_gate.Refused, "web-e2e.yml"):
+                    self.decide(code, wait_seconds=-1)
+        # The branch was green, main had moved on, and the merge has both changes.
+        self.git("checkout", "--quiet", "-b", "side", self.commits[3])
+        (self.work / "web").mkdir(exist_ok=True)
+        (self.work / "web/side.js").write_text("side", encoding="utf-8")
+        self.git("add", "-A")
+        side = self.commit("side change")
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", side)
+        merged = self.git("rev-parse", "HEAD")
+        self.git("push", "--quiet", "origin", "main")
+        self.release(merged)
+        self.branch_green = {code, side}
+        self.states["web-e2e.yml"] = [{code: "success"}]
+        with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
+            self.decide(merged, wait_seconds=-1)
+
+    def test_only_a_go_run_on_main_counts(self):
+        self.release(self.commits[2])
+        self.branch_green = {self.commits[2]}
+        self.states["go.yml"] = ["running"]
+        with self.assertRaisesRegex(release_gate.Refused, "go.yml"):
+            self.decide(self.commits[2], wait_seconds=-1)
+
+    def replay(self, **changes):
+        return {
+            "html_url": "https://example.com/branch", "path": ".github/workflows/web-e2e.yml", "head_branch": "topic",
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+            "head_sha": "abc", "head_repository": {"full_name": "example/project"}, **changes,
+        }
+
+    def branch_pass(self, *runs, total=None):
+        answer = json.dumps({"total_count": len(runs) if total is None else total, "workflow_runs": runs})
+        with mock.patch.object(release_gate, "output", return_value=answer) as asked:
+            url = release_gate.branch_pass("example/project", "web-e2e.yml", "abc")
+        path, query = asked.call_args.args[-1].split("?")
+        self.assertEqual(path, "repos/example/project/actions/workflows/web-e2e.yml/runs")
+        # A filter by result or branch would hide the runs that speak against the commit.
+        self.assertEqual(set(query.split("&")), {"head_sha=abc", "per_page=100"})
+        return url
+
+    def test_a_green_branch_run_counts_beside_the_first_main_run(self):
+        main = self.replay(head_branch="main", status="in_progress", conclusion=None)
+        for runs in ([self.replay()], [main, self.replay()], [self.replay(event="pull_request"), self.replay()]):
+            self.assertEqual(self.branch_pass(*runs), "https://example.com/branch")
+
+    def test_only_a_green_push_of_this_commit_and_workflow_counts(self):
+        self.assertEqual(self.branch_pass(), "")
+        for changes in (
+            {"path": ".github/workflows/go.yml"}, {"event": "pull_request"}, {"event": "workflow_dispatch"},
+            {"head_sha": "def"}, {"head_repository": {"full_name": "someone/fork"}},
+            {"conclusion": "failure"}, {"conclusion": "timed_out"}, {"conclusion": "cancelled"},
+            {"conclusion": "skipped"}, {"status": "in_progress", "conclusion": None},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(self.replay(**changes)), "")
+
+    def test_any_other_run_that_is_not_green_leaves_it_to_main(self):
+        green = self.replay()
+        for changes in (
+            {"conclusion": "failure"}, {"conclusion": "timed_out"}, {"conclusion": "cancelled"},
+            {"status": "in_progress", "conclusion": None, "run_attempt": 2},
+            {"event": "pull_request", "conclusion": "failure"},
+        ):
+            other = self.replay(head_branch="second", **changes)
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(other, green), "")
+                # Listed by first start, so a failed re-run may come after a newer green run.
+                self.assertEqual(self.branch_pass(green, other), "")
+        self.assertEqual(self.branch_pass(green, total=101), "")
+
+    def test_a_retried_or_finished_main_run_is_not_bypassed(self):
+        for changes in (
+            {"status": "in_progress", "conclusion": None, "run_attempt": 2},
+            {"status": "queued", "conclusion": None, "run_attempt": 2},
+            {"conclusion": "failure"}, {"conclusion": "timed_out"},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(self.replay(head_branch="main", **changes), self.replay()), "")
+
+    def test_a_failed_branch_lookup_waits_for_main(self):
+        def check(state):
+            errors = io.StringIO()
+            with (
+                mock.patch.object(release_gate, "main_runs", return_value={self.commits[2]: (state, "main run")}),
+                mock.patch.object(release_gate, "newest", return_value=self.commits[2]),
+                mock.patch.object(release_gate, "output", side_effect=answers),
+                contextlib.redirect_stderr(errors),
+            ):
+                result = release_gate.check_state("example/project", "web-e2e.yml", True, self.commits[2])
+            self.assertIn("relying on main", errors.getvalue())
+            return result
+
+        for lookup in (
+            subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 120), "not json", "{}",
+            json.dumps({"total_count": 1, "workflow_runs": [self.replay(head_sha=self.commits[2], head_repository=None)]}),
+        ):
+            with self.subTest(lookup):
+                answers = ["", lookup]  # nothing changed since that run, then the lookup
+                self.assertEqual(check("running"), ("running", "main run"))
+
+    def test_checks_accepted_from_a_branch_do_the_same_on_every_branch(self):
+        for workflow, filtered in release_gate.CHECKS:
+            if filtered:
+                text = (check.ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+                jobs = text[text.index("\njobs:"):]
+                for condition in ("if:", "github.", "continue-on-error", "GITHUB_"):
+                    self.assertNotIn(condition, jobs)
+
     def test_waiting_ends_when_a_newer_tip_arrives(self):
         self.release(self.commits[2])
         self.states["go.yml"] = ["running"]
@@ -608,6 +745,36 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.repository.default_branch }}", gate)
         self.assertIn("    needs: gate\n    if: needs.gate.outputs.state == 'ready'\n", publish)
         self.assertIn("internal/duomu/**", release_gate.covered_paths("web-e2e.yml"))
+
+    def test_a_release_that_waited_its_turn_checks_that_it_is_still_the_newest(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("      - name: Select next version for the release tip"):]
+        script = re.sub(r"(?m)^ {10}", "", step[step.index("run: |\n") + len("run: |\n"):].split("\n      - ")[0])
+        tools = self.work.parent / "bin"
+        tools.mkdir()
+        (tools / "node").write_text("#!/bin/sh\necho v2026.0101.5\n", encoding="utf-8")
+        (tools / "node").chmod(0o755)
+        output = self.work.parent / "output"
+        self.git("checkout", "--quiet", self.commits[2])
+        for tip, expected in ((self.commits[2], "value=v2026.0101.5\n"), (self.commits[3], "")):
+            self.release(tip)
+            output.write_text("", encoding="utf-8")
+            subprocess.run(["bash", "-c", script], cwd=self.work, check=True, stdout=subprocess.DEVNULL, env={
+                **os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    def test_notes_never_share_the_queue_of_releases_and_nothing_queued_is_dropped(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow[workflow.index("\njobs:\n") + 7:]))
+        groups = {}
+        for name in ("publish", "notes", "backfill"):
+            setting = re.search(r"\n    concurrency:\n((?:      .*\n)+)", jobs[name]).group(1)
+            self.assertIn("      cancel-in-progress: false\n      queue: max\n", setting)
+            groups[name] = re.search(r"group: (.+)", setting).group(1)
+        self.assertEqual(groups["notes"], groups["backfill"])
+        self.assertNotEqual(groups["notes"], groups["publish"])
+        self.assertNotIn("concurrency:", jobs["gate"])
 
     def test_running_checks_are_awaited(self):
         self.release(self.commits[2])

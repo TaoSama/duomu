@@ -101,6 +101,9 @@ func (sp *Super) updateColdIntent(intent *routerSwitchIntent, update func(*route
 }
 
 func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, intent routerSwitchIntent) error {
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
 	sp.mu.Lock()
 	current := sp.routerFallback.Intent
 	valid := sp.routerFallback.HubInstanceID == hubID && current != nil &&
@@ -180,7 +183,9 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 				// The old ID now denotes a different object.
 				return sp.advanceColdFromOld(intent)
 			}
-			sp.ensureMemory()
+			if err := sp.ensureMemory(); err != nil {
+				return false, err
+			}
 			if err := sp.archiveOldColdRouter(intent, machine, lists.agents[p.ID]); err != nil {
 				return false, err
 			}
@@ -191,7 +196,9 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 			return sp.advanceColdFromOld(intent)
 		}
 	}
-	sp.ensureMemory()
+	if err := sp.ensureMemory(); err != nil {
+		return false, err
+	}
 	return sp.advanceColdFromOld(intent)
 }
 
