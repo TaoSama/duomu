@@ -317,10 +317,12 @@ func (t *transcript) claudeLine(line []byte) bool {
 		DurationMS       int64           `json:"durationMs"`
 		IsMeta           bool            `json:"isMeta"`
 		Sidechain        bool            `json:"isSidechain"`
+		APIError         bool            `json:"isApiErrorMessage"`
 		IsCompactSummary bool            `json:"isCompactSummary"`
 		Message          struct {
-			ID      string          `json:"id"`
-			Content json.RawMessage `json:"content"`
+			StopReason string          `json:"stop_reason"`
+			ID         string          `json:"id"`
+			Content    json.RawMessage `json:"content"`
 		} `json:"message"`
 		Origin *struct {
 			Kind string `json:"kind"`
@@ -336,7 +338,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 			} `json:"origin"`
 		} `json:"attachment"`
 	}
-	if json.Unmarshal(line, &e) != nil || e.Sidechain {
+	if err := json.Unmarshal(line, &e); err != nil {
+		t.unknownAction = true
+		return false
+	}
+	if e.Sidechain {
 		return false
 	}
 	if e.Type == "queue-operation" {
@@ -364,6 +370,20 @@ func (t *transcript) claudeLine(line []byte) bool {
 		t.add(&Message{Kind: "user", Text: strings.TrimSpace(text), LoggedAt: timestampMillis(e.Timestamp)})
 		t.lastID = ""
 		return true
+	}
+	// Synthetic errors can contain provider diagnostics, never a reply.
+	if e.Type == "assistant" && !e.IsMeta {
+		switch {
+		case e.Message.StopReason == "refusal" || e.Message.StopReason == "content_filter":
+			t.claudeStop, t.turnReply = turnRefused, nil
+		case e.APIError:
+			t.claudeStop, t.turnReply = turnCut, nil
+		default:
+			t.claudeStop = turnUnmarked
+		}
+		if e.APIError && t.claudeStop != turnRefused {
+			return false
+		}
 	}
 	if len(e.Message.Content) == 0 {
 		return false
@@ -439,12 +459,20 @@ func (t *transcript) claudeLine(line []byte) bool {
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		}
-		json.Unmarshal(e.Message.Content, &blocks)
+		if err := json.Unmarshal(e.Message.Content, &blocks); err != nil {
+			t.unknownAction = true
+			return false
+		}
 		changed := false
 		msgTime := timestampMillis(e.Timestamp)
 		for _, b := range blocks {
 			switch b.Type {
+			case "thinking", "redacted_thinking":
+				continue
 			case "text":
+				if t.claudeStop == turnRefused {
+					continue
+				}
 				if strings.TrimSpace(b.Text) == "" {
 					continue
 				}
@@ -472,6 +500,8 @@ func (t *transcript) claudeLine(line []byte) bool {
 				t.tools[b.ID] = m
 				t.add(m)
 				changed = true
+			default:
+				t.unknownAction = true
 			}
 		}
 		t.lastID = e.Message.ID
@@ -1795,6 +1825,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			turn = tr.loadedTurnState(trigger, turn)
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}
