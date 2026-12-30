@@ -206,6 +206,8 @@ migrate_dropin_conf() {
   else printf '%s\n' "$conf_out" | write_file_0600 "$dst"; fi
 }
 
+HERDR_HOST=herdr-host
+
 # service <name> <args…>: run `duomu <args…>` in the background, now and
 # after every login (macOS) or boot (Linux, with linger).
 service() {
@@ -221,6 +223,8 @@ service() {
     label=com.duomu.$name
     plist=$HOME/Library/LaunchAgents/$label.plist
     log=$HOME/Library/Logs/duomu-$name.log
+    process_type=Background
+    [ "$name" != "$HERDR_HOST" ] || process_type=Interactive # agents run below it: no throttling
     args="    <string>$(xml "$BIN")</string>"
     for a in "$@"; do args="$args
     <string>$(xml "$a")</string>"; done
@@ -239,7 +243,7 @@ $args
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>$process_type</string>
   <key>StandardOutPath</key><string>$(xml "$log")</string>
   <key>StandardErrorPath</key><string>$(xml "$log")</string>
 </dict>
@@ -248,6 +252,11 @@ $args
     old_plist=$HOME/Library/LaunchAgents/com.collie.$name.plist
     mkdir -p "$(dirname "$plist")"
     printf '%s\n' "$unit" > "$plist"
+    # Restarting herdr-host would cut the running herdr off from its permission.
+    if [ "$name" = "$HERDR_HOST" ] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+      step "后台服务已在运行，保持不动（launchd: ${label}）"
+      return
+    fi
     launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
@@ -368,6 +377,8 @@ WantedBy=default.target"
 # ------------------------------------------------------------------ herdr
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
+herdr_up() { "$1" status 2>/dev/null | grep -q "status: running"; }
+
 # check_herdr: Duomu drives agents through herdr. Install herdr, start its
 # server, and install missing agent integrations unless opted out.
 check_herdr() {
@@ -389,12 +400,21 @@ check_herdr() {
     say "    安装：curl -fsSL https://herdr.dev/install.sh | sh"
     return 0
   fi
-  if ! "$hb" status 2>/dev/null | grep -q "status: running"; then
+  # A binary-only install (no mode) sets up no background service.
+  if [ "$os" = darwin ] && [ -n "$mode" ]; then
+    if herdr_up "$hb"; then say "    herdr 已在运行，不会动它；下次重启 herdr 后由 Duomu 拉起"; fi
+    service "$HERDR_HOST" "$HERDR_HOST"
+    [ -z "$DRY_SERVICE" ] || return 0
+    w=0
+    while [ "$w" -lt 15 ] && ! herdr_up "$hb"; do sleep 1; w=$((w + 1)); done
+    herdr_up "$hb" || warn "herdr 服务端还没起来，看日志：tail -n 30 $HOME/Library/Logs/duomu-$HERDR_HOST.log"
+    say "    想让 agent 读「下载」「文稿」时不再逐个弹窗：系统设置 → 隐私与安全性 → 完全磁盘访问权限，加入 $BIN"
+  elif ! herdr_up "$hb"; then
     # Duomu needs herdr's server (its socket), not a terminal UI.
     if needs_linux_headless_ssh; then SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" nohup "$hb" server >/dev/null 2>&1 </dev/null &
     else nohup "$hb" server >/dev/null 2>&1 </dev/null & fi
     sleep 2
-    if "$hb" status 2>/dev/null | grep -q "status: running"; then
+    if herdr_up "$hb"; then
       step "已在后台启动 herdr 服务端（herdr server）；之后运行 herdr 会直接接上它"
     else
       warn "herdr 服务端没起来：运行一次 herdr 或 herdr server（Duomu 连的是它的 socket）。"

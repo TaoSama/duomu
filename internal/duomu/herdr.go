@@ -55,7 +55,7 @@ func dialHerdr(ctx context.Context, socket string) (net.Conn, error) {
 	c, err := d.DialContext(ctx, "unix", socket)
 	// Only a socket that isn't there (or that nobody listens on) means herdr
 	// isn't running; a dial that ran out of time is just late.
-	if err == nil || !(errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)) || !canAutoStartHerdr(socket) || !startHerdrServerFn() {
+	if err == nil || !herdrNotListening(err) || !canAutoStartHerdr(socket) || !startHerdrServerFn() {
 		return c, err
 	}
 	for i := 0; i < 40; i++ {
@@ -95,6 +95,10 @@ func startHerdrServer() bool {
 }
 
 func launchHerdrServer(bin, home string) bool {
+	if herdrHostRunning() {
+		log.Print("herdr is not running: herdr-host will start it")
+		return true
+	}
 	if runtime.GOOS == "linux" {
 		// setsid alone leaves herdr in the service's cgroup.
 		cmd := exec.Command("systemd-run", "--user", "--scope", "--collect", "--quiet", "--description=herdr server", "--", bin, "server")

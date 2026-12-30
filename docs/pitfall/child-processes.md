@@ -1,4 +1,4 @@
-# 子进程（`internal/duomu/sysmon_darwin.go`、`updates.go`、`herdr.go`、`docs/install.sh`）
+# 子进程（`internal/duomu/sysmon_darwin.go`、`updates.go`、`herdr.go`、`herdr_host.go`、`docs/install.sh`）
 
 ## 常规子进程随 duomu 退出
 
@@ -17,3 +17,16 @@ Linux 上，Duomu 自动启动的 herdr 优先进入独立的 systemd 用户 sco
 同名的旧式 `systemd-run` 临时 unit 在首次迁移时仍按旧配置停止。用 `systemctl --user show <service> -p Transient` 检查要迁移的 `collie-node` 或 `collie-hub`。若返回 `Transient=yes`，请等旧 cgroup 里的工作结束再迁移。
 
 macOS 的 launchd 默认按进程组清理，Duomu 用 `setsid` 启动的 herdr 有独立进程组。
+
+## macOS 文件夹授权跟着最上层的进程走
+
+macOS 把「下载」「文稿」等授权记在启动链最上层的「负责进程」名下。这个进程一退出，它的后代就各算各的，`fd`、`rg`、Python 会逐个弹窗。Homebrew 装的这些工具是临时签名，换版本后授权失效，又要重新问。
+
+`duomu herdr-host`（`herdr_host.go`，launchd 服务 `com.duomu.herdr-host`）就是为此常驻的负责进程：它拉起 herdr 后不退出，用户只需给 `duomu` 开一次权限。改它时注意：
+
+- **不能退出，也不要重启它**。重启后，仍在运行的 herdr 不再算在它名下，要等 herdr 冷重启才恢复。安装脚本发现它已加载时不会重新加载。
+- **跟着更新 exec**。`duomu` 文件被替换后，它校验新文件能运行 `herdr-host`，再用 `syscall.Exec` 换过去，进程 ID、herdr 和归属都不变。校验不过就留在旧版本。
+- **herdr 不在时等几秒再拉起**。热升级期间 socket 会短暂消失，这时抢先启动会和接手的新进程冲突。
+- **它在运行时，node 和 hub 不自己启动 herdr**，否则 herdr 会算在 node 或 hub 名下，它们一重启授权就断。
+
+部署、试验和退回步骤见 `docs/runbook/herdr-host.md`。
