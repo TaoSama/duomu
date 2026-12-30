@@ -83,6 +83,18 @@ class Departments(unittest.TestCase):
             ("defaults, listed last", {"default_val": "研发中心-新名字", "defaultVal": LISTED[0]}, False),
             ("defaults that differ beside a listed name", {"i18n_vals": {"zh_cn": LISTED[0]}, "default_val": "甲", "defaultVal": "乙"}, False),
             ("defaults alike", {"default_val": LISTED[0], "defaultVal": LISTED[0]}, True),
+            ("the other spelling in English only", {"i18n_vals": {"zh_cn": LISTED[0]}, "i18nVals": {"en_us": "A"}, "defaultVal": "研发中心-新名字"}, False),
+            ("the same the other way round", {"i18nVals": {"zh_cn": LISTED[0]}, "i18n_vals": {"en_us": "A"}, "default_val": "研发中心-新名字"}, False),
+            ("the other spelling null", {"i18n_vals": {"zh_cn": LISTED[0]}, "i18nVals": None}, False),
+            ("the other spelling without names", {"i18n_vals": {}, "i18nVals": {"zh_cn": LISTED[0]}}, False),
+            ("both without Chinese", {"i18n_vals": {"en_us": "A"}, "i18nVals": {"en_us": "A"}, "default_val": LISTED[0]}, False),
+            ("the other default empty", {"default_val": LISTED[0], "defaultVal": ""}, False),
+            ("the other default null", {"default_val": None, "defaultVal": LISTED[0]}, False),
+            ("one spelling", {"i18n_vals": {"zh_cn": LISTED[0], "en_us": "A"}, "default_val": "A"}, True),
+            ("the other spelling alone", {"i18nVals": {"zh_cn": LISTED[0], "en_us": "A"}, "defaultVal": "A"}, True),
+            ("one spelling, nothing as default", {"i18n_vals": {"zh_cn": LISTED[0]}, "default_val": ""}, True),
+            ("English and the default", {"i18n_vals": {"en_us": "A"}, "default_val": LISTED[0]}, True),
+            ("the default beside no translations", {"i18n_vals": {}, "default_val": LISTED[0]}, True),
             ("the other spelling unreadable", {"i18n_vals": {"zh_cn": LISTED[0]}, "i18nVals": [LISTED[0]]}, False),
             ("only the default", {"default_val": LISTED[0]}, True), ("plain", LISTED[0], True),
             ("unreadable", {"i18n_vals": [LISTED[0]], "default_val": LISTED[0]}, False), ("none", None, False),
@@ -93,6 +105,12 @@ class Departments(unittest.TestCase):
         for uid in ("", None, "0", "x"):
             self.profiles[ASKER] = profile(ASKER, [node(uid)])
             self.assertFalse(self.ask(), "without an id: %r" % uid)
+
+    def test_the_name_is_the_one_the_card_shows(self):
+        self.profiles[ASKER] = profile(ASKER, INSIDE)
+        self.assertTrue(self.ask())
+        with mock.patch.object(user_profile, "local_text", return_value="研发中心-新名字"):
+            self.assertFalse(self.ask())
 
     def test_exactly_one_department(self):
         for name, paths in (("none", []), ("no nodes", [[]]), ("two posts", [INSIDE, ELSEWHERE]),

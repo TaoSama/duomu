@@ -61,24 +61,35 @@ def parsed(raw):
 
 
 def agreed(names):
-    """The one name that all of these are, or None without any."""
-    need(all(isinstance(name, str) and name and name == names[0] for name in names), "department name")
-    return names[0] if names else None
+    """The one name that all of these are."""
+    need(names and all(isinstance(name, str) and name and name == names[0] for name in names), "department name")
+    return names[0]
 
 
 def chinese(value):
     """The Chinese form of a name just as Feishu wrote it, spaces and all.
 
-    Feishu spells the keys in two ways. Both count, so the card can't show one
-    name while another is let through.
+    Feishu spells the keys in two ways. With both there, each has to be whole
+    and say the same. And it has to be the name the profile card shows.
     """
     value = value if isinstance(value, dict) else {"default_val": value}
-    names = [value[key] for key in ("i18n_vals", "i18nVals") if value.get(key) is not None]
-    need(all(isinstance(translated, dict) for translated in names), "department name")
-    default = agreed([value[key] for key in ("default_val", "defaultVal") if value.get(key) not in (None, "")])
-    name = agreed([name for translated in names for locale, name in translated.items()
-                   if user_profile.locale_key(locale) == "zh_cn"]) or default
+
+    def spelled(*keys):
+        found = [value[key] for key in keys if key in value]
+        return found if len(found) > 1 else [one for one in found if one]  # a single empty one is as good as none
+
+    translations = spelled("i18n_vals", "i18nVals")
+    need(all(isinstance(names, dict) for names in translations), "department name")
+    translations = [[name for locale, name in names.items() if user_profile.locale_key(locale) == "zh_cn"]
+                    for names in translations]
+    defaults = spelled("default_val", "defaultVal")
+    default = agreed(defaults) if defaults else None
+    if len(translations) > 1 or any(translations):
+        name = agreed([agreed(names) for names in translations])
+    else:
+        name = default
     need(name, "department name")
+    need(user_profile.local_text(value, "zh_cn") == user_profile.text(name), "department name")
     return name
 
 
