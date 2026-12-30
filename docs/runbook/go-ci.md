@@ -91,7 +91,19 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 - 没有可识别失败用例，或出现 panic、fatal error、超时、data race、build failed 等包级错误时，不自动重试。
 - 分片使用独立测试进程。新增测试不得依赖固定端口、共享临时路径或跨用例执行顺序。
 
+## 飞书扩展测试
+
+全量检查自动准备临时目录。单独运行时，指定一个可写的上游缓存目录，使用装有 pip 的 Python 和 curl。
+
+```bash
+LARKX_UPSTREAM="$HOME/.cache/duomu/larkx/$(git hash-object extensions/larkx/duomu-extension.json)" sh scripts/check.sh --component larkx
+```
+
+CI 的 `larkx` 作业等 `plan` 选中后才占用一台机器，与其他检查并行。它按 `extensions/larkx/requirements.in` 安装依赖，按扩展清单锁定的提交下载上游文件，缓存命中也逐个核对 SHA-256。测试只加载通过校验的文件，无需登录。没有发现用例或任何用例跳过都会失败。
+
 ## 增量规则
+
+飞书测试单独选择。无基线时全跑，有基线时仅在改动 `extensions/larkx/`、扩展协议 `internal/extproto/`、扩展嵌入入口或相关门禁代码（见 `scripts/check.py` 的 `selects_larkx`）时运行。下表的全量范围指 Go 和前端。
 
 | 改动路径 | 执行内容 |
 | --- | --- |
