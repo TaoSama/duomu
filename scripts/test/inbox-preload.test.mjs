@@ -7,8 +7,6 @@ import vm from "node:vm";
 const source = readFileSync(new URL("../../web/app-inbox-preload.js", import.meta.url), "utf8");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-const answer = (relay) => ({ get: () => `hub;dur=9.00, connector;dur=${900 + relay}.00, extension;dur=900.00, relay;dur=${relay}.00` });
-
 // Twelve rows of 100px in a 600px list: six are in view.
 function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: true, last_at: "1", preview: "p" })), height = 600) {
   const reads = [], timers = new Set(), listeners = {};
@@ -22,11 +20,10 @@ function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, ex
   const shared = {
     open: true, github: false, reading: false, inboxCur: "", autoData: { inbox: { convs } }, inboxDetails: new Map(),
     inboxOpen: () => shared.open, inboxOneColumn: () => shared.oneColumn, inboxConvReading: () => shared.reading, oneColumn: true, showGitHubInbox: () => shared.github, $: () => list,
-    preloadInboxConv: (id, signal, received) => new Promise((resolve, reject) => {
-      const read = { id, signal, reject, land({ relay = 300, limited } = {}) {
-        received(answer(relay));
+    preloadInboxConv: (id, signal) => new Promise((resolve, reject) => {
+      const read = { id, signal, reject, land() {
         shared.inboxDetails.set(id, { detail: { conv: { ...convs.find((c) => c.id === id) } } });
-        resolve(limited);
+        resolve();
       } };
       signal.addEventListener("abort", () => reject(new Error("aborted")));
       reads.push(read);
@@ -48,14 +45,13 @@ function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, ex
     look() { shared.inboxPreload.look(); fire(300); },
     slide(to) { top = to; listeners.scroll({ target: list }); },
     rest: () => fire(300),
-    expire: () => fire(16_000),
-    settle: () => fire(2000), // what was given up has ended over there
+    expire: () => fire(60_000),
     wait: (ms) => { now += ms; },
     async landAll() { for (let i = 0; i < reads.length; i++) { reads[i].land(); await tick(); } },
   };
 }
 
-test("every row in view and unread ones below are read, two at a time, eight at most with those below", async () => {
+test("every row in view and unread ones below are read, two sent at a time, eight at most with those below", async () => {
   const f = fixture();
   for (const i of [1, 5, 7, 8, 9, 10, 11]) f.convs[i].unread = 1;
   f.convs[7].muted = true;
@@ -68,70 +64,17 @@ test("every row in view and unread ones below are read, two at a time, eight at 
   assert.deepEqual(f.ids(), ["c0", "c1", "c2", "c3", "c4", "c5", "c8", "c9"]);
 });
 
-test("a tall screen has all its rows read, however many", async () => {
+test("a tall screen has all its rows read, sixteen at most", async () => {
   const f = fixture(Array.from({ length: 30 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: false, last_at: "1", preview: "p" })), 1400);
   f.look();
   await f.landAll();
   assert.equal(f.reads.length, 14);
-});
-
-test("an opening held up by the reads before it leaves one at a time", async () => {
-  for (const [relay, behind, atOnce] of [[650, 2, 1], [undefined, 2, 1], [590, 2, 2], [650, 1, 2]]) {
-    const f = fixture();
-    f.look();
-    f.reads[0].land({ relay: 300 }); // the line at its best
-    await tick();
-    if (behind === 1) f.shared.inboxPreload.stop("c1"); // opened itself: only c2 is before it
-    else f.shared.inboxPreload.stop("c9");
-    f.shared.inboxPreload.opened(relay && answer(relay));
-    f.settle();
-    const before = f.reads.length;
-    f.look();
-    assert.equal(f.reads.length - before, atOnce, `${relay} ms behind ${behind}`);
+  const wall = fixture(Array.from({ length: 30 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: false, last_at: "1", preview: "p" })), 3000);
+  for (let i = 0; i < 2; i++) { // looking again asks for no more
+    wall.look();
+    await wall.landAll();
+    assert.equal(wall.reads.length, 16);
   }
-});
-
-test("a read given up still counts until it has ended over there", async () => {
-  const f = fixture();
-  for (const c of f.convs) c.on = false;
-  f.look();
-  f.slide(250);
-  assert.ok(f.reads.every((r) => r.signal.aborted));
-  await tick();
-  f.rest();
-  assert.equal(f.reads.length, 2, "two are on their way already");
-  f.settle();
-  assert.deepEqual(f.ids(), ["c0", "c1", "c2", "c3"]);
-});
-
-test("a limit set by Feishu stops reading ahead, for longer each time in a row", async () => {
-  const f = fixture(Array.from({ length: 30 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: false, last_at: "1", preview: "p" })), 3000);
-  f.look();
-  f.reads[0].land({ limited: true });
-  f.reads[1].land({ limited: true });
-  await tick();
-  for (const ms of [30_000, 60_000, 120_000]) {
-    const count = f.reads.length;
-    f.wait(ms - 1000);
-    f.look();
-    assert.equal(f.reads.length, count, `still stopped before ${ms} ms`);
-    f.wait(1001);
-    f.look();
-    assert.equal(f.reads.length, count + 2);
-    f.reads.at(-1).land({ limited: true });
-    f.reads.at(-2).reject(new Error("offline"));
-    await tick();
-  }
-  f.wait(240_001);
-  f.look();
-  f.reads.at(-1).land();
-  await tick();
-  f.reads.at(-1).reject(new Error("offline"));
-  await tick();
-  f.wait(61_000); // a chat is not asked for again within a minute
-  const count = f.reads.length;
-  f.look();
-  assert.ok(f.reads.length > count, "one that worked starts the count over");
 });
 
 test("a kept conversation is read again only when the list moved on, and not every time", async () => {
@@ -167,7 +110,6 @@ test("leaving the list stops everything, and nothing starts off the list", async
   f.shared.inboxPreload.stop();
   assert.ok(f.reads.every((r) => r.signal.aborted));
   await tick();
-  f.settle();
   assert.equal(f.reads.length, 2);
   for (const away of [() => { f.shared.open = false; }, () => { f.shared.open = true; f.shared.inboxCur = "c9"; },
     () => { f.shared.inboxCur = ""; f.shared.github = true; }, () => { f.shared.github = false; f.document.hidden = true; }]) {
@@ -189,7 +131,6 @@ test("a failed or endless read is given up quietly and pauses reading ahead", as
     f.look();
     end(f);
     await tick();
-    f.settle();
     const count = f.reads.length;
     f.look();
     assert.equal(f.reads.length, count);
@@ -227,14 +168,12 @@ test("sliding on stops what is waiting and gives up the rows that left, not thos
   f.slide(150);
   assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, false]);
   await tick();
-  f.settle();
   assert.equal(f.reads.length, 2, "nothing starts while it moves");
   f.rest();
   assert.deepEqual(f.ids().slice(2), ["c2"]);
   f.slide(700);
   assert.ok(f.reads.every((r) => r.signal.aborted));
   await tick();
-  f.settle();
   f.rest();
   assert.deepEqual(f.ids().slice(3), ["c7", "c8"]);
 });
@@ -270,7 +209,6 @@ test("a list that was read again cancels only a chat that is gone or was switche
     assert.equal(f.reads[0].signal.aborted, true, "switched");
     f.look();
     await tick();
-    f.settle();
     const again = f.reads.at(-1);
     assert.equal(again.id, "c0");
     f.convs.shift();
@@ -295,7 +233,6 @@ test("what waited is chosen again from the new list, not sent from the old one",
   f.convs.splice(0, 3); // c0 and c1 are gone, and c2, which waited, is hidden
   f.shared.inboxPreload.recheck();
   await tick();
-  f.settle();
   assert.deepEqual(f.ids(), ["c0", "c1"]);
   assert.ok(f.reads.every((r) => r.signal.aborted));
   f.rest();

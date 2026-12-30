@@ -175,31 +175,33 @@ class PrefetchTest(unittest.TestCase):
 
     def test_a_limit_on_part_of_a_read_is_reported(self):
         import requests
-        import lark
-        api, limited = self.feishu.api, set()
-
-        def answering(method, params):
-            if method in limited:
-                with patch.object(requests, "post", return_value=SimpleNamespace(status_code=429)):
-                    lark.gateway_post("https://example.invalid", headers={"x-command": "0"})
-                raise ValueError("limited")
-            return api(method, params)
-        self.adapter.client.api = answering
+        api = self.feishu.api
+        client = self.U.client.LarkClient.__new__(self.U.client.LarkClient)
+        client.auth = SimpleNamespace(region=self.U.region.get_region("feishu"), gateway_app_id="1", cookies={})
         self.adapter.native_inbox._recent_emoji = lambda: []
-        self.assertNotIn("rate_limited", self.read(prefetch=True))
+
+        def read(ahead, limited, answer):
+            self.adapter.client.api = lambda method, params: (
+                client.api(method, params) if method == limited else api(method, params))
+            self.adapter.history.invalidate(CHAT)
+            self.adapter.native_inbox.invalidate(CHAT)
+            with patch.object(requests, "post", return_value=answer):
+                return self.read(prefetch=ahead)
+
+        by_http = requests.Response()
+        by_http.status_code = 429
+        in_packet, fine = requests.Response(), requests.Response()
+        in_packet.status_code = fine.status_code = 200
+        in_packet._content = self.U.P.Packet(status=429).SerializeToString()
+        fine._content = self.U.P.Packet().SerializeToString()
         # One is asked for in this thread, the other in the pool's.
         for method in ("reactions.PullReactionsRequest", "thread.PullThreadsByIDsRequest"):
             for ahead in (True, False):
-                limited = {method}
-                self.adapter.history.invalidate(CHAT)
-                self.adapter.native_inbox.invalidate(CHAT)
-                result = self.read(prefetch=ahead)
-                self.assertIs(result.get("rate_limited"), True, (method, ahead))
-                self.assertTrue(result["messages"], "what was read stands")
-        limited = set()
-        self.adapter.history.invalidate(CHAT)
-        self.adapter.native_inbox.invalidate(CHAT)
-        self.assertNotIn("rate_limited", self.read(prefetch=True))
+                for answer in (by_http, in_packet):
+                    result = read(ahead, method, answer)
+                    self.assertIs(result.get("rate_limited"), True, (method, ahead, answer))
+                    self.assertTrue(result["messages"], "what was read stands")
+                self.assertNotIn("rate_limited", read(ahead, method, fine))
 
     def test_only_the_latest_window_is_read_ahead(self):
         import peer

@@ -221,12 +221,14 @@ duomuApp.register(function* (shared) {
     ? (globalThis.DuomuI18n?.t("inbox.loadConvTimeout") ?? "读取会话超时") : err.message;
   // Nothing of the conversation is on screen. One that is really empty was read, and stays.
   const inboxConvBlank = () => !shared.inboxDetail || !!shared.inboxDetail.history_unavailable && !shared.inboxDetail.msgs?.length;
+  let timedOut = false; // the hub hears of it with the next read, and lets fewer reads go ahead of one
   async function readConv(url, options, retry, tries = [INBOX_CONV_REFRESH_MS]) {
+    const after = timedOut ? "&timed_out=1" : "";
+    timedOut = false;
     const limit = AbortSignal.timeout(tries[0]);
     const started = Date.now();
     try {
-      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.any?.([options.signal, limit]) ?? limit, received: shared.inboxPreload.opened });
-      if (d.rate_limited) shared.inboxPreload.pause();
+      const d = await (0, shared.api)(url + after, { ...options, signal: AbortSignal.any?.([options.signal, limit]) ?? limit });
       const elapsed = Date.now() - started;
       if (elapsed >= INBOX_CONV_SLOW_MS) globalThis.duomuFeedbackDiagnostics?.recordAPI(url, options.method || "GET", "slow", elapsed);
       if (d.history_unavailable && !d.history_connecting && !d.msgs?.length && inboxConvBlank()) {
@@ -234,7 +236,7 @@ duomuApp.register(function* (shared) {
       }
       return d;
     } catch (err) {
-      if (err.name === "TimeoutError") shared.inboxPreload.opened();
+      if (err.name === "TimeoutError") timedOut = true;
       if (tries.length < 2 || !retryableRead(err) || !retry()) throw err;
       await (0, shared.sleep)(INBOX_CONV_RETRY_MS);
       if (!retry()) throw err;
@@ -311,18 +313,16 @@ duomuApp.register(function* (shared) {
   const listName = (id) => listed(id)?.name;
   // Reads a conversation nobody has opened. The hub answers without taking note
   // of it, and nothing but the kept copy changes here.
-  // Resolves to whether Feishu limited it.
-  async function preloadInboxConv(id, signal, received) {
+  async function preloadInboxConv(id, signal) {
     const lang = localizedLarkConv(id) ? inboxLang() : "", version = inboxConvVersions.get(id) || 0, account = (0, shared.inboxAccount)(id);
-    const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal, received });
+    const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal });
     if (d.history_unavailable) throw new Error("history unavailable"); // it pauses, as after any failure
     if (signal.aborted || d.conv?.id !== id || (inboxConvVersions.get(id) || 0) !== version ||
-        (lang && lang !== inboxLang())) return d.rate_limited;
+        (lang && lang !== inboxLang())) return;
     d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
     if (lang) d.inboxLang = lang;
     d.ahead = true; // until a real read replaces it
     keepInboxDetail(id, d, lang ? listName(id) : undefined, account);
-    return d.rate_limited;
   }
   // 重试: the read under way is given up, and what the new one brings came of a second try.
   function retryInboxConv() {

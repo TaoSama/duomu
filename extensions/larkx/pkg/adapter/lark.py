@@ -99,9 +99,15 @@ def gateway_post(url, *, headers, **kwargs):
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     if (timeout := PROFILE_ENRICH_TIMEOUT.get()) is not None:
         kwargs = {**kwargs, "timeout": timeout}
-    response = requests.post(url, headers=headers, **kwargs)
-    note_status(response.status_code)
-    return response
+    return requests.post(url, headers=headers, **kwargs)
+
+
+def packet_status(packet, raw):
+    from google.protobuf.message import DecodeError
+    try:
+        return packet.FromString(raw).status
+    except DecodeError:
+        return 0  # whoever asked says what is wrong with it
 
 
 def load_upstream(root, data_dir, region):
@@ -113,8 +119,18 @@ def load_upstream(root, data_dir, region):
     sys.modules["larkx"] = pkg
     mod = importlib.import_module
     client = mod("larkx.client")
+    packet = mod("larkx.proto.proto_pb2").Packet
+
+    def post(url, **kwargs):
+        """Every request to the gateway ends here, so this is where a limit is seen: in the HTTP status or the packet's."""
+        response = gateway_post(url, **kwargs)
+        note_status(response.status_code)
+        if response.status_code == 200:
+            note_status(packet_status(packet, response.content))
+        return response
+
     # Replace only the pinned client's HTTP transport, keeping its request and protobuf handling.
-    client.requests = types.SimpleNamespace(post=gateway_post)
+    client.requests = types.SimpleNamespace(post=post)
     return types.SimpleNamespace(
         auth=mod("larkx.auth"), client=client, region=mod("larkx.region"), media=mod("larkx.media"),
         builders=mod("larkx.proto.builders"), decoders=mod("larkx.proto.decoders"), ids=mod("larkx.proto.ids"),

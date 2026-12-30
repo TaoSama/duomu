@@ -30,7 +30,7 @@ function fixture(ids = ["one", "two"]) {
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
-    inboxPreload: { look() {}, drop: (id) => dropped.push(id), recheck: () => { stops.rechecked = (stops.rechecked || 0) + 1; }, stop: () => { stops.n++; }, opened() {}, pause() {}, reset() {} },
+    inboxPreload: { look() {}, drop: (id) => dropped.push(id), recheck: () => { stops.rechecked = (stops.rechecked || 0) + 1; }, stop: () => { stops.n++; }, reset() {} },
     activeInboxLink: null,
     autoTab: "inbox",
     workbenchInbox: () => false,

@@ -84,10 +84,12 @@ test("a read whose body hangs says it is slow after 5 s, then times out; 重试 
     const before = window.fetch;
     window.hang = true;
     window.writes = [];
+    window.told = []; // whether each read says that the one before timed out
     window.fetch = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.href);
       if ((init?.method || "GET") !== "GET") window.writes.push(url.pathname);
       if (!window.hang || url.pathname !== "/api/inbox/conv" || url.searchParams.has("preview")) return before(input, init);
+      window.told.push(url.searchParams.get("timed_out"));
       // The headers are here, the body never comes.
       return new Response(new ReadableStream({ start(c) {
         init.signal.addEventListener("abort", () => c.error(init.signal.reason), { once: true });
@@ -105,6 +107,7 @@ test("a read whose body hangs says it is slow after 5 s, then times out; 重试 
   const failedAfter = Date.now() - started;
   assert.ok(failedAfter > 14_000 && failedAfter < 24_500, `it took ${failedAfter} ms to fail`);
   assert.match(await banner.textContent(), /读取会话超时/);
+  assert.deepEqual(await page.evaluate(() => window.told.slice(0, 2)), [null, "1"], "the hub is told of the timeout");
   await page.evaluate(() => { window.hang = false; });
   await retry.click();
   await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });

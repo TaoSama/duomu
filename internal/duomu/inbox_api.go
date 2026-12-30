@@ -130,7 +130,19 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
+	var recent inboxRecentResult
+	if prefetch {
+		var read bool
+		if recent, read = s.inboxReadAhead(r.Context(), &c, msgs, outs, lang); !read {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	} else {
+		if query.Get("timed_out") == "1" {
+			s.ext.preloadLine(c.Ext).single()
+		}
+		recent = s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, false)
+	}
 	if now, ok := s.ext.store.conv(id); prefetch && (!ok || c.On && !now.On) { // switched off meanwhile
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -158,9 +170,6 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
 	if recent.connecting {
 		out["history_connecting"] = true
-	}
-	if recent.rateLimited {
-		out["rate_limited"] = true // the page stops reading ahead for a while
 	}
 	if recent.history != nil {
 		out["history"] = recent.history

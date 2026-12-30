@@ -437,7 +437,7 @@ test("late pre-read-all GET /api/inbox/conv response is discarded and never over
     inboxPreview: null,
     inboxOlder: null,
     inboxOlderPrefetch: { cancel() {} },
-    inboxPreload: { look() {}, drop() {}, stop() {}, opened() {}, pause() {}, reset() {} }, inboxAccount: () => undefined,
+    inboxPreload: { look() {}, drop() {}, stop() {}, reset() {} }, inboxAccount: () => undefined,
     inboxDetails: new Map(),
     inboxNeedBottom: false,
     inboxUnread: { conv: cur, anchorId: "m1", count: 2, exact: true, jump: true, mentionId: "m1", atMe: true },

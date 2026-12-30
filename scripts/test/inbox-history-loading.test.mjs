@@ -12,7 +12,7 @@ function fixture() {
   const history = { next: "m:25", pages: [] };
   const shared = {
     inboxCur: "larkx:123", inboxDetail: { conv: { id: "larkx:123", ext: "larkx" }, msgs: [{ id: "latest", at: "2026-11-25" }] }, inboxOlder: history,
-    inboxDetails: new Map(), inboxPreload: { look() {}, drop() {}, stop() {}, opened() {}, pause() {}, reset() {} }, inboxAccount: () => undefined, inboxLark: { refreshTopic: async () => {} }, autoData: {},
+    inboxDetails: new Map(), inboxPreload: { look() {}, drop() {}, stop() {}, reset() {} }, inboxAccount: () => undefined, inboxLark: { refreshTopic: async () => {} }, autoData: {},
     drawAuto: () => draws.push(shared.inboxDetail?.msgs[0]?.id), inboxOpen: () => true,
     api(url, { signal } = {}) {
       const params = new URL(url, "https://example.com").searchParams;

@@ -42,7 +42,7 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 		calls, ahead = append(calls, method), append(ahead, req.Prefetch)
 		mu.Unlock()
 		last := int64(9)
-		return extproto.InboxRecentResult{RateLimited: true,
+		return extproto.InboxRecentResult{
 			Messages: []extproto.Message{{ID: "5", ChatID: chat, At: at.Add(-time.Hour).Format(time.RFC3339), Updated: true,
 				View: &extproto.MessageView{Kind: "recalled"}}, {ID: "6", ChatID: chat, At: at.Add(-time.Hour).Format(time.RFC3339), Text: "改过的旧消息", Updated: true}, {ID: "7", ChatID: chat, At: at.Add(-time.Minute).Format(time.RFC3339), Updated: true,
 				View: &extproto.MessageView{Kind: "recalled"}}, {ID: "8", ChatID: chat, At: at.Format(time.RFC3339), Text: "改过的消息", Updated: true}, {ID: "9", ChatID: chat, At: at.Add(time.Minute).Format(time.RFC3339), SenderName: "示例", Text: "较新的消息",
@@ -69,11 +69,8 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		sp.s.inboxConv(rec, httptest.NewRequest(http.MethodGet, "/api/inbox/conv?id="+url.QueryEscape(seed.ID)+extra, nil))
-		var got struct {
-			Msgs        []InboxMsg
-			RateLimited bool `json:"rate_limited"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got.Msgs) == 0 || !got.RateLimited {
+		var got struct{ Msgs []InboxMsg }
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got.Msgs) == 0 {
 			t.Fatalf("read %q: %d %s", extra, rec.Code, rec.Body)
 		}
 	}

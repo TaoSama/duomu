@@ -105,8 +105,16 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	var recent extproto.InboxRecentResult
 	started := time.Now()
 	var readErr error
+	line, ahead := s.ext.preloadLine(c.Ext), 0
+	if !prefetch {
+		ahead = line.ahead(c.ID)
+	}
 	defer func() {
-		logInboxRead(c.Ext, before != "", time.Since(started), result, inboxReadOutcome(ctx, readErr))
+		outcome := inboxReadOutcome(ctx, readErr)
+		logInboxRead(c.Ext, before != "", time.Since(started), result, outcome)
+		if before == "" {
+			line.read(result, outcome, ahead)
+		}
 	}()
 	unopened := prefetch && !c.On // nothing of it is written down, here or by the extension
 	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: unopened}
@@ -160,7 +168,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			var source extproto.InboxRecentResult
 			if err := run.call(ctx, extproto.MInboxRecent, sourceReq, &source); err != nil {
 				log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
+				line.read(result, inboxReadOutcome(ctx, err), ahead)
 			} else {
+				result.rateLimited = result.rateLimited || source.RateLimited
 				canonical = source.Messages
 				retainRecentRecalls(c.Chat, canonical, recent.Messages)
 			}
