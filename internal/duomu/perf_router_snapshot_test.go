@@ -3,6 +3,7 @@ package duomu
 import (
 	"bufio"
 	"context"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -184,14 +185,23 @@ func TestSuperColdRouterRefreshCoalescesAndPublishesRecovery(t *testing.T) {
 	}
 }
 
-// Tests raise this wait. A hub that sets none keeps to 150 ms.
-func TestTickGivesTheListsOfAgents150Milliseconds(t *testing.T) {
+// Other tests raise this wait. A hub that sets none has its answer after 150 ms.
+func TestTickWaits150MillisecondsForASlowMachine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		silent := map[string]*tickAgentPoll{"slow": {done: make(chan struct{})}}
+		h := newHerdr("", "test", t.TempDir())
+		h.local.conn.dial = newFakeHerdr(t).dial
+		addOnlineRemoteMachine(h, "slow", t.TempDir(), func(ctx context.Context) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		sp := &Super{s: &Server{herdr: h}}
 		start := time.Now()
-		waitForTickAgents(t.Context(), silent, nil, new(Super).tickAgentPolls.wait)
+		_, answered, _, _ := sp.pollTickAgents(t.Context(), start, tickAgentFences{machines: map[string]tickAgentFence{}})
 		if waited := time.Since(start); waited != 150*time.Millisecond {
-			t.Fatalf("waited %v, want 150ms", waited)
+			t.Errorf("the tick waited %v, want 150ms", waited)
+		}
+		if !maps.Equal(answered, map[string]bool{"": true}) {
+			t.Errorf("answered: %v, want only this machine", answered)
 		}
 	})
 }
