@@ -57,10 +57,10 @@ func parseKBGroupSettings(raw string) (cfg kbGroupSettings, err error) {
 	return cfg, err
 }
 
-// takeover numbers the last switch between the main and the standby hub, 0 if
+// lastSwitch numbers the last switch between the main and the standby hub, 0 if
 // there was none. The database a hub took over with can be older than what the
 // owner saved last on the other one.
-func (m *haManager) takeover() uint64 {
+func (m *haManager) lastSwitch() uint64 {
 	if m == nil {
 		return 0
 	}
@@ -83,7 +83,7 @@ type kbGroupSettingsView struct {
 
 func (s *Server) kbGroupSettingsView() (v kbGroupSettingsView, err error) {
 	v.kbGroupSettings, err = s.sup.kbGroupSettings()
-	takeover := s.ha.takeover()
+	takeover := s.ha.lastSwitch()
 	switch {
 	case errors.Is(err, errKBGroupList):
 		v.Problem, err = kbGroupListDamaged, nil
@@ -142,7 +142,7 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed bool, err error) {
-	takeover := s.ha.takeover()
+	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -206,7 +206,7 @@ func (sp *Super) kbGroupGrantLocked(bc boundCaller, takeover uint64) (g kbGroupG
 }
 
 func (s *Server) kbGroupGrant(bc boundCaller) (kbGroupGrant, error) {
-	takeover := s.ha.takeover()
+	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -273,7 +273,7 @@ func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
 // or the request itself can have changed during the search, and what was found
 // is worth nothing then. A change made from here on comes after the answer.
 func (s *Server) settleKBGroupSearch(bc boundCaller, grant kbGroupGrant, query, refused string, reply kbGroupReply) (kbGroupReply, error) {
-	takeover := s.ha.takeover()
+	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

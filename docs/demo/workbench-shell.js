@@ -72,10 +72,11 @@
   }
 
   // The page an extension's data belongs to: the one the hub matched by address,
-  // else the only web module with exactly the extension's title.
+  // else the only web module with exactly the extension's title, unless it has a
+  // web address of its own (open_web_first).
   function webCompanion(modules, ext) {
     if (ext?.kind !== "extension") return undefined;
-    if (ext.open_web_id) return modules.find((m) => m.id === ext.open_web_id);
+    if (ext.open_web_id || ext.open_web_first) return modules.find((m) => m.id === ext.open_web_id);
     const named = (kind) => modules.filter((m) => m.kind === kind && m.title && m.title === ext.title);
     const webs = named("web");
     return webs.length === 1 && named("extension").length === 1 && !modules.some((m) => m.open_web_id === webs[0].id) ? webs[0] : undefined;
@@ -110,13 +111,14 @@
       return `href="${esc(m.hub_login ? href(m) : m.url)}" target="_blank" rel="noopener noreferrer"${m.hub_login ? ` data-wb-open-mod="${esc(m.id)}"` : ""}`;
     }
 
+    // The row of a pair takes its look from m; its name may open the page instead.
     function navModule(m, cur, web) {
-      const label = modTitle(m);
+      const label = modTitle(m), named = web && m.open_web_first ? web : m;
       const collage = window.duomuWorkbenchCollage;
       const iconHTML = m.kind !== "link" && collage
         ? `<span class="wb-nav-swatch" style="${collage.washStyle(m)}">${icon(m)}</span>`
         : `<span class="wb-ico wb-module-icon">${icon(m)}</span>`;
-      return `<a class="wb-item${opens(m, cur) || (web && cur === web.id) ? " on" : ""}"${currentAttr(opens(m, cur))} ${navTarget(m)} title="${esc(label)}">
+      return `<a class="wb-item${opens(m, cur) || (web && cur === web.id) ? " on" : ""}"${currentAttr(opens(named, cur))} ${navTarget(named)} title="${esc(label)}">
         ${iconHTML}<span>${esc(label)}${moduleKind(m)}</span>
         ${navDot(web ? [m, web] : [m])}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
@@ -133,11 +135,15 @@
     }
 
     // An extension's data and its web page share a row: the name opens the data
-    // and the link beside it opens the page.
+    // and the link beside it opens the page, or the other way round once the
+    // extension has a web address of its own (open_web_first).
     function navPair(m, web, cur) {
-      const label = `${tx("wb.openWeb", "打开网页")} · ${modTitle(web)}`;
+      const [other, verb, glyph] = m.open_web_first
+        ? [m, tx("wb.kindReadings", "数据"), "arrow-up-right"]
+        : [web, tx("wb.openWeb", "打开网页"), web.embed === "iframe" ? "arrow-up-right" : "external-link"];
+      const label = `${verb} · ${modTitle(other)}`;
       return `<div class="wb-nav-pair">${navModule({ ...m, showKind: false }, cur, web)}
-        <a class="wb-pair-open"${currentAttr(cur === web.id)} ${navTarget(web)} title="${esc(label)}" aria-label="${esc(label)}">${ico(web.embed === "iframe" ? "arrow-up-right" : "external-link")}</a></div>`;
+        <a class="wb-pair-open"${currentAttr(cur === other.id)} ${navTarget(other)} title="${esc(label)}" aria-label="${esc(label)}">${ico(glyph)}</a></div>`;
     }
 
     const messageEntry = (cur, total) =>

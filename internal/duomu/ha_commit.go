@@ -73,8 +73,10 @@ func (c leaseConnector) Connect(context.Context) (driver.Conn, error) {
 	// A transaction may outlive the lease under which its first row changed.
 	// Renewals in the same epoch extend the deadline without invalidating it.
 	var first *commitLease
-	hooks.RegisterPreUpdateHook(func(sqlite.SQLitePreUpdateData) {
-		if first == nil {
+	hooks.RegisterPreUpdateHook(func(change sqlite.SQLitePreUpdateData) {
+		// VACUUM INTO reports the rows of the copy it makes too, and ends without
+		// a commit or a rollback.
+		if first == nil && change.DatabaseName == "main" {
 			first = d.lease.Load()
 		}
 	})

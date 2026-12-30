@@ -167,10 +167,23 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		return false
 	}
 	forOwner := servesOwner(c, t)
-	if t.ConvRetried || t.ConvChannel != nil {
-		if sp.holdAnsweredConvRetryLocked(t) {
+	retrying := t.ConvRetried || t.ConvChannel != nil
+	if retrying && sp.holdAnsweredConvRetryLocked(t) {
+		return false
+	}
+	w := sp.convWorkerForLocked(c, topic, forOwner)
+	if t.hasWaitedForCapacity() {
+		// A follow-up may already have started this conversation's worker.
+		// Back off new launches only, so it cannot overtake the original turn.
+		hasWorker := w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, t.Alias)
+		if !hasWorker && sp.now().Before(t.convCapacityRetryAt) && sp.now().Sub(t.ConvCapacitySince) < convCapacityTimeout {
 			return false
 		}
+		if sp.holdCapacityWaitLocked(t, c.ID, key, paused, hasWorker) {
+			return false
+		}
+	}
+	if retrying {
 		// Never skip a live or retiring old session to launch a retry/fallback
 		// replacement (including after a Hub restart with persisted retiring state).
 		// Once a replacement worker has been launched and durably bound on t,
@@ -218,7 +231,6 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			return false
 		}
 	}
-	w := sp.convWorkerForLocked(c, topic, forOwner)
 	if w != nil && (w.stopping || sp.isPendingStartingRecoveryLocked(w)) {
 		return false // wait for the stop or startup recovery result before choosing a destination
 	}
@@ -264,6 +276,9 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		}
 	}
 	if !paused {
+		if sp.startCapacityNoticeLocked(t, key, false) {
+			return false
+		}
 		tok := h.startingSeq.Add(1)
 		if _, starting := h.starting.LoadOrStore(key, tok); !starting {
 			var previous Worker
@@ -383,6 +398,12 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started
+	} else if capacityQueueEligible(t) {
+		// Only a synchronous rejection proves no worker was launched.
+		if handled, wake := h.sp.waitForConvCapacity(t, err); handled {
+			wakeAfterClear = wake
+			return
+		}
 	}
 	if err != nil {
 		if handled, wake := h.handleConvStartError(conv, t, plan, attempted, err, false); handled {

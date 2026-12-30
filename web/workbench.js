@@ -568,7 +568,7 @@
     }
     const clone = () => ({
       groups: cfg.groups.map((g) => ({ ...g })),
-      modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, open_web_id, ...m }) =>
+      modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, open_web_id, open_web_first, ...m }) =>
         m.kind === "extension" ? { ...m, title: title_override || "", icon: "" } : m),
     });
     const add = window.duomuWorkbenchAdd.mount({

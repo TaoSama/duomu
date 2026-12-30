@@ -16,4 +16,8 @@
 
 冷备在生成数据库快照和上传附件时持有本地 GC 互斥锁。首次传输缺失内容，以后仅补传内容摘要不同的文件。node 通过 `upload-cache/<SHA-256>` 暂存已校验内容。新一代只纳入本轮清单中的文件，优先硬链接，跨文件系统或不支持硬链接时复制到新一代，再校验数据库并原子更新 `current.json`。缺少内容或校验失败时，原来的备份代仍可恢复。
 
-恢复时从 `~/.duomu-cold-backup/current.json` 读取 `generation`，使用 `generations/<generation>/` 下的整套文件，包括 `herd.db`、`uploads/` 和其他配置。恢复到空的独立数据目录，按 `manifest.json` 的 `file_hashes` 逐项核对并对数据库执行 `PRAGMA quick_check`。代码入口为 `RestoreColdBackupDir`。无需复制缓存或拼接其他代。不要原地改写备份文件，未变内容可能由多代共享。成功发布后保留最近两代，移除缓存中本轮未引用的内容。
+密钥文件存在却读不了时，这次冷备报错，不发出缺文件的备份。
+
+存放冷备的 node 要和主 Hub 一起升级。备份里有小模型的 API 密钥时，旧版 node 会拒收整份备份，冷备一直失败到它升级为止，已有的备份不受影响。
+
+恢复时从 `~/.duomu-cold-backup/current.json` 读取 `generation`，使用 `generations/<generation>/` 下的整套文件，包括 `herd.db`、`uploads/`、扩展配置里的密钥、小模型的 API 密钥和其他配置。恢复到空的独立数据目录，按 `manifest.json` 的 `file_hashes` 逐项核对并对数据库执行 `PRAGMA quick_check`。代码入口为 `RestoreColdBackupDir`。无需复制缓存或拼接其他代。不要原地改写备份文件，未变内容可能由多代共享。成功发布后保留最近两代，移除缓存中本轮未引用的内容。

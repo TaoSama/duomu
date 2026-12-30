@@ -97,6 +97,11 @@ test("Phase 3: extension manifest & label localizers switch live without mutatin
   for (const act of enManifest.contributes.connector.actions) {
     assert.doesNotMatch(act.description, /[\u4e00-\u9fff]/);
   }
+  const home = I.localizeExtManifest({ id: "homeassistant", name: "Home Assistant", configuration: { properties: { base_url: { title: "地址" }, web_url: { title: "网页地址", description: "说明", default: "" } } } });
+  assert.equal(home.name, "Home Assistant");
+  assert.equal(home.configuration.properties.base_url.title, "地址");
+  assert.equal(home.configuration.properties.web_url.title, "Web page address");
+  assert.match(home.configuration.properties.web_url.description, /^Only used to open/);
   assert.equal(I.localizeExtLabel("larkx", "飞书"), "Feishu");
   assert.equal(I.localizeExtLabel("wechat", "微信"), "WeChat");
   assert.equal(I.localizeExtLabel("workbench", "工作台"), "Workbench");

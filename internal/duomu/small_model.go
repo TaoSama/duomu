@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -182,10 +181,6 @@ func (sm *smallModelHost) reloadFromDB() {
 	sm.loadLocked()
 }
 
-func (sm *smallModelHost) secretsFile() string {
-	return filepath.Join(extDir(sm.h.home, featureSmallModel), smallModelSecretsFilename)
-}
-
 func (sm *smallModelHost) loadLocked() {
 	sm.loadFailoverLocked()
 	raw := sm.h.store.kv(smallModelKVKey)
@@ -224,7 +219,7 @@ func (sm *smallModelHost) saveProvidersLocked() error {
 
 func (sm *smallModelHost) readSecretsLocked() map[string]string {
 	out := map[string]string{}
-	b, err := os.ReadFile(sm.secretsFile())
+	b, err := os.ReadFile(smallModelKeysFile(sm.h.home))
 	if err != nil {
 		return out
 	}
@@ -235,7 +230,7 @@ func (sm *smallModelHost) readSecretsLocked() map[string]string {
 }
 
 func (sm *smallModelHost) writeSecretsLocked(secrets map[string]string) error {
-	return writePrivate(sm.secretsFile(), secrets)
+	return writePrivate(smallModelKeysFile(sm.h.home), secrets)
 }
 
 func newSmallModelProviderID() (string, error) {
