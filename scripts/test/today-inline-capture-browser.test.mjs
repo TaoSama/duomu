@@ -25,6 +25,7 @@ const MIME = {
 function startMockHub() {
   let seq = 100;
   let uploadSeq = 0;
+  let routerMachine = "local";
   const sseClients = new Set();
   const sayCalls = [];
   const uploadCalls = [];
@@ -59,7 +60,7 @@ function startMockHub() {
 
   function buildSup() {
     return {
-      router: { status: "idle", machine: "local", kind: "codex" },
+      router: { status: "idle", machine: routerMachine, kind: "codex" },
       workbench: true,
       entries,
       pending,
@@ -198,7 +199,7 @@ function startMockHub() {
       const buf = await readBody(req);
       const name = u.searchParams.get("name") || "file.txt";
       const uploadedPath = `/home/demo/.duomu/uploads/20261230/abc${++uploadSeq}-${name}`;
-      uploadCalls.push({ name, size: buf.length, body: buf.toString("utf8"), path: uploadedPath });
+      uploadCalls.push({ name, machine: u.searchParams.get("machine") || "", size: buf.length, body: buf.toString("utf8"), path: uploadedPath });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ path: uploadedPath, name, size: buf.length }));
       return;
@@ -277,6 +278,7 @@ function startMockHub() {
         deleteUploadPath: (pathStr) => { deletedUploadPaths.add(pathStr); },
         setFileHeadOverrideStatus: (code) => { fileHeadOverrideStatus = Number(code) || 0; },
         getEntries: () => entries,
+        setRouterMachine: (name) => { routerMachine = name; },
         setFailNextSay: (v, status = 500) => { failNextSay = !!v; failNextSayStatus = status; },
         setLostResponseNextSay: (v) => { lostResponseNextSay = !!v; },
         holdNextSay: () => {
@@ -932,6 +934,479 @@ test("R2 P1-2: aged (>24h) attachment draft probes HEAD /api/file?uploads=1, re-
     assert.ok(!hub.sayCalls[0].text.includes(oldPath), `sent message must NOT contain GC'd stale path ${oldPath}`);
     const unexpected = errors.filter((e) => !/status of (404|503)\b/.test(e));
     assert.equal(unexpected.length, 0, `unexpected errors: ${unexpected.join("; ")}`);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+// ── Nothing typed or attached is ever lost ─────────────────────────────────
+// Every cell of content × interruption: what the hub got, what the box holds,
+// and what a reload brings back. "L" is typed after Send was pressed.
+const TEXT = "先写的内容", LATER = "接着打的字", FILE = "note.txt", FILE_BODY = "attached-body";
+const KINDS = { text: { text: TEXT }, file: { file: true }, both: { text: TEXT, file: true } };
+const FILE_CHIP = ".wb-cap-files .file", INPUT = "[data-wb-cap-input]", SEND = "[data-wb-cap-send]";
+const BAD = ".wb-cap-expanded .pill.bad", DELIVERED = '.wb-cap-expanded [data-wb-cap-open-chat][href*="?entry="]';
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Network faults, switched while a test runs. "hang" never answers.
+async function faults(page) {
+  const net = { upload: "", head: "", say: "" };
+  const gate = {};
+  net.release = (name) => { net[name] = ""; gate[name]?.splice(0).forEach((go) => go()); };
+  const wait = (name) => new Promise((resolve) => (gate[name] ||= []).push(resolve));
+  const handle = (name) => async (route) => {
+    const mode = net[name];
+    if (name === "head" && route.request().method() !== "HEAD") return route.continue();
+    if (mode === "fail") return route.fulfill({ status: 503, json: { error: "暂时不可用" } });
+    if (mode === "refuse") return route.fulfill({ status: 400, json: { error: "请求被拒绝" } });
+    if (mode === "hang") return undefined;
+    if (mode === "lose") { await route.fetch(); return undefined; }
+    if (mode === "hold") await wait(name);
+    return route.continue().catch(() => {});
+  };
+  await page.route("**/api/uploads?**", handle("upload"));
+  await page.route("**/api/file?**", handle("head"));
+  await page.route("**/api/super/say", handle("say"));
+  return net;
+}
+
+async function lossPage(hub, { context: shared, timeout = 0 } = {}) {
+  const context = shared || await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", serviceWorkers: "block" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  if (timeout) await page.addInitScript((ms) => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (n) => real(n === 60_000 ? ms : n); }, timeout);
+  const net = await faults(page);
+  await page.goto(`${hub.url}/#/wb`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".wb-cap-wrap");
+  return { context, page, net };
+}
+
+async function compose(page, kind, { settle = true } = {}) {
+  if (await page.locator("[data-wb-cap-open]").count()) await page.click("[data-wb-cap-open]");
+  if (KINDS[kind].file) {
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click("[data-wb-cap-attach]")]);
+    await chooser.setFiles({ name: FILE, mimeType: "text/plain", buffer: Buffer.from(FILE_BODY) });
+    if (settle) await page.waitForSelector(`${FILE_CHIP}:not(.busy)`);
+  }
+  if (KINDS[kind].text) await page.fill(INPUT, KINDS[kind].text);
+}
+const typeLater = async (page, text = LATER) => {
+  await page.locator(INPUT).focus();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(text);
+};
+const press = (page) => page.locator(INPUT).press("Enter");
+const reload = async (page) => {
+  await pause(150);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".wb-cap-wrap");
+  await pause(350);
+};
+const box = (page) => page.evaluate(() => {
+  const root = document.querySelector(".wb-cap-wrap");
+  return {
+    text: root.querySelector("[data-wb-cap-input]")?.value || "",
+    files: [...root.querySelectorAll(".wb-cap-files .file .fn")].map((e) => e.textContent),
+  };
+});
+// Messages the hub holds, with the bytes behind each attachment path.
+const received = (hub) => hub.getEntries().filter((e) => e.role === "user").map((e) => {
+  const [text, list = ""] = e.text.startsWith("附件：\n") ? ["", e.text.slice(4)] : e.text.split("\n\n附件：\n");
+  return { text, files: list.split("\n").filter(Boolean).map((p) => hub.uploadCalls.find((u) => u.path === p)?.body ?? `missing ${p}`) };
+});
+const message = (kind, later = "") => ({
+  text: [KINDS[kind].text, later].filter(Boolean).join("\n"), files: KINDS[kind].file ? [FILE_BODY] : [],
+});
+const unsent = (kind, later = "") => ({ text: message(kind, later).text, files: KINDS[kind].file ? [FILE] : [] });
+const later = { text: LATER, files: [] }, empty = { text: "", files: [] };
+
+const LOSS_CASES = {
+  "typing while it goes out": async ({ hub, page, net, kind }) => {
+    net.say = "hold";
+    await compose(page, kind);
+    await press(page);
+    await typeLater(page);
+    assert.deepEqual(await box(page), later);
+    net.release("say");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+    await reload(page);
+    assert.deepEqual(await box(page), later);
+  },
+  "typing while the file uploads": { only: "file", run: async ({ hub, page, net, kind }) => {
+    net.upload = "hold";
+    await compose(page, kind, { settle: false });
+    await press(page);
+    await typeLater(page);
+    assert.deepEqual(await box(page), later);
+    net.release("upload");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+    await reload(page);
+    assert.deepEqual(await box(page), later);
+  } },
+  "attachment check fails": { only: "file", run: async ({ hub, page, net, kind }) => {
+    await compose(page, kind);
+    await reload(page); // restored files are checked before they go out
+    net.head = "fail";
+    await press(page);
+    await page.waitForSelector(`${FILE_CHIP}.err`);
+    await typeLater(page);
+    const kept = unsent(kind);
+    kept.text += LATER;
+    assert.deepEqual(await box(page), kept);
+    await reload(page);
+    assert.deepEqual(await box(page), kept);
+    assert.deepEqual(received(hub), []);
+    net.head = "";
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [{ text: kept.text, files: [FILE_BODY] }]);
+    assert.deepEqual(await box(page), empty);
+  } },
+  "attachment check fails after typing on": { only: "file", run: async ({ hub, page, net, kind }) => {
+    await compose(page, kind);
+    await reload(page);
+    net.head = "hold";
+    await press(page);
+    await typeLater(page);
+    assert.deepEqual(await box(page), later);
+    net.head = "fail";
+    // The held check goes on to a hub that has the file; make it say otherwise.
+    hub.setFileHeadOverrideStatus(503);
+    net.release("head");
+    await page.waitForSelector(`${FILE_CHIP}.err`);
+    assert.deepEqual(await box(page), unsent(kind, LATER));
+    await reload(page);
+    assert.deepEqual(await box(page), unsent(kind, LATER));
+    assert.deepEqual(received(hub), []);
+    await page.click("[data-wb-cap-file-rm]");
+    await reload(page);
+    assert.deepEqual(await box(page), { text: unsent(kind, LATER).text, files: [] }, "a removed file stays removed");
+  } },
+  "upload fails": { only: "file", run: async ({ hub, page, net, kind }) => {
+    net.upload = "refuse";
+    await compose(page, kind);
+    await page.waitForSelector(`${FILE_CHIP}.err`);
+    await press(page); // tries once more, and fails again
+    await page.waitForSelector(`${FILE_CHIP}.err`);
+    await typeLater(page);
+    const kept = unsent(kind);
+    kept.text += LATER;
+    assert.deepEqual(await box(page), kept);
+    await reload(page);
+    assert.deepEqual(await box(page), kept);
+    assert.deepEqual(received(hub), []);
+    net.upload = "";
+    await page.click("[data-wb-cap-file-retry]");
+    await page.waitForSelector(`${FILE_CHIP}:not(.err):not(.busy)`);
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [{ text: kept.text, files: [FILE_BODY] }]);
+  } },
+  "send refused": async ({ hub, page, net, kind }) => {
+    net.say = "refuse";
+    await compose(page, kind);
+    await press(page);
+    await page.waitForSelector(BAD);
+    await typeLater(page);
+    await reload(page);
+    assert.deepEqual(await box(page), later);
+    assert.deepEqual(received(hub), []);
+    await page.click("[data-wb-cap-edit]");
+    await page.waitForFunction(() => document.querySelector(".wb-cap-wrap").dataset.capMode === "editing");
+    assert.deepEqual(await box(page), unsent(kind, LATER));
+    await reload(page);
+    assert.deepEqual(await box(page), unsent(kind, LATER));
+    net.say = "";
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind, LATER)]);
+  },
+  "send refused, then another one sent": async ({ hub, page, net, kind }) => {
+    net.say = "refuse";
+    await compose(page, kind);
+    await press(page);
+    await page.waitForSelector(BAD);
+    net.say = "";
+    await typeLater(page);
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    await reload(page);
+    assert.deepEqual(received(hub), [{ text: LATER, files: [] }]);
+    await page.goto(`${hub.url}/#/collie`);
+    await page.click('#super-thread [data-receipt-action="retry"]');
+    await page.waitForFunction(() => !document.querySelector('#super-thread [data-receipt-action="retry"]'));
+    assert.deepEqual(received(hub), [{ text: LATER, files: [] }, message(kind)]);
+  },
+  "no answer in time, never arrived": { timeout: 500, run: async ({ hub, page, net, kind }) => {
+    net.say = "hang";
+    await compose(page, kind);
+    await press(page);
+    await typeLater(page);
+    await page.waitForSelector(BAD);
+    assert.deepEqual(await box(page), later);
+    await reload(page);
+    assert.deepEqual(await box(page), later);
+    net.say = "";
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+  } },
+  "no answer in time, had arrived": { timeout: 500, run: async ({ hub, page, net, kind }) => {
+    net.say = "lose";
+    await compose(page, kind);
+    await press(page);
+    await typeLater(page);
+    await page.waitForSelector(DELIVERED); // the event stream confirms it
+    await pause(700);
+    await reload(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+  } },
+  "reload while the file uploads": { only: "file", run: async ({ hub, page, net, kind }) => {
+    net.upload = "hang";
+    await compose(page, kind, { settle: false });
+    await press(page);
+    await typeLater(page);
+    net.upload = "";
+    await reload(page);
+    await page.waitForSelector(`${FILE_CHIP}:not(.busy)`);
+    assert.deepEqual(await box(page), unsent(kind, LATER));
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind, LATER)]);
+  } },
+  "reload while it goes out": async ({ hub, page, net, kind }) => {
+    net.say = "hang";
+    await compose(page, kind);
+    await press(page);
+    await typeLater(page);
+    await reload(page);
+    await page.waitForSelector(BAD);
+    assert.deepEqual(await box(page), later);
+    net.say = "";
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+  },
+  "another topic in the main chat": async ({ hub, page, net, kind }) => {
+    net.say = "refuse";
+    await compose(page, kind);
+    await press(page);
+    await page.waitForSelector(BAD);
+    await typeLater(page);
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    for (const text of ["一", "二"]) hub.pushEntry({ role: "collie", text, topic: "别的话题" });
+    const chip = page.locator('#ptx-bar [data-ptx-filter="别的话题"]').first();
+    await chip.waitFor({ state: "attached" });
+    await chip.dispatchEvent("click");
+    await page.waitForSelector('#ptx-bar [data-ptx-filter="别的话题"][aria-pressed="true"], #ptx-bar .on[data-ptx-filter="别的话题"]', { state: "attached" });
+    await page.evaluate(() => { location.hash = "#/wb"; });
+    await page.waitForSelector(BAD);
+    assert.deepEqual(await box(page), later);
+    net.say = "";
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+  },
+  "collapsed while it goes out, then opened": async ({ hub, page, net, kind }) => {
+    net.say = "hold";
+    await compose(page, kind);
+    await press(page);
+    await page.click("[data-wb-cap-collapse]");
+    await page.waitForSelector("[data-wb-cap-open]");
+    net.say = "refuse";
+    hub.setFailNextSay(true, 400);
+    net.release("say");
+    await pause(300);
+    assert.equal(await page.locator("[data-wb-cap-open]").count(), 1, "a failure does not open it again");
+    await reload(page);
+    await page.click("[data-wb-cap-open]");
+    await page.waitForSelector(BAD);
+    net.say = "";
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), empty);
+  },
+  "collapsed and opened with an unsent draft": async ({ hub, page, kind }) => {
+    await compose(page, "text");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    await compose(page, kind);
+    await page.click("[data-wb-cap-collapse]");
+    assert.deepEqual(await box(page), unsent(kind));
+    await reload(page);
+    assert.deepEqual(await box(page), unsent(kind));
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message("text"), message(kind)]);
+  },
+  "another page while it goes out": async ({ hub, page, net, kind }) => {
+    net.say = "hold";
+    await compose(page, kind);
+    await press(page);
+    await typeLater(page);
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.waitForSelector("#v-duomu:not([hidden])");
+    net.release("say");
+    await pause(300);
+    await page.evaluate(() => { location.hash = "#/wb"; });
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message(kind)]);
+    assert.deepEqual(await box(page), later);
+  },
+  "two tabs": async ({ hub, page, context, kind }) => {
+    const { page: other } = await lossPage(hub, { context });
+    await compose(page, kind);
+    await pause(400);
+    await other.bringToFront();
+    if (await other.locator("[data-wb-cap-open]").count()) await other.click("[data-wb-cap-open]");
+    assert.deepEqual(await box(other), unsent(kind), "the other tab shows the same draft");
+    await typeLater(other);
+    const both = unsent(kind);
+    both.text += LATER;
+    await pause(200);
+    assert.deepEqual(await box(page), both, "and what it adds comes back");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    await pause(300);
+    assert.deepEqual(received(hub), [{ text: both.text, files: message(kind).files }]);
+    assert.deepEqual(await box(page), empty);
+    assert.deepEqual(await box(other), empty);
+    for (const tab of [page, other]) {
+      await reload(tab);
+      assert.deepEqual(await box(tab), empty);
+    }
+  },
+  "two tabs, one typing while the other sends": async ({ hub, page, net, context, kind }) => {
+    net.say = "hold";
+    const { page: other } = await lossPage(hub, { context });
+    await compose(page, kind);
+    await press(page);
+    await pause(300);
+    await other.bringToFront();
+    await other.click("[data-wb-cap-open]");
+    await typeLater(other);
+    await typeLater(page, "这边也打");
+    net.release("say");
+    await page.waitForSelector(DELIVERED);
+    await pause(300);
+    assert.deepEqual(received(hub), [message(kind)]);
+    for (const tab of [page, other]) {
+      const { text } = await box(tab);
+      assert.ok(text.includes(LATER) && text.includes("这边也打"), `both kept, got: ${text}`);
+    }
+  },
+};
+
+// Every cell has its own hub and browser context, so a few run side by side.
+test("no loss", { skip: !playwrightPath, concurrency: 3 }, async (t) => {
+  const cells = Object.entries(LOSS_CASES).flatMap(([name, spec]) => Object.keys(KINDS)
+    .filter((kind) => spec.only !== "file" || KINDS[kind].file)
+    .map((kind) => ({ name, kind, run: spec.run || spec, timeout: spec.timeout || 0 })));
+  await Promise.all(cells.map(({ name, kind, run, timeout }) => t.test(`${name} · ${kind}`, { timeout: 30_000 }, async () => {
+    const hub = await startMockHub();
+    const opened = await lossPage(hub, { timeout });
+    try {
+      await run({ hub, kind, ...opened });
+    } finally {
+      await opened.context.close();
+      await hub.close();
+    }
+  })));
+});
+
+test("no loss · a word being composed survives content coming back", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, net } = await lossPage(hub);
+  try {
+    await compose(page, "both");
+    await reload(page);
+    net.head = "hold";
+    await press(page);
+    await page.locator(INPUT).focus();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    hub.setFileHeadOverrideStatus(503);
+    net.release("head");
+    await pause(300);
+    assert.deepEqual(await box(page), { text: "nihao", files: [] }, "the box is left alone meanwhile");
+    await cdp.send("Input.insertText", { text: "你好" });
+    await page.waitForSelector(`${FILE_CHIP}.err`);
+    assert.deepEqual(await box(page), unsent("both", "你好"));
+    await reload(page);
+    assert.deepEqual(await box(page), unsent("both", "你好"));
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("no loss · an own answer that is refused goes back into its box, and drafts of it stay", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, net } = await lossPage(hub);
+  try {
+    await compose(page, "text");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    const id = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    hub.pushEntry({ role: "collie", text: "选哪个", turn_reply_to: id, options: ["甲", "乙"] }, { addPending: true });
+    const write = "[data-wb-cap-write]", own = "[data-wb-cap-custom-input]";
+    await page.click(write);
+    await page.fill(own, "我自己的答案");
+    await page.click(write);
+    await reload(page);
+    await page.click(write);
+    assert.equal(await page.locator(own).inputValue(), "我自己的答案", "closing the box and reloading keep it");
+    net.say = "refuse";
+    await page.click("[data-wb-cap-custom-send]");
+    await pause(300);
+    assert.equal(await page.locator(own).inputValue(), "我自己的答案", "refused: the words are back");
+    net.say = "";
+    await page.click("[data-wb-cap-custom-send]");
+    await page.waitForSelector(".wb-cap-settled");
+    assert.deepEqual(received(hub).map((m) => m.text), [TEXT, "我自己的答案"]);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("no loss · storage that never answers does not hold the message back", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
+  await context.addInitScript(() => { IDBFactory.prototype.open = () => ({}); });
+  const { page } = await lossPage(hub, { context });
+  try {
+    await compose(page, "text");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message("text")]);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
+test("no loss · attachments go to the computer Duomu runs on", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
+  hub.setRouterMachine("studio");
+  const { page } = await lossPage(hub, { context });
+  try {
+    await compose(page, "both");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(hub.uploadCalls.map((u) => u.machine), ["studio"]);
   } finally {
     await context.close();
     await hub.close();

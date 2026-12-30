@@ -8,6 +8,8 @@
   const TURN_KEY = "duomu.wbTodayCaptureTurn";
   const CLAMP_THRESHOLD_PX = 118; // ~5 lines at 14px * 1.6 line-height
   const IME_POST_GUARD_MS = 40;
+  const DRAFT_RESTORE_WAIT_MS = 5000; // same bound as the main composer's submit
+  const UPLOAD_TRUST_MS = 12 * 3600 * 1000; // older uploads may be gone from the hub
 
   function splitAttachmentText(raw) {
     const text = String(raw || "");
@@ -171,8 +173,16 @@
     try {
       if (value == null) storage?.removeItem?.(key);
       else storage?.setItem?.(key, JSON.stringify(value));
-    } catch {}
+      return true;
+    } catch (err) {
+      console.warn("keeping the capture draft:", err);
+      return false;
+    }
   }
+
+  const joinText = (head, tail) => (head && tail.trim() ? `${head}\n${tail}` : head || tail);
+  const attachmentText = (text, paths) => (paths.length ? `${text ? `${text}\n\n` : ""}附件：\n${paths.join("\n")}` : text);
+  const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
   function mount(deps) {
     const {
@@ -186,47 +196,42 @@
     } = deps;
 
     const getStorage = () => (typeof getDraftStorage === "function" ? getDraftStorage() : draftStorageDirect) || globalThis.duomuShareStorage || null;
-    const savedDraft = readStorage(globalThis.localStorage, DRAFT_KEY);
-    const savedTurn = readStorage(globalThis.sessionStorage, TURN_KEY);
+    const saved = readStorage(globalThis.sessionStorage, TURN_KEY);
     const getIdbKey = () => getStorage()?.draftKey?.("wb-today-capture", "", "") || "";
+    let fileSeq = 0;
     const makeId = () => {
       const st = getStorage();
       return typeof st?.newID === "function" ? st.newID() : `f${++fileSeq}`;
     };
 
-    let fileSeq = 0;
-    let draft = typeof savedDraft?.text === "string" ? savedDraft.text : "";
-    const fileDraft = {
-      machine: "",
-      hub: null,
-      files: Array.isArray(savedDraft?.files)
-        ? savedDraft.files.filter((f) => f && f.path).map((f) => ({
-            id: String(f.id || makeId()),
-            stamp: String(f.stamp || makeId()),
-            file: null,
-            name: String(f.name || fileNameFromPath(f.path)),
-            size: Number(f.size) || 0,
-            path: String(f.path),
-            uploadedAt: Number(f.uploadedAt) || 0,
-            restored: Boolean(f.path),
-            verifyErr: false,
-            progress: 100,
-            err: "",
-            abort: null,
-            thumb: "",
-          }))
-        : [],
-    };
+    // Unsent content is always in one place that survives a reload: the draft
+    // (text in localStorage, files in IndexedDB) until the message is ready to
+    // go out, then the turn or the outbox with its client_id (sessionStorage).
+    let draft = "";
+    const fileDraft = { machine: "", hub: null, files: [] };
+    let held = null; // { text, files } taken by Send, still part of the stored draft
+    let epoch = 0; // changes when the account is signed out
+    let hydrated = false, filesLoaded = false;
+    let textBaseline = "", filesBaseline = [], filesRev = "";
+    let filesQueue = Promise.resolve();
+    let needsSync = false;
+    const turns = new Map(); // client_id -> message sent from here
+    const sentFiles = new Set(); // already in a message, whatever the stored draft still says
+    const customDrafts = new Map(Object.entries(saved?.custom || {})); // reply id -> own answer being written
+
     let fileBox = null;
+    // Attachments go where Duomu itself runs, as in the main chat.
     function syncUploadTarget() {
+      const router = latestState?.router;
+      if (router && typeof router.machine === "string") {
+        fileDraft.machine = router.machine === "local" ? "" : router.machine;
+        fileDraft.hub = null;
+        return;
+      }
       const t = typeof getUploadTarget === "function" ? getUploadTarget() : null;
       if (!t) return;
       fileDraft.machine = t.machine || "";
       fileDraft.hub = t.hub || null;
-      for (const f of fileDraft.files) {
-        if (f.machine === undefined) f.machine = fileDraft.machine;
-        if (f.hub === undefined) f.hub = fileDraft.hub;
-      }
     }
     function ensureFileBox() {
       if (fileBox) return fileBox;
@@ -239,22 +244,14 @@
       }
       return fileBox;
     }
-    let mode = savedTurn?.expanded ? "expanded" : ((draft || fileDraft.files.length) ? "editing" : "idle");
-    let activeTurn = savedTurn?.expanded && (savedTurn.clientId || savedTurn.entryId)
-      ? {
-          clientId: savedTurn.clientId || "",
-          entryId: savedTurn.entryId || "",
-          text: savedTurn.text || "",
-          at: savedTurn.at || "",
-          attachments: Array.isArray(savedTurn.attachments) ? savedTurn.attachments : [],
-        }
-      : null;
+    let mode = "idle";
+    let activeTurn = null;
 
     let expandedReplies = new Set(); // reply ids manually expanded via "展开全文"
     let writingOptEntryId = "";
-    let customOptDraft = "";
     let submitting = false;
     let composing = false;
+    let onComposed = [];
     let deferredReplyRender = false;
     let lastCompEnd = 0;
     let lastReplySig = "";
@@ -264,160 +261,214 @@
     let savedBodyScrollTop = 0;
     let latestState = null;
     let latestTz = "";
-    let draftEdited = false;
-    let idbWriting = Promise.resolve();
-    let idbBaseline = { text: "", reply: null, files: [], quotes: [], pastes: [] };
 
     let root = null;
     let fileInput = null;
     let vpResizeBound = false;
 
-    function snapshotIdbDraft() {
-      const st = getStorage();
-      const empty = st?.emptyDraft ? st.emptyDraft() : { text: "", reply: null, files: [], quotes: [], pastes: [] };
-      return {
-        ...empty,
-        text: draft,
-        files: fileDraft.files.filter((f) => !f.err && (f.path || f.file)).map((f) => ({
-          id: String(f.id),
-          stamp: String(f.stamp || f.id),
-          file: f.file instanceof Blob ? f.file : new Blob([], { type: "application/octet-stream" }),
-          name: f.name,
-          size: f.size,
-          path: f.path || "",
-          uploadedAt: Number(f.uploadedAt) || 0,
-        })),
-      };
+    const hasContent = () => Boolean(draft.trim() || fileDraft.files.length);
+    const busy = () => submitting || composing || !!held;
+    const storedText = () => (held ? joinText(held.text, draft) : draft);
+    const storedFiles = () => [...(held?.files || []), ...fileDraft.files];
+    const readDraftRecord = () => readStorage(globalThis.localStorage, DRAFT_KEY) || {};
+    const writeDraftRecord = (text, rev) => writeStorage(globalThis.localStorage, DRAFT_KEY, text || rev ? { text, rev } : null);
+
+    // Other tabs edit the same draft: apply this tab's edit to what is stored now.
+    function saveText() {
+      const record = readDraftRecord(), current = record.text || "", next = storedText();
+      const merge = getStorage()?.mergeText;
+      const merged = merge ? merge(textBaseline, next, current) : next;
+      if (merged !== current && !writeDraftRecord(merged, record.rev || "")) return;
+      textBaseline = next;
+      if (merged !== next) needsSync = true;
+      syncLater();
+    }
+
+    const fileRecord = (f) => ({
+      id: String(f.id), stamp: String(f.stamp || f.id), name: f.name, size: Number(f.size) || 0,
+      path: f.path || "", uploadedAt: Number(f.uploadedAt) || 0, err: f.err || "", machine: f.machine || "",
+      file: f.file || new Blob([]), ...(f.file ? {} : { noFile: true }),
+    });
+
+    // Reads and writes of the stored files, one after another.
+    function queueFiles(job) {
+      const st = getStorage(), key = getIdbKey(), era = epoch;
+      if (!st?.writeDraft || !key || typeof getDraftSession !== "function") {
+        filesLoaded = true;
+        return filesQueue;
+      }
+      filesQueue = filesQueue.then(async () => {
+        const session = await getDraftSession();
+        if (session == null || era !== epoch) return;
+        await job(st, key, session, () => era !== epoch);
+      }).catch((err) => console.warn("keeping the capture attachments:", err));
+      return filesQueue;
+    }
+
+    function saveFiles() {
+      return queueFiles(async (st, key, session, over) => {
+        const next = storedFiles().map(fileRecord);
+        if (!st.draftFilesDiffer(filesBaseline, next)) return;
+        const empty = st.emptyDraft();
+        const record = await st.writeDraft(key, session, { ...empty, files: filesBaseline }, { ...empty, files: next }, true);
+        if (!record || over()) return;
+        filesBaseline = next;
+        filesRev = record.files.length ? makeId() : "";
+        writeDraftRecord(readDraftRecord().text || "", filesRev);
+        if (st.draftFilesDiffer(record.files, next)) {
+          filesRev = null; // another tab's files are in there too
+          needsSync = true;
+          syncLater();
+        }
+      });
     }
 
     function persistDraft() {
-      draftEdited = true;
-      const readyFiles = fileDraft.files
-        .filter((f) => f.path && !f.err)
-        .map((f) => ({ id: f.id, stamp: f.stamp, name: f.name, size: f.size, path: f.path, uploadedAt: Number(f.uploadedAt) || 0 }));
-      if (draft || readyFiles.length) {
-        writeStorage(globalThis.localStorage, DRAFT_KEY, { text: draft, files: readyFiles });
-      } else {
-        writeStorage(globalThis.localStorage, DRAFT_KEY, null);
+      saveText();
+      saveFiles();
+    }
+
+    // first: this page has just opened, so uploads that were cut off go on.
+    function loadFiles(first = false) {
+      return queueFiles(async (st, key, session, over) => {
+        const record = await st.getDraft(key, session);
+        if (over()) return;
+        if (held) { filesRev = null; needsSync = true; return; }
+        const stored = record?.files || [];
+        const here = new Set(fileDraft.files.map((f) => f.id));
+        const known = new Set(filesBaseline.map((f) => f.id));
+        const kept = stored.filter((f) => !sentFiles.has(f.id) && (here.has(f.id) || !known.has(f.id)));
+        const ids = new Set(kept.map((f) => f.id));
+        const added = fileDraft.files.filter((f) => !ids.has(f.id) && !known.has(f.id));
+        const fb = ensureFileBox();
+        if (!fb) return;
+        syncUploadTarget();
+        fb.restore(fileDraft, [...kept, ...added], false);
+        for (const f of fileDraft.files) {
+          const was = kept.find((x) => x.id === f.id);
+          if (was && !here.has(f.id)) f.machine = was.machine || "";
+          if (f.noFile) f.file = null;
+        }
+        filesBaseline = stored;
+        if (kept.length !== stored.length) saveFiles();
+        if (first) for (const f of fileDraft.files) if (!f.path && !f.err && !f.done) void fb.ready([f], fileDraft);
+        if (first && mode === "idle" && fileDraft.files.length) mode = "editing";
+        if (root && lastShellMode !== mode) renderShell(false);
+        else renderFilesList();
+      }).then(() => { if (first) filesLoaded = true; });
+    }
+
+    // Take over what another tab stored, unless something here is under way.
+    function syncLater() {
+      if (!needsSync || busy() || !hydrated) return;
+      needsSync = false;
+      const { text = "", rev = "" } = readDraftRecord();
+      if (text !== textBaseline) {
+        textBaseline = text;
+        draft = text;
+        const ta = root?.querySelector("[data-wb-cap-input]");
+        if (ta) { ta.value = draft; autoSizeTextarea(ta); }
+        syncSendButton();
       }
-      const st = getStorage();
-      const idbKey = getIdbKey();
-      if (st?.writeDraft && idbKey && typeof getDraftSession === "function") {
-        idbWriting = idbWriting.then(() => idbRestorePromise).then(async () => {
-          const session = await getDraftSession();
-          if (session == null) return;
-          const nextSnap = snapshotIdbDraft();
-          const prevSnap = idbBaseline;
-          const filesChanged = st.draftFilesDiffer ? st.draftFilesDiffer(prevSnap.files, nextSnap.files) : true;
-          const rec = await st.writeDraft(idbKey, session, prevSnap, nextSnap, filesChanged);
-          if (rec) idbBaseline = nextSnap;
-        }).catch(() => {});
+      if (rev !== filesRev) {
+        filesRev = rev;
+        loadFiles();
       }
     }
 
-    let idbRestoreStarted = false;
-    let idbRestorePromise = Promise.resolve();
-    function restoreIdbDraftOnce() {
-      if (idbRestoreStarted) return idbRestorePromise;
-      idbRestoreStarted = true;
-      const st = getStorage();
-      const idbKey = getIdbKey();
-      if (!st?.getDraft || !idbKey || typeof getDraftSession !== "function") return idbRestorePromise;
-      idbRestorePromise = Promise.resolve(getDraftSession()).then(async (session) => {
-        if (session == null) return;
-        const record = await st.getDraft(idbKey, session);
-        if (!record) return;
-        idbBaseline = {
-          ...(st.emptyDraft ? st.emptyDraft() : { text: "", reply: null, files: [], quotes: [], pastes: [] }),
-          ...record,
-          files: Array.isArray(record.files) ? record.files : [],
-        };
-        let changed = false;
-        if (!draftEdited && !draft && record.text) {
-          draft = record.text;
-          changed = true;
-        }
-        const recFiles = Array.isArray(record.files) ? record.files : [];
-        if (recFiles.length) {
-          syncUploadTarget();
-          const byId = new Map(fileDraft.files.map((f) => [String(f.id), f]));
-          const byPath = new Map(fileDraft.files.filter((f) => f.path).map((f) => [f.path, f]));
-          for (const rf of recFiles) {
-            const existing = byId.get(String(rf.id)) || (rf.path ? byPath.get(rf.path) : null);
-            if (existing) {
-              if (rf.file instanceof Blob && (!existing.file || existing.file.size === 0)) {
-                existing.file = rf.file;
-                if (!existing.thumb && rf.file.type?.startsWith("image/") && typeof URL?.createObjectURL === "function") {
-                  try { existing.thumb = URL.createObjectURL(rf.file); changed = true; } catch {}
-                }
-              }
-              const rfAt = Number(rf.uploadedAt) || 0;
-              if (rfAt > 0 && (!existing.uploadedAt || rfAt < existing.uploadedAt)) {
-                existing.uploadedAt = rfAt;
-              }
-              if (existing.path) existing.restored = true;
-              continue;
-            }
-            if (draftEdited) continue;
-            const item = {
-              id: String(rf.id || makeId()),
-              stamp: String(rf.stamp || makeId()),
-              file: rf.file instanceof Blob ? rf.file : null,
-              name: rf.name || fileNameFromPath(rf.path),
-              size: Number(rf.size) || rf.file?.size || 0,
-              path: rf.path || "",
-              uploadedAt: Number(rf.uploadedAt) || 0,
-              restored: Boolean(rf.path),
-              verifyErr: false,
-              progress: rf.path ? 100 : 0,
-              err: "",
-              abort: null,
-              thumb: "",
-              machine: fileDraft.machine,
-              hub: fileDraft.hub,
-            };
-            if (item.file?.type?.startsWith("image/") && item.file.size > 0 && typeof URL?.createObjectURL === "function") {
-              try { item.thumb = URL.createObjectURL(item.file); } catch {}
-            }
-            fileDraft.files.push(item);
-            changed = true;
-            if (!item.path && item.file) {
-              const fb = ensureFileBox();
-              if (fb) void fb.ready([item], fileDraft);
-            }
-          }
-        }
-        if (changed) {
-          if (mode === "idle" && (draft || fileDraft.files.length)) mode = "editing";
-          if (root?.isConnected) {
-            if (lastShellMode !== mode) renderShell(false);
-            else {
-              const ta = root.querySelector("[data-wb-cap-input]");
-              if (ta && !ta.value && draft) { ta.value = draft; autoSizeTextarea(ta); }
-              renderFilesList();
-            }
-          }
-        }
-      }).catch(() => {});
-      return idbRestorePromise;
+    function hydrate() {
+      if (hydrated) return;
+      hydrated = true;
+      const record = readDraftRecord();
+      draft = textBaseline = record.text || "";
+      filesRev = record.rev || "";
+      if (mode === "idle" && draft) mode = "editing";
+      loadFiles(true);
+    }
+
+    // After a failure the content goes back in front of what was typed since.
+    // Writing into the box would break off a word being composed, so wait for it;
+    // until then it is still stored as held.
+    async function putBack(text, files) {
+      const era = epoch;
+      if (composing) await new Promise((resolve) => onComposed.push(resolve));
+      if (era !== epoch) return;
+      const ta = root?.querySelector("[data-wb-cap-input]");
+      if (ta) draft = ta.value;
+      const caret = ta && document.activeElement === ta ? ta.value.length - ta.selectionEnd : null;
+      held = null;
+      draft = joinText(text, draft);
+      for (const f of files) f.stamp = makeId();
+      fileDraft.files = [...files, ...fileDraft.files];
+      persistDraft();
+      return () => {
+        const box = root?.querySelector("[data-wb-cap-input]");
+        if (box && caret !== null) box.setSelectionRange(box.value.length - caret, box.value.length - caret);
+      };
+    }
+
+    const endComposing = () => {
+      composing = false;
+      for (const done of onComposed.splice(0)) done();
+      syncLater();
+    };
+
+    const savedAttachments = (list) => (Array.isArray(list) ? list : [])
+      .map(({ id, name, size, path, uploadedAt, machine }) => ({ id, name, size, path, uploadedAt, machine }));
+
+    // Messages the hub has not confirmed. The main chat only keeps them in memory.
+    function unconfirmed() {
+      return currentPendingSays().filter((p) => p && !p.id && turns.get(p.client_id)?.committed);
     }
 
     function persistTurn() {
-      if (mode === "expanded" && activeTurn) {
-        const atts = Array.isArray(activeTurn.attachments)
-          ? activeTurn.attachments.map(({ name, size, path, uploadedAt }) => ({ name, size, path, uploadedAt }))
-          : [];
-        writeStorage(globalThis.sessionStorage, TURN_KEY, {
-          clientId: activeTurn.clientId || "",
-          entryId: activeTurn.entryId || "",
-          text: activeTurn.text || "",
-          at: activeTurn.at || "",
-          attachments: atts,
-          expanded: true,
-        });
-      } else {
-        writeStorage(globalThis.sessionStorage, TURN_KEY, null);
+      // A turn still waiting for its files is in the draft; keep the one before it.
+      const turn = activeTurn && !activeTurn.committed ? activeTurn.previous : activeTurn;
+      const outbox = unconfirmed().map((p) => ({
+        clientId: p.client_id, text: p.text, at: p.at, body: p.body, re: p.re || null,
+        answer: !!p.answer, topic: p.topic || "", state: p.receipt?.state || "", reason: p.receipt?.reason || "",
+        option: !!turns.get(p.client_id).option, attachments: savedAttachments(turns.get(p.client_id).attachments),
+      }));
+      const custom = Object.fromEntries([...customDrafts].filter(([, text]) => text));
+      const record = {
+        turn: mode === "expanded" && turn ? {
+          clientId: turn.clientId, entryId: turn.entryId, text: turn.text, at: turn.at, attachments: savedAttachments(turn.attachments),
+        } : null,
+        outbox, custom,
+      };
+      writeStorage(globalThis.sessionStorage, TURN_KEY, record.turn || outbox.length || Object.keys(custom).length ? record : null);
+    }
+
+    // The same client_id goes out again, so a message that did arrive is not sent twice.
+    function queueUnconfirmed(m) {
+      const failed = m.state === "failed";
+      const mine = {
+        id: "", client_id: m.clientId, role: "user", text: m.text || "", at: m.at || new Date().toISOString(),
+        pending: false, re: m.re || null, body: m.body || { re: m.re?.entry || "" },
+        ...(m.answer ? { answer: true } : {}), ...(m.topic ? { topic: m.topic } : {}),
+        receipt: {
+          state: failed ? "failed" : "unknown", retry: true, finished: m.at,
+          reason: (failed && m.reason) || tx("chat.errNoAck", "没有收到 Hub 的确认"),
+        },
+      };
+      currentPendingSays().push(mine);
+      return mine;
+    }
+
+    function restoreTurns() {
+      const noteFiles = (list) => { for (const a of list || []) if (a?.id) sentFiles.add(a.id); };
+      for (const m of Array.isArray(saved?.outbox) ? saved.outbox : []) {
+        if (!m?.clientId) continue;
+        noteFiles(m.attachments);
+        turns.set(m.clientId, { clientId: m.clientId, entryId: "", text: m.text || "", at: m.at || "", attachments: m.attachments || [], option: !!m.option, committed: true });
+        queueUnconfirmed(m);
       }
+      const t = saved?.turn;
+      if (!t || !(t.clientId || t.entryId)) return;
+      noteFiles(t.attachments);
+      activeTurn = turns.get(t.clientId) || { clientId: t.clientId || "", entryId: t.entryId || "", text: t.text || "", at: t.at || "", attachments: t.attachments || [], committed: true };
+      if (t.clientId) turns.set(t.clientId, activeTurn);
+      mode = "expanded";
     }
 
     function currentEntries(state) {
@@ -454,13 +505,13 @@
       ta.closest(".wb-cap-bar")?.classList.toggle("is-multiline", h > 28 || ta.value.includes("\n"));
     }
 
+    const canSend = () => !submitting && hasContent() && !fileDraft.files.some((f) => !f.path && !f.err && f.abort);
+
     function syncSendButton() {
       if (!root) return;
       const btn = root.querySelector("[data-wb-cap-send]");
       if (!btn) return;
-      const hasReady = draft.trim().length > 0 || fileDraft.files.some((f) => (f.path && !f.err) || f.verifyErr);
-      const uploading = fileDraft.files.some((f) => !f.path && !f.err);
-      btn.disabled = submitting || uploading || !hasReady;
+      btn.disabled = !canSend();
     }
 
     function renderFilesList() {
@@ -532,7 +583,7 @@
 
     function clearFiles() {
       const fb = ensureFileBox();
-      for (const f of fileDraft.files) {
+      for (const f of storedFiles()) {
         if (fb) {
           fb.release(f);
         } else {
@@ -575,14 +626,15 @@
           `<button type="button" class="reply-opt" data-wb-cap-opt="${esc(o)}" data-entry="${esc(reply.id)}"${dis}>${esc(o)}</button>`
         ).join("");
         const writeOpen = writingOptEntryId === reply.id;
+        const written = customDrafts.get(reply.id) || "";
         const writeLabel = tx("chat.writeOwn", "自己写");
         const writeBtn = `<button type="button" class="reply-opt-write" data-wb-cap-write="${esc(reply.id)}" aria-expanded="${writeOpen ? "true" : "false"}"${dis}>${ico("pencil")}<span>${esc(writeLabel)}</span></button>`;
         const customBox = writeOpen
           ? `<form class="wb-cap-custom-form" data-wb-cap-custom-form="${esc(reply.id)}">
               <div class="wb-cap-bar wb-cap-bar-nested">
                 <div class="wb-cap-bar-row">
-                  <textarea class="wb-cap-input" data-wb-cap-custom-input rows="1" placeholder="${esc(tx("wb.capCustomPlaceholder", "输入回复…"))}">${esc(customOptDraft)}</textarea>
-                  <button type="submit" class="send has-circle" data-wb-cap-custom-send${customOptDraft.trim() ? "" : " disabled"} aria-label="${esc(tx("wb.capSendAria", "发送"))}"><span class="send-circle">${ico("arrow-up")}</span></button>
+                  <textarea class="wb-cap-input" data-wb-cap-custom-input rows="1" placeholder="${esc(tx("wb.capCustomPlaceholder", "输入回复…"))}">${esc(written)}</textarea>
+                  <button type="submit" class="send has-circle" data-wb-cap-custom-send${written.trim() ? "" : " disabled"} aria-label="${esc(tx("wb.capSendAria", "发送"))}"><span class="send-circle">${ico("arrow-up")}</span></button>
                 </div>
               </div>
             </form>`
@@ -756,14 +808,12 @@
     }
 
     function editorHTML(placeholder) {
-      const hasReady = draft.trim().length > 0 || fileDraft.files.some((f) => (f.path && !f.err) || f.verifyErr);
-      const uploading = fileDraft.files.some((f) => !f.path && !f.err);
       return `<form class="wb-cap-bar" data-wb-cap-form>
         <div class="wb-cap-files" data-wb-cap-files hidden></div>
         <div class="wb-cap-bar-row">
           <button type="button" class="wb-cap-plus" data-wb-cap-attach aria-label="${esc(tx("wb.capAttachAria", "添加附件"))}" title="${esc(tx("wb.capAttachAria", "添加附件"))}">${ico("plus")}</button>
           <textarea class="wb-cap-input" data-wb-cap-input rows="1" placeholder="${esc(placeholder)}" aria-label="${esc(tx("wb.captureText", "记一笔、加个待办，或者问 Duomu"))}"></textarea>
-          <button type="submit" class="send has-circle" data-wb-cap-send${!submitting && !uploading && hasReady ? "" : " disabled"} aria-label="${esc(tx("wb.capSendAria", "发送"))}"><span class="send-circle">${ico("arrow-up")}</span></button>
+          <button type="submit" class="send has-circle" data-wb-cap-send${canSend() ? "" : " disabled"} aria-label="${esc(tx("wb.capSendAria", "发送"))}"><span class="send-circle">${ico("arrow-up")}</span></button>
         </div>
       </form>`;
     }
@@ -777,6 +827,7 @@
       const selEnd = prevTa ? prevTa.selectionEnd : null;
 
       // Replacing DOM nodes drops any active browser composition without firing compositionend.
+      if (composing) queueMicrotask(endComposing);
       composing = false;
       deferredReplyRender = false;
       lastShellMode = mode;
@@ -821,273 +872,254 @@
       }
     }
 
-    async function doSend() {
-      if (submitting) return;
-      if (!draft.trim() && !fileDraft.files.length) return;
+    const showsReplies = () => mode === "expanded" && lastShellMode === "expanded" && !!root?.querySelector("[data-wb-cap-reply-region]");
 
+    function refreshTurn() {
+      syncSendButton();
+      lastReplySig = "";
+      renderReplyRegion(latestState, latestTz);
+    }
+
+    const attachmentOf = (f) => ({
+      id: f.id, name: f.name, size: f.size, path: f.path || "", machine: f.machine || "",
+      uploadedAt: Number(f.uploadedAt) || 0, file: f.file || null,
+    });
+
+    async function filesReady(files, text) {
+      for (const f of files) {
+        // Duomu moved to another computer since: the file has to be there.
+        const moved = (f.machine || "") !== fileDraft.machine;
+        if (f.file && moved) {
+          Object.assign(f, { machine: fileDraft.machine, hub: fileDraft.hub, path: "", err: "", verifyErr: false, done: null });
+        }
+        if (!f.file && (moved || !(Date.now() - f.uploadedAt < UPLOAD_TRUST_MS))) f.err = tx("pane.verifyAttachFailed", "校验附件失败");
+      }
+      const fb = ensureFileBox();
+      if (files.some((f) => !f.file && f.err) || !fb || typeof withFiles !== "function") {
+        throw new Error(tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"));
+      }
+      return withFiles(fb, files, text, fileDraft);
+    }
+
+    async function doSend() {
+      if (submitting || !hasContent()) return;
+      const era = epoch;
       submitting = true;
       syncSendButton();
-      // Wait for initial IndexedDB hydration so restored attachments carry their local File blobs
-      // into main chat's HEAD verify + transparent 404 re-upload pipeline (withFiles / bindFiles.ready).
-      try { await idbRestorePromise; } catch {}
-
-      const cleanText = draft.trim();
-      if (!cleanText && !fileDraft.files.length) {
-        submitting = false;
-        syncSendButton();
-        return;
-      }
-
-      let finalText = cleanText;
-      let sentAttachments = [];
-      if (fileDraft.files.length) {
-        syncUploadTarget();
-        const fb = ensureFileBox();
-        if (fb && typeof withFiles === "function") {
-          try {
-            finalText = await withFiles(fb, fileDraft.files, cleanText, fileDraft);
-          } catch (err) {
-            submitting = false;
-            renderFilesList();
-            toast?.(err?.message || tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
-            return;
-          }
-        } else {
-          const uploading = fileDraft.files.some((f) => !f.path && !f.err);
-          if (uploading) {
-            submitting = false;
-            syncSendButton();
-            toast?.(tx("wb.capWaitUpload", "等待附件上传完成…"), "info");
-            return;
-          }
-          if (fileDraft.files.some((f) => f.err || !f.path)) {
-            submitting = false;
-            renderFilesList();
-            toast?.(tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
-            return;
-          }
-          finalText = `${cleanText ? cleanText + "\n\n" : ""}附件：\n${fileDraft.files.map((f) => f.path).join("\n")}`;
+      if (!filesLoaded) {
+        const text = draft, files = fileDraft.files.map((f) => f.id).join();
+        await Promise.race([filesQueue, new Promise((resolve) => setTimeout(resolve, DRAFT_RESTORE_WAIT_MS))]);
+        if (era !== epoch) return;
+        filesLoaded = true; // storage that does not answer is waited for once
+        if (text !== draft || files !== fileDraft.files.map((f) => f.id).join()) {
+          submitting = false;
+          syncSendButton();
+          syncLater();
+          toast?.(tx("pane.draftUpdated", "草稿已更新，请确认后再发"));
+          return;
         }
-        sentAttachments = fileDraft.files.map((f) => ({
-          name: f.name,
-          size: f.size,
-          path: f.path,
-          uploadedAt: Number(f.uploadedAt) || Date.now(),
-          file: f.file instanceof Blob ? f.file : null,
-        }));
       }
+      syncUploadTarget();
 
+      const taken = { text: draft, files: fileDraft.files };
+      const cleanText = taken.text.trim();
+      const shown = attachmentText(cleanText, taken.files.map((f) => f.path || f.name));
+      const turn = {
+        clientId: newClientId(), entryId: "", text: shown, at: new Date().toISOString(),
+        attachments: taken.files.map(attachmentOf), committed: false, previous: activeTurn,
+      };
+      turns.set(turn.clientId, turn);
+      held = taken;
       draft = "";
-      clearFiles();
-      persistDraft();
+      fileDraft.files = [];
       expandedReplies.clear();
       writingOptEntryId = "";
-      customOptDraft = "";
-
-      const prevTurn = activeTurn;
-      const wasExpanded = mode === "expanded" && lastShellMode === "expanded" && !!root?.querySelector("[data-wb-cap-reply-region]");
-      // Switch immediately to expanded view (only latest turn expanded; previous stays in main chat).
+      const wasExpanded = showsReplies();
       mode = "expanded";
-      activeTurn = { clientId: "", entryId: "", text: finalText, at: new Date().toISOString(), attachments: sentAttachments };
-      persistTurn();
+      activeTurn = turn;
       if (wasExpanded) {
         const ta = root.querySelector("[data-wb-cap-input]");
         if (ta) { ta.value = ""; autoSizeTextarea(ta); }
         renderFilesList();
-        lastReplySig = "";
-        renderReplyRegion(latestState, latestTz);
+        refreshTurn();
       } else {
         renderShell(false);
       }
 
-      let preSendAborted = false;
-      try {
-        const prevLen = currentPendingSays().length;
-        const sendPromise = sendSuper(finalText, null, finalText, null, { mentions: false });
-        // sendSuper pushes the optimistic entry synchronously with its client_id before awaiting network.
-        const pendingNow = currentPendingSays();
-        if (pendingNow.length > prevLen) {
-          const optimistic = pendingNow[pendingNow.length - 1];
-          if (optimistic?.client_id) {
-            activeTurn.clientId = optimistic.client_id;
-            activeTurn.at = optimistic.at || activeTurn.at;
-            persistTurn();
-          }
+      // From the draft into the turn, in one step: the message goes out next.
+      const commit = (text) => {
+        if (era !== epoch) throw new Error("signed out");
+        for (const f of taken.files) {
+          fileBox?.release(f);
+          f.thumb = "";
+          sentFiles.add(f.id);
         }
-        const sent = await sendPromise;
+        turn.text = text;
+        turn.attachments = taken.files.map(attachmentOf);
+        turn.committed = true;
+        turn.previous = null;
+        persistTurn();
+        held = null;
+        persistDraft();
+        return text;
+      };
+      const ready = taken.files.length ? filesReady(taken.files, cleanText).then(commit) : commit(cleanText);
+      if (taken.files.length) ready.catch(() => {}); // reported below, through sendSuper
+      let mine = null, restoreCaret = null;
+      try {
+        const queued = new Set(currentPendingSays());
+        const sending = sendSuper(shown, null, ready, null, { mentions: false });
+        // The optimistic entry is there already, its client_id only just before the request.
+        mine = currentPendingSays().find((p) => !queued.has(p)) || null;
+        if (mine) {
+          mine.client_id = turn.clientId;
+          turn.at = mine.at || turn.at;
+        }
+        persistTurn();
+        refreshTurn();
+        const sent = await sending;
         if (sent) {
-          activeTurn = {
-            clientId: sent.client_id || activeTurn.clientId || "",
-            entryId: sent.id || "",
-            text: sent.text || finalText,
-            at: sent.at || activeTurn.at || new Date().toISOString(),
-            attachments: sentAttachments,
-          };
-          persistTurn();
+          turn.clientId = sent.client_id || turn.clientId;
+          turn.entryId = sent.id || "";
+          turn.text = sent.text || turn.text;
         }
       } catch (err) {
-        // Restore draft & attachments on pre-send throw so user never loses them.
-        if (!activeTurn?.clientId) {
-          preSendAborted = true;
-          draft = draft.trim() && cleanText ? `${cleanText}\n${draft.trim()}` : (cleanText || draft);
-          syncUploadTarget();
-          for (const att of sentAttachments) {
-            if (!fileDraft.files.some((f) => f.path === att.path)) {
-              fileDraft.files.push({
-                id: makeId(),
-                stamp: makeId(),
-                file: att.file instanceof Blob ? att.file : null,
-                name: att.name,
-                size: att.size,
-                path: att.path,
-                uploadedAt: Number(att.uploadedAt) || 0,
-                restored: Boolean(att.path),
-                verifyErr: false,
-                progress: 100,
-                err: "",
-                abort: null,
-                thumb: "",
-                machine: fileDraft.machine,
-                hub: fileDraft.hub,
-              });
-            }
+        if (era !== epoch) return;
+        if (turn.committed && resolveRootEntry(turn, currentEntries(latestState), currentPendingSays())) {
+          // It is with the hub, or may be: only the same client_id may go out again.
+          console.warn("sending from Today:", err);
+          if (mine && !mine.id && mine.receipt?.state === "sending") {
+            mine.pending = false;
+            mine.receipt = { state: "unknown", retry: true, reason: tx("chat.errNoAck", "没有收到 Hub 的确认"), finished: new Date().toISOString() };
           }
-          persistDraft();
-          activeTurn = prevTurn;
-          mode = prevTurn ? "expanded" : "editing";
-          persistTurn();
+        } else {
+          turns.delete(turn.clientId);
+          for (const f of taken.files) sentFiles.delete(f.id);
+          held = taken;
+          restoreCaret = await putBack(taken.text, taken.files);
+          if (era !== epoch) return;
+          if (activeTurn === turn) {
+            activeTurn = turn.previous;
+            mode = activeTurn ? "expanded" : "editing";
+          } else if (mode === "idle") mode = "editing";
           toast?.(err?.message || tx("wb.capFailed", "发送失败"), "attn");
         }
       } finally {
-        submitting = false;
-        if (preSendAborted) {
-          renderShell(false);
-        } else {
-          // Never rebuild the input DOM here: the user may be mid-IME composition on the next message!
-          syncSendButton();
-          lastReplySig = "";
-          renderReplyRegion(latestState, latestTz);
+        if (era === epoch) {
+          submitting = false;
+          persistTurn();
+          if (restoreCaret) {
+            renderShell(false);
+            restoreCaret();
+          } else {
+            // Never rebuild the input DOM here: the user may be mid-IME composition on the next message!
+            refreshTurn();
+          }
+          syncLater();
+          onUpdate?.();
         }
-        onUpdate?.();
       }
     }
 
     async function handleOptionClick(entryId, optText, isAnswer) {
       if (!entryId || !optText || optBusy?.has?.(entryId)) return;
+      const era = epoch;
       optBusy?.add?.(entryId);
+      if (isAnswer) customDrafts.delete(entryId);
+      if (writingOptEntryId === entryId) writingOptEntryId = "";
       lastReplySig = "";
       renderReplyRegion(latestState, latestTz);
       const entries = currentEntries(latestState);
       const target = entries.find((x) => x?.id === entryId);
       markJustSettled?.(entryId);
+      let mine = null, refused = false;
       try {
-        const sent = await sendSuper(
+        const queued = new Set(currentPendingSays());
+        const sending = sendSuper(
           optText,
           { entry: entryId, who: "Duomu", text: target?.text || "", ...(target?.topic ? { topic: target.topic } : {}) },
           optText,
           null,
           { answer: !!isAnswer, pick: !isAnswer }
         );
+        mine = currentPendingSays().find((p) => !queued.has(p)) || null;
+        if (mine) {
+          mine.client_id = newClientId();
+          turns.set(mine.client_id, { clientId: mine.client_id, option: true, committed: true, attachments: [] });
+          persistTurn();
+        }
+        const sent = await sending;
+        refused = sent?.receipt?.state === "failed";
         if (sent?.receipt?.state === "queued" || sent?.id) {
           optSettledLocal?.set?.(entryId, { id: entryId, status: "done", choice: optText });
         }
       } catch (err) {
+        refused = !mine || !currentPendingSays().includes(mine);
         toast?.(err?.message || tx("wb.capFailed", "发送失败"), "attn");
       } finally {
         optBusy?.delete?.(entryId);
-        writingOptEntryId = "";
-        customOptDraft = "";
-        lastReplySig = "";
-        renderReplyRegion(latestState, latestTz);
-        onUpdate?.();
+        if (era === epoch) {
+          if (refused && isAnswer) {
+            // Not accepted: the words go back to where they were written.
+            const list = currentPendingSays(), at = list.indexOf(mine);
+            if (at >= 0) list.splice(at, 1);
+            customDrafts.set(entryId, joinText(optText, customDrafts.get(entryId) || ""));
+            if (!writingOptEntryId) writingOptEntryId = entryId;
+          }
+          persistTurn();
+          lastReplySig = "";
+          renderReplyRegion(latestState, latestTz);
+          onUpdate?.();
+        }
       }
     }
 
     async function handleRetry() {
-      if (!activeTurn || typeof submitSuperSay !== "function") return;
-      const pendingList = currentPendingSays();
-      const resolved = resolveRootEntry(activeTurn, currentEntries(latestState), pendingList);
-      let targetPending = resolved?.pending || null;
-      // Post-reload recovery: recreate the pending record reusing the EXACT original client_id.
-      if (!targetPending && !resolved?.entry?.id && activeTurn.clientId) {
-        targetPending = {
-          id: "",
-          client_id: activeTurn.clientId,
-          role: "user",
-          text: activeTurn.text || "",
-          at: activeTurn.at || new Date().toISOString(),
-          pending: true,
-          re: null,
-          body: { re: "" },
-          receipt: { state: "sending" },
-        };
-        pendingList.push(targetPending);
-      }
-      if (!targetPending) return;
+      if (submitting || !activeTurn || typeof submitSuperSay !== "function") return;
+      const turn = activeTurn, era = epoch;
+      const resolved = resolveRootEntry(turn, currentEntries(latestState), currentPendingSays());
+      let target = resolved?.pending || null;
+      if (!target && !resolved?.entry?.id && turn.clientId) target = queueUnconfirmed(turn);
+      if (!target) return;
       submitting = true;
-      lastReplySig = "";
-      renderReplyRegion(latestState, latestTz);
+      const sending = submitSuperSay(target);
+      refreshTurn();
       try {
-        await submitSuperSay(targetPending);
-        if (targetPending.id) {
-          activeTurn.entryId = targetPending.id;
-          persistTurn();
-        }
+        await sending;
+        if (target.id) turn.entryId = target.id;
       } finally {
-        submitting = false;
-        lastReplySig = "";
-        renderReplyRegion(latestState, latestTz);
-        onUpdate?.();
+        if (era === epoch) {
+          submitting = false;
+          persistTurn();
+          refreshTurn();
+          syncLater();
+          onUpdate?.();
+        }
       }
     }
 
-    function handleEditFailed() {
-      if (!activeTurn) return;
+    async function handleEditFailed() {
+      if (submitting || held || !activeTurn) return;
+      const turn = activeTurn;
       const list = currentPendingSays();
-      const resolved = resolveRootEntry(activeTurn, currentEntries(latestState), list);
+      const resolved = resolveRootEntry(turn, currentEntries(latestState), list);
       if (resolved?.entry?.receipt?.state !== "failed" || resolved?.entry?.id) return;
-      const idx = list.findIndex((p) => p && p.client_id === activeTurn.clientId);
-      const item = idx >= 0 ? list[idx] : null;
-      const rawText = item?.text || activeTurn.text || "";
-      if (idx >= 0) list.splice(idx, 1);
-
-      const { body, paths } = splitAttachmentText(rawText);
-      const oldText = body.trim();
-      const curDraft = draft.trim();
-      draft = oldText && curDraft ? `${oldText}\n${curDraft}` : (oldText || draft);
-
-      // Restore failed turn's attachments without losing any newly attached files.
-      syncUploadTarget();
-      const savedAtts = Array.isArray(activeTurn.attachments) && activeTurn.attachments.length
-        ? activeTurn.attachments
-        : paths.map((p) => ({ name: fileNameFromPath(p), size: 0, path: p, uploadedAt: 0 }));
-      const restored = [];
-      for (const att of savedAtts) {
-        if (!att?.path || fileDraft.files.some((f) => f.path === att.path) || restored.some((f) => f.path === att.path)) continue;
-        restored.push({
-          id: makeId(),
-          stamp: makeId(),
-          file: att.file instanceof Blob ? att.file : null,
-          name: att.name || fileNameFromPath(att.path),
-          size: Number(att.size) || 0,
-          path: att.path,
-          uploadedAt: Number(att.uploadedAt) || 0,
-          restored: Boolean(att.path),
-          verifyErr: false,
-          progress: 100,
-          err: "",
-          abort: null,
-          thumb: "",
-          machine: fileDraft.machine,
-          hub: fileDraft.hub,
-        });
-      }
-      if (restored.length) fileDraft.files = [...restored, ...fileDraft.files];
-
-      persistDraft();
+      const rawText = resolved.entry.text || turn.text || "";
+      const attachments = turn.attachments || [];
+      const text = attachments.length ? splitAttachmentText(rawText).body : rawText;
+      const files = attachments.map((att) => ({
+        id: makeId(), stamp: makeId(), file: att.file || null, name: att.name || fileNameFromPath(att.path),
+        size: Number(att.size) || 0, path: att.path || "", uploadedAt: Number(att.uploadedAt) || 0,
+        restored: true, err: "", thumb: "", machine: att.machine || "", hub: null,
+      }));
+      held = { text, files };
+      saveText();
+      list.splice(list.indexOf(resolved.entry), 1);
+      turns.delete(turn.clientId);
       activeTurn = null;
       mode = "editing";
       persistTurn();
+      await putBack(text, files);
       renderShell(true);
       onUpdate?.();
     }
@@ -1111,8 +1143,8 @@
       });
       root.addEventListener("compositionend", (e) => {
         if (e.target?.matches?.("textarea")) {
-          composing = false;
           lastCompEnd = Date.now();
+          endComposing();
           if (deferredReplyRender) {
             deferredReplyRender = false;
             renderReplyRegion(latestState, latestTz);
@@ -1123,7 +1155,7 @@
 
       root.addEventListener("focusout", (e) => {
         if (e.target?.matches?.("textarea") && composing) {
-          composing = false;
+          endComposing();
           if (deferredReplyRender) {
             deferredReplyRender = false;
             renderReplyRegion(latestState, latestTz);
@@ -1142,21 +1174,22 @@
         const ta = e.target;
         if (ta?.matches?.("[data-wb-cap-input]")) {
           draft = ta.value;
-          persistDraft();
+          saveText();
           autoSizeTextarea(ta);
           syncSendButton();
         } else if (ta?.matches?.("[data-wb-cap-custom-input]")) {
-          customOptDraft = ta.value;
+          customDrafts.set(ta.closest("form")?.dataset.wbCapCustomForm || "", ta.value);
+          persistTurn();
           autoSizeTextarea(ta);
           const btn = ta.closest("form")?.querySelector("[data-wb-cap-custom-send]");
-          if (btn) btn.disabled = !customOptDraft.trim();
+          if (btn) btn.disabled = !ta.value.trim();
         }
       });
 
       root.addEventListener("keydown", (e) => {
         const ta = e.target;
         if (!ta?.matches?.("textarea")) return;
-        if (e.key === "Escape" && mode === "editing" && !draft.trim() && !fileDraft.files.length) {
+        if (e.key === "Escape" && mode === "editing" && !hasContent()) {
           e.preventDefault();
           mode = "idle";
           renderShell(false);
@@ -1179,7 +1212,7 @@
         } else if (form?.matches?.("[data-wb-cap-custom-form]")) {
           e.preventDefault();
           const entryId = form.dataset.wbCapCustomForm;
-          const val = customOptDraft.trim();
+          const val = (customDrafts.get(entryId) || "").trim();
           if (entryId && val) void handleOptionClick(entryId, val, true);
         }
       });
@@ -1187,7 +1220,11 @@
       root.addEventListener("click", (e) => {
         if (e.target.closest("[data-wb-cap-open]")) {
           e.stopPropagation();
-          mode = "editing";
+          // A message that did not get through is still here: show it again.
+          const open = currentPendingSays().filter((p) => p && !p.id && turns.has(p.client_id) && !turns.get(p.client_id).option).at(-1);
+          activeTurn = open ? turns.get(open.client_id) : null;
+          mode = activeTurn ? "expanded" : "editing";
+          persistTurn();
           renderShell(true);
           return;
         }
@@ -1219,11 +1256,9 @@
         if (retryFileBtn) {
           const id = String(retryFileBtn.dataset.wbCapFileRetry || "");
           const f = fileDraft.files.find((x) => String(x.id) === id);
-          if (f) {
-            syncUploadTarget();
-            const fb = ensureFileBox();
-            if (fb) void fb.ready([f], fileDraft);
-          }
+          const fb = ensureFileBox();
+          if (f?.file && fb) void fb.ready([f], fileDraft);
+          else if (f) toast?.(tx("pane.filesFailed", "有文件没传上去，点 ↻ 重传或移除后再发"), "attn");
           return;
         }
         if (e.target.closest("[data-wb-cap-collapse]")) {
@@ -1231,9 +1266,8 @@
           // Later replies will NOT auto-expand or steal focus.
           activeTurn = null;
           writingOptEntryId = "";
-          customOptDraft = "";
           expandedReplies.clear();
-          mode = draft.trim() || fileDraft.files.length ? "editing" : "idle";
+          mode = hasContent() ? "editing" : "idle";
           persistTurn();
           renderShell(false);
           return;
@@ -1263,7 +1297,6 @@
           Promise.resolve(cancelAutoPickOnDraft ? cancelAutoPickOnDraft(id) : true).then((ok) => {
             if (!ok) return;
             writingOptEntryId = id;
-            customOptDraft = "";
             lastReplySig = "";
             renderReplyRegion(latestState, latestTz);
           });
@@ -1286,7 +1319,7 @@
         }
         if (e.target.closest("[data-wb-cap-edit]")) {
           e.stopPropagation();
-          handleEditFailed();
+          void handleEditFailed();
           return;
         }
       });
@@ -1294,14 +1327,23 @@
       // Collapse an empty editing bar when tapping outside it.
       document.addEventListener("click", (e) => {
         if (mode !== "editing" || !root?.isConnected) return;
-        if (draft.trim() || fileDraft.files.length || composing) return;
+        if (hasContent() || composing) return;
         if (root.contains(e.target) || e.composedPath?.().includes(root) || e.target === fileInput) return;
         mode = "idle";
         renderShell(false);
       });
 
+      globalThis.addEventListener?.("storage", (e) => {
+        if (e.key !== DRAFT_KEY && e.key !== null) return;
+        needsSync = true;
+        syncLater();
+      });
+      // Retried or removed from the main chat meanwhile.
+      globalThis.addEventListener?.("pagehide", () => {
+        if (!document.querySelector("#app")?.hidden) persistTurn(); // hidden: this page is over for its account
+      });
+
       bindViewportListener();
-      restoreIdbDraftOnce();
       renderShell(false);
       return root;
     }
@@ -1328,6 +1370,7 @@
       latestState = state;
       latestTz = tz || latestTz;
       if (!slot) return;
+      hydrate();
       const el = createRoot();
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       if (lastShellMode !== mode || lastLang !== lang) {
@@ -1374,19 +1417,28 @@
     }
 
     function reset() {
+      // The stored draft stays for this account's next sign-in, as in the main chat.
+      epoch++;
       clearFiles();
-      draft = "";
+      hydrated = filesLoaded = submitting = needsSync = false;
+      held = null;
+      draft = textBaseline = filesRev = "";
+      filesBaseline = [];
+      turns.clear();
+      sentFiles.clear();
+      customDrafts.clear();
       activeTurn = null;
       mode = "idle";
       expandedReplies.clear();
       writingOptEntryId = "";
-      customOptDraft = "";
       composing = false;
+      onComposed = [];
       lastReplySig = "";
-      persistDraft();
       persistTurn();
       if (root) renderShell(false);
     }
+
+    restoreTurns();
 
     return {
       beforeRepaint,
@@ -1396,7 +1448,7 @@
       reset,
       isComposing: () => Boolean(composing && root?.isConnected && document.activeElement && root.contains(document.activeElement)),
       isExpanded: () => mode === "expanded",
-      hasDraft: () => Boolean(draft.trim() || fileDraft.files.length),
+      hasDraft: hasContent,
     };
   }
 
