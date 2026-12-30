@@ -45,10 +45,11 @@ const middles = (locator) => locator.evaluateAll((nodes) => nodes.map((node) => 
   return box.top + box.height / 2;
 }));
 const oneLine = (values) => Math.max(...values) - Math.min(...values) <= 2;
-const hitHeight = (locator) => locator.evaluate((node) => {
-  const after = getComputedStyle(node, "::after");
+// Finds the node as it measures: these pages redraw, and one held from before has no size.
+const hitHeight = (page, selector) => page.evaluate((query) => {
+  const node = document.querySelector(query), after = getComputedStyle(node, "::after");
   return node.getBoundingClientRect().height - parseFloat(after.top) - parseFloat(after.bottom);
-});
+}, selector);
 
 test("timers lead with the list, and Edit brings the form into view", async (t) => {
   for (const width of [360, 1440]) {
@@ -97,7 +98,7 @@ test("New timer above the list goes to an empty form, in either language", async
       assert.equal((await button.textContent()).trim(), NEW_TIMER[now]);
       assert.ok(await inOrder(page, [".tm-filter-seg", ".row.tm-card", "#timer-form"]));
       assert.ok((await button.boundingBox()).y < (await page.locator(".row.tm-card").first().boundingBox()).y);
-      assert.ok(await hitHeight(button) >= HIT_MIN);
+      assert.ok(await hitHeight(page, "[data-new-timer]") >= HIT_MIN);
       assert.ok(await fitsWidth(page), now);
     }
     // An edit left open gives way; a new timer half typed does not.
@@ -243,7 +244,7 @@ test("memory leads with the search and its contents, and keeps the explanation",
   await page.locator('[data-path="instructions.md"]').waitFor();
   assert.ok(await inOrder(page, [".mem-search-bar", '[data-path^="tasks/"]', '[data-path="instructions.md"]',
     '[data-act="dream-now"]', ".mem-meter", '[data-path="tasks/done/"]', ".mem-view-body > .panel-intro"]));
-  assert.ok(await hitHeight(page.locator("summary.mem-h").first()) >= HIT_MIN);
+  assert.ok(await hitHeight(page, "summary.mem-h") >= HIT_MIN);
 });
 
 test("the title of a page in the workbench starts where its contents do", async (t) => {
@@ -278,9 +279,12 @@ test("extension pages: heads keep one line and the way back takes a finger", asy
       await page.context().close();
     }
     // Phones go back from the page bar; wider screens keep the link.
-    const page = await openAt(t, "#/auto/hooks/ext/small-model", { lang, width: 712 });
-    await page.locator(".sub-back").waitFor();
-    assert.ok(await hitHeight(page.locator(".sub-back")) >= HIT_MIN);
-    await page.context().close();
+    for (const id of ["small-model", "prompt-buttons"]) {
+      const page = await openAt(t, `#/auto/hooks/ext/${id}`, { lang, width: 712 });
+      await page.locator(".sub-back").waitFor();
+      const height = await hitHeight(page, ".sub-back");
+      assert.ok(height >= HIT_MIN, `${id}/${lang}: ${height}`);
+      await page.context().close();
+    }
   }
 });
