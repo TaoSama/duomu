@@ -103,20 +103,41 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Reject stale / out-of-order configs within the same Hub instance (or
-	// unnamed test instance) so an older config cannot roll back rotated keys,
-	// disabled failover, or removed slots. Old Hubs sending ConfigRevision==0
-	// remain accepted for backward compatibility.
-	if cfg.ConfigRevision > 0 {
-		if cfg.ConfigInstance != "" && o.configInstance != "" && cfg.ConfigInstance != o.configInstance {
-			o.configInstance = cfg.ConfigInstance
-			o.configRevision = 0
-		} else if cfg.ConfigRevision < o.configRevision {
+	// Reject stale / out-of-order configs and revisionless backup configs:
+	// - Any ConfigRevision==0 arriving after a positive revision is stale and
+	//   ignored so an unversioned/late message cannot roll back newer state.
+	// - A ConfigRevision==0 message (e.g. from an older Hub) is never allowed
+	//   to carry or apply backup failover configuration.
+	// - Within the same Hub instance (or unnamed test instance), any
+	//   ConfigRevision < o.configRevision is rejected; late messages from an
+	//   already-superseded Hub instance are also rejected.
+	if cfg.ConfigRevision == 0 {
+		if o.configRevision > 0 {
 			o.leaseMu.Lock()
 			lease := o.leaseCtx
 			o.leaseMu.Unlock()
 			return lease, nil
 		}
+		cfg.FallbackPolicy = nil
+		cfg.FallbackProviders = nil
+		cfg.FallbackKeys = nil
+		cfg.ProviderEpochs = nil
+		cfg.RestoreEpochs = nil
+	} else if cfg.ConfigInstance != "" && o.retiredInstances[cfg.ConfigInstance] {
+		o.leaseMu.Lock()
+		lease := o.leaseCtx
+		o.leaseMu.Unlock()
+		return lease, nil
+	} else if cfg.ConfigInstance != "" && o.configInstance != "" && cfg.ConfigInstance != o.configInstance {
+		ensureMap(&o.retiredInstances)
+		o.retiredInstances[o.configInstance] = true
+		o.configInstance = cfg.ConfigInstance
+		o.configRevision = 0
+	} else if cfg.ConfigRevision < o.configRevision {
+		o.leaseMu.Lock()
+		lease := o.leaseCtx
+		o.leaseMu.Unlock()
+		return lease, nil
 	}
 	if err := o.model.recovery.configure(ctx, cfg.Recovery); err != nil {
 		return nil, err

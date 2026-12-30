@@ -708,3 +708,179 @@ func TestKBModelFailoverR2_P2_RecoveryBudgetRefusalReturnsDirectlyWithoutFalseBa
 		t.Fatalf("expected recovery Used=1, got %+v", cur)
 	}
 }
+
+// R3: If failover is disabled while the backup attempt is waiting inside
+// recovery.reserve(), the post-reserve shared verifyCandidateBeforeSend check
+// MUST abort before HTTP dispatch so the fake backup server receives 0 requests.
+func TestKBRemoteOwnerFailoverR3_RecoveryWaitInvalidationNeverSendsBackup(t *testing.T) {
+	var primHits, bakHits atomic.Int32
+	primDone := make(chan struct{})
+
+	rt, _ := makeKBActiveRuntime(t, 1)
+	t.Cleanup(func() { rt.pause() })
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if model == "kb-prim" {
+			if primHits.Add(1) == 1 {
+				// Lock recovery.mu before returning 503 so the backup candidate
+				// passes the pre-check and blocks waiting inside recovery.reserve().
+				rt.model.recovery.mu.Lock()
+				close(primDone)
+			}
+			http.Error(w, `{"error":{"message":"primary 503"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		bakHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"ok":"bak"}`}}},
+		})
+	}))
+	defer mock.Close()
+
+	pPrim := SmallModelProvider{ID: "p-prim", Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1", Models: []string{"kb-prim"}, HasAPIKey: true}
+	pBak := SmallModelProvider{ID: "p-bak", Name: "Bak", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1", Models: []string{"kb-bak"}, HasAPIKey: true}
+	polV1 := SmallModelFailoverPolicy{
+		Version: 1, Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "kb-bak"}},
+	}
+	cfg := kbOwnerConfig{
+		Epoch: 1, ConfigInstance: "hub-1", ConfigRevision: 1,
+		Recovery:          &kbRecoveryBudget{ID: "rec-wait", Limit: 5},
+		Settings:          kbSettings{Enabled: true, ProviderID: pPrim.ID, Model: "kb-prim"},
+		Provider:          &pPrim,
+		Key:               "sk-prim",
+		FallbackPolicy:    &polV1,
+		FallbackProviders: []SmallModelProvider{pBak},
+		FallbackKeys:      map[string]string{pBak.ID: "sk-bak"},
+		ProviderEpochs:    map[string]uint64{pPrim.ID: 1, pBak.ID: 2},
+	}
+	if _, err := rt.activate(context.Background(), cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.engine.executor.CompleteJSON(context.Background(), kbModelRequest{Lane: kbLaneCompress, System: "s", User: "u", MaxTokens: 64})
+		done <- err
+	}()
+
+	<-primDone
+	// Wait briefly so the backup attempt has entered recovery.reserve() and is
+	// waiting on recovery.mu, then disable failover before releasing recovery.mu.
+	time.Sleep(40 * time.Millisecond)
+	polDisabled := SmallModelFailoverPolicy{Version: 2, Enabled: false, BaseCooldownMinutes: 15, AutoRestore: true}
+	rt.model.syncClientFailover(pPrim, "sk-prim", polDisabled, nil, nil, map[string]uint64{pPrim.ID: 1}, nil)
+	rt.model.recovery.mu.Unlock()
+
+	if err := <-done; err == nil {
+		t.Fatalf("expected error after primary 503 when failover disabled during recovery wait, got nil")
+	}
+	if got := bakHits.Load(); got != 0 {
+		t.Fatalf("backup server received %d requests after disable during recovery wait, want 0", got)
+	}
+}
+
+// R3: Remote owner MUST NOT apply revisionless (ConfigRevision==0) backup
+// configs, late revisionless configs after a versioned config, or late configs
+// from a retired Hub instance.
+func TestKBRemoteOwnerFailoverR3_RejectsRevisionlessBackupAndLateConfig(t *testing.T) {
+	var bakHits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if model == "kb-prim" {
+			http.Error(w, `{"error":{"message":"503"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		bakHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"ok":"bak"}`}}},
+		})
+	}))
+	defer mock.Close()
+
+	rt, _ := makeKBActiveRuntime(t, 1)
+	t.Cleanup(func() { rt.pause() })
+
+	pPrim := SmallModelProvider{ID: "p-prim", Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1", Models: []string{"kb-prim"}, HasAPIKey: true}
+	pBak := SmallModelProvider{ID: "p-bak", Name: "Bak", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1", Models: []string{"kb-bak"}, HasAPIKey: true}
+	polOn := SmallModelFailoverPolicy{
+		Version: 1, Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "kb-bak"}},
+	}
+	polOff := SmallModelFailoverPolicy{Version: 2, Enabled: false, BaseCooldownMinutes: 15, AutoRestore: true}
+
+	// 1. Fresh owner receives ConfigRevision==0 carrying backup config -> failover must be ignored.
+	cfgRev0 := kbOwnerConfig{
+		Epoch: 1, ConfigRevision: 0,
+		Settings:          kbSettings{Enabled: true, ProviderID: pPrim.ID, Model: "kb-prim"},
+		Provider:          &pPrim,
+		Key:               "sk-prim",
+		FallbackPolicy:    &polOn,
+		FallbackProviders: []SmallModelProvider{pBak},
+		FallbackKeys:      map[string]string{pBak.ID: "sk-bak"},
+	}
+	if _, err := rt.activate(context.Background(), cfgRev0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.engine.executor.CompleteJSON(context.Background(), kbModelRequest{Lane: kbLaneCompress, System: "s", User: "u", MaxTokens: 64}); err == nil {
+		t.Fatalf("revisionless backup config must not activate failover")
+	}
+	if got := bakHits.Load(); got != 0 {
+		t.Fatalf("revisionless backup config sent %d backup calls, want 0", got)
+	}
+
+	// 2. Apply hub-1 v6 (disabled), then late ConfigRevision==0 arrives -> rejected.
+	cfgV6 := kbOwnerConfig{
+		Epoch: 1, ConfigInstance: "hub-1", ConfigRevision: 6,
+		Settings:       kbSettings{Enabled: true, ProviderID: pPrim.ID, Model: "kb-prim"},
+		Provider:       &pPrim,
+		Key:            "sk-prim",
+		FallbackPolicy: &polOff,
+	}
+	if _, err := rt.activate(context.Background(), cfgV6, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.activate(context.Background(), cfgRev0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.engine.executor.CompleteJSON(context.Background(), kbModelRequest{Lane: kbLaneCompress, System: "s", User: "u", MaxTokens: 64}); err == nil {
+		t.Fatalf("late revisionless config after v6 must not activate failover")
+	}
+
+	// 3. Switch to hub-2 v1 (disabled), then late delayed hub-1 v7 (enabled) arrives -> rejected because hub-1 is retired.
+	cfgHub2V1 := kbOwnerConfig{
+		Epoch: 1, ConfigInstance: "hub-2", ConfigRevision: 1,
+		Settings:       kbSettings{Enabled: true, ProviderID: pPrim.ID, Model: "kb-prim"},
+		Provider:       &pPrim,
+		Key:            "sk-prim",
+		FallbackPolicy: &polOff,
+	}
+	if _, err := rt.activate(context.Background(), cfgHub2V1, false); err != nil {
+		t.Fatal(err)
+	}
+	cfgLateHub1 := kbOwnerConfig{
+		Epoch: 1, ConfigInstance: "hub-1", ConfigRevision: 7,
+		Settings:          kbSettings{Enabled: true, ProviderID: pPrim.ID, Model: "kb-prim"},
+		Provider:          &pPrim,
+		Key:               "sk-prim",
+		FallbackPolicy:    &polOn,
+		FallbackProviders: []SmallModelProvider{pBak},
+		FallbackKeys:      map[string]string{pBak.ID: "sk-bak"},
+	}
+	if _, err := rt.activate(context.Background(), cfgLateHub1, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.engine.executor.CompleteJSON(context.Background(), kbModelRequest{Lane: kbLaneCompress, System: "s", User: "u", MaxTokens: 64}); err == nil {
+		t.Fatalf("late config from retired hub-1 must not override hub-2")
+	}
+	if got := bakHits.Load(); got != 0 {
+		t.Fatalf("stale/revisionless configs sent %d backup calls, want 0", got)
+	}
+}

@@ -868,8 +868,12 @@ func (sm *smallModelHost) remoteRestoreEpoch(providerID, model string) uint64 {
 // match the snapshot captured when the failover plan was built. Used right
 // before each KB upstream attempt so an in-flight config update removing a
 // backup slot or rotating/revoking a key never dispatches stale credentials.
+// verifyCandidateLive re-checks live candidate eligibility via the shared
+// verifyCandidateBeforeSend plus KB-specific policy version and primary epoch
+// checks so in-flight config updates removing a backup slot or rotating a key
+// never dispatch stale credentials.
 func (sm *smallModelHost) verifyCandidateLive(policyVersion uint64, primaryProviderID, primaryModel string, primaryEpoch uint64, cand smallModelCandidate) bool {
-	if sm == nil {
+	if !sm.verifyCandidateBeforeSend(cand) {
 		return false
 	}
 	primaryProviderID = strings.TrimSpace(primaryProviderID)
@@ -883,41 +887,17 @@ func (sm *smallModelHost) verifyCandidateLive(policyVersion uint64, primaryProvi
 		return false
 	}
 	secrets := sm.readSecretsLocked()
-	var pFound, cFound bool
-	var pProv, cProv SmallModelProvider
+	var pFound bool
+	var pProv SmallModelProvider
 	for _, p := range sm.providers {
 		if p.ID == primaryProviderID {
 			pProv = p
 			pFound = true
-		}
-		if p.ID == cand.Provider.ID {
-			cProv = p
-			cFound = true
+			break
 		}
 	}
 	if !pFound || strings.TrimSpace(secrets[primaryProviderID]) == "" || !providerSupportsModel(pProv, primaryModel) {
 		return false
-	}
-	if !cFound || strings.TrimSpace(secrets[cand.Provider.ID]) == "" || secrets[cand.Provider.ID] != cand.APIKey || !providerSupportsModel(cProv, cand.Model) {
-		return false
-	}
-	if cand.ConfigEpoch != 0 && sm.currentProviderEpochLocked(cand.Provider.ID) != cand.ConfigEpoch {
-		return false
-	}
-	if !cand.IsPrimary {
-		if !sm.failoverPolicy.Enabled {
-			return false
-		}
-		matched := false
-		for _, slot := range sm.failoverPolicy.Chain {
-			if slot.Enabled && slot.ID == cand.SlotID && slot.ProviderID == cand.Provider.ID && slot.Model == cand.Model {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
 	}
 	return true
 }

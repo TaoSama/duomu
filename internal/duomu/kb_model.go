@@ -212,10 +212,20 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			break
 		}
 		// Re-verify live policy version, provider/key config epochs, and slot
-		// binding right before every upstream attempt so an in-flight config
-		// update removing a backup or rotating a key never sends stale secrets.
-		if !fm.verifyCandidateLive(planPolicyVersion, providerID, model, plan.PrimaryConfigEpoch, cand) ||
-			(ownerModel != nil && !ownerModel.matchesPrimary(providerID, apiKey)) {
+		// binding via the shared pre-send check before every upstream attempt
+		// (and again inside callProtocolWithCheck after any recovery-budget wait)
+		// so a backup disabled, deleted, or rotated in flight never sends.
+		verifyCand := func() error {
+			if !fm.verifyCandidateLive(planPolicyVersion, providerID, model, plan.PrimaryConfigEpoch, cand) ||
+				(ownerModel != nil && !ownerModel.matchesPrimary(providerID, apiKey)) {
+				return errKBModelConfigChanged
+			}
+			return nil
+		}
+		if err := verifyCand(); err != nil {
+			if !cand.IsPrimary {
+				continue
+			}
 			if attempted == 0 {
 				return nil, errKBModelConfigChanged
 			}
@@ -237,9 +247,30 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		attemptCtx, cancel := fm.attemptBudgetContext(ctx, settings.Machine, attemptTO)
 		call := kbBuildSmallModelCall(cand.Provider, cand.APIKey, cand.Model, settings.Machine, req)
 		call.upstreamTimeout = attemptTO
-		text, err := e.host.callProtocol(attemptCtx, call)
+		var text string
+		var err error
+		if ownerModel != nil {
+			text, err = ownerModel.callProtocolWithCheck(attemptCtx, call, verifyCand)
+		} else if verr := verifyCand(); verr != nil {
+			err = verr
+		} else {
+			text, err = e.host.callProtocol(attemptCtx, call)
+		}
 		cancel()
 		lastDetails = call.responseDetails
+		if errors.Is(err, errKBModelConfigChanged) {
+			attempted--
+			if !cand.IsPrimary {
+				continue
+			}
+			if attempted == 0 {
+				return nil, errKBModelConfigChanged
+			}
+			if lastErr == nil {
+				lastErr = errKBModelConfigChanged
+			}
+			break
+		}
 		if err == nil {
 			var raw json.RawMessage
 			raw, err = kbValidateSmallModelReply(text, req, call.responseDetails)

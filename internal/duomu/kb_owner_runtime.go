@@ -96,10 +96,11 @@ type kbOwnerRuntime struct {
 	engine      *kbEngine
 	model       *kbOwnerModel
 	resource    *http.ServeMux
-	configMu       sync.Mutex
-	configInstance string
-	configRevision uint64
-	leaseMu        sync.Mutex
+	configMu         sync.Mutex
+	configInstance   string
+	configRevision   uint64
+	retiredInstances map[string]bool
+	leaseMu          sync.Mutex
 	applied     *kbOwnerConfig
 	view        kbOwnerView
 	viewPending bool
@@ -350,12 +351,35 @@ func (m *kbOwnerModel) providerWithSecret(id string) (SmallModelProvider, string
 }
 
 func (m *kbOwnerModel) callProtocol(ctx context.Context, call smallModelCall) (string, error) {
+	return m.callProtocolWithCheck(ctx, call, nil)
+}
+
+func (m *kbOwnerModel) callProtocolWithCheck(ctx context.Context, call smallModelCall, verify func() error) (string, error) {
 	if budget := m.recovery.active(); budget != nil {
 		// The owner must count each upstream attempt itself.
 		if call.machine != "" {
 			return "", errKBModelUnbound
 		}
-		call.beforeSend = func() error { return m.recovery.reserve(ctx, budget.ID) }
+		call.beforeSend = func() error {
+			if verify != nil {
+				if err := verify(); err != nil {
+					return err
+				}
+			}
+			if err := m.recovery.reserve(ctx, budget.ID); err != nil {
+				return err
+			}
+			// Re-verify right after waiting for recovery budget so a backup
+			// disabled/deleted/rotated during the wait never sends upstream.
+			if verify != nil {
+				return verify()
+			}
+			return nil
+		}
+	} else if verify != nil {
+		if err := verify(); err != nil {
+			return "", err
+		}
 	}
 	if call.machine != "" && m.hub != nil {
 		return m.hub.callProtocol(ctx, call)
