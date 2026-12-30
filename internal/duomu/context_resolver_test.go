@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -1187,6 +1188,12 @@ func TestSmallModelClassifierTopicEnforces15MinBound(t *testing.T) {
 }
 
 func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
+	// On a busy computer the local read outlasts the 50 ms a deadline of 200 ms leaves
+	// for it. This clock only advances while everything waits.
+	synctest.Test(t, testWatchPrefetchRespectsDeadline)
+}
+
+func testWatchPrefetchRespectsDeadline(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	now := time.Now().Truncate(time.Second)
 	sp.nowFn = func() time.Time { return now }
@@ -1225,8 +1232,8 @@ func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
 	if win.Source != contextSourceLocal || len(win.Items) != 1 || win.Items[0].ID != "m_local1" {
 		t.Fatalf("stalled pipe fallback = (%q, %+v), want local m_local1", win.Source, win.Items)
 	}
-	if elapsed > 1500*time.Millisecond {
-		t.Fatalf("stalled pipe Resolve took %v, expected prompt ~200ms deadline abort", elapsed)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("stalled pipe Resolve took %v, want no more than 200ms", elapsed)
 	}
 
 	// With SkipLocal=true on a fresh stalled pipe, Resolve degrades to unavailable within deadline.
@@ -1251,8 +1258,8 @@ func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
 	if winSkip.Source != contextSourceUnavailable {
 		t.Fatalf("stalled pipe SkipLocal Source = %q, want unavailable", winSkip.Source)
 	}
-	if elapsedSkip := time.Since(startSkip); elapsedSkip > 1500*time.Millisecond {
-		t.Fatalf("stalled pipe SkipLocal Resolve took %v, expected prompt ~200ms abort", elapsedSkip)
+	if elapsedSkip := time.Since(startSkip); elapsedSkip > 200*time.Millisecond {
+		t.Fatalf("stalled pipe SkipLocal Resolve took %v, want no more than 200ms", elapsedSkip)
 	}
 
 	// Verify canceled context also aborts local reads immediately.
