@@ -30,3 +30,15 @@ func routerDirectoryIdentity(dir string) (routerDirectoryID, error) {
 	}
 	return routerDirectoryID{Dev: unix.Mkdev(st.Dev_major, st.Dev_minor), Ino: st.Ino, Birth: st.Btime.Sec*1e9 + int64(st.Btime.Nsec)}, nil
 }
+
+// Zero when the filesystem does not record a birth time.
+func routerFileBirth(path string) (int64, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &st); err != nil {
+		return 0, err
+	}
+	if st.Mask&unix.STATX_BTIME == 0 {
+		return 0, nil
+	}
+	return st.Btime.Sec*1e9 + int64(st.Btime.Nsec), nil
+}

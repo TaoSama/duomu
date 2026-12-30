@@ -125,6 +125,17 @@ func (m *haManager) verifyActiveRouter(ctx context.Context, status *HARouterStat
 			return err
 		}
 		if !installed {
+			if request == nil {
+				return nil
+			}
+			published, err := readHARouterState(m.dataDir, haRouterPublishedName)
+			if err != nil || published == nil {
+				return errors.Join(errors.New("missing local Router inventory"), err)
+			}
+			if err := verifyRouterInventory(ctx, m.dataDir, published, request); err != nil {
+				return err
+			}
+			*status = HARouterStatus{Supported: true, LagSec: -1}
 			return nil
 		}
 	}
