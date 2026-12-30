@@ -532,7 +532,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
 
   await act("delegate");
   assert.equal(home, 4);
-  assert.deepEqual(toasts, ["已转交 Duomu"]);
+  assert.deepEqual(toasts, ["已交给 Duomu"]);
   assert.deepEqual(calls, [
     ["ack", "e1"], ["ignore", "e1"], ["ack", "e1"], ["pick", "e1", "灰度"],
     ["/api/super/say", "请接手工作台事项「选部署方式」（待确认 e1）。\n\n请核对后说明"],

@@ -131,14 +131,50 @@ func askSig(a Approval) string {
 
 func approvalSignature(a Approval, includeDescriptions bool) string {
 	h := sha1.New()
-	fmt.Fprintln(h, oneLine(a.Title), oneLine(claudeApprovalCountdown.ReplaceAllString(a.Question, "${1}<countdown>${2}")))
+	fmt.Fprintln(h, oneLine(a.Title), signedQuestion(a))
 	for _, c := range a.Choices {
-		fmt.Fprintln(h, oneLine(c.Label))
-		if desc := oneLine(c.Desc); includeDescriptions && desc != "" {
+		fmt.Fprintln(h, strings.TrimSpace(c.Label))
+		if desc := strings.TrimSpace(c.Desc); includeDescriptions && desc != "" {
 			fmt.Fprintln(h, "\x00"+desc)
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:12]
+}
+
+// signedQuestion is what the dialog asks with its line breaks and spaces, which
+// can change what a command does. Only a break the terminal made to fit its
+// width reads as a space, so a resize is not another question; when no border
+// shows that width, every break counts.
+func signedQuestion(a Approval) string {
+	lines := strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, "<countdown>"), "\n")
+	base := -1
+	for _, l := range lines {
+		if in := approvalIndent(l); strings.TrimSpace(l) != "" && (base < 0 || in < base) {
+			base = in
+		}
+	}
+	limit := 0
+	if a.edge > 0 && a.edge >= a.width {
+		limit = a.edge - max(base, 0) // text is set in from both edges alike
+	}
+	var out strings.Builder
+	prev := ""
+	for i, l := range lines {
+		l = strings.TrimRight(l, " ")
+		words := strings.Fields(l)
+		switch {
+		case i == 0:
+			out.WriteString(strings.TrimLeft(l, " "))
+		case limit > 0 && prev != "" && len(words) > 0 && cells(prev)+1+cells(words[0]) > limit:
+			out.WriteString(" " + strings.TrimLeft(l, " "))
+		case len(words) == 0:
+			out.WriteString("\n")
+		default:
+			out.WriteString("\n" + l[base:])
+		}
+		prev = l
+	}
+	return out.String()
 }
 
 func choiceLabels(a Approval) []string {

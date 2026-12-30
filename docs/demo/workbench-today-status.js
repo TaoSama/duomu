@@ -128,7 +128,7 @@
       const decisions = pendingItems.filter((item) => !item.review)
         .map((item) => ({
           ...item, href: itemPath(item.id), original: item.href, icon: "bell", tone: "attention",
-          detail: compact([item.handedAt && tx("wb.triageHanded", "已转交 Duomu"),
+          detail: compact([item.handedAt && tx("wb.triageDelegated", "已交给 Duomu"),
             item.options.slice(0, 2).join(" / ") || item.context[0]?.text].filter(Boolean).join(" · "), 120),
         }));
       const decisionPanes = new Set(pendingItems.map((item) => item.pane).filter(Boolean));

@@ -427,3 +427,54 @@ func TestLateDismissKeepsTheAnswer(t *testing.T) {
 		t.Fatalf("answer after a late dismiss = %+v", d.Answer)
 	}
 }
+
+func TestAnOldYesNeverFitsChangedWhitespace(t *testing.T) {
+	const command = "git push origin main"
+	screen := func(edge, cmd string) string {
+		return strings.Replace(strings.Replace(testDialog, "╭────╮", edge, 1), command, cmd, 1)
+	}
+	for _, edge := range []string{"╭────╮", "╭" + strings.Repeat("─", 78) + "╮"} {
+		for _, tc := range [][2]string{
+			{"echo git push origin main", "echo\n│   git push origin main"},
+			{`echo "a  b"`, `echo "a b"`},
+			{"if x; then\n│     a\n│   fi", "if x; then\n│   a\n│   fi"},
+			{"a\n│   b", "a\n│\n│   b"},
+		} {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = screen(edge, tc[0])
+			sig, a := readAsk(t, sp, w.PaneID)
+			if a.Truncated {
+				t.Fatalf("%q reads as cut short", tc[0])
+			}
+			yes := map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}
+			f.panes[w.PaneID].screen = screen(edge, tc[1])
+			if code, out := decide(t, sp, yes); code != http.StatusConflict {
+				t.Errorf("Yes for %q on %q = %d %v", tc[0], tc[1], code, out)
+			}
+			f.panes[w.PaneID].screen = screen(edge, tc[0])
+			if code, out := decide(t, sp, yes); code != http.StatusOK {
+				t.Errorf("Yes for %q = %d %v", tc[0], code, out)
+			}
+		}
+	}
+}
+
+func TestAResizedDialogIsTheSameQuestion(t *testing.T) {
+	wide := parseApproval(strings.Repeat("─", 60) + "\n Bash command\n\n   go test ./internal/orders ./internal/users\n   核对订单\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No")
+	narrow := parseApproval(strings.Repeat("─", 34) + "\n Bash command\n\n   go test ./internal/orders\n   ./internal/users\n   核对订单\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No")
+	if wide.Truncated || narrow.Truncated || askSig(wide) != askSig(narrow) {
+		t.Fatalf("wide %q, narrow %q", signedQuestion(wide), signedQuestion(narrow))
+	}
+}
+
+func TestADialogWithNothingButChoicesIsNotAnswered(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	f.panes[w.PaneID].screen = "❯ 1. Yes\n  2. No\n\nEnter to confirm · Esc to cancel"
+	sig, a := readAsk(t, sp, w.PaneID)
+	if !a.Truncated {
+		t.Fatalf("question = %q reads as complete", a.Question)
+	}
+	if code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}); code != http.StatusConflict || out["truncated"] != true {
+		t.Fatalf("Yes on it = %d %v", code, out)
+	}
+}

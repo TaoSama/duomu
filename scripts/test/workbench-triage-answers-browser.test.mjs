@@ -61,7 +61,7 @@ for (const [lang, width, height] of SIZES) {
     await home(page);
     assert.ok((await pending(page)).some((item) => item.id === choice.id), "still open after handing over");
     await show(page, choice.id);
-    const handed = lang === "en" ? "Handed to Duomu" : "已转交 Duomu";
+    const handed = lang === "en" ? "Handed off to Duomu" : "已交给 Duomu";
     await page.waitForFunction((text) => document.querySelector(".wb-triage-source")?.textContent.includes(text), handed);
 
     const fit = await page.evaluate(() => ({

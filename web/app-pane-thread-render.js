@@ -650,12 +650,16 @@ duomuApp.register(function* (shared) {
     if (cur.length) paras.push(cur);
     // A line that ends mid-word and is followed by a capitalised line is a real
     // line break ("This command requires approval" / "Do you want…"), not a wrap.
+    // So is one after a line the next word would still have fitted on.
+    const widest = Math.max(0, ...filled.map((l) => l.trimEnd().length));
+    const broke = (prev, next) => prev.trimEnd().length + 1 + next.trim().split(/\s/)[0].length <= widest;
     const split = [];
     for (const p of paras) {
       let part = [p[0]];
       for (let k = 1; k < p.length; k++) {
         const prev = p[k - 1].trim(), next = p[k].trim();
-        if (ind(p[k]) === ind(p[k - 1]) && /[A-Za-z0-9]$/.test(prev) && /^[A-Z]/.test(next)) { split.push(part); part = []; }
+        if (ind(p[k]) === ind(p[k - 1]) && /[A-Za-z0-9]$/.test(prev) && /^[A-Z]/.test(next) ||
+          (ind(p[k]) === base ? ind(p[k - 1]) > base : ind(p[k - 1]) === base && broke(p[k - 1], p[k]))) { split.push(part); part = []; }
         part.push(p[k]);
       }
       split.push(part);
@@ -668,7 +672,10 @@ duomuApp.register(function* (shared) {
         return { code: true, text: p.map((l) => l.slice(cut)).join("\n") };
       }
       let t = "";
-      for (const l of p.map((x) => x.trim())) t += !t ? l : (CJK.test(t.slice(-1)) && CJK.test(l[0]) ? "" : " ") + l;
+      p.forEach((line, k) => {
+        const l = line.trim();
+        t += !k ? l : (broke(p[k - 1], line) ? "\n" : CJK.test(t.slice(-1)) && CJK.test(l[0]) ? "" : " ") + l;
+      });
       return { code: false, text: t };
     });
     // Terminal chrome that means nothing in a card.
@@ -680,7 +687,7 @@ duomuApp.register(function* (shared) {
     for (let i = blocks.length - 1; i >= 0; i--) {
       const b = blocks[i];
       if (b.code || isDialogToolOutputBlock(b)) continue;
-      const ms = [...b.text.matchAll(/[^.!?。！？]*[?？]/g)];
+      const ms = [...b.text.matchAll(/[^.!?。！？\n]*[?？]/g)];
       if (!ms.length) continue;
       const m = ms[ms.length - 1];
       const rest = (b.text.slice(0, m.index) + b.text.slice(m.index + m[0].length)).trim();
