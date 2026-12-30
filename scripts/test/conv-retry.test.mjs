@@ -113,7 +113,7 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
   }
 });
 
-test("convRetryOptions orders active, dispatch, primary, backup slots and keeps English free of Chinese", () => {
+test("convRetryOptions lists only dispatch channel without mixing main channel, main backups, or unfinished settings", () => {
   const futureISO = new Date(Date.now() + 3600_000).toISOString();
   const sup = {
     worker_default: { kind: "claude", machine: "", alias: "ccl-work" },
@@ -139,26 +139,75 @@ test("convRetryOptions orders active, dispatch, primary, backup slots and keeps 
   const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
   const zh = loadRecovery("zh").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(zh, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
-  assert.match(zh[0].label, /当前活跃/);
-  assert.equal(zh[1].sub, "当前通道·新会话");
-  assert.match(zh[2].sub, /冷却至/);
-  assert.equal(zh[3].sub, "可用");
-  assert.match(zh[4].sub, /冷却至/);
+  assert.deepEqual(Array.from(zh, (x) => x.id), ["default"]);
+  assert.equal(zh[0].glyph, "claude");
+  assert.equal(zh[0].title, "ccl-work");
+  assert.equal(zh[0].sub, "派活通道");
+  assert.equal(zh[0].badge, "当前·新会话");
+  assert.equal(zh[0].current, true);
+  assert.equal(zh.some((x) => x.isSettings), false, "must not expose unfinished backup settings entry");
 
   const en = loadRecovery("en").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(en, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  assert.deepEqual(Array.from(en, (x) => x.id), ["default"]);
+  assert.equal(en[0].title, "ccl-work");
+  assert.equal(en[0].sub, "Dispatch");
+  assert.equal(en[0].badge, "Current · new");
   for (const item of en) {
+    assert.equal(hasChinese(item.title), false, `English title leaked Chinese: ${item.title}`);
     assert.equal(hasChinese(item.label), false, `English label leaked Chinese: ${item.label}`);
     assert.equal(hasChinese(item.sub), false, `English sub leaked Chinese: ${item.sub}`);
+    assert.equal(hasChinese(item.badge), false, `English badge leaked Chinese: ${item.badge}`);
   }
 
-  // Without backup slots, settings link is offered.
+  // Without router backups or dispatch backups, only the existing dispatch channel is shown.
   const noSlotsSup = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
   const noSlotsEn = loadRecovery("en").recovery.convRetryOptions({ sup: noSlotsSup, worker: failedWorker, labels });
-  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default", "__settings__"]);
-  assert.equal(noSlotsEn[1].isSettings, true);
-  assert.equal(hasChinese(noSlotsEn[1].label), false);
+  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default"]);
+  assert.equal(hasChinese(noSlotsEn[0].label), false);
+
+  // Cooling badge uses time-only (HH:MM) for same-day recovery and date+time for cross-day recovery.
+  const fixedNow = new Date(2026, 11, 30, 13, 0, 0).getTime();
+  const sameDay = new Date(2026, 11, 30, 15, 10, 0).toISOString();
+  const nextDay = new Date(2026, 11, 31, 0, 40, 0).toISOString();
+  const coolingSup = {
+    worker_default: { kind: "codex", alias: "cx" },
+    dispatch_fallback: {
+      enabled: true,
+      slots: [
+        { id: "d1", kind: "antigravity", alias: "agp", number: 1, status: "limited", cooldown_end: sameDay },
+        { id: "d2", kind: "claude", alias: "ccf", number: 2, status: "limited", cooldown_end: nextDay },
+      ],
+    },
+  };
+  const coolZh = loadRecovery("zh").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });
+  assert.equal(coolZh[1].badge, "冷却至 15:10");
+  assert.equal(coolZh[2].badge, "冷却至 12-31 00:40");
+  const coolEn = loadRecovery("en").recovery.convRetryOptions({ sup: coolingSup, labels, now: fixedNow });
+  assert.equal(coolEn[1].badge, "Until 15:10");
+  assert.equal(coolEn[2].badge, "Until 12-31 00:40");
+});
+
+test("convRetryInlineButton uses .reply-ack.reply-retry with leading swap icon and mobile short label", () => {
+  for (const lang of ["zh", "en"]) {
+    const { recovery } = loadRecovery(lang);
+    const html = recovery.convRetryInlineButton({
+      event: { role: "collie", ref: "larkx-dev", retry_trigger: "t9001", retry_ext: "larkx", retry_conv: "larkx:oc_1" },
+      esc,
+      ico: (n) => `<svg data-icon="${n}"></svg>`,
+    });
+    assert.match(html, /class="reply-ack reply-retry"/);
+    assert.match(html, /data-icon="arrow-left-right"/);
+    assert.match(html, /data-icon="chevron-down"/);
+    assert.match(html, /class="lbl-full"/);
+    assert.match(html, /class="lbl-short"/);
+    if (lang === "zh") {
+      assert.match(html, />换通道重试</);
+      assert.match(html, />换通道</);
+    } else {
+      assert.equal(hasChinese(html), false, `EN inline button leaked Chinese: ${html}`);
+      assert.match(html, />Switch</);
+    }
+  }
 });
 
 test("convRetryEventRow and convRetryActions keep button outside <a> and stay bilingual", () => {

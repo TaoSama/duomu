@@ -74,9 +74,10 @@ async function mountConvRetryDemo(context) {
     id: "e-conv-err-1",
     role: "collie",
     thread: "chat:main",
-    text: "Dedicated agent larkx-dev-chat hit quota limit.",
+    text: "Dedicated agent larkx-dev-chat had no reply in this turn.",
     ref: "larkx-dev-chat",
     tone: "error",
+    check: true,
     retry_trigger: "t9001",
     retry_ext: "larkx",
     at: "2026-12-23T08:01:00Z",
@@ -120,7 +121,8 @@ async function mountConvRetryDemo(context) {
   );
   fixture = fixture.replace(
     "router: { alive: true,",
-    `router: { fallback: {
+    `worker_default: { kind: "codex", machine: "", alias: "cx" },
+    router: { fallback: {
       phase: "active",
       current_slot_id: "backup1",
       current_slot_number: 1,
@@ -173,18 +175,27 @@ async function openPage(t, { width, height, mobile, lang }) {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = ".demo-badge { display: none !important; }";
+      document.head.appendChild(style);
+    });
+  });
   t.after(() => assert.deepEqual(errors, [], `${width}/${lang}: page errors`));
   return page;
 }
 
 const viewports = [
-  { name: "desktop-1440", width: 1440, height: 900, mobile: false },
-  { name: "mobile-390", width: 390, height: 844, mobile: true },
+  { name: "desktop-1440", width: 1440, height: 900, mobile: false, narrowBtns: false },
+  { name: "fold-768", width: 768, height: 1024, mobile: false, narrowBtns: false },
+  { name: "mobile-390", width: 390, height: 844, mobile: true, narrowBtns: true },
+  { name: "mobile-360", width: 360, height: 800, mobile: true, narrowBtns: true },
 ];
 
 for (const vp of viewports) {
   for (const lang of ["zh", "en"]) {
-    test(`conv retry menu, ended hard-quota entry, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
+    test(`conv retry inline check row, dispatch-only menu, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
 
@@ -210,19 +221,32 @@ for (const vp of viewports) {
         assert.equal(crewBtnText, "换通道重试");
       }
 
-      // Open popover from crew chip and verify geometry + i18n + mobile touch targets.
+      // Open native .pick-pop picker from crew chip and verify dispatch-only items + Agent glyph + sheet on mobile.
       await crewRetryBtn.click();
-      const menu = page.locator("#conv-retry-menu");
+      const menu = page.locator("#pick-pop");
       await menu.waitFor({ state: "visible" });
       const menuGeom = await page.evaluate(() => {
-        const m = document.getElementById("conv-retry-menu");
+        const m = document.getElementById("pick-pop");
+        const sel = document.getElementById("conv-retry-select");
         const r = m.getBoundingClientRect();
-        const items = [...m.querySelectorAll('[role="menuitem"]')].map((b) => ({
-          id: b.dataset.convRetryPick,
-          text: b.textContent.trim(),
-          h: b.getBoundingClientRect().height,
-        }));
+        const items = [...m.querySelectorAll('.po[role="option"]')].map((b) => {
+          const opt = sel?.options?.[+b.dataset.i];
+          const subEl = b.querySelector(".pl > small");
+          const subRect = subEl?.getBoundingClientRect();
+          const subLH = subEl ? (parseFloat(getComputedStyle(subEl).lineHeight) || 18) : 0;
+          return {
+            id: opt?.value || "",
+            isSettings: opt?.dataset?.settings === "1",
+            hasGlyph: !!b.querySelector(".pi svg"),
+            title: b.querySelector(".pl > span")?.textContent?.trim() || "",
+            sub: subEl?.textContent?.trim() || "",
+            subSingleLine: !subEl || (subRect.height <= subLH * 1.45 && subEl.scrollWidth <= subEl.clientWidth + 1),
+            text: b.textContent.trim(),
+            h: b.getBoundingClientRect().height,
+          };
+        });
         return {
+          isSheet: m.classList.contains("sheet"),
           left: r.left,
           right: r.right,
           bottom: r.bottom,
@@ -232,31 +256,80 @@ for (const vp of viewports) {
           items,
         };
       });
-      assert.equal(menuGeom.overflowX, false, `${vp.name}/${lang}: no horizontal overflow with menu open`);
-      assert.ok(menuGeom.left >= 0 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: menu fits viewport horizontally`);
-      assert.ok(menuGeom.items.length >= 3, `${vp.name}/${lang}: expected active/default/backup options`);
+      assert.equal(menuGeom.overflowX, false, `${vp.name}/${lang}: no horizontal overflow with picker open`);
+      assert.ok(menuGeom.left >= -1 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: picker fits viewport horizontally`);
+      assert.equal(menuGeom.isSheet, vp.mobile, `${vp.name}/${lang}: mobile uses bottom sheet .pick-pop.sheet, desktop uses popover`);
+      assert.deepEqual(menuGeom.items.map((it) => it.id), ["default"], `${vp.name}/${lang}: picker must list only existing dispatch channel`);
+      assert.equal(menuGeom.items[0].hasGlyph, true, `${vp.name}/${lang}: option must show agent glyph`);
+      for (const it of menuGeom.items) {
+        assert.equal(it.subSingleLine, true, `${vp.name}/${lang}: subtitle must stay on one line without truncation (${it.sub})`);
+      }
+      assert.equal(menuGeom.items.some((it) => it.isSettings), false, `${vp.name}/${lang}: must not expose unfinished settings link`);
       if (lang === "en") {
         for (const it of menuGeom.items) {
-          assert.equal(hasChinese(it.text), false, `EN menu item leaked Chinese: ${it.text}`);
+          assert.equal(hasChinese(it.text), false, `EN picker item leaked Chinese: ${it.text}`);
         }
       }
       if (vp.mobile) {
         for (const it of menuGeom.items) {
-          assert.ok(it.h >= 43.5, `mobile menu item height ${it.h} >= 44`);
+          assert.ok(it.h >= 43.5, `mobile picker item height ${it.h} >= 44`);
         }
       }
 
-      // Close menu via Escape, then verify main-chat rows + mobile >=44px height (P1-9).
+      // Close menu via Escape, then verify inline check row (single row at 360/390/fold/desktop, same pill style, zero bold).
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "hidden" });
 
-      const collieRetry = page.locator('.say [data-id="e-conv-err-1"] button[data-conv-retry-menu][data-trigger="t9001"]');
+      const checkRow = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+      await checkRow.waitFor({ state: "visible" });
+      await checkRow.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      const rowCheck = await page.evaluate(() => {
+        const msg = document.querySelector('.say [data-id="e-conv-err-1"]');
+        const row = msg.querySelector(".reply-opts.reply-check.has-retry");
+        const extraBlock = msg.querySelector(".conv-retry-actions");
+        const btns = [...row.querySelectorAll("button")];
+        const rects = btns.map((b) => {
+          const r = b.getBoundingClientRect();
+          const cs = getComputedStyle(b);
+          return {
+            cls: b.className,
+            text: b.innerText.trim(),
+            y: Math.round(r.y),
+            h: Math.round(r.height),
+            w: Math.round(r.width),
+            fw: cs.fontWeight,
+            hasSwap: !!b.querySelector("svg"),
+          };
+        });
+        return {
+          hasExtraBlock: !!extraBlock,
+          btnCount: btns.length,
+          rows: new Set(rects.map((r) => r.y)).size,
+          overflowX: row.scrollWidth > row.clientWidth + 1,
+          rects,
+        };
+      });
+      assert.equal(rowCheck.hasExtraBlock, false, `${vp.name}/${lang}: must not render separate second-line .conv-retry-actions`);
+      assert.equal(rowCheck.btnCount, 4, `${vp.name}/${lang}: expected 4 buttons in check row`);
+      assert.equal(rowCheck.rows, 1, `${vp.name}/${lang}: all 4 buttons must stay on 1 row, got ${JSON.stringify(rowCheck.rects)}`);
+      assert.equal(rowCheck.overflowX, false, `${vp.name}/${lang}: check row must not overflow`);
+      assert.equal(rowCheck.rects[1].fw, rowCheck.rects[0].fw, `${vp.name}/${lang}: retry button must match ack font-weight`);
+      assert.equal(rowCheck.rects[1].h, rowCheck.rects[0].h, `${vp.name}/${lang}: retry button must match ack height`);
+      if (vp.narrowBtns || (vp.width <= 900 && lang === "en")) {
+        assert.equal(rowCheck.rects[1].text, lang === "en" ? "Switch" : "换通道", `${vp.name}/${lang}: short retry label`);
+        assert.equal(rowCheck.rects[3].text, lang === "en" ? "Mute" : "免扰", `${vp.name}/${lang}: short defer label`);
+      } else {
+        assert.equal(rowCheck.rects[1].text, lang === "en" ? "Switch channel & retry" : "换通道重试", `${vp.name}/${lang}: full retry label`);
+        assert.equal(rowCheck.rects[3].text, lang === "en" ? "Pin & mute" : "钉住免扰", `${vp.name}/${lang}: full defer label`);
+      }
+
+      const collieRetry = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check button[data-conv-retry-menu][data-trigger="t9001"]');
       await collieRetry.waitFor({ state: "visible" });
       const eventRetry = page.locator('.event[data-id="e-conv-err-2"] button[data-conv-retry-menu][data-trigger="t9002"]');
       await eventRetry.waitFor({ state: "visible" });
       if (lang === "en") {
-        assert.equal(hasChinese(await collieRetry.textContent()), false);
-        assert.equal(hasChinese(await eventRetry.textContent()), false);
+        assert.equal(hasChinese(await collieRetry.innerText()), false);
+        assert.equal(hasChinese(await eventRetry.innerText()), false);
       }
       if (vp.mobile) {
         const crewHit = await crewRetryBtn.evaluate(measureTouchHit);
@@ -274,7 +347,7 @@ for (const vp of viewports) {
       await conflictRetry.waitFor({ state: "visible" });
       await conflictRetry.click();
       await menu.waitFor({ state: "visible" });
-      await menu.locator('[data-conv-retry-pick="backup2"]').click();
+      await menu.locator('.po[role="option"]').first().click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 1);
       const toastEl = page.locator(".toast.attn").last();
@@ -322,7 +395,7 @@ for (const vp of viewports) {
 
       await paneRetry.click();
       await menu.waitFor({ state: "visible" });
-      await menu.locator('[data-conv-retry-pick="active"]').click();
+      await menu.locator('.po[role="option"]').first().click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 2);
       // P1-10: Error banner MUST disappear immediately after retry succeeds!
@@ -330,8 +403,36 @@ for (const vp of viewports) {
 
       const calls = await page.evaluate(() => window.__convRetryCalls);
       assert.equal(calls.length, 2, `${vp.name}/${lang}: expected 2 retry POST calls`);
-      assert.deepEqual(calls[0], { trigger_id: "t9409", worker: "", channel_id: "backup2" });
-      assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "active" });
+      assert.deepEqual(calls[0], { trigger_id: "t9409", worker: "", channel_id: "default" });
+      assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "default" });
     });
   }
 }
+
+test("runtime zh <-> en language switch re-renders inline retry row without wrapping at 360px", async (t) => {
+  const page = await openPage(t, { width: 360, height: 800, mobile: true, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const checkRow = page.locator('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+  await checkRow.waitFor({ state: "visible" });
+
+  const readRow = () => page.evaluate(() => {
+    const row = document.querySelector('.say [data-id="e-conv-err-1"] .reply-opts.reply-check.has-retry');
+    const btns = [...row.querySelectorAll("button")];
+    const ys = new Set(btns.map((b) => Math.round(b.getBoundingClientRect().y)));
+    return { rows: ys.size, texts: btns.map((b) => b.innerText.trim()) };
+  });
+
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["已看", "换通道", "忽略", "免扰"] });
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('.say [data-id="e-conv-err-1"] .reply-retry');
+    return btn && btn.innerText.trim() === "Switch";
+  });
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["Got it", "Switch", "Dismiss", "Mute"] });
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('.say [data-id="e-conv-err-1"] .reply-retry');
+    return btn && btn.innerText.trim() === "换通道";
+  });
+  assert.deepEqual(await readRow(), { rows: 1, texts: ["已看", "换通道", "忽略", "免扰"] });
+});

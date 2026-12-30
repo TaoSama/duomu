@@ -45,6 +45,20 @@
     return `${year}${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
+  function coolingTime(iso, now = Date.now()) {
+    const ms = Date.parse(iso || "");
+    if (!Number.isFinite(ms)) return "";
+    const date = new Date(ms);
+    const ref = new Date(now);
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    if (date.getFullYear() === ref.getFullYear() && date.getMonth() === ref.getMonth() && date.getDate() === ref.getDate()) {
+      return hm;
+    }
+    const year = date.getFullYear() === ref.getFullYear() ? "" : `${date.getFullYear()}-`;
+    return `${year}${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`;
+  }
+
   function targetName(target, labels) {
     return [labels[target?.kind] || target?.kind, target?.alias || target?.model].filter(Boolean).join(" · ");
   }
@@ -161,13 +175,27 @@
     return [kind, detail, machine].filter(Boolean).join(" · ");
   }
 
-  function convRetryButton({ worker = "", trigger = "", ext = "", conv = "", esc, ico, classes = "btn small ghost" }) {
+  function convRetryButton({ worker = "", trigger = "", ext = "", conv = "", esc, ico, classes = "reply-ack reply-retry", compact = false }) {
     if (!trigger) return "";
     const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
+    const shortLabel = globalThis.DuomuI18n?.t("conv.retryChannelShort") ?? "换通道";
+    const swap = typeof ico === "function" ? ico("arrow-left-right") : "";
     const chev = typeof ico === "function" ? ico("chevron-down") : "";
     const extAttr = ext ? ` data-ext="${esc(ext)}"` : "";
     const convAttr = conv ? ` data-conv="${esc(conv)}"` : "";
-    return `<button type="button" class="${classes}" data-conv-retry-menu="${esc(worker)}" data-trigger="${esc(trigger)}"${extAttr}${convAttr} aria-haspopup="menu" aria-expanded="false">${esc(label)}${chev}</button>`;
+    const textHTML = compact
+      ? `<span class="lbl-full">${esc(label)}</span><span class="lbl-short" aria-hidden="true">${esc(shortLabel)}</span>`
+      : `<span>${esc(label)}</span>`;
+    return `<button type="button" class="${classes}" data-conv-retry-menu="${esc(worker)}" data-trigger="${esc(trigger)}"${extAttr}${convAttr} title="${esc(label)}" aria-label="${esc(label)}" aria-haspopup="listbox" aria-expanded="false">${swap}${textHTML}${chev}</button>`;
+  }
+
+  function convRetryInlineButton({ event, esc, ico }) {
+    const trigger = event?.retry_trigger;
+    if (!trigger) return "";
+    const worker = event?.role === "collie" ? (event.ref || "") : "";
+    const ext = event?.retry_ext || "";
+    const conv = event?.retry_conv || "";
+    return convRetryButton({ worker, trigger, ext, conv, esc, ico, classes: "reply-ack reply-retry", compact: true });
   }
 
   function convRetryActions({ event, esc, ico }) {
@@ -185,12 +213,18 @@
       + `<div>${linkEventText(tag, text)}${workerState}${convRetryActions({ event, esc, ico })}</div></div>`;
   }
 
+  function convTargetTitle(target, labels = {}) {
+    const alias = String(target?.alias || "").trim();
+    if (alias) return alias;
+    const model = String(target?.model || "").trim();
+    if (model) return model;
+    return labels[target?.kind] || labels[convShortKind(target?.kind)] || target?.kind || "";
+  }
+
   function convRetryOptions({ sup, worker, ext = "", conv = "", labels = {}, machineName, now = Date.now() }) {
     const tr = (key, vars, fallback) => globalThis.DuomuI18n?.t
       ? globalThis.DuomuI18n.t(key, vars, fallback)
       : fallback;
-    const fb = sup?.router?.fallback || null;
-    const router = sup?.router || null;
     const convId = conv || worker?.conv || "";
     const baseConvId = convId ? String(convId).split("#")[0] : "";
     const extId = ext || (baseConvId ? baseConvId.split(":")[0] : "");
@@ -205,96 +239,83 @@
       alias: worker.alias,
       model: Array.isArray(worker.run) ? worker.run[0] : worker.model,
     }) : "";
+    const machineOf = (target) => {
+      if (!target?.machine) return "";
+      return typeof machineName === "function" ? (machineName(target.machine) || target.machine) : target.machine;
+    };
     const items = [];
     const seenIds = new Set();
-    const sameNote = () => tr("conv.channelCurrentNew", null, "当前通道·新会话");
     const pushItem = (item) => {
       if (!item || !item.id || seenIds.has(item.id)) return;
       seenIds.add(item.id);
       items.push(item);
     };
 
-    const activePhase = fb?.phase === "active" || fb?.phase === "primary_ready";
-    if (activePhase && fb?.current?.kind) {
-      const name = convTargetName(fb.current, labels, machineName);
-      const backup = tr("fallback.backup", { n: fb.current_slot_number || 1 }, `备用 #${fb.current_slot_number || 1}`);
-      const full = name ? `${backup}（${name}）` : backup;
-      const enFull = name ? `${backup} (${name})` : backup;
-      const shown = globalThis.DuomuI18n?.isEn?.() ? enFull : full;
-      const key = convTargetKey(fb.current);
-      pushItem({
-        id: "active",
-        label: tr("conv.channelActive", { name: shown }, `当前活跃 · ${shown}`),
-        sub: key && key === workerKey ? sameNote() : "",
-        key,
-      });
-    }
-
+    const dfb = sup?.dispatch_fallback || null;
     const dispatchKey = dispatch?.kind ? convTargetKey(dispatch) : "";
     if (dispatch?.kind) {
+      const title = convTargetTitle(dispatch, labels);
+      const role = tr("conv.roleDispatch", null, "派活通道");
+      const machine = machineOf(dispatch);
+      const isCur = Boolean(dispatchKey && dispatchKey === workerKey);
+      const coolEnd = dfb?.primary_cooldown_end ? Date.parse(dfb.primary_cooldown_end) : 0;
+      const cooling = coolEnd > now;
+      const coolText = cooling
+        ? tr("conv.channelCooling", { at: coolingTime(dfb.primary_cooldown_end, now) }, `冷却至 ${coolingTime(dfb.primary_cooldown_end, now)}`)
+        : "";
       const name = convTargetName(dispatch, labels, machineName);
       pushItem({
         id: "default",
+        glyph: convShortKind(dispatch.kind),
+        title,
         label: tr("conv.channelDispatch", { name }, `派活通道 · ${name}`),
-        sub: dispatchKey && dispatchKey === workerKey ? sameNote() : "",
+        sub: [role, machine].filter(Boolean).join(" · "),
+        badge: cooling ? coolText : (isCur ? tr("conv.badgeCurrentNew", null, "当前·新会话") : ""),
+        badgeTone: cooling ? "attn" : "",
+        current: isCur,
+        cooling,
         key: dispatchKey,
       });
     }
 
-    const primaryTarget = fb?.primary?.kind ? fb.primary : (router?.kind ? {
-      kind: router.kind,
-      machine: router.machine || "",
-      alias: router.alias || "",
-      model: router.launch_model || router.model || "",
-    } : null);
-    const primaryKey = primaryTarget ? convTargetKey(primaryTarget) : "";
-    if (primaryTarget && (!dispatchKey || primaryKey !== dispatchKey)) {
-      const name = convTargetName(primaryTarget, labels, machineName);
-      const coolEnd = fb?.primary_cooldown_end ? Date.parse(fb.primary_cooldown_end) : 0;
-      const sub = coolEnd > now
-        ? tr("conv.channelCooling", { at: recoveryDate(fb.primary_cooldown_end) }, `冷却至 ${recoveryDate(fb.primary_cooldown_end)}`)
-        : (primaryKey && primaryKey === workerKey ? sameNote() : "");
-      pushItem({
-        id: "primary",
-        label: tr("conv.channelPrimary", { name }, `主通道 · ${name}`),
-        sub,
-        key: primaryKey,
-      });
-    }
-
-    const slots = Array.isArray(fb?.slots) ? fb.slots : [];
-    let backupCount = 0;
+    const slots = Array.isArray(dfb?.slots) ? dfb.slots : [];
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
-      if (!slot?.id) continue;
-      backupCount++;
-      if (activePhase && fb.current_slot_id === slot.id) continue;
+      if (!slot?.id || !slot?.kind) continue;
       const num = slot.number || i + 1;
-      const name = slot.kind ? convTargetName(slot, labels, machineName) : (slot.label || slot.id);
+      const title = convTargetTitle(slot, labels);
+      const role = tr("conv.roleDispatchBackup", { n: num }, `派活备用 #${num}`);
+      const machine = machineOf(slot);
       const key = convTargetKey(slot);
+      const isCur = Boolean(key && key === workerKey);
       const coolEnd = slot.cooldown_end ? Date.parse(slot.cooldown_end) : 0;
-      let sub = "";
-      if (slot.status === "limited" && coolEnd > now) {
-        sub = tr("conv.channelCooling", { at: recoveryDate(slot.cooldown_end) }, `冷却至 ${recoveryDate(slot.cooldown_end)}`);
-      } else if (key && key === workerKey) {
-        sub = sameNote();
+      const cooling = slot.status === "limited" && coolEnd > now;
+      const coolText = cooling
+        ? tr("conv.channelCooling", { at: coolingTime(slot.cooldown_end, now) }, `冷却至 ${coolingTime(slot.cooldown_end, now)}`)
+        : "";
+      let badge = "";
+      let badgeTone = "";
+      if (cooling) {
+        badge = coolText;
+        badgeTone = "attn";
+      } else if (isCur) {
+        badge = tr("conv.badgeCurrentNew", null, "当前·新会话");
       } else if (slot.status === "healthy") {
-        sub = tr("conv.channelHealthy", null, "可用");
+        badge = tr("conv.channelHealthy", null, "可用");
+        badgeTone = "ok";
       }
+      const name = convTargetName(slot, labels, machineName);
       pushItem({
         id: slot.id,
+        glyph: convShortKind(slot.kind),
+        title,
         label: tr("conv.channelBackup", { n: num, name }, `备用 #${num} · ${name}`),
-        sub,
+        sub: [role, machine].filter(Boolean).join(" · "),
+        badge,
+        badgeTone,
+        current: isCur,
+        cooling,
         key,
-      });
-    }
-
-    if (backupCount === 0) {
-      pushItem({
-        id: "__settings__",
-        label: tr("conv.channelSettings", null, "配置备用通道…"),
-        sub: "",
-        isSettings: true,
       });
     }
     return items;
@@ -311,6 +332,7 @@
     failoverBar,
     quotaCard,
     convRetryButton,
+    convRetryInlineButton,
     convRetryActions,
     convRetryEventRow,
     convRetryOptions,

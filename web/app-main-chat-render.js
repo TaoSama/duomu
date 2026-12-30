@@ -221,7 +221,11 @@ duomuApp.register(function* (shared) {
       }
       if (e.check && e.id) {
         if (entryPending(idx, e.id, opts)) {
-          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${dismissButtonHTML(e.id)}${deferBtn}</div>`;
+          const retryBtn = e.retry_trigger
+            ? (globalThis.duomuRouterRecovery?.convRetryInlineButton?.({ event: e, esc: shared.esc, ico: shared.ico }) ?? "")
+            : "";
+          const rowCls = retryBtn ? "reply-opts reply-check has-retry" : "reply-opts reply-check";
+          return `<div class="${rowCls}" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${retryBtn}${dismissButtonHTML(e.id)}${deferBtn}</div>`;
         }
         return renderSettledCheck(e, findSettledReply(idx, e.id, opts));
       }
@@ -644,7 +648,9 @@ duomuApp.register(function* (shared) {
         } else if (e.role === "collie") {
           const rk = rowKeyOf(e, pendingIdx++);
           const qHTML = quote(e);
-          const optsHTML = replyOpts(e, ei) + (e.retry_trigger
+          const baseOpts = replyOpts(e, ei);
+          const hasInlineRetry = baseOpts.includes("data-conv-retry-menu=");
+          const optsHTML = baseOpts + (e.retry_trigger && !hasInlineRetry
             ? (globalThis.duomuRouterRecovery?.convRetryActions?.({ event: e, esc: shared.esc, ico: shared.ico }) ?? "")
             : "");
           const wLinks = workerLinks(e);
