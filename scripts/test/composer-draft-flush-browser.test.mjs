@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 if (!playwright) throw new Error("Run sh scripts/check.sh --component browser or set COLLIE_TEST_PLAYWRIGHT.");
@@ -121,7 +122,7 @@ ${sessionAnchor}`,
     const full = path.join(demoDir, rel);
     if (!full.startsWith(demoDir)) return route.fulfill({ status: 404 });
     try {
-      const body = await readFile(full);
+      const body = rel === "index.html" ? pageWithScripts(demoDir) : await readFile(full);
       return route.fulfill({ status: 200, contentType: MIME[path.extname(full)] || "application/octet-stream", body });
     } catch {
       return route.fulfill({ status: 404 });
