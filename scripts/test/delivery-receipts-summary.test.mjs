@@ -441,3 +441,21 @@ test("screen rejection class does not duplicate the read-back reason", () => {
   receipts.detail(dialog2, net, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
   assert.match(dialog2.body.innerHTML, /网络中断，确认证据未能回传/);
 });
+
+test("model refusal stays on the original receipt and follows language changes", () => {
+  let lang = 0;
+  const ctx = { duomuIcons: { svg: () => "" }, DuomuI18n: {
+    add(dict) { this.dict = dict; },
+    t(key) { return this.dict[key][lang]; },
+  } };
+  ctx.window = ctx;
+  for (const file of ["i18n-chat.js", "delivery-receipts.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(webDir, file), "utf8"), ctx);
+  }
+  const entry = { id: "e1", role: "user", model_refused: true, receipt: { state: "delivered" } };
+  const render = () => ctx.duomuDeliveryReceipts.line(entry, esc, () => "12:00");
+  assert.match(render(), /delivery-receipt bad.*这次模型没有回答/);
+  lang = 1;
+  assert.match(render(), /The model did not answer this time/);
+  assert.doesNotMatch(render(), /action="retry"/);
+});

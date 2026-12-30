@@ -125,6 +125,8 @@ func routerScreenErrorFull(screen string, replied bool, enableQuota ...bool) (st
 		// An unindented CLI stop can follow an indented tool result.
 		topLevel := raw == line
 		switch {
+		case !replied && (!output || tool && topLevel || strings.HasPrefix(line, "⎿") || api) && claudeRefusal(body):
+			msg, last = body, 0
 		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "✗") || strings.HasPrefix(line, "✘"):
 			if (!output || topLevel) && (isRouterStopBody(body) || quota && classifyRouterQuotaError(body) != quotaNone) {
 				msg = line
@@ -200,6 +202,16 @@ func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...str
 		}
 	}
 	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied, sp.st.Settings.RouterFailover.Enabled)
+	session := sp.routerQuotaSessionLocked(pane)
+	if len(sessions) > 0 {
+		session = sessions[0]
+	}
+	if claudeRefusal(fullMsg) {
+		if sp.settleRefusalLocked(ctx, turn, session, fullMsg) {
+			return
+		}
+		fullMsg = ""
+	}
 	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
 			sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusOK, timerRunFallbackSummary, "", "", sp.now())
@@ -216,9 +228,9 @@ func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...str
 		}
 		return
 	}
-	session := sp.routerQuotaSessionLocked(pane)
-	if len(sessions) > 0 {
-		session = sessions[0]
+	if turn.RefusalRetried {
+		sp.saveRouterProgressLocked(nil, sp.routerFresh)
+		return
 	}
 	if sp.handleRouterQuotaLocked(pane, session, fullMsg, nil) {
 		return

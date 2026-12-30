@@ -27,6 +27,7 @@ type routerTurn struct {
 	RedactError        bool      `json:"redact_error,omitempty"`
 	HandoffUnconfirmed bool      `json:"handoff_unconfirmed,omitempty"`
 	Alerted            bool      `json:"alerted,omitempty"`
+	RefusalRetried     bool      `json:"refusal_retried,omitempty"`
 	PromiseActions     []string  `json:"promise_actions,omitempty"`
 }
 
@@ -147,6 +148,7 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		next := routerTurn{Pane: attempt.Pane, StartedAt: attempt.At}
 		if turn := progress.turn; turn != nil {
 			next.Triggers = turn.Triggers
+			next.RefusalRetried = turn.RefusalRetried
 			next.PromiseActions = slices.Clone(turn.PromiseActions)
 			next.StartedAt = turn.StartedAt
 			next.RedactError = turn.RedactError

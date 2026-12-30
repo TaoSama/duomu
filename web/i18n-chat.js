@@ -449,6 +449,7 @@ globalThis.DuomuI18n?.add({
     // Delivery receipts
     "rcpt.sending": ["发送中…", "Sending…"],
     "rcpt.delivered": ["已送达", "Delivered"],
+    "rcpt.refused": ["这次模型没有回答", "The model did not answer this time"],
     "rcpt.interrupted": ["处理受阻", "Interrupted"],
     "rcpt.in_session": ["已送进会话", "In session"],
     "rcpt.unknown": ["不确定送进去没有", "Delivery uncertain"],
