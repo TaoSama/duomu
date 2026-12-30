@@ -68,33 +68,62 @@ func (sp *Super) convBusyForRetryLocked(key, retryingTriggerID, thread string, e
 	return false
 }
 
-func (sp *Super) resolveConvChannelLocked(dispatch routerTargetRef, channelID string) (convChannelTarget, string, int, string) {
+func (sp *Super) resolveConvChannelLocked(dispatch routerTargetRef, channelID string, botRoute larkBotRoute) (convChannelTarget, string, int, string) {
 	st := sp.st.Settings
 	dispatch = normalizedConvTarget(dispatch)
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
 	var target routerTargetRef
-	switch channelID {
-	case "active":
-		target = normalizedConvTarget(sp.currentRouterTargetLocked())
-	case "primary":
-		target = normalizedConvTarget(primaryRouterTarget(st))
-	case "default":
-		target = dispatch
-	default:
-		found := false
-		for _, slot := range st.RouterFailover.Chain {
-			if slot.Enabled && slot.ID == channelID {
-				target = normalizedConvTarget(slot.target())
-				found = true
-				break
+	if dispatchConfigured {
+		switch channelID {
+		case "default":
+			target = dispatch
+		default:
+			found := false
+			for _, slot := range st.DispatchFailover.Chain {
+				if slot.Enabled && slot.ID == channelID {
+					target = normalizedConvTarget(slot.target())
+					found = true
+					break
+				}
+			}
+			if !found {
+				return convChannelTarget{}, "", http.StatusBadRequest, "未知通道，请刷新后重试"
+			}
+			if botRoute.profile.Enabled && botRoute.profile.LimitToCwd && target.Machine != botRoute.machine {
+				return convChannelTarget{}, "", http.StatusBadRequest, "该飞书机器人已限制工作目录，不能切换至其他电脑"
 			}
 		}
-		if !found {
-			return convChannelTarget{}, "", http.StatusBadRequest, "未知通道，请刷新后重试"
+	} else {
+		switch channelID {
+		case "active":
+			target = normalizedConvTarget(sp.currentRouterTargetLocked())
+		case "primary":
+			target = normalizedConvTarget(primaryRouterTarget(st))
+		case "default":
+			target = dispatch
+		default:
+			found := false
+			for _, slot := range st.RouterFailover.Chain {
+				if slot.Enabled && slot.ID == channelID {
+					target = normalizedConvTarget(slot.target())
+					found = true
+					break
+				}
+			}
+			if !found {
+				return convChannelTarget{}, "", http.StatusBadRequest, "未知通道，请刷新后重试"
+			}
 		}
 	}
 	k := kinds[target.Kind]
 	if k == "" {
 		return convChannelTarget{}, "", http.StatusBadRequest, "目标通道未配置有效的 Agent"
+	}
+	if botRoute.profile.Enabled && botRoute.profile.LimitToCwd && target.Machine != botRoute.machine {
+		return convChannelTarget{}, "", http.StatusBadRequest, "该飞书机器人已限制工作目录，不能切换至其他电脑"
+	}
+	if dispatchConfigured && sp.aliasKnownDisabledOrMissingLocked(target) {
+		return convChannelTarget{}, "", http.StatusBadRequest, "目标通道的启动别名在目标电脑上不可用"
 	}
 	if sp.s != nil && sp.s.herdr != nil {
 		m, err := sp.s.herdr.machine(target.Machine)
@@ -107,19 +136,20 @@ func (sp *Super) resolveConvChannelLocked(dispatch routerTargetRef, channelID st
 	}
 	followed := target.key() != dispatch.key()
 	var fallbackGen uint64
-	if followed && sp.routerFallback.Active {
+	if !dispatchConfigured && followed && sp.routerFallback.Active {
 		fallbackGen = sp.routerFallback.SwitchGen
 	}
 	out := convChannelTarget{
-		SlotID:      target.SlotID,
-		Kind:        target.Kind,
-		Machine:     target.Machine,
-		Alias:       target.Alias,
-		Model:       target.Model,
-		Effort:      target.Effort,
-		Manual:      true,
-		Followed:    followed,
-		FallbackGen: fallbackGen,
+		SlotID:       target.SlotID,
+		Kind:         target.Kind,
+		Machine:      target.Machine,
+		Alias:        target.Alias,
+		Model:        target.Model,
+		Effort:       target.Effort,
+		Manual:       true,
+		Followed:     followed,
+		FromDispatch: dispatchConfigured && channelID != "default",
+		FallbackGen:  fallbackGen,
 	}
 	return out, routerFallbackLabel(target), http.StatusOK, ""
 }
@@ -202,7 +232,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dispatch, botRoute := sp.convDispatchTargetLocked(conv)
-	if conv.Ext == larkBotID && botRoute.profile.Enabled && body.ChannelID != "default" {
+	if conv.Ext == larkBotID && botRoute.profile.Enabled && body.ChannelID != "default" && !sp.dispatchFailoverConfiguredLocked() {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusBadRequest, "该飞书机器人已配置独立专属通道")
 		return
@@ -250,23 +280,66 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
 		return
 	}
-	target, label, status, errMsg := sp.resolveConvChannelLocked(dispatch, body.ChannelID)
+	target, label, status, errMsg := sp.resolveConvChannelLocked(dispatch, body.ChannelID, botRoute)
 	if status != http.StatusOK {
 		sp.mu.Unlock()
 		writeConvRetryError(w, status, errMsg)
 		return
 	}
-
+	origTarget := target
 	ensureMap(&sp.convRetryInFlight)
 	sp.convRetryInFlight[trig.ID] = true
 	inFlightHeld := true
-	defer func() {
+	releaseInFlight := func() {
 		if inFlightHeld {
 			sp.mu.Lock()
 			delete(sp.convRetryInFlight, trig.ID)
+			inFlightHeld = false
 			sp.mu.Unlock()
 		}
-	}()
+	}
+	defer releaseInFlight()
+
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	needStrictAliasCheck := dispatchConfigured && target.Alias != "" && s.herdr != nil
+	if needStrictAliasCheck {
+		checkMachine, checkAlias, checkKind := target.Machine, target.Alias, kinds[target.Kind]
+		sp.mu.Unlock()
+		aliasCtx, aliasCancel := context.WithTimeout(r.Context(), aliasAskTimeout)
+		_, aliasErr := s.aliasOn(aliasCtx, checkMachine, checkAlias, checkKind)
+		aliasCancel()
+		if aliasErr != nil {
+			releaseInFlight()
+			writeConvRetryError(w, http.StatusBadRequest, fmt.Sprintf("目标通道的启动别名不可用：%v", aliasErr))
+			return
+		}
+		sp.mu.Lock()
+		// Re-check latest trigger/channel state after releasing lock for alias probe.
+		curTrig, curErr := sp.deliveryTriggerLocked(body.TriggerID)
+		if curErr != nil || curTrig == nil || len(curTrig.Deliveries) > 0 || (curTrig.Status == "queued" && curTrig.WaitForConvWorker && curTrig.ConvChannel != nil) {
+			delete(sp.convRetryInFlight, trig.ID)
+			inFlightHeld = false
+			sp.mu.Unlock()
+			writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
+			return
+		}
+		dispatch, botRoute = sp.convDispatchTargetLocked(conv)
+		target, label, status, errMsg = sp.resolveConvChannelLocked(dispatch, body.ChannelID, botRoute)
+		if status != http.StatusOK {
+			delete(sp.convRetryInFlight, trig.ID)
+			inFlightHeld = false
+			sp.mu.Unlock()
+			writeConvRetryError(w, status, errMsg)
+			return
+		}
+		if !convChannelTargetEqual(origTarget, target) {
+			delete(sp.convRetryInFlight, trig.ID)
+			inFlightHeld = false
+			sp.mu.Unlock()
+			writeConvRetryError(w, http.StatusConflict, "所选备用通道已变更，请重新选择")
+			return
+		}
+	}
 
 	var oldName string
 	var oldCreatedAt time.Time
@@ -337,6 +410,19 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
 	}
+	dispatch, botRoute = sp.convDispatchTargetLocked(conv)
+	curTarget, curLabel, curStatus, curErr := sp.resolveConvChannelLocked(dispatch, body.ChannelID, botRoute)
+	if curStatus != http.StatusOK {
+		sp.mu.Unlock()
+		writeConvRetryError(w, curStatus, curErr)
+		return
+	}
+	if !convChannelTargetEqual(origTarget, curTarget) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "所选备用通道已变更，请重新选择")
+		return
+	}
+	target, label = curTarget, curLabel
 	reloaded, err := sp.deliveryTriggerLocked(body.TriggerID)
 	if err != nil || reloaded == nil {
 		sp.mu.Unlock()

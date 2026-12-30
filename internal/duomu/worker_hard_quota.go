@@ -340,6 +340,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 		}
 	} else {
+		sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
 		// A dedicated document worker must settle its pending extension turn so
 		// the external conversation is not left waiting forever.
 		sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
