@@ -208,15 +208,23 @@ class UnauthorizedKeepAliveTest {
             withTimeout(10_000) {
                 while (rt.state.value.status != SyncStatus.SYNCED || rt.hubStreamScope.value != session.scope) delay(20)
             }
+            // Let the initial sync finish so that only the retry can bring the next COMPLETED snapshot.
+            withTimeout(10_000) { while (rt.state.value.busy) delay(20) }
             val sessionChecksBefore = sessionCalls.get()
             val completedBefore = completedCalls.get()
+            val completedAtBefore = rt.state.value.dashboard.completedFetchedAt
 
             // Optional completed feed returns a transient 401 while /api/session stays 200 OK.
             completed401Remaining = 1
             streamSink.writeUtf8("event: tasks-version\ndata: \"v1\"\n\n").flush()
 
             withTimeout(10_000) {
-                while (sessionCalls.get() <= sessionChecksBefore || completedCalls.get() < completedBefore + 2) {
+                // The Hub counts a request before the app applies its answer, so wait for the applied feed.
+                while (
+                    sessionCalls.get() <= sessionChecksBefore ||
+                    completedCalls.get() < completedBefore + 2 ||
+                    rt.state.value.dashboard.completedFetchedAt == completedAtBefore
+                ) {
                     delay(20)
                 }
             }
