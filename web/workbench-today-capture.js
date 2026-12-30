@@ -217,7 +217,7 @@
     let needsSync = false;
     const turns = new Map(); // client_id -> message sent from here
     const sentFiles = new Set(); // already in a message, whatever the stored draft still says
-    const customDrafts = new Map(Object.entries(saved?.custom || {})); // reply id -> own answer being written
+    const customDrafts = new Map(Object.entries(saved?.custom || {})); // reply id -> { text, turn }: own answer being written
 
     let fileBox = null;
     // Attachments go where Duomu itself runs, as in the main chat.
@@ -399,6 +399,8 @@
       held = null;
       draft = joinText(text, draft);
       for (const f of files) f.stamp = makeId();
+      // Stored files keep the order they were added in: these now come after the ones put back.
+      if (files.length) for (const f of fileDraft.files) f.id = makeId();
       fileDraft.files = [...files, ...fileDraft.files];
       persistDraft();
       return () => {
@@ -416,6 +418,10 @@
     const savedAttachments = (list) => (Array.isArray(list) ? list : [])
       .map(({ id, name, size, path, uploadedAt, machine }) => ({ id, name, size, path, uploadedAt, machine }));
 
+    const savedTurn = (turn) => ({
+      clientId: turn.clientId, entryId: turn.entryId, text: turn.text, at: turn.at, attachments: savedAttachments(turn.attachments),
+    });
+
     // Messages the hub has not confirmed. The main chat only keeps them in memory.
     function unconfirmed() {
       return currentPendingSays().filter((p) => p && !p.id && turns.get(p.client_id)?.committed);
@@ -429,11 +435,9 @@
         answer: !!p.answer, topic: p.topic || "", state: p.receipt?.state || "", reason: p.receipt?.reason || "",
         option: !!turns.get(p.client_id).option, attachments: savedAttachments(turns.get(p.client_id).attachments),
       }));
-      const custom = Object.fromEntries([...customDrafts].filter(([, text]) => text));
+      const custom = Object.fromEntries([...customDrafts].filter(([, d]) => d.text).map(([id, d]) => [id, { text: d.text, turn: savedTurn(d.turn) }]));
       const record = {
-        turn: mode === "expanded" && turn ? {
-          clientId: turn.clientId, entryId: turn.entryId, text: turn.text, at: turn.at, attachments: savedAttachments(turn.attachments),
-        } : null,
+        turn: mode === "expanded" && turn ? savedTurn(turn) : null,
         outbox, custom,
       };
       writeStorage(globalThis.sessionStorage, TURN_KEY, record.turn || outbox.length || Object.keys(custom).length ? record : null);
@@ -626,7 +630,7 @@
           `<button type="button" class="reply-opt" data-wb-cap-opt="${esc(o)}" data-entry="${esc(reply.id)}"${dis}>${esc(o)}</button>`
         ).join("");
         const writeOpen = writingOptEntryId === reply.id;
-        const written = customDrafts.get(reply.id) || "";
+        const written = customDrafts.get(reply.id)?.text || "";
         const writeLabel = tx("chat.writeOwn", "自己写");
         const writeBtn = `<button type="button" class="reply-opt-write" data-wb-cap-write="${esc(reply.id)}" aria-expanded="${writeOpen ? "true" : "false"}"${dis}>${ico("pencil")}<span>${esc(writeLabel)}</span></button>`;
         const customBox = writeOpen
@@ -1023,7 +1027,7 @@
 
     async function handleOptionClick(entryId, optText, isAnswer) {
       if (!entryId || !optText || optBusy?.has?.(entryId)) return;
-      const era = epoch;
+      const era = epoch, turn = activeTurn;
       optBusy?.add?.(entryId);
       if (isAnswer) customDrafts.delete(entryId);
       if (writingOptEntryId === entryId) writingOptEntryId = "";
@@ -1063,7 +1067,7 @@
             // Not accepted: the words go back to where they were written.
             const list = currentPendingSays(), at = list.indexOf(mine);
             if (at >= 0) list.splice(at, 1);
-            customDrafts.set(entryId, joinText(optText, customDrafts.get(entryId) || ""));
+            customDrafts.set(entryId, { text: joinText(optText, customDrafts.get(entryId)?.text || ""), turn });
             if (!writingOptEntryId) writingOptEntryId = entryId;
           }
           persistTurn();
@@ -1178,7 +1182,7 @@
           autoSizeTextarea(ta);
           syncSendButton();
         } else if (ta?.matches?.("[data-wb-cap-custom-input]")) {
-          customDrafts.set(ta.closest("form")?.dataset.wbCapCustomForm || "", ta.value);
+          customDrafts.set(ta.closest("form")?.dataset.wbCapCustomForm || "", { text: ta.value, turn: activeTurn });
           persistTurn();
           autoSizeTextarea(ta);
           const btn = ta.closest("form")?.querySelector("[data-wb-cap-custom-send]");
@@ -1212,7 +1216,7 @@
         } else if (form?.matches?.("[data-wb-cap-custom-form]")) {
           e.preventDefault();
           const entryId = form.dataset.wbCapCustomForm;
-          const val = (customDrafts.get(entryId) || "").trim();
+          const val = (customDrafts.get(entryId)?.text || "").trim();
           if (entryId && val) void handleOptionClick(entryId, val, true);
         }
       });
@@ -1220,9 +1224,15 @@
       root.addEventListener("click", (e) => {
         if (e.target.closest("[data-wb-cap-open]")) {
           e.stopPropagation();
-          // A message that did not get through is still here: show it again.
+          // A message or an own answer that did not get through is still here: show it again.
           const open = currentPendingSays().filter((p) => p && !p.id && turns.has(p.client_id) && !turns.get(p.client_id).option).at(-1);
-          activeTurn = open ? turns.get(open.client_id) : null;
+          const [replyId, answer] = open ? [] : [...customDrafts].filter(([id, d]) => {
+            if (!d.text) return false;
+            const { replies, settledMap } = matchExchangeReplies(currentEntries(latestState), d.turn.entryId, currentPendingSays(), optSettledLocal);
+            return replies.some((r) => r.id === id) && !settledMap.has(id);
+          }).at(-1) || [];
+          activeTurn = open ? turns.get(open.client_id) : answer ? { ...answer.turn, committed: true } : null;
+          writingOptEntryId = replyId || "";
           mode = activeTurn ? "expanded" : "editing";
           persistTurn();
           renderShell(true);
