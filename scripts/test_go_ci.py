@@ -292,7 +292,27 @@ class ShardTests(unittest.TestCase):
                     check.run_browser_suites(check.BROWSER_TESTS, env=env)
                 notices = [line for line in output.getvalue().splitlines() if line.startswith(prefix)]
                 self.assertEqual(len(notices), 1, output.getvalue())
-                self.assertIn("scripts/test/new.mjs took 0s", notices[0])
+                self.assertIn("scripts/test/new.mjs took 1s", notices[0])
+
+    def test_a_browser_time_that_is_no_positive_number_counts_as_missing(self):
+        # json reads NaN and Infinity too.
+        for value in (None, "90", True, False, 0, -5, float("nan"), float("inf"), [90]):
+            with self.subTest(value=value), self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": value, "short.mjs": 10}):
+                weights, unrecorded = check.browser_weights()
+                self.assertEqual([weights[name] for name in check.BROWSER_TESTS], [200, 90, 200, 10])
+                self.assertEqual(unrecorded, {"scripts/test/new.mjs"})
+            with self.subTest(removed_suite=value), self.with_browser_times({"long.mjs": 200, "removed.mjs": value}):
+                self.assertEqual(set(check.browser_weights()[0].values()), {200})
+        with self.with_browser_times({"mid.mjs": 90, "removed.mjs": 999}):
+            self.assertEqual(set(check.browser_weights()[0].values()), {90})
+
+    def test_browser_suites_run_without_any_recorded_time(self):
+        with self.with_browser_times({}):
+            for state in ("empty", "missing"):
+                with self.subTest(state):
+                    self.assertEqual(set(check.browser_weights()[0].values()), {check.DEFAULT_BROWSER_WEIGHT})
+                    self.assertEqual(sorted(check.browser_shard(0, 2) + check.browser_shard(1, 2)), sorted(check.BROWSER_TESTS))
+                check.BROWSER_WEIGHTS.unlink(missing_ok=True)
 
     def test_ci_matrix_covers_every_shard(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text()
