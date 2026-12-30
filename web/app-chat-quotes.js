@@ -296,7 +296,8 @@ duomuApp.register(function* (shared) {
           ? parseFloat(getComputedStyle(surface.form, "::before").height) : 0;
         const low = r.bottom > visibleBottom + draftSpace - selectionGap && r.top - visibleTop >= selectionGap;
         const keepInput = (typeof shared.promptButtonsOn === "function" && shared.promptButtonsOn());
-        pending.mobileMode = (formHidden || (low && !keepInput)) ? "top" : keepInput || cboxRect.height > 140 ? "above" : "dock";
+        const aboveH = (typeof getComputedStyle === "function" && parseFloat(getComputedStyle(cbox).getPropertyValue("--quote-above-h"))) || 140;
+        pending.mobileMode = (formHidden || (low && !keepInput)) ? "top" : keepInput || cboxRect.height > aboveH ? "above" : "dock";
       }
       const mode = pending.mobileMode;
       showMode(mode);
