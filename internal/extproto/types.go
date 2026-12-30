@@ -422,6 +422,7 @@ type InboxRecentResult struct {
 	History      *InboxHistory    `json:"history,omitempty"`
 	Lark         *LarkInbox       `json:"lark,omitempty"`
 	ProcessingMS float64          `json:"processing_ms,omitempty"`
+	RateLimited  bool             `json:"rate_limited,omitempty"` // part of this read was limited; its messages stand
 }
 
 type InboxMediaRequest struct {

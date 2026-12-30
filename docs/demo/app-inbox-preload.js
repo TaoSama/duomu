@@ -7,17 +7,25 @@ duomuApp.register(function* (shared) {
     get inboxPreload() { return inboxPreload; },
   };
 
-  const MOST_IN_VIEW = 4, MOST = 8;
+  const MOST = 8; // with those off the screen; every chat on it is read
+  const AT_ONCE = 2;
+  const HELD_UP_MS = 300;
+  const GIVEN_UP_MS = 2000; // about how long a read given up here goes on over there
   const SETTLE_MS = 300;
   const TIMEOUT_MS = 16_000; // the hub gives up a little earlier (inboxOpenWait)
   const AGAIN_MS = 60_000; // a busy chat is not read again for every message
-  const PAUSE_MS = 30_000; // after a failure: the line is slow or down
+  const PAUSE_MS = 30_000, PAUSE_MOST_MS = 10 * 60_000; // after a failure or a limit, twice as long each time in a row
 
-  // One at a time: whatever has left the extension reaches the hub before the
-  // answer to an opening does (docs/pitfall/web-latency.md).
+  // Whatever has left the extension reaches the hub before the answer to an
+  // opening does (docs/pitfall/web-latency.md). Once that has held an opening up
+  // by more than HELD_UP_MS, this page reads one at a time.
   const running = new Map(); // id → { controller, on: whether Duomu handled it when asked }
   const tried = new Map(); // id → when
-  let queue = [], timer, pausedUntil = 0, pressed = false;
+  let queue = [], timer, pausedUntil = 0, pauses = 0, pressed = false;
+  let givenUp = 0; // still on their way, so they count
+  let atOnce = AT_ONCE;
+  let quickest = Infinity; // the best time of the line
+  let ahead = 0; // how many reads the last opening came behind
 
   // An opening under way has the line to itself: a read given up here still
   // sends its answer from the extension to the hub.
@@ -34,14 +42,35 @@ duomuApp.register(function* (shared) {
     return !kept || kept.last_at !== c.last_at || kept.preview !== c.preview;
   }
 
+  function pause() {
+    if (Date.now() < pausedUntil) return; // two under way fail together
+    pausedUntil = Date.now() + Math.min(PAUSE_MS * 2 ** pauses++, PAUSE_MOST_MS);
+    queue = [];
+  }
+  // The part of an answer's time that is neither the hub's nor the extension's.
+  const lineTime = (headers) => Number(/\brelay;dur=([\d.]+)/.exec(headers.get("Server-Timing") || "")?.[1]) || 0;
+  function received(headers) {
+    const ms = lineTime(headers);
+    if (ms) quickest = Math.min(quickest, ms);
+  }
+  // headers: an opening's answer, or none when it did not come in time.
+  function opened(headers) {
+    const ms = headers ? lineTime(headers) : Infinity;
+    if (ahead >= AT_ONCE && ms - quickest > HELD_UP_MS) atOnce = 1;
+    ahead = 0;
+  }
+
   function read(id) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
     tried.set(id, Date.now());
     const read = { controller, on: !!convOf(id)?.on };
     running.set(id, read);
-    (0, shared.preloadInboxConv)(id, controller.signal).catch((err) => {
-      if (running.get(id) === read) pausedUntil = Date.now() + PAUSE_MS;
+    (0, shared.preloadInboxConv)(id, controller.signal, received).then((limited) => {
+      if (limited) pause();
+      else if (Date.now() >= pausedUntil) pauses = 0;
+    }).catch((err) => {
+      if (running.get(id) === read) pause();
       console.debug("reading a conversation ahead:", err.message);
     }).finally(() => {
       clearTimeout(timeout);
@@ -52,7 +81,7 @@ duomuApp.register(function* (shared) {
   function pump() {
     if (!queue.length) return;
     if (!allowed()) { queue = []; return; }
-    while (queue.length && !running.size) {
+    while (queue.length && running.size + givenUp < atOnce) {
       const c = convOf(queue.shift());
       if (readable(c)) read(c.id);
     }
@@ -96,10 +125,10 @@ duomuApp.register(function* (shared) {
     const inView = rows.filter((row) => within(row, view.top, bottom));
     const convs = (some) => some.map((row) => convOf(row.dataset.conv)).filter(Boolean);
     const wanted = new Set([
-      ...convs(inView).slice(0, MOST_IN_VIEW).filter((c) => aheadOfView(c) || inViewOnly(c)),
+      ...convs(inView).filter((c) => aheadOfView(c) || inViewOnly(c)),
       ...convs(rows).filter((c) => aheadOfView(c) && c.unread && !c.muted),
     ]);
-    queue = [...wanted].slice(0, MOST)
+    queue = [...wanted].slice(0, Math.max(MOST, inView.length))
       .filter((c) => readable(c) && outdated(c) && Date.now() - (tried.get(c.id) || 0) > AGAIN_MS).map((c) => c.id);
     pump();
   }
@@ -117,10 +146,14 @@ duomuApp.register(function* (shared) {
     running.delete(id);
     tried.delete(id);
     read.controller.abort();
+    givenUp++;
+    setTimeout(() => { givenUp--; pump(); }, GIVEN_UP_MS);
   }
-  function stop() {
+  // opening: the chat that ends it by being opened. Its own read does not stand in its way.
+  function stop(opening) {
     clearTimeout(timer);
     queue = [];
+    ahead = opening ? running.size + givenUp - running.has(opening) : 0;
     for (const id of [...running.keys()]) drop(id);
   }
 
@@ -143,5 +176,5 @@ duomuApp.register(function* (shared) {
     if (document.hidden) stop(); else look();
   });
 
-  const inboxPreload = { look, drop, recheck, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };
+  const inboxPreload = { look, drop, recheck, stop, pause, opened, reset() { stop(); tried.clear(); pausedUntil = pauses = 0; } };
 });

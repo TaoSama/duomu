@@ -98,7 +98,7 @@ duomuApp.register(function* (shared) {
       if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
       globalThis.duomuInboxMention?.clear?.(id);
       shared.inboxJumpBack = null;
-      shared.inboxPreload.stop();
+      shared.inboxPreload.stop(id);
       shared.inboxDetail = inboxShown = onShown = null;
       showKeptConv(id, prevConv);
       shared.inboxPreview = !shared.inboxDetail && prevConv ? { conv: prevConv } : null;

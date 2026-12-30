@@ -159,6 +159,9 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	if recent.connecting {
 		out["history_connecting"] = true
 	}
+	if recent.rateLimited {
+		out["rate_limited"] = true // the page stops reading ahead for a while
+	}
 	if recent.history != nil {
 		out["history"] = recent.history
 	}

@@ -92,6 +92,7 @@ duomuApp.register(function* (shared) {
     const unchanged = res.status === 304 && !!opts.known?.tag;
     if (!res.ok && !unchanged) globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, res.status, now() - started);
     if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Duomu-Web") || res.headers.get("X-Collie-Web"));
+    opts.received?.(res.headers);
     // What was read before a sign-out must not reach the next account's page.
     const signedOut = () => method === "GET" && authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
     if (unchanged) {

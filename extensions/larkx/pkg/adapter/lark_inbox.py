@@ -15,7 +15,7 @@ import message_view
 import peer
 import richtext
 import user_profile
-from read_ahead import carried
+from read_ahead import carried, note_status
 
 log = logging.getLogger("larkx")
 
@@ -199,6 +199,7 @@ def gateway_api(adapter, client, method, params):
             raise peer.Error("gateway_read_failed", "飞书网关返回空响应")
         resp_pkt = adapter.U.P.Packet.FromString(raw)
         if resp_pkt.status:
+            note_status(resp_pkt.status)
             raise GatewayStatusError(resp_pkt.status)
         if resp_cls is not None and resp_pkt.payload:
             return adapter.U.gateway.response_to_dict(resp_cls, resp_pkt.payload)

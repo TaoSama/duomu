@@ -173,6 +173,34 @@ class PrefetchTest(unittest.TestCase):
             self.read(prefetch=True)
         self.assertEqual((caught.exception.code, caught.exception.message), ("internal", "ValueError"))
 
+    def test_a_limit_on_part_of_a_read_is_reported(self):
+        import requests
+        import lark
+        api, limited = self.feishu.api, set()
+
+        def answering(method, params):
+            if method in limited:
+                with patch.object(requests, "post", return_value=SimpleNamespace(status_code=429)):
+                    lark.gateway_post("https://example.invalid", headers={"x-command": "0"})
+                raise ValueError("limited")
+            return api(method, params)
+        self.adapter.client.api = answering
+        self.adapter.native_inbox._recent_emoji = lambda: []
+        self.assertNotIn("rate_limited", self.read(prefetch=True))
+        # One is asked for in this thread, the other in the pool's.
+        for method in ("reactions.PullReactionsRequest", "thread.PullThreadsByIDsRequest"):
+            for ahead in (True, False):
+                limited = {method}
+                self.adapter.history.invalidate(CHAT)
+                self.adapter.native_inbox.invalidate(CHAT)
+                result = self.read(prefetch=ahead)
+                self.assertIs(result.get("rate_limited"), True, (method, ahead))
+                self.assertTrue(result["messages"], "what was read stands")
+        limited = set()
+        self.adapter.history.invalidate(CHAT)
+        self.adapter.native_inbox.invalidate(CHAT)
+        self.assertNotIn("rate_limited", self.read(prefetch=True))
+
     def test_only_the_latest_window_is_read_ahead(self):
         import peer
         with self.assertRaises(peer.Error):

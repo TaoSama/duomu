@@ -20,7 +20,7 @@ import deps  # noqa: E402
 import peer  # noqa: E402
 import recall_cache  # noqa: E402
 from pending_messages import PENDING_WAITS, RETRYABLE_RECEIVE, TIMEOUT_WAITS, PendingMessages  # noqa: E402
-from read_ahead import LogFilter, reading_ahead  # noqa: E402
+from read_ahead import LogFilter, noting_limits, reading_ahead  # noqa: E402
 
 ID = "larkx"
 DOC_METHOD = "connector.inbox.lark_doc"
@@ -130,7 +130,7 @@ class Extension(PendingMessages):
             if ahead and params.get("before"):
                 raise peer.Error("invalid_params", "预读只读最近的消息")
             try:
-                with reading_ahead(ahead):
+                with reading_ahead(ahead), noting_limits() as limits:
                     result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "",
                                                           params.get("lang", ""), keep=not ahead)
             except Exception as e:
@@ -138,7 +138,8 @@ class Extension(PendingMessages):
                     raise
                 # The hub logs the text of an error, which can quote the chat.
                 raise peer.Error(getattr(e, "code", "") or "internal", type(e).__name__) from None
-            return {**result, "processing_ms": (time.monotonic() - started) * 1000}
+            return {**result, **({"rate_limited": True} if limits else {}),
+                    "processing_ms": (time.monotonic() - started) * 1000}
         if method == "connector.inbox.lark_action":
             try:
                 return self._backend().inbox_lark_action(params)

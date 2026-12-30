@@ -24,6 +24,7 @@ from lark_send import FeishuSending
 import message_view
 import peer
 import reply_view
+from read_ahead import note_status
 import request_context
 import richtext
 from lark_conversations import (
@@ -98,7 +99,9 @@ def gateway_post(url, *, headers, **kwargs):
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     if (timeout := PROFILE_ENRICH_TIMEOUT.get()) is not None:
         kwargs = {**kwargs, "timeout": timeout}
-    return requests.post(url, headers=headers, **kwargs)
+    response = requests.post(url, headers=headers, **kwargs)
+    note_status(response.status_code)
+    return response
 
 
 def load_upstream(root, data_dir, region):

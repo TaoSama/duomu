@@ -1,9 +1,12 @@
-"""Marks work done for a chat nobody has opened, so its log lines say what failed and nothing of the chat."""
+"""Marks work done for a chat nobody has opened, so its log lines say what failed and nothing of the chat.
+Also notes when Feishu limits a read: parts of a window that fail are left out of it without an error."""
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 _AHEAD = ContextVar("reading_ahead", default=False)
+_LIMITS = ContextVar("rate_limits", default=None)
+TOO_MANY_REQUESTS = 429
 
 
 @contextmanager
@@ -15,13 +18,34 @@ def reading_ahead(on=True):
         _AHEAD.reset(token)
 
 
+@contextmanager
+def noting_limits():
+    """The statuses with which Feishu limited this read, as a list that fills meanwhile."""
+    limits = []
+    token = _LIMITS.set(limits)
+    try:
+        yield limits
+    finally:
+        _LIMITS.reset(token)
+
+
+def note_status(status):
+    limits = _LIMITS.get()
+    if status == TOO_MANY_REQUESTS and limits is not None:
+        limits.append(status)
+
+
 def carried(fn):
     """fn for another thread, marked as this one is; the rest of the context stays behind."""
-    ahead = _AHEAD.get()
+    ahead, limits = _AHEAD.get(), _LIMITS.get()
 
     def run(*args):
-        with reading_ahead(ahead):
-            return fn(*args)
+        token = _LIMITS.set(limits)
+        try:
+            with reading_ahead(ahead):
+                return fn(*args)
+        finally:
+            _LIMITS.reset(token)
     return run
 
 

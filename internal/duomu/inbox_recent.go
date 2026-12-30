@@ -39,6 +39,7 @@ type inboxRecentResult struct {
 	unavailable   bool
 	connecting    bool
 	cursorInvalid bool
+	rateLimited   bool
 	lark          *extproto.LarkInbox
 	history       *extproto.InboxHistory
 	connector     time.Duration
@@ -133,6 +134,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		result.connecting = run.historyConnecting(err, time.Now())
 		return result
 	}
+	result.rateLimited = recent.RateLimited
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
 	}
