@@ -251,6 +251,7 @@ duomuApp.register(function* (shared) {
       (0, shared.$)("#wb-messages-overview")._markup = "";
     }
     shared.workbench.reset();
+    shared.inboxPreload.reset();
     shared.inboxDetails.clear();
     shared.inboxLoading = null;
     shared.inboxDetail = shared.inboxPreview = null;

@@ -68,10 +68,12 @@ func (r *extRun) historyConnecting(err error, now time.Time) bool {
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
-	return s.inboxRecentWindow(ctx, c, stored, outs, "", "")
+	return s.inboxRecentWindow(ctx, c, stored, outs, "", "", false)
 }
 
-func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string) (result inboxRecentResult) {
+// prefetch reads for a page that has not opened the conversation: the answer
+// is the same, but the list and the read state stay as they were.
+func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string, prefetch bool) (result inboxRecentResult) {
 	result = inboxRecentResult{msgs: stored}
 	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
 		return result
@@ -124,13 +126,13 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	if req.Lang != "" {
 		s.syncRecentMessageViews(c, recent.Messages, false)
 		canonical = nil
-		if before == "" {
+		if before == "" && !prefetch {
 			current := *c
 			s.repairInboxPreview(&current, recent.Messages, true)
 		}
 		// Preserve browser localization while syncing from the connector's
 		// source locale. Most history reads need no second request.
-		if needsSourceInboxRecent(*c, recent.Messages, before != "") {
+		if !prefetch && needsSourceInboxRecent(*c, recent.Messages, before != "") {
 			sourceReq := req
 			sourceReq.Lang = ""
 			var source extproto.InboxRecentResult
@@ -175,7 +177,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		}
 	} else {
 		result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
-		s.syncRecentInboxList(c, canonical, result.msgs)
+		if !prefetch {
+			s.syncRecentInboxList(c, canonical, result.msgs)
+		}
 		return result
 	}
 	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())

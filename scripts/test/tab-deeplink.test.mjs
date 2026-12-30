@@ -56,6 +56,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/du
     taskPanelLayer: null,
     hdrStatus: {},
     sidebarToggle: { parentElement: null },
+    inboxPreload: { stop() {} },
     inboxLark: { close() {}, syncMenu() {} },
     sharePicker: { sync: async () => {}, refresh() {} },
     taskDelivery: { reset() {}, close() {} },

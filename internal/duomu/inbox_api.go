@@ -87,7 +87,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": inboxHistoryCursor, "error": "无效的历史位置，请重新打开会话"})
 			return
 		}
-		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before, lang)
+		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before, lang, false)
 		if page.cursorInvalid {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": inboxHistoryCursor, "error": "历史位置已失效，请重新打开会话"})
 			return
@@ -107,6 +107,12 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
+	// Nobody has opened it: a chat Duomu does not handle is not read ahead.
+	prefetch := query.Get("prefetch") == "1"
+	if prefetch && !c.On {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, id) {
 		outs[o.Ref] = o
@@ -123,9 +129,13 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang)
+	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
+	if now, ok := s.ext.store.conv(id); prefetch && (!ok || !now.On) { // switched off meanwhile
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	msgs = recent.msgs
-	if recent.history != nil && recent.history.Read != nil {
+	if recent.history != nil && recent.history.Read != nil && !prefetch {
 		c = s.observeInboxRead(c, recent.history.Read)
 	}
 	if recent.localized {
