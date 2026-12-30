@@ -210,7 +210,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			replyTrigger = request.ID
 		}
 		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
-		text := reply.text
+		text, _ := reply.finalAnswer()
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		msg := sp.workerAgentError(ctx, &snapshot, text)
 		// A structured refusal is final. A generic API error over an
