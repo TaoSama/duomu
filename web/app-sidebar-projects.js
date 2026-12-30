@@ -730,7 +730,7 @@ duomuApp.register(function* (shared) {
     const syncInput = () => {
       sideQuery = input.value;
       clearBtn.hidden = !sideQuery;
-      (0, shared.renderSessions)();
+      (shared.renderTypedSearch ?? shared.renderSessions)();
     };
     input?.addEventListener("compositionstart", () => { composing = true; });
     input?.addEventListener("compositionend", () => {
