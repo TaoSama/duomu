@@ -131,6 +131,14 @@ async function mountConvRetryDemo(context) {
     'if (p === "/api/super/conv/retry-channel" && method === "POST") {',
     `if (p === "/api/super/conv/retry-channel" && method === "POST") {
       window.__convRetryCalls.push(body);
+      if (window.__forceOldSessionRunning) {
+        return json({
+          error: "旧会话还在运行，先停掉它再重试",
+          code: "old_session_still_running",
+          worker: "larkx-dev",
+          pane_id: "w-lark:p1",
+        }, 409);
+      }
       if (body.trigger_id === "t9409") {
         return json({ error: "该请求已发出或正在发送答复，无法重复重试" }, 409);
       }`,
@@ -591,4 +599,50 @@ test("original Agent picker still closes immediately on scroll while retry picke
     return document.getElementById("pick-pop").hidden;
   });
   assert.equal(closedAfterGrace, true, "retry picker must close on scroll after its open grace window");
+});
+
+test("409 old_session_still_running shows clear copy and direct button to open the old session (zh/en)", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang });
+    await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+    await page.evaluate(() => { window.__forceOldSessionRunning = true; });
+
+    const retryBtn = page.locator('.say [data-id="e-conv-err-1"] .reply-retry');
+    await retryBtn.waitFor({ state: "visible" });
+    await retryBtn.click();
+    const menu = page.locator("#pick-pop");
+    await menu.waitFor({ state: "visible" });
+    await menu.locator('.po[role="option"]').first().click();
+
+    const toast = page.locator("#toasts .toast.attn.has-act").last();
+    await toast.waitFor({ state: "visible" });
+    const msg = (await toast.locator(".toast-msg").innerText()).trim();
+    const act = (await toast.locator(".toast-act").innerText()).trim();
+    if (lang === "zh") {
+      assert.equal(msg, "旧会话还在运行，先停掉它再重试");
+      assert.equal(act, "打开旧会话");
+    } else {
+      assert.equal(msg, "The previous session is still running — stop it first, then retry");
+      assert.equal(act, "Open session");
+      assert.equal(hasChinese(msg), false);
+      assert.equal(hasChinese(act), false);
+    }
+
+    // Live language toggle updates both toast message and button text.
+    const nextLang = lang === "zh" ? "en" : "zh";
+    await page.evaluate((lg) => { globalThis.DuomuI18n.setLang(lg); }, nextLang);
+    const toggledMsg = (await toast.locator(".toast-msg").innerText()).trim();
+    const toggledAct = (await toast.locator(".toast-act").innerText()).trim();
+    if (nextLang === "en") {
+      assert.equal(toggledMsg, "The previous session is still running — stop it first, then retry");
+      assert.equal(toggledAct, "Open session");
+    } else {
+      assert.equal(toggledMsg, "旧会话还在运行，先停掉它再重试");
+      assert.equal(toggledAct, "打开旧会话");
+    }
+
+    // Clicking the action button directly opens the old session pane.
+    await toast.locator(".toast-act").click();
+    await page.waitForFunction(() => location.hash === "#/p/w-lark%3Ap1");
+  }
 });

@@ -559,7 +559,11 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 						tailText, tailLines = captured, capturedLines
 					}
 				}
-				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
+				stop := s.stopWorkerSessionGuarded
+				if reason == workerStopReasonRetry {
+					stop = s.stopWorkerSessionForRetry
+				}
+				session, err := stop(ctx, old, func() bool {
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})
 				sp.mu.Lock()
