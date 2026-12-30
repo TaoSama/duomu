@@ -139,16 +139,6 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     assert.equal(await page.evaluate(() => document.querySelector("#ha-pop-menu").hidden), true, "Forward does not bring back a menu without its popover");
   });
 
-  test("a refused drill says why on the phone sheet", async (t) => {
-    const page = await open(t, "phone", { ha: "lagging", fastPoll: true });
-    await more(page).tap();
-    await page.locator('#ha-pop-menu [data-ha-act="ask-drill"]').tap();
-    await page.locator("#ha-pop-sec-standby .ha-pop-m-err").waitFor({ state: "visible" });
-    assert.equal(await page.evaluate(() => document.querySelector("#ask").open), false);
-    await page.evaluate(() => { window.__duomuDemoHA.warm_standbys[0].sync_lag_sec = 2; });
-    await page.locator("#ha-pop-sec-standby .ha-pop-m-err").waitFor({ state: "detached" });
-  });
-
   test("the keyboard opens the menu, moves through it and returns to the button", async (t) => {
     const page = await open(t, "desktop");
     const act = () => page.evaluate(() => document.activeElement.dataset.haAct);
@@ -201,7 +191,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await page.waitForFunction(() => document.activeElement.id === "ha-pop-more");
   });
 
-  test("progress and a failure stay visible once the menu has closed", async (t) => {
+  test("progress stays visible once the menu has closed, and a failure still raises its toast", async (t) => {
     const page = await open(t, "phone");
     await hold(page, "/api/ha/health-check");
     await more(page).tap();
@@ -209,8 +199,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await menu(page).waitFor({ state: "hidden" });
     assert.match(await standbyText(page), /检查中…/);
     await page.evaluate(() => window.finish(502, { error: "probe refused" }));
-    await page.locator("#ha-pop-sec-standby .ha-pop-m-err").waitFor({ state: "visible" });
-    assert.match(await standbyText(page), /probe refused/);
+    await page.locator("#toasts", { hasText: "probe refused" }).waitFor();
     assert.doesNotMatch(await standbyText(page), /检查中…/);
   });
 
@@ -225,8 +214,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await page.locator('#ha-pop-menu [data-ha-act="cold-snap"]').click();
     assert.match(await standbyText(page), /快照中|正在/);
     await page.evaluate(() => window.finish(500, { error: "disk full" }));
-    await page.locator("#ha-pop-sec-standby .ha-pop-m-err").waitFor({ state: "visible" });
-    assert.match(await standbyText(page), /disk full/);
+    await page.locator("#toasts", { hasText: "disk full" }).waitFor();
   });
 
   test("after a switch the menu offers the way back", async (t) => {

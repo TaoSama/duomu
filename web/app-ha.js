@@ -29,8 +29,6 @@ duomuApp.register(function* (shared) {
     : { matches: false };
   let probingHealth = false;
   let popMenuHTML = ""; // rewritten only on change, so a redraw does not swallow a press
-  let popActError = ""; // on a phone the open sheet covers toasts, so a failure shows in it too
-  let popActRefused = null; // (status) => whether the reason given above still holds
   let verifyingRouter = false;
   let coldSnapping = false;
   let bannerDismissed = false;
@@ -828,7 +826,6 @@ duomuApp.register(function* (shared) {
       </div>`;
 
     // Section 2: Standby Hubs (Warm + Cold) — automatically collapsed in Single Hub mode
-    if (popActRefused && !popActRefused(st)) { popActError = ""; popActRefused = null; }
     let standbySec = "", menuHTML = "", busyText = "";
     const menuItem = (act, label, busy) => `<button type="button" class="foot-menu-item" role="menuitem" data-ha-act="${act}"${busy ? ' aria-busy="true" disabled' : ""}>${esc(label)}</button>`;
     if (showStandbySec) {
@@ -910,7 +907,6 @@ duomuApp.register(function* (shared) {
             <span>${esc(t("haPop.secStandby"))}</span>
             <span class="hs-ph-r">${headText ? `<span class="ha-pop-sec-meta">${esc(headText)}</span>` : ""}${more}</span>
           </div>
-          ${popActError ? `<div class="ha-pop-m-err" title="${esc(popActError)}">${esc(popActError)}</div>` : ""}
           ${warmRow}
           ${coldRow}
           ${isSwitching ? renderStepsHTML(st) : ""}
@@ -1018,7 +1014,6 @@ duomuApp.register(function* (shared) {
     if (!popOpen) return;
     if (popMenuOpen()) (0, shared.closeMenus)();
     popOpen = false;
-    popActError = "";
     const pop = (0, shared.$)("#ha-pop");
     const scrim = (0, shared.$)("#ha-pop-scrim");
     syncHaPopDialogMode(pop, scrim);
@@ -1477,20 +1472,12 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function failPopAct(message, refused = null) {
-    popActError = popOpen ? message : "";
-    popActRefused = refused;
-    syncHaUI();
-    (0, shared.toast)(message, "attn");
-  }
-
   async function runHealthCheck() {
     if (probingHealth) return;
     const st = effectiveStatus();
     const wasLagging = st.sys === "lagging";
     const wasStandby = st.sys === "standby";
     probingHealth = true;
-    popActError = "";
     syncHaUI();
     try {
       const res = await (0, shared.api)("/api/ha/health-check", { method: "POST", body: {} });
@@ -1502,7 +1489,8 @@ duomuApp.register(function* (shared) {
       else (0, shared.toast)(t("ha.probeOkToast", { standby: warm?.name || "", ms: warm?.latency_ms || 1, sec: warm?.sync_lag_sec || 0 }));
     } catch (err) {
       probingHealth = false;
-      failPopAct(err.message || t("ha.warmProbeFail"));
+      syncHaUI();
+      (0, shared.toast)(err.message || t("ha.warmProbeFail"), "attn");
     }
   }
 
@@ -1576,7 +1564,7 @@ duomuApp.register(function* (shared) {
     const pName = st.primary?.name || "hub";
     const sbName = warm?.name || "";
     if (action === "drill" && st.sys === "lagging") {
-      failPopAct(t("ha.needCatchup", { standby: sbName }), (now) => now.sys === "lagging");
+      (0, shared.toast)(t("ha.needCatchup", { standby: sbName }), "attn");
       return;
     }
     const isBack = action === "failback";
@@ -1647,8 +1635,6 @@ duomuApp.register(function* (shared) {
         (0, shared.toast)(t("haRec.promotedDone", { standby: sbName }));
         return;
       }
-      popActError = "";
-      syncHaUI();
       const res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action } });
       outagePromoting = false;
       applyHAStatus(res.status);
@@ -1667,8 +1653,8 @@ duomuApp.register(function* (shared) {
       if (isPromote) {
         outagePromoteErr = err.message || t("ha.warmProbeFail");
         renderHaRecoveryShell();
-        (0, shared.toast)(err.message, "attn");
-      } else failPopAct(err.message);
+      }
+      (0, shared.toast)(err.message, "attn");
     }
   }
 
@@ -1679,11 +1665,10 @@ duomuApp.register(function* (shared) {
     const coldMachine = (st.machines || []).find((m) => m.id === coldId);
     const coldName = coldMachine?.name || st.cold?.machine_name || coldId;
     if (coldMachine && !coldMachine.online) {
-      failPopAct(t("ha.coldOfflineToast", { cold: coldName }), (now) => (now.machines || []).some((m) => m.id === coldId && !m.online));
+      (0, shared.toast)(t("ha.coldOfflineToast", { cold: coldName }), "attn");
       return;
     }
     coldSnapping = true;
-    popActError = "";
     syncHaUI();
     try {
       const res = await (0, shared.api)("/api/ha/cold/snapshot", { method: "POST", body: {} });
@@ -1692,7 +1677,8 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(t("ha.coldSnapToast", { cold: coldName, size: formatBytes(res.status?.cold?.size_bytes) }));
     } catch (err) {
       coldSnapping = false;
-      failPopAct(err.message);
+      syncHaUI();
+      (0, shared.toast)(err.message, "attn");
     }
   }
 
