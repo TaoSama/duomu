@@ -4,7 +4,9 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -199,6 +201,8 @@ class WorkflowTests(unittest.TestCase):
             pushes = re.search(r"^  push:\n(.*?)(?=^  \S|\Z)", triggers, re.M | re.S)
             if not pushes:
                 continue
+            if path.name == "go-cache.yml":
+                continue  # see the next test
             with self.subTest(path.name):
                 branches = re.search(r"^    branches: \[(.+)\]$", pushes.group(1), re.M).group(1)
                 self.assertEqual(
@@ -207,6 +211,65 @@ class WorkflowTests(unittest.TestCase):
                     sorted(shared + ["release"] * (path.name == "go.yml")),
                 )
         self.assertIn("\n  pull_request:\n", WORKFLOW)
+
+    def test_only_main_writes_the_dependency_cache(self):
+        self.assertEqual(WORKFLOW.count("- uses: ./.github/actions/setup-go\n"), 4)
+        larkx_job = job("larkx")
+        self.assertEqual(larkx_job.count("actions/cache"), 1)
+        self.assertIn("path: ${{ runner.temp }}/larkx-upstream\n", larkx_job)
+        for saving in ("actions/setup-go@", "cache: true"):
+            self.assertNotIn(saving, larkx_job)
+        outside = WORKFLOW.replace(job("candidate"), "").replace(larkx_job, "")  # they cache release targets / larkx upstream
+        for saving in ("actions/setup-go@", "cache: true", "actions/cache"):
+            self.assertNotIn(saving, outside)
+        action = (check.ROOT / ".github/actions/setup-go/action.yml").read_text(encoding="utf-8")
+        self.assertIn("        cache: false\n", action)
+        self.assertNotIn("actions/cache/save", action)
+        self.assertNotIn("actions/cache@", action)
+        writer = (check.ROOT / ".github/workflows/go-cache.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [main]\n", writer)
+        # A manual run can name any branch or tag.
+        self.assertIn("    if: github.ref == 'refs/heads/main' ", writer)
+        self.assertNotIn("pull_request", writer)
+
+    def test_an_incomplete_restore_of_the_dependencies_is_dropped(self):
+        action = (check.ROOT / ".github/actions/setup-go/action.yml").read_text(encoding="utf-8")
+        cleanup = re.search(r"(?s)id: restore\n.*?- name: Drop.*?\n      if: (.+?)\n      shell: bash\n      run: (.+?)\n", action)
+        self.assertEqual(cleanup.group(1), "steps.restore.outputs.cache-hit != 'true'")
+        with tempfile.TemporaryDirectory(prefix="go-restore-test-") as directory:
+            root = Path(directory)
+            published = root / "proxy/example.com/dep/@v"
+            published.mkdir(parents=True)
+            (published / "v1.0.0.info").write_text('{"Version": "v1.0.0"}')
+            (published / "v1.0.0.mod").write_text("module example.com/dep\n")
+            with zipfile.ZipFile(published / "v1.0.0.zip", "w") as archive:
+                archive.writestr("example.com/dep@v1.0.0/go.mod", "module example.com/dep\n")
+                archive.writestr("example.com/dep@v1.0.0/dep.go", "package dep\n\nfunc Name() string { return `dep` }\n")
+            module = root / "module"
+            module.mkdir()
+            (module / "go.mod").write_text("module example.com/use\n\ngo 1.20\n\nrequire example.com/dep v1.0.0\n")
+            (module / "use.go").write_text('package use\n\nimport "example.com/dep"\n\nvar Name = dep.Name()\n')
+            env = {
+                **os.environ, "GOMODCACHE": str(root / "mod"), "GOCACHE": str(root / "build"), "GOFLAGS": "-mod=mod",
+                "GOPROXY": f"file://{root}/proxy", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off",
+            }
+
+            def go(command):
+                return subprocess.run(["bash", "-c", command], cwd=module, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+            try:
+                built = go("go build ./...")
+                self.assertEqual(built.returncode, 0, built.stdout)
+                # Unpacking stopped in the middle of a file.
+                source = root / "mod/example.com/dep@v1.0.0/dep.go"
+                source.chmod(0o644)
+                source.write_text(source.read_text()[:30])
+                self.assertNotEqual(go("go build ./...").returncode, 0, "Go noticed the damage itself, so the cleanup is not needed")
+                self.assertEqual(go(cleanup.group(2)).returncode, 0)
+                built = go("go build ./...")
+                self.assertEqual(built.returncode, 0, built.stdout)
+            finally:
+                go("go clean -modcache")  # its directories are read-only
 
 
 if __name__ == "__main__":

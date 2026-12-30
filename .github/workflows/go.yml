@@ -36,10 +36,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - id: select
         shell: bash
         env:
@@ -186,15 +183,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-          # A cache of its own, saved with the compiled packages. The shared one
-          # is saved by the first job to finish, which compiles nothing.
-          cache-dependency-path: |
-            go.sum
-            .github/workflows/go.yml
+      - uses: ./.github/actions/setup-go
       - name: Build, vet, and test the gate scripts
         shell: bash
         env:
@@ -238,10 +227,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - name: Read what the plan selected
         id: selection
         shell: bash
@@ -283,14 +269,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-          # Two suites compile the hub: take what the build job saved.
-          cache-dependency-path: |
-            go.sum
-            .github/workflows/go.yml
+      - uses: ./.github/actions/setup-go
       - uses: ./.github/actions/setup-browser
       - name: Read what the plan selected
         id: selection
