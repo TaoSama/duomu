@@ -357,7 +357,7 @@
 
     // Triage & snooze & assistant delivery
     "wb.triageGone": ["这条待处理事项已不可用", "This item is no longer available"],
-    "wb.triageLocalSnoozed": ["本机已稍后", "Snoozed locally"],
+    "wb.triageSnoozed": ["已稍后", "Snoozed"],
     "wb.triageWorker": ["这是 worker 发起的确认。", "Confirmation requested by a worker. "],
     "wb.triageNormal": ["这项确认正在等你处理。", "This confirmation is waiting for you. "],
     "wb.triageChoices": ["有 {n} 个选项。", "{n} options."],

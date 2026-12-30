@@ -1,13 +1,12 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const hour = 60 * 60 * 1000;
-  const reviewLifetime = 7 * 24 * hour;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
 
   function snoozeOptions(now) {
     const dateAt = (days, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).getTime();
     const options = [
-      [tx("wb.snooze1h", "一小时后"), now.getTime() + hour],
+      [tx("wb.snooze1h", "一小时后"), now.getTime() + hour, hour / 1000],
       [tx("wb.snoozeTonight", "今晚"), dateAt(0, 20)],
       [tx("wb.snoozeTomorrow", "明早"), dateAt(1, 9)],
       [tx("wb.snoozeSat", "周六"), dateAt((6 - now.getDay() + 7) % 7 || 7, 9)],
@@ -158,36 +157,22 @@
     } };
   }
 
-  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, send, confirm, active, goHome, refresh }) {
-    let records = storage.read() || {}, snoozing = "", assisting, sending = false;
+  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, send, confirm, active, goHome, afterOverlayBack = (run) => run(), refresh }) {
+    let snoozing = "", assisting, sending = false;
     const acting = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
-    const state = () => storage.read() || records;
     const formatDate = (at) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", {
       month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     }).format(at);
 
-    function record(id, mark) {
-      records = state();
-      const previous = records[id];
-      const now = Date.now();
-      records = Object.fromEntries(Object.entries(records).filter(([, value]) => value?.at > now - reviewLifetime));
-      if (mark) records[id] = mark;
-      else delete records[id];
-      storage.write(records);
-      refresh();
-      return previous;
-    }
+    const failed = (err) => toast(globalThis.DuomuI18n?.localizeServerError?.(err) ?? err.message, "attn");
 
-    function setReview(id, mark, label) {
-      const previous = record(id, mark);
-      goHome();
-      toast(label, "", { ms: 5000, action: { label: tx("common.undo", "撤销"), onClick() {
-        const latest = state()[id];
-        if (latest?.at === mark.at && latest.state === mark.state) record(id, previous);
-      } } });
+    async function undoSnooze(id, at, previous) {
+      if (storage.read()[id]?.at !== at) return; // changed since, maybe on another device
+      await storage.save(id, previous?.at > Date.now() ? { until: previous.at } : { cancel: true });
+      refresh();
     }
 
     async function handleReview(button) {
@@ -213,8 +198,8 @@
           if (snooze().open) return;
           snoozing = id;
           const choices = snoozeOptions(new Date());
-          $("#wb-snooze-options").innerHTML = choices.map(([label, at]) =>
-            `<button class="wb-item" type="button" data-wb-snooze-at="${at}"><span>${label}</span><time>${esc(formatDate(at))}</time></button>`
+          $("#wb-snooze-options").innerHTML = choices.map(([label, at, seconds]) =>
+            `<button class="wb-item" type="button" data-wb-snooze-at="${at}"${seconds ? ` data-wb-snooze-for="${seconds}"` : ""}><span>${label}</span><time>${esc(formatDate(at))}</time></button>`
           ).join("");
           snooze().showModal();
           break;
@@ -237,11 +222,24 @@
       }
     }
 
-    function chooseSnooze(event) {
-      const at = Number(event.target.closest("[data-wb-snooze-at]")?.dataset.wbSnoozeAt);
-      if (!Number.isFinite(at) || at <= Date.now() || !validID(snoozing) || !active(snoozing) || !item(snoozing) || acting.has(snoozing)) return;
+    async function chooseSnooze(event) {
+      const option = event.target.closest("[data-wb-snooze-at]"), id = snoozing;
+      if (!option || !validID(id) || !active(id) || !item(id) || acting.has(id)) return;
+      const { wbSnoozeAt, wbSnoozeFor } = option.dataset;
+      const when = wbSnoozeFor ? { for_sec: Number(wbSnoozeFor) } : { until: Number(wbSnoozeAt) };
+      const button = $(`[data-wb-triage-action="snooze"][data-wb-item="${id}"]`);
+      const previous = storage.read()[id];
       snooze().close();
-      setReview(snoozing, { at, state: "snoozed" }, tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(at) }));
+      acting.add(id);
+      busy(button, true);
+      try {
+        // Every device follows the hub, so nothing changes here until it has saved.
+        const { until } = await storage.save(id, when);
+        refresh();
+        afterOverlayBack(() => { if (active(id)) goHome(); });
+        toast(tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(until) }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"),
+          onClick: () => undoSnooze(id, until, previous).catch(failed) } });
+      } catch (err) { failed(err); } finally { acting.delete(id); busy(button, false); }
     }
 
     const questionField = () => $("#wb-assistant-question");
@@ -461,7 +459,7 @@
         ? tx("wb.assistantDataAt", "数据时间 {time}", { time: formatDate(assisting.timeAt) })
         : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(assisting.timeAt) });
     }
-    return { state, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze, refreshLang,
+    return { state: storage.read, migrate: storage.migrate, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze, refreshLang,
       clearAnswers() { closeAssistant(); answers.clear(); }, close() { closeAssistant(); closeSnooze(); } };
   }
   function bindSearch(switcher, { enabled, open, ask, command }) {

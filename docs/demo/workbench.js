@@ -258,7 +258,7 @@
     const review = window.duomuWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,
       storage: app.review, decisions: app.decisions, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
-      module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: runRefreshAgenda,
+      module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, afterOverlayBack: app.afterOverlayBack, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
       confirm: views.confirm,
@@ -779,6 +779,7 @@
     }
     function runRefreshAgenda() {
       cancelAgendaRAF();
+      void review.migrate?.();
       if (cfg && (isOverview() || cur === "_/settings")) { render(); return; }
       const today = onAgenda();
       const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);

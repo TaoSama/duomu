@@ -134,6 +134,7 @@ type Super struct {
 	webTyping                 map[string]time.Time
 	nowFn                     func() time.Time
 	daySummary                daySummaries
+	wbSnoozes                 wbSnoozes
 	privateAskPane            string // latest prompt in this Router pane belongs to a private Workbench turn
 	routerScreen              screenMark
 	routerNudged              bool // the watchdog interrupted this turn once already
@@ -352,6 +353,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.topicManualClosed = loadTopicManualCloseLocked(sp.db)
 	if err := sp.loadTopicColors(); err != nil {
 		return nil, fmt.Errorf("load topic colors: %w", err)
+	}
+	if err := sp.loadWbSnoozes(); err != nil {
+		return nil, fmt.Errorf("load workbench snoozes: %w", err)
 	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.loadCallerTokensLocked()

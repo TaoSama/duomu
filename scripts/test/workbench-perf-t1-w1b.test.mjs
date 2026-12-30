@@ -1355,7 +1355,7 @@ test("R1 P1#5 (#21): clicking filter/channel before search debounce fires preser
   });
   ctx.globalThis = ctx;
   ctx.window.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "workbench-snooze.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
@@ -1632,7 +1632,7 @@ test("R2 P1#2 (#21): delayed server search response before or after keyboard loa
   ctx.window = ctx;
   ctx.globalThis = ctx;
   ctx.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "workbench-snooze.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });

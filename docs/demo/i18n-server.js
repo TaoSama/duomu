@@ -486,6 +486,9 @@
   }
 
   const SERVER_ERROR_CODES = {
+    snooze_settled: ["已经处理过了", "Already resolved"],
+    snooze_time: ["稍后的时间要在将来，最多 30 天", "Pick a time within the next 30 days"],
+    snooze_save: ["没有保存成功，请稍后重试", "Not saved. Please try again later"],
     invalid_request: ["请求格式无效", "Invalid request format"],
     missing_pane_id: ["缺少会话窗格标识，请刷新后再试", "Missing session pane ID — refresh and try again"],
     terminal_unavailable: ["暂时无法连接终端服务，请稍后再试", "Terminal service unavailable — please try again later"],

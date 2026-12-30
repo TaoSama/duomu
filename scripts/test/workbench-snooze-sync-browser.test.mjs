@@ -1,0 +1,167 @@
+// Two browsers on one hub: putting a decision off in one hides it in the other,
+// and it comes back in both. Only the hub's record decides.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const DEMO = "http://collie-test.local/";
+const HOUR = 3_600_000;
+const SIZES = [["zh", 1440, 900], ["en", 712, 790], ["en", 390, 844], ["zh", 360, 780]];
+
+let browser;
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await require(playwright).chromium.launch(options);
+});
+after(async () => { await browser?.close(); });
+
+// One store behind every page opened on it, pushed to all of them on a change.
+function sharedHub() {
+  const pages = [], until = new Map();
+  let rev = 10;
+  const hub = {
+    until, failing: false,
+    view: () => ({ rev, items: Object.fromEntries([...until].filter(([, at]) => at).map(([id, at]) => [id, { until: at }])) }),
+    push: () => Promise.all(pages.map((page) => page.evaluate((view) => window.demoWbSnoozes(view), hub.view()))),
+    async set(id, at) { until.set(id, at); rev += 1; await hub.push(); },
+    async save(body) {
+      if (hub.failing) return { status: 503, data: { error: "没有保存成功，请稍后重试", code: "snooze_save" } };
+      if (!(body.migrate && until.has(body.id))) {
+        until.set(body.id, body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000);
+        rev += 1;
+        setTimeout(() => hub.push().catch(() => {}), 0); // pages may have closed
+      }
+      return { status: 200, data: hub.view() };
+    },
+    async open(t, lang, width, height, marks) {
+      const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 760, isMobile: width < 600,
+        serviceWorkers: "block", reducedMotion: "reduce" });
+      t.after(() => context.close());
+      const errors = [];
+      await context.route("**/*", (route) => route.abort());
+      await installDemoRoute(context);
+      await context.exposeFunction("hubSnooze", (body) => hub.save(body));
+      await context.addInitScript(([lg, old]) => {
+        localStorage.setItem("duomu.lang", JSON.stringify(lg));
+        if (old) localStorage.setItem("duomu.wbReview", JSON.stringify(old));
+        addEventListener("DOMContentLoaded", () => {
+          const real = window.fetch;
+          window.fetch = async (input, init) => {
+            if (!String(input?.url || input).includes("/api/wb/snooze")) return real(input, init);
+            const { status, data } = await window.hubSnooze(JSON.parse(init.body));
+            return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+          };
+        });
+      }, [lang, marks]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      page.on("pageerror", (err) => errors.push(err.message));
+      await page.goto(`${DEMO}#/wb`, { waitUntil: "networkidle" });
+      await page.waitForSelector("#wb-today-attention");
+      await page.addStyleTag({ content: ".demo-badge { display: none !important; }" }); // it covers the toast on a phone
+      pages.push(page);
+      await hub.push();
+      t.after(() => assert.deepEqual(errors, [], "unexpected page errors"));
+      return page;
+    },
+  };
+  return hub;
+}
+
+const row = (page, id) => page.locator(`#wb-today-attention [href="#/wb/_/item/${id}"]`);
+const listed = (page, id) => row(page, id).first().waitFor({ state: "attached" });
+const hidden = (page, id) => page.waitForFunction((href) => !document.querySelector(`#wb-today-attention [href="${href}"]`), `#/wb/_/item/${id}`);
+const show = async (page, id) => {
+  await page.evaluate((item) => { location.hash = `#/wb/_/item/${item}`; }, id);
+  await page.waitForSelector('.wb-triage [data-wb-triage-action="snooze"]');
+};
+const back = (page) => page.evaluate(() => { location.hash = "#/wb"; });
+const snooze = async (page, id, option = 0) => {
+  await show(page, id);
+  await page.click('[data-wb-triage-action="snooze"]');
+  await page.locator("#wb-snooze [data-wb-snooze-at]").nth(option).click();
+};
+const firstItem = (page) => page.evaluate(async () => (await (await fetch("/api/super")).json()).pending.find((item) => item.options?.length).id);
+
+for (const [lang, width, height] of SIZES) {
+  test(`later applies to both browsers and comes back in both (${width}px ${lang})`, async (t) => {
+    const hub = sharedHub();
+    const here = await hub.open(t, lang, width, height), there = await hub.open(t, lang === "en" ? "zh" : "en", 1280, 800);
+    const id = await firstItem(here);
+    await Promise.all([listed(here, id), listed(there, id)]);
+
+    const before = Date.now();
+    await snooze(here, id);
+    await here.waitForFunction(() => location.hash === "#/wb");
+    await Promise.all([hidden(here, id), hidden(there, id)]);
+    assert.ok(hub.until.get(id) >= before + HOUR && hub.until.get(id) <= Date.now() + HOUR);
+    assert.equal(await here.evaluate(() => localStorage.getItem("duomu.wbReview")), null, "nothing is kept in the browser");
+
+    // Undoing here brings it back there.
+    await here.locator(".toast-act").click();
+    await Promise.all([listed(here, id), listed(there, id)]);
+
+    // The other browser's later choice is the one both keep, until it comes due.
+    await hub.set(id, Date.now() + HOUR);
+    await Promise.all([hidden(here, id), hidden(there, id)]);
+
+    // The label is the same everywhere, so it no longer says it is local.
+    await show(there, id);
+    const label = lang === "en" ? "已稍后" : "Snoozed";
+    await there.waitForFunction((text) => [...document.querySelectorAll(".wb-triage-source > span")].some((n) => n.textContent === text), label);
+    await there.evaluate((next) => window.DuomuI18n.setLang(next), lang);
+    await there.waitForFunction((text) => [...document.querySelectorAll(".wb-triage-source > span")].some((n) => n.textContent === text), lang === "en" ? "Snoozed" : "已稍后");
+    await back(there);
+
+    await hub.set(id, Date.now() - 1);
+    await Promise.all([listed(here, id), listed(there, id)]);
+  });
+}
+
+test("a save that fails keeps the item and says so", async (t) => {
+  const hub = sharedHub(), page = await hub.open(t, "en", 390, 844), id = await firstItem(page);
+  hub.failing = true;
+  await snooze(page, id);
+  await page.getByText("Not saved. Please try again later").waitFor();
+  assert.match(await page.evaluate(() => location.hash), new RegExp(`/item/${id}$`));
+  assert.equal(await page.locator('[data-wb-triage-action="snooze"]').isEnabled(), true);
+  await back(page);
+  await listed(page, id);
+});
+
+test("an old browser's snooze moves to the hub and then hides everywhere", async (t) => {
+  const hub = sharedHub(), other = await hub.open(t, "zh", 1280, 800), id = await firstItem(other), at = Date.now() + 2 * HOUR;
+  const page = await hub.open(t, "zh", 390, 844, { [id]: { state: "snoozed", at } });
+  await Promise.all([hidden(page, id), hidden(other, id)]);
+  assert.equal(hub.until.get(id), at);
+  await page.waitForFunction(() => localStorage.getItem("duomu.wbReview") === null);
+});
+
+// On a phone the closed sheet gives its history step back a moment later; going
+// home must wait for that, however fast the hub answers.
+test("a saved snooze always returns to Today on a phone", async (t) => {
+  const hub = sharedHub(), page = await hub.open(t, "zh", 390, 844), id = await firstItem(page);
+  await page.addStyleTag({ content: "#toasts, #toasts *, .toast { pointer-events: none !important; }" }); // the last round's toast covers the button
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input?.url || input).includes("/api/wb/snooze")) return real(input, init);
+      const { id: item, for_sec } = JSON.parse(init.body);
+      if (window.answerAfter) await new Promise((done) => setTimeout(done, window.answerAfter));
+      return new Response(JSON.stringify({ rev: Date.now(), items: { [item]: { until: Date.now() + for_sec * 1000 } } }), { headers: { "Content-Type": "application/json" } });
+    };
+  });
+  for (const delay of [0, 2, 5, 12, 40]) {
+    await page.evaluate((ms) => { window.answerAfter = ms; }, delay);
+    await snooze(page, id);
+    await page.waitForFunction((ms) => location.hash === "#/wb" && window.answerAfter === ms, delay, { timeout: 3000 })
+      .catch(() => assert.fail(`still on the item when the hub answers after ${delay} ms`));
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => location.hash), "#/wb", `left Today again after ${delay} ms`);
+  }
+});

@@ -61,7 +61,7 @@
     let out = "";
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i], r = reviewMap[k];
-      out += k + ":" + (r?.state || "") + ":" + (r?.at || 0) + "\x1f";
+      out += k + ":" + (r?.state || "") + ":" + (r?.at || 0) + (r?.due ? ":due" : "") + "\x1f";
     }
     return out;
   }
@@ -154,13 +154,13 @@
     for (const item of pending.values()) {
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
-        const later = review.at > nowMs;
+        const later = !review.due && review.at > nowMs;
         if (later) {
           item.review = review;
           if (!nextSnoozeAt || review.at < nextSnoozeAt) nextSnoozeAt = review.at;
         } else {
           active++;
-          if (review.at > maxExpiredSnoozeAt) maxExpiredSnoozeAt = review.at;
+          if (!review.due && review.at > maxExpiredSnoozeAt) maxExpiredSnoozeAt = review.at;
         }
         if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? tx("wb.tagSnoozed", "稍后") : item.tag,
           href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });

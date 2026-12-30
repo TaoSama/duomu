@@ -70,7 +70,7 @@
     const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when, activeTz)}</time>` : esc(at);
     const shownSource = source ? String(source).replace(/^Collie(?=$|\s|·)/i, "Duomu") : "";
     const sourceName = shownSource ? `${ico(shownSource.startsWith("Duomu") ? "wb-duomu" : "message-square-text")}<span>${esc(shownSource)}</span>` : "";
-    const review = item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
+    const review = item.review?.state === "snoozed" ? tx("wb.triageSnoozed", "已稍后") : "";
     const handed = Date.parse(item.handedAt || "");
     const handedText = Number.isFinite(handed) ? `${tx("wb.triageHanded", "已转交 Duomu")} ${formatTime(handed, activeTz)}` : "";
     const sourceLine = [sourceName, stamp, handedText && `<span>${handedText}</span>`, review && `<span>${review}</span>`].filter(Boolean)
