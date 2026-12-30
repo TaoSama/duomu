@@ -335,10 +335,43 @@ async function openToday(t, {
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, []));
   await page.goto(`${ORIGIN}/#/wb`);
-  await page.waitForSelector('#wb-today-activity [data-wb-more-toggle="activity"], #wb-today-activity [data-wb-agenda-panel="activity"]');
-  await page.waitForTimeout(500);
+  // Hide the demo-only floating badge (which does not exist in production web/
+  // and overlaps bottom-right controls at 390px, matching other demo browser tests).
+  await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+  // Wait for all async Today cards (attention/inbox, activity, outcomes/closed-tasks,
+  // timers/upcoming) to render and settle instead of a fixed sleep.
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    if (!scroller) return false;
+    return !!(
+      document.querySelector('[data-wb-more-toggle="attention-1"]')
+      && document.querySelector('[data-wb-more-toggle="activity"]')
+      && document.querySelector('[data-wb-more-toggle="outcomes"]')
+      && document.querySelector("[data-wb-agenda-later]")
+    );
+  });
+  await page.evaluate(() => new Promise((resolve) => {
+    const scroller = document.querySelector(".wb-agenda-scroll");
+    let prev = -1, stable = 0;
+    const tick = () => {
+      const h = scroller?.scrollHeight || 0;
+      if (h > 0 && h === prev) {
+        if (++stable >= 2) { resolve(); return; }
+      } else {
+        prev = h;
+        stable = 0;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
   return page;
 }
+
+const waitFrames = (page, count = 2) => page.evaluate((n) => new Promise((resolve) => {
+  const step = (left) => (left <= 0 ? resolve() : requestAnimationFrame(() => step(left - 1)));
+  step(n);
+}), count);
 
 const panelToggle = (page, key) => page.locator(`[data-wb-more-toggle="${key}"]`);
 
@@ -361,7 +394,8 @@ test("phone 390px: expand grows downward without jump, sticky collapse works mid
     assert.ok(preExpand.btnHeight >= 44, `${key}: mobile touch target height ${preExpand.btnHeight} must be >= 44px`);
 
     await btn.tap();
-    await page.waitForTimeout(120);
+    await page.waitForSelector(`[data-wb-more-toggle="${key}"][aria-expanded="true"]`);
+    await waitFrames(page);
 
     // Requirement 4: page does not jump when expanding
     const afterExpand = await page.evaluate((k) => {
@@ -447,9 +481,10 @@ test("phone 390px: expand grows downward without jump, sticky collapse works mid
       const items = [...panel.querySelectorAll("li.wb-today-item")];
       items[Math.floor(items.length / 2)].scrollIntoView({ block: "center" });
     }, key);
-    await page.waitForTimeout(80);
+    await waitFrames(page);
     await btn.tap();
-    await page.waitForTimeout(120);
+    await page.waitForSelector(`[data-wb-more-toggle="${key}"][aria-expanded="false"]`);
+    await waitFrames(page);
 
     const afterCollapse = await page.evaluate((k) => {
       const scroller = document.querySelector(".wb-agenda-scroll");
@@ -476,9 +511,9 @@ test("phone 390px: expand grows downward without jump, sticky collapse works mid
 
   // Scrolling completely past an expanded group hides its sticky collapse bar
   await panelToggle(page, "attention-1").tap();
-  await page.waitForTimeout(100);
+  await page.waitForSelector('[data-wb-more-toggle="attention-1"][aria-expanded="true"]');
   await panelToggle(page, "activity").tap();
-  await page.waitForTimeout(100);
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
   const pastState = await page.evaluate(() => {
     const scroller = document.querySelector(".wb-agenda-scroll");
     const outcomes = document.querySelector("#wb-today-outcomes");
@@ -507,7 +542,8 @@ test("Requirement 5: auto-refresh & item additions/removals preserve fold state 
   const page = await openToday(t, { width: 390, height: 844, isMobile: true, hasTouch: true });
 
   await panelToggle(page, "activity").tap();
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await waitFrames(page);
 
   // Scroll to item #6 inside expanded activity
   const anchorBefore = await page.evaluate(() => {
@@ -522,7 +558,12 @@ test("Requirement 5: auto-refresh & item additions/removals preserve fold state 
 
   // Trigger SSE update adding 2 pending items above activity AND removing worker #1 above item #6
   await page.evaluate(() => window.__testPushUpdate({ addPending: 2, removeWorker: "fold-worker-1" }));
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => {
+    const hasPending = document.body.innerText.includes("新增待确认事项");
+    const removedGone = !document.querySelector('#wb-today-activity [data-wb-anchor-key*="fold-worker-1"]');
+    return hasPending && removedGone;
+  });
+  await waitFrames(page);
 
   const anchorAfter = await page.evaluate((expectedKey) => {
     const actBtn = document.querySelector('[data-wb-more-toggle="activity"]');
@@ -549,6 +590,7 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
   // 1) Today's upcoming (.wb-agenda-later)
   const laterBtn = page.locator("[data-wb-agenda-later]");
   await laterBtn.scrollIntoViewIfNeeded();
+  await waitFrames(page);
   await page.evaluate(() => {
     window.__preLaterScrollTop = null;
     document.addEventListener("click", () => {
@@ -556,7 +598,8 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
     }, { capture: true, once: true });
   });
   await laterBtn.tap();
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-agenda-later][aria-expanded="true"]');
+  await waitFrames(page);
 
   const laterExpanded = await page.evaluate(() => {
     const scroller = document.querySelector(".wb-agenda-scroll");
@@ -588,7 +631,8 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
   });
   assert.equal(laterMid.isStuck, true, "upcoming collapse button should stick mid-scroll");
   await laterBtn.tap();
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-agenda-later][aria-expanded="false"]');
+  await waitFrames(page);
   const laterCollapsed = await page.evaluate(() => {
     const scroller = document.querySelector(".wb-agenda-scroll");
     const sr = scroller.getBoundingClientRect();
@@ -603,10 +647,16 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
 
   // 2) Yesterday (-1) completed timeline fold
   await page.locator('.wb-agenda-mobile-days [data-wb-agenda-day="-1"]').tap();
-  await page.waitForSelector(".wb-agenda-fold[data-wb-agenda-done]");
-  await page.waitForTimeout(150);
+  await page.waitForFunction(() => {
+    const active = document.querySelector('.wb-agenda-mobile-days [data-wb-agenda-day="-1"]')?.getAttribute("aria-pressed") === "true";
+    const fold = document.querySelector(".wb-agenda-fold[data-wb-agenda-done]");
+    const count = Number(fold?.innerText.match(/已完成 (\d+) 条/)?.[1] || 0);
+    return active && count >= 16;
+  });
+  await waitFrames(page);
   await page.locator(".wb-agenda-fold[data-wb-agenda-done]").tap();
-  await page.waitForTimeout(150);
+  await page.waitForSelector('.wb-agenda-fold[data-wb-agenda-done="bottom"]');
+  await waitFrames(page);
 
   const yestExpanded = await page.evaluate(() => {
     const bottomBtn = document.querySelector('.wb-agenda-fold[data-wb-agenda-done="bottom"]');
@@ -629,7 +679,8 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
   assert.equal(yestExpanded.isStuck, true, "Yesterday collapse row should stick mid-scroll when timeline exceeds viewport");
 
   await page.locator('.wb-agenda-fold[data-wb-agenda-done="bottom"]').tap();
-  await page.waitForTimeout(150);
+  await page.waitForFunction(() => !document.querySelector('.wb-agenda-fold[data-wb-agenda-done="bottom"]') && !!document.querySelector(".wb-agenda-fold[data-wb-agenda-done]"));
+  await waitFrames(page);
   const yestCollapsed = await page.evaluate(() => {
     const sr = document.querySelector(".wb-agenda-scroll").getBoundingClientRect();
     const days = document.querySelector(".wb-agenda-mobile-days")?.getBoundingClientRect();
@@ -643,10 +694,16 @@ test("all other Today folds: upcoming (.wb-agenda-later) and Yesterday/Tomorrow 
 
   // 3) Tomorrow (+1) completed timeline fold
   await page.locator('.wb-agenda-mobile-days [data-wb-agenda-day="1"]').tap();
-  await page.waitForSelector(".wb-agenda-fold[data-wb-agenda-done]");
-  await page.waitForTimeout(150);
+  await page.waitForFunction(() => {
+    const active = document.querySelector('.wb-agenda-mobile-days [data-wb-agenda-day="1"]')?.getAttribute("aria-pressed") === "true";
+    const fold = document.querySelector(".wb-agenda-fold[data-wb-agenda-done]");
+    const count = Number(fold?.innerText.match(/已完成 (\d+) 条/)?.[1] || 0);
+    return active && count >= 12;
+  });
+  await waitFrames(page);
   await page.locator(".wb-agenda-fold[data-wb-agenda-done]").tap();
-  await page.waitForTimeout(150);
+  await page.waitForSelector('.wb-agenda-fold[data-wb-agenda-done="bottom"]');
+  await waitFrames(page);
   const tomExpanded = await page.evaluate(() => {
     const bottomBtn = document.querySelector('.wb-agenda-fold[data-wb-agenda-done="bottom"]');
     const rows = [...document.querySelectorAll(".wb-agenda-timeline .wb-agenda-row:not(.wb-agenda-fold)")];
@@ -668,8 +725,10 @@ test("desktop (1440px), unfolded foldable (768px), and short phone landscape (84
   const deskBtnH = await panelToggle(desktop, "activity").evaluate((el) => el.getBoundingClientRect().height);
   assert.ok(deskBtnH <= 38, `desktop toggle button must keep compact height (got ${deskBtnH}px, not 44px)`);
   await panelToggle(desktop, "activity").click();
+  await desktop.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
   await panelToggle(desktop, "outcomes").click();
-  await desktop.waitForTimeout(120);
+  await desktop.waitForSelector('[data-wb-more-toggle="outcomes"][aria-expanded="true"]');
+  await waitFrames(desktop);
   const deskTwoCol = await desktop.evaluate(() => {
     const items = [...document.querySelectorAll("#wb-today-activity .wb-today-more-rows li.wb-today-item")];
     items[Math.floor(items.length / 2)].scrollIntoView({ block: "center" });
@@ -686,7 +745,8 @@ test("desktop (1440px), unfolded foldable (768px), and short phone landscape (84
   // Unfolded foldable 768x820
   const foldable = await openToday(t, { width: 768, height: 820, isMobile: false, hasTouch: true });
   await panelToggle(foldable, "activity").tap();
-  await foldable.waitForTimeout(120);
+  await foldable.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await waitFrames(foldable);
   const foldAtEnd = await foldable.evaluate(() => {
     const b = document.querySelector('[data-wb-more-toggle="activity"]');
     const l = document.querySelector("#wb-today-more-activity");
@@ -697,7 +757,8 @@ test("desktop (1440px), unfolded foldable (768px), and short phone landscape (84
   // Short phone landscape 844x390: collapse at end, NEVER sticks
   const landscape = await openToday(t, { width: 844, height: 390, isMobile: true, hasTouch: true });
   await panelToggle(landscape, "activity").tap();
-  await landscape.waitForTimeout(120);
+  await landscape.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await waitFrames(landscape);
   const landState = await landscape.evaluate(() => {
     const items = [...document.querySelectorAll("#wb-today-activity .wb-today-more-rows li.wb-today-item")];
     items[Math.floor(items.length / 2)].scrollIntoView({ block: "center" });
@@ -734,7 +795,8 @@ test("keyboard, screen-reader attrs, English i18n, dark theme, large font, and r
   assert.match(await btn.innerText(), /\d+ more/);
   await btn.focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await waitFrames(page);
 
   const enExpanded = await page.evaluate(() => {
     const scroller = document.querySelector(".wb-agenda-scroll");
@@ -766,7 +828,8 @@ test("keyboard, screen-reader attrs, English i18n, dark theme, large font, and r
   assert.equal(enExpanded.overflowX, false, "large font must not cause horizontal overflow");
 
   await page.keyboard.press("Space");
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="false"]');
+  await waitFrames(page);
   const enCollapsed = await page.evaluate(() => {
     const b = document.querySelector('[data-wb-more-toggle="activity"]');
     return {
@@ -784,7 +847,8 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
   const page = await openToday(t, { width: 390, height: 844, isMobile: true, hasTouch: true });
 
   await panelToggle(page, "attention-1").tap();
-  await page.waitForTimeout(150);
+  await page.waitForSelector('[data-wb-more-toggle="attention-1"][aria-expanded="true"]');
+  await waitFrames(page);
 
   // Scroll down inside expanded 消息 (attention-1) so only attention-1 rows are at the top of viewport
   await page.evaluate(() => {
@@ -794,7 +858,7 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
     // Ensure sticky day bar doesn't hide item[6], and no attention-0 row is visible above
     scroller.scrollTop += 10;
   });
-  await page.waitForTimeout(100);
+  await waitFrames(page);
 
   const visibleInboxRows = () => page.evaluate(() => {
     const scroller = document.querySelector(".wb-agenda-scroll");
@@ -819,7 +883,7 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
   const topVisibleId = beforePromote.vis[0].id;
   const readingRows1 = beforePromote.vis.slice(1, 5);
   await page.evaluate((id) => window.__testMutateInbox({ kind: "promoteToTop", id }), topVisibleId);
-  await page.waitForTimeout(150);
+  await waitFrames(page);
   const afterPromote = await page.evaluate((keys) => {
     const map = {};
     for (const k of keys) {
@@ -841,7 +905,7 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
   const insertIndex = Math.max(1, beforeInsert.vis[0].idx - 1);
   const readingRows2 = beforeInsert.vis.slice(1, 5);
   await page.evaluate((index) => window.__testMutateInbox({ kind: "insertAt", index, id: "larkx:mid-insert-1", name: "中间插入测试群" }), insertIndex);
-  await page.waitForTimeout(150);
+  await waitFrames(page);
   const afterInsert = await page.evaluate((keys) => {
     const map = {};
     for (const k of keys) {
@@ -862,7 +926,7 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
   const deleteId = beforeDelete.vis[0].id;
   const readingRows3 = beforeDelete.vis.slice(1, 5);
   await page.evaluate((id) => window.__testMutateInbox({ kind: "deleteId", id }), deleteId);
-  await page.waitForTimeout(150);
+  await waitFrames(page);
   const afterDelete = await page.evaluate((keys) => {
     const map = {};
     for (const k of keys) {
@@ -884,7 +948,7 @@ test("P1 reorder regression: top item promoted, middle insert, delete, and multi
   const movedIds = [beforeMulti.vis[0].id, beforeMulti.vis[1].id, beforeMulti.vis[beforeMulti.vis.length - 1].id];
   const steadyRows = beforeMulti.vis.slice(2, beforeMulti.vis.length - 1);
   await page.evaluate((ids) => window.__testMutateInbox({ kind: "reorderMulti", ids }), movedIds);
-  await page.waitForTimeout(150);
+  await waitFrames(page);
   const afterMulti = await page.evaluate((keys) => {
     const map = {};
     for (const k of keys) {
@@ -905,7 +969,8 @@ test("P2 viewport height drop <= 500 and recovery restores sticky collapse immed
   const page = await openToday(t, { width: 390, height: 844, isMobile: true, hasTouch: true });
 
   await panelToggle(page, "activity").tap();
-  await page.waitForTimeout(120);
+  await page.waitForSelector('[data-wb-more-toggle="activity"][aria-expanded="true"]');
+  await waitFrames(page);
 
   // Scroll into middle of expanded activity so collapse bar sticks
   const stuckInitial = await page.evaluate(() => {
@@ -921,7 +986,10 @@ test("P2 viewport height drop <= 500 and recovery restores sticky collapse immed
 
   // 1) Viewport height shrinks below 500 (e.g. keyboard open / split resize)
   await page.setViewportSize({ width: 390, height: 420 });
-  await page.waitForTimeout(120);
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-wb-more-toggle="activity"]');
+    return !!btn && !btn.classList.contains("is-sticky") && !btn.classList.contains("is-stuck");
+  });
   const stuckShort = await page.evaluate(() => {
     const btn = document.querySelector('[data-wb-more-toggle="activity"]');
     return { isSticky: btn.classList.contains("is-sticky"), isStuck: btn.classList.contains("is-stuck") };
@@ -931,7 +999,11 @@ test("P2 viewport height drop <= 500 and recovery restores sticky collapse immed
 
   // 2) Viewport height recovers > 500 WITHOUT any scroll event — sticky must return immediately
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(150);
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-wb-more-toggle="activity"]');
+    return !!btn && btn.classList.contains("is-sticky") && btn.classList.contains("is-stuck");
+  });
+  await waitFrames(page);
   const stuckRecovered = await page.evaluate(() => {
     const btn = document.querySelector('[data-wb-more-toggle="activity"]');
     const scroller = document.querySelector(".wb-agenda-scroll");
