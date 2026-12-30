@@ -465,6 +465,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
         self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"]}
         self.asked = []
+        self.branch_green = set()  # commits a push to some other branch passed
         self.on_wait = lambda seconds: None
 
     def change(self, path):
@@ -502,11 +503,16 @@ class ReleaseGateTests(unittest.TestCase):
                 answer = {revision: answer}
             return {commit: (state, "https://example.com/run") for commit, state in answer.items()}
 
+        def branch_pass(repo, workflow, commit):
+            self.assertEqual(workflow, "web-e2e.yml")
+            return "https://example.com/branch" if commit in self.branch_green else ""
+
         previous = os.getcwd()
         os.chdir(self.work)
         try:
             with (
                 mock.patch.object(release_gate, "main_runs", side_effect=runs),
+                mock.patch.object(release_gate, "branch_pass", side_effect=branch_pass),
                 mock.patch.object(release_gate, "time", mock.Mock(monotonic=time.monotonic, sleep=self.on_wait)),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -574,6 +580,67 @@ class ReleaseGateTests(unittest.TestCase):
         self.states = {"go.yml": ["success"], "web-e2e.yml": [{code: "success"}]}
         with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
             self.decide(latest)
+
+    def test_the_same_commit_need_not_replay_again_on_main(self):
+        code = self.change("web/app.js")
+        self.release(code)
+        self.branch_green = {code}
+        # Still running, not started yet, and not started with an older run on record.
+        for runs in ({code: "running"}, {}, {self.commits[3]: "success"}):
+            with self.subTest(runs):
+                self.states["web-e2e.yml"] = [runs]
+                self.assertTrue(self.decide(code, wait_seconds=-1))
+        docs = self.change("docs/guide.md")
+        self.release(docs)
+        self.states["web-e2e.yml"] = [{code: "running"}]
+        self.assertTrue(self.decide(docs, wait_seconds=-1))
+
+    def test_a_branch_run_does_not_outweigh_main_or_speak_for_a_merge(self):
+        code = self.change("web/app.js")
+        self.release(code)
+        self.branch_green = {code}
+        for runs in ({code: "failure"}, {code: "cancelled"}):
+            with self.subTest(runs):
+                self.states["web-e2e.yml"] = [runs]
+                with self.assertRaisesRegex(release_gate.Refused, "web-e2e.yml"):
+                    self.decide(code, wait_seconds=-1)
+        # The branch was green, main had moved on, and the merge has both changes.
+        self.git("checkout", "--quiet", "-b", "side", self.commits[3])
+        (self.work / "web").mkdir(exist_ok=True)
+        (self.work / "web/side.js").write_text("side", encoding="utf-8")
+        self.git("add", "-A")
+        side = self.commit("side change")
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", side)
+        merged = self.git("rev-parse", "HEAD")
+        self.git("push", "--quiet", "origin", "main")
+        self.release(merged)
+        self.branch_green = {code, side}
+        self.states["web-e2e.yml"] = [{code: "success"}]
+        with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
+            self.decide(merged, wait_seconds=-1)
+
+    def test_only_a_go_run_on_main_counts(self):
+        self.release(self.commits[2])
+        self.branch_green = {self.commits[2]}
+        self.states["go.yml"] = ["running"]
+        with self.assertRaisesRegex(release_gate.Refused, "go.yml"):
+            self.decide(self.commits[2], wait_seconds=-1)
+
+    def test_branch_runs_are_asked_for_by_commit_event_and_result(self):
+        with mock.patch.object(release_gate, "output", return_value='{"workflow_runs": []}') as asked:
+            self.assertEqual(release_gate.branch_pass("example/project", "web-e2e.yml", "abc"), "")
+        path, query = asked.call_args.args[-1].split("?")
+        self.assertEqual(path, "repos/example/project/actions/workflows/web-e2e.yml/runs")
+        self.assertLessEqual({"head_sha=abc", "event=push", "status=success"}, set(query.split("&")))
+
+    def test_checks_accepted_from_a_branch_do_the_same_on_every_branch(self):
+        for workflow, filtered in release_gate.CHECKS:
+            if filtered:
+                text = (check.ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+                jobs = text[text.index("\njobs:"):]
+                for condition in ("if:", "github.", "continue-on-error", "GITHUB_"):
+                    self.assertNotIn(condition, jobs)
 
     def test_waiting_ends_when_a_newer_tip_arrives(self):
         self.release(self.commits[2])
