@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pinLatinFonts } from "./latin-fonts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -109,6 +110,7 @@ async function openPage({
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
+  await pinLatinFonts(context);
   const errors = [];
   await context.route("**/*", (route) => route.abort());
   await context.route(`${ORIGIN}/**`, (route) => {

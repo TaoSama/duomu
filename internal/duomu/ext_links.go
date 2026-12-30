@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -170,14 +171,10 @@ func (s *Server) stageReplyFileXfer(w http.ResponseWriter, r *http.Request) {
 		scope:    "reply-files",
 		stageDir: s.ext.replyFilesStageDir,
 		limit:    func() int64 { return replyFileMost },
-		stillValid: func(res map[string]any) bool {
-			id, _ := res["id"].(string)
+		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
+			id, _ := meta.Result["id"].(string)
 			p, ok := s.ext.stagedPath(id)
-			if !ok {
-				return false
-			}
-			fi, err := os.Stat(p)
-			return err == nil && fi.Mode().IsRegular()
+			return ok && xferPublishedFileValid(ctx, p, meta)
 		},
 		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
 			dir := s.ext.stagedDir()

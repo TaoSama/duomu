@@ -221,6 +221,19 @@ func (s *Server) serveDownloadTicket(w http.ResponseWriter, r *http.Request) {
 	r2 := r.Clone(r.Context())
 	if r2.Method == http.MethodPost {
 		r2.Method = http.MethodGet
+		r2.Body = http.NoBody
+		r2.GetBody = nil
+		r2.ContentLength = 0
+		r2.TransferEncoding = nil
+		r2.Trailer = nil
+		r2.Form = nil
+		r2.PostForm = nil
+		r2.MultipartForm = nil
+		r2.Header.Del("Content-Length")
+		r2.Header.Del("Content-Type")
+		r2.Header.Del("Content-Encoding")
+		r2.Header.Del("Transfer-Encoding")
+		r2.Header.Del("Expect")
 	}
 	r2.URL.Path = "/api/file"
 	r2.URL.RawQuery = q.Encode()

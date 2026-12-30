@@ -258,11 +258,77 @@ duomuApp.register(function* (shared) {
   // the hub with discovery requests. Remember that an offer was suppressed and
   // replay it when the window comes back to the front (once per suppression).
   let reloadDeferredWhileHidden = false;
+  const WAITING_SKIP_DELAY_MS = 200;
+  const WAITING_SKIP_MAX_ATTEMPTS = 12;
+  let waitingTimer = 0;
+  let waitingWorker = null;
+  let waitingAttempts = 0;
+  let watchedRegistration = null;
+  let watchedInstalling = null;
+  function clearWaitingRetry() {
+    if (waitingTimer) {
+      clearTimeout(waitingTimer);
+      waitingTimer = 0;
+    }
+    waitingWorker = null;
+    waitingAttempts = 0;
+  }
+  function scheduleWaitingRetry() {
+    if (waitingTimer || waitingAttempts >= WAITING_SKIP_MAX_ATTEMPTS) return;
+    waitingTimer = setTimeout(() => {
+      waitingTimer = 0;
+      promoteWaitingSW(true, true);
+    }, WAITING_SKIP_DELAY_MS);
+  }
+  // Chromium can leave a newly installed worker stuck in registration.waiting
+  // if a page fetch arrives while the active worker is stopping during
+  // install-time skipWaiting(). Reconcile from registration.waiting state.
+  function promoteWaitingSW(immediate = false, fromTimer = false) {
+    const waiting = swRegistration?.waiting;
+    if (!waiting || waiting.state !== "installed") {
+      clearWaitingRetry();
+      return false;
+    }
+    if (waiting !== waitingWorker) {
+      clearWaitingRetry();
+      waitingWorker = waiting;
+      waiting.addEventListener?.("statechange", () => {
+        if (waiting === waitingWorker && waiting.state !== "installed") clearWaitingRetry();
+      });
+    }
+    if (immediate && (fromTimer || !waitingTimer)) {
+      if (!fromTimer) waitingAttempts = 0;
+      waitingAttempts += 1;
+      waiting.postMessage?.({ type: "skip-waiting" });
+    }
+    scheduleWaitingRetry();
+    return true;
+  }
+  function watchInstallingSW(worker) {
+    if (!worker || worker === watchedInstalling) return;
+    watchedInstalling = worker;
+    if (worker.state === "installed") { promoteWaitingSW(false); return; }
+    worker.addEventListener?.("statechange", () => {
+      if (worker.state === "installed") promoteWaitingSW(false);
+    });
+  }
+  function watchSWRegistration(registration) {
+    if (!registration || registration === watchedRegistration) return;
+    watchedRegistration = registration;
+    registration.addEventListener?.("updatefound", () => {
+      watchInstallingSW(registration.installing);
+      if (registration.waiting) promoteWaitingSW(false);
+    });
+    watchInstallingSW(registration.installing);
+    if (registration.waiting) promoteWaitingSW(true);
+  }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && reloadDeferredWhileHidden) {
+    if (document.hidden) return;
+    if (reloadDeferredWhileHidden) {
       reloadDeferredWhileHidden = false;
       offerReload();
     }
+    promoteWaitingSW(true);
   });
   function noteBuild(v) {
     if (!v) return;
@@ -270,11 +336,12 @@ duomuApp.register(function* (shared) {
     if (webBuild === null) { webBuild = v; return; }
     if (v === webBuild || swRegistration === undefined) return;
     if (offerControllerBuild()) return;
+    if (swRegistration?.waiting) { promoteWaitingSW(true); return; }
     if (!navigator.serviceWorker?.controller && !swRegistration?.active) {
-      if (!swRegistration?.installing && !swRegistration?.waiting) offerReload();
+      if (!swRegistration?.installing) offerReload();
       return;
     }
-    if (!swRegistration?.active || swUpdatePending || swRegistration.installing || swRegistration.waiting) return;
+    if (!swRegistration?.active || swUpdatePending || swRegistration.installing) return;
     swUpdatePending = true;
     swRegistration.update().catch((err) => console.warn("service worker:", err))
       .finally(() => { swUpdatePending = false; });
@@ -293,6 +360,13 @@ duomuApp.register(function* (shared) {
   }
   function setSWRegistration(registration) {
     swRegistration = registration;
+    if (!registration) {
+      clearWaitingRetry();
+      watchedRegistration = null;
+      watchedInstalling = null;
+    } else {
+      watchSWRegistration(registration);
+    }
     if (registration !== undefined && !registration?.active) noteBuild(latestWebBuild);
   }
   function offerReload() {

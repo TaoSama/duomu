@@ -165,7 +165,7 @@ func (r *kbOwnerInspection) read(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if schema != kbSchemaVersion || r.Cursor < 0 {
+	if schema <= 0 || schema > kbSchemaVersion || r.Cursor < 0 {
 		return errors.New("invalid knowledge-base schema or source cursor")
 	}
 	return tx.Commit()

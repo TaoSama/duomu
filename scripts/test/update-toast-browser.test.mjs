@@ -23,7 +23,7 @@ const mermaid = "/vendor/mermaid/mermaid.min.js";
 const PRE_CACHE_BYTES_PER_SECOND = 96 * 1024;
 const SLOW_INSTALL_OBSERVATION_MS = 12_500;
 
-async function serveRelease(t, slow) {
+async function serveRelease(t, slow, { deferTakeover = false } = {}) {
   let build = "old";
   let failPrecache = false;
   let workerChecks = 0;
@@ -63,8 +63,13 @@ async function serveRelease(t, slow) {
       if (path === "/") return res.end(index.replace("<html ", `<html data-fixture-build="${build}" `));
       if (path === "/sw.js") {
         workerChecks += 1;
-        return res.end(worker.replace('"__BUILD__"', JSON.stringify(build))
-          .replace('["__SHELL__"]', JSON.stringify(shell)));
+        let script = worker.replace('"__BUILD__"', JSON.stringify(build))
+          .replace('["__SHELL__"]', JSON.stringify(shell));
+        if (deferTakeover && build === "new") {
+          assert.ok(script.includes(".then(() => self.skipWaiting())"), "sw.js install must call skipWaiting()");
+          script = script.replace(".then(() => self.skipWaiting())", "");
+        }
+        return res.end(script);
       }
       if (path === "/fixture-precache.css") {
         if (build === "new") {
@@ -326,5 +331,45 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
       assert.equal(await toast.count(), 0);
     }
     assert.deepEqual(errors, []);
+  });
+  await t.test("a worker left waiting in installed is promoted and offers the reload", { timeout: 22_000 }, async (subtest) => {
+    const release = await serveRelease(subtest, false, { deferTakeover: true });
+    const context = await browser.newContext({
+      viewport: { width: 820, height: 1000 }, isMobile: true, hasTouch: true, locale: "zh-CN",
+      serviceWorkers: "allow",
+    });
+    subtest.after(() => context.close());
+    const page = await context.newPage();
+    page.on("pageerror", (error) => subtest.diagnostic(error.stack));
+    const navigations = [];
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations.push(Date.now());
+    });
+    await page.goto(release.url);
+    await page.locator("#super-thread .msg").first().waitFor({ timeout: 8000 });
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated", null, { timeout: 8000 });
+    await page.reload();
+    await page.evaluate(() => window.checkRelease());
+    await page.touchscreen.tap(820 - 4, 500);
+
+    const originalDocument = await page.evaluate(() => performance.timeOrigin);
+    navigations.length = 0;
+    release.release();
+    await page.evaluate(() => window.checkRelease());
+    await release.installing;
+    release.allowPrecache();
+
+    const toast = page.locator("#update-bar");
+    await toast.waitFor({ timeout: 9000 });
+    assert.equal(await page.evaluate(() => performance.timeOrigin), originalDocument);
+    const ready = await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return !registration.waiting && registration.active === navigator.serviceWorker.controller && registration.active.state === "activated";
+    });
+    assert.equal(ready, true, "the waiting worker must be promoted and activated before offering");
+    await toast.tap({ timeout: 2000 });
+    await page.waitForFunction(() => document.documentElement.dataset.fixtureBuild === "new", null, { timeout: 8000 });
+    assert.equal(navigations.length, 1);
+    assert.equal(await toast.count(), 0);
   });
 });
