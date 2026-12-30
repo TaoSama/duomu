@@ -233,10 +233,11 @@ func validHide(rule string) bool {
 	return false
 }
 
-// programConfig is the config the program gets: without Duomu's own switches.
+// Compare effective settings so saving a newly added default does not
+// restart an older installation. Duomu's own switches stay local.
 func (m *ExtManifest) programConfig(cfg map[string]any) map[string]any {
 	out := map[string]any{}
-	for k, v := range cfg {
+	for k, v := range m.configWithDefaults(cfg) {
 		if m.Runtime.Builtin == "wechat" && k == wechatConversationNameKey {
 			continue
 		}
