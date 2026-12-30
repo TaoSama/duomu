@@ -58,7 +58,8 @@ test("foldable/tablet open sidebar: #nav-devices pill never loses hit to footer 
     { width: 600, compactSideW: 0, expectChangelog: false },
     { width: 710, compactSideW: 0, expectChangelog: false },
     { width: 820, compactSideW: 0, expectChangelog: false },
-    { width: 710, compactSideW: 330, expectChangelog: true },
+    { width: 820, compactSideW: 332, expectChangelog: false },
+    { width: 820, compactSideW: 333, expectChangelog: true },
     { width: 820, compactSideW: 360, expectChangelog: true },
   ];
   for (const { width, compactSideW, expectChangelog } of cases) {

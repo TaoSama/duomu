@@ -122,13 +122,15 @@ button.update-note.is-done {
     text-overflow: clip;
   }
 }
-/* Foldable unfolded single-row pill keeps core shortcuts visible; changelog unfolds when the row fits */
+/* Foldable unfolded single-row pill keeps core shortcuts visible; changelog unfolds when container >= 312px */
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-foot.has-wide-foot .foot-actions > a.icon-btn:not(#nav-changelog):not([hidden]) { display: inline-grid; }
   .side-foot.has-wide-foot .foot-menu-folded > :not(#menu-fold-changelog) { display: none; }
-  .side-foot.has-wide-foot.has-fold-changelog .foot-actions > #nav-changelog:not([hidden]) { display: inline-grid; }
-  .side-foot.has-wide-foot.has-fold-changelog .foot-menu-folded,
-  .side-foot.has-wide-foot.has-fold-changelog .foot-menu-folded-sep { display: none; }
+  @container side-foot (min-width: 312px) {
+    .side-foot.has-wide-foot .foot-actions > #nav-changelog:not([hidden]) { display: inline-grid; }
+    .side-foot.has-wide-foot .foot-menu-folded,
+    .side-foot.has-wide-foot .foot-menu-folded-sep { display: none; }
+  }
 }
 
 /* ─── Unified connection status dots (downloading / restarting / reconnecting) ─── */

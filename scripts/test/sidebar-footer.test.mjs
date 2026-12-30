@@ -67,10 +67,10 @@ test("footer layout stays compact on desktop, shortens status in a narrow contai
   assert.match(devices, /@media \(min-width:\s*600px\) and \(max-width:\s*1000px\) and \(min-height:\s*501px\) and \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn::after\s*\{[^}]*inset:\s*-6px 0 max\(-8px, -1 \* max\(8px, env\(safe-area-inset-bottom\)\)\)/);
   assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.menu \.foot-menu-item\s*\{[^}]*min-height:\s*44px;/);
   assert.match(compact, /\.side \.side-foot,[\s\S]*?flex-wrap:\s*nowrap;[\s\S]*?container-name:\s*side-foot;/);
-  assert.match(compact, /\.side-foot:not\(\.has-fold-changelog\)\s+\.foot-actions > #nav-changelog\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(compact, /\.side-foot:not\(\.has-fold-changelog\)\s+\.foot-menu-folded > #menu-fold-changelog\s*\{\s*display:\s*flex;\s*\}/);
-  assert.match(connUpdate, /\.side-foot\.has-wide-foot\.has-fold-changelog\s+\.foot-actions > #nav-changelog:not\(\[hidden\]\)\s*\{\s*display:\s*inline-grid;\s*\}/);
-  assert.match(connUpdate, /\.side-foot\.has-wide-foot\.has-fold-changelog\s+\.foot-menu-folded,[\s\S]*?\.side-foot\.has-wide-foot\.has-fold-changelog\s+\.foot-menu-folded-sep\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(compact, /\.side-foot \.foot-actions > #nav-changelog\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(compact, /\.side-foot \.foot-menu-folded > #menu-fold-changelog\s*\{\s*display:\s*flex;\s*\}/);
+  assert.match(compact, /@container side-foot \(min-width:\s*312px\)\s*\{[\s\S]*?\.side-foot \.foot-actions > #nav-changelog:not\(\[hidden\]\)\s*\{\s*display:\s*inline-grid;\s*\}[\s\S]*?\.side-foot \.foot-menu-folded,[\s\S]*?\.side-foot \.foot-menu-folded-sep\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(connUpdate, /@container side-foot \(min-width:\s*312px\)\s*\{[\s\S]*?\.side-foot\.has-wide-foot \.foot-actions > #nav-changelog:not\(\[hidden\]\)\s*\{\s*display:\s*inline-grid;\s*\}[\s\S]*?\.side-foot\.has-wide-foot \.foot-menu-folded,[\s\S]*?\.side-foot\.has-wide-foot \.foot-menu-folded-sep\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("computer highlight follows both route changes and in-page tab clicks", () => {
