@@ -27,7 +27,7 @@ const MIME = {
   ".json": "application/json",
 };
 
-function makePatch({ holdPatterns = [], failPatterns = [], emptyPatterns = [] } = {}) {
+function makePatch({ holdPatterns = [], stuckPatterns = [], failPatterns = [], emptyPatterns = [] } = {}) {
   return `
 ;(function(){
   const _origFetch = window.fetch;
@@ -58,6 +58,7 @@ function makePatch({ holdPatterns = [], failPatterns = [], emptyPatterns = [] } 
     const urlStr = typeof input === "string" ? input : (input && input.url) || "";
     const u = new URL(urlStr, location.href);
     const key = u.pathname + u.search;
+    if (${JSON.stringify(stuckPatterns)}.some((m) => key.includes(m))) await new Promise(() => {});
     const isHeld = holds.some((m) => key.includes(m));
     if (isHeld) {
       window.__lsHeldCount++;
@@ -97,6 +98,7 @@ async function openPage({
   mobile = width <= 600,
   hash = "#/devices/machines",
   holdPatterns = [],
+  stuckPatterns = [],
   failPatterns = [],
   emptyPatterns = [],
   locale = "zh-CN",
@@ -124,7 +126,7 @@ async function openPage({
     }
     let body = readFileSync(full);
     if (rel === "/machine-monitor-demo.js") {
-      body = Buffer.concat([body, Buffer.from(makePatch({ holdPatterns, failPatterns, emptyPatterns }), "utf8")]);
+      body = Buffer.concat([body, Buffer.from(makePatch({ holdPatterns, stuckPatterns, failPatterns, emptyPatterns }), "utf8")]);
     }
     return route.fulfill({
       status: 200,
@@ -455,6 +457,38 @@ test("Usage Stats: every control seen while loading works, and a choice made the
       await page.evaluate(() => window.__lsRelease());
       await page.waitForSelector("#sec-token:not(.st-loading) .m-dot");
       assert.deepEqual(await chosen(), ["models", "1d"], `${at}: kept once loaded`);
+    } finally {
+      await close();
+    }
+  }
+});
+
+test("Usage Stats: a press the figures arrive in the middle of still counts", async () => {
+  for (const { by, input } of [
+    { by: "the page's own read", input: "mouse" },
+    { by: "the page's own read", input: "touch" },
+    { by: "the poll for devices", input: "mouse" }, // one read is still out, so only the poll draws
+  ]) {
+    const polled = by === "the poll for devices", attention = "/api/super/attention-summary";
+    const { page, close } = await openPage({ width: 390, height: 844, hash: "#/devices/stats",
+      holdPatterns: polled ? ["/api/usage/"] : ["/api/usage/", attention], stuckPatterns: polled ? [attention] : [] });
+    const at = `${by}, ${input}`;
+    try {
+      await page.waitForSelector("#sec-token.st-loading");
+      const button = page.locator('#sec-token [data-tu-dim="models"]');
+      await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await twoFrames(page);
+      const box = await button.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const cdp = await page.context().newCDPSession(page);
+      if (input === "mouse") { await page.mouse.move(x, y); await page.mouse.down(); }
+      else await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForSelector("#sec-token:not(.st-loading)");
+      if (input === "mouse") await page.mouse.up();
+      else await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await twoFrames(page);
+      assert.deepEqual(await page.locator("#sec-token [data-tu-dim].on").evaluateAll((els) => els.map((el) => el.dataset.tuDim)), ["models"], at);
+      assert.ok(await page.locator("#sec-token .m-dot").count(), `${at}: shown by model`);
     } finally {
       await close();
     }

@@ -192,6 +192,9 @@ test("renderTodayShortcut renders compact Computers-tab shortcut button with rea
   assert.match(emptyHtml, /查看明细/);
 });
 
+// The page elements here are fakes; which ones a redraw keeps is tested in a browser.
+const drawWhole = (body, html) => { body.innerHTML = body._html = html; };
+
 test("bindStatsContainer is idempotent across repeated polls so desktop heatmap single-click stays selected", async () => {
   const appStatsSrc = readFileSync(new URL("../../web/app-stats.js", import.meta.url), "utf8");
   const cells = [
@@ -256,7 +259,7 @@ test("bindStatsContainer is idempotent across repeated polls so desktop heatmap 
     },
   };
   const appCtx = {
-    window: { duomuStats: stats },
+    window: { duomuStats: { ...stats, drawPage: drawWhole } },
     duomuApp: {
       register(gen) {
         const it = gen(shared);
@@ -459,7 +462,7 @@ test("bindStatsContainer toggles Top 5 expand/collapse independently per project
     },
   };
   const appCtx = {
-    window: { duomuStats: stats },
+    window: { duomuStats: { ...stats, drawPage: drawWhole } },
     duomuApp: {
       register(gen) {
         const it = gen(shared);
@@ -696,6 +699,7 @@ test("app-stats redraws stats page and Computers shortcut on duomu:lang and wire
   ctx.CSS = { escape: (s) => s };
   ctx.history = { state: {} };
   ctx.location = { hash: "#/devices/stats" };
+  ctx.window.duomuStats.drawPage = drawWhole;
   vm.runInContext(appStatsSrc, ctx, { filename: "app-stats.js" });
 
   await api.loadStats(true);

@@ -931,8 +931,41 @@
     </div>`;
   }
 
+  // New figures arrive on their own, also between a press and its release, and a
+  // press is only a click if its button is still there. So a redraw leaves the
+  // tab buttons and what holds them in the page, and replaces everything else.
+  const KEPT = ".seg, .seg > button";
+  const isKept = (node) => node.nodeType === 1 && (node.matches(KEPT) || !!node.querySelector(KEPT));
+  const keptKey = (el) => el.id || el.dataset.fk || el.dataset.tablist || el.classList[0];
+  function patchKept(live, next) {
+    for (const { name } of [...live.attributes]) if (!next.hasAttribute(name)) live.removeAttribute(name);
+    for (const { name, value } of next.attributes) if (live.getAttribute(name) !== value) live.setAttribute(name, value);
+    if (live.isEqualNode(next)) return;
+    const kept = new Map([...live.children].filter(isKept).map((el) => [keptKey(el), el]));
+    let at = live.firstChild;
+    const dropUntil = (end) => { while (at !== end) { const node = at; at = at.nextSibling; node.remove(); } };
+    for (const node of [...next.childNodes]) {
+      const mine = isKept(node) && kept.get(keptKey(node));
+      if (!mine) { live.insertBefore(node, at); continue; }
+      dropUntil(mine);
+      patchKept(mine, node);
+      at = mine.nextSibling;
+    }
+    dropUntil(null);
+  }
+  // Puts html in body; bindStatsContainer has to run after it.
+  function drawPage(body, html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const live = body.querySelector(".st-page"), next = template.content.querySelector(".st-page");
+    if (live && next) { patchKept(live, next); live._statsBound = false; }
+    else body.innerHTML = html;
+    body._html = html;
+  }
+
   window.duomuStats = {
     renderPage,
+    drawPage,
     renderTodayShortcut,
     formatCellReadout,
     recordedDayIndices,

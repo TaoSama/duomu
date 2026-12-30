@@ -114,7 +114,7 @@ duomuApp.register(function* (shared) {
       : null;
     const keepScroll = body.scrollTop;
     const html = renderStatsPage();
-    if (body._html !== html) body.innerHTML = body._html = html;
+    if (body._html !== html) window.duomuStats.drawPage(body, html);
     if (keepScroll > 0) body.scrollTop = keepScroll;
     bindStatsContainer(body);
     syncStatsReturnButton();
