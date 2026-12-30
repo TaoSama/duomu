@@ -318,10 +318,11 @@ class RequestContextTests(unittest.TestCase):
             return U.P.Packet(payload=payload.SerializeToString()).SerializeToString()
 
         live = {"id": "92", "chatId": "31", "type": M.TEXT}
-        for i, first in enumerate((b"", U.P.Packet(status=503).SerializeToString(),
-                                   packet({**live, "type": M.SYSTEM}), packet(live))):
+        cases = [(b"", 2), (U.P.Packet(status=503).SerializeToString(), 2),
+                 (packet({**live, "type": M.SYSTEM}), 1), (packet(live), 2)]
+        for i, (first, attempts) in enumerate(cases):
             with self.subTest(first=first):
-                self.adapter.client._gateway_post = Mock(side_effect=[first, packet(live)])
+                self.adapter.client._gateway_post = Mock(side_effect=[first] * attempts + [packet(live)])
                 self.adapter.history.render_rows = Mock(side_effect=ValueError("render failed"))
                 msg = self.msg("读引用", mid=str(100 + i * 2), root="0", tid="0")
                 out = self.adapter.normalize(msg)
@@ -330,7 +331,7 @@ class RequestContextTests(unittest.TestCase):
                 self.adapter.history.render_rows = lambda chat, rows: [{"id": "92", "text": "完整引用"}]
                 out = self.adapter.normalize({**msg, "msg_id": str(101 + i * 2)})
                 self.assertEqual(out["quote"], "完整引用")
-                self.assertEqual(self.adapter.client._gateway_post.call_count, 2)
+                self.assertEqual(self.adapter.client._gateway_post.call_count, attempts + 1)
 
         self.adapter.client._gateway_post = Mock(return_value=packet({**live, "status": M.DELETED}))
         out = self.adapter.normalize(self.msg("确认撤回", mid="97", root="0", tid="0"))

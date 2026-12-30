@@ -22,6 +22,9 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	} else if held {
 		return InboxConv{}, nil, nil
 	}
+	if m.ID == larkxID && in.LarkMessage.QuotedID == "" && in.LarkMessage.ReplyQuote != nil {
+		in.LarkMessage.QuotedID = in.LarkMessage.ReplyQuote.MessageID
+	}
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
