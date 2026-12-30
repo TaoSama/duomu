@@ -1232,12 +1232,17 @@ test("Feishu task fold uses the agent-count capsule inline and sidebar/inbox col
         });
 
         const tag = `${c.tag} ${v}`;
-        // 1. Feishu task fold uses .proj-agents capsule with visible agent icons, flowing inline before chevron.
+        // 1. Feishu task fold uses .proj-agents capsule flowing inline before chevron;
+        //    at <=265px compact widths it shrinks to count-only so the title never clips.
         const lark = m.groups.find((g) => g.isLark);
         assert.ok(lark, `${tag}: Feishu task fold renders`);
         assert.equal(lark.hasPlainCount, false, `${tag}: Feishu task fold has no plain .count`);
         assert.ok(lark.pill, `${tag}: Feishu task fold renders .proj-agents capsule`);
-        assert.ok(lark.pillMarks >= 1 && lark.pillMarksVis, `${tag}: Feishu task fold shows agent marks (${lark.pillMarks}, vis=${lark.pillMarksVis})`);
+        if (c.fold && c.sideW <= 265) {
+          assert.equal(lark.pillMarksVis, false, `${tag}: Feishu capsule shrinks to count-only at <=265px`);
+        } else {
+          assert.ok(lark.pillMarks >= 1 && lark.pillMarksVis, `${tag}: Feishu task fold shows agent marks (${lark.pillMarks}, vis=${lark.pillMarksVis})`);
+        }
         assert.ok(Number(lark.pillNum) >= 1, `${tag}: Feishu task fold capsule shows count (${lark.pillNum})`);
         assert.equal(lark.chevPos, "static", `${tag}: Feishu task fold chevron flows inline`);
         assert.ok(lark.pill.l - lark.gname.r >= 2 && lark.pill.l - lark.gname.r <= 24, `${tag}: Feishu capsule sits right next to title (gap=${(lark.pill.l - lark.gname.r).toFixed(2)})`);
@@ -1315,6 +1320,138 @@ test("Feishu task fold uses the agent-count capsule inline and sidebar/inbox col
         assert.ok(spread(wb.map((i) => i.lblL)) <= 0.5, `${c.tag} wb rail: label left aligns <=0.5px (${JSON.stringify(wb)})`);
         for (const item of wb) {
           if (item.svgW !== null) assert.ok(Math.abs(item.svgW - 16) <= 0.5, `${c.tag} wb rail [${item.text}]: built-in SVG keeps 16px size (got ${item.svgW})`);
+        }
+      }
+
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("foldable expanded sessions keep >=base text width with monotonic height across 222-330 and Feishu title/reconnecting never ellipsize more than base", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  try {
+    const UA_ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+    const WIDTHS = [222, 265, 266, 268, 320, 330];
+    const originalDemo = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+    const enTitleDemo = originalDemo.replace("梳理发布会嘉宾名单并群发邀请", "Prepare launch guest list and invites");
+
+    for (const cfg of [
+      { lang: "zh", query: "lark-r2", demoBody: originalDemo, expectTitle: "梳理发布会嘉宾名单并群发邀请", offline: false },
+      { lang: "en", query: "lark-r2", demoBody: enTitleDemo, expectTitle: "Prepare launch guest list and invites", offline: false },
+      { lang: "en", query: "lark-r2&lark-offline", demoBody: enTitleDemo, expectTitle: "Prepare launch guest list and invites", offline: true },
+      { lang: "zh", query: "lark-r2&lark-offline", demoBody: originalDemo, expectTitle: "梳理发布会嘉宾名单并群发邀请", offline: true },
+    ]) {
+      const ctx = await browser.newContext({
+        viewport: { width: 710, height: 840 },
+        isMobile: true,
+        hasTouch: true,
+        userAgent: UA_ANDROID,
+        serviceWorkers: "block",
+        locale: cfg.lang === "en" ? "en-US" : "zh-CN",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(ctx);
+      await ctx.addInitScript((lg) => {
+        localStorage.setItem("duomu.lang", JSON.stringify(lg));
+        localStorage.setItem("duomu.theme", JSON.stringify("light"));
+      }, cfg.lang);
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: cfg.demoBody }));
+      await page.goto(`http://collie-test.local/?${cfg.query}#/duomu`, { waitUntil: "networkidle" });
+      await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+      if (await page.locator("#app.sidebar-collapsed").count()) {
+        await page.locator("#v-duomu .sidebar-toggle").tap();
+        await page.locator("#session-sidebar").waitFor({ state: "visible" });
+      }
+      await page.waitForSelector("#side-groups .group.lark-task-fold");
+      await page.evaluate(() => {
+        document.querySelector(".demo-badge")?.remove();
+        for (const sel of ['[data-fold="status:pinned"]', '[data-fold="lark:tasks"]']) {
+          const g = document.querySelector(sel);
+          if (g) g.open = true;
+        }
+      });
+
+      let prevBodyW = -1;
+      const prevHeights = new Map();
+      for (const sw of WIDTHS) {
+        await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sw);
+        await page.waitForTimeout(30);
+        const m = await page.evaluate((targetTitle) => {
+          const navIco = document.querySelector("#nav-duomu > .nav-ico").getBoundingClientRect();
+          const pinIco = document.querySelector('[data-fold="status:pinned"] > summary h2 > .gico').getBoundingClientRect();
+          const items = [...document.querySelectorAll('[data-fold="status:pinned"] > .list .item, [data-fold="lark:tasks"] > .list .item')].map((it) => {
+            const gl = it.querySelector(".glyph").getBoundingClientRect();
+            const body = it.querySelector(".body").getBoundingClientRect();
+            const nm = it.querySelector(".name, .nm");
+            const nr = nm.getBoundingClientRect();
+            return {
+              text: nm.textContent.trim(),
+              glMid: gl.left + gl.width / 2,
+              bodyW: body.width,
+              nmH: nr.height,
+            };
+          });
+          const larkH2 = document.querySelector('[data-fold="lark:tasks"] > summary h2');
+          const gname = larkH2.querySelector(".gname");
+          const conn = larkH2.querySelector(".lark-conn-label");
+          const marks = larkH2.querySelector(".proj-agents .pa-marks");
+          return {
+            navMid: navIco.left + navIco.width / 2,
+            pinMid: pinIco.left + pinIco.width / 2,
+            items,
+            target: items.find((x) => x.text === targetTitle) || null,
+            lark: {
+              gnameClip: gname.scrollWidth > gname.clientWidth + 0.5,
+              connClip: conn ? conn.scrollWidth > conn.clientWidth + 0.5 : false,
+              marksVis: Boolean(marks && marks.checkVisibility()),
+            },
+          };
+        }, cfg.expectTitle);
+
+        const tag = `${cfg.lang} ?${cfg.query} sw=${sw}`;
+        assert.ok(m.target, `${tag}: target session row renders`);
+        // 1. Expanded session text width never narrower than origin/main's sw - 65px and strictly non-decreasing.
+        assert.ok(m.target.bodyW >= sw - 65 - 0.5, `${tag}: bodyW (${m.target.bodyW.toFixed(1)}) >= base (${sw - 65})`);
+        assert.ok(m.target.bodyW >= prevBodyW - 0.1, `${tag}: bodyW (${m.target.bodyW.toFixed(1)}) must not shrink vs prev (${prevBodyW.toFixed(1)})`);
+        prevBodyW = m.target.bodyW;
+
+        // 2. Icon column alignment holds at every width (nav === group head, child glyph === head + 10px).
+        assert.ok(Math.abs(m.navMid - m.pinMid) <= 0.5, `${tag}: navMid (${m.navMid.toFixed(2)}) === pinMid (${m.pinMid.toFixed(2)})`);
+        assert.ok(Math.abs(m.target.glMid - (m.pinMid + 10)) <= 0.5, `${tag}: item glMid (${m.target.glMid.toFixed(2)}) === pinMid + 10`);
+
+        // 3. Monotonic line count: widening sidebar never causes any row height to jump up (e.g. 265->266 bounce).
+        for (const it of m.items) {
+          if (prevHeights.has(it.text)) {
+            assert.ok(it.nmH <= prevHeights.get(it.text) + 0.5, `${tag} [${it.text}]: height jumped up (${prevHeights.get(it.text).toFixed(1)} -> ${it.nmH.toFixed(1)})`);
+          }
+          prevHeights.set(it.text, it.nmH);
+        }
+        // On ZH default 268 (and 265/266/320/330), the 14-char pinned title stays 1 line (<=26px) as on base.
+        if (cfg.lang === "zh" && sw >= 265) {
+          assert.ok(m.target.nmH <= 26, `${tag}: "${cfg.expectTitle}" stays 1 line (got ${m.target.nmH.toFixed(1)}px)`);
+        }
+
+        // 4. Feishu task fold never ellipsizes more than base.
+        if (!cfg.offline) {
+          assert.equal(m.lark.gnameClip, false, `${tag}: Feishu folder title never clips`);
+          assert.equal(m.lark.marksVis, sw >= 266, `${tag}: Feishu agent marks show at >=266px and shrink to count-only at <=265px`);
+        } else {
+          assert.equal(m.lark.marksVis, false, `${tag}: reconnecting shrinks Feishu capsule to count-only first`);
+          if (cfg.lang === "zh" && sw >= 265) {
+            assert.equal(m.lark.gnameClip, false, `${tag}: ZH reconnecting title stays complete`);
+            assert.equal(m.lark.connClip, false, `${tag}: ZH reconnecting label stays complete`);
+          }
+          if (cfg.lang === "en" && sw >= 320) {
+            assert.equal(m.lark.gnameClip, false, `${tag}: EN reconnecting title stays complete at ${sw}px`);
+            assert.equal(m.lark.connClip, false, `${tag}: EN reconnecting label stays complete at ${sw}px`);
+          }
         }
       }
 

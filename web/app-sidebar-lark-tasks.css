@@ -39,6 +39,12 @@
   background: var(--attn);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
 }
+/* While reconnecting, shrink the count capsule to count-only first (same narrow
+   pattern as project rows) so the title and "Reconnecting" stay complete. */
+.lark-task-fold:has(.lark-conn-down) > summary .lark-conn-label { margin-left: 4px; }
+.lark-task-fold:has(.lark-conn-down) > summary .dot.lark-conn-down { margin: 0 0 0 4px; }
+.lark-task-fold:has(.lark-conn-down) > summary .proj-agents { padding: 0 5px; margin-left: 4px; }
+.lark-task-fold:has(.lark-conn-down) > summary .proj-agents .pa-marks { display: none; }
 /* On very narrow fine-pointer windows, drop the word and keep the dot + its
    tooltip so the header never pushes past the sidebar. */
 @media (max-width: 360px) and (pointer: fine) {
