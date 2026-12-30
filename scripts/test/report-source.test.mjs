@@ -54,24 +54,24 @@ const source = {
 
 test("renders the title separately from the prefix and metadata", () => {
   const html = loadModule().originHTML(source, esc);
-  assert.match(html, /<span class="report-source-prefix">来源会话：<\/span>/);
+  assert.match(html, /<span class="report-source-prefix"><span class="narrow-hide">来源会话：<\/span>/);
   assert.match(html, /<span class="report-source-title" title="整理 v1.4 发布说明">整理 v1.4 发布说明<\/span>/);
-  assert.match(html, /<span class="report-source-meta"> · Claude Code · macbook<\/span>/);
+  assert.match(html, /<span class="report-source-meta" title="Claude Code · macbook"> · Claude Code · macbook<\/span>/);
 });
 
 test("omits the title and leading divider when title is missing or blank", () => {
   const R = loadModule();
   for (const fields of [{ title: "  ", agent: "Claude Code", machine: "macbook" }, { agent: "Claude Code", machine: "macbook" }]) {
     const html = R.originHTML(fields, esc);
-    assert.match(html, /<span class="report-source-meta">Claude Code · macbook<\/span>/);
-    assert.doesNotMatch(html, /report-source-title|\stitle=/);
+    assert.match(html, /<span class="report-source-meta" title="Claude Code · macbook">Claude Code · macbook<\/span>/);
+    assert.doesNotMatch(html, /report-source-title/);
   }
   assert.match(R.originHTML({ title: "T", agent: "  " }, esc), /title="T">T<\/span><\/span><\/span>$/);
   for (const empty of [null, {}, "nope"]) assert.equal(R.originHTML(empty, esc), "");
 });
 
 test("renders the English prefix with its space", () => {
-  assert.match(loadModule("en").originHTML(source, esc), /<span class="report-source-prefix">Source session: <\/span>/);
+  assert.match(loadModule("en").originHTML(source, esc), /<span class="report-source-prefix"><span class="narrow-hide">Source session: <\/span>/);
 });
 
 test("originHTML escapes hostile snapshot fields", () => {
@@ -90,7 +90,7 @@ test("originHTML retains the full source text and hover label for long titles", 
   const R = loadModule();
   for (const title of ["修复会话标题显示问题".repeat(4), "SessionTitle".repeat(4), "👩‍💻".repeat(13)]) {
     const html = R.originHTML({ ...source, title }, esc);
-    assert.ok(html.includes(`<span class="report-source-title" title="${title}">${title}</span><span class="report-source-meta"> · Claude Code · macbook</span>`));
+    assert.ok(html.includes(`<span class="report-source-title" title="${title}">${title}</span><span class="report-source-meta" title="Claude Code · macbook"> · Claude Code · macbook</span>`));
   }
 });
 
@@ -146,7 +146,7 @@ test("topics event rows show the source line for report_source and nothing new f
     } },
   ], opts);
   assert.match(rsHTML, /<div class="event has-source" data-id="e64">/);
-  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source">.*<span class="report-source-title" title="修复优惠券作用域空值报错">修复优惠券作用域空值报错<\/span><span class="report-source-meta"> · Codex · devbox<\/span>/);
+  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source">.*<span class="report-source-title" title="修复优惠券作用域空值报错">修复优惠券作用域空值报错<\/span><span class="report-source-meta" title="Codex · devbox"> · Codex · devbox<\/span>/);
   // No button/anchor is added inside topics.
   assert.doesNotMatch(rsHTML, /<a |<button/);
 
@@ -319,7 +319,7 @@ test("main renderer links report rows to the exact live pane and prints the sour
     agents: [{ pane_id: "w6:p1@macbook", name: "release-notes", kind: "claude", status: "done" }],
   });
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook" title="查看原会话" class="event  has-source" data-id="e-rs">/);
-  assert.match(html, /<span class="report-source-title" title="整理 v1\.4 发布说明">整理 v1\.4 发布说明<\/span><span class="report-source-meta"> · Claude Code · macbook<\/span>/);
+  assert.match(html, /<span class="report-source-title" title="整理 v1\.4 发布说明">整理 v1\.4 发布说明<\/span><span class="report-source-meta" title="Claude Code · macbook"> · Claude Code · macbook<\/span>/);
   assert.match(html, / · 查看原会话 →/);
 });
 
@@ -361,7 +361,7 @@ test("receipt-wrapped report rows keep the source line inside the event link", (
   });
   assert.match(html, /<div class="event has-receipt" data-id="e-rs">/);
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook"[^>]*class="event-link">/);
-  assert.match(html, /<span class="report-source"><span class="report-source-prefix">来源会话：/);
+  assert.match(html, /<span class="report-source"><span class="report-source-prefix"><span class="narrow-hide">来源会话：/);
   // The receipt stays a sibling after the anchor text, as before.
   assert.ok(html.indexOf("report-source") < html.indexOf("delivery-receipt"));
 });

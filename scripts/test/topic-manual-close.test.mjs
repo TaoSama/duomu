@@ -54,9 +54,9 @@ test("topic rows expose close on active topics and reopen only on manually close
 test("selected topic note shows the close button while active and reopen only when manually closed", () => {
   const T = pureTopics();
   const active = T.barHTML(sampleTopics(T), { filter: "改版", open: false, shown: 5 }, esc);
-  assert.match(active, /<button type="button" class="pt-link pt-close-link" data-pt-close="改版">[\s\S]*?<span>标记已完成<\/span>/);
+  assert.match(active, /<button type="button" class="pt-link pt-close-link" data-pt-close="改版"[^>]*>[\s\S]*?<span>标记已完成<\/span>/);
   const done = T.barHTML(sampleTopics(T), { filter: "旧案", open: false, shown: 2 }, esc);
-  assert.match(done, /<button type="button" class="pt-link pt-close-link" data-pt-reopen="旧案">[\s\S]*?<span>重新打开<\/span>/);
+  assert.match(done, /<button type="button" class="pt-link pt-close-link" data-pt-reopen="旧案"[^>]*>[\s\S]*?<span>重新打开<\/span>/);
   const natural = T.barHTML(naturalDoneTopics(T), { filter: "自然完", open: false, shown: 2 }, esc);
   assert.doesNotMatch(natural, /pt-close-link/);
 });

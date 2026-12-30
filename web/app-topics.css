@@ -297,3 +297,18 @@
   #run-view .fv-actions .pt-topic-state { height: var(--ctl-h); min-height: 0; position: relative; }
   #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
 }
+/* On a phone the filter note is one line: the name gives way first, and closing the topic is an icon. */
+@media (max-width: 599.98px) {
+  .ptx-bar-note { flex-wrap: nowrap; }
+  .ptx-bar-note-main { flex: 1 1 0; }
+  .ptx-bar-note-t, .ptx-bar-note-t > .narrow-only { display: flex; min-width: 0; white-space: pre; }
+  .ptx-bar-note-t > .narrow-only > span { flex: none; }
+  .ptx-bar-note-t > .narrow-only > .ptx-bar-note-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .ptx-bar-note .pt-link.pt-close-link { width: var(--icon-btn-h); padding: 0; }
+  .pt-close-link > span:not(.ico) { display: none; }
+}
+/* A phone on its side has room for the full wording. */
+@media (min-width: 600px) and (max-height: 500px) and (pointer: coarse) {
+  .ptx-bar-note .narrow-hide { display: inline; }
+  .ptx-bar-note .narrow-only { display: none; }
+}

@@ -665,3 +665,12 @@ dialog.scope-sheet .scopes-form textarea {
     padding-block: 4px;
   }
 }
+
+/* On a phone the project switch shares the line of the scopes, and its project name gives way first. */
+@media (max-width: 599.98px) {
+  .search-scope-row { width: 100%; flex-wrap: nowrap; }
+  .search-scopes.seg { flex: none; }
+  .search-strict-wrap { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+  .search-strict-btn { min-width: 0; padding: 0 7px; }
+  .search-strict-btn > .narrow-only { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}

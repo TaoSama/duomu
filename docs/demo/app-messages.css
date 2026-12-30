@@ -464,6 +464,18 @@
   .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
   .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: none; }
 }
+.reply-more { display: contents; }
+/* A phone keeps the standing actions of a question on one line, under or beside its choices. */
+@media (max-width: 599.98px) {
+  .reply-more { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+  .reply-more > :is(.reply-opt-write, .reply-opt-delegate) { padding-block: 0; }
+  .reply-more > .reply-opt-write { padding-inline: 6px; }
+  .reply-more > .reply-opt-delegate { flex: 0 1 auto; min-width: 0; padding-inline: 4px; }
+  .reply-more > .reply-opt-delegate .narrow-only { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .reply-opts .reply-dismiss { padding-inline: 9px; }
+  .reply-opts .reply-dismiss > span, .reply-more .draft-preview { display: none; }
+  .reply-opts .reply-dismiss svg { width: 15px; height: 15px; }
+}
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-check { align-items: center; }
 .reply-ack {
@@ -762,6 +774,11 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .report-source-details { display: flex; flex-wrap: wrap; align-items: baseline; }
 .report-source-title { flex: none; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .report-source-meta { flex: none; max-width: 100%; white-space: break-spaces; overflow-wrap: anywhere; }
+@media (max-width: 599.98px) {
+  .report-source-details { flex-wrap: nowrap; }
+  .report-source-title { flex: 0 1 auto; min-width: 5em; }
+  .report-source-meta { flex: 0 1 auto; min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+}
 
 .tools { display: flex; flex-direction: column; gap: 0; align-self: stretch; }
 .tool summary {

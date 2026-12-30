@@ -26,6 +26,9 @@ const fixture = `
   }
 `;
 
+// A phone shows the pin as an icon that carries its words as a name.
+const shownName = async (control, mobile) => mobile ? control.getAttribute("aria-label") : control.innerText();
+
 async function openFixture(browser, viewport, theme, lang, { topic = false, skin = "" } = {}) {
   const mobile = viewport.width === 390;
   const context = await browser.newContext({
@@ -144,12 +147,12 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
         for (const id of ["e301", "e302"]) {
           const control = pin(id);
           assert.deepEqual(await control.evaluate((el) =>
-            [...el.parentElement.children].slice(el.parentElement.classList.contains("reply-check") ? 0 : 2)
+            [...el.closest(".reply-opts").querySelectorAll("button")].slice(el.closest(".reply-check") ? 0 : 2)
               .map((b) => b.className.split(" ").at(-1))),
           id === "e301"
             ? ["reply-opt-write", "reply-opt-delegate", "reply-dismiss", "reply-defer"]
             : ["reply-ack", "reply-dismiss", "reply-defer"]);
-          assert.equal(await control.innerText(), zh ? "钉住免扰" : "Pin & mute");
+          assert.equal(await shownName(control, mobile), zh ? "钉住免扰" : "Pin & mute");
           assert.equal(await control.getAttribute("aria-pressed"), "false");
           const unselected = await pinColors(control);
           assert.ok(unselected.text >= 4.5 && !unselected.filled);
@@ -166,7 +169,7 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
             { id, selected }, { timeout: 3000 });
             assert.ok(await original.evaluate((el) => el === document.activeElement && !el.dataset.blurred), `${id} kept focus after ${key}`);
           }
-          assert.equal(await control.innerText(), zh ? "已钉住" : "Pinned");
+          assert.equal(await shownName(control, mobile), zh ? "已钉住" : "Pinned");
           assert.equal(await control.getAttribute("title"), zh ? "恢复提醒" : "Restore reminders");
           for (const hover of mobile ? [false] : [false, true]) {
             if (hover) await control.hover();
@@ -245,7 +248,7 @@ test("mobile pin labels fit and meet contrast across skins", { skip: !playwright
       try {
         assert.equal(await page.locator("html").getAttribute("data-skin"), skin || null);
         const control = page.locator("#super-thread [data-entry=e301] .reply-defer");
-        assert.equal(await control.innerText(), "Pin & mute");
+        assert.equal(await shownName(control, true), "Pin & mute");
         assert.ok((await pinColors(control)).text >= 4.5);
         const unselected = await geometry(page, ["#super-thread .reply-opts", "#super-thread .reply-defer"], true);
         assert.equal(unselected.scrollWidth, unselected.clientWidth);

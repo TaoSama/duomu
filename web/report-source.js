@@ -36,10 +36,11 @@
     const metadata = [rs.agent, rs.machine].map(value => String(value ?? "").trim()).filter(Boolean).join(" · ");
     if (!title && !metadata) return "";
     const prefix = globalThis.DuomuI18n?.t("chat.reportSourcePrefix", undefined, "来源会话：") ?? "来源会话：";
+    const shortPrefix = globalThis.DuomuI18n?.t("chat.reportSourceShort", undefined, "来自 ") ?? "来自 ";
     const escapedTitle = esc(title);
     const titleHTML = title ? `<span class="report-source-title" title="${escapedTitle}">${escapedTitle}</span>` : "";
-    const metaHTML = metadata ? `<span class="report-source-meta">${title ? " · " : ""}${esc(metadata)}</span>` : "";
-    return `<span class="report-source"><span class="report-source-prefix">${esc(prefix)}</span><span class="report-source-details">${titleHTML}${metaHTML}</span></span>`;
+    const metaHTML = metadata ? `<span class="report-source-meta" title="${esc(metadata)}">${title ? " · " : ""}${esc(metadata)}</span>` : "";
+    return `<span class="report-source"><span class="report-source-prefix"><span class="narrow-hide">${esc(prefix)}</span><span class="narrow-only">${esc(shortPrefix)}</span></span><span class="report-source-details">${titleHTML}${metaHTML}</span></span>`;
   }
 
   const api = {

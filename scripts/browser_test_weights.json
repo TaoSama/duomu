@@ -81,6 +81,7 @@
 "mobile-chat-overflow.test.mjs": 6,
 "mobile-clipped-text-browser.test.mjs": 14,
 "mobile-composer-spacing-browser.test.mjs": 17,
+"mobile-dense-chat-browser.test.mjs": 40,
 "mobile-control-sizes-browser.test.mjs": 80,
 "mobile-inbox-badge-browser.test.mjs": 15,
 "mobile-inbox-perf-browser.test.mjs": 22,

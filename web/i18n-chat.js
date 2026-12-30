@@ -106,7 +106,9 @@ globalThis.DuomuI18n?.add({
 
     // Main chat rendering & opt-reply
     "chat.delegate": ["交给 Duomu", "Leave to Duomu"],
+    "chat.delegateShort": ["给 Duomu", "To Duomu"],
     "chat.writeOwn": ["自己写", "Write reply"],
+    "chat.writeOwnShort": ["自己写", "Reply"],
     "chat.writePlaceholder": ["回复这条…", "Reply to this…"],
     "chat.optLinkLabel": ["回复选项", "Option reply"],
     "chat.optLinkJumpTitle": ["定位到正在回复的选项卡片", "Scroll to linked option card"],
@@ -165,6 +167,7 @@ globalThis.DuomuI18n?.add({
     "chat.viewSource": ["查看原会话", "View session"],
     "chat.viewSourceArrow": [" · 查看原会话 →", " · View session →"],
     "chat.reportSourcePrefix": ["来源会话：", "Source session: "],
+    "chat.reportSourceShort": ["来自 ", "From "],
     "chat.wstate.failed": ["失败", "Failed"],
     "chat.wstate.ended": ["已结束", "Ended"],
     "chat.wstate.running": ["还在跑", "Running"],
@@ -703,7 +706,9 @@ globalThis.DuomuI18n?.add({
     "topic.listEmptySub": ["和 Duomu 聊起的事情会按话题整理在这里。", "Conversations with Duomu will be organized by topic here."],
     "topic.archived": ["已归档", "Archived"],
     "topic.onlyViewing": ["只看「{name}」· {n} 条", "Showing \"{name}\" · {n}"],
+    "topic.viewingCount": [" · {n} 条", " · {n}"],
     "topic.readInPanel": ["在面板里读", "Read in panel"],
+    "topic.readInPanelShort": ["在面板里读", "Read"],
     "topic.all": ["全部", "All"],
     "topic.allChats": ["全部对话", "All messages"],
     "topic.allChatsSub": ["显示主聊天里的全部消息与话题色卡", "Show all chat messages and topic cards"],
