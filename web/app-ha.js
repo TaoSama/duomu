@@ -453,12 +453,27 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function isRouterIssue(router, { expectReadOnly = false, checkLag = false, lagThreshold = 180 } = {}) {
-    if (!router || typeof router.supported !== "boolean") return false;
-    if (!router.supported || !router.verified || router.error) return true;
-    if (!expectReadOnly && router.read_only) return true;
-    if (checkLag && Number.isFinite(router.lag_sec) && (router.lag_sec < 0 || router.lag_sec > lagThreshold)) return true;
-    return false;
+  function routerIssueParts(router, { expectReadOnly = false, checkLag = false, lagThreshold = 180 } = {}) {
+    if (!router || typeof router.supported !== "boolean") return null;
+    const unsupported = !router.supported;
+    const unverified = Boolean(router.supported && !router.verified);
+    const unexpectedReadOnly = Boolean(router.supported && !expectReadOnly && router.read_only);
+    const lagUnknown = Boolean(router.supported && checkLag && Number.isFinite(router.lag_sec) && router.lag_sec < 0);
+    const lagOver = Boolean(router.supported && checkLag && Number.isFinite(router.lag_sec) && router.lag_sec > lagThreshold);
+    const err = String(router.error || "").trim();
+    return {
+      unsupported,
+      unverified,
+      unexpectedReadOnly,
+      lagUnknown,
+      lagOver,
+      err,
+      any: unsupported || unverified || unexpectedReadOnly || lagUnknown || lagOver || Boolean(err),
+    };
+  }
+
+  function isRouterIssue(router, opts = {}) {
+    return Boolean(routerIssueParts(router, opts)?.any);
   }
 
   function renderRouterStatus(router, { standby = false, expectReadOnly = standby, checkLag = standby, primaryRouter = null, lagThreshold = 180, forceWarn = false, hidden = false } = {}) {
@@ -547,14 +562,26 @@ duomuApp.register(function* (shared) {
       (st.mode !== "single" || warm || st.router?.read_only || st.router?.error)
       && st.router && typeof st.router.supported === "boolean"
     );
-    const primaryAutoOpen = showPrimaryRouter && isRouterIssue(st.router, { expectReadOnly: primaryExpectReadOnly, checkLag: false, lagThreshold });
+    const primaryRouterParts = showPrimaryRouter
+      ? routerIssueParts(st.router, { expectReadOnly: primaryExpectReadOnly, checkLag: false, lagThreshold })
+      : null;
+    const primaryAutoOpen = Boolean(primaryRouterParts?.any);
+    const primarySiteId = String(st.primary?.id || st.primary?.url || pName || "");
     const primaryIssueSig = primaryAutoOpen
-      ? JSON.stringify([!st.router.supported, !st.router.verified, !primaryExpectReadOnly && Boolean(st.router.read_only), st.router.error || ""])
+      ? JSON.stringify([
+          primarySiteId,
+          primaryRouterParts.unsupported,
+          primaryRouterParts.unverified,
+          primaryRouterParts.unexpectedReadOnly,
+          primaryRouterParts.err,
+        ])
       : "";
-    if (!primaryAutoOpen) dismissedAutoFolds.delete("primary");
+    if (!primaryAutoOpen || dismissedAutoFolds.get("primary") !== primaryIssueSig) {
+      dismissedAutoFolds.delete("primary");
+    }
     const primaryOpen = (primaryAutoOpen && dismissedAutoFolds.get("primary") !== primaryIssueSig) || openFolds.has("primary");
     const primaryHostHTML = showPrimaryRouter
-      ? `<div class="text mono"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="primary"${primaryIssueSig ? ` data-ha-issue-sig="${esc(primaryIssueSig)}"` : ""} aria-expanded="${primaryOpen}"><span class="mono">${esc(pHost)}</span>${ico("chevron-down")}</button></div>`
+      ? `<div class="text mono"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="primary"${primaryIssueSig ? ` data-ha-issue-sig="${esc(primaryIssueSig)}"` : ""} aria-expanded="${primaryOpen}"><span class="mono${primaryAutoOpen ? " ha-kv attn" : ""}">${esc(pHost)}</span>${ico("chevron-down")}</button></div>`
       : `<div class="text mono">${esc(pHost)}</div>`;
     const primaryRouterHTML = showPrimaryRouter
       ? renderRouterStatus(st.router, { standby: false, expectReadOnly: primaryExpectReadOnly, checkLag: false, lagThreshold, hidden: !primaryOpen })
@@ -566,12 +593,28 @@ duomuApp.register(function* (shared) {
     const warmLagging = Boolean(warm && !isSwitching && !isStandby && (isLagging || warmUnsynced || (warm.sync_lag_sec ?? 0) > lagThreshold));
     const warmSyncIssue = Boolean(warm && !isSwitching && (warmUnreachable || warmLagging || Boolean(warmLastError)));
     const warmExpectReadOnly = !isStandby;
-    const warmRouterIssue = isRouterIssue(warm?.router, { expectReadOnly: warmExpectReadOnly, checkLag: !isStandby, lagThreshold });
+    const warmRouterParts = routerIssueParts(warm?.router, { expectReadOnly: warmExpectReadOnly, checkLag: !isStandby, lagThreshold });
+    const warmRouterIssue = Boolean(warmRouterParts?.any);
     const warmAutoOpen = warmSyncIssue || warmRouterIssue;
+    const warmSiteId = String(warm?.id || warm?.url || warm?.name || "");
     const warmIssueSig = warmAutoOpen
-      ? JSON.stringify([warmUnreachable, warmLagging, warmUnsynced, warmLastError, warmRouterIssue, warm?.router?.error || ""])
+      ? JSON.stringify([
+          warmSiteId,
+          warmUnreachable,
+          warmUnsynced,
+          warmLagging,
+          warmLastError,
+          Boolean(warmRouterParts?.unsupported),
+          Boolean(warmRouterParts?.unverified),
+          Boolean(warmRouterParts?.unexpectedReadOnly),
+          Boolean(warmRouterParts?.lagUnknown),
+          Boolean(warmRouterParts?.lagOver),
+          warmRouterParts?.err || "",
+        ])
       : "";
-    if (!warmAutoOpen) dismissedAutoFolds.delete("warm");
+    if (!warmAutoOpen || dismissedAutoFolds.get("warm") !== warmIssueSig) {
+      dismissedAutoFolds.delete("warm");
+    }
     const warmOpen = (warmAutoOpen && dismissedAutoFolds.get("warm") !== warmIssueSig) || openFolds.has("warm");
     const warmStatusHTML = !warm ? ""
       : isSwitching
@@ -586,7 +629,7 @@ duomuApp.register(function* (shared) {
                 : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 })
               );
     const warmSubline = warm
-      ? `<div class="ha-subline"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="warm"${warmIssueSig ? ` data-ha-issue-sig="${esc(warmIssueSig)}"` : ""} aria-expanded="${warmOpen}"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${warmSyncIssue ? "attn" : isStandby ? "ok" : ""}">${warmStatusHTML}</span>${ico("chevron-down")}</button></div>`
+      ? `<div class="ha-subline"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="warm"${warmIssueSig ? ` data-ha-issue-sig="${esc(warmIssueSig)}"` : ""} aria-expanded="${warmOpen}"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${warmAutoOpen ? "attn" : isStandby ? "ok" : ""}">${warmStatusHTML}</span>${ico("chevron-down")}</button></div>`
       : "";
     const warmHealthText = !warm ? ""
       : warmUnreachable

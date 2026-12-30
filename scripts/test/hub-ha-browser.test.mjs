@@ -917,9 +917,15 @@ test("R2-1: promoted standby probe failure, push-only error, fenced primary read
   assert.match(pushInfo.healthText, /snapshot push failed: EOF/, "push-only error must auto-expand and show last_error");
 });
 
-test("R2-2: all four fold buttons and adjacent controls reach >=44px elementFromPoint hit span on 390/720 without enlarging visible boxes", async (t) => {
-  for (const width of [390, 720]) {
-    const page = await open(t, { width, height: 960, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+test("R2-2: transparent touch targets avoid overlap, warm chevron +7px above never opens Add Standby, and card height stays <= baseline", async (t) => {
+  const maxHeightByWidth = { 390: 553, 720: 503, 1440: 363 }; // 7d834945ec4b healthy card heights (zh)
+  for (const cfg of [
+    { width: 390, mobile: true },
+    { width: 720, mobile: true },
+    { width: 1440, mobile: false },
+  ]) {
+    const { width, mobile } = cfg;
+    const page = await open(t, { width, height: 960, mobile, lang: "zh", theme: "light" }, "?clean#/devices/connect");
     await page.addInitScript(() => {
       let real = window.fetch.bind(window);
       const wrap = (fn) => async (input, init) => {
@@ -945,10 +951,19 @@ test("R2-2: all four fold buttons and adjacent controls reach >=44px elementFrom
     await page.locator("#ha-connect-card").waitFor({ state: "visible" });
     await page.waitForTimeout(100);
 
+    const cardH = await page.locator("#ha-connect-card").evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    assert.ok(
+      cardH <= maxHeightByWidth[width],
+      `width ${width}: healthy card height (${cardH}px) must not exceed previous baseline (${maxHeightByWidth[width]}px)`,
+    );
+
+    if (!mobile) continue;
+
     const measured = await page.evaluate(() => {
       const btns = [...document.querySelectorAll("#ha-connect-card button")].filter((b) => b.getBoundingClientRect().height > 0);
       return btns.map((el) => {
         const r = el.getBoundingClientRect();
+        const pr = el.parentElement.getBoundingClientRect();
         const xs = [
           Math.round(r.left + Math.min(20, r.width / 2)),
           Math.round(r.left + r.width / 2),
@@ -956,18 +971,22 @@ test("R2-2: all four fold buttons and adjacent controls reach >=44px elementFrom
         ];
         const cy = Math.round(r.top + r.height / 2);
         const owns = (n) => Boolean(n && (n === el || el.contains(n)));
-        let minSpan = 999;
+        let minSpan = 999, minUp = 999;
         for (const cx of xs) {
           let top = cy, bot = cy;
           for (let y = cy; y >= cy - 40; y--) { if (owns(document.elementFromPoint(cx, y))) top = y; else break; }
           for (let y = cy; y <= cy + 40; y++) { if (owns(document.elementFromPoint(cx, y))) bot = y; else break; }
           minSpan = Math.min(minSpan, bot - top + 1);
+          minUp = Math.min(minUp, cy - top);
         }
         return {
           fold: el.dataset.haFold || "",
           label: el.dataset.haFold || el.id || el.textContent.trim().slice(0, 16),
           visH: Math.round(r.height),
+          width: Math.round(r.width),
+          parentWidth: Math.round(pr.width),
           minSpan,
+          minUp,
         };
       });
     });
@@ -976,7 +995,17 @@ test("R2-2: all four fold buttons and adjacent controls reach >=44px elementFrom
     assert.deepEqual(folds.map((f) => f.fold), ["primary", "warm", "grace", "cold"], `width ${width}: all 4 fold buttons present`);
     for (const f of folds) {
       assert.ok(f.visH <= 24, `width ${width} fold ${f.fold}: visible box stays compact (got ${f.visH}px)`);
-      assert.ok(f.minSpan >= 44, `width ${width} fold ${f.fold}: elementFromPoint span must be >=44px (got ${f.minSpan}px)`);
+      if (f.fold === "warm") {
+        // Warm subline sits inside the fixed 31px gap between actions and standby picker; maximize transparent hit without expanding layout.
+        assert.ok(f.width >= f.parentWidth - 1, `width ${width} fold warm: fills subline width (got ${f.width}/${f.parentWidth}px)`);
+        assert.ok(f.minSpan >= 30, `width ${width} fold warm: fills available vertical clearance without overlap (got ${f.minSpan}px)`);
+        assert.ok(f.minUp >= 10, `width ${width} fold warm: extends >=10px above center so +7px tap stays on warm fold (got ${f.minUp}px)`);
+      } else if (f.fold === "grace") {
+        // Grace title sits inside the 43px clearance between standby picker (44px hit) and seg top edge without expanding layout.
+        assert.ok(f.minSpan >= 42, `width ${width} fold grace: fills available clearance without overlapping neighbors (got ${f.minSpan}px)`);
+      } else {
+        assert.ok(f.minSpan >= 44, `width ${width} fold ${f.fold}: elementFromPoint span must be >=44px (got ${f.minSpan}px)`);
+      }
     }
     for (const b of measured.filter((m) => !m.fold)) {
       assert.ok(b.visH <= 34, `width ${width} control ${b.label}: visible box stays compact (got ${b.visH}px)`);
@@ -991,8 +1020,216 @@ test("R2-2: all four fold buttons and adjacent controls reach >=44px elementFrom
       await page.waitForTimeout(80);
       assert.equal(await page.locator("#ha-warm-form").count(), 0, "tapping 7px above warm chevron must NOT open Add Standby form");
       assert.equal(await page.locator('#ha-connect-card [data-ha-fold="warm"]').getAttribute("aria-expanded"), "true", "tapping 7px above warm chevron must toggle warm fold open");
+      await page.locator('#ha-connect-card [data-ha-fold="warm"]').click();
+      await page.waitForFunction(() => document.querySelector('#ha-connect-card [data-ha-fold="warm"]')?.getAttribute("aria-expanded") === "false");
+      await page.waitForTimeout(50);
+    }
+
+    // Real tap edge audit across every visible button in normal state (capture listener prevents side effects)
+    await page.evaluate(() => {
+      window.__edgeHits = [];
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        window.__edgeHits.push(b ? (b.dataset.haFold ? `FOLD:${b.dataset.haFold}` : (b.dataset.haAct || b.id || b.textContent.trim().slice(0, 12))) : "NONE");
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    });
+    const edgeBtns = await page.evaluate(() =>
+      [...document.querySelectorAll("#ha-connect-card button")]
+        .filter((b) => b.getBoundingClientRect().height > 0)
+        .map((b) => {
+          const r = b.getBoundingClientRect();
+          return {
+            label: b.dataset.haFold ? `FOLD:${b.dataset.haFold}` : (b.dataset.haAct || b.id || b.textContent.trim().slice(0, 12)),
+            cx: r.left + Math.min(r.width / 2, 24),
+            top: r.top,
+            h: r.height,
+          };
+        }));
+    for (const b of edgeBtns) {
+      for (const dy of [1, 3, Math.floor(b.h / 2), b.h - 3, b.h - 1]) {
+        await page.evaluate(() => { window.__edgeHits = []; });
+        await page.touchscreen.tap(b.cx, b.top + dy);
+        const hit = await page.evaluate(() => window.__edgeHits[0]);
+        assert.equal(hit, b.label, `width ${width} normal edge tap on ${b.label} dy=${dy.toFixed(1)} hit ${hit}`);
+      }
+    }
+
+    // Primary read-only collapsed: tapping top edge (1/3/8/11/13/15/29/31px) of Verify button must ALWAYS hit verify-router, never primary fold
+    const pVerify = await open(t, { width, height: 960, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+    await pVerify.addInitScript(() => {
+      let real = window.fetch.bind(window);
+      const wrap = (fn) => async (input, init) => {
+        const u = new URL(typeof input === "string" ? input : input.url, location.href);
+        const res = await fn(input, init);
+        if (u.pathname.startsWith("/api/ha/")) {
+          const body = await res.clone().json().catch(() => null);
+          const target = body && (body.status || body);
+          if (target && target.primary) {
+            target.router = { supported: true, verified: false, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 0, error: "read-only" };
+            if (target.warm_standbys?.[0]) {
+              target.warm_standbys[0].router = { supported: true, verified: true, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 2 };
+            }
+            return Response.json(body);
+          }
+        }
+        return res;
+      };
+      let cur = wrap(real);
+      Object.defineProperty(window, "fetch", { configurable: true, get: () => cur, set: (fn) => { cur = wrap(fn); } });
+    });
+    await pVerify.reload({ waitUntil: "networkidle" });
+    await pVerify.locator('#ha-connect-card [data-ha-act="verify-router"]').waitFor({ state: "visible" });
+    await pVerify.locator('#ha-connect-card [data-ha-fold="primary"]').click();
+    assert.equal(await pVerify.locator('#ha-connect-card [data-ha-fold="primary"]').getAttribute("aria-expanded"), "false");
+    assert.equal(await pVerify.locator('#ha-connect-card [data-ha-fold="primary"] .attn').count(), 1, "collapsed primary issue must keep visible .attn highlight");
+    await pVerify.evaluate(() => {
+      window.__vHits = [];
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        window.__vHits.push(b ? (b.dataset.haFold ? `FOLD:${b.dataset.haFold}` : (b.dataset.haAct || b.id || "")) : "NONE");
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    });
+    const vrBox = await pVerify.locator('#ha-connect-card [data-ha-act="verify-router"]').boundingBox();
+    assert.ok(vrBox, "verify-router button visible");
+    for (const dy of [1, 3, 8, 11, 13, 15, 29, 31]) {
+      await pVerify.evaluate(() => { window.__vHits = []; });
+      await pVerify.touchscreen.tap(vrBox.x + vrBox.width / 2, vrBox.y + dy);
+      const hit = await pVerify.evaluate(() => window.__vHits[0]);
+      assert.equal(hit, "verify-router", `width ${width} collapsed primary: verify-router dy=${dy} must hit verify-router (got ${hit})`);
     }
   }
+});
+
+test("R2-4: collapsed warning stays amber, same issue stays collapsed across refreshes, and new issue category or standby switch re-expands", async (t) => {
+  const page = await open(t, { width: 720, height: 960, mobile: true, lang: "zh", theme: "light" }, "?ha=standby&clean#/devices/connect");
+  await page.addInitScript(() => {
+    const origSetInterval = window.setInterval;
+    window.__haPolls = [];
+    window.setInterval = function (fn, ms, ...rest) {
+      if (ms === 15_000) window.__haPolls.push(fn);
+      return origSetInterval.call(this, fn, ms, ...rest);
+    };
+    window.__r24State = {
+      sys: "standby",
+      warmId: "warm-a",
+      warmUrl: "https://standby-a.example.com",
+      warmName: "standby-a",
+      warmRouter: { supported: true, verified: true, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 0 },
+    };
+    let real = window.fetch.bind(window);
+    const wrap = (fn) => async (input, init) => {
+      const u = new URL(typeof input === "string" ? input : input.url, location.href);
+      const res = await fn(input, init);
+      if (u.pathname.startsWith("/api/ha/")) {
+        const body = await res.clone().json().catch(() => null);
+        const target = body && (body.status || body);
+        if (target && target.primary) {
+          const s = window.__r24State;
+          target.sys = s.sys;
+          target.router = { supported: true, verified: true, read_only: s.sys === "standby", epoch: 3, seq: 2735, files: 2182, lag_sec: 0 };
+          target.active_warm_id = s.warmId;
+          target.warm_standbys = [{
+            id: s.warmId,
+            name: s.warmName,
+            url: s.warmUrl,
+            reachable: true,
+            synced: true,
+            sync_lag_sec: 2,
+            latency_ms: 42,
+            last_error: "",
+            router: s.warmRouter,
+          }];
+          return Response.json(body);
+        }
+      }
+      return res;
+    };
+    let cur = wrap(real);
+    Object.defineProperty(window, "fetch", { configurable: true, get: () => cur, set: (fn) => { cur = wrap(fn); } });
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  const warmFold = page.locator('#ha-connect-card [data-ha-fold="warm"]');
+  const warmKv = page.locator("#ha-warm-row .ha-subline .ha-kv");
+  const pollRefresh = async () => {
+    await page.evaluate(() => { for (const fn of window.__haPolls) fn(); });
+    await page.waitForTimeout(120);
+  };
+
+  // 1. Promoted standby with unexpected read_only=true -> auto-expanded & amber (NOT green)
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true");
+  assert.equal(await warmKv.evaluate((el) => el.classList.contains("attn") && !el.classList.contains("ok")), true, "promoted read_only standby subline must be amber (.attn), never green (.ok)");
+
+  // Collapse it manually -> subline MUST stay amber even while collapsed; repeated refreshes of same issue keep it collapsed
+  await warmFold.click();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false");
+  assert.equal(await warmKv.evaluate((el) => el.classList.contains("attn") && !el.classList.contains("ok")), true, "collapsed Router issue must keep amber subline");
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false", "same issue stays collapsed across refresh");
+
+  // 2. Same promoted standby now also becomes verified=false -> new category MUST re-expand
+  await page.evaluate(() => { window.__r24State.warmRouter = { ...window.__r24State.warmRouter, verified: false }; });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "adding verified=false on collapsed read-only standby must re-expand");
+
+  // 3. Normal primary mode: router lag -> collapse -> switch to unverified -> re-expand -> collapse -> same stays collapsed -> switch to unsupported -> re-expand
+  await page.evaluate(() => {
+    window.__r24State.sys = "healthy";
+    window.__r24State.warmRouter = { supported: true, verified: true, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 210 };
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true");
+  await warmFold.click();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false");
+  assert.equal(await warmKv.evaluate((el) => el.classList.contains("attn")), true, "collapsed Router lag must keep amber subline");
+
+  await page.evaluate(() => {
+    window.__r24State.warmRouter = { supported: true, verified: false, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 2 };
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "lag -> unverified category change must re-expand");
+
+  await warmFold.click();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false");
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false", "repeated refresh of same unverified issue stays collapsed");
+
+  await page.evaluate(() => {
+    window.__r24State.warmRouter = { supported: false };
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "unverified -> unsupported category change must re-expand");
+
+  // 4. Standby A unverified -> collapse -> switch to standby B unverified -> re-expand -> switch back to standby A unverified -> re-expand again
+  await page.evaluate(() => {
+    window.__r24State.warmId = "warm-a";
+    window.__r24State.warmName = "standby-a";
+    window.__r24State.warmUrl = "https://standby-a.example.com";
+    window.__r24State.warmRouter = { supported: true, verified: false, read_only: true, epoch: 3, seq: 2735, files: 2182, lag_sec: 2 };
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true");
+  await warmFold.click();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false");
+
+  await page.evaluate(() => {
+    window.__r24State.warmId = "warm-b";
+    window.__r24State.warmName = "standby-b";
+    window.__r24State.warmUrl = "https://standby-b.example.com";
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "switching from collapsed standby A to standby B with same unverified issue must re-expand");
+
+  await page.evaluate(() => {
+    window.__r24State.warmId = "warm-a";
+    window.__r24State.warmName = "standby-a";
+    window.__r24State.warmUrl = "https://standby-a.example.com";
+  });
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "switching back to standby A must re-expand because prior dismissal was cleared");
 });
 
 test("R2-3: lagging standby Router still shows generation and file count when they match primary", async (t) => {
