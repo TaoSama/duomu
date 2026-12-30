@@ -378,3 +378,32 @@ func TestExtHostStripsLegacyRuleReactionSetting(t *testing.T) {
 		t.Fatalf("programConfig diverged after stripping legacy rule_reaction: before=%+v after=%+v", man.programConfig(before), man.programConfig(after))
 	}
 }
+
+func TestExtHostLarkFooterDefaultDoesNotRestart(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	newExtStore(sp.db).setKV("ext_settings", `[{"id":"larkx","enabled":true,"config":{"region":"feishu","hide_muted":true}}]`)
+	h := newExtHost(sp.s, sp, t.TempDir())
+	stopped := false
+	run := &extRun{h: h, man: h.manifest(larkxID), cancel: func() { stopped = true }}
+	h.runs[larkxID] = run
+
+	saved, err := h.configure(larkxID, func(x *ExtSetting) {
+		x.Config = map[string]any{"region": "feishu", "hide_muted": false}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped || h.run(larkxID) != run || saved.Config["footer_color"] != "default" {
+		t.Fatalf("first save stopped=%v config=%v", stopped, saved.Config)
+	}
+
+	saved, err = h.configure(larkxID, func(x *ExtSetting) {
+		x.Config = map[string]any{"region": "feishu", "hide_muted": false, "footer_color": "rainbow"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stopped || h.run(larkxID) == run || run.man.programConfig(saved.Config)["footer_color"] != "rainbow" {
+		t.Fatalf("rainbow save stopped=%v config=%v", stopped, saved.Config)
+	}
+}

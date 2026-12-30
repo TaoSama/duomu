@@ -171,7 +171,7 @@ func TestTopicLastChatAtSurvivesMemoryTrimRestartRetagAndDelete(t *testing.T) {
 	}
 
 	// Simulate restart loading persisted kv['topic_chat_at'], and upgrade path without kv.
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

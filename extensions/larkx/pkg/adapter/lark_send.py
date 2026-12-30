@@ -13,6 +13,8 @@ log = logging.getLogger("larkx")
 
 
 class FeishuSending:
+    rainbow_footer = False
+
     def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link=""):
         """Sends the files as file messages and the text/images as one post.
 
@@ -77,7 +79,8 @@ class FeishuSending:
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
-        rich = richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded)
+        rich = richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
+                              rainbow_footer=self.rainbow_footer)
         req.content.richText.CopyFrom(rich)
         at_property = U.L.entities.RichTextElement.AtProperty
         req.atUserIdList.extend(dict.fromkeys(

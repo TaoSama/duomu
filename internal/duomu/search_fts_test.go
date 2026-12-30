@@ -492,7 +492,7 @@ func TestSearchBackfillAbortAndRestartRecovery(t *testing.T) {
 
 	// 2. Restarting with newSuper runs background backfill to completion.
 	srv := &Server{herdr: newHerdr("", "hub", dir)}
-	sp2, err := newSuper(srv, dir)
+	sp2, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper on restart: %v", err)
 	}

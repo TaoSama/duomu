@@ -45,6 +45,7 @@ class Extension(PendingMessages):
         self.version = ""
         self.data = ""
         self.region = "feishu"
+        self.rainbow_footer = False
         self.backend = None
         self.documents = None
         self.lark = None  # the lark module, once loaded
@@ -203,6 +204,7 @@ class Extension(PendingMessages):
         self.data = ext.get("data_dir") or os.environ.get("DUOMU_EXTENSION_DATA") or os.environ.get("COLLIE_EXTENSION_DATA", ".")
         cfg = p.get("config") or {}
         self.region = cfg.get("region") or "feishu"
+        self.rainbow_footer = cfg.get("footer_color") == "rainbow"
         self.doc_config = {"doc_read_back": cfg.get("doc_read_back")}
         self.self_mention = cfg.get("self_mention", True) is not False
         self.group_topics = cfg.get("group_topics", True) is not False
@@ -471,6 +473,7 @@ class Extension(PendingMessages):
             backend.other_trigger = self.other_trigger
             backend.other_trigger_enabled, backend.defer_group = self.other_trigger_enabled, self.defer_group
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
+            backend.rainbow_footer = self.rainbow_footer
             backend.watch_reactions = dict(self.watch_reactions)
             backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
             # Kept whether or not the switch is on, so turning it back on also

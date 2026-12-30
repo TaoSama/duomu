@@ -109,7 +109,7 @@ func TestUploadsGCR3P0LocalApplyRefusesLiveHubWithDirtyRefs(t *testing.T) {
 	t.Setenv("DUOMU_HOME", dir)
 
 	srv := &Server{home: dir, herdr: newHerdr("", "hub-test", dir)}
-	sp, err := newSuper(srv, dir)
+	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper: %v", err)
 	}

@@ -59,6 +59,19 @@ func (sp *Super) routerUnsettledTriggersLocked() []string {
 	return sp.routerTurn.Triggers
 }
 
+// Use the durable attempt for access checks before confirmation. Do not
+// add an unconfirmed event to the turn ledger or a handoff transcript.
+func (sp *Super) routerScopeTriggersLocked() []string {
+	ids := slices.Clip(sp.routerUnsettledTriggersLocked())
+	for _, t := range sp.st.Triggers {
+		a := t.Deliveries[routerName]
+		if a.MidTurnPosition > 0 && a.Outcome != deliveryOutcomeUnreached && !slices.Contains(ids, t.ID) {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
 // Scope a draft from the time its terminal attempt is journaled.
 func (sp *Super) routerDraftLocked() *Trigger {
 	for _, t := range sp.st.Triggers {
@@ -79,7 +92,7 @@ func (t *Trigger) scopedDraft() bool {
 }
 
 func (sp *Super) loadRouterTurn() error {
-	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh')`)
+	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh',?)`, routerFairnessKey)
 	if err != nil {
 		return err
 	}
@@ -89,7 +102,13 @@ func (sp *Super) loadRouterTurn() error {
 		if err := rows.Scan(&key, &value); err != nil {
 			return err
 		}
-		if key == "router_fresh" {
+		if key == routerFairnessKey {
+			var f routerFairness
+			if err := json.Unmarshal([]byte(value), &f); err != nil {
+				return err
+			}
+			sp.publishRouterFairnessLocked(f)
+		} else if key == "router_fresh" {
 			sp.routerFresh = value == "1"
 		} else if err := json.Unmarshal([]byte(value), &sp.routerTurn); err != nil {
 			return err

@@ -17,11 +17,16 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 }
 
 func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigger, sessionStart bool, tailGen uint64, baseline ...*deliveryBaseline) bool {
+	return sp.beginDeliveryAttemptLocked(target, list, deliveryAttempt{Pane: pane, SessionStart: sessionStart, TailGen: tailGen}, false, baseline...)
+}
+
+func (sp *Super) beginDeliveryAttemptLocked(target string, list []*Trigger, baseAttempt deliveryAttempt, midTurn bool, baseline ...*deliveryBaseline) bool {
+	pane := baseAttempt.Pane
 	if target == routerName && (!sp.routerDeliveryReadyLocked(pane, list[0]) ||
 		(len(list) > 1 && slices.ContainsFunc(list, (*Trigger).scopedDraft))) {
 		return false
 	}
-	if sp.deliveryBlockedLocked(target, pane) {
+	if sp.deliveryBlockedLocked(target, pane, list[0]) {
 		return false
 	}
 	if w := sp.st.Workers[target]; w != nil {
@@ -37,7 +42,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		}
 	}
 	for _, t := range list {
-		if !sp.autoPickTriggerCurrentLocked(t) {
+		if !sp.autoPickTriggerCurrentLocked(t) || !sp.workerDecisionReadyLocked(t) {
 			return false
 		}
 		if len(t.LarkMediaRefs) > 0 {
@@ -48,7 +53,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			return false
 		}
 	}
-	baseAttempt := deliveryAttempt{Pane: pane, At: sp.now(), SessionStart: sessionStart, TailGen: tailGen}
+	baseAttempt.At = sp.now()
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
@@ -146,6 +151,9 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			base = baseline[0]
 		}
 		idx++
+		if midTurn {
+			attempt.MidTurnPosition = idx
+		}
 		if base != nil {
 			cp := *base
 			attempt.Baseline = &cp
@@ -295,6 +303,10 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	// pre-settlement state when deciding if this was a background dispatch.
 	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
 		first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first)
+	// Persist the fairness slot in the same transaction as successful delivery.
+	if updateFairness && failure == "" && progress != nil {
+		progress.fairness = sp.nextRouterFairnessLocked(first)
+	}
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -385,13 +397,6 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 			} else if failure == "" && target == routerName && !strings.HasPrefix(t.Thread, extThreadPrefix) {
 				sp.updateTimerRunRefByTriggerLocked(t.ID, mainThread)
 			}
-		}
-	}
-	if updateFairness {
-		if externalDelivery(first) {
-			sp.routerConsecutiveExternal++
-		} else if !isolatedDelivery(first, target) {
-			sp.routerConsecutiveExternal = 0
 		}
 	}
 	for _, b := range settledBases {
@@ -600,10 +605,20 @@ func (sp *Super) saveDeliveryWithRecallLocked(list []Trigger, notice *Entry, wor
 
 const maxTimeoutDeliveryRetries = 2
 
-func (sp *Super) deliveryBlockedLocked(target, pane string) bool {
+func (sp *Super) deliveryBlockedLocked(target, pane string, next *Trigger) bool {
+	mainChat := target == routerName && next.Source == "chat" && next.Thread == mainThread &&
+		!externalDelivery(next) && tracksDelivery(next, target)
 	for _, t := range sp.st.Triggers {
 		for to, a := range t.Deliveries {
-			if (a.ReadBack != nil || a.Outcome != "") && (to == target || (pane != "" && a.Pane == pane)) {
+			if to != target && (pane == "" || a.Pane != pane) {
+				continue
+			}
+			// The saved verdict can be stale or missing after a restart.
+			// Check the live composer after reserving the Router instead.
+			if mainChat && to == routerName && a.MidTurnPosition > 0 && a.ReadBack != nil {
+				continue
+			}
+			if a.ReadBack != nil || a.Outcome != "" {
 				return true
 			}
 		}
@@ -664,7 +679,7 @@ func (sp *Super) beginDeliveryInFlightLocked(target string) {
 	sp.delivering[target]++
 }
 
-// endDeliveryInFlight releases one reservation. Every deliverWithCompact
+// endDeliveryInFlight releases one reservation. Every deliverBatch
 // exit path calls it, including panics unwinding through the deferred call.
 func (sp *Super) endDeliveryInFlight(target string) {
 	sp.mu.Lock()

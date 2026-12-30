@@ -317,10 +317,10 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string,
 }
 
 func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
-	return sp.prepareDeliveryWithTail(target, pane, list, nil, baseline...)
+	return sp.prepareDeliveryWithTail(target, pane, list, nil, false, baseline...)
 }
 
-func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, tail *coldDeliveryTail, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
+func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, tail *coldDeliveryTail, midTurn bool, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
 	first := list[0]
 	var docAccount string
 	if first.DraftRequest != nil || first.LarkRequest != nil && first.LarkRequest.Doc != nil {
@@ -434,7 +434,11 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			}
 		}
 	}
-	if !sp.beginDeliveryWithTailLocked(target, pane, list, fresh, selected.gen, baseline...) {
+	if midTurn && replyWatch(first) && lark.mode != larkOwner && sp.routerHasInternalWorkLocked() {
+		return larkDelivery{}, false, 0, false
+	}
+	attempt := deliveryAttempt{Pane: pane, SessionStart: fresh, TailGen: selected.gen}
+	if !sp.beginDeliveryAttemptLocked(target, list, attempt, midTurn, baseline...) {
 		return larkDelivery{}, false, 0, false
 	}
 	if tail != nil {
@@ -450,7 +454,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 
 // deliver submits a pending batch for one session as a single prompt.
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
-	sp.deliverWithCompact(ctx, target, list, true)
+	sp.deliverBatch(ctx, target, list, deliveryOptions{checkCompact: true})
 }
 
 func (sp *Super) warnMissingRouterPane(queued int) {
@@ -474,10 +478,15 @@ func (sp *Super) clearMissingRouterPaneWarn() {
 }
 
 func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list []*Trigger) {
-	sp.deliverWithCompact(ctx, target, list, false)
+	sp.deliverBatch(ctx, target, list, deliveryOptions{})
 }
 
-func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*Trigger, checkCompact bool) {
+type deliveryOptions struct {
+	checkCompact bool
+	midTurn      bool // priority interruption of an already-working Router
+}
+
+func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigger, opts deliveryOptions) {
 	slices.SortStableFunc(list, func(a, b *Trigger) int { return a.At.Compare(b.At) })
 	sp.mu.Lock()
 	// Hold the reservation across the whole dispatch, including the attempt
@@ -485,16 +494,16 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	// cannot touch this target while the send is in flight.
 	sp.beginDeliveryInFlightLocked(target)
 	defer sp.endDeliveryInFlight(target)
-	if sp.deliveryBlockedLocked(target, "") {
-		sp.mu.Unlock()
-		return
-	}
 	list, retrying := sp.pendingRejectedDeliveryLocked(target, list)
 	var tracked bool
 	if target == routerName {
 		list, tracked = sp.routerDeliveryBatchLocked(list, retrying)
 	} else {
 		list, tracked = deliveryBatch(list, target)
+	}
+	if len(list) == 0 || sp.deliveryBlockedLocked(target, "", list[0]) {
+		sp.mu.Unlock()
+		return
 	}
 	sp.mu.Unlock()
 	h := sp.s.herdr
@@ -550,12 +559,13 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			}
 		}
 	}
-	if checkCompact && target != routerName && !retrying && !private {
+	if opts.checkCompact && target != routerName && !retrying && !private {
 		sp.ensureWorkerCompacted(ctx, target, pane, list)
 	}
 	if target == routerName {
 		sp.mu.Lock()
-		if pane != sp.listedRouterPaneLocked() || sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
+		if pane != sp.listedRouterPaneLocked() || sp.routerSending || sp.deliveryBlockedLocked(target, pane, list[0]) ||
+			!sp.routerDeliveryReadyLocked(pane, list[0]) {
 			sp.mu.Unlock()
 			return
 		}
@@ -591,8 +601,11 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			return
 		}
 	} else {
+		if target == routerName && tracked && list[0].Source == "chat" && !sp.routerChatInputReady(ctx, pane, list) {
+			return
+		}
 		var tail coldDeliveryTail
-		lark, fresh, words, ok := sp.prepareDeliveryWithTail(target, pane, list, &tail, baselines...)
+		lark, fresh, words, ok := sp.prepareDeliveryWithTail(target, pane, list, &tail, opts.midTurn, baselines...)
 		if !ok {
 			return
 		}
@@ -643,7 +656,9 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		if target == routerName {
 			sp.mu.Lock()
 			attemptAt := list[0].Deliveries[routerName].At
-			if !sp.stageRouterRecallLocked(list, pane, attemptAt, pendingRecall) {
+			if opts.midTurn && ctx.Err() != nil ||
+				slices.ContainsFunc(list, func(t *Trigger) bool { return !sp.workerDecisionReadyLocked(t) }) ||
+				!sp.stageRouterRecallLocked(list, pane, attemptAt, pendingRecall) {
 				sp.finishDeliveryUnreachedLocked(target, list)
 				sp.mu.Unlock()
 				return
@@ -658,15 +673,20 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	}
 	var evidence deliveryReceipt
 	var err error
-	promptCtx, cancelPrompt := sp.deliveryPromptContext(ctx)
-	defer cancelPrompt()
+	// Do not extend an interruption's absolute deadline after copying attachments.
+	promptCtx := ctx
+	if !opts.midTurn {
+		var cancelPrompt context.CancelFunc
+		promptCtx, cancelPrompt = sp.deliveryPromptContext(ctx)
+		defer cancelPrompt()
+	}
 	tracker := &promptAttemptTracker{}
 	promptCtx = withPromptAttemptTracker(promptCtx, tracker)
 	switch {
 	case rejectedRetry:
 		evidence.Baseline = baseline
 		err = h.promptWithLog(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
-	case tracked, workerRetry:
+	case tracked, workerRetry, opts.midTurn:
 		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	case !private && target == routerName:
 		err = h.promptEvent(promptCtx, pane, text, receiptProbe(list[0].ID))

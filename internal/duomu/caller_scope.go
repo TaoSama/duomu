@@ -370,7 +370,7 @@ func (sp *Super) routerCallerScopeLocked() extCallerScope {
 	default:
 		sc.Tier = callerTierOwner
 	}
-	triggers := sp.routerUnsettledTriggersLocked()
+	triggers := sp.routerScopeTriggersLocked()
 	var extTriggerIDs []string
 	for _, id := range triggers {
 		if t := sp.callerTriggerLocked(id); t != nil {
