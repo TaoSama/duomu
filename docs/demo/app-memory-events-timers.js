@@ -678,8 +678,7 @@ duomuApp.register(function* (shared) {
       const lbl = globalThis.DuomuI18n?.t("topic.config") ?? "配置";
       return `<button type="button" class="btn small" data-scope-sheet-open="project:${(0, shared.esc)(slug.toLowerCase())}">${(0, shared.esc)(lbl)}</button>`;
     };
-    // The heading a file starts with names it; the file name shows once it is open.
-    const memTitle = (f) => f.title || /^#\s+(.+)$/m.exec(f.text || "")?.[1].trim() || f.name;
+    const memTitle = (f) => f.title || f.name;
     const card = (f, o = {}) => {
       const edit = !f.legacy && o.edit !== false;
       const noteTag = projectNoteTag(f);
@@ -687,14 +686,14 @@ duomuApp.register(function* (shared) {
         const label = o.label || memTitle(f);
         const sub = f.preview || "";
         return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(f.name)}" data-lazy="1"><summary>
-          <span class="mem-name">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
+          <span class="mem-name" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.DuomuI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
       }
       const sub = o.sub ?? firstLine(f.text, "");
       return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
-          <span class="mem-name">${(0, shared.esc)(o.label || memTitle(f))}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
+          <span class="mem-name" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(o.label || memTitle(f))}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span>${noteTag}<span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body msg assistant" data-view>${(0, shared.md)(f.text)}</div>
-        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow"><span class="mono">${(0, shared.esc)(f.name)}</span> · ${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span>${projectNoteCfgBtn(f)}<div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></div>
+        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow mem-file"><span class="mono" title="${(0, shared.esc)(f.name)}">${(0, shared.esc)(f.name)}</span><span>· ${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span></span>${projectNoteCfgBtn(f)}<div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></div>
         <form class="mem-edit" hidden><textarea name="text" spellcheck="false">${(0, shared.esc)(f.text)}</textarea>
           <div class="form-actions"><span class="muted grow">${globalThis.DuomuI18n?.t("mem.editHint") ?? "Duomu 下次读这个文件时生效。"}</span><button type="button" class="btn small" data-act="mem-cancel">${globalThis.DuomuI18n?.t("common.cancel") ?? "取消"}</button><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div></form>` : ""}
       </details>`;

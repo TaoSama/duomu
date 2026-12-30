@@ -172,6 +172,7 @@
 "workbench-daily-brief-browser.test.mjs": 55,
 "workbench-fused-v3-browser.test.mjs": 63,
 "workbench-messages-foldable-browser.test.mjs": 6,
+"memory-cards-browser.test.mjs": 9,
 "worker-search-ui.test.mjs": 15,
 "worker-startup-ui.test.mjs": 63,
 "xfer-worker-fallback-browser.test.mjs": 12

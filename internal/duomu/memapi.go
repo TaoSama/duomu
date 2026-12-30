@@ -57,7 +57,7 @@ func readMemFile(path string) *memFile {
 		return nil
 	}
 	b, _ := os.ReadFile(path)
-	return &memFile{Name: filepath.Base(path), Text: string(b), Size: fi.Size(), Mod: fi.ModTime()}
+	return &memFile{Name: filepath.Base(path), Title: memTitleFromText(string(b)), Text: string(b), Size: fi.Size(), Mod: fi.ModTime()}
 }
 
 func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {

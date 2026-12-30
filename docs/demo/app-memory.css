@@ -76,6 +76,9 @@
 .mem-h .muted { font-weight: var(--fw-normal); margin-left: 8px; }
 .mem-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 0 16px 12px; font-size: var(--fs-small); }
 .mem-tools .grow { flex: 1 1 120px; white-space: nowrap; }
+.mem-file { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
+.mem-file > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mem-file > .mono { flex-shrink: 999; }
 .mem-actions { display: flex; flex: none; gap: 8px; }
 .mem-body { padding: 14px 18px 16px; font-size: var(--fs-body); line-height: calc(var(--lh-ui) + 0.2); }
 .mem-body h1 { font-size: var(--fs-lead); font-weight: var(--fw-strong); margin: 0 0 .6em; }

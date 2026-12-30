@@ -217,7 +217,7 @@
           : botSend ? (c.ext === "lark-bot"
             ? (sendMedia === "all" ? tx("inbox.hintLarkBotAll", { name: larkBotName }, `以机器人「${larkBotName}」身份发送到飞书，支持文字、图片和文件`) : tx("inbox.hintLarkBotText", { name: larkBotName }, `以机器人「${larkBotName}」身份发送到飞书，支持文字`))
             : tx("inbox.hintWechatBot", { ch: chName, name: c.name || chName }, `${chName}仅支持以机器人「${c.name || chName}」身份发到你的${chName}（不能以你本人身份发送，支持文字/图片/文件）`))
-          : (sendMedia === "images" ? tx("inbox.hintSelfImg", null, "以你的身份发送，支持文字和图片") : tx("inbox.hintSelfText", null, "以你的身份发送"));
+          : (sendMedia === "images" ? tx("inbox.hintSelfImg", { ch: chName }, `以你本人身份直接发送到${chName}，支持文字和图片，不带 AI 尾标`) : tx("inbox.hintSelfText", { ch: chName }, `以你本人身份直接发送到${chName}，不带 AI 尾标`));
         const topicCancel = topicFeed && larkPublish ? `<button type="button" class="btn small ghost" data-lark-cancel-reply>${esc(tx("common.cancel", null, "取消"))}</button>` : "";
         const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>`;
         const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>${esc(tx("inbox.sendAsSelf", null, "以本人发送"))}</span></button>` : "";
