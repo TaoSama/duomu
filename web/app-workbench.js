@@ -187,7 +187,7 @@ duomuApp.register(function* (shared) {
   const workbench = window.duomuWorkbench.mount({
     // The assistant needs room for a third column in addition to navigation and content.
     narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
-    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, afterOverlayBack: shared.afterOverlayBack, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     todayCapture: {
       toast: shared.toast,
       sendSuper: (...args) => (0, shared.sendSuper)(...args),
@@ -230,7 +230,11 @@ duomuApp.register(function* (shared) {
       pick: pickDecision,
       resend: resendDecision,
     },
-    review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
+    review: window.duomuWorkbenchSnooze.mount({
+      api: shared.api,
+      hub: { read: () => shared.sup.wb_snoozes, write: (view) => { shared.sup.wb_snoozes = view; } },
+      storage: { read: () => shared.store.get("wbReview", null), write: (marks) => shared.store.set("wbReview", marks), clear: () => shared.store.del("wbReview") },
+    }),
     exit() {
       // On mobile the Duomu tab returns to the app. Keep the session list
       // immediately below the conversation for its header Back button.

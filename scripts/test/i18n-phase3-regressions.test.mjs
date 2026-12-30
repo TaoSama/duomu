@@ -286,7 +286,7 @@ test("Phase 3: hooks lang switch preserves avatar file input, proxy apply visibi
 
 test("Phase 3: image-only pending item keeps canonical fallback title in delegate POST under en", async () => {
   const { ctx, run } = createEnv("en");
-  for (const f of ["icons.js", "workbench-text.js", "workbench-today-data.js", "workbench-triage.js", "workbench-tools.js"]) run(f);
+  for (const f of ["icons.js", "workbench-text.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-triage.js", "workbench-tools.js"]) run(f);
 
   const now = new Date("2026-12-08T03:00:00Z");
   const snapshot = {
@@ -323,8 +323,8 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
     "#wb-assistant": noopEl(),
     "#wb-assistant-close": noopEl(),
     "#wb-assistant-question": noopEl(),
-    "#wb-assistant-suggestion": noopEl(),
-    "#wb-assistant-share": noopEl(),
+    "#wb-assistant-suggestions": noopEl(),
+    "#wb-assistant-retry": noopEl(),
     "#v-wb": noopEl(),
   };
   const tools = ctx.duomuWorkbenchTools.mount({
