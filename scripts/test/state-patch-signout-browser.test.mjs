@@ -264,7 +264,7 @@ describe("unsent text and signing out", { concurrency: 3 }, () => {
   // tab leaves right as that one has cleared up, before the new account is stored.
   for (const way of ["is hidden", "is closed"]) {
     test(`a tab that ${way} while another one clears up leaves nothing for the new account to see`, async (t) => {
-      const { page, shown, account } = await open(t, { prepare: (context) => context.addInitScript(() => {
+      const { page, until, shown, account } = await open(t, { prepare: (context) => context.addInitScript(() => {
         const { keys } = CacheStorage.prototype;
         CacheStorage.prototype.keys = function () { return globalThis.holdClearing ? new Promise(() => {}) : keys.call(this); };
         addEventListener("storage", (e) => {
@@ -283,21 +283,36 @@ describe("unsent text and signing out", { concurrency: 3 }, () => {
       const release = account.hold("/api/session");
       account.id = "second";
       account.set(superOf("second account chat"));
+      // The stored snapshot can show well before this load's own question gets to the hub.
+      let send;
+      if (way === "is closed") await other.route("**/api/session", async (route) => { await new Promise((ok) => { send = ok; }); await route.continue(); }, { times: 1 });
       await other.reload({ waitUntil: "domcontentloaded" });
       await other.waitForFunction(() => document.querySelector("#app")?.hidden === false);
       await other.evaluate(() => { globalThis.holdClearing = true; });
-      const reloaded = way === "is closed" ? page.waitForEvent("domcontentloaded").catch(() => {}) : null;
+      const reloaded = way === "is closed" ? page.waitForEvent("domcontentloaded") : null;
+      // A tab that learns whose the new account is stores it, and every other tab then loads
+      // itself again. The one to be closed must not get that far: only its own question stays
+      // unanswered, as holding the path for every tab could catch the other one's as well.
+      if (way === "is closed") {
+        await page.route("**/api/session", () => {});
+        await until(() => send, "the reloaded tab asks who is signed in");
+        setTimeout(send, 650);
+      }
       release();
       await other.waitForFunction(() => localStorage.getItem("test.left"), null, { timeout: 8000 });
       assert.equal(await other.evaluate(() => localStorage.getItem("test.left")), "stored none");
       if (way === "is closed") {
         // Wait for the storage-triggered reload to commit before closing: Chromium can drop
         // Target.closeTarget if it arrives in the same millisecond as Page.frameNavigated.
-        await Promise.race([reloaded, page.waitForTimeout(2000)]);
+        await reloaded;
         await page.close();
         assert.equal(page.isClosed(), true);
       }
-      else await shown("second account chat"); // by itself, though the other tab is still clearing up
+      else {
+        await shown("second account chat"); // by itself, though the other tab is still clearing up
+        // The other tab now loads itself again. Loading it from here as well, before that is over, aborts one of the two.
+        await other.waitForFunction(() => !globalThis.holdClearing && document.querySelector("#app")?.hidden === false, null, { timeout: 8000 });
+      }
       const slow = account.hold("/api/session"); // what a stored snapshot shows, stays
       await other.reload({ waitUntil: "domcontentloaded" });
       await other.waitForTimeout(700);
