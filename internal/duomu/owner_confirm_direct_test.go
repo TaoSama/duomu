@@ -30,6 +30,7 @@ type directConfirm struct {
 	refuses error // what it answers before doing anything
 
 	beforeRun  func()       // runs as the connector takes a call the hub runs
+	replyFails error        // what the next reply to the owner fails with
 	duringSend func()       // runs before the connector answers a send
 	reads      func() error // what reading the approving message back fails with
 }
@@ -90,6 +91,10 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 		case extproto.MChannelSend:
 			var req extproto.Send
 			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			if err := d.replyFails; err != nil {
+				d.replyFails = nil
 				return nil, err
 			}
 			d.replies = append(d.replies, req)

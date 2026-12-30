@@ -377,7 +377,7 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bo
 	}
 	if err := h.saveOwnerConfirms(t.ID, func(t *Trigger) {
 		t.Status, t.OwnerDirect, t.PromptNote = "queued", false, note
-		t.OwnerAfter = false
+		t.OwnerAfter, t.OwnerTell, t.OwnerTold = false, tell, ""
 	}); err != nil {
 		log.Printf("ext: continue confirmed request %s: %v", t.ID, err)
 		return false

@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"cmp"
 	"reflect"
 	"regexp"
 	"slices"
@@ -94,14 +93,17 @@ func (h *extHost) confirmPlaceNamesLocked(c ownerConfirm) []string {
 // name where the call goes.
 func confirmRequestGoesOn(action, text string, places []string) bool {
 	text = strings.Trim(text, " \t\r\n，。,.!！：:“”\"「」")
-	verb := cmp.Or(confirmVerbs[action], confirmSendVerb)
+	verb, own := confirmVerbs[action]
+	if !own {
+		verb = confirmSendVerb
+	}
 	at := verb.FindStringIndex(text)
 	if at == nil || confirmClauses.MatchString(text) || confirmMoreWork.MatchString(text) ||
 		!confirmLead.MatchString(strings.TrimSpace(text[:at[0]])) {
 		return true
 	}
 	rest := strings.TrimSpace(text[at[1]:])
-	if confirmVerbs[action] != nil {
+	if own {
 		return !confirmThatOne.MatchString(rest)
 	}
 	if rest == "" {
@@ -119,11 +121,12 @@ func confirmGoesTo(places []string) *regexp.Regexp {
 }
 
 // The assistant goes on with what is left. What the hub ran is over, and the
-// owner has heard of it.
+// owner hears of it from the hub: from its own send, or with the assistant's
+// answer when that send did not get there.
 
 const (
 	ownerNothingLeft     = "没有别的要做"
-	ownerConfirmToldNote = "上面的结果已经发给本人，不要重复，也不要再执行已经办过的动作。接着办原请求里剩下的事；没有剩下的，只回「" + ownerNothingLeft + "」。"
+	ownerConfirmToldNote = "上面的结果 Duomu 会发给本人，不要重复，也不要再执行已经办过的动作。接着办原请求里剩下的事；没有剩下的，只回「" + ownerNothingLeft + "」。"
 )
 
 // ranForRequest reports whether the hub already ran this very call, or may
@@ -138,24 +141,45 @@ func (h *extHost) ranForRequest(ext, action string, args map[string]any, request
 }
 
 // toldAlready finds the send that already told the owner all text says. It
-// becomes the answer to the request, so nothing goes out twice.
-func (h *extHost) toldAlready(t *Trigger, text string) (*OutboxItem, error) {
-	if t == nil || t.OwnerTold == "" {
-		return nil, nil
+// becomes the answer to the request, so nothing goes out twice. When that send
+// never got there, the answer carries the results itself: it is the text to send.
+// reuse: the answer is text alone, so that send may stand for it.
+func (h *extHost) toldAlready(t *Trigger, text string, reuse bool) (*OutboxItem, string, error) {
+	if t == nil || !t.OwnerTell {
+		return nil, text, nil
 	}
-	told := h.store.out(t.OwnerTold)
+	var told *OutboxItem
+	if t.OwnerTold != "" {
+		told = h.store.out(t.OwnerTold)
+	}
 	if told == nil || told.State == extproto.DeliveryFailed || told.State == extproto.DeliveryExpired {
-		return nil, nil
-	}
-	lines := map[string]bool{ownerNothingLeft: true}
-	for _, l := range strings.Split(told.Text, "\n") {
-		lines[oneLine(l)] = true
-	}
-	for _, l := range strings.Split(text, "\n") {
-		if l = oneLine(l); l != "" && !lines[l] && !lines[strings.Trim(l, "「」。.")] {
-			return nil, nil
+		summary := ownerConfirmSummary(t.OwnerResults)
+		if told != nil { // what the hub meant to say
+			summary = strings.TrimSuffix(told.Text, "\n\n"+told.Footer)
 		}
+		if rest := linesNotIn(text, summary); rest != "" {
+			summary += "\n\n" + rest
+		}
+		return nil, summary, nil
+	}
+	if !reuse || linesNotIn(text, told.Text) != "" {
+		return nil, text, nil
 	}
 	told.Kind = extproto.KindAnswer
-	return told, h.store.putOut(told)
+	return told, text, h.store.putOut(told)
+}
+
+// linesNotIn is what text says beyond told, and beyond saying there is nothing left.
+func linesNotIn(text, told string) string {
+	lines := map[string]bool{ownerNothingLeft: true}
+	for _, l := range strings.Split(told, "\n") {
+		lines[oneLine(l)] = true
+	}
+	var rest []string
+	for _, l := range strings.Split(text, "\n") {
+		if one := oneLine(l); one != "" && !lines[one] && !lines[strings.Trim(one, "「」。.")] {
+			rest = append(rest, l)
+		}
+	}
+	return strings.Join(rest, "\n")
 }

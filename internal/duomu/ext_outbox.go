@@ -543,12 +543,13 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
 		confirmNote, confirmIDs = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
+		told, said, err := h.toldAlready(t, text, confirmNote == "" && len(files) == 0 && wakePlan == nil)
+		if err != nil || told != nil {
+			return told, told != nil, nil, err
+		}
+		text = said
 		if confirmNote != "" && docRoute == nil {
 			text = strings.TrimSpace(text + "\n\n" + confirmNote)
-		} else if confirmNote == "" && len(files) == 0 && wakePlan == nil {
-			if told, err := h.toldAlready(t, text); err != nil || told != nil {
-				return told, told != nil, nil, err
-			}
 		}
 	}
 	started := ask.AskAt
