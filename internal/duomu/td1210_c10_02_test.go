@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -197,21 +198,28 @@ func TestC1002WaitHealthNotReadyIsBoundedByStartWindow(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	h.updateStartWait = 400 * time.Millisecond
 	h.updateStableWait = 20 * time.Millisecond
-	h.updatePollWait = 5 * time.Millisecond
+	// Not a divisor of the start window, so the window ends between two polls.
+	h.updatePollWait = 7 * time.Millisecond
 	m := fakeManifest("tool", "actions")
-	_, calls := c1002HealthRun(t, h, m, func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
-		return extproto.Status{State: extStatusNotReady}, nil
+	synctest.Test(t, func(t *testing.T) {
+		_, calls := c1002HealthRun(t, h, m, func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+			return extproto.Status{State: extStatusNotReady}, nil
+		})
+		started := time.Now()
+		err := h.waitExtensionHealth(t.Context(), m.ID, m)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("want bounded start-window deadline, got %v", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatal("deadline timeout must not look like cancellation")
+		}
+		if waited := time.Since(started); waited != h.updateStartWait {
+			t.Fatalf("gave up after %s, want the start window %s", waited, h.updateStartWait)
+		}
+		if want := int32(h.updateStartWait/h.updatePollWait) + 1; calls.Load() != want {
+			t.Fatalf("status calls = %d, want one every poll wait, %d", calls.Load(), want)
+		}
 	})
-	err := h.waitExtensionHealth(context.Background(), m.ID, m)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("want bounded start-window deadline, got %v", err)
-	}
-	if errors.Is(err, context.Canceled) {
-		t.Fatal("deadline timeout must not look like cancellation")
-	}
-	if calls.Load() < 2 {
-		t.Fatalf("expected retries before giving up, calls=%d", calls.Load())
-	}
 }
 
 func TestC1002WaitHealthCanceledContextReturnsCanceled(t *testing.T) {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -215,94 +217,92 @@ func TestRemoteSpawnLiveTakenNamesTimeoutReleasesSuperLockAndRecoversSuggestion(
 	remote.add("wH", "mine", "fix-bug", "claude", proj)
 	remote.add("wJ", "other", "fix-bug-2", "codex", proj)
 
-	h, m := remoteNode(t, remote, remoteEnsureDirAPI(proj), true)
+	api := remoteEnsureDirAPI(proj)
+	h, m := remoteNode(t, remote, api, true)
+	// Fake time stands still while a real connection is open.
+	m.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
 	s := &Server{herdr: h, home: t.TempDir()}
 	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.sup = sp
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
-
-	var calls atomic.Int32
-	baseDial := m.conn.dial
-	m.conn.dial = interceptHerdrDial(baseDial, func(method string, _ map[string]any) error {
-		if method == "agent.list" && calls.Add(1) == 1 {
-			close(entered)
-			<-release
-		}
-		return nil
-	})
-
-	type spawnRes struct {
-		started <-chan error
-		err     error
+	// The backfill runs on real time and shares the database with the bubble below.
+	sp.stopSearchBackfill()
+	if !searchBackfillEnded(sp) {
+		t.Fatal("the search backfill is still running after it was stopped")
 	}
-	done := make(chan spawnRes, 1)
-	start := time.Now()
-	go func() {
-		_, started, err := sp.Spawn(SpawnSpec{
-			Name:    "fix-bug",
-			Kind:    "claude",
-			Machine: m.ID,
-			Cwd:     proj,
-			Task:    "verify timeout degrades without holding sp.mu",
+
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+
+		var calls atomic.Int32
+		baseDial := m.conn.dial
+		m.conn.dial = interceptHerdrDial(baseDial, func(method string, _ map[string]any) error {
+			if method == "agent.list" && calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return nil
 		})
-		done <- spawnRes{started: started, err: err}
-	}()
 
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first remote live agent.list did not start")
-	}
+		type spawnRes struct {
+			started <-chan error
+			err     error
+		}
+		done := make(chan spawnRes, 1)
+		start := time.Now()
+		go func() {
+			_, started, err := sp.Spawn(SpawnSpec{
+				Name:    "fix-bug",
+				Kind:    "claude",
+				Machine: m.ID,
+				Cwd:     proj,
+				Task:    "verify timeout degrades without holding sp.mu",
+			})
+			done <- spawnRes{started: started, err: err}
+		}()
 
-	// sp.mu must remain free while the remote liveTakenNames query is in flight.
-	lockOK := make(chan struct{})
-	go func() {
-		sp.mu.Lock()
+		// Everything is blocked now: Spawn on the remote list, the list on release.
+		synctest.Wait()
+		select {
+		case <-entered:
+		default:
+			t.Fatal("first remote live agent.list did not start")
+		}
+
+		// sp.mu must remain free while the remote liveTakenNames query is in flight.
+		if !sp.mu.TryLock() {
+			t.Fatal("sp.mu was held while remote liveTakenNames was blocked")
+		}
 		sp.mu.Unlock()
-		close(lockOK)
-	}()
-	select {
-	case <-lockOK:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("sp.mu was held while remote liveTakenNames was blocked")
-	}
 
-	var res spawnRes
-	select {
-	case res = <-done:
-	case <-time.After(tickListWait + 2*time.Second):
-		t.Fatalf("Spawn did not degrade after %v timeout", tickListWait)
-	}
-	if elapsed := time.Since(start); elapsed < tickListWait-200*time.Millisecond {
-		t.Fatalf("Spawn returned too early (%v), expected ~%v timeout", elapsed, tickListWait)
-	}
-	if res.err != nil {
-		t.Fatalf("Spawn setup failed unexpectedly: %v", res.err)
-	}
+		res := <-done
+		if elapsed := time.Since(start); elapsed != tickListWait {
+			t.Fatalf("Spawn gave up on the list after %v, want %v", elapsed, tickListWait)
+		}
+		if res.err != nil {
+			t.Fatalf("Spawn setup failed unexpectedly: %v", res.err)
+		}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	select {
-	case err := <-res.started:
-		if !nameTaken(err) {
-			t.Fatalf("start err = %v, want agent_name_taken", err)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		select {
+		case err := <-res.started:
+			if !nameTaken(err) {
+				t.Fatalf("start err = %v, want agent_name_taken", err)
+			}
+			if !strings.Contains(err.Error(), "fix-bug-3") || strings.Contains(err.Error(), "such as fix-bug-2") {
+				t.Fatalf("agent_name_taken suggestion = %v, want fix-bug-3", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("Spawn startup did not report agent_name_taken")
 		}
-		if !strings.Contains(err.Error(), "fix-bug-3") || strings.Contains(err.Error(), "such as fix-bug-2") {
-			t.Fatalf("agent_name_taken suggestion = %v, want fix-bug-3", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("Spawn startup did not report agent_name_taken")
-	}
+	})
 }

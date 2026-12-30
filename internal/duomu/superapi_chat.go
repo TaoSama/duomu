@@ -326,6 +326,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
+	if body.Draft != "" { // a bare link only shows the owner where to look
+		if sc, ok := s.memberTurn(r); ok && !sc.inboxInTurn(body.Inbox) {
+			refuseMemberTurn(w, errMemberTurnThread)
+			return
+		}
+	}
 	if len(body.Paths) > 0 && (!isReplyFileThread(body.Thread) || body.To != "" || body.Progress || len(body.Files) > 0) {
 		writeJSON(w, 400, map[string]string{"error": "file paths are only supported in chat threads"})
 		return
@@ -342,7 +348,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Thread = c.thread()
 	}
-	if !s.ownerMayAddress(w, r, body.Thread) {
+	if !s.ownerMayAddress(w, r, body.Thread) || !s.memberTurnMayUse(w, r, body.Thread) {
 		return
 	}
 	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {

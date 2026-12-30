@@ -173,7 +173,7 @@ func TestLarkDirectedIncomingAuthorizationAndThreads(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 			in := incomingMsg{Chat: "g", ChatName: "项目群", ChatKind: chatGroup, ID: "m1", Sender: "ou_other", SenderName: "同事", Text: tc.text, Topic: "root", At: time.Now(), Live: true, OtherMention: tc.otherMention}
 			if tc.structured {
@@ -265,6 +265,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 		otherWord        string
 		structured       bool
 		coexist          bool
+		human            *bool
 		otherMention     *bool
 		wantTriggered    bool
 		wantOtherTrigger bool
@@ -281,6 +282,8 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 		{name: "group closed /ai @me blocked", kind: chatGroup, text: "/ai @我 问题", enabled: true, structured: true},
 		{name: "group on-only @me /ai blocked", kind: chatGroup, text: "@我 /ai 问题", on: true, enabled: true, structured: true},
 		{name: "group closed @me /aiq bot coexist yields", kind: chatGroup, text: "@我 /aiq 问题", enabled: true, structured: true, coexist: true, otherMention: boolPtr(true)},
+		{name: "group closed @me /aiq bot coexist", kind: chatGroup, text: "@我 /aiq 问题", enabled: true, structured: true, coexist: true, otherMention: boolPtr(false), human: boolPtr(true), wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group closed /aiq @me bot coexist", kind: chatGroup, text: "/aiq @我 问题", enabled: true, structured: true, coexist: true, otherMention: boolPtr(false), human: boolPtr(true), wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
 
 		// Group: open (On=true, Anyone=true)
 		{name: "group open @me /ai", kind: chatGroup, text: "@我 /ai 问题", on: true, anyone: true, enabled: true, structured: true, wantTriggered: true, wantRequest: "问题"},
@@ -311,7 +314,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			m := fakeManifest(larkxID, "receive")
 			m.Defaults.Conversations = "off"
 			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
-			h.cat[larkxID] = m
+			putTestManifest(h, m)
 			t.Cleanup(func() {
 				if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = false }); err != nil {
 					t.Error(err)
@@ -340,13 +343,13 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 
 			in := incomingMsg{
 				Chat: "chat1", ChatName: "会话", ChatKind: tc.kind, ID: "m1",
-				Sender: "ou_other", SenderName: "同事", Text: tc.text, At: time.Now(), Live: true,
-				OtherMention: tc.otherMention,
+				Sender: "ou_other", SenderName: "同事", Text: tc.text, At: time.Now(), SentAt: time.Now(), Live: true,
+				OtherMention: tc.otherMention, HumanSender: tc.human,
 			}
 			if tc.structured {
 				in.Mentions = []extproto.MessageMention{directedTestMention(t, tc.text, mentionTargetSelf, "@我")}
@@ -370,6 +373,10 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			}
 			if tg.LarkRequest == nil || tg.LarkRequest.Actor != larkMember || tg.LarkRequest.Grant != 0 || tg.LarkRequest.OtherTrigger != tc.wantOtherTrigger {
 				t.Fatalf("LarkRequest = %+v, want member/grant=0/other=%t", tg.LarkRequest, tc.wantOtherTrigger)
+			}
+			// Only an other-trigger request is ever looked up by who asked.
+			if asker := tg.LarkRequest.Sender; (asker == in.Sender) != tc.wantOtherTrigger || asker != "" && asker != in.Sender {
+				t.Fatalf("asker = %q", asker)
 			}
 
 			// Verify lark_guard keeps non-owner restricted mode and never escalates to owner.

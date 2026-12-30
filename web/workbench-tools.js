@@ -1,18 +1,18 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const hour = 60 * 60 * 1000;
-  const reviewLifetime = 7 * 24 * hour;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
 
-  function snoozeOptions(now) {
+  // Times from now on, leaving out those the item would not live to see.
+  function snoozeOptions(now, end = Infinity) {
     const dateAt = (days, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).getTime();
     const options = [
-      [tx("wb.snooze1h", "一小时后"), now.getTime() + hour],
+      [tx("wb.snooze1h", "一小时后"), now.getTime() + hour, hour / 1000],
       [tx("wb.snoozeTonight", "今晚"), dateAt(0, 20)],
       [tx("wb.snoozeTomorrow", "明早"), dateAt(1, 9)],
       [tx("wb.snoozeSat", "周六"), dateAt((6 - now.getDay() + 7) % 7 || 7, 9)],
     ];
-    return options.filter(([, at]) => at > now.getTime());
+    return options.filter(([, at]) => at > now.getTime() && at < end);
   }
 
   const askStorageKey = "duomu.workbench.asks";
@@ -158,37 +158,17 @@
     } };
   }
 
-  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, send, confirm, active, goHome, refresh }) {
-    let records = storage.read() || {}, snoozing = "", assisting, sending = false;
+  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, confirmSummary, active, goHome, afterOverlayBack = (run) => run(), refresh }) {
+    let snoozing = "", assisting, confirming, sending = false;
     const acting = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
-    const state = () => storage.read() || records;
     const formatDate = (at) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", {
       month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     }).format(at);
 
-    function record(id, mark) {
-      records = state();
-      const previous = records[id];
-      const now = Date.now();
-      records = Object.fromEntries(Object.entries(records).filter(([, value]) => value?.at > now - reviewLifetime));
-      if (mark) records[id] = mark;
-      else delete records[id];
-      storage.write(records);
-      refresh();
-      return previous;
-    }
-
-    function setReview(id, mark, label) {
-      const previous = record(id, mark);
-      goHome();
-      toast(label, "", { ms: 5000, action: { label: tx("common.undo", "撤销"), onClick() {
-        const latest = state()[id];
-        if (latest?.at === mark.at && latest.state === mark.state) record(id, previous);
-      } } });
-    }
+    const failed = (err) => toast(globalThis.DuomuI18n?.localizeServerError?.(err) ?? err.message, "attn");
 
     async function handleReview(button) {
       const id = button.dataset.wbItem;
@@ -213,10 +193,11 @@
         }
         case "snooze": {
           if (snooze().open) return;
+          const choices = snoozeOptions(new Date(), current.snoozeHere ? undefined : Date.parse(current.expiresAt) || undefined);
+          if (!choices.length) { toast(tx("wb.snoozeTooLate", "这件事快过期了，不能再稍后"), "attn"); return; }
           snoozing = id;
-          const choices = snoozeOptions(new Date());
-          $("#wb-snooze-options").innerHTML = choices.map(([label, at]) =>
-            `<button class="wb-item" type="button" data-wb-snooze-at="${at}"><span>${label}</span><time>${esc(formatDate(at))}</time></button>`
+          $("#wb-snooze-options").innerHTML = choices.map(([label, at, seconds]) =>
+            `<button class="wb-item" type="button" data-wb-snooze-at="${at}"${seconds ? ` data-wb-snooze-for="${seconds}"` : ""}><span>${label}</span><time>${esc(formatDate(at))}</time></button>`
           ).join("");
           snooze().showModal();
           break;
@@ -239,11 +220,24 @@
       }
     }
 
-    function chooseSnooze(event) {
-      const at = Number(event.target.closest("[data-wb-snooze-at]")?.dataset.wbSnoozeAt);
-      if (!Number.isFinite(at) || at <= Date.now() || !validID(snoozing) || !active(snoozing) || !item(snoozing) || acting.has(snoozing)) return;
+    async function chooseSnooze(event) {
+      const option = event.target.closest("[data-wb-snooze-at]"), id = snoozing;
+      const current = option && validID(id) && active(id) && !acting.has(id) ? item(id) : null;
+      if (!current) return;
+      const { wbSnoozeAt, wbSnoozeFor } = option.dataset;
+      const when = wbSnoozeFor ? { for_sec: Number(wbSnoozeFor) } : { until: Number(wbSnoozeAt) };
+      const button = $(`[data-wb-triage-action="snooze"][data-wb-item="${id}"]`);
       snooze().close();
-      setReview(snoozing, { at, state: "snoozed" }, tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(at) }));
+      acting.add(id);
+      busy(button, true);
+      try {
+        // Every device follows the hub, so nothing changes here until it has saved.
+        const { until, undo } = await storage.save(id, when, current.snoozeHere);
+        refresh();
+        afterOverlayBack(() => { if (active(id)) goHome(); });
+        toast(tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(until) }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"),
+          onClick: () => undo().catch(failed).finally(refresh) } });
+      } catch (err) { failed(err); } finally { acting.delete(id); busy(button, false); }
     }
 
     const questionField = () => $("#wb-assistant-question");
@@ -262,8 +256,13 @@
       markAssistant(true);
     }
 
-    function closeAssistant() {
+    function dropRequest() {
+      confirming?.abort();
       assisting?.controller.abort();
+    }
+
+    function closeAssistant() {
+      dropRequest();
       assisting = null;
       if (assistant().open) assistant().close();
       markAssistant(false);
@@ -298,6 +297,8 @@
       }
       if (!current) { closeAssistant(); return; }
       if (assisting.id !== current.id) return loadAssistant(current);
+      // Rebuilding the questions on every refresh could swallow a tap, so only a new title does it.
+      if ($("#wb-assistant-source").textContent !== current.title) showContext(assisting, current);
       else showSharing(current);
     }
 
@@ -307,69 +308,77 @@
       $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "允许 Duomu 查看 · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
     }
 
-    async function loadAssistant(current, question = "") {
-      assisting?.controller.abort();
-      const request = { id: current?.id ?? null, route: route(), controller: new AbortController() };
-      assisting = request;
-      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
+    // Everything in the panel that depends on the module and the language, not on the answers.
+    function showContext(request, current) {
+      $("#wb-assistant-title").innerHTML = ico("sparkles") + tx("wb.askDuomu", "问 Duomu");
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
-      const ctxEl = $(".wb-assistant-context");
-      if (ctxEl?.setAttribute) {
-        const collage = window.duomuWorkbenchCollage;
-        if (current && collage?.washName) {
-          const w = collage.washName(current);
-          ctxEl.setAttribute("data-wb-wash", w);
-          if (ctxEl.style?.setProperty) {
-            ctxEl.style.setProperty("--tile-bg", `var(--wb-wash-${w})`);
-            ctxEl.style.setProperty("--tile-ink", `var(--wb-wash-${w}-ink)`);
-          }
-        } else {
-          ctxEl.removeAttribute?.("data-wb-wash");
-          ctxEl.style?.removeProperty?.("--tile-bg");
-          ctxEl.style?.removeProperty?.("--tile-ink");
-        }
-      }
-      for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-share", ".wb-assistant-suggestions"]) {
-        $(selector).hidden = !current;
-      }
-      $("#wb-assistant-time").hidden = true;
-      request.answers = answers.open(request.route, request.controller.signal);
-      questionField().value = question;
+      const context = $(".wb-assistant-context"), wash = current && window.duomuWorkbenchCollage?.washName?.(current);
+      if (wash) {
+        context.setAttribute("data-wb-wash", wash);
+        context.style.setProperty("--tile-bg", `var(--wb-wash-${wash})`);
+        context.style.setProperty("--tile-ink", `var(--wb-wash-${wash}-ink)`);
+      } else context.removeAttribute?.("data-wb-wash");
       questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
-      $("#wb-assistant-send").disabled = !!current;
-      $("#wb-assistant-share").disabled = true;
-      $(".wb-assistant-body").scrollTop = 0;
       if (!current) return;
       showSharing(current);
-      const sug = $("#wb-assistant-suggestion");
-      sug.textContent = tx("wb.assistantSummarize", "总结一下{title}", { title: current.title });
-      sug._prompt = `总结一下${current.title}`;
-      $("#wb-assistant-preview").textContent = tx("wb.assistantLoading", "正在读取…");
-      try {
-        const data = await read(current.id, request.controller.signal);
-        if (!currentRequest(request)) return;
-        request.text = window.duomuWorkbenchText.preview(data.summary ?? data.text);
-        $("#wb-assistant-preview").textContent = request.text || tx("wb.assistantEmpty", "没有可以发送的内容");
-        $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = !request.text;
-        const stamp = $("#wb-assistant-time");
-        const time = stamp.querySelector("time");
-        const at = new Date(data.data_at || data.read_at || Date.now());
-        request.timeKind = data.data_at ? "data" : "read";
-        request.timeAt = at;
-        time.dateTime = at.toISOString();
-        time.textContent = data.data_at
-          ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(at) })
-          : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(at) });
-        stamp.hidden = false;
-      } catch (err) {
-        if (currentRequest(request)) $("#wb-assistant-preview").textContent = err.message;
-      }
+      $("#wb-assistant-questions").innerHTML = [
+        tx("wb.assistantSummarize", "总结一下{title}", { title: current.title }),
+        tx("wb.assistantUnusual", "有没有异常"),
+        tx("wb.assistantTodo", "要我做什么"),
+      ].map((question) => `<button type="button" class="btn small"><span>${esc(question)}</span></button>`).join("");
+      showSummary(request);
     }
 
-    async function submitAssistant(event) {
-      event.preventDefault();
+    function showSummary(request) {
+      $("#wb-assistant-preview").textContent = request.error || request.text
+        || (request.loaded ? tx("wb.assistantEmpty", "没有可以发送的内容") : tx("wb.assistantLoading", "正在读取…"));
+      $("#wb-assistant-retry").hidden = !request.error;
+      $("#wb-assistant-suggestions").disabled = $("#wb-assistant-send").disabled = !request.text;
+      const stamp = $("#wb-assistant-time");
+      stamp.hidden = !request.at;
+      if (!request.at) return;
+      const time = stamp.querySelector("time");
+      time.dateTime = request.at.toISOString();
+      time.textContent = request.dated
+        ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(request.at) })
+        : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(request.at) });
+    }
+
+    async function loadAssistant(current, question = "") {
+      dropRequest();
+      const request = { id: current?.id ?? null, extension: current?.kind === "extension", route: route(), controller: new AbortController() };
+      assisting = request;
+      for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-suggestions"]) {
+        $(selector).hidden = !current;
+      }
+      $("#wb-assistant-time").hidden = $("#wb-assistant-retry").hidden = true;
+      request.answers = answers.open(request.route, request.controller.signal);
+      questionField().value = question;
+      $("#wb-assistant-send").disabled = !!current;
+      $(".wb-assistant-body").scrollTop = 0;
+      showContext(request, current);
+      if (current) await readSummary(request);
+    }
+
+    async function readSummary(request) {
+      request.error = "";
+      showSummary(request);
+      try {
+        const data = await read(request.id, request.controller.signal);
+        if (!currentRequest(request)) return;
+        request.text = window.duomuWorkbenchText.preview(data.summary ?? data.text);
+        request.loaded = true;
+        request.dated = !!data.data_at;
+        request.at = new Date(data.data_at || data.read_at || Date.now());
+      } catch (err) {
+        if (!currentRequest(request)) return;
+        request.error = err.message;
+      }
+      showSummary(request);
+    }
+
+    async function submitQuestion(question) {
       const request = assisting;
-      const question = questionField().value.trim();
       if (!request || !question || !currentRequest(request) || (request.id && !request.text)) return;
       const button = $("#wb-assistant-send");
       if (button.disabled || sending) return;
@@ -387,18 +396,20 @@
       finally { sending = false; busy(button, false); }
     }
 
-    async function sendCurrent() {
-      const current = module();
-      if (!current || sending) return;
-      sending = true;
-      try {
-        const { text } = await read(current.id);
-        if (module() !== current) return;
-        if (current.kind === "extension" && !(await confirm(tx("wb.sendSummaryAsk", "把内容发给 Duomu？"), text, tx("wb.assistantShare", "把内容发给 Duomu")))) return;
-        if (module() !== current) return;
-        await send(current, text);
-        toast(tx("wb.sentDuomuToast", "已发给 Duomu"));
-      } finally { sending = false; }
+    // Sends at once and leaves a half-written question alone. An extension's summary is shown for approval first.
+    async function askCommon(button) {
+      const request = assisting, question = button.textContent;
+      if (sending || !request?.text || !currentRequest(request)) return;
+      if (request.extension) {
+        const index = [...$("#wb-assistant-questions").children].indexOf(button);
+        const approval = confirming = new AbortController();
+        const approved = await confirmSummary(request.text, approval.signal);
+        if (confirming === approval) confirming = null;
+        if (!currentRequest(request)) return;
+        // The buttons are rebuilt when the language changes, so find it again by position.
+        if (!approved) { $("#wb-assistant-questions").children[index]?.focus({ preventScroll: true }); return; }
+      }
+      return submitQuestion(question);
     }
 
     snooze().addEventListener("click", chooseSnooze);
@@ -408,14 +419,15 @@
       e.preventDefault();
       if (!$("#wb-assistant-send").disabled) e.currentTarget.form.requestSubmit();
     });
-    $("#wb-assistant-suggestion").addEventListener("click", (e) => {
-      questionField().value = e.currentTarget._prompt || e.currentTarget.textContent;
-      questionField().focus({ preventScroll: true });
+    // The second click of a double click is not another question.
+    $("#wb-assistant-suggestions").addEventListener("click", (e) => {
+      const button = e.target.closest("button");
+      if (button && !(e.detail > 1)) void askCommon(button);
     });
-    $("#wb-assistant-share").addEventListener("click", () => {
-      if (sending) return;
-      closeAssistant();
-      sendCurrent().catch((err) => toast(err.message, "attn"));
+    $("#wb-assistant-retry").addEventListener("click", () => {
+      if (!assisting) return;
+      if (!viewport.matches) questionField().focus({ preventScroll: true });
+      void readSummary(assisting);
     });
     $("#v-wb").addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.defaultPrevented || !assistant().open || $("dialog:modal")) return;
@@ -426,107 +438,22 @@
       if (e.target === assistant() && viewport.matches) closeAssistant();
     });
     assistant().addEventListener("close", () => { if (!assistant().open) closeAssistant(); });
-    assistant().addEventListener("submit", submitAssistant);
+    assistant().addEventListener("submit", (e) => {
+      e.preventDefault();
+      return submitQuestion(questionField().value.trim());
+    });
     viewport.addEventListener("change", () => {
-      if (assistant().open) { assistant().close(); showAssistant(); }
+      if (!assistant().open) return;
+      confirming?.abort(); // the panel is about to be shown above it
+      assistant().close();
+      showAssistant();
     });
     function closeSnooze() { snoozing = ""; if (snooze().open) snooze().close(); }
     function refreshLang() {
-      if (!assistant().open || !assisting) return;
-      const current = assisting.id ? module() : null;
-      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
-      $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
-      const ctxEl = $(".wb-assistant-context");
-      if (ctxEl?.setAttribute) {
-        const collage = window.duomuWorkbenchCollage;
-        if (current && collage?.washName) {
-          const w = collage.washName(current);
-          ctxEl.setAttribute("data-wb-wash", w);
-          if (ctxEl.style?.setProperty) {
-            ctxEl.style.setProperty("--tile-bg", `var(--wb-wash-${w})`);
-            ctxEl.style.setProperty("--tile-ink", `var(--wb-wash-${w}-ink)`);
-          }
-        } else {
-          ctxEl.removeAttribute?.("data-wb-wash");
-          ctxEl.style?.removeProperty?.("--tile-bg");
-          ctxEl.style?.removeProperty?.("--tile-ink");
-        }
-      }
-      questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
-      if (!current) return;
-      showSharing(current);
-      const sug = $("#wb-assistant-suggestion");
-      sug.textContent = tx("wb.assistantSummarize", "总结一下{title}", { title: current.title });
-      sug._prompt = `总结一下${current.title}`;
-      const time = assisting.timeAt && $("#wb-assistant-time time");
-      if (time) time.textContent = assisting.timeKind === "data"
-        ? tx("wb.assistantDataAt", "{time} 的数据", { time: formatDate(assisting.timeAt) })
-        : tx("wb.assistantReadAt", "读取于 {time}", { time: formatDate(assisting.timeAt) });
+      if (assistant().open && assisting) showContext(assisting, assisting.id ? module() : null);
     }
-    return { state, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze, refreshLang,
+    return { state: storage.read, migrate: storage.migrate, handleReview, openAssistant, toggleAssistant, syncPage, closeSnooze, refreshLang,
       clearAnswers() { closeAssistant(); answers.clear(); }, close() { closeAssistant(); closeSnooze(); } };
   }
-  function bindSearch(switcher, { enabled, open, ask, command }) {
-    const query = switcher.querySelector("#wb-module-query"), body = switcher.querySelector("#wb-mobile-nav");
-    let visible = [], selected = 0;
-    function highlight(index, scroll = false) {
-      visible[selected]?.classList.remove("is-current");
-      selected = index;
-      visible[selected]?.classList.add("is-current");
-      if (scroll) visible[selected]?.scrollIntoView({ block: "nearest" });
-    }
-    function filter() {
-      const text = query.value.trim().toLocaleLowerCase();
-      for (const result of visible) result.classList.remove("is-current");
-      visible = [];
-      for (const result of body.querySelectorAll("[data-wb-search-result]")) {
-        result.hidden = !result.dataset.wbSearchResult.toLocaleLowerCase().includes(text);
-        if (!result.hidden) visible.push(result);
-      }
-      for (const group of switcher.querySelectorAll("[data-wb-search-group]")) {
-        group.hidden = !group.querySelector("[data-wb-search-result]:not([hidden])");
-      }
-      body.querySelector("[data-wb-search-empty]").hidden = visible.length > 0;
-      highlight(0);
-      body.scrollTop = 0;
-    }
-    query.addEventListener("input", filter);
-    query.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (!visible.length) return;
-        e.preventDefault();
-        highlight((selected + (e.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length, true);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (visible.length) visible[selected].click();
-        else if (query.value.trim()) {
-          switcher.close();
-          ask(query.value.trim());
-        }
-      }
-    });
-    switcher.addEventListener("click", (e) => {
-      if (e.target === switcher || e.target.closest("[data-wb-close-switcher]")) { switcher.close(); return; }
-      const row = e.target.closest("[data-wb-search-result]");
-      if (!row || e.button || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      switcher.close();
-      if (row.hasAttribute("data-wb-command")) command(row, query.value.trim());
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.altKey || !enabled()) return;
-      const cmd = !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
-      if (cmd && switcher.open) { e.preventDefault(); switcher.close(); return; }
-      if (document.querySelector("dialog:modal")) return;
-      const typing = document.activeElement?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
-      if (!cmd && (e.key !== "/" || e.metaKey || e.ctrlKey || typing)) return;
-      e.preventDefault();
-      open();
-    });
-    return {
-      open(html) { if (switcher.open) return; body.innerHTML = html; query.value = ""; filter(); switcher.showModal(); query.focus(); },
-      refreshLang(html) { if (!switcher.open) return; body.innerHTML = html; filter(); },
-    };
-  }
-  window.duomuWorkbenchTools = { mount, mountAnswers, bindSearch, snoozeOptions };
+  window.duomuWorkbenchTools = { mount, mountAnswers, snoozeOptions };
 })();

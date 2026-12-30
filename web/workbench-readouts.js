@@ -116,10 +116,8 @@
       const unread = inboxUnread(state.inbox);
       const fetchedMachines = state.machines?.filter((machine) => typeof machine.online === "boolean");
       const online = fetchedMachines?.filter((machine) => machine.online).length;
-      const pending = state.pending?.filter((p) => {
-        const review = state.triageReview?.[p.id];
-        return !(review?.state === "snoozed" && review.at > now);
-      }).length;
+      const { markOf, isLater } = window.duomuWorkbenchSnooze;
+      const pending = state.pending?.filter((p) => !isLater(markOf(state.triageReview, p.id, !!p.require_choice), now)).length;
       const errors = state.entries?.filter((entry) =>
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
       const due = timers?.filter((timer) => timer.enabled && !timer.paused && onDay(timer.next_run)).length;

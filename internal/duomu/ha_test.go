@@ -92,7 +92,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 		ha.mu.Unlock()
 		srv.stopActiveRuntime()
 		if sp := srv.currentSuper(); sp != nil {
-			waitSearchBackfillEnd(sp)
+			waitSearchBackfillEnd(t, sp)
 		}
 		stopRouterDeletionWatch(filepath.Join(dir, "router"))
 		if curDB != nil && curDB != db {
@@ -1935,7 +1935,7 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 			srv.stopActiveRuntime()
 			ts.Close()
 			if srv.sup != nil && srv.sup.db != nil {
-				waitSearchBackfillEnd(srv.sup) // a snapshot may have replaced the Super opened above
+				waitSearchBackfillEnd(t, srv.sup) // a snapshot may have replaced the Super opened above
 				_ = srv.sup.db.Close()
 			}
 		})
