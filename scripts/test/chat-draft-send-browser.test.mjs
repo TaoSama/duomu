@@ -19,7 +19,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
     window.fetch = async (input, init = {}) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.origin), body = init.body ? JSON.parse(init.body) : null;
       if (hub.offline && url.pathname.startsWith("/api/inbox/")) throw new TypeError("Failed to fetch");
-      if (url.pathname === "/api/inbox/reminders") { hub.reads++; return answer({ drafts: [hub.draft] }); }
+      if (url.pathname === "/api/inbox/reminders") { hub.reads++; await hub.hold; return answer({ drafts: [hub.draft] }); }
       if (url.pathname === "/api/inbox/reminder" && !body) return answer({ href, draft: hub.draft.draft });
       if (url.pathname === "/api/inbox/conv") return answer({ conv: { id: target.conv, ext: "larkx", kind: target.kind }, lark: { topic_mode: false }, msgs: [{ id: "7001", at: new Date().toISOString(), text: "今晚谁盯？", sender_name: "同事甲" }] });
       if (url.pathname === "/api/inbox/lark-action") { hub.lookups.push(body.action); return body.action === "read_message" ? answer({ msgs: [{ id: body.message_id, at: new Date().toISOString(), text: "更早的一条" }] }) : answer({ error: "不是话题" }, 502); }
@@ -30,7 +30,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
       return real(input, init);
     };
     hub.set = (change) => { hub.draft = { ...hub.draft, ...change, rev: hub.draft.rev + 1 }; };
-    hub.reply = (body, answer) => { hub.set({ send: { state: "sent", at: new Date().toISOString() } }); return answer({ ok: true, state: "sent" }); };
+    hub.reply = (body, answer) => { hub.set({ send: { state: "sent", at: new Date().toISOString(), footer: hub.draft.footer } }); return answer({ ok: true, state: "sent" }); };
     DuomuI18n.setLang(lang);
     const s = testShared;
     const row = { id: "e990001", role: "collie", thread: "chat:main", text: "替你起草了一条回复，看看能不能发。", at: new Date().toISOString(), inbox_reminder: { href, draft }, ...entry };
@@ -70,6 +70,7 @@ test("a Feishu draft is shown whole and sent once to the message it answers", { 
   assert.deepEqual([waiting.button, waiting.disabled], ["发送中…", true]);
   await page.evaluate(() => { document.querySelector("[data-draft-send]").click(); hub.release(); });
   await waitCard(page, ".settled-pill");
+  await waitCard(page, ".approval-preview-truncated");
   const done = await card(page);
   assert.deepEqual([done.pill, done.button, done.link, done.footer], ["已发送", undefined, "#/inbox/larkx/71/7001?draft=e990001", GROUP.footer]);
   assert.deepEqual(await page.evaluate(() => hub.calls), [{ path: "/api/inbox/reply", body: { id: "larkx:71", text: "收到，今晚 20:00 我来盯。",
@@ -83,6 +84,46 @@ test("a sent draft keeps the footer it went out with", { skip, timeout: 60000 },
   assert.equal(await shows({ state: "sent", at, footer: "当时的尾标" }), "当时的尾标");
   assert.equal(await shows({ state: "sent", at }), undefined);
   assert.equal(await shows({ state: "uncertain", at }), undefined);
+});
+
+test("the footer of a sent draft comes from the hub's record, whatever arrives first", { skip, timeout: 120000 }, async (t) => {
+  const steps = {
+    get: async (page) => { // coming online also reloads the demo's chat, so the message is put back as it was
+      await page.evaluate(() => { hub.kept = testShared.sup.entries.find((e) => e.id === "e990001"); hub.before = hub.reads; dispatchEvent(new Event("online")); });
+      await page.waitForFunction(() => hub.reads > hub.before);
+      await settle(page);
+      await page.evaluate(() => { testShared.sup.entries = [...testShared.sup.entries.filter((e) => e.id !== "e990001"), hub.kept]; testShared.renderSuper({ force: true }); });
+    },
+    sse: (page) => page.evaluate(() => { // the same revision the page may have read already
+      const { rev, draft, send } = hub.draft;
+      testShared.sup.entries = testShared.sup.entries.map((e) => (e.id === "e990001" ? { ...e, inbox_reminder: { ...e.inbox_reminder, rev, draft, send } } : e));
+      testShared.renderSuper();
+    }),
+    post: (page) => page.evaluate(() => hub.release()),
+    // The answer lands while the reading it asks for is still held.
+    answer: (page) => page.evaluate(() => { hub.hold = new Promise((r) => { hub.unhold = r; }); hub.release(); }),
+    reading: (page) => page.evaluate(() => hub.unhold()),
+  };
+  for (const carried of [undefined, "当时的尾标"]) for (const order of [["get", "post", "sse"], ["sse", "post", "get"], ["answer", "reading", "sse"]]) {
+    const page = await openDraft(t, DESKTOP), name = `${order} ${carried}`;
+    await page.evaluate((carried) => { // it goes out, the settings change, and only then does the answer come
+      hub.reply = async (_, answer) => {
+        hub.set({ footer: "现在的模板", send: { state: "sent", at: new Date().toISOString(), footer: carried } });
+        await new Promise((r) => { hub.release = r; });
+        return answer({ ok: true, state: "sent" });
+      };
+      document.querySelector("[data-draft-send]").click();
+    }, carried);
+    await page.waitForFunction(() => hub.release);
+    for (const step of order) {
+      await steps[step](page);
+      await settle(page);
+      const shown = await card(page);
+      assert.equal(shown.pill, "已发送", `${name}: after ${step}`);
+      assert.equal(shown.footer, step === "answer" ? undefined : carried, `${name}: after ${step}`);
+    }
+    await page.close();
+  }
 });
 
 test("a GitHub draft goes out as a comment", { skip, timeout: 60000 }, async (t) => {

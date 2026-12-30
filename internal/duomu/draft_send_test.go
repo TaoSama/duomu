@@ -292,6 +292,7 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 		rule, laterSet map[string]any
 		template       string
 		channelOff     bool
+		color          string
 		run            runInfo
 		want           string
 	}{
@@ -302,11 +303,15 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 		{name: "rule on with your template", rule: on, template: custom, run: run, want: "🤖 替我答的 · Codex · gpt-x · 1分5秒"},
 		{name: "no rule, footer on", run: run, want: "🤖 AI 代答，仅供参考 · Codex · gpt-x · 1分5秒"},
 		{name: "no rule, footer off", channelOff: true, run: run},
+		{name: "a rainbow footer keeps a value on its line", color: "rainbow", run: runInfo{Agent: "Codex", Model: "gpt\nx"}, want: "🤖 AI 代答，仅供参考 · Codex · gpt x · 1分5秒"},
 		{name: "unknown writer", want: "🤖 AI 代答，仅供参考"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := newDraftEnv(t)
+			x.h.mu.Lock()
 			x.h.cat[larkxID].Contributes.Channel.NoFooter = tc.channelOff
+			x.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Config: map[string]any{"footer_color": tc.color}}
+			x.h.mu.Unlock()
 			rem := &inboxReminder{Href: "#/inbox/larkx/g1", Draft: "起草的原文", Run: tc.run}
 			if tc.run.Agent != "" {
 				rem.Run.StartedAt = time.Now().Add(-65 * time.Second)

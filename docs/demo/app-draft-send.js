@@ -240,8 +240,12 @@ duomuApp.register(function* (shared) {
       const res = await (0, shared.api)(path, { body, hub: false });
       if (sent(res)) {
         (0, shared.markInboxReminderUsed)?.(id);
-        const now = views.get(id).view; // the hub's own record, with the footer it sent, follows with the chat
-        views.set(id, { at: Date.now(), view: { ...now, send: { state: "sent", at: new Date().toISOString(), footer: now.footer } } });
+        const known = views.get(id).view;
+        // Only the hub's record, read below, tells the footer it went out with.
+        if (known.send?.state !== "sent") {
+          views.set(id, { at: Date.now(), view: { ...known, send: { state: "sent", at: new Date().toISOString() } } });
+          redraw();
+        }
       } else {
         failedAs("uncertain"); // until the hub says how this send went
         if (res?.reason) (0, shared.toast)(res.reason, "attn");
@@ -256,7 +260,7 @@ duomuApp.register(function* (shared) {
       // Taken by another page: the card says how that went.
       if (!/^(draft_(sending|sent)|(draft_)?uncertain)$/.test(code)) (0, shared.toast)(err.message, "attn");
     } finally {
-      if (views.get(id)?.view?.send?.state !== "sent") await refresh(id);
+      await refresh(id);
       sending.delete(id);
       redraw();
     }
