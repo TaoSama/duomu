@@ -53,6 +53,19 @@ func isLarkAutoProgressItem(conv InboxConv, o *OutboxItem) bool {
 }
 
 func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
+	outcome := h.trySendQueued(r, o)
+	if o.ReminderEntry != "" && outcome != trySendSettled { // a draft does not wait in the queue
+		if o.AttemptAt.IsZero() {
+			h.settleQueuedDraft(o, extproto.DeliveryFailed, "扩展暂时连不上，没有发出")
+		} else {
+			h.settleQueuedDraft(o, extproto.DeliveryUncertain, errDraftUnclear.Message)
+		}
+		return trySendSettled
+	}
+	return outcome
+}
+
+func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 	if !r.running() {
 		return trySendConnectorBlocked
 	}
@@ -300,6 +313,12 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 	switch {
 	case err == nil && res.Deferred:
 		o.State, o.Reason = extproto.DeliveryDeferred, res.Reason
+	case o.ReminderEntry != "" && (err == nil && res.MessageID == "" || err != nil && !sendRefused(err)):
+		// Feishu always answers a message with its ID.
+		log.Printf("ext %s: send draft %s: no usable answer: %v", r.man.ID, o.Ref, err)
+		o.State, o.Reason, o.DoneAt = extproto.DeliveryUncertain, errDraftUnclear.Message, time.Now()
+	case o.ReminderEntry != "" && err != nil:
+		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 	case err == nil:
 		o.State, o.MessageID, o.DoneAt = extproto.DeliverySent, res.MessageID, time.Now()
 	case extproto.IsCode(err, extproto.ErrNotReady):
@@ -350,6 +369,7 @@ func (h *extHost) dispatchOutboxSettled(o *OutboxItem) {
 	if o == nil {
 		return
 	}
+	h.settleDraftOut(o)
 	switch o.State {
 	case extproto.DeliverySent:
 		h.onOutboxSent(o)
@@ -548,6 +568,12 @@ func (h *extHost) retryPendingSends(r *extRun) {
 		}
 		if o.isWatchAutoReply() && blockedAutoConv[o.Conv] {
 			continue
+		}
+		if o.ReminderEntry != "" {
+			if h.sp == nil || !h.sp.sendingDraft(o.ReminderEntry) {
+				h.settleQueuedDraft(o, extproto.DeliveryUncertain, errDraftUnclear.Message)
+			}
+			continue // the request that claimed it sends it
 		}
 		switch h.trySendOne(r, o) {
 		case trySendSettled:

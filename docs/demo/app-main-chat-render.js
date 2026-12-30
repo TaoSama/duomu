@@ -175,6 +175,7 @@ duomuApp.register(function* (shared) {
     };
     const replyOpts = (e, idx, scope = "main") => {
       if (e.ask || e.removed) return "";
+      if (e.inbox_reminder?.draft && typeof shared.draftSendState === "function" && (0, shared.draftSendState)(e) === "sent") return "";
       const deferred = deferredIDs.has(e.id);
       const deferBtn = typeof shared.deferPinButton === "function" ? (0, shared.deferPinButton)(e.id, deferred, false, "pin") : "";
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
@@ -661,7 +662,7 @@ duomuApp.register(function* (shared) {
           const moreHTML = (0, shared.runMore)(e);
           const bmHTML = e.id && bookmarkBtn ? bookmarkBtn(e.id) : "";
           const rem = e.inbox_reminder;
-          const remKey = rem ? (rem.href || "") + "|" + (rem.draft ? 1 : 0) : "";
+          const remKey = rem ? (rem.href || "") + "|" + (rem.draft ? 1 : 0) + "|" + (typeof shared.draftSendSig === "function" ? (0, shared.draftSendSig)(e) : "") : "";
           const recallKey = e.auto_recall ? JSON.stringify(e.auto_recall) : "";
           const depKey = "c\0" + renderLang + "\0" + renderTheme + "\0" + todayStr
             + "\0" + (e.id || "") + "\0" + (e.at || "") + "\0" + (e.cwd || "") + "\0" + (e.machine || "")
@@ -798,6 +799,7 @@ duomuApp.register(function* (shared) {
       const had = needs.length ? new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane)) : null;
       changed = (0, shared.patchThreadRows)(box, rows);
       if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(box);
+      if (typeof shared.syncDraftSends === "function") (0, shared.syncDraftSends)(box);
       if (needs.length && typeof shared.syncApprovalContexts === "function") (0, shared.syncApprovalContexts)(box);
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.("main");
       if (had?.size) {

@@ -144,6 +144,7 @@ function sendFixture({ confirmDraft, mode, fails = false, reminder = true }) {
     $: (selector) => selector.includes(confirmDraft ? "draft-text" : "conv-input") ? { value: text } : { checked: false },
     selectInboxFiles: () => ({ files: [] }), inboxFileBox: null, inboxReferenceOnly: () => true,
     busy() {}, toast: (...args) => toasts.push(args), markInboxReminderUsed: (id) => marked.push(id),
+    reminderClaim: async (id) => ({ reminder_entry_id: id, draft_text_rev: 0 }),
     api: async (path, options) => { calls.push({ path, body: options.body }); if (fails) throw new Error("发送失败"); return { state: "sent" }; },
     loadConv() {}, fetchAuto() {}, inboxOpen: () => false, drawAuto() {}, advanceAfterInboxAction() {},
   };

@@ -1392,6 +1392,15 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 			}
 			return HALease{}, fmt.Errorf("load standby snapshot for promotion: %w", err)
 		}
+		if expectedSnapSHA == "" && m.srv.sup != nil { // not the final copy of a hub that had stopped writing
+			if err := m.srv.sup.doubtUnsentDrafts(); err != nil {
+				log.Printf("ha: mark drafts of the lost hub: %v", err)
+				if !promotedDeadline.IsZero() {
+					_ = m.releaseArbiterLease(context.Background(), epoch)
+				}
+				return HALease{}, fmt.Errorf("mark drafts of the lost hub: %w", err)
+			}
+		}
 	}
 	if !promotedDeadline.IsZero() && !m.now().Before(promotedDeadline) {
 		_ = m.releaseArbiterLease(context.Background(), epoch)

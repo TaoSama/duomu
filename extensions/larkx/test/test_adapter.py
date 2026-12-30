@@ -313,6 +313,16 @@ class Post(unittest.TestCase):
         f.chat_info = lambda _: {"type": 2}
         self.assertFalse(f.verify_bot_dm("feishu:987", "123", "code"))
 
+    def test_a_ref_fixes_the_client_id(self):
+        cids = []
+        for ref in ("o1", "o1", "o2", "", ""):  # two computers send o1; "" is a send without a ref
+            f = self.feishu(answer("7001"))
+            f.post("oc_1", "好", ref=ref)
+            cids.append(self.sent(f)[1].cid)
+        self.assertEqual(cids[0], cids[1])
+        self.assertEqual(len(set(cids)), 4)
+        self.assertTrue(all(len(cid) == 10 for cid in cids))
+
     def test_post(self):
         f = self.feishu(answer("7001"))
         self.assertEqual(f.post("oc_1", "**好**", FOOTER), "7001")

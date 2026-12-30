@@ -373,7 +373,7 @@ class Extension(PendingMessages):
                 mid = backend.post_bot_dm_text(expected, chat, text)
             else:
                 mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
-                                   images=images, files=files, link=link, before_submit=before_submit)
+                                   images=images, files=files, link=link, before_submit=before_submit, ref=ref)
         except peer.Error:  # from before_submit: nothing went out
             raise
         except lark.NotSent as e:

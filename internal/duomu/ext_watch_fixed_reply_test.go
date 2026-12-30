@@ -250,7 +250,7 @@ func TestExtWatchFixedReplyApprovalDraftAndNoWritesDowngrade(t *testing.T) {
 		t.Fatalf("missing collie draft entry: %+v", draftEntry)
 	}
 	rem := draftEntry.InboxReminder
-	if rem.Href != "#/inbox/larkx/peer_dm" || rem.Draft != "DeviceId: 100001" || rem.WatchRuleID != larkRule.ID || rem.WatchMsgKey != "larkx:peer_dm:m_lark_1" || !rem.WatchNoAIFooter {
+	if rem.Href != "#/inbox/larkx/peer_dm" || rem.Draft != "DeviceId: 100001" || rem.WatchRuleID != larkRule.ID || rem.WatchMsgKey != "larkx:peer_dm:m_lark_1" || !rem.WatchNoAIFooter || !rem.DirectSend {
 		t.Fatalf("unexpected draft reminder: %+v", rem)
 	}
 	if outs := h.store.outs("conv = ?", "larkx:peer_dm"); len(outs) != 0 {
