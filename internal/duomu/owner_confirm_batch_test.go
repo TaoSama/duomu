@@ -112,7 +112,9 @@ func TestOwnerConfirmReplies(t *testing.T) {
 		"发了": false, "好了": false, "已经发了": false, "执行了": false, "发送了。": false,
 		"发了啊": false, "发了呀": false, "好了吧": false, "发了哈": false, "已发": false, "发过了": false,
 		"可以❓": false, "发❌": false, "发🚫": false, "可以⁉️": false, "可以⁉": false, "好的❔": false, "发⛔": false, "同意👎": false, "同意👍": false, "好的👍": false,
+		"可以嘛": false, "行嘛": false, "发呢": false,
 		"好的。": true, "可以！": true, "确认，发送": true,
+		"好吧": true, "可以啊": true,
 	} {
 		d := newDirectConfirm(t)
 		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))

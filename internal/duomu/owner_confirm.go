@@ -122,7 +122,7 @@ var (
 	}
 	// Only spaces, softeners and these marks go; any other mark or emoji stays,
 	// and the message is no plain yes.
-	ownerYesNoise  = regexp.MustCompile(`[\s，,。.、！!；;～~吧啊呀哈啦嘛哦呢]+`)
+	ownerYesNoise  = regexp.MustCompile(`[\s，,。.、！!；;～~吧啊呀哈啦哦]+`)
 	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
 )
 
