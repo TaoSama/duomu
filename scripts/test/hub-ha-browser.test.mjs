@@ -371,6 +371,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   }));
   assert.equal(promoted.promoteURL, "https://standby-east.example.com/api/ha/outage-promote", "outage promote must call standby direct endpoint, not dead primary");
   assert.equal(promoted.promoteBody?.out_of_band_fenced, true, "out_of_band_fenced:true sent only after explicit isolation attestation");
+  assert.equal(promoted.promoteBody?.ticket, "demo-ticket", "what was confirmed is for the standby as it was then");
   assert.equal(promoted.standbyHref, "https://standby-east.example.com", "outage promote renders direct link to promoted standby");
 
   // Arbiter mode (?ha=outage-arbiter): relies on exclusive lease arbiter and NEVER sends out_of_band_fenced:true

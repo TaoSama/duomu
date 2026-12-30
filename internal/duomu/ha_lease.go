@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-const haLocalStateFileName = "ha_local_state.json"
+const (
+	haLocalStateFileName = "ha_local_state.json"
+	haLocalStateVersion  = 2 // 2 has the owner
+)
 
 var (
 	errHALeaseHeld        = errors.New("exclusive HA lease is currently held by another hub")
@@ -45,6 +48,7 @@ type HALocalState struct {
 	KBSnapshotOwner      *kbHAOwner            `json:"kb_snapshot_owner,omitempty"`
 	StandbySnapSHA       string                `json:"standby_snap_sha,omitempty"`
 	StandbySnapPath      string                `json:"standby_snap_path,omitempty"`
+	StandbySnapFrom      string                `json:"standby_snap_from,omitempty"`
 	StandbySyncAt        time.Time             `json:"standby_sync_at,omitempty"`
 	StandbySyncBytes     int64                 `json:"standby_sync_bytes,omitempty"`
 	WarmStandbys         []WarmStandby         `json:"warm_standbys,omitempty"`
@@ -99,7 +103,7 @@ func (m *haManager) loadLocalState() bool {
 	m.leaseExpiresAt = st.LeaseExpiresAt
 	m.cfg.Pending = st.Pending
 	m.cfg.LastTransition = st.LastTransition
-	if st.Owner != nil || m.cfg.Owner == nil {
+	if st.Owner != nil || m.cfg.Owner == nil || st.Version < haLocalStateVersion { // an older version drops it
 		m.cfg.Owner = st.Owner
 	} else {
 		m.cfg.Owner = &haOwner{Lost: true} // the copy in the database has one
@@ -120,6 +124,7 @@ func (m *haManager) loadLocalState() bool {
 	if st.StandbySnapPath != "" {
 		m.standbySnapPath = st.StandbySnapPath
 	}
+	m.standbySnapFrom = st.StandbySnapFrom
 	if !st.StandbySyncAt.IsZero() {
 		m.standbySyncAt = st.StandbySyncAt
 	}
@@ -179,7 +184,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		return err
 	}
 	st := HALocalState{
-		Version:              1,
+		Version:              haLocalStateVersion,
 		Role:                 m.role,
 		Lease:                m.cfg.Lease,
 		LeaseExpiresAt:       m.leaseExpiresAt,
@@ -192,6 +197,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		KBSnapshotOwner:      m.kbSnapshotOwner,
 		StandbySnapSHA:       m.standbySnapSHA,
 		StandbySnapPath:      m.standbySnapPath,
+		StandbySnapFrom:      m.standbySnapFrom,
 		StandbySyncAt:        m.standbySyncAt,
 		StandbySyncBytes:     m.standbySyncBytes,
 		WarmStandbys:         m.cfg.WarmStandbys,

@@ -72,6 +72,7 @@ type WarmStandby struct {
 	LastProbeAt       time.Time      `json:"last_probe_at,omitempty"`
 	LastError         string         `json:"last_error,omitempty"`
 	PolicySyncPending bool           `json:"policy_sync_pending,omitempty"`
+	HubID             string         `json:"hub_id,omitempty"` // which hub answers there, see identity
 }
 
 // redacted returns a copy safe for UI/API responses (strips PeerToken).
@@ -127,7 +128,6 @@ type HAFailoverState struct {
 	TotalNodes       int       `json:"total_nodes,omitempty"`
 	Error            string    `json:"error,omitempty"`
 	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary" or "" for no answer
-	StandbyOld       bool      `json:"standby_old,omitempty"`  // it cannot answer a claim
 	Actions          []string  `json:"actions,omitempty"`
 	StartedAt        time.Time `json:"started_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
@@ -283,6 +283,7 @@ type haManager struct {
 	standbyClaim                  haClaim    // on the primary
 	claim                         haClaim    // on the standby
 	clock                         func() time.Duration
+	takeover                      haTakeover // on the standby
 	bootWait                      *HABootWait
 	configLost                    bool
 	failover                      HAFailoverState
@@ -292,6 +293,7 @@ type haManager struct {
 	standbySyncs                  uint64 // syncs that are saved for good
 	standbySyncBytes              int64
 	standbySnapPath               string
+	standbySnapFrom               string
 	standbySnapSHA                string
 	standbySnapEpoch              uint64
 	standbySyncSeq                uint64
@@ -369,7 +371,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cleanDeltaDir()
 	m.tidyDeltaBases()
 	if last := m.cfg.LastTransition; m.role == "primary" && m.cfg.Pending == nil && last != nil && last.Action == haTransitionByHand {
-		if err := m.restoreRouterBase(); err != nil {
+		if err := m.routerAfterRelease(); err != nil {
 			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified
 		}
 	}
@@ -777,6 +779,16 @@ func (m *haManager) activeWarmLocked() *WarmStandby {
 		}
 	}
 	return nil
+}
+
+// activeWarm is a copy of the standby in use, if there is one.
+func (m *haManager) activeWarm() (standby WarmStandby, ok bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if active := m.activeWarmLocked(); active != nil {
+		return *active, true
+	}
+	return standby, false
 }
 
 func (m *haManager) findWarmLocked(id string) int {

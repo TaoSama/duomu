@@ -314,7 +314,7 @@ duomuApp.register(function* (shared) {
   // Why the primary does not take writes since its restart.
   function bootWaitText(st) {
     const { reason, standby, owner } = st.boot_wait;
-    const key = { owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
+    const key = { old: "ha.waitOld", owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
     return t(key, { standby: standby || "standby", owner });
   }
   const actButton = ([act, label]) => `<button type="button" class="btn small" data-ha-act="${act}">${esc(label)}</button>`;
@@ -1592,6 +1592,8 @@ duomuApp.register(function* (shared) {
   function classifyWarmSaveError(err) {
     const msg = String(err?.message || "").trim();
     const code = String(err?.code || err?.data?.code || "").trim();
+    if (err?.data?.owner) return t("ha.warmSaveErrOwned", { owner: err.data.owner });
+    if (code === "standby_old") return t("ha.warmSaveErrOld");
     if (code === "ha_fenced" || /\bfenced\b/i.test(msg)) {
       return t("ha.warmSaveErrFenced");
     }
@@ -1612,6 +1614,24 @@ duomuApp.register(function* (shared) {
     }
     if (msg) return t("ha.warmSaveErrOther", { err: msg });
     return t("ha.warmSaveFailed");
+  }
+
+  // changeWarm sends a change of the standby in use. If the old one cannot
+  // confirm that it will not take over, a person has to: null when they do not.
+  async function changeWarm(send) {
+    try {
+      return await send({});
+    } catch (err) {
+      if (err?.data?.code !== "old_standby") throw err;
+      const standby = err.data.standby;
+      const ok = await (0, shared.ask)({
+        title: t("haConfirm.oldStandbyTitle", { standby }),
+        text: t("haConfirm.textOldStandby", { standby }),
+        ok: t("haConfirm.okOldStandby"),
+        warn: true,
+      });
+      return ok ? send({ old_standby_off: true }) : null;
+    }
   }
 
   async function submitWarmForm() {
@@ -1643,9 +1663,11 @@ duomuApp.register(function* (shared) {
     if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
     try {
       const isEdit = warmForm.mode === "edit" && warmForm.editId;
-      const res = isEdit
-        ? await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(warmForm.editId)}`, { method: "PUT", body: { name, url: parsed.cleanUrl } })
-        : await (0, shared.api)("/api/ha/warm", { method: "POST", body: { name, url: parsed.cleanUrl, enable: true } });
+      const editId = warmForm.editId;
+      const res = await changeWarm((off) => isEdit
+        ? (0, shared.api)(`/api/ha/warm/${encodeURIComponent(editId)}`, { method: "PUT", body: { name, url: parsed.cleanUrl, ...off } })
+        : (0, shared.api)("/api/ha/warm", { method: "POST", body: { name, url: parsed.cleanUrl, enable: true, ...off } }));
+      if (!res) return;
       invalidateWarmProbe();
       warmForm.open = false;
       applyHAStatus(res.status);
@@ -1769,7 +1791,41 @@ duomuApp.register(function* (shared) {
     const hasArbiter = !!cached?.has_arbiter;
     let outOfBandFenced = false;
 
+    const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
+    const askStandby = async (path, body) => {
+      const outageTok = String(cached?.outage_promote_token || "");
+      const resp = await fetch(standbyBase + path, {
+        method: "POST",
+        credentials: "omit",
+        headers: {
+          "Content-Type": "application/json",
+          ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok) return data;
+      const err = new Error(data.wait_sec ? t("haRec.promoteWait", { standby: sbName, sec: data.wait_sec })
+        : data.code === "stale_ticket" ? t("haRec.promoteChanged", { standby: sbName })
+        : data.code === "unpaired" ? t("haRec.promoteUnpaired", { standby: sbName })
+        : data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    };
+    let ticket = "";
     if (isPromote) {
+      // What is confirmed below holds for the standby as it is now.
+      try {
+        if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
+        ticket = (await askStandby("/api/ha/outage-ticket", {})).ticket;
+      } catch (err) {
+        if (err.status !== 404 && err.status !== 405) { // an older standby has no tickets
+          outagePromoteErr = err.message;
+          renderHaRecoveryShell();
+          (0, shared.toast)(err.message, "attn");
+          return;
+        }
+      }
       if (hasArbiter) {
         const ok = await (0, shared.ask)({
           title: t("haConfirm.promoteTitle", { standby: sbName }),
@@ -1806,25 +1862,9 @@ duomuApp.register(function* (shared) {
     }
     try {
       if (isPromote) {
-        const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
-        const outageTok = String(cached?.outage_promote_token || "");
-        if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
-        const payload = outOfBandFenced
-          ? { action: "promote", out_of_band_fenced: true }
-          : { action: "promote" };
-        const resp = await fetch(`${standbyBase}/api/ha/outage-promote`, {
-          method: "POST",
-          credentials: "omit",
-          headers: {
-            "Content-Type": "application/json",
-            ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
-          },
-          body: JSON.stringify(payload),
+        const data = await askStandby("/api/ha/outage-promote", {
+          action: "promote", ticket, ...(outOfBandFenced ? { out_of_band_fenced: true } : {}),
         });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.wait_sec ? t("haRec.promoteWait", { standby: sbName, sec: data.wait_sec }) : data.error || `HTTP ${resp.status}`);
-        }
         outagePromoting = false;
         outagePromotedURL = data.standby_url || standbyBase;
         renderHaRecoveryShell();
@@ -1924,7 +1964,8 @@ duomuApp.register(function* (shared) {
     if (e.target.id === "ha-warm-select") {
       const nextId = e.target.value;
       try {
-        const res = await (0, shared.api)("/api/ha/warm/active", { method: "PUT", body: { id: nextId } });
+        const res = await changeWarm((off) => (0, shared.api)("/api/ha/warm/active", { method: "PUT", body: { id: nextId, ...off } }));
+        if (!res) { rerenderHaCardInPlace(); return; }
         invalidateWarmProbe();
         warmForm.open = false;
         applyHAStatus(res.status);
@@ -2080,7 +2121,9 @@ duomuApp.register(function* (shared) {
         });
         if (!ok) break;
         try {
-          const res = await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(target.id)}`, { method: "DELETE" });
+          const res = await changeWarm((off) => (0, shared.api)(
+            `/api/ha/warm/${encodeURIComponent(target.id)}${off.old_standby_off ? "?old_standby_off=1" : ""}`, { method: "DELETE" }));
+          if (!res) break;
           invalidateWarmProbe();
           warmForm.open = false;
           applyHAStatus(res.status);

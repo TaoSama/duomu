@@ -999,7 +999,8 @@ func TestHAOutagePromoteStandbyAutoFailoverAndNodeHubSync(t *testing.T) {
 		t.Fatalf("outage-promote without arbiter or out_of_band_fenced = %d, want 409", respNoOOB.StatusCode)
 	}
 
-	reqOK, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+	standby.ha.claim.at -= haClaimQuiet // the primary was there long ago
+	reqOK, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, standby.ts.URL, st.OutagePromoteToken))))
 	reqOK.Header.Set("X-Duomu-Outage-Token", st.OutagePromoteToken)
 	respOK, err := http.DefaultClient.Do(reqOK)
 	if err != nil {
@@ -1285,6 +1286,10 @@ func TestHAConcurrentPollEditCAS(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/ha/probe":
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ready": true, "protocol": haProtocolVersion, "role": "standby", "name": "standby-a"})
+		case haSwitchPath:
+			writeJSON(w, http.StatusOK, haSwitchState{ID: "claim", Role: "standby", Epoch: 1})
+		case haReleasePath:
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		case "/api/ha/sync/push":
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		case "/api/ha/health":
@@ -1619,7 +1624,8 @@ func TestHAR2PartitionAndExclusiveLeaseNoSplitBrain(t *testing.T) {
 
 		// Simulate sudden power-off of primary (without running graceful fence!) and out-of-band standby promotion.
 		primary.ts.Close()
-		req, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+		standby.ha.claim.at -= haClaimQuiet // the primary was there long ago
+		req, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, standby.ts.URL, outageTok))))
 		req.Header.Set("X-Duomu-Outage-Token", outageTok)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -2169,7 +2175,7 @@ func TestHAR2ProductionRoutesTwoOriginCORSPreflight(t *testing.T) {
 	}
 
 	// 2. Follow with actual cross-origin POST /api/ha/outage-promote carrying X-Duomu-Outage-Token!
-	postReq, _ := http.NewRequest(http.MethodPost, sTS.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","out_of_band_fenced":true}`))
+	postReq, _ := http.NewRequest(http.MethodPost, sTS.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, sTS.URL, outageTok))))
 	postReq.Header.Set("Origin", primaryOrigin)
 	postReq.Header.Set("Content-Type", "application/json")
 	postReq.Header.Set("X-Duomu-Outage-Token", outageTok)
@@ -2440,7 +2446,8 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	}
 
 	// Primary still holds lease -> arbiter MUST reject outage-promote even if out_of_band_fenced:true!
-	req2, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","out_of_band_fenced":true}`))
+	outageTok2 := pArb.ha.OutagePromoteToken(peerTok)
+	req2, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, sTS2.URL, outageTok2))))
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
 	resp2, err := http.DefaultClient.Do(req2)
@@ -2456,7 +2463,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	clockMu.Lock()
 	sharedNow = sharedNow.Add(6 * time.Minute)
 	clockMu.Unlock()
-	req3, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote"}`))
+	req3, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","ticket":"`+takeoverTicket(t, sTS2.URL, outageTok2)+`"}`))
 	req3.Header.Set("Content-Type", "application/json")
 	req3.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
 	resp3, err := http.DefaultClient.Do(req3)

@@ -169,9 +169,6 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 					r := newKeysRigWithLease(t, leaseURL)
 					setTestKeys(t, r.primary, "first")
 					r.sync(t)
-					if standby == older {
-						r.answer = isOlderHub
-					}
 					if step.action == "failback" {
 						r.failover(t, "drill")
 					}
@@ -203,15 +200,15 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						return true
 					}
 					code, body := r.tryFailover(t, step.action)
-					if code == http.StatusOK || !failed {
+					if code == http.StatusOK || !failed && standby != older {
 						t.Fatalf("went through: %d %s", code, body)
 					}
 					// Before a hub stopped writing, or the demotion never came.
-					before := step.name == "keys" || step.name == "demotion" && standby != late
+					before := step.name == "keys" || standby == older || step.name == "demotion" && standby != late
 					want := -1
 					if standby == answers || before {
 						want = 1
-					} else if standby == older || standby == silent {
+					} else if standby == silent {
 						want = 0
 					}
 					check("after the failure", want)
@@ -222,7 +219,7 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						} else {
 							forgetSwitches(t, r.primary)
 						}
-						if err := r.primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil && (standby == answers || standby == older) {
+						if err := r.primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil && standby == answers {
 							t.Error(err)
 						}
 					case "standby", "standby forgets":
@@ -244,11 +241,8 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						check("after "+h.path+" came late", -1)
 					}
 
-					// The network is fine again, the version is as before.
+					// The network is fine again, and the standby up to date.
 					r.answer = nil
-					if standby == older {
-						r.answer = isOlderHub
-					}
 					must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
 					if r.primary.ha.Role() == "primary" {
 						r.sync(t)
@@ -325,21 +319,21 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 				p := r.primary.ha
 				setTestKeys(t, r.primary, "first")
 				other := newTestHAHub(t, "other", "o-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer"})
-				spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false)
+				spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false, false)
 				must(t, err)
 				used := p.cfg.ActiveWarmID
 				changes := map[string]func() error{
 					"switching": func() error { _, err := p.TriggerFailover(t.Context(), "drill"); return err },
 					"back":      func() error { _, err := p.TriggerFailover(t.Context(), "failback"); return err },
-					"selecting": func() error { return p.SetActiveWarmStandby(t.Context(), spare.ID) },
-					"none":      func() error { return p.SetActiveWarmStandby(t.Context(), "") },
-					"deleting":  func() error { return p.DeleteWarmStandby(used) },
+					"selecting": func() error { return p.SetActiveWarmStandby(t.Context(), spare.ID, false) },
+					"none":      func() error { return p.SetActiveWarmStandby(t.Context(), "", false) },
+					"deleting":  func() error { return p.DeleteWarmStandby(used, false) },
 					"moving": func() error {
-						_, err := p.UpdateWarmStandby(t.Context(), used, "standby", other.ts.URL, "peer")
+						_, err := p.UpdateWarmStandby(t.Context(), used, "standby", other.ts.URL, "peer", false)
 						return err
 					},
 					"adding": func() error {
-						_, err := p.AddWarmStandby(t.Context(), "third", other.ts.URL, "peer", true)
+						_, err := p.AddWarmStandby(t.Context(), "third", other.ts.URL, "peer", true, false)
 						return err
 					},
 				}
@@ -460,7 +454,7 @@ func TestHAFailbackFromAnotherStandby(t *testing.T) {
 	r.sync(t)
 	p := r.primary.ha
 	other := newTestHAHub(t, "other", "o-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer"})
-	spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false)
+	spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false, false)
 	must(t, err)
 	r.failover(t, "drill")
 	used, at := p.cfg.ActiveWarmID, p.findWarmLocked(p.cfg.ActiveWarmID)
@@ -544,47 +538,6 @@ func TestHAFailbackTwiceWithALateUndo(t *testing.T) {
 	r.answer = nil
 	r.clickUntilSwitched(t)
 	r.wantWritable(t, r.primary)
-}
-
-// That nothing is noted of a promotion is no proof that none is on the way.
-func TestHAPromotionOnTheWayToAnOlderHub(t *testing.T) {
-	r := newKeysRig(t)
-	r.sync(t)
-	var held heldRequest
-	broken := "/api/ha/promote"
-	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-		if isOlderHub(w, req) {
-			return true
-		}
-		if req.URL.Path != broken {
-			return false
-		}
-		if broken == "/api/ha/promote" {
-			held = holdRequest(t, req)
-		}
-		http.Error(w, "", http.StatusBadGateway)
-		return true
-	}
-	if code, body := r.tryFailover(t, "drill"); code == http.StatusOK {
-		t.Fatalf("went through: %s", body)
-	}
-	r.primary.ha.cfg.Pending = nil
-	broken = "/api/ha/sync/push"
-	if code, body := r.tryFailover(t, "drill"); code == http.StatusOK {
-		t.Fatalf("went through: %s", body)
-	}
-	if w := r.writers(t); len(w) != 0 {
-		t.Fatalf("%q take writes", w)
-	}
-	held.deliver(r.standby)
-	if w := r.writers(t); len(w) > 1 {
-		t.Fatalf("%q take writes", w)
-	}
-	r.answer = isOlderHub
-	r.clickUntilSwitched(t)
-	if w := r.writers(t); len(w) != 1 {
-		t.Fatalf("%q take writes", w)
-	}
 }
 
 // The only requests to come late are the last ones of a switch: nothing told the

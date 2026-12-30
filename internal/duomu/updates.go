@@ -395,6 +395,11 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.beginMachineUpgradeForRun("", latest, strings.TrimSpace(r.URL.Query().Get("run")))
+	if msg := s.standbyGoesFirst(r.Context(), latest); msg != "" {
+		s.failMachineUpgrade("", "", msg)
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": msg, "code": updateFailedCode})
+		return
+	}
 	exe, err := executablePath()
 	if err != nil {
 		msg := "找不到自己的程序文件：" + err.Error()

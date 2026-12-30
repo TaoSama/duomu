@@ -705,7 +705,7 @@ func crossSite(r *http.Request) bool {
 func cors(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) && strings.HasPrefix(r.URL.Path, "/api/") {
-			if r.Method == http.MethodOptions && (r.URL.Path == "/api/ha/outage-promote" || r.URL.Path == "/api/ha/probe") {
+			if r.Method == http.MethodOptions && (r.URL.Path == "/api/ha/outage-promote" || r.URL.Path == haTicketPath || r.URL.Path == "/api/ha/probe") {
 				h.ServeHTTP(w, r)
 				return
 			}

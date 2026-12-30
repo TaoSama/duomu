@@ -22,6 +22,8 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("OPTIONS /api/ha/probe", s.haCORSOptions)
 	mux.HandleFunc("POST /api/ha/outage-promote", s.haOutagePromote)
 	mux.HandleFunc("OPTIONS /api/ha/outage-promote", s.haCORSOptions)
+	mux.HandleFunc("POST "+haTicketPath, s.haOutageTicket)
+	mux.HandleFunc("OPTIONS "+haTicketPath, s.haCORSOptions)
 
 	// User/UI HA control plane (read allowed for authenticated users; mutations
 	// restricted to master or paired browser — rejects machine node tokens).
@@ -51,6 +53,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("PUT /api/ha/demote", s.haPeerDemote)
 	peer("POST "+haSwitchPath, s.haPeerClaimSwitch)
 	peer("PUT "+haUndoPath, s.haPeerUndoDemotion)
+	peer("POST "+haReleasePath, s.haPeerRelease)
 	peer("PUT /api/ha/policy", s.haPeerPolicy)
 	// Rollouts must still be able to revoke a legacy authorization.
 	peer("POST /api/ha/policy", s.haPeerPolicy)
@@ -119,10 +122,26 @@ func (s *Server) ensureHA() *haManager {
 }
 
 func writeHAError(w http.ResponseWriter, err error) {
+	var peer haPeerStatusError
+	var owned haOwnedError
+	var there haStillThereError
 	switch {
+	case errors.As(err, &there):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "old_standby", "standby": there.standby})
+	case errors.As(err, &owned):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "owner": owned.owner})
+	case errors.Is(err, errHAStaleTicket):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "stale_ticket"})
+	case errors.Is(err, errHAUnpaired):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "unpaired"})
+	case errors.As(err, &peer) && peer.owner != "":
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "owner": peer.owner})
+	case errors.Is(err, errHAPeerTooOld):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "standby_old"})
 	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
-		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch):
+		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch),
+		errors.Is(err, errHAOwnerLost):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -168,6 +187,7 @@ func (s *Server) addHAWarm(w http.ResponseWriter, r *http.Request) {
 		URL       string `json:"url"`
 		PeerToken string `json:"peer_token"`
 		Enable    *bool  `json:"enable"`
+		OldOff    bool   `json:"old_standby_off"` // see changeStandby
 	}
 	if !decode(w, r, &body) {
 		return
@@ -177,7 +197,7 @@ func (s *Server) addHAWarm(w http.ResponseWriter, r *http.Request) {
 		enable = *body.Enable
 	}
 	ha := s.ensureHA()
-	ws, err := ha.AddWarmStandby(r.Context(), body.Name, body.URL, body.PeerToken, enable)
+	ws, err := ha.AddWarmStandby(r.Context(), body.Name, body.URL, body.PeerToken, enable, body.OldOff)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -191,12 +211,13 @@ func (s *Server) updateHAWarm(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		URL       string `json:"url"`
 		PeerToken string `json:"peer_token"`
+		OldOff    bool   `json:"old_standby_off"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	ws, err := ha.UpdateWarmStandby(r.Context(), id, body.Name, body.URL, body.PeerToken)
+	ws, err := ha.UpdateWarmStandby(r.Context(), id, body.Name, body.URL, body.PeerToken, body.OldOff)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -207,7 +228,7 @@ func (s *Server) updateHAWarm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteHAWarm(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ha := s.ensureHA()
-	if err := ha.DeleteWarmStandby(id); err != nil {
+	if err := ha.DeleteWarmStandby(id, r.URL.Query().Get("old_standby_off") == "1"); err != nil {
 		writeHAError(w, err)
 		return
 	}
@@ -216,13 +237,14 @@ func (s *Server) deleteHAWarm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setHAWarmActive(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		OldOff bool   `json:"old_standby_off"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	if err := ha.SetActiveWarmStandby(r.Context(), body.ID); err != nil {
+	if err := ha.SetActiveWarmStandby(r.Context(), body.ID, body.OldOff); err != nil {
 		writeHAError(w, err)
 		return
 	}
@@ -319,7 +341,8 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 }
 
 // haOutagePromote allows an authenticated browser (holding the scoped
-// outage_promote_token from its last HA status snapshot) to request promotion
+// outage_promote_token from its last HA status snapshot, and a ticket from
+// haOutageTicket) to request promotion
 // directly on the standby Hub when the primary Hub is unreachable.
 // Split-brain guard:
 //   - Always rejects when the configured primary is still reachable as primary.
@@ -338,17 +361,15 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action          string `json:"action"`
 		OutOfBandFenced bool   `json:"out_of_band_fenced"`
+		Ticket          string `json:"ticket"`
 	}
 	if !decodeOptional(w, r, &body) {
 		return
 	}
 
-	// Read the role and epoch together, before probing. Concurrent retries
-	// that both see standby will request the same transition.
 	ha.mu.RLock()
 	lease := ha.cfg.Lease
 	adv := ha.opts.AdvertiseURL
-	seen := ha.claim
 	standby := ha.role == "standby"
 	writable := ha.acceptsBusinessWritesLocked()
 	ha.mu.RUnlock()
@@ -375,12 +396,7 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		lease, err = ha.takeOver(seen, lease.Epoch)
-		var early haTakeoverEarly
-		if errors.As(err, &early) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "primary_was_there", "wait_sec": int(early)})
-			return
-		}
+		lease, err = ha.takeOver(body.Ticket)
 		if err != nil {
 			writeHAError(w, err)
 			return
@@ -482,6 +498,11 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("X-Duomu-HA-Standby-URL"),
 		r.Header.Get("X-Duomu-HA-Standby-Name"),
 	)
+	if self, err := ha.identity(); err == nil {
+		w.Header().Set(haPrimaryHeader, self.ID)
+	} else {
+		log.Printf("ha: %v", err) // a standby with an owner refuses the snapshot
+	}
 	w.Header().Set("ETag", `"`+snap.sha256+`"`)
 	w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(snap.epoch, 10))
 	w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(snap.seq, 10))
@@ -538,6 +559,10 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
 	w.Header().Set("Accept-Encoding", "gzip")
+	if err := ha.takesDataFrom(r.Header.Get(haPrimaryHeader)); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
 	ep, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
 	seq, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Seq"), 10, 64)
 	wantSHA := r.Header.Get("X-Duomu-HA-SHA256")
@@ -571,7 +596,7 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := ha.receiveSyncSnapshotStream(r.Context(), ep, seq, wantSHA, src, closeSrc)
+	n, err := ha.receiveSyncSnapshotStream(r.Context(), r.Header.Get(haPrimaryHeader), ep, seq, wantSHA, src, closeSrc)
 	if err != nil {
 		status := http.StatusConflict
 		var maxErr *http.MaxBytesError

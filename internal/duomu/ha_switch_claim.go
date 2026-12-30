@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -39,6 +38,7 @@ var (
 	errHAStaleSwitch = errors.New("this belongs to an earlier switch")
 	errHAPeerTooOld  = errors.New("the standby has an older version and cannot confirm that an earlier request is void: update the standby first")
 	errHAOwnerLost   = errors.New("this standby was paired before, but the record of its primary is gone: see the runbook")
+	errHAForeignSnap = errors.New("the snapshot here is not from the primary of this standby: sync with that first")
 	errHAConfigLost  = errors.New("the record of the standby is missing or unreadable")
 )
 
@@ -56,13 +56,6 @@ func (e haOwnedError) Error() string {
 	return "this standby belongs to primary " + e.owner
 }
 
-// haTakeoverEarly says how many seconds are left.
-type haTakeoverEarly int
-
-func (e haTakeoverEarly) Error() string {
-	return fmt.Sprintf("the primary may have been in contact just now: try again in %d s", int(e))
-}
-
 // haClaim is the latest claim, on the standby with the time it came, on the
 // primary with the time it was sent.
 type haClaim struct {
@@ -76,12 +69,13 @@ type haSwitchState struct {
 	Role  string `json:"role"`
 	Epoch uint64 `json:"epoch"`
 	// It took writes until it was demoted, and nothing has replaced its data.
-	Latest bool `json:"latest,omitempty"`
+	Latest bool   `json:"latest,omitempty"`
+	Hub    string `json:"hub,omitempty"` // which one it is, see identity
 }
 
 // HABootWait is why a primary does not take writes since its restart.
 type HABootWait struct {
-	Reason  string `json:"reason"` // "unreachable" | "owned" | "refused" | "config"
+	Reason  string `json:"reason"` // "unreachable" | "old" | "owned" | "refused" | "config"
 	Standby string `json:"standby,omitempty"`
 	Owner   string `json:"owner,omitempty"`
 	Error   string `json:"error,omitempty"`
@@ -112,17 +106,11 @@ func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.ensureHA().claimSwitch(primary)
-	var owned haOwnedError
-	switch {
-	case errors.As(err, &owned):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "owner": owned.owner})
-	case errors.Is(err, errHAOwnerLost):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
-	case err != nil:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-	default:
-		writeJSON(w, http.StatusOK, out)
+	if err != nil {
+		writeHAError(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // claimSwitch gives this hub to a new switch of its primary. The first primary
@@ -135,6 +123,10 @@ func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
 	defer m.syncCommitMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	self, err := m.identity()
+	if err != nil {
+		return haSwitchState{}, err
+	}
 	owner := m.cfg.Owner
 	switch {
 	case owner != nil && owner.Lost:
@@ -148,7 +140,7 @@ func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
-	return haSwitchState{ID: m.claim.id, Role: m.role, Epoch: m.cfg.Lease.Epoch, Latest: m.hasLatestLocked()}, nil
+	return haSwitchState{ID: m.claim.id, Role: m.role, Epoch: m.cfg.Lease.Epoch, Latest: m.hasLatestLocked(), Hub: self.ID}, nil
 }
 
 func (m *haManager) hasLatestLocked() bool {
@@ -170,62 +162,37 @@ func (m *haManager) forSwitch(id string, do func() error) error {
 	return do()
 }
 
-// takeoverWaitLocked is how long a person has to wait before this hub can take over,
-// because its primary was there just now. An arbiter settles that by itself.
-func (m *haManager) takeoverWaitLocked() time.Duration {
-	if m.cfg.Owner == nil || strings.TrimSpace(m.opts.LeaseURL) != "" {
-		return 0
+// askAsPrimary tells the standby which hub it is that asks.
+func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path string, out any) error {
+	self, err := m.identity()
+	if err != nil {
+		return err
 	}
-	return max(0, m.claim.at+haClaimQuiet-m.clock())
-}
-
-// takeOver promotes this hub because a person said that the primary is off. That
-// was about the epoch and claim seen, so a claim in between makes it void.
-func (m *haManager) takeOver(seen haClaim, epoch uint64) (HALease, error) {
-	m.syncCommitMu.Lock()
-	defer m.syncCommitMu.Unlock()
-	m.mu.RLock()
-	same, wait := m.claim == seen, m.takeoverWaitLocked()
-	if m.role == "primary" { // maybe asked twice, which promoteLocalLocked can tell
-		same, wait = true, 0
+	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, self, out)
+	if isPeerTooOld(err) {
+		return errHAPeerTooOld
 	}
-	m.mu.RUnlock()
-	if wait > 0 {
-		return HALease{}, haTakeoverEarly(math.Ceil(wait.Seconds()))
-	}
-	if !same {
-		return HALease{}, errHAStaleSwitch
-	}
-	return m.promoteUnasked(epoch+1, "outage-promote", m.primaryName(), m.opts.AdvertiseURL, "", 0)
+	return err
 }
 
 // claimStandby starts a switch, or a further part of one that may have requests
-// on the way. legacy: the standby has an older version. Its role is from the
-// health check then, and earlier requests may still change it.
-func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer haSwitchState, legacy bool, err error) {
-	self, err := m.identity()
-	if err != nil {
-		return haSwitchState{}, false, err
-	}
+// on the way. A standby of an older version cannot rule those out, so there is
+// no switch with it.
+func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer haSwitchState, err error) {
 	sent := m.clock()
-	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+haSwitchPath, self, &peer)
-	if legacy = isPeerTooOld(err); legacy {
-		var ph peerHealthPayload
-		if ph, _, err = m.queryConfirmedPeerHealth(ctx, standby); err == nil && !ph.Router.Supported {
-			err = errHARouterUpgrade
-		}
-		peer = haSwitchState{Role: ph.Role, Epoch: ph.Epoch}
+	if err := m.askAsPrimary(ctx, standby, haSwitchPath, &peer); err != nil {
+		return haSwitchState{}, err
 	}
-	if err != nil {
-		return haSwitchState{}, legacy, err
-	}
-	if peer.ID == "" && !legacy || peer.Epoch == 0 || peer.Role != "primary" && peer.Role != "standby" {
-		return haSwitchState{}, legacy, fmt.Errorf("unclear answer from %s", standby.Name)
+	if peer.ID == "" || peer.Epoch == 0 || peer.Role != "primary" && peer.Role != "standby" {
+		return haSwitchState{}, fmt.Errorf("unclear answer from %s", standby.Name)
 	}
 	m.mu.Lock()
 	m.standbyClaim = haClaim{peer.ID, sent}
+	if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
+		m.cfg.WarmStandbys[idx].HubID = peer.Hub // saved with the next change
+	}
 	m.mu.Unlock()
-	return peer, legacy, nil
+	return peer, nil
 }
 
 // claimUntil is when the answer to the latest claim is too old to act on.
@@ -233,6 +200,46 @@ func (m *haManager) claimUntil() time.Duration {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.standbyClaim.at + haClaimValid
+}
+
+// claimToEnable is for a standby that this primary is about to start using. It
+// makes sure that it is no other hub's before it gets any data.
+func (m *haManager) claimToEnable(ctx context.Context, standby *WarmStandby) error {
+	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
+	defer cancel()
+	peer, err := m.claimStandby(cctx, *standby)
+	standby.HubID = peer.Hub
+	if err != nil {
+		return err
+	}
+	if peer.Role != "standby" {
+		return fmt.Errorf("%s is not on standby, it takes writes", standby.Name)
+	}
+	m.mu.RLock()
+	epoch := m.cfg.Lease.Epoch
+	m.mu.RUnlock()
+	if peer.Epoch > epoch {
+		return fmt.Errorf("%s has data from a later epoch than this hub: see the runbook on how to set it up anew", standby.Name)
+	}
+	return nil
+}
+
+// takesDataFrom refuses the snapshot of a hub that this standby does not belong to.
+func (m *haManager) takesDataFrom(primary string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.takesDataFromLocked(primary)
+}
+
+func (m *haManager) takesDataFromLocked(primary string) error {
+	switch owner := m.cfg.Owner; {
+	case owner == nil || owner.ID == primary && primary != "" || owner.ID == "" && !owner.Lost:
+		return nil
+	case owner.Lost:
+		return errHAOwnerLost
+	default:
+		return haOwnedError{owner.Name}
+	}
 }
 
 // startAfterClaim has a restarted primary take writes. While it was off the
@@ -258,7 +265,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 	var until time.Duration
 	if configured {
 		cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
-		peer, _, err := m.claimStandby(cctx, standby)
+		peer, err := m.claimStandby(cctx, standby)
 		cancel()
 		if err != nil {
 			wait := HABootWait{Reason: "unreachable", Standby: standby.Name, Error: err.Error()}
@@ -268,6 +275,8 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 				if status.owner != "" {
 					wait.Reason = "owned"
 				}
+			} else if errors.Is(err, errHAPeerTooOld) {
+				wait.Reason = "old"
 			}
 			m.waitAtBoot(wait)
 			return fmt.Errorf("%s has not said that it is on standby: %w", standby.Name, err)
@@ -299,4 +308,27 @@ func (m *haManager) waitAtBoot(wait HABootWait) {
 	m.mu.Lock()
 	m.bootWait = &wait
 	m.mu.Unlock()
+}
+
+// standbyGoesFirst says why this primary must not go to tag yet, "" if it may.
+// After its restart it takes writes only once its standby answers a claim, and
+// only a standby that is not older is sure to be able to.
+func (s *Server) standbyGoesFirst(ctx context.Context, tag string) string {
+	m := s.ha
+	if s.node || m == nil || strings.TrimSpace(m.opts.LeaseURL) != "" {
+		return ""
+	}
+	standby, ok := m.activeWarm()
+	if !ok || !m.AcceptsBusinessWrites() { // nothing gets worse
+		return ""
+	}
+	const wayOut = "备站修不好时，先在「设备 → 连接」关闭温备，再升级主站。"
+	probe, err := m.ProbeStandby(ctx, standby.URL)
+	if err != nil || !probe.Reachable {
+		return fmt.Sprintf("主站没有升级：联系不上备站 %s。现在升级，主站重启后会停写，直到备站恢复。%s", standby.Name, wayOut)
+	}
+	if outdated(probe.Version, tag) {
+		return fmt.Sprintf("主站没有升级：请先把备站 %s 从 %s 升到 %s。否则主站重启后会停写，直到备站升级。%s", standby.Name, probe.Version, tag, wayOut)
+	}
+	return ""
 }

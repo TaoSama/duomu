@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-function createHAHarness({ lang = "zh", apiImpl } = {}) {
+function createHAHarness({ lang = "zh", apiImpl, ask } = {}) {
   const storage = new Map();
   const docListeners = new Map();
   const winListeners = new Map();
@@ -84,7 +84,7 @@ function createHAHarness({ lang = "zh", apiImpl } = {}) {
   const shared = {
     api: (p, opts) => currentApi(p, opts),
     toast: (msg, tone) => toasts.push({ msg, tone: tone || "ok" }),
-    ask: async () => true,
+    ask: ask || (async () => true),
     cardTitle: (icon, title) => `<h3>${icon}${title}</h3>`,
     esc: (v) => String(v ?? ""),
     ico: (name) => `<i data-ico="${name}"></i>`,
@@ -467,6 +467,38 @@ test("SE29-04: submitWarmForm classifies non-probe errors without falsely markin
   // Next click without changing URL or re-probing MUST be blocked client-side (postCalls stays 9).
   await submitWarm();
   assert.equal(postCalls, 9, "true 422 probe failure must still block repeat save until re-probed");
+});
+
+test("a standby that cannot be released is replaced only after a person confirms that it is off", async () => {
+  let agree = false;
+  const asked = [];
+  const sent = [];
+  const h = createHAHarness({ lang: "zh", apiImpl: async () => sampleStatus, ask: async (q) => { asked.push(q); return agree; } });
+  await h.exports.loadHAStatus();
+  h.setApi(async (p, opts) => {
+    sent.push([opts.method, p, opts.body]);
+    if (!opts.body?.old_standby_off && !p.includes("old_standby_off=1")) {
+      throw Object.assign(new Error("not confirmed"), { status: 409, data: { code: "old_standby", standby: "old-one" } });
+    }
+    return { ok: true, status: sampleStatus };
+  });
+  const select = async () => {
+    await h.dispatchDoc("change", { target: { id: "ha-warm-select", value: "" } });
+    await new Promise((r) => setImmediate(r));
+  };
+  await select();
+  assert.equal(sent.length, 1, "nothing more is sent when the person does not confirm");
+  assert.match(asked[0].title + asked[0].text, /old-one.*关机或断开网络/s);
+  agree = true;
+  await select();
+  assert.equal(JSON.stringify(sent.at(-1)), '["PUT","/api/ha/warm/active",{"id":"","old_standby_off":true}]');
+
+  await h.clickAct("open-warm-add");
+  await h.dispatchDoc("input", { target: { id: "warm-form-name", value: "new-one" } });
+  await h.dispatchDoc("input", { target: { id: "warm-form-url", value: "https://new-one.example.com" } });
+  await h.clickAct("submit-warm-form");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sent.at(-1)[2].old_standby_off, true);
 });
 
 test("SE29-03 & SE29-04 i18n keys provide complete zh/en parity with zero CJK in EN", () => {

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -288,13 +290,30 @@ func (m *haManager) restoreRouterBase() error {
 	return saveHARouterState(m.dataDir, haRouterBaseName, origin)
 }
 
+// routerAfterRelease comes after a person had this hub take writes. If they
+// put another router/ here, they took the records about the last one away:
+// deletion records are good for one directory only. What is there now is then
+// where it starts from.
+func (m *haManager) routerAfterRelease() error {
+	_, err := os.Lstat(filepath.Join(m.dataDir, haRouterPublishedName))
+	if err == nil {
+		return m.restoreRouterBase()
+	}
+	if !errors.Is(err, fs.ErrNotExist) || m.db == nil {
+		return err
+	}
+	if _, err := m.db.Exec("DELETE FROM kv WHERE k IN (?,?,?)", haRouterOriginKey, haRouterHeaderKey, haRouterTreeKey); err != nil {
+		return err
+	}
+	return removeIfThere(filepath.Join(m.dataDir, haRouterBaseName))
+}
+
 // stayUncertain leaves this hub without writes. peer is the role of the standby,
 // "" if it did not answer or may still change on a request it was sent.
 func (m *haManager) stayUncertain(action string, standby WarmStandby, step int, peer string, cause error) error {
 	m.mu.Lock()
 	m.failover.State, m.failover.Action, m.failover.TargetID, m.failover.Step = "uncertain", action, standby.ID, step
 	m.failover.StandbyRole, m.failover.Error, m.failover.UpdatedAt = peer, cause.Error(), m.now()
-	m.failover.StandbyOld = errors.Is(cause, errHAPeerTooOld)
 	m.mu.Unlock()
 	return fmt.Errorf("%w: %w", errHAUncertainState, cause)
 }
@@ -305,10 +324,7 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	const step = 2
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haUndoTimeout)
 	defer cancel()
-	peer, legacy, err := m.claimStandby(ctx, standby)
-	if err == nil && legacy && peer.Role != "primary" {
-		return m.stayUncertain("failback", standby, step, peer.Role, fmt.Errorf("%w; %w", cause, errHAPeerTooOld))
-	}
+	peer, err := m.claimStandby(ctx, standby)
 	if err != nil {
 		return m.stayUncertain("failback", standby, step, "", fmt.Errorf("%w; %v", cause, err))
 	}
@@ -357,8 +373,6 @@ func (m *haManager) failoverLocked() HAFailoverState {
 	switch {
 	case p == nil || p.Action == "failback" || st.StandbyRole == "primary":
 		st.Actions = []string{"failback"}
-	case st.StandbyOld:
-		st.Actions = []string{"drill"}
 	default:
 		st.Actions = []string{"failback", "drill"}
 	}

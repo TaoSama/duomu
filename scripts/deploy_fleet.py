@@ -299,6 +299,10 @@ class Deployment:
                 raise DeployError(30, "every node is left behind, the hubs do not go first")
             if not self.primary_outdated and versions.get("standby hub", self.version) == self.version:
                 raise DeployError(30, "nothing to upgrade, everything else already runs this version")
+        standby = None if self.standby or not self.primary_outdated else self.active_standby()
+        if standby and standby.get("version") != self.version:
+            raise DeployError(30, f"the standby {standby['name']} runs {standby.get('version') or 'an unknown version'} and goes "
+                                  "before the primary: pass --standby and --standby-token-file, or disable it first")
 
     def describe_left(self):
         return ", ".join(f"{self.names[node]} ({self.left[node]})" for node in sorted(self.left))

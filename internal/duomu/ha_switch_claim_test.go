@@ -2,12 +2,15 @@ package duomu
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +100,14 @@ func TestHAStandbyHasOneOwner(t *testing.T) {
 		t.Fatalf("the old owner: %d %s", code, body)
 	}
 
+	// An older version, after a rollback, drops the record.
+	editState(t, r.standby, func(state map[string]any) { delete(state, "owner"); state["version"] = 1 })
+	if r.standby.ha.cfg.Owner != nil {
+		t.Fatalf("%+v", r.standby.ha.cfg.Owner)
+	}
+	_, err := r.standby.ha.claimSwitch(primaryOf(t, r))
+	must(t, err)
+
 	// A record that went missing is not a first pairing.
 	editState(t, r.standby, func(state map[string]any) { delete(state, "owner") })
 	for range 2 {
@@ -127,9 +138,9 @@ func TestHAPrimaryStarts(t *testing.T) {
 		wait   string // the reason on the page
 	}{
 		{"the standby is on standby", func(*testing.T, *keysRig) {}, true, ""},
-		{"an older standby is on standby", func(_ *testing.T, r *keysRig) { r.answer = isOlderHub }, true, ""},
+		{"an older standby is on standby", func(_ *testing.T, r *keysRig) { r.answer = isOlderHub }, false, "old"},
 		{"no standby", func(t *testing.T, r *keysRig) {
-			must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), ""))
+			must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), "", false))
 		}, true, ""},
 		{"the standby is off", answer(http.StatusBadGateway, ""), false, "unreachable"},
 		{"the standby says nothing", answer(http.StatusOK, "{}"), false, "unreachable"},
@@ -144,11 +155,6 @@ func TestHAPrimaryStarts(t *testing.T) {
 		{"the standby takes writes", func(t *testing.T, r *keysRig) {
 			_, err := r.standby.ha.PromoteLocal(9, "outage-promote", "", "")
 			must(t, err)
-		}, false, ""},
-		{"an older standby takes writes", func(t *testing.T, r *keysRig) {
-			_, err := r.standby.ha.PromoteLocal(9, "outage-promote", "", "")
-			must(t, err)
-			r.answer = isOlderHub
 		}, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -178,9 +184,9 @@ func TestHAPrimaryStarts(t *testing.T) {
 					t.Fatal("does not start from the copy")
 				}
 			}
-			if c.wait == "unreachable" {
+			if c.wait == "unreachable" || c.wait == "old" {
 				id := r.primary.ha.cfg.ActiveWarmID
-				if r.primary.ha.DeleteWarmStandby(id) == nil || r.primary.ha.SetActiveWarmStandby(t.Context(), "") == nil {
+				if r.primary.ha.DeleteWarmStandby(id, false) == nil || r.primary.ha.SetActiveWarmStandby(t.Context(), "", false) == nil {
 					t.Fatal("the standby changed before it was known what it does")
 				}
 				r.answer = nil
@@ -208,17 +214,45 @@ func TestHAPrimaryGoesOnWithoutItsStandby(t *testing.T) {
 	r.wantWritable(t, r.primary)
 }
 
-func (r *keysRig) takeOver(t *testing.T) (int, map[string]any) {
+func (r *keysRig) askStandby(t *testing.T, path, body string) (int, map[string]any) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, r.standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+	return askTakeover(t, r.standby.ts.URL, r.standby.ha.OutagePromoteToken("peer"), path, body)
+}
+
+func askTakeover(t *testing.T, url, token, path, body string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url+path, strings.NewReader(body))
 	must(t, err)
-	req.Header.Set("X-Duomu-Outage-Token", r.standby.ha.OutagePromoteToken("peer"))
+	req.Header.Set("X-Duomu-Outage-Token", token)
 	resp, err := http.DefaultClient.Do(req)
 	must(t, err)
 	defer resp.Body.Close()
-	var body map[string]any
-	must(t, json.NewDecoder(resp.Body).Decode(&body))
-	return resp.StatusCode, body
+	var out map[string]any
+	must(t, json.NewDecoder(resp.Body).Decode(&out))
+	return resp.StatusCode, out
+}
+
+func takeoverTicket(t *testing.T, url, token string) string {
+	t.Helper()
+	code, out := askTakeover(t, url, token, haTicketPath, "{}")
+	if code != http.StatusOK {
+		t.Fatalf("ticket: %d %v", code, out)
+	}
+	return out["ticket"].(string)
+}
+
+func confirmed(ticket string) string {
+	return `{"action":"promote","out_of_band_fenced":true,"ticket":"` + ticket + `"}`
+}
+
+// takeOver is what the page does.
+func (r *keysRig) takeOver(t *testing.T) (int, map[string]any) {
+	t.Helper()
+	code, out := r.askStandby(t, haTicketPath, "{}")
+	if code != http.StatusOK {
+		return code, out
+	}
+	return r.askStandby(t, "/api/ha/outage-promote", confirmed(out["ticket"].(string)))
 }
 
 func passTime(h *testHAHub, by time.Duration) {
@@ -297,26 +331,176 @@ func TestHATakeoverWhileAnAnswerIsLate(t *testing.T) {
 	}
 }
 
-// What a person confirmed is void once the primary has claimed the standby.
-func TestHATakeoverConfirmedBeforeAClaim(t *testing.T) {
+// A person confirmed the takeover, and that arrives after the primary is back
+// and the network is gone again.
+func TestHATakeoverComesLate(t *testing.T) {
+	down := func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "", http.StatusBadGateway)
+		return true
+	}
+	stale := func(t *testing.T, r *keysRig, ticket string) {
+		t.Helper()
+		if code, body := r.askStandby(t, "/api/ha/outage-promote", confirmed(ticket)); code != http.StatusConflict || body["code"] != "stale_ticket" {
+			t.Fatalf("%d %v", code, body)
+		}
+		if takesWrites(t, r.standby) {
+			t.Fatal("the standby takes writes")
+		}
+	}
+	start := func(t *testing.T) (*keysRig, string) {
+		r := newKeysRig(t)
+		r.sync(t)
+		passTime(r.standby, haClaimQuiet+time.Second)
+		return r, takeoverTicket(t, r.standby.ts.URL, r.standby.ha.OutagePromoteToken("peer"))
+	}
+	t.Run("after a claim", func(t *testing.T) {
+		r, ticket := start(t)
+		restartTestHub(r.primary)
+		must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+		for _, h := range []*testHAHub{r.primary, r.standby} {
+			passTime(h, haClaimQuiet+time.Second)
+		}
+		r.answer = down
+		stale(t, r, ticket)
+		if !takesWrites(t, r.primary) {
+			t.Fatal("the primary stopped")
+		}
+	})
+	t.Run("after a restart", func(t *testing.T) {
+		r, ticket := start(t)
+		r.answer = down
+		restartTestHub(r.standby)
+		if code, body := r.askStandby(t, haTicketPath, "{}"); code != http.StatusConflict || body["wait_sec"] == nil {
+			t.Fatalf("a claim from before the restart may be under way: %d %v", code, body)
+		}
+		passTime(r.standby, haClaimQuiet+time.Second)
+		stale(t, r, ticket)
+	})
+	t.Run("too late, none, wrong or an older one", func(t *testing.T) {
+		r, ticket := start(t)
+		r.answer = down
+		stale(t, r, "")
+		stale(t, r, "wrong")
+		again := takeoverTicket(t, r.standby.ts.URL, r.standby.ha.OutagePromoteToken("peer"))
+		stale(t, r, ticket)
+		passTime(r.standby, haTicketValid+time.Second)
+		stale(t, r, again)
+	})
+	t.Run("two pages at once", func(t *testing.T) {
+		r, first := start(t)
+		r.answer = down
+		token := r.standby.ha.OutagePromoteToken("peer")
+		second := takeoverTicket(t, r.standby.ts.URL, token)
+		epoch := r.standby.ha.cfg.Lease.Epoch
+		var wg sync.WaitGroup
+		for _, ticket := range []string{first, second, second} {
+			wg.Go(func() { askTakeover(t, r.standby.ts.URL, token, "/api/ha/outage-promote", confirmed(ticket)) })
+		}
+		wg.Wait()
+		if got := r.standby.ha.cfg.Lease.Epoch; !takesWrites(t, r.standby) || got != epoch+1 {
+			t.Fatalf("epoch %d after %d", got, epoch)
+		}
+	})
+	t.Run("used before", func(t *testing.T) {
+		r, ticket := start(t)
+		r.primary.ts.Close()
+		r.answer = down
+		if code, body := r.askStandby(t, "/api/ha/outage-promote", confirmed(ticket)); code != http.StatusOK {
+			t.Fatalf("the primary is gone: %d %v", code, body)
+		}
+		_, err := r.standby.ha.DemoteLocal(9, "failback", "hub-primary")
+		must(t, err)
+		stale(t, r, ticket)
+	})
+}
+
+// A standby is new, this hub's from before, or another hub's.
+func TestHAEnablingAStandby(t *testing.T) {
 	r := newKeysRig(t)
-	r.sync(t)
-	s := r.standby.ha
-	if code, body := r.takeOver(t); code == http.StatusOK || body["code"] != "primary_still_alive" {
+	id := r.primary.ha.cfg.ActiveWarmID
+	owner := r.standby.ha.cfg.Owner
+	if owner == nil || owner.ID != primaryOf(t, r).ID {
+		t.Fatalf("a new one belongs to %+v", owner)
+	}
+	must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), "", false))
+	must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), id, false))
+
+	other := newTestHAHub(t, "hub-other", "o-tok", HAOptions{PeerToken: "peer"})
+	sha := r.standby.ha.standbySnapSHA
+	code, body := other.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{"name": "s", "url": r.standby.ts.URL, "enable": true})
+	if code != http.StatusConflict || body["owner"] != "hub-primary" {
 		t.Fatalf("%d %v", code, body)
 	}
-	seen, epoch := s.claim, s.cfg.Lease.Epoch
-	_, err := s.claimSwitch(primaryOf(t, r))
+	if _, _, _, _, err := other.ha.pushSnapshotToStandby(t.Context(), WarmStandby{Name: "s", URL: r.standby.ts.URL}, 99); err == nil || r.standby.ha.standbySnapSHA != sha {
+		t.Fatalf("it took the data of another hub: %v", err)
+	}
+	// One that was on its way when the standby got its owner, and one that is there.
+	otherID, err := other.ha.identity()
 	must(t, err)
-	passTime(r.standby, haClaimQuiet+time.Second)
-	if _, err := s.takeOver(seen, epoch); err != errHAStaleSwitch {
+	snap, _, err := other.ha.buildVersionedDBSnapshotFile(t.Context(), "", 0)
+	must(t, err)
+	defer snap.cleanup()
+	dir := filepath.Join(r.standby.dir, haStandbySubdir)
+	late := filepath.Join(dir, "late")
+	b, err := os.ReadFile(snap.path)
+	must(t, err)
+	must(t, os.WriteFile(late, b, 0o600))
+	if err := r.standby.ha.commitStagedSyncSnapshot(t.Context(), otherID.ID, dir, late, snap.epoch, snap.seq, snap.sha256, snap.size); !errors.As(err, new(haOwnedError)) {
 		t.Fatal(err)
 	}
-	r.wantWritable(t, r.primary)
+	r.standby.ha.standbySnapFrom = otherID.ID
+	r.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "", http.StatusBadGateway)
+		return true
+	}
+	passTime(r.standby, haClaimQuiet+time.Second)
+	if code, body := r.takeOver(t); code == http.StatusOK || !strings.Contains(fmt.Sprint(body["error"]), "not from the primary") {
+		t.Fatalf("%d %v", code, body)
+	}
+	r.answer = nil
+	r.sync(t) // even if it is unchanged
+	if got := r.standby.ha.standbySnapFrom; got != primaryOf(t, r).ID {
+		t.Fatal(got)
+	}
 
-	restartTestHub(r.standby)
-	if r.standby.ha.takeoverWaitLocked() == 0 {
-		t.Fatal("a claim from before the restart may be under way")
+	r.answer = isOlderHub
+	must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), "", false))
+	if err := r.primary.ha.SetActiveWarmStandby(t.Context(), id, false); !errors.Is(err, errHAPeerTooOld) {
+		t.Fatal(err)
+	}
+}
+
+func TestHAStandbyUpdatesFirst(t *testing.T) {
+	origVersion := version
+	t.Cleanup(func() { version = origVersion })
+	r := newKeysRig(t)
+	r.sync(t)
+	version = "v2026.1231.2" // both run in this process
+	ask := func() string { return r.primary.srv.standbyGoesFirst(t.Context(), "v2026.1231.3") }
+	if msg := ask(); !strings.Contains(msg, "请先把备站 standby 从 v2026.1231.2 升到 v2026.1231.3") {
+		t.Fatal(msg)
+	}
+	if msg := r.primary.srv.standbyGoesFirst(t.Context(), "v2026.1231.2"); msg != "" {
+		t.Fatal(msg)
+	}
+	w := httptest.NewRecorder()
+	r.primary.srv.selfUpdate(w, httptest.NewRequest(http.MethodPost, "/api/update?tag=v2026.1231.3", nil))
+	if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), updateFailedCode) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	r.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "", http.StatusBadGateway)
+		return true
+	}
+	if msg := ask(); !strings.Contains(msg, "联系不上备站 standby") || !strings.Contains(msg, "关闭温备") {
+		t.Fatal(msg)
+	}
+	must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), "", true)) // the way out, with the standby gone
+	if msg := ask(); msg != "" {
+		t.Fatal(msg)
+	}
+	if msg := newTestHAHub(t, "alone", "tok", HAOptions{}).srv.standbyGoesFirst(t.Context(), "v2026.1231.3"); msg != "" {
+		t.Fatal(msg)
 	}
 }
 
@@ -478,4 +662,123 @@ func TestHubProcessLock(t *testing.T) {
 	second, err := lockHubProcess(dir, 10*time.Second)
 	must(t, err)
 	must(t, second.Close())
+}
+
+// The primary changes to another standby. A page from before asks the old one
+// to take over later, while the primary is off.
+func TestHAOldStandbyDoesNotTakeOver(t *testing.T) {
+	type rig struct {
+		*keysRig
+		next *testHAHub
+	}
+	off := func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "", http.StatusBadGateway)
+		return true
+	}
+	start := func(t *testing.T) rig {
+		r := newKeysRig(t)
+		r.sync(t)
+		return rig{r, newTestHAHub(t, "standby-b", "b-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer"})}
+	}
+	change := func(r rig, oldOff bool) (int, map[string]any) {
+		return r.primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{"name": "standby-b", "url": r.next.ts.URL, "enable": true, "old_standby_off": oldOff})
+	}
+	refuses := func(t *testing.T, r rig) {
+		t.Helper()
+		r.answer = off
+		passTime(r.standby, haClaimQuiet+time.Second)
+		if code, body := r.takeOver(t); code != http.StatusConflict || body["code"] != "unpaired" {
+			t.Fatalf("%d %v", code, body)
+		}
+		if _, err := r.standby.ha.PromoteLocal(9, "auto-promote", "", ""); !errors.Is(err, errHAUnpaired) {
+			t.Fatal(err)
+		}
+		if takesWrites(t, r.standby) {
+			t.Fatal("the old standby takes writes")
+		}
+		r.answer = nil
+	}
+	t.Run("changed", func(t *testing.T) {
+		r := start(t)
+		if code, body := change(r, false); code != http.StatusOK {
+			t.Fatalf("%d %v", code, body)
+		}
+		refuses(t, r)
+		restartTestHub(r.standby)
+		refuses(t, r)
+		r.standby.ha.standbyTickOnce(t.Context(), r.standby.ha.opts.PrimaryURL)
+		refuses(t, r)
+
+		// Used again.
+		for _, w := range r.primary.ha.cfg.WarmStandbys {
+			if w.Name == "standby" {
+				must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), w.ID, false))
+			}
+		}
+		r.sync(t)
+		passTime(r.standby, haClaimQuiet+time.Second)
+		r.answer = off
+		if code, body := r.takeOver(t); code != http.StatusOK {
+			t.Fatalf("%d %v", code, body)
+		}
+	})
+	t.Run("disabled or deleted", func(t *testing.T) {
+		for _, how := range []func(rig) error{
+			func(r rig) error { return r.primary.ha.SetActiveWarmStandby(t.Context(), "", false) },
+			func(r rig) error { return r.primary.ha.DeleteWarmStandby(r.primary.ha.cfg.ActiveWarmID, false) },
+		} {
+			r := start(t)
+			r.answer = off
+			before := r.primary.ha.cfg.ActiveWarmID
+			if err := how(r); !errors.As(err, new(haStillThereError)) || r.primary.ha.cfg.ActiveWarmID != before || len(r.primary.ha.cfg.WarmStandbys) != 1 {
+				t.Fatalf("changed without the old one: %v", err)
+			}
+			r.answer = nil
+			must(t, how(r))
+			refuses(t, r)
+		}
+	})
+	t.Run("the old one is off", func(t *testing.T) {
+		r := start(t)
+		r.answer = off
+		before := r.primary.ha.cfg.ActiveWarmID
+		if code, body := change(r, false); code != http.StatusConflict || body["code"] != "old_standby" || body["standby"] != "standby" || r.primary.ha.cfg.ActiveWarmID != before {
+			t.Fatalf("%d %v", code, body)
+		}
+		if code, body := change(r, true); code != http.StatusOK || r.primary.ha.cfg.ActiveWarmID == before {
+			t.Fatalf("%d %v", code, body)
+		}
+		if owner := r.next.ha.cfg.Owner; owner == nil || owner.ID != primaryOf(t, r.keysRig).ID {
+			t.Fatalf("%+v", owner)
+		}
+		restartTestHub(r.primary)
+		must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+
+		// Back later, with what the runbook has a person do first.
+		runbookJQ(t, r.standby, ".owner")
+		refuses(t, r)
+	})
+	t.Run("another address of the same one", func(t *testing.T) {
+		r := start(t)
+		id := r.primary.ha.cfg.ActiveWarmID
+		if _, err := r.primary.ha.UpdateWarmStandby(t.Context(), id, "standby", r.standby.ts.URL, "", false); err != nil {
+			t.Fatal(err)
+		}
+		if r.standby.ha.unpairedLocked() {
+			t.Fatal("released, and still in use")
+		}
+		must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), id, false))
+		r.answer = off // the old address is gone
+		if _, err := r.primary.ha.UpdateWarmStandby(t.Context(), id, "standby", "http://localhost"+strings.TrimPrefix(r.standby.ts.URL, "http://127.0.0.1"), "", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("another hub's", func(t *testing.T) {
+		r := start(t)
+		r.standby.ha.cfg.Owner = &haOwner{ID: "x", Name: "hub-other"}
+		must(t, r.primary.ha.SetActiveWarmStandby(t.Context(), "", false))
+		if got := r.standby.ha.cfg.Owner.Name; got != "hub-other" {
+			t.Fatal(got)
+		}
+	})
 }
