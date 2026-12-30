@@ -43,8 +43,9 @@ const state = JSON.parse(fs.readFileSync(file));
 const args = process.argv.slice(2);
 function save() { fs.writeFileSync(file, JSON.stringify(state)); }
 function fail(message) { console.error(message); process.exit(1); }
-function metadata({ tag_name, draft, prerelease, assets }) {
-  return { tag_name, draft, prerelease, assets };
+function metadata({ tag_name, draft, prerelease, assets, body }) {
+  const unfinished = /^<!-- duomu-release:(ci-install-only|pending) -->/.test(body ?? "");
+  return { tag_name, draft, prerelease, assets, unfinished };
 }
 const query = args.includes("--jq") ? args[args.indexOf("--jq") + 1] : "";
 if (args[0] === "api" && args.includes("--include")) {
@@ -190,6 +191,13 @@ test("unfinished copy holds the release for the given time only", t => {
     assert.equal(fx.state().item.draft, false);
     assert.equal(fx.state().item.body, pending);
   }
+});
+
+test("a draft that already has its copy keeps it when the next attempt has titles only", t => {
+  const fx = fixture(t, { item: { tag_name: version, draft: true, assets: [], body: "real copy" } });
+  assert.equal(fx.run("--publish", version, ...fx.notes(pending), "--notes-wait", "0").status, 0);
+  assert.equal(fx.state().item.draft, false);
+  assert.equal(fx.state().item.body, "real copy");
 });
 
 test("empty notes never reach a release", t => {

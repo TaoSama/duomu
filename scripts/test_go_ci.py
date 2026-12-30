@@ -746,6 +746,36 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("    needs: gate\n    if: needs.gate.outputs.state == 'ready'\n", publish)
         self.assertIn("internal/duomu/**", release_gate.covered_paths("web-e2e.yml"))
 
+    def test_a_release_that_waited_its_turn_checks_that_it_is_still_the_newest(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("      - name: Select next version for the release tip"):]
+        script = re.sub(r"(?m)^ {10}", "", step[step.index("run: |\n") + len("run: |\n"):].split("\n      - ")[0])
+        tools = self.work.parent / "bin"
+        tools.mkdir()
+        (tools / "node").write_text("#!/bin/sh\necho v2026.0101.5\n", encoding="utf-8")
+        (tools / "node").chmod(0o755)
+        output = self.work.parent / "output"
+        self.git("checkout", "--quiet", self.commits[2])
+        for tip, expected in ((self.commits[2], "value=v2026.0101.5\n"), (self.commits[3], "")):
+            self.release(tip)
+            output.write_text("", encoding="utf-8")
+            subprocess.run(["bash", "-c", script], cwd=self.work, check=True, stdout=subprocess.DEVNULL, env={
+                **os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    def test_notes_never_share_the_queue_of_releases_and_nothing_queued_is_dropped(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow[workflow.index("\njobs:\n") + 7:]))
+        groups = {}
+        for name in ("publish", "notes", "backfill"):
+            setting = re.search(r"\n    concurrency:\n((?:      .*\n)+)", jobs[name]).group(1)
+            self.assertIn("      cancel-in-progress: false\n      queue: max\n", setting)
+            groups[name] = re.search(r"group: (.+)", setting).group(1)
+        self.assertEqual(groups["notes"], groups["backfill"])
+        self.assertNotEqual(groups["notes"], groups["publish"])
+        self.assertNotIn("concurrency:", jobs["gate"])
+
     def test_running_checks_are_awaited(self):
         self.release(self.commits[2])
         self.states = {"go.yml": ["running", "running", "success"], "web-e2e.yml": ["running", "success"]}

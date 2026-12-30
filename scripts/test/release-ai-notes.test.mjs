@@ -234,6 +234,8 @@ function cliFixture(t) {
   initRepo(repo);
   makeCommit(repo, "chore: start");
   tag(repo, "v2026.1212.1");
+  makeCommit(repo, "chore: nothing to list");
+  const first = git(["rev-parse", "HEAD"], repo).trim();
   makeCommit(repo, "feat: first feature");
   tag(repo, "v2026.1212.2");
   makeCommit(repo, "fix: sample filters");
@@ -253,6 +255,10 @@ function cliFixture(t) {
       process.exit(1);
     }
     const item = JSON.parse(fs.readFileSync(record));
+    if (process.env.TEST_MEANWHILE && args.at(-1).endsWith("/42")) {
+      item.body = process.env.TEST_MEANWHILE;
+      fs.writeFileSync(record, JSON.stringify(item));
+    }
     if (args.includes("--paginate")) console.log("v2026.1212.1\\nv2026.1212.3");
     else if (args[0] === "api") console.log(JSON.stringify(item));
     else if (args[0] === "release" && args[1] === "edit") {
@@ -263,7 +269,7 @@ function cliFixture(t) {
   const body = () => JSON.parse(fs.readFileSync(record)).body;
   setBody("");
   // model: how many of its first answers are unusable, or "down"
-  const run = (args, { model = 0, ghFailures = 0 } = {}) => {
+  const run = (args, { model = 0, ghFailures = 0, meanwhile = "" } = {}) => {
     fs.writeFileSync(calls, "");
     const stub = `data:text/javascript,${encodeURIComponent(`
       let attempts = 0;
@@ -278,10 +284,10 @@ function cliFixture(t) {
       "--import", stub, fileURLToPath(new URL("../release-ai-notes.mjs", import.meta.url)), "--version", current, ...args,
     ], { cwd: repo, encoding: "utf8", env: {
       ...process.env, COLLIE_RELEASE_REPO: "example/fixture", DUOMU_RELEASE_OPENAI_API_KEY: "test-key",
-      TEST_GH_FAILURES: String(ghFailures), PATH: bin + path.delimiter + process.env.PATH,
+      TEST_GH_FAILURES: String(ghFailures), TEST_MEANWHILE: meanwhile, PATH: bin + path.delimiter + process.env.PATH,
     } });
   };
-  return { head: git(["rev-parse", "HEAD"], repo).trim(), install, setBody, body, run,
+  return { first, head: git(["rev-parse", "HEAD"], repo).trim(), install, setBody, body, run,
     ghCalls: () => fs.readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) };
 }
 
@@ -290,6 +296,8 @@ test("commit titles come from Git alone, grouped and marked for completion", t =
   const result = fx.run(["--revision", fx.head, "--titles"], { model: "down", ghFailures: 99 });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fx.ghCalls(), []);
+  const quiet = fx.run(["--revision", fx.first, "--titles"]);
+  assert.match(quiet.stdout, /^<!-- duomu-release:pending -->\n<!-- duomu-release:zh -->\n本版本没有单独列出的变更。/);
   assert.match(result.stdout, /^<!-- duomu-release:pending -->\n<!-- duomu-release:zh -->\n## 修复（提交标题）\n- sample filters\n/);
   assert.ok(result.stdout.trim().endsWith(`<!-- duomu-release:end -->\n\n${fx.install}`));
 });
@@ -326,6 +334,14 @@ test("everything CI leaves unfinished is completed, and finished notes stay as t
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fx.body(), body);
   }
+});
+
+test("notes written by someone else meanwhile are kept", t => {
+  const fx = cliFixture(t);
+  fx.setBody(fx.run(["--revision", fx.head, "--titles"]).stdout.trim());
+  const result = fx.run(["--backfill"], { meanwhile: "Written by hand" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fx.body(), "Written by hand");
 });
 
 test("completion fails loudly after three tries and leaves the titles in place", t => {

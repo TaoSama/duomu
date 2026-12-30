@@ -135,7 +135,9 @@ const enTitles = entries => titleSections(entries, { feat: "New features (commit
 
 // The commit titles, readable at once, until the copy replaces them.
 function titleNotes(entries, compareURL) {
-  const notes = zhTitles(entries) ? bilingual(zhTitles(entries), enTitles(entries), compareURL) : countNotes(entries, compareURL);
+  let notes = unchangedNotes(compareURL);
+  if (zhTitles(entries)) notes = bilingual(zhTitles(entries), enTitles(entries), compareURL);
+  else if (entries.length) notes = countNotes(entries, compareURL);
   return `${PENDING_MARKER}\n${notes}`;
 }
 

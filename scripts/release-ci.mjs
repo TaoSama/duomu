@@ -18,7 +18,8 @@ const assets = [
 ];
 const manifest = assets.at(-1);
 const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
-const releaseFields = '{tag_name,draft,prerelease,assets:[.assets[] | ' +
+const releaseFields = `{tag_name,draft,prerelease,unfinished:(.body // "" | startswith("<!-- duomu-release:ci-install-only -->") or startswith(${JSON.stringify(PENDING_MARKER)})),` +
+  'assets:[.assets[] | ' +
   `select(.name as $name | ${JSON.stringify(assets)} | index($name) != null) | {id,name,state,size,digest}]}`;
 
 function command(program, args, { absent404 = false, write = false, timeout = 180_000 } = {}) {
@@ -155,8 +156,9 @@ async function publish(tag, revision, notesFile, notesWait) {
       }
       if (item.draft) {
         if (!uploaded(release(tag), hashes)) throw new Error(`draft ${tag} assets do not match the candidate`);
-        const args = ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo,
-          "--notes", await finalNotes(notesFile, notesWait)];
+        const args = ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo];
+        // A draft from an earlier attempt may hold better notes than this one has.
+        if (item.unfinished) args.push("--notes", await finalNotes(notesFile, notesWait));
         command("gh", args, { write: true });
       }
       if (!complete(release(tag), hashes)) throw new Error(`release ${tag} assets do not match the candidate`);

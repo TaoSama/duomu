@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: publish-desktop-release
-  cancel-in-progress: false
-
 jobs:
   # Nothing in the released commit is trusted until this job, which runs main's
   # scripts without secrets or write access, has accepted it.
@@ -57,6 +53,13 @@ jobs:
   publish:
     needs: gate
     if: needs.gate.outputs.state == 'ready'
+    # One at a time, because the version is chosen from the tags here. All of them
+    # wait their turn: by default a later one, even a stale re-run, replaces the
+    # one that waits.
+    concurrency:
+      group: publish-desktop-release
+      cancel-in-progress: false
+      queue: max
     runs-on: macos-latest
     timeout-minutes: 25
     environment: desktop-release
@@ -77,6 +80,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The branch may have moved on while this job waited for its turn.
+          tip=$(git ls-remote origin refs/heads/release | cut -f1)
+          if [[ "$tip" != "$(git rev-parse HEAD)" ]]; then
+            echo 'A newer release tip superseded this one'
+            exit 0
+          fi
           version=$(node scripts/release-ci.mjs --revision "$(git rev-parse HEAD)")
           echo "value=$version" >> "$GITHUB_OUTPUT"
       # The copy is written while the release is built: a background process outlives
@@ -153,7 +162,7 @@ jobs:
           git config credential.helper '!gh auth git-credential'
           DUOMU_RELEASE_NOTES_FILE="$RUNNER_TEMP/duomu-release-notes.md" sh scripts/release.sh "$VERSION" --publish
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/duomu-release-notes.md.log" >&2
+          cat "$RUNNER_TEMP/duomu-release-notes.md.log" >&2 || echo 'The notes left no log'
       - name: Remove the public certificate file
         if: always() && steps.version.outputs.value != ''
         shell: bash
@@ -167,6 +176,12 @@ jobs:
   notes:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.released != '' }}
+    # Shared with backfill, so that two writers never work on the same notes, and
+    # apart from publish, so that slow notes never hold the next release.
+    concurrency:
+      group: publish-desktop-notes
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: desktop-release
@@ -188,6 +203,10 @@ jobs:
 
   backfill:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: publish-desktop-notes
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: desktop-release
