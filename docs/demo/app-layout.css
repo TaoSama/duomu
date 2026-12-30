@@ -7,6 +7,9 @@
   .app { position: fixed; top: 0; left: 0; right: 0; transform: translateY(var(--vtop, 0px)); }
 }
 .side {
+  --side-ico-col: 26px;
+  --side-ico-gap: 10px;
+  --side-text-indent: calc(var(--row-px) + var(--side-ico-col) + var(--side-ico-gap));
   position: relative; display: flex; flex-direction: column; min-height: 0;
   border-right: var(--bw) solid var(--line); background: var(--bg-2); padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left);
 }
@@ -16,7 +19,7 @@
 
 .side-nav { display: grid; gap: 2px; padding: 4px 8px 6px; }
 .nav-item, .item {
-  display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 10px;
+  display: grid; grid-template-columns: var(--side-ico-col, 26px) 1fr auto; align-items: center; gap: var(--side-ico-gap, 10px);
   padding: var(--row-py) var(--row-px); border-radius: calc(10px * var(--round)); text-decoration: none; transition: background .12s;
 }
 .nav-item:hover, .item:hover { background: var(--bg-3); }
@@ -81,7 +84,7 @@
 .count { font-weight: var(--fw-medium); margin-left: 4px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .empty-hint { margin: 2px 10px; color: var(--t-empty); font-size: var(--fs-meta); }
-.item .glyph { width: 26px; height: 22px; display: grid; place-items: center; color: var(--t-secondary); }
+.item .glyph { width: var(--side-ico-col, 26px); height: 22px; display: grid; place-items: center; color: var(--t-secondary); }
 .item .glyph svg { width: 18px; height: 18px; }
 /* the command line's </> badge, off the mark's lower right corner */
 .item .glyph { position: relative; }
