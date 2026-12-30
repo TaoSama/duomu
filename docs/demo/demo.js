@@ -776,6 +776,13 @@
     return { max_instructions_bytes: 2048, direct_note_max_bytes: 2048, auto_recall_budget_bytes: 1536, projects, topics };
   };
 
+  let wbSnoozes = { rev: 1, items: {} };
+  // An item pushed in with its own due keeps it: the hub's clock may differ from this page's.
+  const wbSnoozeView = () => ({ rev: wbSnoozes.rev, items: Object.fromEntries(Object.entries(wbSnoozes.items)
+    .map(([id, item]) => [id, { due: item.until > 0 && item.until <= Date.now(), ...item }])) });
+  // Stands in for another device's change arriving from the hub.
+  window.demoWbSnoozes = (view) => { wbSnoozes = view; pushAll(); };
+
   const dispatchFailoverChain = [
     { id: "dfb_1", enabled: true, kind: "claude", alias: "ccf", machine: "", account_mode: "pool", same_alias_max_retries: 2 },
     { id: "dfb_2", enabled: true, kind: "codex", alias: "cxm", machine: "macbook", account_mode: "single", same_alias_max_retries: 0 },
@@ -817,7 +824,7 @@
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
     dispatch_fallback: demoDispatchFallbackView(),
-    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1 }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
+    workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1, wb_snoozes: wbSnoozeView() }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -2771,6 +2778,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true });
     }
+    if (p === "/api/wb/snooze" && method === "POST") {
+      const { id } = body, until = body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000;
+      const target = [...earlierEntries, ...entries].find((e) => e.id === id && !e.removed);
+      if (!target || !(target.ask ? !target.ask.done : [true, false].some((main) => computePending(true, main).some((item) => item.id === id)))) {
+        return json({ error: "已经处理过了", code: "snooze_settled" }, 409);
+      }
+      if (target.ask || target.tone === "leader-decision") return json({ error: "这件事只能在当前设备上稍后", code: "snooze_local" }, 409);
+      if (body.undoes && wbSnoozes.items[id]?.rev !== body.undoes) {
+        return json({ error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: wbSnoozeView() }, 409);
+      }
+      if (!body.cancel && !body.undoes && !(until > Date.now())) return json({ error: "稍后的时间要在将来，最多 30 天", code: "snooze_time" }, 400);
+      if (!(body.migrate && wbSnoozes.items[id])) {
+        const rev = wbSnoozes.rev + 1, replaced = wbSnoozes.items[id]?.until || 0;
+        wbSnoozes = { rev, items: { ...wbSnoozes.items, [id]: { until: until > Date.now() ? until : 0, rev } } };
+        pushAll();
+        return json({ ...wbSnoozeView(), replaced });
+      }
+      return json(wbSnoozeView());
+    }
     if (p === "/api/super/defer-pending" && method === "POST") {
       const id = String(body.id || "").trim();
       const target = [...earlierEntries, ...entries].find((e) => e.id === id);
@@ -3814,7 +3840,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const id = "ask-demo-" + ++wbAskSequence;
         ask = {
           id, trigger: "t-demo-" + wbAskSequence, clientID: body.client_id, question: body.question,
-          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是本页助手的演示回复。",
+          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是「问 Duomu」的演示回复。",
         };
         wbAsks.set(id, ask);
       }

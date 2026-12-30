@@ -327,8 +327,8 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
     await keeps(dlg, "typed and cleared");
     await tap("#wb-assistant-close");
     await tap("[data-wb-assist]");
-    await tap("#wb-assistant-suggestion");
-    await keeps(dlg, "a suggestion filled in by a tap");
+    await page.locator("#wb-assistant-question").fill("a question");
+    await keeps(dlg, "a question not sent yet");
     await page.locator("#wb-assistant-send:not([disabled])").tap();
     await page.waitForFunction(() => !document.getElementById("wb-assistant-question").value);
     await closes(dlg, "nothing is left once it was sent");

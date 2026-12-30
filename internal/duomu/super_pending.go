@@ -94,6 +94,7 @@ type PendingItem struct {
 	Check         bool             `json:"check,omitempty"`
 	Explicit      bool             `json:"explicit,omitempty"` // a chat reply must quote this message
 	Task          string           `json:"task,omitempty"`     // the worker it is about, or Duomu
+	ExpiresAt     *time.Time       `json:"expires_at,omitempty"`
 	AutoPick      *AutoPickPending `json:"auto_pick,omitempty"`
 }
 
@@ -500,6 +501,7 @@ func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 		Check:         e.Check,
 		Explicit:      true,
 		Task:          entryTask(e),
+		ExpiresAt:     sp.askExpiresAtLocked(e),
 		AutoPick:      sp.pendingAutoPickLocked(e),
 	}
 }

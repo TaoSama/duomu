@@ -31,6 +31,7 @@
     "wb.searchResultsAria": ["搜索结果", "Search results"],
     "wb.kindReadings": ["数据", "Data"],
     "wb.openWeb": ["打开网页", "Open website"],
+    "wb.badAddress": ["这个网址打不开，去设置里改一下", "This address can't be opened. Fix it in Settings"],
     "wb.agentReadable": ["Duomu 可查看", "Shared with Duomu"],
     "wb.searchWorkbench": ["搜索工作台", "Search workbench"],
     "wb.search": ["搜索", "Search"],
@@ -126,10 +127,7 @@
     "wb.extUnavailCount": ["{n} 个扩展视图暂不可用", "{n} extension views unavailable"],
     "wb.snapFailCount": ["{n} 个快照失败", "{n} snapshots failed"],
     "wb.noStatusUpdate": ["暂无状态更新", "No status updates"],
-    "wb.assistant": ["助手", "Assistant"],
-    "wb.pageAssistant": ["本页助手", "Page assistant"],
     "wb.askDuomu": ["问 Duomu", "Ask Duomu"],
-    "wb.assistantCloseAria": ["关闭本页助手", "Close assistant"],
     "wb.assistantCtx": ["正在看 · ", "Viewing · "],
     "wb.assistantShare": ["把内容发给 Duomu", "Send this to Duomu"],
     "wb.assistantContinue": ["在 Duomu 里继续", "Continue in Duomu"],
@@ -141,6 +139,8 @@
     "wb.assistantManual": ["（你仍可手动发送）", " (you can still send manually)"],
     "wb.assistantSensitive": [" · 隐私内容：只在你和 Duomu 的对话里使用", " · Private: only used in your chat with Duomu"],
     "wb.assistantSummarize": ["总结一下{title}", "Summarize {title}"],
+    "wb.assistantUnusual": ["有没有异常", "Anything unusual?"],
+    "wb.assistantTodo": ["要我做什么", "What should I do?"],
     "wb.assistantLoading": ["正在读取…", "Loading…"],
     "wb.assistantEmpty": ["没有可以发送的内容", "Nothing to send"],
     "wb.assistantDataAt": ["{time} 的数据", "Data from {time}"],
@@ -385,7 +385,9 @@
 
     // Triage & snooze & assistant delivery
     "wb.triageGone": ["这条待处理事项已不可用", "This item is no longer available"],
+    "wb.triageSnoozed": ["已稍后", "Snoozed"],
     "wb.triageLocalSnoozed": ["本机已稍后", "Snoozed locally"],
+    "wb.snoozeTooLate": ["这件事快过期了，不能再稍后", "This expires too soon to snooze"],
     "wb.triageWorker": ["这是 worker 发起的确认。", "Confirmation requested by a worker. "],
     "wb.triageNormal": ["这项确认正在等你处理。", "This confirmation is waiting for you. "],
     "wb.triageChoices": ["有 {n} 个选项，请在原决策里选择。", "{n} options—choose in the original decision."],
@@ -420,7 +422,6 @@
     "wb.askLoading": ["正在读取问题…", "Loading question…"],
     "wb.askUncertainErr": ["发送结果未确认，可再次发送同一问题以核对。", "Delivery unconfirmed—send again to verify."],
     "wb.sendSummaryAsk": ["把内容发给 Duomu？", "Send this to Duomu?"],
-    "wb.sentDuomuToast": ["已发给 Duomu", "Sent to Duomu"],
     "wb.fileFallback": ["文件", "file"],
 
     // Workbench Messages overview

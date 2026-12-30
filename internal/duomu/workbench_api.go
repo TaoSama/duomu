@@ -19,6 +19,7 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api("POST /api/wb/day-summary/dismiss", s.wbDaySummaryDismiss)
 	api("GET /api/wb/day-summary/model", s.wbDaySummaryModel)
 	api("POST /api/wb/day-summary/model", s.wbDaySummarySetModel)
+	api("POST /api/wb/snooze", s.wbSnooze)
 	api("POST /api/wb", s.wbSave)
 	render := s.auth(s.wbOnly(s.wbRender))
 	readAsk := s.wbAskRoute(s.wbAskGet)
