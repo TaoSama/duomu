@@ -1165,7 +1165,7 @@ func parseApproval(screen string) Approval {
 			end = i
 			break
 		}
-		if hintRe.MatchString(lines[i]) && a.Hint == "" && !approvalRunningBarRe.MatchString(lines[i]) {
+		if isStandaloneApprovalHintLine(lines[i]) && a.Hint == "" {
 			a.Hint = strings.TrimSpace(lines[i])
 		}
 	}
@@ -1177,14 +1177,13 @@ func parseApproval(screen string) Approval {
 	numbered := numberedRe.MatchString(lines[end])
 	wrapped := func(i int) bool {
 		line := lines[i]
-		words := strings.Fields(line)
-		if len(words) == 0 || numberedRe.MatchString(line) {
+		if strings.TrimSpace(line) == "" || numberedRe.MatchString(line) {
 			return false
 		}
-		// Some terminals wrap options flush left. A word that would not
-		// have fit on the preceding line can continue the option there.
+		// Some terminals wrap options flush left. A word or wide rune that would
+		// not have fit on the preceding line can continue the option there.
 		return approvalIndent(line) >= 4 ||
-			i > 0 && lines[i-1] != "" && cells(lines[i-1])+1+cells(words[0]) > width
+			i > 0 && wrappedFromPrevLine(lines[i-1], line, width)
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -1240,9 +1239,13 @@ func parseApproval(screen string) Approval {
 	// Cursor menus may continue below the ❯ line. Tool/subagent status rows
 	// terminate the menu instead of becoming extra choices.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
-		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
+		!isStandaloneApprovalHintLine(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
 		!isApprovalToolOutputLine(lines[end+1]) {
 		end++
+	}
+	lastNumbered := end
+	if numbered {
+		end = extendNumberedLastChoice(lines, end, width)
 	}
 	multiSelect := false
 	for _, l := range lines[end+1:] {
@@ -1250,7 +1253,7 @@ func parseApproval(screen string) Approval {
 		if idleRe.MatchString(l) {
 			a.idleBelow = true
 		}
-		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) {
+		if strings.TrimSpace(l) != "" && !isStandaloneApprovalHintLine(l) {
 			a.after++
 		}
 	}
@@ -1271,15 +1274,26 @@ func parseApproval(screen string) Approval {
 		if numbered {
 			m := numberedRe.FindStringSubmatch(l)
 			if m == nil {
-				if n := len(a.Choices); n > 0 && wrapped(start+i) {
-					// The terminal wraps a line only when the next word does
+				if n := len(a.Choices); n > 0 && start+i > lastNumbered {
+					// Keep trailing continuation lines under the last option verbatim
+					// in Desc with original line breaks and spacing instead of guessing
+					// whether a break is a soft wrap: resizing asks for the choice again.
+					c := &a.Choices[n-1]
+					rawLine := strings.TrimRight(l, " ")
+					if c.Desc == "" {
+						c.Desc = strings.TrimSpace(rawLine)
+					} else {
+						c.Desc += "\n" + rawLine
+					}
+				} else if n := len(a.Choices); n > 0 && wrapped(start+i) {
+					// The terminal wraps a line only when the next word/rune does
 					// not fit; a line that would have fit explains the option.
 					c, t := &a.Choices[n-1], strings.TrimSpace(l)
 					above := strings.TrimRight(opts[i-1], " ")
 					switch {
 					case c.Desc != "":
 						c.Desc += " " + t
-					case cells(above)+1+cells(strings.Fields(t)[0]) <= width:
+					case !wrappedFromPrevLine(above, l, width):
 						c.Desc = t
 					default:
 						c.Label += " " + t
