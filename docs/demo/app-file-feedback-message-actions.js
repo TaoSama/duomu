@@ -228,14 +228,17 @@ duomuApp.register(function* (shared) {
     return `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
   };
   // One of your messages or Duomu's, in the chat or in a run beside it.
-  function inboxReminderHTML(entry) {
+  function inboxReminderHTML(entry, marks) {
     const reminder = entry.inbox_reminder;
     if (!reminder || !(0, shared.inboxLink)(reminder.href)) return "";
     const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
     const rawLabel = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
-    if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${rawLabel}](${href})`)) return "";
+    if (!(0, shared.inboxLink)(href)) return "";
+    const linked = entry.text.endsWith(`[${rawLabel}](${href})`);
     const label = reminder.draft ? (globalThis.DuomuI18n?.t("msg.openInboxDraft") ?? rawLabel) : (globalThis.DuomuI18n?.t("msg.openInbox") ?? rawLabel);
-    return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
+    const link = linked ? "" : `<a href="${(0, shared.esc)(href)}">${label}</a>`;
+    if (reminder.draft && typeof shared.draftSendHTML === "function") return (0, shared.draftSendHTML)(entry, link, marks);
+    return link && `<p>${link}</p>`;
   }
   const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
   // A Feishu link attached with `reply --file`: the file card, opened by the
@@ -275,7 +278,9 @@ duomuApp.register(function* (shared) {
     const displayText = e.tone === "error" && globalThis.DuomuI18n?.localizeEventText
       ? globalThis.DuomuI18n.localizeEventText(e.text)
       : e.text;
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(displayText, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${recallPill}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    // The buttons of a waiting draft share the row that sends it.
+    const marks = e.inbox_reminder?.draft && e.check && !e.options?.length && !e.retry_trigger && typeof shared.draftSendHTML === "function" ? opts : "";
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(displayText, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e, marks)}${recallPill}${marks ? "" : opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t, container = document.body) {
     if (navigator.clipboard && window.isSecureContext) {
