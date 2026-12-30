@@ -108,11 +108,9 @@ func (sp *Super) daySummaryView(ctx context.Context, day daySummaryDay, lang str
 		v.FinalizedAt = &row.FinalizedAt
 	}
 	if v.Summary != nil {
-		var decisions []daySummaryPoint
-		if v.FinalizedAt == nil {
-			decisions = sp.daySummaryDecisions(day)
+		if v.FinalizedAt == nil { // a final one has them stored
+			v.Summary = v.Summary.withDecisions(sp.daySummaryDecisions(day))
 		}
-		v.Summary.Points = daySummaryPick(v.Summary.Points, decisions)
 		for i := range v.Summary.Points {
 			v.Summary.Points[i].Href = sp.daySummaryHref(v.Summary.Points[i].Href)
 		}

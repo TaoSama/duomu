@@ -624,20 +624,77 @@ func TestDaySummaryMaterialAndLinks(t *testing.T) {
 	}
 }
 
-func TestDaySummaryPick(t *testing.T) {
-	kinds := func(points []daySummaryPoint) (out []string) {
-		for _, p := range points {
-			out = append(out, p.Kind)
+func TestDaySummaryDecisionsLeaveRoom(t *testing.T) {
+	points := func(kinds ...string) (out []daySummaryPoint) {
+		for i, kind := range kinds {
+			out = append(out, daySummaryPoint{Kind: kind, Title: fmt.Sprint(i)})
 		}
 		return out
 	}
-	point := func(kind string) daySummaryPoint { return daySummaryPoint{Kind: kind} }
-	model := []daySummaryPoint{point("doing"), point("done"), point("done"), point("blocked")}
-	if got := kinds(daySummaryPick(model, []daySummaryPoint{point("decide"), point("decide")})); !slices.Equal(got, []string{"done", "blocked", "decide", "decide"}) {
-		t.Fatalf("got %v", got)
+	five := points("decide", "decide", "decide", "decide", "decide")
+	for name, c := range map[string]struct {
+		model, decisions []daySummaryPoint
+		want, text       string
+	}{
+		"at most two decisions":      {points("doing", "done", "done", "blocked"), five, "done1 blocked3 decide0 decide1", "总起。还有 5 件等你定。"},
+		"one decision":               {points("doing", "done", "done", "blocked"), five[:1], "done1 done2 blocked3 decide0", "总起。"},
+		"a quiet model still counts": {points("doing"), five[:3], "doing0 decide0 decide1", "总起。还有 3 件等你定。"},
+		"nothing else to say":        {nil, five, "decide0 decide1 decide2 decide3", "总起。还有 5 件等你定。"},
+		"all of them fit":            {nil, five[:4], "decide0 decide1 decide2 decide3", "总起。"},
+		"no decisions":               {points("doing", "done", "done", "blocked"), nil, "done1 done2 doing0 blocked3", "总起。"},
+	} {
+		got := daySummaryText{Lang: "zh", Text: "总起。", Points: c.model}.withDecisions(c.decisions)
+		var kinds []string
+		for _, p := range got.Points {
+			kinds = append(kinds, p.Kind+p.Title)
+		}
+		if strings.Join(kinds, " ") != c.want || got.Text != c.text {
+			t.Errorf("%s: %v %q", name, kinds, got.Text)
+		}
 	}
-	if got := kinds(daySummaryPick(model, nil)); !slices.Equal(got, []string{"done", "done", "doing", "blocked"}) {
-		t.Fatalf("got %v", got)
+}
+
+func TestDaySummaryDecisionCount(t *testing.T) {
+	d := newDaySummaryHub(t)
+	d.finish(daySummaryAt(9, 9, 0), 1)
+	d.set(func() {
+		d.reply = `{"overview":"修了导出。","points":[{"source":"t1","kind":"done","title":"","text":""}]}`
+	})
+	ask := func(n int) {
+		d.Super.mu.Lock()
+		defer d.Super.mu.Unlock()
+		d.st.Entries = nil
+		for i := range n {
+			d.st.Entries = append(d.st.Entries, &Entry{ID: fmt.Sprintf("e%d", i+1), Role: "collie", Thread: mainThread,
+				Text: fmt.Sprintf("选哪个方案 %c？", 'A'+i), Options: []string{"甲", "乙"}, At: daySummaryAt(9, 10, i)})
+		}
+	}
+	ask(3)
+	d.expect(daySummaryAt(9, 12, 0), 1)
+	check := func(state, text string, hrefs ...string) {
+		t.Helper()
+		v := d.get("2026-12-09", "zh")
+		var got []string
+		for _, p := range v.Summary.Points {
+			if p.Kind == "decide" {
+				got = append(got, p.Href)
+			}
+		}
+		if v.State != state || v.Summary.Text != text || !slices.Equal(got, hrefs) {
+			t.Fatalf("got %s %q %v", v.State, v.Summary.Text, got)
+		}
+	}
+	check("ready", "修了导出。还有 3 件等你定。", "#/d/e1", "#/d/e2") // the longest waits first
+	check("ready", "修了导出。还有 3 件等你定。", "#/d/e1", "#/d/e2") // and not added up
+	ask(2)
+	check("ready", "修了导出。", "#/d/e1", "#/d/e2") // answered ones leave at once
+	ask(4)
+	d.finish(daySummaryAt(9, 23, 0), 1)
+	d.expect(daySummaryAt(10, 4, 0), 1)
+	ask(0)
+	check("final", "修了导出。还有 4 件等你定。", "#/d/e1", "#/d/e2") // kept as it was when closed
+	if strings.Contains(d.asked[1], "等你定") {
+		t.Fatal("the count is the hub's, not the model's")
 	}
 }
 

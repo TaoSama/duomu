@@ -27,17 +27,16 @@ const (
 	daySummaryTaskTail   = 250
 
 	daySummaryMaxPoints     = 4
+	daySummaryMaxDecisions  = 2 // of those, unless there is nothing else
 	daySummaryOverviewRunes = 300
 	daySummaryTitleRunes    = 40
 	daySummaryPointRunes    = 160
 )
 
 var (
-	errDaySummaryReply  = errors.New("小模型返回的内容用不了")
-	daySummaryNumber    = regexp.MustCompile(`\d+(?:[.:]\d+)*`)
-	daySummarySentence  = regexp.MustCompile(`[^。！？!?\n]+?(?:[。！？!?\n]+|\.(?:\s+|$)|$)`)
-	daySummaryImportant = []string{"decide", "blocked", "done", "doing"}
-	daySummaryShown     = []string{"done", "doing", "blocked", "decide"}
+	errDaySummaryReply = errors.New("小模型返回的内容用不了")
+	daySummaryNumber   = regexp.MustCompile(`\d+(?:[.:]\d+)*`)
+	daySummarySentence = regexp.MustCompile(`[^。！？!?\n]+?(?:[。！？!?\n]+|\.(?:\s+|$)|$)`)
 )
 
 // daySummaryItem is one record of the day the model may use and cite.
@@ -330,29 +329,50 @@ func daySummaryFromReply(reply, input string, given map[string]daySummaryItem) (
 			summary.Points = append(summary.Points, point)
 		}
 	}
-	summary.Points = daySummaryPick(summary.Points, nil)
+	summary.Points = daySummaryPick(summary.Points, daySummaryMaxPoints)
 	return summary, nil
 }
 
-// daySummaryPick keeps the most important points, in the order they are shown.
-func daySummaryPick(points, decisions []daySummaryPoint) []daySummaryPoint {
-	rank := func(order []string) func(a, b daySummaryPoint) int {
-		return func(a, b daySummaryPoint) int { return slices.Index(order, a.Kind) - slices.Index(order, b.Kind) }
+// daySummaryPick keeps the n most important points, in the order they are shown.
+func daySummaryPick(points []daySummaryPoint, n int) []daySummaryPoint {
+	points = slices.Clone(points)
+	sortBy := func(kinds ...string) {
+		slices.SortStableFunc(points, func(a, b daySummaryPoint) int {
+			return slices.Index(kinds, a.Kind) - slices.Index(kinds, b.Kind)
+		})
 	}
-	all := slices.Concat([]daySummaryPoint{}, points, decisions)
-	slices.SortStableFunc(all, rank(daySummaryImportant))
-	all = all[:min(len(all), daySummaryMaxPoints)]
-	slices.SortStableFunc(all, rank(daySummaryShown))
-	return all
+	sortBy("blocked", "done", "doing")
+	points = points[:min(len(points), n)]
+	sortBy("done", "doing", "blocked")
+	return points
 }
 
-// daySummaryDecisions is what still waits on the human, newest first. It comes
+// withDecisions adds what waits on the human, the longest wait first. It
+// leaves room for the day itself, and the overview counts what did not fit.
+func (t daySummaryText) withDecisions(decisions []daySummaryPoint) *daySummaryText {
+	room := daySummaryMaxDecisions
+	if len(t.Points) == 0 {
+		room = daySummaryMaxPoints
+	}
+	listed := decisions[:min(len(decisions), room)]
+	t.Points = slices.Concat([]daySummaryPoint{}, daySummaryPick(t.Points, daySummaryMaxPoints-len(listed)), listed)
+	if n := len(decisions); n > len(listed) {
+		waiting := fmt.Sprintf("还有 %d 件等你定。", n)
+		if t.Lang == "en" {
+			waiting = fmt.Sprintf(" %d things are waiting for your decision.", n)
+		}
+		t.Text += waiting
+	}
+	return &t
+}
+
+// daySummaryDecisions is what still waits on the human, oldest first. It comes
 // from the hub's own list, never from the model.
 func (sp *Super) daySummaryDecisions(day daySummaryDay) (points []daySummaryPoint) {
 	sp.mu.Lock()
 	pending := sp.pendingLocked(sp.now())
 	sp.mu.Unlock()
-	slices.SortStableFunc(pending, func(a, b PendingItem) int { return b.At.Compare(a.At) })
+	slices.SortStableFunc(pending, func(a, b PendingItem) int { return a.At.Compare(b.At) })
 	for _, p := range pending {
 		if p.At.Before(day.to) {
 			points = append(points, daySummaryPoint{Kind: "decide", Title: clipSearchRunes(p.Summary, daySummaryTitleRunes),

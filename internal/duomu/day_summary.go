@@ -407,7 +407,7 @@ func (sp *Super) planFinalDaySummary(ctx context.Context, now time.Time, today d
 	if !daySummaryNews(items, row.coveredTo()) {
 		row.FinalizedAt, row.Attempt = now, nil
 		if row.Summary != nil {
-			row.Summary.Points = daySummaryPick(row.Summary.Points, sp.daySummaryDecisions(day))
+			row.Summary = row.Summary.withDecisions(sp.daySummaryDecisions(day))
 		}
 		if err := sp.saveDaySummary(row); err != nil {
 			return false, err
@@ -434,10 +434,10 @@ func (sp *Super) writeDaySummary(ctx context.Context, job *daySummaryJob) error 
 	if job.auto {
 		row.Auto++
 	}
-	row.Summary, row.Attempt = summary, nil
 	if job.final {
 		row.FinalizedAt = sp.now()
-		summary.Points = daySummaryPick(summary.Points, sp.daySummaryDecisions(job.day))
+		summary = summary.withDecisions(sp.daySummaryDecisions(job.day))
 	}
+	row.Summary, row.Attempt = summary, nil
 	return sp.saveDaySummary(row)
 }
