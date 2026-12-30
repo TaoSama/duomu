@@ -313,7 +313,7 @@ setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\
   [ "$rc" = 0 ] )
 ```
 
-- 轮询上限 40 分钟（覆盖两次最多 10 分钟的 Router 等待及全量升级）；若 **`rc` 为空**，说明脚本仍在主站运行，用上方打印的 `run_dir` 继续 `hub "cat \"\$HOME/$run_dir/log\"; cat \"\$HOME/$run_dir/rc\" 2>/dev/null || echo still-running"` 跟踪（断线或换终端亦同），**不要重跑或退回**。退出码非 0 先查 `/api/version` 与日志再决定原样重跑或按第 3.3 节退回。
+- 轮询上限 40 分钟（覆盖两次最多 10 分钟的 Router 等待及全量升级）；若 **`rc` 为空**，说明脚本仍在主站运行，先执行上面打印的 `run_dir=…` 那一行，再运行 `hub "cat \"\$HOME/$run_dir/log\"; cat \"\$HOME/$run_dir/rc\" 2>/dev/null || echo still-running"` 跟踪（断线或换终端亦同），**不要重跑或退回**。退出码非 0 先查 `/api/version` 与日志再决定原样重跑或按第 3.3 节退回。
 
 ### 3.2 备用：手动按顺序升级（节点 → 备站 → 主站）
 
