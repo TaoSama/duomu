@@ -474,14 +474,14 @@
     return `<div class="wb-messages-head">
       <div class="wb-messages-toolbar">
         ${place.github ? "" : compact ? compactFilters(filters, scope, toolbar, format.esc) : rail(scope, toolbar(filters.map((f) => chip(...f, true))))}
-        ${place.github ? "" : searchButton}
+        <div class="wb-messages-actions">${place.github ? "" : searchButton}
         <div class="menu-wrap wb-messages-tools">
           <button type="button" class="icon-btn" data-menu="wb-messages-menu" aria-controls="wb-messages-menu" aria-expanded="false" data-tip="${esc(toolsTitle)}" data-tip-icon-only aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</button>
           <div class="menu wb-messages-menu" id="wb-messages-menu" data-escape-menu hidden>${channelMenu(place, r, helpOpen)}${place.github ? "" : readAll(shown.some(unread))}
             <hr>
             <button type="button" data-wb-refresh-messages>${tx("wb.refreshMsgs", "刷新消息")}</button>
             <button type="button" data-wb-switch>${esc(tx("wb.searchWorkbench", "搜索工作台"))}</button></div>
-        </div>
+        </div></div>
         ${place.github ? "" : searchPanel}
       </div>
       ${channelSync(r?.channel_sync, format)}</div>`;

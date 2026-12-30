@@ -104,6 +104,68 @@ for (const locale of ["zh-CN", "en-US"]) {
   }
 }
 
+// Where the list starts on a phone with every filter in one scrolling row.
+const LIST_TOP = { "zh-CN": 124, "en-US": 146 };
+for (const locale of ["zh-CN", "en-US"]) {
+  for (const shape of [{ width: 360, height: 800 }, { width: 390, height: 844 }]) {
+    test(`${shape.width}px ${locale}: the filters take one row, with search and actions beside the title`, async () => {
+      const { context, page } = await openMessages({ ...shape, mobile: true, locale });
+      try {
+        const layout = () => page.evaluate(() => {
+          const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+          const middle = (selector) => box(selector).top + box(selector).height / 2;
+          const row = document.querySelector("#wb-messages-overview .inbox-chips");
+          const chips = [...document.querySelectorAll("#wb-messages-overview .inbox-chip")];
+          return {
+            rows: new Set(chips.map((el) => el.getBoundingClientRect().top)).size,
+            overflow: row.scrollWidth - row.clientWidth,
+            spilled: chips.filter((el) => el.lastElementChild.getBoundingClientRect().right > el.getBoundingClientRect().right).length,
+            page: document.documentElement.scrollWidth - innerWidth,
+            list: box("#wb-messages .inbox-item").top,
+            besideTitle: ["[data-wb-inbox-search-toggle]", '[data-menu="wb-messages-menu"]']
+              .every((selector) => Math.abs(middle(selector) - middle("#wb-name")) <= 1 && box(selector).left > box("#wb-name .wb-mobile-only").right),
+          };
+        });
+        const check = async (label) => {
+          const { list, ...rest } = await layout();
+          assert.deepEqual(rest, { rows: 1, overflow: 0, spilled: 0, page: 0, besideTitle: true }, label);
+          assert.ok(list <= LIST_TOP[locale], `${label}: the list starts at ${list}`);
+        };
+        await check("first shown");
+        for (const filter of ["group", "alarm"]) {
+          await page.locator(FILTER_BUTTON).click();
+          await page.locator(`${FILTER_MENU} [data-wb-inbox-filter="${filter}"]`).click();
+          await page.locator(FILTER_MENU).waitFor({ state: "hidden" });
+          await check(filter);
+        }
+      } finally { await context.close(); }
+    });
+  }
+}
+
+test("filters too wide for a phone scroll, and the menu button stays in view", async () => {
+  const { context, page } = await openMessages({ width: 360, height: 800, mobile: true, locale: "en-US" });
+  try {
+    await page.addStyleTag({ content: "#wb-messages-overview .inbox-chip { font-size: 20px !important; }" });
+    await page.waitForFunction(() => { const row = document.querySelector("#wb-messages-overview .inbox-chips"); return row.scrollWidth > row.clientWidth; });
+    const button = await page.locator(FILTER_BUTTON).boundingBox(), first = await page.locator("#wb-messages-overview .inbox-chip").first().boundingBox();
+    assert.ok(button.x >= 0 && button.x + button.width <= 360, "the menu button is on screen");
+    assert.equal(button.y, first.y, "still one row");
+  } finally { await context.close(); }
+});
+
+test("one channel's name on the actions button does not cover the title or the search", async () => {
+  const { context, page } = await openMessages({ width: 360, height: 800, mobile: true, locale: "en-US" });
+  try {
+    await page.locator('[data-menu="wb-messages-menu"]').click();
+    await page.locator("#wb-messages-menu .inbox-ch", { hasText: "AI-handled" }).click();
+    const tools = page.locator('[data-menu="wb-messages-menu"]');
+    await page.waitForFunction(() => document.querySelector('[data-menu="wb-messages-menu"] > span'));
+    const title = await page.locator("#wb-name .wb-mobile-only").boundingBox(), search = await page.locator("[data-wb-inbox-search-toggle]").boundingBox(), box = await tools.boundingBox();
+    assert.ok(title.x + title.width <= search.x && search.x + search.width <= box.x && box.x + box.width <= 360, JSON.stringify({ title, search, box }));
+  } finally { await context.close(); }
+});
+
 test("the filter menu works from the keyboard and closes on Escape or a tap outside", async () => {
   const { context, page } = await openMessages({ width: 390, height: 844, mobile: true });
   try {
