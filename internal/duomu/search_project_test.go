@@ -368,7 +368,7 @@ func TestLegacySearchIndexV1DoneBackfillsHistoricalProjectAttribution(t *testing
 	_ = db.Close()
 
 	// First startup after upgrade: backfill MUST run because search_index_project_v1 is absent.
-	sp, err := newSuper(nil, dir)
+	sp, err := openTestSuper(t, nil, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestLegacySearchIndexV1DoneBackfillsHistoricalProjectAttribution(t *testing
 	_ = sp.db.Close()
 
 	// Reopen: markers are complete, backfill is skipped, and strict search still finds e1.
-	sp2, err := newSuper(nil, dir)
+	sp2, err := openTestSuper(t, nil, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

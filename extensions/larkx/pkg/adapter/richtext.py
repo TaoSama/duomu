@@ -6,6 +6,7 @@ Explicit <at user_id="…">name</at> tags become native mentions.
 """
 import html
 import re
+from itertools import cycle
 
 # RichTextElement.Tag
 TAG_TEXT, TAG_IMG, TAG_P, TAG_AT, TAG_A, TAG_B, TAG_I, TAG_U = 1, 2, 3, 5, 6, 7, 8, 9
@@ -176,6 +177,9 @@ def inner_text(bl):
 
 
 EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
+RAINBOW_COLORS = ("#DC3B65", "#C95A24", "#946B00", "#168153", "#007D98", "#4169D8", "#894CC8")
+# Keep marks, punctuation and emoji with the preceding letter or digit.
+RAINBOW_RUN = re.compile(r"[^\W_][\W_]*|[\W_]+")
 
 
 def build_plain(L, text):
@@ -188,12 +192,13 @@ def build_plain(L, text):
     return rt
 
 
-def build(L, markdown, footer="", emojis=None, images=()):
+def build(L, markdown, footer="", emojis=None, images=(), *, rainbow_footer=False):
     """A lark.entities.RichText for the post, from lark_all_pb2 (L)."""
     E = L.entities.RichTextElement
     rt = L.entities.RichText()
     seq = [0]
     labels = None
+    rainbow = cycle(RAINBOW_COLORS)
 
     def add(parent, tag, prop, style=None):
         seq[0] += 1
@@ -206,8 +211,15 @@ def build(L, markdown, footer="", emojis=None, images=()):
         parent.append(eid)
         return el
 
-    def text_elements(parent, text, style):
+    def text_elements(parent, text, style, colored):
         nonlocal labels
+
+        def emit(value):
+            runs = RAINBOW_RUN.findall(value) if colored else (value,)
+            for run in runs:
+                paint = dict(style, color=next(rainbow)) if colored and run[0].isalnum() else style
+                add(parent, TAG_TEXT, E.TextProperty(content=run), paint)
+
         start = 0
         for match in EMOJI_TOKEN.finditer(text):
             if labels is None:
@@ -219,17 +231,17 @@ def build(L, markdown, footer="", emojis=None, images=()):
             if not key:
                 continue
             if start < match.start():
-                add(parent, TAG_TEXT, E.TextProperty(content=text[start:match.start()]), style)
+                emit(text[start:match.start()])
             add(parent, TAG_EMOTION, E.EmotionProperty(key=key))
             start = match.end()
         if start < len(text):
-            add(parent, TAG_TEXT, E.TextProperty(content=text[start:]), style)
+            emit(text[start:])
 
-    def paragraph(parent, pieces):
+    def paragraph(parent, pieces, colored=False):
         p = add(parent, TAG_P, E.ParagraphProperty())
         for kind, *rest in pieces or [("text", " ", {})]:
             if kind == "text":
-                text_elements(p.childIds, rest[0], rest[1])
+                text_elements(p.childIds, rest[0], rest[1], colored)
             elif kind == "a":
                 add(p.childIds, TAG_A, E.AnchorProperty(href=rest[1], content=rest[0], textContent=rest[0], isCustom=True))
                 rt.anchorIds.append(p.childIds[-1])
@@ -243,7 +255,8 @@ def build(L, markdown, footer="", emojis=None, images=()):
     bl = blocks(markdown, footer)
     if images:
         bl.insert(len(bl) - bool(footer.strip()), ("images", images))
-    for b in bl:
+    footer_index = len(bl) - 1 if rainbow_footer and footer.strip() else -1
+    for index, b in enumerate(bl):
         if b[0] == "p":
             paragraph(rt.elementIds, b[1])
         elif b[0] == "images":
@@ -256,7 +269,7 @@ def build(L, markdown, footer="", emojis=None, images=()):
         elif b[0] == "quote":
             q = add(rt.elementIds, TAG_QUOTE, E.QuoteProperty())
             for pieces in b[1]:
-                paragraph(q.childIds, pieces)
+                paragraph(q.childIds, pieces, colored=index == footer_index)
         else:
             cb = E.CodeBlockV2Property(wordWrap=True)
             cb.language = E.CodeBlockV2Property.Language.Value(LANGUAGES.get(b[1], "PLAIN_TEXT"))

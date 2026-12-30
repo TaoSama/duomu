@@ -135,9 +135,13 @@ func approvalSignature(a Approval, includeDescriptions bool) string {
 	// they are on screen: a resize that wraps it differently asks again.
 	fmt.Fprintln(h, oneLine(a.Title), claudeApprovalCountdown.ReplaceAllString(a.Question, "<countdown>"))
 	for _, c := range a.Choices {
+		if includeDescriptions && c.raw != "" {
+			fmt.Fprintln(h, "\x01"+c.raw)
+			continue
+		}
 		fmt.Fprintln(h, strings.TrimSpace(c.Label))
-		if desc := strings.TrimSpace(c.Desc); includeDescriptions && desc != "" {
-			fmt.Fprintln(h, "\x00"+desc)
+		if includeDescriptions && strings.TrimSpace(c.Desc) != "" {
+			fmt.Fprintln(h, "\x00"+strings.TrimRight(c.Desc, " \t\r\n"))
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:12]

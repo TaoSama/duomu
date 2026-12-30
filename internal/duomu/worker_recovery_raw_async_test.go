@@ -244,7 +244,7 @@ func TestHeldRemoteRecoveryDoesNotBlockLocalSubscriberAndBoundsRetries(t *testin
 	local := newFakeHerdr(t)
 	h.local.conn.dial = local.dial
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

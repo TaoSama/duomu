@@ -36,7 +36,7 @@ def _check_editable(message, raw, owner):
         raise ValueError("已超过飞书消息的 24 小时编辑窗口")
 
 
-def _content(U, raw, request, text, footer, emojis):
+def _content(U, raw, request, text, footer, emojis, *, rainbow_footer=False):
     from google.protobuf.message import DecodeError
 
     if footer and text.endswith(footer):
@@ -54,7 +54,8 @@ def _content(U, raw, request, text, footer, emojis):
     if post.isGroupAnnouncement:
         raise ValueError("群公告不能作为普通富文本消息编辑")
     request.content.title = post.title
-    request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis))
+    request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis,
+                                                     rainbow_footer=rainbow_footer))
 
 
 def _json_proto_bytes(value):
@@ -86,7 +87,7 @@ def edit(adapter, chat, mid, text, footer):
         request = U.gateway.request_from_dict(U.L.messages.EditMessageRequest, params)
     except ParseError as exc:
         raise ValueError("无法保留原消息的划词引用") from exc
-    _content(U, raw, request, text, footer, adapter.emojis)
+    _content(U, raw, request, text, footer, adapter.emojis, rainbow_footer=adapter.rainbow_footer)
 
     if adapter.client is not client or str(client.auth.user_id or "") != owner:
         raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
