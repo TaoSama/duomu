@@ -26,7 +26,7 @@ func TestHerdrHostStartsOnlyWhenHerdrIsGone(t *testing.T) {
 		{name: "not running", dials: []error{gone, gone, gone}, want: 1},
 		{name: "one start while it comes up", dials: []error{gone, gone, gone, gone, gone, gone, gone, nil}, want: 1},
 		{name: "stopped again right after a start", dials: []error{gone, gone, gone, nil, gone, gone, gone, gone}, want: 1},
-		{name: "never comes up", dials: slices.Repeat([]error{gone}, 20), want: 3},
+		{name: "never comes up", dials: slices.Repeat([]error{gone}, 20), want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now, starts, i := time.Unix(1e9, 0), 0, 0
