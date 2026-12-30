@@ -559,8 +559,11 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 	}
 	if part != "" {
 		dropXferPull(part)
-	} else if err := os.Remove(local); err != nil {
-		log.Printf("update: remove the used %s: %v", local, err)
+	} else {
+		log.Printf("update: %s comes from the local package %s", tag, local)
+		if err := os.Remove(local); err != nil {
+			log.Printf("update: remove the used package: %v", err)
+		}
 	}
 	path, tmp = tmp, ""
 	return path, want, nil
