@@ -3,6 +3,7 @@
 }
 .archive-delete-action {
   position: absolute;
+  z-index: 1;
   inset-block-start: 0;
   inset-inline-end: var(--row-px);
   border: 0;
@@ -16,7 +17,7 @@
 .archive-delete-action::after {
   content: "";
   position: absolute;
-  inset: -4px 0;
+  inset: calc(-1 * var(--group-gap-top, 14px)) calc(-1 * var(--row-px)) -6px 0;
 }
 .archive-delete-action:hover { text-decoration: underline; }
 .archive-delete-action[aria-busy="true"] { opacity: .75; cursor: wait; }
@@ -70,7 +71,7 @@
     font-size: var(--fs-small);
   }
   .archive-delete-action::after {
-    inset: calc((1em * var(--lh-ui) - var(--hit-min)) / 2) 0;
+    inset: calc((1em * var(--lh-ui) - var(--hit-min)) / 2) calc(-1 * var(--row-px)) calc((1em * var(--lh-ui) - var(--hit-min)) / 2) 0;
   }
 }
 .archive-delete-announcement {

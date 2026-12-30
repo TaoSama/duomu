@@ -2,8 +2,8 @@
 // 1) Project rows allocate remaining space dynamically (no rigid tiered caps): short/medium names keep
 //    6-11 char machine names untruncated when space exists, long names preserve >=~5 chars against 20+ char
 //    machine names across foldable 222/236/260/268/297/360 and phone 390 drawer (EN + ZH, 1- & 2-digit counts).
-// 2) Feishu task fold restores its fold chevron flush inside h2 right edge without clipping its rotated tip,
-//    matching v2026.1230.2 count & chevron coordinates while keeping default-collapsed sidebar.
+// 2) Feishu task fold shares the plain section-heading layout with its count and inline fold chevron
+//    flowing directly after the title without clipping its rotated tip, while keeping default-collapsed sidebar.
 // 3) Landscape Today aligns 4 readings on 1 row, spans the first reading across 2 tracks when exactly 3
 //    readings exist, and pairs module summaries cleanly without changing portrait.
 import assert from "node:assert/strict";
@@ -369,12 +369,16 @@ test("Feishu task fold keeps its count and unclipped chevron inside h2 across fo
     const cntR = count.getBoundingClientRect().right;
     const chevMargin = parseFloat(as.marginLeft) || 0;
     const chevW = parseFloat(as.width) || 0;
+    const chevH = parseFloat(as.height) || 0;
+    const outerW = as.boxSizing === "border-box" ? chevW : chevW + (parseFloat(as.borderLeftWidth) || 0) + (parseFloat(as.borderRightWidth) || 0);
+    const outerH = as.boxSizing === "border-box" ? chevH : chevH + (parseFloat(as.borderTopWidth) || 0) + (parseFloat(as.borderBottomWidth) || 0);
+    const chevRotRight = cntR + chevMargin + outerW / 2 + Math.hypot(outerW, outerH) / 2;
     return {
       open: det.open,
       chevDisplay: as.display,
       afterPos: as.position,
       chevMargin,
-      chevRightWithinH2: cntR + chevMargin + chevW <= h2R - 0.5,
+      chevRightWithinH2: chevRotRight <= h2R - 0.5,
       cntWithinH2: cntR <= h2R,
     };
   };

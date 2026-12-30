@@ -642,3 +642,199 @@ test("section group headings share one font size, line height, chevron spacing a
     await browser.close();
   }
 });
+
+test("section heading hit areas fill blank gaps without overlapping rows, and Feishu heading keeps non-select and focus ring", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  try {
+    // 1. Desktop (1440 and 960) elementFromPoint sweep: Feishu & archived headings reach ~36px,
+    //    archive delete button reaches >=36px and owns the right edge exclusively, and neither
+    //    bleeds into the previous group or the first archived session row.
+    for (const [id, w, h] of [["1440", 1440, 900], ["960", 960, 900]]) {
+      const { context, page, errors } = await openDemo(browser, [w, h, false]);
+      await view(page, "status");
+      await page.waitForTimeout(150);
+
+      // Collapse every group so all section headings sit in one column, then measure hit spans.
+      await page.evaluate(() => {
+        for (const g of document.querySelectorAll("#side-groups > details.group")) g.open = false;
+      });
+      await page.waitForTimeout(80);
+      const collapsedHits = await page.evaluate(() => {
+        const sweep = (x, y0, y1, match) => {
+          let first = null, last = null, count = 0;
+          for (let y = y0; y <= y1; y += 0.5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && match(el)) {
+              if (first === null) first = y;
+              last = y;
+              count++;
+            }
+          }
+          return { first, last, span: first !== null ? +(last - first + 0.5).toFixed(2) : 0, count };
+        };
+        const out = {};
+        for (const fold of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:archived"]) {
+          const g = document.querySelector(`#side-groups > .group[data-fold="${fold}"]`);
+          const s = g.querySelector(":scope > summary");
+          const prev = g.previousElementSibling;
+          const next = g.nextElementSibling;
+          const sr = s.getBoundingClientRect();
+          const x = Math.round(sr.left + 40);
+          const sw = sweep(x, Math.floor(sr.top - 20), Math.ceil(sr.bottom + 10), (el) => s.contains(el));
+          const pr = prev?.getBoundingClientRect();
+          const nr = next?.getBoundingClientRect();
+          const abovePrev = pr ? document.elementFromPoint(x, pr.bottom - 1) : null;
+          const belowNext = nr ? document.elementFromPoint(x, sr.bottom + 1) : null;
+          out[fold] = {
+            ...sw,
+            prevHitOwn: Boolean(abovePrev && prev.contains(abovePrev) && !s.contains(abovePrev)),
+            belowDoesNotHitSelf: Boolean(!belowNext || !s.contains(belowNext)),
+          };
+        }
+        return out;
+      });
+      assert.ok(collapsedHits["lark:tasks"].span >= 35.5, `${id} lark:tasks hit span >= 35.5 (${collapsedHits["lark:tasks"].span})`);
+      assert.ok(collapsedHits["status:archived"].span >= 35.5, `${id} status:archived hit span >= 35.5 (${collapsedHits["status:archived"].span})`);
+      for (const fold of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:archived"]) {
+        assert.ok(collapsedHits[fold].span >= 35.5, `${id} ${fold}: hit span >= 35.5 (${collapsedHits[fold].span})`);
+        assert.equal(collapsedHits[fold].prevHitOwn, true, `${id} ${fold}: does not steal previous group hit`);
+        assert.equal(collapsedHits[fold].belowDoesNotHitSelf, true, `${id} ${fold}: does not bleed past summary bottom`);
+      }
+
+      // Open 已归档 and sweep both the left summary and the right delete button with elementFromPoint.
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      await page.waitForTimeout(80);
+      const openHit = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const prev = g.previousElementSibling;
+        const s = g.querySelector(":scope > summary");
+        const btn = g.querySelector(":scope > [data-archive-delete]");
+        const firstItem = g.querySelector(":scope > .list .item");
+        const gr = g.getBoundingClientRect();
+        const pr = prev.getBoundingClientRect();
+        const sr = s.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const ir = firstItem.getBoundingClientRect();
+        const sweep = (x, y0, y1, match) => {
+          let first = null, last = null;
+          for (let y = y0; y <= y1; y += 0.5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && match(el)) {
+              if (first === null) first = y;
+              last = y;
+            }
+          }
+          return { first, last, span: first !== null ? +(last - first + 0.5).toFixed(2) : 0 };
+        };
+        const sx = Math.round(sr.left + 40);
+        const bx = Math.round(br.left + br.width / 2);
+        const rx = Math.floor(gr.right - 2);
+        const bcy = br.top + br.height / 2;
+        const isBtn = (el) => el === btn || btn.contains(el);
+        const isItem = (el) => el === firstItem || firstItem.contains(el);
+        return {
+          sumSweep: sweep(sx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), (el) => s.contains(el)),
+          btnSweep: sweep(bx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), isBtn),
+          rightEdgeSweep: sweep(rx, Math.floor(pr.bottom - 4), Math.ceil(ir.top + 6), isBtn),
+          btnCenterUp15IsBtn: isBtn(document.elementFromPoint(bx, bcy - 15)),
+          btnNearBottomIsBtn: isBtn(document.elementFromPoint(bx, ir.top - 1)),
+          btnPrevRowNotStolen: Boolean(document.elementFromPoint(bx, pr.bottom - 1) && prev.contains(document.elementFromPoint(bx, pr.bottom - 1))),
+          firstItemTopIsItem: isItem(document.elementFromPoint(bx, ir.top + 1)),
+          firstItemMidIsItem: isItem(document.elementFromPoint(bx, ir.top + 6)),
+          firstItemLeftIsItem: isItem(document.elementFromPoint(sx, ir.top + 1)),
+          rightEdgeNotSummary: !s.contains(document.elementFromPoint(rx, bcy)),
+        };
+      });
+      assert.ok(openHit.sumSweep.span >= 35.5, `${id}: open archived summary hit span >= 35.5 (${openHit.sumSweep.span})`);
+      assert.ok(openHit.btnSweep.span >= 36, `${id}: archive delete hit span >= 36 (${openHit.btnSweep.span})`);
+      assert.ok(openHit.rightEdgeSweep.span >= 36, `${id}: right edge exclusively hits delete button (${openHit.rightEdgeSweep.span})`);
+      assert.equal(openHit.btnCenterUp15IsBtn, true, `${id}: 15px above delete button center still hits delete button`);
+      assert.equal(openHit.btnNearBottomIsBtn, true, `${id}: blank space above first archived row hits delete button`);
+      assert.equal(openHit.btnPrevRowNotStolen, true, `${id}: delete button does not steal previous group`);
+      assert.equal(openHit.firstItemTopIsItem, true, `${id}: first archived session top under delete button stays clickable`);
+      assert.equal(openHit.firstItemMidIsItem, true, `${id}: first archived session body stays clickable`);
+      assert.equal(openHit.firstItemLeftIsItem, true, `${id}: first archived session left stays clickable`);
+      assert.equal(openHit.rightEdgeNotSummary, true, `${id}: right edge belongs exclusively to delete button`);
+
+      // 2. Feishu task fold drag-selection & keyboard focus-visible in all view (matching origin/main).
+      await view(page, "all");
+      await page.waitForTimeout(150);
+      const larkNameBox = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        const n = s.querySelector(".gname");
+        const r = n.getBoundingClientRect();
+        return { x0: r.left + 2, x1: r.right - 2, y: r.top + r.height / 2, userSelect: getComputedStyle(s).userSelect };
+      });
+      assert.equal(larkNameBox.userSelect, "none", `${id}: Feishu summary disables text selection`);
+      await page.mouse.move(larkNameBox.x0, larkNameBox.y);
+      await page.mouse.down();
+      await page.mouse.move(larkNameBox.x1, larkNameBox.y, { steps: 8 });
+      await page.mouse.up();
+      const selected = await page.evaluate(() => window.getSelection()?.toString() || "");
+      assert.equal(selected, "", `${id}: dragging across Feishu heading selects no text (got ${JSON.stringify(selected)})`);
+
+      // Keyboard focus in all view restores the 2px inset focus ring instead of browser default outline.
+      await page.locator("#side-groups > .group.lark-task-fold > summary").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(40);
+      const focusStyle = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        const cs = getComputedStyle(s);
+        return { active: document.activeElement === s, outlineStyle: cs.outlineStyle, boxShadow: cs.boxShadow, radius: cs.borderRadius };
+      });
+      assert.equal(focusStyle.active, true, `${id}: Feishu summary stays focused after Enter`);
+      assert.equal(focusStyle.outlineStyle, "none", `${id}: Feishu summary suppresses browser default outline`);
+      assert.match(focusStyle.boxShadow, /inset/i, `${id}: Feishu summary keeps inset focus ring (${focusStyle.boxShadow})`);
+      assert.match(focusStyle.boxShadow, /2px/, `${id}: Feishu summary focus ring is 2px (${focusStyle.boxShadow})`);
+
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 3. Coarse pointer (768 foldable & 390 phone) keeps 44px touch hits and non-select on Feishu heading.
+    for (const [id, w, h] of [["768", 768, 900], ["390", 390, 844]]) {
+      const { context, page, errors } = await openDemo(browser, [w, h, true]);
+      await view(page, "status");
+      await page.waitForTimeout(150);
+      const larkTouch = await page.evaluate(() => {
+        const s = document.querySelector("#side-groups > .group.lark-task-fold > summary");
+        return { h: +s.getBoundingClientRect().height.toFixed(1), userSelect: getComputedStyle(s).userSelect };
+      });
+      assert.ok(larkTouch.h >= TOUCH, `${id}: Feishu summary keeps 44px touch height (${larkTouch.h})`);
+      assert.equal(larkTouch.userSelect, "none", `${id}: Feishu summary keeps user-select: none`);
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      await page.waitForTimeout(80);
+      const archTouch = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const s = g.querySelector(":scope > summary");
+        const btn = g.querySelector(":scope > [data-archive-delete]");
+        const firstItem = g.querySelector(":scope > .list .item");
+        const sr = s.getBoundingClientRect(), br = btn.getBoundingClientRect(), ir = firstItem.getBoundingClientRect();
+        const bx = Math.round(br.left + br.width / 2);
+        let first = null, last = null;
+        for (let y = Math.floor(sr.top - 4); y <= Math.ceil(ir.top + 4); y += 0.5) {
+          const el = document.elementFromPoint(bx, y);
+          if (el && (el === btn || btn.contains(el))) {
+            if (first === null) first = y;
+            last = y;
+          }
+        }
+        const atItem = document.elementFromPoint(bx, ir.top + 1);
+        return {
+          sumH: +sr.height.toFixed(1),
+          btnSpan: first !== null ? +(last - first + 0.5).toFixed(1) : 0,
+          itemClickable: Boolean(atItem && (atItem === firstItem || firstItem.contains(atItem))),
+        };
+      });
+      assert.ok(archTouch.sumH >= TOUCH, `${id}: archived summary keeps 44px touch height (${archTouch.sumH})`);
+      assert.ok(archTouch.btnSpan >= 43.5, `${id}: archive delete button keeps ~44px touch hit (${archTouch.btnSpan})`);
+      assert.equal(archTouch.itemClickable, true, `${id}: first archived session remains clickable under delete button`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
