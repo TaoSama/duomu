@@ -613,14 +613,14 @@ li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border
   .leader-progress > summary { min-height: 44px; padding: 12px 14px; }
   .leader-progress-body { padding: 12px 14px 14px; }
   .leader-step { min-height: 44px; padding: 9px 4px; }
-  .leader-pin { width: var(--icon-btn-h); height: var(--icon-btn-h); opacity: 1; position: relative; }
+  .leader-pin { width: var(--icon-btn-h, 32px); height: var(--icon-btn-h, 32px); opacity: 1; position: relative; }
   .leader-pin::after { content: ""; position: absolute; inset: -6px; }
 }
 @media (pointer: coarse) {
   .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: var(--hit-min); height: var(--hit-min); transform: translateY(-50%); }
   .leader-progress > summary { min-height: 44px; }
   .leader-step { min-height: 44px; }
-  .leader-pin { width: var(--icon-btn-h); height: var(--icon-btn-h); opacity: 1; position: relative; }
+  .leader-pin { width: var(--icon-btn-h, 32px); height: var(--icon-btn-h, 32px); opacity: 1; position: relative; }
   .leader-pin::after { content: ""; position: absolute; inset: -6px; }
 }
 @media (prefers-reduced-motion: reduce) {

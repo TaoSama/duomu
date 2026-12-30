@@ -60,4 +60,5 @@ body:has(#transcript-view[open]) .demo-badge { bottom: calc(64px + env(safe-area
 }
 @media (max-width: 360px) {
   .demo-badge, body:has(.conv-dock) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
+  body:has(.d-head .hdr-slots:not([hidden])) .demo-badge { top: max(96px, env(safe-area-inset-top)); }
 }

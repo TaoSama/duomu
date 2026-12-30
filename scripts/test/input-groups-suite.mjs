@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const screenshotDir = process.env.COLLIE_TEST_SCREENSHOTS;
@@ -160,10 +161,18 @@ export const inputGroupSuite = (mobile) => test(`real composite inputs render on
                 );
                 assert.equal(state.focused, active);
                 assert.equal(state.outerFocused, active);
-                assert.equal(state.outerHeight, mobile ? "44px" : skin === "kami" ? "34px" : "32px");
+                assert.equal(state.outerHeight, skin === "kami" ? "34px" : "32px");
                 assert.ok(parseFloat(state.outerBorder) > 0);
                 assert.ok(parseFloat(state.outerRadius) > 0);
                 assert.notEqual(state.outerBackground, "rgba(0, 0, 0, 0)");
+              }
+              if (mobile) {
+                await input.scrollIntoViewIfNeeded();
+                const hit = await input.evaluate(measureTouchHit);
+                assert.ok(
+                  hit.hitH >= 43.5 && hit.hitH + 1 >= hit.cssHitH,
+                  `${variant}/${surface.name}: mobile input touch hit >= 44px: ${JSON.stringify(hit)}`,
+                );
               }
               assert.equal(focused.keyboardFocus, true);
               assert.equal(before.outerShadow, "none");

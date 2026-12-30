@@ -19,8 +19,6 @@
 
 /* ─── Transparent input wrapper (Timers) ─── */
 .tm-input-hit { display: inline-flex; align-items: center; }
-.tm-clock-item > .tm-input-hit { height: 100%; }
-.tm-clock-item > .tm-input-hit > input { height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0 6px 0 10px; }
 
 /* ─── Desktop (>760px, excluding short coarse landscape): map unified DOM directly to original multi-column / 2-column layouts ─── */
 @media (min-width: 760.02px) and (min-height: 500.02px), (min-width: 760.02px) and (pointer: fine) {
@@ -400,7 +398,7 @@
 
   /* Compact desktop-scale controls inside mobile settings rows */
   .set-row .tm-clock-item.input-group { height: var(--input-h); min-height: var(--input-h); }
-  .set-row .tm-clock-item.input-group > .tm-input-hit > input { height: 100%; min-height: 0; font-size: 16px; }
+  .set-row .tm-clock-item.input-group > input { height: auto; min-height: 0; font-size: 16px; }
   :is(.set-row, .set-row-group, .set-row-head, .set-row-acts, .set-row-field, .set-row-field-wrap) .btn.small {
     height: var(--ctl-h); min-height: var(--ctl-h); min-width: 0; padding: 0 var(--btn-small-px);
   }
@@ -411,7 +409,7 @@
     height: var(--chip-h); min-height: var(--chip-h);
     --hit-inset-y: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw));
   }
-  :is(.set-row, .set-row-group, .set-row-field, .set-row-field-wrap, .set-row-stack) :is(.pick, .pick.compact, input:where(:not([type="checkbox"], [type="radio"], [type="hidden"]))) {
+  :is(.set-row, .set-row-group, .set-row-field, .set-row-field-wrap, .set-row-stack) :is(.pick, .pick.compact, input:where(:not([type="checkbox"], [type="radio"], [type="hidden"], .input-group > input))) {
     height: var(--input-h, 32px); min-height: var(--input-h, 32px);
   }
   :is(.set-row, .set-row-group, .set-row-field, .set-row-field-wrap, .set-row-stack) input:where(:not([type="checkbox"], [type="radio"], [type="hidden"])) {
@@ -461,14 +459,6 @@
   }
   .set-row-field-wrap:has(> label.set-row-field > .set-row-val > input:not([type="checkbox"], [type="radio"])) > .set-row-desc {
     margin-top: 6px;
-  }
-  .set-row .tm-clock-item.input-group > .tm-input-hit {
-    height: auto;
-    padding-block: calc((var(--hit-min) - var(--input-h)) / 2 + var(--bw));
-    margin-block: calc((var(--input-h) - var(--hit-min)) / 2 - var(--bw));
-  }
-  .set-row .tm-clock-item.input-group > .tm-input-hit > input {
-    height: calc(var(--input-h) - 2 * var(--bw));
   }
   .set-row .tm-clock-rm { --hit-inset-y: calc((24px - var(--hit-min)) / 2); }
 }

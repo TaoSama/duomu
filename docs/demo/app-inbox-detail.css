@@ -103,6 +103,7 @@
 .conv-cbar { padding: 4px 8px 7px 6px; gap: 6px; flex-wrap: wrap; }
 @media (pointer: coarse) {
   .conv-cbar { --hit-gap-top: 8px; }
+  .conv-cbar :is(.icon-btn, .btn) { --hit-inset-bottom: -8px; }
 }
 .conv-shortcut { color: var(--t-meta); font-size: var(--fs-small); }
 @media (hover: none) and (pointer: coarse) {

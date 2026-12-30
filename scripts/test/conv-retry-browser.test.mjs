@@ -259,11 +259,13 @@ for (const vp of viewports) {
       }
       if (vp.mobile) {
         const crewHit = await crewRetryBtn.evaluate(measureTouchHit);
+        await collieRetry.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const collieHit = await collieRetry.evaluate(measureTouchHit);
+        await eventRetry.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const eventHit = await eventRetry.evaluate(measureTouchHit);
         assert.ok(crewHit.h <= 34 && crewHit.hitH >= 43.5, `mobile crew retry compact + >=44px hit: ${JSON.stringify(crewHit)}`);
-        assert.ok(collieHit.h <= 34 && collieHit.hitH >= 43.5, `mobile collie-row retry compact + >=44px hit: ${JSON.stringify(collieHit)}`);
-        assert.ok(eventHit.h <= 34 && eventHit.hitH >= 43.5, `mobile event-row retry compact + >=44px hit: ${JSON.stringify(eventHit)}`);
+        assert.ok(collieHit.h <= 34 && collieHit.hitH >= 43.5 && !collieHit.clipped, `mobile collie-row retry compact + >=44px hit: ${JSON.stringify(collieHit)}`);
+        assert.ok(eventHit.h <= 34 && eventHit.hitH >= 43.5 && !eventHit.clipped, `mobile event-row retry compact + >=44px hit: ${JSON.stringify(eventHit)}`);
       }
 
       // P1-8: Trigger 409 server error and verify English toast has zero Chinese leakage!

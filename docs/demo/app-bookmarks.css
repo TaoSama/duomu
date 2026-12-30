@@ -493,7 +493,12 @@ mark.bm-jump-mark.is-fading {
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .chat-quote-bar button[data-bm-selection] .bm-sel-long { display: none; }
   .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: inline; }
+  .bm-panel-tools { position: relative; z-index: 1; }
+  .inbox-search.bm-search { position: relative; z-index: 1; }
+  .inbox-search.bm-search > input { padding-top: 12px; padding-bottom: 8px; margin-top: -12px; margin-bottom: -8px; }
   .inbox-search.bm-search .inbox-search-clr { width: var(--icon-btn-h); height: var(--icon-btn-h); }
+  .bm-panel-tools .inbox-filter-rail > .inbox-chips { padding-block: 3px 11px; margin-block: -1px -9px; }
+  .bm-panel-tools .inbox-filter-rail .inbox-chip::after { inset: -3px -2px -11px; }
   #bm-edit-sheet input, #bm-edit-sheet textarea { font-size: var(--fs-lead); }
   #bm-edit-sheet .bm-tag-picks .inbox-chip { height: var(--chip-h); position: relative; }
   #bm-edit-sheet .bm-tag-picks .inbox-chip::after { content: ""; position: absolute; inset: -6px -2px; }

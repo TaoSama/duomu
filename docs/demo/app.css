@@ -529,6 +529,12 @@ input[type=time], input[type=datetime-local] {
   width: auto; display: inline-flex; align-items: center; padding: 0 9px 0 10px;
   font-variant-numeric: tabular-nums; cursor: text;
 }
+@media (max-width: 599.98px), (pointer: coarse) {
+  .input-group > input:is([type=time], [type=datetime-local]) {
+    padding-block: 10px;
+    margin-block: -10px;
+  }
+}
 input[type=time]::-webkit-datetime-edit, input[type=datetime-local]::-webkit-datetime-edit,
 input[type=time]::-webkit-datetime-edit-fields-wrapper, input[type=datetime-local]::-webkit-datetime-edit-fields-wrapper { padding: 0; }
 input[type=time]::-webkit-datetime-edit-ampm-field, input[type=datetime-local]::-webkit-datetime-edit-ampm-field { margin-left: 2px; }

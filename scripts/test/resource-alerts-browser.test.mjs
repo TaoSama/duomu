@@ -6,6 +6,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { cdpEndpoint, connectBrowser, openDemoPage } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const skip = !cdpEndpoint;
 let browser;
@@ -79,13 +80,12 @@ test("mobile alert actions stay compact with >=44px ::after hit targets", { skip
   const { context, page } = await alertPage({ width: 390, height: 844, mobile: true });
   try {
     await page.waitForSelector("#resource-alert-bar:not([hidden])", { timeout: 20000 });
-    const metrics = await page.locator("#resource-alert-bar .ta-acts .btn, #resource-alert-bar .ta-acts .icon-btn").evaluateAll((buttons) =>
-      buttons.map((button) => ({
-        h: Math.round(button.getBoundingClientRect().height),
-        afterH: parseFloat(getComputedStyle(button, "::after").height) || 0,
-      })));
+    const metrics = await page.locator("#resource-alert-bar .ta-acts .btn, #resource-alert-bar .ta-acts .icon-btn").evaluateAll((buttons, fnSrc) => {
+      const measure = eval("(" + fnSrc + ")");
+      return buttons.map((button) => measure(button));
+    }, measureTouchHit.toString());
     assert.ok(metrics.length >= 2);
-    assert.ok(metrics.every((m) => m.h === 30 && m.afterH >= 43.9), `mobile action metrics: ${JSON.stringify(metrics)}`);
+    assert.ok(metrics.every((m) => m.h === 32 && m.hitH >= 43.5 && !m.clipped), `mobile action metrics: ${JSON.stringify(metrics)}`);
   } finally {
     await context.close();
   }
