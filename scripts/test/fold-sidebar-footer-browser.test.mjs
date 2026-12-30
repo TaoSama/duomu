@@ -323,13 +323,16 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
   for (const cfg of cases) {
     const tag = `${cfg.width}-sw${cfg.compactSideW}-${cfg.lang}-${cfg.theme}-${cfg.textScale || "std"}`;
     const page = await openDemo(t, { ...cfg, mobile: true, offlineCount: 0 });
+    if (cfg.compactSideW >= 292) {
+      await page.locator("#nav-changelog").waitFor({ state: "visible" });
+    }
     const m = await readFooterLayout(page);
 
     assert.equal(m.footOverflowX, false, `${tag}: no footer X overflow`);
     assert.equal(m.footOverflowY, false, `${tag}: no footer Y overflow`);
     assert.equal(m.docOverflowX, false, `${tag}: no page X overflow`);
     assert.ok(m.footH >= 46 && m.footH <= 52, `${tag}: single-row footer height ~49px (got ${m.footH}px)`);
-    const expectedIcons = cfg.compactSideW >= 333
+    const expectedIcons = cfg.compactSideW >= 292
       ? ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"]
       : ["nav-wb", "nav-machines", "nav-prefs", "foot-more"];
     assert.deepEqual(
@@ -914,7 +917,7 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
     assert.equal(moreBack.firstId, "menu-fold-changelog", "dragging narrower restores changelog in More");
   }
 
-  // 2) R1 #1: Real pointer drag 288<->289px (ZH 8/8 online) & 332<->333px threshold: zero flicker at 288<->289px and clean fixed CSS cutoff at 333px
+  // 2) R1 #1: Real pointer drag 288<->289px & default boundary 268<->269px / 271<->272px with ZH 8/8 online: zero oscillation
   {
     const page = await openDemo(t, { width: 820, height: 900, mobile: true, compactSideW: 288, lang: "zh" });
     const grip = await page.locator("#side-grip").boundingBox();
@@ -925,28 +928,38 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
       await page.mouse.move(grip.x + grip.width / 2 + 1, grip.y + grip.height / 2);
       await page.waitForTimeout(20);
       const w1 = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
-      assert.equal(w1, 0, `288->289px pass ${i}: #nav-changelog stays steadily hidden`);
+      assert.equal(w1, 32, `288->289px pass ${i}: #nav-changelog stays steadily shown`);
       await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
       await page.waitForTimeout(20);
       const w0 = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
-      assert.equal(w0, 0, `289->288px pass ${i}: #nav-changelog stays steadily hidden`);
+      assert.equal(w0, 32, `289->288px pass ${i}: #nav-changelog stays steadily shown`);
     }
     await page.mouse.up();
 
-    // Fixed container threshold: 332px (311px content) hidden, 333px (312px content) visible
-    await setCompactW(page, 332);
-    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 0, "332px stays folded");
-    await setCompactW(page, 333);
-    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 32, "333px reveals #nav-changelog");
+    // Default width (268px) stays folded; dragging past 271px reveals #nav-changelog and hysteresis keeps it open at 270px
+    await setCompactW(page, 268);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 0, "default 268px stays folded");
+    await setCompactW(page, 269);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 0, "269px stays folded inside default deadband");
+    await setCompactW(page, 272);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 32, "272px reveals #nav-changelog");
+    for (let i = 0; i < 3; i++) {
+      await setCompactW(page, 270);
+      assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 32, `272->270px pass ${i}: hysteresis keeps #nav-changelog open`);
+      await setCompactW(page, 272);
+      assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 32, `270->272px pass ${i}: stays open`);
+    }
+    await setCompactW(page, 268);
+    assert.equal(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)), 0, "returning to default 268px folds #nav-changelog");
   }
 
   // 3) R1 #2: Focus handoff when #menu-fold-changelog or #nav-changelog hides across breakpoint (never drops to BODY)
   {
-    const page = await openDemo(t, { width: 660, height: 900, mobile: true, compactSideW: 340, lang: "zh" });
+    const page = await openDemo(t, { width: 640, height: 900, mobile: true, compactSideW: 340, lang: "zh" });
     await page.locator("#foot-more").tap();
     await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
     await page.keyboard.press("Home");
-    assert.equal(await page.evaluate(() => document.activeElement?.id), "menu-fold-changelog", "Home focuses #menu-fold-changelog when narrow");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "menu-fold-changelog", "Home focuses #menu-fold-changelog when clamped narrow (260px)");
     // Widen viewport -> 340px unclamped -> #menu-fold-changelog hides while menu stays open -> focus hands off to next visible menuitem (#menu-connect)
     await page.setViewportSize({ width: 820, height: 900 });
     await page.waitForFunction(() => document.activeElement?.id === "menu-connect");
@@ -954,17 +967,17 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
     assert.equal(await page.evaluate(() => document.activeElement?.id), "menu-connect", "focus hands off from hidden #menu-fold-changelog to #menu-connect");
     await page.keyboard.press("Escape");
 
-    // Reverse: focus #nav-changelog at 820x900 (340px), narrow viewport to 660x900 -> focus hands off to #foot-more
+    // Reverse: focus #nav-changelog at 820x900 (340px), narrow viewport to 640x900 (260px) -> focus hands off to #foot-more
     await page.locator("#nav-changelog").focus();
     assert.equal(await page.evaluate(() => document.activeElement?.id), "nav-changelog");
-    await page.setViewportSize({ width: 660, height: 900 });
+    await page.setViewportSize({ width: 640, height: 900 });
     await page.waitForFunction(() => document.activeElement?.id === "foot-more");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "foot-more", "focus hands off from hidden #nav-changelog to #foot-more");
   }
 
   // 4) R1 #3: First-paint / refresh stability with 650ms delayed /api/ha/status & /api/devices (no show-then-hide flash)
   for (const cfg of [
-    { sideW: 295, expectW: 0, label: "295px-delayed-update" },
+    { sideW: 295, expectW: 32, label: "295px-delayed-update" },
     { sideW: 340, expectW: 32, label: "340px-delayed-update" },
   ]) {
     const page = await openDemo(t, {
@@ -984,7 +997,7 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
     );
   }
 
-  // 5) R1 #4: English "Upd 10/12" with NORMAL animations (not reducedMotion) dragging 297<->299px & 333-360px: zero spinner-bbox flicker
+  // 5) R1 #4: English "Upd 10/12" with NORMAL animations (not reducedMotion) dragging 297<->299px & 330px: zero spinner-bbox flicker
   {
     const page = await openDemo(t, {
       width: 820, height: 900, mobile: true, compactSideW: 297, lang: "en", total: 12,
@@ -994,20 +1007,25 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
     const grip = await page.locator("#side-grip").boundingBox();
     await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
     await page.mouse.down();
+    const widths = [];
     for (let i = 0; i < 12; i++) {
       const dx = i % 2 === 0 ? 2 : 0;
       await page.mouse.move(grip.x + grip.width / 2 + dx, grip.y + grip.height / 2);
       await page.waitForTimeout(25);
-      const clW = await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width));
-      assert.equal(clW, 0, `EN Upd 10/12 live-spin drag 297<->299 step ${i} must stay hidden (got ${clW})`);
+      widths.push(await page.evaluate(() => Math.round(document.querySelector("#nav-changelog").getBoundingClientRect().width)));
     }
     await page.mouse.up();
-    await setCompactW(page, 333);
+    // Once revealed at 299px, dragging back to 297px stays open (at most one 0->32 transition, never 32->0 oscillation)
+    let flips = 0;
+    for (let i = 1; i < widths.length; i++) if (widths[i] !== widths[i - 1]) flips++;
+    assert.ok(flips <= 1, `EN Upd 10/12 live-spin drag 297<->299 must not oscillate (flips=${flips}, widths=[${widths.join(",")}])`);
+
+    await setCompactW(page, 330);
     for (let i = 0; i < 8; i++) {
       await page.waitForTimeout(35);
       const m = await readFooterLayout(page);
-      assert.ok(m.icons.some((b) => b.id === "nav-changelog"), `EN Upd 10/12 live-spin @333px frame ${i} stays visible`);
-      assert.equal(m.pill.textClipped, false, `EN Upd 10/12 live-spin @333px frame ${i} pill never clips`);
+      assert.ok(m.icons.some((b) => b.id === "nav-changelog"), `EN Upd 10/12 live-spin @330px frame ${i} stays visible`);
+      assert.equal(m.pill.textClipped, false, `EN Upd 10/12 live-spin @330px frame ${i} pill never clips`);
     }
   }
 
@@ -1063,8 +1081,9 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
       await page.keyboard.press("Escape");
     }
 
-    // Sweep narrow -> threshold-1 -> threshold (333) -> max (360): pill NEVER clips, exact cutoff at 333px
-    for (const w of [222, 268, 332, 333, 360]) {
+    // Sweep narrow (222, 268) -> mid (293, 330) -> max (360): pill NEVER clips, More stays deduped, monotonic reveal
+    let revealed = false;
+    for (const w of [222, 268, 293, 330, 360]) {
       await setCompactW(page, w);
       const m = await readFooterLayout(page);
       assert.equal(m.footOverflowX, false, `${sc.name}@${w}: no footer X overflow`);
@@ -1072,20 +1091,211 @@ test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping
       assert.equal(m.pill.pillClipped, false, `${sc.name}@${w}: pill box not clipped`);
       assert.equal(m.footH, 49, `${sc.name}@${w}: row height stays 49px`);
       assert.ok(m.pill.right <= m.icons[0].left + 0.5, `${sc.name}@${w}: pill never overlaps first icon`);
-      if (w < 333) {
-        assert.deepEqual(m.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"], `${sc.name}@${w}: <333px keeps 4 icons`);
+      const hasCl = m.icons.some((b) => b.id === "nav-changelog");
+      if (w <= 268) {
+        assert.equal(hasCl, false, `${sc.name}@${w}: default/narrow keeps 4 icons`);
       } else {
+        assert.ok(!revealed || hasCl, `${sc.name}@${w}: once revealed while widening, must not fold back`);
+        revealed = hasCl;
+      }
+      if (w === 360) {
         assert.deepEqual(
           m.icons.map((b) => b.id),
           ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
-          `${sc.name}@${w}: >=333px shows all 5 icons including changelog`,
+          `${sc.name}@360: max width shows all 5 icons including changelog`,
         );
-        if (w === 360) {
-          const more = await readMoreItems(page);
-          assert.equal(more.hasFoldChangelog, false, `${sc.name}@360: More must not duplicate changelog`);
-          assert.equal(more.sepVisible, false, `${sc.name}@360: More hides folded separator`);
-        }
+        const more = await readMoreItems(page);
+        assert.equal(more.hasFoldChangelog, false, `${sc.name}@360: More must not duplicate changelog`);
+        assert.equal(more.sepVisible, false, `${sc.name}@360: More hides folded separator`);
       }
     }
   }
+});
+
+test("foldable unfolded (710, 673, 720, 760): default width stays folded, dragged-to-max reveals #nav-changelog for common states (ZH/EN) and folds only when long status truly cannot fit", async (t) => {
+  const readMore = async (page) => {
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const info = await page.evaluate(() => {
+      const menu = document.querySelector("#foot-menu");
+      const vis = [...menu.querySelectorAll('[role="menuitem"]')].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      );
+      const sep = menu.querySelector(".foot-menu-folded-sep");
+      return {
+        firstId: vis[0]?.id || "",
+        hasFoldChangelog: vis.some((el) => el.id === "menu-fold-changelog"),
+        sepVisible: Boolean(sep && getComputedStyle(sep).display !== "none" && sep.getBoundingClientRect().height > 0),
+      };
+    });
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu").waitFor({ state: "hidden" });
+    return info;
+  };
+
+  // 1) All 4 foldable widths (user's 710, 673, 720, 760): default width stays folded; dragged-to-max reveals #nav-changelog in ZH & EN
+  for (const vp of [
+    { width: 710, maxSide: 330 },
+    { width: 673, maxSide: 293 },
+    { width: 720, maxSide: 340 },
+    { width: 760, maxSide: 360 },
+  ]) {
+    for (const lang of ["zh", "en"]) {
+      // Default width (268px): keeps changelog folded in More
+      {
+        const page = await openDemo(t, { width: vp.width, height: 760, mobile: true, compactSideW: 0, lang });
+        const m = await readFooterLayout(page);
+        assert.deepEqual(
+          m.icons.map((b) => b.id),
+          ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+          `${vp.width}-${lang}-default: default width keeps 4 icons`,
+        );
+        const more = await readMore(page);
+        assert.equal(more.hasFoldChangelog, true, `${vp.width}-${lang}-default: More keeps changelog`);
+        assert.equal(more.firstId, "menu-fold-changelog", `${vp.width}-${lang}-default: changelog first in More`);
+      }
+
+      // Dragged all the way to max via real pointer drag on #side-grip
+      {
+        const page = await openDemo(t, { width: vp.width, height: 760, mobile: true, compactSideW: 0, lang });
+        const grip = await page.locator("#side-grip").boundingBox();
+        assert.ok(grip, `${vp.width}-${lang}: side-grip visible`);
+        await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+        await page.mouse.down();
+        for (let x = grip.x + grip.width / 2 + 20; x <= vp.width - 100; x += 24) {
+          await page.mouse.move(x, grip.y + grip.height / 2);
+        }
+        await page.mouse.up();
+        await page.waitForTimeout(80);
+
+        const m = await readFooterLayout(page);
+        assert.ok(Math.abs(m.footW - (vp.maxSide - 1)) <= 2, `${vp.width}-${lang}-max: sidebar clamped to max ${vp.maxSide} (footW=${m.footW})`);
+        assert.deepEqual(
+          m.icons.map((b) => b.id),
+          ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+          `${vp.width}-${lang}-max: common status reveals #nav-changelog at max width`,
+        );
+        assert.equal(m.footOverflowX, false, `${vp.width}-${lang}-max: no X overflow`);
+        assert.equal(m.pill.textClipped, false, `${vp.width}-${lang}-max: pill text not clipped`);
+        assert.equal(m.pill.pillClipped, false, `${vp.width}-${lang}-max: pill box not clipped`);
+        assert.equal(m.iconsOwnHit, true, `${vp.width}-${lang}-max: all 5 icons hit themselves cleanly`);
+        for (let i = 0; i < m.icons.length; i++) {
+          assert.ok(m.icons[i].hitH >= 43.5, `${vp.width}-${lang}-max ${m.icons[i].id}: >=44px hit height`);
+          if (i > 0) assert.ok(m.icons[i - 1].hitRight <= m.icons[i].hitLeft + 0.5, `${vp.width}-${lang}-max: adjacent icons do not steal hits`);
+        }
+        const more = await readMore(page);
+        assert.equal(more.hasFoldChangelog, false, `${vp.width}-${lang}-max: More removes changelog when icon is shown`);
+        assert.equal(more.sepVisible, false, `${vp.width}-${lang}-max: More hides folded separator`);
+      }
+    }
+  }
+
+  // 2) Long status texts at max width: prefer showing #nav-changelog by shortening to compact pill when wide text won't fit,
+  //    expanding to full wide pill once space permits, never clipping or duplicating in More
+  const longCases = [
+    // 673 max (293px side / 272px content): "8/8 · 新版" & "12/12 · New" won't fit wide -> shorten to compact pill ("8/8", "12/12") and keep #nav-changelog visible
+    { width: 673, lang: "zh", total: 8, query: "ha=update&clean", expectShown: true, expectWide: false, label: "673-max-zh-update" },
+    { width: 673, lang: "en", total: 12, query: "ha=update&clean", expectShown: true, expectWide: false, label: "673-max-en-12-update" },
+    // 710 max (330px side / 309px content): "8/8 · 新版" & "Upd 10/12" fit wide; "100/100 · New" shortens to "100/100" and keeps #nav-changelog visible
+    { width: 710, lang: "zh", total: 8, query: "ha=update&clean", expectShown: true, expectWide: true, label: "710-max-zh-update" },
+    { width: 710, lang: "en", total: 12, query: "ha=update&clean", upgradeProgress: { done: 10 }, expectShown: true, expectWide: true, label: "710-max-en-upd-10of12" },
+    { width: 710, lang: "en", total: 100, query: "ha=update&clean", expectShown: true, expectWide: false, label: "710-max-en-100-update" },
+    // 720 max (340px side / 319px content) & 760 max (360px side / 339px content): even "100/100 · New" fits wide
+    { width: 720, lang: "en", total: 100, query: "ha=update&clean", expectShown: true, expectWide: true, label: "720-max-en-100-update" },
+    { width: 760, lang: "en", total: 100, query: "ha=update&clean", expectShown: true, expectWide: true, label: "760-max-en-100-update" },
+  ];
+  for (const sc of longCases) {
+    const page = await openDemo(t, {
+      width: sc.width, height: 760, mobile: true, compactSideW: 400,
+      lang: sc.lang, total: sc.total, query: sc.query, upgradeProgress: sc.upgradeProgress || null,
+    });
+    if (sc.upgradeProgress) {
+      await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    } else {
+      await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    }
+    const m = await readFooterLayout(page);
+    assert.equal(m.footOverflowX, false, `${sc.label}: no X overflow`);
+    assert.equal(m.pill.textClipped, false, `${sc.label}: pill "${m.pill.text}" never clips`);
+    assert.equal(m.pill.pillClipped, false, `${sc.label}: pill box never clips`);
+    const hasCl = m.icons.some((b) => b.id === "nav-changelog");
+    assert.equal(hasCl, sc.expectShown, `${sc.label}: expected changelog=${sc.expectShown} (pill="${m.pill.text}")`);
+    const isWide = await page.evaluate(() => document.querySelector(".side-foot").classList.contains("has-fold-wide-pill"));
+    assert.equal(isWide, sc.expectWide, `${sc.label}: expected wide pill=${sc.expectWide} (pill="${m.pill.text}")`);
+    const more = await readMore(page);
+    assert.equal(more.hasFoldChangelog, !sc.expectShown, `${sc.label}: More menu changelog XOR with footer icon`);
+  }
+
+  // 3) Cross-branch resilience (#t109310 / R1 P1-1): all 4 foldable widths (673, 710, 720, 760)
+  //    dragged from default to max with +6px left padding (12px -> 18px) still reveal #nav-changelog (shortening pill if needed)
+  for (const vp of [
+    { width: 673, maxSide: 293 },
+    { width: 710, maxSide: 330 },
+    { width: 720, maxSide: 340 },
+    { width: 760, maxSide: 360 },
+  ]) {
+    for (const lang of ["zh", "en"]) {
+      const page = await openDemo(t, { width: vp.width, height: 760, mobile: true, compactSideW: 0, lang });
+      await page.evaluate(() => {
+        document.querySelector(".side-foot").style.paddingLeft = "18px";
+      });
+      await page.waitForTimeout(40);
+      const beforeDrag = await readFooterLayout(page);
+      assert.deepEqual(
+        beforeDrag.icons.map((b) => b.id),
+        ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+        `${vp.width}-${lang}-pad18-default: default width stays folded`,
+      );
+      const grip = await page.locator("#side-grip").boundingBox();
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      for (let x = grip.x + grip.width / 2 + 20; x <= vp.width - 100; x += 24) {
+        await page.mouse.move(x, grip.y + grip.height / 2);
+      }
+      await page.mouse.up();
+      await page.waitForTimeout(80);
+      const m = await readFooterLayout(page);
+      assert.deepEqual(
+        m.icons.map((b) => b.id),
+        ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+        `${vp.width}-${lang}-max-pad18: #nav-changelog reveals with +6px left padding`,
+      );
+      assert.equal(m.footOverflowX, false, `${vp.width}-${lang}-max-pad18: no X overflow`);
+      assert.equal(m.pill.textClipped, false, `${vp.width}-${lang}-max-pad18: pill "${m.pill.text}" not clipped`);
+      assert.equal(m.iconsOwnHit, true, `${vp.width}-${lang}-max-pad18: all 5 icons hit cleanly`);
+      const more = await readMore(page);
+      assert.equal(more.hasFoldChangelog, false, `${vp.width}-${lang}-max-pad18: More removes changelog`);
+    }
+  }
+});
+
+test("R1 P1-2: online count crossing digits (9/10 <-> 10/10 at 710px EN fixed 300px) never toggles #nav-changelog or shifts #nav-wb", async (t) => {
+  const page = await openDemo(t, {
+    width: 710, height: 900, mobile: true, compactSideW: 300, lang: "en", total: 10, offlineCount: 1,
+  });
+  await page.waitForTimeout(80);
+  const s9 = await readFooterLayout(page);
+
+  const page10 = await openDemo(t, {
+    width: 710, height: 900, mobile: true, compactSideW: 300, lang: "en", total: 10, offlineCount: 0,
+  });
+  await page10.waitForTimeout(80);
+  const s10 = await readFooterLayout(page10);
+
+  assert.deepEqual(
+    s9.icons.map((b) => b.id),
+    s10.icons.map((b) => b.id),
+    `9/10 and 10/10 at 300px must keep identical icon set (9/10=${s9.icons.map((b) => b.id).join(",")}, 10/10=${s10.icons.map((b) => b.id).join(",")})`,
+  );
+  const wb9 = s9.icons.find((b) => b.id === "nav-wb");
+  const wb10 = s10.icons.find((b) => b.id === "nav-wb");
+  assert.ok(wb9 && wb10, "workbench icon visible in both states");
+  assert.ok(
+    Math.abs(wb9.left - wb10.left) <= 1,
+    `#nav-wb x must not jump between 9/10 and 10/10 (got ${wb9.left.toFixed(1)} vs ${wb10.left.toFixed(1)})`,
+  );
+  assert.equal(s9.pill.textClipped, false, `9/10 pill "${s9.pill.text}" must not clip`);
+  assert.equal(s10.pill.textClipped, false, `10/10 pill "${s10.pill.text}" must not clip`);
+  assert.equal(s9.footOverflowX, false);
+  assert.equal(s10.footOverflowX, false);
 });
