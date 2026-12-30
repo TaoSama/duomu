@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,16 +66,22 @@ func TestExtMarketPublicRelease(t *testing.T) {
 	marketWeb = server.URL
 	t.Cleanup(func() { marketWeb = oldWeb })
 	pkg := &MarketPackage{URL: "release:v1/example.tar.gz", Size: int64(len(payload)), SHA256: sha256Hex([]byte(payload))}
-	got, err := downloadMarketRelease(context.Background(), "example/tools", "", pkg)
-	if err != nil || string(got) != payload {
+	home := t.TempDir()
+	part, release, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(part); err != nil || string(got) != payload {
 		t.Fatalf("public release: %q, %v", got, err)
 	}
+	release()
 	pkg.SHA256 = strings.Repeat("0", 64)
-	if _, err := downloadMarketRelease(context.Background(), "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "sha256") {
+	if _, _, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("wrong checksum: %v", err)
 	}
+	pkg.SHA256 = sha256Hex([]byte(payload))
 	pkg.Size++
-	if _, err := downloadMarketRelease(context.Background(), "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "字节") {
+	if _, _, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "字节") {
 		t.Fatalf("wrong size: %v", err)
 	}
 }

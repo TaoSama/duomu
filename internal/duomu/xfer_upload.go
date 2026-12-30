@@ -254,13 +254,14 @@ func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 			filepath.Join(root, "copy"),
 			filepath.Join(root, routerXferScope),
 			filepath.Join(root, routerPullScope),
+			filepath.Join(root, packagePullScope),
 		}
 	}
 	m.mu.Lock() // no transfer can start on what is being removed
 	defer m.mu.Unlock()
 	var idle []xferIdle
 	for _, sub := range subDirs {
-		if base := filepath.Base(sub); base == "copy" || base == routerPullScope {
+		if base := filepath.Base(sub); base == "copy" || base == routerPullScope || base == packagePullScope {
 			idle = append(idle, cleanXferPulls(sub, now, m.activeSetLocked(sub))...)
 		} else {
 			idle = append(idle, cleanXferStage(sub, now, m.activeSetLocked(sub))...)

@@ -37,7 +37,11 @@ func (r xferReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.src.Read(b)
+	n, err := r.src.Read(b)
+	if stall, ok := r.ctx.Value(xferStallKey{}).(*time.Timer); ok && n > 0 {
+		stall.Reset(xferStallTime)
+	}
+	return n, err
 }
 
 func xferDigest(ctx context.Context, r io.Reader) (string, error) {
@@ -234,15 +238,22 @@ func xferCopyError(err error) error {
 	return &xferNetworkError{err}
 }
 
+// xferStallTime is how long an attempt may go without receiving a byte.
+var xferStallTime = time.Minute
+
+type xferStallKey struct{}
+
 // Replay only idempotent chunk requests, never a commit.
 func xferRetry(ctx context.Context, fn func(context.Context) error) error {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		chunk, cancel := context.WithTimeout(ctx, time.Minute)
-		err := fn(chunk)
-		timeout := errors.Is(chunk.Err(), context.DeadlineExceeded)
+		chunk, cancel := context.WithCancel(ctx)
+		stall := time.AfterFunc(xferStallTime, cancel)
+		err := fn(context.WithValue(chunk, xferStallKey{}, stall))
+		timeout := chunk.Err() != nil
+		stall.Stop()
 		cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()

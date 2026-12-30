@@ -2,13 +2,14 @@ package duomu
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -80,49 +81,65 @@ func (h *extHost) fetchEntry(ctx context.Context, mk ExtMarket, e *MarketEntry, 
 	token := toks[repo]
 	repoPath := marketRepoPath(repo)
 	if e.Package == nil {
-		tarball, err := marketGET(ctx, marketAPI+"/repos/"+repoPath+"/tarball/"+url.PathEscape(commit), "application/vnd.github+json", token, marketTarMost)
-		if err != nil {
-			return fmt.Errorf("下载：%v", err)
-		}
-		return extractSubdir(tarball, e.Path, dst)
+		return spoolPackage(h.home, func(w io.Writer) error {
+			if _, err := marketGETTo(ctx, marketAPI+"/repos/"+repoPath+"/tarball/"+url.PathEscape(commit), "application/vnd.github+json", token, marketTarMost, "", w); err != nil {
+				return fmt.Errorf("下载：%v", err)
+			}
+			return nil
+		}, func(f *os.File) error { return extractSubdir(f, e.Path, dst) })
 	}
-	b, err := downloadMarketRelease(ctx, repoPath, token, e.Package)
+	part, release, err := downloadMarketRelease(ctx, h.home, repoPath, token, e.Package)
 	if err != nil {
-		return fmt.Errorf("下载 %s：%v", e.Package.URL, err)
+		return fmt.Errorf("下载 %s：%w", e.Package.URL, err)
 	}
-	return extractMarketArchive(b, dst)
+	defer release()
+	defer dropXferPull(part)
+	f, err := os.Open(part)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return extractMarketArchive(f, dst)
 }
 
 // downloadMarketRelease checks the size and sha256 of the public or private asset.
-func downloadMarketRelease(ctx context.Context, repoPath, token string, p *MarketPackage) ([]byte, error) {
+// The caller has the file until release.
+func downloadMarketRelease(ctx context.Context, home, repoPath, token string, p *MarketPackage) (part string, release func(), err error) {
 	tag, file, ok := p.release()
 	if !ok || !p.valid() {
-		return nil, fmt.Errorf("索引里的 package 不对")
+		return "", nil, fmt.Errorf("索引里的 package 不对")
 	}
-	var b []byte
-	var err error
+	src := xferPullSource{sha: p.SHA256}
 	if token == "" {
-		endpoint := marketWeb + "/" + repoPath + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(file)
-		b, err = marketGET(ctx, endpoint, "", "", p.Size)
+		src.url = marketWeb + "/" + repoPath + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(file)
 	} else {
-		b, err = downloadPrivateMarketRelease(ctx, marketAPI+"/repos/"+repoPath, tag, file, token, p.Size)
+		if src.url, err = privateMarketReleaseURL(ctx, marketAPI+"/repos/"+repoPath, tag, file, token, p.Size); err != nil {
+			return "", nil, err
+		}
+		src.header = http.Header{"Accept": {"application/octet-stream"}, "Authorization": {"Bearer " + token}}
 	}
-	if err != nil {
-		return nil, err
+	part, size, release, err := pullPackage(ctx, home, src, p.Size)
+	var status *nodeStatusError
+	switch {
+	case errors.Is(err, errXferPullVerifyRetry):
+		return "", nil, fmt.Errorf("sha256 和索引不一致")
+	case errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusUnauthorized):
+		return "", nil, fmt.Errorf("%d %s（私有仓库要填 token）", status.Code, http.StatusText(status.Code))
+	case err != nil:
+		return "", nil, err
 	}
-	if int64(len(b)) != p.Size {
-		return nil, fmt.Errorf("下载到 %d 字节，索引写的是 %d", len(b), p.Size)
+	if size != p.Size {
+		dropXferPull(part)
+		release()
+		return "", nil, fmt.Errorf("下载到 %d 字节，索引写的是 %d", size, p.Size)
 	}
-	if sha256Hex(b) != strings.ToLower(p.SHA256) {
-		return nil, fmt.Errorf("sha256 和索引不一致")
-	}
-	return b, nil
+	return part, release, nil
 }
 
-func downloadPrivateMarketRelease(ctx context.Context, repoAPI, tag, file, token string, size int64) ([]byte, error) {
+func privateMarketReleaseURL(ctx context.Context, repoAPI, tag, file, token string, size int64) (string, error) {
 	raw, err := marketGET(ctx, repoAPI+"/releases/tags/"+url.PathEscape(tag), "application/vnd.github+json", token, marketTarMost)
 	if err != nil {
-		return nil, fmt.Errorf("读不到 Release %s：%v", tag, err)
+		return "", fmt.Errorf("读不到 Release %s：%v", tag, err)
 	}
 	var rel struct {
 		Assets []struct {
@@ -132,26 +149,26 @@ func downloadPrivateMarketRelease(ctx context.Context, repoAPI, tag, file, token
 		} `json:"assets"`
 	}
 	if err := json.Unmarshal(raw, &rel); err != nil {
-		return nil, fmt.Errorf("Release %s 的应答不是合法的 JSON", tag)
+		return "", fmt.Errorf("Release %s 的应答不是合法的 JSON", tag)
 	}
 	var id int64
 	for _, a := range rel.Assets {
 		if a.Name == file {
 			if a.Size != size {
-				return nil, fmt.Errorf("%s 有 %d 字节，索引写的是 %d", file, a.Size, size)
+				return "", fmt.Errorf("%s 有 %d 字节，索引写的是 %d", file, a.Size, size)
 			}
 			id = a.ID
 		}
 	}
 	if id == 0 {
-		return nil, fmt.Errorf("Release %s 里没有 %s", tag, file)
+		return "", fmt.Errorf("Release %s 里没有 %s", tag, file)
 	}
-	return marketGET(ctx, fmt.Sprintf("%s/releases/assets/%d", repoAPI, id), "application/octet-stream", token, size)
+	return fmt.Sprintf("%s/releases/assets/%d", repoAPI, id), nil
 }
 
 // extractSubdir writes the files under subdir of a GitHub tarball into dst,
 // dropping its top directory.
-func extractSubdir(tarball []byte, subdir, dst string) error {
+func extractSubdir(tarball io.Reader, subdir, dst string) error {
 	prefix := strings.Trim(subdir, "/") + "/"
 	err := extractTar(tarball, dst, marketTarMost, func(name string) (string, bool) {
 		_, name, ok := strings.Cut(name, "/")
@@ -172,8 +189,8 @@ var errEmptyPackage = fmt.Errorf("包里没有文件")
 // extractTar writes the entries of a .tar.gz that pick keeps (and renames)
 // into dst. Links, devices, paths leaving dst, a file over extFileMost and
 // more than most bytes in all are refused.
-func extractTar(tgz []byte, dst string, most int64, pick func(name string) (string, bool)) error {
-	gz, err := gzip.NewReader(bytes.NewReader(tgz))
+func extractTar(tgz io.Reader, dst string, most int64, pick func(name string) (string, bool)) error {
+	gz, err := gzip.NewReader(tgz)
 	if err != nil {
 		return fmt.Errorf("不是 gzip：%v", err)
 	}
