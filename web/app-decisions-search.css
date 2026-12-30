@@ -64,7 +64,7 @@
 .pill.approval-mark { gap: 5px; height: auto; margin-top: 4px; padding: 1px 7px; line-height: 1.4; }
 .pill.approval-mark::before { width: 5px; height: 5px; }
 .ask-q .ctx { margin-top: 8px; max-height: 32vh; overflow: auto; color: var(--t-secondary); font-size: calc(var(--fs-meta) + 0.5px); line-height: calc(var(--lh-ui) + 0.15); overflow-wrap: anywhere; }
-.ask-q .ctx p { margin: 0 0 6px; text-wrap: pretty; }
+.ask-q .ctx p { margin: 0 0 6px; text-wrap: pretty; white-space: pre-wrap; }
 .ask-q .ctx p:last-child, .ask-q .ctx pre:last-child { margin-bottom: 0; }
 .ask-q .ctx-code { margin: 2px 0 8px; padding: 7px 10px; border-radius: calc(8px * var(--round)); background: var(--bg-2); border: var(--bw) solid var(--line); font: calc(var(--fs-small) + 0.5px)/calc(var(--lh-code) - 0.05) var(--mono); color: var(--fg); white-space: pre-wrap; word-break: break-all; }
 .approval-context { margin: 10px 0; padding: 10px 12px; border-radius: calc(8px * var(--round)); background: var(--bg-3); }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,263 @@ func TestDreamBlockedStillNotifies(t *testing.T) {
 	sent := strings.Join(got(), "\n")
 	if !strings.Contains(sent, "整理记忆时停在一个确认上") || strings.Contains(sent, "#/d/") {
 		t.Fatalf("dream notice: %q", sent)
+	}
+}
+
+// Every device draws the same pending list: once one of them settles an item,
+// the others stop listing it and a late answer is refused. Handing the item to
+// Duomu is only a message, so it stays open everywhere.
+func TestWorkbenchAnswerSettlesOnEveryDevice(t *testing.T) {
+	say, dismiss, decide := "/api/super/say", "/api/super/dismiss", "/api/super/decide"
+	cases := []struct {
+		name  string
+		opts  []string
+		check bool
+		path  string
+		body  func(id string) map[string]any
+		open  bool
+	}{
+		{name: "pick", opts: []string{"灰度", "全量"}, path: say, body: func(id string) map[string]any {
+			return map[string]any{"text": "灰度", "re": id, "pick": true}
+		}},
+		{name: "ignore", opts: []string{"灰度", "全量"}, path: dismiss, body: func(id string) map[string]any { return map[string]any{"id": id} }},
+		{name: "ack", check: true, path: dismiss, body: func(id string) map[string]any { return map[string]any{"id": id} }},
+		{name: "hand over", opts: []string{"灰度", "全量"}, open: true, path: say, body: func(id string) map[string]any {
+			return map[string]any{"text": "请接手工作台事项「选部署方式」（待确认 " + id + "）。\n\n请给建议"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			e, problem := sp.Reply(mainThread, "选部署方式", "", tc.opts, tc.check)
+			if problem != "" {
+				t.Fatal(problem)
+			}
+			if got := pendingIDs(t, call); !slices.Equal(got, []string{e.ID}) {
+				t.Fatalf("pending before = %v", got)
+			}
+			if rec := call(http.MethodPost, tc.path, tc.body(e.ID)); rec.Code != http.StatusOK {
+				t.Fatalf("first device = %d: %s", rec.Code, rec.Body)
+			}
+			want, code := []string{}, http.StatusConflict
+			if tc.open {
+				want, code = []string{e.ID}, http.StatusOK
+			}
+			if got := pendingIDs(t, call); !slices.Equal(got, want) {
+				t.Fatalf("second device lists %v, want %v", got, want)
+			}
+			late := map[string]any{"id": e.ID}
+			if !tc.check {
+				late["choice"] = "全量"
+			}
+			if rec := call(http.MethodPost, decide, late); rec.Code != code {
+				t.Fatalf("second device answers = %d, want %d: %s", rec.Code, code, rec.Body)
+			}
+		})
+	}
+}
+
+const dialogRule = "────────────────────────"
+
+// longDialog is testDialog under a rule, with lines echoed after the command.
+func longDialog(command string, lines int) string {
+	body := "│   " + command + "\n" + strings.Repeat("│   echo ok\n", lines)
+	return strings.Replace(strings.Replace(testDialog, "╭────╮", dialogRule, 1), "│   git push origin main\n", body, 1)
+}
+
+func readAsk(t *testing.T, sp *Super, pane string) (sig string, a Approval) {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/panes/"+pane+"/ask", nil)
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	sp.s.paneAsk(rec, req)
+	var out struct {
+		Sig      string
+		Approval Approval
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Sig == "" {
+		t.Fatalf("ask = %s (%v)", rec.Body, err)
+	}
+	return out.Sig, out.Approval
+}
+
+func TestLongDialogIsAnsweredOnlyWhenReadInFull(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		truncated bool
+	}{{"bounded by its rule", false}, {"its top is off the screen", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = longDialog("git push origin main", 55)
+			if tc.truncated {
+				_, f.panes[w.PaneID].screen, _ = strings.Cut(f.panes[w.PaneID].screen, "main\n")
+			}
+			sig, a := readAsk(t, sp, w.PaneID)
+			if a.Truncated != tc.truncated || strings.Contains(a.Question, "git push origin main") == tc.truncated {
+				t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+			}
+			yes := map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}
+			if tc.truncated {
+				code, out := decide(t, sp, yes)
+				if code != http.StatusConflict || out["truncated"] != true {
+					t.Fatalf("answering a dialog cut short = %d %v", code, out)
+				}
+				return
+			}
+			f.panes[w.PaneID].screen = longDialog("git push origin other", 55)
+			if code, out := decide(t, sp, yes); code != http.StatusConflict {
+				t.Fatalf("an old Yes on another command = %d %v", code, out)
+			}
+			f.panes[w.PaneID].screen = longDialog("git push origin main", 55)
+			if code, out := decide(t, sp, yes); code != http.StatusOK {
+				t.Fatalf("Yes on the dialog that was read = %d %v", code, out)
+			}
+		})
+	}
+}
+
+func TestApprovalKnowsWhereItBegins(t *testing.T) {
+	menu := "\n❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel"
+	history := strings.Repeat("an earlier reply\n", 40)
+	for _, tc := range []struct {
+		name, screen string
+		truncated    bool
+	}{
+		{"scrolled off a short terminal", "  && rm -rf build\n  && git push\nProceed?" + menu, true},
+		{"whole on a short screen", "Run it?\n  git push\nProceed?" + menu, false},
+		{"Antigravity below a long reply", history + "\nRequesting permission for:\n  git push\n\nRun this command?" + menu, false},
+		{"unknown dialog below a long reply", history + "\nSomething new\n  git push\nProceed?" + menu, true},
+	} {
+		if a := parseApproval(tc.screen); a.Truncated != tc.truncated || len(a.Choices) != 2 {
+			t.Errorf("%s: truncated = %v, question = %q", tc.name, a.Truncated, a.Question)
+		}
+	}
+}
+
+func TestApprovalKeepsARuleInsideTheCommand(t *testing.T) {
+	a := parseApproval(longDialog("git push origin main\n│   ────────────────────────", 3))
+	if a.Truncated || !strings.Contains(a.Question, "git push origin main") {
+		t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+	}
+}
+
+func TestCodexApprovalWithoutARuleStartsAtItsHeading(t *testing.T) {
+	screen := strings.Repeat("• Ran git status\n", 30) + "\n  Would you like to run the following command?\n\n  $ git push origin main\n" +
+		strings.Repeat("    echo ok\n", 40) + "\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel"
+	a := parseApproval(screen)
+	if a.Truncated || !strings.HasPrefix(strings.TrimSpace(a.Question), "Would you like to run") || !strings.Contains(a.Question, "git push") {
+		t.Fatalf("truncated = %v, question = %q", a.Truncated, a.Question)
+	}
+}
+
+func TestLateDismissKeepsTheAnswer(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	e, problem := sp.Reply(mainThread, "选部署方式", "", []string{"是", "否"}, false)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if rec := call(http.MethodPost, "/api/super/say", map[string]any{"text": "否", "re": e.ID, "pick": true}); rec.Code != http.StatusOK {
+		t.Fatalf("answer = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := call(http.MethodPost, "/api/super/dismiss", map[string]any{"id": e.ID}); rec.Code != http.StatusConflict {
+		t.Fatalf("late dismiss = %d: %s", rec.Code, rec.Body)
+	}
+	if d := decisionOf(t, sp, "id="+e.ID); d.Answer == nil || d.Answer.Choice != "否" || d.Answer.Dismissed {
+		t.Fatalf("answer after a late dismiss = %+v", d.Answer)
+	}
+}
+
+func TestAnOldYesNeverFitsChangedWhitespace(t *testing.T) {
+	const command = "git push origin main"
+	screen := func(edge, cmd string) string {
+		return strings.Replace(strings.Replace(testDialog, "╭────╮", edge, 1), command, cmd, 1)
+	}
+	for _, edge := range []string{"╭────╮", "╭" + strings.Repeat("─", 78) + "╮"} {
+		for _, tc := range [][2]string{
+			{"echo git push origin main", "echo\n│   git push origin main"},
+			{`echo "a  b"`, `echo "a b"`},
+			{"if x; then\n│     a\n│   fi", "if x; then\n│   a\n│   fi"},
+			{"a\n│   b", "a\n│\n│   b"},
+		} {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = screen(edge, tc[0])
+			sig, a := readAsk(t, sp, w.PaneID)
+			if a.Truncated {
+				t.Fatalf("%q reads as cut short", tc[0])
+			}
+			yes := map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}
+			f.panes[w.PaneID].screen = screen(edge, tc[1])
+			if code, out := decide(t, sp, yes); code != http.StatusConflict {
+				t.Errorf("Yes for %q on %q = %d %v", tc[0], tc[1], code, out)
+			}
+			f.panes[w.PaneID].screen = screen(edge, tc[0])
+			if code, out := decide(t, sp, yes); code != http.StatusOK {
+				t.Errorf("Yes for %q = %d %v", tc[0], code, out)
+			}
+		}
+	}
+}
+
+// The terminal's own wrapping cannot be told from a break in the command, so a
+// Yes only holds for the lines it was given on.
+func TestAnOldYesNeverFitsACommandMovedOntoOtherLines(t *testing.T) {
+	x := strings.Repeat("x", 23)
+	screen := func(width int, command string) string {
+		return strings.Repeat("─", width) + "\n Bash command\n\n   " + strings.ReplaceAll(command, "\n", "\n   ") +
+			"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+	}
+	python := func(indent string) string {
+		return "python - <<'PY'\nif False:\n    pass # 123456789012345678\n" + indent + "print('publish')\nPY"
+	}
+	entries := map[string]func(*testing.T, *Super, string, string) int{
+		"hub": func(t *testing.T, sp *Super, pane, sig string) int {
+			code, _ := decide(t, sp, map[string]any{"pane": pane, "sig": sig, "choice": "Yes"})
+			return code
+		},
+		"node": func(t *testing.T, sp *Super, pane, sig string) int {
+			b, _ := json.Marshal(map[string]any{"sig": sig, "choice": "Yes"})
+			req := httptest.NewRequest("POST", "/", bytes.NewReader(b))
+			req.SetPathValue("id", pane)
+			rec := httptest.NewRecorder()
+			sp.s.paneDecide(rec, req)
+			return rec.Code
+		},
+	}
+	for name, tc := range map[string]struct{ before, after string }{
+		"a statement leaves its block": {screen(34, python("    ")), screen(34, python(""))},
+		"an argument becomes a command": {screen(80, "echo "+x+" git push origin main"),
+			screen(34, "echo "+x+"\ngit push origin main")},
+	} {
+		for entry, answer := range entries {
+			t.Run(name+"/"+entry, func(t *testing.T) {
+				sp, f, w, _ := decisionTestSuper(t)
+				f.panes[w.PaneID].screen = tc.before
+				sig, a := readAsk(t, sp, w.PaneID)
+				if a.Truncated {
+					t.Fatal("reads as cut short")
+				}
+				f.panes[w.PaneID].screen = tc.after
+				if code := answer(t, sp, w.PaneID, sig); code != http.StatusConflict {
+					t.Errorf("old Yes = %d", code)
+				}
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if p := f.panes[w.PaneID]; len(p.sentKeys)+len(p.writes) != 0 {
+					t.Errorf("wrote %q %q", p.sentKeys, p.writes)
+				}
+			})
+		}
+	}
+}
+
+func TestADialogWithNothingButChoicesIsNotAnswered(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	f.panes[w.PaneID].screen = "❯ 1. Yes\n  2. No\n\nEnter to confirm · Esc to cancel"
+	sig, a := readAsk(t, sp, w.PaneID)
+	if !a.Truncated {
+		t.Fatalf("question = %q reads as complete", a.Question)
+	}
+	if code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "sig": sig, "choice": "Yes"}); code != http.StatusConflict || out["truncated"] != true {
+		t.Fatalf("Yes on it = %d %v", code, out)
 	}
 }

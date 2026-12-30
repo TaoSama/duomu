@@ -158,9 +158,9 @@
     } };
   }
 
-  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, item, module, readable, route, read, confirmSummary, active, goHome, refresh }) {
+  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, confirmSummary, active, goHome, refresh }) {
     let records = storage.read() || {}, snoozing = "", assisting, confirming, sending = false;
-    const delegating = new Set();
+    const acting = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
@@ -193,11 +193,24 @@
     async function handleReview(button) {
       const id = button.dataset.wbItem;
       const current = validID(id) ? item(id) : null;
-      if (!current || !active(id) || delegating.has(id)) return;
-      switch (button.dataset.wbTriageAction) {
-        case "done":
-          setReview(id, { at: Date.now(), state: "done" }, tx("wb.triageMarkedDone", "已完成"));
+      if (!active(id) || acting.has(id)) return;
+      if (!current) { toast(tx("wb.triageGone", "这条待处理事项已不可用"), "attn"); refresh(); return; }
+      const act = button.dataset.wbTriageAction;
+      switch (act) {
+        case "ack":
+        case "ignore":
+        case "resend":
+        case "pick": {
+          const choice = button.dataset.wbChoice;
+          if (act === "pick" && !current.options?.includes(choice)) return;
+          acting.add(id);
+          busy(button, true);
+          try {
+            const settled = await (act === "pick" ? decisions.pick(current, choice) : decisions[act](id));
+            if (settled && active(id)) goHome();
+          } finally { acting.delete(id); busy(button, false); refresh(); }
           break;
+        }
         case "snooze": {
           if (snooze().open) return;
           snoozing = id;
@@ -209,18 +222,18 @@
           break;
         }
         case "delegate": {
-          delegating.add(id);
+          acting.add(id);
           busy(button, true);
           try {
             const draft = $("#wb-triage-draft");
             const request = window.duomuWorkbenchText.preview(draft.value).trim();
             if (!request) { draft.focus(); toast(tx("wb.triageNeedDraft", "请填写要交给 Duomu 的草稿"), "attn"); return; }
-            const text = `请接手工作台事项「${current.canonicalTitle || current.title}」（待确认 ${id}）。\n\n${request}`;
+            const text = window.duomuWorkbenchTodayData.handoffText(current.canonicalTitle || current.title, id, request);
             if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Duomu？"), text, ok: tx("inbox.handoffBtn", "交给 Duomu") })) || !active(id) || !item(id)) return;
             await api("/api/super/say", { body: { text } });
-            if (active(id) && item(id)) setReview(id, { at: Date.now(), state: "done" }, tx("wb.triageDelegated", "已交给 Duomu"));
-            else toast(tx("wb.triageDelegated", "已交给 Duomu"));
-          } finally { delegating.delete(id); busy(button, false); }
+            toast(tx("wb.triageDelegated", "已交给 Duomu"));
+            if (active(id)) goHome();
+          } finally { acting.delete(id); busy(button, false); }
           break;
         }
       }
@@ -228,7 +241,7 @@
 
     function chooseSnooze(event) {
       const at = Number(event.target.closest("[data-wb-snooze-at]")?.dataset.wbSnoozeAt);
-      if (!Number.isFinite(at) || at <= Date.now() || !validID(snoozing) || !active(snoozing) || !item(snoozing) || delegating.has(snoozing)) return;
+      if (!Number.isFinite(at) || at <= Date.now() || !validID(snoozing) || !active(snoozing) || !item(snoozing) || acting.has(snoozing)) return;
       snooze().close();
       setReview(snoozing, { at, state: "snoozed" }, tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(at) }));
     }
