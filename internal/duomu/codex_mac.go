@@ -2,7 +2,9 @@ package duomu
 
 import (
 	"context"
+	"errors"
 	"log"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +27,17 @@ func (s *Server) codexLaunchArgs(ctx context.Context, herdrKind, paneID string, 
 	if alias == nil {
 		alias = s.codexAlias(ctx, machine, "codex", "")
 	}
-	if codexModeSet(args) || codexModeSet(s.codexAliasArgs(ctx, machine, alias)) {
+	if !s.codexTakesFlag(ctx, machine, alias, args) {
 		return args
 	}
 	return insertBeforeDoubleDash(args, []string{codexNoDaemonFlag})
+}
+
+// codexTakesFlag: typing a (nil: plain codex) then args surely accepts the
+// flag. When unsure it doesn't: another prompt from macOS beats a failed launch.
+func (s *Server) codexTakesFlag(ctx context.Context, machine string, a *LauncherAlias, args []string) bool {
+	bound, ok := s.codexAliasArgs(ctx, machine, a)
+	return ok && !slices.Contains(bound, "--") && !codexModeSet(append(bound, args...))
 }
 
 // codexModeSet: args already say where Codex runs. It refuses the flag twice
@@ -51,22 +60,31 @@ func (s *Server) codexAlias(ctx context.Context, machine, name, via string) *Lau
 }
 
 // codexAliasArgs is what typing a's name puts after codex: the shell expands
-// the command an alias starts with again, unless it is the alias itself.
-func (s *Server) codexAliasArgs(ctx context.Context, machine string, a *LauncherAlias) []string {
-	var args []string
+// the command an alias runs again, unless it is the alias itself, so the inner
+// alias's args come first. ok is false when its text or the list can't tell.
+func (s *Server) codexAliasArgs(ctx context.Context, machine string, a *LauncherAlias) (args []string, ok bool) {
 	for seen := map[string]bool{}; a != nil && !seen[a.Name]; {
 		seen[a.Name] = true
-		args = append(args, a.launchArgs()...)
 		words, err := shellSplit(a.Command)
+		segs, trailingOp := segmentsWithOps(words)
+		if err != nil || len(segs) == 0 || trailingOp != "" {
+			return nil, false
+		}
+		words = segs[len(segs)-1].words
 		for len(words) > 0 && assignRe.MatchString(words[0].text) {
 			words = words[1:]
 		}
-		if err != nil || len(words) == 0 || words[0].quotedLead {
+		if len(words) == 0 || slices.ContainsFunc(words, func(w shWord) bool { return w.expandShell || w.unquotedRedir }) {
+			return nil, false
+		}
+		args = append(slices.Clone(a.launchArgs()), args...)
+		if words[0].quotedLead {
 			break
 		}
 		a = s.codexAlias(ctx, machine, words[0].text, a.Via)
 	}
-	return args
+	snap, read := s.aliases.get(machine)
+	return args, read && snap.err == ""
 }
 
 func (s *Server) paneOnMac(paneID string) bool {
@@ -116,20 +134,26 @@ func (s *Server) tellCodexResume(ctx context.Context, paneID, session string) er
 	if err != nil {
 		return err
 	}
-	running := false
-	for _, p := range info.ForegroundProcesses {
-		running = running || slices.Contains(p.Argv, codexNoDaemonFlag)
+	if !slices.ContainsFunc(info.ForegroundProcesses, func(p PaneProcess) bool { return codexRunsItself(p.Argv) }) {
+		return errors.New("its foreground process is not a codex " + codexNoDaemonFlag)
 	}
 	// herdr types the command into the shell, which expands an alias codex.
 	_, machine := split(paneID)
-	bound := s.codexAliasArgs(ctx, machine, s.codexAlias(ctx, machine, "codex", ""))
-	if !running || codexModeSet(bound) || slices.Contains(bound, "--") {
+	if !s.codexTakesFlag(ctx, machine, s.codexAlias(ctx, machine, "codex", ""), nil) {
 		return nil
 	}
 	return s.herdr.Call(ctx, "pane.report_agent_session", map[string]any{
 		"pane_id": paneID, "source": "duomu", "agent": "codex",
 		"resume_argv": []string{"codex", codexNoDaemonFlag, "resume", session},
 	}, nil)
+}
+
+func codexRunsItself(argv []string) bool {
+	if len(argv) == 0 || path.Base(argv[0]) != "codex" {
+		return false
+	}
+	flag, end := slices.Index(argv, codexNoDaemonFlag), slices.Index(argv, "--")
+	return flag > 0 && (end < 0 || flag < end)
 }
 
 func (sp *Super) startTellingCodexResumes(ctx context.Context, agents []Agent) {

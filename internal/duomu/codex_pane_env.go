@@ -116,9 +116,9 @@ func stripManagedCodexArgs(args []string, managed map[string]bool) []string {
 }
 
 // aliasLaunchLine formats the command typed into a pane for startThroughAlias.
-// When launching Codex with injected shell_environment_policy.set overrides or
-// --no-daemon through an alias whose expansion contains `--` or a conflicting
-// override for a managed key, it expands the alias so they land at Codex's
+// When launching Codex with injected shell_environment_policy.set overrides
+// through an alias whose expansion contains `--` or a conflicting override for
+// a managed key, it expands the alias so the overrides land at Codex's
 // top-level option position strictly before the first `--`, with any spoofed
 // override removed.
 func aliasLaunchLine(herdrKind string, a *LauncherAlias, args []string) (string, error) {
@@ -139,8 +139,6 @@ func aliasLaunchLine(herdrKind string, a *LauncherAlias, args []string) (string,
 	if line, ok, err := codexExpandedAliasLine(a, envOverrides, managed, restForwarded); ok || err != nil {
 		return line, err
 	}
-	// The alias's "--" can't be rewritten: after it the flag would be a prompt.
-	envOverrides = slices.DeleteFunc(envOverrides, func(w string) bool { return w == codexNoDaemonFlag })
 	ordered := make([]string, 0, 1+len(restForwarded)+len(envOverrides))
 	ordered = append(ordered, a.Name)
 	ordered = append(ordered, insertBeforeDoubleDash(restForwarded, envOverrides)...)
@@ -153,10 +151,6 @@ func splitCodexShellEnvArgs(args []string) (overrides []string, managed map[stri
 		if w == "--" {
 			rest = append(rest, args[i:]...)
 			break
-		}
-		if w == codexNoDaemonFlag {
-			overrides = append(overrides, w)
-			continue
 		}
 		flag, val, inline := strings.Cut(w, "=")
 		if flag == "-c" || flag == "--config" {
