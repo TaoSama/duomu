@@ -86,6 +86,7 @@ func (h *Herdr) forgetLiveName(pane, name string) {
 		func(loc agentLocation) bool { return loc.name == name },
 		func(lp string) bool { return lp == pane },
 	)
+	h.bumpNameRevLocked(name)
 }
 
 // hasName reports whether some live-sampled agent currently holds name.
