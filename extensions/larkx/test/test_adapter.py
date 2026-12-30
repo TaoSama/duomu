@@ -50,6 +50,15 @@ def tree(rt):
     return [node(e) for e in rt.elementIds]
 
 
+def recording_backend(posts):
+    def post(*args, before_submit, **kw):
+        before_submit("")
+        posts.append(args)
+        return "sent-id"
+
+    return types.SimpleNamespace(post=post)
+
+
 class Outbox(unittest.TestCase):
     def test_failed_claim_can_retry_the_same_ref(self):
         from main import Extension
@@ -60,7 +69,7 @@ class Outbox(unittest.TestCase):
             ext = Extension()
             ext.data, ext.account, ext.lark = data, "test-account", lark
             posts = []
-            ext.backend = types.SimpleNamespace(post=lambda *args: posts.append(args) or "sent-id")
+            ext.backend = recording_backend(posts)
             request = {"ref": "test-ref", "chat": "test-chat", "text": "answer"}
 
             with patch.object(ext, "_write_json_locked", side_effect=OSError("disk unavailable")):
@@ -86,7 +95,7 @@ class Outbox(unittest.TestCase):
             ext = Extension()
             ext.data, ext.account, ext.lark = data, "test-account", lark
             posts = []
-            ext.backend = types.SimpleNamespace(post=lambda *args: posts.append(args) or "sent-id")
+            ext.backend = recording_backend(posts)
             request = {"ref": "progress", "chat": "chat", "text": "working"}
             before_claim, allow_claim = Event(), Event()
             after_claim, allow_send = Event(), Event()
@@ -95,10 +104,9 @@ class Outbox(unittest.TestCase):
             def gated_claim(ref):
                 before_claim.set()
                 self.assertTrue(allow_claim.wait(5))
-                result = claim(ref)
+                claim(ref)
                 after_claim.set()
                 self.assertTrue(allow_send.wait(5))
-                return result
 
             self.assertEqual(ext.send_status(request), {"state": "not_found"})
             with patch.object(ext, "_claim_send", side_effect=gated_claim), ThreadPoolExecutor(1) as pool:

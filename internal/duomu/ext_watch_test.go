@@ -865,7 +865,7 @@ func TestExtWatchEchoSuppressionAndTimerRmCleansWatch(t *testing.T) {
 	if _, _, err := h.fileIncoming(m, incomingMsg{
 		Chat: "oc_echo", ChatName: "Echo", ChatKind: "dm",
 		ID: "echo-1", Sender: "me", SenderName: "Me", Mine: true,
-		Text: "Done.\n" + defaultFooter, At: now, Live: true,
+		Text: "Done.\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", At: now, Live: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

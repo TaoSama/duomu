@@ -352,6 +352,21 @@ def to_text(L, rich, drop_at="", emojis=None):
     return to_text_with_mentions(L, rich, drop_at=drop_at, emojis=emojis)[0]
 
 
+def rendered_text(L, rt, emojis=None, drop_at=""):
+    """Exact visible text that to_text() produces when Feishu echoes rt back."""
+    rich = {
+        "elementIds": list(rt.elementIds),
+        "innerText": rt.innerText,
+        "elements": {
+            "dictionary": {
+                key: {"tag": el.tag, "property": el.property, "childIds": list(el.childIds)}
+                for key, el in rt.elements.dictionary.items()
+            }
+        },
+    }
+    return to_text(L, rich, drop_at=drop_at, emojis=emojis).strip()
+
+
 def _slice_parts(parts, start, end):
     out, pos = [], 0
     for text, mark in parts:

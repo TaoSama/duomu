@@ -78,6 +78,21 @@ class DocTests(unittest.TestCase):
                 {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "字" * 4000, "ai_footer": False})
         self.assertEqual(self.req()["text"], "字" * 4000)
 
+    def test_reply_uses_host_rendered_footer_verbatim(self):
+        custom = fixtures.HOST_FOOTER
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "文档回复"}, "req-host-1",
+                footer=custom)
+        self.assertEqual(self.req()["text"], "文档回复\n\n" + custom)
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "文档回复\n\n" + custom}, "req-host-2",
+                footer=custom)
+        self.assertEqual(self.req()["text"], "文档回复\n\n" + custom)
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "无尾标", "ai_footer": False}, "req-host-3",
+                footer=custom)
+        self.assertEqual(self.req()["text"], "无尾标")
+
     def test_default_account_no_feed_not_ready_and_preserved_error(self):
         self.backend.client, self.backend.doc_feed = None, None
         execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
