@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,6 +90,59 @@ func TestSettleHoldsProgressPastTurnMark(t *testing.T) {
 	}
 }
 
+// Codex marks its answer. What it calls after that, to report or tidy up,
+// doesn't unsay it.
+func TestSettleSendsMarkedAnswerBeforeTools(t *testing.T) {
+	final := strings.Replace(codexAssistantLine("FINAL"), `"assistant"`, `"assistant","phase":"final_answer"`, 1)
+	result := func(code string) string {
+		return `{"type":"response_item","payload":{"type":"function_call_output","call_id":"u1","output":"Process exited with code ` + code + `\nOutput:\nx"}}` + "\n"
+	}
+	complete := `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"1","last_agent_message":"FINAL"}}` + "\n"
+	for name, tools := range map[string]string{
+		"one":     toolOnly("codex") + result("0"),
+		"failed":  toolOnly("codex") + result("1"),
+		"several": toolOnly("codex") + result("0") + toolOnly("codex") + result("0"),
+	} {
+		for _, node := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "/local", true: "/node"}[node], func(t *testing.T) {
+				f := newSettleFixture(t, "codex", node)
+				f.write(codexAssistantLine("MID") + toolOnly("codex") + result("0") + final + tools)
+				f.wantWaiting(t)
+				f.write(codexAssistantLine("MID") + toolOnly("codex") + result("0") + final + tools + complete)
+				f.wantOnce(t, "FINAL")
+			})
+		}
+	}
+}
+
+// The screen shows the turn that followed: an error there is not about the
+// answer already given.
+func TestLaterTurnErrorSparesAnswer(t *testing.T) {
+	eachAgent(t, func(t *testing.T, kind string, node bool) {
+		f := newSettleFixture(t, kind, node)
+		f.write(ended(kind, "FINAL") + askedLine(t, kind, "t-next"))
+		f.pane.screen = agyIndividualQuotaScreen
+		f.wantOnce(t, "FINAL")
+
+		draft := newSettleFixture(t, kind, node)
+		d, err := draft.h.newDraft(draft.w.Conv, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft.sp.mu.Lock()
+		request := draft.sp.ingestLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", "write a draft", "", draft.w.Name, d.ID)
+		draft.w.ConvTrigger, draft.w.DraftTrigger = "", request.ID
+		draft.sp.mu.Unlock()
+		draft.request = request
+		draft.write(ended(kind, "FINAL") + askedLine(t, kind, "t-next"))
+		draft.pane.screen = agyIndividualQuotaScreen
+		draft.sp.finishDraftTurn(t.Context(), draft.w, request.ID, false)
+		if got, ok := draft.h.getDraft(d.ID); !ok || got.Draft != "FINAL" {
+			t.Fatalf("draft = %+v, want FINAL", got)
+		}
+	})
+}
+
 // A turn that has only called tools is still working; one that is over without
 // a word is empty, and says so at once.
 func TestSettleTellsToolWorkFromEmptyTurn(t *testing.T) {
@@ -149,6 +203,51 @@ func TestExitedAgentSettlesFinishedAnswer(t *testing.T) {
 				}
 				f.wantOnce(t, tc.want)
 			})
+		}
+	})
+}
+
+// "Started, waiting for it" is not the answer when the agent exits before the
+// work it waits for is done. Only work seen on its screen counts: the short
+// wait every turn ends with holds nothing back.
+func TestExitDuringBackgroundWork(t *testing.T) {
+	footers := map[string]string{"claude": "⏵⏵ bypass permissions on · 1 background task", "codex": "1 background terminal running", "agy": agyTaskFooter}
+	exits := map[string]func(*testing.T, *settleFixture){
+		"process": func(t *testing.T, f *settleFixture) { f.sp.workerDead(t.Context(), f.w) },
+		"pane":    func(t *testing.T, f *settleFixture) { f.sp.settleExitedConvTurn(t.Context(), f.w) },
+	}
+	eachAgent(t, func(t *testing.T, kind string, node bool) {
+		for name, exit := range exits {
+			for _, tc := range []struct {
+				name, footer, then string
+				want               string
+			}{
+				{"still running", footers[kind], "", ""},
+				{"done", footers[kind], ended(kind, "SECOND"), "SECOND"},
+				{"none seen", "", "", "FIRST"},
+			} {
+				t.Run(name+"/"+tc.name, func(t *testing.T) {
+					f := newSettleFixture(t, kind, node)
+					f.w.Background, f.w.Cwd, f.w.CompletionSeq = newWorkerBackgroundWait(f.w, time.Now()), "/tmp", 1
+					f.pane.detection = "❯\n" + tc.footer
+					f.write(ended(kind, "FIRST"))
+					f.sp.workerSettled(t.Context(), f.w, false)
+					if outs := f.h.store.outs("conv = ?", f.w.Conv); len(outs) != 0 || f.w.Background == nil {
+						t.Fatalf("settled during the wait: %+v", outs)
+					}
+					f.write(ended(kind, "FIRST") + tc.then)
+					f.pane.kind, f.w.Background = "", nil
+					f.w.markEnded(time.Now())
+					exit(t, f)
+					outs := f.h.store.outs("conv = ?", f.w.Conv)
+					if tc.want == "" && len(outs) == 0 {
+						return
+					}
+					if tc.want == "" || len(outs) != 1 || !strings.HasPrefix(outs[0].Text, tc.want) {
+						t.Fatalf("sent %+v, want %q", outs, tc.want)
+					}
+				})
+			}
 		}
 	})
 }

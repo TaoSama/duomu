@@ -63,8 +63,8 @@ type transcript struct {
 
 // passedTurn is a turn that a later message has followed.
 type passedTurn struct {
-	trigger string // request that began it
-	answer  string // what it had finished on by then, or ""
+	trigger string   // request that began it
+	answer  *Message // what it had finished on by then, or nil
 }
 
 // maxPassedTurns bounds how far past a request its answer is still looked for.
@@ -335,9 +335,9 @@ func (t *transcript) add(m *Message) {
 func (t *transcript) passTurn() {
 	turn := passedTurn{trigger: t.replyTrigger}
 	if t.turnReply != nil && t.replyTurn == turnUnmarked {
-		turn.answer = t.turnReply.Text
+		turn.answer = t.turnReply
 	}
-	if turn.trigger != "" || turn.answer != "" && len(t.passed) != 0 { // lookups start at a request
+	if turn.trigger != "" || turn.answer != nil && len(t.passed) != 0 { // lookups start at a request
 		if len(t.passed) == maxPassedTurns {
 			t.passed = t.passed[1:]
 		}
@@ -354,43 +354,68 @@ func (t *transcript) cutReply() {
 	}
 }
 
+// turnAnswer is the reply to send for a request. text is an answer only when
+// turn is unmarked.
+type turnAnswer struct {
+	text    string
+	at      int64 // where the log has it
+	noReply bool
+	turn    turnState
+	past    bool // another message has followed its turn, so the screen no longer shows it
+}
+
 // passedAnswer is what a request's turn finished on when another message has
-// followed it, or "". With trigger, only that request's own turn counts. The
-// number in after only marks where a request without that check was delivered:
-// its answer is the first one finished from there on.
-func (t *transcript) passedAnswer(trigger, after string) string {
+// followed it; ok is false when there is none. With trigger, only that
+// request's own turn counts. The number in after only marks where a request
+// without that check was delivered: its answer is the first one finished from
+// there on.
+func (t *transcript) passedAnswer(trigger, after string) (answer *Message, ok bool) {
 	start := cmp.Or(trigger, after)
 	if start == "" || t.replyTrigger == start {
-		return ""
+		return nil, false
 	}
 	i := len(t.passed) - 1
 	for i >= 0 && t.passed[i].trigger != start {
 		i--
 	}
 	if i < 0 {
-		return ""
+		return nil, false
 	}
 	for _, turn := range t.passed[i:] {
-		if trigger != "" || turn.answer != "" {
-			return turn.answer
+		if trigger != "" || turn.answer != nil {
+			return turn.answer, turn.answer != nil
 		}
 	}
-	return ""
+	return nil, false
 }
 
-// answerFor is the reply to send for a request, and how its turn stands: text
-// is an answer only when that is unmarked. See passedAnswer for trigger and
+// answerFor finds the reply to a request. See passedAnswer for trigger and
 // after, and turnState for before.
-func (t *transcript) answerFor(trigger, after string, before turnState) (text string, noReply bool, turn turnState) {
-	if text := t.passedAnswer(trigger, after); text != "" {
-		return text, false, turnUnmarked
+func (t *transcript) answerFor(trigger, after string, before turnState) turnAnswer {
+	if m, ok := t.passedAnswer(trigger, after); ok {
+		return turnAnswer{text: m.Text, at: m.at, past: true}
 	}
+	a := turnAnswer{turn: t.loadedTurnState(trigger, true, before)}
 	if trigger != "" {
-		text, noReply = t.replyStateForTrigger(trigger)
+		a.text, a.noReply = t.replyStateForTrigger(trigger)
 	} else {
-		text, noReply = t.currentReply()
+		a.text, a.noReply = t.currentReply()
 	}
-	return text, noReply, t.loadedTurnState(trigger, true, before)
+	if t.turnReply != nil {
+		a.at = t.turnReply.at
+	}
+	return a
+}
+
+// exitedAnswer is answerFor for an agent that has exited. since is where its
+// log ended while background work was last seen: what it said before that was
+// waiting for the work, not the answer.
+func (t *transcript) exitedAnswer(trigger string, since int64, before turnState) turnAnswer {
+	a := t.answerFor(trigger, "", before)
+	if a.text != "" && a.at < since {
+		return turnAnswer{noReply: true}
+	}
+	return a
 }
 
 func (t *transcript) replyForTrigger(trigger string) string {

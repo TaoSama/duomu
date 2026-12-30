@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -75,6 +76,7 @@ type workerReplyDetails struct {
 	turn             turnState
 	readErr          string
 	postReportWork   bool
+	past             bool // see turnAnswer
 }
 
 // finalAnswer is the text to send as this turn's answer. ok is false when the
@@ -130,6 +132,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 			if exited {
 				q.Set("exited", canonicalKind(w.Kind))
 				q.Set("cwd", w.Cwd)
+				q.Set("since", strconv.FormatInt(w.BackgroundLog, 10))
 			}
 			u := "http://node/api/panes/" + url.PathEscape(pane) + "/last"
 			if encoded := q.Encode(); encoded != "" {
@@ -142,6 +145,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					Trigger json.RawMessage `json:"trigger"`
 					NoReply bool            `json:"no_reply"`
 					Exited  bool            `json:"exited"`
+					Past    bool            `json:"past"`
 					Error   string          `json:"error"`
 					Detail  string          `json:"detail"`
 				}
@@ -182,6 +186,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 							text:             cut(out.Text),
 							terminalFallback: getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1",
 							turn:             turn,
+							past:             out.Past,
 						}
 					}
 					if out.Trigger == nil {
@@ -192,7 +197,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 						return workerReplyDetails{noReply: true} // may be an earlier turn's
 					}
 					if triggerConfirmed {
-						return workerReplyDetails{text: cut(out.Text)}
+						return workerReplyDetails{text: cut(out.Text), past: out.Past}
 					}
 				}
 				if validReply && out.NoReply && (trigger == "" || triggerConfirmed) {
@@ -234,10 +239,15 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					details.turn, details.text = turn, cut(latestAssistant(msgs))
 					return details
 				}
-				text, noReply, turn := tr.answerFor(trigger, after, turn)
-				details.turn = turn
-				if trigger == "" || turn != turnOpen {
-					details.text, details.noReply = cut(text), noReply
+				var reply turnAnswer
+				if exited {
+					reply = tr.exitedAnswer(trigger, w.BackgroundLog, turn)
+				} else {
+					reply = tr.answerFor(trigger, after, turn)
+				}
+				details.turn, details.past = reply.turn, reply.past
+				if trigger == "" || reply.turn != turnOpen {
+					details.text, details.noReply = cut(reply.text), reply.noReply
 				}
 				return details
 			}

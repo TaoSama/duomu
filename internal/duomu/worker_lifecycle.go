@@ -207,7 +207,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
 		text, _ := reply.finalAnswer()
 		label := sp.s.ext.convLabel(snapshot.Conv)
-		msg := sp.workerAgentError(ctx, &snapshot, text)
+		msg := ""
+		if !reply.past { // the screen belongs to the turn that followed
+			msg = sp.workerAgentError(ctx, &snapshot, text)
+		}
 		// A structured refusal is final. A generic API error over an
 		// empty Lark turn does not establish a transient failure.
 		if (reply.turn == turnRefused || reply.noReply && larkChatRequest(request)) && noSpecificFailure(msg, classifyStop(msg)) {
@@ -416,7 +419,8 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 func (sp *Super) settleExitedConvTurn(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
 	seen := *w
-	if sp.st.Workers[w.Name] != w || w.Stopped || w.stopping || w.Conv == "" || w.ConvTrigger == "" || w.Session == "" || sp.s.ext == nil {
+	if sp.st.Workers[w.Name] != w || w.Stopped || w.stopping || w.Conv == "" || w.ConvTrigger == "" || w.Session == "" ||
+		w.BackgroundLog == backgroundLogUnknown || sp.s.ext == nil {
 		sp.mu.Unlock()
 		return
 	}

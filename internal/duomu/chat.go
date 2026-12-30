@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,9 @@ type TranscriptLoc struct {
 
 // codexCommentary is the phase of what Codex says on its way to an answer.
 const codexCommentary = "commentary"
+
+// codexFinal is the phase of its answer.
+const codexFinal = "final_answer"
 
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
@@ -565,7 +569,9 @@ func (t *transcript) codexLine(line []byte) bool {
 	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
 		silent := string(p.LastReply) == "null" || string(p.LastReply) == `""`
-		if t.replyLast && !silent {
+		// Without a phase, only the last thing it did can be the answer.
+		answered := t.replyLast || t.turnReply != nil && t.turnReply.Phase == codexFinal
+		if answered && !silent {
 			t.replyTurn = turnUnmarked
 		} else if silent || t.turnReply == nil {
 			t.cutReply() // compacting after an answer also ends a turn without one
@@ -1818,7 +1824,15 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	// for the answer to one numbered request.
 	kind := r.URL.Query().Get("exited")
 	exited := kind != "" && trigger != "" && reqSession != ""
+	var since int64
 	if exited {
+		if v := r.URL.Query().Get("since"); v != "" {
+			var err error
+			if since, err = strconv.ParseInt(v, 10, 64); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad since"})
+				return
+			}
+		}
 		dir := r.URL.Query().Get("cwd")
 		info.Agent = agentDetail{Agent: &kind, Cwd: &dir, Session: &agentSession{Kind: "id", Value: reqSession}}
 	}
@@ -1858,10 +1872,17 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			answer := trigger != "" || r.URL.Query().Get("screen") == "0"
-			text, noReply := "", false
-			if answer {
-				text, noReply, turn = tr.answerFor(trigger, after, turn)
+			var reply turnAnswer
+			switch {
+			case exited:
+				reply = tr.exitedAnswer(trigger, since, turn)
+			case answer:
+				reply = tr.answerFor(trigger, after, turn)
 			}
+			if answer {
+				turn = reply.turn
+			}
+			text, noReply := reply.text, reply.noReply
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}
@@ -1882,6 +1903,9 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				}
 				if exited {
 					out["exited"] = true
+				}
+				if reply.past {
+					out["past"] = true
 				}
 				if toolErr {
 					out["last_turn_tool_error"] = true
