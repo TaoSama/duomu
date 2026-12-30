@@ -409,6 +409,77 @@ class ShardTests(unittest.TestCase):
         self.assertEqual([pid for pid in left if sys.platform == "linux" or pid == started[0]], [])
         self.assertIsNone(beside, "a process the suite did not start was stopped")
 
+    # Starts one process in its own group and one whose parent is gone, as a browser does.
+    LEAVES_TWO = """
+import os, subprocess, sys, time
+sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+apart = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+own = subprocess.Popen(sleeper, **apart)
+orphan = subprocess.run([sys.executable, "-c", f"import subprocess; print(subprocess.Popen({sleeper!r}, **{apart!r}).pid)"],
+                        stdout=subprocess.PIPE, text=True).stdout.strip()
+print(own.pid, orphan, flush=True)
+"""
+
+    def end_all(self, pids):
+        for pid in pids:
+            if self.runs(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux tells whose child an orphan was")
+    def test_a_signal_stops_the_processes_of_the_command_first(self):
+        for number, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            with self.subTest(number.name), subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]) as other:
+                keeper = subprocess.Popen([sys.executable, str(check.RUN_AND_REAP), "--limit", "60", "--", sys.executable, "-c",
+                                           self.LEAVES_TWO + "time.sleep(120)"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                pids = [int(pid) for pid in keeper.stdout.readline().split()]
+                keeper.send_signal(number)
+                time.sleep(0.02)
+                keeper.send_signal(number)  # one more does not cut the cleanup short
+                returned = keeper.wait(30)
+                left = [pid for pid in pids if self.runs(pid)]
+                self.end_all(left)
+                keeper.stdout.close()
+                beside = other.poll()
+                other.kill()
+                self.assertEqual(len(pids), 2)
+                self.assertEqual(left, [])
+                self.assertEqual(returned, code)
+                self.assertIsNone(beside, "a process the command did not start was stopped")
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux tells whose child an orphan was")
+    def test_a_process_that_cannot_be_stopped_fails_the_command(self):
+        # Nothing here survives SIGKILL, so none is sent.
+        keeper = ("import sys; import run_and_reap as keeper; keeper.REAP_SECONDS = 0.2; "
+                  "keeper.os.kill = lambda *_: None; sys.exit(keeper.main())")
+        for ends, code in ((0, 1), (3, 3)):
+            with self.subTest(ends):
+                result = subprocess.run([sys.executable, "-c", keeper, "--limit", "60", "--", sys.executable, "-c",
+                                         self.LEAVES_TWO + f"sys.exit({ends})"], cwd=check.RUN_AND_REAP.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                pids = result.stdout.split()
+                self.end_all(int(pid) for pid in pids)
+                self.assertEqual(len(pids), 2)
+                self.assertEqual(result.returncode, code, result.stderr)
+                for pid in pids:
+                    self.assertRegex(result.stderr, rf"still there after SIGKILL: .*\b{pid} python")
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux passes an orphan on")
+    def test_a_stopped_command_leaves_no_ended_process_to_wait_for(self):
+        parent = """
+import os, subprocess, sys
+import run_and_reap
+run_and_reap.adopt_orphans()
+code = subprocess.run([sys.executable, run_and_reap.__file__, "--limit", "2", "--", *sys.argv[1:]], stdout=subprocess.DEVNULL).returncode
+passed_on = 0
+try:
+    while os.waitpid(-1, 0)[0]:
+        passed_on += 1
+except ChildProcessError:
+    print(code, passed_on)
+"""
+        result = subprocess.run([sys.executable, "-c", parent, sys.executable, "-c", self.LEAVES_TWO + "time.sleep(120)"],
+                                cwd=check.RUN_AND_REAP.parent, stdout=subprocess.PIPE, text=True, timeout=60)
+        self.assertEqual(result.stdout, f"{check.TIMED_OUT} 0\n")
+
     @staticmethod
     def runs(pid):
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
