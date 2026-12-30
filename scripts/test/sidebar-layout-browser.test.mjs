@@ -1096,3 +1096,232 @@ test("every section heading text center hits itself across 1440/960/768/390/360 
     await browser.close();
   }
 });
+
+test("Feishu task fold uses the agent-count capsule inline and sidebar/inbox columns align within 0.5px", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  try {
+    const original = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+    const stoppedMarker = 'return p.endsWith("/counts") ? json({ stopped: 0, archived: sessions.length, archived_total: demoArchives.size })';
+    assert.ok(original.includes(stoppedMarker), "demo counts injection point exists");
+    const demoWithStopped = original.replace(
+      stoppedMarker,
+      'return p.endsWith("/counts") ? json({ stopped: 5225, archived: sessions.length, archived_total: demoArchives.size })',
+    );
+    const UA_ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+
+    const cases = [
+      { tag: "360-zh", width: 360, height: 800, mobile: true, lang: "zh", fold: false },
+      { tag: "390-zh", width: 390, height: 844, mobile: true, lang: "zh", fold: false },
+      { tag: "390-en", width: 390, height: 844, mobile: true, lang: "en", fold: false },
+      { tag: "710-fold-268-zh", width: 710, height: 840, mobile: true, lang: "zh", fold: true, sideW: 268 },
+      { tag: "710-fold-320-zh", width: 710, height: 840, mobile: true, lang: "zh", fold: true, sideW: 320 },
+      { tag: "710-fold-330-zh", width: 710, height: 840, mobile: true, lang: "zh", fold: true, sideW: 330 },
+      { tag: "710-fold-320-en", width: 710, height: 840, mobile: true, lang: "en", fold: true, sideW: 320 },
+      { tag: "720-fold-222-zh", width: 720, height: 840, mobile: true, lang: "zh", fold: true, sideW: 222 },
+      { tag: "768-fold-320-zh", width: 768, height: 1024, mobile: true, lang: "zh", fold: true, sideW: 320 },
+      { tag: "960-zh", width: 960, height: 900, mobile: false, lang: "zh", fold: false },
+      { tag: "1440-zh", width: 1440, height: 900, mobile: false, lang: "zh", fold: false },
+      { tag: "1440-en", width: 1440, height: 900, mobile: false, lang: "en", fold: false },
+    ];
+
+    const spread = (xs) => (xs.length ? Math.max(...xs) - Math.min(...xs) : 0);
+
+    for (const c of cases) {
+      const ctx = await browser.newContext({
+        viewport: { width: c.width, height: c.height },
+        isMobile: c.mobile,
+        hasTouch: c.mobile,
+        ...(c.mobile ? { userAgent: UA_ANDROID } : {}),
+        serviceWorkers: "block",
+        locale: c.lang === "en" ? "en-US" : "zh-CN",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(ctx);
+      await ctx.addInitScript(({ lg }) => {
+        localStorage.setItem("duomu.lang", JSON.stringify(lg));
+        localStorage.setItem("duomu.theme", JSON.stringify("light"));
+      }, { lg: c.lang });
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demoWithStopped }));
+      await page.goto("http://collie-test.local/?lark-r2#/duomu", { waitUntil: "networkidle" });
+      await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+      if (!(await page.locator("#session-sidebar").isVisible().catch(() => false))) {
+        const toggle = page.locator("#v-duomu .sidebar-toggle");
+        const back = page.locator("#v-duomu .back");
+        if (await toggle.isVisible().catch(() => false)) {
+          if (c.mobile) await toggle.tap(); else await toggle.click();
+          await page.locator("#session-sidebar").waitFor({ state: "visible" });
+        } else if (await back.isVisible().catch(() => false)) {
+          if (c.mobile) await back.tap(); else await back.click();
+          await page.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
+        }
+      }
+      await page.waitForSelector("#side-groups .group.lark-task-fold");
+      if (c.sideW) {
+        await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), c.sideW);
+        await page.waitForTimeout(40);
+      }
+      await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); });
+
+      // Pin one project so nested pinned project right-edge and indent are verified too.
+      await view(page, "all");
+      await page.waitForTimeout(80);
+      await page.evaluate(() => {
+        document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-act-btn[data-proj-more]")?.click();
+        document.querySelector(".proj-more-pop [data-more-pin]")?.click();
+      });
+      await page.waitForTimeout(100);
+
+      for (const v of ["all", "status"]) {
+        await view(page, v);
+        await page.waitForTimeout(100);
+        const m = await page.evaluate(() => {
+          const vis = (el) => Boolean(el && el.checkVisibility());
+          const r = (el) => {
+            if (!vis(el)) return null;
+            const b = el.getBoundingClientRect();
+            return { l: b.left, r: b.right, w: b.width, mid: b.left + b.width / 2 };
+          };
+          const navRows = ["#nav-duomu", "#nav-auto"].map((sel) => {
+            const el = document.querySelector(sel);
+            if (!vis(el)) return null;
+            const ico = el.querySelector(":scope > .nav-ico");
+            const txt = el.querySelector(":scope > .body");
+            return { sel, ico: r(ico), txt: r(txt) };
+          }).filter(Boolean);
+
+          const groups = [...document.querySelectorAll("#side-groups > .group")].filter(vis).map((g) => {
+            const sum = g.querySelector(":scope > summary");
+            const h2 = sum?.querySelector(":scope > h2");
+            const ico = h2?.querySelector(":scope > :is(.gico, .src-logo)");
+            const ics = ico ? getComputedStyle(ico) : null;
+            const gname = h2?.querySelector(".gname");
+            const pill = h2?.querySelector(".proj-agents");
+            const cnt = h2?.querySelector(":scope > .count");
+            const chev = h2 ? getComputedStyle(h2, "::after") : null;
+            return {
+              fold: g.dataset.fold,
+              isLark: g.classList.contains("lark-task-fold"),
+              ico: r(ico),
+              colLeft: ico ? ico.getBoundingClientRect().left - parseFloat(ics.marginLeft) : null,
+              gname: r(gname),
+              pill: r(pill),
+              pillMarks: pill ? pill.querySelectorAll(".pa-mark").length : 0,
+              pillMarksVis: pill ? vis(pill.querySelector(".pa-marks")) : false,
+              pillNum: pill ? pill.querySelector(".pa-n")?.textContent?.trim() : null,
+              hasPlainCount: Boolean(cnt),
+              chevPos: chev?.position || null,
+            };
+          });
+
+          const projMoreRights = [...document.querySelectorAll("#side-groups .group.proj:not(.lark-task-fold) > summary .proj-act-btn[data-proj-more]")]
+            .filter(vis)
+            .map((btn) => btn.getBoundingClientRect().right);
+
+          const searchLeft = r(document.querySelector(".side-search-field"))?.l ?? null;
+          const filterLeft = r(document.querySelector(".side-views"))?.l ?? null;
+          const footPillLeft = r(document.querySelector(".side-foot .foot-status"))?.l ?? null;
+
+          const firstItemBody = r(document.querySelector("#side-groups .group .list .item .body"))?.l ?? null;
+          const moreRowLefts = [...document.querySelectorAll("#side-groups .more-row")].filter(vis)
+            .map((el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
+
+          return { navRows, groups, projMoreRights, searchLeft, filterLeft, footPillLeft, firstItemBody, moreRowLefts };
+        });
+
+        const tag = `${c.tag} ${v}`;
+        // 1. Feishu task fold uses .proj-agents capsule with visible agent icons, flowing inline before chevron.
+        const lark = m.groups.find((g) => g.isLark);
+        assert.ok(lark, `${tag}: Feishu task fold renders`);
+        assert.equal(lark.hasPlainCount, false, `${tag}: Feishu task fold has no plain .count`);
+        assert.ok(lark.pill, `${tag}: Feishu task fold renders .proj-agents capsule`);
+        assert.ok(lark.pillMarks >= 1 && lark.pillMarksVis, `${tag}: Feishu task fold shows agent marks (${lark.pillMarks}, vis=${lark.pillMarksVis})`);
+        assert.ok(Number(lark.pillNum) >= 1, `${tag}: Feishu task fold capsule shows count (${lark.pillNum})`);
+        assert.equal(lark.chevPos, "static", `${tag}: Feishu task fold chevron flows inline`);
+        assert.ok(lark.pill.l - lark.gname.r >= 2 && lark.pill.l - lark.gname.r <= 24, `${tag}: Feishu capsule sits right next to title (gap=${(lark.pill.l - lark.gname.r).toFixed(2)})`);
+
+        // 2. All top-level group heads share one icon centerline, one column left edge, and one name left edge (<= 0.5px).
+        const grpMids = m.groups.map((g) => g.ico.mid);
+        const grpCols = m.groups.map((g) => g.colLeft);
+        const grpNames = m.groups.map((g) => g.gname.l);
+        assert.ok(spread(grpMids) <= 0.5, `${tag}: group icon centerlines align <=0.5px (${grpMids.map((n) => n.toFixed(2))})`);
+        assert.ok(spread(grpCols) <= 0.5, `${tag}: group icon column left edges align <=0.5px (${grpCols.map((n) => n.toFixed(2))})`);
+        assert.ok(spread(grpNames) <= 0.5, `${tag}: group title left edges align <=0.5px (${grpNames.map((n) => n.toFixed(2))})`);
+
+        // 3. Left rail aligns across search, filter, nav rows, groups, and foldable footer pill (<= 0.5px).
+        const railLefts = [m.searchLeft, m.filterLeft, ...m.navRows.map((n) => n.ico.l), ...grpCols];
+        if (c.fold && m.footPillLeft !== null) railLefts.push(m.footPillLeft);
+        assert.ok(spread(railLefts) <= 0.5, `${tag}: left rail aligns <=0.5px (${railLefts.map((n) => n.toFixed(2))})`);
+
+        // 4. Nav rows ALWAYS share exact icon centerline & text left with groups at every width (including 222px compact).
+        const allMids = [...m.navRows.map((n) => n.ico.mid), ...grpMids];
+        const allNames = [...m.navRows.map((n) => n.txt.l), ...grpNames];
+        assert.ok(spread(allMids) <= 0.5, `${tag}: nav + group icon centerlines align <=0.5px (${allMids.map((n) => n.toFixed(2))})`);
+        assert.ok(spread(allNames) <= 0.5, `${tag}: nav + group text left edges align <=0.5px (${allNames.map((n) => n.toFixed(2))})`);
+
+        // 4b. From default 268px upward on foldable, nav + groups match narrow-phone 26px icon box (mid=31, txt=54).
+        if (c.fold && c.sideW >= 268) {
+          const duomu = m.navRows.find((n) => n.sel === "#nav-duomu");
+          assert.ok(Math.abs(duomu.ico.w - 26) <= 0.5, `${tag}: #nav-duomu keeps 26px icon box (got ${duomu.ico.w.toFixed(2)})`);
+          assert.ok(Math.abs(duomu.ico.mid - 31) <= 0.5, `${tag}: #nav-duomu icon mid=31 (got ${duomu.ico.mid.toFixed(2)})`);
+          assert.ok(Math.abs(duomu.txt.l - 54) <= 0.5, `${tag}: #nav-duomu text left=54 (got ${duomu.txt.l.toFixed(2)})`);
+        }
+
+        // 5. All project rows (including nested pinned project) share one right [...] edge (<= 0.5px).
+        if (m.projMoreRights.length >= 2) {
+          assert.ok(spread(m.projMoreRights) <= 0.5, `${tag}: project [...] right edges align <=0.5px (${m.projMoreRights.map((n) => n.toFixed(2))})`);
+        }
+
+        // 6. .more-row starts at session text column (<= 0.5px).
+        if (m.firstItemBody !== null && m.moreRowLefts.length) {
+          for (const x of m.moreRowLefts) {
+            assert.ok(Math.abs(x - m.firstItemBody) <= 0.5, `${tag}: .more-row (${x.toFixed(2)}) aligns with session text (${m.firstItemBody.toFixed(2)})`);
+          }
+        }
+      }
+
+      // 7. Inbox channel rail & Workbench left rail icons/labels align <= 0.5px.
+      if (!c.mobile && c.width >= 1440 && c.lang === "zh") {
+        await page.goto("http://collie-test.local/#/auto/inbox", { waitUntil: "networkidle" });
+        await page.waitForSelector(".inbox-ch");
+        const inbox = await page.evaluate(() => [...document.querySelectorAll(".inbox-ch")].filter((e) => e.checkVisibility()).map((el) => {
+          const ico = el.querySelector(":scope > :is(.src-logo, svg)");
+          const lbl = el.querySelector(":scope > .inbox-ch-l");
+          if (!ico || !lbl) return null;
+          const ir = ico.getBoundingClientRect();
+          const lr = lbl.getBoundingClientRect();
+          return { text: lbl.textContent.trim(), mid: ir.left + ir.width / 2, lblL: lr.left };
+        }).filter(Boolean));
+        assert.ok(inbox.length >= 3, `${c.tag} inbox: channels render`);
+        assert.ok(spread(inbox.map((i) => i.mid)) <= 0.5, `${c.tag} inbox: icon mid aligns <=0.5px (${JSON.stringify(inbox)})`);
+        assert.ok(spread(inbox.map((i) => i.lblL)) <= 0.5, `${c.tag} inbox: label left aligns <=0.5px (${JSON.stringify(inbox)})`);
+
+        await page.goto("http://collie-test.local/#/wb", { waitUntil: "networkidle" });
+        await page.waitForSelector(".wb-sidebar .wb-nav-swatch");
+        const wb = await page.evaluate(() => [...document.querySelectorAll(".wb-sidebar .wb-item")].filter((e) => e.checkVisibility()).map((el) => {
+          const ico = el.querySelector(":scope > :is(.wb-ico, .wb-nav-swatch)");
+          const svg = ico?.classList.contains("wb-ico") ? ico.querySelector("svg") : null;
+          const lbl = el.querySelector(":scope > span:nth-child(2)");
+          if (!ico || !lbl) return null;
+          const ir = ico.getBoundingClientRect();
+          const lr = lbl.getBoundingClientRect();
+          const sr = svg?.getBoundingClientRect();
+          return { text: lbl.textContent.trim(), mid: ir.left + ir.width / 2, lblL: lr.left, svgW: sr ? sr.width : null };
+        }).filter(Boolean));
+        assert.ok(wb.length >= 6, `${c.tag} wb rail: built-in and module items render`);
+        assert.ok(spread(wb.map((i) => i.mid)) <= 0.5, `${c.tag} wb rail: icon mid aligns <=0.5px (${JSON.stringify(wb)})`);
+        assert.ok(spread(wb.map((i) => i.lblL)) <= 0.5, `${c.tag} wb rail: label left aligns <=0.5px (${JSON.stringify(wb)})`);
+        for (const item of wb) {
+          if (item.svgW !== null) assert.ok(Math.abs(item.svgW - 16) <= 0.5, `${c.tag} wb rail [${item.text}]: built-in SVG keeps 16px size (got ${item.svgW})`);
+        }
+      }
+
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

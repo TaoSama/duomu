@@ -51,7 +51,7 @@
   .side-search-row { row-gap: 12px; column-gap: 2px; }
   .side-search-row > .icon-btn::after { inset: -6px 0; }
   .side-search-field { gap: 4px; padding-inline: 8px; }
-  #side-groups { container-type: inline-size; container-name: compact-groups; }
+  .side-nav, #side-groups { container-type: inline-size; container-name: compact-groups; }
   /* The actions of the open session sit above its git line, so the line keeps the full row. */
   .srow-with-git:has(> .row-acts):has(> .item.active) { --git-right: var(--row-px); }
   .proj-act-btn[data-proj-add] { display: none; }
@@ -65,37 +65,48 @@
   }
   .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
   .group.proj > summary .proj-agents .pa-marks { display: none; }
+  /* Keep full 26/10 icon column (matching narrow phone) from default 268px upward;
+     tighten chip inner padding below 312px so medium project + 10-char machine never clip. */
+  @container compact-groups (max-width: 294px) {
+    #side-groups .group.proj > summary .proj-machine {
+      font-size: var(--fs-tiny); padding: 0 3px; gap: 2px; margin-left: 3px;
+    }
+    #side-groups .group.proj > summary .proj-agents { padding: 0 4px; margin-left: 3px; gap: 2px; }
+    #side-groups .group.proj > summary .proj-agents .pa-mark:not(:first-child) { margin-left: -6px; }
+  }
+  /* Only when dragged narrower than default (<=265px sidebar): switch nav + groups
+     together to a compact column so every row still shares one line. */
   @container compact-groups (max-width: 248px) {
+    :is(.side-nav, #side-groups) > * {
+      --side-ico-col: 16px;
+      --side-ico-gap: 4px;
+      --side-text-indent: calc(var(--row-px) + var(--side-ico-col) + var(--side-ico-gap));
+    }
+    .side-nav .nav-ico { width: var(--side-ico-col); height: var(--side-ico-col); }
+    .side-nav .nav-ico img { width: 14px; height: 14px; }
+    .side-nav .nav-ico svg { width: 12px; height: 12px; }
     #side-groups .group.proj > summary h2 .gname { flex-basis: clamp(44px, calc(100cqi - 161px), 5em); }
-    #side-groups .group.proj > summary .proj-machine { font-size: var(--fs-tiny); }
   }
   @container compact-groups (max-width: 224px) {
-    #side-groups .group.proj > summary h2 > .gico { width: 16px; margin-right: 4px; }
-    #side-groups .group.proj > summary .proj-agents { padding: 0 5px; }
+    #side-groups .group.proj > summary .proj-lock-ico { margin-left: 2px; }
   }
   @container compact-groups (min-width: 280px) {
     .group.proj > summary .proj-agents { padding: 0 5px 0 3px; }
     .group.proj > summary .proj-agents .pa-marks { display: inline-flex; }
   }
+  @container compact-groups (min-width: 280px) and (max-width: 294px) {
+    #side-groups .group.proj > summary .proj-agents { padding: 0 4px 0 2px; }
+  }
   .group.proj > summary .proj-acts { gap: 0; margin-right: -6px; }
   :is(.side, .sh-list) .item {
-    grid-template-columns: 20px minmax(0, 1fr); align-items: start;
-    column-gap: 6px; row-gap: 0; padding-left: 6px;
+    grid-template-columns: var(--side-ico-col, 26px) minmax(0, 1fr); align-items: start;
+    column-gap: var(--side-ico-gap, 10px); row-gap: 0;
   }
-  :is(.side, .sh-list) .item .glyph { grid-area: 1 / 1; width: 20px; margin-top: 1px; }
+  :is(.side, .sh-list) .item .glyph { grid-area: 1 / 1; margin-top: 1px; }
   :is(.side, .sh-list) .item > .body { grid-area: 1 / 2 / span 2; }
   :is(.side, .sh-list) .item .item-end { grid-area: 2 / 1; flex-wrap: wrap; justify-content: center; gap: 0; }
   :is(.side, .sh-list) .item .row-slot { width: 16px; height: 14px; }
-  /* the git line starts where the text does: 6px inset, 20px glyph, 6px gap */
-  .side .session-git { inset-inline-start: 32px; }
-  /* heads and sub-labels keep the rows' compact grid: icons center in the
-     20px glyph column, text starts 32px in like the row titles */
-  #side-groups .group > summary { padding-left: 6px; }
-  #side-groups .group > summary h2 > .gico { width: 20px; margin-right: 6px; }
-  #side-groups .lark-task-fold .src-logo { margin: -2px 9.5px -2px 3.5px; }
-  .derived-group > summary { gap: 6px; margin-left: 0; padding-left: 6px; }
-  .derived-group > summary > svg:first-child { width: 20px; }
-  #side-groups .list .status-sublabel { padding-left: 32px; }
+  .derived-group > summary { margin-left: 0; }
   /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */
   .leader-parent-line { --leader-end: 0px; --leader-rest-pad: var(--leader-pad-end); --leader-end-ms: 0px; }
   :is(.side, .sh-list) .item .sched-ico svg, :is(.side, .sh-list) .item .glyph > svg { width: 14px; height: 14px; }
@@ -114,7 +125,7 @@
   .side .side-foot,
   .side .side-foot.has-update-pill {
     flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 4px;
-    padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 12px;
+    padding: 8px 8px max(8px, env(safe-area-inset-bottom)) calc(8px + var(--row-px));
     container-type: inline-size; container-name: side-foot;
   }
   .side-foot .foot-devices {
