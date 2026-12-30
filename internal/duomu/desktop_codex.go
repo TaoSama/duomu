@@ -212,29 +212,77 @@ func codexTurnRunningWithAge(path string, maxSilent time.Duration) bool {
 	return lastTurnOpen(f, fi.Size())
 }
 
+const (
+	codexTurnStartedMark  = `"type":"task_started"`
+	codexTurnCompleteMark = `"type":"task_complete"`
+	codexTurnAbortedMark  = `"type":"turn_aborted"`
+	codexTurnErrorMark    = `"type":"event_msg","payload":{"type":"error"`
+)
+
 func lastTurnOpen(r io.ReaderAt, size int64) bool {
+	return lastCodexMark(r, size, codexTurnStartedMark, codexTurnCompleteMark, codexTurnAbortedMark) == codexTurnStartedMark
+}
+
+// lastCodexMark returns whichever of marks comes last in a rollout, or "".
+func lastCodexMark(r io.ReaderAt, size int64, marks ...string) string {
 	const chunk, overlap = 512 << 10, 64
 	for end := size; end > 0; end -= chunk - overlap {
 		off := max(end-chunk, 0)
 		b := make([]byte, end-off)
 		if _, err := r.ReadAt(b, off); err != nil && err != io.EOF {
-			return false
+			return ""
 		}
-		started, ended := codexTurnMarkers(b)
-		if started >= 0 || ended >= 0 {
-			return started > ended
+		last, at := "", -1
+		for _, mark := range marks {
+			if i := bytes.LastIndex(b[at+1:], []byte(mark)); i >= 0 {
+				last, at = mark, at+1+i
+			}
 		}
-		if off == 0 {
-			break
+		if last != "" || off == 0 {
+			return last
 		}
 	}
-	return false
+	return ""
 }
 
 func codexTurnMarkers(b []byte) (started, ended int) {
-	started = bytes.LastIndex(b, []byte(`"type":"task_started"`))
-	ended = max(bytes.LastIndex(b, []byte(`"type":"task_complete"`)), bytes.LastIndex(b, []byte(`"type":"turn_aborted"`)))
+	started = bytes.LastIndex(b, []byte(codexTurnStartedMark))
+	ended = max(bytes.LastIndex(b, []byte(codexTurnCompleteMark)), bytes.LastIndex(b, []byte(codexTurnAbortedMark)))
 	return started, ended
+}
+
+// turnState is how the last turn in a log stands, as far as the log says.
+type turnState string
+
+const (
+	turnUnmarked turnState = "" // finished, or a log that doesn't say
+	turnOpen     turnState = "open"
+	turnCut      turnState = "cut" // interrupted, failed, or silent too long: what it said is no answer
+)
+
+func codexTurnState(path string) turnState {
+	if compressedCodex(path, "codex") {
+		return turnUnmarked // archived
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return turnUnmarked
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return turnUnmarked
+	}
+	switch lastCodexMark(f, fi.Size(), codexTurnCompleteMark, codexTurnStartedMark, codexTurnAbortedMark, codexTurnErrorMark) {
+	case codexTurnStartedMark:
+		if time.Since(fi.ModTime()) <= codexRunningAge {
+			return turnOpen
+		}
+		return turnCut
+	case codexTurnAbortedMark, codexTurnErrorMark:
+		return turnCut
+	}
+	return turnUnmarked
 }
 
 // The Codex App's local message bus: its windows ask each other to run a turn

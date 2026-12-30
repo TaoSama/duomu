@@ -305,7 +305,7 @@ func (t *transcript) add(m *Message) {
 	}
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
-	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Text != "" && !m.Error {
+	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
 		t.turnReply = m
 	}
 }
@@ -325,6 +325,15 @@ func (t *transcript) replyStateForTrigger(trigger string) (text string, noReply 
 		return "", true
 	}
 	return t.turnReply.Text, false
+}
+
+// turnState is how the last turn stands. Only Codex marks turns. Ask before
+// loading the messages, so that a turn ending in between is read whole.
+func (t *transcript) turnState() turnState {
+	if t.format != "codex" {
+		return turnUnmarked
+	}
+	return codexTurnState(t.path)
 }
 
 func (t *transcript) publicMessages() []*Message {

@@ -211,7 +211,7 @@ func setCodexDelegatedLog(root *os.Root, path string, t *delegatedTask, now time
 	switch {
 	case started > ended && now.Sub(at) <= codexRunningAge:
 		t.Status = "running"
-	case ended >= 0 && bytes.HasPrefix(b[ended:], []byte(`"type":"turn_aborted"`)):
+	case ended >= 0 && bytes.HasPrefix(b[ended:], []byte(codexTurnAbortedMark)):
 		t.Status = "failed"
 	}
 	for line := range bytes.SplitSeq(b, []byte{'\n'}) {

@@ -19,7 +19,7 @@ func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread strin
 		if w.DraftTrigger != "" && w.DraftTrigger != retryingTriggerID {
 			return true
 		}
-		if w.Background != nil && w.Background.clearAt.IsZero() && !w.RuntimeError {
+		if w.Background.working() && !w.RuntimeError {
 			return true
 		}
 		if !w.RuntimeError {

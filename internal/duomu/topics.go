@@ -354,7 +354,7 @@ func workerDisplayStatus(w *Worker) string {
 	if w == nil {
 		return ""
 	}
-	if !w.Ended && (w.Status == "done" || w.Status == "idle") && w.Background != nil && w.Background.clearAt.IsZero() {
+	if !w.Ended && (w.Status == "done" || w.Status == "idle") && w.Background.working() {
 		return "waiting"
 	}
 	return w.Status
