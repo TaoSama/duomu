@@ -6,6 +6,7 @@ import { findDesktopTouchSizes } from "../check-design-system.mjs";
 
 const landscapeCSS = readFileSync(new URL("../../web/app-mobile-landscape.css", import.meta.url), "utf8");
 const composerCSS = readFileSync(new URL("../../web/app-composer.css", import.meta.url), "utf8");
+const taskDockJS = readFileSync(new URL("../../web/app-task-dock.js", import.meta.url), "utf8");
 
 test("filtered landscape rules stay inside the sideways-phone touch media query with zero desktop 44px leaks", () => {
   assert.deepEqual(findDesktopTouchSizes(landscapeCSS), []);
@@ -26,7 +27,11 @@ test("filtered landscape rules stay inside the sideways-phone touch media query 
   // Topic destination strip stays above composer-editor (order: -1 when writing) and quick buttons scroll inline without clipping 44px hit expansion.
   assert.match(block, /> \.cbox\s*>\s*#super-topic-draft\s*\{\s*order:\s*-2;\s*\}/);
   assert.match(block, /> \.cbox\s*>\s*\.prompt-buttons-dock\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;[^}]*max-width:\s*min\(34%,\s*max\(72px,\s*calc\(100%\s*-\s*360px\)\)\);[^}]*padding-block:\s*6px/);
+  assert.match(block, /> \.cbox\s*>\s*\.prompt-buttons-dock\s*>\s*\.pb-overflow-btn\s*\{[^}]*position:\s*sticky;[^}]*right:\s*0/);
   assert.match(block, /:not\(\.is-writing,\s*:has\(textarea:not\(:placeholder-shown\)\)\)\s*>\s*\.cbox\s*>\s*\.composer-editor\s*\{\s*flex:\s*1\s+1\s+88px;\s*\}/);
+  // #notify-stash-wrap overlay cap adjustment in app-task-dock.js is strictly gated to filtered touch landscape.
+  assert.match(taskDockJS, /const landscapeFiltered = !!\([\s\S]*?\.ptx-bar-note[\s\S]*?\(min-width: 560px\) and \(max-width: 1000px\) and \(max-height: 500px\) and \(pointer: coarse\)/);
+  assert.match(taskDockJS, /landscapeFiltered && notifyVisible/);
   // Single-line ellipsis on long topic names in note and active chip.
   assert.match(block, /\.ptx-bar-note\s+\.ptx-bar-note-t\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/);
   assert.match(block, /\.ptx-chip\.on\s*>\s*\.ptx-pill\s*>\s*span:not\(\.pt-dot,\s*\.ptx-chip-x\)\s*\{[^}]*text-overflow:\s*ellipsis/);

@@ -133,6 +133,12 @@
   #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock::-webkit-scrollbar {
     display: none;
   }
+  #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note) > .cbox > .prompt-buttons-dock > .pb-overflow-btn {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background: var(--bg);
+  }
   #super-composer:has(#ptx-bar:not([hidden]) > .ptx-bar-note):not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor {
     flex: 1 1 88px;
   }

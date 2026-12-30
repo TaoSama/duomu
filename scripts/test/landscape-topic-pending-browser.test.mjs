@@ -632,6 +632,10 @@ test("notched small landscape (812x375 & 740x360) with 3/5/7/10 quick buttons ke
           const lr = list.getBoundingClientRect();
           const firstRow = list.querySelector(".pending-item");
           const firstBtn = list.querySelector(".pending-item .pending-jump");
+          const dockEl = cbox.querySelector(".prompt-buttons-dock");
+          const ovBtn = dockEl.querySelector(".pb-overflow-btn");
+          const ovR = ovBtn ? ovBtn.getBoundingClientRect() : null;
+          const ovHit = ovR ? document.elementFromPoint(ovR.left + ovR.width / 2, ovR.top + ovR.height / 2) : null;
           const rowR = firstRow ? firstRow.getBoundingClientRect() : null;
           const fr = firstBtn ? firstBtn.getBoundingClientRect() : null;
           const visH = fr ? +(Math.min(fr.bottom, lr.bottom) - Math.max(fr.top, lr.top)).toFixed(1) : 0;
@@ -655,6 +659,9 @@ test("notched small landscape (812x375 & 740x360) with 3/5/7/10 quick buttons ke
             firstVisibleH: visH,
             scrolledInBox,
             firstHitOk: !!(firstHit && firstBtn && (firstHit === firstBtn || firstBtn.contains(firstHit))),
+            hasOverflowBtn: !!ovBtn,
+            ovVisibleInDock: !ovR || (ovR.left >= dock.left - 1 && ovR.right <= dock.right + 1),
+            ovHitOk: !ovBtn || !!(ovHit && (ovHit === ovBtn || ovBtn.contains(ovHit))),
           };
         });
         assert.ok(m.sameRow, `${tag}: input row wrapped onto 2 lines: ${JSON.stringify(m)}`);
@@ -662,6 +669,9 @@ test("notched small landscape (812x375 & 740x360) with 3/5/7/10 quick buttons ke
         assert.ok(m.ptxGap >= 4, `${tag}: pending list overlaps #ptx-bar: ${JSON.stringify(m)}`);
         assert.ok(m.listHeight >= tc.minListH, `${tag}: pending list too short (${m.listHeight}px < ${tc.minListH}px): ${JSON.stringify(m)}`);
         assert.ok(m.firstItemHeight >= 44 && m.firstVisibleH >= 24 && m.scrolledInBox && m.firstHitOk, `${tag}: first pending row unusable: ${JSON.stringify(m)}`);
+        if (m.hasOverflowBtn) {
+          assert.ok(m.ovVisibleInDock && m.ovHitOk, `${tag}: +N overflow button scrolled out of view or unclickable: ${JSON.stringify(m)}`);
+        }
         assert.deepEqual(errors, [], `${tag}: zero pageerror`);
       } finally {
         await context.close();
@@ -719,7 +729,106 @@ test("visible #notify-stash-wrap does not push #pending-list onto the header in 
       assert.ok(m.nsGap >= 4, `${tag}: pending list overlaps #notify-stash-wrap: ${JSON.stringify(m)}`);
       assert.ok(m.listHeight >= 44, `${tag}: pending list too short (${m.listHeight}px): ${JSON.stringify(m)}`);
       assert.ok(m.firstVisibleH >= 24 && m.scrolledInBox && m.firstHitOk, `${tag}: first item unusable: ${JSON.stringify(m)}`);
+      // Confirm 20 repeated topic-panel opens never trigger a collapse loop in filtered landscape.
+      await page.locator("#pending-bar [data-toggle-pending]").click();
+      const topicHeights = [];
+      for (let i = 0; i < 20; i++) {
+        await page.evaluate(() => document.querySelector("#ptx-bar .ptx-more").click());
+        await page.waitForTimeout(20);
+        const th = await page.evaluate(() => +document.querySelector("#ptx-bar .ptx-bar-panel").getBoundingClientRect().height.toFixed(1));
+        topicHeights.push(th);
+        await page.evaluate(() => document.querySelector("#ptx-bar .ptx-more").click());
+        await page.waitForTimeout(15);
+      }
+      assert.equal(Math.min(...topicHeights), Math.max(...topicHeights), `${tag}: filtered landscape topic panel height drifted across 20 opens: ${JSON.stringify(topicHeights)}`);
+      assert.ok(Math.min(...topicHeights) >= 44, `${tag}: filtered landscape topic panel collapsed: ${JSON.stringify(topicHeights)}`);
       assert.deepEqual(errors, [], `${tag}: zero pageerror`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("visible #notify-stash-wrap keeps topic panel and pending list identical to main across portrait, foldable, tablet, desktop, and unfiltered landscape (20x repeats)", async () => {
+  const cases = [
+    { name: "portrait-390x844-filtered", width: 390, height: 844, touch: true, filter: true, expectTopicMin: 330, expectPendingMin: 270 },
+    { name: "portrait-390x664-filtered", width: 390, height: 664, touch: true, filter: true, expectTopicMin: 165, expectPendingMin: 118 },
+    { name: "foldable-709x844-filtered", width: 709, height: 844, touch: true, filter: true, expectTopicMin: 330, expectPendingMin: 270 },
+    { name: "foldable-820x844-filtered", width: 820, height: 844, touch: true, filter: true, expectTopicMin: 298, expectPendingMin: 270 },
+    { name: "tablet-1024x768-filtered", width: 1024, height: 768, touch: true, filter: true, expectTopicMin: 298, expectPendingMin: 270 },
+    { name: "desktop-1440x900-filtered", width: 1440, height: 900, touch: false, filter: true, expectTopicMin: 298, expectPendingMin: 214 },
+    { name: "landscape-844x390-unfiltered", width: 844, height: 390, touch: true, filter: false, expectTopicMin: 160, expectPendingMin: 146 },
+  ];
+  for (const tc of cases) {
+    const context = await browser.newContext({
+      viewport: { width: tc.width, height: tc.height },
+      isMobile: tc.touch,
+      hasTouch: tc.touch,
+      deviceScaleFactor: tc.touch ? 2 : 1,
+      locale: "zh-CN",
+      colorScheme: "light",
+      serviceWorkers: "block",
+      reducedMotion: "reduce",
+    });
+    try {
+      await context.addInitScript(() => {
+        localStorage.setItem("duomu.theme", JSON.stringify("light"));
+        localStorage.removeItem("duomu.skin");
+        localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+        localStorage.setItem("duomu.crewStrip.mobile", JSON.stringify(true));
+      });
+      await context.route("http://collie-test.local/**", (route) => {
+        const rel = new URL(route.request().url()).pathname === "/" ? "/index.html" : new URL(route.request().url()).pathname;
+        const full = path.join(demoDir, rel);
+        if (!full.startsWith(demoDir) || !existsSync(full) || statSync(full).isDirectory()) {
+          return route.fulfill({ status: 404, body: "not found" });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: MIME[path.extname(full)] || "application/octet-stream",
+          body: readFileSync(full),
+        });
+      });
+      const errors = [];
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      page.on("pageerror", (err) => errors.push(err.message));
+      await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "networkidle" });
+      await page.waitForSelector("#ptx-bar:not([hidden])");
+      if (tc.filter) {
+        await page.locator("#ptx-bar .ptx-chip").first().click();
+        await page.locator("#ptx-bar .ptx-bar-note").waitFor({ state: "visible" });
+      }
+      await page.evaluate(() => {
+        const wrap = document.querySelector("#notify-stash-wrap");
+        const bar = document.querySelector("#notify-stash-bar");
+        wrap.hidden = false;
+        bar.innerHTML = `<button type="button" class="pending-main" data-toggle-notify-stash aria-expanded="false"><span class="pending-dot"></span><span class="pending-label">后台通知</span><span class="pending-num">2</span></button>`;
+        window.dispatchEvent(new Event("resize"));
+      });
+      await page.waitForTimeout(120);
+
+      const topicHeights = [];
+      for (let i = 0; i < 20; i++) {
+        await page.evaluate(() => document.querySelector("#ptx-bar .ptx-more").click());
+        await page.waitForTimeout(25);
+        const th = await page.evaluate(() => {
+          const p = document.querySelector("#ptx-bar .ptx-bar-panel");
+          return p ? +p.getBoundingClientRect().height.toFixed(1) : 0;
+        });
+        topicHeights.push(th);
+        await page.evaluate(() => document.querySelector("#ptx-bar .ptx-more").click());
+        await page.waitForTimeout(15);
+      }
+      const topicMin = Math.min(...topicHeights);
+      const topicMax = Math.max(...topicHeights);
+      assert.ok(topicMin >= tc.expectTopicMin, `${tc.name}: topic panel collapsed across 20 opens (min=${topicMin}, max=${topicMax}, expect>=${tc.expectTopicMin})`);
+
+      await page.evaluate(() => document.querySelector("#pending-bar [data-toggle-pending]").click());
+      await page.waitForTimeout(60);
+      const pendingH = await page.evaluate(() => +document.querySelector("#pending-list").getBoundingClientRect().height.toFixed(1));
+      assert.ok(pendingH >= tc.expectPendingMin, `${tc.name}: pending list shrank with #notify-stash-wrap (got=${pendingH}, expect>=${tc.expectPendingMin})`);
+      assert.deepEqual(errors, [], `${tc.name}: zero pageerror`);
     } finally {
       await context.close();
     }

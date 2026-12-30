@@ -229,9 +229,13 @@ duomuApp.register(function* (shared) {
       const ptxVisible = !!(ptxRect && ptxRect.height > 0);
       const pendingVisible = !!(pendingRect && pendingRect.height > 0);
       const notifyVisible = !!(notifyRect && notifyRect.height > 0);
+      const landscapeFiltered = !!(
+        ptxBar && !ptxBar.hidden && ptxBar.querySelector?.(".ptx-bar-note") &&
+        globalThis.matchMedia?.("(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)")?.matches
+      );
       const compTop = composer?.getBoundingClientRect?.().top || 0;
       const baseAnchor = ptxVisible ? ptxRect.top : pendingVisible ? pendingRect.top : compTop;
-      const anchorTop = notifyVisible && baseAnchor > 0 ? Math.min(baseAnchor, compTop > 0 ? compTop : notifyRect.top) : baseAnchor;
+      const anchorTop = landscapeFiltered && notifyVisible && baseAnchor > 0 ? Math.min(baseAnchor, compTop > 0 ? compTop : notifyRect.top) : baseAnchor;
       if (anchorTop > 0) overlayMax = Math.max(0, Math.floor((anchorTop - 6) - (topLimit + 6)));
       if (ptxVisible && pendingVisible) lift = Math.max(0, Math.ceil(pendingRect.top - ptxRect.top));
     }
