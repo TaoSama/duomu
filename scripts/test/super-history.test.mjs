@@ -809,7 +809,9 @@ test("openSuperRead cancels navigation, preserves unread, and toasts localized h
   const i18nChatSrc = readFileSync(new URL("../../web/i18n-chat.js", import.meta.url), "utf8");
   const openStart = app.indexOf("  function superMessage(");
   const openEnd = app.indexOf("  function answersPending(", openStart);
-  assert.ok(openStart >= 0 && openEnd > openStart);
+  const stageStart = app.indexOf("  function superJumpStage(");
+  const stageEnd = app.indexOf("  function superJumpPointsUp(", stageStart);
+  assert.ok(openStart >= 0 && openEnd > openStart && stageStart >= 0 && stageEnd > stageStart);
 
   function buildHarness({ view = "collie", parked = false, lang = "zh", aroundResult = "error", entries = ["e701", "e900"], domEntries = entries } = {}) {
     const toasts = [];
@@ -931,7 +933,9 @@ test("SE30-01 P1-1 & P1-2: hanging loadAround protects unread before response an
   const i18nChatSrc = readFileSync(new URL("../../web/i18n-chat.js", import.meta.url), "utf8");
   const openStart = app.indexOf("  function superMessage(");
   const openEnd = app.indexOf("  function answersPending(", openStart);
-  assert.ok(openStart >= 0 && openEnd > openStart);
+  const stageStart = app.indexOf("  function superJumpStage(");
+  const stageEnd = app.indexOf("  function superJumpPointsUp(", stageStart);
+  assert.ok(openStart >= 0 && openEnd > openStart && stageStart >= 0 && stageEnd > stageStart);
 
   function buildClockHarness({
     entries = ["e681", "e880"],
@@ -1016,10 +1020,18 @@ test("SE30-01 P1-1 & P1-2: hanging loadAround protects unread before response an
     vm.runInContext(i18nChatSrc, ctx);
     vm.runInContext("var DuomuI18n = globalThis.DuomuI18n;", ctx);
     const api = vm.runInContext(
-      app.slice(start, end) + "\n" + app.slice(openStart, openEnd) + `
+      app.slice(start, end) + "\n" + app.slice(stageStart, stageEnd) + "\n" + app.slice(openStart, openEnd) + `
+      var superJumpBack = null;
+      function superAtBottom() { return false; }
       const superRead = duomuChatUnread.create();
       superRead.receive(${JSON.stringify(read)});
-      ({ openSuperRead, loadSuperReadAnchor, superRead, cancelUserScroll: () => { if (mainChatScroll.navigating) mainChatScroll.cancelNavigation(); } });
+      ({
+        openSuperRead, loadSuperReadAnchor, superRead,
+        stage: () => superJumpStage(viewScroller(), null),
+        cancelUserScroll: () => { if (mainChatScroll.navigating) mainChatScroll.cancelNavigation(); },
+        get unreadLoadPending() { return typeof unreadLoadPending !== "undefined" ? unreadLoadPending : undefined; },
+        set unreadLoadPending(v) { if (typeof unreadLoadPending !== "undefined") unreadLoadPending = v; },
+      });
       `,
       ctx,
     );
@@ -1036,27 +1048,33 @@ test("SE30-01 P1-1 & P1-2: hanging loadAround protects unread before response an
     return { ...api, advance, signals, activeToasts, toastLog, navOps };
   }
 
-  // P1-1a: Hanging request protects unread BEFORE response arrives, then times out with localized hint.
+  // P1-1a: Hanging request protects unread BEFORE response arrives, keeps button in normal "unread" stage
+  // while loading (no flash of "unread-return" pill), does NOT time out at 12s, and times out at 30s with hint.
   const hang = buildClockHarness({ mode: "hang" });
   const pending = hang.openSuperRead(null, false);
   await Promise.resolve();
   assert.equal(hang.superRead.skippedUnread?.unreadFirstId, "e601", "must protect unread before loadAround settles");
+  assert.equal(hang.stage(), "unread", "jump button must NOT flash unread-return pill before positioning finishes");
   assert.equal(hang.superRead.seeLatest(), false, "scrolling to bottom during hang must not clear unread");
   assert.equal(hang.superRead.unread, 280);
-  await hang.advance(10_500);
-  assert.equal(await pending, false, "hanging loadAround must time out as failure");
+  await hang.advance(12_000);
+  assert.equal(hang.signals[0]?.aborted, false, "12s slow network must not time out prematurely under 30s cap");
+  await hang.advance(18_500);
+  assert.equal(await pending, false, "hanging loadAround must time out at 30s as failure");
   assert.equal(hang.signals[0]?.aborted, true, "timeout must abort hanging request signal");
+  assert.equal(hang.stage(), "unread-return", "after failure/timeout, button enters unread-return stage");
   assert.equal(hang.activeToasts.size, 1, "timeout must show localized hint");
   assert.match([...hang.activeToasts][0].msg, /未读.*失败|保留未读/);
   assert.equal(hang.superRead.unread, 280);
 
-  // P1-1b: User scrolls during hang (cancelling nav) -> unread stays protected AND timeout still hints in collie.
+  // P1-1b: User scrolls during hang (cancelling nav) -> unread stays protected, pill appears, AND timeout still hints.
   const hangScroll = buildClockHarness({ mode: "hang" });
   const pending2 = hangScroll.openSuperRead(null, false);
   await Promise.resolve();
   hangScroll.cancelUserScroll();
+  assert.equal(hangScroll.stage(), "unread-return", "cancelling load by user scroll reveals unread-return pill");
   assert.equal(hangScroll.superRead.seeLatest(), false, "unread must stay protected after user scrolls mid-hang");
-  await hangScroll.advance(10_500);
+  await hangScroll.advance(30_500);
   assert.equal(await pending2, false);
   assert.equal(hangScroll.activeToasts.size, 1, "timeout after user scrolled mid-hang must still show hint in chat");
 

@@ -826,6 +826,7 @@ duomuApp.register(function* (shared) {
       if (shared.superRead.skippedUnread) {
         if ((0, shared.reachedSkippedAnchor)(sc)) {
           shared.superRead.clearSkipped();
+          if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
           (0, shared.updateSuperJump)();
         }
         return;
@@ -900,6 +901,7 @@ duomuApp.register(function* (shared) {
           markRead = true;
         }
         if (settled) {
+          if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
           // An unread jump that clamps to the end lands on the latest row, so
           // it can mark everything read; an unread-return jump heads back up.
           if (markRead) (0, shared.markSuperRead)();

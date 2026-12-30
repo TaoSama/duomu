@@ -35,7 +35,7 @@ duomuApp.register(function* (shared) {
   let historyWindow = null, historyEpoch = 0;
   let liveSnapshotSeen = false, unreadBridging = false;
   const MAX_UNREAD_BRIDGE_PAGES = 2;
-  const HISTORY_AROUND_TIMEOUT_MS = 10_000;
+  const HISTORY_AROUND_TIMEOUT_MS = 30_000;
   let aroundSeq = 0, aroundController = null, closeUnreadFailToast = null;
   const entryNum = (id) => {
     const m = /^e(\d+)$/.exec(String(id || ""));
@@ -623,7 +623,12 @@ duomuApp.register(function* (shared) {
     if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id, { onlyIfKnown: true });
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
-    if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+    if (inRun()) {
+      if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
+      shared.mainChatScroll.cancelNavigation(token);
+      (0, shared.openRun)(shared.runs.member.get(id), id);
+      return;
+    }
     if (shared.sup.quiet_chat && shared.quietChatReveal !== id) {
       shared.quietChatReveal = id;
       (0, shared.renderSuper)();
@@ -632,7 +637,12 @@ duomuApp.register(function* (shared) {
     if (!m) {
       if (!await loadAround(id, current) || !current()) return;
       if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id);
-      if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+      if (inRun()) {
+        if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
+        shared.mainChatScroll.cancelNavigation(token);
+        (0, shared.openRun)(shared.runs.member.get(id), id);
+        return;
+      }
       m = document.querySelector(sel);
       if (!m) {
         shared.mainChatScroll.cancelNavigation(token);
@@ -650,6 +660,7 @@ duomuApp.register(function* (shared) {
     const result = await shared.mainChatScroll.scrollToTarget(token, { el: m, align: "center" });
     if (result.cancelled || !current()) return;
     const hit = document.querySelector(sel);
+    if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
     shared.mainChatScroll.land(token, {
       mode: "anchor",
       id,

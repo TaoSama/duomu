@@ -43,6 +43,7 @@ duomuApp.register(function* (shared) {
     get superMessage() { return superMessage; },
     get loadSuperReadAnchor() { return loadSuperReadAnchor; },
     get openSuperRead() { return openSuperRead; },
+    get unreadLoadPending() { return unreadLoadPending; }, set unreadLoadPending(value) { unreadLoadPending = value; },
     get activePending() { return activePending; },
     get deferPending() { return deferPending; },
     get deferPinButton() { return deferPinButton; },
@@ -231,7 +232,7 @@ duomuApp.register(function* (shared) {
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   const ICON_PIN = duomuIcons.svg("pin");
   let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0;
-  let superJumpBack = null, superJumping = null;
+  let superJumpBack = null, superJumping = null, unreadOpeningToken = null;
   const SUPER_JUMP_DIST = 160;
 
   function scrollToAsync(sc, top, behavior = "smooth") {
@@ -304,7 +305,13 @@ duomuApp.register(function* (shared) {
   }
   function superJumpStage(sc, backTop) {
     const readStage = shared.superRead.stage();
-    if (readStage === "unread-return") return "unread-return";
+    if (readStage === "unread-return") {
+      if (typeof unreadOpeningToken !== "undefined" && unreadOpeningToken &&
+          typeof shared.mainChatScroll !== "undefined" && shared.mainChatScroll?.valid?.(unreadOpeningToken)) {
+        return shared.superRead.unread ? "unread" : "bottom";
+      }
+      return "unread-return";
+    }
     if (readStage === "unread") return "unread";
     if (superAtBottom(sc) && (superJumpBack?.history || backTop !== null && backTop < sc.scrollTop - 4)) return "return";
     return "bottom";
@@ -374,7 +381,10 @@ duomuApp.register(function* (shared) {
     const latest = shared.superRead.read?.latest;
     if (!latest || shared.view !== "collie" || document.hidden || !superAtBottom() ||
         !shared.sup.entries.some((entry) => entry.id === latest)) return;
-    if (shared.superRead.seeLatest()) (0, shared.renderSuper)({ scrollBottom: true });
+    if (shared.superRead.seeLatest()) {
+      unreadLoadPending = false;
+      (0, shared.renderSuper)({ scrollBottom: true });
+    }
     saveSuperRead();
   }
   // Progressive read: rows scrolled past the top edge advance the single local
@@ -481,9 +491,14 @@ duomuApp.register(function* (shared) {
         if (shared.superRead.unread && read.first_unread && !superMessage(read.first_unread) && !shared.superRead.skippedUnread) {
           shared.superRead.holdSkipped(read.id || read.first_unread, read.first_unread);
           heldForRestore = true;
-          updateSuperJump();
+          unreadOpeningToken = token;
         }
-        const loaded = await (0, shared.loadAround)(saved.anchorId, current, true);
+        let loaded;
+        try {
+          loaded = await (0, shared.loadAround)(saved.anchorId, current, true);
+        } finally {
+          if (unreadOpeningToken === token) unreadOpeningToken = null;
+        }
         if (loaded === false) {
           shared.mainChatScroll.cancelNavigation(token);
           updateSuperJump();
@@ -491,6 +506,7 @@ duomuApp.register(function* (shared) {
         }
       }
       if (!current()) return false;
+      unreadLoadPending = false;
       if (heldForRestore) shared.superRead.clearSkipped();
       (0, shared.renderSuper)({ force: true });
       // Restore the saved viewport-absolute position (anchor offset or raw
@@ -516,12 +532,16 @@ duomuApp.register(function* (shared) {
     if (needAround) {
       if (read.first_unread && !shared.superRead.skippedUnread) {
         shared.superRead.holdSkipped(id, read.first_unread);
-        updateSuperJump();
+        unreadOpeningToken = token;
       }
       if (missingFirstUnread) unreadLoadPending = true;
-      loaded = missingFirstUnread && superMessage(id)
-        ? await (0, shared.loadAround)(id, current, true, { forUnread: true })
-        : await loadSuperReadAnchor(id, current, { silent: !missingFirstUnread });
+      try {
+        loaded = missingFirstUnread && superMessage(id)
+          ? await (0, shared.loadAround)(id, current, true, { forUnread: true })
+          : await loadSuperReadAnchor(id, current, { silent: !missingFirstUnread });
+      } finally {
+        if (unreadOpeningToken === token) unreadOpeningToken = null;
+      }
     }
     if (!current()) return false;
     const hasFirstUnread = !!(read.first_unread && (superMessage(read.first_unread) || runs.folded.has(read.first_unread)));

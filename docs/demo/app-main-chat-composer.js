@@ -147,6 +147,7 @@ duomuApp.register(function* (shared) {
         const water = shared.superRead.waterline((0, shared.chatEntries)());
         if (water.unread > 0) shared.superRead.holdSkipped(water.firstUnread, water.firstUnread);
       }
+      if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
       shared.jumpSeq++;
       shared.readPlacement++;
       shared.flashEntry = { id: "", until: 0 };
