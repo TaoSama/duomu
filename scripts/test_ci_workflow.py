@@ -22,11 +22,17 @@ def job(name):
 class SelectionTests(unittest.TestCase):
     """What a shard that started beside the plan does with its answer."""
 
-    def outputs(self, answers, wait_seconds=60):
-        """Outputs, warnings and seconds waited when each lookup gets the next answer."""
+    def outputs(self, answers, wait_seconds=60, attempt=1, lookup=None):
+        """Outputs, warnings and seconds waited when each lookup gets the next answer,
+        or the one lookup(arguments, seconds) returns."""
         clock = [0]
 
         def gh(*args):
+            if lookup:
+                found = lookup(args, clock[0])
+                if args[0] == "api":
+                    return json.dumps(found)
+                answers[:] = [found]
             answer = answers.pop(0) if len(answers) > 1 else answers[0]
             if isinstance(answer, Exception):
                 raise answer
@@ -42,7 +48,7 @@ class SelectionTests(unittest.TestCase):
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors),
         ):
             self.assertEqual(ci_selection.main([
-                "--repo", "example/project", "--run-id", "7", "--part", "frontend", "--wait-seconds", str(wait_seconds),
+                "--repo", "example/project", "--run-id", "7", "--attempt", str(attempt), "--part", "frontend", "--wait-seconds", str(wait_seconds),
             ]), 0)
         return output.getvalue(), errors.getvalue(), clock[0]
 
@@ -70,6 +76,58 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(output, "base=\nselected=true\n")
                 self.assertIn("running every test", errors)
                 self.assertLess(waited, 20 + ci_selection.POLL_SECONDS)
+
+    # What the plan of the first attempt left behind, and the later answer.
+    OLD = {"base": "old", "frontend": False}
+    NEW = {"base": "new", "frontend": True}
+    RESTARTED = "2026-12-30T09:00:00Z"
+
+    def repeated(self, plan, artifacts, attempt=2):
+        """outputs() in a later attempt. plan(seconds) is that attempt's plan job, and
+        artifacts maps an attempt to its answer and the second it appears."""
+        def lookup(args, seconds):
+            present = {number: answer for number, (answer, at) in artifacts.items() if seconds >= at}
+            if args[0] == "run":
+                self.assertIn("--name", args)
+                number = int(args[args.index("--name") + 1].removeprefix(ci_selection.ARTIFACT))
+                return present.get(number, self.MISSING)
+            path = args[1].removeprefix("repos/example/project/actions/runs/7/")
+            return {
+                f"attempts/{attempt}/jobs?per_page=100": {"jobs": [{"name": "browser (0)"}, *plan(seconds)]},
+                f"attempts/{attempt}": {"run_started_at": self.RESTARTED},
+                "artifacts?per_page=100": {"artifacts": [{"name": "go-plan"}] + [
+                    {"name": f"{ci_selection.ARTIFACT}{number}"} for number in present
+                ]},
+            }[path]
+
+        return self.outputs([None], attempt=attempt, lookup=lookup)
+
+    @staticmethod
+    def plan_job(conclusion, completed_at):
+        # GitHub gives a job it kept from an earlier attempt the new number as well.
+        return [{"name": ci_selection.PLAN_JOB, "run_attempt": 2, "conclusion": conclusion, "completed_at": completed_at}]
+
+    def test_a_repeated_run_never_takes_the_answer_of_an_earlier_attempt(self):
+        for name, plan in (
+            ("waiting", lambda seconds: self.plan_job(None, None)),
+            ("not listed yet", lambda seconds: []),
+            # Its answer can show up a little later than its result.
+            ("finished", lambda seconds: self.plan_job("success", "2026-12-30T09:00:20Z")),
+        ):
+            with self.subTest(name):
+                output, errors, waited = self.repeated(plan, {1: (self.OLD, 0), 2: (self.NEW, 10)})
+                self.assertEqual((output, errors), ("base=new\nselected=true\n", ""))
+                self.assertGreaterEqual(waited, 10)
+                output, errors, _ = self.repeated(plan, {1: (self.OLD, 0)})
+                self.assertEqual(output, "base=\nselected=true\n")
+                self.assertIn("running every test", errors)
+
+    def test_repeating_only_failed_jobs_keeps_the_newest_answer_without_waiting(self):
+        kept = lambda seconds: self.plan_job("success", "2026-12-30T08:51:07Z")
+        self.assertEqual(self.repeated(kept, {1: (self.NEW, 0)}), ("base=new\nselected=true\n", "", 0))
+        self.assertEqual(
+            self.repeated(kept, {1: (self.OLD, 0), 2: (self.NEW, 0)}, attempt=3), ("base=new\nselected=true\n", "", 0),
+        )
 
 
 class WorkflowTests(unittest.TestCase):
@@ -120,7 +178,8 @@ class WorkflowTests(unittest.TestCase):
     def test_tests_run_only_on_what_the_plan_selected(self):
         for name, part in (("internal-duomu", "internal_duomu"), ("browser", "frontend")):
             with self.subTest(name):
-                self.assertRegex(job(name), rf"--part {part} >> \"\$GITHUB_OUTPUT\"\n      - name: Test .*\n        if: steps\.selection\.outputs\.selected == 'true'\n")
+                self.assertRegex(job(name), rf"--attempt \"\$GITHUB_RUN_ATTEMPT\" --part {part} >> \"\$GITHUB_OUTPUT\"\n      - name: Test .*\n        if: steps\.selection\.outputs\.selected == 'true'\n")
+        self.assertIn(f"          name: {ci_selection.ARTIFACT}${{{{ github.run_attempt }}}}\n", job("plan"))
         self.assertNotIn("needs.", job("internal-duomu") + job("browser"))
 
     def test_only_integration_branches_start_the_checks_by_themselves(self):

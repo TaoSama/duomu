@@ -92,10 +92,10 @@ jobs:
       # scripts/ci_selection.py hands this to the shards that started meanwhile.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-selection
+          # A shard of a repeated run must not take the answer of an earlier attempt.
+          name: go-selection-${{ github.run_attempt }}
           path: ${{ runner.temp }}/selected.json
-          retention-days: 1
-          overwrite: true
+          retention-days: 7
       - if: github.event_name == 'push' && github.ref_name != 'release' && steps.select.outputs.reused == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -248,7 +248,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci_selection.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-            --part internal_duomu >> "$GITHUB_OUTPUT"
+            --attempt "$GITHUB_RUN_ATTEMPT" --part internal_duomu >> "$GITHUB_OUTPUT"
       - name: Test internal/duomu shard ${{ matrix.shard }}
         if: steps.selection.outputs.selected == 'true'
         run: |
@@ -298,7 +298,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci_selection.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-            --part frontend >> "$GITHUB_OUTPUT"
+            --attempt "$GITHUB_RUN_ATTEMPT" --part frontend >> "$GITHUB_OUTPUT"
       - name: Test browser shard ${{ matrix.shard }}
         if: steps.selection.outputs.selected == 'true'
         shell: bash

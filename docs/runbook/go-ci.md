@@ -34,7 +34,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 `.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 三分片和浏览器用例十一分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
 
-分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
+分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。整轮重跑只认这一次 `plan` 的结果；只重跑失败的作业时 `plan` 不会再跑，沿用上次的结果。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
 
 其他分支推送后不自动运行，免得占满机器让待合入分支排队。需要时手动触发，或开 PR：
 
