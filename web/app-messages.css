@@ -472,7 +472,7 @@
   .reply-more > .reply-opt-write { padding-inline: 6px; }
   .reply-more > .reply-opt-delegate { flex: 0 1 auto; min-width: 0; padding-inline: 4px; }
   .reply-more > .reply-opt-delegate .narrow-only { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .reply-opts .reply-dismiss { padding-inline: 10px; }
+  .reply-opts .reply-dismiss { padding-inline: 9px; }
   .reply-opts .reply-dismiss > span, .reply-more .draft-preview { display: none; }
   .reply-opts .reply-dismiss svg { width: 15px; height: 15px; }
 }

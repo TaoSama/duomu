@@ -53,7 +53,14 @@ const oneLine = async (locator, what) => {
   assert.ok(inside, `${what} is not cut off`);
 };
 
-const whole = async (locator, what) => assert.ok(await locator.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), `${what} is not shortened`);
+// A fraction of a pixel is enough to bring the ellipsis, so the words are measured unrounded.
+const whole = async (locator, what) => {
+  const { box, words } = await locator.evaluate((el) => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    return { box: el.getBoundingClientRect().width, words: range.getBoundingClientRect().width };
+  });
+  assert.ok(box > 0 && words <= box, `${what} is not shortened: ${words} in ${box}`);
+};
 
 for (const phone of PHONES) {
   test(`${phone.name}: the standing actions of a question share one line`, () => withPage(phone, "#/duomu", async (page) => {
