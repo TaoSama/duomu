@@ -821,3 +821,142 @@ test("13: automatic clearance guard across 390/844x390/710 — spacious controls
   assert.deepEqual(unhitAll, [], `visible controls must remain hit-testable at center (no silent skips): ${JSON.stringify(unhitAll, null, 2)}`);
   assert.deepEqual(failures, [], `shared-class controls with free/yieldable vertical clearance must reach >=43px: ${JSON.stringify(failures, null, 2)}`);
 });
+
+test("14: side-by-side pending dismiss+defer, timer clock+remove, and 4-edge neighbor expansion never steal sibling controls", async () => {
+  const viewports = [
+    { label: "390x844", width: 390, height: 844 },
+    { label: "844x390", width: 844, height: 390 },
+    { label: "710x780", width: 710, height: 780 },
+  ];
+
+  // 14a: Pending row with 「忽略」(.pending-x) + 「钉住免扰」(.pending-x.pending-defer) side by side
+  for (const vp of viewports) {
+    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+      await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
+      const toggle = page.locator("[data-toggle-pending]").first();
+      await toggle.waitFor({ state: "visible" });
+      await toggle.click();
+      const row = page.locator("#pending-list .pending-item:has(.pending-x[data-dismiss] + .pending-x.pending-defer)").first();
+      await row.waitFor({ state: "visible" });
+      const res = await row.evaluate((rowEl, fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
+        const jump = rowEl.querySelector(".pending-jump");
+        const dismiss = rowEl.querySelector(".pending-x[data-dismiss]");
+        const defer = rowEl.querySelector(".pending-x.pending-defer");
+        const checkPts = (el, pts) => {
+          const r = el.getBoundingClientRect();
+          const cy = r.top + r.height / 2;
+          const bad = [];
+          for (const [label, x] of pts(r)) {
+            if (x <= r.left || x >= r.right) continue;
+            const h = document.elementFromPoint(x, cy);
+            if (!h || !(h === el || el.contains(h))) {
+              bad.push({ label, hit: h ? `${h.tagName}.${h.className}` : "null" });
+            }
+          }
+          return bad;
+        };
+        return {
+          dismissStolen: checkPts(dismiss, (r) => [["R-1", r.right - 1], ["R-3", r.right - 3], ["R-5", r.right - 5], ["R-7", r.right - 7]]),
+          deferStolen: checkPts(defer, (r) => [["L+1", r.left + 1], ["L+3", r.left + 3], ["L+5", r.left + 5], ["L+7", r.left + 7]]),
+          jumpStolen: checkPts(jump, (r) => [["R-1", r.right - 1], ["R-3", r.right - 3], ["R-6", r.right - 6], ["R-8", r.right - 8]]),
+          dismissHit: measure(dismiss),
+          deferHit: measure(defer),
+        };
+      }, measureTouchHit.toString());
+      assert.deepEqual(res.dismissStolen, [], `${vp.label}: dismiss right edge stolen by defer: ${JSON.stringify(res.dismissStolen)}`);
+      assert.deepEqual(res.deferStolen, [], `${vp.label}: defer left edge stolen by dismiss: ${JSON.stringify(res.deferStolen)}`);
+      assert.deepEqual(res.jumpStolen, [], `${vp.label}: pending-jump right edge stolen by dismiss: ${JSON.stringify(res.jumpStolen)}`);
+      assert.ok(res.dismissHit.hitH >= 43.5, `${vp.label}: dismiss hitH ${res.dismissHit.hitH} >= 44`);
+      assert.ok(res.deferHit.hitH >= 43.5, `${vp.label}: defer hitH ${res.deferHit.hitH} >= 44`);
+    });
+  }
+
+  // 14b: Custom timer clock input + remove button side by side
+  for (const vp of viewports) {
+    await withDemo({ hash: "#/auto/timers", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+      await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
+      await page.locator('#timer-form button[data-mode="custom"]').click();
+      await page.locator("#timer-form [data-add-clock]").click();
+      const item = page.locator("#timer-form .tm-clock-item").first();
+      await item.waitFor({ state: "visible" });
+      await item.scrollIntoViewIfNeeded();
+      const res = await item.evaluate((box, fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
+        const input = box.querySelector('input[data-custom-clock]');
+        const rm = box.querySelector(".tm-clock-rm");
+        const ir = input.getBoundingClientRect();
+        const cy = ir.top + ir.height / 2;
+        const inputStolen = [];
+        for (const [label, x] of [["R-1", ir.right - 1], ["R-2", ir.right - 2], ["R-4", ir.right - 4], ["R-6", ir.right - 6]]) {
+          const h = document.elementFromPoint(x, cy);
+          if (h && (h === rm || rm.contains(h))) inputStolen.push(label);
+        }
+        return { inputStolen, inputHit: measure(input), rmHit: measure(rm) };
+      }, measureTouchHit.toString());
+      assert.deepEqual(res.inputStolen, [], `${vp.label}: timer clock right edge stolen by .tm-clock-rm: ${JSON.stringify(res.inputStolen)}`);
+      assert.ok(res.inputHit.hitH >= 43.5, `${vp.label}: timer clock hitH ${res.inputHit.hitH} >= 44`);
+      assert.ok(res.rmHit.hitH >= 43.5, `${vp.label}: .tm-clock-rm hitH ${res.rmHit.hitH} >= 44`);
+    });
+  }
+
+  // 14c: Generic 4-edge (1-8px) neighbor hit-expansion theft guard on touched touch surfaces
+  const theftChecks = [
+    { name: "wb-today", hash: "#/wb/_/today" },
+    { name: "timers-custom", hash: "#/auto/timers", prep: async (p) => { await p.locator('#timer-form button[data-mode="custom"]').click(); await p.locator("#timer-form [data-add-clock]").click(); } },
+    { name: "collie-pending", hash: "#/collie", prep: async (p) => { await p.locator("[data-toggle-pending]").first().click(); } },
+    { name: "collie-bookmarks", hash: "#/collie", prep: async (p) => { await p.locator("#task-btn").click(); await p.locator('[data-task-tab="bookmarks"]').click(); } },
+    { name: "inbox-detail", hash: "#/auto/inbox", prep: async (p) => { await p.locator(".inbox-item").first().click(); } },
+  ];
+  const stolenAll = [];
+  for (const vp of [viewports[0], viewports[2]]) {
+    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+      await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
+      for (const sc of theftChecks) {
+        await page.evaluate((h) => { location.hash = h; }, sc.hash);
+        await page.waitForTimeout(120);
+        if (sc.prep) { await sc.prep(page); await page.waitForTimeout(80); }
+        const thefts = await page.evaluate(() => {
+          const SEL = "button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [role=switch]";
+          const desc = (el) => `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}${String(el.className || "").trim().split(/\s+/).filter(Boolean).slice(0, 2).map((c) => "." + c).join("")}`;
+          const out = [];
+          for (const el of document.querySelectorAll(SEL)) {
+            if (el.closest("[inert],[hidden]")) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 8 || r.height < 8 || r.bottom <= 2 || r.top >= innerHeight - 2 || r.right <= 2 || r.left >= innerWidth - 2) continue;
+            const cs = getComputedStyle(el);
+            if (cs.visibility === "hidden" || cs.pointerEvents === "none" || parseFloat(cs.opacity) < 0.05) continue;
+            const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            const ch = document.elementFromPoint(cx, cy);
+            if (!ch || !(ch === el || el.contains(ch) || ch.contains(el))) continue;
+            const pts = [
+              ["L+1", r.left + 1, cy], ["L+4", r.left + 4, cy], ["L+7", r.left + 7, cy],
+              ["R-1", r.right - 1, cy], ["R-4", r.right - 4, cy], ["R-7", r.right - 7, cy],
+              ["T+1", cx, r.top + 1], ["T+4", cx, r.top + 4],
+              ["B-1", cx, r.bottom - 1], ["B-4", cx, r.bottom - 4],
+            ];
+            for (const [lb, x, y] of pts) {
+              if (x <= r.left || x >= r.right || y <= r.top || y >= r.bottom) continue;
+              const h = document.elementFromPoint(x, y);
+              if (!h || h === el || el.contains(h) || h.contains(el)) continue;
+              const ow = h.closest(SEL);
+              if (!ow || ow === el || el.contains(ow) || ow.contains(el)) continue;
+              if (getComputedStyle(ow).position === "fixed") continue;
+              // Skip pre-existing K inline scroll arrow fade overlay on filter rails
+              if (ow.classList.contains("inbox-filter-arrow")) continue;
+              const or = ow.getBoundingClientRect();
+              const ovW = Math.max(0, Math.min(r.right, or.right) - Math.max(r.left, or.left));
+              const ovH = Math.max(0, Math.min(r.bottom, or.bottom) - Math.max(r.top, or.top));
+              if (ovW > 2 && ovH > 2) continue;
+              out.push(`${desc(el)}[${lb}] <- ${desc(ow)}`);
+              break;
+            }
+          }
+          return out;
+        });
+        for (const t of thefts) stolenAll.push(`${vp.label}/${sc.name}: ${t}`);
+      }
+    });
+  }
+  assert.deepEqual(stolenAll, [], `touch hit expansion must not steal adjacent controls' 1-8px edges: ${JSON.stringify(stolenAll, null, 2)}`);
+});

@@ -378,7 +378,7 @@
   .tm-form .tm-days button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
   .tm-form .tm-submit-group .btn.small { min-width: 64px; padding: 0 16px; }
   .tm-form .tm-clock-rm { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  .tm-form .tm-clock-rm::after { content: ""; position: absolute; inset: -6px; }
+  .tm-form .tm-clock-rm::after { content: ""; position: absolute; inset: -6px -6px -6px -2px; }
   .tm-clocks { row-gap: 14px; }
   .tm-days-wrap { row-gap: calc(var(--hit-min) - var(--chip-h) + 4px); column-gap: 4px; }
   .tm-days-wrap .tm-days { row-gap: calc(var(--hit-min) - var(--chip-h) + 4px); column-gap: 4px; }
