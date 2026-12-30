@@ -96,7 +96,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	if in.Updated {
 		if prev != nil {
-			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
+			if err := store.updateIncomingLocked(id, in); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}
 		}
@@ -320,6 +320,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			if ownerSpoke && t.Status != "ignored" {
 				c.setAsk(topic, func(a *ConvAsk) {
 					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.LarkMessage.QuotedID, in.Text, now, ownerSaw)
+					a.approvedBy(t.OwnerApproved, in.ID, in.Text)
 				})
 				ownerSpoke = false
 			}

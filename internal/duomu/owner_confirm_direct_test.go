@@ -24,6 +24,9 @@ type directConfirm struct {
 	sent    map[string]bool  // refs the connector holds a receipt for
 	digest  string
 	old     bool // the connector knows nothing of digests
+
+	duringSend func()       // runs before the connector answers a send
+	reads      func() error // what reading the approving message back fails with
 }
 
 func newDirectConfirm(t *testing.T) *directConfirm {
@@ -48,7 +51,18 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 			if req.Name == "file_digests" {
 				return extproto.ActionResult{Text: d.digest}, nil
 			}
+			if req.Name == "read_message" {
+				if d.reads != nil {
+					if err := d.reads(); err != nil {
+						return nil, err
+					}
+				}
+				return extproto.ActionResult{Items: []json.RawMessage{json.RawMessage(`{"text":"/ai 确认"}`)}}, nil
+			}
 			d.calls = append(d.calls, req)
+			if d.duringSend != nil {
+				d.duringSend()
+			}
 			text, _ := req.Args["text"].(string)
 			item, _ := json.Marshal(extproto.SendResult{MessageID: "m_" + req.RequestID})
 			return extproto.ActionResult{Text: "ok", Items: []json.RawMessage{item}}, d.fail[text]

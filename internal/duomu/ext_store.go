@@ -725,6 +725,7 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 	if text == "" {
 		text = "撤回了一条消息"
 	}
+	c := st.withoutConfirmsLocked(conv, func(p ownerConfirm) bool { return p.By == in.ID })
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
@@ -757,7 +758,18 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 			}
 		}
 	}
-	return tx.Commit()
+	if c != nil {
+		if err := putInboxConv(tx, c); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if c != nil {
+		st.convs[c.ID] = c
+	}
+	return nil
 }
 
 func (st *extStore) trimRecallTombstones(now time.Time) {

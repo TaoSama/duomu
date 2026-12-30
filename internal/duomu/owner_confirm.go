@@ -3,6 +3,7 @@ package duomu
 import (
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"reflect"
 	"regexp"
@@ -95,6 +96,8 @@ type ownerConfirm struct {
 	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
 	Approved        bool           `json:"approved,omitempty"`
 	Digests         string         `json:"digests,omitempty"` // of the files it sends, see confirmDigests
+	By              string         `json:"by,omitempty"`      // the message that approved it, see owner_confirm_withdraw.go
+	ByText          string         `json:"by_text,omitempty"` // what that message said
 }
 
 // ownerConfirmHeading starts what the hub adds below the assistant's own answer.
@@ -122,10 +125,11 @@ func (c ownerConfirm) command(bin string) string {
 // messages' attachments in MediaRefs, which the owner did not choose to send.
 // settleOwnerConfirms looks at what it quotes.
 func (in incomingMsg) agreesPlainly(request string) bool {
-	switch {
-	case !ownerApproves(request):
-		return false
-	case in.View != nil && in.View.Forward != nil, len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0:
+	return ownerApproves(request) && in.nothingAttached()
+}
+
+func (in incomingMsg) nothingAttached() bool {
+	if in.View != nil && in.View.Forward != nil || len(in.Files)+len(in.Images)+len(in.rawFiles)+len(in.rawImages) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
@@ -260,15 +264,25 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 	topic := scope.OwnerTopic
 	now := h.sp.now()
 	var (
-		args  map[string]any
-		claim *claimedOwnerConfirm
+		args      map[string]any
+		claim     *claimedOwnerConfirm
+		withdrawn bool
 	)
+	approves := h.approvesAgain(ext)
 	_, saved := h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(topic, func(a *ConvAsk) {
 			i := slices.IndexFunc(a.Confirms, func(p ownerConfirm) bool {
 				return p.ID == confirm && p.Ext == ext && p.Action == action && p.Approved && scope.OwnerTurn && !p.expired(now)
 			})
 			if i >= 0 {
+				if stands, err := h.store.confirmStandsLocked(conv, a.Confirms[i], approves); err != nil || !stands {
+					if err != nil {
+						log.Printf("ext: check the message that approved %s: %v", confirm, err)
+					}
+					a.dropConfirm(i, confirmWithdrawn, now)
+					withdrawn = true
+					return
+				}
 				kept := a.Confirms[i]
 				kept.Args = maps.Clone(kept.Args)
 				args = maps.Clone(kept.Args)
@@ -280,6 +294,9 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 			}
 		})
 	})
+	if withdrawn {
+		return nil, nil, extproto.Errorf(errRefused, confirmWithdrawn)
+	}
 	if args == nil || claim == nil || !saved {
 		return nil, nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
 	}

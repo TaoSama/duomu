@@ -494,6 +494,9 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			if t.WatchOriginSource != "" {
 				askMsg = t.WatchOriginMsgID
 			}
+			if len(t.OwnerResults) > 0 && h.store.recalled(conv.ID, askMsg) {
+				askMsg = topic // nothing can answer it there any more, but the owner has to hear what ran
+			}
 			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
 				ask.AskBy = t.From

@@ -70,7 +70,7 @@ func (h *extHost) resumeOwnerConfirms() {
 	}
 	h.sp.mu.Unlock()
 	for _, id := range ids {
-		go h.runOwnerConfirms(id)
+		go h.runOwnerConfirms(id, true)
 	}
 }
 
@@ -81,7 +81,9 @@ func (h *extHost) ownerConfirmsReady() bool {
 	return r != nil && r.running() && r.signedIn() && (h.s == nil || h.s.ha == nil || h.s.ha.AcceptsBusinessWrites())
 }
 
-func (h *extHost) runOwnerConfirms(id string) {
+// runOwnerConfirms runs the calls the trigger approved. resumed: it was filed a
+// while ago, so its message may have changed without the hub hearing of it.
+func (h *extHost) runOwnerConfirms(id string, resumed bool) {
 	if _, running := h.ownerConfirmRuns.LoadOrStore(id, true); running {
 		return
 	}
@@ -99,6 +101,13 @@ func (h *extHost) runOwnerConfirms(id string) {
 		}
 		t := *cur
 		sp.mu.Unlock()
+		if resumed && len(t.OwnerApproved) > 0 {
+			if err := h.askConfirmStands(context.Background(), &t); err != nil {
+				log.Printf("ext: ask about the message that approved %s: %v", id, err)
+				return // asked again when the connector next reports itself up
+			}
+			resumed = false
+		}
 		if len(t.OwnerApproved) == 0 {
 			h.finishOwnerConfirms(&t)
 			return
@@ -113,6 +122,9 @@ func (h *extHost) runOwnerConfirms(id string) {
 		if err := h.saveOwnerConfirms(id, func(t *Trigger) {
 			t.OwnerApproved = slices.Clone(t.OwnerApproved[1:])
 			t.OwnerResults = append(slices.Clone(t.OwnerResults), result)
+			if h.confirmWasWithdrawn(t, c.ID) {
+				t.OwnerGoesOn = false // so was the rest of the task
+			}
 		}); err != nil {
 			// The call is taken, so trying again later only looks up its outcome.
 			log.Printf("ext %s: save the outcome of confirmed %s %s: %v", c.Ext, c.Action, c.ID, err)
@@ -148,11 +160,18 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 	conv, _ := h.store.conv(convID)
 	ask := conv.askOf(topic)
 	claim := &claimedOwnerConfirm{conv: convID, topic: topic, confirm: c}
+	// The hub that took the message may have run the call without this one
+	// having seen it.
+	tookOver := h.leaseEpoch() != t.OwnerEpoch
+	errTookOver := errors.New("主备刚切换过，切换前可能已经执行")
 	if past, ok := findConfirmState(ask.ConfirmStates, c.ID); ok {
 		switch past.State {
 		case ownerConfirmStateSucceeded:
 			return h.confirmResult(c, nil), nil
 		case ownerConfirmStateCanceled:
+			if tookOver && past.Reason == confirmWithdrawn {
+				return h.confirmResult(c, h.confirmReceipt(claim, errTookOver)), nil
+			}
 			if past.Reason != "" { // it failed just before the hub stopped
 				return h.confirmResult(c, extproto.Errorf(errRefused, "%s", past.Reason)), nil
 			}
@@ -165,13 +184,12 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 	if scope.Who, scope.IsWorker = ask.OwnerWorker, true; scope.Who == "" {
 		scope.Who, scope.IsWorker = routerName, false
 	}
-	if h.leaseEpoch() != t.OwnerEpoch {
-		// The hub that took the message may have run the call without this one
-		// having seen it. Claim it, so nothing runs it later either.
-		if _, _, err := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); err != nil {
+	if tookOver {
+		// Claim it, so nothing runs it later either.
+		if _, _, err := h.takeOwnerConfirm(c.Ext, c.Action, c.ID, scope); extproto.IsCode(err, errNeedsConfirm) {
 			return h.confirmResult(c, err), nil
 		}
-		return h.confirmResult(c, h.confirmReceipt(claim, errors.New("主备刚切换过，切换前可能已经执行"))), nil
+		return h.confirmResult(c, h.confirmReceipt(claim, errTookOver)), nil
 	}
 	var err error
 	if c.runsDirectly() {
@@ -193,6 +211,13 @@ func (h *extHost) runOwnerConfirm(t *Trigger, c ownerConfirm) (string, error) {
 		}
 	}
 	return h.confirmResult(c, err), nil
+}
+
+func (h *extHost) confirmWasWithdrawn(t *Trigger, confirm string) bool {
+	_, id, _ := channelOf(t.Thread)
+	conv, _ := h.store.conv(id)
+	st, ok := findConfirmState(conv.askOf(topicOf(t.Thread)).ConfirmStates, confirm)
+	return ok && st.Reason == confirmWithdrawn
 }
 
 // uncertainConfirm marks an outcome nobody can tell.

@@ -83,14 +83,14 @@ func TestOwnerConfirmWaitsForFeishu(t *testing.T) {
 	r.mu.Lock()
 	r.status.State = extproto.StateNotSignedIn
 	r.mu.Unlock()
-	d.h.runOwnerConfirms(approved.ID)
+	d.h.runOwnerConfirms(approved.ID, false)
 	if got := d.request(approved.Ref); got.Status != triggerStatusHeld || len(got.OwnerApproved) != 1 || len(d.texts()) != 0 {
 		t.Fatalf("ran while signed out: %+v", got)
 	}
 	r.mu.Lock()
 	r.status.State = extproto.StateOK
 	r.mu.Unlock()
-	d.h.runOwnerConfirms(approved.ID)
+	d.h.runOwnerConfirms(approved.ID, false)
 	if len(d.texts()) != 1 {
 		t.Fatalf("ran %v once signed in", d.texts())
 	}
@@ -101,7 +101,7 @@ func TestOwnerConfirmCalledOffBeforeItRuns(t *testing.T) {
 	d.asks("/ai 发给另一个群", sendElsewhere("一"))
 	approved := d.approves()
 	d.says(true, "/ai 先别发")
-	d.h.runOwnerConfirms(approved.ID)
+	d.h.runOwnerConfirms(approved.ID, false)
 	if reply := d.waitReply(); !strings.Contains(reply, "没有执行") || len(d.texts()) != 0 {
 		t.Fatalf("told %q, ran %v", reply, d.texts())
 	}
