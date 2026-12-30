@@ -4,8 +4,11 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+import requests
+
 import test_request_context
 from test_adapter import U
+from lark_inbox import GatewayStatusError
 
 
 class QuoteRetryTests(unittest.TestCase):
@@ -40,6 +43,17 @@ class QuoteRetryTests(unittest.TestCase):
         self.assertEqual(read.call_count, 2)
         self.assertEqual(out["quoted_id"], "92")
         self.assertNotIn("quote", out)
+
+    def test_rate_limited_quote_is_not_retried(self):
+        response = requests.Response()
+        response.status_code = 429
+        for i, error in enumerate((GatewayStatusError(429), requests.HTTPError(response=response))):
+            with self.subTest(error=type(error).__name__):
+                read = self.adapter.native_inbox.quote_message = Mock(side_effect=[error, self.parent])
+                out = self.adapter.normalize(dict(self.raw, msg_id=str(100 + i)))
+                read.assert_called_once_with("31", "92")
+                self.assertEqual(out["quoted_id"], "92")
+                self.assertNotIn("quote", out)
 
     def test_late_push_reads_only_the_parent(self):
         read = self.adapter.native_inbox.quote_message = Mock(return_value=self.parent)

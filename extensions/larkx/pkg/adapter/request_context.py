@@ -11,7 +11,9 @@ import lark_inbox
 import message_view
 import reply_view
 import richtext
-from lark_conversations import CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, defer_group_message, is_request
+from lark_conversations import (
+    CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, _is_rate_limited, defer_group_message, is_request,
+)
 
 log = logging.getLogger("larkx")
 REQUEST_IMAGES = 4
@@ -343,7 +345,13 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                  and not _is_system(quoted) and not _is_recalled(quoted, M, adapter=adapter, chat=chat))
     if parent and (not parent_seen or empty_hit):
         def fetch_quote():
-            raw = adapter.native_inbox.quote_message(chat, parent)
+            try:
+                raw = adapter.native_inbox.quote_message(chat, parent)
+            except Exception as exc:
+                if not _is_rate_limited(exc):
+                    raise
+                log.warning("request quote %s: rate limited", mid)
+                return "rate_limited", None, None
             if not raw:
                 return None, None, None
             if message_view.is_removed(M, raw):
@@ -372,7 +380,10 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                 continue
             if not ok or not result:
                 continue
-            status, quoted, quoted_raw = result
+            status, row, raw = result
+            if status == "rate_limited":
+                break
+            quoted, quoted_raw = row, raw
             quoted_from_comments = False
             if status in ("recalled", "no_trace", "invalid"):
                 _clear_quote(adapter, out, chat, parent, forget_recalled=status != "invalid",
