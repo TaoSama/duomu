@@ -23,6 +23,9 @@ func (sp *Super) retireConvWorkerForChannelSwitchLocked(w *Worker, c InboxConv, 
 		return false
 	}
 	if t.ConvChannel != nil {
+		if convWorkerHasLiveSessionLocked(w) {
+			return false
+		}
 		sp.retireBotAgentLocked(w)
 		return true
 	}
@@ -42,7 +45,12 @@ func (sp *Super) retireConvWorkerForChannelSwitchLocked(w *Worker, c InboxConv, 
 // parking the request in queued.
 func (sp *Super) retireOfflineConvWorkerForFailoverLocked(w *Worker, c InboxConv, t *Trigger, botRoute larkBotRoute) bool {
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
-	if w == nil || t.ConvChannel != nil || t.ConvManualChannel || t.Alias != "" || (botRoute.profile.Enabled && !dispatchConfigured) || sp.s.herdr == nil || !sp.dedicatedOfflineFallbackEnabledLocked() {
+	if w == nil || t.ConvChannel != nil || t.ConvRetried || t.ConvManualChannel || t.Alias != "" || (botRoute.profile.Enabled && !dispatchConfigured) || sp.s.herdr == nil || !sp.dedicatedOfflineFallbackEnabledLocked() {
+		return false
+	}
+	// If the offline worker still has a live pane/workspace or active turn,
+	// we cannot confirm it stopped on the disconnected machine.
+	if w.PaneID != "" || w.WorkspaceID != "" || w.ConvTrigger != "" {
 		return false
 	}
 	if _, merr := sp.s.herdr.machine(w.Machine); merr == nil || !sp.convAllowsAutoFallbackLocked(c, t) {
@@ -129,6 +137,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			}
 			clearUpdate := func(tr *Trigger) {
 				tr.ConvChannel = nil
+				tr.ConvRetryWorker = nil
 				if !convCh.Manual && slotInvalid && len(tr.ConvTriedChannels) == 0 {
 					tr.ConvFallbackTried = false
 				}
@@ -136,6 +145,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			if cur := h.sp.st.trigger(t.ID); cur != nil {
 				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, clearUpdate)
 				t.ConvChannel = nil
+				t.ConvRetryWorker = nil
 				if !convCh.Manual && slotInvalid && len(t.ConvTriedChannels) == 0 {
 					t.ConvFallbackTried = false
 				}
@@ -286,11 +296,31 @@ func (h *extHost) handleConvStartError(conv InboxConv, t *Trigger, plan convLaun
 }
 
 func (h *extHost) clearConvLaunchFailureStateLocked(w *Worker, key string, t *Trigger) {
-	if t.ConvChannel != nil {
+	var retryBind *convRetryWorkerBinding
+	if t != nil && (t.ConvRetried || t.ConvChannel != nil) {
+		retryBind = newConvRetryWorkerBinding(w)
+	}
+	if t != nil && (t.ConvChannel != nil || retryBind != nil) {
+		var saveWorker *Worker
+		if w != nil && h.sp.st.Workers[w.Name] == w {
+			saveWorker = w
+		}
 		if cur := h.sp.st.trigger(t.ID); cur != nil {
-			h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) { tr.ConvChannel = nil })
+			h.sp.updateDeliveryStateLocked([]*Trigger{cur}, nil, saveWorker, nil, func(tr *Trigger) {
+				tr.ConvChannel = nil
+				if retryBind != nil {
+					tr.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
+				}
+			})
+			t.ConvChannel = nil
+			if retryBind != nil {
+				t.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
+			}
 		} else {
 			t.ConvChannel = nil
+			if retryBind != nil {
+				t.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
+			}
 		}
 	}
 	var clearTrigs []string
