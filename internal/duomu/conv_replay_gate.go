@@ -128,6 +128,22 @@ func (sp *Super) proveConvTurn(ctx context.Context, b convTurnBinding) turnProof
 	return proof
 }
 
+// readStoppedConvTurn reads b's turn again once its session has stopped: a tool
+// call or the answer can land until then. seen is the session as it was before
+// the stop; answer is what it finished but never sent.
+func (sp *Super) readStoppedConvTurn(ctx context.Context, b convTurnBinding, seen Worker) (proof turnProof, answer string) {
+	b.pane = "" // closed: its log is found by session
+	proof = sp.proveConvTurn(ctx, b)
+	if proof.Outcome != turnOutcomeComplete || seen.BackgroundLog == backgroundLogUnknown {
+		return proof, ""
+	}
+	seen.Ended, seen.PaneID = true, join(noPane, b.machine)
+	ctx, cancel := context.WithTimeout(ctx, turnProofWait)
+	defer cancel()
+	answer, _ = sp.lastReplyDetails(ctx, &seen, 0, false, b.trigger, time.Time{}).finalAnswer()
+	return proof, answer
+}
+
 // convTurnLeftovers is what the turn a person wants to retry left behind: an
 // answer it finished but never sent, and whether it had used tools.
 func (sp *Super) convTurnLeftovers(ctx context.Context, w *Worker, t *Trigger) (answer string, worked bool) {

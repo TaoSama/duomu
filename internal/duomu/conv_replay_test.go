@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -96,8 +97,10 @@ func (e *replayEnv) failed() {
 	e.w.Status, e.w.RuntimeError, e.w.LastFailedTrigger, e.w.ConvTrigger = "idle", true, e.trig.ID, ""
 }
 
-func (e *replayEnv) click() (int, string) {
-	body, _ := json.Marshal(map[string]string{"trigger_id": e.trig.ID, "worker": e.w.Name, "channel_id": "d1"})
+func (e *replayEnv) click() (int, string) { return e.clickOn("d1") }
+
+func (e *replayEnv) clickOn(channel string) (int, string) {
+	body, _ := json.Marshal(map[string]string{"trigger_id": e.trig.ID, "worker": e.w.Name, "channel_id": channel})
 	rec := httptest.NewRecorder()
 	e.srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 	return rec.Code, rec.Body.String()
@@ -222,6 +225,73 @@ func TestConvReplay1OnlyProvedTurnSwitches(t *testing.T) {
 			})
 		}
 	}
+}
+
+// With no backup chain on, a running request never moves by itself. A person
+// still can move it.
+func TestConvReplay1NoChainOnlyPrompts(t *testing.T) {
+	slots := []RouterFallbackTarget{{ID: "d1", Enabled: true, Kind: "claude"}}
+	off := []RouterFallbackTarget{{ID: "d1", Kind: "claude"}}
+	for name, tc := range map[string]struct {
+		dispatch, main RouterFailoverPolicy
+		switches       bool
+	}{
+		"nothing set up":    {},
+		"switches off":      {dispatch: RouterFailoverPolicy{Chain: slots}, main: RouterFailoverPolicy{Chain: slots}},
+		"chains empty":      {dispatch: RouterFailoverPolicy{Enabled: true}, main: RouterFailoverPolicy{Enabled: true}},
+		"every backup off":  {dispatch: RouterFailoverPolicy{Enabled: true, Chain: off}, main: RouterFailoverPolicy{Enabled: true, Chain: off}},
+		"main chain on":     {main: RouterFailoverPolicy{Enabled: true, Chain: slots}, switches: true},
+		"dispatch chain on": {dispatch: RouterFailoverPolicy{Enabled: true, Chain: slots}, switches: true},
+	} {
+		for _, stage := range []string{"before", "while stopping"} {
+			for _, mode := range replayModes {
+				if tc.switches && stage != "before" {
+					continue
+				}
+				t.Run(name+"/"+stage+"/"+mode, func(t *testing.T) {
+					e := newReplayEnv(t, "")
+					e.log(e.turn() + codexFailedLine)
+					set := func() {
+						e.sp.mu.Lock()
+						defer e.sp.mu.Unlock()
+						e.sp.st.Settings.DispatchFailover, e.sp.st.Settings.RouterFailover = tc.dispatch, tc.main
+					}
+					if stage == "before" {
+						set()
+					} else {
+						e.f.beforeClose = set
+					}
+					e.auto(mode)
+					if tc.switches {
+						e.wantOneSession()
+						return
+					}
+					e.wantStay(name)
+					if live, said := e.launch(); len(said) != 0 || e.retryCards() != 1 {
+						t.Fatalf("live = %d, said = %q, cards = %d; want one card only", live, said, e.retryCards())
+					}
+					if mode == "settle" && stage == "before" && e.w.Stopped {
+						t.Fatal("stopped a session that had nowhere to go")
+					}
+					if code, body := e.clickOn("default"); code != http.StatusAccepted {
+						t.Fatalf("click = %d %s", code, body)
+					}
+					e.wantOneSession()
+				})
+			}
+		}
+	}
+	t.Run("a session that cannot start still follows the main channel", func(t *testing.T) {
+		e := newReplayEnv(t, "")
+		e.sp.mu.Lock()
+		e.sp.st.Settings.DispatchFailover, e.sp.st.Settings.RouterFailover = RouterFailoverPolicy{}, RouterFailoverPolicy{}
+		delete(e.sp.st.Workers, e.w.Name)
+		e.sp.mu.Unlock()
+		if !e.sp.tryAutoFallbackConvLaunch(e.conv, e.trig, routerTargetRef{Kind: "codex"}, "codex: command not found") {
+			t.Fatal("the request was left without a session")
+		}
+		e.wantOneSession()
+	})
 }
 
 // 2. Take away any one condition and the switch is left to the human. A click
@@ -513,7 +583,9 @@ func TestConvReplay4ChangedTurnDropsDecision(t *testing.T) {
 					}
 					if read := e.sp.turnProofFn; stage == "read" {
 						e.sp.turnProofFn = func(ctx context.Context, req turnProofRequest) turnProof {
-							fire()
+							if !fired { // it is read again after the stop
+								fire()
+							}
 							return read(ctx, req)
 						}
 					} else {
@@ -541,6 +613,86 @@ func TestConvReplay4ChangedTurnDropsDecision(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The session can still use a tool or finish its answer until its pane closes,
+// so its log is read again once it has stopped.
+func TestConvReplay4LastWordBeforeStop(t *testing.T) {
+	const done = `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"FINAL"}}` + "\n"
+	tool := codexToolCallLine("c1", "shell", map[string]any{"command": []string{"ls"}})
+	for name, tc := range map[string]struct {
+		last     string
+		answered bool
+	}{
+		"tool call":                 {tool, false},
+		"narration":                 {codexConvAssistantLine("working on it"), false},
+		"final answer":              {codexConvAssistantLine("FINAL") + done, true},
+		"tool call, then an answer": {tool + codexConvAssistantLine("FINAL") + done, true},
+	} {
+		for _, mode := range append([]string{"click"}, replayModes...) {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				e := newReplayEnv(t, "")
+				e.log(e.turn() + codexFailedLine)
+				e.f.beforeClose = func() { e.log(e.turn() + codexFailedLine + tc.last) }
+				answers := func() int {
+					return len(e.h.store.outs("conv = ? AND json_extract(data, '$.kind') = 'answer'", e.conv.ID))
+				}
+				hinted := strings.Contains(tc.last, "function_call")
+				if mode == "click" {
+					e.failed()
+					code, body := e.click()
+					if code != http.StatusAccepted || strings.Contains(body, "answer_sent") != tc.answered {
+						t.Fatalf("click = %d %s", code, body)
+					}
+				} else {
+					e.auto(mode)
+					e.wantStay(name)
+				}
+				if !e.w.Stopped {
+					t.Fatal("the old session was never stopped")
+				}
+				if tc.answered {
+					e.wantStay(name)
+					if live, said := e.launch(); live != 0 || len(said) != 0 || answers() != 1 || e.retryCards() != 0 {
+						t.Fatalf("live = %d, said = %q, answers = %d, cards = %d; want the answer sent once and nothing else", live, said, answers(), e.retryCards())
+					}
+					if e.w.RuntimeError || e.w.LastFailedTrigger != "" {
+						t.Fatalf("an answered request still shows as failed: %+v", e.w)
+					}
+					return
+				}
+				if mode != "click" {
+					if live, said := e.launch(); live != 0 || len(said) != 0 || answers() != 0 || e.retryCards() != 1 {
+						t.Fatalf("live = %d, said = %q, answers = %d, cards = %d; want one card and nothing else", live, said, answers(), e.retryCards())
+					}
+					if e.w.LastFailedTrigger != e.trig.ID {
+						t.Fatalf("the failed request is not on its session: %+v", e.w)
+					}
+					if code, body := e.click(); code != http.StatusAccepted {
+						t.Fatalf("click = %d %s", code, body)
+					}
+				}
+				if said := e.wantOneSession(); strings.Contains(said, convPriorWorkNote) != hinted {
+					t.Fatalf("note in %q, want %v", said, hinted)
+				}
+			})
+		}
+	}
+	t.Run("the answer cannot be queued", func(t *testing.T) {
+		for _, mode := range replayModes {
+			e := newReplayEnv(t, "")
+			e.log(e.turn() + codexFailedLine)
+			e.f.beforeClose = func() { e.log(e.turn() + codexFailedLine + codexConvAssistantLine("FINAL") + done) }
+			if _, err := e.sp.db.Exec(`CREATE TRIGGER no_out BEFORE INSERT ON ext_outbox BEGIN SELECT RAISE(FAIL,'disk full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			e.auto(mode)
+			e.wantStay(mode)
+			if n := e.retryCards(); n != 1 || e.trig.ConvUnsentAnswer != "FINAL" {
+				t.Fatalf("%s: cards = %d, kept %q", mode, n, e.trig.ConvUnsentAnswer)
+			}
+		}
+	})
 }
 
 // A session being replaced takes no new request: stopping it would lose that.
@@ -967,6 +1119,69 @@ func TestTurnProofPaneRunsAnotherSession(t *testing.T) {
 	}
 	if p := read("sess-new"); p.Outcome != "" || p.failedBeforeWork() {
 		t.Fatalf("another session in the pane gave %+v", p)
+	}
+}
+
+// herdr can name a session by the path of its log, while a worker keeps the id.
+func TestConvReplaySessionReportedAsPath(t *testing.T) {
+	const id, other = "01a2c878-94cc-73fc-956d-42fab139f673", "01a2c878-94cc-73fc-956d-42fab139f674"
+	for kind, tc := range map[string]struct {
+		path func(e *replayEnv, id string) string
+		body func(e *replayEnv) string
+	}{
+		"codex": {
+			func(e *replayEnv, id string) string {
+				return filepath.Join(e.home, "sessions/2026/12/30/rollout-2026-12-30T20-00-00-"+id+".jsonl")
+			},
+			func(e *replayEnv) string { return e.turn() + codexFailedLine },
+		},
+		"claude": {
+			func(e *replayEnv, id string) string {
+				return filepath.Join(claudeRoot(e.home), "projects/-home-user-shop/"+id+".jsonl")
+			},
+			func(e *replayEnv) string { return claudeUserTurnLine(e.trig.ID) + claudeFailedLine },
+		},
+	} {
+		for _, mode := range replayModes {
+			for _, same := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/same=%v", kind, mode, same), func(t *testing.T) {
+					e := newReplayEnv(t, "")
+					shown := id
+					if !same {
+						shown = other // the pane has moved on to another session
+					}
+					for _, sess := range []string{id, shown} {
+						p := tc.path(e, sess)
+						if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(p, []byte(tc.body(e)), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					e.f.mu.Lock()
+					pane := e.f.panes[e.pane]
+					pane.kind, pane.log, pane.sessionPath = kind, tc.path(e, shown), true
+					e.f.mu.Unlock()
+					e.sp.mu.Lock()
+					e.w.Kind, e.w.Session = kind, sessionID("path", tc.path(e, id)) // as a tick records it
+					if kind == "claude" {
+						e.w.Alias = strPtr("cc1") // so the first backup is another channel
+					}
+					e.sp.mu.Unlock()
+					proof := e.srv.readTurnProof(t.Context(), turnProofRequest{pane: e.pane, kind: kind, session: id, trigger: e.trig.ID})
+					if proof.failedBeforeWork() != same {
+						t.Fatalf("proof = %+v", proof)
+					}
+					e.auto(mode)
+					if !same {
+						e.wantStay("another session")
+						return
+					}
+					e.wantOneSession()
+				})
+			}
+		}
 	}
 }
 

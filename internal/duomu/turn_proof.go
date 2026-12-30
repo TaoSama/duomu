@@ -101,7 +101,8 @@ func (s *Server) localTurnProof(ctx context.Context, pane, kind, session, trigge
 	if info.Agent.Session == nil {
 		info.Agent.Session = &agentSession{Kind: "id", Value: session}
 	}
-	if info.Agent.Session.Value != session {
+	// herdr may name the session by the path of its log.
+	if sessionID(info.Agent.Session.Kind, info.Agent.Session.Value) != session {
 		return none
 	}
 	tr := s.transcriptForContext(ctx, "proof:"+pane, pane, info.Agent, map[string]*transcript{})

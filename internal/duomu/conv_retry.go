@@ -890,6 +890,16 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 	return true
 }
 
+// convAutoSwitchOnLocked reports whether the person turned on a backup chain a
+// running request may switch to by itself: the dispatch one, or the main one it
+// borrows from. Starting a session on the main channel is not a switch and does
+// not ask.
+func (sp *Super) convAutoSwitchOnLocked() bool {
+	main := sp.st.Settings.RouterFailover
+	return sp.dispatchFailoverConfiguredLocked() ||
+		main.Enabled && slices.ContainsFunc(main.Chain, func(s RouterFallbackTarget) bool { return s.Enabled })
+}
+
 func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 	if t == nil || t.ID == "" || t.Alias != "" {
 		return false
@@ -929,6 +939,9 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 
 func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Trigger, failed routerTargetRef, msg string) (*ActivityLogInput, bool) {
 	if sp.s == nil || sp.s.ext == nil || request == nil || isConvAuthError(msg) {
+		return nil, false
+	}
+	if w != nil && !sp.convAutoSwitchOnLocked() { // w is nil while a session starts
 		return nil, false
 	}
 	c, ok := sp.s.ext.store.conv(convID)
@@ -1104,8 +1117,11 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	sp.mu.Lock()
 	failed := workerTargetRef(w)
 	turn, current := sp.bindConvTurnLocked(w, request)
+	on := sp.convAutoSwitchOnLocked()
+	seen := *w
+	seen.ConvTrigger = request.ID
 	sp.mu.Unlock()
-	if !current {
+	if !current || !on {
 		return false, false
 	}
 	unstarted := sp.proveConvTurn(ctx, turn).failedBeforeWork()
@@ -1188,6 +1204,11 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	sp.mu.Unlock()
 
 	res := sp.stopConvWorkersForRetry(ctx, stopTargets, request.ID)
+	var last turnProof
+	answer := ""
+	if res.Stopped {
+		last, answer = sp.readStoppedConvTurn(ctx, turn, seen)
+	}
 
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, request.ID)
@@ -1214,6 +1235,20 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	if !sp.convTurnCurrentLocked(turn) {
 		sp.mu.Unlock()
 		return false, false
+	}
+	if !last.failedBeforeWork() {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		w.RuntimeError, w.LastError, w.LastFailedTrigger = true, msg, request.ID
+		sp.changed()
+		if answer == "" {
+			sp.mu.Unlock()
+			return false, false
+		}
+		answered := sp.convAnsweringLocked(request.ID)
+		sp.mu.Unlock()
+		defer answered()
+		sp.sendConvAnswer(ctx, w, &seen, request, answer)
+		return true, false // settled: the answer went out, or its own card is up
 	}
 	liveReq := request
 	if reloaded, err := sp.deliveryTriggerLocked(request.ID); err == nil && reloaded != nil {

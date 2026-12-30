@@ -423,6 +423,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			cleanupRef, cleanupMsgID = old.ConvProgressRef, old.ConvProgressMsgID
 		}
 	}
+	turn, bound := sp.bindConvTurnLocked(old, trig)
+	var seen Worker
+	if bound {
+		seen = *old
+	}
 	liveBeforeStop := sp.convLiveWorkersForRetryLocked(conv, topic, forOwner, old, reqWorker)
 	stopTargets := make([]convRetryStopTarget, 0, len(liveBeforeStop))
 	var errBackups []stoppedErrBackup
@@ -450,6 +455,12 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 
 	stopRes := sp.stopConvWorkersForRetry(r.Context(), stopTargets, trig.ID)
+	answer := ""
+	if stopRes.Stopped && bound && len(stopTargets) > 0 {
+		var last turnProof
+		last, answer = sp.readStoppedConvTurn(r.Context(), turn, seen)
+		priorWork = priorWork || last.Tools
+	}
 
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, trig.ID)
@@ -480,6 +491,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			curOld.LastFailedTrigger = b.lastFailedTrigger
 			sp.changed()
 		}
+	}
+	if answer != "" && sp.convTurnCurrentLocked(turn) {
+		sp.mu.Unlock()
+		s.sendUnsentConvAnswer(w, r, old, trig, answer)
+		return
 	}
 	var curReqWorker *Worker
 	if body.Worker != "" {
