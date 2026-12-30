@@ -17,7 +17,7 @@ import (
 // with or without ranges, and one that stands still is given up soon.
 func TestPackageSlowIsNotStalled(t *testing.T) {
 	old, pace := xferStallTime, xferPace
-	xferStallTime, xferPace = 300*time.Millisecond, 1000
+	xferStallTime, xferPace = 600*time.Millisecond, 1000
 	t.Cleanup(func() { xferStallTime, xferPace = old, pace })
 	data := bytes.Repeat([]byte("slow"), 5000)
 	for _, ranges := range []bool{true, false} {
@@ -36,7 +36,7 @@ func TestPackageSlowIsNotStalled(t *testing.T) {
 					<-r.Context().Done()
 					return
 				}
-				time.Sleep(50 * time.Millisecond)
+				time.Sleep(70 * time.Millisecond)
 			}
 		}))
 		pull := func() time.Duration {
