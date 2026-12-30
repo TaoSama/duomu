@@ -52,6 +52,16 @@ for (const [name, launch] of Object.entries(engines)) {
   // No quiet moment to catch up in: what the frame shows was drawn for it.
   const busy = (page) => page.evaluate(() => { const touch = () => dispatchEvent(new Event("scroll")); touch(); setInterval(touch, 100); });
   const read = (page, tab) => page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => el.innerText.trim()), PARTS[tab]);
+  // Left while its numbers are still being read, a page goes on reading them on return.
+  async function settled(page, tab) {
+    for (let last = await read(page, tab), same = 0; ;) {
+      await page.waitForTimeout(250);
+      const now = await read(page, tab);
+      same = JSON.stringify(now) === JSON.stringify(last) ? same + 1 : 0;
+      if (same === 4) return now;
+      last = now;
+    }
+  }
   const firstFrame = (page, tab) => page.evaluate(([tab, selector]) => new Promise((done) => {
     const text = () => [...document.querySelectorAll(selector)].map((el) => el.innerText.trim());
     addEventListener("hashchange", () => requestAnimationFrame(() => {
@@ -65,7 +75,7 @@ for (const [name, launch] of Object.entries(engines)) {
   test(`${name}: Today comes back without the messages read meanwhile`, async (t) => {
     const page = await open(t);
     await tap(page, "today");
-    const old = await read(page, "today");
+    const old = await settled(page, "today");
     await tap(page, "chat");
     await busy(page);
     await allRead(page);
