@@ -464,6 +464,25 @@
   .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
   .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: none; }
 }
+.reply-more { display: contents; }
+/* A phone keeps the standing actions of a question on one line, under or beside its choices. */
+@media (max-width: 599.98px) {
+  .reply-more { display: flex; flex-wrap: wrap; align-items: center; row-gap: 12px; max-width: 100%; }
+  .reply-more > button { gap: 3px; }
+  .reply-more > :is(.reply-opt-write, .reply-opt-delegate) { padding-block: 0; padding-inline: 4px; }
+  .reply-more > .reply-dismiss { padding-inline: 2px; }
+  .reply-more .draft-preview { display: none; }
+}
+/* English words fill the line by themselves. */
+@media (max-width: 430px) {
+  html[lang^="en"] .reply-more > :is(.reply-opt-write, .reply-opt-delegate) > svg { display: none; }
+}
+/* The narrowest phones have no room for the long name of the pin. */
+.pin-short { display: none; }
+@media (max-width: 380px) {
+  :is(.reply-more, html[lang^="en"] .reply-check) .pin-full { display: none; }
+  :is(.reply-more, html[lang^="en"] .reply-check) .pin-short { display: inline; }
+}
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-check { align-items: center; }
 .reply-ack {

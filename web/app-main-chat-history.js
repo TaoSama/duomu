@@ -653,10 +653,11 @@ duomuApp.register(function* (shared) {
     const action = restore ? (t?.("chat.deferRestore") ?? "恢复提醒") : pin;
     const cls = list ? "pending-x pending-defer" : "reply-dismiss reply-defer";
     const aria = list ? `aria-label="${shared.esc(action)}"` : `aria-pressed="${restore}"`;
+    const size = compact === true ? "lbl" : compact;
     const body = list
       ? ""
       : compact && !restore
-        ? `<span class="lbl-full">${shared.esc(label)}</span><span class="lbl-short" aria-hidden="true">${shared.esc(t?.("chat.deferPinShort") ?? "免扰")}</span>`
+        ? `<span class="${size}-full">${shared.esc(label)}</span><span class="${size}-short" aria-hidden="true">${shared.esc(t?.("chat.deferPinShort") ?? "免扰")}</span>`
         : `<span>${shared.esc(label)}</span>`;
     return `<button type="button" class="${cls}" data-${restore ? "resume-pending" : "defer-pending"}="${shared.esc(id)}" title="${shared.esc(action)}" ${aria}>${ICON_PIN}${body}</button>`;
   }
