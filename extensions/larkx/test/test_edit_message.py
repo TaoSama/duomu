@@ -115,6 +115,16 @@ class EditMessage(unittest.TestCase):
         self.assertEqual(rt.innerText.count(agent_actions.AI_FOOTER), 1)
         self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
 
+    def test_post_edit_draws_the_same_rainbow_footer(self):
+        old = self.U.L.entities.PostContent(text="原文")
+        self.raw.update(type=self.M.POST, content=old.SerializeToString())
+        self.adapter.rainbow_footer = True
+        self.edit(text="正文", ai_footer=True)
+        edited = self.writes[0].content.richText
+        want = richtext.build(self.U.L, "正文", agent_actions.AI_FOOTER, rainbow_footer=True)
+        self.assertEqual(edited, want)
+        self.assertEqual(len(edited.markdownIds), 1)
+
     def test_post_edit_serializes_native_mention(self):
         old = self.U.L.entities.PostContent(title="示例标题")
         self.raw.update(type=self.M.POST, content=old.SerializeToString())
