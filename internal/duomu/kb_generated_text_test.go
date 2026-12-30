@@ -94,7 +94,7 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 		},
 		"kb_generated": {
 			checked:                     "kbContributionWindow kbSearch",
-			"which, not what":           "kbSchema kbTopicFallback kbTopicSupport kbTopicRefsSQL kbTopicLineage kbTopicsCiting kbTopicCurrentBody kbProfilesCiting kbForgetProfilesTx pruneStaleGenerationNodes reconcileDerivedTopics migrateKBNoteRetention",
+			"which, not what":           "loadKBGroupLibrary kbSchema kbTopicFallback kbTopicSupport kbTopicRefsSQL kbTopicLineage kbTopicsCiting kbTopicCurrentBody kbProfilesCiting kbForgetProfilesTx pruneStaleGenerationNodes reconcileDerivedTopics migrateKBNoteRetention",
 			"deletes":                   "kbRestartGenerationTx kbForgetMixedRowsTx kbForgetSourceDerivedTx kbReplaceLaneContributionsTx",
 			"one-off format conversion": "migrateLegacyContributionsToB1B2",
 		},

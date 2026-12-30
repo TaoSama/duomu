@@ -252,6 +252,7 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 			Ext:     r.man.ID,
 			Chat:    react.ChatID,
 			Name:    react.Chat,
+			Named:   react.Chat != "",
 			Kind:    react.ChatKind,
 			Handler: handler,
 			Tags:    slices.Clone(react.ChatTags),
@@ -355,7 +356,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		}
 	}
 	if in.ChatName != "" {
-		c.Name = in.ChatName
+		c.Name, c.Named = in.ChatName, true
 	}
 	if c.Name == "" {
 		c.Name = in.SenderName

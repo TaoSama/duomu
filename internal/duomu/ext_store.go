@@ -33,6 +33,7 @@ type InboxConv struct {
 	Ext         string                  `json:"ext"`
 	Chat        string                  `json:"chat"`
 	Name        string                  `json:"name"`
+	Named       bool                    `json:"named,omitempty"` // Name is the chat's own, as the app told it, not a sender's
 	Kind        string                  `json:"kind"` // dm | group | self
 	LastAt      time.Time               `json:"last_at"`
 	Preview     string                  `json:"preview,omitempty"`

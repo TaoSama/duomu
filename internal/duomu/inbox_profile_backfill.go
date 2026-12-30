@@ -197,12 +197,12 @@ func (st *extStore) backfillConvProfile(id, name, avatar string) (InboxConv, boo
 	if cur == nil {
 		return InboxConv{}, false, nil
 	}
-	if (name == "" || name == cur.Name) && (avatar == "" || avatar == cur.Avatar) {
+	if (name == "" || name == cur.Name && cur.Named) && (avatar == "" || avatar == cur.Avatar) {
 		return *cur, false, nil
 	}
 	c := *cur
 	if name != "" {
-		c.Name = name
+		c.Name, c.Named = name, true
 	}
 	if avatar != "" {
 		c.Avatar = avatar

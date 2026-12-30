@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { makeEl, rulesFixture } from "./kb-rules-fixture.mjs";
 
 const PATH = "/api/super/kb/group";
 
-function groupFixture(cfg) {
-  const { shared } = rulesFixture();
+function groupFixture(cfg, lang = "zh") {
+  const { shared, i18n } = rulesFixture({ lang });
   const fields = new Map();
   for (const selector of ["#kb-group-enabled", "#kb-group-mentions", "#kb-group-names", "#kb-group-save", ".kb-group-status", "#kb-group-departments"]) {
     const field = makeEl(selector);
@@ -36,10 +37,10 @@ function groupFixture(cfg) {
   const root = makeEl("kb-group-card");
   root.querySelector = (selector) => fields.get(selector);
   const [toggle, mentions, names, save, status] = fields.values();
-  return { shared, root, posts, server, toggle, mentions, names, save, status, departments, confirm };
+  return { shared, i18n, root, posts, server, toggle, mentions, names, save, status, departments, confirm };
 }
 
-const saved = { enabled: false, version: 3, block: [{ text: "甲项目", mention: true }, { text: "乙项目" }] };
+const saved = { enabled: false, version: 3, takeover: 2, block: [{ text: "甲项目", mention: true }, { text: "乙项目" }] };
 
 test("the list is split by kind and saved back in the same shape", async () => {
   const f = groupFixture(saved);
@@ -52,7 +53,7 @@ test("the list is split by kind and saved back in the same shape", async () => {
   f.mentions.input();
   assert.equal(f.save.disabled, false);
   await f.save.click();
-  assert.deepEqual(f.posts, [{ enabled: false, version: 3,
+  assert.deepEqual(f.posts, [{ enabled: false, version: 3, takeover: 2,
     block: [{ text: "甲项目", mention: true }, { text: "丙项目", mention: true }, { text: "乙项目" }] }]);
   assert.equal(f.mentions.value, "甲项目\n丙项目");
   assert.equal(f.save.disabled, true);
@@ -64,7 +65,7 @@ test("the switch saves on its own and leaves what is being typed", async () => {
   f.names.value = "没保存的";
   f.names.input();
   await f.toggle.click();
-  assert.deepEqual(f.posts, [{ enabled: true, version: 3, block: saved.block }]);
+  assert.deepEqual(f.posts, [{ enabled: true, version: 3, takeover: 2, block: saved.block }]);
   assert.equal(f.toggle.getAttribute("aria-checked"), "true");
   assert.equal(f.names.value, "没保存的");
   assert.equal(f.save.disabled, false);
@@ -73,7 +74,7 @@ test("the switch saves on its own and leaves what is being typed", async () => {
 test("a refused save shows why and keeps the switch and the text", async () => {
   const f = groupFixture(saved);
   await f.shared.hydrateKBGroupCard(f.root);
-  f.server.fail = Object.assign(new Error("先填不给的名单，再打开"), { status: 422 });
+  f.server.fail = Object.assign(new Error("the list of what to withhold: empty_list"), { status: 422, code: "empty_list", data: { line: 0 } });
   await f.toggle.click();
   assert.equal(f.toggle.getAttribute("aria-checked"), "false");
   assert.equal(f.status.textContent, "先填不给的名单，再打开");
@@ -85,7 +86,7 @@ const proposed = { at: "2026-12-29T10:00:00Z", count: 3, added: ["示例部门"]
 
 test("a list of departments that lets nobody through says so", async () => {
   const f = groupFixture(saved);
-  f.server.departments = { count: 0, problem: "还没有名单，现在谁都不放行" };
+  f.server.departments = { count: 0, problem: "none" };
   await f.shared.hydrateKBGroupCard(f.root);
   await settle();
   assert.match(f.departments.innerHTML, /kb-set-err">还没有名单，现在谁都不放行/);
@@ -110,9 +111,69 @@ test("a list that changed meanwhile is shown again", async () => {
   f.server.departments.proposed = proposed;
   await f.shared.hydrateKBGroupCard(f.root);
   await settle();
-  f.server.fail = Object.assign(new Error("名单又变了，请重新看一遍再确认"), { status: 409 });
+  f.server.fail = Object.assign(new Error("the proposed list was changed"), { status: 409, code: "changed" });
   f.server.departments.proposed = { ...proposed, added: ["另一个部门"], digest: "d2" };
   await f.confirm.click();
   assert.match(f.departments.innerHTML, /另一个部门/);
-  assert.match(f.departments.innerHTML, /名单又变了/);
+  assert.match(f.departments.innerHTML, /名单刚在别处改过/);
+});
+
+const failed = (code, line) => Object.assign(new Error("the list of what to withhold: " + code), { status: 422, code, data: { code, line } });
+
+test("every reason is told in the page's language, never as the server puts it", async () => {
+  const listed = readFileSync(new URL("../../internal/duomu/kb_group_policy.go", import.meta.url), "utf8")
+    .match(/\tkbGroup(?:List|Line)\w+\s+= "(\w+)"/g).map((line) => line.match(/"(\w+)"/)[1]).filter((code) => code !== "damaged");
+  assert.ok(listed.length >= 7, listed.join());
+  for (const lang of ["zh", "en"]) {
+    for (const code of [...listed, "changed", "something_new"]) {
+      const f = groupFixture(saved, lang);
+      await f.shared.hydrateKBGroupCard(f.root);
+      f.names.value = "乙项目\n新的一行";
+      f.names.input();
+      f.server.fail = failed(code, 3);
+      await f.save.click();
+      const text = f.status.textContent;
+      assert.ok(text && !(code.includes("_") && text.includes(code)) && !text.includes("withhold:"), `${lang} ${code}: ${text}`);
+      assert.equal(/[a-z]{4}/.test(text), lang === "en", `${lang} ${code}: ${text}`);
+      if (code.startsWith("line_")) assert.match(text, /新的一行/);
+      assert.equal(f.names.value, "乙项目\n新的一行");
+    }
+  }
+});
+
+for (const [problem, words] of [["damaged", /名单有误/], ["takeover", /主备切换过/]]) {
+  test(`a list that is ${problem} is put right by saving it, not by the switch`, async () => {
+    const f = groupFixture({ ...saved, enabled: true, problem, takeover: 4 });
+    await f.shared.hydrateKBGroupCard(f.root);
+    assert.match(f.status.textContent, words);
+    assert.equal(f.toggle.disabled, true);
+    assert.equal(f.save.disabled, false);
+    await f.save.click();
+    assert.equal(f.posts[0].takeover, 4);
+    assert.equal(f.status.textContent, "");
+    assert.equal(f.toggle.disabled, false);
+    assert.equal(f.save.disabled, true);
+  });
+}
+
+test("the titles sit in the same row structure as those of the other settings", () => {
+  const { shared } = groupFixture(saved);
+  const rows = shared.kbGroupCardHTML().split('class="kb-set-row').slice(1);
+  assert.equal(rows.length, 4);
+  for (const row of rows.filter((row) => !row.includes("kb-group-departments"))) {
+    assert.match(row, /<div class="set-row-main">\s*<b class="set-row-title"/);
+  }
+});
+
+test("switching the language keeps what is typed and says the same in the other one", async () => {
+  const f = groupFixture({ ...saved, problem: "takeover" });
+  f.server.departments = { count: 0, problem: "none" };
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  f.names.value = "没保存的";
+  f.i18n.setLang("en");
+  assert.equal(f.names.value, "没保存的");
+  assert.match(f.status.textContent, /standby/);
+  assert.match(f.root.innerHTML, /Allow search/);
+  assert.match(f.departments.innerHTML, /nobody is let through/);
 });

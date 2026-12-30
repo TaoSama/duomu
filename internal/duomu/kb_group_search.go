@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	kbGroupResultLimit   = 8
-	kbGroupWithheldLimit = 50
-	kbGroupQueryRunes    = 200
-	kbGroupTitleWeight   = 3
+	kbGroupResultLimit = 8
+	kbGroupQueryRunes  = 200
+	kbGroupTitleWeight = 3
 	// kbGroupMarkVersion is part of what a mark is valid for: raise it when the
 	// model is asked something else, and every entry waits for a new mark.
 	kbGroupMarkVersion = "1"
@@ -24,38 +23,36 @@ const (
 type kbGroupQuery struct {
 	Query string         `json:"query"`
 	Block []kbGroupBlock `json:"block"`
+	// Groups has the name of every Feishu group known to have one, by
+	// conversation (kbGroupNames). Others are taken for nameless.
+	Groups map[string]string `json:"groups"`
 }
 
 // kbGroupResult is all a colleague's assistant gets to see of an entry.
 type kbGroupResult struct {
-	Title string `json:"title"`
+	Title string `json:"title,omitempty"`
 	Text  string `json:"text,omitempty"`
 	Day   string `json:"day,omitempty"`
 	URL   string `json:"url,omitempty"`
 }
 
-// kbGroupNote names an entry in the owner's log.
+// kbGroupNote names a given entry in the owner's log.
 type kbGroupNote struct {
-	Ref    string `json:"ref"`
-	Title  string `json:"title"`
-	Reason string `json:"reason,omitempty"`
+	Ref   string `json:"ref"`
+	Title string `json:"title"`
 }
 
 type kbGroupReply struct {
 	Results  []kbGroupResult `json:"results"`
 	Shown    []kbGroupNote   `json:"shown"`
-	Withheld []kbGroupNote   `json:"withheld"` // never leaves the hub except to the owner
-	Hidden   int             `json:"hidden"`   // how many were withheld; Withheld is capped
+	Withheld map[string]int  `json:"withheld"` // how many, by reason; never what they were
 }
 
 // kbGroupUnit is one line of a project, one point of a topic or one document.
 type kbGroupUnit struct {
 	kbGroupResult
-	ref     string
-	ids     []string // the conversations it came from
-	names   []string // everything it belongs to or came from, by name
-	chats   []string // the archived conversations it was taken from
-	trouble string   // its origin alone rules it out
+	kbGroupOrigin // trouble alone rules the entry out
+	ref           string
 }
 
 // digest is what a model mark was made for. A changed text, name or list makes
@@ -71,7 +68,7 @@ func (u *kbGroupUnit) digest(p *kbGroupPolicy) string {
 // kbGroupSearch looks through the entries one by one. An entry is returned
 // only if its origin, the owner's list, its content and the model all allow it.
 func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kbGroupReply, err error) {
-	reply = kbGroupReply{Results: []kbGroupResult{}, Shown: []kbGroupNote{}, Withheld: []kbGroupNote{}}
+	reply = kbGroupReply{Results: []kbGroupResult{}, Shown: []kbGroupNote{}, Withheld: map[string]int{}}
 	policy, err := newKBGroupPolicy(in.Block)
 	if err != nil {
 		return reply, err
@@ -80,7 +77,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 	if len(words) == 0 {
 		return reply, nil
 	}
-	units, err := kbGroupUnits(ctx, e.db, e.clock())
+	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, in.Groups)
 	if err != nil {
 		return reply, err
 	}
@@ -108,6 +105,15 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 		}
 		reason := policy.withhold(h.kbGroupUnit)
 		if reason == "" {
+			mark, ok := marks[h.ref]
+			switch {
+			case !ok || mark.digest == "" || mark.digest != h.digest(policy):
+				reason = kbGroupUnmarked
+			case mark.reason != "":
+				reason = kbGroupModelRefused
+			}
+		}
+		if reason == "" { // last, as it reads files
 			quoted, err := archives.quoted(h.kbGroupUnit)
 			switch {
 			case err != nil:
@@ -116,35 +122,21 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 				reason = kbGroupQuoted
 			}
 		}
-		if reason == "" {
-			mark, ok := marks[h.ref]
-			switch {
-			case !ok || mark.digest == "" || mark.digest != h.digest(policy):
-				reason = "还没检查过"
-			case mark.reason != "":
-				reason = "模型：" + mark.reason
-			}
-		}
 		if reason != "" {
-			if reply.Hidden++; len(reply.Withheld) < kbGroupWithheldLimit {
-				reply.Withheld = append(reply.Withheld, kbGroupNote{h.ref, h.Title, reason})
-			}
+			reply.Withheld[reason]++
 			continue
 		}
 		if len(reply.Results) < kbGroupResultLimit {
 			reply.Results = append(reply.Results, h.kbGroupResult)
-			reply.Shown = append(reply.Shown, kbGroupNote{Ref: h.ref, Title: h.Title})
+			reply.Shown = append(reply.Shown, kbGroupNote{h.ref, h.Title})
 		}
 	}
 	return reply, nil
 }
 
 func kbGroupWords(query string) []string {
-	if r := []rune(query); len(r) > kbGroupQueryRunes {
-		query = string(r[:kbGroupQueryRunes])
-	}
 	var words []string
-	_, groups := buildFTSQuery(query)
+	_, groups := buildFTSQuery(clipRunesExact(query, kbGroupQueryRunes))
 	for _, g := range groups {
 		words = append(words, g.tokens...)
 	}

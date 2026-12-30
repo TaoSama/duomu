@@ -109,7 +109,7 @@ type askerDepartmentsProposal struct {
 type askerDepartmentsView struct {
 	At       *time.Time                `json:"at,omitempty"`
 	Count    int                       `json:"count"`
-	Problem  string                    `json:"problem,omitempty"` // why nobody is let through
+	Problem  string                    `json:"problem,omitempty"` // why nobody is let through: damaged or none
 	Proposed *askerDepartmentsProposal `json:"proposed,omitempty"`
 }
 
@@ -126,9 +126,9 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 	case ctx.Err() != nil:
 		return v, ctx.Err()
 	case err != nil:
-		v.Problem = "名单读不出来，现在谁都不放行"
+		v.Problem = "damaged"
 	case len(current.Departments) == 0:
-		v.Problem = "还没有名单，现在谁都不放行"
+		v.Problem = "none"
 	default:
 		v.At, v.Count = &current.At, len(current.Departments)
 	}
@@ -219,7 +219,7 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(proposed.Departments) == 0 || in.Digest != digest {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "名单又变了，请重新看一遍再确认"})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the proposed list was changed", "code": "changed"})
 		return
 	}
 	proposed.At = sp.now().UTC()
@@ -241,5 +241,6 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		queuedWriteError(w, err)
 		return
 	}
+	s.ext.departments.answers.Clear() // they are for the list before
 	s.writeAskerDepartments(w, r)
 }

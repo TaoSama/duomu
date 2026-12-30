@@ -1,9 +1,6 @@
 package duomu
 
 import (
-	"errors"
-	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,9 +14,11 @@ import (
 const (
 	kbGroupSettingsKey = "kb_group_search"
 	kbGroupBlockMax    = 500
-	kbGroupBlockRunes  = 120
-	kbGroupMentionMin  = 2 // a single character would withhold nearly everything
-	kbGroupDocTokenMin = 10
+	kbGroupBlockRunes  = 300 // a link and the title of its document fit
+	kbGroupMentionMin  = 2   // a single character would withhold nearly everything
+
+	kbGroupChatKeyPrefix = "chat "
+	kbGroupDocKeyPrefix  = "doc "
 )
 
 // kbGroupBlock is one line of the owner's list. By default it covers the
@@ -33,105 +32,171 @@ type kbGroupBlock struct {
 }
 
 type kbGroupSettings struct {
-	Enabled bool           `json:"enabled"`
-	Version int64          `json:"version"`
-	Block   []kbGroupBlock `json:"block"`
+	Enabled bool  `json:"enabled"`
+	Version int64 `json:"version"`
+	// Takeover is the switch between the main and the standby hub after which
+	// the owner last looked at both lists (haManager.takeover).
+	Takeover uint64         `json:"takeover,omitempty"`
+	Block    []kbGroupBlock `json:"block"`
 }
 
-func (s *kbGroupSettings) normalize() error {
-	if len(s.Block) > kbGroupBlockMax {
-		return fmt.Errorf("不给的名单最多 %d 行", kbGroupBlockMax)
+// kbGroupListError tells the page what is wrong and in which line of the list
+// it sent. It never repeats the line: errors end up in logs.
+type kbGroupListError struct {
+	Code string
+	Line int // from 1; 0 for the list as a whole
+}
+
+func (e *kbGroupListError) Error() string { return "the list of what to withhold: " + e.Code }
+
+const (
+	kbGroupListEmpty    = "empty_list"
+	kbGroupListTooMany  = "too_many_lines"
+	kbGroupListDamaged  = "damaged"
+	kbGroupLineLong     = "line_too_long"
+	kbGroupLineShort    = "line_too_short"
+	kbGroupLineLink     = "line_link" // a link that is no document's, or not at the start
+	kbGroupLineChat     = "line_chat" // the same for the number of a chat
+	kbGroupLineUnusable = "line_unusable"
+)
+
+// errKBGroupList stands for whatever is wrong with a stored list.
+var errKBGroupList = &kbGroupListError{Code: kbGroupListDamaged}
+
+var (
+	kbGroupChatNumberRe = regexp.MustCompile(`[0-9]{15,}`)
+	kbGroupChatLineRe   = regexp.MustCompile(`^([1-9][0-9]{14,19})(?:\s|$)`)
+)
+
+// target returns the chat or document the line covers whatever its name. A line
+// with a number or link that can't be used so is refused: read as a name it
+// would withhold nothing.
+func (b kbGroupBlock) target() (id, problem string) {
+	text := kbCompatFold(b.Text)
+	linked := strings.Contains(text, "://") || slices.ContainsFunc(strings.Fields(text), func(word string) bool {
+		host, _, path := strings.Cut(word, "/")
+		return path && larkHostAllowed(host)
+	})
+	if linked {
+		if key := kbGroupDocKey(strings.Fields(b.Text)[0]); key != "" && !b.Mention {
+			return key, ""
+		}
+		return "", kbGroupLineLink
 	}
+	if kbGroupChatNumberRe.MatchString(text) {
+		if m := kbGroupChatLineRe.FindStringSubmatch(text); m != nil && !b.Mention {
+			return kbGroupChatKey(m[1]), ""
+		}
+		return "", kbGroupLineChat
+	}
+	return "", ""
+}
+
+// compile checks a line and returns what it withholds: a chat or document by
+// id, a mention by pattern, or a name if neither.
+func (b kbGroupBlock) compile() (id string, mention *regexp.Regexp, problem string) {
+	key := kbNormName(b.Text)
+	switch {
+	case len([]rune(b.Text)) > kbGroupBlockRunes:
+		return "", nil, kbGroupLineLong
+	case key == "" || b.Mention && len([]rune(key)) < kbGroupMentionMin:
+		return "", nil, kbGroupLineShort
+	case b.Text != strings.TrimSpace(b.Text):
+		return "", nil, kbGroupLineUnusable
+	}
+	id, problem = b.target()
+	if problem != "" || !b.Mention {
+		return id, nil, problem
+	}
+	mention, err := regexp.Compile(kbGroupMentionPattern(b.Text))
+	if err != nil || !mention.MatchString(kbGroupFold(b.Text)) {
+		return "", nil, kbGroupLineUnusable
+	}
+	return "", mention, ""
+}
+
+// normalize takes a list as it was typed.
+func (s *kbGroupSettings) normalize() error {
 	block := []kbGroupBlock{}
-	for _, b := range s.Block {
+	for i, b := range s.Block {
 		b.Text = strings.TrimSpace(b.Text)
 		if b.Text == "" || slices.Contains(block, b) {
 			continue
 		}
-		if len([]rune(b.Text)) > kbGroupBlockRunes {
-			return fmt.Errorf("「%s…」太长，每行最多 %d 个字", clip(b.Text, 20), kbGroupBlockRunes)
-		}
-		key := kbNormName(b.Text)
-		if key == "" || b.Mention && len([]rune(key)) < kbGroupMentionMin {
-			return fmt.Errorf("「%s」太短，写完整一点", b.Text)
-		}
-		if b.Mention {
-			re, err := regexp.Compile(kbGroupMentionPattern(b.Text))
-			if err != nil || !re.MatchString(kbGroupFold(b.Text)) {
-				return fmt.Errorf("「%s」没法用来查找，换个写法", b.Text)
-			}
+		if _, _, problem := b.compile(); problem != "" {
+			return &kbGroupListError{Code: problem, Line: i + 1}
 		}
 		block = append(block, b)
 	}
 	s.Block = block
-	if s.Enabled && len(block) == 0 {
-		return errors.New("先填不给的名单，再打开")
+	return s.checkSize()
+}
+
+func (s *kbGroupSettings) checkSize() error {
+	switch {
+	case s.Enabled && len(s.Block) == 0:
+		return &kbGroupListError{Code: kbGroupListEmpty}
+	case len(s.Block) > kbGroupBlockMax:
+		return &kbGroupListError{Code: kbGroupListTooMany}
 	}
 	return nil
 }
 
-var (
-	kbGroupChatLineRe = regexp.MustCompile(`^([1-9][0-9]{14,19})(?:\s|$)`)
-	kbGroupDocLineRe  = regexp.MustCompile(`^https?://\S+`)
-)
-
-// id returns what the line covers whatever its name: a chat or a document.
-func (b kbGroupBlock) id() string {
-	if b.Mention {
-		return ""
+// check tells whether stored settings can be used.
+func (s *kbGroupSettings) check() error {
+	if len(s.Block) > 0 {
+		if _, err := newKBGroupPolicy(s.Block); err != nil {
+			return err
+		}
 	}
-	if m := kbGroupChatLineRe.FindStringSubmatch(b.Text); m != nil {
-		return kbGroupChatPrefix + larkxID + "-" + m[1]
+	if s.checkSize() != nil {
+		return errKBGroupList
 	}
-	return kbGroupDocKey(kbGroupDocLineRe.FindString(b.Text))
+	return nil
 }
 
-// kbGroupDocKey is the token of a document link: the rest of a link varies.
+func kbGroupChatKey(number string) string { return kbGroupChatKeyPrefix + number }
+
+// kbGroupDocKey is the token of a document link, read as when the document was
+// filed: the host and the rest of a link vary.
 func kbGroupDocKey(link string) string {
-	u, err := url.Parse(link)
-	if err != nil || u.Host == "" {
+	canonical, _, _, ok := kbClassifyFeishuItemURL(link)
+	if !ok {
 		return ""
 	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if token := parts[len(parts)-1]; len(parts) > 1 && len(token) >= kbGroupDocTokenMin {
-		return "doc " + token
-	}
-	return ""
+	return kbGroupDocKeyPrefix + canonical[strings.LastIndexByte(canonical, '/')+1:]
 }
 
 // kbGroupPolicy is the compiled list.
 type kbGroupPolicy struct {
-	ids      map[string]string // kbGroupBlock.id -> the line as written
-	names    map[string]string // kbNormName of the name -> the line as written
-	mentions []kbGroupMention
+	ids      map[string]bool // by kbGroupBlock.target
+	tokens   []string        // the same without their kind, as they occur in a text
+	names    map[string]bool // by kbNormName
+	mentions []*regexp.Regexp
 	words    []string // the mention lines, part of what a model mark was made for
 }
 
-type kbGroupMention struct {
-	line string
-	re   *regexp.Regexp
-}
-
+// newKBGroupPolicy takes the whole list or none of it.
 func newKBGroupPolicy(block []kbGroupBlock) (*kbGroupPolicy, error) {
-	p := &kbGroupPolicy{ids: map[string]string{}, names: map[string]string{}}
-	for _, b := range block {
-		if id := b.id(); id != "" {
-			p.ids[id] = b.Text
-			continue
-		}
-		if !b.Mention {
-			p.names[kbNormName(b.Text)] = b.Text
-			continue
-		}
-		re, err := regexp.Compile(kbGroupMentionPattern(b.Text))
-		if err != nil {
-			return nil, err
-		}
-		p.mentions = append(p.mentions, kbGroupMention{b.Text, re})
-		p.words = append(p.words, b.Text)
+	if len(block) == 0 || len(block) > kbGroupBlockMax {
+		return nil, errKBGroupList
 	}
-	if len(p.ids)+len(p.names)+len(p.mentions) == 0 {
-		return nil, errors.New("the list of withheld names is empty")
+	p := &kbGroupPolicy{ids: map[string]bool{}, names: map[string]bool{}}
+	for _, b := range block {
+		id, mention, problem := b.compile()
+		switch {
+		case problem != "":
+			return nil, errKBGroupList
+		case id != "":
+			p.ids[id] = true
+			_, token, _ := strings.Cut(id, " ")
+			p.tokens = append(p.tokens, token)
+		case mention != nil:
+			p.mentions = append(p.mentions, mention)
+			p.words = append(p.words, b.Text)
+		default:
+			p.names[kbNormName(b.Text)] = true
+		}
 	}
 	slices.Sort(p.words)
 	return p, nil
@@ -191,30 +256,36 @@ func (p *kbGroupPolicy) withhold(u *kbGroupUnit) string {
 		return u.trouble
 	}
 	for _, id := range append(slices.Clone(u.ids), kbGroupDocKey(u.URL)) {
-		if line, ok := p.ids[id]; ok {
-			return "名单：" + line
+		if p.ids[id] {
+			return kbGroupListed
 		}
 	}
-	for _, name := range u.names {
+	names := slices.Concat(u.names, u.current)
+	for _, name := range names {
 		if kbGroupSecretChatRe.MatchString(name) {
 			return kbGroupSecretName
 		}
-		if line, ok := p.names[kbNormName(name)]; ok {
-			return "名单：" + line
-		}
-	}
-	text := kbGroupFold(strings.Join(append(slices.Clone(u.names), u.Title, u.Text, u.URL), "\n"))
-	for _, m := range p.mentions {
-		if m.re.MatchString(text) {
-			return "提到：" + m.line
+		if p.names[kbNormName(name)] {
+			return kbGroupListed
 		}
 	}
 	given := strings.Join([]string{u.Title, u.Text, u.URL}, "\n")
+	for _, token := range p.tokens {
+		if strings.Contains(given, token) {
+			return kbGroupListed
+		}
+	}
+	text := kbGroupFold(strings.Join(names, "\n") + "\n" + given)
+	for _, re := range p.mentions {
+		if re.MatchString(text) {
+			return kbGroupListed
+		}
+	}
 	switch {
 	case kbGroupQuoteRe.MatchString(u.Text):
 		return kbGroupQuoted
 	case daySummarySecret(given) || kbGroupAddressRe.MatchString(given):
-		return "可能有密钥或登录地址"
+		return kbGroupSecret
 	}
 	return ""
 }

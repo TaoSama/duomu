@@ -1,0 +1,414 @@
+package duomu
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	kbGroupTestDoc  = "https://example.feishu.cn/docx/DocTokenExample01"
+	kbGroupTestList = `[{"text":"X 计划","mention":true},{"text":"不给的项目"}`
+)
+
+// results searches and returns what was given, by its text.
+func (r kbGroupRig) results(query string) map[string]kbGroupResult {
+	r.Helper()
+	var reply struct{ Results []kbGroupResult }
+	if err := json.Unmarshal([]byte(r.search(query)), &reply); err != nil {
+		r.Fatal(err)
+	}
+	got := map[string]kbGroupResult{}
+	for _, result := range reply.Results {
+		got[result.Text] = result
+	}
+	return got
+}
+
+func (r kbGroupRig) list(lines string) {
+	r.Helper()
+	r.exec(`UPDATE kv SET v=? WHERE k=?`, `{"enabled":true,"version":1,"block":`+kbGroupTestList+lines+`]}`, kbGroupSettingsKey)
+}
+
+func (r kbGroupRig) doc(id, title, link, note string, chats ...string) {
+	r.Helper()
+	seedKBNode(r.T, r.sp, id, kbKindDoc, title)
+	r.exec(`INSERT INTO kb_items(object_id,item_kind,canonical_url,source,source_chat_id,where_name,item_at,tagged_at) VALUES(?,'docs',?,'ext:larkx',?,'周会群',1,1)`,
+		id, link, kbGroupChatID(chats[0]))
+	for _, chat := range chats {
+		r.link(id, kbGroupChatID(chat), "derived_from")
+	}
+	r.exec(`INSERT INTO kb_entity_meta(object_id,note) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET note=excluded.note`, id, note)
+}
+
+func (r kbGroupRig) link(from, to, relation string) {
+	r.Helper()
+	r.exec(`INSERT INTO kb_links(from_id,to_id,relation,updated_at) VALUES(?,?,?,1)`, from, to, relation)
+}
+
+func (r kbGroupRig) topic(id, title string, points map[string][]string) {
+	r.Helper()
+	seedKBNode(r.T, r.sp, id, kbKindTopic, title)
+	for text, sources := range points {
+		refs := make([]string, len(sources))
+		for i, source := range sources {
+			refs[i] = fmt.Sprintf(`{"kind":"any","id":%q}`, source)
+		}
+		r.exec(`INSERT INTO kb_topic_points(topic_id,point_id,path_json,kind,text,sources_json,created_at,updated_at) VALUES(?,?,'["分组标题"]','fact',?,?,1,1)`,
+			id, text, text, "["+strings.Join(refs, ",")+"]")
+	}
+}
+
+// The inbox calls a chat that has no name after whoever wrote in it.
+func TestKBGroupNeedsTheGroupsOwnName(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.chat("sender", "group", "同事丙")
+	r.conv("sender", "group", "同事丙", false)
+	r.chat("number", "group", "larkx:number")
+	r.conv("number", "group", "", false)
+	r.chat("gone", "group", "后来删掉的群")
+	r.sp.s.ext.store.mu.Lock()
+	delete(r.sp.s.ext.store.convs, "larkx:gone")
+	r.sp.s.ext.store.mu.Unlock()
+	r.chat("renamed", "group", "普通群")
+	r.conv("renamed", "group", "普通群（保密）", true)
+	for _, chat := range []string{"open", "sender", "number", "gone", "renamed"} {
+		r.project("p-"+chat, "压测"+chat, [2]string{kbGroupChatID(chat), "压测结论来自" + chat})
+	}
+	r.mark("")
+	if got := r.results("压测"); len(got) != 1 || got["压测结论来自open"].Text == "" {
+		t.Errorf("given = %v, want only the group whose name is known", got)
+	}
+}
+
+func TestInboxKnowsAChatsOwnName(t *testing.T) {
+	m := &ExtManifest{ID: larkxID}
+	c := inboxConversation(m, incomingMsg{Chat: "c", ChatKind: chatGroup, SenderName: "同事丙"}, nil)
+	if c.Name != "同事丙" || c.Named {
+		t.Errorf("without a name: %q named %t", c.Name, c.Named)
+	}
+	c = inboxConversation(m, incomingMsg{Chat: "c", ChatName: "同事丙", SenderName: "同事丙"}, &c)
+	if !c.Named {
+		t.Error("a name from the app was not told apart")
+	}
+	c = inboxConversation(m, incomingMsg{Chat: "c", SenderName: "同事丁"}, &c)
+	if c.Name != "同事丙" || !c.Named {
+		t.Errorf("a message without the name lost it: %q named %t", c.Name, c.Named)
+	}
+	r := newKBGroupRig(t)
+	r.conv("c", chatGroup, "同事丙", false)
+	if got, changed, err := r.sp.s.ext.store.backfillConvProfile("larkx:c", "同事丙", ""); err != nil || !changed || !got.Named {
+		t.Errorf("backfill = %+v, %t, %v", got, changed, err)
+	}
+}
+
+// A document on the list is withheld under any link to it, and so is all that
+// was made from it.
+func TestKBGroupDocumentOnTheList(t *testing.T) {
+	setup := func(t *testing.T) kbGroupRig {
+		r := newKBGroupRig(t)
+		r.doc("doc", "压测方案", kbGroupTestDoc, "压测方案摘要", "open")
+		r.doc("other", "压测报告", "https://example.feishu.cn/docx/DocTokenExample02", "压测报告摘要", "open")
+		r.project("made", "压测项目", [2]string{kbGroupChatID("open"), "压测进展"}, [2]string{kbGroupChatID("open"), "压测见 " + kbGroupTestDoc})
+		r.link("made", "doc", "derived_from")
+		r.topic("topic", "压测经验", map[string][]string{
+			"压测要点甲": {"doc"}, "压测要点乙": {"made"}, "压测要点丙": {kbGroupChatID("open"), "doc"}, "压测要点丁": {kbGroupChatID("open")}})
+		return r
+	}
+	r := setup(t)
+	r.mark("")
+	if got := r.results("压测"); len(got) != 8 {
+		t.Fatalf("with nothing of it on the list %d are given: %v", len(got), got)
+	}
+	for _, link := range []string{
+		kbGroupTestDoc, "https://other.feishu.cn/space/docx/DocTokenExample01", kbGroupTestDoc + "/edit?from=x#part", "https://example.feishu.cn/wiki/DocTokenExample01 旧标题",
+	} {
+		t.Run(link, func(t *testing.T) {
+			r := setup(t)
+			r.list(`,{"text":"` + link + `"}`)
+			r.mark("")
+			got := r.results("压测")
+			for _, text := range []string{"压测报告摘要", "压测进展", "分组标题\n压测要点丁", "压测要点丁"} {
+				delete(got, text)
+			}
+			if len(got) != 0 {
+				t.Errorf("given all the same: %v", got)
+			}
+		})
+	}
+}
+
+func TestKBGroupRefusesLinesThatWouldWithholdNothing(t *testing.T) {
+	r := newKBGroupRig(t)
+	call := kbGroupOwnerCall(r)
+	for _, tc := range []struct {
+		text    string
+		mention bool
+		code    string
+	}{
+		{"https://example.com/docx/DocTokenExample01", false, kbGroupLineLink},
+		{"https://example.feishu.cn/calendar/DocTokenExample01", false, kbGroupLineLink},
+		{"旧标题 " + kbGroupTestDoc, false, kbGroupLineLink},
+		{kbGroupTestDoc + "，旧标题", false, kbGroupLineLink},
+		{"example.feishu.cn/docx/DocTokenExample01", false, kbGroupLineLink},
+		{kbGroupTestDoc, true, kbGroupLineLink},
+		{"7000000000000000001，旧群名", false, kbGroupLineChat},
+		{"旧群名 7000000000000000001", false, kbGroupLineChat},
+		{"7000000000000000001", true, kbGroupLineChat},
+		{"……", false, kbGroupLineShort},
+		{"甲", true, kbGroupLineShort},
+		{strings.Repeat("长", kbGroupBlockRunes+1), false, kbGroupLineLong},
+	} {
+		code, reply := call(http.MethodPost, kbGroupSettings{Version: 1, Block: []kbGroupBlock{{Text: "好的一行"}, {}, {Text: tc.text, Mention: tc.mention}}})
+		if code != http.StatusUnprocessableEntity || reply["code"] != tc.code || reply["line"] != float64(3) {
+			t.Errorf("%q = %d %v, want %s in line 3", tc.text, code, reply, tc.code)
+		}
+		if strings.Contains(fmt.Sprint(reply), tc.text) {
+			t.Errorf("the reply repeats the line: %v", reply)
+		}
+	}
+}
+
+func kbGroupOwnerCall(r kbGroupRig) func(method string, body any) (int, map[string]any) {
+	return func(method string, body any) (int, map[string]any) {
+		r.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			r.Fatal(err)
+		}
+		req := httptest.NewRequest(method, "/api/super/kb/group", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+r.sp.s.token)
+		rec := httptest.NewRecorder()
+		r.mux.ServeHTTP(rec, req)
+		reply := map[string]any{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			r.Fatalf("%s: %v", rec.Body, err)
+		}
+		return rec.Code, reply
+	}
+}
+
+// One bad line voids the whole list, and the page says so.
+func TestKBGroupDamagedList(t *testing.T) {
+	for name, stored := range map[string]string{
+		"a line too short":       `[{"text":"X 计划","mention":true},{"text":"甲","mention":true}]`,
+		"a line with nothing":    `[{"text":"X 计划","mention":true},{"text":""}]`,
+		"a link to nowhere":      `[{"text":"X 计划","mention":true},{"text":"https://example.com/a"}]`,
+		"a line of no type":      `[{"text":"X 计划","mention":true},{"text":7}]`,
+		"a list that is no list": `"X 计划"`,
+		"no list at all":         `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newKBGroupRig(t)
+			r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+			r.mark("")
+			r.exec(`UPDATE kv SET v=? WHERE k=?`, `{"enabled":true,"version":4,"block":`+stored+`}`, kbGroupSettingsKey)
+			if got := r.results("压测"); len(got) != 0 {
+				t.Errorf("given %v", got)
+			}
+			call := kbGroupOwnerCall(r)
+			code, view := call(http.MethodGet, nil)
+			if code != http.StatusOK || view["problem"] != kbGroupListDamaged {
+				t.Fatalf("the page gets %d %v", code, view)
+			}
+			code, _ = call(http.MethodPost, map[string]any{"enabled": true, "version": view["version"], "block": []kbGroupBlock{{Text: "X 计划", Mention: true}, {Text: "不给的项目"}}})
+			if _, view = call(http.MethodGet, nil); code != http.StatusOK || view["problem"] != nil {
+				t.Errorf("after saving: %d %v", code, view)
+			}
+			if got := r.results("压测"); len(got) != 1 {
+				t.Errorf("after saving given %v", got)
+			}
+		})
+	}
+}
+
+// A hub that took over can have an older list than the owner saved last.
+func TestKBGroupWaitsForTheOwnerAfterATakeover(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+	r.mark("")
+	call := kbGroupOwnerCall(r)
+	block := []kbGroupBlock{{Text: "X 计划", Mention: true}, {Text: "不给的项目"}}
+	for i, epoch := range []uint64{3, 4} { // over to the standby and back
+		if got := r.results("压测"); len(got) != 1 {
+			t.Fatalf("before the switch: %v", got)
+		}
+		_, before := call(http.MethodGet, nil)
+		r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: epoch, Action: "promote", Stage: "committed"}}}
+		if got := r.results("压测"); len(got) != 0 {
+			t.Errorf("switch %d: a list that may be old was used: %v", i, got)
+		}
+		_, view := call(http.MethodGet, nil)
+		if view["problem"] != kbGroupTakeover {
+			t.Errorf("switch %d: the page gets %v", i, view)
+		}
+		if code, reply := call(http.MethodPost, map[string]any{"enabled": true, "version": before["version"], "takeover": before["takeover"], "block": block}); code != http.StatusConflict || reply["code"] != "changed" {
+			t.Errorf("switch %d: a page from before it saved: %d %v", i, code, reply)
+		}
+		if code, _ := call(http.MethodPost, map[string]any{"enabled": true, "version": view["version"], "takeover": view["takeover"], "block": block}); code != http.StatusOK {
+			t.Fatalf("switch %d: save = %d", i, code)
+		}
+	}
+	if got := r.results("压测"); len(got) != 1 {
+		t.Errorf("after the owner looked: %v", got)
+	}
+	r.exec(`DELETE FROM kv WHERE k=?`, kbGroupSettingsKey)
+	if _, view := call(http.MethodGet, nil); view["problem"] != nil {
+		t.Errorf("there is nothing to check before the first list: %v", view)
+	}
+}
+
+// Nothing in the document itself names the project it was filed under.
+func TestKBGroupDocumentOfAnExcludedProject(t *testing.T) {
+	for name, change := range map[string]func(kbGroupRig){
+		"by its name":  func(r kbGroupRig) { r.exec(`UPDATE kb_objects SET title='不给的项目' WHERE object_id='p'`) },
+		"by a mention": func(r kbGroupRig) { r.exec(`UPDATE kb_objects SET title='X计划二期' WHERE object_id='p'`) },
+		"by an alias": func(r kbGroupRig) {
+			r.exec(`INSERT INTO kb_entity_meta(object_id,aliases_json) VALUES('p','["不给的项目"]') ON CONFLICT(object_id) DO UPDATE SET aliases_json=excluded.aliases_json`)
+		},
+		"by one merged in": func(r kbGroupRig) {
+			r.project("old", "不给的项目")
+			r.exec(`UPDATE kb_objects SET status='trashed' WHERE object_id='old'`)
+			r.exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,merged_id,manifest_path,created_at) VALUES('m','project','p','old','',1)`)
+		},
+	} {
+		for _, direction := range [][2]string{{"doc", "p"}, {"p", "doc"}} {
+			t.Run(name+" from "+direction[0], func(t *testing.T) {
+				r := newKBGroupRig(t)
+				r.doc("doc", "压测方案", kbGroupTestDoc, "压测方案摘要", "open")
+				r.project("p", "普通项目")
+				r.link(direction[0], direction[1], kbLinkItem)
+				r.topic("topic", "压测经验", map[string][]string{"压测要点": {"doc"}})
+				r.mark("")
+				if got := r.results("压测"); len(got) != 2 {
+					t.Fatalf("before: %v", got)
+				}
+				change(r)
+				r.mark("")
+				if got := r.results("压测"); len(got) != 0 {
+					t.Errorf("given %v", got)
+				}
+			})
+		}
+	}
+}
+
+// The name of a project or topic can come from any conversation it was built
+// from, a direct chat included.
+func TestKBGroupNamesOnlyFromWhatMayBeGiven(t *testing.T) {
+	r := newKBGroupRig(t)
+	open, dm := kbGroupChatID("open"), kbGroupChatID("dm")
+	r.project("mixed", "鲸鱼", [2]string{open, "压测进展公开"}, [2]string{dm, "压测私下说的"})
+	r.project("clean", "群里起的名字", [2]string{open, "压测进展二"})
+	r.topic("t-mixed", "海豚", map[string][]string{"压测要点公开": {open}, "压测要点私下": {dm}})
+	r.topic("t-clean", "群里起的主题", map[string][]string{"压测要点二": {open}})
+	r.topic("t-listed", "名单里来的主题", map[string][]string{"压测要点三": {open}, "压测要点四": {"hidden"}})
+	r.project("hidden", "不给的项目", [2]string{open, "压测进展三"})
+	// What only once went into them counts too.
+	r.topic("t-before", "早先的主题", map[string][]string{"压测要点五": {open}})
+	r.project("before", "早先的项目", [2]string{open, "压测进展四"})
+	r.exec(`INSERT INTO kb_generated(node_id,source_id,input_hash,body) VALUES('t-before',?,'',''),('before',?,'','')`, dm, dm)
+	r.mark("")
+	got := r.results("压测")
+	want := map[string]string{"压测进展公开": "", "压测进展二": "群里起的名字", "压测要点公开": "", "分组标题\n压测要点二": "群里起的主题", "压测要点三": "", "压测要点五": "", "压测进展四": ""}
+	for text, title := range want {
+		if given, ok := got[text]; !ok || given.Title != title {
+			t.Errorf("%q: given %t under %q, want %q", text, ok, given.Title, title)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("given %v", got)
+	}
+	for _, query := range []string{"鲸鱼", "海豚"} {
+		if got := r.results(query); len(got) != 0 {
+			t.Errorf("a name that isn't given can be searched for: %q finds %v", query, got)
+		}
+	}
+	if _, raw := r.lastLog(); strings.ContainsAny(raw, "鲸豚私") {
+		t.Errorf("the log has it: %s", raw)
+	}
+}
+
+// Without a summary there is nothing that could be a quotation.
+func TestKBGroupDocumentWithoutSummary(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.doc("doc", "压测方案", kbGroupTestDoc, "", "open")
+	r.doc("hidden", "压测X计划", "https://example.feishu.cn/docx/DocTokenExample02", "", "open")
+	r.mark("")
+	got := r.results("压测")
+	if len(got) != 1 || got[""].Title != "压测方案" || got[""].URL != kbGroupTestDoc {
+		t.Errorf("given %v, want the title and link of the one", got)
+	}
+}
+
+// Merging keeps the older conversation's number only on its own archive.
+func TestKBGroupMergedArchives(t *testing.T) {
+	for merged, change := range map[string]func(kbGroupRig){
+		"dm":     func(kbGroupRig) {},
+		"secret": func(kbGroupRig) {},
+		"second": func(r kbGroupRig) { r.list(`,{"text":"7000000000000000002"}`) },
+	} {
+		t.Run(merged, func(t *testing.T) {
+			r := newKBGroupRig(t)
+			r.chat("7000000000000000002", "group", "另一个群")
+			r.project("p", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+			if merged == "second" {
+				merged = "7000000000000000002"
+			}
+			r.exec(`UPDATE kb_objects SET status='trashed' WHERE object_id=?`, kbGroupChatID(merged))
+			r.exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,merged_id,manifest_path,created_at) VALUES('m','chat',?,?,'',1)`, kbGroupChatID("open"), kbGroupChatID(merged))
+			change(r)
+			r.mark("")
+			if got := r.results("压测"); len(got) != 0 {
+				t.Errorf("given %v", got)
+			}
+		})
+	}
+}
+
+// What was found under one state of things doesn't go out under another.
+func TestKBGroupSearchChecksAgainBeforeItAnswers(t *testing.T) {
+	member := larkRequest{Actor: larkMember, OtherTrigger: true, Sender: kbGroupTestInsider}
+	for name, change := range map[string]func(kbGroupRig){
+		"switched off": func(r kbGroupRig) {
+			r.exec(`UPDATE kv SET v=json_set(v,'$.enabled',json('false'),'$.version',2) WHERE k=?`, kbGroupSettingsKey)
+		},
+		"a line was added": func(r kbGroupRig) {
+			r.exec(`UPDATE kv SET v=json_set(v,'$.block[#]',json('{"text":"压测"}'),'$.version',2) WHERE k=?`, kbGroupSettingsKey)
+		},
+		"the list broke":      func(r kbGroupRig) { r.exec(`UPDATE kv SET v='{' WHERE k=?`, kbGroupSettingsKey) },
+		"departments changed": func(r kbGroupRig) { r.exec(`DELETE FROM kv WHERE k=?`, askerDepartmentsKey) },
+		"another request": func(r kbGroupRig) {
+			r.ask(member)
+			r.sp.mu.Lock()
+			defer r.sp.mu.Unlock()
+			r.sp.st.Triggers[0].ID, r.worker.ConvTrigger = "ask2", "ask2"
+		},
+		"the assistant ended": func(r kbGroupRig) {
+			r.sp.mu.Lock()
+			defer r.sp.mu.Unlock()
+			r.worker.Ended = true
+		},
+		"the hub changed": func(r kbGroupRig) {
+			r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: 3}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newKBGroupRig(t)
+			r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+			r.mark("")
+			changed := false
+			*r.during = func() { changed = true; change(r) }
+			if body := r.search("压测"); !changed || strings.Contains(body, "压测") {
+				t.Errorf("changed during the search %t, got %s", changed, body)
+			}
+			if summary, raw := r.lastLog(); strings.Contains(raw, "压测") || strings.Contains(summary, "给了") {
+				t.Errorf("log = %q %q", summary, raw)
+			}
+		})
+	}
+}

@@ -209,8 +209,8 @@ func (s *Server) resolveCallerScope(r *http.Request, pane string) extCallerScope
 		defer sp.mu.Unlock()
 		switch bc.Kind {
 		case "worker":
-			w := sp.st.Workers[bc.WorkerName]
-			if w == nil || w.Ended || w.InstanceID != bc.InstanceID || workerGeneration(w) != bc.Generation {
+			w := sp.boundWorkerLocked(bc)
+			if w == nil {
 				return extCallerScope{Tier: callerTierEndedWorker, Who: bc.WorkerName, IsWorker: true, External: true}
 			}
 			return sp.workerCallerScopeLocked(w)

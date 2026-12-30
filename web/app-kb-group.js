@@ -13,17 +13,50 @@ duomuApp.register(function* (shared) {
 
   function listHTML(id, title, desc, placeholder) {
     return `<div class="kb-set-row set-row set-row-flush set-row-divided">
-        <label class="set-row-title" for="${id}">${esc(title)}</label>
+        <div class="set-row-main"><b class="set-row-title" id="${id}-title">${esc(title)}</b></div>
         <small class="set-row-desc" id="${id}-desc">${esc(desc)}</small>
         <textarea id="${id}" class="kb-group-list" rows="5" spellcheck="false" disabled
-          aria-describedby="${id}-desc" placeholder="${esc(placeholder)}"></textarea>
+          aria-labelledby="${id}-title" aria-describedby="${id}-desc" placeholder="${esc(placeholder)}"></textarea>
       </div>`;
   }
 
+  // The server says what is wrong in codes: the words are for the page's language.
+  const problems = new Map([
+    ["damaged", ["kb.groupProblemDamaged", "名单有误，现在搜什么都不给。改好后保存"]],
+    ["takeover", ["kb.groupProblemTakeover", "主备切换过，两份名单都可能不是最新的，现在搜什么都不给。核对后保存名单"]],
+  ]);
+  const departmentProblems = new Map([
+    ["damaged", ["kb.groupDepartmentsDamaged", "名单读不出来，现在谁都不放行"]],
+    ["none", ["kb.groupDepartmentsNone", "还没有名单，现在谁都不放行"]],
+  ]);
+  const errors = new Map([
+    ["changed", ["kb.groupErrorChanged", "名单刚在别处改过，核对后再试"]],
+    ["empty_list", ["kb.groupErrorEmpty", "先填不给的名单，再打开"]],
+    ["too_many_lines", ["kb.groupErrorTooMany", "不给的名单最多 500 行"]],
+    ["line_too_long", ["kb.groupErrorLong", "「{line}」太长，最多 300 个字"]],
+    ["line_too_short", ["kb.groupErrorShort", "「{line}」太短，写完整一点"]],
+    ["line_link", ["kb.groupErrorLink", "「{line}」里的链接认不出。飞书文档链接写在「只挡这个名字」的行首，后面空一格再写说明"]],
+    ["line_chat", ["kb.groupErrorChat", "「{line}」里的群 ID 认不出。群 ID 写在「只挡这个名字」的行首，后面空一格再写说明"]],
+    ["line_unusable", ["kb.groupErrorUnusable", "「{line}」没法用来查找，换个写法"]],
+  ]);
+  const say = (known, vars) => tt(known[0], known[1].replace("{line}", vars?.line ?? ""), vars);
+  // failure is what a request ended with; sent is the list it carried.
+  function failureText(failure, sent, otherwise) {
+    const known = errors.get(failure.code);
+    if (!known) return otherwise;
+    const text = sent?.[failure.data?.line - 1]?.text ?? "";
+    return say(known, { line: text.length > 20 ? text.slice(0, 20) + "…" : text });
+  }
+  const loadFailed = () => tt("kb.groupLoadFailed", "读不到设置，稍后再打开看看");
+  const saveFailed = () => tt("kb.groupSaveFailed", "没保存上，稍后再试");
+
   function kbGroupCardHTML() {
+    return `<section class="card set-sec" id="kb-group-card">${bodyHTML()}</section>`;
+  }
+
+  function bodyHTML() {
     const title = tt("kb.groupTitle", "同事搜知识库");
-    return `<section class="card set-sec" id="kb-group-card">
-      <header><div><h4>${ico("users")}${esc(title)}</h4>
+    return `<header><div><h4>${ico("users")}${esc(title)}</h4>
         <p>${esc(tt("kb.groupDesc", "名单里的部门的人用他人唤起词提问时，群友助手可以搜整理好的项目进展、知识点和文档摘要。私聊、保密群、群里原话和密钥始终不给，每次查询都记在「自动化 → 事件 → 日志记录」。"))}</p></div></header>
       <div class="kb-set-row set-row set-row-flush">
         <div class="set-row-main">
@@ -42,64 +75,68 @@ duomuApp.register(function* (shared) {
         tt("kb.groupNamesDesc", "每行一个项目、主题、文档或群的完整名字。只挡它自己和来自它的内容，别处提到不受影响。行首写群的数字 ID 或文档链接就按它认，改名后也挡。"),
         tt("kb.groupNamesPlaceholder", "例如：示例项目周会群"))}
       <div class="kb-set-status set-row-field">
-        <span class="kb-group-status" role="status"></span>
         <span class="set-row-acts">
           <button type="button" class="btn small primary" id="kb-group-save" disabled>${esc(tt("kb.groupSave", "保存名单"))}</button>
         </span>
-      </div>
-    </section>`;
+        <span class="kb-group-status" role="status"></span>
+      </div>`;
   }
 
   const nameList = (title, list) => list.length ? `<details class="kb-group-changes">
       <summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul>
     </details>` : "";
 
-  function departmentsHTML({ at, count, problem, proposed }, error) {
+  function departmentsHTML({ at, count, problem, proposed } = {}, error) {
     const day = (when) => new Date(when).toLocaleDateString("sv-SE");
-    const state = problem || tt("kb.groupDepartmentsNow", `${count} 个部门，${at && day(at)} 确认`, { count, day: at && day(at) });
+    const known = departmentProblems.get(problem);
+    const state = known ? say(known) : at ? tt("kb.groupDepartmentsNow", `${count} 个部门，${day(at)} 确认`, { count, day: day(at) }) : "";
     const change = proposed && `<small class="set-row-desc">${esc(tt("kb.groupDepartmentsProposed",
         `有一份新名单等你确认：共 ${proposed.count} 个部门，${day(proposed.at)} 提交。确认后替换现在的。`,
         { count: proposed.count, day: day(proposed.at) }))}</small>
       ${nameList(tt("kb.groupDepartmentsAdded", `新增 ${proposed.added.length} 个`, { n: proposed.added.length }), proposed.added)}
       ${nameList(tt("kb.groupDepartmentsRemoved", `去掉 ${proposed.removed.length} 个`, { n: proposed.removed.length }), proposed.removed)}
       <button type="button" class="btn small primary" id="kb-group-departments-confirm">${esc(tt("kb.groupDepartmentsConfirm", "确认新名单"))}</button>`;
-    return `<b class="set-row-title">${esc(tt("kb.groupDepartments", "可看内部资料的部门"))}</b>
-      <small class="set-row-desc${problem ? " kb-set-err" : ""}">${esc(state)}</small>
-      ${change || ""}
-      <small class="set-row-desc kb-set-err" role="alert">${esc(error || "")}</small>`;
+    return `<div class="set-row-main"><b class="set-row-title">${esc(tt("kb.groupDepartments", "可看内部资料的部门"))}</b></div>
+      <small class="set-row-desc${known ? " kb-set-err" : ""}">${esc(state)}</small>
+      <div class="kb-group-more">${change || ""}
+        ${error ? `<small class="set-row-desc kb-set-err" role="alert">${esc(error())}</small>` : ""}</div>`;
   }
 
-  // Who counts as a colleague. Nothing changes until the very list shown here is confirmed.
-  async function hydrateDepartments(row) {
-    const draw = (view, error) => {
+  // Who counts as a colleague. Nothing changes until the very list shown here
+  // is confirmed. Returns what draws the row again.
+  function hydrateDepartments(root) {
+    let view;
+    let error; // makes the words, which can be wanted again in another language
+    function draw() {
+      const row = root.querySelector("#kb-group-departments");
       row.innerHTML = departmentsHTML(view, error);
       const confirm = row.querySelector("#kb-group-departments-confirm");
       confirm?.addEventListener("click", async () => {
         confirm.disabled = true;
+        error = undefined;
         try {
-          draw(await shared.api(DEPARTMENTS, { body: { digest: view.proposed.digest } }));
+          view = await shared.api(DEPARTMENTS, { body: { digest: view.proposed.digest } });
           shared.toast?.(tt("kb.saved", "已保存"));
         } catch (err) {
-          draw(err.status === 409 ? await shared.api(DEPARTMENTS).catch(() => view) : view, err.message);
+          error = () => failureText(err, null, saveFailed());
+          if (err.status === 409) view = await shared.api(DEPARTMENTS).catch(() => view);
         }
+        draw();
       });
-    };
-    try {
-      draw(await shared.api(DEPARTMENTS));
-    } catch (err) {
-      draw({ problem: err.message });
     }
+    shared.api(DEPARTMENTS).then((got) => { view = got; }, () => { error = loadFailed; }).then(draw);
+    return draw;
   }
 
+  let relabel = () => {};
+  globalThis.DuomuI18n?.onChange?.(() => relabel());
+
   async function hydrateKBGroupCard(root) {
-    void hydrateDepartments(root.querySelector("#kb-group-departments"));
-    const toggle = root.querySelector("#kb-group-enabled");
-    const mentions = root.querySelector("#kb-group-mentions");
-    const names = root.querySelector("#kb-group-names");
-    const save = root.querySelector("#kb-group-save");
-    const status = root.querySelector(".kb-group-status");
+    const drawDepartments = hydrateDepartments(root);
+    let toggle, mentions, names, save, status;
     let cfg;
     let busy = false;
+    let error; // as in hydrateDepartments
 
     const saved = (mention) => cfg.block.filter((b) => Boolean(b.mention) === mention).map((b) => b.text);
     const typed = () => [
@@ -109,52 +146,77 @@ duomuApp.register(function* (shared) {
     const dirty = () => lines(mentions.value).join("\n") !== saved(true).join("\n") ||
       lines(names.value).join("\n") !== saved(false).join("\n");
 
+    function bind() {
+      toggle = root.querySelector("#kb-group-enabled");
+      mentions = root.querySelector("#kb-group-mentions");
+      names = root.querySelector("#kb-group-names");
+      save = root.querySelector("#kb-group-save");
+      status = root.querySelector(".kb-group-status");
+      // The switch leaves an unsaved list alone.
+      toggle.addEventListener("click", () => submit({ enabled: !cfg.enabled, block: cfg.block }));
+      save.addEventListener("click", async () => {
+        if (await submit({ enabled: cfg.enabled, block: typed() })) {
+          fill();
+          draw();
+        }
+      });
+      for (const field of [mentions, names]) {
+        field.addEventListener("input", () => {
+          error = undefined;
+          draw();
+        });
+      }
+    }
     function fill() {
       mentions.value = saved(true).join("\n");
       names.value = saved(false).join("\n");
     }
-    function draw(error = "") {
+    function draw() {
+      const problem = problems.get(cfg?.problem);
+      const text = error?.() || (problem ? say(problem) : "");
       toggle.setAttribute("aria-checked", String(cfg?.enabled === true));
-      toggle.disabled = mentions.disabled = names.disabled = busy || !cfg;
-      save.disabled = busy || !cfg || !dirty();
-      status.textContent = error;
-      status.classList.toggle("kb-set-err", Boolean(error));
+      mentions.disabled = names.disabled = busy || !cfg;
+      // A problem is put right by saving the list, not by the switch.
+      toggle.disabled = busy || !cfg || Boolean(problem);
+      save.disabled = busy || !cfg || !(problem || dirty());
+      status.textContent = text;
+      status.classList.toggle("kb-set-err", Boolean(text));
     }
 
     async function submit(next) {
-      if (busy) return;
+      if (busy) return false;
       busy = true;
+      error = undefined;
       draw();
-      let error = "";
       try {
-        cfg = await shared.api(PATH, { body: { ...next, version: cfg.version } });
+        cfg = await shared.api(PATH, { body: { ...next, version: cfg.version, takeover: cfg.takeover } });
         shared.toast?.(tt("kb.saved", "已保存"));
       } catch (err) {
-        error = err.message;
+        error = () => failureText(err, next.block, saveFailed());
         // Another page saved first: keep what was typed here, on top of the newer version.
         if (err.status === 409) cfg = await shared.api(PATH).catch(() => cfg);
       }
       busy = false;
-      draw(error);
+      draw();
       return !error;
     }
 
-    // The switch leaves an unsaved list alone.
-    toggle.addEventListener("click", () => submit({ enabled: !cfg.enabled, block: cfg.block }));
-    save.addEventListener("click", async () => {
-      if (await submit({ enabled: cfg.enabled, block: typed() })) {
-        fill();
-        draw();
-      }
-    });
-    for (const field of [mentions, names]) field.addEventListener("input", () => draw());
-
+    bind();
+    relabel = () => {
+      if (!root.isConnected) return;
+      const kept = [mentions.value, names.value];
+      root.innerHTML = bodyHTML();
+      bind();
+      [mentions.value, names.value] = kept;
+      draw();
+      drawDepartments();
+    };
     try {
       cfg = await shared.api(PATH);
       fill();
-      draw();
-    } catch (err) {
-      draw(err.message);
+    } catch {
+      error = loadFailed;
     }
+    draw();
   }
 });

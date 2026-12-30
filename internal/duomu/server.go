@@ -503,9 +503,8 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		}
 		sp := s.sup
 		sp.mu.Lock()
-		w := sp.st.Workers[bc.WorkerName]
-		active := w != nil && !w.Ended && w.InstanceID == bc.InstanceID && workerGeneration(w) == bc.Generation
-		if !active {
+		w := sp.boundWorkerLocked(bc)
+		if w == nil {
 			sp.mu.Unlock()
 			if isWorkerReportReplayRoute(r) {
 				return 0

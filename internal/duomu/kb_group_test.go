@@ -61,16 +61,16 @@ func TestKBGroupPolicyChecksEveryField(t *testing.T) {
 		unit kbGroupUnit
 		want bool
 	}{
-		"clean":               {kbGroupUnit{kbGroupResult: kbGroupResult{Title: "压测", Text: "飞书消息已接通"}, names: []string{"飞书扩展"}}, false},
+		"clean":               {kbGroupUnit{kbGroupResult: kbGroupResult{Title: "压测", Text: "飞书消息已接通"}, kbGroupOrigin: kbGroupOrigin{names: []string{"飞书扩展"}}}, false},
 		"title":               {kbGroupUnit{kbGroupResult: kbGroupResult{Title: "X计划排期"}}, true},
 		"text":                {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "支持 X 计划"}}, true},
-		"alias, group, owner": {kbGroupUnit{names: []string{"压测", "支持X计划"}}, true},
-		"exact name":          {kbGroupUnit{names: []string{"飞 书"}}, true},
-		"origin":              {kbGroupUnit{trouble: kbGroupPrivateChat}, true},
+		"alias, group, owner": {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{names: []string{"压测", "支持X计划"}}}, true},
+		"exact name":          {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{names: []string{"飞 书"}}}, true},
+		"origin":              {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{trouble: kbGroupPrivateChat}}, true},
 		"quote":               {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "@甲 看下"}}, true},
 		"quote below a path":  {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "结论 / 部署\n@甲 看下"}}, true},
 		"archive line":        {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "- [2026-01-02 10:00] 甲: 看下"}}, true},
-		"confidential name":   {kbGroupUnit{names: []string{"周会群", "【保密】周会群"}}, true},
+		"confidential name":   {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{names: []string{"周会群", "【保密】周会群"}}}, true},
 		"address in the link": {kbGroupUnit{kbGroupResult: kbGroupResult{URL: "http://10.1.2.3/a"}}, true},
 		"password":            {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "密码是 abcd1234"}}, true},
 		"machine address":     {kbGroupUnit{kbGroupResult: kbGroupResult{Text: "登录 10.1.2.3 看日志"}}, true},
@@ -95,11 +95,11 @@ func TestKBGroupLineByID(t *testing.T) {
 		unit kbGroupUnit
 		want bool
 	}{
-		"the chat, renamed":     {kbGroupUnit{ids: []string{"other", kbGroupChatID(chat)}, names: []string{"新群名"}}, true},
-		"another chat":          {kbGroupUnit{ids: []string{kbGroupChatID(chat + "0")}, names: []string{"旧群名"}}, false},
+		"the chat, renamed":     {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{ids: []string{"other", kbGroupChatKey(chat)}, names: []string{"新群名"}}}, true},
+		"another chat":          {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{ids: []string{kbGroupChatKey(chat + "0")}, names: []string{"旧群名"}}}, false},
 		"the document, renamed": {kbGroupUnit{kbGroupResult: kbGroupResult{Title: "新标题", URL: "https://other.feishu.cn/wiki/DocTokenExample01#a"}}, true},
 		"another document":      {kbGroupUnit{kbGroupResult: kbGroupResult{Title: "旧标题", URL: "https://example.feishu.cn/docx/DocTokenExample02"}}, false},
-		"a name with a number":  {kbGroupUnit{names: []string{"2026年计划"}}, true},
+		"a name with a number":  {kbGroupUnit{kbGroupOrigin: kbGroupOrigin{names: []string{"2026年计划"}}}, true},
 	} {
 		if got := policy.withhold(&tc.unit); (got != "") != tc.want {
 			t.Errorf("%s: withhold = %q, want withheld %t", name, got, tc.want)
@@ -148,6 +148,7 @@ type kbGroupRig struct {
 	mux    *http.ServeMux
 	worker *Worker
 	token  string
+	during *func() // runs while the asker's department is looked up
 }
 
 const (
@@ -157,7 +158,9 @@ const (
 
 func newKBGroupRig(t *testing.T) kbGroupRig {
 	t.Helper()
+	during := func() {}
 	sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		during()
 		var q extproto.InboxLarkActionRequest
 		if err := json.Unmarshal(raw, &q); err != nil {
 			return nil, err
@@ -165,7 +168,7 @@ func newKBGroupRig(t *testing.T) kbGroupRig {
 		return extproto.InboxLarkActionResult{InDepartment: method == extproto.MInboxLarkAction &&
 			q.Action == "asker_in_department" && slices.Equal(q.UserIDs, []string{kbGroupTestInsider})}, nil
 	})
-	h.store.convs["larkx:chat_example"] = &InboxConv{ID: "larkx:chat_example", Ext: larkxID, Chat: "chat_example", Kind: "group"}
+	h.store.convs["larkx:chat_example"] = &InboxConv{Named: true, Name: "示例群", ID: "larkx:chat_example", Ext: larkxID, Chat: "chat_example", Kind: "group"}
 	storeAskerDepartments(t, sp.db, askerDepartmentsKey, "1001")
 	engine, err := newKBEngine(sp)
 	if err != nil {
@@ -174,7 +177,7 @@ func newKBGroupRig(t *testing.T) kbGroupRig {
 	sp.kb = engine
 	startKBEngine(t, sp)
 	sp.s.kbRoutes(mux)
-	r := kbGroupRig{T: t, sp: sp, mux: mux, worker: &Worker{
+	r := kbGroupRig{T: t, sp: sp, mux: mux, during: &during, worker: &Worker{
 		Name: "helper", PaneID: "helper:p1", Thread: kbGroupTestChat, Conv: "larkx:chat_example",
 		Restricted: true, InstanceID: uuid.NewString(), CreatedAt: time.Now(), ConvTrigger: "ask",
 	}}
@@ -187,7 +190,7 @@ func newKBGroupRig(t *testing.T) kbGroupRig {
 	}
 	r.token = env[callerTokenEnv]
 	r.ask(larkRequest{Actor: larkMember, OtherTrigger: true, Sender: kbGroupTestInsider})
-	r.exec(`INSERT INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"enabled":true,"version":1,"block":[{"text":"X 计划","mention":true},{"text":"不给的项目"}]}`)
+	r.exec(`INSERT INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"enabled":true,"version":1,"block":`+kbGroupTestList+`]}`)
 
 	r.chat("open", "group", "周会群")
 	r.chat("dm", "dm", "同事甲")
@@ -212,11 +215,12 @@ func (r kbGroupRig) ask(q larkRequest) {
 	r.sp.st.Triggers = []*Trigger{{ID: "ask", At: time.Now(), Source: "ext:" + larkxID, Thread: kbGroupTestChat, From: "同事乙", LarkRequest: &q}}
 }
 
-func kbGroupChatID(name string) string { return kbGroupChatPrefix + larkxID + "-" + name }
+func kbGroupChatID(name string) string { return "ext-larkx-larkx-" + name }
 
 func (r kbGroupRig) chat(name, kind, title string) {
 	r.Helper()
 	id := kbGroupChatID(name)
+	r.conv(name, kind, title, title != "")
 	seedKBNode(r.T, r.sp, id, kbKindChat, title)
 	var path string
 	if err := r.sp.db.QueryRow(`SELECT path FROM kb_objects WHERE object_id=?`, id).Scan(&path); err != nil {
@@ -225,8 +229,18 @@ func (r kbGroupRig) chat(name, kind, title string) {
 	if err := r.sp.kb.store.writeText(path, "- [2026-01-02 10:00] 甲: 压测这事我先说两句，别往外传"); err != nil {
 		r.Fatal(err)
 	}
-	r.exec(`INSERT INTO kb_provenance(object_id,source,ref,first_seen_at,last_seen_at) VALUES(?,'ext:larkx',?,1,1)`, id, name)
-	r.exec(`INSERT INTO kb_outbox(event_id,source,ref,payload_json,status,created_at) VALUES(?,'ext:larkx',?,json_object('ChatKind',?),'done',1)`, name, name, kind)
+	r.exec(`INSERT INTO kb_provenance(object_id,source,ref,first_seen_at,last_seen_at) VALUES(?,'ext:larkx',?,1,1)`, id, "larkx:"+name)
+	r.exec(`INSERT INTO kb_outbox(event_id,source,ref,payload_json,status,created_at) VALUES(?,'ext:larkx',?,json_object('ChatKind',?),'done',1)`, name, "larkx:"+name, kind)
+}
+
+// conv files the conversation in the inbox; named tells whether the app itself
+// gave it that name.
+func (r kbGroupRig) conv(name, kind, title string, named bool) {
+	c := &InboxConv{ID: "larkx:" + name, Ext: larkxID, Chat: name, Name: title, Named: named, Kind: kind}
+	st := r.sp.s.ext.store
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.convs[c.ID] = c
 }
 
 func (r kbGroupRig) project(id, title string, lines ...[2]string) {
@@ -248,7 +262,7 @@ func (r kbGroupRig) mark(reason string) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now())
+	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, r.sp.s.ext.kbGroupNames())
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -320,9 +334,14 @@ func TestKBGroupSearchFollowsOrigins(t *testing.T) {
 	if !strings.Contains(summary, "同事乙") || !strings.Contains(summary, "给了 4 条") {
 		t.Errorf("summary = %q", summary)
 	}
-	for _, reason := range []string{kbGroupPrivateChat, kbGroupSecretName, kbGroupUnknownOrigin, kbGroupNameless, kbGroupQuoted, "提到：X 计划", "名单：不给的项目", "可能有密钥或登录地址"} {
+	for _, reason := range []string{kbGroupPrivateChat, kbGroupSecretName, kbGroupUnknownOrigin, kbGroupNameless, kbGroupQuoted, kbGroupListed, kbGroupSecret} {
 		if !strings.Contains(raw, reason) {
 			t.Errorf("the log does not tell %q:\n%s", reason, raw)
+		}
+	}
+	for _, private := range []string{"X 计划", "不给的项目", "压测杂项", "私下说的", "abcd1234", "杂项"} {
+		if strings.Contains(summary+raw, private) {
+			t.Errorf("the log repeats %q, which was withheld:\n%s", private, raw)
 		}
 	}
 }
@@ -429,24 +448,26 @@ func TestKBGroupSearchOnAnotherComputer(t *testing.T) {
 	node.mu.RLock()
 	remote := &Super{s: sp.s, db: node.engine.db, kb: node.engine}
 	node.mu.RUnlock()
+	sp.s.ext = &extHost{store: &extStore{convs: map[string]*InboxConv{}}}
 	r := kbGroupRig{T: t, sp: remote}
-	r.exec(`INSERT INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"block":[{"text":"甲","mention":true}]}`)
+	r.exec(`INSERT INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"block":[{"text":"丙丁","mention":true}]}`)
 	r.chat("open", "group", "周会群")
 	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测通过"})
 	r.mark("")
 
-	reply, err := sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Query: "压测", Block: []kbGroupBlock{{Text: "甲", Mention: true}}})
+	groups := sp.s.ext.kbGroupNames()
+	reply, err := sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Groups: groups, Query: "压测", Block: []kbGroupBlock{{Text: "丙丁", Mention: true}}})
 	if err != nil || len(reply.Results) != 1 || reply.Results[0].Text != "压测通过" {
 		t.Fatalf("reply = %+v, %v", reply, err)
 	}
-	reply, err = sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Query: "压测", Block: []kbGroupBlock{{Text: "甲", Mention: true}, {Text: "压测"}}})
-	if err != nil || len(reply.Results) != 0 || reply.Hidden != 1 {
+	reply, err = sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Groups: groups, Query: "压测", Block: []kbGroupBlock{{Text: "丙丁", Mention: true}, {Text: "压测"}}})
+	if err != nil || len(reply.Results) != 0 || reply.Withheld[kbGroupListed] != 1 {
 		t.Errorf("after adding the name: %+v, %v", reply, err)
 	}
 	if err := node.pauseEpoch(p.view.Load().Epoch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Query: "压测", Block: []kbGroupBlock{{Text: "甲"}}}); err == nil {
+	if _, err := sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Groups: groups, Query: "压测", Block: []kbGroupBlock{{Text: "丙丁"}}}); err == nil {
 		t.Error("an offline knowledge base must be an error, not an empty answer")
 	}
 }
