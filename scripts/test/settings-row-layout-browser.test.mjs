@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { pinLatinFonts } from "./latin-fonts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -33,6 +34,7 @@ async function open(t, { width = 390, height = 844, mobile = width <= 760, lang 
   });
   t.after(() => context.close());
   const errors = [];
+  await pinLatinFonts(context);
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
   await context.addInitScript(({ th, lg, tx }) => {
