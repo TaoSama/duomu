@@ -397,18 +397,11 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
     const route = "#/auto/hooks/ext/prompt-buttons", dlg = ".pb-editor-sheet";
     await page.evaluate((h) => { location.hash = h; }, route);
     await page.waitForFunction((h) => location.hash === h, route);
-    const openNew = async () => {
-      await page.waitForFunction(() => !history.state?.overlays?.length);
-      await tap("[data-pb-new]");
-      await shown(`${dlg}[open]`);
-      await page.waitForFunction(() => history.state?.overlays?.length === 1);
-    };
     const cases = [
       {
         name: "icon button (including stopPropagation)",
         mutate: () => {
-          const d = document.querySelector(".pb-editor-sheet[open]");
-          const orig = d.querySelector("[data-pb-ed-icon].on").dataset.pbEdIcon;
+          const d = document.querySelector(".pb-editor-sheet[open]"), orig = d.querySelector("[data-pb-ed-icon].on").dataset.pbEdIcon;
           d.addEventListener("click", (e) => e.stopPropagation(), { once: true });
           d.querySelector("[data-pb-ed-icon]:not(.on)").click();
           return orig;
@@ -417,56 +410,38 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
       },
       {
         name: "switch checkbox",
-        mutate: () => {
-          const el = document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]");
-          const orig = el.checked;
-          el.checked = !orig;
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return orig;
-        },
-        revert: (orig) => {
-          const el = document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]");
-          el.checked = orig;
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        },
+        mutate: () => { const el = document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]"); el.click(); },
+        revert: () => document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]").click(),
       },
       {
         name: "select dropdown",
         mutate: () => {
-          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-dock");
-          const orig = el.value;
-          const next = [...el.options].find((o) => o.value !== orig).value;
-          el.value = next;
+          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-dock"), orig = el.value;
+          el.value = [...el.options].find((o) => o.value !== orig).value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new Event("change", { bubbles: true }));
           return orig;
         },
         revert: (orig) => {
           const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-dock");
           el.value = orig;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new Event("change", { bubbles: true }));
         },
       },
       {
         name: "text input",
-        mutate: () => {
-          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label");
-          const orig = el.value;
-          el.value = "same-tick";
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          return orig;
-        },
-        revert: (orig) => {
-          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label");
-          el.value = orig;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        },
+        mutate: () => { const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label"), o = el.value; el.value = "same-tick"; el.dispatchEvent(new Event("input", { bubbles: true })); return o; },
+        revert: (orig) => { const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label"); el.value = orig; el.dispatchEvent(new Event("input", { bubbles: true })); },
       },
     ];
     for (const c of cases) {
-      await openNew();
+      await page.waitForFunction(() => !history.state?.overlays?.length);
+      await tap("[data-pb-new]");
+      await shown(`${dlg}[open]`);
+      await page.waitForFunction(() => history.state?.overlays?.length === 1);
       const { dirty, orig } = await page.evaluate((fnSrc) => {
-        const origVal = eval(`(${fnSrc})`)();
-        const el = document.querySelector(".pb-editor-sheet[open]");
+        const origVal = eval(`(${fnSrc})`)(), el = document.querySelector(".pb-editor-sheet[open]");
         const dirtyNow = globalThis.duomuSheetGuard.hasUnsavedSheetEdits(el);
         history.back();
         return { dirty: dirtyNow, orig: origVal };
@@ -474,17 +449,42 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
       assert.equal(dirty, true, `${c.name}: dirty synchronously on the same tick`);
       await shown("#ask[open]");
       await tap("#ask [data-ask-cancel]");
-      await page.waitForFunction(() => !document.querySelector("#ask[open]"));
-      await page.waitForFunction(() => history.state?.overlays?.length === 1);
-      // Reverting back to the initial value must still prompt on Back.
+      await page.waitForFunction(() => !document.querySelector("#ask[open]") && history.state?.overlays?.length === 1);
       await page.evaluate(({ fnSrc, origVal }) => { eval(`(${fnSrc})`)(origVal); history.back(); }, { fnSrc: c.revert.toString(), origVal: orig });
       await shown("#ask[open]");
       await tap("#ask [data-ask-cancel]");
       await page.waitForFunction(() => !document.querySelector("#ask[open]"));
-      // Explicit close (x) still closes immediately without asking.
       await tap(`${dlg} .sheet-head [data-pb-ed-close]`);
       await page.waitForFunction(() => !document.querySelector(".pb-editor-sheet[open]"));
       assert.equal(await page.locator("#ask[open]").count(), 0, `${c.name}: close (x) closes without asking`);
     }
+  });
+
+  // Programmatic change events (imgedit sync on avatar crop open, workbench
+  // language switch) must not mark an untouched sheet as edited.
+  test("untouched avatar crop closes on Back without asking", async (t) => {
+    const { page, tap, shown } = await open(t, "#/auto/hooks/ext/lark-bot");
+    await tap("[data-bot-add]");
+    await shown(".lark-bot-wizard[open]");
+    const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=", "base64");
+    await page.locator("[data-signup-avatar-input]").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: png1x1 });
+    await shown("#imgedit[open][data-avatar-crop]");
+    await page.waitForFunction(() => document.querySelector("#imgedit .lb-status")?.hidden === true);
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("imgedit"))), false, "untouched avatar crop must stay clean");
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => !document.querySelector("#imgedit[open]"));
+    assert.equal(await page.locator("#ask[open]").count(), 0, "Back on untouched avatar crop closes without #ask");
+  });
+
+  test("workbench add-module sheet stays clean across language switch", async (t) => {
+    const { page, tap, shown } = await open(t, "#/wb/_/modules");
+    await tap("#wb-acts [data-wb-add-module]");
+    await shown("#wb-edit[open]");
+    await page.waitForFunction(() => history.state?.overlays?.length === 1);
+    await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("wb-edit"))), false, "language switch on untouched add-module sheet must stay clean");
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => !document.querySelector("#wb-edit[open]"));
+    assert.equal(await page.locator("#ask[open]").count(), 0, "Back on untouched add-module sheet after lang switch closes without #ask");
   });
 });

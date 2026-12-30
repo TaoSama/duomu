@@ -176,7 +176,6 @@ duomuApp.register(function* (shared) {
     if (dlg?.tagName === "DIALOG" && (e.target.matches(FILLED) || (e.target.matches(PICKED) && hasSaveAction(dlg)))) edited.add(dlg);
   }
   document.addEventListener("input", markFieldEdit, true);
-  document.addEventListener("change", markFieldEdit, true);
 
   const nodeKey = (node) => node.id || node.name ||
     [...node.attributes].filter((a) => /^data-(?!i18n|tip)/.test(a.name)).map((a) => `${a.name}=${a.value}`)[0] || "";
