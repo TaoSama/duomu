@@ -32,7 +32,7 @@ func TestOwnerConfirmRepeatKeepsOtherAnswers(t *testing.T) {
 	d.replyToAnswer("sent_1", "/ai 确认")
 	d.h.resumeOwnerConfirms()
 	d.waitReplies(1)
-	for id, want := range map[string]string{"sent_1": "已处理", "other": "重新引用"} {
+	for id, want := range map[string]string{"sent_1": "已经处理过", "other": "请引用要确认"} {
 		got := d.replyToAnswer(id, "/ai 确认")
 		if got.OwnerDirect || len(got.OwnerApproved) != 0 || len(d.pending()) != 2 || !strings.Contains(got.PromptNote, want) {
 			t.Fatalf("%s: pending %d, note %q", id, len(d.pending()), got.PromptNote)

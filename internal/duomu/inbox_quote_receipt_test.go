@@ -14,7 +14,7 @@ func TestOwnerConfirmReceiptTiming(t *testing.T) {
 		{"late", "late", "sent_2", ""},
 		{"late ambiguous", "late", "", "请引用"},
 		{"missing ambiguous", "missing", "", "请引用"},
-		{"missing quoted", "missing", "sent_2", "稍后再试"},
+		{"missing quoted", "missing", "sent_2", "过一会儿再回一次"},
 		{"missing but other known", "missing", "sent_1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

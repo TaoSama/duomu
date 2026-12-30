@@ -156,9 +156,30 @@ func (in incomingMsg) nothingAttached() bool {
 	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
 }
 
+// A batch can have several outcomes. Never report a definite result
+// while part of the batch is still running or unaccounted for.
+func (a ConvAsk) quotedConfirmState(quoted string) string {
+	if quoted == "" {
+		return ""
+	}
+	state := ""
+	for _, s := range a.ConfirmStates {
+		if s.AnswerMessage != quoted {
+			continue
+		}
+		if s.State == ownerConfirmStateClaimed {
+			return s.State
+		}
+		if state == "" || s.State == ownerConfirmStateUncertain || state == ownerConfirmStateCanceled {
+			state = s.State
+		}
+	}
+	return state
+}
+
 // A quoted yes can only approve the named answer. An unrelated yes must
 // never turn into a refusal of the answers that are still waiting.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt) (approved []ownerConfirm, note string) {
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt, store *extStore, m *ExtManifest) (approved []ownerConfirm, note string) {
 	holds := ownerHoldsBack.MatchString(text)
 	var matched, awaiting, alreadyApproved bool
 	if quoted != "" {
@@ -169,13 +190,25 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 			}
 		}
 	}
-	handled := quoted != "" && slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool { return s.AnswerMessage == quoted })
+	history := a.quotedConfirmState(quoted)
+	if holds && !matched {
+		switch history {
+		case ownerConfirmStateSucceeded:
+			return nil, "请告诉本人，这一条已经执行过，撤不回了；其他待确认的没有动。"
+		case ownerConfirmStateUncertain:
+			return nil, "请告诉本人，这一条可能已经执行，请先到飞书核对；其他待确认的没有动。"
+		case ownerConfirmStateCanceled:
+			return nil, "请告诉本人，这一条已经处理过了，不会重复执行。"
+		}
+	}
 	if agrees {
 		n, late, missing := a.answersWaiting(now, receipts)
-		const retry = "发送回执还没到，请稍后再试。若一直收不到回执，请重新提出请求，引用新的确认单再确认。"
+		const retry = "刚才那条确认消息还没登记好，请过一会儿再回一次。一直不行的话，请重新提一次，再确认新的那条。"
 		switch {
-		case handled || alreadyApproved:
-			return nil, "请告诉本人，这条确认单已处理，不会重复执行。"
+		case history != "" || alreadyApproved:
+			return nil, "请告诉本人，这一条已经处理过了，不会重复执行。"
+		case n == 0:
+			return nil, ""
 		case quoted == "" && n > 1:
 			note = "没有批准任何动作。请告诉本人，有多条待确认答复，请引用要确认的那一条再回复。"
 			if missing {
@@ -185,31 +218,40 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 		case awaiting || !matched && missing:
 			return nil, "没有批准任何动作。请告诉本人，" + retry
 		case quoted != "" && !matched:
-			return nil, "没有批准任何动作。请告诉本人，没找到对应的待确认单，请重新引用要确认的那一条。"
+			return nil, "请告诉本人，没有执行任何动作。没找到你引用的那条待确认消息，请引用要确认的那一条再回复。"
 		case quoted == "" && late:
 			return nil, "没有批准任何动作。请引用待确认的答复再回复，把这一步告知本人。"
 		}
 	}
 	var kept []ownerConfirm
 	var canceled []string
-	unresolved := quoted != "" && !matched && !handled
+	unresolved := quoted != "" && !matched && history == ""
+	// An unmatched refusal targets only answers without an ID, if any.
+	// Otherwise it has the same scope as an unquoted refusal.
+	all := quoted == ""
+	if unresolved {
+		quoted = ""
+		all = !slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool {
+			r, ok := receipts[c.Answer]
+			return (ok || c.Approved) && !c.expired(now) && r.message == ""
+		}) && !slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool {
+			return s.State == ownerConfirmStateClaimed && s.AnswerMessage == ""
+		})
+	}
+	selects := func(id string) bool { return all || id == quoted }
 	for _, c := range a.Confirms {
-		receipt, waiting := receipts[c.Answer]
-		selected := quoted == "" || quoted == receipt.message
+		receipt := receipts[c.Answer]
+		selected := selects(receipt.message)
 		switch {
 		case c.expired(now):
 			continue
-		case holds && (c.Approved || c.Answer != "") && (selected || unresolved && waiting && receipt.message == ""):
+		case holds && (c.Approved || c.Answer != "") && selected:
 			if c.Approved {
 				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now, AnswerMessage: receipt.message})
 			}
-			label := c.Action + "（" + c.ID + "）"
-			if text := oneLine(actionString(c.Args, "text")); text != "" {
-				label += "“" + showLiteral.Replace(clip(text, confirmExcerptRunes)) + "”"
-			}
-			canceled = append(canceled, label)
+			canceled = append(canceled, store.canceledConfirmLabel(m, c))
 			continue
-		case !holds && !c.Approved && receipt.seen && !agrees:
+		case !holds && !c.Approved && receipt.seen && !agrees && selected:
 			continue
 		case agrees && !c.Approved && receipt.seen && selected:
 			c.Approved, c.By, c.ByText = true, message, text
@@ -219,11 +261,11 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 	}
 	a.Confirms = kept
 	if holds {
-		a.stopClaimed(now, quoted)
+		a.stopClaimed(now, selects)
 		if len(canceled) > 0 {
 			note = "请告诉本人，以下待确认动作已作废：" + strings.Join(canceled, "、") + "。"
 			if unresolved {
-				note += "因发送回执尚无编号，无法分辨引用的是哪一条，已作废所有缺编号的待确认单。仍要发送的请重新提出请求。"
+				note += "分不清你引用的是哪一条，所以上面这几条都先作废了。还要发的话，请重新提一次。"
 			}
 		}
 	}
@@ -252,10 +294,10 @@ const confirmCanceled = "本人已取消"
 
 // stopClaimed marks the calls under way as called off. Whether one goes out
 // is up to the connector by now; one that does not is over.
-func (a *ConvAsk) stopClaimed(now time.Time, quoted string) {
+func (a *ConvAsk) stopClaimed(now time.Time, selects func(string) bool) {
 	states := slices.Clone(a.ConfirmStates)
 	for i, s := range states {
-		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() && (quoted == "" || s.AnswerMessage == quoted) {
+		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() && selects(s.AnswerMessage) {
 			states[i].StopAt = now
 		}
 	}
@@ -310,7 +352,7 @@ type docConfirmResult struct {
 // settleDocConfirms is settleOwnerConfirms for a document: what the owner newly
 // wrote in a comment thread decides the calls shown in that thread. It returns
 // the calls each reply agreed to, and changes c.
-func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[docFloorKey]docConfirmResult {
+func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply, m *ExtManifest) map[docFloorKey]docConfirmResult {
 	approved := map[docFloorKey]docConfirmResult{}
 	for _, reply := range owned {
 		pending := c.askOf(reply.floor.comment).Confirms
@@ -319,7 +361,7 @@ func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[doc
 		}
 		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			calls, note := a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts) // a comment is not withdrawn by message
+			calls, note := a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
 			approved[reply.floor] = docConfirmResult{calls, note}
 		})
 	}

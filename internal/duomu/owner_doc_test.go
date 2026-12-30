@@ -200,7 +200,7 @@ func TestOwnerDocConfirmMissingReceiptNote(t *testing.T) {
 	}
 
 	agreed := f.writes(comment, true, "/ai 确认")
-	if agreed == nil || len(agreed.OwnerApproved) != 0 || !strings.Contains(agreed.PromptNote, "稍后再试") {
+	if agreed == nil || len(agreed.OwnerApproved) != 0 || !strings.Contains(agreed.PromptNote, "过一会儿再回一次") {
 		t.Fatalf("missing receipt did not explain how to retry: %+v", agreed)
 	}
 	if left := f.pending(comment); len(left) != 1 || left[0].ID != pending.ID || left[0].Approved {

@@ -73,15 +73,21 @@ func logConfirm(c ownerConfirm, what string, err error) {
 	log.Printf("ext %s: confirmed %s %s %s: %s", c.Ext, c.Action, c.ID, what, detail)
 }
 
+func confirmActionTitle(m *ExtManifest, action, fallback string) string {
+	if m != nil {
+		if a := m.action(action); a != nil && a.Description != "" {
+			title, _, _ := strings.Cut(a.Description, "。")
+			title, _, _ = strings.Cut(title, "，")
+			return title
+		}
+	}
+	return fallback
+}
+
 func (h *extHost) shortConfirmLabel(c ownerConfirm) string {
 	title := c.Action
 	if h != nil {
-		if m := h.manifest(c.Ext); m != nil {
-			if a := m.action(c.Action); a != nil && a.Description != "" {
-				title, _, _ = strings.Cut(a.Description, "。")
-				title, _, _ = strings.Cut(title, "，")
-			}
-		}
+		title = confirmActionTitle(h.manifest(c.Ext), c.Action, title)
 	}
 	for _, key := range []string{"chat", "target"} {
 		if raw := strings.TrimSpace(actionString(c.Args, key)); raw != "" {
@@ -112,12 +118,46 @@ func (h *extHost) confirmLabel(c ownerConfirm) (what, conv string) {
 
 const confirmExcerptRunes = 20
 
-// confirmWhatWhere tells a call apart from the others, and where to look for it.
-func (h *extHost) confirmWhatWhere(c ownerConfirm) (what, where string) {
-	what, conv := h.confirmLabel(c)
+func confirmExcerpt(what string, c ownerConfirm) string {
 	if text := oneLine(actionString(c.Args, "text")); text != "" {
 		what += "“" + showLiteral.Replace(clip(text, confirmExcerptRunes)) + "”"
 	}
+	return what
+}
+
+// The inbox already holds the store lock. Avoid calling conv here.
+func (st *extStore) canceledConfirmLabel(m *ExtManifest, c ownerConfirm) string {
+	what := directConfirmActions[c.Action]
+	if what == "" {
+		what = confirmActionTitle(m, c.Action, "待确认操作")
+	}
+	if to := cmp.Or(actionString(c.Args, "target"), actionString(c.Args, "chat")); to != "" {
+		if conv := st.conversationLocked(convID(c.Ext, to)); conv != nil && conv.Name != "" {
+			what = "给“" + conv.Name + "”" + what
+		}
+	}
+	if sendsFiles(c.Action) {
+		paths := map[string]bool{}
+		for line := range strings.Lines(actionString(c.Args, "paths")) {
+			if path := strings.TrimSpace(line); path != "" {
+				paths[path] = true
+			}
+		}
+		unit := " 个"
+		if c.Action == "send_images" {
+			unit = " 张"
+		}
+		if len(paths) > 0 {
+			what += fmt.Sprintf(" %d%s", len(paths), unit)
+		}
+	}
+	return confirmExcerpt(what, c)
+}
+
+// confirmWhatWhere tells a call apart from the others, and where to look for it.
+func (h *extHost) confirmWhatWhere(c ownerConfirm) (what, where string) {
+	what, conv := h.confirmLabel(c)
+	what = confirmExcerpt(what, c)
 	if conv == "" {
 		return what, "飞书对应的文档"
 	}

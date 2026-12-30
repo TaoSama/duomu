@@ -97,6 +97,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 		return extproto.Errorf("account_mismatch", "飞书扫码账号已变更")
 	}
 
+	manifest := h.manifest(c.Ext)
 	sp, st := h.sp, h.store
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -150,7 +151,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 	if !baseline && len(unseen) == 0 {
 		return nil
 	}
-	settled := h.settleDocConfirms(&c, owned)
+	settled := h.settleDocConfirms(&c, owned, manifest)
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
