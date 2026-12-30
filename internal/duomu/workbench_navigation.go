@@ -123,11 +123,12 @@ func setWBHomeAssistantWeb(modules []wbModuleView, config map[string]any) {
 		return
 	}
 	if webURL, _ := config[wbHomeAssistantWebURL].(string); webURL != "" { // checked when saved
+		overview.OpenWebFirst = true
 		if overview.ExtView.State == "disabled" {
 			return // no figures to stand for the page
 		}
 		if web := wbWebAt(modules, webURL); web != nil {
-			overview.OpenWebID, overview.OpenWebFirst = web.ID, true
+			overview.OpenWebID = web.ID
 		}
 		return
 	}

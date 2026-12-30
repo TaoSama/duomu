@@ -72,10 +72,11 @@
   }
 
   // The page an extension's data belongs to: the one the hub matched by address,
-  // else the only web module with exactly the extension's title.
+  // else the only web module with exactly the extension's title, unless it has a
+  // web address of its own (open_web_first).
   function webCompanion(modules, ext) {
     if (ext?.kind !== "extension") return undefined;
-    if (ext.open_web_id) return modules.find((m) => m.id === ext.open_web_id);
+    if (ext.open_web_id || ext.open_web_first) return modules.find((m) => m.id === ext.open_web_id);
     const named = (kind) => modules.filter((m) => m.kind === kind && m.title && m.title === ext.title);
     const webs = named("web");
     return webs.length === 1 && named("extension").length === 1 && !modules.some((m) => m.open_web_id === webs[0].id) ? webs[0] : undefined;

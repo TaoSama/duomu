@@ -71,18 +71,18 @@ func TestWBHomeAssistantWebAddressPairs(t *testing.T) {
 		{"set", map[string]any{"base_url": local, "web_url": site}, []WBModule{house}, "house", true},
 		{"no reading address saved", map[string]any{"web_url": site + "/"}, []WBModule{house}, "house", true},
 		{"loopback page said to be it", map[string]any{"base_url": local, "web_url": local}, []WBModule{web("house", "Home Assistant", local)}, "house", true},
-		{"other site, no fallback", map[string]any{"base_url": site, "web_url": "https://other.example.org"}, []WBModule{house}, "", false},
+		{"other site, no fallback", map[string]any{"base_url": site, "web_url": "https://other.example.org"}, []WBModule{house}, "", true},
 		{"other name", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "客厅", site+"/lovelace/0")}, "house", true},
 		{"same path", map[string]any{"base_url": local, "web_url": site + "/lovelace/0"}, []WBModule{web("house", "Home Assistant", site+"/lovelace/0/")}, "house", true},
 		{"the only page, another path", map[string]any{"base_url": local, "web_url": site + "/lovelace/0"}, []WBModule{web("house", "客厅", site+"/energy")}, "house", true},
 		{"several, one at the path", map[string]any{"base_url": local, "web_url": site + ":443/lovelace/1"}, []WBModule{house, web("room", "客厅", site+"/lovelace/1?kiosk")}, "room", true},
 		{"several, one at the root", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("room", "客厅", site+"/lovelace/1"), web("house", "家", site+"/")}, "house", true},
-		{"several, none at the path", map[string]any{"base_url": local, "web_url": site + "/lovelace/2"}, []WBModule{house, web("room", "客厅", site+"/lovelace/1")}, "", false},
-		{"other port", map[string]any{"base_url": local, "web_url": site + ":8123"}, []WBModule{house}, "", false},
-		{"other scheme", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "Home Assistant", "http://home.example.org")}, "", false},
-		{"page removed", map[string]any{"base_url": local, "web_url": site}, nil, "", false},
-		{"two pages of the site", map[string]any{"base_url": local, "web_url": site}, []WBModule{house, web("again", "Home Assistant", site)}, "", false},
-		{"stored value is unusable", map[string]any{"base_url": site, "web_url": "ftp://x"}, []WBModule{house}, "", false},
+		{"several, none at the path", map[string]any{"base_url": local, "web_url": site + "/lovelace/2"}, []WBModule{house, web("room", "客厅", site+"/lovelace/1")}, "", true},
+		{"other port", map[string]any{"base_url": local, "web_url": site + ":8123"}, []WBModule{house}, "", true},
+		{"other scheme", map[string]any{"base_url": local, "web_url": site}, []WBModule{web("house", "Home Assistant", "http://home.example.org")}, "", true},
+		{"page removed", map[string]any{"base_url": local, "web_url": site}, nil, "", true},
+		{"two pages of the site", map[string]any{"base_url": local, "web_url": site}, []WBModule{house, web("again", "Home Assistant", site)}, "", true},
+		{"stored value is unusable", map[string]any{"base_url": site, "web_url": "ftp://x"}, []WBModule{house}, "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			modules := []wbModuleView{{WBModule: WBModule{ID: "reads", Kind: wbKindExtension, Extension: wbHomeAssistantView},
@@ -152,8 +152,33 @@ func TestHomeAssistantWebAddressSetting(t *testing.T) {
 			t.Fatalf("%q: %d %s", good, rec.Code, rec.Body)
 		}
 	}
-	// Switched off or removed, the extension gives the web page its card back.
-	paired := func() bool { return wb.companionPages(wb.config().Modules)["house"] == view.ID }
+	// Switched off or removed, the extension gives the web page its card back,
+	// at its place in the layout.
+	host.sp.wb = wb
+	order := func() string {
+		rec := httptest.NewRecorder()
+		host.sp.s.wbGet(rec, httptest.NewRequest(http.MethodGet, "/api/wb", nil))
+		var layout struct{ Modules []wbModuleView }
+		if err := json.Unmarshal(rec.Body.Bytes(), &layout); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, m := range layout.Modules {
+			ids = append(ids, m.ID)
+		}
+		return strings.Join(ids, ",")
+	}
+	saved := order()
+	if !strings.Contains(saved, view.ID+",house") {
+		t.Fatalf("order = %s", saved)
+	}
+	paired := func() bool {
+		t.Helper()
+		if got := order(); got != saved {
+			t.Fatalf("order = %s, want %s", got, saved)
+		}
+		return wb.companionPages(wb.config().Modules)["house"] == view.ID
+	}
 	if save(site); !paired() {
 		t.Fatal("not paired")
 	}

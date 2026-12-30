@@ -119,6 +119,25 @@ test("a pair without a web address of its own keeps its names on the data", asyn
   assert.equal(await pair(page).locator(".wb-pair-open").getAttribute("href"), site);
 });
 
+test("with a web address, a page it does not lead to keeps its row and card whatever its title, in the saved order", async (t) => {
+  const extra = [{ id: "after", title: "After", kind: "web", group: "life", url: site + "after", embed: "tab", share: "off" }];
+  const tiles = async (page) => {
+    await page.locator('[data-wb-tile="after"]').waitFor();
+    return page.locator("[data-wb-tile]").evaluateAll((all) => all.map((el) => el.dataset.wbTile));
+  };
+  const together = await openPair(t, { ext: { open_web_id: "home-web", open_web_first: true }, extra });
+  const paired = await tiles(together.page);
+  assert.ok(!paired.includes("home-web"));
+
+  // What the hub answers when the address matches no page, or the extension is switched off.
+  const { page } = await openPair(t, { ext: { open_web_first: true }, extra });
+  assert.equal(await pair(page).count(), 0);
+  assert.equal(await rows(page).count(), 2);
+  const apart = await tiles(page);
+  assert.equal(apart[apart.indexOf("home-web") + 1], "after", apart.join());
+  assert.deepEqual(apart.filter((id) => id !== "home-web"), paired);
+});
+
 test("saving the layout sends back neither half of the match", async (t) => {
   const { page, id } = await openPair(t, { ext: { open_web_id: "home-web", open_web_first: true } });
   await page.evaluate(() => {

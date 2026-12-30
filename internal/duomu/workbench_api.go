@@ -119,7 +119,7 @@ type wbModuleView struct {
 	WBModule
 	ExtView       *wbExtensionView `json:"ext_view,omitempty"`
 	OpenWebID     string           `json:"open_web_id,omitempty"`    // companion module, only exposed to the browser layout
-	OpenWebFirst  bool             `json:"open_web_first,omitempty"` // the shared name opens OpenWebID, not the figures
+	OpenWebFirst  bool             `json:"open_web_first,omitempty"` // it has a web address: only OpenWebID is its page, and the shared name opens it
 	TitleOverride string           `json:"title_override,omitempty"`
 	HasToken      bool             `json:"has_token,omitempty"`
 	Cookies       int              `json:"cookies,omitempty"` // hub_login: cookies of the site's login kept on the hub
