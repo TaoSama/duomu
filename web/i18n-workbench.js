@@ -276,6 +276,7 @@
     "wb.openOrigAria": ["打开原决策 {title}", "Open original decision {title}"],
     "wb.openOrigTitle": ["打开原决策", "Open original decision"],
     "wb.moreCount": ["另有 {n} 项", "{n} more"],
+    "wb.showLess": ["收起", "Show less"],
     "wb.secOutcomes": ["今天做了什么", "Done today"],
     "wb.outcomesLoading": ["正在读取今天的结案记录…", "Loading today's outcomes…"],
     "wb.outcomesErr": ["暂时无法读取结案记录", "Couldn't load outcomes"],
