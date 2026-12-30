@@ -274,6 +274,11 @@ func TestOwnerConfirmWakesTheAssistantForTheRest(t *testing.T) {
 		"/ai 就按这个发":               true, // the steps are in an earlier request
 		"/ai 好":                   true,
 		"/ai send it to the team": false,
+		"/ai 发给项目群后把工单关闭":         true, // a second step without a mark between
+		"/ai 把工单关闭发给另一个群":         true,
+		"/ai 发给另一个群里的人看看":         true,
+		"/ai 发两条给elsewhere群吧":     false, // by its name
+		"/ai 发到 elsewhere":        false, // by its id
 	} {
 		d := newDirectConfirm(t)
 		d.asks(request, sendElsewhere("你好"))

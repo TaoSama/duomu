@@ -6,17 +6,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // Whether the task that asked for a call has more to it once the call ran. Only
 // a request that is one plain "send it to them", answered without a word on what
-// comes next, ends there. Anything else goes on to the assistant: that costs a
-// turn, but no step is lost.
-
-const confirmTargetRunes = 30 // a longer rest says more than where to
+// comes next, ends there: every word of it has to be read as the verb, what goes
+// and where it goes. Anything else goes on to the assistant: that costs a turn,
+// but no step is lost.
 
 var (
 	confirmVerbs = map[string]*regexp.Regexp{
@@ -26,6 +24,17 @@ var (
 	confirmSendVerb = regexp.MustCompile(`(?i)发送|转发|发|转|回复|告诉|通知|\b(?:send|forward|reply|tell)\b`)
 	// More than one clause.
 	confirmClauses = regexp.MustCompile(`[\n，,。；;、！!？?：:]|\p{Han}\s+\p{Han}|\.\s`)
+	// What may come before the verb: a polite word, and what it is that goes.
+	confirmLead = regexp.MustCompile(`^(?:请|帮我|麻烦|你|就|那就|直接|现在)*(?:把(?:这|那|它|这条|那条|这个|那个|这段|这些|上面的?|内容|消息|文件|图片|附件)+)?$`)
+	// And after it: what goes, then where to, then a softener.
+	confirmWhatGoes = `(?:[一二两三四五六七八九十0-9]+(?:条|张|个|份)|这条|这些|它|过去|出去)?`
+	confirmTo       = `(?:给|到|去|至|往|向|进)?`
+	confirmSoftener = `(?:里|那边|吧|一下|下|哈|啊|呀)*$`
+	// A destination by its kind, when the owner does not use its name.
+	confirmPlace = `[\p{Han}A-Za-z0-9]{0,8}(?:群聊|群|组|会话|频道|团队)`
+	// For recalls and comment states, the thing itself at most.
+	confirmThatOne = regexp.MustCompile(`^(?:掉|了)?(?:那条|这条|它|上一条|刚才那条|消息|评论|一下|吧)*$`)
+	confirmEnglish = regexp.MustCompile(`(?i)^(?:it|this|them)?\s*(?:to|in|into)\s+(?:the\s+)?[\w-]+(?:\s+(?:group|chat|channel|team))?$`)
 	// Words for another step, a condition, a time, or steps told elsewhere.
 	confirmMoreWork = regexp.MustCompile(`(?i)然后|接着|随后|之后|以后|最后|再|完|继续|下一步|后续|步骤|顺便|同时|另外|还有|还要|并|剩|` +
 		`等|如果|要是|的话|告诉我|通知我|给我|回我|跟我|提醒|跟进|盯|催|查|看|整理|总结|汇总|写|建|更新|改|删|跑|约|拉|部署|提|记|按|照|` +
@@ -37,7 +46,7 @@ var (
 )
 
 // confirmsGoOnLocked marks the calls whose task has more to it. Callers hold
-// sp.mu and have no write transaction open.
+// sp.mu and the store's lock, and have no write transaction open.
 func (h *extHost) confirmsGoOnLocked(confirms []ownerConfirm) map[string]bool {
 	goesOn := map[string]bool{}
 	for _, c := range confirms {
@@ -61,22 +70,52 @@ func (h *extHost) confirmGoesOnLocked(c ownerConfirm, all []ownerConfirm) bool {
 			text = strings.Replace(text, body, "", 1)
 		}
 	}
-	return confirmRequestGoesOn(c.Action, text)
+	return confirmRequestGoesOn(c.Action, text, h.confirmPlaceNamesLocked(c))
 }
 
-// confirmRequestGoesOn judges the request without the words to send.
-func confirmRequestGoesOn(action, text string) bool {
+// confirmPlaceNamesLocked is what the owner may call where c goes. Callers hold
+// the store's lock.
+func (h *extHost) confirmPlaceNamesLocked(c ownerConfirm) []string {
+	var names []string
+	for _, key := range []string{"chat", "target"} {
+		id := strings.TrimSpace(actionString(c.Args, key))
+		if id == "" {
+			continue
+		}
+		names = append(names, id)
+		if conv := h.store.conversationLocked(convID(c.Ext, id)); conv != nil && conv.Name != "" {
+			names = append(names, conv.Name)
+		}
+	}
+	return names
+}
+
+// confirmRequestGoesOn judges the request without the words to send. places
+// name where the call goes.
+func confirmRequestGoesOn(action, text string, places []string) bool {
 	text = strings.Trim(text, " \t\r\n，。,.!！：:“”\"「」")
 	verb := cmp.Or(confirmVerbs[action], confirmSendVerb)
 	at := verb.FindStringIndex(text)
-	if at == nil || confirmClauses.MatchString(text) || confirmMoreWork.MatchString(text) {
+	if at == nil || confirmClauses.MatchString(text) || confirmMoreWork.MatchString(text) ||
+		!confirmLead.MatchString(strings.TrimSpace(text[:at[0]])) {
 		return true
 	}
 	rest := strings.TrimSpace(text[at[1]:])
-	if utf8.RuneCountInString(rest) > confirmTargetRunes {
-		return true
+	if confirmVerbs[action] != nil {
+		return !confirmThatOne.MatchString(rest)
 	}
-	return rest == "" && confirmVerbs[action] == nil // to whom was said elsewhere
+	if rest == "" {
+		return true // to whom was said elsewhere
+	}
+	return !confirmGoesTo(places).MatchString(rest) && !confirmEnglish.MatchString(rest)
+}
+
+func confirmGoesTo(places []string) *regexp.Regexp {
+	alt := []string{confirmPlace}
+	for _, p := range places {
+		alt = append(alt, regexp.QuoteMeta(p))
+	}
+	return regexp.MustCompile(`^` + confirmWhatGoes + `\s*` + confirmTo + `\s*(?:` + strings.Join(alt, "|") + `)\s*` + confirmSoftener)
 }
 
 // The assistant goes on with what is left. What the hub ran is over, and the
