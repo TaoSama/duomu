@@ -122,6 +122,21 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --updat
   assert.equal(form.get("--pending-list-lift"), "36px");
   assert.ok((208 - 6) - 91 >= headRect.bottom + 6);
 
+  // Behind another page nothing in the chat is read; coming back measures it again.
+  nodes["#v-duomu"].hidden = true;
+  const chatHead = headRect;
+  headRect = null;
+  nodes[".d-head"].getBoundingClientRect = () => { if (!headRect) throw new Error("read a box in the parked chat"); return headRect; };
+  resizeCb();
+  assert.equal(rootProps.get("--duomu-head-h"), "105px");
+  nodes["#v-duomu"].hidden = false;
+  headRect = { height: 70, bottom: 70 };
+  mutationCbs.at(-1)();
+  assert.equal(rootProps.get("--duomu-head-h"), "70px");
+  headRect = chatHead;
+  resizeCb();
+  assert.equal(rootProps.get("--duomu-head-h"), "105px");
+
   // In-flow .ptx-bar-panel expands #ptx-bar upward, but metrics stay anchored to .ptx-bar-row (no collapse loop).
   const anchorRow = { getBoundingClientRect: () => ({ top: 208, height: 28 }) };
   ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 109, height: 127 }), querySelector: (s) => s.includes(".ptx-bar-row") ? anchorRow : null };

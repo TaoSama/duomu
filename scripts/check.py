@@ -190,6 +190,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-load-failure-browser.test.mjs",
     "scripts/test/inbox-preload-browser.test.mjs",
+    "scripts/test/inbox-open-steady-browser.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/j-hit-overlap-browser.test.mjs",
     "scripts/test/unread-window-browser.test.mjs",

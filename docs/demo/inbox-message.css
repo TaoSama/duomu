@@ -38,6 +38,15 @@
   .inbox-split.has-cur :is(.inbox-col, .inbox-chs),
   .inbox-split:not(.has-cur) .inbox-detail { display: none; }
   .conv-back { display: inline-grid; }
+  /* Under a conversation the list keeps its layout and scroll position: taking
+     it out and laying it out again costs more than showing the messages. */
+  @supports (content-visibility: hidden) {
+    .inbox-split.has-cur { position: relative; }
+    .inbox-split.has-cur > :is(.inbox-col, .inbox-chs) {
+      display: flex; position: absolute; inset: 0; z-index: -1; opacity: 0; content-visibility: hidden; pointer-events: none;
+    }
+    .inbox-split.has-cur > .inbox-chs { bottom: auto; }
+  }
 }
 @media (max-width: 1840px) {
   .app.has-file .auto-body:has(> .inbox-split) { padding: 10px 12px 14px; }
@@ -51,6 +60,8 @@
   .auto-body:has(> .inbox-split) { padding: 10px 12px 14px; }
   .inbox-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .inbox-split.has-cur { grid-template-rows: minmax(0, 1fr); }
+  /* The page loses its side padding there; the list under it keeps its width. */
+  .inbox-split.has-cur > :is(.inbox-col, .inbox-chs) { left: max(12px, var(--view-safe-left)); right: max(12px, var(--view-safe-right)); }
 }
 .inbox-detail, .conv-card { min-width: 0; }
 .conv-msg .msg.im-rich { white-space: normal; font-size: calc(var(--msg-fs, var(--fs-msg)) - 1px); line-height: calc(var(--lh-ui) + .15); }

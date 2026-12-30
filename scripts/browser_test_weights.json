@@ -56,6 +56,7 @@
 "inbox-filters.test.mjs": 9,
 "inbox-load-failure-browser.test.mjs": 36,
 "inbox-preload-browser.test.mjs": 30,
+"inbox-open-steady-browser.test.mjs": 9,
 "inbox-loading-shift-browser.test.mjs": 21,
 "inbox-message-hotspots-browser.test.mjs": 14,
 "inbox-profile-browser.test.mjs": 16,

@@ -159,7 +159,8 @@
 
 /* timer execution history slide-over drawer */
 #v-auto { position: relative; }
-#v-auto > #auto-body { transition: padding-right .2s ease; }
+/* Not in the inbox: its padding changes when a conversation opens, and must not slide. */
+#v-auto > #auto-body:not(:has(> .inbox-split)) { transition: padding-right .2s ease; }
 #v-auto.th-drawer-open > #auto-body {
   padding-left: 24px;
   padding-right: calc(min(460px, 46vw) + 22px);

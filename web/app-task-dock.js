@@ -211,7 +211,7 @@ duomuApp.register(function* (shared) {
 
   const head = $(".d-head", view);
   const decided = globalThis.document?.getElementById?.("decided") || null;
-  let observedUpdateBar = null;
+  let observedUpdateBar = null, missed = false;
   function syncLayoutMetrics() {
     const rootStyle = globalThis.document?.documentElement?.style;
     const ub = globalThis.document?.getElementById?.("update-bar") || null;
@@ -222,7 +222,10 @@ duomuApp.register(function* (shared) {
     }
     const dec = decided || globalThis.document?.getElementById?.("decided") || null;
     // Measure everything before writing: one write in between costs a second layout.
-    const headRect = head?.getBoundingClientRect?.();
+    // Behind another page the chat is parked, and reading a box in there would lay
+    // all of it out in the frame that page is waiting for: measured on return.
+    missed = !!view.hidden;
+    const headRect = missed ? null : head?.getBoundingClientRect?.();
     const headHeight = headRect && headRect.height > 0 ? Math.ceil(headRect.height) : 0;
     const ubHeight = ub && !ub.hidden ? Math.ceil(ub.getBoundingClientRect?.().height || 0) : 0;
     const decHeight = dec && !dec.hidden ? Math.ceil(dec.getBoundingClientRect?.().height || 0) : 0;
@@ -278,6 +281,7 @@ duomuApp.register(function* (shared) {
   if (typeof MutationObserver === "function") {
     if (globalThis.document?.body) new MutationObserver(onBodyChildren).observe(globalThis.document.body, { childList: true });
     if (decided) new MutationObserver(() => { syncLayoutMetrics(); shared.mainChatScroll?.reconcileNow(); }).observe(decided, { attributes: true, attributeFilter: ["hidden"] });
+    new MutationObserver(() => { if (missed && !view.hidden) syncLayoutMetrics(); }).observe(view, { attributes: true, attributeFilter: ["hidden"] });
   }
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
