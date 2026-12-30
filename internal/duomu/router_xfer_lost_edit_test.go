@@ -1,10 +1,13 @@
 package duomu
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -39,15 +42,15 @@ func TestRouterSyncKeepsEditSavedDuringPublication(t *testing.T) {
 							left = left[1:]
 						}
 					})
-					mustSyncRouter(t, sp)
-					if len(left) == len(contents) {
-						t.Fatal("nothing was replaced")
-					}
-					if !canSwapFiles(t, to) { // a plain rename, which cannot tell
-						if got := string(readTestFile(t, to, peerNote)); got != theirs {
-							t.Fatalf("not published: %q", got)
+					if !canSwapFiles(t, to) { // the save is noticed, and the commit refused
+						if err := sp.syncRouter(t.Context()); err == nil || string(readTestFile(t, to, peerNote)) != before {
+							t.Fatalf("published over a save: %v", err)
 						}
 						return
+					}
+					mustSyncRouter(t, sp)
+					if len(left) != 0 {
+						t.Fatal("nothing was replaced")
 					}
 					mustSyncRouter(t, sp)
 					want := append([]string{theirs}, contents...)
@@ -112,6 +115,54 @@ func TestRouterReplaceSurvivesCrash(t *testing.T) {
 	for _, dir := range []string{hub, node} {
 		if got := interruptedRouterFiles(t, dir); !slices.Equal(got, []string{"just saved"}) {
 			t.Fatalf("copies on %s: %q", dir, got)
+		}
+	}
+}
+
+// The notes folder may be a volume of its own, out of reach of a rename or a
+// swap with .conflicts/. Both a file staged beside the target and one staged
+// beside the folder still replace the version expected, and nothing else.
+func TestRouterReplaceAcrossVolumes(t *testing.T) {
+	volume, err := os.MkdirTemp("/dev/shm", "duomu-router-*")
+	if err != nil {
+		t.Skipf("/dev/shm unavailable: %v", err)
+	}
+	t.Cleanup(func() { must(t, os.RemoveAll(volume)) })
+	home := t.TempDir()
+	probe := filepath.Join(home, "probe")
+	must(t, os.WriteFile(probe, nil, 0o600))
+	if err := os.Rename(probe, filepath.Join(volume, "probe")); !errors.Is(err, syscall.EXDEV) {
+		t.Skip("temp dir and /dev/shm share a filesystem")
+	}
+	dir, full := filepath.Join(home, "router"), filepath.Join(volume, "peer.md")
+	for _, staged := range []bool{false, true} {
+		for _, saved := range []string{"", "just saved"} {
+			t.Run(fmt.Sprintf("staged=%t/saved=%t", staged, saved != ""), func(t *testing.T) {
+				must(t, os.WriteFile(full, []byte("base"), 0o600))
+				f := routerFile{Data: []byte("new")}
+				if staged {
+					writeTestFile(t, home, ".xfer/router/new.part", f.Data)
+					f = routerFile{SHA: uploadDigest([]byte("new")), Size: 3, staged: filepath.Join(home, ".xfer/router/new.part")}
+				}
+				atRouterReplace(t, func(full string) {
+					if saved != "" {
+						must(t, os.WriteFile(full, []byte(saved), 0o600))
+					}
+				})
+				err := placeRouterFile(full, f, func(tmp, dest string) error {
+					return replaceRouterFile(dir, peerNote, uploadDigest([]byte("base")), tmp, dest)
+				})
+				want := cmp.Or(saved, "new")
+				if got, readErr := os.ReadFile(full); readErr != nil || string(got) != want || (err == nil) != (saved == "") {
+					t.Fatalf("%q, want %q: %v", got, want, errors.Join(err, readErr))
+				}
+				if saved != "" && staged {
+					readTestFile(t, home, ".xfer/router/new.part") // for the next try
+				}
+				if left := interruptedRouterFiles(t, dir); len(left) != 0 {
+					t.Fatalf("left over: %q", left)
+				}
+			})
 		}
 	}
 }

@@ -183,18 +183,23 @@ func replaceRouterFile(dir, rel, old, tmp, full string) error {
 	if err != nil {
 		return err
 	}
+	routerReplaceStep(full)
 	if err = os.MkdirAll(filepath.Dir(kept), 0700); err == nil {
 		err = os.Rename(tmp, kept)
 	}
-	if err != nil {
-		return errors.Join(err, os.RemoveAll(hold))
-	}
-	routerReplaceStep(full)
-	if err = exchangeFiles(kept, full); err != nil {
-		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
-			err = os.Rename(kept, full) // this filesystem cannot swap
+	if err == nil {
+		if err = exchangeFiles(kept, full); err != nil {
+			err = errors.Join(err, os.Rename(kept, tmp))
 		}
-		return errors.Join(err, os.RemoveAll(hold)) // still the new version, if anything
+	}
+	if err != nil {
+		if errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
+			// Another volume, or no way to swap: check once more and rename.
+			if err = checkRouterVersion(full, rel, old); err == nil {
+				err = os.Rename(tmp, full)
+			}
+		}
+		return errors.Join(err, os.RemoveAll(hold))
 	}
 	routerReplaceStep(full)
 	if checkRouterVersion(kept, rel, old) == nil {
