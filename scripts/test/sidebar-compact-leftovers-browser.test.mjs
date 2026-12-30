@@ -222,6 +222,8 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
         const btnInfo = eval(fnSrc);
         const side = document.querySelector(".side").getBoundingClientRect();
         const field = document.querySelector(".side-search-field").getBoundingClientRect();
+        const headBtns = [...document.querySelectorAll(".side-head-actions > button")]
+          .filter((el) => el.getBoundingClientRect().width > 0).map(btnInfo);
         const searchBtns = [...document.querySelectorAll(".side-search-row > .icon-btn")]
           .filter((el) => el.getBoundingClientRect().width > 0).map(btnInfo);
         const filterRow = document.querySelector(".side-filter-row").getBoundingClientRect();
@@ -274,6 +276,7 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
           sideW: side.width, sideRight: side.right,
           machineChips: viewsEl.querySelectorAll("button.vm").length,
           field: { width: field.width, cy: field.top + field.height / 2 },
+          headBtns,
           searchBtns,
           filterH: filterRow.height,
           views: { top: views.top, scrollW: viewsEl.scrollWidth, clientW: viewsEl.clientWidth, scrollH: viewsEl.scrollHeight, clientH: viewsEl.clientHeight },
@@ -294,9 +297,11 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
       assert.equal(m.overflowX, false, `${tag}: zero horizontal page overflow`);
       assert.ok(m.machineChips >= 8, `${tag}: 8 machines rendered in filter strip (got ${m.machineChips})`);
 
-      // Issue 1: Search field + 3 icons share one row.
-      assert.equal(m.searchBtns.length, 3, `${tag}: 3 search row icon buttons`);
-      assert.ok(m.field.width >= 60, `${tag}: search field usable width (${m.field.width.toFixed(1)}px)`);
+      // Issue 1: Full-text search sits in .side-head-actions right of +; search field + 2 icons share one row.
+      assert.deepEqual(m.headBtns.map((b) => b.id), ["new-btn", "side-search-fulltext"], `${tag}: header holds + and fulltext search`);
+      assertCompactTouchRow(m.headBtns, `${tag} side-head`, { maxCenterGap: 40 });
+      assert.deepEqual(m.searchBtns.map((b) => b.id), ["side-select-btn", "side-batch-read"], `${tag}: 2 search row icon buttons remain`);
+      assert.ok(m.field.width >= 90, `${tag}: search field usable width (${m.field.width.toFixed(1)}px)`);
       for (const b of m.searchBtns) {
         assert.ok(Math.abs(b.cy - m.field.cy) <= 3, `${tag}: ${b.id} aligned with search field`);
         assert.ok(b.right <= m.sideRight + 0.5, `${tag}: ${b.id} inside sidebar`);

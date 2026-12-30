@@ -54,6 +54,7 @@ BROWSER_TESTS = (
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/narrow-column-content-browser.test.mjs",
     "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
+    "scripts/test/fold-sidebar-search-icon-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",

@@ -21,6 +21,9 @@ duomuApp.register(function* (shared) {
   const mobile5TabMQ = typeof matchMedia === "function"
     ? matchMedia("(max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)")
     : { matches: false };
+  const compactSideMQ = typeof matchMedia === "function"
+    ? matchMedia("(min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse)")
+    : { matches: false };
 
   const app = (0, shared.$)("#app");
   const mainEl = (0, shared.$)("main.main");
@@ -443,7 +446,7 @@ duomuApp.register(function* (shared) {
   function placeGlobalSearch() {
     const button = (0, shared.$)("#side-search-fulltext");
     const tip = (0, shared.$)("#side-search-fulltext-tip");
-    const anchor = isMobile5Tab() ? drawerCloseBtn : (0, shared.$)("#side-select-btn");
+    const anchor = (isMobile5Tab() || compactSideMQ.matches) ? drawerCloseBtn : (0, shared.$)("#side-select-btn");
     if (button && tip && anchor?.parentElement && button.parentElement !== anchor.parentElement) anchor.before(button, tip);
   }
 
@@ -479,7 +482,9 @@ duomuApp.register(function* (shared) {
 
   placeGlobalSearch();
   mobile5TabMQ.addEventListener?.("change", onViewportModeChange);
+  compactSideMQ.addEventListener?.("change", placeGlobalSearch);
   addEventListener("resize", () => {
+    placeGlobalSearch();
     const on = isMobile5Tab();
     if (document.body.classList.contains("mob-5tab") !== on) onViewportModeChange();
   });
