@@ -463,7 +463,7 @@ test("late pre-read-all GET /api/inbox/conv response is discarded and never over
   const historySource = readAppFiles().find(({ name }) => name === "app-inbox-history.js").source;
   vm.runInNewContext(historySource, {
     globalThis: ctx.globalThis,
-    AbortController, AbortSignal, setTimeout, clearTimeout,
+    AbortController, AbortSignal, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); if (ms > 60_000) timer.unref(); return timer; }, clearTimeout,
     duomuInboxHistory: {
       applyReceipts: (rows) => rows,
       firstUnread: () => "",

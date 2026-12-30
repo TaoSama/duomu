@@ -52,6 +52,7 @@ duomuApp.register(function* (shared) {
   // Shows what was last read of a conversation, however old: opening it reads it again.
   function showKeptConv(id, conv = shared.inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id)) {
     shared.inboxOlder = null;
+    (0, shared.expireClosedInboxConvs)(); // a page that was frozen ran no timers
     const kept = shared.inboxDetails.get(id), previous = kept?.detail.conv;
     if (!previous || !conv || kept.account !== inboxAccount(id) || !!previous.on !== !!conv.on || !!previous.owner !== !!conv.owner) return false;
     // Both endpoints expose the same conversation fields. Use the entire

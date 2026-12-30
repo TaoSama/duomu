@@ -25,7 +25,7 @@ function fixture(ids = ["one", "two"]) {
   const unreadButton = makeButton(), bottomButton = makeButton(), mentionButton = makeButton();
   let hasMention = false, holdScroll = false, finishScroll;
   const context = {
-    window: {}, page, AbortController, AbortSignal, document: page, history: {},
+    window: {}, page, Date, AbortController, AbortSignal, document: page, history: {},
     onMerge: (...args) => merges.push(args),
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
@@ -1055,23 +1055,53 @@ test("a copy read ahead never counts as read: not when the reader engages it, no
   assert.deepEqual(f.seen, []);
 });
 
-test("a chat Duomu does not handle is kept nowhere: read ahead, opened, or switched off elsewhere meanwhile", async () => {
+test("a chat Duomu does not handle: a read ahead is not kept, the person's own opening is, for five minutes", async (t) => {
   const f = fixture();
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
   f.convs[0].on = false;
   const ahead = f.preloadInboxConv("one", new AbortController().signal);
   f.reads[0].resolve(f.detail(0, "ahead"));
   await ahead;
   assert.equal(f.kept().size, 0);
+
   const opening = f.openInboxConv("one");
   f.reads[1].resolve(f.detail(0, "opened"));
   await opening;
-  assert.equal(f.detailNow().msgs[0].text, "opened");
-  assert.equal(f.kept().size, 0);
+  f.closeInboxConv();
+  now += 4 * 60_000;
+  f.openInboxConv("one");
+  assert.equal(f.detailNow().msgs[0].text, "opened", "shown at once on return");
+  f.closeInboxConv();
 
-  // The list already says it is off; the answer was made before that.
-  const late = f.preloadInboxConv("one", new AbortController().signal);
-  f.reads[2].resolve({ ...f.detail(0, "late"), conv: { ...f.convs[0], on: true } });
-  await late;
+  now += 60_000;
+  const timers = f.slowTimers.filter((timer) => timer.ms === 5 * 60_000);
+  assert.equal(timers.length, 1, "one timer however many are kept");
+  timers[0].fn();
+  assert.equal(f.kept().size, 0, "gone from memory, not only from view");
+});
+
+test("a page frozen past the five minutes does not show the copy on return", async (t) => {
+  const f = fixture();
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  f.convs[0].on = false;
+  const opening = f.openInboxConv("one");
+  f.reads[0].resolve(f.detail(0, "opened"));
+  await opening;
+  f.closeInboxConv();
+  now += 5 * 60_000;
+  f.openInboxConv("one");
+  assert.equal(f.detailNow(), null);
+  assert.equal(f.kept().size, 0);
+});
+
+test("an answer from before the switch was turned off is not kept", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one");
+  f.convs[0].on = false; // the list already knows
+  f.reads[0].resolve({ ...f.detail(0, "before"), conv: { ...f.convs[0], on: true } });
+  await opening;
   assert.equal(f.kept().size, 0);
 });
 
@@ -1086,12 +1116,13 @@ test("switching a chat off drops what was kept and cancels what is under way", a
   f.convs[0].on = false;
   f.writes[0]({});
   await tick();
+  assert.equal(f.kept().size, 0, "at once");
   assert.equal(f.reads[1].options.signal.aborted, true);
   f.reads[1].resolve({ ...f.detail(0, "before the switch"), conv: { ...f.convs[0], on: true } });
   f.reads[2].resolve(f.detail(0, "after"));
   await saved;
   assert.equal(f.detailNow().msgs[0].text, "after");
-  assert.equal(f.kept().size, 0);
+  assert.equal(f.kept().get("one").detail.msgs[0].text, "after", "only what the reader has open now");
   assert.ok(f.dropped.length);
 });
 

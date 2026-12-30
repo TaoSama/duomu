@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get jumpToInboxUnread() { return jumpToInboxUnread; },
     get highlightInboxMessage() { return highlightInboxMessage; },
     get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
+    get expireClosedInboxConvs() { return expireClosedInboxConvs; },
     get forgetClosedInboxConvs() { return forgetClosedInboxConvs; },
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
@@ -259,13 +260,28 @@ duomuApp.register(function* (shared) {
     return invalidatedLoadingCur;
   }
   const KEPT_CONVS = 30, KEPT_CHARS = 4_000_000;
-  // The messages of a chat Duomu does not handle are kept nowhere, not even in this page.
-  const mayKeep = (conv) => !!conv && (!!conv.on || conv.kind === "doc");
+  // A chat Duomu does not handle is never read ahead. One the person opened stays
+  // in this page's memory for a few minutes, and nowhere else.
+  const CLOSED_KEEP_MS = 5 * 60_000;
+  let closedTimer = 0;
+  function expireClosedInboxConvs() {
+    clearTimeout(closedTimer);
+    closedTimer = 0;
+    let oldest = -1;
+    for (const [id, entry] of shared.inboxDetails) {
+      if (entry.detail.conv.on) continue;
+      const age = Date.now() - entry.at;
+      if (age >= CLOSED_KEEP_MS) shared.inboxDetails.delete(id);
+      else oldest = Math.max(oldest, age);
+    }
+    if (oldest >= 0) closedTimer = setTimeout(expireClosedInboxConvs, CLOSED_KEEP_MS - oldest);
+  }
   // account: who was signed in when the read began.
   function keepInboxDetail(id, detail, sourceName, account) {
     const kept = shared.inboxDetails;
     kept.delete(id);
-    if (account !== (0, shared.inboxAccount)(id) || !mayKeep(detail.conv) || !mayKeep(listed(id) || detail.conv)) return;
+    // The answer may be from before the switch was turned, or another account signed in.
+    if (account !== (0, shared.inboxAccount)(id) || !!detail.conv.on !== !!(listed(id) || detail.conv).on) return;
     kept.set(id, { detail, sourceName, account, at: Date.now(), chars: JSON.stringify(detail).length });
     let chars = 0;
     for (const entry of kept.values()) chars += entry.chars;
@@ -274,6 +290,7 @@ duomuApp.register(function* (shared) {
       kept.delete(oldest);
       chars -= entry.chars;
     }
+    if (!detail.conv.on && !closedTimer) expireClosedInboxConvs();
   }
   function forgetInboxConv(id) {
     shared.inboxDetails.delete(id);
@@ -281,7 +298,11 @@ duomuApp.register(function* (shared) {
   }
   // The list just read may say that a chat was switched off, here or on another device.
   function forgetClosedInboxConvs(convs) {
-    for (const conv of convs || []) if (!mayKeep(conv)) forgetInboxConv(conv.id);
+    for (const { id, on } of convs || []) {
+      if (on) continue;
+      shared.inboxPreload.drop(id);
+      if (shared.inboxDetails.get(id)?.detail.conv.on) shared.inboxDetails.delete(id);
+    }
   }
   const listed = (id) => shared.autoData.inbox?.convs?.find((conv) => conv.id === id);
   const listName = (id) => listed(id)?.name;
@@ -291,7 +312,7 @@ duomuApp.register(function* (shared) {
     const lang = localizedLarkConv(id) ? inboxLang() : "", version = inboxConvVersions.get(id) || 0, account = (0, shared.inboxAccount)(id);
     const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal });
     if (d.history_unavailable) throw new Error("history unavailable"); // it pauses, as after any failure
-    if (signal.aborted || d.conv?.id !== id || (inboxConvVersions.get(id) || 0) !== version ||
+    if (signal.aborted || d.conv?.id !== id || !d.conv.on || (inboxConvVersions.get(id) || 0) !== version ||
         (lang && lang !== inboxLang())) return;
     d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
     if (lang) d.inboxLang = lang;

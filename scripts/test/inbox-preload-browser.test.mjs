@@ -124,13 +124,30 @@ test("a copy read ahead never reports a read position; the real answer does once
   assert.ok(answered && reported - answered >= 290, `reported ${Math.round(reported - answered)} ms after the real answer`);
 });
 
-test("a chat Duomu does not handle leaves nothing in the page: not from the list, not after opening it", async (t) => {
+test("a chat Duomu does not handle is not read ahead, and one the reader opened stays in memory only", async (t) => {
   const page = await openInbox(t);
   const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc").map((c) => c.id)));
   assert.ok(closed.length, "the demo has such chats");
   await page.waitForTimeout(2500);
   const ahead = await page.evaluate(() => window.ahead);
   assert.deepEqual(ahead.filter((id) => closed.includes(id)), []);
+
+  // One the reader opened shows at once on return, while the network is still busy.
+  const row = page.locator(`#inbox-rows .inbox-row[data-conv="${closed.find((id) => id.startsWith("larkx:"))}"]`), messages = page.locator("#inbox-detail .conv-msgs [data-msg-id]");
+  await row.tap();
+  await messages.first().waitFor({ state: "visible" });
+  await page.locator("#inbox-detail [data-conv-close]").tap();
+  await page.evaluate(() => { window.held = new Promise(() => {}); });
+  await row.tap();
+  await messages.first().waitFor({ state: "visible", timeout: 1000 });
+  // It is in this page's memory only.
+  const stored = await page.evaluate(async (text) => {
+    const caught = [localStorage, sessionStorage].some((store) => Object.values(store).some((value) => value.includes(text)));
+    const caches_ = [];
+    for (const name of await globalThis.caches?.keys() || []) for (const request of await (await caches.open(name)).keys()) caches_.push(request.url);
+    return [caught, caches_.filter((url) => url.includes("/api/inbox/conv"))];
+  }, (await messages.last().locator(".conv-bubble").first().textContent()).trim().slice(0, 12));
+  assert.deepEqual(stored, [false, []]);
 });
 
 // Reads of larkx:oc_1 say who they were made for; the real one waits for window.release.

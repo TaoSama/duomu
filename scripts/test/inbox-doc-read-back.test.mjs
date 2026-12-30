@@ -12,7 +12,7 @@ test("opening a document replaces an in-flight preview with the explicit read re
     api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
   };
   vm.runInNewContext(source, {
-    AbortController, AbortSignal, setTimeout, clearTimeout,
+    AbortController, AbortSignal, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); if (ms > 60_000) timer.unref(); return timer; }, clearTimeout,
     duomuInboxHistory: { applyReceipts: (rows) => rows },
     duomuApp: { register(module) {
       const bindings = module(ctx);
