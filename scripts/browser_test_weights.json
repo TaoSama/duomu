@@ -13,6 +13,7 @@
 "conv-retry-browser.test.mjs": 9,
 "crew-strip-external.test.mjs": 12,
 "crew-strip-layout.test.mjs": 9,
+"demo-midnight-browser.test.mjs": 8,
 "dir-quick-create-browser.test.mjs": 40,
 "dock-badge-browser.test.mjs": 44,
 "early-api-browser.test.mjs": 82,
