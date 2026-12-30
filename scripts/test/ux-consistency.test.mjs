@@ -197,7 +197,7 @@ for (const locale of ["en-US", "en-GB"]) {
     assert.ok(html.includes(`<time title="${format.fullTime(lastYear)}">${format.hhmm(lastYear)}</time>`));
     assert.match(html, /2026年12月31日/);
     assert.match(html, /Ctrl Enter 发送/);
-    vm.runInContext(web("workbench-messages"), ctx);
+    for (const file of ["time", "workbench-reading", "workbench-messages"]) vm.runInContext(web(file), ctx);
     const header = { querySelector: () => null, contains: () => false };
     const wbMessages = ctx.window.duomuWorkbenchMessages;
     Object.assign(ctx, {

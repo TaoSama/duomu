@@ -438,8 +438,8 @@ test("shell brand titles use Duomu while assistant persona stays Duomu", () => {
   assert.equal(I.t("launch.updateTargetHub"), "目标 Duomu 需要更新后才能核对启动目录");
   assert.equal(I.t("wb.backDuomu"), "回到 Duomu");
   assert.equal(I.t("wb.srcLink"), "Duomu 页面");
-  assert.equal(I.t("wb.addNoLinks"), "已有这几项 Duomu 页面。");
-  assert.equal(I.t("wb.extIncompat"), "此视图需要更新 Duomu 后查看");
+  assert.equal(I.t("wb.addNoLinks"), "都已经添加了");
+  assert.equal(I.t("wb.extIncompat"), "更新 Duomu 后就能看");
   assert.equal(I.t("set.notifyActiveHint"), "你正开着 Duomu 的网页时不推");
   assert.equal(I.t("disk.oldTitle"), "这台电脑的 Duomu 还不会扫描目录");
   assert.equal(I.t("diag.oldTitle"), "这台电脑的 Duomu 还不会自检");
@@ -462,8 +462,8 @@ test("shell brand titles use Duomu while assistant persona stays Duomu", () => {
   assert.equal(I.t("launch.updateTargetHub"), "Target Duomu needs an update to validate the launch directory");
   assert.equal(I.t("wb.backDuomu"), "Back to Duomu");
   assert.equal(I.t("wb.srcLink"), "Duomu page");
-  assert.equal(I.t("wb.addNoLinks"), "All Duomu pages are already added.");
-  assert.equal(I.t("wb.extIncompat"), "Update Duomu to view this extension");
+  assert.equal(I.t("wb.addNoLinks"), "Everything is already added");
+  assert.equal(I.t("wb.extIncompat"), "Update Duomu to see this");
   assert.equal(I.t("set.notifyActiveHint"), "Suppressed while Duomu is open in front of you");
   assert.equal(I.t("disk.oldTitle"), "Duomu on this computer doesn't support disk scan yet");
   assert.equal(I.t("diag.oldTitle"), "Duomu on this computer doesn't support diagnostics yet");

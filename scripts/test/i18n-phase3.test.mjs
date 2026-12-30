@@ -232,18 +232,18 @@ test("Phase 3: workbench proxies, shell, today data/status/views, messages, and 
 
   // zh checks
   assert.equal(ctx.duomuWorkbench.LINKS["auto:events"][2], "自动化 · 事件");
-  assert.equal(ctx.duomuWorkbench.SHARE.keep, "沉淀");
+  assert.equal(ctx.duomuWorkbench.SHARE.keep, "每天存档");
   assert.equal(ctx.duomuWorkbenchShell.pages[""], "今天");
-  assert.equal(views.states.offline, "扩展离线，暂时无法加载");
+  assert.equal(views.states.offline, "所在电脑不在线，恢复后会自动更新");
   assert.equal(ctx.duomuWorkbenchMessages.emptyText("need"), "没有需要看的消息");
 
   // Live switch to en
   I.setLang("en");
   assert.equal(ctx.duomuWorkbench.LINKS["auto:events"][2], "Automation · Events");
-  assert.equal(ctx.duomuWorkbench.SHARE.keep, "Archive");
+  assert.equal(ctx.duomuWorkbench.SHARE.keep, "Save daily");
   assert.equal(ctx.duomuWorkbenchShell.pages[""], "Today");
   assert.equal(ctx.duomuWorkbenchShell.pages["_/messages"], "Messages");
-  assert.equal(views.states.offline, "Extension offline—cannot load");
+  assert.equal(views.states.offline, "Its computer is offline. Updates resume when it's back");
   assert.doesNotMatch(ctx.duomuWorkbenchMessages.emptyText("need"), /[\u4e00-\u9fff]/);
 
   // workbench-today-data preserves language-independent fields & translates labels

@@ -3758,6 +3758,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }),
       });
     }
+    if (p === "/api/wb/cards") {
+      const en = !!window.DuomuI18n?.isEn?.();
+      const t = (zh, text) => en ? text : zh;
+      const card = (minutes, metrics) => ({ state: "ready", at: ago(minutes), metrics });
+      return json({ reading: [], cards: {
+        [wbDemoReading.route_id]: card(18, [
+          { label: t("在读", "Reading"), value: t("3 本", "3 books") },
+          { label: t("本月读完", "Finished"), value: wbReadingDone ? "4 / 5" : "3 / 5" },
+          { label: t("本周", "This week"), value: t("5.5 小时", "5.5 hr"), trend: [2, 3, 3, 4, 4, 5.5] },
+        ]),
+        [wbDemoMilestones.route_id]: card(25, [
+          { label: t("完成度", "Done"), value: "68%", tone: "warn" },
+          { label: t("待评审", "In review"), value: "1" },
+        ]),
+        [wbDemoWorkout.route_id]: card(45, [
+          { label: t("本周打卡", "Check-ins"), value: wbWorkoutDone ? "5 / 5" : "4 / 5", tone: "ok" },
+          { label: t("本周累计", "This week"), value: "18.4 km" },
+        ]),
+        books: card(8, [{ label: t("本周新增", "New this week"), value: "7" }, { label: t("待整理", "To sort"), value: "3" }]),
+        ledger: card(4 * 60, [{ label: t("本月支出", "Spent"), value: t("2,340 元", "320 USD") }, { label: t("预算剩余", "Left"), value: "41%" }]),
+        router: { state: "unset" },
+      } });
+    }
     if (p === `/api/wb/${wbDemoReading.route_id}/render`) {
       const isEn = !!window.DuomuI18n?.isEn?.();
       const count = wbReadingDone ? (isEn ? "4 / 5 books" : "4 / 5 本") : (isEn ? "3 / 5 books" : "3 / 5 本");
