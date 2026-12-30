@@ -411,6 +411,7 @@
     "wb.checkedMinsAgo": ["{m} 分钟前检查", "Checked {m}m ago"],
     "wb.checkedAt": ["检查于 {time}", "Checked {time}"],
     "wb.syncStatusAria": ["渠道同步状态", "Channel sync status"],
+    "wb.msgMoreFilters": ["更多筛选", "More filters"],
     "wb.msgFilterAria": ["筛选消息", "Filter messages"],
     "wb.msgToolsTitle": ["渠道和消息操作", "Channel & message actions"],
     "wb.msgToolsScopedAria": ["{scope}，渠道和消息操作", "{scope}, channel & message actions"],
