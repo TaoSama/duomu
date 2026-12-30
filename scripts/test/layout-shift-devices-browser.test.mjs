@@ -100,6 +100,7 @@ async function openPage({
   failPatterns = [],
   emptyPatterns = [],
   locale = "zh-CN",
+  time = null,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -111,6 +112,7 @@ async function openPage({
     reducedMotion: "reduce",
   });
   await pinLatinFonts(context);
+  if (time) await context.clock.setFixedTime(time);
   const errors = [];
   await context.route("**/*", (route) => route.abort());
   await context.route(`${ORIGIN}/**`, (route) => {
@@ -243,9 +245,11 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
 });
 
 test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, clears fail/empty naturally, and writes zero statsCache", async () => {
-  for (const vp of SIZES) {
+  // The card says when it was updated: narrow digits, then wide ones.
+  for (const { time, ...vp } of SIZES.flatMap((size) => [[11, 11], [20, 8]].map(([h, m]) => ({ ...size, time: new Date(2026, 11, 30, h, m) })))) {
     const { page, close } = await openPage({
       ...vp,
+      time,
       hash: "#/devices/stats",
       holdPatterns: ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"],
     });
@@ -274,7 +278,7 @@ test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, c
       }));
       const dy = Math.round((after.attTop - before.attTop) * 10) / 10;
       assert.ok(Math.abs(dy) <= 2,
-        `Stats normal/${vp.width}px #sec-attention shifted ${dy}px (before=${before.attTop}, after=${after.attTop})`);
+        `Stats normal/${vp.width}px at ${time.toTimeString().slice(0, 5)} #sec-attention shifted ${dy}px (before=${before.attTop}, after=${after.attTop})`);
       const statsKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("statsCache")));
       assert.deepEqual(statsKeys, [], `Stats must not persist statsCache in localStorage (found ${JSON.stringify(statsKeys)})`);
     } finally {
@@ -390,6 +394,40 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
       }
     } finally {
       await close();
+    }
+  }
+});
+
+// The line under the chart ends with the time of the update. At these widths it
+// just fits or just does not, and the figures can be read a minute later or by
+// a hub in another time zone.
+test("Usage Stats stays still whatever the time of the update is", async () => {
+  const at = (time) => new Date(2026, 11, 30, ...time.split(":").map(Number));
+  for (const [locale, widths] of [["zh-CN", [710]], ["en-US", [842, 846, 850]]]) for (const width of widths) {
+    for (const [from, to] of [["11:19", "11:20"], ["11:11", "20:08"], ["20:08", "11:11"]]) {
+      const { page, close } = await openPage({
+        width, height: 900, locale, time: at(from),
+        hash: "#/devices/stats",
+        holdPatterns: ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"],
+      });
+      try {
+        await page.waitForSelector("#sec-token.st-loading", { timeout: 10000 });
+        const read = () => page.evaluate(async () => {
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const updated = document.querySelector("#sec-token .tu-chart-foot > span:last-child");
+          return { top: document.querySelector("#sec-attention").getBoundingClientRect().top, width: updated.getBoundingClientRect().width, text: updated.textContent };
+        });
+        const before = await read();
+        await page.clock.setFixedTime(at(to));
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForFunction(() => window.__lsSettledCount >= 3 && !document.querySelector("#sec-token.st-loading"), { timeout: 10000 });
+        const after = await read(), where = `${locale} ${width}px ${from} -> ${to}`;
+        assert.ok(after.text.endsWith(to), `${where}: the card shows ${after.text}`);
+        assert.ok(Math.abs(after.top - before.top) <= 2, `${where}: #sec-attention shifted ${after.top - before.top}px`);
+        assert.equal(after.width, before.width, `${where}: the time takes the same room`);
+      } finally {
+        await close();
+      }
     }
   }
 });

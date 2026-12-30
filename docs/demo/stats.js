@@ -677,7 +677,7 @@
     const offlineNote = offlineNames.length
       ? tx("stats.tok.offlineNames", "{names} 离线，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）", { names: offlineNames.join(isEn() ? ", " : "、") })
       : tx("stats.tok.offlineSome", "存在离线电脑，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）");
-    const updatedText = todayData.now ? tx("stats.tok.updated", "更新于 {t}", { t: fmtHM(todayData.now_hour) }) : "";
+    const updatedText = todayData.now ? tx("stats.tok.updated", "更新于 {t}", { t: `<span class="tu-clock">${fmtHM(todayData.now_hour)}</span>` }) : "";
     const chartCaption = !pm.hasBaseline
       ? tx("stats.tok.legendFirst", "暂无完整历史日，仅显示今日累计")
       : pm.partial
@@ -740,7 +740,7 @@
           </div>
           <div class="tu-chart-foot">
             <span>${esc(chartCaption)}</span>
-            <span>${esc(updatedText)}</span>
+            <span>${updatedText}</span>
           </div>
 
           <div class="tu-rt-grid">
