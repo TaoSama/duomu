@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,13 +26,14 @@ const (
 	herdrHostCommand  = "herdr-host"
 	herdrHostLabel    = "com.duomu.herdr-host"
 	herdrHostPoll     = 2 * time.Second
-	herdrHostMisses   = 3 // a live handoff leaves the socket missing for a moment
+	herdrHostMisses   = 3
 	herdrHostCooldown = 30 * time.Second
 	herdrHostTimeout  = 10 * time.Second
 )
 
 type herdrHost struct {
 	dial    func() error
+	held    func() (bool, error) // a herdr server still has the socket open
 	start   func()
 	changed func() bool // a new duomu is in place of the running one
 	update  func()      // becomes that duomu; returns only on failure
@@ -39,6 +41,7 @@ type herdrHost struct {
 
 	misses    int
 	lastStart time.Time
+	trouble   string // last one logged
 }
 
 func runHerdrHost(args []string) {
@@ -70,6 +73,7 @@ func runHerdrHost(args []string) {
 	}
 	h := &herdrHost{
 		dial: func() error { return dialHerdrOnce(*socket) },
+		held: func() (bool, error) { return herdrHolds(*socket) },
 		start: func() {
 			bin := findBin("herdr", home)
 			if bin == "" {
@@ -96,16 +100,37 @@ func (h *herdrHost) tick() {
 	if h.changed() {
 		h.update()
 	}
-	if !herdrNotListening(h.dial()) {
+	if err := h.dial(); !herdrNotListening(err) {
 		h.misses = 0
+		h.note(err)
 		return
 	}
 	h.misses++
 	if h.misses < herdrHostMisses || h.now().Sub(h.lastStart) < herdrHostCooldown {
 		return
 	}
+	held, err := h.held()
+	if held {
+		err = errors.New("its socket is gone but the server is still there, not starting another")
+	}
+	h.note(err)
+	if err != nil {
+		return
+	}
 	h.lastStart = h.now()
 	h.start()
+}
+
+// note logs what keeps herdr from being reached or started, once per change.
+func (h *herdrHost) note(err error) {
+	trouble := ""
+	if err != nil {
+		trouble = err.Error()
+	}
+	if trouble != "" && trouble != h.trouble {
+		log.Printf("herdr-host: herdr: %s", trouble)
+	}
+	h.trouble = trouble
 }
 
 func dialHerdrOnce(socket string) error {
@@ -161,14 +186,76 @@ func checkHerdrHostBinary(exe string) error {
 	return nil
 }
 
-// herdrHostRunning reports whether launchd runs herdr-host on this Mac. It
-// then starts herdr; herdr started by anyone else would miss the permission.
-var herdrHostRunning = func() bool {
-	if runtime.GOOS != "darwin" {
-		return false
-	}
+// herdrHolds reports whether a herdr server still has socket open. In a live
+// handoff the old server deletes the file, then waits up to 30 seconds for the
+// new one; a herdr started in between takes the socket from both.
+func herdrHolds(socket string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), herdrHostTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/"+herdrHostLabel).Output()
-	return err == nil && strings.Contains(string(out), "state = running")
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-a", "-U", "-c", "herdr", "-Fn").Output()
+	var exit *exec.ExitError
+	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0) { // 1: nothing matched
+		return false, fmt.Errorf("lsof: %w", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if name, ok := strings.CutPrefix(line, "n"); ok && sameSocketPath(decodeLsofPath(name), socket) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func sameSocketPath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if filepath.Base(a) != filepath.Base(b) {
+		return false
+	}
+	da, errA := os.Stat(filepath.Dir(a))
+	db, errB := os.Stat(filepath.Dir(b))
+	return errA == nil && errB == nil && os.SameFile(da, db)
+}
+
+// What `launchctl print` exits with when the service, or this user's desktop
+// session, doesn't exist.
+const (
+	launchctlNoService = 113
+	launchctlNoDomain  = 112
+)
+
+var launchctlPrint = func(label string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), herdrHostTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "/bin/launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/"+label).Run()
+}
+
+// herdrHostInstalled reports whether launchd has herdr-host on this Mac, also
+// while it waits to start. It then starts herdr; herdr started by anyone else
+// would miss the permission.
+var herdrHostInstalled = func(home string) bool {
+	return runtime.GOOS == "darwin" && herdrHostLoaded(home, herdrHostPoll)
+}
+
+func herdrHostLoaded(home string, wait time.Duration) bool {
+	err := launchctlPrint(herdrHostLabel)
+	if launchctlMissing(err) {
+		// At login launchd loads services one by one: node may come first.
+		if _, statErr := os.Stat(filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist")); statErr != nil {
+			return false
+		}
+		time.Sleep(wait)
+		if err = launchctlPrint(herdrHostLabel); launchctlMissing(err) {
+			return false
+		}
+	}
+	if err != nil {
+		log.Printf("can't tell whether herdr-host runs, not starting herdr: launchctl: %v", err)
+	}
+	return true
+}
+
+func launchctlMissing(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && (exit.ExitCode() == launchctlNoService || exit.ExitCode() == launchctlNoDomain)
 }

@@ -95,7 +95,7 @@ func startHerdrServer() bool {
 }
 
 func launchHerdrServer(bin, home string) bool {
-	if herdrHostRunning() {
+	if herdrHostInstalled(home) {
 		log.Print("herdr is not running: herdr-host will start it")
 		return true
 	}

@@ -71,6 +71,7 @@ checkout() {
   printf '%s\n' "$d"
 }
 
+from_source=""
 install_binary() {
   asset=duomu-$os-$arch
   legacy_asset=collie-$os-$arch
@@ -88,6 +89,7 @@ install_binary() {
     command -v go >/dev/null 2>&1 || die "从源码安装需要 Go 1.25+：https://go.dev/dl/"
     v=$(git -C "$src" describe --tags --always --dirty 2>/dev/null || echo dev)
     step "从源码编译（${src}，${v}）"
+    from_source=1
     (cd "$src" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$v" -o "$tmp/$asset" .) || die "编译失败"
   else
     step "下载 ${asset}（${VERSION}）"
@@ -251,12 +253,30 @@ $args
     if [ -n "$DRY_SERVICE" ]; then say "$unit"; return; fi
     old_plist=$HOME/Library/LaunchAgents/com.collie.$name.plist
     mkdir -p "$(dirname "$plist")"
-    printf '%s\n' "$unit" > "$plist"
-    # Restarting herdr-host would cut the running herdr off from its permission.
-    if [ "$name" = "$HERDR_HOST" ] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-      step "后台服务已在运行，保持不动（launchd: ${label}）"
+    # Never unload herdr-host: that would cut the running herdr off from its
+    # permission. Load it only when launchd says it isn't there (113).
+    if [ "$name" = "$HERDR_HOST" ]; then
+      loaded=0
+      launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || loaded=$?
+      case "$loaded" in
+        0)
+          printf '%s\n' "$unit" > "$plist"
+          step "后台服务已在运行，保持不动（launchd: ${label}）"
+          return ;;
+        113) ;;
+        *) die "查不到 $label 的状态（launchctl print 返回 ${loaded}），没有动它，安装停在这里。稍后重试" ;;
+      esac
+      had_plist=""
+      [ ! -f "$plist" ] || had_plist=1
+      printf '%s\n' "$unit" > "$plist"
+      if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+        [ -n "$had_plist" ] || rm -f "$plist"
+        die "没能启动 ${label}，安装停在这里"
+      fi
+      step "已作为后台服务运行（launchd: ${label}）"
       return
     fi
+    printf '%s\n' "$unit" > "$plist"
     launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
@@ -379,10 +399,9 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
 herdr_up() { "$1" status 2>/dev/null | grep -q "status: running"; }
 
-# check_herdr: Duomu drives agents through herdr. Install herdr, start its
-# server, and install missing agent integrations unless opted out.
-check_herdr() {
-  [ -z "$NO_HERDR" ] || return 0
+# find_herdr: set hb to the herdr CLI, installing it if needed.
+find_herdr() {
+  [ -z "${hb:-}" ] || return 0
   hb=$(command -v herdr 2>/dev/null || true)
   [ -z "$hb" ] && [ -x "$HOME/.local/bin/herdr" ] && hb=$HOME/.local/bin/herdr
   # Duomu talks to herdr (the CLI at herdr.dev/install.sh), not to the Herdr
@@ -396,20 +415,44 @@ check_herdr() {
     fi
   fi
   if [ -z "$hb" ]; then
-    warn "没找到 herdr：没有它，这台电脑上的 agent 不会出现在 Duomu 里${1:+（${1}）}。"
+    note=""
+    [ "$mode" != hub ] || note="（hub 本身照常能用）"
+    warn "没找到 herdr：没有它，这台电脑上的 agent 不会出现在 Duomu 里${note}。"
     say "    安装：curl -fsSL https://herdr.dev/install.sh | sh"
-    return 0
+    return 1
   fi
-  # A binary-only install (no mode) sets up no background service.
-  if [ "$os" = darwin ] && [ -n "$mode" ]; then
-    if herdr_up "$hb"; then say "    herdr 已在运行，不会动它；下次重启 herdr 后由 Duomu 拉起"; fi
-    service "$HERDR_HOST" "$HERDR_HOST"
-    [ -z "$DRY_SERVICE" ] || return 0
-    w=0
-    while [ "$w" -lt 15 ] && ! herdr_up "$hb"; do sleep 1; w=$((w + 1)); done
-    herdr_up "$hb" || warn "herdr 服务端还没起来，看日志：tail -n 30 $HOME/Library/Logs/duomu-$HERDR_HOST.log"
-    say "    想让 agent 读「下载」「文稿」时不再逐个弹窗：系统设置 → 隐私与安全性 → 完全磁盘访问权限，加入 $BIN"
-  elif ! herdr_up "$hb"; then
+}
+
+# start_herdr_host <node or hub args…>: on macOS, before node or hub: whoever
+# starts herdr first owns its permissions.
+herdr_host=""
+start_herdr_host() {
+  [ "$os" = darwin ] && [ -z "$NO_HERDR" ] || return 0
+  case " $* " in
+    *" --socket"* | *" -socket"*) return 0 ;; # someone else runs that herdr
+  esac
+  herdr_host=1
+  find_herdr || return 0
+  if herdr_up "$hb"; then say "    herdr 已在运行，不会动它；下次重启 herdr 后由 Duomu 拉起"; fi
+  service "$HERDR_HOST" "$HERDR_HOST"
+  [ -z "$DRY_SERVICE" ] || return 0
+  w=0
+  while [ "$w" -lt 15 ] && ! herdr_up "$hb"; do sleep 1; w=$((w + 1)); done
+  herdr_up "$hb" || warn "herdr 服务端还没起来，看日志：tail -n 30 $HOME/Library/Logs/duomu-$HERDR_HOST.log"
+  say "    想让 agent 读「下载」「文稿」时不再逐个弹窗：系统设置 → 隐私与安全性 → 完全磁盘访问权限，加入 $BIN"
+  [ -z "$from_source" ] || say "    源码编译的版本没有固定签名，换版本后要重新授权；用 DUOMU_BINARY 指定发布版可避免"
+}
+
+# check_herdr: Duomu drives agents through herdr. Install herdr, start its
+# server, and install missing agent integrations unless opted out.
+check_herdr() {
+  [ -z "$NO_HERDR" ] || return 0
+  if [ -n "$herdr_host" ]; then
+    [ -n "$hb" ] && [ -z "$DRY_SERVICE" ] || return 0
+  else
+    find_herdr || return 0
+  fi
+  if [ -z "$herdr_host" ] && ! herdr_up "$hb"; then
     # Duomu needs herdr's server (its socket), not a terminal UI.
     if needs_linux_headless_ssh; then SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" nohup "$hb" server >/dev/null 2>&1 </dev/null &
     else nohup "$hb" server >/dev/null 2>&1 </dev/null & fi
@@ -555,6 +598,7 @@ case "$mode" in
         *) ;;
       esac
     done
+    start_herdr_host "$@"
     service node node "$@"
     say "    在 hub 的侧栏里能看到这台电脑了。"
     say "    本机界面：http://127.0.0.1:17788（用 Chrome 打开可以安装成 app）"
@@ -563,6 +607,7 @@ case "$mode" in
     ;;
   hub)
     install_binary
+    start_herdr_host "$@"
     service hub serve "$@"
     hub_url=""
     hub_addr=""
@@ -613,7 +658,7 @@ case "$mode" in
     fi
     say "    手机配对：duomu pair（或在「设备」页扫码）。"
     say "    首次登录的令牌在 ~/.duomu/token。"
-    check_herdr "hub 本身照常能用"
+    check_herdr
     open_browser "$open_url" "$local_url"
     ;;
   *)

@@ -11,7 +11,7 @@
 **1. 准备。** 按部署技能配好签名环境变量，构建两个版本：
 
 ```sh
-T=$HOME/duomu-permission-trial; L=com.duomu.permission-trial
+T=$(mktemp -d "$HOME/duomu-permission-trial.XXXXXX"); L=com.duomu.permission-trial
 mkdir -p "$T/bin" "$T/cfg/herdr"
 for v in 1 2; do
   DUOMU_DARWIN_CODESIGN_REQUIRED=1 sh scripts/release.sh "v$(TZ=Asia/Shanghai date +%Y.%m%d).90$v" --dry
@@ -100,15 +100,25 @@ h pane run "$P" "sh $T/probe.sh new-duomu"; sleep 8; h pane read "$P"
 **8. 清理。**
 
 ```sh
-h server stop; launchctl bootout "gui/$(id -u)/$L"; pgrep -fl "$T"   # 应为空
-rm -rf "$T"
+h server stop; launchctl bootout "gui/$(id -u)/$L"; sleep 2
+pgrep -fl "$T" || rm -rf "${T:?}"   # 列出了进程就先结束它们，目录不会删
 ```
 
 再到「完全磁盘访问权限」里选中试验用的 `duomu`，点 －。
 
 ## 正式启用
 
-1. 发布并升级这台电脑的 `duomu`，再重跑 `sh docs/install.sh node`（hub 用 `hub` 和原来的参数）。它会加上 `com.duomu.herdr-host`，不动正在运行的 herdr；但会照常重启 node 或 hub 服务。
+1. 把这台电脑的 `duomu` 升级到正式发布版，核对签名，再用它重跑安装脚本：
+
+   ```sh
+   B=$HOME/.local/bin/duomu
+   codesign --verify --strict "$B" && codesign -d -r- "$B"   # 要求必须和 scripts/release.sh 里的一致，不能是 cdhash
+   DUOMU_BINARY="$B" sh docs/install.sh node                 # hub 用 hub 和原来的参数
+   ```
+
+   必须带 `DUOMU_BINARY`。在仓库里直接运行会从源码编译，覆盖签名版，授权随之失效。
+
+   脚本先加上 `com.duomu.herdr-host`，再照常重启 node 或 hub 服务，不动正在运行的 herdr。查不清 `herdr-host` 的状态时会报错停下，不改动它和 node、hub。带自定义 `--socket` 时不装 `herdr-host`，那个 herdr 由你自己启动。
 2. 按试验第 2 步，把正式的 `duomu`（默认在 `~/.local/bin/duomu`）加进「完全磁盘访问权限」。
 3. 等 Agent 都空闲后运行 `herdr server stop`。这会结束所有面板。`herdr-host` 约 6 秒后拉起新的 herdr。热升级不能代替这一步：新进程会沿用旧的归属。会话能否接上见下一节。
 
@@ -139,4 +149,4 @@ launchctl bootout "gui/$(id -u)/com.duomu.herdr-host"
 rm ~/Library/LaunchAgents/com.duomu.herdr-host.plist
 ```
 
-正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。重跑 `install.sh node` 或 `hub` 会再装回来。最后在系统设置里关掉 `duomu` 的权限。
+没加载时第一条会报错，继续执行第二条即可。正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。重跑 `install.sh node` 或 `hub` 会再装回来。最后在系统设置里关掉 `duomu` 的权限。
