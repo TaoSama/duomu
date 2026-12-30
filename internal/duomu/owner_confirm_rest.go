@@ -29,8 +29,9 @@ var (
 	confirmWhatGoes = `(?:[一二两三四五六七八九十0-9]+(?:条|张|个|份)|这条|这些|它|过去|出去)?`
 	confirmTo       = `(?:给|到|去|至|往|向|进)?`
 	confirmSoftener = `(?:里|那边|吧|一下|下|哈|啊|呀)*$`
-	// A destination by its kind, when the owner does not use its name.
-	confirmPlace = `[\p{Han}A-Za-z0-9]{0,8}(?:群聊|群|组|会话|频道|团队)`
+	// A destination by its kind, when the owner does not use its own name: one
+	// destination, so its name names no other place, action or second target.
+	confirmPlace = `[^\s群组会频团和与跟及也还并发转回告通送撤关解]{0,8}(?:群聊|群|组|会话|频道|团队)`
 	// For recalls and comment states, the thing itself at most.
 	confirmThatOne = regexp.MustCompile(`^(?:掉|了)?(?:那条|这条|它|上一条|刚才那条|消息|评论|一下|吧)*$`)
 	confirmEnglish = regexp.MustCompile(`(?i)^(?:it|this|them)?\s*(?:to|in|into)\s+(?:the\s+)?[\w-]+(?:\s+(?:group|chat|channel|team))?$`)
@@ -126,7 +127,7 @@ func confirmGoesTo(places []string) *regexp.Regexp {
 
 const (
 	ownerNothingLeft     = "没有别的要做"
-	ownerConfirmToldNote = "上面的结果 Duomu 会发给本人，不要重复，也不要再执行已经办过的动作。接着办原请求里剩下的事；没有剩下的，只回「" + ownerNothingLeft + "」。"
+	ownerConfirmToldNote = "Duomu will send the results above to the owner. Do not repeat them or redo any action already done. Do what is left of the original request. If nothing is left, reply only 「" + ownerNothingLeft + "」."
 )
 
 // ranForRequest reports whether the hub already ran this very call, or may

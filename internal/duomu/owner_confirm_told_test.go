@@ -40,7 +40,7 @@ func TestOwnerConfirmResultsGoWithTheAnswerWhenTheirSendFailed(t *testing.T) {
 					lose(d, &got)
 				}
 				prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
-				if !strings.Contains(prompt, "上面的结果 Duomu 会发给本人") {
+				if !strings.Contains(prompt, "Duomu will send the results above to the owner.") {
 					t.Fatalf("the assistant got\n%s", prompt)
 				}
 				if _, err := d.h.sendOut(got.Thread, answer, extproto.KindAnswer, runInfo{}, got.ID); err != nil {

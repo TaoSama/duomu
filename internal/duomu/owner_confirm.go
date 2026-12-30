@@ -145,12 +145,16 @@ func (in incomingMsg) nothingAttached() bool {
 // settleOwnerConfirms applies anything the owner says in the conversation to
 // the calls shown there before. Agreement approves them; the rest drops them.
 // An approved call waits for its turn unless the owner holds back. Quoting an
-// answer agrees to that one only, and quoting any other message to none. saw
-// maps the answers the owner has seen to their messages; message is the one
-// that says it.
+// answer agrees to that one only, and quoting any other message to none. A yes
+// that quotes nothing is for one answer: with more of them waiting it approves
+// none and drops none, and the assistant asks which. saw maps the answers the
+// owner has seen to their messages; message is the one that says it.
 func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
 	holds := ownerHoldsBack.MatchString(text)
 	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
+	if agrees && quoted == "" && a.answersWaiting(now, saw) > 1 {
+		return nil
+	}
 	var kept []ownerConfirm
 	for _, c := range a.Confirms {
 		shownBy, seen := saw[c.Answer]
@@ -175,6 +179,17 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 		a.stopClaimed(now)
 	}
 	return approved
+}
+
+// answersWaiting counts the answers the owner has seen with calls still to approve.
+func (a *ConvAsk) answersWaiting(now time.Time, saw map[string]string) int {
+	answers := map[string]bool{}
+	for _, c := range a.Confirms {
+		if _, seen := saw[c.Answer]; seen && !c.Approved && !c.expired(now) {
+			answers[c.Answer] = true
+		}
+	}
+	return len(answers)
 }
 
 // confirmCanceled is why a call the owner called off did not run.
