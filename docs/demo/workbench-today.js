@@ -875,14 +875,14 @@
       if (hasDaySummarySupport(snapshot?.())) dailyBrief?.load(currentBriefDateKey(), day);
     }
 
-    function retryBriefIfStale(state = snapshot?.()) {
+    function retryBriefIfStale(state = snapshot?.(), { minGapMs = 0 } = {}) {
       if (!target || !clock || document.hidden) return;
       if (day !== 1 && hasDaySummarySupport(state)) {
-        void dailyBrief?.retryStale?.(currentBriefDateKey(), day);
+        void dailyBrief?.retryStale?.(currentBriefDateKey(), day, { minGapMs });
       }
     }
-    function handleBriefOnline() { retryBriefIfStale(); }
-    function handleBriefVisibility() { if (!document.hidden) retryBriefIfStale(); }
+    function handleBriefOnline() { retryBriefIfStale(snapshot?.(), { minGapMs: 0 }); }
+    function handleBriefVisibility() { if (!document.hidden) retryBriefIfStale(snapshot?.(), { minGapMs: 0 }); }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
@@ -983,7 +983,7 @@
       },
       refresh(prepared) {
         paint({ prepared });
-        retryBriefIfStale(prepared?.state || snapshot?.());
+        retryBriefIfStale(prepared?.state || snapshot?.(), { minGapMs: 30_000 });
         if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       },
     };

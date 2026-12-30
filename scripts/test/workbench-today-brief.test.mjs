@@ -1046,3 +1046,141 @@ test("R2 #t103349: 409 read_only keeps previous summary, exits writing, sends 0 
     assert.match(toasts[0].msg, expectedRe, `${lang}: must show localized read-only guidance`);
   }
 });
+
+test("R3 P1-1 (continuous failure): 20 snapshot pushes during continuous 500s trigger at most 1 retry GET, while online recovers immediately", async () => {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const fetches = [];
+  let failing = true;
+  const container = {
+    innerHTML: "", textContent: "", hidden: false, classList: { toggle() {} },
+    addEventListener() {}, removeEventListener() {},
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  };
+  const doc = {
+    hidden: false, activeElement: null,
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type) { docListeners.delete(type); },
+  };
+  const ctx = vm.createContext({
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
+    document: doc,
+    URLSearchParams, AbortController, console, Intl, Date,
+    setInterval() { return 1; },
+    clearInterval() {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  for (const f of ["i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
+  }
+  const snap = { day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } };
+  const today = ctx.window.duomuWorkbenchToday.mount({
+    api: async (path) => {
+      fetches.push(path);
+      if (path.startsWith("/api/wb/day-summary?")) {
+        if (failing) { const e = new Error("HTTP 500"); e.status = 500; throw e; }
+        return { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+      }
+      if (path === "/api/super/timers") return { timers: [] };
+      if (path.startsWith("/api/super/memory")) return { files: [] };
+      return {};
+    },
+    esc, ico, toast() {},
+    snapshot: () => snap,
+    arrange: () => [],
+  });
+  const briefCount = () => fetches.filter((p) => p.startsWith("/api/wb/day-summary?")).length;
+
+  today.show(container, { groups: [], modules: [] });
+  await new Promise(setImmediate);
+  assert.equal(briefCount(), 1, "initial GET attempted once");
+
+  // 20 snapshot pushes while API keeps failing 500 -> at most 1 retry GET
+  for (let i = 0; i < 20; i++) {
+    today.refresh();
+    await new Promise(setImmediate);
+  }
+  assert.ok(briefCount() <= 2, `20 snapshot pushes during continuous 500 must trigger at most 1 retry GET (got ${briefCount() - 1})`);
+
+  // online event is not blocked by snapshot cooldown and recovers immediately
+  failing = false;
+  winListeners.get("online")();
+  await new Promise(setImmediate);
+  assert.match(container.innerHTML, /网关重连/, "online event must recover immediately without waiting for snapshot cooldown");
+  today.hide();
+});
+
+test("R3 P1-1 (slow API): rapid snapshot pushes never abort an in-flight retry GET, and queued online retry runs once after failure", async () => {
+  const winListeners = new Map();
+  let briefCalls = 0;
+  let abortedCount = 0;
+  let pendingResolve = null;
+  let pendingReject = null;
+  let mode = "fail_first";
+  const container = {
+    innerHTML: "", textContent: "", hidden: false, classList: { toggle() {} },
+    addEventListener() {}, removeEventListener() {},
+    querySelector() { return null; }, querySelectorAll() { return []; },
+  };
+  const doc = { hidden: false, activeElement: null, addEventListener() {}, removeEventListener() {} };
+  const ctx = vm.createContext({
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
+    document: doc,
+    URLSearchParams, AbortController, console, Intl, Date,
+    setInterval() { return 1; },
+    clearInterval() {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  for (const f of ["i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
+  }
+  const snap = { day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } };
+  const readyPayload = { date: "2026-12-30", state: "ready", summary: sampleSummary, finalized_at: null, notice: null, can_refresh: true };
+  const today = ctx.window.duomuWorkbenchToday.mount({
+    api: async (path, opts) => {
+      if (path.startsWith("/api/wb/day-summary?")) {
+        briefCalls++;
+        if (opts?.signal) opts.signal.addEventListener("abort", () => { abortedCount++; });
+        if (mode === "fail_first") throw new TypeError("Failed to fetch");
+        if (mode === "slow") {
+          return new Promise((res, rej) => { pendingResolve = res; pendingReject = rej; });
+        }
+        return readyPayload;
+      }
+      if (path === "/api/super/timers") return { timers: [] };
+      if (path.startsWith("/api/super/memory")) return { files: [] };
+      return {};
+    },
+    esc, ico, toast() {},
+    snapshot: () => snap,
+    arrange: () => [],
+  });
+
+  today.show(container, { groups: [], modules: [] });
+  await new Promise(setImmediate);
+  assert.equal(briefCalls, 1);
+
+  // Start slow retry GET, then flood 20 snapshot pushes while it is still in flight
+  mode = "slow";
+  for (let i = 0; i < 20; i++) {
+    today.refresh();
+  }
+  assert.equal(briefCalls, 2, "must start only 1 retry GET while in flight");
+  assert.equal(abortedCount, 0, "snapshot pushes must never abort an in-flight retry GET");
+
+  // If online arrives while slow retry GET is in flight and that GET fails, one follow-up runs right after
+  winListeners.get("online")();
+  assert.equal(briefCalls, 2, "online must not abort in-flight GET either");
+  assert.equal(abortedCount, 0);
+  mode = "ok";
+  pendingReject(new TypeError("timed out"));
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(briefCalls, 3, "queued online retry must run once right after in-flight GET fails");
+  assert.match(container.innerHTML, /网关重连/, "brief must render once follow-up completes");
+  today.hide();
+});

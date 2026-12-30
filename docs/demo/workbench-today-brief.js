@@ -274,6 +274,8 @@
     const loadingDates = new Set();
     const staleDates = new Set();
     const prevBeforeWriting = new Map();
+    const lastRetryAt = new Map();
+    const pendingRetry = new Map();
 
     const nextSeq = (dateKey) => {
       const n = (seqByDate.get(dateKey) || 0) + 1;
@@ -423,6 +425,8 @@
           loadingDates.delete(dateKey);
           staleDates.delete(dateKey);
           prevBeforeWriting.delete(dateKey);
+          lastRetryAt.delete(dateKey);
+          pendingRetry.delete(dateKey);
           byDate.set(dateKey, raw);
           persistView(dateKey, raw);
           committed = true;
@@ -451,14 +455,28 @@
           inflightLang.delete(dateKey);
           const wasLoading = loadingDates.delete(dateKey);
           if (wasLoading && !committed && seqByDate.get(dateKey) === seq) onChange?.();
+          const queued = pendingRetry.get(dateKey);
+          pendingRetry.delete(dateKey);
+          if (queued && staleDates.has(dateKey)) {
+            void retryStale(dateKey, queued.day, { minGapMs: queued.minGapMs });
+          }
         }
       }
       return null;
     }
 
-    async function retryStale(dateKey, day) {
+    async function retryStale(dateKey, day, { minGapMs = 0 } = {}) {
       if (!needsRetry(dateKey, day)) return null;
-      return load(dateKey, day, { force: true });
+      if (controllers.has(dateKey)) {
+        const prev = pendingRetry.get(dateKey);
+        const nextGap = prev ? Math.min(prev.minGapMs, minGapMs) : minGapMs;
+        pendingRetry.set(dateKey, { day, minGapMs: nextGap });
+        return null;
+      }
+      const now = Date.now();
+      if (minGapMs > 0 && now - (lastRetryAt.get(dateKey) || 0) < minGapMs) return null;
+      lastRetryAt.set(dateKey, now);
+      return load(dateKey, day, { force: false });
     }
 
     async function refresh(dateKey, day) {
@@ -484,6 +502,8 @@
         prevBeforeWriting.delete(dateKey);
         if (isValidPayload(next)) {
           staleDates.delete(dateKey);
+          lastRetryAt.delete(dateKey);
+          pendingRetry.delete(dateKey);
           byDate.set(dateKey, next);
           persistView(dateKey, next);
           onChange?.();
@@ -531,6 +551,8 @@
         if (seqByDate.get(dateKey) !== seq) return null;
         if (isValidPayload(next)) {
           staleDates.delete(dateKey);
+          lastRetryAt.delete(dateKey);
+          pendingRetry.delete(dateKey);
           byDate.set(dateKey, next);
           persistView(dateKey, next);
           onChange?.();
@@ -553,6 +575,7 @@
       controllers.clear();
       inflightLang.clear();
       loadingDates.clear();
+      pendingRetry.clear();
     }
 
     function invalidate() {
@@ -563,6 +586,7 @@
       byDate.clear();
       staleDates.clear();
       prevBeforeWriting.clear();
+      lastRetryAt.clear();
       clearPersistedViews();
     }
 
