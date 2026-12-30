@@ -289,14 +289,23 @@ func (sp *Super) routerDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*T
 
 func (sp *Super) selectRouterDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*Trigger, bool) {
 	batch, tracked := deliveryBatch(list, routerName)
-	if retrying || len(batch) == 0 || tracked {
+	if retrying || len(batch) == 0 || tracked || routerHandoffDelivery(batch[0], routerName) {
+		return batch, tracked
+	}
+	queue, priority := sp.routerPriorityQueueLocked(list)
+	if priority {
+		return queue, false
+	}
+	if len(queue) != len(list) {
+		// The priority batches have used their allowance. Only ordinary
+		// candidates may participate in this round, including in coalescing.
+		list = queue
+		batch, tracked = deliveryBatch(list, routerName)
+	}
+	if len(batch) == 0 || routerBatchBoundary(batch[0]) {
 		return batch, tracked
 	}
 	first := batch[0]
-	if first.Source == "chat" || routerHandoffDelivery(first, routerName) ||
-		(!externalDelivery(first) && isolatedDelivery(first, routerName)) {
-		return batch, tracked
-	}
 
 	// Scan up to the first hard scheduling boundary (legacy untracked chat,
 	// non-external isolated delivery, or receipt-tracked item). Neither
@@ -313,7 +322,7 @@ func (sp *Super) selectRouterDeliveryBatchLocked(list []*Trigger, retrying bool)
 		if t.HoldForHuman {
 			continue
 		}
-		if t.Source == "chat" || tracksDelivery(t, routerName) || (!externalDelivery(t) && isolatedDelivery(t, routerName)) {
+		if routerBatchBoundary(t) {
 			boundary = i
 			break
 		}

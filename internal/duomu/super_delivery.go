@@ -635,7 +635,8 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		if target == routerName {
 			sp.mu.Lock()
 			attemptAt := list[0].Deliveries[routerName].At
-			if !sp.stageRouterRecallLocked(list, pane, attemptAt, pendingRecall) {
+			if slices.ContainsFunc(list, func(t *Trigger) bool { return !sp.workerDecisionReadyLocked(t) }) ||
+				!sp.stageRouterRecallLocked(list, pane, attemptAt, pendingRecall) {
 				sp.finishDeliveryUnreachedLocked(target, list)
 				sp.mu.Unlock()
 				return

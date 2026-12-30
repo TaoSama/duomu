@@ -1,0 +1,150 @@
+package duomu
+
+import (
+	"slices"
+	"time"
+)
+
+const (
+	routerMaxPriorityBatches = routerMaxConsecutiveExternal
+	routerFairnessKey        = "router_fairness"
+)
+
+// Both counters influence the next batch, including after a restart.
+type routerFairness struct {
+	Priority int `json:"priority"`
+	External int `json:"external"`
+}
+
+func (sp *Super) nextRouterFairnessLocked(first *Trigger) *routerFairness {
+	current := routerFairness{Priority: sp.routerPriorityStreak, External: sp.routerConsecutiveExternal}
+	next := current
+	if routerPriorityEvent(first) {
+		next.Priority = min(current.Priority+1, routerMaxPriorityBatches)
+	} else {
+		next.Priority = 0
+	}
+	if externalDelivery(first) {
+		next.External = min(current.External+1, routerMaxConsecutiveExternal)
+	} else if !isolatedDelivery(first, routerName) {
+		next.External = 0
+	}
+	if next == current {
+		return nil
+	}
+	return &next
+}
+
+func (sp *Super) publishRouterFairnessLocked(f routerFairness) {
+	sp.routerPriorityStreak, sp.routerConsecutiveExternal = f.Priority, f.External
+}
+
+func agentQuestion(t *Trigger) bool {
+	return t.Source == "worker" && (t.WorkerDecision != "" || t.BlockedReport)
+}
+
+func replyWatch(t *Trigger) bool {
+	return watchCoalesceable(t, routerName) && isLarkSource(t.WatchOriginSource) &&
+		(t.WatchReplyMode == watchReplyModeApproval || t.WatchReplyMode == watchReplyModeAuto)
+}
+
+func routerPriorityEvent(t *Trigger) bool { return agentQuestion(t) || replyWatch(t) }
+
+func routerBatchBoundary(t *Trigger) bool {
+	return t.Source == "chat" || tracksDelivery(t, routerName) || (!externalDelivery(t) && isolatedDelivery(t, routerName))
+}
+
+// Keep the full queue until the yield decision. A busy Router cannot take
+// background work, so it must stop accepting interruptions when that work is due.
+func (sp *Super) routerPriorityQueueLocked(list []*Trigger) ([]*Trigger, bool) {
+	var questions []*Trigger
+	watch := -1
+	boundary := len(list)
+	background, ordinary := false, false
+	for i, t := range list {
+		if t.HoldForHuman {
+			continue
+		}
+		if routerBatchBoundary(t) {
+			boundary = i
+			background = true
+			break
+		}
+		if len(t.LarkMediaRefs) > 0 {
+			continue
+		}
+		switch {
+		case agentQuestion(t):
+			if len(questions) < maxDeliveryBatch {
+				questions = append(questions, t)
+			}
+		case replyWatch(t):
+			if watch < 0 {
+				watch = i
+			}
+		default:
+			background = true
+			ordinary = ordinary || !externalDelivery(t)
+		}
+	}
+	if len(questions) == 0 && watch < 0 {
+		return list, false
+	}
+	if background && (sp.routerPriorityStreak >= routerMaxPriorityBatches ||
+		ordinary && len(questions) == 0 && sp.routerConsecutiveExternal >= routerMaxConsecutiveExternal) {
+		return slices.DeleteFunc(slices.Clone(list), routerPriorityEvent), false
+	}
+	if len(questions) > 0 {
+		return questions, true
+	}
+	return coalesceWatchBatch(list[:boundary], watch), true
+}
+
+func (sp *Super) routerMidTurnLocked(list []*Trigger, releaseStash bool) []*Trigger {
+	if human := fromHumanDelivery(list, releaseStash); len(human) > 0 {
+		return human
+	}
+	// Select the same anchor as idle delivery, including after recovery.
+	slices.SortStableFunc(list, func(a, b *Trigger) int { return a.At.Compare(b.At) })
+	queue, priority := sp.routerPriorityQueueLocked(list)
+	if !priority {
+		return nil
+	}
+	return queue
+}
+
+// A click being applied can fail. Defer it without discarding the question.
+func (sp *Super) workerDecisionPendingLocked(t *Trigger) bool {
+	if t.WorkerDecision == "" {
+		return false
+	}
+	w := sp.st.Workers[t.Ref]
+	if w == nil {
+		return false
+	}
+	picked := sp.picked[w.PaneID]
+	return sp.answering[w.PaneID] || !picked.At.IsZero() && time.Since(picked.At) < pickedFor
+}
+
+func (sp *Super) workerDecisionCurrentLocked(t *Trigger) bool {
+	if t.WorkerDecision == "" {
+		return true
+	}
+	w := sp.st.Workers[t.Ref]
+	if w == nil || w.Ended || w.Stopped || w.Status != "blocked" {
+		return false
+	}
+	e := sp.lastAskLocked(w.PaneID)
+	return e != nil && e.ID == t.WorkerDecision && e.Ask.Done == nil
+}
+
+func (sp *Super) workerDecisionReadyLocked(t *Trigger) bool {
+	return sp.workerDecisionCurrentLocked(t) && !sp.workerDecisionPendingLocked(t)
+}
+
+func (sp *Super) ingestWorkerDecisionLocked(w *Worker, decision, text string) {
+	t := sp.ingestLocked("worker", w.Thread, w.Name, text, "", "", w.Name)
+	t.WorkerDecision = decision
+	t.Immediate = true
+	sp.wakeRouterLoop()
+}

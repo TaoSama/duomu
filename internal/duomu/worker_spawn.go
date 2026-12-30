@@ -875,6 +875,8 @@ func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportRe
 		e.ReportSource = sp.reportSourceLocked(w)
 	}
 	t.Entry = e.ID
+	t.BlockedReport = outcome == "blocked"
+	t.Immediate = t.BlockedReport
 	sp.markNotifyStashLocked(t, e)
 	var receipt *reportReceipt
 	if req.keyed() {
@@ -885,6 +887,9 @@ func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportRe
 		return nil, false, err
 	}
 	*w = updated
+	if t.BlockedReport {
+		sp.wakeRouterLoop()
+	}
 	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
 	ref := req.Re

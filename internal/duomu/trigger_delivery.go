@@ -37,7 +37,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		}
 	}
 	for _, t := range list {
-		if !sp.autoPickTriggerCurrentLocked(t) {
+		if !sp.autoPickTriggerCurrentLocked(t) || !sp.workerDecisionReadyLocked(t) {
 			return false
 		}
 		if len(t.LarkMediaRefs) > 0 {
@@ -293,6 +293,10 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	// pre-settlement state when deciding if this was a background dispatch.
 	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
 		first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first)
+	// Persist the fairness slot in the same transaction as successful delivery.
+	if updateFairness && failure == "" && progress != nil {
+		progress.fairness = sp.nextRouterFairnessLocked(first)
+	}
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -383,13 +387,6 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 			} else if failure == "" && target == routerName && !strings.HasPrefix(t.Thread, extThreadPrefix) {
 				sp.updateTimerRunRefByTriggerLocked(t.ID, mainThread)
 			}
-		}
-	}
-	if updateFairness {
-		if externalDelivery(first) {
-			sp.routerConsecutiveExternal++
-		} else if !isolatedDelivery(first, target) {
-			sp.routerConsecutiveExternal = 0
 		}
 	}
 	for _, b := range settledBases {

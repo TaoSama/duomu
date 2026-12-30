@@ -261,6 +261,16 @@ func (sp *Super) tick(parent context.Context) {
 				}
 			}
 		}
+		if t.WorkerDecision != "" && len(t.Deliveries) == 0 {
+			if !sp.workerDecisionCurrentLocked(t) {
+				t.Status = "ignored"
+				sp.changed()
+				continue
+			}
+			if sp.workerDecisionPendingLocked(t) {
+				continue
+			}
+		}
 		if sp.taskTriggerDeferredLocked(t) {
 			continue
 		}
@@ -476,7 +486,7 @@ func (sp *Super) tick(parent context.Context) {
 			sp.clearWorkerCompactBypass(target, a.Pane)
 		}
 		// Never type over a dialog or into an agent that's still starting.
-		// Claude and Codex can take a human's next message mid-turn. The agy
+		// Claude and Codex accept chat, worker questions and reply watches mid-turn. The agy
 		// Router takes its next batch after the current turn.
 		if a.stillStarting() || a.Kind == "" || (a.Status == compacting && (target == routerName || !sp.workerCompactBypassCompacting(target, a.Pane))) || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
@@ -490,12 +500,12 @@ func (sp *Super) tick(parent context.Context) {
 					continue
 				}
 				sp.mu.Lock()
-				private := sp.privateAskPane == a.Pane
-				sp.mu.Unlock()
-				if private {
-					continue // finish the isolated Workbench turn first
+				if sp.privateAskPane == a.Pane {
+					list = nil // finish the isolated Workbench turn first
+				} else {
+					list = sp.routerMidTurnLocked(list, releaseStash)
 				}
-				list = fromHumanDelivery(list, releaseStash)
+				sp.mu.Unlock()
 			} else {
 				list = withoutLarkRequests(list)
 			}

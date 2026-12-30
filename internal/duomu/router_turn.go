@@ -77,7 +77,7 @@ func (t *Trigger) scopedDraft() bool {
 }
 
 func (sp *Super) loadRouterTurn() error {
-	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh')`)
+	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh',?)`, routerFairnessKey)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,13 @@ func (sp *Super) loadRouterTurn() error {
 		if err := rows.Scan(&key, &value); err != nil {
 			return err
 		}
-		if key == "router_fresh" {
+		if key == routerFairnessKey {
+			var f routerFairness
+			if err := json.Unmarshal([]byte(value), &f); err != nil {
+				return err
+			}
+			sp.publishRouterFairnessLocked(f)
+		} else if key == "router_fresh" {
 			sp.routerFresh = value == "1"
 		} else if err := json.Unmarshal([]byte(value), &sp.routerTurn); err != nil {
 			return err
