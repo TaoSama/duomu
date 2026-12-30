@@ -56,8 +56,19 @@ printf '%s\n' f1 aw n/writable.jsonl f2 ar n/readonly.jsonl f3 au n/presence/a.l
 		t.Fatal(err)
 	}
 	want := []string{"/writable.jsonl", "/presence/a.lock"}
-	if got := lsofWritableSessionFiles(1234); !slices.Equal(got, want) {
+	if got, complete := lsofWritableSessionFiles(1234); !complete || !slices.Equal(got, want) {
 		t.Fatalf("lsof with name resolution disabled returned %q, want %q", got, want)
+	}
+}
+
+func TestLsofFailureIsNotAnEmptyAnswer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "lsof"), []byte("#!/bin/sh\necho f1\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if files, complete := lsofWritableSessionFiles(1234); complete || len(files) != 0 {
+		t.Fatalf("failed lsof returned %q, complete=%t", files, complete)
 	}
 }
 
@@ -72,7 +83,7 @@ printf '%s\n' f1 aw 'n/tmp/\xe9\xa1\xb9\xe7\x9b\xae/rollout.jsonl'
 		t.Fatal(err)
 	}
 	want := []string{"/tmp/项目/rollout.jsonl"}
-	if got := lsofWritableSessionFiles(4321); !slices.Equal(got, want) {
+	if got, complete := lsofWritableSessionFiles(4321); !complete || !slices.Equal(got, want) {
 		t.Fatalf("escaped lsof name returned %q, want %q", got, want)
 	}
 }
