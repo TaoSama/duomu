@@ -105,6 +105,8 @@
     "inbox.syncingHistory": ["正在同步完整历史，暂显示本地已保留消息…", "Syncing full history; showing cached messages…"],
     "inbox.loadingConv": ["正在读取会话…", "Loading conversation…"],
     "inbox.loadConvFail": ["读取会话失败", "Failed to load conversation"],
+    "inbox.loadConvSlow": ["比平时慢，还在读取…", "Slower than usual, still loading…"],
+    "inbox.loadConvTimeout": ["读取会话超时", "Loading the conversation timed out"],
     "inbox.loadFailed": ["加载失败", "Failed to load"],
     "inbox.pickConvTitle": ["选一个会话", "Select a conversation"],
     "inbox.pickConvSub": ["查看时间正序历史、直接回复、AI 帮回或带上下文发给 Duomu", "View history, reply directly, draft with AI, or hand off to Duomu"],

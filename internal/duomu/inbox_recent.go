@@ -71,8 +71,8 @@ func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMs
 	return s.inboxRecentWindow(ctx, c, stored, outs, "", "")
 }
 
-func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string) inboxRecentResult {
-	result := inboxRecentResult{msgs: stored}
+func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string) (result inboxRecentResult) {
+	result = inboxRecentResult{msgs: stored}
 	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
 		return result
 	}
@@ -88,6 +88,10 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	defer cancel()
 	var recent extproto.InboxRecentResult
 	started := time.Now()
+	var readErr error
+	defer func() {
+		logInboxRead(c.Ext, before != "", time.Since(started), result, inboxReadOutcome(ctx, readErr))
+	}()
 	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}
 	if c.Ext == larkxID {
 		req.Lang = lang
@@ -96,6 +100,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		req.Known = inboxRecentKnown(stored, outs)
 	}
 	err := run.call(ctx, extproto.MInboxRecent, req, &recent)
+	readErr = err
 	result.connector = time.Since(started)
 	if err != nil {
 		var connectorErr *extproto.Error
