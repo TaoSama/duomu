@@ -169,7 +169,9 @@ function makeHarness(initialTimers = []) {
       convName: (id) => id,
       duomuExt: { timerChannels: () => channelOptionsHTML },
       autoData: { inbox: {} },
-      $: (q) => q === "#timer-form" ? form : q === "#timer-form select[name=channel]" ? form.channel : null,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      $: (q) => q === "#auto-body" ? { addEventListener() {}, removeEventListener() {} } : q === "#timer-form" ? form : q === "#timer-form select[name=channel]" ? form.channel : null,
       $$: (q) => q === "#auto-body li.row[data-timer-id]" ? rows : q === "#auto-body li.row.is-editing" ? rows.filter((r) => r.classList.contains("is-editing")) : [],
     },
   );

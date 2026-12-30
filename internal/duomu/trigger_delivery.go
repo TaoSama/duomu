@@ -484,6 +484,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
 		updated[i].DeliveryFailures = cloneDeliveryFailures(t.DeliveryFailures)
+		updated[i].ConvTriedChannels = slices.Clone(t.ConvTriedChannels)
 		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
 		update(&updated[i])
 	}
@@ -505,7 +506,11 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.WaitForConvWorker = updated[i].WaitForConvWorker
 		t.PendingWorking = updated[i].PendingWorking
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
+		t.ConvTriedChannels = slices.Clone(updated[i].ConvTriedChannels)
 		t.ConvRetried = updated[i].ConvRetried
+		t.ConvManualChannel = updated[i].ConvManualChannel
+		t.ConvSameChannelKey = updated[i].ConvSameChannelKey
+		t.ConvSameChannelRetries = updated[i].ConvSameChannelRetries
 		t.ConvChannel = cloneConvChannelTarget(updated[i].ConvChannel)
 	}
 	if recall != nil {

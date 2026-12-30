@@ -50,9 +50,9 @@ async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh"
   return page;
 }
 
-async function auditFailoverRows(page, { mobile, fillCell = true, expectFoldableMinWidth = false, label }) {
-  const result = await page.evaluate(({ isMobile }) => {
-    const section = document.querySelector("#router-failover-settings");
+async function auditFailoverRows(page, { mobile, twoCol = mobile, fillCell = true, expectFoldableMinWidth = false, label, sectionSelector = "#router-failover-settings" }) {
+  const result = await page.evaluate(({ isMobile, sel }) => {
+    const section = document.querySelector(sel);
     const list = section.querySelector(".fb-list");
     const secR = section.getBoundingClientRect();
     const listR = list.getBoundingClientRect();
@@ -137,7 +137,7 @@ async function auditFailoverRows(page, { mobile, fillCell = true, expectFoldable
       listInner: { l: listInnerLeft, r: listInnerRight },
       rows,
     };
-  }, { isMobile: mobile });
+  }, { isMobile: mobile, sel: sectionSelector });
 
   assert.equal(result.overflowX, 0, `${label}: zero horizontal page overflow`);
   assert.ok(result.rows.length >= 2, `${label}: expected >= 2 failover rows`);
@@ -178,7 +178,7 @@ async function auditFailoverRows(page, { mobile, fillCell = true, expectFoldable
     }
 
     const [kind, alias, machine, retry] = row.cells;
-    if (mobile) {
+    if (twoCol) {
       assert.ok(Math.abs(kind.pick.t - alias.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: Agent & Alias stay on row 1 (2 columns)`);
       assert.ok(Math.abs(machine.pick.t - retry.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: Machine & Retry stay on row 2 (2 columns)`);
       assert.ok(machine.pick.t > kind.pick.b + 4, `${label}/#${row.rowIndex + 1}: second pair sits below first pair`);
@@ -289,5 +289,103 @@ test("failover backup rows hold for English, larger font scale, longest real opt
     await page.locator("#router-failover-settings .fb-row:nth-child(2) .pill.bad").waitFor({ state: "visible" });
     await page.locator("#router-failover-settings .fb-row:nth-child(3).off").waitFor({ state: "visible" });
     await auditFailoverRows(page, { mobile: true, label: `${lang}-large-${width}-states` });
+  }
+});
+
+test("dispatch failover settings matches router failover row layout and keeps headers/options single-line without truncation across 360/390/768/1440 in ZH/EN", async (t) => {
+  for (const { width, mobile, twoCol, fillCell, expectFoldableMinWidth, lang } of [
+    { width: 360, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
+    { width: 360, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "en" },
+    { width: 390, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
+    { width: 390, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "en" },
+    { width: 600, mobile: true, fillCell: false, expectFoldableMinWidth: true, lang: "zh" },
+    { width: 768, mobile: false, twoCol: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
+    { width: 768, mobile: false, twoCol: true, fillCell: true, expectFoldableMinWidth: false, lang: "en" },
+    { width: 1440, mobile: false, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
+    { width: 1440, mobile: false, fillCell: true, expectFoldableMinWidth: false, lang: "en" },
+  ]) {
+    const page = await open(t, { width, height: 900, mobile, lang }, "?failover=normal#/settings/duomu");
+    await page.locator("#dispatch-failover-settings .fb-row").first().waitFor({ state: "visible" });
+    // Select the longest retry option ("Unlimited" / "不限次数") on row #1 to verify zero clipping!
+    await page.evaluate(() => {
+      const sel = document.querySelector('#dispatch-failover-settings .fb-row [data-slot-field="retry"]');
+      if (sel && [...sel.options].some((o) => o.value === "-1")) {
+        sel.value = "-1";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    await auditFailoverRows(page, {
+      mobile,
+      twoCol: mobile || Boolean(twoCol),
+      fillCell,
+      expectFoldableMinWidth,
+      label: `dispatch-${lang}-${width}`,
+      sectionSelector: "#dispatch-failover-settings",
+    });
+    const textAudit = await page.evaluate(() => {
+      const sec = document.querySelector("#dispatch-failover-settings");
+      const head = sec.querySelector(".fb-list-head");
+      const headVisible = head && getComputedStyle(head).display !== "none";
+      const headers = headVisible ? [...head.querySelectorAll(":scope > span")].map((sp) => {
+        const r = sp.getBoundingClientRect();
+        const lh = parseFloat(getComputedStyle(sp).lineHeight) || 18;
+        return { text: sp.textContent.trim(), singleLine: r.height <= lh * 1.45, clipped: sp.scrollWidth > sp.clientWidth + 1 };
+      }) : [];
+      const policyKey = sec.querySelector(".fb-policy .set-row-key");
+      const pkRect = policyKey?.getBoundingClientRect();
+      const pkLH = policyKey ? (parseFloat(getComputedStyle(policyKey).lineHeight) || 20) : 20;
+      const policyPt = sec.querySelector(".fb-policy .pick .pt");
+      const rowPts = [...sec.querySelectorAll(".fb-row .fb-cell")].map((cell) => {
+        const field = cell.querySelector("select")?.dataset.slotField || "";
+        const pt = cell.querySelector(".pick .pt");
+        return {
+          field,
+          text: pt?.textContent?.trim() || "",
+          sw: pt ? Math.ceil(pt.scrollWidth) : 0,
+          cw: pt ? Math.floor(pt.clientWidth) : 0,
+          clipped: pt ? pt.scrollWidth > pt.clientWidth + 1 : false,
+        };
+      });
+      return {
+        hasAutoRestore: !!sec.querySelector('[name="dispatch_failover_auto_restore"]'),
+        hasNativeSelect: !!sec.querySelector("select[data-native]"),
+        hasBaseCooldown: !!sec.querySelector('[name="dispatch_failover_base_cooldown"]'),
+        headers,
+        policyKeyText: policyKey?.textContent?.trim() || "",
+        policyKeySingleLine: !policyKey || pkRect.height <= pkLH * 1.45,
+        policyPtText: policyPt?.textContent?.trim() || "",
+        policyPtClipped: policyPt ? policyPt.scrollWidth > policyPt.clientWidth + 1 : false,
+        rowPts,
+      };
+    });
+    assert.equal(textAudit.hasAutoRestore, false, `dispatch-${lang}-${width}: must omit auto_restore`);
+    assert.equal(textAudit.hasNativeSelect, false, `dispatch-${lang}-${width}: must use .pick`);
+    assert.equal(textAudit.hasBaseCooldown, true, `dispatch-${lang}-${width}: must keep base cooldown`);
+    assert.equal(textAudit.policyKeyText, lang === "en" ? "Initial wait" : "默认等待时间", `dispatch-${lang}-${width}: P2 policy label`);
+    assert.equal(textAudit.policyKeySingleLine, true, `dispatch-${lang}-${width}: policy label must stay single-line`);
+    assert.equal(textAudit.policyPtClipped, false, `dispatch-${lang}-${width}: policy option "${textAudit.policyPtText}" must not truncate`);
+    for (const h of textAudit.headers) {
+      assert.equal(h.singleLine, true, `dispatch-${lang}-${width}: header "${h.text}" must stay single-line`);
+      assert.equal(h.clipped, false, `dispatch-${lang}-${width}: header "${h.text}" must not clip`);
+    }
+    // Verify every cell picker (Agent, Alias, Machine, Retries) on BOTH dispatch
+    // and router failover sections has zero text clipping at desktop 1440 (R3 P2).
+    for (const cell of textAudit.rowPts) {
+      assert.equal(cell.clipped, false, `dispatch-${lang}-${width}: ${cell.field} "${cell.text}" must not truncate (sw=${cell.sw} cw=${cell.cw})`);
+    }
+    if (width >= 768) {
+      const routerClipped = await page.evaluate(() => {
+        const sec = document.querySelector("#router-failover-settings");
+        const sel = sec?.querySelector('.fb-row [data-slot-field="retry"]');
+        if (sel && [...sel.options].some((o) => o.value === "-1")) {
+          sel.value = "-1";
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return [...(sec?.querySelectorAll(".fb-row .pick .pt") || [])]
+          .filter((pt) => pt.clientWidth > 0 && pt.scrollWidth > pt.clientWidth + 1)
+          .map((pt) => ({ text: pt.textContent.trim(), sw: Math.ceil(pt.scrollWidth), cw: Math.floor(pt.clientWidth) }));
+      });
+      assert.deepEqual(routerClipped, [], `router-${lang}-${width}: no row picker text may clip`);
+    }
   }
 });

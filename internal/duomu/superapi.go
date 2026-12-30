@@ -137,6 +137,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	api("POST /api/super/conv/retry-channel", s.superConvRetryChannel)
 	s.routerFallbackRoutes(api)
+	s.dispatchFallbackRoutes(api)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)
@@ -420,6 +421,16 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range ns.RouterFailover.Chain {
 			ns.RouterFailover.Chain[i].Machine = s.machineByName(ns.RouterFailover.Chain[i].Machine)
+		}
+		if _, ok := fields["dispatch_failover"]; !ok {
+			ns.DispatchFailover = sp.st.Settings.DispatchFailover.clone()
+		} else if err := ns.DispatchFailover.validateDispatch(); err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		for i := range ns.DispatchFailover.Chain {
+			ns.DispatchFailover.Chain[i].Machine = s.machineByName(ns.DispatchFailover.Chain[i].Machine)
 		}
 		if _, ok := fields["auto_memory_recall"]; !ok {
 			ns.AutoMemoryRecall = sp.st.Settings.AutoMemoryRecall

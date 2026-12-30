@@ -17,12 +17,13 @@ const (
 	larkActionSearchMessages = "search_messages"
 	larkActionDraftMessage   = "draft_message"
 	larkActionGetDraft       = "get_draft"
+	larkActionDraftDocReply  = "draft_doc_reply"
 )
 
 // These actions reuse the hub's inbox rather than the Feishu websocket client.
 func isLarkInboxAction(name string) bool {
 	switch name {
-	case larkActionListChats, larkActionSearchMessages, larkActionDraftMessage, larkActionGetDraft:
+	case larkActionListChats, larkActionSearchMessages, larkActionDraftMessage, larkActionGetDraft, larkActionDraftDocReply:
 		return true
 	}
 	return false
@@ -51,6 +52,8 @@ func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[s
 		return h.draftLarkMessage(ctx, args, c, scope, draftMachine)
 	case larkActionGetDraft:
 		return h.getLarkDraft(args, draftMachine)
+	case larkActionDraftDocReply:
+		return h.draftLarkDocReply(ctx, args)
 	default:
 		return nil, extproto.Errorf(errRefused, "unknown larkx hub action %q", name)
 	}

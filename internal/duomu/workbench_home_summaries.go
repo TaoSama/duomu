@@ -39,25 +39,7 @@ func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModul
 	}
 	// The authenticated home route serves live summaries with Cache-Control: no-store,
 	// including those for sensitive views.
-	// A web module can stand in for the single render view of an extension
-	// with the same display name. Use a pinned native module for other views.
-	views := s.ext.wbAvailable()
-	webViews := make(map[string][]wbExtensionView)
-	for _, view := range views {
-		if slices.Contains(view.Capabilities, wbCapRender) {
-			name := strings.ToLower(view.Extension)
-			webViews[name] = append(webViews[name], view)
-		}
-	}
-	targets := make(map[string]string)
-	webKeys := make(map[string]bool)
-	for _, m := range modules {
-		matches := webViews[strings.ToLower(m.Title)]
-		if m.Kind == wbKindWeb && len(matches) == 1 && !webKeys[matches[0].Key] {
-			targets[m.ID] = matches[0].Key
-			webKeys[matches[0].Key] = true
-		}
-	}
+	targets, webKeys := wbWebViews(s.ext.wbAvailable(), modules)
 	for _, m := range modules {
 		if m.Kind == wbKindExtension && !webKeys[m.Extension] {
 			targets[m.ID] = m.Extension
@@ -82,26 +64,43 @@ func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModul
 	})
 }
 
+// wbWebViews pairs web modules with extension views: a web module can stand
+// in for the single render view of an extension with the same display name.
+// Use a pinned native module for other views. It returns module ID → view
+// key, and the keys taken.
+func wbWebViews(views []wbExtensionView, modules []WBModule) (map[string]string, map[string]bool) {
+	byName := make(map[string][]wbExtensionView)
+	for _, view := range views {
+		if slices.Contains(view.Capabilities, wbCapRender) {
+			name := strings.ToLower(view.Extension)
+			byName[name] = append(byName[name], view)
+		}
+	}
+	targets := make(map[string]string)
+	taken := make(map[string]bool)
+	for _, m := range modules {
+		matches := byName[strings.ToLower(m.Title)]
+		if m.Kind == wbKindWeb && len(matches) == 1 && !taken[matches[0].Key] {
+			targets[m.ID] = matches[0].Key
+			taken[matches[0].Key] = true
+		}
+	}
+	return targets, taken
+}
+
 func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 	if summary := wbHomeLine(view.Summary); summary != "" {
 		return wbHomeSummary{Text: summary}
 	}
 	status := wbHomeLine(view.Status)
-	lowerStatus := strings.ToLower(status)
-	for _, offline := range []string{"连接中断", "未连接", "正在连接", "未授权", "需要授权", "授权过期", "授权失败", "需要在「接入」授权", "offline", "disconnected"} {
-		if strings.Contains(lowerStatus, offline) {
-			return wbHomeSummary{Text: status, Empty: true}
-		}
+	if wbViewDisconnected(status) {
+		return wbHomeSummary{Text: status, Empty: true}
 	}
 	var metric, state string
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			label, value := wbHomeLine(row.Label), wbHomeLine(row.Value)
-			switch strings.ToLower(value) {
-			case "", "暂无数据", "不可用", "unknown", "unavailable", "—", "-":
-				continue
-			}
-			if label == "" {
+			if label == "" || wbNoValue(value) {
 				continue
 			}
 			if row.Kind == "metric" && metric == "" {
@@ -122,6 +121,21 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 		status = "原生视图已就绪"
 	}
 	return wbHomeSummary{Text: status, Empty: true}
+}
+
+// wbViewDisconnected: does a view's status line say its source is out of reach?
+func wbViewDisconnected(status string) bool {
+	status = strings.ToLower(status)
+	return slices.ContainsFunc([]string{"连接中断", "未连接", "正在连接", "未授权", "需要授权", "授权过期", "授权失败", "需要在「接入」授权", "offline", "disconnected"},
+		func(mark string) bool { return strings.Contains(status, mark) })
+}
+
+func wbNoValue(value string) bool {
+	switch strings.ToLower(value) {
+	case "", "暂无数据", "不可用", "unknown", "unavailable", "—", "-":
+		return true
+	}
+	return false
 }
 
 func wbHomeLine(text string) string {

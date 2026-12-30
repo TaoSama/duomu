@@ -73,11 +73,11 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   };
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {} },
-    URL, AbortController, setInterval: () => 0, clearInterval() {},
+    URL, AbortController, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     document: { querySelector: (s) => nodes[s] || makeEl(s), querySelectorAll: () => [], addEventListener() {} },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -334,7 +334,7 @@ test("workbench separates domain overview from module settings and keeps all con
   const inboxBadges = [makeEl(), makeEl()];
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {}, duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
-    URL, AbortController, setInterval: () => 0, clearInterval() {},
+    URL, AbortController, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     document: {
       querySelector: (s) => nodes[s] || makeEl(s),
       querySelectorAll: (s) => s === "#v-wb [data-wb-inbox-count]" ? inboxBadges : [],
@@ -342,7 +342,7 @@ test("workbench separates domain overview from module settings and keeps all con
     },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   let snapshots = 0, titles = 0;
@@ -352,7 +352,7 @@ test("workbench separates domain overview from module settings and keeps all con
   const alerts = Array.from({ length: 200 }, (_, i) => ({
     id: "alert-" + i, role: "event", tone: "error", text: "示例告警", at: stamp,
   }));
-  let refreshes = 0, progressRequests = 0, summaryRequests = 0;
+  let refreshes = 0, progressRequests = 0, summaryRequests = 0, cardRequests = 0;
   const progressDetail = "已完成第一批核对";
   let pendingProgress, progressSignal;
   let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Duomu" }];
@@ -364,6 +364,10 @@ test("workbench separates domain overview from module settings and keeps all con
         progressRequests++;
         progressSignal = signal;
         return pendingProgress || { workers: { job: { last_report: progressDetail } } };
+      }
+      if (path === "/api/wb/cards") {
+        cardRequests++;
+        return { cards: {}, reading: [] };
       }
       if (path.startsWith("/api/wb/home-summaries?")) {
         summaryRequests++;
@@ -403,13 +407,13 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(today, /id="wb-today-attention">\s*<div class="card-h"><h2 tabindex="-1">需要我处理或关注<\/h2><\/div>/);
   assert.match(today, /id="wb-today-activity">\s*<div class="card-h"><h2 tabindex="-1">我正在做的<\/h2><\/div>/);
   assert.doesNotMatch(today, /wb-today-modules/);
-  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /存档没成功|嵌入网页/);
   assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/wb\/_\/messages">消息<\/a>有 2 个未读会话/);
   const nav = nodes["#wb-nav"].innerHTML;
   assert.match(nav, /href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-inbox-count>2<[\s\S]*<h2>项目<\/h2>[\s\S]*网关[\s\S]*<h2>Duomu<\/h2>/);
   assert.doesNotMatch(nav, /<h2>收藏<\/h2>|收件箱快捷方式|#\/auto\/inbox/);
   assert.equal((nav.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
-  assert.match(nav, /class="wb-dot err" title="快照失败"/);
+  assert.match(nav, /class="wb-dot err" title="存档没成功"/);
   assert.match(nodes["#wb-side-foot"].innerHTML, /设置/);
   assert.doesNotMatch(nodes["#wb-side-foot"].innerHTML, /data-wb-switch|快捷键/);
 
@@ -472,7 +476,8 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /#\/auto\/inbox|收件箱快捷方式/);
   assert.match(nodes["#wb-main"].innerHTML, /<a data-tone="" href="#\/wb\/_\/messages">未读会话 0<\/a>/);
-  assert.match(nodes["#wb-main"].innerHTML, /首页模块摘要/);
+  assert.equal(cardRequests, 1, "the overview reads its cards, not the home page's summaries");
+  assert.equal(summaryRequests, homeSummaries);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
 
@@ -497,7 +502,7 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(settings, /data-wb-edit="inbox"/);
   assert.match(settings, /data-ico="inbox"/);
   assert.doesNotMatch(settings, /📥/);
-  assert.match(settings, /wb-module-status.*沉淀.*快照失败/);
+  assert.match(settings, /wb-module-status.*每天存档.*存档没成功/);
 
   groups = [{ id: "projects", title: "项目" }, { id: "collie", title: "Duomu" }];
   await wb.open("_/modules");
@@ -511,5 +516,5 @@ test("workbench separates domain overview from module settings and keeps all con
   await new Promise(setImmediate);
   assert.ok(nodes["#wb-main"].innerHTML.includes(progressDetail));
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /旧请求/);
-  assert.equal(summaryRequests, homeSummaries + 4);
+  assert.equal(summaryRequests, homeSummaries);
 });

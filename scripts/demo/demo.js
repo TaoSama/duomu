@@ -776,6 +776,36 @@
     return { max_instructions_bytes: 2048, direct_note_max_bytes: 2048, auto_recall_budget_bytes: 1536, projects, topics };
   };
 
+  const dispatchFailoverChain = [
+    { id: "dfb_1", enabled: true, kind: "claude", alias: "ccf", machine: "", account_mode: "pool", same_alias_max_retries: 2 },
+    { id: "dfb_2", enabled: true, kind: "codex", alias: "cxm", machine: "macbook", account_mode: "single", same_alias_max_retries: 0 },
+    { id: "dfb_3", enabled: true, kind: "antigravity", alias: "agp", machine: "", account_mode: "single", same_alias_max_retries: 0 },
+  ];
+  function demoDispatchFallbackView() {
+    const df = settings.settings.dispatch_failover || {};
+    const primary = { kind: settings.settings.worker_kind || "claude", machine: settings.settings.worker_machine || "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" };
+    const slots = df.enabled ? (df.chain || []).filter((slot) => slot.enabled).map((slot, i) => ({
+      id: slot.id, kind: slot.kind, machine: slot.machine || "", alias: slot.alias || "", model: slot.model || "",
+      number: i + 1, status: i === 2 ? "limited" : "healthy",
+      ...(i === 2 ? { cooldown_end: soonestReset, cooldown_until: soonestReset, cooldown_reason: "quota" } : {}),
+    })) : [];
+    return {
+      enabled: !!df.enabled,
+      primary,
+      slots,
+      policy: {
+        enabled: !!df.enabled,
+        primary_account_mode: df.primary_account_mode || "single",
+        primary_same_alias_retries: df.primary_same_alias_retries || 0,
+        base_cooldown_minutes: df.base_cooldown_minutes || 15,
+        respect_reset: df.respect_reset ?? true,
+        max_cooldown_hours: df.max_cooldown_hours || 168,
+        chain: df.chain || [],
+      },
+      available_machines: ["", "macbook"],
+    };
+  }
+
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
@@ -786,6 +816,7 @@
       larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
+    dispatch_fallback: demoDispatchFallbackView(),
     workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1 }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
@@ -1423,7 +1454,9 @@
   if (failoverDemo) {
     const policy = { enabled: true, primary_account_mode: "pool", primary_same_alias_retries: -1,
       base_cooldown_minutes: 15, respect_reset: true, max_cooldown_hours: 168, auto_restore: false, chain: failoverChain };
-    Object.assign(settings.settings, { router_alias: failoverPrimary.alias, router_machine: "", router_model: "", router_failover: policy });
+    const dispatchPolicy = { enabled: true, primary_account_mode: "pool", primary_same_alias_retries: 2,
+      base_cooldown_minutes: 15, respect_reset: true, max_cooldown_hours: 168, chain: dispatchFailoverChain };
+    Object.assign(settings.settings, { router_alias: failoverPrimary.alias, router_machine: "", router_model: "", router_failover: policy, dispatch_failover: dispatchPolicy });
   }
   // Launcher aliases from each computer's shell rc file.
   const al = (name, kind, model, effort, base_url, command) => ({ name, kind, model, effort, base_url, command });
@@ -2446,6 +2479,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (changed) pushAll();
       return json({ ok: true, trigger_id: trig, channel_id: ch, channel: ch });
+    }
+    if (p === "/api/super/dispatch/fallback/probe" && method === "POST") {
+      return json({
+        primary: { status: "healthy" },
+        chain: (body.settings?.dispatch_failover?.chain || []).map((slot) => ({
+          id: slot.id, status: slot.enabled ? "healthy" : "disabled",
+        })),
+      });
     }
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
       const action = p.split("/").at(-1);
@@ -3757,6 +3798,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           return map && m.title === map[0] ? { ...m, title: map[1] } : m;
         }),
       });
+    }
+    if (p === "/api/wb/cards") {
+      const en = !!window.DuomuI18n?.isEn?.();
+      const t = (zh, text) => en ? text : zh;
+      const card = (minutes, metrics) => ({ state: "ready", at: ago(minutes), metrics });
+      return json({ reading: [], cards: {
+        [wbDemoReading.route_id]: card(18, [
+          { label: t("在读", "Reading"), value: t("3 本", "3 books") },
+          { label: t("本月读完", "Finished"), value: wbReadingDone ? "4 / 5" : "3 / 5" },
+          { label: t("本周", "This week"), value: t("5.5 小时", "5.5 hr"), trend: [2, 3, 3, 4, 4, 5.5] },
+        ]),
+        [wbDemoMilestones.route_id]: card(25, [
+          { label: t("完成度", "Done"), value: "68%", tone: "warn" },
+          { label: t("待评审", "In review"), value: "1" },
+        ]),
+        [wbDemoWorkout.route_id]: card(45, [
+          { label: t("本周打卡", "Check-ins"), value: wbWorkoutDone ? "5 / 5" : "4 / 5", tone: "ok" },
+          { label: t("本周累计", "This week"), value: "18.4 km" },
+        ]),
+        books: card(8, [{ label: t("本周新增", "New this week"), value: "7" }, { label: t("待整理", "To sort"), value: "3" }]),
+        ledger: card(4 * 60, [{ label: t("本月支出", "Spent"), value: t("2,340 元", "320 USD") }, { label: t("预算剩余", "Left"), value: "41%" }]),
+        router: { state: "unset" },
+      } });
     }
     if (p === `/api/wb/${wbDemoReading.route_id}/render`) {
       const isEn = !!window.DuomuI18n?.isEn?.();
