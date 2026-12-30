@@ -80,6 +80,9 @@ async function open(t, { width, height, mobile = true, lang = "zh", theme = "lig
   return page;
 }
 
+// A page left open keeps running and slows every page opened after it.
+const closePage = (page) => page.context().close();
+
 function rectsOverlap(a, b) {
   return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
 }
@@ -281,6 +284,7 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
     if (c.lang === "en") {
       assert.equal(/[\u4e00-\u9fff]/.test(m.visibleText), false, `${c.name}: zero Chinese leakage ("${m.visibleText}")`);
     }
+    await closePage(page);
   }
 });
 
@@ -334,6 +338,7 @@ test("medium-wide phone 431px/480px/500px/559px zh/en (standard + dense): drops 
     if (c.lang === "en") {
       assert.equal(/[\u4e00-\u9fff]/.test(m.visibleText), false, `${c.name}: zero Chinese leakage ("${m.visibleText}")`);
     }
+    await closePage(page);
   }
 });
 
@@ -346,6 +351,8 @@ test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title me
   ]) {
     const page = await open(t, { width: vp.width, height: vp.height, mobile: true, lang: vp.lang }, vp.path);
     await page.locator(vp.sel).waitFor({ state: "visible" });
+    // The header shows before its session has arrived, with the badge still empty.
+    await page.waitForFunction((sel) => document.querySelector(`${sel} .d-name > .kind`).textContent, vp.sel);
     const m = await inspectHeader(page, vp.sel);
     assert.equal(m.overflowX, false, `${vp.name}: zero horizontal overflow`);
     assert.ok(m.kind && m.kind.fits && m.kind.right <= m.title.right + 0.5, `${vp.name}: engine badge preserved on foldable unfolded`);
@@ -360,6 +367,7 @@ test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title me
     for (const btn of m.allIconBtns) {
       assert.ok(btn.box.width >= 43.9 && btn.box.width <= 45 && btn.box.height >= 43.9 && btn.box.height <= 45, `${vp.name}: icon button ${btn.id} keeps 44x44 touch target (${btn.box.width}x${btn.box.height})`);
     }
+    await closePage(page);
   }
 
   // Topic reader header at 720x800 truncates long title cleanly without overlapping actions.

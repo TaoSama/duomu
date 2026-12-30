@@ -1,6 +1,7 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get skeletonHTML() { return skeletonHTML; },
     get DIRECT_TIMEOUT_MS() { return DIRECT_TIMEOUT_MS; },
     get paneMachine() { return paneMachine; },
     get directOf() { return directOf; },

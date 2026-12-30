@@ -457,8 +457,10 @@ duomuApp.register(function* (shared) {
       }
       const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !shared.inboxList.tracking() && !shared.inboxFilters.dragging();
       const detailToRedraw = dsig !== body._dsig && !lockDock && (0, shared.$)("#inbox-detail");
-      if (!redrawList && !detailToRedraw) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
-      keepTop = bodyTop();
+      const noteShown = () => { if (body._dsig === dsig) (0, shared.noteInboxShown)(shared.inboxDetail); };
+      if (!redrawList && !detailToRedraw) { noteShown(); if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+      // On one column the conversation covers the list: reading the list then would lay it out only to hide it.
+      if (!(shared.inboxCur && shared.inboxCur !== body._conv && (0, shared.inboxOneColumn)())) keepTop = bodyTop();
       const msgs = shared.inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
         atBottom: msgs && !keepInboxAnchor && (0, shared.inboxBottomDistance)(msgs) <= 48,
@@ -525,8 +527,10 @@ duomuApp.register(function* (shared) {
       if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
       if (drawingParked) return;
       if (typeof shared.syncToastPos === "function") shared.syncToastPos();
+      noteShown();
       (0, shared.bindInboxComposer)();
       (0, shared.scheduleInboxReads)();
+      shared.inboxPreload.look();
       (0, shared.syncInboxDraftProgress)();
       if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
       applyAfter();

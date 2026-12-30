@@ -437,9 +437,8 @@ test("late pre-read-all GET /api/inbox/conv response is discarded and never over
     inboxPreview: null,
     inboxOlder: null,
     inboxOlderPrefetch: { cancel() {} },
+    inboxPreload: { look() {}, drop() {}, stop() {}, reset() {} }, inboxAccount: () => undefined,
     inboxDetails: new Map(),
-    INBOX_DETAIL_TTL_MS: 60_000,
-    INBOX_DETAIL_CACHE_SIZE: 10,
     inboxNeedBottom: false,
     inboxUnread: { conv: cur, anchorId: "m1", count: 2, exact: true, jump: true, mentionId: "m1", atMe: true },
     inboxLark: { async refreshTopic() {}, async refreshReply() {}, reset() {} },
@@ -464,7 +463,7 @@ test("late pre-read-all GET /api/inbox/conv response is discarded and never over
   const historySource = readAppFiles().find(({ name }) => name === "app-inbox-history.js").source;
   vm.runInNewContext(historySource, {
     globalThis: ctx.globalThis,
-    AbortController, AbortSignal, setTimeout, clearTimeout,
+    AbortController, AbortSignal, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); if (ms > 60_000) timer.unref(); return timer; }, clearTimeout,
     duomuInboxHistory: {
       applyReceipts: (rows) => rows,
       firstUnread: () => "",

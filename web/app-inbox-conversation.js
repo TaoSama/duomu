@@ -2,6 +2,11 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openInboxConv() { return openInboxConv; },
+    get inboxShown() { return inboxShown; },
+    get noteInboxShown() { return noteInboxShown; },
+    get inboxAccount() { return inboxAccount; },
+    get showKeptConv() { return showKeptConv; },
+    get inboxOneColumn() { return inboxOneColumn; },
     get inboxTakesStep() { return inboxTakesStep; },
     get clearEmptyInboxDraft() { return clearEmptyInboxDraft; },
     get closeInboxConv() { return closeInboxConv; },
@@ -41,6 +46,38 @@ duomuApp.register(function* (shared) {
   const touchOneColumnMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 960px) and (hover: none) and (pointer: coarse)") : null;
   const inboxTakesStep = () => (0, shared.narrow)() || !!touchOneColumnMQ?.matches;
 
+  const KEPT_FRESH_MS = 5 * 60_000;
+  // Whose copy of a chat this is: the same one may be in both accounts.
+  const inboxAccount = (id) => id.startsWith("larkx:") ? inboxDocAccount ?? autoData.inbox?.channel_sync?.larkx?.account_key : undefined;
+  // Shows what was last read of a conversation, however old: opening it reads it again.
+  function showKeptConv(id, conv = shared.inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id)) {
+    shared.inboxOlder = null;
+    (0, shared.expireClosedInboxConvs)(); // a page that was frozen ran no timers
+    const kept = shared.inboxDetails.get(id), previous = kept?.detail.conv;
+    if (!previous || !conv || kept.account !== inboxAccount(id) || !!previous.on !== !!conv.on || !!previous.owner !== !!conv.owner) return false;
+    // Both endpoints expose the same conversation fields. Use the entire
+    // list row so optional fields that disappeared cannot survive a reopen.
+    // Keep a name localized by Feishu while the source list name matches.
+    const localizedName = kept.detail.inboxLang && kept.sourceName === conv.name && previous.name !== conv.name ? previous.name : "";
+    const current = localizedName || previous.read_topics
+      ? { ...conv, ...(localizedName && { name: localizedName }), ...(previous.read_topics && { read_topics: previous.read_topics }) }
+      : conv;
+    // An old copy may miss an edit or a recall that leaves the list as it was.
+    const behind = previous.last_at !== conv.last_at || previous.preview !== conv.preview || Date.now() - kept.at > KEPT_FRESH_MS;
+    shared.inboxDetail = { ...kept.detail, kept: true, conv: current, ...(behind && { behind }) };
+    if (shared.inboxDetail.history) shared.inboxOlder = { ...shared.inboxDetail.history, pages: [] };
+    return true;
+  }
+
+  // The detail whose messages are on screen: while someone types, a newer one waits.
+  let inboxShown = null, onShown = null;
+  function noteInboxShown(detail) {
+    inboxShown = detail;
+    const then = onShown;
+    onShown = null;
+    then?.();
+  }
+
   function openInboxConv(id, pushStep = true, preview = false) {
     const seq = ++inboxOpenSeq;
     const active = () => seq === inboxOpenSeq && shared.inboxCur === id && (0, shared.inboxOpen)();
@@ -59,18 +96,9 @@ duomuApp.register(function* (shared) {
       if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
       globalThis.duomuInboxMention?.clear?.(id);
       shared.inboxJumpBack = null;
-      const cached = shared.inboxDetails.get(id), previous = cached?.detail.conv;
-      // Both endpoints expose the same conversation fields. Use the entire
-      // list row so optional fields that disappeared cannot survive a reopen.
-      // Keep a name localized by Feishu while the source list name matches.
-      const localizedName = cached?.detail.inboxLang && cached.sourceName === prevConv?.name && previous.name !== prevConv?.name ? previous.name : "";
-      const currentConv = localizedName || previous?.read_topics
-        ? { ...prevConv, ...(localizedName && { name: localizedName }), ...(previous.read_topics && { read_topics: previous.read_topics }) }
-        : prevConv;
-      shared.inboxDetail = previous && cached.until > Date.now() && prevConv && !hadUnread &&
-        previous.last_at === prevConv.last_at && previous.preview === prevConv.preview &&
-        !!previous.on === !!prevConv.on && !!previous.owner === !!prevConv.owner
-        ? { ...cached.detail, conv: currentConv } : null;
+      shared.inboxPreload.stop();
+      shared.inboxDetail = inboxShown = onShown = null;
+      showKeptConv(id, prevConv);
       shared.inboxPreview = !shared.inboxDetail && prevConv ? { conv: prevConv } : null;
       inboxDraftSeq++;
       shared.inboxInput = "";
@@ -82,7 +110,6 @@ duomuApp.register(function* (shared) {
       shared.inboxLark.reset(id);
       (0, shared.resetInboxReads)();
       shared.inboxOlderPrefetch.cancel();
-      shared.inboxOlder = shared.inboxDetail?.history ? { ...shared.inboxDetail.history, pages: [] } : null;
       shared.inboxTopicDrafts.clear();
       shared.inboxTopicContext = "";
       shared.inboxParentScroll = shared.inboxTopicFocus = null;
@@ -106,12 +133,18 @@ duomuApp.register(function* (shared) {
     (0, shared.drawAuto)(autoData.inbox);
     if (switching && typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
     const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
-    // Only what this opening itself read, and with the page in view. Coming
-    // back to the page reads again: newer messages may be there by then.
+    // Only what this opening itself read, once it is on screen and with the page
+    // in view. Coming back to the page reads again: newer messages may be there by then.
     const markRead = (read) => {
       if (!active() || shared.inboxPreviewSelection || legacySeen || !(0, shared.openingReadsAll)(read)) return;
-      if (!document.hidden) { shared.inboxList.seen(id); return; }
-      document.addEventListener("visibilitychange", () => { if (active()) void (0, shared.loadConv)().then(markRead); }, { once: true });
+      if (document.hidden) document.addEventListener("visibilitychange", () => { if (active()) void readAgain(); }, { once: true });
+      else if (inboxShown === read) shared.inboxList.seen(id);
+      else onShown = () => markRead(inboxShown);
+    };
+    const readAgain = async () => {
+      const read = await (0, shared.loadConv)();
+      if (read && active()) (0, shared.drawAuto)(autoData.inbox, null, true);
+      markRead(read);
     };
     return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async (loaded) => {
       if (!active()) return;
@@ -120,7 +153,6 @@ duomuApp.register(function* (shared) {
         return;
       }
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
-      markRead(loaded);
       if (openDoc && shared.inboxDetail?.conv.kind === "doc") {
         void fetchAuto("inbox").then(() => {
           if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);
@@ -128,6 +160,7 @@ duomuApp.register(function* (shared) {
       }
       if (inboxTakesStep() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
       (0, shared.drawAuto)(autoData.inbox, null, true);
+      markRead(loaded);
       if (history.state?.inboxMenu) shared.inboxLark.syncMenu(history.state.inboxMenu);
       const target = shared.inboxDetail?.conv.latest_topic;
       if (!target || !pushStep || preview || activeInboxLink) return;
@@ -179,6 +212,7 @@ duomuApp.register(function* (shared) {
     const prevId = shared.inboxCur;
     inboxOpenSeq++;
     inboxDraftSeq++;
+    inboxShown = onShown = null;
     shared.inboxPreviewSelection = false;
     shared.inboxJumpBack = null;
     shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = ""; shared.inboxAiFooter = true; shared.inboxAiFooterManual = false;
@@ -330,7 +364,7 @@ duomuApp.register(function* (shared) {
   const AUTO_PATH = { inbox: "/api/inbox", ext: "/api/ext", markets: "/api/ext-markets" };
   let autoData = {}, autoErr = {};
   const autoInflight = {};
-  let inboxDocAccount;
+  let inboxDocAccount, signedInAccount; // the last is kept while signed out
   let inboxKnown = { authVersion: -1 };
   function invalidateAuto(src) {
     const autoVersion = autoInflight._ver || (autoInflight._ver = {});
@@ -379,13 +413,19 @@ duomuApp.register(function* (shared) {
         const status = r.channel_sync?.larkx;
         const account = status?.state === "login" ? "" : status?.account_key;
         inboxDocAccount ??= autoData.inbox?.channel_sync?.larkx?.account_key;
+        signedInAccount ??= inboxDocAccount;
         if (account !== undefined) {
-          if (inboxDocAccount !== undefined && inboxDocAccount !== account) (0, shared.forgetInboxDocAccount)();
+          if (inboxDocAccount !== undefined && inboxDocAccount !== account) {
+            // Signed out, the open chat stays; signed in as someone else, it does not.
+            (0, shared.forgetInboxAccount)(!!account && !!signedInAccount && account !== signedInAccount);
+          }
           inboxDocAccount = account;
+          signedInAccount = account || signedInAccount;
         }
       }
       const changed = autoData[src] !== r, recovered = !!autoErr[src];
       autoData[src] = r;
+      if (src === "inbox" && changed) (0, shared.forgetClosedInboxConvs)(r.convs);
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
         shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview, authVersion);
       }
