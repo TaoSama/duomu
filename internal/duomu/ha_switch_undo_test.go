@@ -39,10 +39,7 @@ func (r *keysRig) pageActions() []string {
 	st := r.primary.ha.Status()
 	switch {
 	case st.Sys == "switching" && st.Failover.State == "uncertain":
-		if st.Failover.Action == "failback" || st.Failover.StandbyRole == "primary" {
-			return []string{"failback"}
-		}
-		return []string{"failback", "drill"}
+		return st.Failover.Actions
 	case st.Sys == "standby":
 		return []string{"failback"}
 	}
@@ -72,12 +69,37 @@ func isOlderHub(w http.ResponseWriter, req *http.Request) bool {
 	case "/api/ha/promote", "/api/ha/demote":
 		var body map[string]any
 		if json.NewDecoder(req.Body).Decode(&body) == nil {
-			delete(body, "switch_op")
+			delete(body, "switch_id")
 			b, _ := json.Marshal(body)
 			req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
 		}
 	}
 	return false
+}
+
+// forgetSwitches restarts the hub without what it knew of switches, as on a new
+// machine or from a backup.
+func forgetSwitches(t *testing.T, h *testHAHub) {
+	t.Helper()
+	strip := func(b []byte) []byte {
+		var state map[string]any
+		must(t, json.Unmarshal(b, &state))
+		for k := range state {
+			if k == "owner" {
+				delete(state, k)
+			}
+		}
+		return mustMarshalJSON(t, state)
+	}
+	b, err := os.ReadFile(h.ha.localStatePath())
+	must(t, err)
+	must(t, os.WriteFile(h.ha.localStatePath(), strip(b), 0o600))
+	if cfg := testKVGet(h.ha.db, haConfigKVKey); cfg != "" {
+		if err := testKVSet(h.ha.db, haConfigKVKey, string(strip([]byte(cfg)))); err != nil {
+			t.Logf("the copy in the database stays: %v", err)
+		}
+	}
+	restartTestHub(h)
 }
 
 func restartTestHub(h *testHAHub) {
@@ -132,10 +154,10 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 	}
 	for _, step := range steps {
 		for _, standby := range []string{answers, silent, late, older} {
-			for _, restart := range []string{"", "primary", "standby", "arbiter"} {
+			for _, restart := range []string{"", "primary", "standby", "arbiter", "primary forgets", "standby forgets"} {
 				name := strings.Join([]string{step.action, step.name, standby}, "/")
 				if restart != "" {
-					name += "/with " + restart + map[bool]string{true: "", false: " restarted"}[restart == "arbiter"]
+					name += "/with " + restart + map[string]string{"primary": " restarted", "standby": " restarted"}[restart]
 				}
 				t.Run(name, func(t *testing.T) {
 					leaseURL := ""
@@ -194,13 +216,21 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 					}
 					check("after the failure", want)
 					switch restart {
-					case "primary":
-						restartTestHub(r.primary)
-						if err := r.primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil && standby != silent {
+					case "primary", "primary forgets":
+						if restart == "primary" {
+							restartTestHub(r.primary)
+						} else {
+							forgetSwitches(t, r.primary)
+						}
+						if err := r.primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil && (standby == answers || standby == older) {
 							t.Error(err)
 						}
-					case "standby":
-						restartTestHub(r.standby)
+					case "standby", "standby forgets":
+						if restart == "standby" {
+							restartTestHub(r.standby)
+						} else {
+							forgetSwitches(t, r.standby)
+						}
 						if err := r.standby.ha.ArbitrateLeaseOnce(t.Context()); err != nil && standby != silent {
 							t.Error(err)
 						}
@@ -226,9 +256,11 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 					}
 					r.clickUntilSwitched(t)
 					check("after another click", 1)
-					for _, h := range held { // very late
-						h.deliver(r.standby)
-						check("after "+h.path+" came very late", 1)
+					for _, h := range held { // very late, and twice
+						for range 2 {
+							h.deliver(r.standby)
+							check("after "+h.path+" came very late", 1)
+						}
 					}
 				})
 			}
@@ -283,14 +315,34 @@ func TestHAFailbackBrokenOffKeepsAllWrites(t *testing.T) {
 	}
 }
 
-// A second switch is asked for at each request that the hubs exchange. It is
-// turned away, whether or not that request gets through.
+// A second switch, or another standby, is asked for at each request that the
+// hubs exchange. It is turned away, whether or not that request gets through.
 func TestHASwitchTwiceAtOnce(t *testing.T) {
 	for _, action := range []string{"drill", "failback"} {
 		for _, lost := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, lost %v", action, lost), func(t *testing.T) {
 				r := newKeysRig(t)
+				p := r.primary.ha
 				setTestKeys(t, r.primary, "first")
+				other := newTestHAHub(t, "other", "o-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer"})
+				spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false)
+				must(t, err)
+				used := p.cfg.ActiveWarmID
+				changes := map[string]func() error{
+					"switching": func() error { _, err := p.TriggerFailover(t.Context(), "drill"); return err },
+					"back":      func() error { _, err := p.TriggerFailover(t.Context(), "failback"); return err },
+					"selecting": func() error { return p.SetActiveWarmStandby(t.Context(), spare.ID) },
+					"none":      func() error { return p.SetActiveWarmStandby(t.Context(), "") },
+					"deleting":  func() error { return p.DeleteWarmStandby(used) },
+					"moving": func() error {
+						_, err := p.UpdateWarmStandby(t.Context(), used, "standby", other.ts.URL, "peer")
+						return err
+					},
+					"adding": func() error {
+						_, err := p.AddWarmStandby(t.Context(), "third", other.ts.URL, "peer", true)
+						return err
+					},
+				}
 				for at, more := 1, true; more; at++ {
 					r.answer = nil
 					for want := map[string]string{"drill": "primary", "failback": "fenced"}[action]; r.primary.ha.Role() != want; {
@@ -309,8 +361,10 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 							return false
 						}
 						path = req.Method + " " + req.URL.Path
-						if _, err := r.primary.ha.TriggerFailover(t.Context(), []string{"drill", "failback"}[at%2]); !errors.Is(err, errHASwitchBusy) {
-							t.Errorf("at %s the second one gets: %v", path, err)
+						for name, change := range changes {
+							if err := change(); !errors.Is(err, errHASwitchBusy) {
+								t.Errorf("%s at %s gets: %v", name, path, err)
+							}
 						}
 						if w := r.writers(t); len(w) > 1 {
 							t.Errorf("at %s: %q take writes", path, w)
@@ -347,6 +401,83 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A claim of an earlier switch comes late, at each request of this one. That may
+// break it off, but never leaves both hubs writing or the page without a button.
+func TestHASwitchWithALateClaim(t *testing.T) {
+	for _, action := range []string{"drill", "failback"} {
+		broken := 0
+		for at, more := 1, true; more; at++ {
+			r := newKeysRig(t)
+			r.sync(t)
+			if action == "failback" {
+				r.failover(t, "drill")
+			}
+			n, path := 0, ""
+			r.answer = func(_ http.ResponseWriter, req *http.Request) bool {
+				if n++; n == at {
+					path = req.URL.Path
+					if _, err := r.standby.ha.claimSwitch(primaryOf(t, r)); err != nil {
+						t.Error(err)
+					}
+				}
+				return false
+			}
+			code, body := r.tryFailover(t, action)
+			r.answer = nil
+			if more = n >= at; !more {
+				break
+			}
+			if w := r.writers(t); len(w) != 1 {
+				t.Fatalf("%s, claimed at %s: %q take writes", action, path, w)
+			}
+			if code == http.StatusOK {
+				continue
+			}
+			broken++
+			if st := r.primary.ha.Status(); st.Failover.Error == "" {
+				t.Errorf("%s, claimed at %s: %s, but the page says nothing", action, path, body)
+			}
+			if r.primary.ha.Role() == "primary" {
+				r.sync(t)
+				r.primary.ha.pollActiveStandbyOnce(t.Context())
+			}
+			r.clickUntilSwitched(t)
+			if w := r.writers(t); len(w) != 1 {
+				t.Fatalf("%s, claimed at %s, then clicked: %q take writes", action, path, w)
+			}
+		}
+		if broken == 0 {
+			t.Errorf("no claim broke a %s off", action)
+		}
+	}
+}
+
+// A failback goes to the standby that takes writes or not at all.
+func TestHAFailbackFromAnotherStandby(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+	p := r.primary.ha
+	other := newTestHAHub(t, "other", "o-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer"})
+	spare, err := p.AddWarmStandby(t.Context(), "spare", other.ts.URL, "peer", false)
+	must(t, err)
+	r.failover(t, "drill")
+	used, at := p.cfg.ActiveWarmID, p.findWarmLocked(p.cfg.ActiveWarmID)
+	for _, change := range []func(){
+		func() { p.cfg.ActiveWarmID = spare.ID },
+		func() { p.cfg.ActiveWarmID, p.cfg.WarmStandbys[at].URL = used, other.ts.URL },
+	} {
+		url := p.cfg.WarmStandbys[at].URL
+		change()
+		if code, body := r.tryFailover(t, "failback"); code == http.StatusOK || !strings.Contains(body, "standby takes writes, but") {
+			t.Fatalf("%d %s", code, body)
+		}
+		r.wantWritable(t, r.standby)
+		p.cfg.ActiveWarmID, p.cfg.WarmStandbys[at].URL = used, url
+	}
+	r.failover(t, "failback")
+	r.wantWritable(t, r.primary)
 }
 
 // Two failbacks at once: the second one has seen the standby demoted by the
@@ -456,73 +587,115 @@ func TestHAPromotionOnTheWayToAnOlderHub(t *testing.T) {
 	}
 }
 
-func TestHASwitchNumbers(t *testing.T) {
+// The only requests to come late are the last ones of a switch: nothing told the
+// standby since that it is over, and the primary has forgotten it.
+func TestHASwitchForgottenByThePrimary(t *testing.T) {
+	for _, c := range []struct{ action, path string }{
+		{"drill", "/api/ha/promote"},
+		{"promote", "/api/ha/promote"},
+		{"failback", "/api/ha/demote"},
+		{"failback", haUndoPath},
+	} {
+		t.Run(c.action+c.path, func(t *testing.T) {
+			r := newKeysRig(t)
+			r.sync(t)
+			if c.action == "failback" {
+				r.failover(t, "drill")
+			}
+			var held []heldRequest
+			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+				switch {
+				case req.URL.Path == c.path:
+					held = append(held, holdRequest(t, req))
+				case req.URL.Path == "/api/ha/sync/snapshot":
+				case req.URL.Path == haSwitchPath && len(held) > 0:
+				default:
+					return false
+				}
+				http.Error(w, "", http.StatusBadGateway)
+				return true
+			}
+			if code, body := r.tryFailover(t, c.action); code == http.StatusOK || len(held) == 0 {
+				t.Fatalf("went through: %d %s", code, body)
+			}
+			forgetSwitches(t, r.primary)
+			must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+			r.answer = nil
+			r.clickUntilSwitched(t)
+			for _, h := range held {
+				for range 2 {
+					h.deliver(r.standby)
+					if w := r.writers(t); len(w) != 1 {
+						t.Fatalf("after %s came late: %q take writes", h.path, w)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestHASwitchIDs(t *testing.T) {
 	r := newKeysRig(t)
 	r.sync(t)
 	p, s := r.primary, r.standby
-	claim := func(op uint64) (got haSwitchState) {
+	claim := func() string {
 		t.Helper()
-		got, err := s.ha.claimSwitch(op)
+		got, err := s.ha.claimSwitch(primaryOf(t, r))
 		must(t, err)
-		return got
+		if got.ID == "" || got.Role != "standby" {
+			t.Fatalf("%+v", got)
+		}
+		return got.ID
 	}
-	put := func(path string, body map[string]any) int {
+	refused := func(id string) {
 		t.Helper()
-		code, _ := s.doJSONWithBearer(t, http.MethodPut, path, "peer", body)
-		return code
-	}
-	epoch := s.ha.cfg.Lease.Epoch
-	promotion := func(op uint64) map[string]any {
-		return map[string]any{"epoch": epoch + 1, "action": "drill", "switch_op": op}
+		epoch := s.ha.cfg.Lease.Epoch
+		for path, body := range map[string]map[string]any{
+			"/api/ha/promote": {"epoch": epoch + 1, "action": "drill", "switch_id": id},
+			"/api/ha/demote":  {"epoch": epoch + 9, "action": "failback", "switch_id": id},
+			haUndoPath:        {"epoch": epoch, "id": id},
+		} {
+			if code, _ := s.doJSONWithBearer(t, http.MethodPut, path, "peer", body); code != http.StatusConflict {
+				t.Errorf("%s with %q: %d", path, id, code)
+			}
+		}
 	}
 
 	// A primary claims it and goes away. It is a standby as before.
-	if got := claim(7); got.Op != 7 || got.Role != "standby" {
-		t.Fatalf("%+v", got)
-	}
+	first := claim()
 	r.sync(t)
-	restartTestHub(s)
+	owner := *s.ha.cfg.Owner
+	restartTestHub(s) // nothing from before may still come through
 	must(t, s.ha.ArbitrateLeaseOnce(t.Context()))
+	refused(first)
+	refused("")
+	if s.ha.cfg.Owner == nil || *s.ha.cfg.Owner != owner {
+		t.Fatalf("%+v owns it after a restart, %+v did before", s.ha.cfg.Owner, owner)
+	}
 	r.sync(t)
 	r.wantWritable(t, p)
 
-	if got := claim(3); got.Op != 7 { // came late
-		t.Fatalf("%+v", got)
-	}
-	for _, op := range []uint64{0, 3, 6, 8} { // 0 is from an older version, nobody claimed it with 8
-		if code := put("/api/ha/promote", promotion(op)); code != http.StatusConflict {
-			t.Errorf("promoted by %d: %d", op, code)
-		}
-		if code := put("/api/ha/demote", map[string]any{"epoch": epoch + 9, "action": "failback", "switch_op": op}); code != http.StatusConflict {
-			t.Errorf("demoted by %d: %d", op, code)
-		}
-		if code := put(haUndoPath, map[string]any{"epoch": epoch, "op": op}); code != http.StatusConflict {
-			t.Errorf("undone by %d: %d", op, code)
-		}
-	}
+	second := claim()
+	refused(first)
+	refused("") // from an older version
+	forgetSwitches(t, s)
+	refused(second)
 
-	// The primary has lost its numbers, on a new machine or from a backup.
-	p.ha.cfg.SwitchOp = 0
-	must(t, p.ha.saveLocalStateLocked())
 	r.failover(t, "drill")
-	last := p.ha.cfg.SwitchOp
-	if last <= 7 || s.ha.cfg.SwitchOp != last {
-		t.Fatalf("%d and %d after 7", last, s.ha.cfg.SwitchOp)
-	}
 	r.failover(t, "failback") // installs the database of the other hub
-	restartTestHub(p)
-	if got := p.ha.cfg.SwitchOp; got <= last {
-		t.Fatalf("%d after %d", got, last)
+	third := s.ha.claim.id
+	claim()
+	for _, id := range []string{first, second, third} {
+		refused(id)
 	}
+	r.wantWritable(t, p)
+}
 
-	// Of two hubs that claim it, the later one counts.
-	mine, _, err := p.ha.claimStandby(t.Context(), p.ha.cfg.WarmStandbys[0])
+func primaryOf(t *testing.T, r *keysRig) haOwner {
+	t.Helper()
+	id, err := r.primary.ha.identity()
 	must(t, err)
-	claim(mine.Op + 1)
-	epoch = max(epoch, s.ha.cfg.Lease.Epoch)
-	if code := put("/api/ha/promote", promotion(mine.Op)); code != http.StatusConflict {
-		t.Errorf("promoted by the earlier hub: %d", code)
-	}
+	return id
 }
 
 // Of two hubs that take writes the one with the later epoch goes on.

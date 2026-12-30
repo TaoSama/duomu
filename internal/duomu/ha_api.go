@@ -122,7 +122,7 @@ func writeHAError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
-		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch):
+		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -348,6 +348,7 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 	ha.mu.RLock()
 	lease := ha.cfg.Lease
 	adv := ha.opts.AdvertiseURL
+	seen := ha.claim
 	standby := ha.role == "standby"
 	writable := ha.acceptsBusinessWritesLocked()
 	ha.mu.RUnlock()
@@ -374,7 +375,12 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		lease, err = ha.PromoteLocalWithExpect(lease.Epoch+1, "outage-promote", ha.primaryName(), adv, "", 0)
+		lease, err = ha.takeOver(seen, lease.Epoch)
+		var early haTakeoverEarly
+		if errors.As(err, &early) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "primary_was_there", "wait_sec": int(early)})
+			return
+		}
 		if err != nil {
 			writeHAError(w, err)
 			return
@@ -610,14 +616,14 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		ExpectedSnapSHA string `json:"expected_snap_sha"`
 		ExpectedSnapSeq uint64 `json:"expected_snap_seq"`
 		KeysVersion     string `json:"keys_version"`
-		SwitchOp        uint64 `json:"switch_op"`
+		SwitchID        string `json:"switch_id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
 	var lease HALease
-	err := ha.forSwitch(body.SwitchOp, func() (err error) {
+	err := ha.forSwitch(body.SwitchID, func() (err error) {
 		lease, err = ha.promoteLocalLocked(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion)
 		return err
 	})
@@ -655,14 +661,14 @@ func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 		Action      string `json:"action"`
 		Holder      string `json:"holder"`
 		KeysVersion string `json:"keys_version"`
-		SwitchOp    uint64 `json:"switch_op"`
+		SwitchID    string `json:"switch_id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
 	var lease HALease
-	err := ha.forSwitch(body.SwitchOp, func() (err error) {
+	err := ha.forSwitch(body.SwitchID, func() (err error) {
 		lease, err = ha.demoteLocalLocked(body.Epoch, body.Action, body.Holder, body.KeysVersion)
 		return err
 	})

@@ -337,16 +337,17 @@ test("a switch that did not finish shows the state of both hubs and what to clic
   const h = createRouterAlertHarness();
   const acts = (html) => [...html.matchAll(/data-ha-act="(ask-[^"]+)"([^>]*)>/g)].map((m) => m[1] + m[2]);
   for (const [failover, text, buttons] of [
-    [{ state: "uncertain", action: "drill", standby_role: "standby" }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback", "ask-drill"]],
-    [{ state: "uncertain", action: "drill" }, /standby-a 还没有确认是否在写入/, ["ask-failback", "ask-drill"]],
-    [{ state: "uncertain", action: "drill", standby_role: "primary" }, /standby-a 正在写入，hub-main 已停止写入/, ["ask-failback"]],
-    [{ state: "uncertain", action: "failback", standby_role: "standby" }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback"]],
+    [{ state: "uncertain", action: "drill", standby_role: "standby", actions: ["failback", "drill"] }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback", "ask-drill"]],
+    [{ state: "uncertain", action: "drill", standby_old: true, actions: ["drill"] }, /standby-a 还没有确认是否在写入/, ["ask-drill"]],
+    [{ state: "uncertain", action: "drill", standby_role: "primary", actions: ["failback"] }, /standby-a 正在写入，hub-main 已停止写入/, ["ask-failback"]],
+    [{ state: "uncertain", action: "failback", standby_role: "standby", actions: ["failback"] }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback"]],
   ]) {
     h.setApi(async () => status(failover));
     await h.exports.loadHAStatus();
     for (const html of [h.topAlert.innerHTML, h.haCard.innerHTML]) {
       assert.match(html, /切换没有完成/);
       assert.match(html, text);
+      assert.match(html, /备站修不好时，按运维文档「备站永久损坏，主站停写」处理/);
       assert.deepEqual(acts(html), buttons);
       assert.doesNotMatch(html, /切换中|loader-circle/);
     }
@@ -359,4 +360,28 @@ test("a switch that did not finish shows the state of both hubs and what to clic
   await h.exports.loadHAStatus();
   assert.match(h.haCard.innerHTML, /切换中 3\/4/);
   assert.deepEqual(acts(h.haCard.innerHTML), []);
+});
+
+test("a primary that does not write since its restart says why", async () => {
+  const h = createRouterAlertHarness();
+  for (const [wait, zh, en] of [
+    [{ reason: "unreachable", standby: "standby-a" }, /联系不上备站 standby-a.*「备站永久损坏，主站停写」/, /standby standby-a cannot be reached.*Standby gone for good, primary stopped/],
+    [{ reason: "owned", standby: "standby-a", owner: "hub-b" }, /备站 standby-a 现在归主站 hub-b 控制.*「换主站」/, /belongs to primary hub-b.*Change the primary/],
+    [{ reason: "refused", standby: "standby-a" }, /归属记录丢了.*「换主站」/, /the record of its primary is gone.*Change the primary/],
+    [{ reason: "config" }, /「主站的备站记录丢失」/, /Record of the standby lost/],
+  ]) {
+    h.setApi(async () => ({
+      mode: "single", sys: "single", role: "primary", primary: { name: "hub-main" }, warm_standbys: [], active_warm_id: "",
+      router: { supported: true, verified: true }, failover: { state: "idle" }, machines: [], boot_wait: wait,
+    }));
+    for (const [lang, text] of [["zh", zh], ["en", en]]) {
+      h.i18n.setLang(lang, { persist: false });
+      await h.exports.loadHAStatus();
+      assert.equal(h.topAlert.hidden, false);
+      assert.match(h.topAlert.innerHTML.replaceAll("&quot;", '"'), text);
+    }
+    const doc = readFileSync(new URL("../../docs/runbook/ha-router.md", import.meta.url), "utf8");
+    const [, title] = zh.source.match(/「(.*)」/);
+    assert.ok(doc.includes(`## ${title}（`), title);
+  }
 });

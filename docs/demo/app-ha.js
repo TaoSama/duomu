@@ -291,13 +291,18 @@ duomuApp.register(function* (shared) {
   function unfinishedText(st) {
     const names = { primary: st.primary?.name || "hub", standby: activeWarmOf(st)?.name || "standby" };
     const role = st.failover?.standby_role;
-    return role === "standby" ? t("ha.unfinishedBothStopped", names)
+    const state = role === "standby" ? t("ha.unfinishedBothStopped", names)
       : role === "primary" ? t("ha.unfinishedStandbyWrites", names)
       : t("ha.unfinishedUnknown", names);
+    return t("ha.unfinishedHint", { state });
   }
-  function unfinishedActs(st) {
-    const again = st.failover.action !== "failback" && st.failover.standby_role !== "primary";
-    return [["ask-failback", t("ha.btnBackPrimary")], ...(again ? [["ask-drill", t("ha.btnSwitchAgain")]] : [])];
+  const unfinishedActs = (st) => (st.failover.actions || []).map((action) =>
+    action === "failback" ? ["ask-failback", t("ha.btnBackPrimary")] : ["ask-drill", t("ha.btnSwitchAgain")]);
+  // Why the primary does not take writes since its restart.
+  function bootWaitText(st) {
+    const { reason, standby, owner } = st.boot_wait;
+    const key = { owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
+    return t(key, { standby: standby || "standby", owner });
   }
   const actButton = ([act, label]) => `<button type="button" class="btn small" data-ha-act="${act}">${esc(label)}</button>`;
   // What the row of the standby says about it during a switch.
@@ -1162,6 +1167,17 @@ duomuApp.register(function* (shared) {
     const slot = (0, shared.$)("#dev-top-alert");
     if (!slot) return;
     const warm = activeWarmOf(st);
+    if (st?.boot_wait) {
+      slot.innerHTML = `<div class="ha-ta-row warn unfinished">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("ha.waitTitle"))}</span>
+          <span class="ha-ta-reason">${esc(bootWaitText(st))}</span>
+        </div>
+      </div>`;
+      slot.hidden = false;
+      return;
+    }
     if (!st || !warm || (bannerDismissed && !isUnfinished(st)) || st.sys === "healthy" || st.sys === "single") {
       slot.innerHTML = "";
       slot.hidden = true;
@@ -1675,7 +1691,7 @@ duomuApp.register(function* (shared) {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
-          throw new Error(data.error || `HTTP ${resp.status}`);
+          throw new Error(data.wait_sec ? t("haRec.promoteWait", { standby: sbName, sec: data.wait_sec }) : data.error || `HTTP ${resp.status}`);
         }
         outagePromoting = false;
         outagePromotedURL = data.standby_url || standbyBase;

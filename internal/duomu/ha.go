@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -126,6 +127,8 @@ type HAFailoverState struct {
 	TotalNodes       int       `json:"total_nodes,omitempty"`
 	Error            string    `json:"error,omitempty"`
 	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary" or "" for no answer
+	StandbyOld       bool      `json:"standby_old,omitempty"`  // it cannot answer a claim
+	Actions          []string  `json:"actions,omitempty"`
 	StartedAt        time.Time `json:"started_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
@@ -142,7 +145,7 @@ type HAConfig struct {
 	PersistedRole  string                `json:"persisted_role,omitempty"` // "primary" | "standby" | "fenced"
 	LastTransition *HATransition         `json:"last_transition,omitempty"`
 	Pending        *HATransition         `json:"pending,omitempty"`
-	SwitchOp       uint64                `json:"switch_op,omitempty"` // the last switch started here or claimed by the other hub
+	Owner          *haOwner              `json:"owner,omitempty"` // of a standby
 }
 
 type nodeLatencyStat struct {
@@ -235,6 +238,7 @@ type HAStatusResponse struct {
 	GraceMin           int                 `json:"grace_min"`
 	Lease              HALease             `json:"lease"`
 	Failover           HAFailoverState     `json:"failover"`
+	BootWait           *HABootWait         `json:"boot_wait,omitempty"`
 	Cold               HAColdStatus        `json:"cold"`
 	Machines           []HAMachineLatency  `json:"machines"`
 	CommandTemplate    string              `json:"command_template"`
@@ -275,7 +279,12 @@ type haManager struct {
 	opts                          HAOptions
 	cfg                           HAConfig
 	configVersion                 uint64
-	switchMu                      sync.Mutex // held for a whole switch, see TriggerFailover
+	switchMu                      sync.Mutex // held for a whole switch, see TriggerFailover, or change of the standbys
+	standbyClaim                  haClaim    // on the primary
+	claim                         haClaim    // on the standby
+	clock                         func() time.Duration
+	bootWait                      *HABootWait
+	configLost                    bool
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string
@@ -350,13 +359,20 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		nodeStats:         map[string]nodeLatencyStat{},
 		httpClient:        &http.Client{Timeout: 8 * time.Second},
 		allowInsecureHTTP: allowHTTP,
+		clock:             sinceBoot,
 	}
+	m.claim.at = m.clock() // one from before the restart may be under way
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
 	m.cleanKeyTemps()
 	m.cleanDeltaDir()
 	m.tidyDeltaBases()
+	if last := m.cfg.LastTransition; m.role == "primary" && m.cfg.Pending == nil && last != nil && last.Action == haTransitionByHand {
+		if err := m.restoreRouterBase(); err != nil {
+			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified
+		}
+	}
 	m.restoreRouterStatus()
 	// On startup/re-entry, require exclusive lease / peer arbitration before
 	// opening business writes whenever an external lease arbiter is configured
@@ -364,7 +380,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	if m.role == "primary" {
 		if strings.TrimSpace(m.opts.LeaseURL) != "" {
 			m.needsBootArbitration = true
-		} else if (hadLocal || hadDB) && m.cfg.ActiveWarmID != "" {
+		} else if (hadLocal || hadDB) && m.cfg.ActiveWarmID != "" || m.configLost {
 			m.needsBootArbitration = true
 		}
 	}
@@ -1033,7 +1049,8 @@ func (m *haManager) Status() HAStatusResponse {
 		ActiveWarmID:       m.cfg.ActiveWarmID,
 		GraceMin:           m.cfg.GraceMin,
 		Lease:              lease,
-		Failover:           m.failover,
+		Failover:           m.failoverLocked(),
+		BootWait:           m.bootWait,
 		Cold:               cold,
 		Machines:           machines,
 		CommandTemplate:    StandbyStartCommand(pURL, ""),

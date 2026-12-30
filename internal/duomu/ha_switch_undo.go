@@ -12,56 +12,20 @@ import (
 	"time"
 )
 
-// Only one hub may take writes, also when a switch fails, is asked for twice, or
-// has requests that arrive late. The standby settles that in one place. Each
-// switch has a number and claims the standby with it first. The standby saves
-// the number before it answers with its role, and from then on is promoted or
-// demoted only by requests that have it. So the answer stays true until this switch itself
-// asks for a change, and a hub starts to take writes again only on such an
-// answer. If there is none, or the standby has an older version, both stay as
-// they are until somebody tries again.
-//
-// Numbers only go up. A primary that lost its own, on a new machine or from a
-// backup, learns the last one from the standby and goes on after it. Of two
-// hubs that both claim a standby the later one counts. Of two that both take
-// writes the one with the later epoch does, see twoHubsWrite.
 const (
-	haSwitchPath = "/api/ha/switch"
-	haUndoPath   = "/api/ha/undo"
+	haUndoPath = "/api/ha/undo"
 
 	haTransitionUndone = "demotion-undone"
+	haTransitionByHand = "released-by-hand" // by the steps in docs/runbook/ha-router.md
 	haLeaseRollback    = "rollback"
 
-	haClaimTimeout = 10 * time.Second
-	haUndoTimeout  = time.Minute
+	haUndoTimeout = time.Minute
 )
 
 var (
-	errHAStaleSwitch   = errors.New("this belongs to an earlier switch")
-	errHANeverActive   = errors.New("this hub did not take writes before the demotion")
+	errHANotLatest     = errors.New("this hub does not have the latest data")
 	errHASwitchChanged = errors.New("the state changed during the switch")
-	errHAPeerTooOld    = errors.New("the standby has an older version and cannot confirm that an earlier request is void")
 )
-
-// haSwitchState is a hub answering a claim, or the undoing of its demotion.
-type haSwitchState struct {
-	Op    uint64 `json:"op"`
-	Role  string `json:"role"`
-	Epoch uint64 `json:"epoch"`
-}
-
-func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
-	var body haSwitchState
-	if !decode(w, r, &body) {
-		return
-	}
-	out, err := s.ensureHA().claimSwitch(body.Op)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
-}
 
 func (s *Server) haPeerUndoDemotion(w http.ResponseWriter, r *http.Request) {
 	var body haSwitchState
@@ -70,8 +34,8 @@ func (s *Server) haPeerUndoDemotion(w http.ResponseWriter, r *http.Request) {
 	}
 	m := s.ensureHA()
 	var out haSwitchState
-	err := m.forSwitch(body.Op, func() (err error) {
-		out, err = m.undoDemotionLocked(r.Context(), body.Epoch)
+	err := m.forSwitch(body.ID, func() (err error) {
+		out, err = m.undoDemotionLocked(r.Context(), body)
 		return err
 	})
 	if err != nil {
@@ -81,70 +45,51 @@ func (s *Server) haPeerUndoDemotion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// claimSwitch gives this hub to the switch op. An op that is not later than the
-// last one changes nothing, and the answer has the last one.
-func (m *haManager) claimSwitch(op uint64) (haSwitchState, error) {
-	m.syncCommitMu.Lock() // what an earlier switch started here ends first
-	defer m.syncCommitMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if op > m.cfg.SwitchOp {
-		m.cfg.SwitchOp = op
-		if err := m.saveLocalStateLocked(); err != nil {
-			return haSwitchState{}, fmt.Errorf("save the switch: %w", err)
-		}
-	}
-	return haSwitchState{Op: m.cfg.SwitchOp, Role: m.role, Epoch: m.cfg.Lease.Epoch}, nil
-}
+// haNext is how a switch goes on from a primary that was stopped earlier.
+type haNext int
 
-// forSwitch runs do if the switch op is the one that claimed this hub. A
-// primary of an older version has no numbers, and is refused after a claim.
-func (m *haManager) forSwitch(op uint64, do func() error) error {
-	m.syncCommitMu.Lock()
-	defer m.syncCommitMu.Unlock()
-	m.mu.RLock()
-	last := m.cfg.SwitchOp
-	m.mu.RUnlock()
-	if op != last {
-		return errHAStaleSwitch
-	}
-	return do()
-}
+const (
+	haNextNone    haNext = iota // nobody can tell where the latest data is
+	haNextWrite                 // the primary takes writes again
+	haNextPromote               // promote the standby, the primary has the latest data
+	haNextDone                  // the standby was promoted
+	haNextDemote                // demote the standby and get its data
+	haNextPull                  // it is demoted, get its data
+)
 
-// claimStandby starts a switch, or a further part of one that may have requests
-// on the way. legacy: the standby has an older version. Its role is from the
-// health check then, and earlier requests may still change it.
-func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer haSwitchState, legacy bool, err error) {
-	for range 3 {
-		m.mu.Lock()
-		m.cfg.SwitchOp = max(m.cfg.SwitchOp, peer.Op) + 1
-		op := m.cfg.SwitchOp
-		err := m.saveLocalStateLocked()
-		m.mu.Unlock()
-		if err != nil {
-			return peer, false, fmt.Errorf("save the switch: %w", err)
+// nextOfSwitch is the only place that says what may follow on what. lease and
+// pending are what this stopped primary saved, peer is the standby answering a
+// claim. While the demoted standby has the latest data, nothing but getting it
+// from there or undoing the demotion (undoFailback) may follow.
+func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSwitchState) haNext {
+	back := action == "failback"
+	toStandby := pending != nil && pending.Action != "failback"
+	if peer.Role == "primary" {
+		switch {
+		case peer.Epoch < lease.Epoch:
+			return haNextNone
+		case back:
+			return haNextDemote
+		case toStandby:
+			return haNextDone
 		}
-		peer = haSwitchState{}
-		err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+haSwitchPath, haSwitchState{Op: op}, &peer)
-		if isPeerTooOld(err) {
-			ph, _, err := m.queryConfirmedPeerHealth(ctx, standby)
-			if err == nil && !ph.Router.Supported {
-				err = errHARouterUpgrade
-			}
-			return haSwitchState{Op: op, Role: ph.Role, Epoch: ph.Epoch}, true, err
-		}
-		if err != nil {
-			return peer, false, err
-		}
-		if peer.Op > op { // it knows of a later one
-			continue
-		}
-		if peer.Op != op || peer.Role != "primary" && peer.Role != "standby" {
-			break
-		}
-		return peer, false, nil
+		return haNextNone
 	}
-	return peer, false, fmt.Errorf("unclear answer from %s", standby.Name)
+	switch {
+	case pending != nil && !toStandby && back && peer.Epoch == pending.Epoch:
+		return haNextPull
+	case peer.Latest:
+		if back && peer.Epoch >= lease.Epoch {
+			return haNextDemote // once more, this hub does not know of the first time
+		}
+	case toStandby && peer.Epoch < pending.Epoch, // it was not promoted
+		pending == nil && lease.HolderID == "primary" && peer.Epoch <= lease.Epoch: // only the arbiter stopped this hub
+		if back {
+			return haNextWrite
+		}
+		return haNextPromote
+	}
+	return haNextNone
 }
 
 // switchNotStarted is for a standby that could not be claimed: neither hub has
@@ -173,17 +118,21 @@ func (m *haManager) twoHubsWrite(standby WarmStandby, epoch uint64) error {
 	return err
 }
 
-// switchOpenLocked: the standby must stay the same until the switch is over.
+// switchOpenLocked: the standby must stay the same until the primary takes
+// writes again. While a switch runs, switchMu sees to that.
 func (m *haManager) switchOpenLocked() bool {
-	return m.isLeaseHeldByStandbyLocked() || m.cfg.Pending != nil || m.failover.State == "switching"
+	return m.isLeaseHeldByStandbyLocked() || m.cfg.Pending != nil || m.needsBootArbitration && m.cfg.ActiveWarmID != ""
 }
 
 // switchUnchanged returns a check, under m.mu, that this hub is still where the
-// switch op left it.
-func (m *haManager) switchUnchanged(op uint64, standby WarmStandby, stage string) func() error {
+// claim left it.
+func (m *haManager) switchUnchanged(claim string, standby WarmStandby, stage string) func() error {
 	return func() error {
 		active, p := m.activeWarmLocked(), m.cfg.Pending
-		if m.cfg.SwitchOp != op || m.role != "fenced" || p == nil || p.Stage != stage || p.TargetID != standby.ID ||
+		if p == nil {
+			p = &HATransition{TargetID: standby.ID}
+		}
+		if m.standbyClaim.id != claim || m.role != "fenced" || p.Stage != stage || p.TargetID != standby.ID ||
 			active == nil || active.ID != standby.ID || active.URL != standby.URL {
 			return errHASwitchChanged
 		}
@@ -192,21 +141,22 @@ func (m *haManager) switchUnchanged(op uint64, standby WarmStandby, stage string
 }
 
 // undoDemotionLocked takes writes again after the demotion for a failback at
-// epoch. The database is still the one from before: nothing was installed
+// the epoch of ask. The database is still the one from before: nothing was installed
 // since. Needs syncCommitMu.
-func (m *haManager) undoDemotionLocked(ctx context.Context, epoch uint64) (haSwitchState, error) {
+func (m *haManager) undoDemotionLocked(ctx context.Context, ask haSwitchState) (haSwitchState, error) {
+	epoch, id := ask.Epoch, ask.ID
 	m.mu.RLock()
-	last, lease, role, snap, op := m.cfg.LastTransition, m.cfg.Lease, m.role, m.standbySnapSHA, m.cfg.SwitchOp
+	last, lease, role, latest := m.cfg.LastTransition, m.cfg.Lease, m.role, m.hasLatestLocked()
 	m.mu.RUnlock()
 	next := epoch + 1
 	if role == "primary" && last != nil && last.Action == haTransitionUndone && last.Epoch == next && lease.Epoch == next {
-		return haSwitchState{Op: op, Role: role, Epoch: next}, nil // asked twice
+		return haSwitchState{ID: id, Role: role, Epoch: next}, nil // asked twice
 	}
-	if role != "standby" || last == nil || last.Action != "failback" || last.Epoch != epoch || lease.Epoch != epoch || snap != "" {
+	if role != "standby" || last == nil || last.Epoch != epoch || lease.Epoch != epoch {
 		return haSwitchState{}, errHAStaleSwitch
 	}
-	if !last.WasActive {
-		return haSwitchState{}, errHANeverActive
+	if !latest {
+		return haSwitchState{}, errHANotLatest
 	}
 	unchanged := func() error {
 		if m.role != "standby" || m.cfg.Lease != lease {
@@ -214,26 +164,26 @@ func (m *haManager) undoDemotionLocked(ctx context.Context, epoch uint64) (haSwi
 		}
 		return nil
 	}
-	next, err := m.startWriting(ctx, next, haLeaseRollback, unchanged, func(epoch uint64) {
+	next, err := m.startWriting(ctx, next, haLeaseRollback, 0, unchanged, func(epoch uint64) {
 		m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
 		m.cfg.LastTransition = &HATransition{Epoch: epoch, Action: haTransitionUndone, Holder: m.primaryName(), Stage: "committed", CommittedAt: m.now()}
 	})
 	if err != nil {
 		return haSwitchState{}, err
 	}
-	return haSwitchState{Op: op, Role: "primary", Epoch: next}, nil
+	return haSwitchState{ID: id, Role: "primary", Epoch: next}, nil
 }
 
-// takeWritesAgain makes this fenced primary active at epoch, for the switch op
-// that has claimed the standby and found it passive.
-func (m *haManager) takeWritesAgain(ctx context.Context, op uint64, standby WarmStandby, epoch uint64, cause error) error {
+// takeWritesAgain makes this fenced primary active at epoch, after a claim
+// that found the standby passive.
+func (m *haManager) takeWritesAgain(ctx context.Context, claim string, standby WarmStandby, epoch uint64, cause error) error {
 	m.mu.RLock()
 	stage, action := "", m.failover.Action
 	if m.cfg.Pending != nil {
 		stage = m.cfg.Pending.Stage
 	}
 	m.mu.RUnlock()
-	_, err := m.startWriting(ctx, epoch, haLeaseRollback, m.switchUnchanged(op, standby, stage), func(uint64) {
+	_, err := m.startWriting(ctx, epoch, haLeaseRollback, m.claimUntil(), m.switchUnchanged(claim, standby, stage), func(uint64) {
 		m.failover = HAFailoverState{State: "idle", UpdatedAt: m.now()}
 		if cause != nil {
 			m.failover.Error = cause.Error()
@@ -248,7 +198,8 @@ func (m *haManager) takeWritesAgain(ctx context.Context, op uint64, standby Warm
 // startWriting is the one way back to writing for a hub that was stopped for a
 // switch. It goes on at epoch, or at the later one that the arbiter grants.
 // unchanged and change are called under m.mu, right before and in the change.
-func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason string, unchanged func() error, change func(epoch uint64)) (uint64, error) {
+// With until it has to be done by that time on m.clock.
+func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason string, until time.Duration, unchanged func() error, change func(epoch uint64)) (uint64, error) {
 	if reason == haLeaseRollback {
 		if err := m.restoreRouterBase(); err != nil {
 			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified
@@ -263,13 +214,13 @@ func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason strin
 			return 0, err
 		}
 		defer m.unlockLeaseOp()
-		grant, until, err := m.acquireArbiterLeaseBounded(ctx, epoch, m.effectiveLeaseTTL(graceMin), reason, 0)
+		grant, leaseUntil, err := m.acquireArbiterLeaseBounded(ctx, epoch, m.effectiveLeaseTTL(graceMin), reason, 0)
 		if err != nil {
 			return 0, fmt.Errorf("acquire the exclusive lease: %w", err)
 		}
-		epoch, deadline = grant.Epoch, until
+		epoch, deadline = grant.Epoch, leaseUntil
 	}
-	if err := m.commitWriting(epoch, deadline, unchanged, change); err != nil {
+	if err := m.commitWriting(epoch, deadline, until, unchanged, change); err != nil {
 		if !deadline.IsZero() {
 			_ = m.releaseArbiterLease(ctx, epoch)
 		}
@@ -282,7 +233,7 @@ func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason strin
 	return epoch, nil
 }
 
-func (m *haManager) commitWriting(epoch uint64, deadline time.Time, unchanged func() error, change func(epoch uint64)) error {
+func (m *haManager) commitWriting(epoch uint64, deadline time.Time, until time.Duration, unchanged func() error, change func(epoch uint64)) error {
 	if m.srv != nil {
 		m.srv.haWriteMu.Lock()
 		defer m.srv.haWriteMu.Unlock()
@@ -303,7 +254,11 @@ func (m *haManager) commitWriting(epoch uint64, deadline time.Time, unchanged fu
 	m.primaryDownSince = time.Time{}
 	m.setLeaseDeadlineLocked(deadline)
 	change(epoch)
-	if err := m.saveConfigLocked(); err != nil {
+	err := m.saveConfigLocked()
+	if err == nil && until > 0 && m.clock() > until { // nobody has seen the new role yet
+		err = errHASwitchChanged
+	}
+	if err != nil {
 		m.stopLeaseTimerLocked()
 		m.setCommitLeaseLocked(time.Time{})
 		m.leaseExpiresAt = time.Time{}
@@ -339,6 +294,7 @@ func (m *haManager) stayUncertain(action string, standby WarmStandby, step int, 
 	m.mu.Lock()
 	m.failover.State, m.failover.Action, m.failover.TargetID, m.failover.Step = "uncertain", action, standby.ID, step
 	m.failover.StandbyRole, m.failover.Error, m.failover.UpdatedAt = peer, cause.Error(), m.now()
+	m.failover.StandbyOld = errors.Is(cause, errHAPeerTooOld)
 	m.mu.Unlock()
 	return fmt.Errorf("%w: %w", errHAUncertainState, cause)
 }
@@ -351,7 +307,7 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	defer cancel()
 	peer, legacy, err := m.claimStandby(ctx, standby)
 	if err == nil && legacy && peer.Role != "primary" {
-		return m.stayUncertain("failback", standby, step, peer.Role, fmt.Errorf("%w; %v", cause, errHAPeerTooOld))
+		return m.stayUncertain("failback", standby, step, peer.Role, fmt.Errorf("%w; %w", cause, errHAPeerTooOld))
 	}
 	if err != nil {
 		return m.stayUncertain("failback", standby, step, "", fmt.Errorf("%w; %v", cause, err))
@@ -371,7 +327,7 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 			log.Printf("ha: release the exclusive lease: %v", err)
 		}
 		var out haSwitchState
-		err = m.callPeer(ctx, m.httpClient, standby, http.MethodPut, standby.URL+haUndoPath, haSwitchState{Op: peer.Op, Epoch: epoch}, &out)
+		err = m.callPeer(ctx, m.httpClient, standby, http.MethodPut, standby.URL+haUndoPath, haSwitchState{ID: peer.ID, Epoch: epoch}, &out)
 		if err == nil && (out.Role != "primary" || out.Epoch <= epoch) {
 			err = fmt.Errorf("unclear answer from %s", standby.Name)
 		}
@@ -390,4 +346,21 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 		log.Printf("ha: save that %s takes writes again: %v", standby.Name, err) // the saved state is as safe
 	}
 	return fmt.Errorf("not switched, %s takes writes again: %w", standby.Name, cause)
+}
+
+// failoverLocked adds the switches that can lead out of the state.
+func (m *haManager) failoverLocked() HAFailoverState {
+	st, p := m.failover, m.cfg.Pending
+	if st.State != "uncertain" {
+		return st
+	}
+	switch {
+	case p == nil || p.Action == "failback" || st.StandbyRole == "primary":
+		st.Actions = []string{"failback"}
+	case st.StandbyOld:
+		st.Actions = []string{"drill"}
+	default:
+		st.Actions = []string{"failback", "drill"}
+	}
+	return st
 }

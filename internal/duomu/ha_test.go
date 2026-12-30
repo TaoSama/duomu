@@ -1741,7 +1741,7 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	ws := primary.ha.Status().WarmStandbys[0]
 	nextEpoch := primary.ha.Status().Lease.Epoch + 1
 	if err := primary.ha.callPeerJSONWithClient(context.Background(), primary.ha.httpClient, ws, http.MethodPut, ws.URL+"/api/ha/demote", map[string]any{
-		"switch_op": standby.ha.cfg.SwitchOp,
+		"switch_id": standby.ha.claim.id,
 		"epoch":     nextEpoch,
 		"action":    "failback",
 		"holder":    "hub-primary",
@@ -2689,10 +2689,13 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 	cutPrimaryFromArbiter.Store(false)
 	cutStandbyFromPrimary.Store(false)
 	primary.ha.mu.Lock()
+	target := primary.ha.activeWarmLocked()
 	primary.ha.cfg.Pending = &HATransition{
-		Epoch:  2,
-		Action: "failback",
-		Stage:  "failback_uncertain",
+		Epoch:     2,
+		Action:    "failback",
+		TargetID:  target.ID,
+		TargetURL: target.URL,
+		Stage:     "failback_uncertain",
 	}
 	_ = primary.ha.saveLocalStateLocked()
 	primary.ha.mu.Unlock()
