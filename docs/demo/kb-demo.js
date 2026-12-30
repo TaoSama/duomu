@@ -56,6 +56,8 @@
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
+  let mockGroup = { enabled: false, version: 1, block: [{ text: "示例项目", mention: true }, { text: "示例项目周会群" }] };
+  let mockDepartments = { count: 2, at: "2026-12-01T10:00:00Z", proposed: { at: "2026-12-29T10:00:00Z", count: 3, added: ["示例公司-研发中心-测试组"], removed: [], digest: "demo" } };
   let mockRules = {
     version: 0,
     chat_layers: [["mentions", "mine"], ["dm"], ["group"], ["bot"], ["official"], ["muted"], ["topic_group"], ["collapsed"], ["done"]],
@@ -126,6 +128,14 @@
       return kbJSON({ settings: mockSettings, machines, status: kbFrame().kb_status, status_error: "", rev: mockSettings.version,
         placement: { machine: mockSettings.machine, state: "ready" },
         generation: { state: !mockSettings.enabled ? "paused" : mockSettings.model ? "ready" : "unbound" } });
+    }
+    if (p === "/api/super/kb/group") {
+      if (init?.method === "POST") mockGroup = { ...JSON.parse(init.body), version: mockGroup.version + 1 };
+      return kbJSON(mockGroup);
+    }
+    if (p === "/api/super/asker-departments") {
+      if (init?.method === "POST") mockDepartments = { count: 3, at: "2026-12-30T10:00:00Z" };
+      return kbJSON(mockDepartments);
     }
     if (p === "/api/super/kb/retry") {
       return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });

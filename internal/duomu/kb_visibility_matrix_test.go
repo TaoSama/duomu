@@ -26,6 +26,7 @@ var kbMatrixReads = []string{
 	"/api/kb/search", "/api/kb/map", "/api/kb/tree", "/api/kb/trash",
 	"/api/super/kb/search", "/api/super/kb/list", "/api/super/kb/show/{id}",
 	"/api/super/kb/history/status", "/api/super/kb/settings", "/api/super/kb/rules",
+	"/api/super/kb/group", "/api/super/kb/group/search",
 }
 
 // kbRoutePatterns finds every route registration in the parsed files, through
@@ -180,7 +181,7 @@ func TestKBVisibilityRouteInventory(t *testing.T) {
 	for _, p := range problems {
 		t.Error(p)
 	}
-	if len(kbWriteChecks) != 23 {
+	if len(kbWriteChecks) != 24 {
 		t.Errorf("KB has %d write routes, update the reviewed count", len(kbWriteChecks))
 	}
 	for _, path := range kbMatrixReads {
@@ -368,7 +369,7 @@ func TestKBVisibilityHTTPMatrix(t *testing.T) {
 					ids = []string{"open", m.raw, m.promoted, m.oldPromotion(), "edition", "profile", "proj"}
 				}
 				panes := []string{""}
-				if strings.HasPrefix(route, "/api/super/kb/") && !strings.HasSuffix(route, "/settings") && !strings.HasSuffix(route, "/rules") {
+				if strings.HasPrefix(route, "/api/super/kb/") && !strings.HasSuffix(route, "/settings") && !strings.HasSuffix(route, "/rules") && !strings.HasSuffix(route, "/group") {
 					panes = []string{"inside", "outside"}
 				}
 				for _, pane := range panes {
@@ -436,6 +437,13 @@ func (m kbMatrix) checkRead(state, route, id, pane string) {
 		want := state == "partial" || state == "all"
 		if strings.Contains(result, m.raw) != want {
 			m.Errorf("human recovery list: %s", result)
+		}
+		return
+	}
+	if route == kbGroupSearchPath { // nobody's question is being answered here
+		m.noHiddenText(path+" "+pane, result)
+		if strings.Contains(result, `"title"`) {
+			m.Errorf("%s %s: %s", path, pane, result)
 		}
 		return
 	}

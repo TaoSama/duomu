@@ -412,6 +412,7 @@ func isScopedWorkerAllowedRoute(r *http.Request) bool {
 	case http.MethodGet:
 		return p == "/api/super/report" ||
 			p == "/api/super/context" ||
+			p == kbGroupSearchPath ||
 			isSingleSegmentPath(p, "/api/super/show/", "") ||
 			p == "/api/super/ext-actions" ||
 			p == "/api/ext-actions"

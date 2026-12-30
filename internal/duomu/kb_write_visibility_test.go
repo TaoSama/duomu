@@ -29,6 +29,11 @@ var kbWriteChecks = map[string]func(kbMatrix){
 		m.post("/api/super/kb/note", "inside", kbBody{"object_id": "open", "text": "probe"}, http.StatusOK)
 		assertKBSourceTestCount(m.T, m.db, "SELECT count(*) FROM kb_note_owners", 1)
 	},
+	"/api/super/kb/group": func(m kbMatrix) {
+		body := kbBody{"block": []kbBody{{"text": "示例项目", "mention": true}}}
+		m.post("/api/super/kb/group", "", body, http.StatusOK)
+		m.post("/api/super/kb/group", "", body, http.StatusConflict)
+	},
 	"/api/kb/merges/unmerge": func(m kbMatrix) {
 		seedKBNode(m.T, m.Super, "topic2", kbKindTopic, "另一主题")
 		seedKBNode(m.T, m.Super, "topic3", kbKindTopic, "第三主题")

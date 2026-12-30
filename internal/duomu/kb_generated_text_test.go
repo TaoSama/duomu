@@ -77,15 +77,15 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 	registry := map[string]map[string]string{
 		"file": {
 			checked:                      "usableSummary",
-			"compares, never returns it": "topicSummaryFileCurrent ensureObjectFileCurrent",
+			"compares, never returns it": "topicSummaryFileCurrent ensureObjectFileCurrent quoted",
 			"written by people":          "readNote",
 			"not model text":             "readText readJSON appendText handlesKey readKBOwnerRecord",
 		},
 		"kb_entity_meta": {
-			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects kbLoadDedupeProjects",
+			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects kbLoadDedupeProjects kbGroupUnits",
 			"schema, locks and scheduling fields only": "kbSchema kbHumanTopic restoreLockedFields enrichEntryViews purgeForgottenProfile rollingCompressNews buildProjectRefreshInput" +
 				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistill",
-			"compares names, never returns them":                      "kbFindTopicByNormTx",
+			"compares names, never returns them":                      "kbFindTopicByNormTx loadKBGroupLibrary",
 			"the note is rendered again with the points and compared": "kbSearch reconcileDerivedTopics",
 			"writes the row back; the archive stays retired if it was": "loadKBEntityMeta applyKBCompressPeopleTx applyProjects applyTopicMerge evolveCompressedProjectsTx fileTopicCandidatesTx" +
 				" kbRebuildTopicDerivedTx mergeObjects saveKBTopicPointsTx syncChatPeopleScoresTx unmerge",
@@ -99,8 +99,8 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 			"one-off format conversion": "migrateLegacyContributionsToB1B2",
 		},
 		"kb_project_log": {
-			checked: "kbProjectLogRowsAfter kbEntryTimeline kbDerivedVisibleSQL",
-			"which, not what": "kbSchema kbAppendProjectLogTx kbAutoPruneGuards kbDependentSources kbMixedRowsSQL kbProfilesCiting kbForgetProfilesTx foldedProfiles fileTopicCandidatesTx" +
+			checked: "kbProjectLogRowsAfter kbEntryTimeline kbDerivedVisibleSQL kbGroupUnits",
+			"which, not what": "loadKBGroupLibrary kbSchema kbAppendProjectLogTx kbAutoPruneGuards kbDependentSources kbMixedRowsSQL kbProfilesCiting kbForgetProfilesTx foldedProfiles fileTopicCandidatesTx" +
 				" kbResetSourceTopicDistillTx kbRestartGenerationTx kbSplitProfilesTx mergeObjects scheduleProjectTopicDistill",
 			"deletes":                   "kbForgetMixedRowsTx kbForgetSourceDerivedTx unmerge",
 			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2",

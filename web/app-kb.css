@@ -366,6 +366,18 @@ a.kb-src-row:hover { background: var(--bg-2); }
 #kb-placement .ext-field { min-width: 0; grid-template-columns: auto minmax(0, auto); }
 #kb-placement :is(select, .pick) { min-width: 0; }
 #kb-machine-move { flex: none; }
+#kb-group-card .kb-set-row:has(> .kb-group-list) { display: block; }
+#kb-group-card .kb-set-row > .set-row-desc { display: block; }
+#kb-group-departments { display: block; }
+#kb-group-departments > .btn { margin-top: 8px; }
+.kb-group-changes { margin-top: 8px; font-size: var(--fs-small); color: var(--t-secondary); }
+.kb-group-changes ul { max-height: 240px; margin: 6px 0 0; padding-left: 18px; overflow: auto; overflow-wrap: anywhere; }
+.kb-group-list {
+  display: block; width: 100%; box-sizing: border-box; margin-top: 8px; resize: vertical;
+  font-size: var(--fs-meta); line-height: var(--lh-body);
+}
+.kb-group-status { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .kb-group-list { font-size: var(--fs-lead); } }
 
 /* ─── settings sections ─── */
 .kb-rule-layer { border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); overflow: hidden; }

@@ -20,7 +20,7 @@ duomuApp.register(function* (shared) {
   const activityLogKinds = ["extension", "res_warn", "res_crit", "res_ok", "worker_rss", "node_offline", "node_reconnect",
     "small_model_fail", "small_model_ok", "small_model_tunnel", "small_model_tunnel_ok",
     "quiet_ask", "auto_approve", "auto_trust", "auto_skip", "silent_ack", "task_done", "worker_gc",
-    "worker_resume", "worker_compact", "auto_archive"];
+    "worker_resume", "worker_compact", "auto_archive", "kb_group_search"];
 
   function activityLogsSegHTML() {
     return `<div class="events-seg-row"><div class="seg events-seg">${[
