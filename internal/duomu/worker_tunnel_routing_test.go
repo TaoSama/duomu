@@ -214,12 +214,10 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 	type spawnOut struct {
 		started <-chan error
 		err     error
-		elapsed time.Duration
 	}
 	runSpawn := func(name string) <-chan spawnOut {
 		ch := make(chan spawnOut, 1)
 		go func() {
-			start := time.Now()
 			_, started, err := sp.Spawn(SpawnSpec{
 				Name:    name,
 				Kind:    "claude",
@@ -234,7 +232,7 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 					resultCh <- <-started
 				}()
 			}
-			ch <- spawnOut{started: resultCh, err: err, elapsed: time.Since(start)}
+			ch <- spawnOut{started: resultCh, err: err}
 		}()
 		return ch
 	}
@@ -243,49 +241,35 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 	ch1 := runSpawn("stalled-1")
 	ch2 := runSpawn("stalled-2")
 
-	// Wait until both probe slots are occupied by the in-flight yamux pre-checks.
-	slotsFull := time.Now().Add(2 * time.Second)
-	for time.Now().Before(slotsFull) {
-		sp.mu.Lock()
-		inFlight := len(sp.liveNameProbes[m.ID])
-		sp.mu.Unlock()
-		if inFlight == maxLiveTakenNameProbes {
-			break
+	bothStalled := func(when string) {
+		t.Helper()
+		if len(ch1)+len(ch2) > 0 {
+			t.Fatalf("%s, the first spawns were no longer waiting for the tunnel", when)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-
-	// sp.mu must remain free while the remote pre-checks are waiting on yamux.
-	lockOK := make(chan struct{})
-	go func() {
+	// Both can only take their slots while neither holds sp.mu, which this needs too.
+	waitFor(t, "both probe slots to be taken", func() bool {
 		sp.mu.Lock()
-		sp.mu.Unlock()
-		close(lockOK)
-	}()
-	select {
-	case <-lockOK:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("sp.mu was held while remote yamux pre-checks were stalled")
-	}
+		defer sp.mu.Unlock()
+		return len(sp.liveNameProbes[m.ID]) == maxLiveTakenNameProbes
+	})
+	bothStalled("with both slots taken")
 
 	// While both slots are held by in-flight probes, a third concurrent spawn
-	// must skip creating another stuck probe and degrade immediately.
+	// must skip creating another stuck probe and go on before they give up.
 	out3 := <-runSpawn("stalled-3")
 	if out3.err != nil {
 		t.Fatalf("spawn #3 setup error = %v, want nil", out3.err)
 	}
-	if out3.elapsed > 350*time.Millisecond {
-		t.Fatalf("spawn #3 did not hit probe cap fast-path: elapsed=%v", out3.elapsed)
-	}
+	bothStalled("when spawn #3 went on")
 
+	// They give up by themselves, the tunnel is still stalled. How long that takes
+	// is checked on a fake clock, for a remote list that does not answer.
 	out1 := <-ch1
 	out2 := <-ch2
 	for idx, out := range []spawnOut{out1, out2} {
 		if out.err != nil {
 			t.Fatalf("spawn #%d setup error = %v, want nil", idx+1, out.err)
-		}
-		if out.elapsed > tickListWait+350*time.Millisecond {
-			t.Fatalf("spawn #%d exceeded 3s budget: elapsed=%v", idx+1, out.elapsed)
 		}
 	}
 
@@ -302,15 +286,9 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 		}
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	waitFor(t, "the probe slots to drain after closing the tunnel", func() bool {
 		sp.mu.Lock()
-		inFlight := len(sp.liveNameProbes[m.ID])
-		sp.mu.Unlock()
-		if inFlight == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("probe slots did not drain after closing stalled yamux tunnel")
+		defer sp.mu.Unlock()
+		return len(sp.liveNameProbes[m.ID]) == 0
+	})
 }
