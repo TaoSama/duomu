@@ -80,3 +80,9 @@
   .prompt-link { position: relative; }
   .prompt-link::after { content: ""; position: absolute; inset: -6px 0; }
 }
+@media (max-width: 599.98px) {
+  .prompt-tools { grid-template-columns: minmax(0, 1fr) auto; }
+  .prompt-tools > .prompt-tabs:only-child, .prompt-tools > .prompt-search { grid-column: 1 / -1; }
+  /* Room for the reach of the tabs above and of the field itself. */
+  .prompt-tools > .prompt-search { margin-top: 3px; }
+}
