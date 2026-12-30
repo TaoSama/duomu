@@ -154,11 +154,15 @@
         ${icon("file-text")}<span class="worker-turn-path"><strong>${esc(f.path.slice(split))}</strong><small>${esc(f.path.slice(0, split))}</small></span>${counts(f)}${arrow()}</button>`;
     });
     const others = rows.slice(initialFiles);
+    const moreId = `worker-turn-more-${index}`;
     return `<section class="worker-turn-receipt" aria-label="${esc(tx("wt.receiptAria", "本轮改动文件"))}">
       <header>${icon("file-text")}<strong>${tx("wt.receiptTitle", "本轮改动")}</strong><span>${tx("wt.fileCount", "{n} 个文件", { n: rows.length })}</span>${counts(total)}</header>
       ${rows.slice(0, initialFiles).join("")}
       ${turn.partial ? `<p class="worker-diff-note">${tx("wt.excerptNote", "本轮改动节选")}</p>` : ""}
-      ${others.length ? `<details class="worker-turn-more" data-i="files${index}" ${open ? "open" : ""}><summary>${arrow()}${tx("wt.moreFiles", "其余 {n} 个文件", { n: others.length })}</summary>${others.join("")}</details>` : ""}
+      ${others.length ? `<div class="worker-turn-more" data-i="files${index}" data-list-fold-container${open ? ' data-open="1"' : ""}>
+        <div class="worker-turn-more-rows" id="${moreId}"${open ? "" : " hidden"}>${others.join("")}</div>
+        <button type="button" class="worker-turn-more-toggle" data-turn-files-toggle="files${index}" data-more-count="${others.length}" data-list-fold-toggle aria-expanded="${open ? "true" : "false"}" aria-controls="${moreId}">${arrow()}<span>${esc(open ? tx("common.collapse", "收起") : tx("wt.moreFiles", "其余 {n} 个文件", { n: others.length }))}</span></button>
+      </div>` : ""}
       </section>`;
   }
 
@@ -622,6 +626,23 @@
     clock.hidden = false;
   }
 
+  function collapseMore(el) {
+    if (!el || typeof el.querySelectorAll !== "function") return;
+    for (const wrap of el.querySelectorAll('.worker-turn-more[data-open="1"]')) {
+      delete wrap.dataset.open;
+      const rowsEl = wrap.querySelector(".worker-turn-more-rows");
+      if (rowsEl) rowsEl.hidden = true;
+      const btn = wrap.querySelector("[data-turn-files-toggle]");
+      if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("is-sticky", "is-stuck");
+        const label = btn.querySelector("span");
+        const moreCount = Number(btn.dataset?.moreCount) || rowsEl?.children?.length || 0;
+        if (label) label.textContent = tx("wt.moreFiles", "其余 {n} 个文件", { n: moreCount });
+      }
+    }
+  }
+
   function bind(el, msgs, receipts, options = {}) {
     el._workerTurn = { msgs, receipts, onQuote: options.onQuote };
     if (el._workerTurnBound) return;
@@ -630,6 +651,31 @@
       const button = event.target.closest("button");
       const d = button?.dataset;
       if (!d) return;
+      if (d.turnFilesToggle !== undefined) {
+        const wrap = button.closest(".worker-turn-more");
+        const rowsEl = wrap?.querySelector(".worker-turn-more-rows");
+        if (!wrap || !rowsEl) return;
+        const wasOpen = wrap.dataset.open === "1";
+        const oldBtnTop = typeof button.getBoundingClientRect === "function" ? button.getBoundingClientRect().top : NaN;
+        const nextOpen = !wasOpen;
+        if (nextOpen) wrap.dataset.open = "1";
+        else delete wrap.dataset.open;
+        rowsEl.hidden = !nextOpen;
+        button.setAttribute("aria-expanded", String(nextOpen));
+        const label = button.querySelector("span");
+        const moreCount = Number(d.moreCount) || rowsEl.children.length;
+        if (label) {
+          label.textContent = nextOpen
+            ? tx("common.collapse", "收起")
+            : tx("wt.moreFiles", "其余 {n} 个文件", { n: moreCount });
+        }
+        const scroller = globalThis.duomuListFold?.findScroller(button) || globalThis.duomuListFold?.findScroller(el);
+        if (scroller) globalThis.duomuListFold.attach(scroller);
+        if (!nextOpen && scroller) {
+          globalThis.duomuListFold.alignCollapsedToggle(scroller, button, oldBtnTop, { focus: true });
+        }
+        return;
+      }
       if (d.turnFailure !== undefined) reveal(el, d.turnFailure);
       if (d.turnFile === undefined) return;
       const state = el._workerTurn;
@@ -658,5 +704,5 @@
     });
   }
 
-  window.duomuWorkerTurns = { pending, retryKind, isRealUserTurn, isTurnBoundary, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, extractQuote, openDiff, reveal };
+  window.duomuWorkerTurns = { pending, retryKind, isRealUserTurn, isTurnBoundary, plan, receipt, failureRows, toolLinks, live, tick, collapseMore, bind, diffLines, dialogHTML, extractQuote, openDiff, reveal };
 })();

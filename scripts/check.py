@@ -168,6 +168,7 @@ BROWSER_TESTS = (
     "scripts/test/foldable-layout.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/today-fold-toggle-browser.test.mjs",
+    "scripts/test/shared-list-fold-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/activity-logs-browser.test.mjs",
     "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs",

@@ -267,7 +267,23 @@ duomuApp.register(function* (shared) {
       return;
     } else if (ev.target.closest("[data-act=ext-more]")) {
       ev.preventDefault();
+      const moreBtn = ev.target.closest("[data-act=ext-more]");
+      const collapsing = !!shared.extAll;
+      const moreFold = moreBtn.closest?.("[data-fold]")?.dataset?.fold || "";
+      const oldBtnTop = typeof moreBtn.getBoundingClientRect === "function" ? moreBtn.getBoundingClientRect().top : NaN;
       shared.extAll = !shared.extAll; shared.store.set("extAll", shared.extAll);
+      (0, shared.renderSessions)();
+      if (moreFold && typeof CSS !== "undefined" && CSS.escape) {
+        const box = (0, shared.$)("#side-groups");
+        const scroller = globalThis.duomuListFold?.findScroller(box);
+        const sel = `[data-fold="${CSS.escape(moreFold)}"] [data-act="ext-more"]`;
+        if (collapsing && scroller) {
+          globalThis.duomuListFold.alignCollapsedToggle(scroller, sel, oldBtnTop, { focus: true });
+        } else {
+          box?.querySelector?.(sel)?.focus?.({ preventScroll: true });
+        }
+      }
+      return;
     } else return;
     if (v || k) (0, shared.loadVisibleLifecycle)();
     (0, shared.renderSessions)();

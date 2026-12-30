@@ -1,0 +1,13 @@
+/* Shared sticky-bottom rules for inline-expanding long lists. */
+@media (min-height: 501px) {
+  :is([data-list-fold-toggle], [data-list-fold-sticky]).is-sticky {
+    position: sticky;
+    bottom: var(--list-fold-bottom, 0px);
+    z-index: 3;
+    background: var(--list-fold-bg, var(--bg));
+  }
+  :is([data-list-fold-toggle], [data-list-fold-sticky]).is-stuck {
+    border-top: var(--bw) solid var(--line);
+    border-radius: 0;
+  }
+}

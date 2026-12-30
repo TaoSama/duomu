@@ -484,7 +484,7 @@ function mountTodayHarness({ nowMs, intlSpy }) {
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["list-fold.js", "workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   return {
