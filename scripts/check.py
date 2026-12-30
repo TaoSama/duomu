@@ -167,6 +167,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-search-ui.test.mjs",
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
+    "scripts/test/unread-window-browser.test.mjs",
     "scripts/test/layout-shift-hooks-browser.test.mjs",
     "scripts/test/layout-shift-devices-browser.test.mjs",
     "scripts/test/conn-row-hit-browser.test.mjs",

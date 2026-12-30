@@ -11,6 +11,7 @@ duomuApp.register(function* (shared) {
     get startOver() { return startOver; },
     get login() { return login; },
     get pair() { return pair; },
+    get reconcileAuthPrincipal() { return reconcileAuthPrincipal; },
     get initialPaneState() { return initialPaneState; },
     get state() { return state; }, set state(value) { state = value; },
     get localState() { return localState; }, set localState(value) { localState = value; },
@@ -396,7 +397,20 @@ duomuApp.register(function* (shared) {
     state = mergedState();
     (0, shared.renderSide)();
   }
-  const superRead = duomuChatUnread.create();
+  let superRead = duomuChatUnread.create();
+  let lastChatPrincipal = "";
+  function reconcileAuthPrincipal(principal) {
+    const next = String(principal || "");
+    if (!next) return false;
+    const switched = Boolean(lastChatPrincipal && lastChatPrincipal !== next);
+    lastChatPrincipal = next;
+    if (!switched) return false;
+    shared.chatHistoryRevisionChanged?.();
+    sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+    superRead = duomuChatUnread.create();
+    if (Array.isArray(shared.pendingSays)) shared.pendingSays.length = 0;
+    return true;
+  }
   let readPlacement = 0, readOpenPending = false, readSending = false;
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let freshnessSeq = 0, supFreshness = 0;
@@ -764,9 +778,12 @@ duomuApp.register(function* (shared) {
       ev._activityAt = Date.now();
       if (typeof markSSEConnected === "function" && markSSEConnected()) (0, shared.$)("#conn").className = "conn on";
       const previous = superRead.read;
+      const prevUnread = superRead.unread;
+      const prevAboveBottom = typeof shared.viewerAboveBottom === "function" ? shared.viewerAboveBottom() : false;
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
-      sup = (0, shared.normSup)(JSON.parse(e.data));
+      const prevSup = sup;
+      sup = (0, shared.normSup)(JSON.parse(e.data), { reconcileHistory: false });
       if (typeof sup.prompt_buttons === "boolean") typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       else typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
       typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(sup.prompt_buttons_rev);
@@ -776,10 +793,12 @@ duomuApp.register(function* (shared) {
         shared.chatHistoryRevisionChanged?.();
         shared.chatTopicRevisionChanged?.();
       }
+      superRead.receive(sup.read);
+      const historyChanged = typeof shared.syncHistoryWithLive === "function"
+        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: true, prevUnread, prevAboveBottom });
       (0, shared.renderResourceAlerts)();
       if (view !== "collie") shared.renderRouterFailover?.();
       if (typeof markSupFresh === "function") markSupFresh();
-      superRead.receive(sup.read);
       (0, shared.applyWorkbench)();
       if (typeof shared.applyKB === "function") (0, shared.applyKB)();
       (0, shared.notifyPending)();
@@ -793,7 +812,7 @@ duomuApp.register(function* (shared) {
       shared.tabShell?.parkedStale("chat", "today");
       if (view === "collie") {
         const followBase = bgWantFollow && bgFollowPrev ? bgFollowPrev : previous;
-        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(followBase, follow) &&
+        const keepFollowing = !document.hidden && !readOpenPending && !shared.readingHistory && superRead.follow(followBase, follow) &&
           sup.entries.some((entry) => entry.id === superRead.read?.latest);
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
         if (readOpenPending) {
@@ -809,11 +828,11 @@ duomuApp.register(function* (shared) {
           queueBgChat({ background: true });
         } else {
           const canceledFollow = bgWantFollow && !follow;
-          if (!follow) {
+          if (!follow || shared.readingHistory) {
             bgWantFollow = false;
             bgFollowPrev = null;
           }
-          queueBgChat({ preserve: canceledFollow || (readChanged && !follow) });
+          queueBgChat({ preserve: historyChanged || shared.readingHistory || canceledFollow || (readChanged && !follow) });
           (0, shared.saveSuperRead)();
         }
       }
