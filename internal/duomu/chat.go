@@ -1029,11 +1029,14 @@ func isApprovalToolOutputLine(line string) bool {
 // Without a boundary only the last lines are kept, and complete is false
 // unless that is the whole screen, starting at the margin: an indented first
 // row is the middle of a dialog whose top scrolled away.
-func approvalQuestion(lines []string, rules []approvalRule, limit int) (question string, complete bool) {
+func approvalQuestion(lines []string, rules []approvalRule, limit int, scoped, explicitBoundary bool) (question string, complete bool) {
 	limit = max(0, min(limit, len(lines)))
-	from := max(0, limit-18)
+	from := 0
+	if !scoped {
+		from = max(0, limit-18)
+	}
 	ruleTitle := ""
-	bounded := false
+	bounded := scoped
 	for i := len(rules) - 1; i >= 0; i-- {
 		rule := rules[i]
 		if rule.idx > limit {
@@ -1052,49 +1055,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) (question
 		break
 	}
 
-	if !bounded {
-		for i := 0; i < limit; i++ {
-			// The first heading: a later one may be quoted by the command itself.
-			if approvalHeadingRe.MatchString(lines[i]) {
-				from, bounded = i, true
-				break
-			}
-		}
-	}
-
-	foundBoundary := false
-	for i := limit - 1; i >= from; i-- {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "• Queued follow-up inputs" {
-			from = i + 1
-			ruleTitle = ""
-			foundBoundary = true
-			break
-		}
-		if strings.HasPrefix(trimmed, "Welcome to Codex") {
-			from = i
-			ruleTitle = ""
-			foundBoundary = true
-			break
-		}
-	}
-	if !foundBoundary {
-		for i := limit - 1; i >= from; i-- {
-			if !approvalTabLineRe.MatchString(lines[i]) {
-				continue
-			}
-			tabStart := i
-			for tabStart > from && approvalTabLineRe.MatchString(lines[tabStart-1]) {
-				tabStart--
-			}
-			if tabStart > from {
-				from = tabStart
-				ruleTitle = ""
-			}
-			foundBoundary = true
-			break
-		}
-	}
+	foundBoundary := explicitBoundary
 	if !foundBoundary && ruleTitle == "" {
 		for i := limit - 1; i >= from; i-- {
 			if !isApprovalToolOutputLine(lines[i]) {
@@ -1105,8 +1066,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) (question
 				resultIndent := approvalIndent(lines[i])
 				for cut < limit && strings.TrimSpace(lines[cut]) != "" &&
 					!approvalTabLineRe.MatchString(lines[cut]) &&
-					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "?") &&
-					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "？") &&
+					!approvalEndsWithQuestion(strings.TrimSpace(lines[cut])) &&
 					approvalIndent(lines[cut]) > resultIndent &&
 					len(trimBlank(lines[cut+1:limit])) > 0 {
 					cut++
@@ -1192,6 +1152,8 @@ func parseApproval(screen string) Approval {
 		lines = append(lines, l)
 	}
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
+	var scoped, explicitBoundary bool
+	lines, rules, scoped, explicitBoundary = approvalDialogScope(lines, rules)
 
 	// Find the menu block: the last run of numbered or cursor-style options.
 	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can
@@ -1208,7 +1170,7 @@ func parseApproval(screen string) Approval {
 		}
 	}
 	if end < 0 {
-		a.Question = strings.Join(tailSlice(trimBlank(lines), 6), "\n")
+		a.Question = approvalQuestionTail(lines)
 		return a
 	}
 	start := end
@@ -1264,7 +1226,9 @@ func parseApproval(screen string) Approval {
 		// Tool/subagent rows are status output, not sibling options.
 		if !numbered && strings.TrimSpace(prev) != "" && !isApprovalToolOutputLine(prev) &&
 			(cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
-			len(strings.TrimSpace(prev)) <= 90 && !strings.HasSuffix(strings.TrimSpace(prev), "?") && !strings.HasSuffix(strings.TrimSpace(prev), "？") {
+			len(strings.TrimSpace(prev)) <= 90 &&
+			!approvalEndsWithQuestion(strings.TrimSpace(prev)) &&
+			!strings.HasSuffix(strings.TrimSpace(prev), ":") && !strings.HasSuffix(strings.TrimSpace(prev), "：") {
 			start--
 			continue
 		}
@@ -1289,6 +1253,10 @@ func parseApproval(screen string) Approval {
 		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) {
 			a.after++
 		}
+	}
+	if postMenu := approvalPostMenuStart(lines, end, numbered, width); postMenu >= 0 {
+		a.Question = approvalQuestionTail(lines[postMenu:])
+		return a
 	}
 
 	cur := -1
@@ -1355,7 +1323,7 @@ func parseApproval(screen string) Approval {
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
-	question, complete := approvalQuestion(lines, rules, start)
+	question, complete := approvalQuestion(lines, rules, start, scoped, explicitBoundary)
 	a.Question = question
 	_, quota := agyQuotaExhaustedDialog(a) // its options say all of it
 	a.Truncated = (!complete || strings.TrimSpace(question) == "") && !quota
