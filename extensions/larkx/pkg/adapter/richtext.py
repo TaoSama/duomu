@@ -11,7 +11,7 @@ from itertools import cycle
 # RichTextElement.Tag
 TAG_TEXT, TAG_IMG, TAG_P, TAG_AT, TAG_A, TAG_B, TAG_I, TAG_U = 1, 2, 3, 5, 6, 7, 8, 9
 TAG_EMOTION, TAG_LINK, TAG_MEDIA, TAG_LI = 10, 17, 18, 28
-TAG_QUOTE, TAG_CODE, TAG_CODE_BLOCK, TAG_CODE_BLOCK_V2 = 29, 30, 31, 37
+TAG_QUOTE, TAG_CODE, TAG_CODE_BLOCK, TAG_CODE_BLOCK_V2, TAG_MARKDOWN = 29, 30, 31, 37, 49
 MSG_POST = 2
 
 BOLD = {"fontWeight": "bold"}
@@ -180,6 +180,39 @@ EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
 RAINBOW_COLORS = ("#DC3B65", "#C95A24", "#946B00", "#168153", "#007D98", "#4169D8", "#894CC8")
 # Keep marks, punctuation and emoji with the preceding letter or digit.
 RAINBOW_RUN = re.compile(r"[^\W_][\W_]*|[\W_]+")
+# Feishu's phone client ignores a text element's color, while its Markdown element
+# reads the color of an inline <span style>. The web client keeps the same tag, but
+# prints <font> as text; the phone in turn prints any HTML block as text. So the
+# spans stay inline, on one line. Marks are written as entities: the web client
+# shows the tags when a bracket is escaped with a backslash.
+_RAINBOW_LINE = re.compile(
+    r"""(?:<span style="color:#[0-9A-F]{6}">|</span>|&#[0-9]{2,3};|[^<>&\n])+"""
+)
+_RAINBOW_TAG = re.compile(r"</?span[^>]*>")
+_MARKDOWN_MARKS = re.compile(r"^[#+=-]|[\\`*_~\[\]<>&$|]")
+
+
+def _colorable(pieces):
+    """Links, code and Feishu emoji need native elements, so their line cannot be Markdown."""
+    text = pieces_text(pieces)
+    return all(p[0] == "text" for p in pieces) and any(map(str.isalnum, text)) and not EMOJI_TOKEN.search(text)
+
+
+def _rainbow_line(text, colors):
+    """One footer line as Markdown that both the phone and web clients color."""
+    out = []
+    # A carriage return would end the Markdown line and an indent would make it code.
+    for run in RAINBOW_RUN.findall(" ".join(text.splitlines()).strip()):
+        shown = _MARKDOWN_MARKS.sub(lambda m: "&#%d;" % ord(m[0]), run)
+        out.append('<span style="color:%s">%s</span>' % (next(colors), shown) if run[0].isalnum() else shown)
+    return "".join(out)
+
+
+def rainbow_text(markdown):
+    """The visible text of a line made by _rainbow_line, or None for other Markdown."""
+    if "<span style" not in markdown or not _RAINBOW_LINE.fullmatch(markdown):
+        return None
+    return html.unescape(_RAINBOW_TAG.sub("", markdown))
 
 
 def build_plain(L, text):
@@ -269,7 +302,12 @@ def build(L, markdown, footer="", emojis=None, images=(), *, rainbow_footer=Fals
         elif b[0] == "quote":
             q = add(rt.elementIds, TAG_QUOTE, E.QuoteProperty())
             for pieces in b[1]:
-                paragraph(q.childIds, pieces, colored=index == footer_index)
+                if index == footer_index and _colorable(pieces):
+                    content = _rainbow_line(pieces_text(pieces), rainbow)
+                    add(q.childIds, TAG_MARKDOWN, E.MarkdownProperty(content=content))
+                    rt.markdownIds.append(q.childIds[-1])
+                else:
+                    paragraph(q.childIds, pieces, colored=index == footer_index)
         else:
             cb = E.CodeBlockV2Property(wordWrap=True)
             cb.language = E.CodeBlockV2Property.Language.Value(LANGUAGES.get(b[1], "PLAIN_TEXT"))
@@ -312,6 +350,21 @@ def at_users(L, rich, *, complete=False):
 def to_text(L, rich, drop_at="", emojis=None):
     """A received rich text as Markdown-ish text, without position metadata."""
     return to_text_with_mentions(L, rich, drop_at=drop_at, emojis=emojis)[0]
+
+
+def rendered_text(L, rt, emojis=None, drop_at=""):
+    """Exact visible text that to_text() produces when Feishu echoes rt back."""
+    rich = {
+        "elementIds": list(rt.elementIds),
+        "innerText": rt.innerText,
+        "elements": {
+            "dictionary": {
+                key: {"tag": el.tag, "property": el.property, "childIds": list(el.childIds)}
+                for key, el in rt.elements.dictionary.items()
+            }
+        },
+    }
+    return to_text(L, rich, drop_at=drop_at, emojis=emojis).strip()
 
 
 def _slice_parts(parts, start, end):
@@ -396,6 +449,9 @@ def to_text_with_mentions(L, rich, drop_at="", emojis=None):
             return plain("[%s]" % label if label else PLACEHOLDERS[TAG_EMOTION]) + kids
         if t == TAG_P:
             return kids + plain("\n")
+        if t == TAG_MARKDOWN:
+            line = rainbow_text(prop(E.MarkdownProperty, el).content)
+            return plain(line + "\n") if line is not None else kids
         if t == TAG_LI:
             return plain("- ") + _rstrip_parts(kids, "\n") + plain("\n")
         if t == TAG_QUOTE:

@@ -21,7 +21,7 @@ import actions
 import doc_comments
 import lark_edit
 
-AI_FOOTER = "AI 代发（Duomu）"
+AI_FOOTER = "🤖 AI 代答，仅供参考"
 DOWNLOAD_DIR = "downloads"
 log = logging.getLogger("larkx")
 REPLY_MODES = ("quote", "comment", "create_topic", "publish")
@@ -215,33 +215,39 @@ def _download_media(ext, args, rid):
                    items=[{"name": name, "size": len(content), "mime": mime, "path": path}],
                    files=[{"path": path, "mime": mime}])
 
-def _ai_footer(args):
-    return AI_FOOTER if _bool(args, "ai_footer", default=True) else ""
+def _ai_footer(args, footer=None):
+    if not _bool(args, "ai_footer", default=True):
+        return ""
+    if footer is not None:
+        custom = str(footer).strip()
+        if custom:
+            return custom
+    return AI_FOOTER
 
-def _send_params(args, request_id):
+def _send_params(args, request_id, footer=None):
     chat = _require(args, "chat")
     mode = _text(args, "reply_mode")
     if mode and mode not in REPLY_MODES:
         raise ValueError("无效的 reply_mode：%s" % mode)
-    params = {"ref": request_id, "chat": chat, "footer": _ai_footer(args)}
+    params = {"ref": request_id, "chat": chat, "footer": _ai_footer(args, footer)}
     if _text(args, "reply_to"):
         params["reply_to"] = _text(args, "reply_to")
     if mode:
         params["reply_mode"] = mode
     return chat, params
 
-def _send_message(ext, args, request_id):
-    chat, params = _send_params(args, request_id)
+def _send_message(ext, args, request_id, footer=None):
+    chat, params = _send_params(args, request_id, footer=footer)
     params["text"] = _require(args, "text")
     result = ext.send(params) or {}
     mid = str(result.get("message_id") or "")
     return _result("已发送到会话 %s%s" % (chat, ("（消息 %s）" % mid) if mid else ""), items=[result])
 
-def _send_media(ext, args, request_id, kind):
-    chat, params = _send_params(args, request_id)
+def _send_media(ext, args, request_id, kind, footer=None):
+    chat, params = _send_params(args, request_id, footer=footer)
     blobs = _read_blobs(_split_paths(args.get("paths")), kind)
-    # Media-only sends keep the fixed AI mark in the body; ext.send dedups it
-    # against the footer so the mark is rendered once.
+    # Media-only sends keep the rendered AI footer in the body; ext.send dedups
+    # it against params["footer"] so the mark is rendered once.
     params["text"] = _text(args, "text") or params["footer"]
     params["images" if kind == "images" else "files"] = blobs
     result = ext.send(params) or {}
@@ -250,9 +256,13 @@ def _send_media(ext, args, request_id, kind):
     return _result("已发送 %d 个%s到会话 %s%s" % (len(blobs), noun, chat, ("（消息 %s）" % mid) if mid else ""),
                    items=[result])
 
-def _edit_message(ext, args, rid):
+def _edit_message(ext, args, rid, footer=None, footer_prefix=None, recorded_footer=None):
     chat, mid, text = (_require(args, key) for key in ("chat", "message_id", "text"))
-    lark_edit.edit(ext._backend(), chat, mid, text, _ai_footer(args))
+    lark_edit.edit(
+        ext._backend(), chat, mid, text, _ai_footer(args, footer),
+        footer_prefix=footer_prefix or "",
+        recorded_footer=recorded_footer or "",
+    )
     return _result("已编辑消息 %s" % mid, items=[{"message_id": mid}])
 
 def _native_action(backend, payload, ok_text):
@@ -608,9 +618,9 @@ def _read_doc_comments(ext, args, rid):
 def _draft_doc_reply(ext, args, rid):
     raise peer.Error("hub_upgrade_required", "文档评论起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用")
 
-def _reply_doc_comment(ext, args, rid):
+def _reply_doc_comment(ext, args, rid, footer=None):
     comment, text = _require(args, "comment"), _require(args, "text")
-    footer = _ai_footer(args)
+    footer = _ai_footer(args, footer)
     if footer and not text.endswith(footer):
         suffix = "\n\n" + footer
         text = text[:doc_comments.MAX_REPLY_TEXT - len(suffix)].rstrip() + suffix
@@ -631,8 +641,8 @@ def _mark_doc_read(ext, args, rid):
 HANDLERS = {
     "get_chat": _get_chat, "read_messages": _read_messages, "read_message": _read_message,
     "read_topic": _read_topic, "download_media": _download_media, "send_message": _send_message,
-    "send_images": lambda e, a, r: _send_media(e, a, r, "images"),
-    "send_files": lambda e, a, r: _send_media(e, a, r, "files"),
+    "send_images": lambda e, a, r, footer=None: _send_media(e, a, r, "images", footer=footer),
+    "send_files": lambda e, a, r, footer=None: _send_media(e, a, r, "files", footer=footer),
     "edit_message": _edit_message, "recall_message": _recall_message, "react_message": _react_message,
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
@@ -645,17 +655,27 @@ HANDLERS = {
     "mark_doc_read": _mark_doc_read,
 }
 
-def execute(ext, name, args, request_id):
+FOOTER_ACTIONS = frozenset(("send_message", "send_images", "send_files", "edit_message", "reply_doc_comment"))
+
+def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None):
     """Run one action; ValueError/JSON problems become invalid_params.
 
     peer.Error is preserved (uncertain/not_signed_in/media errors...); other
     unexpected exceptions propagate to the peer frame layer.
     """
     try:
-        handler = HANDLERS.get(str(name or ""))
+        action = str(name or "")
+        handler = HANDLERS.get(action)
         if handler is None:
             raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)
-        return handler(ext, _as_args(args), str(request_id or ""))
+        parsed = _as_args(args)
+        rid = str(request_id or "")
+        if action == "edit_message":
+            return handler(ext, parsed, rid, footer=footer, footer_prefix=footer_prefix,
+                           recorded_footer=recorded_footer)
+        if action in FOOTER_ACTIONS:
+            return handler(ext, parsed, rid, footer=footer)
+        return handler(ext, parsed, rid)
     except peer.Error:
         raise
     except (ValueError, binascii.Error) as exc:

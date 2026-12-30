@@ -17,6 +17,11 @@ import (
 // fileIncoming commits the message, conversation and any resulting trigger
 // together. The scheduler and the inbox see the new state only after commit.
 func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trigger, error) {
+	if held, err := h.holdActionEchoIfInFlight(m, in); err != nil {
+		return InboxConv{}, nil, err
+	} else if held {
+		return InboxConv{}, nil, nil
+	}
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
@@ -149,7 +154,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return ours, nil
 	})
 	ours := false
-	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
+	if isSelfActionEchoCandidate(c.Ext, in) && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
 		if ours, err = isOurs(); err != nil {
 			return InboxConv{}, nil, err
@@ -172,6 +177,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkReq = newLarkRequest(c, in)
 		if c.Ext == larkxID {
 			larkReq.OtherTrigger = otherWake
+			// Without a sender nobody is looked up: the request stays public.
+			if otherWake && !in.NotPerson && h.departments.asked(in.SentAt) && (in.HumanSender == nil || *in.HumanSender) {
+				larkReq.Sender = in.Sender
+			}
 		}
 		if c.Ext == larkBotID {
 			larkReq.Sender = in.Sender

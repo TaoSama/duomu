@@ -8,6 +8,8 @@ LarkAgentX 锁 commit、一行不改，适配层（`extensions/larkx/pkg/`）只
 - `LarkAuth` 读写 `~/.larkx/credentials.json`。适配层继承它，只覆盖 `load`/`save`，凭据走 `connector.secrets.*`；`LARKX_HOME` 指到扩展的 `data/`，上游别处想写文件也落在那里。
 - 上游的 `send_msg` 只发纯文本（`PutMessageRequest` type 4）。富文本是适配层自己拼的 type 2 post，元素结构见 `richtext.build`。
 - 自己发出的帖子会被 websocket 推回来。发之前先记下请求的 `cid`，推回来的消息 `cid` 对上就丢掉，不必等发送返回消息 id（推送可能比返回先到）。
+- `cid` 对不上时（扩展刚重启、推送没带 `cid`）由 Duomu 兜底：发送期间先扣住可能是回声的本人消息，拿到回执按消息 ID 判定，见 `ext_action_inflight.go`。带格式的消息推回来是渲染后的文字，扩展用 `channel.sending` 提前报；没报到之前去掉格式比正文，对得上的才扣，最多 5 秒，重启不丢；内容不同的当场处理。动作发送和出箱发送都要登记。
+- 扩展写协议帧一律进 `peer.py` 的有界队列，由一个写线程写。读循环和发送线程不能直接写管道：Duomu 暂时不读时会卡住 ping，关停也退不出来。
 - 上游的 websocket 循环只处理未压缩的 cmd 6 帧：连接时声明了 gzip，压缩的推送会被当坏帧丢掉；cmd 6000（只推 sid，机器人卡片常这样）和 cmd 14004（文档评论）也不处理。适配层用 `lark_ws.py` 的 `PushStream._session` 接收推送，借用上游的地址、心跳和应答。
 - 第一次启动要装依赖（约 20 秒到 1 分钟）。协议部分只用标准库，先握手，依赖在后台装；这期间来的扫码请求最多等 40 秒（Duomu 那边等 50 秒）。
 - 他人定向唤起只认真实 AT 元素的位置，不能在最终正文里按显示名找 `@`。`richtext.to_text_with_mentions` 的偏移必须对应剥离、换行折叠和标题前缀之后的最终 `text`，单位是 Unicode 码点；文档评论从 parts 重建后也要核对拼接结果与正文完全一致。

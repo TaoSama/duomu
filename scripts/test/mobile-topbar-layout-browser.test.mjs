@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -48,6 +48,7 @@ async function open(t, { width, height, mobile = false, lang = "zh", theme = "li
   page.on("pageerror", (err) => errors.push(err.message));
   await page.addInitScript(installHeaderFixture);
   await page.goto(demo + path, { waitUntil: "networkidle" });
+  await appStarted(page);
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
 }
@@ -320,7 +321,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
   ]) {
     const page = await open(t, { width: vp.width, height: vp.height, mobile: false, lang: "zh", theme: "light" }, "#/duomu");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
-    await page.evaluate((fixture) => window.seedDuomuHeader(fixture), {
+    const m = await inspectHeader(page, "#v-duomu > .d-head", {
       kind: "antigravity",
       model: "Gemini Neon (High)",
       queue: "1 条事件排队中",
@@ -328,7 +329,6 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
       idle: false,
       where: "host-a",
     });
-    const m = await inspectHeader(page, "#v-duomu > .d-head");
     const modelDisplay = await page.evaluate(() => getComputedStyle(document.querySelector("#router-model")).display);
     assert.equal(m.overflowX, false, `${vp.name}: zero horizontal overflow`);
     assert.notEqual(modelDisplay, "none", `${vp.name}: #router-model is not hidden by mobile CSS`);
@@ -365,16 +365,17 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
     await page.keyboard.press("Escape");
     for (const badgeCount of [1, 0]) {
       const label = `half-900-team-quota-badge${badgeCount}`;
-      await page.evaluate((fixture) => window.seedDuomuHeader(fixture), {
+      const fixture = {
         kind: "antigravity",
         model: "Gemini Neon (High)",
         queue: "1 条事件排队中",
         badgeCount,
         idle: false,
         where: "host-a",
-      });
+      };
+      await page.evaluate((fixture) => window.seedDuomuHeader(fixture), fixture);
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      const m = await inspectHeader(page, "#v-duomu > .d-head");
+      const m = await inspectHeader(page, "#v-duomu > .d-head", fixture);
       assert.equal(m.overflowX, false, `${label}: zero horizontal overflow`);
       assert.ok(m.kind && m.kind.fits && m.kind.width >= 75, `${label}: antigravity badge fully readable without truncation (w=${m.kind?.width})`);
       assert.ok(m.slots && m.slotText, `${label}: Team Quota slot visible`);

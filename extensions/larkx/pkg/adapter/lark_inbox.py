@@ -10,10 +10,12 @@ import threading
 import time
 import unicodedata
 
+import asker_department
 import message_view
 import peer
 import richtext
 import user_profile
+from read_ahead import carried
 
 log = logging.getLogger("larkx")
 
@@ -378,7 +380,7 @@ class Inbox:
                     self.reads.popitem(last=False)
         return found
 
-    def recent(self, chat, before="", lang=""):
+    def recent(self, chat, before="", lang="", keep=True):
         adapter = self.adapter
         locale = inbox_locale(lang)
         require_client(adapter)
@@ -389,11 +391,11 @@ class Inbox:
                 messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
-        emojis = READ_POOL.submit(adapter.emojis)
-        mru = READ_POOL.submit(self._recent_emoji)
+        emojis = READ_POOL.submit(carried(adapter.emojis))
+        mru = READ_POOL.submit(carried(self._recent_emoji))
         try:
             with gateway_locale(locale):
-                messages, history, topic_mode = adapter.history.page(chat, locale=locale)
+                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)
             self.enrich_reactions(chat, messages)
             result = {"messages": messages, "history": history,
                       "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
@@ -580,6 +582,10 @@ class Inbox:
         action = params.get("action")
         if action == "get_user_profile":
             return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
+        if action == "asker_in_department":
+            uid = next(iter(params.get("user_ids") or []), "")
+            return {"in_department": asker_department.includes(
+                self.adapter, chat, uid, params.get("departments"))}
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "members":

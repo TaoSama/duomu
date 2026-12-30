@@ -85,11 +85,44 @@ func (s *Server) nodeLogged(ctx context.Context, machine, pane, probe string, si
 	return out.Size, out.Found, true
 }
 
-// paneLogged serves promptLogged for this machine's panes.
+// sessionLogSize is how long a conversation's log is now, found by its own ID
+// rather than by what herdr reports for the pane.
+func (s *Server) sessionLogSize(ctx context.Context, pane, kind, session, cwd string) (int64, bool) {
+	if local, machine := split(pane); machine != "" {
+		c, err := s.herdr.Client(machine)
+		if err != nil {
+			return 0, false
+		}
+		q := url.Values{"log_session": {session}, "kind": {kind}, "cwd": {cwd}}
+		var out struct {
+			Size int64 `json:"size"`
+		}
+		err = nodeJSON(ctx, c, "GET", "/api/panes/"+url.PathEscape(local)+"/logged?"+q.Encode(), nil, &out)
+		return out.Size, err == nil
+	}
+	agent := agentDetail{Agent: &kind, Cwd: &cwd, Session: &agentSession{Kind: "id", Value: session}}
+	tr := s.transcriptForContext(ctx, "size:"+pane, pane, agent, map[string]*transcript{})
+	if session == "" || tr == nil {
+		return 0, false
+	}
+	size, _, ok := logHas(tr.path, "", 0)
+	return size, ok
+}
+
+// paneLogged serves promptLogged and sessionLogSize for this machine's panes.
 func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if session := q.Get("refusal_session"); session != "" {
 		writeJSON(w, 200, s.claudeTurnEvidence(session, q["event"]))
+		return
+	}
+	if session := q.Get("log_session"); session != "" {
+		size, ok := s.sessionLogSize(r.Context(), r.PathValue("id"), q.Get("kind"), session, q.Get("cwd"))
+		if !ok {
+			writeJSON(w, 404, map[string]any{"error": "no log"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"size": size})
 		return
 	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)

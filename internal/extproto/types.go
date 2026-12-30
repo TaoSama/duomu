@@ -47,6 +47,7 @@ const (
 	MSecretsDelete   = "connector.secrets.delete"
 	MChannelReceive  = "channel.receive"
 	MChannelReaction = "channel.reaction"
+	MChannelSending  = "channel.sending"
 	MDecisionRespond = "channel.decision.respond"
 	EChanged         = "connector.changed"
 	EDelivery        = "channel.delivery" // legacy notification
@@ -193,10 +194,13 @@ type ArchiveMessage struct {
 
 // ActionsDo calls one of the extension's actions; RequestID makes it run once.
 type ActionsDo struct {
-	Contribution string         `json:"contribution,omitempty"`
-	Name         string         `json:"name"`
-	Args         map[string]any `json:"args"`
-	RequestID    string         `json:"request_id"`
+	Contribution   string         `json:"contribution,omitempty"`
+	Name           string         `json:"name"`
+	Args           map[string]any `json:"args"`
+	Footer         string         `json:"footer,omitempty"`
+	FooterPrefix   string         `json:"footer_prefix,omitempty"`
+	RecordedFooter string         `json:"recorded_footer,omitempty"`
+	RequestID      string         `json:"request_id"`
 }
 
 type ActionResult struct {
@@ -279,6 +283,9 @@ type Message struct {
 	OtherMention *bool `json:"other_mention,omitempty"`
 	// HumanSender is nil when the adapter could not verify the sender type.
 	HumanSender *bool `json:"human_sender,omitempty"`
+	// NotPerson: Feishu says the sender is no person, or hides who it is. It
+	// stands also when HumanSender, which can come from a cache, says otherwise.
+	NotPerson   bool  `json:"not_person,omitempty"`
 	Mention     bool  `json:"mention,omitempty"`
 	// Mentions preserves structured mention positions for directed requests.
 	Mentions    []MessageMention `json:"mentions,omitempty"`
@@ -380,6 +387,9 @@ type InboxRecentRequest struct {
 	ChatID string `json:"chat_id"`
 	Before string `json:"before,omitempty"` // opaque cursor from history.next
 	Lang   string `json:"lang,omitempty"`   // requested display language, zh or en
+	// Prefetch asks for a chat nobody has opened: the extension must not write
+	// what it read to its computer. Only sent where the running program offers it.
+	Prefetch bool `json:"prefetch,omitempty"`
 	// Known lists saved messages missing a name or avatar. Newer extensions
 	// fill their identities without reading group history; older extensions
 	// ignore the field.
@@ -511,6 +521,16 @@ const (
 	DeliveryFailed    = "failed"
 	DeliveryExpired   = "expired"
 )
+
+// ChannelSending carries the connector's actual rendered visible text for an
+// in-flight send BEFORE the message is submitted to the remote platform, so
+// the host can hold an early live echo and reconcile it by receipt message_id.
+type ChannelSending struct {
+	Contribution string `json:"contribution,omitempty"`
+	Ref          string `json:"ref"`
+	ChatID       string `json:"chat_id"`
+	Text         string `json:"text"`
+}
 
 // Changed is the connector.changed event.
 type Changed struct {

@@ -474,7 +474,8 @@ class FeishuConversations:
         self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 
-    def _lookup_chat_info(self, client, chat):
+    def read_chat_info(self, client, chat):
+        """The chat as Feishu has it now."""
         lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
         if (lark_client_cls is not None
                 and getattr(type(client), "get_chat_info", None) is lark_client_cls.get_chat_info
@@ -490,7 +491,7 @@ class FeishuConversations:
         client = self.client
         if client is None:
             return {}
-        return self.names.get("chatinfo:" + chat, lambda: self._lookup_chat_info(client, chat)) or {}
+        return self.names.get("chatinfo:" + chat, lambda: self.read_chat_info(client, chat)) or {}
 
     def folded(self, chat):
         """The chat is in 折叠的会话: its feed card sits in a box (parentCardId). None when not known."""
@@ -644,8 +645,8 @@ class FeishuConversations:
             while len(self.own_cids) > RECENT_MOST:
                 self.own_cids.popitem(last=False)
 
-    def inbox_recent(self, chat, before="", lang=""):
-        return self.native_inbox.recent(chat, before, lang)
+    def inbox_recent(self, chat, before="", lang="", keep=True):
+        return self.native_inbox.recent(chat, before, lang, keep)
 
     def inbox_lark_action(self, params):
         return self.native_inbox.action(params)
@@ -824,6 +825,10 @@ class FeishuConversations:
     def _put(self, packet, client=None):
         import requests
 
+        # Last look before it leaves: a sign-out or another account since the
+        # send began must not go out as the old one.
+        if client is not None and self.client is not client:
+            raise NotSent("飞书登录会话已变更")
         try:
             # Upstream's own sender only knows plain text; its gateway call is what carries a post.
             content = (client if client is not None else self.client)._gateway_post(packet)

@@ -520,6 +520,29 @@ duomuApp.register(function* (shared) {
       const shown = res?.channel || label;
       (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
     } catch (err) {
+      const isOldRunning = err?.code === "old_session_still_running" || err?.message === "旧会话还在运行，先停掉它再重试";
+      if (isOldRunning) {
+        const data = err?.data || {};
+        const wName = String(data.worker || ctx.worker || "").trim();
+        const wObj = wName ? (shared.sup?.workers || []).find((x) => x && x.name === wName) : null;
+        const paneId = String(data.pane_id || (wName ? (0, shared.paneOf)?.(wName) : "") || wObj?.pane_id || "").trim();
+        const historyId = String(data.history_id || wObj?.history_id || "").trim();
+        const targetHash = paneId ? "#/p/" + encodeURIComponent(paneId) : historyId ? "#/h/" + encodeURIComponent(historyId) : "";
+        const getMsg = () => globalThis.DuomuI18n?.t("conv.retryOldSessionRunning") ?? "旧会话还在运行，先停掉它再重试";
+        const getAct = () => globalThis.DuomuI18n?.t("conv.retryOpenOldSession") ?? "打开旧会话";
+        (0, shared.toast)(getMsg(), "attn", {
+          ms: 8000,
+          getText: getMsg,
+          ...(targetHash ? {
+            action: {
+              label: getAct(),
+              getLabel: getAct,
+              onClick: () => { location.hash = targetHash; },
+            },
+          } : {}),
+        });
+        return;
+      }
       const fallbackMsg = err?.status === 409
         ? (globalThis.DuomuI18n?.t("conv.retryAlreadyAnswered") ?? "该请求已发出或正在发送答复，无法重复重试")
         : (globalThis.DuomuI18n?.t("conv.retryFailed") ?? "换通道重试失败");
