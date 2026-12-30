@@ -26,8 +26,9 @@ import (
 func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 	ctx := t.Context()
 	const peerTok = "scale-timeout-tok"
-	const controlTimeout = 80 * time.Millisecond
-	const transferDelay = 200 * time.Millisecond
+	const controlTimeout = 10 * time.Second
+	const transferDelay = 30 * time.Second
+	const transferTimeout = time.Minute
 
 	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok})
 	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
@@ -36,47 +37,40 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 		PeerToken:  peerTok,
 	})
 
-	// Delay snapshot & failover RPCs past the short control timeout to simulate
-	// a large DB transfer across a high-latency link.
+	// Snapshot & failover RPCs take transferDelay, a large DB across a
+	// high-latency link. Nothing waits for it: a request whose deadline comes
+	// sooner has timed out, and any other goes straight through.
 	var slowProbe atomic.Bool
 	var finalPushSeen atomic.Bool
 	var pushCount, pullCount atomic.Int32
 
-	wrapSlow := func(next http.Handler) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/ha/sync/snapshot":
-				pullCount.Add(1)
-				time.Sleep(transferDelay)
-			case "/api/ha/sync/push":
-				pushCount.Add(1)
-				if r.Header.Get("X-Duomu-HA-Final") == "1" {
-					finalPushSeen.Store(true)
-				}
-				time.Sleep(transferDelay)
-			case "/api/ha/promote", "/api/ha/demote":
-				time.Sleep(transferDelay)
-			case "/api/ha/probe":
-				if slowProbe.Load() {
-					time.Sleep(transferDelay)
-				}
+	slowLink := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		slow := false
+		switch r.URL.Path {
+		case "/api/ha/sync/snapshot":
+			pullCount.Add(1)
+			slow = true
+		case "/api/ha/sync/push":
+			pushCount.Add(1)
+			if r.Header.Get("X-Duomu-HA-Final") == "1" {
+				finalPushSeen.Store(true)
 			}
-			next.ServeHTTP(w, r)
-		}))
-	}
+			slow = true
+		case "/api/ha/promote", "/api/ha/demote":
+			slow = true
+		case "/api/ha/probe":
+			slow = slowProbe.Load()
+		}
+		if deadline, ok := r.Context().Deadline(); slow && ok && time.Until(deadline) < transferDelay {
+			return nil, context.DeadlineExceeded
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})
 
-	primaryProxy := wrapSlow(primary.mux)
-	defer primaryProxy.Close()
-	standbyProxy := wrapSlow(standby.mux)
-	defer standbyProxy.Close()
-
-	standby.ha.opts.PrimaryURL = primaryProxy.URL
-
-	// Enforce an ultra-short control timeout while keeping transfer timeout ample.
-	primary.ha.httpClient = &http.Client{Timeout: controlTimeout}
-	primary.ha.transferTimeoutOverride = 5 * time.Second
-	standby.ha.httpClient = &http.Client{Timeout: controlTimeout}
-	standby.ha.transferTimeoutOverride = 5 * time.Second
+	primary.ha.httpClient = &http.Client{Timeout: controlTimeout, Transport: slowLink}
+	primary.ha.transferTimeoutOverride = transferTimeout
+	standby.ha.httpClient = &http.Client{Timeout: controlTimeout, Transport: slowLink}
+	standby.ha.transferTimeoutOverride = transferTimeout
 
 	if err := testKVSet(primary.ha.db, "k_before_add", "v1"); err != nil {
 		t.Fatal(err)
@@ -84,28 +78,24 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 
 	// 1. Control-plane probe MUST still fail fast when /api/ha/probe exceeds controlTimeout.
 	slowProbe.Store(true)
-	started := time.Now()
-	if _, err := primary.ha.ProbeStandby(ctx, standbyProxy.URL); err == nil {
+	if _, err := primary.ha.ProbeStandby(ctx, standby.ts.URL); err == nil {
 		t.Fatal("expected slow control-plane probe to time out")
-	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("control-plane probe did not fail fast: took %s", elapsed)
 	}
 	slowProbe.Store(false)
 
-	// 2. Initial AddWarmStandby (non-final push) succeeds despite 200ms > 80ms control timeout.
-	if _, err := primary.ha.AddWarmStandby(ctx, "standby-slow", standbyProxy.URL, peerTok, true, false); err != nil {
+	// 2. Initial AddWarmStandby (non-final push) succeeds despite a delay past the control timeout.
+	if _, err := primary.ha.AddWarmStandby(ctx, "standby-slow", standby.ts.URL, peerTok, true, false); err != nil {
 		t.Fatalf("AddWarmStandby with slow push failed: %v", err)
 	}
 	if pushCount.Load() < 1 {
 		t.Fatalf("expected push to hit standby proxy")
 	}
 
-	// 3. Standby periodic pull succeeds despite 200ms > 80ms control timeout.
+	// 3. Standby periodic pull succeeds despite a delay past the control timeout.
 	if err := testKVSet(primary.ha.db, "k_pull", "pulled_v2"); err != nil {
 		t.Fatal(err)
 	}
-	standby.ha.standbyTickOnce(ctx, primaryProxy.URL)
+	standby.ha.standbyTickOnce(ctx, primary.ts.URL)
 	if pullCount.Load() < 1 {
 		t.Fatalf("expected pull to hit primary proxy")
 	}
