@@ -80,14 +80,18 @@ test("landscape rail + P1-1: 52px rail, 44x44 targets, 99+ badge, rotation, draw
     assert.equal(m.tabs.find((x) => x.id === "chat")?.current, "page");
     assert.equal(m.overflowX, false);
 
-    // 99+ badge and icon remain inside the 52px rail without clipping.
+    // 99+ badge and icon remain inside the 52px rail without clipping, and ordinary inbox unread stays neutral gray.
     const badgeFit = await page.evaluate(() => {
       const badge = document.getElementById("mob-badge-inbox");
-      badge.hidden = false; badge.classList.remove("is-dot"); badge.textContent = "99+";
+      badge.hidden = false; badge.classList.remove("is-dot"); badge.classList.add("is-info"); badge.textContent = "99+";
       const rail = document.getElementById("mob-tabbar").getBoundingClientRect();
-      return { railL: rail.left, railR: rail.right, icoL: badge.closest(".mob-tab-ico").getBoundingClientRect().left, badgeR: badge.getBoundingClientRect().right };
+      const cs = getComputedStyle(badge), probe = document.createElement("span");
+      probe.style.cssText = "background:var(--fg-3);color:var(--bg)"; document.body.append(probe);
+      const p = getComputedStyle(probe), gray = cs.backgroundColor === p.backgroundColor && cs.color === p.color;
+      probe.remove();
+      return { railL: rail.left, railR: rail.right, icoL: badge.closest(".mob-tab-ico").getBoundingClientRect().left, badgeR: badge.getBoundingClientRect().right, gray };
     });
-    assert.ok(badgeFit.icoL >= badgeFit.railL && badgeFit.badgeR <= badgeFit.railR + 1, `99+ badge fits (${JSON.stringify(badgeFit)})`);
+    assert.ok(badgeFit.icoL >= badgeFit.railL && badgeFit.badgeR <= badgeFit.railR + 1 && badgeFit.gray, `99+ badge fits and is gray (${JSON.stringify(badgeFit)})`);
 
     // Rail stays visible on file view and inbox detail.
     for (const route of ["#/file?path=list.go", "#/tasks", "#/more", "#/wb"]) {

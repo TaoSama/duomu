@@ -160,6 +160,13 @@
     color: var(--on-info);
   }
 
+  /* Ordinary unread inbox count uses neutral gray in both portrait and landscape rail;
+     @me mentions (no .is-info) keep --attn and #mob-badge-chat.is-info keeps --info. */
+  #mob-badge-inbox.is-info {
+    background: var(--fg-3);
+    color: var(--bg);
+  }
+
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
      The second :is() branch only adds weight, to win over the session
      composers' own padding rules. */
