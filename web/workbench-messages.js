@@ -128,8 +128,8 @@
     };
   }
   if (typeof origInboxListRowsHTML === "function") {
-    extApi.inboxListRowsHTML = function workbenchInboxListRowsHTML(r, cur, scope, sub, query = "", matches, workbench = false) {
-      if (!workbench && scope !== channel) return origInboxListRowsHTML(r, cur, scope, sub, query, matches, workbench);
+    extApi.inboxListRowsHTML = function workbenchInboxListRowsHTML(r, cur, scope, sub, query = "", matches, workbench = false, part) {
+      if (!workbench && scope !== channel) return origInboxListRowsHTML(r, cur, scope, sub, query, matches, workbench, part);
       const active = filterFor(r, sub, scope);
       const limit = syncWindow(scope, active, query);
       const shown = filterShown(r, scope, active, query, matches);

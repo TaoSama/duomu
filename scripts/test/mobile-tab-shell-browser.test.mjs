@@ -31,11 +31,40 @@ async function mutationsDuring(page, sel, fn) {
 
 test("tabs are drawn while idle after the start, without touching the page title or the visible tab", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
-  await page.waitForFunction(() => document.querySelectorAll("[data-parked]").length >= 2);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
   assert.deepEqual(await visible(page), ["v-duomu"]);
-  assert.ok((await parked(page)).includes("v-more"));
+  // The inbox and the tasks are only read: every page kept behind slows the first switch to the chat.
+  assert.ok(!(await parked(page)).some((id) => id === "v-auto" || id === "v-tasks"));
+  assert.equal(await page.evaluate(() => document.querySelectorAll("#inbox-rows .inbox-item, #v-tasks .task-panel").length), 0);
   assert.equal(await page.evaluate(() => document.querySelectorAll("#v-more .mob-row").length > 8), true);
   assert.equal(await page.evaluate(() => /工作台|今天/.test(document.title)), false);
+});
+
+test("tasks and inbox opened while they are still being read show their page", async (t) => {
+  const { context, page } = await openMobile5TabDemo(browser, t);
+  await context.addInitScript(() => {
+    window.__slow = new Promise((release) => { window.__release = release; });
+    let current = window.fetch;
+    const wrap = (inner) => async (input, init) => {
+      const url = new URL(String(input?.url || input), location.href);
+      if (url.pathname === "/api/inbox" || url.searchParams.get("area") === "tasks") await window.__slow;
+      return inner.call(window, input, init);
+    };
+    Object.defineProperty(window, "fetch", { configurable: true, get: () => current, set: (fn) => { current = wrap(fn); } });
+  });
+  await page.reload();
+  await page.locator("#app").waitFor({ state: "visible" });
+  await page.waitForTimeout(2000);
+  await tap(page, "tasks");
+  assert.deepEqual(await visible(page), ["v-tasks"]);
+  assert.equal(await page.locator("#v-tasks .task-panel .tp-header").isVisible(), true);
+  await tap(page, "inbox");
+  assert.deepEqual(await visible(page), ["v-auto"]);
+  await page.evaluate(() => window.__release());
+  await page.locator("#inbox-rows .inbox-item").first().waitFor();
+  await tap(page, "tasks");
+  await page.locator("#tp-tab-active").tap();
+  await page.locator("#v-tasks .tp-item").first().waitFor();
 });
 
 test("a parked tab takes no room, no taps and no focus", async (t) => {
@@ -200,6 +229,40 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await page.waitForFunction(() => document.querySelector("#super-thread").textContent.includes("second late message"));
   assert.deepEqual(await visible(page), ["v-more"]);
 });
+
+for (const unread of [false, true]) {
+  test(`a finger on the button draws no ${unread ? "unread messages" : "changes"} yet; sliding off switches, sends, reads and loses nothing`, async (t) => {
+    const { context, page } = await openMobile5TabDemo(browser, t);
+    await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 2);
+    await page.locator("#super-input").fill("half-written note");
+    await tap(page, "more", 1500);
+    await page.evaluate(() => { const busy = () => dispatchEvent(new Event("scroll")); busy(); setInterval(busy, 100); }); // no quiet moment
+    await receive(page, ["came while parked"], { unread });
+    await page.waitForTimeout(300);
+    const has = () => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while parked"));
+    assert.equal(await has(), false);
+    await page.evaluate(() => {
+      const f = window.fetch;
+      window.__calls = [];
+      window.fetch = (input, init) => { window.__calls.push((init?.method || "GET") + " " + new URL(String(input?.url || input), location.href).pathname); return f(input, init); };
+    });
+    const cdp = await context.newCDPSession(page), at = await page.locator('[data-mob-tab="chat"]').boundingBox();
+    const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x + at.width / 2, y }] });
+    const y = at.y + at.height / 2, steps = await page.evaluate(() => history.length);
+    await touch("touchStart", y);
+    await page.waitForTimeout(80);
+    assert.deepEqual([await has(), await visible(page)], [false, ["v-more"]]);
+    for (let up = 20; up <= 120; up += 20) await touch("touchMove", y - up);
+    await touch("touchEnd");
+    await page.waitForTimeout(400);
+    assert.deepEqual([await visible(page), await page.evaluate(() => history.length)], [["v-more"], steps]);
+    // The page asks for sessions every three seconds on its own.
+    assert.deepEqual((await page.evaluate(() => window.__calls)).filter((call) => !/^GET \/api\/(external|history)$/.test(call)), []);
+    await tap(page, "chat");
+    assert.deepEqual([await has(), await visible(page)], [true, ["v-duomu"]]);
+    assert.equal(await page.locator("#super-input").inputValue(), "half-written note");
+  });
+}
 
 test("an unchanged session state does not redraw the parked chat", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);

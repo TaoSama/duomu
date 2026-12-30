@@ -168,7 +168,8 @@
         if (name === "inbox") loadedUnread = unreadCount(data);
         else if (Array.isArray(data?.timers)) loadedTimers = data.timers;
         loads[name] = "ready";
-        onChange?.();
+        // A changed inbox has redrawn Today already, whoever read it (refreshInboxCount).
+        if (name !== "inbox" || !isToday(home) || !Number.isFinite(loadedUnread)) onChange?.();
       } catch (err) {
         if (active !== request) return;
         console.warn("读取工作台读数失败", name, err);
