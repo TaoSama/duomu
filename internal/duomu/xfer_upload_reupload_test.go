@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestXferUpload_LargeFileReuploadResumeAndModifiedContent(t *testing.T) {
@@ -259,4 +261,203 @@ func TestXferUpload_LargeFileReuploadResumeAndModifiedContent(t *testing.T) {
 			t.Fatalf("file A on disk was unexpectedly modified")
 		}
 	})
+
+	assertDiskTamperForcesReupload := func(t *testing.T, label string, tamper func(t *testing.T, path string)) {
+		t.Helper()
+		for _, withUpfrontSHA := range []bool{false, true} {
+			mode := "no-upfront-sha"
+			if withUpfrontSHA {
+				mode = "with-upfront-sha"
+			}
+			t.Run(mode, func(t *testing.T) {
+				key := "fp-" + label + "-" + mode
+				fname := label + ".bin"
+				_, raw1 := doJSON(t, http.MethodPost, uploadXferPath+"sessions", map[string]any{
+					"key": key, "name": fname, "size": size,
+				})
+				var s1 struct{ ID string }
+				_ = json.Unmarshal(raw1, &s1)
+				putChunks(t, s1.ID, fileA, 0, size)
+				respC1, rawC1 := doJSON(t, http.MethodPost, uploadXferPath+"sessions/"+s1.ID+"/commit", map[string]any{"sha256": shaA})
+				if respC1.StatusCode != http.StatusOK {
+					t.Fatalf("commit 1 status=%d body=%s", respC1.StatusCode, rawC1)
+				}
+				var res1 struct {
+					Path string `json:"path"`
+				}
+				_ = json.Unmarshal(rawC1, &res1)
+
+				tamper(t, res1.Path)
+
+				reqBody := map[string]any{"key": key, "name": fname, "size": size}
+				if withUpfrontSHA {
+					reqBody["sha256"] = shaA
+				}
+				resp2, raw2 := doJSON(t, http.MethodPost, uploadXferPath+"sessions", reqBody)
+				if resp2.StatusCode != http.StatusOK {
+					t.Fatalf("reupload after %s status=%d body=%s, want 200", label, resp2.StatusCode, raw2)
+				}
+				var s2 struct {
+					ID        string `json:"id"`
+					Offset    int64  `json:"offset"`
+					Committed bool   `json:"committed"`
+				}
+				_ = json.Unmarshal(raw2, &s2)
+				if s2.Committed || s2.Offset != 0 || s2.ID == "" {
+					t.Fatalf("%s file must not be reused: %s", label, raw2)
+				}
+
+				putChunks(t, s2.ID, fileA, 0, size)
+				respC2, rawC2 := doJSON(t, http.MethodPost, uploadXferPath+"sessions/"+s2.ID+"/commit", map[string]any{"sha256": shaA})
+				if respC2.StatusCode != http.StatusOK {
+					t.Fatalf("commit 2 status=%d body=%s", respC2.StatusCode, rawC2)
+				}
+				var res2 struct {
+					Path   string `json:"path"`
+					SHA256 string `json:"sha256"`
+				}
+				_ = json.Unmarshal(rawC2, &res2)
+				if res2.Path == res1.Path || res2.SHA256 != shaA || sha256File(t, res2.Path) != shaA {
+					t.Fatalf("reupload after %s published bad file: res2=%+v diskSHA=%s want=%s oldPath=%s",
+						label, res2, sha256File(t, res2.Path), shaA, res1.Path)
+				}
+			})
+		}
+	}
+
+	t.Run("EditedInPlaceOnDiskForcesFreshReupload", func(t *testing.T) {
+		assertDiskTamperForcesReupload(t, "edited", func(t *testing.T, p string) {
+			f, err := os.OpenFile(p, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteAt([]byte("EDITED"), 128*1024); err != nil {
+				f.Close()
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("TruncatedOnDiskForcesFreshReupload", func(t *testing.T) {
+		assertDiskTamperForcesReupload(t, "truncated", func(t *testing.T, p string) {
+			if err := os.Truncate(p, 10); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("VerifyTimeoutDegradesToFreshUploadWithoutError", func(t *testing.T) {
+		key := "fp-verify-timeout"
+		_, raw1 := doJSON(t, http.MethodPost, uploadXferPath+"sessions", map[string]any{
+			"key": key, "name": "slow.bin", "size": size,
+		})
+		var s1 struct{ ID string }
+		_ = json.Unmarshal(raw1, &s1)
+		putChunks(t, s1.ID, fileA, 0, size)
+		respC, rawC := doJSON(t, http.MethodPost, uploadXferPath+"sessions/"+s1.ID+"/commit", map[string]any{"sha256": shaA})
+		if respC.StatusCode != http.StatusOK {
+			t.Fatalf("commit status=%d body=%s", respC.StatusCode, rawC)
+		}
+
+		origTimeout := xferVerifyTimeout
+		xferVerifyTimeout = time.Nanosecond
+		t.Cleanup(func() { xferVerifyTimeout = origTimeout })
+
+		resp2, raw2 := doJSON(t, http.MethodPost, uploadXferPath+"sessions", map[string]any{
+			"key": key, "name": "slow.bin", "size": size,
+		})
+		if resp2.StatusCode != http.StatusOK {
+			t.Fatalf("verify timeout must not fail request: status=%d body=%s", resp2.StatusCode, raw2)
+		}
+		var s2 struct {
+			Offset    int64 `json:"offset"`
+			Committed bool  `json:"committed"`
+		}
+		_ = json.Unmarshal(raw2, &s2)
+		if s2.Committed || s2.Offset != 0 {
+			t.Fatalf("verify timeout should fall back to fresh upload: %s", raw2)
+		}
+	})
+}
+
+func TestXferUpload_CommittedVerifyReleasesSessionLock(t *testing.T) {
+	home := t.TempDir()
+	bindXferTestHome(t, home)
+	stageDir, err := uploadStageDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{token: "tok", home: home, dataDir: home}
+	owner := "master"
+	key := "fp-lock-free"
+	name := "lockfree.bin"
+	size := int64(xferChunk)
+	sha := hex.EncodeToString(make([]byte, 32))
+	id := xferSessionID("uploads", owner, key, name, size, "")
+	if err := writeXferMeta(stageDir, xferSessionMeta{
+		ID:        id,
+		Scope:     "uploads",
+		Owner:     owner,
+		Key:       key,
+		Name:      name,
+		Size:      size,
+		SHA256:    sha,
+		ChunkSize: xferChunk,
+		Committed: true,
+		Result:    map[string]any{"path": "/unused", "name": name, "size": size, "sha256": sha},
+		UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	cfg := xferUploadConfig{
+		scope:    "uploads",
+		stageDir: func() (string, error) { return stageDir, nil },
+		limit:    func() int64 { return xferUploadMax },
+		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
+			close(entered)
+			select {
+			case <-proceed:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		},
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		body, _ := json.Marshal(map[string]any{"key": key, "name": name, "size": size})
+		req := httptest.NewRequest(http.MethodPost, uploadXferPath+"sessions", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.serveXferUpload(rec, req, uploadXferPath, cfg)
+		done <- rec.Code
+	}()
+
+	<-entered
+	// While stillValid is blocked hashing, acquiring the same session lock must succeed immediately.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	rel, err := s.xferUploads.acquire(ctx, stageDir+"\x00"+id)
+	if err != nil {
+		close(proceed)
+		t.Fatalf("session lock was held during committed file verification: %v", err)
+	}
+	rel()
+	close(proceed)
+
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("create status=%d, want 200", code)
+	}
 }

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -174,13 +175,9 @@ func (s *Server) uploadXfer(w http.ResponseWriter, r *http.Request) {
 		scope:    "uploads",
 		stageDir: uploadStageDir,
 		limit:    func() int64 { return xferUploadMax },
-		stillValid: func(res map[string]any) bool {
-			p, _ := res["path"].(string)
-			if p == "" {
-				return false
-			}
-			fi, err := os.Stat(p)
-			return err == nil && fi.Mode().IsRegular()
+		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
+			p, _ := meta.Result["path"].(string)
+			return xferPublishedFileValid(ctx, p, meta)
 		},
 		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
 			dst, err := publishStagedUpload(partPath, meta.Name)
