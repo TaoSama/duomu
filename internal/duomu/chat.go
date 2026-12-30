@@ -419,9 +419,6 @@ func (t *transcript) claudeLine(line []byte) bool {
 				s = body // a message Duomu delivered through the peer inbox
 			}
 			if noise(s) {
-				if strings.HasPrefix(strings.TrimSpace(s), "<task-notification>") {
-					t.replyTurn = turnOpen // finished background work wakes Claude for more
-				}
 				return false
 			}
 			return t.addClaudeUser(s, false, timestampMillis(e.Timestamp))
@@ -561,9 +558,10 @@ func (t *transcript) codexLine(line []byte) bool {
 		t.setTurnCwd(p.Cwd)
 	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
-		t.replyTurn = turnUnmarked
-		if last := string(p.LastReply); last == "null" || last == `""` {
-			t.replyTurn = turnCut // failed: what it said on the way is no answer
+		if last := string(p.LastReply); last != "null" && last != `""` {
+			t.replyTurn = turnUnmarked
+		} else if t.replyTurn == turnOpen { // compacting after an answer also ends a turn without one
+			t.replyTurn = turnCut
 		}
 		return t.endTurn(p.DurationMS)
 	}
@@ -784,9 +782,6 @@ func (t *transcript) agyLine(line []byte) bool {
 			changed = true
 		}
 		return changed
-	case "SYSTEM_MESSAGE":
-		t.replyTurn = turnOpen // finished background work wakes it for more
-		return false
 	case "GENERIC":
 		if len(t.pending) == 0 {
 			return false

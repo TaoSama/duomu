@@ -275,8 +275,7 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = isWBAskPrompt(m.Text)
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
-		t.replyTrigger, t.turnReply, t.claudeStop = "", nil, turnUnmarked
-		t.replyTurn = turnUnmarked
+		t.replyTrigger, t.turnReply, t.replyTurn, t.claudeStop = "", nil, turnUnmarked, turnUnmarked
 		if !t.wbTurn {
 			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)

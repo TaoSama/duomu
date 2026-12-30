@@ -206,7 +206,7 @@ func TestFeishuLongTurnReplyFromTranscript(t *testing.T) {
 	for i := 0; i < 2*maxMessages+1; i++ {
 		fmt.Fprintf(&rollout, `{"type":"response_item","payload":{"type":"function_call","name":"read","call_id":"call-%d","arguments":"{}"}}`+"\n", i)
 	}
-	rollout.WriteString(result + "\n")
+	rollout.WriteString(result + "\n" + codexTurnEnded)
 	writeFiles(t, s.home, map[string]string{"sessions/2026/12/02/rollout-fixture-long-turn.jsonl": rollout.String()})
 
 	w := &Worker{Name: "test-worker", PaneID: pane, Session: "long-turn"}
@@ -224,7 +224,7 @@ func TestFeishuLongTurnReplyFromTranscript(t *testing.T) {
 
 func TestFeishuReplyOnMixedNodeVersions(t *testing.T) {
 	for _, tc := range []struct{ name, response, want string }{
-		{"legacy node", `{"text":"answer"}`, "answer"},
+		{"node that names no request", `{"text":"answer"}`, ""},
 		{"matching trigger", `{"text":"answer","trigger":"t2"}`, "answer"},
 		{"wrong trigger", `{"text":"answer","trigger":"t3"}`, ""},
 		{"empty trigger field", `{"text":"answer","trigger":""}`, ""},
