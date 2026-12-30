@@ -286,19 +286,26 @@ describe("unsent text and signing out", { concurrency: 3 }, () => {
       await other.reload({ waitUntil: "domcontentloaded" });
       await other.waitForFunction(() => document.querySelector("#app")?.hidden === false);
       await other.evaluate(() => { globalThis.holdClearing = true; });
-      const reloaded = way === "is closed" ? page.waitForEvent("domcontentloaded").catch(() => {}) : null;
+      const reloaded = way === "is closed" ? page.waitForEvent("domcontentloaded") : null;
       release();
+      // A tab that learns whose the new account is stores it, and every other tab then loads
+      // itself again. The one to be closed must not get that far.
+      let slow = way === "is closed" ? account.hold("/api/session") : null;
       await other.waitForFunction(() => localStorage.getItem("test.left"), null, { timeout: 8000 });
       assert.equal(await other.evaluate(() => localStorage.getItem("test.left")), "stored none");
       if (way === "is closed") {
         // Wait for the storage-triggered reload to commit before closing: Chromium can drop
         // Target.closeTarget if it arrives in the same millisecond as Page.frameNavigated.
-        await Promise.race([reloaded, page.waitForTimeout(2000)]);
+        await reloaded;
         await page.close();
         assert.equal(page.isClosed(), true);
       }
-      else await shown("second account chat"); // by itself, though the other tab is still clearing up
-      const slow = account.hold("/api/session"); // what a stored snapshot shows, stays
+      else {
+        await shown("second account chat"); // by itself, though the other tab is still clearing up
+        // The other tab now loads itself again. Loading it from here as well, before that is over, aborts one of the two.
+        await other.waitForFunction(() => !globalThis.holdClearing && document.querySelector("#app")?.hidden === false, null, { timeout: 8000 });
+      }
+      slow ??= account.hold("/api/session"); // what a stored snapshot shows, stays
       await other.reload({ waitUntil: "domcontentloaded" });
       await other.waitForTimeout(700);
       assert.equal(await other.evaluate(() => !!globalThis.sawFirst), false, "before the hub answers");
