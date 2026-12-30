@@ -507,8 +507,6 @@ duomuApp.register(function* (shared) {
     return best;
   };
   let lastHistSig = "", lastHistVersion = -1;
-  // The ended session opened while the list could not be read: not known to be gone.
-  let unreadHist = "";
   // Returns the error when this hub's list could not be read.
   async function loadHistory() {
     (0, shared.loadMarks)();
@@ -524,12 +522,28 @@ duomuApp.register(function* (shared) {
     const sig = JSON.stringify(rows);
     hist = rows;
     localHistReady = true;
+    dropUnreadHist();
     if (wasReady && version === lastHistVersion && sig === lastHistSig) return;
     lastHistVersion = version;
     lastHistSig = sig;
     renderHist();
     if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
+  }
+  // The ended session opened while the list could not be read: not known to be gone.
+  let unreadHist = "";
+  // The list is back. If it lacks that session, the connection error over it is out of date.
+  function dropUnreadHist() {
+    const hid = unreadHist;
+    if (!hid || historyEntry(hid)) return;
+    unreadHist = "";
+    if (shared.view === "ext" && extCur === "h:" + hid) showHistGone(hid);
+  }
+  function showHistGone(hid) {
+    const el = (0, shared.$)("#x-thread");
+    renderHistHead(hid);
+    el.innerHTML = "";
+    el._restore = null;
   }
   const ago = (t) => {
     const ms = typeof t === "number" ? t : Date.parse(t);
@@ -609,9 +623,9 @@ duomuApp.register(function* (shared) {
     }
     if (!stillOpening()) return;
     unreadHist = "";
-    renderHistHead(hid);
     const h = historyEntry(hid);
-    if (!h) { el.innerHTML = ""; el._restore = null; return; }
+    if (!h) { showHistGone(hid); return; }
+    renderHistHead(hid);
     if ((0, shared.hubSuffix)(h.machine) && !(0, shared.hubOf)(h.machine)) {
       await shared.hubsLoaded;
       if (!stillOpening() || !(0, shared.hubOf)(h.machine)) return;

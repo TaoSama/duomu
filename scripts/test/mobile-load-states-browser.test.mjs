@@ -25,6 +25,8 @@ after(async () => { await browser?.close(); });
 async function withPage(options, hash, mode, run) {
   const { context, page } = await openDemoPage(browser, { ...options, hash: "#/changelog" });
   page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
   try {
     await page.evaluate((state) => {
       const real = window.fetch;
@@ -37,6 +39,7 @@ async function withPage(options, hash, mode, run) {
     }, mode);
     await page.evaluate((to) => { location.hash = to; }, hash);
     await run(page);
+    assert.deepEqual(errors, [], "no page errors");
   } finally { await context.close(); }
 }
 
@@ -64,21 +67,31 @@ async function openLossy(page, hash, lost) {
     // The demo wraps fetch several times: each read is bound to what is there by then.
     const lossy = (send) => async (...args) => {
       const url = String(args[0]?.url || args[0]);
-      if (window.lost && url.includes(window.lost)) {
+      const drop = () => {
+        if (!window.lost || !url.includes(window.lost)) return;
         window.failures = (window.failures || 0) + 1;
         throw new TypeError("Failed to fetch");
-      }
+      };
+      drop();
       const res = await send(...args);
+      drop(); // the connection also takes the answers still on their way
       if (!/\/api\/(history|external|transcript)(\?|$)/.test(url)) return res;
       window.asked.push(new URL(url, location.href).pathname);
       if (url.includes("/api/transcript")) return Response.json({ messages: [{ role: "user", text: "图片懒加载做好了吗" }], earlier: 0 });
-      return url.includes("/api/external") && window.external ? Response.json({ sessions: window.external }) : res;
+      if (url.includes("/api/history") && window.endedSessions) return Response.json({ sessions: window.endedSessions });
+      return url.includes("/api/external") && window.liveSessions ? Response.json({ sessions: window.liveSessions }) : res;
     };
     Object.defineProperty(window, "fetch", { get: () => lossy(real), set: (value) => { real = value; } });
   }, lost);
   await page.evaluate((to) => { location.hash = to; }, hash);
   await page.reload();
 }
+
+// The page refreshes both lists by itself every few seconds; here it does so sooner.
+const refreshSooner = (page) => page.addInitScript(() => {
+  const every = window.setInterval;
+  window.setInterval = (run, ms, ...args) => every(run, ms === 3000 ? 200 : ms, ...args);
+});
 
 // The list of ended sessions says which transcript to read, so either one can fail to load.
 for (const lost of ["/api/history", "/api/transcript"]) {
@@ -98,11 +111,7 @@ for (const lost of ["/api/history", "/api/transcript"]) {
 }
 
 test("a session known to be gone still says so after a later refresh fails", () => withPage(PHONE, "#/changelog", "up", async (page) => {
-  // The page refreshes both lists by itself every few seconds; here it does so sooner.
-  await page.addInitScript(() => {
-    const every = window.setInterval;
-    window.setInterval = (run, ms, ...args) => every(run, ms === 3000 ? 200 : ms, ...args);
-  });
+  await refreshSooner(page);
   await openLossy(page, "#/h/no-such-history", "");
   const gone = page.locator("#x-note").getByText(GONE);
   await gone.waitFor({ state: "visible" });
@@ -112,10 +121,38 @@ test("a session known to be gone still says so after a later refresh fails", () 
     window.failures = 0;
   });
   await page.waitForFunction(() => window.failures > 0);
-  await page.evaluate(() => { window.external = []; window.asked = []; });
+  await page.evaluate(() => { window.liveSessions = []; window.asked = []; });
   await page.waitForFunction(() => window.asked.filter((path) => path === "/api/external").length > 1);
   assert.equal(await gone.isVisible(), true, "still reported as gone");
 }));
+
+const ENDED = (id) => ({ id, kind: "claude", cwd: "/tmp/" + id, name: id, session: "session-" + id, ended: "2026-12-30T10:00:00Z", machine: "" });
+
+// The connection comes back by itself, and the list says the session is no longer there.
+for (const [name, lists] of [
+  ["right away", [["b"]]],
+  ["after having listed it", [["a", "b"], ["b"]]],
+]) {
+  test(`a session that could not be loaded is reported gone once the list is back without it, ${name}`, () => withPage(PHONE, "#/changelog", "up", async (page) => {
+    await refreshSooner(page);
+    await page.addInitScript((b) => { window.endedSessions = [b]; }, ENDED("b"));
+    await openLossy(page, "#/h/a", "/api/history");
+    const lost = page.locator("#x-thread").getByText(LOST["zh-CN"], { exact: true });
+    await lost.waitFor({ state: "visible" });
+    // Another session opens fine in between; going back, the list is lost again.
+    await page.evaluate(() => { window.lost = ""; location.hash = "#/h/b"; });
+    await page.locator("#x-thread").getByText("图片懒加载做好了吗").waitFor({ state: "visible" });
+    await page.evaluate(() => { window.lost = "/api/history"; location.hash = "#/h/a"; });
+    await lost.waitFor({ state: "visible" });
+    assert.equal(await page.getByText(GONE).filter({ visible: true }).count(), 0, "not reported as gone");
+    for (const ids of lists) {
+      await page.evaluate((rows) => { window.endedSessions = rows; window.lost = ""; }, ids.map(ENDED));
+      if (ids.includes("a")) await page.locator("#x-name").getByText("a", { exact: true }).waitFor({ state: "visible" });
+    }
+    await page.locator("#x-note").getByText(GONE).waitFor({ state: "visible" });
+    assert.equal(await lost.count(), 0, "the connection error is gone too");
+  }));
+}
 
 for (const shape of [PHONE, FOLDABLE]) {
   test(`${shape.width}px: the knowledge map uses the width it has`, () => withPage(shape, "#/auto/kb/map", "up", async (page) => {
