@@ -126,14 +126,10 @@ func TestProjectScopeConfigCRUDInheritanceAndPersistence(t *testing.T) {
 	}
 
 	// Reload from the same SQLite database to verify kv persistence.
-	reloaded, err := newSuper(sp.s, sp.dir)
+	reloaded, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatalf("reload super: %v", err)
 	}
-	t.Cleanup(func() {
-		reloaded.stopSearchBackfill()
-		_ = reloaded.db.Close()
-	})
 	gotAlpha, ok := reloaded.GetProjectScopeConfig("project:alpha")
 	if !ok || gotAlpha.Instructions != "Always run go test -race before commit." || gotAlpha.StrictProjectScope == nil || !*gotAlpha.StrictProjectScope {
 		t.Fatalf("reloaded alpha mismatch: ok=%v cfg=%+v", ok, gotAlpha)

@@ -55,7 +55,7 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	if err := sp.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +63,9 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	// Reopened fixtures must not start wall-clock scheduled dreams either.
 	restarted.st.Settings.DreamAt = "off"
 	sp.s.sup = restarted
-	t.Cleanup(func() { restarted.db.Close() })
-	waitRouterFilesAtEnd(t, restarted)
+	// These tests use the state without its lock, so let the search backfill of
+	// the new hub finish reading it first.
+	<-restarted.searchBackfillDone
 	return restarted
 }
 

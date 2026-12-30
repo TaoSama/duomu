@@ -53,7 +53,7 @@ func TestColdIndexSuperStateDoesNotRouteSameNamedPromptToLocal(t *testing.T) {
 	// Cold index: hub has not run a full live Agents list or tick yet.
 	seedRemoteWatchCache(t, m)
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 	t.Cleanup(func() { h.detach("mac", nil) })
 
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

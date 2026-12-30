@@ -53,7 +53,7 @@ func TestRemoteSpawnAfterWatchCacheInvalidationAdvancesName(t *testing.T) {
 		seedRemoteWatchCache(t, m)
 
 		s := &Server{herdr: h, home: t.TempDir()}
-		sp, err := newSuper(s, t.TempDir())
+		sp, err := openTestSuper(t, s, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestSuperStateDoesNotOverwriteRemoteRouteWithSameNamedLocalAgent(t *testing
 
 	seedRemoteWatchCache(t, m)
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestRemoteSpawnLiveTakenNamesTimeoutReleasesSuperLockAndRecoversSuggestion(
 		return w.Result(), nil
 	})
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
