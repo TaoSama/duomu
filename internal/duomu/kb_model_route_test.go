@@ -288,7 +288,8 @@ func TestKBRouteSwitchesAndRestores(t *testing.T) {
 	})
 }
 
-// Transient errors on every channel use more failures than a job has attempts.
+// One job can fail on every channel before one answers, more failures than it
+// has attempts.
 func TestKBRouteKeepsJobAliveAcrossAllChannels(t *testing.T) {
 	bothKBOwners(t, func(t *testing.T, remote bool) {
 		f := newKBRouteFixture(t, remote, "b1", "b2", "b3")
@@ -304,7 +305,7 @@ func TestKBRouteKeepsJobAliveAcrossAllChannels(t *testing.T) {
 		if status, attempt, _, _ := f.job(id); status != kbJobDone || attempt != 0 {
 			t.Fatalf("job %s after %d attempts", status, attempt)
 		}
-		f.wantHits(map[string]int{"main": 2, "b1": 2, "b2": 2, "b3": 1})
+		f.wantHits(map[string]int{"main": 1, "b1": 1, "b2": 1, "b3": 1})
 		if f.logs(smallModelAlertLogFail) != 0 {
 			t.Fatal("alerted although a backup handled the job")
 		}
@@ -687,14 +688,12 @@ func TestKBRouteTimeoutCountsButCancelDoesNot(t *testing.T) {
 		if _, counted := f.sm.failoverRuntime.Targets[key]; counted {
 			t.Fatal("a canceled or never sent call counted as a failure")
 		}
-		for range 2 {
-			short, done := context.WithTimeout(t.Context(), 50*time.Millisecond)
-			_ = f.call(short)
-			done()
-			f.report()
-		}
+		short, done := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		_ = f.call(short)
+		done()
+		f.report()
 		if f.sm.failoverRuntime.Targets[key].Reason != "timeout" || f.channel() != "b1" {
-			t.Fatalf("two timeouts left the channel at %s", f.channel())
+			t.Fatalf("a timeout left the channel at %s", f.channel())
 		}
 	})
 }
@@ -733,6 +732,129 @@ func TestKBRouteWhileWorkerRuns(t *testing.T) {
 		if done() != len(ids) || f.hits("main") != 1 {
 			t.Fatalf("done %d, primary requests %d", done(), f.hits("main"))
 		}
+	})
+}
+
+// Each piece of work moves on after one failure and the primary cools on its
+// second, the same counts callWithFallback gives other callers.
+func TestKBRouteMatchesCallWithFallbackCounts(t *testing.T) {
+	block := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for _, tc := range []struct {
+		name    string
+		primary http.HandlerFunc
+		timeout time.Duration
+		want    [][2]int // primary/backup requests after each piece of work
+	}{
+		{"503", kbRouteStatus(http.StatusServiceUnavailable), 0, [][2]int{{1, 1}, {2, 2}, {2, 3}}},
+		{"timeout", block, 300 * time.Millisecond, [][2]int{{1, 1}, {2, 2}, {2, 3}}},
+		{"429", kbRouteStatus(http.StatusTooManyRequests), 0, [][2]int{{1, 1}, {1, 2}, {1, 3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bothKBOwners(t, func(t *testing.T, remote bool) {
+				f := newKBRouteFixture(t, remote, "b1")
+				f.on("main", tc.primary)
+				for round, want := range tc.want {
+					var err error
+					for range 3 {
+						ctx, cancel := t.Context(), context.CancelFunc(func() {})
+						if tc.timeout > 0 {
+							ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+						}
+						err = f.call(ctx)
+						cancel()
+						f.report()
+						if err == nil {
+							break
+						}
+					}
+					if err != nil || f.hits("main") != want[0] || f.hits("b1") != want[1] {
+						t.Fatalf("after round %d primary/backup = %d/%d, want %v (err %v)", round+1, f.hits("main"), f.hits("b1"), want, err)
+					}
+				}
+				if f.logs(smallModelAlertLogFail) != 0 {
+					t.Fatal("alerted although the backup answered")
+				}
+			})
+		})
+	}
+}
+
+func (f *kbRouteFixture) seedDuplicateProjects() {
+	f.t.Helper()
+	f.sp.kb.mu.Lock()
+	f.sp.kb.settings.AutoDedupe = true
+	f.sp.kb.mu.Unlock()
+	f.step()
+	sp := &Super{kb: f.owner.engine}
+	seedKBNode(f.t, sp, "chat-1", kbKindChat, "会话")
+	for id, title := range map[string]string{"auto-project-a": "Storage Shard", "auto-project-b": "Storage Platform"} {
+		seedAutoProject(f.t, sp, id, title, kbEntityMeta{OneLine: "Storage"})
+		seedKBLink(f.t, sp, id, "chat-1", kbDerivedLinkRelation)
+	}
+}
+
+func (f *kbRouteFixture) dedupe() {
+	f.t.Helper()
+	if _, err := f.owner.engine.dedupeProjectsIfDue(f.t.Context(), f.now()); err != nil {
+		f.t.Fatal(err)
+	}
+	f.report()
+}
+
+// A pair that hit a channel failure is asked again on the next channel soon,
+// not after the next pass, by which time the primary would be offered again.
+func TestKBRouteDedupeRetriesOnNextChannel(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		f.seedDuplicateProjects()
+		f.on("main", kbRouteStatus(http.StatusTooManyRequests))
+		f.dedupe()
+		f.wait(time.Minute)
+		f.dedupe()
+		f.wantHits(map[string]int{"main": 1, "b1": 1})
+	})
+}
+
+// When every channel fails the pass ends as before and waits for the next one.
+func TestKBRouteDedupeDoesNotHammerWhenAllFail(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		f.seedDuplicateProjects()
+		f.on("main", kbRouteStatus(http.StatusTooManyRequests))
+		f.on("b1", kbRouteStatus(http.StatusServiceUnavailable))
+		for range 10 {
+			f.dedupe()
+			f.wait(2 * time.Second)
+		}
+		f.wantHits(map[string]int{"main": 1, "b1": 1})
+		f.wait(kbDedupeInterval)
+		f.dedupe()
+		if f.hits("main")+f.hits("b1") != 3 {
+			t.Fatalf("next pass sent %d/%d", f.hits("main"), f.hits("b1"))
+		}
+	})
+}
+
+func TestKBRouteItemTaggingRetriesOnNextChannel(t *testing.T) {
+	bothKBOwners(t, func(t *testing.T, remote bool) {
+		f := newKBRouteFixture(t, remote, "b1")
+		e := f.owner.engine
+		if err := e.ingest.enqueue(kbEvent{Source: "ext:larkx", Ref: "items", ChatName: "g", MsgID: "items", Sender: "A", SenderID: "ou_a",
+			ChatKind: "group", Mine: true, At: time.Now(), Text: "看 [方案](https://team.feishu.cn/docx/BudgetDoc123)"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ingest.drainDue(t.Context(), 10); err != nil {
+			t.Fatal(err)
+		}
+		f.on("main", kbRouteStatus(http.StatusTooManyRequests))
+		for range 2 {
+			if _, err := e.tagDueItemsIfDue(t.Context(), f.now()); err != nil {
+				t.Fatal(err)
+			}
+			f.report()
+			f.wait(2 * kbItemsTagInterval)
+		}
+		f.wantHits(map[string]int{"main": 1, "b1": 1})
 	})
 }
 
@@ -822,19 +944,19 @@ func TestKBRouteThroughLegacyTarget(t *testing.T) {
 	f.on("main", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/again", http.StatusTemporaryRedirect)
 	})
-	for range 2 {
-		_ = f.call(t.Context())
-		f.report()
+	_ = f.call(t.Context())
+	f.report()
+	if err := f.call(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if err := f.call(t.Context()); err != nil || f.channel() != "b1" {
-		t.Fatalf("channel %s: %v", f.channel(), err)
-	}
-	f.wantHits(map[string]int{"main": 2, "b1": 1})
+	f.wantHits(map[string]int{"main": 1, "b1": 1})
 
+	f.report()
+	before := f.channel()
 	f.sp.s.herdr.detach(f.machine.ID, f.machine)
 	_ = f.call(t.Context())
 	f.report()
-	if f.channel() != "b1" {
+	if f.channel() != before || f.hits("main")+f.hits("b1") != 2 {
 		t.Fatal("an offline computer was blamed on the model")
 	}
 }

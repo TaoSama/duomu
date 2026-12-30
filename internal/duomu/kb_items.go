@@ -1175,8 +1175,10 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		})
 		cancel()
 		if callErr != nil {
-			if errors.Is(callErr, errKBModelUnbound) {
-				return totalTagged, nil
+			// After a channel failure the batch waits for the next channel
+			// instead of backing off.
+			if errors.Is(callErr, errKBModelUnbound) || kbWaitsForChannel(callErr) {
+				break
 			}
 			log.Printf("knowledge-base: tag items batch (%d): %s", len(batch), summarizeSmallModelErrorForNotice(callErr, "", ""))
 			e.backoffItemsBatch(batch, now)
