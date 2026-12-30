@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -252,6 +254,34 @@ func TestHADeltaProgramFails(t *testing.T) {
 	}
 }
 
+// As when the disk has no inodes left.
+func TestHADeltaNoFileForTheChanges(t *testing.T) {
+	r := newDeltaRig(t)
+	r.pull(t, "whole")
+	r.pull(t, "changes")
+	free := haDeltaFreeGB
+	t.Cleanup(func() { haDeltaFreeGB = free })
+	haDeltaFreeGB = func(dir string) int64 { // the snapshot is there, the file is next
+		made, err := filepath.Glob(filepath.Join(dir, haSnapTempPrefix+"*"))
+		if err != nil {
+			t.Error(err)
+		}
+		for _, d := range made {
+			if err := os.Mkdir(filepath.Join(d, "changes"), 0o700); err != nil {
+				t.Error(err)
+			}
+		}
+		return free(dir)
+	}
+	r.pull(t, "whole")
+	if kept := r.kept(t); len(kept) != 0 {
+		t.Errorf("keeps %q, would try again with the next sync", kept)
+	}
+	haDeltaFreeGB = free
+	r.pull(t, "whole")
+	r.pull(t, "changes")
+}
+
 // The standby or a proxy may give up before the time for the changes is over.
 func TestHADeltaStandbyGivesUpWaiting(t *testing.T) {
 	r := newDeltaRig(t)
@@ -317,6 +347,167 @@ func TestHADeltaKeepsNothingOnAFullDisk(t *testing.T) {
 	r.pull(t, "whole")
 	keepsNothing("after a new snapshot")
 	r.pull(t, "whole")
+}
+
+// The most there may be on the disk: a sync has one kept snapshot and the new
+// one, a cold backup two kept ones and its own.
+func TestHADeltaDiskNeeded(t *testing.T) {
+	r := newDeltaRig(t)
+	r.pull(t, "whole")
+	r.pull(t, "changes")
+	ha := r.primary.ha
+	have := r.standby.ha.standbySnapSHA
+	must(t, testKVSet(ha.db, "delta", "new"))
+	snap, _, err := ha.buildVersionedDBSnapshotFile(t.Context(), `"`+have+`"`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept := r.kept(t); len(kept) != 2 || !slices.Contains(kept, filepath.Join(r.primary.dir, haDeltaDir, have)) {
+		t.Errorf("there are %q, want the one of the standby and the new one", kept)
+	}
+	snap.cleanup()
+
+	ha.snapshotGenMu.Lock() // a sync makes its snapshot
+	builds := ha.snapshotBuilds.Load()
+	done := make(chan error, 1)
+	go func() { _, _, err := ha.buildColdBackupBundle(t.Context()); done <- err }()
+	select {
+	case err := <-done:
+		ha.snapshotGenMu.Unlock()
+		t.Fatalf("the cold backup did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+		if ha.snapshotBuilds.Load() != builds {
+			t.Error("the cold backup made its snapshot at the same time")
+		}
+	}
+	ha.snapshotGenMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if kept := r.kept(t); len(kept) != 1 {
+		t.Errorf("the cold backup leaves %q, want only the kept one", kept)
+	}
+}
+
+// diskInUse is the size of the files in dir, with those that are deleted but
+// still open.
+func diskInUse(t *testing.T, dir string) (total int64) {
+	t.Helper()
+	seen := map[uint64]bool{}
+	add := func(path string) {
+		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() { // or it is gone by now
+			if st := fi.Sys().(*syscall.Stat_t); !seen[st.Ino] {
+				seen[st.Ino] = true
+				total += fi.Size()
+			}
+		}
+	}
+	for _, pattern := range []string{"*", "*/*"} {
+		files, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			t.Error(err)
+		}
+		for _, f := range files {
+			add(f)
+		}
+	}
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Error(err)
+	}
+	for _, fd := range fds {
+		link := filepath.Join("/proc/self/fd", fd.Name())
+		if to, err := os.Readlink(link); err == nil && strings.HasPrefix(to, dir) {
+			add(link)
+		}
+	}
+	return total
+}
+
+// Two kept snapshots, the one of a cold backup and the changes. Not a 4th.
+func TestHADeltaDiskPeak(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("needs /proc")
+	}
+	for name, c := range map[string]struct {
+		allNew    bool // no part of the database is the same
+		diskFills bool // while the snapshot is made
+		want      string
+	}{
+		"as usual":                      {want: "changes"},
+		"all is new":                    {allNew: true, want: "whole"},
+		"the disk fills up":             {diskFills: true, want: "whole"},
+		"all is new, the disk fills up": {allNew: true, diskFills: true, want: "whole"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDeltaRig(t)
+			ha := r.primary.ha
+			fill := func() {
+				noise := make([]byte, 8<<20)
+				if _, err := rand.Read(noise); err != nil {
+					t.Fatal(err)
+				}
+				must(t, testKVSet(ha.db, "noise", string(noise)))
+			}
+			fill()
+			r.pull(t, "whole")
+			r.pull(t, "changes")
+			fi, err := os.Stat(r.standby.ha.standbySnapPath)
+			must(t, err)
+
+			if c.allNew {
+				fill()
+			}
+			free := haDeltaFreeGB
+			t.Cleanup(func() { haDeltaFreeGB = free })
+			dir := filepath.Join(r.primary.dir, haDeltaDir)
+			if c.diskFills {
+				haDeltaFreeGB = func(path string) int64 {
+					if path == r.primary.dir {
+						return haDeltaMinFreeGB
+					}
+					return haDeltaMinFreeGB - 1
+				}
+			}
+			stop, peak, cold := make(chan struct{}), make(chan int64), make(chan error)
+			go func() {
+				var top int64
+				for {
+					top = max(top, diskInUse(t, dir))
+					select {
+					case <-stop:
+						peak <- top
+						return
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}()
+			go func() {
+				for {
+					if _, err := ha.buildConsistentDBSnapshot(context.Background()); err != nil {
+						cold <- err
+						return
+					}
+					select {
+					case <-stop:
+						cold <- nil
+						return
+					default:
+					}
+				}
+			}()
+			r.pull(t, c.want)
+			close(stop)
+			if err := <-cold; err != nil {
+				t.Error(err)
+			}
+			copies := float64(<-peak) / float64(fi.Size())
+			t.Logf("%.2f times the snapshot", copies)
+			if copies > 3+1.0/haDeltaMaxPart+0.1 {
+				t.Errorf("the disk needs %.2f times the snapshot", copies)
+			}
+		})
+	}
 }
 
 func TestHADeltaLeavesOtherFilesAlone(t *testing.T) {

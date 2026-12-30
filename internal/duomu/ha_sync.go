@@ -312,8 +312,13 @@ func (m *haManager) buildDBSnapshotFile(ctx context.Context, router *haRouterSna
 	return snapPath, n, hex.EncodeToString(h.Sum(nil)), cleanup, nil
 }
 
-// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of herd.db.
+// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of
+// herd.db for a cold backup. It takes turns with the syncs of the standby, so
+// that the disk does not need room for one more copy.
 func (m *haManager) buildConsistentDBSnapshot(ctx context.Context) ([]byte, error) {
+	m.snapshotGenMu.Lock()
+	defer m.snapshotGenMu.Unlock()
+	m.tidyDeltaBases()
 	snapPath, _, _, cleanup, err := m.buildConsistentDBSnapshotFile(ctx)
 	if err != nil {
 		return nil, err
@@ -388,6 +393,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}
 
+	m.forgetDeltaBases(haHaveSnapshot(ifNoneMatch))
 	tree, err := captureHARouterTree(ctx, m.dataDir)
 	if err != nil {
 		return versionedSnapshotFile{}, false, fmt.Errorf("capture router: %w", err)

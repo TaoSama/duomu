@@ -27,6 +27,7 @@ const (
 	haDeltaDir       = "ha-delta" // kept snapshots, named by their SHA-256
 	haDeltaCommand   = "ha-delta" // this program, started by sendDelta
 	haDeltaMinFreeGB = 3          // with less free disk no snapshot is kept
+	haDeltaMaxPart   = 4          // changes over a 4th of the snapshot are not worth it
 	haSnapTempPrefix = "duomu-ha-snap-"
 )
 
@@ -60,7 +61,7 @@ func runHADelta() int {
 
 // writeHADelta does the work in a process of its own, on one core and after
 // everything else, so that the hub stays responsive.
-func writeHADelta(ctx context.Context, out, old, cur *os.File) error {
+func writeHADelta(ctx context.Context, out io.Writer, limit int64, old, cur *os.File) error {
 	exe, err := executablePath()
 	if err != nil {
 		return err
@@ -74,17 +75,62 @@ func writeHADelta(ctx context.Context, out, old, cur *os.File) error {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"GOMAXPROCS=1"}
 	cmd.ExtraFiles = []*os.File{old, cur}
-	cmd.Stdout, cmd.Stderr = out, os.Stderr
+	limited := &limitedWriter{w: out, left: limit}
+	cmd.Stdout, cmd.Stderr = limited, os.Stderr
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
-		return errors.Join(err, ctx.Err())
+		return errors.Join(err, ctx.Err(), limited.err)
 	}
 	return nil
+}
+
+// makeHADelta writes the changes to a file next to the snapshot. It leaves
+// none behind when it fails.
+func makeHADelta(ctx context.Context, old, cur *os.File, snap versionedSnapshotFile) (_ *os.File, size int64, err error) {
+	out, err := os.OpenFile(filepath.Join(filepath.Dir(snap.path), "changes"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, out.Close(), os.Remove(out.Name()))
+		}
+	}()
+	if err := writeHADelta(ctx, out, snap.size/haDeltaMaxPart, old, cur); err != nil {
+		return nil, 0, err
+	}
+	info, err := out.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, info.Size(), nil
+}
+
+// limitedWriter fails instead of writing more than left bytes.
+type limitedWriter struct {
+	w    io.Writer
+	left int64
+	err  error
+}
+
+func (l *limitedWriter) Write(b []byte) (int, error) {
+	if int64(len(b)) > l.left {
+		l.err = errors.New("too many changes")
+		return 0, l.err
+	}
+	l.left -= int64(len(b))
+	return l.w.Write(b)
+}
+
+// haHaveSnapshot is the snapshot a standby says it has.
+func haHaveSnapshot(ifNoneMatch string) string {
+	return strings.ToLower(strings.Trim(ifNoneMatch, `"`))
 }
 
 // sendDelta answers with the changes to the snapshot the standby has, and
 // keeps this one for the next time. False: nothing is sent yet.
 func (m *haManager) sendDelta(w http.ResponseWriter, r *http.Request, f *os.File, snap versionedSnapshotFile) bool {
-	have := strings.ToLower(strings.Trim(r.Header.Get("If-None-Match"), `"`))
+	have := haHaveSnapshot(r.Header.Get("If-None-Match"))
 	old, err := m.keepDeltaBase(snap, have)
 	if err != nil {
 		log.Printf("ha: keep the snapshot for the next sync: %v", err)
@@ -95,24 +141,19 @@ func (m *haManager) sendDelta(w http.ResponseWriter, r *http.Request, f *os.File
 	defer old.Close()
 	// Into a file first: a slow connection must not count as a stuck process,
 	// and the whole snapshot can still be sent instead.
-	out, err := os.OpenFile(filepath.Join(filepath.Dir(snap.path), "changes"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	out, size, err := makeHADelta(r.Context(), old, f, snap)
 	if err != nil {
-		log.Printf("ha: find snapshot changes: %v", err)
-		return false
-	}
-	defer out.Close()
-	err = writeHADelta(r.Context(), out, old, f)
-	info, statErr := out.Stat()
-	if err := errors.Join(err, statErr); err != nil {
 		// Even when the standby hung up: it may have waited too long for this.
 		log.Printf("ha: find snapshot changes: %v; this sync and the next are whole", err)
 		m.forgetDeltaBases()
 		return false
 	}
+	defer os.Remove(out.Name())
+	defer out.Close()
 	w.Header().Set(haDeltaHeader, haDeltaFormat)
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, io.NewSectionReader(out, 0, info.Size())); err != nil {
+	if _, err := io.Copy(w, io.NewSectionReader(out, 0, size)); err != nil {
 		log.Printf("ha: send snapshot changes: %v", err)
 	}
 	return true
@@ -127,14 +168,15 @@ func (m *haManager) keepDeltaBase(snap versionedSnapshotFile, have string) (*os.
 	if err != nil {
 		return nil, err
 	}
+	// Before opening one: a deleted file takes up the disk while it is open.
+	if haDeltaFreeGB(dir) < haDeltaMinFreeGB {
+		return nil, errors.Join(errors.New("not enough free disk"), m.dropDeltaBases())
+	}
 	var old *os.File
 	if validHARouterDigest(have) {
 		if old, err = os.Open(filepath.Join(dir, have)); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-	}
-	if haDeltaFreeGB(dir) < haDeltaMinFreeGB {
-		return old, errors.Join(errors.New("not enough free disk"), m.dropDeltaBases())
 	}
 	if err := os.Rename(snap.path, filepath.Join(dir, snap.sha256)); err != nil {
 		return old, err
@@ -194,10 +236,11 @@ func (m *haManager) tidyDeltaBases() {
 	}
 }
 
-func (m *haManager) forgetDeltaBases() {
+// forgetDeltaBases removes the kept snapshots except these.
+func (m *haManager) forgetDeltaBases(except ...string) {
 	m.deltaMu.Lock()
 	defer m.deltaMu.Unlock()
-	if err := m.dropDeltaBases(); err != nil && !errors.Is(err, errHADeltaDir) { // cleanDeltaDir logged that
+	if err := m.dropDeltaBases(except...); err != nil && !errors.Is(err, errHADeltaDir) { // cleanDeltaDir logged that
 		log.Printf("ha: remove kept snapshots: %v", err)
 	}
 }
