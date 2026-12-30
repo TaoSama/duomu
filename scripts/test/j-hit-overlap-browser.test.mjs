@@ -96,7 +96,7 @@ test("1 & 4: prompt-buttons-dock & opt-link-bar never steal composer textarea ta
       assert.ok(res.btnHit.hitH >= 43, `${vp.width}px prompt button hitH >= 44px, got ${res.btnHit.hitH}`);
       assert.equal(res.hitTop1Id, "super-input", `${vp.width}px textarea top+1px must hit #super-input, got ${res.hitTop1Id}`);
       assert.equal(res.hitBot2Id, "super-input", `${vp.width}px textarea bottom-2px must hit #super-input, got ${res.hitBot2Id}`);
-      if (vp.width === 390) assert.ok(res.cboxH <= 148, `390px #super-composer .cbox height <= main (148px), got ${res.cboxH}`);
+      if (vp.width === 390) assert.ok(res.cboxH <= 122, `390px #super-composer .cbox height <= 122px, got ${res.cboxH}`);
 
       const linkRes = await page.evaluate((fnSrc) => {
         const measure = eval("(" + fnSrc + ")");
@@ -370,7 +370,7 @@ test("11 & bonuses: session #composer textarea bottom, decision card .reply-dism
         return { cboxH: Math.round(cbox.getBoundingClientRect().height), chips: chips.map((c) => measure(c)), stolen };
       }, measureTouchHit.toString());
       assert.deepEqual(res.stolen, [], `${vp.width}px #composer #input bottom must not be stolen by .cbar: ${JSON.stringify(res.stolen.slice(0, 6))}`);
-      assert.ok(res.cboxH <= 138, `${vp.width}px #composer .cbox height <= main (138px), got ${res.cboxH}`);
+      assert.ok(res.cboxH <= 122, `${vp.width}px #composer .cbox height <= 122px, got ${res.cboxH}`);
       for (const c of res.chips) assert.ok(c.hitH >= 43, `${vp.width}px model chip hitH >= 44px, got ${JSON.stringify(c)}`);
     });
   }
