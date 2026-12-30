@@ -304,6 +304,8 @@ a.pending-jump { padding-right: 10px; }
    and trims textarea top padding + slack once .prompt-buttons-dock is above. */
 @media (min-width: 600px) and (pointer: coarse) { .cbar { padding: 8px 8px 6px; } }
 @media (max-width: 559.98px) and (pointer: coarse), (max-width: 599.98px) and (min-height: 500.02px) and (pointer: coarse) {
+  .cbox { --quote-above-h: 138; }
+  .cbox:has(> .cbar > .send.has-circle) { --quote-above-h: 126; }
   .cbar { padding: 6px 8px; }
   .cbar:has(> .send.has-circle) { padding: 0 8px; }
   :where(:root:not(.prompt-buttons-off)) .composer :where(.cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor) :is(textarea[rows], .composer-link-preview) {

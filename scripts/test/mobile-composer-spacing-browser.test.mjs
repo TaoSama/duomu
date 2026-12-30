@@ -236,11 +236,11 @@ test("portrait mobile normal session #composer tightens to 122px idle / 170px 3-
   }
 });
 
-test("desktop, foldable unfolded, and landscape stay pixel-identical to origin/main", async () => {
+test("desktop, foldable unfolded, and landscape keep their baseline composer heights and paddings", async () => {
   const specs = [
-    { name: "desktop", width: 1280, height: 800, mobile: false, expectCbox: 124, expectCbar: 44, expectTa: 44 },
-    { name: "foldable-unfolded", width: 710, height: 900, mobile: true, expectCbox: 148, expectCbar: 58, expectTa: 44 },
-    { name: "landscape", width: 844, height: 390, mobile: true, expectCbox: 50, expectCbar: 48, expectTa: 46 },
+    { name: "desktop", width: 1280, height: 800, mobile: false, expectCbox: 124, expectCbar: 44, expectTa: 44, expectTaPad: "12px 16px 4px", expectCbarPad: "4px 8px 8px" },
+    { name: "foldable-unfolded", width: 710, height: 900, mobile: true, expectCbox: 148, expectCbar: 58, expectTa: 44, expectTaPad: "12px 16px 4px", expectCbarPad: "8px 8px 6px" },
+    { name: "landscape", width: 844, height: 390, mobile: true, expectCbox: 50, expectCbar: 48, expectTa: 46, expectTaPad: "11px 8px 11px 14px", expectCbarPad: "2px 6px 2px 0px" },
   ];
   for (const s of specs) {
     await withDemo({ hash: "#/collie", width: s.width, height: s.height, mobile: s.mobile }, async (page) => {
@@ -253,11 +253,250 @@ test("desktop, foldable unfolded, and landscape stay pixel-identical to origin/m
           cboxH: Math.round(cbox.getBoundingClientRect().height),
           taH: Math.round(ta.getBoundingClientRect().height),
           cbarH: Math.round(cbar.getBoundingClientRect().height),
+          taPad: getComputedStyle(ta).padding,
+          cbarPad: getComputedStyle(cbar).padding,
         };
       });
       assert.equal(m.cboxH, s.expectCbox, `${s.name} .cbox height unchanged (${s.expectCbox}px), got ${m.cboxH}`);
       assert.equal(m.taH, s.expectTa, `${s.name} textarea height unchanged (${s.expectTa}px), got ${m.taH}`);
       assert.equal(m.cbarH, s.expectCbar, `${s.name} .cbar height unchanged (${s.expectCbar}px), got ${m.cbarH}`);
+      assert.equal(m.taPad, s.expectTaPad, `${s.name} textarea padding unchanged (${s.expectTaPad}), got ${m.taPad}`);
+      assert.equal(m.cbarPad, s.expectCbarPad, `${s.name} .cbar padding unchanged (${s.expectCbarPad}), got ${m.cbarPad}`);
     });
   }
+});
+
+test("prompt-buttons-off: selecting text floats quote bar above composer for 3-line draft, .re-draft, and .opt-link-bar", async () => {
+  await withDemo({ hash: "#/auto/hooks/ext/prompt-buttons", width: 390, height: 844, mobile: true }, async (page) => {
+    await page.locator("[data-ext-disable]").click();
+    await page.locator("#ask-ok").click();
+    await page.locator(".ext-danger [data-ext-enable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#super-composer .cbox").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+
+    const selectMsg = async () => {
+      await page.evaluate(() => {
+        getSelection().removeAllRanges();
+        const bodies = [...document.querySelectorAll("#super-thread .chat-quote-body")];
+        const target = bodies.find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.height > 10 && r.top >= 110 && r.bottom <= 480;
+        }) || bodies.at(-1);
+        target.scrollIntoView({ block: "center" });
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let node = null;
+        while ((node = walker.nextNode())) {
+          if (node.textContent.trim().length >= 4) break;
+        }
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, Math.min(6, node.textContent.length));
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(80);
+      return page.evaluate(() => {
+        const form = document.querySelector("#super-composer");
+        const cbox = form.querySelector(".cbox");
+        const bar = document.querySelector(".qbar.chat-quote-bar");
+        const cr = cbox.getBoundingClientRect();
+        const br = bar.getBoundingClientRect();
+        return {
+          dock: form.classList.contains("chat-quote-dock"),
+          above: form.classList.contains("chat-quote-above"),
+          cboxH: Math.round(cr.height),
+          cboxTop: Math.round(cr.top),
+          barBottom: Math.round(br.bottom),
+        };
+      });
+    };
+
+    const clearSel = async () => {
+      await page.evaluate(() => {
+        getSelection().removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await page.waitForTimeout(60);
+    };
+
+    // Idle empty composer (90px) still docks the quote bar over .cbox.
+    const idle = await selectMsg();
+    assert.equal(idle.cboxH, 90, `idle prompt-buttons-off .cbox should be 90px, got ${idle.cboxH}`);
+    assert.equal(idle.dock, true, `idle prompt-buttons-off should dock quote bar: ${JSON.stringify(idle)}`);
+    await clearSel();
+
+    // 3-line draft (134px) must float quote bar ABOVE composer, never covering it.
+    await page.locator("#super-input").fill("第一行草稿\n第二行草稿\n第三行草稿");
+    await page.waitForTimeout(80);
+    const three = await selectMsg();
+    assert.equal(three.above, true, `3-line draft must use chat-quote-above: ${JSON.stringify(three)}`);
+    assert.equal(three.dock, false, `3-line draft must not cover composer via chat-quote-dock: ${JSON.stringify(three)}`);
+    assert.ok(three.barBottom <= three.cboxTop + 1, `quote bar must sit above .cbox: ${JSON.stringify(three)}`);
+    await clearSel();
+    await page.locator("#super-input").fill("");
+
+    // Quote bar (.re-draft, 136px) must float above composer.
+    await page.evaluate(() => {
+      const re = document.querySelector("#re-draft");
+      re.hidden = false;
+      re.querySelector(".re-t").textContent = "引用的消息内容";
+    });
+    const quoted = await selectMsg();
+    assert.equal(quoted.above, true, `.re-draft must use chat-quote-above: ${JSON.stringify(quoted)}`);
+    assert.equal(quoted.dock, false, `.re-draft must not use chat-quote-dock: ${JSON.stringify(quoted)}`);
+    await clearSel();
+    await page.evaluate(() => { document.querySelector("#re-draft").hidden = true; });
+
+    // Option reply bar (.opt-link-bar, 134px) must float above composer.
+    await page.evaluate(() => {
+      document.querySelector("#opt-link-bar").hidden = false;
+      document.querySelector("#opt-link-text").textContent = "回复选项内容";
+    });
+    const linked = await selectMsg();
+    assert.equal(linked.above, true, `.opt-link-bar must use chat-quote-above: ${JSON.stringify(linked)}`);
+    assert.equal(linked.dock, false, `.opt-link-bar must not use chat-quote-dock: ${JSON.stringify(linked)}`);
+    await clearSel();
+  });
+});
+
+test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) and landscape (3-line) match main quote-bar placement", async () => {
+  const selectVisiblePaneMsg = async (page) => {
+    await page.evaluate(() => {
+      const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
+      getSelection().removeAllRanges();
+      const thread = document.querySelector("#thread");
+      const clip = thread.getBoundingClientRect();
+      let picked = null;
+      for (const el of thread.querySelectorAll(".msg")) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node = null;
+        while ((node = walker.nextNode())) {
+          if (node.textContent.trim().length < 4) continue;
+          if (node.parentElement?.closest(excluded)) continue;
+          const start = node.textContent.search(/\S/);
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, Math.min(start + 6, node.textContent.length));
+          const r = range.getBoundingClientRect();
+          if (r.height > 4 && r.width > 4 && r.top >= clip.top + 2 && r.bottom <= clip.bottom - 2) {
+            picked = { node, start };
+            break;
+          }
+        }
+        if (picked) break;
+      }
+      if (!picked) throw new Error("no visible selectable text inside #thread");
+      const range = document.createRange();
+      range.setStart(picked.node, picked.start);
+      range.setEnd(picked.node, Math.min(picked.start + 6, picked.node.textContent.length));
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(80);
+    return page.evaluate(() => {
+      const form = document.querySelector("#composer");
+      const cbox = form.querySelector(".cbox");
+      const bar = document.querySelector(".qbar.chat-quote-bar");
+      const cr = cbox.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      return {
+        dock: form.classList.contains("chat-quote-dock"),
+        above: form.classList.contains("chat-quote-above"),
+        cboxH: Math.round(cr.height),
+        threshold: getComputedStyle(cbox).getPropertyValue("--quote-above-h").trim(),
+        barTop: Math.round(br.top),
+        cboxTop: Math.round(cr.top),
+      };
+    });
+  };
+  const clearSel = async (page) => {
+    await page.evaluate(() => {
+      getSelection().removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await page.waitForTimeout(60);
+  };
+
+  // Portrait normal session (390x844): threshold is 138px (140 - 2px .cbar trim),
+  // so 3-line (134px), quote (136px), and attachment (130px) dock over .cbox just
+  // like main (136/138/132 <= 140), while 4-line (158px > 138) floats above.
+  await withDemo({ hash: "#/auto/hooks/ext/prompt-buttons", width: 390, height: 844, mobile: true }, async (page) => {
+    await page.locator("[data-ext-disable]").click();
+    await page.locator("#ask-ok").click();
+    await page.locator(".ext-danger [data-ext-enable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/p/w2%3Ap1%40macbook"; });
+    await page.locator("#composer .cbox").waitFor({ state: "visible" });
+    await page.locator("#thread .msg").first().waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+
+    await page.locator("#input").fill("第一行草稿\n第二行草稿\n第三行草稿");
+    await page.waitForTimeout(80);
+    const three = await selectVisiblePaneMsg(page);
+    assert.equal(three.threshold, "138");
+    assert.equal(three.dock, true, `portrait pane 3-line (${three.cboxH}px) must dock like main: ${JSON.stringify(three)}`);
+    assert.equal(three.above, false);
+    await clearSel(page);
+    await page.locator("#input").fill("");
+
+    await page.evaluate(() => {
+      const re = document.querySelector("#pane-re-draft");
+      re.hidden = false;
+      re.querySelector(".re-t").textContent = "引用的消息内容";
+    });
+    const quoted = await selectVisiblePaneMsg(page);
+    assert.equal(quoted.dock, true, `portrait pane quote (${quoted.cboxH}px) must dock like main: ${JSON.stringify(quoted)}`);
+    assert.equal(quoted.above, false);
+    await clearSel(page);
+    await page.evaluate(() => { document.querySelector("#pane-re-draft").hidden = true; });
+
+    await page.evaluate(() => {
+      const files = document.querySelector("#composer .files");
+      files.hidden = false;
+      files.innerHTML = `<div class="file"><span class="fn">screenshot.png</span><span class="fs">12 KB</span><button type="button">×</button></div>`;
+    });
+    const filed = await selectVisiblePaneMsg(page);
+    assert.equal(filed.dock, true, `portrait pane attachment (${filed.cboxH}px) must dock like main: ${JSON.stringify(filed)}`);
+    assert.equal(filed.above, false);
+    await clearSel(page);
+    await page.evaluate(() => {
+      const files = document.querySelector("#composer .files");
+      files.hidden = true;
+      files.innerHTML = "";
+    });
+
+    await page.locator("#input").fill("第1行\n第2行\n第3行\n第4行");
+    await page.waitForTimeout(80);
+    const four = await selectVisiblePaneMsg(page);
+    assert.equal(four.above, true, `portrait pane 4-line (${four.cboxH}px) must float above like main: ${JSON.stringify(four)}`);
+    assert.equal(four.dock, false);
+    await clearSel(page);
+  });
+
+  // Landscape normal session (844x390): portrait override is inactive (default 140px),
+  // so a 3-line draft (132px <= 140) docks over .cbox like main instead of floating mid-screen.
+  await withDemo({ hash: "#/auto/hooks/ext/prompt-buttons", width: 844, height: 390, mobile: true }, async (page) => {
+    await page.locator("[data-ext-disable]").click();
+    await page.locator("#ask-ok").click();
+    await page.locator(".ext-danger [data-ext-enable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/p/w2%3Ap1%40macbook"; });
+    await page.locator("#composer .cbox").waitFor({ state: "visible" });
+    await page.locator("#thread .msg").first().waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+
+    await page.locator("#input").fill("第一行草稿\n第二行草稿\n第三行草稿");
+    await page.waitForTimeout(80);
+    const landThree = await selectVisiblePaneMsg(page);
+    assert.equal(landThree.threshold, "", `landscape must keep default 140 threshold, got "${landThree.threshold}"`);
+    assert.equal(landThree.dock, true, `landscape pane 3-line (${landThree.cboxH}px) must dock like main: ${JSON.stringify(landThree)}`);
+    assert.equal(landThree.above, false);
+    assert.equal(landThree.barTop, landThree.cboxTop, `landscape docked bar must align with .cbox top: ${JSON.stringify(landThree)}`);
+    await clearSel(page);
+  });
 });
