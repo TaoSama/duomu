@@ -74,6 +74,7 @@ func TestKBPublicIndexChangesThroughExplicitVisibility(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	derived := kbSeedObject(t, sp, "topic-1", kbKindTopic)
+	seedKBTopicOrigin(t, sp, derived.ID)
 	c := &kbCorrect{db: sp.db}
 
 	if err := c.setPrivate(derived.ID, false); err != nil {

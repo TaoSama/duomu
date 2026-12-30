@@ -248,6 +248,9 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if err := migrateKBMergesMergedID(db); err != nil {
 		return err
 	}
+	if err := ensureKBPastMerges(db, store); err != nil {
+		return err
+	}
 	if err := migrateKBGeneratedPoints(db); err != nil {
 		return err
 	}

@@ -86,6 +86,7 @@ func TestKBR3PrivateToggleAtomicAndFaultRollsBack(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	derived := kbSeedObject(t, sp, "topic-r3", kbKindTopic)
+	seedKBTopicOrigin(t, sp, derived.ID)
 	c := &kbCorrect{db: sp.db}
 	if err := c.setPrivate(derived.ID, false); err != nil {
 		t.Fatal(err)
@@ -182,6 +183,7 @@ func TestKBR3UnmergeRestoresOriginalStateAndSelfLink(t *testing.T) {
 	startKBEngine(t, sp)
 	primary := kbSeedObject(t, sp, "primary-r3", kbKindProject)
 	fading := kbSeedObject(t, sp, "fading-r3", kbKindTopic)
+	seedKBTopicOrigin(t, sp, fading.ID)
 	fading.Status = kbObjectFading
 	fading.ParentID = "original-parent-r3"
 	if err := (&kbObjectStore{db: sp.db}).upsert(fading); err != nil {

@@ -42,6 +42,9 @@ type kbMapSourceRef struct {
 	// Day is the day this archive confirmed the point, if it gave one.
 	Day      string   `json:"day,omitempty"`
 	Evidence *KBPoint `json:"evidence,omitempty"` // storage only, stripped from map responses
+	// Since and Until span the extractions behind the point. Storage only.
+	Since int64 `json:"since,omitempty"`
+	Until int64 `json:"until,omitempty"`
 }
 
 type kbMapPoint struct {
@@ -128,16 +131,12 @@ func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
 		FROM kb_generated g
 		JOIN kb_objects o ON o.object_id=g.source_id
 		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=? AND l.state=?
-		WHERE o.status IN (?,?) AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>unixepoch())
-			AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
-				AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
-					OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
-			AND ` + kbVisibleEvidence + ` AND g.node_id IN (` + nodes + `)
+		WHERE ` + kbGeneratedCitation.visible(kbLevelEvidence) + ` AND g.node_id IN (` + nodes + `)
 	), windowed AS (
 		SELECT * FROM (SELECT *, DENSE_RANK() OVER (PARTITION BY node_id ORDER BY body_at DESC, body) AS rn FROM valid)
 		WHERE rn<=?
 	) `
-	args := append([]any{kbDerivedLinkRelation, kbLinkActive, kbObjectActive, kbObjectFading}, nodeArgs...)
+	args := append([]any{kbDerivedLinkRelation, kbLinkActive}, nodeArgs...)
 	return query, append(args, kbMapContributionsPerTopic)
 }
 
@@ -181,7 +180,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 
 func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic, error) {
 	db := s.kbResourceEngine().db
-	topicRows, err := db.Query(`SELECT object_id,title,updated_at FROM kb_objects o WHERE `+kbTopicTitleVisible+` AND `+where, whereArgs...)
+	topicRows, err := kbQuery(db, `SELECT object_id,title,updated_at FROM kb_objects o WHERE `+kbTopicTitleVisible+` AND `+where, whereArgs...)
 	if err != nil {
 		return nil, err
 	}

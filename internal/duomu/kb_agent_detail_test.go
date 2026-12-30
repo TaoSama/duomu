@@ -26,6 +26,7 @@ func TestKBAgentShowDetailAndIsolation(t *testing.T) {
 		correct.setPrivate(public.ID, false),
 		correct.upsertLink(public.ID, private.ID, "related", kbLinkActive, kbWriterUser, "Private evidence"),
 		correct.upsertLink(public.ID, raw.ID, kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, ""),
+		correct.upsertLink(private.ID, raw.ID, kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, ""),
 		store.addProvenance(raw.ID, "ext:larkx", "Private ref", "Private locator", 1),
 		store.addProvenance(public.ID, "ext:larkx", "Unowned ref", "Unowned locator", 2),
 		store.addProvenance(public.ID, "ext:larkx", "Private ref", "Private locator", 1),

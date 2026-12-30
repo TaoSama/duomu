@@ -59,6 +59,10 @@ func kbB3TestSuper(t *testing.T) *Super {
 	t.Helper()
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
+	// The tests drive each pass themselves; the background one would prune
+	// their hand-made projects as soon as a run takes longer than its interval.
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
 	return sp
 }
 
@@ -408,5 +412,15 @@ func TestKBAlignB3CadenceCooldownAndMaxPairs(t *testing.T) {
 	}
 	if calls != 10 {
 		t.Fatalf("after 14d cooldown calls = %d, want 10", calls)
+	}
+}
+
+// seedKBTopicOrigin gives topics a conversation to come from. Without any
+// source a generated title is untraceable and stays hidden.
+func seedKBTopicOrigin(t *testing.T, sp *Super, topicIDs ...string) {
+	t.Helper()
+	seedKBNode(t, sp, "origin", kbKindChat, "Origin")
+	for _, id := range topicIDs {
+		seedKBLink(t, sp, id, "origin", kbDerivedLinkRelation)
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"slices"
 )
 
-// A topic with no recorded source is shown as an empty folder. The title of a
-// topic that lost its sources still quotes them, so it must never end up there.
+// The title of a topic that lost its sources still quotes them, so it is replaced
+// when the topic has to stay.
 const kbForgottenTopicTitle = "来源已删除的主题"
 
 // kbTopicLineage lists every archive that contributed to a topic.
@@ -72,44 +72,6 @@ func kbRestoreTopicLineageTx(tx *sql.Tx, topic *kbObject, manifest kbMergeManife
 	}
 	_, err = kbForgetTopicTitleTx(tx, topic, now)
 	return err
-}
-
-// kbSplitTopicPointsTx makes points distilled from a merged conversation cite
-// both halves, so hiding either one hides them. Rows are rewritten on every
-// save, which leaves no way to spare an older point that was saved again.
-func kbSplitTopicPointsTx(tx *sql.Tx, primaryID string, merged *kbObject, since int64) ([]string, error) {
-	type row struct{ topic, point, sources string }
-	rows, err := tx.Query(`SELECT topic_id,point_id,sources_json FROM kb_topic_points WHERE created_at>=?
-		AND EXISTS (SELECT 1 FROM json_each(sources_json) r WHERE json_extract(r.value,'$.id')=?)`, since, primaryID)
-	points, err := kbCollectRows(rows, err, func(r *sql.Rows) (p row, err error) {
-		return p, r.Scan(&p.topic, &p.point, &p.sources)
-	})
-	if err != nil {
-		return nil, err
-	}
-	var topics []string
-	for _, p := range points {
-		var refs []kbMapSourceRef
-		if err := json.Unmarshal([]byte(p.sources), &refs); err != nil {
-			return nil, err
-		}
-		for i := range refs {
-			if refs[i].ID == primaryID {
-				refs[i].Evidence = nil // It was extracted from the combined text.
-			}
-		}
-		refs = kbMergeSourceRefs(refs, kbMapSourceRef{Kind: merged.Kind, ID: merged.ID})
-		data, err := json.Marshal(refs)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(`UPDATE kb_topic_points SET sources_json=? WHERE topic_id=? AND point_id=?`, string(data), p.topic, p.point); err != nil {
-			return nil, err
-		}
-		topics = append(topics, p.topic)
-	}
-	slices.Sort(topics)
-	return slices.Compact(topics), nil
 }
 
 // kbDeleteNodeTx removes a derived node with its search rows. Triggers drop

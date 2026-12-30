@@ -73,7 +73,7 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 			n.kind,
 			COALESCE(
 				(SELECT MAX(j.updated_at) FROM kb_jobs j WHERE j.object_id=g.source_id AND j.input_hash=g.input_hash AND j.status='done'),
-				(SELECT MAX(l.updated_at) FROM kb_links l WHERE l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=?),
+				(SELECT MAX(abs(l.updated_at)) FROM kb_links l WHERE l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=?),
 				n.updated_at
 			),
 			COALESCE(s.object_id, ''), COALESCE(s.input_hash, '')

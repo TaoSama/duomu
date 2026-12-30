@@ -1,13 +1,13 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -92,7 +92,8 @@ type kbCompressBatch struct {
 }
 
 // rollingCompressNews returns the bounded incremental message batch since
-// covered_ts/covered_event_id (or the last 30 days on first compress).
+// covered_ts/covered_event_id (or the last 30 days
+// on first compress, or everything once the earlier summary was retired).
 func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (kbCompressBatch, error) {
 	meta, err := loadKBEntityMeta(q, obj.ID)
 	if err != nil {
@@ -105,6 +106,9 @@ func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (
 	batch := kbCompressBatch{lastTS: meta.CoveredTS, lastEventID: meta.CoveredEventID}
 	hasCursor := meta.CoveredTS > 0 || meta.CoveredEventID != ""
 	cutoff := in.engine.clock().AddDate(0, 0, -kbCompressFirstLookbackDays)
+	if obj.OutputHash == kbSummaryInvalidated {
+		cutoff = time.Time{} // the earlier summary covered older lines too and is not used any more
+	}
 	var lines []string
 	totalBytes := 0
 	for _, r := range rows {
@@ -414,7 +418,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
-	meta, trusted, err := kbProjectInputMeta(q, projectID)
+	meta, err := kbProjectInputMeta(q, projectID)
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
@@ -433,7 +437,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 	}
 
 	// Load up to kbProjectRecentChatsLimit most recently compressed linked chats.
-	chatRows, err := q.Query(`SELECT o.object_id, o.kind, o.path, o.title
+	chatRows, err := kbQuery(q, `SELECT o.object_id, o.kind, o.path, o.title
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.to_id
 		LEFT JOIN kb_entity_meta cm ON cm.object_id=o.object_id
@@ -441,40 +445,27 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 			AND o.kind IN ('chat','doc') AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible+` AND `+kbUnblockedLink+`
 		ORDER BY COALESCE(cm.compressed_at, o.updated_at) DESC, o.object_id
 		LIMIT ?`, projectID, kbDerivedLinkRelation, kbLinkActive, kbProjectRecentChatsLimit)
+	linked, err := kbCollectRows(chatRows, err, func(r *sql.Rows) (*kbObject, error) {
+		o := &kbObject{}
+		return o, r.Scan(&o.ID, &o.Kind, &o.Path, &o.Title)
+	})
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
 	var chats []KBChatRef
-	for chatRows.Next() {
-		var cid, ckind, cpath, ctitle string
-		if err := chatRows.Scan(&cid, &ckind, &cpath, &ctitle); err != nil {
-			chatRows.Close()
+	for _, chat := range linked {
+		summary, err := in.engine.usableSummary(q, chat)
+		if err != nil {
 			return kbProjectRefreshPayload{}, err
 		}
-		summary := ""
-		if b, rErr := in.engine.store.readText(summaryPathFor(&kbObject{ID: cid, Kind: ckind, Path: cpath})); rErr == nil {
-			summary = truncateUTF8Bytes(strings.TrimSpace(string(b)), 2000)
-		}
 		if summary != "" {
-			label := strings.TrimSpace(ctitle)
-			if label == "" {
-				label = cid
-			}
-			chats = append(chats, KBChatRef{ID: label, State: "open", Summary: summary})
+			chats = append(chats, KBChatRef{ID: cmp.Or(strings.TrimSpace(chat.Title), chat.ID), State: "open", Summary: truncateUTF8Bytes(strings.TrimSpace(summary), 2000)})
 		}
-	}
-	chatRows.Close()
-	if err := chatRows.Err(); err != nil {
-		return kbProjectRefreshPayload{}, err
 	}
 
-	prevSummary := ""
-	if trusted {
-		if b, rErr := in.engine.store.readText(summaryPathFor(obj)); rErr == nil {
-			prevSummary = strings.TrimSpace(string(b))
-		} else if !errors.Is(rErr, os.ErrNotExist) {
-			return kbProjectRefreshPayload{}, rErr
-		}
+	prevSummary, err := in.engine.usableSummary(q, obj)
+	if err != nil {
+		return kbProjectRefreshPayload{}, err
 	}
 	pinned := ""
 	if note, nErr := in.engine.store.readNote(projectID); nErr == nil {
@@ -490,7 +481,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 		Kind:     kind,
 		Aliases:  meta.Aliases,
 		Tags:     meta.Tags,
-		Summary:  prevSummary,
+		Summary:  strings.TrimSpace(prevSummary),
 		Pinned:   pinned,
 		Log:      recentLogs,
 		Chats:    chats,
@@ -600,7 +591,7 @@ func (in *kbIngest) applyProjectRefresh(ctx context.Context, job kbJob, proj *kb
 		}
 		return tx.Commit()
 	}
-	meta, _, err := kbProjectInputMeta(tx, proj.ID)
+	meta, err := kbProjectInputMeta(tx, proj.ID)
 	if err != nil {
 		return err
 	}

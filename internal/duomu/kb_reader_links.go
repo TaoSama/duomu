@@ -29,7 +29,7 @@ func (s *Server) kbReaderLinkSig(conv, message, canonical string, expiry int64) 
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Server) validKBReaderLink(req larkArtifactReadRequest, ref larkArtifactRef) bool {
+func (s *Server) validKBReaderLink(ctx context.Context, req larkArtifactReadRequest, ref larkArtifactRef) bool {
 	exp, sig, ok := strings.Cut(req.ArchiveProof, ".")
 	expiry, err := strconv.ParseInt(exp, 10, 64)
 	if !ok || err != nil || expiry <= time.Now().Unix() || !strings.HasPrefix(req.Conv, larkxID+":") {
@@ -42,35 +42,71 @@ func (s *Server) validKBReaderLink(req larkArtifactReadRequest, ref larkArtifact
 	if !enabled || status != kbStatusOn {
 		return false
 	}
-	if p := s.kbPlacement; p != nil && p.view.Load().Machine != "" {
-		allowed, err := p.sourcePermitted("ext:"+larkxID, req.Conv, req.MessageID)
-		if err != nil {
-			log.Printf("knowledge-base: check reader source: %v", err)
-		}
-		return err == nil && allowed
-	}
-	allowed, err := s.kbLocalReaderSource("ext:"+larkxID, req.Conv)
+	source := kbReaderSource{Source: "ext:" + larkxID, Ref: req.Conv, Locator: req.MessageID, URL: ref.canonical}
+	allowed, err := s.kbReaderSourceVisible(ctx, source)
 	if err != nil {
 		log.Printf("knowledge-base: check reader source: %v", err)
 	}
 	return err == nil && allowed
 }
 
-// The signature outlives a source that is hidden or forgotten meanwhile, so
-// the archived conversation has to be readable again on every use.
-func (s *Server) kbLocalReaderSource(source, ref string) (bool, error) {
-	engine := s.sup.kb
-	if p := s.kbPlacement; p != nil {
-		p.local.mu.RLock()
-		defer p.local.mu.RUnlock()
-		engine = p.local.engine
+// kbReaderSource is the message a reader link was issued for and its document.
+type kbReaderSource struct {
+	Source  string `json:"source"`
+	Ref     string `json:"ref"`
+	Locator string `json:"locator"`
+	URL     string `json:"url"`
+}
+
+const kbReaderCheckTimeout = 5 * time.Second
+
+// The signature outlives a source that is hidden, excluded or forgotten
+// meanwhile, so the archive is asked again on every use. Only its owner knows:
+// the hub's permits merely record what was collected.
+func (s *Server) kbReaderSourceVisible(ctx context.Context, source kbReaderSource) (bool, error) {
+	p := s.kbPlacement
+	if p == nil {
+		return s.sup.kb.readerSourceVisible(source)
 	}
-	if engine == nil {
+	view := p.view.Load()
+	if view.Machine == "" {
+		return p.local.readerSource(view.Epoch, source)
+	}
+	if allowed, err := p.sourcePermitted(source.Source, source.Ref, source.Locator); err != nil || !allowed {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, kbReaderCheckTimeout)
+	defer cancel()
+	var visible bool
+	err := p.nodeControl(ctx, view.Machine, "reader-source", view.Epoch, source, &visible)
+	return err == nil && visible, err
+}
+
+func (o *kbOwnerRuntime) readerSource(epoch uint64, source kbReaderSource) (bool, error) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	_, live := o.liveLease()
+	if o.epoch != epoch || o.engine == nil || !live || !o.engine.isOn() {
+		return false, errKBOwnerOffline
+	}
+	return o.engine.readerSourceVisible(source)
+}
+
+// readerSourceVisible requires every archive holding the message to be readable
+// and, once the document has an entry of its own, that entry and its link to
+// the conversation too.
+func (e *kbEngine) readerSourceVisible(s kbReaderSource) (bool, error) {
+	if e == nil {
 		return false, nil
 	}
 	var visible bool
-	err := engine.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM kb_receipts r JOIN kb_objects o ON o.object_id=r.object_id
-		WHERE r.source=? AND r.ref=? AND `+kbLiveLinkTarget+`)`, source, ref).Scan(&visible)
+	err := e.db.QueryRow(`WITH held AS MATERIALIZED (SELECT o.object_id id,`+kbReadableArchive+` readable FROM kb_provenance p
+			JOIN kb_objects o ON o.object_id=p.object_id AND o.kind IN ('chat','doc') WHERE p.source=? AND p.ref=? AND p.locator=?)
+		SELECT COALESCE((SELECT MIN(readable) FROM held),0) AND NOT EXISTS (
+			SELECT 1 FROM kb_items it JOIN kb_objects o ON o.object_id=it.object_id WHERE it.canonical_url=? AND (NOT (`+kbReadableArchive+`)
+				OR EXISTS (SELECT 1 FROM kb_links x JOIN held ON x.state='excluded'
+					AND ((x.from_id=o.object_id AND x.to_id=held.id) OR (x.from_id=held.id AND x.to_id=o.object_id)))))`,
+		s.Source, s.Ref, s.Locator, s.URL).Scan(&visible)
 	return visible, err
 }
 

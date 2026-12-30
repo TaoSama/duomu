@@ -82,8 +82,14 @@ func kbTopicSummary(q kbDBQuerier, topic *kbObject, now int64) (string, kbEntity
 
 func kbIndexTopicBodyTx(ctx context.Context, tx *sql.Tx, topic *kbObject, body string, index bool, now int64) error {
 	if !index {
-		if err := kbDeleteTopicSearchDocsTx(tx, topic.ID); err != nil {
+		removed, err := kbDeleteTopicSearchDocsTx(tx, topic.ID)
+		if err != nil {
 			return err
+		}
+		if removed {
+			if _, err := bumpSearchDeleteGenTx(tx); err != nil {
+				return err
+			}
 		}
 	} else {
 		doc := searchDoc{DocID: "kb:topic:" + topic.ID, Kind: searchKindKB, Title: topic.Title, Body: body, TS: now, RouteJSON: kbRouteJSON(topic, kbEvent{})}.withHash()
@@ -100,6 +106,14 @@ func kbIndexTopicBodyTx(ctx context.Context, tx *sql.Tx, topic *kbObject, body s
 const kbTopicDocIdentity = `(json_extract(d.route_json,'$.kind')='topic' AND
  ((d.doc_id='kb:topic:' || json_extract(d.route_json,'$.id') AND d.kind='kb')
  OR (d.doc_id='kbpub:topic:' || json_extract(d.route_json,'$.id') AND d.kind='kb_public')))`
+
+// kbDocIdentity ties a search document to the archive it is filed under. Only
+// lines of folded chats and documents may be answered by another archive: a
+// profile's text belongs to the inputs it was generated from. Contributions are
+// checked against their own row.
+const kbDocIdentity = `(d.doc_id GLOB 'kb:generated:*'
+ OR d.doc_id=CASE d.kind WHEN 'kb' THEN 'kb:' ELSE 'kbpub:' END||json_extract(d.route_json,'$.kind')||':'||json_extract(d.route_json,'$.id')
+ OR (d.kind='kb' AND json_extract(d.route_json,'$.kind') IN ('chat','doc') AND d.doc_id GLOB 'kb:'||json_extract(d.route_json,'$.kind')||':*'))`
 
 func (in *kbIngest) removeMisroutedTopicDocs() error {
 	tx, err := in.engine.db.Begin()

@@ -273,6 +273,7 @@ func TestKBDetailReportsPartialTopic(t *testing.T) {
 	if _, err := sp.db.Exec("INSERT INTO kb_objects (object_id,kind,path,title,updated_at) VALUES('topic-fixture',?,'topics/fixture','Topic',unixepoch())", kbKindTopic); err != nil {
 		t.Fatal(err)
 	}
+	seedKBTopicOrigin(t, sp, "topic-fixture")
 	check := func(wantPartial bool) {
 		t.Helper()
 		rec := call(http.MethodGet, "/api/kb/entries/topic-fixture", nil)

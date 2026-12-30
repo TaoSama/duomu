@@ -173,13 +173,11 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 	if _, err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-		VALUES(?,?,?,?,?,?,?)`,
-		chatID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, "", now); err != nil {
+	if err := kbLinkParticipantTx(tx, chatID, personID, now); err != nil {
 		return "", err
 	}
 	// Link this person bidirectionally to any active project already linked to chatID.
-	rows, err := tx.Query(`SELECT DISTINCT o.object_id FROM kb_links l
+	rows, err := kbQuery(tx, `SELECT DISTINCT o.object_id FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.from_id
 		WHERE l.to_id=? AND l.relation=? AND l.state=? AND o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink,
 		chatID, kbDerivedLinkRelation, kbLinkActive, kbKindProject)
@@ -207,6 +205,16 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 	return personID, nil
 }
 
+// kbLinkParticipantTx records that the lines a chat holds now name the person.
+// A link left over from a merge is dated anew: it rests on these lines alone.
+func kbLinkParticipantTx(tx *sql.Tx, chatID, personID string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+		VALUES(?,?,?,?,?,'',?) ON CONFLICT(from_id,to_id,relation) DO UPDATE SET updated_at=excluded.updated_at
+		WHERE holder=excluded.holder AND state=excluded.state AND EXISTS (SELECT 1 FROM kb_past_merges WHERE src=excluded.from_id)`,
+		chatID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, now)
+	return err
+}
+
 func kbLinkPersonProjectTx(tx *sql.Tx, personID, projectID string, now int64) error {
 	if personID == "" || projectID == "" {
 		return nil
@@ -228,7 +236,7 @@ func kbLinkPersonProjectTx(tx *sql.Tx, personID, projectID string, now int64) er
 
 // kbChatPeopleIDs returns active person object IDs linked to chatID.
 func kbChatPeopleIDs(q kbQuerier, chatID string) ([]string, error) {
-	rows, err := q.Query(`SELECT DISTINCT o.object_id FROM kb_objects o
+	rows, err := kbQuery(q, `SELECT DISTINCT o.object_id FROM kb_objects o
 		JOIN kb_links l ON (
 			(l.from_id=o.object_id AND l.to_id=? AND l.relation=?) OR
 			(l.from_id=? AND l.to_id=o.object_id AND l.relation=?)
@@ -413,7 +421,7 @@ func (in *kbIngest) renderPersonSummary(db kbDBQuerier, obj *kbObject) (string, 
 
 	// Linked active projects.
 	type projRef struct{ id, title string }
-	projRows, err := db.Query(`SELECT DISTINCT o.object_id, o.title FROM kb_links l
+	projRows, err := kbQuery(db, `SELECT DISTINCT o.object_id, o.title FROM kb_links l
 		JOIN kb_objects o ON o.object_id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END
 		WHERE (l.from_id=? OR l.to_id=?) AND l.relation=? AND l.state=?
 			AND o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
@@ -440,10 +448,10 @@ func (in *kbIngest) renderPersonSummary(db kbDBQuerier, obj *kbObject) (string, 
 	type chatRef struct {
 		id, title, path, oneLine, kind string
 	}
-	chatRows, err := db.Query(`SELECT DISTINCT o.object_id, o.title, o.path, COALESCE(m.one_line,'')
+	chatRows, err := kbQuery(db, `SELECT DISTINCT o.object_id, o.title, o.path, COALESCE(m.one_line,'')
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END
-		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
+		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id AND `+kbUsableMetaSQL(kbKindChat)+`
 		WHERE (
 			(l.from_id=? AND l.relation=?) OR
 			(l.to_id=? AND l.relation=?)
@@ -512,16 +520,11 @@ func (in *kbIngest) renderPersonSummary(db kbDBQuerier, obj *kbObject) (string, 
 		if ch.kind != "dm" {
 			continue
 		}
-		sumPath := summaryPathFor(&kbObject{ID: ch.id, Kind: kbKindChat, Path: ch.path})
-		raw, readErr := in.engine.store.readText(sumPath)
-		if errors.Is(readErr, os.ErrNotExist) {
-			continue
+		sum, err := in.engine.usableSummary(db, &kbObject{ID: ch.id, Kind: kbKindChat, Path: ch.path})
+		if err != nil {
+			return "", err
 		}
-		if readErr != nil {
-			return "", readErr
-		}
-		sum := strings.TrimSpace(string(raw))
-		if sum == "" {
+		if sum = strings.TrimSpace(sum); sum == "" {
 			continue
 		}
 		sum = strings.TrimPrefix(sum, "# "+ch.title+"\n\n")
@@ -683,9 +686,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if _, err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-			VALUES(?,?,?,?,?,?,?)`,
-			source.ID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, "", now); err != nil {
+		if err := kbLinkParticipantTx(tx, source.ID, personID, now); err != nil {
 			return nil, err
 		}
 		var state string

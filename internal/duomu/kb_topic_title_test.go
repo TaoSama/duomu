@@ -105,7 +105,7 @@ func TestKBTopicTitlesRequireEvidenceOrHumanOwnership(t *testing.T) {
 			t.Fatalf("title visible=%v err=%v, want %v", got, err, want)
 		}
 	}
-	check(true)
+	check(false) // nothing says where the title came from
 	exec(`INSERT INTO kb_topic_pending(topic_id,kind,text,source_id,created_at) VALUES ('shell','fact','secret','gone',1)`)
 	check(false)
 	exec("DELETE FROM kb_topic_pending")
@@ -122,7 +122,7 @@ func TestKBTopicTitlesRequireEvidenceOrHumanOwnership(t *testing.T) {
 	check(true)
 	exec("DELETE FROM kb_entity_meta")
 	exec("UPDATE kb_topic_points SET sources_json='[]'")
-	check(true)
+	check(false) // a point that names no source cannot be traced
 }
 
 func TestKBSharedDocumentChecksEachConversationBeforeLookup(t *testing.T) {
