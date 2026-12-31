@@ -8,6 +8,7 @@ import { appStarted, demoDir, installDemoRoute, measureSettled } from "./activit
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+const IPAD = IPHONE.replace("iPhone; CPU iPhone OS", "iPad; CPU OS");
 const DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const ANDROID = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
 // Safari on a phone with a notch: the toolbar changes the page height and the bottom inset.
@@ -120,15 +121,22 @@ test("other devices and orientations keep their padding", async (t) => {
   }
 });
 
-test("terminal keys keep their full bottom padding on every touch screen", async (t) => {
+test("terminal keys never touch the edge, and take no more height where they had room", async (t) => {
+  const PORTRAIT = { width: 402, height: 760, bottom: 34 };
   const cases = {
     "Android landscape": [8, { ua: ANDROID, height: 382, left: 32 }],
     "Android portrait": [8, { ua: ANDROID, width: 412, height: 860 }],
-    "iPhone portrait": [34, { width: 402, height: 760, bottom: 34 }],
     "unfolded foldable": [8, { ua: ANDROID, width: 820, height: 900 }],
+    // The same as before the fix.
+    "iPhone portrait": [26, PORTRAIT],
+    iPad: [12, { ua: IPAD, width: 1180, height: 820, bottom: 20 }],
+    "keyboard open": [0, PORTRAIT, "kb-open"],
+    desktop: [8, { ua: DESKTOP, width: 1440, height: 900, touch: false }],
   };
-  for (const [label, [expected, device]] of Object.entries(cases)) {
+  for (const [label, [expected, device, state]] of Object.entries(cases)) {
     const { page } = await openBar(t, "keys", device);
+    if (state) await page.evaluate((name) => document.documentElement.classList.add(name), state);
+    // To the end of the session view: upright phones have the tab bar below it.
     const gap = await measureSettled(page, "#keys", ([keys]) => {
       const button = [...keys.querySelectorAll("button")].find((el) => el.checkVisibility());
       return Math.round((keys.parentElement.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom) * 10) / 10;
