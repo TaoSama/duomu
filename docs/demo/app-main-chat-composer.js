@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get sendSuper() { return sendSuper; },
     get submitSuperSay() { return submitSuperSay; },
+    get handOffOnce() { return handOffOnce; },
     get optBusy() { return optBusy; },
     get optWrite() { return optWrite; }, set optWrite(value) { optWrite = value; },
     get replaceThreadPreservingOptWrite() { return replaceThreadPreservingOptWrite; },
@@ -88,6 +89,26 @@ duomuApp.register(function* (shared) {
 
   function newClientID() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  // Hands Duomu the message compose() makes for `from`, a place with a box of its own.
+  // A try without an answer may have arrived: while `content` is the same, the next one
+  // sends the very same message under the same client_id, which the hub takes only once.
+  const unansweredHandoffs = new Map();
+  async function handOffOnce(from, content, compose, opts) {
+    let say = unansweredHandoffs.get(from);
+    if (!say || say.content.length !== content.length || say.content.some((part, i) => part !== content[i])) say = { content, client_id: newClientID() };
+    say.text ??= await compose();
+    unansweredHandoffs.set(from, say);
+    try {
+      await (0, shared.api)("/api/super/say", { ...opts, body: { text: say.text, client_id: say.client_id } });
+    } catch (err) {
+      // A stopped hub did not take this try, but an earlier one may have arrived.
+      const refused = err.code !== "ha_fenced" && err.status >= 400 && err.status < 500 && err.status !== 408;
+      if (refused) unansweredHandoffs.delete(from);
+      throw err;
+    }
+    unansweredHandoffs.delete(from);
   }
 
   async function sendSuper(text, re, ready = text, restore = null, opts = {}) {

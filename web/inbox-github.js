@@ -30,7 +30,7 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, handOffOnce }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
@@ -450,7 +450,7 @@
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
           const href = `#/inbox/github/${encodeItem(it.number ? ref(it) : it.id)}`;
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
-          await api("/api/super/say", { body: { text }, hub: false });
+          await handOffOnce(`github ${it.id}`, [note], () => text, { hub: false });
         }
         afterComposing(async () => {
           dropSent(kind, key, out);

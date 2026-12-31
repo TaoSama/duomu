@@ -321,6 +321,7 @@ duomuApp.register(function* (shared) {
     useDraft: shared.markInboxReminderUsed,
     editDraft: (id, text) => (0, shared.editReminderDraft)(id, text),
     draftClaim: (id, text) => (0, shared.reminderClaim)(id, text),
+    handOffOnce: (...args) => (0, shared.handOffOnce)(...args),
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
