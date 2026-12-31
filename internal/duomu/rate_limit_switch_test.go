@@ -54,21 +54,17 @@ func TestTurnProofRateLimitedLog(t *testing.T) {
 		record string
 		work   bool
 	}{
-		"new bookkeeping":           {`{"type":"response_item","payload":{"type":"brand_new","setting":{"a":1}}}`, false},
-		"new top-level bookkeeping": {`{"type":"brand_new"}`, false},
-		"usage counter":             {`{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}`, false},
-		"function call":             {`{"type":"response_item","payload":{"type":"function_call","name":"x","call_id":"c","arguments":"{}"}}`, true},
-		"custom tool":               {`{"type":"response_item","payload":{"type":"custom_tool_call","name":"x","call_id":"c","input":""}}`, true},
-		"web search":                {`{"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{}}}`, true},
-		"new kind of call":          {`{"type":"response_item","payload":{"type":"brand_new","call_id":"c"}}`, true},
-		"new event of a call":       {`{"type":"event_msg","payload":{"type":"brand_new","command":["x"]}}`, true},
-		"new wrapped item":          {`{"type":"brand_new","payload":{"item":{"type":"x"}}}`, true},
-		"new named call":            {`{"type":"response_item","payload":{"type":"brand_new","name":"x"}}`, true},
-		"new camel-case call":       {`{"type":"response_item","payload":{"type":"brand_new","callId":"c"}}`, true},
-		"new output":                {`{"type":"brand_new","payload":{"text":"hi"}}`, true},
-		"finished item":             {`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"BrandNew","id":"i"}}}`, true},
-		"answer":                    {strings.TrimSuffix(codexConvAssistantLine("hi"), "\n"), true},
-		"only the model's usage":    {`{"type":"token_usage_record","payload":{"response_id":"r","usage":{}}}`, true},
+		"reasoning setting":      {`{"type":"response_item","payload":{"type":"configuration_update","reasoning":{}}}`, false},
+		"unknown item":           {`{"type":"response_item","payload":{"type":"brand_new","setting":{"a":1}}}`, true},
+		"unknown event":          {`{"type":"event_msg","payload":{"type":"brand_new"}}`, true},
+		"unknown record":         {`{"type":"brand_new"}`, true},
+		"usage counter":          {`{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}`, false},
+		"function call":          {`{"type":"response_item","payload":{"type":"function_call","name":"x","call_id":"c","arguments":"{}"}}`, true},
+		"custom tool":            {`{"type":"response_item","payload":{"type":"custom_tool_call","name":"x","call_id":"c","input":""}}`, true},
+		"web search":             {`{"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{}}}`, true},
+		"finished item":          {`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"BrandNew","id":"i"}}}`, true},
+		"answer":                 {strings.TrimSuffix(codexConvAssistantLine("hi"), "\n"), true},
+		"only the model's usage": {`{"type":"token_usage_record","payload":{"response_id":"r","usage":{}}}`, true},
 	} {
 		if p := prove(append(append([]string{}, lines[:last]...), tc.record+"\n", lines[last])...); p.failedBeforeWork() == tc.work {
 			t.Errorf("%s: %+v, want work = %v", name, p, tc.work)
@@ -387,6 +383,7 @@ func TestSpentRateLimitKeepsRetryingInPlace(t *testing.T) {
 		"someone else": {others: true, change: func(e *replayEnv) {
 			e.trig.LarkRequest.Actor, e.w.OwnerSession = larkMember, false
 		}},
+		"unknown record": {log: `{"type":"response_item","payload":{"type":"brand_new"}}` + "\n"},
 		"channel named":  {change: func(e *replayEnv) { e.trig.Alias = "cx" }},
 		"chosen by hand": {change: func(e *replayEnv) { e.trig.ConvManualChannel = true }},
 		"has a draft":    {change: func(e *replayEnv) { e.trig.DraftCards = append(e.trig.DraftCards, "d") }},
