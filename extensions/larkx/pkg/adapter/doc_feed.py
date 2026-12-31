@@ -2,7 +2,9 @@
 import hashlib
 import logging
 import threading
+import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import peer
 import richtext
@@ -17,6 +19,30 @@ PAGE_SIZE = 20
 FIRST_PAGES = 6
 RECONNECT_PAGES = 2
 FEED_TYPES = {"inbox": 1, "done": 2}
+RATE_LIMITED = 429
+
+
+def _failure(exc):
+    """The gateway status behind a failed pull (0: no answer, None: unrelated to transport) and the wait it asked for."""
+    while exc is not None:
+        response = getattr(exc, "response", None)
+        if response is not None:
+            return response.status_code, _retry_after(response.headers.get("Retry-After") or "")
+        if hasattr(exc, "status"):
+            return exc.status, 0
+        if isinstance(exc, OSError):
+            return 0, 0
+        exc = exc.__cause__
+    return None, 0
+
+
+def _retry_after(value):
+    if value.isascii() and value.isdecimal():
+        return int(value)
+    try:
+        return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError):
+        return 0
 
 
 def document_chat(source):
@@ -88,6 +114,7 @@ class DocFeed:
         self.read_lock = threading.Lock()
         self.push_lock = threading.Lock()
         self.pending = set()
+        self.failures = []  # (status, wait) for each stream the last scan could not finish
 
     def push(self, payload, receive):
         backend = self.backend
@@ -246,10 +273,19 @@ class DocFeed:
                 messages.update(found)
         return feeds, messages, str(result.get("nextCursor") or "")
 
+    def failure(self):
+        """Why the last scan stopped short, for the caller's retry: a refused sign-in outweighs a temporary failure."""
+        if any(status in (401, 403) for status, _ in self.failures):
+            return "denied", ""
+        waits = [wait for status, wait in self.failures
+                 if status is not None and (status in (0, 408, RATE_LIMITED) or status >= 500)]
+        return ("fetch", max(waits)) if waits else ("incomplete", "")
+
     def scan(self, receive, state, save, stop):
         if not self.scan_lock.acquire(blocking=False):
             return False
         try:
+            self.failures = []
             client = self.backend.client
             account = self.backend._personal_account(client)
             if not account:
@@ -262,6 +298,9 @@ class DocFeed:
                 except (OSError, peer.Error, ValueError) as exc:
                     completed = False
                     log.warning("document notification %s scan interrupted: %s", name, type(exc).__name__)
+                    self.failures.append(_failure(exc))
+                    if self.failures[-1][0] == RATE_LIMITED:
+                        break
             return completed
         finally:
             self.scan_lock.release()
@@ -277,8 +316,9 @@ class DocFeed:
                 return False
             try:
                 feeds, messages, next_cursor = self._page(client, feed_type, cursor)
-            except (OSError, peer.Error, ValueError):
-                if not cursor or restarted:
+            except (OSError, peer.Error, ValueError) as exc:
+                # Feishu may have refused a stale cursor; unreachable or rate limited, keep it for the retry.
+                if not cursor or restarted or _failure(exc)[0] in (0, RATE_LIMITED):
                     raise
                 if stop.is_set() or client is not self.backend.client:
                     return False

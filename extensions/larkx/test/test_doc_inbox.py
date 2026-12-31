@@ -294,7 +294,10 @@ class DocumentFeedTest(unittest.TestCase):
             outer = packet
             if outer.cmd == 1000 and U.L.feed.PullFeedCardsRequest.FromString(outer.payload).type == 2:
                 backend.gateway_failure = None
-            return post(packet)
+            raw = post(packet)
+            if U.P.Packet.FromString(raw).status:
+                return U.P.Packet(status=503).SerializeToString()
+            return raw
 
         backend.client._gateway_post = recover_for_done
         state = {}

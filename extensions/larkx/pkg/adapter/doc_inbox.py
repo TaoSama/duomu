@@ -32,6 +32,7 @@ class DocumentInbox:
         self._reconcile_after = 0.0
         self._reconcile_attempts = 0
         self._reconcile_account = ""
+        self._rate_limited_until = 0.0
         self._scan_active = False
         self._rescan_pending = None
         self.reconcile_debounce = RECONCILE_DEBOUNCE
@@ -63,11 +64,15 @@ class DocumentInbox:
     def clear_web_session(self):
         with self.mu:
             self._web_session = None
-            self.needs_reconcile = False
-            self._reconcile_after = 0.0
-            self._reconcile_attempts = 0
-            self._reconcile_account = ""
+            self._clear_reconcile_locked()
             self._rescan_pending = None
+
+    def _clear_reconcile_locked(self):
+        self.needs_reconcile = False
+        self._reconcile_after = 0.0
+        self._reconcile_attempts = 0
+        self._reconcile_account = ""
+        self._rate_limited_until = 0.0
 
     def _csrf_scope(self, backend, account, client):
         from requests.cookies import RequestsCookieJar
@@ -106,8 +111,9 @@ class DocumentInbox:
         self._reconcile_after = max(self._reconcile_after, time.monotonic() + delay)
 
     def _run_reconcile_once(self, backend, stop):
+        client = backend.client
         try:
-            self._csrf_scope(backend, backend.personal_account(), backend.client)
+            self._csrf_scope(backend, backend.personal_account(), client)
         except peer.Error:
             # A newer sign-in owns the next reconciliation.
             return "stale", ""
@@ -138,10 +144,16 @@ class DocumentInbox:
             return "retryable", retryable_failed[0]
         if completed:
             return "completed", ""
-        return "incomplete", ""
+        if backend.client is not client:
+            return "stale", ""
+        return backend.doc_feed.failure()
 
     def reconcile(self, backend, stop, *, _from_retry=False):
         with self.mu:
+            if (not _from_retry and self.needs_reconcile and self._reconcile_account == backend.personal_account()
+                    and time.monotonic() < self._rate_limited_until):
+                # Reconnecting does not shorten the wait Feishu asked for; the pending retry covers it.
+                return
             if self._scan_active:
                 if not _from_retry and not stop.is_set():
                     self._rescan_pending = (backend, stop)
@@ -154,10 +166,10 @@ class DocumentInbox:
             current_backend, current_stop, from_retry = backend, stop, _from_retry
             while True:
                 try:
-                    outcome, code = self._run_reconcile_once(current_backend, current_stop)
+                    outcome, detail = self._run_reconcile_once(current_backend, current_stop)
                 except Exception:
                     log.exception("unexpected error during document reconcile")
-                    outcome, code = "incomplete", ""
+                    outcome, detail = "incomplete", ""
                 with self.mu:
                     follow_up = self._rescan_pending
                     self._rescan_pending = None
@@ -178,6 +190,18 @@ class DocumentInbox:
                         active = False
                         return
 
+                    if outcome == "fetch":
+                        self.needs_reconcile = True
+                        self._reconcile_account = current_backend.personal_account()
+                        if not from_retry:
+                            self._reconcile_attempts = 0
+                        self._advance_reconcile_backoff()
+                        self._rate_limited_until = time.monotonic() + detail
+                        self._reconcile_after = max(self._reconcile_after, self._rate_limited_until)
+                        self._scan_active = False
+                        active = False
+                        return
+
                     if outcome == "retryable":
                         self.needs_reconcile = True
                         self._reconcile_account = current_backend.personal_account()
@@ -187,7 +211,7 @@ class DocumentInbox:
                             self._advance_reconcile_backoff()
                         else:
                             self._reconcile_attempts = 0
-                            if code == "timeout":
+                            if detail == "timeout":
                                 self._reconcile_after = max(
                                     self._reconcile_after,
                                     time.monotonic() + self.reconcile_debounce,
@@ -202,16 +226,13 @@ class DocumentInbox:
                         current_backend, current_stop, from_retry = follow_up[0], follow_up[1], False
                         continue
 
-                    if outcome == "completed":
-                        self.needs_reconcile = False
-                        self._reconcile_after = 0.0
-                        self._reconcile_attempts = 0
-                        self._reconcile_account = ""
+                    if outcome in ("completed", "denied"):
+                        self._clear_reconcile_locked()
                         self._scan_active = False
                         active = False
                         return
 
-                    # Incomplete due to Feishu fetch error or unexpected error: back off on retries.
+                    # Not a temporary Feishu failure: arm nothing new, but keep an already pending retry backing off.
                     if self.needs_reconcile:
                         if from_retry:
                             self._advance_reconcile_backoff()
@@ -240,10 +261,7 @@ class DocumentInbox:
         now = time.monotonic()
         with self.mu:
             if self._reconcile_account and account != self._reconcile_account:
-                self.needs_reconcile = False
-                self._reconcile_after = 0.0
-                self._reconcile_attempts = 0
-                self._reconcile_account = ""
+                self._clear_reconcile_locked()
                 return False
             if not self.needs_reconcile or self._reconciling or self._scan_active or now < self._reconcile_after:
                 return False
