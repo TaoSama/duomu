@@ -400,6 +400,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		return
 	}
+	sp.recordDispatchSuccessLocked(w)
 	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusOK, orStr(summary, timerRunFallbackSummary), "", sp.now())
 	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {
 		return
@@ -428,7 +429,14 @@ func (sp *Super) settleDraftedTurn(w *Worker, request *Trigger, text string) {
 		return
 	}
 	sp.settleTimerRunForWorker(w.Name, request.ID, timerRunStatusOK, "已交给 AI 起草", "")
-	sp.clearWorkerConvSuccess(w, request.ID)
+	sp.recordConvSuccess(w, request.ID)
+}
+
+func (sp *Super) recordConvSuccess(w *Worker, trigger string) {
+	sp.clearWorkerConvSuccess(w, trigger)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.recordDispatchSuccessLocked(w)
 }
 
 // draftSilences is Trigger.draftSilences for the conversation request came from.
@@ -464,7 +472,7 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 		return false
 	}
 	sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusOK, text, "")
-	sp.clearWorkerConvSuccess(w, trigger)
+	sp.recordConvSuccess(w, trigger)
 	sp.noteConvAutoSwitched(seen.Conv, trigger)
 	return true
 }

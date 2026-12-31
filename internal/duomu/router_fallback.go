@@ -93,20 +93,52 @@ func (rt *routerFallbackRuntime) recordSameAlias(now time.Time, target routerTar
 	return wait, ""
 }
 
-func routerCooldownDuration(policy RouterFailoverPolicy, now, reset time.Time, previous int) time.Duration {
-	base := time.Duration(policy.BaseCooldownMinutes) * time.Minute
-	if base == 0 {
-		base = 15 * time.Minute
+// failoverCooldownLadder multiplies the base cooldown for each consecutive
+// failure; the last step repeats.
+var failoverCooldownLadder = [...]time.Duration{1, 1, 2, 2, 4}
+
+const failoverCooldownMax = time.Hour
+
+// failoverBackoff is how long a channel cools when nothing said when it will
+// be back. The main assistant, dispatches and small models all use it.
+func failoverBackoff(baseMinutes, previous int) time.Duration {
+	if baseMinutes <= 0 {
+		baseMinutes = 15
 	}
+	step := failoverCooldownLadder[min(previous, len(failoverCooldownLadder)-1)]
+	return min(time.Duration(baseMinutes)*time.Minute*step, failoverCooldownMax)
+}
+
+func routerCooldownDuration(policy RouterFailoverPolicy, now, reset time.Time, previous int) time.Duration {
 	capHours := policy.MaxCooldownHours
 	if capHours == 0 {
 		capHours = 168
 	}
 	if policy.RespectReset && reset.After(now) {
-		return min(max(reset.Add(2*time.Minute).Sub(now), base), time.Duration(capHours)*time.Hour)
+		return min(max(reset.Add(2*time.Minute).Sub(now), failoverBackoff(policy.BaseCooldownMinutes, 0)), time.Duration(capHours)*time.Hour)
 	}
-	ladder := [...]time.Duration{1, 4, 16, 48, 96}
-	return min(base*ladder[min(previous, len(ladder)-1)], 24*time.Hour)
+	return failoverBackoff(policy.BaseCooldownMinutes, previous)
+}
+
+// capLadderCooldowns shortens cooldowns saved under the former ladder, which ran
+// up to a day. Those that follow a named reset time keep it.
+func capLadderCooldowns(cooldowns map[string]routerCooldownEntry, now time.Time) {
+	for key, entry := range cooldowns {
+		if entry.CooldownSource != "backoff_ladder" {
+			continue
+		}
+		failed := entry.ExhaustedAt
+		if entry.LastProbeResult == probeLimited && entry.LastProbeAt.After(failed) {
+			failed = entry.LastProbeAt
+		}
+		if failed.After(now) { // the clock went back
+			failed = now
+		}
+		if limit := failed.Add(failoverCooldownMax); entry.CooldownEnd.After(limit) {
+			entry.CooldownEnd = limit
+			cooldowns[key] = entry
+		}
+	}
 }
 
 func (sp *Super) setRouterCooldownLocked(rt *routerFallbackRuntime, target routerTargetRef, now time.Time, reason, raw string, ev *confirmedAccountEvidence) {
@@ -383,12 +415,19 @@ func (sp *Super) commitRouterPrimarySettingsLocked(settings Settings) error {
 
 func (sp *Super) completeRouterPrimaryRestoreLocked() error {
 	rt := sp.routerFallback.clone()
-	delete(rt.Cooldowns, rt.Primary.key())
+	primary := rt.Primary
+	delete(rt.Cooldowns, primary.key())
 	rt.Primary, rt.Current, rt.CurrentSlotID = routerTargetRef{}, routerTargetRef{}, ""
 	rt.SwitchGen++
 	rt.Active, rt.Phase, rt.Intent, rt.PendingTail = false, "", nil, nil
 	rt.RecoveryEntryID, rt.HopsThisOutage = "", 0
 	rt.PrimaryReadyNotifiedAt, rt.ReadyDismissedAt = time.Time{}, time.Time{}
 	rt.clearSameAlias()
-	return sp.commitRouterFallbackLocked(rt)
+	if err := sp.commitRouterFallbackLocked(rt); err != nil {
+		return err
+	}
+	if notice := sp.routerRestoredNoticeLocked(primary, sp.now()); notice != nil {
+		sp.notifyRouterTransitionLocked(sp.appendEntryLocked(notice), true)
+	}
+	return nil
 }

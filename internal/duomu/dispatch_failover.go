@@ -38,6 +38,7 @@ func (sp *Super) loadDispatchFailover() error {
 		if err := json.Unmarshal([]byte(raw), &sp.dispatchFailover); err != nil {
 			return err
 		}
+		capLadderCooldowns(sp.dispatchFailover.Cooldowns, sp.now())
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -294,6 +295,23 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 	next.Cooldowns[key] = entry
 	sp.bumpDispatchCooldownVerLocked(key)
 	return sp.commitDispatchFailoverLocked(next)
+}
+
+// recordDispatchSuccessLocked starts the ladder over after a turn that ended
+// well. One that ends while its channel cools began before the quota ran out.
+func (sp *Super) recordDispatchSuccessLocked(w *Worker) {
+	target := workerTargetRef(w)
+	key := target.key()
+	entry := sp.dispatchFailover.Cooldowns[key]
+	if entry.ConsecutiveExhaustions == 0 || sp.dispatchTargetCoolingLocked(target, sp.now()) {
+		return
+	}
+	next := sp.dispatchFailover.clone()
+	entry.ConsecutiveExhaustions = 0
+	next.Cooldowns[key] = entry
+	if err := sp.commitDispatchFailoverLocked(next); err != nil {
+		log.Printf("dispatch failover: clear failures of %s: %v", key, err)
+	}
 }
 
 func (sp *Super) recordDispatchProbeResultsLocked(targets []routerTargetRef, results []routerQuotaProbe, beforeVer map[string]uint64, probeStartedAt, now time.Time) error {

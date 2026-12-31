@@ -232,15 +232,28 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	sp.s.herdr.RememberRun(pane, model, target.Effort)
 	sp.resetRouterPaneLocked(intent.OldPane)
 	sp.routerLaunchOKLocked()
-	if notice != nil && intent.TargetActive && !intent.SameAlias {
-		sp.notifyRouterTransitionLocked(notice, false)
+	if notice != nil && !intent.SameAlias {
+		sp.notifyRouterTransitionLocked(notice, !intent.TargetActive)
 	}
 	return nil
 }
 
+// routerRestoredNoticeLocked is nil unless Duomu goes back by itself: otherwise
+// the user just asked for it.
+func (sp *Super) routerRestoredNoticeLocked(primary routerTargetRef, now time.Time) *Entry {
+	if !sp.st.Settings.RouterFailover.AutoRestore {
+		return nil
+	}
+	return &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "info",
+		Text: "主通道已恢复并切回：" + routerFallbackLabel(primary)}
+}
+
 func (sp *Super) coldRouterPublishedNoticeLocked(intent routerSwitchIntent, runtime routerFallbackRuntime, now time.Time) *Entry {
 	if !intent.TargetActive && !intent.SameAlias {
-		return nil
+		if _, cooled := runtime.Cooldowns[runtime.Primary.key()]; !cooled {
+			return nil // new startup settings, not a recovery
+		}
+		return sp.routerRestoredNoticeLocked(runtime.Primary, now)
 	}
 	var text, ref string
 	if intent.SameAlias {

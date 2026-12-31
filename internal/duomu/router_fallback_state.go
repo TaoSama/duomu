@@ -92,6 +92,7 @@ func (sp *Super) loadRouterFallback() error {
 		if err := json.Unmarshal([]byte(raw), &sp.routerFallback); err != nil {
 			return err
 		}
+		capLadderCooldowns(sp.routerFallback.Cooldowns, sp.now())
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}

@@ -93,6 +93,9 @@ func (sp *Super) advanceRouterCooldownLocked(now time.Time) {
 		log.Printf("record Router cooldown expiry: %v", err)
 		return
 	}
+	if sp.st.Settings.RouterFailover.AutoRestore {
+		return // Duomu checks by itself, and says so once it is back
+	}
 	sp.notifyRouterTransitionLocked(&Entry{Text: "主会话通道冷却已到期，可以试探恢复", Tone: "info"}, true)
 }
 
