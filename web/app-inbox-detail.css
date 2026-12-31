@@ -177,7 +177,7 @@
   #v-auto.inbox-detail-open .inbox-split { gap: 0; }
   :is(#v-auto, #v-wb).inbox-detail-open .conv-card { border: 0; border-radius: 0; }
   :is(#v-auto, #v-wb).inbox-detail-open .conv-head { padding: 8px 12px; min-height: 52px; }
-  :is(#v-auto, #v-wb).inbox-detail-open .conv-dock { padding: 8px 12px max(10px, env(safe-area-inset-bottom)); }
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-dock { padding: 8px 12px max(10px, var(--safe-b, env(safe-area-inset-bottom))); }
   /* First the channel, then its filter: the channels as a row of tabs on top. */
   .inbox-chs { display: flex; gap: 4px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
   .inbox-chs::-webkit-scrollbar { display: none; }

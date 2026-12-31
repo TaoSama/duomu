@@ -36,7 +36,7 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 #run-body .thread { padding: 20px 20px 24px; }
 #run-thread > .re { margin: 0; white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 #run-view:not(.is-topic) .re-btn { display: none; } /* a reply-run always answers its latest; topic reader quotes into panel composer */
-.runpane .composer { padding: 6px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.runpane .composer { padding: 6px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); padding-bottom: max(12px, var(--safe-b, env(safe-area-inset-bottom))); }
 .fv-inner { display: flex; flex-direction: column; flex: none; width: var(--file-w, 600px); height: 100%; }
 .fv-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; touch-action: none; }
 .fv-grip:hover, .fv-grip.on, body.dragging { cursor: col-resize; user-select: none; }
