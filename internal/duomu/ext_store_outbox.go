@@ -38,6 +38,7 @@ type OutboxItem struct {
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
 	NoAnswer           bool                  `json:"no_answer,omitempty"`
+	QuotaAttempt       *uint64               `json:"quota_attempt,omitempty"`
 	CapacityRequest    bool                  `json:"capacity_request,omitempty"`
 	AutoProgress       bool                  `json:"auto_progress,omitempty"`
 	ProgressRecalled   bool                  `json:"progress_recalled,omitempty"`
@@ -905,6 +906,17 @@ func (sp *Super) putProgressOnceLocked(o *OutboxItem) (*OutboxItem, bool, error)
 		return nil, false, err
 	}
 	if existing != nil {
+		// A later attempt also failed while offline. Keep the original ref
+		// and delivery history, but revalidate it against the latest attempt.
+		if existing.State == outPending && existing.QuotaAttempt != nil && o.QuotaAttempt != nil && *existing.QuotaAttempt < *o.QuotaAttempt {
+			existing.QuotaAttempt = o.QuotaAttempt
+			if err := putOut(tx, existing); err != nil {
+				return nil, false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, false, err
+			}
+		}
 		return existing, true, nil
 	}
 	if err := putOut(tx, o); err != nil {

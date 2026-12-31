@@ -9,6 +9,7 @@ duomuApp.register(function* (shared) {
     get openDraftSession() { return openDraftSession; },
     get saveDrafts() { return saveDrafts; },
     get draftSession() { return draftSession; }, set draftSession(value) { draftSession = value; },
+    get retryDraftSession() { return retryDraftSession; },
     get draftsSignedOut() { return draftsSignedOut; }, set draftsSignedOut(value) { draftsSignedOut = value; },
     get signOutVersion() { return signOutVersion; }, set signOutVersion(value) { signOutVersion = value; },
     get legacyDrafts() { return legacyDrafts; },
@@ -451,7 +452,7 @@ duomuApp.register(function* (shared) {
           await save(draft);
           return;
         }
-        const session = await draftSession;
+        const session = await retryDraftSession(draftSession);
         if (session == null) return;
         const record = await draftStorage.getDraft(draft.key, session);
         if (busy(draft)) { draft.needsSync = true; return; }

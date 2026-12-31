@@ -382,7 +382,7 @@ func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bo
 		return false
 	}
 	if tell {
-		told, _, _, err := h.sendOutMessageInternal(t.Thread, summary, extproto.KindProgress, t.ownerRun(), t.ID, nil, nil, nil, "", 0, progressOutcome)
+		told, _, _, err := h.sendOutMessageInternal(t.Thread, summary, extproto.KindProgress, t.ownerRun(), t.ID, nil, nil, nil, "", 0, progressMode{kind: progressOutcome})
 		if err == nil {
 			err = h.saveOwnerConfirms(t.ID, func(t *Trigger) { t.OwnerTold = told.Ref })
 		}

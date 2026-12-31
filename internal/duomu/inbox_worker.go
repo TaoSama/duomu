@@ -490,6 +490,8 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 	sp := h.sp
 	sp.mu.Lock()
 	failed := sp.updateDeliveryLocked([]*Trigger{t}, nil, (*Trigger).failConvLaunch)
+	notify := failed && t.ConvQuotaFallback && larkQuotaRequest(t)
+	thread, id, attempt := t.Thread, t.ID, t.ConvAttempt
 	if failed {
 		e := sp.addEntryLocked("event", mainThread, fmt.Sprintf("没能为外部会话「%s」（%s）启动专属助手：%s", label, conv.ID, reason), t.ID, "error")
 		if e != nil {
@@ -500,6 +502,9 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 		sp.changed()
 	}
 	sp.mu.Unlock()
+	if notify {
+		h.sendLarkQuota(thread, id, attempt)
+	}
 	if failed {
 		log.Printf("ext: dedicated agent startup failed for %s: %s", conv.ID, reason)
 	}

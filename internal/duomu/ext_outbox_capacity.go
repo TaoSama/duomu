@@ -18,7 +18,7 @@ func (h *extHost) sendCapacityNotice(thread, trigger, text string, terminal bool
 	if terminal {
 		mode = progressCapacityTerminal
 	}
-	_, _, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trigger, nil, nil, nil, "", 0, mode)
+	_, _, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trigger, nil, nil, nil, "", 0, progressMode{kind: mode})
 	return err
 }
 
@@ -48,6 +48,11 @@ func (h *extHost) capacitySendCurrentLocked(o *OutboxItem, t *Trigger) (bool, er
 	}
 	if o.Kind == extproto.KindProgress && !o.NoAnswer && (t.ConvCapacitySince.IsZero() || t.Status != "queued" || len(t.Deliveries) != 0) {
 		return false, nil
+	}
+	if o.QuotaAttempt != nil {
+		if ok, err := h.quotaNoticeCurrentLocked(o, t); err != nil || !ok {
+			return false, err
+		}
 	}
 	recalled, err := h.store.isMsgRecalledLocked(o.Conv, t.Ref)
 	return !recalled, err

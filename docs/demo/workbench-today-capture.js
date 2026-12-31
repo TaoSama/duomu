@@ -10,6 +10,7 @@
   const IME_POST_GUARD_MS = 40;
   const REPLY_REDRAW_RETRY_MS = 100;
   const DRAFT_RESTORE_WAIT_MS = 5000; // same bound as the main composer's submit
+  const REREAD_PAUSE_MS = 500; // also keeps a double click from counting as the second press
   const UPLOAD_TRUST_MS = 12 * 3600 * 1000; // older uploads may be gone from the hub
 
   function splitAttachmentText(raw) {
@@ -183,6 +184,7 @@
 
   const joinText = (head, tail) => (head && tail.trim() ? `${head}\n${tail}` : head || tail);
   const attachmentText = (text, paths) => (paths.length ? `${text ? `${text}\n\n` : ""}附件：\n${paths.join("\n")}` : text);
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
   function mount(deps) {
@@ -213,6 +215,7 @@
     let held = null; // { text, files } taken by Send, still part of the stored draft
     let epoch = 0; // changes when the account is signed out
     let hydrated = false, filesLoaded = false;
+    let filesUnread = false; // the draft has attachments that are not read yet, and Send has not said so
     let textBaseline = "", filesBaseline = [], filesRev = "";
     let filesQueue = Promise.resolve();
     let needsSync = false;
@@ -331,9 +334,11 @@
 
     // first: this page has just opened, so uploads that were cut off go on.
     function loadFiles(first = false) {
+      filesUnread = !!readDraftRecord().rev;
       return queueFiles(async (st, key, session, over) => {
         const record = await st.getDraft(key, session);
         if (over()) return;
+        filesUnread = false;
         if (held) { filesRev = null; needsSync = true; return; }
         const stored = record?.files || [];
         const here = new Set(fileDraft.files.map((f) => f.id));
@@ -932,15 +937,26 @@
       const era = epoch;
       submitting = true;
       syncSendButton();
-      if (!filesLoaded) {
+      if (!filesLoaded || filesUnread) {
         const text = draft, files = fileDraft.files.map((f) => f.id).join();
-        await Promise.race([filesQueue, new Promise((resolve) => setTimeout(resolve, DRAFT_RESTORE_WAIT_MS))]);
+        const settled = (job) => Promise.race([job.then(() => true), pause(DRAFT_RESTORE_WAIT_MS)]);
+        if (await settled(filesQueue) && filesUnread) {
+          await pause(REREAD_PAUSE_MS);
+          if (era !== epoch) return;
+          await settled(loadFiles(true));
+        }
         if (era !== epoch) return;
         filesLoaded = true; // storage that does not answer is waited for once
+        const stop = () => { submitting = false; syncSendButton(); syncLater(); };
+        if (filesUnread) {
+          filesUnread = false; // the next press sends the text alone
+          stop();
+          const getText = () => tx("wb.capFilesUnread", "附件没读出来，再点发送就只发文字");
+          toast?.(getText(), "attn", { getText });
+          return;
+        }
         if (text !== draft || files !== fileDraft.files.map((f) => f.id).join()) {
-          submitting = false;
-          syncSendButton();
-          syncLater();
+          stop();
           toast?.(tx("pane.draftUpdated", "草稿已更新，请确认后再发"));
           return;
         }
@@ -1452,7 +1468,7 @@
       // The stored draft stays for this account's next sign-in, as in the main chat.
       epoch++;
       clearFiles();
-      hydrated = filesLoaded = submitting = needsSync = false;
+      hydrated = filesLoaded = filesUnread = submitting = needsSync = false;
       held = null;
       draft = textBaseline = filesRev = "";
       filesBaseline = [];

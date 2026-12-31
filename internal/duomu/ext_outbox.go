@@ -364,10 +364,15 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	return h.sendOutMessage(thread, text, kind, ri, trig, files, nil)
 }
 
-type progressMode uint8
+type progressMode struct {
+	kind         progressKind
+	quotaAttempt *uint64
+}
+
+type progressKind uint8
 
 const (
-	progressNone progressMode = iota
+	progressNone progressKind = iota
 	progressAuto
 	progressNoAnswer
 	progressOutcome // what came of the calls the owner approved, while the task goes on
@@ -376,12 +381,12 @@ const (
 )
 
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
-	o, _, _, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, nil, "", 0, progressNone)
+	o, _, _, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, nil, "", 0, progressMode{})
 	return o, err
 }
 
 func (h *extHost) sendOutAutoProgress(thread, text, trig string) (*OutboxItem, bool, error) {
-	o, reused, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trig, nil, nil, nil, "", 0, progressAuto)
+	o, reused, _, err := h.sendOutMessageInternal(thread, text, extproto.KindProgress, runInfo{}, trig, nil, nil, nil, "", 0, progressMode{kind: progressAuto})
 	return o, reused, err
 }
 
@@ -419,7 +424,7 @@ func replyOutcome(o *OutboxItem) (int, map[string]any) {
 // settle > 0 it waits that long for the attempt and returns the send as it
 // then stands, so a rejected send can be reported to the caller.
 func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string, settle time.Duration) (*OutboxItem, *Timer, error) {
-	o, _, wakeTimer, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, wakePlan, wakeOwner, settle, progressNone)
+	o, _, wakeTimer, err := h.sendOutMessageInternal(thread, text, kind, ri, trig, files, resolveRun, wakePlan, wakeOwner, settle, progressMode{})
 	return o, wakeTimer, err
 }
 
@@ -533,8 +538,8 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 	}
 	m := h.manifest(conv.Ext)
-	capacity := progress == progressCapacityWait || progress == progressCapacityTerminal
-	withFooter := (kind != extproto.KindProgress || progress == progressOutcome || capacity) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
+	capacity := progress.kind == progressCapacityWait || progress.kind == progressCapacityTerminal
+	withFooter := (kind != extproto.KindProgress || progress.kind == progressOutcome || capacity) && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !fromWorker && anchorErr == nil {
 		ri = resolveRun()
 	}
@@ -579,9 +584,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	o := &OutboxItem{
 		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
-		AutoProgress:    progress == progressAuto,
-		NoAnswer:        progress == progressNoAnswer || progress == progressCapacityTerminal,
+		AutoProgress:    progress.kind == progressAuto,
+		NoAnswer:        progress.kind == progressNoAnswer || progress.kind == progressCapacityTerminal,
 		CapacityRequest: capacity,
+		QuotaAttempt:    progress.quotaAttempt,
 		WatchRuleID:     watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
 		WatchOriginRootID: watchOriginRootID, WatchOriginTopic: watchOriginTopic, WatchOriginAt: watchOriginAt,
 		WatchDeliveryGroup: watchDeliveryGroup,
@@ -665,7 +671,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	if conv.Ext == larkxID && o.ReplyTo != "" {
 		switch {
-		case (workerRequest || progress == progressOutcome || capacity) && conv.Kind == chatGroup && topic != "":
+		case (workerRequest || progress.kind == progressOutcome || capacity) && conv.Kind == chatGroup && topic != "":
 			o.ReplyMode = "comment"
 		case workerRequest || conv.Kind != chatGroup:
 			o.ReplyMode = "quote"
