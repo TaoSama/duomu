@@ -94,7 +94,8 @@
 
 /* screen mode: the terminal itself takes the typing, so no composer */
 .viewer[data-mode="screen"] ~ .composer { display: none; }
-.viewer[data-mode="screen"] ~ .keys { padding-bottom: max(8px, var(--safe-b, env(safe-area-inset-bottom))); }
+/* margin: with no composer below, the touch pull-up would push the keys off the page */
+.viewer[data-mode="screen"] ~ .keys { padding-bottom: max(8px, var(--safe-b, env(safe-area-inset-bottom))); margin-bottom: 0; }
 .viewer:not([data-mode="screen"]) ~ .keys .screen-only { display: none; }
 .keys .screen-only[hidden] { display: none; }
 .keys #term-kbd svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); vertical-align: middle; }

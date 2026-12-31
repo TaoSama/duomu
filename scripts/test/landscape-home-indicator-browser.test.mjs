@@ -18,9 +18,16 @@ const click = (selector) => async (page) => {
   await target.waitFor({ state: "attached" });
   await target.evaluate((el) => el.click());
 };
-const openTerminal = async (page) => {
+const openPane = (mode) => async (page) => {
   await click('[href^="#/p/"]')(page);
-  await click('#mode-seg [data-mode="screen"]')(page);
+  await click(`#mode-seg [data-mode="${mode}"]`)(page);
+};
+const openAside = async (page) => {
+  const reply = page.locator("#super-thread .msg.assistant .chat-quote-body p", { hasText: "结论：分页重复" }).first();
+  await reply.waitFor();
+  await reply.evaluate((el) => { el.scrollIntoView({ block: "center" }); getSelection().selectAllChildren(el); });
+  await page.locator(".chat-quote-bar:not([hidden]) [data-aside]").waitFor();
+  await click(".chat-quote-bar [data-aside]")(page);
 };
 const selectFileText = async (page) => {
   // Quotes carry a content hash, which needs WebCrypto; the demo origin is plain http.
@@ -36,8 +43,10 @@ const BARS = {
   topic: { hash: "#/duomu", prepare: click("#super-thread .pt-badge"), bar: ".runpane .composer .cbox" },
   settings: { hash: "#/settings/duomu", bar: ".set-actions .btn" },
   inbox: { hash: "#/auto/inbox", prepare: click("#v-auto .conv, #v-auto [data-conv]"), bar: "#v-auto .conv-dock .cbox" },
+  log: { hash: "#/duomu", prepare: openPane("log"), bar: "#detail .composer .cbox" },
+  aside: { hash: "#/duomu", prepare: openAside, bar: ".aside-sheet[open] .composer .cbox" },
   dialog: { hash: "#/duomu", prepare: click("[data-clear-all]"), bar: ".sheet[open] .sheet-foot .btn" },
-  keys: { hash: "#/duomu", prepare: openTerminal, bar: "#keys button" },
+  keys: { hash: "#/duomu", prepare: openPane("screen"), bar: "#keys button" },
   quote: { hash: "#/duomu", prepare: selectFileText, bar: ".qt-row .qt-to" },
 };
 let browser;
@@ -108,5 +117,22 @@ test("other devices and orientations keep their padding", async (t) => {
   for (const [label, [expected, device]] of Object.entries(cases)) {
     const { gap } = await openBar(t, "chat", device);
     assert.equal(await gap(), expected, label);
+  }
+});
+
+test("terminal keys keep their full bottom padding on every touch screen", async (t) => {
+  const cases = {
+    "Android landscape": [8, { ua: ANDROID, height: 382, left: 32 }],
+    "Android portrait": [8, { ua: ANDROID, width: 412, height: 860 }],
+    "iPhone portrait": [34, { width: 402, height: 760, bottom: 34 }],
+    "unfolded foldable": [8, { ua: ANDROID, width: 820, height: 900 }],
+  };
+  for (const [label, [expected, device]] of Object.entries(cases)) {
+    const { page } = await openBar(t, "keys", device);
+    const gap = await measureSettled(page, "#keys", ([keys]) => {
+      const button = [...keys.querySelectorAll("button")].find((el) => el.checkVisibility());
+      return Math.round((keys.parentElement.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom) * 10) / 10;
+    });
+    assert.equal(gap, expected, label);
   }
 });
