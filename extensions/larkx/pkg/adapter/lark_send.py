@@ -36,7 +36,8 @@ class FeishuSending:
         it raises stops the send.
 
         badge_app sends through that app instead (lark_badge.py). When that is
-        known beforehand not to work, on_no_badge(reason) runs and it goes out here.
+        known beforehand not to work, or Feishu answers that it knows no such chat,
+        on_no_badge(reason) runs and it goes out here.
         """
         client = self.client
         if client is None:
@@ -51,14 +52,14 @@ class FeishuSending:
                     raise lark_badge.Skip("带文件")
                 anchor = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, "")
                 ready = self.badge.prepare(badge_app, client, chat, body, footer, anchor, images)
+                if before_submit is not None:
+                    before_submit(self._rendered(U, self._rich(U, body, footer, [("", i.width, i.height) for i in images])))
+                    before_submit = None
+                return self.badge.submit(ready, client, chat, ref)
             except lark_badge.Skip as e:
                 log.info("no badge on a message to %s: %s", chat, e)
                 if on_no_badge is not None:
                     on_no_badge(str(e))
-            else:
-                if before_submit is not None:
-                    before_submit(self._rendered(U, self._rich(U, body, footer, [("", i.width, i.height) for i in images])))
-                return self.badge.submit(ready, client, chat, ref)
         uploaded_files = upload_files(client.auth, U.L.pan, files) if files else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")

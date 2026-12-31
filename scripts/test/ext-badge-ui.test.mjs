@@ -87,7 +87,7 @@ for (const [name, width, height, mobile] of [["narrow", 344, 800, true], ["deskt
     assert.ok(!(await state.textContent()).includes("都不带角标")); // Duomu is still the saved one
     await fits("lacking");
 
-    // Reading messages lacks its own sign-in: what works and what does not are both said.
+    // The usual lark-cli lacks its sign-in: nothing carries the badge until then.
     const answers = (body) => page.evaluate((json) => {
       const real = window.realFetch ||= window.fetch;
       window.fetch = async (input, init) => {
@@ -97,8 +97,8 @@ for (const [name, width, height, mobile] of [["narrow", 344, 800, true], ["deskt
       };
     }, body);
     const long = "Customer Support Assistant for Every Region";
-    await answers({ bots: [{ app: "cli_demo_duomu", name: long }], reading: { code: "expired", profile: "reader", login: "lark-cli auth login --profile reader --scope 'im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user'" } });
-    for (const [lang, parts] of [["zh", ["由" + long + "发送", "引用", "@ 人", "reader", "已过期", "auth login --profile reader"]], ["en", [`sent by ${long}`, "Quotes", "mentions", "reader", "expired", "auth login --profile reader"]]]) {
+    await answers({ bots: [{ app: "cli_demo_duomu", name: long, code: "reader" }], reading: { code: "expired", profile: "reader", login: "lark-cli auth login --profile reader --scope 'im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:chat:read contact:user:search'" } });
+    for (const [lang, parts] of [["zh", ["认出本人和会话", "reader", "已过期", "auth login --profile reader", "都不带角标"]], ["en", ["which chat it is", "reader", "expired", "auth login --profile reader", "without the badge"]]]) {
       await page.evaluate((to) => globalThis.DuomuI18n.setLang(to), lang === "zh" ? "en" : "zh");
       await page.evaluate((to) => globalThis.DuomuI18n.setLang(to), lang);
       for (const part of parts) await says(part);
@@ -147,6 +147,20 @@ for (const [name, width, height, mobile] of [["narrow", 344, 800, true], ["deskt
     assert.equal(await page.locator('input[name="footer"]').inputValue(), "新尾标");
     assert.equal(await on.isChecked(), false);
     await page.evaluate(() => { window.badgeDone(); window.badgeWait = null; });
+
+    // Where it cannot work at all, it says where it would and gives nothing to run.
+    await answers({ code: "unsupported", bots: [] });
+    await on.check();
+    for (const [lang, text] of [["en", "when the extension runs on Linux"], ["zh", "这台电脑暂不支持，扩展在 Linux 上运行时可用"]]) {
+      await page.evaluate((to) => globalThis.DuomuI18n.setLang(to), lang); // the unsaved switch stays on
+      await says(text);
+      assert.ok(!(await state.textContent()).includes("lark-cli"));
+      assert.equal(await bot.isVisible(), false);
+      await shot(`unsupported-${lang}`);
+    }
+    await save("还不能打开");
+    await again();
+    assert.equal(await on.isChecked(), false);
 
     // Nothing to pick: it cannot be turned on.
     await page.evaluate(() => {

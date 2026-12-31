@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from test_adapter import U, answer
 from test_send_images import backend, blob, extension
 
 import lark_badge
+import lark_badge_ids
 import lark_cli
 import richtext
 from google.protobuf.message import DecodeError
@@ -21,6 +23,7 @@ from peer import Error
 APP, READER = "cli_example_badge", "cli_example_reader"
 ME, CHAT, SELF = "987", "7001", "7002"
 CREATED = "1767168000123"
+BEFORE = "1767167990456", "1767167980789"  # two messages that were there already
 # What lark-cli answers, by the state file beside it; every call is noted there too, with
 # where it would keep its sign-ins.
 CLI = """#!%s -I
@@ -39,8 +42,8 @@ if args[:2] == ["profile", "list"]:
     print(json.dumps([{"name": n, "appId": p["app"]} for n, p in state["profiles"].items()])); sys.exit()
 if args[:2] == ["auth", "status"]:
     print(json.dumps({"identities": {"user": state["profiles"][profile]["user"]}})); sys.exit()
-if args[0] == "contact":
-    key = "contact"
+if args[0] in ("contact", "im"):  # a shortcut; people by what was searched for
+    key = " ".join(args[:2]) + (" " + args[3] if args[0] == "contact" else "")
 else:
     key = args[1] + " " + args[2] + (" thread" if '"thread"' in " ".join(args) else "")
 reply = state["replies"].get(profile + " " + key, state["replies"].get(key))
@@ -52,6 +55,15 @@ if "error" in reply: sys.stderr.write(json.dumps({"ok": False, "error": reply["e
 print(json.dumps({"ok": True, "data": reply}))
 """ % sys.executable
 OUTSIDE = ("isCrossTenant", "isCrossTenantV1", "isCrossWithKa")
+# What Feishu answers for a chat, cut down to a shape seen live. It never says the oc_ ID,
+# and only a chat without topics has positions of messages.
+DIRECT = {"type": 1, "chatMode": 1, "isCrypto": False, "isPrivateMode": False, "isP2pAi": False,
+          **dict.fromkeys(OUTSIDE, False), "lastMessagePosition": 3}
+GROUP = {"type": 2, "chatMode": 1, "name": "示例群", "isCrypto": False, "isPrivateMode": False,
+         **dict.fromkeys(OUTSIDE, False), "lastMessagePosition": 3}
+TOPICS = {**{k: v for k, v in GROUP.items() if k != "lastMessagePosition"}, "chatMode": 3, "lastThreadPosition": 3}
+OTHER = "654"
+READ = lark_badge_ids.READ_SCOPES
 SEND = "POST /open-apis/im/v1/messages"
 REPLY = SEND + "/om_parent/reply"
 SENT = {"message_id": "om_sent", "create_time": CREATED}
@@ -61,6 +73,22 @@ ALL = " ".join(lark_badge.SEND_SCOPES)
 def user(scope=ALL, **more):
     return {"available": True, "tokenStatus": "valid", "scope": scope, "openId": "ou_example",
             "refreshExpiresAt": "2999-01-01T00:00:00+08:00", **more}
+
+
+def person(name, chat):
+    return {"open_id": "ou_" + name, "email": name + "@mail.example.com", "enterprise_email": name + "@example.com", "p2p_chat_id": chat}
+
+
+def listed(mid, created, sender, text):
+    """A message as the open platform lists it: whom it is from only by ID."""
+    return {"message_id": mid, "create_time": created, "msg_type": "text", "sender": {"id": sender, "id_type": "open_id", "sender_type": "user"},
+            "body": {"content": json.dumps({"text": text}, ensure_ascii=False)}}
+
+
+def shown(mid, created, sender, text, owner=False):
+    """The same as history.page gives it."""
+    at = datetime.fromtimestamp(int(created) / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+    return {"id": mid, "at": at, "sender_name": sender, "text": text, "owner": owner}
 
 
 def unreadable(*_, **__):
@@ -81,22 +109,37 @@ class Badge(unittest.TestCase):
         self.state = {"version": "1.0.102", "profiles": {
             "badge": {"app": APP, "user": user()},
         }, "usual": {"version": "1.0.95", "profiles": {
-            "reader": {"app": READER, "user": user(" ".join(lark_badge.READ_SCOPES))},
+            "reader": {"app": READER, "user": user(" ".join(READ))},
         }}, "replies": {
             "GET /open-apis/authen/v1/user_info": {"union_id": "on_me", "name": "示例账号"},
             "badge GET /open-apis/bot/v3/info": {"app_name": "示例机器人"},
-            "reader GET /open-apis/im/v1/messages": {"items": [{"message_id": "om_parent", "create_time": CREATED}]},
+            "contact +search-user me": {"users": [person("me", "oc_self")], "has_more": False},
+            "contact +search-user other@example.com": {"users": [person("other", "oc_direct")], "has_more": False},
+            "im +chat-search": {"chats": [{"chat_id": "oc_chat", "name": "示例群", "chat_mode": "DEFAULT"},
+                                          {"chat_id": "oc_other", "name": "示例群二", "chat_mode": "DEFAULT"}], "has_more": False},
+            "im +chat-messages-list": {"messages": [
+                {"message_id": "om_a", "create_time": "2025-12-31 16:00", "sender": {"id": "ou_other", "name": "示例同事"}}], "has_more": False},
+            "reader GET /open-apis/im/v1/messages": {"items": [
+                listed("om_parent", CREATED, "ou_me", "你好"), listed("om_a", BEFORE[0], "ou_other", "明天上线？"),
+                listed("om_b", BEFORE[1], "ou_me", "收到")]},
             SEND: SENT, REPLY: SENT,
         }}
+        self.reader = self.state["usual"]["profiles"]["reader"]["user"]
         self.f = f = backend(answer("123"))
         f.me, f.self_chat = ME, SELF
         f.user_name = lambda *_: "示例账号"
-        self.chat = {"openChatId": "oc_chat", **dict.fromkeys(OUTSIDE, False), "lastMessagePosition": 3}
-        f.chats_now = lambda ids: {i: dict(self.chat, openChatId="oc_" + ("self" if i == SELF else "chat")) for i in ids}
+        self.chat = dict(GROUP)
+        f.chats_now = lambda ids: {i: dict(self.chat) for i in ids}
+        f.chatters = lambda chat: {ME: ("示例账号", "", False), OTHER: ("示例同事", "", False)}
+        self.people = [{"id": ME, "name": "示例账号", "email": "me@example.com"},
+                       {"id": OTHER, "name": "示例同事", "email": "other@example.com"}, {"id": "655", "name": "示例同事"}]
+        f.native_inbox.search_users = lambda name, limit: {"users": [u for u in self.people if u["name"] == name]}
+        self.window = [shown("53", BEFORE[1], "示例账号", "收到", owner=True), shown("54", BEFORE[0], "示例同事", "明天 上线？")]
+        f.history.page = lambda chat, keep=True: ([*self.window, *(
+            shown(raw["id"], raw["createTimeMs"], "", "", owner=raw["fromId"] == ME) for raw in self.raws.values())], {}, False)
         f.emojis = lambda: {"OK": ("OK", "")}
         self.raws = {"55": {"id": "55", "chatId": CHAT, "fromId": ME, "createTimeMs": CREATED}}
         self.enterContext(patch.object(lark_badge.lark_inbox, "pull_message", lambda a, c, chat, mid: self.raws[mid]))
-        self.enterContext(patch.object(lark_badge.lark_inbox, "gateway_api", lambda a, c, m, p: {"messages": self.raws}))
         f._deliver_body = lambda msg, *_, **k: self.heard.append(msg["msg_id"])
         self.heard = []
         f.badge.own = lark_cli.Cli(str(self.home))
@@ -196,18 +239,17 @@ class Badge(unittest.TestCase):
         self.f.native_inbox.message = lambda chat, mid: {
             "id": mid, "chatId": CHAT, "createTimeMs": at[mid], "rootId": "60", "chatType": U.L.entities.Message.GROUP}
         replies = self.state["replies"]
-        replies["reader GET /open-apis/im/v1/messages"] = {"items": [
-            {"message_id": "om_root", "create_time": CREATED, "thread_id": "omt_1"}]}
+        items = replies["reader GET /open-apis/im/v1/messages"]["items"]
+        items[0] = {"message_id": "om_root", "create_time": CREATED, "thread_id": "omt_1"}
         replies["reader GET /open-apis/im/v1/messages thread"] = {"items": [
             {"message_id": "om_parent", "create_time": at["61"]}]}
         self.assertEqual(self.send(reply_to="61", reply_mode="quote")["message_id"], "55")
         self.assertTrue(self.posted()[0][2].endswith("/om_parent/reply"))
 
     def test_mentions_use_the_id_every_app_knows(self):
-        self.f.native_inbox.search_users = lambda name: {"users": [
-            {"id": "42", "name": name, "email": "a@example.com"}, {"id": "43", "name": name, "email": "b@example.com"}]}
+        self.people += [{"id": "42", "name": "示例", "email": "a@example.com"}, {"id": "43", "name": "示例", "email": "b@example.com"}]
         self.state["replies"].update({
-            "contact": {"users": [{"open_id": "ou_a", "enterprise_email": "a@example.com"}]},
+            "contact +search-user a@example.com": {"users": [person("a", "oc_a"), person("aa", "oc_aa")]},
             "GET /open-apis/contact/v3/users/ou_a": {"user": {"union_id": "on_a"}}})
         self.send('<at user_id="42">示例</at> 看下')
         self.assertEqual(self.posted()[2][0][0], {"tag": "at", "user_id": "on_a"})
@@ -220,7 +262,12 @@ class Badge(unittest.TestCase):
             **{mark + " not said": (lambda mark=mark: self.chat.pop(mark), mark) for mark in OUTSIDE},
             "chat not known": (lambda: setattr(self.f, "chats_now", lambda ids: {}), "公司外部"),
             "chat unreadable": (lambda: setattr(self.f, "chats_now", unreadable), "garbled"),
-            "no chat id": (lambda: setattr(self.f, "chats_now", lambda ids: {i: dict.fromkeys(OUTSIDE, False) for i in ids}), "会话的 ID"),
+            "not Linux": (lambda: self.enterContext(patch.object(sys, "platform", "darwin")), "Linux"),
+            "not signed in to read": (lambda: self.reader.update(refreshExpiresAt="2020-01-01T00:00:00+08:00"), "认不出本人和会话"),
+            "nothing to read with": (lambda: (self.usual / "lark-cli").unlink(), "认不出本人和会话"),
+            "someone else reads": (lambda: self.state["replies"].update({"contact +search-user me": {"users": [person("other", "oc_x")]}}), "认不出本人和会话"),
+            "only the name is the same": (lambda: self.state["replies"].update(
+                {"badge GET /open-apis/authen/v1/user_info": {"name": "示例账号"}}), "账号"),
             "not installed": (lambda: (self.home / "bin/lark-cli").unlink(), "没有角标专用的 lark-cli"),
             "old": (lambda: self.state.update(version="1.0.95"), "版本太旧"),
             "expired": (lambda: profile(refreshExpiresAt="2020-01-01T00:00:00+08:00"), "过期"),
@@ -238,11 +285,10 @@ class Badge(unittest.TestCase):
                 self.assertNative(self.send(), why)
 
     def test_messages_the_api_cannot_carry_go_out_as_always(self):
-        self.f.native_inbox.search_users = lambda name: {"users": []}
         self.f.native_inbox.message = lambda chat, mid: {
             "id": mid, "chatId": CHAT, "createTimeMs": "1", "chatType": U.L.entities.Message.GROUP}
         long = "字" * 11000
-        for name, params, why in (("mention", {"text": '<at user_id="42">示例</at>'}, "@示例"),
+        for name, params, why in (("mention", {"text": '<at user_id="42">示例</at>'}, "示例的公司邮箱"),
                                   ("quote", {"reply_to": "55", "reply_mode": "quote"}, "原消息"),
                                   ("long", {"text": long}, "30 KB"),
                                   # Where only Markdown keeps the look, Feishu shows an emoji as its name.
@@ -257,16 +303,124 @@ class Badge(unittest.TestCase):
         with patch("lark_send.upload_images", return_value=[("img_native", 1, 1)]):
             self.assertNative(self.send(images=[blob()]), "no reply")
 
-    def test_ordinary_messages_need_no_reader(self):
-        (self.usual / "lark-cli").unlink()
+    def test_a_person_is_written_to_by_email(self):
+        self.chat = dict(DIRECT)
+        self.assertEqual(self.send(), {"message_id": "55"})
+        args, body, _ = self.posted()
+        self.assertIn('{"receive_id_type": "email"}', args)
+        self.assertEqual(body["receive_id"], "other@example.com")
+        self.assertEqual([c for c in self.calls(place="usual") if c["args"][0] == "im"], [])  # no chat to find
+        self.f.self_chat = CHAT
+        (self.home / "bin/calls.jsonl").unlink()
+        self.send(ref="self")
+        self.assertEqual(self.posted()[1]["receive_id"], "me@example.com")
+
+    def test_an_answer_to_a_person_is_looked_up_in_that_chat(self):
+        self.chat = dict(DIRECT)
+        self.f.native_inbox.message = lambda chat, mid: {
+            "id": mid, "chatId": CHAT, "createTimeMs": CREATED, "chatType": U.L.entities.Message.P2P}
+        self.send(reply_to="55", reply_mode="quote")
+        self.assertTrue(self.posted()[0][2].endswith("/om_parent/reply"))
+        asked, = [c for c in self.calls(place="usual") if "/open-apis/im/v1/messages" in c["args"]]
+        self.assertIn('"container_id": "oc_direct"', " ".join(asked["args"]))
+
+    def test_a_direct_chat_it_cannot_be_sure_of_goes_out_as_always(self):
+        for name, change, why in (
+                *((mark, lambda mark=mark: self.chat.update({mark: True}), "普通的单聊") for mark in ("isCrypto", "isPrivateMode", "isP2pAi")),
+                ("not said", lambda: self.chat.pop("isCrypto"), "普通的单聊"),
+                ("a bot", lambda: setattr(self.f, "chatters", lambda c: {OTHER: ("示例同事", "", True)}), "对方"),
+                ("not known", lambda: setattr(self.f, "chatters", lambda c: {}), "对方"),
+                ("no email", lambda: self.people.pop(1), "邮箱")):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                self.chat = dict(DIRECT)
+                change()
+                self.assertNative(self.send(), why)
+
+    def group(self, rows, name="示例群", key="im +chat-search", **more):
+        self.state["replies"][key] = {"chats": [{"chat_id": oc, "name": name} for oc in rows], "has_more": False, **more}
+
+    def test_a_group_it_cannot_be_sure_of_goes_out_as_always(self):
+        same = lambda *rows: self.state["replies"].update({"reader GET /open-apis/im/v1/messages": {"items": list(rows)}})
+        mine, theirs = listed("om_b", BEFORE[1], "ou_me", "收到"), listed("om_a", BEFORE[0], "ou_other", "明天上线")
+        for name, change in {
+                "another chat of that name": lambda: same(listed("om_x", "1", "ou_other", "明天上线"), listed("om_y", "2", "ou_me", "收到")),
+                "two with the same moment": lambda: self.group(["oc_chat", "oc_twin"]),
+                "one message only": lambda: same(theirs),
+                "two at one moment": lambda: same(mine, theirs, {**theirs, "message_id": "om_c"}),
+                "other words": lambda: same(mine, listed("om_a", BEFORE[0], "ou_other", "别的话")),
+                "another sender": lambda: same(mine, {**theirs, "sender": {"id": "ou_stranger"}}),
+                "no words": lambda: same(mine, {**theirs, "body": {"content": "Merged and Forwarded Message"}}),
+                "none of that name": lambda: self.group(["oc_chat"], name="示例群二"),
+                "more than shown": lambda: self.group(["oc_chat"], has_more=True),
+                "no messages": lambda: self.window.clear()}.items():
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                same(mine, theirs)
+                change()
+                self.raws.clear()
+                self.assertNative(self.send(), "哪个会话")
+
+    def test_a_card_is_known_by_its_title(self):
+        card = listed("om_a", BEFORE[0], "ou_other", "")
+        card["body"]["content"] = json.dumps({"title": "构建 完成", "elements": [[{"tag": "text", "text": "只在一边有的一长段文字"}]]})
+        self.state["replies"]["reader GET /open-apis/im/v1/messages"]["items"][1] = card
+        self.window[1]["text"] = "构建完成"
         self.assertEqual(self.send(), {"message_id": "55"})
 
+    def test_a_group_is_looked_up_once_for_each_sign_in(self):
+        def looked():
+            return sum(c["args"][:2] == ["im", "+chat-search"] for c in self.calls(place="usual"))
+        self.send()
+        self.send(ref="r2")
+        self.assertEqual(looked(), 1)
+        self.f.client = type(self.f.client)(answer("123"))
+        self.send(ref="r3")
+        self.assertEqual(looked(), 2)
+
+    def test_no_such_chat_goes_out_as_always_once_and_is_looked_up_again(self):
+        for code in lark_badge.NO_CHAT:
+            with self.subTest(code):
+                self.doCleanups()
+                self.setUp()
+                self.ext._announce_sending = lambda *a: self.heard.append(a)
+                self.send(ref="before")
+                self.state["replies"][SEND] = {"error": {"type": "api", "code": code, "message": "not in chat"}}
+                self.heard.clear()
+                result = self.send(ref="gone")
+                self.assertEqual(result["message_id"], "123")
+                self.assertIn("not in chat", result["no_badge"])
+                self.assertEqual((len(self.heard), len(self.f.client.sent)), (1, 1))
+                self.assertEqual(self.send(ref="gone"), {"message_id": "123"})
+                self.assertEqual((len(self.calls(SEND)), len(self.f.client.sent)), (2, 1))
+                self.state["replies"][SEND] = SENT
+                self.send(ref="after")
+                self.assertEqual(sum(c["args"][:2] == ["im", "+chat-search"] for c in self.calls(place="usual")), 2)
+
+    def test_it_is_off_where_two_lark_cli_cannot_be_kept_apart(self):
+        self.write()
+        with patch.object(sys, "platform", "darwin"):
+            self.assertEqual(self.ext.handle("connector.badge.status", {}), {"code": "unsupported", "bots": []})
+            self.assertNative(self.send(), "Linux")
+        self.assertEqual(self.calls() + self.calls(place="usual"), [])
+
+    def test_a_topic_group_shows_what_was_just_sent(self):
+        self.chat = dict(TOPICS)
+        self.assertEqual(self.send(), {"message_id": "55"})
+
+    def test_an_indented_line_with_code_stays_a_line(self):
+        self.send("- 一\n    - 二\n        - 跑 `x`")
+        text = self.posted()[2][-1][0]["text"]
+        self.assertEqual(text, "\u00a0" * 8 + "• 跑 `x`")
+
     def test_a_refusal_is_not_sent_and_may_be_sent_again(self):
-        self.state["replies"][SEND] = {"error": {"type": "api", "code": 230002, "message": "not in chat"}}
+        self.state["replies"][SEND] = {"error": {"type": "api", "code": 230018, "message": "muted"}}
         with self.assertRaises(Error) as e:
             self.send()
         self.assertEqual(e.exception.code, "cannot_send")
-        self.assertIn("not in chat", e.exception.message)
+        self.assertIn("muted", e.exception.message)
         self.assertEqual(self.f.client.sent, [])  # nor through the other channel
         self.state["replies"][SEND] = SENT
         self.assertEqual(self.send(), {"message_id": "55"})
@@ -274,6 +428,7 @@ class Badge(unittest.TestCase):
     def test_an_unknown_result_is_never_sent_again_by_either_channel(self):
         for name, reply in {"network": {"error": {"type": "network", "message": "reset"}},
                             "answer held back": {"error": {"type": "policy", "subtype": "content_safety", "message": "blocked"}},
+                            "server fault": {"error": {"type": "api", "subtype": "server_error", "code": 1663, "message": "internal"}},
                             "still sending": {"error": {"type": "api", "code": 230049, "message": "being sent"}},
                             "garbled": {"raw": "<html>", "exit": 1}, "killed": {"raw": "", "exit": 137},
                             "no id": {}, "slow": {"sleep": 5}}.items():
@@ -288,8 +443,15 @@ class Badge(unittest.TestCase):
                 self.assertEqual(self.f.client.sent, [])
 
     def test_a_sent_message_stays_sent_when_looking_for_it_fails(self):
-        for name, broken in (("echo", {"pull_message": unreadable}), ("list", {"gateway_api": unreadable})):
-            with self.subTest(name), patch.multiple(lark_badge.lark_inbox, **broken):
+        page = self.f.history.page
+
+        def lost(chat, keep=True):
+            if self.calls(SEND):
+                raise RuntimeError("cannot be drawn")
+            return page(chat)
+        for name, broken in (("list", patch.object(self.f.history, "page", lost)),
+                             ("echo", patch.object(lark_badge.lark_inbox, "pull_message", unreadable))):
+            with self.subTest(name), broken:
                 if name == "echo":
                     self.state["replies"][SEND] = dict(SENT, sleep=0.3)
 
@@ -376,23 +538,26 @@ class Badge(unittest.TestCase):
                          {"code": "no_cli", "oldest": "1.0.102", **by_hand, "bots": []})
 
     def test_status_says_when_messages_cannot_be_read(self):
-        """Quotes, replies in a topic and mentions then go out without the badge."""
-        reader = self.state["usual"]["profiles"]["reader"]["user"]
-        login = "lark-cli auth login --profile reader --scope '%s'" % " ".join(lark_badge.READ_SCOPES)
+        """Every message then goes out without the badge."""
+        login = "lark-cli auth login --profile reader --scope '%s'" % " ".join(READ)
 
         def lacks():
             self.write()
             status = self.ext.handle("connector.badge.status", {})
-            self.assertEqual([b["code"] for b in status["bots"]], [""])  # the rest works
+            self.assertEqual([b["code"] for b in status["bots"]], ["reader" if "reading" in status else ""])
             return status.get("reading")
         self.assertIsNone(lacks())
-        reader["refreshExpiresAt"] = "2020-01-01T00:00:00+08:00"
+        self.reader["refreshExpiresAt"] = "2020-01-01T00:00:00+08:00"
         self.assertEqual(lacks(), {"code": "expired", "profile": "reader", "login": login})
-        reader.update(refreshExpiresAt="2999-01-01T00:00:00+08:00", scope="docs:doc " + lark_badge.READ_SCOPES[0])
-        self.assertEqual(lacks(), {"code": "scope", "profile": "reader", "login": login, "missing": list(lark_badge.READ_SCOPES[1:])})
-        reader["scope"] = " ".join(lark_badge.READ_SCOPES)
-        self.state["replies"]["reader GET /open-apis/im/v1/messages"] = {"error": {"type": "api", "code": 230002, "message": "not in chat"}}
-        self.assertEqual(lacks(), {"code": "unreachable", "profile": "reader", "login": login, "error": "not in chat"})
+        self.reader.update(refreshExpiresAt="2999-01-01T00:00:00+08:00", scope="docs:doc " + " ".join(READ[1:]))
+        self.assertEqual(lacks(), {"code": "scope", "profile": "reader", "login": login, "missing": [READ[0]]})
+        self.reader["scope"] = " ".join(READ)
+        me = self.state["replies"].pop("contact +search-user me")
+        self.assertEqual(lacks(), {"code": "unreachable", "profile": "reader", "login": login, "error": "no reply for contact +search-user me"})
+        self.state["replies"]["contact +search-user me"] = {"users": [person("other", "oc_x")]}
+        self.assertEqual(lacks(), {"code": "other_account", "profile": "reader", "login": login})
+        self.state["replies"]["contact +search-user me"] = me
+        self.reader["refreshExpiresAt"] = "2020-01-01T00:00:00+08:00"
         # The nearest to working is named, not merely the last.
         self.state["usual"]["profiles"]["other"] = {"app": "cli_other", "user": user("docs:doc")}
         self.assertEqual(lacks()["profile"], "reader")
@@ -410,7 +575,8 @@ class Badge(unittest.TestCase):
         own, usual = self.calls(), self.calls(place="usual")
         self.assertEqual({tuple(c["kept"]) for c in own}, {(str(self.home), str(self.home))})
         self.assertEqual({tuple(c["kept"]) for c in usual}, {(None, "/elsewhere")})
-        self.assertEqual({tuple(c["args"][:2]) for c in usual}, {("profile", "list"), ("auth", "status"), ("api", "GET")})
+        self.assertEqual({tuple(c["args"][:2]) for c in usual}, {("profile", "list"), ("auth", "status"), ("api", "GET"),
+                                                                ("contact", "+search-user"), ("im", "+chat-search"), ("im", "+chat-messages-list")})
         self.assertNotIn("reader", json.dumps([c["args"] for c in own]))
 
     def test_a_confirmed_action_can_carry_it(self):

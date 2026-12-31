@@ -505,15 +505,15 @@ type BadgeStatusRequest struct {
 
 // BadgeStatus is its answer. Code says what keeps every app from working.
 type BadgeStatus struct {
-	Code    string     `json:"code,omitempty"` // no_cli | old_cli | unreachable
+	Code    string     `json:"code,omitempty"` // unsupported | no_cli | old_cli | unreachable
 	Error   string     `json:"error,omitempty"`
 	Version string     `json:"version,omitempty"`
 	Oldest  string     `json:"oldest,omitempty"`
 	Program string     `json:"program,omitempty"` // where the lark-cli that sends belongs
 	Setup   string     `json:"setup,omitempty"`   // the command that adds an app to it
 	Bots    []BadgeBot `json:"bots"`
-	// Reading is what the computer's own lark-cli lacks to look messages up. Quotes,
-	// replies in topics and mentions go out without the badge until then.
+	// Reading is what the computer's own lark-cli lacks to tell who you are and which
+	// chat is which. Every message goes out without the badge until then.
 	Reading *BadgeReading `json:"reading,omitempty"`
 }
 

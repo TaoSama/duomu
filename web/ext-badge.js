@@ -9,6 +9,8 @@
     const vars = { machine, version: found.version, oldest: found.oldest, missing: (found.missing || []).join(" "),
       program: found.program || "", setup: found.setup || "", login: found.login || "", error: found.error || "" };
     switch (found.code) {
+      case "unsupported": return tx("ext.badgeUnsupported", "这台电脑暂不支持，扩展在 Linux 上运行时可用");
+      case "reader": return unread(found.reading || {}, machine);
       case "no_cli": return tx("ext.badgeNoCLI", "{machine} 上还没有角标专用的 lark-cli，请把 {oldest} 或更新的版本放到 {program}", vars);
       case "old_cli": return tx("ext.badgeOldCLI", "{machine} 上角标专用的 lark-cli 是 {version}，请把 {program} 换成 {oldest} 或更新的版本", vars);
       case "no_bot": return tx("ext.badgeNoBot", "还没有配置机器人，请在 {machine} 上运行 {setup}", vars);
@@ -20,7 +22,7 @@
     }
   }
 
-  // The computer's usual lark-cli looks up what a message answers and whom it mentions.
+  // The computer's usual lark-cli tells who you are and which chat a message goes to.
   function unread(lacks, machine) {
     const vars = { machine, profile: lacks.profile || "", login: lacks.login || "", missing: (lacks.missing || []).join(" "), error: lacks.error || "" };
     const why = {
@@ -28,9 +30,10 @@
       no_bot: () => tx("ext.badgeReadNoBot", "{machine} 上平时用的 lark-cli 没有配置应用，请配置并授权读取消息", vars),
       not_authorized: () => tx("ext.badgeReadNotAuthorized", "lark-cli 的 {profile} 没有登录，请在 {machine} 上运行 {login}", vars),
       expired: () => tx("ext.badgeReadExpired", "lark-cli 的 {profile} 登录已过期，请在 {machine} 上运行 {login}", vars),
+      other_account: () => tx("ext.badgeReadOtherAccount", "lark-cli 的 {profile} 登录的是别的账号，请在 {machine} 上运行 {login}", vars),
       scope: () => tx("ext.badgeReadScope", "lark-cli 的 {profile} 缺少权限 {missing}，请在 {machine} 上运行 {login}", vars),
     }[lacks.code] || (() => tx("ext.badgeReadFailed", "{machine} 上的 lark-cli 读不了你的消息：{error}", vars));
-    return tx("ext.badgeRead", "引用、话题回复和 @ 人的消息暂时不带角标：{why}", { why: why() });
+    return tx("ext.badgeRead", "还要用平时的 lark-cli 认出本人和会话：{why}", { why: why() });
   }
 
   function field({ app, name, esc }) {
@@ -59,12 +62,11 @@
       const chosen = found.bots?.find((one) => one.app === select.value);
       const lacks = found.code ? found : chosen || { ...found, code: "no_bot" };
       if (!lacks.code) {
-        const works = tx("ext.badgeWorks", "消息下方会显示「由{name}发送」", { name: chosen.name });
-        say(found.reading ? `${works}${tx("ext.badgeStop", "。")}${unread(found.reading, machine)}` : works, !!found.reading);
+        say(tx("ext.badgeWorks", "消息下方会显示「由{name}发送」", { name: chosen.name }));
         return;
       }
       const now = saved && saved === select.value ? tx("ext.badgeNow", "；现在发出的消息都不带角标") : "";
-      say(problem(lacks, machine) + now, true);
+      say(problem({ ...lacks, reading: found.reading }, machine) + now, true);
     };
     const look = async () => {
       const mine = ++turn;
@@ -87,7 +89,8 @@
       else { turn++; show(); }
     });
     select.addEventListener("change", show);
-    if (on.checked) void look();
+    // A redraw puts an unsaved draft back right after this, without a change event.
+    queueMicrotask(() => { if (on.checked) void look(); });
   }
 
   const checking = (form) => !!form.badge_on?._badgeChecking?.();

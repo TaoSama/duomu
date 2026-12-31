@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 
 OLDEST = (1, 0, 102)  # the first that signs in to apps without an App Secret
 # Refusals of lark-cli itself, made before or instead of asking Feishu. "policy" is none:
@@ -17,12 +18,17 @@ LOCAL_REFUSALS = ("validation", "config", "authentication", "authorization")
 SERVER_FAULTS = (230049, 1500, 2200, 5000, 55001)  # still sending, or Feishu's own failures
 
 
-class CliError(Exception):
-    """refused: Feishu surely did not carry the call out."""
+def apart():
+    """Whether two can be kept apart here: elsewhere lark-cli ignores where its data should go."""
+    return sys.platform == "linux"
 
-    def __init__(self, message, refused=False):
+
+class CliError(Exception):
+    """refused: Feishu surely did not carry the call out. code is Feishu's own."""
+
+    def __init__(self, message, refused=False, code=None):
         super().__init__(message)
-        self.refused = refused
+        self.refused, self.code = refused, code
 
 
 class Cli:
@@ -65,8 +71,8 @@ class Cli:
                 error = error or {}
                 kind, code = error.get("type"), error.get("code")
                 refused = kind in LOCAL_REFUSALS or (
-                    kind == "api" and isinstance(code, int) and code not in SERVER_FAULTS)
-                raise CliError(str(error.get("message") or "lark-cli 出错")[:200], refused)
+                    kind == "api" and isinstance(code, int) and code not in SERVER_FAULTS and error.get("subtype") != "server_error")
+                raise CliError(str(error.get("message") or "lark-cli 出错")[:200], refused, code)
             return answer
         raise CliError("lark-cli 的答复读不懂")
 
