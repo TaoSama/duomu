@@ -168,6 +168,7 @@ type HAProbeResult struct {
 	Epoch      uint64    `json:"epoch,omitempty"`
 	LastSyncAt time.Time `json:"last_sync_at,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	votes      bool      // it writes only while it has votes
 }
 
 type HAMachineLatency struct {
@@ -246,6 +247,7 @@ type HAStatusResponse struct {
 	OutagePromoteToken string              `json:"outage_promote_token,omitempty"`
 	StandbyURL         string              `json:"standby_url,omitempty"`
 	HasArbiter         bool                `json:"has_arbiter"`
+	Votes              *HAVoteStatus       `json:"votes,omitempty"`
 	PolicySyncPending  bool                `json:"policy_sync_pending,omitempty"`
 	LagThresholdSec    int                 `json:"lag_threshold_sec,omitempty"`
 }
@@ -324,6 +326,12 @@ type haManager struct {
 	nodeStats                     map[string]nodeLatencyStat
 	httpClient                    *http.Client
 	nowFn                         func() time.Time
+	votes                         HAVoteStatus  // see ha_votes.go
+	voterEpoch                    uint64        // the last term of the voter
+	voterPolicy                   uint64        // the last policy it has
+	voterLine                     haVoterLine   // on the standby, to the voter
+	promised                      time.Duration // on the standby, until when on m.clock
+	primaryVotes                  bool          // on the standby: its primary writes only with votes
 	stepDelay                     time.Duration
 	allowInsecureHTTP             bool
 }
@@ -482,8 +490,8 @@ func (m *haManager) acceptsBusinessWritesLocked() bool {
 	if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" {
 		return false
 	}
-	if strings.TrimSpace(m.opts.LeaseURL) != "" {
-		if m.leaseExpiresAt.IsZero() || !m.now().Before(m.leaseExpiresAt) {
+	if m.leasedLocked() {
+		if m.leaseExpiresAt.IsZero() || leaseOver(m.now(), m.leaseExpiresAt) {
 			return false
 		}
 	}
@@ -996,6 +1004,11 @@ func (m *haManager) Status() HAStatusResponse {
 		}
 	}
 
+	var votes *HAVoteStatus
+	if m.votes.MachineID != "" {
+		v := m.votes
+		votes = &v
+	}
 	hasWarm := activeWarm != nil
 	hasCold := cold.MachineID != ""
 	mode := "single"
@@ -1068,13 +1081,14 @@ func (m *haManager) Status() HAStatusResponse {
 		GraceMin:           m.cfg.GraceMin,
 		Lease:              lease,
 		Failover:           m.failoverLocked(),
-		BootWait:           m.bootWait,
+		BootWait:           m.bootWaitLocked(),
 		Cold:               cold,
 		Machines:           machines,
 		CommandTemplate:    StandbyStartCommand(pURL, ""),
 		OutagePromoteToken: outageTok,
 		StandbyURL:         standbyURL,
 		HasArbiter:         strings.TrimSpace(m.opts.LeaseURL) != "",
+		Votes:              votes,
 		PolicySyncPending:  policySyncPending,
 		LagThresholdSec:    haLagThresholdSec,
 		ColdRecovery: HAColdRecoveryGuide{

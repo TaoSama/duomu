@@ -45,7 +45,7 @@ test("primary account mode has mutually exclusive retry choices", () => {
 test("each backup retry value maps to exactly one account mode in the save payload", () => {
   const { exports } = fixture();
   const option = (value) => ({ value: String(value) });
-  const fields = { enabled: { checked: true }, kind: option("codex"), alias: option(""), machine: option(""), retry: option(0) };
+  const fields = { enabled: { checked: true }, kind: option("codex"), alias: option(""), model: { value: "", dataset: { value: "selected-model" } }, machine: option(""), retry: option(0) };
   const row = {
     dataset: { slotId: "fb_1", initial: JSON.stringify({ kind: "codex", model: "selected-model", args: ["--sample"] }) },
     querySelector: (selector) => fields[selector.match(/"([^"]+)"/)?.[1]],
@@ -66,6 +66,11 @@ test("each backup retry value maps to exactly one account mode in the save paylo
     assert.equal(config.model, "selected-model");
     assert.equal(policy.primary_same_alias_retries, 2);
   }
+  // Once the list is in, the picker itself has the model.
+  fields.model = { value: "another-model", dataset: {} };
+  assert.equal(exports.routerFailoverValues(form).chain[0].model, "another-model");
+  fields.model = { value: "", dataset: {} };
+  assert.equal("model" in exports.routerFailoverValues(form).chain[0], false);
   fields.alias = option("backup");
   assert.equal(exports.routerFailoverValues(form).chain[0].model, undefined);
   assert.equal(exports.routerFailoverValues(form).chain[0].args, undefined);
@@ -223,6 +228,7 @@ test("settings check renders unsupported slot as plain pill and swaps cooldown a
       if (sel === '[data-slot-field="enabled"]') return { checked: true, setAttribute() {} };
       if (sel === '[data-slot-field="kind"]') return { value: "antigravity", dataset: { title: "Agent" }, setAttribute() {}, selectedOptions: [{ textContent: "Antigravity" }] };
       if (sel === '[data-slot-field="alias"]') return { value: "", dataset: { title: "Alias" }, setAttribute() {}, selectedOptions: [{ textContent: "-" }] };
+      if (sel === '[data-slot-field="model"]') return { value: "", dataset: { title: "Model" }, setAttribute() {}, selectedOptions: [{ textContent: "Default" }] };
       if (sel === '[data-slot-field="machine"]') return { value: "", dataset: { title: "Computer" }, setAttribute() {}, selectedOptions: [{ textContent: "hub" }] };
       if (sel === '[data-slot-field="retry"]') return { value: "0", dataset: { title: "Retries" }, setAttribute() {}, selectedOptions: [{ textContent: "0" }] };
       if (sel === "[data-slot-status]") return statusEl;
@@ -274,6 +280,7 @@ test("settings check renders unsupported slot as plain pill and swaps cooldown a
     aliasesOn: async () => [],
     aliasesOfKind: () => [],
     keptAlias: () => "",
+    fillModelPicker: async () => null,
     sup: { router: { fallback } },
     $: (sel) => sel === "#router-failover-settings" ? section : null,
     busy() {},
@@ -806,6 +813,7 @@ test("adding and removing failover backup slots restores focus to visible picker
       enabled,
       kind: makeSelect("kind", rowId),
       alias: makeSelect("alias", rowId),
+      model: makeSelect("model", rowId),
       machine: makeSelect("machine", rowId),
       retry: makeSelect("retry", rowId),
     };
@@ -833,7 +841,7 @@ test("adding and removing failover backup slots restores focus to visible picker
         return null;
       },
       querySelectorAll(sel) {
-        if (sel === "select") return [fields.kind, fields.alias, fields.machine, fields.retry];
+        if (sel === "select") return [fields.kind, fields.alias, fields.model, fields.machine, fields.retry];
         return [];
       },
     };
@@ -893,6 +901,7 @@ test("adding and removing failover backup slots restores focus to visible picker
     aliasesOn: async () => [],
     aliasesOfKind: () => [],
     keptAlias: () => "",
+    fillModelPicker: async () => null,
     machineChoices: () => [{ id: "", name: "hub" }],
     machineOptions: () => `<option value="">hub</option>`,
     sup: { router: { fallback: {} } },
@@ -1081,7 +1090,7 @@ test("dispatch failover section reuses .fb-section without auto_restore, uses .p
 
   // values() omits auto_restore and reads dispatch_failover_* form fields cleanly.
   const option = (value) => ({ value: String(value) });
-  const fields = { enabled: { checked: true }, kind: option("claude"), alias: option("ccf"), machine: option(""), retry: option(2) };
+  const fields = { enabled: { checked: true }, kind: option("claude"), alias: option("ccf"), model: { value: "", dataset: {} }, machine: option(""), retry: option(2) };
   const row = {
     dataset: { slotId: "dfb_1", initial: JSON.stringify({ kind: "claude", alias: "ccf" }) },
     querySelector: (selector) => fields[selector.match(/"([^"]+)"/)?.[1]],

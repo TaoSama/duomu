@@ -28,7 +28,8 @@ func TestThreadLanesOneAtATimeAndNoneLeft(t *testing.T) {
 			time.Sleep(100 * time.Microsecond)
 			inside[n].Add(-1)
 			entered.Add(1)
-			leave()
+			for leave() {
+			}
 		})
 	}
 	wg.Wait()
@@ -47,13 +48,42 @@ func TestThreadLanesInUse(t *testing.T) {
 	if !ok {
 		t.Fatal("another thread had to wait")
 	}
-	other()
-	leave()
+	if other() {
+		t.Error("the other thread was asked to look again")
+	}
+	if !leave() {
+		t.Error("the one inside does not hear of the one that gave up")
+	}
+	if _, ok := l.enter("a", false); ok {
+		t.Error("entered a lane whose user looks again")
+	}
+	if !leave() || leave() {
+		t.Error("each time in use is told once")
+	}
 	if again, ok := l.enter("a", false); !ok {
 		t.Error("the lane is still taken")
 	} else {
 		again()
 	}
+}
+
+// Feishu is back while the call it refused is still on its way out of the hub:
+// that status is the only one for a minute, so the run looks again itself.
+func TestOwnerConfirmHearsTheConnectorIsBack(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
+	approved := d.approves()
+	leave, _ := d.h.ownerConfirmRuns.enter(approved.Thread, true) // the run that was refused
+	d.h.run(larkxID).refreshStatus(t.Context())
+	waitFor(t, "the status to find the run", func() bool {
+		d.h.ownerConfirmRuns.mu.Lock()
+		defer d.h.ownerConfirmRuns.mu.Unlock()
+		return d.h.ownerConfirmRuns.lanes[approved.Thread].again
+	})
+	if !leave() {
+		t.Fatal("the run ends without hearing of the status")
+	}
+	leave()
 }
 
 // However many runs race for an approval, it goes out once and no lane stays.

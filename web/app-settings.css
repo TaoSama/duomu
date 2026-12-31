@@ -540,6 +540,44 @@
   .fb-policy .set-row-field > .set-row-val { flex: 1 1 auto; min-width: 0; max-width: none; display: flex; justify-content: flex-end; }
   .fb-policy .pick { width: auto; max-width: 100%; padding: 0 6px 0 8px; gap: 4px; }
 }
+/* Agent channels: five pickers a row, so the status takes the line below them. */
+.fb-agents {
+  --fb-columns: minmax(40px, auto) 134px 110px minmax(110px, 1fr) 110px 100px auto;
+}
+.fb-agents :is(.fb-list-head, .fb-row) { gap: 2px 4px; padding-inline: 8px; }
+.fb-agents .fb-ops { grid-area: 1 / 7; gap: 0; }
+.fb-agents .fb-status { grid-area: 2 / 2 / auto / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+@container settings (max-width: 796px) {
+  .fb-agents .fb-list-head { display: none; }
+  .fb-agents .fb-row { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; padding: 12px; }
+  .fb-agents .fb-row:first-child { border-top: 0; }
+  .fb-agents .fb-cell { grid-column: span 2; }
+  .fb-agents .fb-cell:nth-child(n+5) { grid-column: span 3; }
+  .fb-agents .fb-cell > span { display: block; }
+  .fb-agents .fb-idx { grid-area: 1 / 1; }
+  .fb-agents .fb-status { grid-area: 1 / 2 / auto / 5; }
+  .fb-agents .fb-ops { grid-area: 1 / 5 / auto / -1; }
+}
+@container settings (max-width: 680px) {
+  .fb-agents .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; }
+  .fb-agents .fb-row .fb-cell { grid-column: auto; }
+  .fb-agents .fb-status { grid-area: 1 / 1 / auto / -1; justify-self: end; margin-inline-start: 56px; }
+  .fb-agents .fb-ops { grid-area: auto; align-self: end; border-top: 0; padding-top: 0; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .fb-agents .fb-list-head { display: none; }
+  .fb-agents .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; padding: 12px 10px; }
+  .fb-agents .fb-row .fb-cell { grid-column: auto; }
+  .fb-agents .fb-cell > span { display: block; }
+  .fb-agents .fb-idx { grid-area: 1 / 1; }
+  .fb-agents .fb-status { grid-area: 1 / 1 / auto / -1; justify-self: end; justify-content: flex-end; margin-inline-start: 56px; }
+  /* A picker too wide to share the line with its name goes below it. */
+  .fb-agents + .fb-policy .set-row-field { flex-wrap: wrap; gap: 4px 6px; }
+  .fb-agents + .fb-policy .set-row-field > .set-row-key { flex: 1 0 auto; }
+  .fb-agents + .fb-policy .set-row-field > .set-row-val { flex: 1 0 auto; max-width: 100%; }
+  /* The buttons sit beside the last picker, level with it. */
+  .fb-agents .fb-ops { grid-area: auto; align-self: end; gap: 12px; border-top: 0; padding-top: 0; }
+}
 @media (max-width: 599.98px) {
   .fb-cell { grid-template-columns: minmax(0, 1fr); }
   .set-sec .fb-cell .pick:not(.compact) { width: 100%; min-width: 0; max-width: 100%; justify-self: stretch; height: var(--input-h); }
