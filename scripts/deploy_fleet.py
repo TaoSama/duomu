@@ -5,7 +5,10 @@ Everything goes through the hubs' HTTP API, and every program restarts itself in
 place. All computers download and verify the release at the same time as an
 online backup runs. Nothing restarts until every download and the backup are
 done. Then nodes switch a few at a time, the Router's node after them, then the
-standby, then the primary. The Router's node and the primary wait until the
+standby, then the primary. With --hubs-first the standby and the primary switch
+before the nodes. With --database nothing restarts while an /ai action waits or
+runs, or a message is on its way out. With --check it also waits for results
+written elsewhere, such as a drill, and stops if one failed. The Router's node and the primary wait until the
 Router is idle. Each batch must stay up for a while and keep its sessions before
 the next one starts, so the first batch is the trial. The primary also waits
 until the computer that holds the knowledge base has stayed healthy. The primary
@@ -20,11 +23,13 @@ not acceptable.
 import argparse
 import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -56,7 +61,10 @@ CLAIM_RENEW_SECONDS = 20  # the hub keeps a claim for 90 s after the last reques
 CLAIM_WAIT_SECONDS = 100
 CLAIM_BUSY = "upgrade_running"  # upgrade_run.go
 ROUTER_TIMEOUT = 600
+CHECK_TIMEOUT = 1800
+CHECK_MAX_AGE = 3600  # an older result belongs to an earlier attempt
 ROUTER_IDLE = ("idle", "done")
+ASSISTANT_BUSY = ("working", "blocked", "starting", "launching")
 UPDATE_FAILED = "update_failed"  # updates.go: the computer kept its old version
 # The computer with the knowledge base may drop again right after it reconnects.
 # The window covers its longest cold start (45 s), three ownership leases (20 s
@@ -206,7 +214,8 @@ class Timer:
 
 
 class Deployment:
-    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False, batch_size=BATCH_SIZE, leave=()):
+    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False, batch_size=BATCH_SIZE, leave=(), hubs_first=False,
+                 database="", checks=()):
         self.version = version
         self.hub = hub
         self.standby = standby
@@ -215,6 +224,9 @@ class Deployment:
         self.ignore_busy = ignore_busy
         self.batch_size = batch_size
         self.leave = set(leave)
+        self.hubs_first = hubs_first
+        self.database = database
+        self.checks = dict(checks)
         self.left = {}  # version of each computer that is left as it is
         self.nodes = []
         self.primary_outdated = False
@@ -244,23 +256,82 @@ class Deployment:
             return f"it is {router.get('status') or 'in an unknown state'}"
         return ""
 
+    def work_problem(self):
+        """A restart would cut an /ai action the owner approves or that runs, and
+        a message on its way out. Only counts are printed."""
+        if not self.database:
+            return ""
+        with contextlib.closing(sqlite3.connect(f"{Path(self.database).absolute().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            def count(query):
+                return db.execute(query).fetchone()[0]
+            convs = [json.loads(data) for data, in db.execute("SELECT data FROM ext_convs WHERE instr(data, '\"confirm') > 0")]
+            asks = [ask for conv in convs for ask in (conv, *(conv.get("topics") or {}).values())]
+            found = {
+                "action(s) wait for a confirmation": sum(len(ask.get("confirms") or []) for ask in asks),
+                "approved action(s) are running": sum(state["state"] == "claimed" for ask in asks for state in ask.get("confirm_states") or []),
+                "request(s) are held": count("SELECT count(*) FROM triggers WHERE status = 'held'"),
+                "draft(s) are being written": count("SELECT count(*) FROM inbox_drafts WHERE status = 'pending'"),
+                "message(s) are being sent": count("SELECT count(*) FROM ext_outbox WHERE state = 'pending'"),
+            }
+        workers = self.hub.json("/api/super?workers=summary&entries=0")["workers"]
+        found["/ai assistant(s) are busy"] = sum(bool(row.get("conv")) and row.get("status") in ASSISTANT_BUSY for row in workers)
+        return ", ".join(f"{number} {what}" for what, number in found.items() if number)
+
     def wait_router(self, what):
-        """Returns once the Router can be interrupted. It never goes on without that."""
+        """Returns once the Router and the work around it can be interrupted. It
+        never goes on without that."""
+        self.wait_idle("the Router", what, lambda: self.router_problem() or self.work_problem())
+
+    @staticmethod
+    def wait_idle(who, what, check):
         deadline = time.monotonic() + ROUTER_TIMEOUT
         waiting = False
         while True:
             code = 10
             try:
-                problem = self.router_problem()
-            except (OSError, KeyError, ValueError) as error:
+                problem = check()
+            except (OSError, KeyError, ValueError, sqlite3.Error) as error:
                 code, problem = 20, f"its state is unknown: {explain(error)}"
             if not problem:
                 return
             if time.monotonic() > deadline:
-                raise DeployError(code, f"the Router did not become idle within {ROUTER_TIMEOUT}s, {what} was not restarted: {problem}")
+                raise DeployError(code, f"{who} did not become idle within {ROUTER_TIMEOUT}s, {what} was not restarted: {problem}")
             if not waiting:
-                print(f"waiting for the Router before restarting {what}: {problem}", flush=True)
+                print(f"waiting for {who} before restarting {what}: {problem}", flush=True)
                 waiting = True
+            time.sleep(POLL_SECONDS)
+
+    def wait_checks(self):
+        """Returns once every check from outside passed. One that failed, does not
+        belong to this version or is too old stops the deployment at once."""
+        deadline = time.monotonic() + CHECK_TIMEOUT
+        waiting = dict(self.checks)
+        while waiting:
+            for name, path in list(waiting.items()):
+                try:
+                    result = json.loads(Path(path).read_text(encoding="utf-8"))
+                    passed = result["ok"] is True and result["version"] == self.version and 0 <= time.time() - result["at"] + 60 <= CHECK_MAX_AGE
+                except FileNotFoundError:
+                    continue
+                except (OSError, KeyError, TypeError, ValueError) as error:
+                    raise DeployError(30, f"the result of {name} cannot be read, nothing was restarted: {explain(error)}") from error
+                if not passed:
+                    raise DeployError(30, f"{name} did not pass for {self.version}, nothing was restarted: {json.dumps(result, ensure_ascii=False)}")
+                print(f"{name} passed", flush=True)
+                del waiting[name]
+            if waiting and time.monotonic() > deadline:
+                raise DeployError(30, f"no result within {CHECK_TIMEOUT}s, nothing was restarted: {', '.join(waiting)}")
+            time.sleep(POLL_SECONDS)
+
+    def preflight_again(self):
+        """The checks take minutes. A computer that dropped off for a moment may come back."""
+        deadline = time.monotonic() + SESSION_TIMEOUT
+        while True:
+            try:
+                return self.preflight()
+            except DeployError:
+                if time.monotonic() > deadline:
+                    raise
             time.sleep(POLL_SECONDS)
 
     def preflight(self):
@@ -321,6 +392,10 @@ class Deployment:
             raise DeployError(30, str(error)) from error
         if self.kb and self.kb["status"] != "on":
             raise DeployError(30, f"the knowledge base is {self.kb['status']}")
+        try:
+            self.work_problem()
+        except (sqlite3.Error, KeyError, ValueError) as error:
+            raise DeployError(30, f"cannot read {self.database}: {explain(error)}") from error
         print(f"{len(self.names) - 1} node(s), {len(self.nodes)} to update, Router {router['status']}", flush=True)
 
     def knowledge_base(self):
@@ -364,8 +439,7 @@ class Deployment:
             return "new items failed"
         return ""
 
-    @staticmethod
-    def standby_problem(standby, first_sync):
+    def standby_problem(self, standby, first_sync):
         """The standby restarts inside the window, so this only has to hold at its end."""
         if not standby:
             return ""
@@ -373,7 +447,8 @@ class Deployment:
             return "the standby is not reachable"
         if not standby["synced"]:
             return "the standby is not in sync"
-        return "the standby has not synced since" if standby.get("last_sync_at") == first_sync else ""
+        # Only a primary restart waits for a new sync, and with the hubs first it is over.
+        return "the standby has not synced since" if not self.hubs_first and standby.get("last_sync_at") == first_sync else ""
 
     def kb_steady(self):
         """Passes once every check succeeded for the whole window. Any failure or
@@ -402,7 +477,8 @@ class Deployment:
                 started, problem = None, explain(error)
             if self.stopping.wait(KB_POLL_SECONDS):
                 return  # another step failed, and its error is the one to report
-        raise DeployError(20, f"the knowledge base did not settle, the primary hub was not restarted: {problem}")
+        kept = "" if self.hubs_first else ", the primary hub was not restarted"
+        raise DeployError(20, f"the knowledge base did not settle{kept}: {problem}")
 
     def run_id(self, hub):
         """The standby cannot release a claim, but lets the same run in again. All
@@ -483,17 +559,17 @@ class Deployment:
             print(f"{label}: {error}; checking its version", flush=True)
         return ""
 
-    def node_states(self, nodes):
+    def node_states(self, nodes, any_version=False):
         """Returns what is wrong with the nodes, and when each one connected."""
         rows = {row["id"]: row for row in self.hub.json("/api/state")["machines"]}
         late, since = [], {}
         for node in nodes:
             row = rows.get(node)
-            if row and row["online"] and row.get("version") == self.wanted_version(node):
+            if row and row["online"] and (any_version or row.get("version") == self.wanted_version(node)):
                 since[node] = row["since"]
             else:
                 late.append(self.names[node])
-        return "not back on the expected version: " + ", ".join(late) if late else "", since
+        return f"not back {'online' if any_version else 'on the expected version'}: " + ", ".join(late) if late else "", since
 
     def wait(self, what, seconds, check, steady=None):
         """Waits until check() reports no problem for long enough. It returns the
@@ -566,7 +642,10 @@ class Deployment:
         self.wait("node update", SWITCH_TIMEOUT, lambda: self.node_states(nodes))
         if holds_kb:
             self.kb_node_back.set()
-        self.wait("session check", SESSION_TIMEOUT, lambda: (self.lost_sessions(nodes, sessions), {}), steady=0)
+        self.wait_sessions(nodes, sessions)
+
+    def wait_sessions(self, nodes, before):
+        self.wait("session check", SESSION_TIMEOUT, lambda: (self.lost_sessions(nodes, before), {}), steady=0)
 
     def switch_hub(self, hub):
         self.claim.check()
@@ -595,6 +674,19 @@ class Deployment:
             self.switch_hub(self.hub)
         # verify() checks that it stays up, together with the nodes.
         self.wait("primary hub update", HUB_TIMEOUT, lambda: (self.hub_problem(), {}), steady=0)
+
+    def switch_hubs_first(self, timer):
+        """The nodes come back to the new primary on their old version, with
+        every session they had, before any of them restarts."""
+        sessions = self.sessions(self.nodes)
+        if self.standby:
+            timer.step("standby hub", self.switch_standby)
+        timer.step("primary hub", self.switch_primary)
+        timer.step("nodes back on the new primary", self.nodes_reconnected, sessions)
+
+    def nodes_reconnected(self, sessions):
+        self.wait("reconnection", SWITCH_TIMEOUT, lambda: self.node_states(self.nodes, any_version=True))
+        self.wait_sessions(self.nodes, sessions)
 
     def hub_problem(self):
         if self.hub.version()["version"] != self.version:
@@ -647,9 +739,16 @@ class Deployment:
     def upgrade(self, public_url, timer):
         timer.step("preflight", self.check_computers)
         timer.step("download, backup and checks", self.prepare)
+        if self.checks:
+            timer.step("checks", self.wait_checks)
+            timer.step("preflight again", self.preflight_again)
+        if self.database:
+            timer.step("work in progress", self.wait_idle, "the work in progress", "any computer", self.work_problem)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as self.watcher:
             try:
-                if self.kb and self.kb["machine"] not in self.nodes and self.primary_outdated:
+                if self.hubs_first:
+                    self.switch_hubs_first(timer)
+                elif self.kb and self.kb["machine"] not in self.nodes and self.primary_outdated:
                     # A deployment that failed may have restarted it moments ago.
                     self.kb_node_back.set()
                     self.kb_watch = self.watcher.submit(self.kb_steady)
@@ -657,13 +756,14 @@ class Deployment:
                     timer.step("nodes " + ", ".join(self.names[node] for node in batch), self.switch_nodes, batch)
                 if self.router_machine in self.nodes:
                     timer.step("Router node", self.switch_router_node)
-                if self.standby:
+                if self.standby and not self.hubs_first:
                     timer.step("standby hub", self.switch_standby)
                 if self.kb_watch:
                     timer.step("knowledge base settling", self.kb_watch.result)
             finally:
                 self.stopping.set()
-        timer.step("primary hub", self.switch_primary)
+        if not self.hubs_first:
+            timer.step("primary hub", self.switch_primary)
         timer.step("verification", self.verify, public_url)
 
 
@@ -676,6 +776,13 @@ def positive(text):
     if value < 1:
         raise argparse.ArgumentTypeError("expected at least 1")
     return value
+
+
+def named_file(text):
+    name, _, path = text.partition("=")
+    if not (name and path):
+        raise argparse.ArgumentTypeError("expected NAME=FILE")
+    return name, path
 
 
 def main(argv=None):
@@ -696,10 +803,18 @@ def main(argv=None):
                              "without a claim when the primary hub has no /api/update/run")
     parser.add_argument("--ignore-busy-router", action="store_true",
                         help="restart the Router's computer and the primary hub even while the Router works")
+    parser.add_argument("--database", default="", metavar="FILE",
+                        help="the primary hub's herd.db, read only: also wait until no /ai action waits or runs "
+                             "and no message is on its way out")
+    parser.add_argument("--check", action="append", default=[], type=named_file, metavar="NAME=FILE",
+                        help='wait for this result before the first restart, repeat for more. The file appears once the check ended: '
+                             '{"version": "v2026.1212.1", "ok": true, "at": UNIX_SECONDS}')
     parser.add_argument("--batch-size", type=positive, default=BATCH_SIZE,
                         help="how many computers restart together (default %(default)s)")
     parser.add_argument("--leave", action="append", default=[], metavar="ID",
                         help="leave this node on its version, repeat for more. Run again without it to upgrade the node later")
+    parser.add_argument("--hubs-first", action="store_true",
+                        help="switch the standby and the primary before the nodes, for a release that changes how they sync")
     parser.add_argument("--dry-run", action="store_true", help="only check that the fleet is ready")
     args = parser.parse_args(argv)
     if not VERSION.fullmatch(args.version):
@@ -715,7 +830,8 @@ def main(argv=None):
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
         deployment = Deployment(args.version, hub, standby,
                                 allow_direct=args.allow_direct, backup_done=args.backup_done,
-                                ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave)
+                                ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave,
+                                hubs_first=args.hubs_first, database=args.database, checks=args.check)
         deployment.run(args.public_url, args.dry_run, timer)
     except DeployError as error:
         print(f"ERROR: {error}", file=sys.stderr)

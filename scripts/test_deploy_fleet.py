@@ -2,6 +2,7 @@ import concurrent.futures
 import contextlib
 import io
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -191,6 +192,166 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(sorted(self.switched()[:2]), ["a", "b"])
         self.assertEqual(self.switched()[2:], ["r", "standby", "local"])
         self.assertEqual(set(self.fleet.versions.values()), {NEW})
+
+    def test_the_hubs_go_first_when_asked(self):
+        self.fleet.kb["machine"] = "a"  # and the standby never syncs again
+        code, output = self.deploy("--hubs-first")
+        self.assertEqual(code, 0, output)
+        first = next(i for i, event in enumerate(self.fleet.events) if event[0] == "switch")
+        self.assertEqual(len([event for event in self.fleet.events[:first] if event[0] == "stage"]), 5)
+        self.assertEqual(self.switched()[:2], ["standby", "local"])
+        self.assertEqual(sorted(self.switched()[2:4]), ["a", "b"])
+        self.assertEqual(self.switched()[4:], ["r"])
+        self.assertIn("knowledge base settling", output)
+        self.fleet.events.clear()
+        self.assertEqual(self.deploy("--hubs-first", "--backup-done")[0], 0)
+        self.assertEqual(self.switched(), [])
+
+    def test_with_the_hubs_first_a_problem_stops_before_the_next_step(self):
+        def fail(target):
+            return lambda: self.fleet.switch_error.update({target: (500, {"error": "no"})})
+
+        def after_primary(change):
+            return lambda: setattr(self.fleet, "on_switch", lambda target: change() if target == "local" else None)
+        for name, prepare, switched, expected in (
+            ("standby", fail("standby"), ["standby"], "standby hub: HTTP 500"),
+            ("primary", fail("local"), ["standby", "local"], "HTTP 500"),
+            ("a node stays away", after_primary(lambda: self.fleet.offline.add("b")), ["standby", "local"], "not back online: b"),
+            ("a session is gone", after_primary(lambda: self.fleet.agents.clear()), ["standby", "local"], "sessions are gone: task (p9@b)"),
+        ):
+            with self.subTest(name):
+                self.fleet.__init__()
+                self.fleet.agents = [("p9@b", "task", "b")]
+                prepare()
+                with mock.patch.object(deploy_fleet, "SWITCH_TIMEOUT", 0.3):
+                    code, output = self.deploy("--hubs-first")
+                self.assertEqual(code, 20, output)
+                self.assertIn(expected, output)
+                self.assertEqual(self.switched(), switched)
+
+    def test_with_the_hubs_first_a_knowledge_base_problem_does_not_name_the_primary(self):
+        self.fleet.kb["machine"] = "a"
+        self.fleet.on_kb_read = lambda count: self.fleet.kb.update(pending=1)
+        with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.6):
+            code, output = self.deploy("--hubs-first")
+        self.assertEqual(code, 20, output)
+        self.assertIn("the knowledge base did not settle: ", output)
+
+    def database(self, *statements):
+        path = Path(self.token.parent, "a #1 herd.db")
+        path.unlink(missing_ok=True)
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            for statement in ("CREATE TABLE ext_convs (data)", "CREATE TABLE triggers (status)", "CREATE TABLE inbox_drafts (status)",
+                              "CREATE TABLE ext_outbox (state)", "INSERT INTO triggers VALUES ('delivered')",
+                              "INSERT INTO ext_outbox VALUES ('sent')", *statements):
+                db.execute(statement)
+            db.commit()
+        return "--database", str(path)
+
+    def test_nothing_restarts_while_work_is_in_progress(self):
+        def conv(data):
+            return "INSERT INTO ext_convs VALUES ('" + json.dumps(data) + "')"
+        done = {"confirm_states": [{"id": "1", "state": "succeeded"}], "confirms": []}
+        for statement, worker, expected in (
+            (conv(done), {"name": "x", "status": "working"}, ""),
+            (conv({"confirms": [{"id": "1"}]}), {}, "1 action(s) wait for a confirmation"),
+            (conv({"topics": {"t": {"confirms": [{"id": "1"}]}}}), {}, "1 action(s) wait for a confirmation"),
+            (conv({"confirm_states": [{"id": "1", "state": "claimed"}]}), {}, "1 approved action(s) are running"),
+            ("INSERT INTO triggers VALUES ('held')", {}, "1 request(s) are held"),
+            ("INSERT INTO inbox_drafts VALUES ('pending')", {}, "1 draft(s) are being written"),
+            ("INSERT INTO ext_outbox VALUES ('pending')", {}, "1 message(s) are being sent"),
+            (conv(done), {"name": "x", "conv": "c", "status": "working"}, "1 /ai assistant(s) are busy"),
+        ):
+            with self.subTest(statement=statement, worker=worker), mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 0.05):
+                self.fleet.__init__()
+                self.fleet.workers = [worker] if worker else []
+                code, output = self.deploy(*self.database(statement))
+                self.assertEqual(code, 10 if expected else 0, output)
+                self.assertIn(expected, output)
+                self.assertEqual(len(self.switched()), 0 if expected else 5)
+
+    def test_work_that_ends_or_starts_in_between_is_noticed(self):
+        option = self.database("INSERT INTO ext_outbox VALUES ('pending')")
+
+        def change(statement):
+            with contextlib.closing(sqlite3.connect(option[1])) as db:
+                db.execute(statement)
+                db.commit()
+        timer = threading.Timer(0.3, change, ("UPDATE ext_outbox SET state = 'sent'",))
+        timer.start()
+        self.addCleanup(timer.join)
+        self.fleet.on_switch = lambda target: change("INSERT INTO triggers VALUES ('held')") if target == "standby" else None
+        with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 1):
+            code, output = self.deploy(*option)
+        self.assertEqual(code, 10, output)
+        self.assertIn("waiting for the work in progress before restarting any computer: 1 message(s) are being sent", output)
+        self.assertIn("1 request(s) are held", output)
+        self.assertEqual(self.switched()[-1], "standby")
+
+    def check(self, name, **result):
+        """Writes a result like a check does, at once, and returns its option."""
+        path = Path(self.token.parent, name)
+        if result:
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps({"version": NEW, "ok": True, "at": time.time(), **result}), encoding="utf-8")
+            part.replace(path)
+        return "--check", f"{name}={path}"
+
+    def test_downloads_do_not_wait_for_the_checks_and_restarts_do(self):
+        options = [*self.check("backup"), *self.check("drill")]
+        seen = []
+
+        def results():
+            deadline = time.monotonic() + 5
+            while len(self.fleet.events) < 5 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            seen.append(sorted(self.fleet.events))
+            self.check("backup", ok=True)
+            time.sleep(0.1)
+            seen.append(self.switched())
+            self.fleet.offline.add("b")  # and comes back a moment later
+            self.check("drill", ok=True)
+            time.sleep(0.05)
+            self.fleet.offline.clear()
+        thread = threading.Thread(target=results)
+        thread.start()
+        with mock.patch.object(deploy_fleet, "SESSION_TIMEOUT", 2):
+            code, output = self.deploy("--backup-done", *options)
+        thread.join()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(seen, [[("stage", name) for name in ("a", "b", "local", "r", "standby")], []])
+        self.assertEqual(len(self.switched()), 5)
+
+    def test_any_check_that_does_not_pass_restarts_nothing(self):
+        for name, result, expected in (
+            ("failed", {"ok": False, "detail": "no"}, "drill did not pass"), ("not a yes", {"ok": "true"}, "drill did not pass"),
+            ("another version", {"version": OLD}, "drill did not pass"), ("old", {"at": time.time() - 7200}, "drill did not pass"),
+            ("from the future", {"at": time.time() + 7200}, "drill did not pass"), ("no time", {"at": None}, "cannot be read"),
+            ("missing", {}, "no result within 0.2s, nothing was restarted: drill"),
+        ):
+            with self.subTest(name), mock.patch.object(deploy_fleet, "CHECK_TIMEOUT", 0.2):
+                self.fleet.__init__()
+                Path(self.token.parent, "drill").unlink(missing_ok=True)
+                code, output = self.deploy("--backup-done", *self.check("backup", ok=True), *self.check("drill", **result))
+                self.assertEqual(code, 30, output)
+                self.assertIn(expected, output)
+                self.assertEqual(self.switched(), [])
+
+    def test_a_computer_that_left_during_the_checks_stops_everything(self):
+        option = self.check("drill")
+        timer = threading.Timer(0.3, lambda: (self.fleet.offline.add("b"), self.check("drill", ok=True)))
+        timer.start()
+        self.addCleanup(timer.join)
+        code, output = self.deploy("--backup-done", *option)
+        self.assertEqual(code, 30, output)
+        self.assertIn("offline: b", output)
+        self.assertEqual(self.switched(), [])
+
+    def test_an_unreadable_database_stops_before_anything_changes(self):
+        code, output = self.deploy("--dry-run", "--database", str(self.token.parent / "missing.db"))
+        self.assertEqual(code, 30, output)
+        self.assertIn("missing.db", output)
+        self.assertEqual(self.fleet.events, [])
 
     def add_nodes(self, *names):
         self.fleet.versions.update(dict.fromkeys(names, OLD))
