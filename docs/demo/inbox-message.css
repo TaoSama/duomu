@@ -1015,7 +1015,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
     border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
   }
   .lark-urgent-dialog::before { display: none; }
-  .lark-urgent-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .lark-urgent-foot { padding-bottom: max(12px, var(--safe-b, env(safe-area-inset-bottom))); }
   .lark-urgent-dialog label.urgent-row,
   .lark-mention-item { min-height: 44px; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }

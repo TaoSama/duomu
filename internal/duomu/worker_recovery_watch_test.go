@@ -68,7 +68,7 @@ func TestCachedWatchSnapshotCannotRestoreRevokedRoute(t *testing.T) {
 		Status:    "starting",
 		CreatedAt: time.Now().Add(-3 * time.Minute),
 	}
-	sp.st.Workers[victim.Name] = victim
+	addWorker(sp, victim)
 	sp.startingRecoveryPending = true
 
 	sp.recoverStartingWorkers(t.Context())

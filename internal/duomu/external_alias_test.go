@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -146,7 +145,7 @@ func TestMain(m *testing.M) {
 	}
 	// Unit tests close fake panes: never scan this machine's processes for
 	// them (worker_orphans_test.go exercises the real reaper).
-	reapLocalOrphans = func(context.Context, string, string) (int, error) { return 0, nil }
+	reapLocalOrphans = testReaper.reapLocal
 	// Launch tests use fake terminals and never start these programs. Whether
 	// this machine has them must not decide a result.
 	agents := []string{"claude", "codex", "agy"}

@@ -110,7 +110,7 @@ git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # releas
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
 ```
 
-- **发布门禁改为「GitHub Go CI 通过即可」**：确认 Go workflow 对 `$TARGET` 的运行已完成且成功。`verify` 必须成功；被选中的分片测试、其他包、build/vet、前端检查必须 success，未选中的组件可 skipped。查询不到、仍在运行或失败时等待或修复，不用本地结果替代。
+- **发布门禁改为「GitHub Go CI 通过即可」**：确认 Go workflow 对 `$TARGET` 的运行已完成，且整轮结论为 success。被选中的分片测试、其他包、build/vet、前端检查必须 success，未选中的组件可 skipped。查询不到、仍在运行或失败时等待或修复，不用本地结果替代。
 
   ```bash
   gh run list --repo TaoSama/duomu --workflow go.yml --branch main --commit "$TARGET" --limit 5 \
