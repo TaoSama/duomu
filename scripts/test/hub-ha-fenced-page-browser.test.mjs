@@ -171,6 +171,77 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
     await page.waitForFunction(() => document.querySelector("#super-input").value === "停写时写的话");
   });
 
+  // Holds the answer to each message until release(), and notes what was sent.
+  const holdSays = (page) => page.evaluate(() => {
+    const before = window.fetch, held = [];
+    window.says = [];
+    window.release = () => held.splice(0).forEach((go) => go());
+    window.fetch = async (input, init) => {
+      if (new URL(String(input), location.href).pathname === "/api/super/say") {
+        window.says.push(JSON.parse(init.body));
+        if (window.__duomuDemoHA.role !== "primary") await new Promise((go) => held.push(go));
+      }
+      return before(input, init);
+    };
+  });
+  const said = (page, n) => page.waitForFunction((want) => window.says.length === want, n);
+
+  for (const width of [390, 1440]) test(`${width}: refused after the topic changed, a message still goes to its own topic`, async (t) => {
+    const page = await open(t, { width, height: 860 }), input = page.locator("#super-input");
+    const names = await page.locator("#ptx-bar [data-ptx-filter]").evaluateAll((els) => [...new Set(els.map((el) => el.dataset.ptxFilter))].filter(Boolean));
+    const pick = (name) => page.evaluate((want) => [...document.querySelectorAll("#ptx-bar [data-ptx-filter]")].find((el) => el.dataset.ptxFilter === want).click(), name);
+    assert.ok(names.length > 1, names.join());
+    const [a, b] = names;
+    await pick(a);
+    await holdSays(page);
+    await toStandby(page);
+    await input.fill("写给第一个话题");
+    await page.evaluate(() => document.querySelector("#super-composer").requestSubmit());
+    await said(page, 1);
+    await pick(b);
+    await input.fill("第二个话题的草稿");
+    await page.evaluate(() => window.release());
+    await toast(page).waitFor();
+    assert.equal(await input.inputValue(), "第二个话题的草稿");
+    await pick(a);
+    const bubble = page.locator("#super-thread > .mine", { hasText: "写给第一个话题" });
+    await bubble.getByText("没送出").waitFor();
+    assert.equal(await bubble.count(), 1);
+    await setHA(page, null);
+    await bubble.locator("[data-receipt-action]").first().click();
+    if (await page.locator("#receipt-dialog[open]").count()) await page.locator("#receipt-dialog [data-receipt-action=retry], #receipt-dialog [data-receipt-action=resend]").first().click();
+    await said(page, 2);
+    const says = await page.evaluate(() => window.says);
+    assert.deepEqual(says.map((s) => [s.text, s.topic]), [["写给第一个话题", a], ["写给第一个话题", a]]);
+    assert.equal(says[0].client_id, says[1].client_id);
+  });
+
+  test("words typed while waiting stay after the refused ones, in the same topic", async (t) => {
+    const page = await open(t, { width: 1440, height: 900 }), input = page.locator("#super-input");
+    await holdSays(page);
+    await toStandby(page);
+    await input.fill("先发的");
+    await input.press("Enter");
+    await said(page, 1);
+    await input.pressSequentially("后打的");
+    await page.evaluate(() => window.release());
+    await page.waitForFunction(() => document.querySelector("#super-input").value === "先发的\n后打的");
+    await page.waitForTimeout(1500); // past the draft's own saves
+    assert.equal(await input.inputValue(), "先发的\n后打的");
+    assert.equal(await page.locator("#super-thread > .mine", { hasText: "先发的" }).count(), 0);
+  });
+
+  test("a refused message sent without the box stays in the chat", async (t) => {
+    const page = await open(t, { width: 390, height: 844 }), input = page.locator("#super-input");
+    await toStandby(page);
+    await input.fill("我的草稿");
+    await page.evaluate(() => document.querySelector("#super-composer")._sendText("AI 写好的回复", { includeReply: false }));
+    await toast(page).waitFor();
+    const bubble = page.locator("#super-thread > .mine", { hasText: "AI 写好的回复" });
+    await bubble.getByText("没送出").waitFor();
+    assert.equal(await input.inputValue(), "我的草稿");
+  });
+
   test("a session keeps its message too", async (t) => {
     const page = await open(t, { width: 1440, height: 900 });
     const id = await page.evaluate(async () => (await (await fetch("/api/state")).json()).agents.find((a) => !a.machine && a.status === "idle").pane_id);
@@ -191,6 +262,7 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
     await write(page);
     await toast(page).waitFor();
     assert.equal(await toast(page).innerText(), "Switching hubs · read-only for now");
+    await page.waitForFunction(() => /switching/i.test(document.querySelector("#nav-devices").textContent)); // it has read that status
     // The page's next reads fail, so it still holds that status.
     await page.evaluate(() => { const before = window.fetch; window.fetch = (input, init) => String(input).includes("/api/ha/status") ? Promise.reject(new TypeError("cut")) : before(input, init); });
     await toStandby(page);

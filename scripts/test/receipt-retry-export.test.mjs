@@ -120,6 +120,13 @@ test("a hub that takes no writes turns a new message back to its box", async () 
   assert.equal(shared.pendingSays.length, 0, "no bubble that claims it may have arrived");
 });
 
+test("a refused message that cannot go back to its box stays as not sent, with its topic", async () => {
+  const { ctx, shared } = sendFixture(async () => [], refuse);
+  await assert.rejects(ctx.yielded.sendSuper("别丢了", null, "别丢了", null, { topic: "A", takesBack: () => false }), (err) => err.kept === true);
+  const [mine] = shared.pendingSays;
+  assert.deepEqual([mine.text, mine.body.topic, mine.receipt.state, mine.receipt.retry], ["别丢了", "A", "failed", true]);
+});
+
 test("sending an earlier bubble again keeps it when the hub takes no writes", async () => {
   for (const [before, after] of [["unknown", "unknown"], ["failed", "failed"]]) {
     const ctx = registerComposer(baseShared(refuse));

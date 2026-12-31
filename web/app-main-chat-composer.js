@@ -183,9 +183,14 @@ duomuApp.register(function* (shared) {
     }
     typing?.beforeSubmit(isPick);
     const refusal = await submitSuperSay(mine, restore ? { restore } : undefined);
-    // For sure not sent: the caller puts it back where it was written.
-    if (refusal) { takeBack(); throw refusal; }
+    // For sure not sent: the caller puts it back where it was written. Where it
+    // cannot, the bubble stays as not sent, to go out again to its own topic.
+    if (refusal) {
+      refusal.kept = opts?.takesBack?.() === false;
+      if (!refusal.kept) { takeBack(); throw refusal; }
+    }
     typing?.afterSend(isPick);
+    if (refusal) throw refusal;
     if (!restore) (0, shared.markSuperRead)();
     return mine;
   }
@@ -375,7 +380,7 @@ duomuApp.register(function* (shared) {
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
   if (typeof shared.bindMention === "function") (0, shared.bindMention)((0, shared.$)("#super-input"));
-  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText, includeReply = true) => {
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText, includeReply = true, restores = true) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = includeReply ? owner.reply : null;
     if (includeReply) {
@@ -383,8 +388,13 @@ duomuApp.register(function* (shared) {
       shared.drawReply(owner);
     }
     try {
-      const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
-      const sent = await sendSuper(draft, re, ready, null, { topic: activeTopic, clearCrossTopic: true, mentions: true });
+      const topicNow = () => (typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "");
+      const sending = sendSuper(draft, re, ready, null, {
+        topic: topicNow(), clearCrossTopic: true, mentions: true,
+        takesBack: () => restores && !owner.reply && topicNow() === sentIn,
+      });
+      const sentIn = topicNow(); // the send itself may have left the topic
+      const sent = await sending;
       // Only prompts the hub actually accepted enter the history; a rejected
       // send restores the draft instead.
       if (sent?.receipt?.state === "queued") shared.promptHistory?.record(rawText);
@@ -394,6 +404,7 @@ duomuApp.register(function* (shared) {
       }
       return sent;
     } catch (err) {
+      if (err.kept) throw err;
       owner.reply ||= re;
       if ((0, shared.superDraft)() === owner) shared.drawReply(owner);
       throw err;

@@ -260,14 +260,15 @@ duomuApp.register(function* (shared) {
     onEnd: () => shared.store.set("runW", runDragW),
   });
   // Your reply goes on the chosen quote, or the run's latest message (or current topic when reading one).
-  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles, hasPastes, _raw, includeReply = true) => {
+  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles, hasPastes, _raw, includeReply = true, restores = true) => {
+    const takesBack = () => restores && !owner.reply;
     const topicName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
     if (topicName) {
       const picked = includeReply ? owner?.reply : null;
       if (picked) { owner.reply = null; (0, shared.drawRunReply)(owner); }
       const re = picked ? { ...picked, topic: picked.topic || topicName } : null;
       try {
-        const sending = (0, shared.sendSuper)(draft, re, ready, null, { topic: topicName });
+        const sending = (0, shared.sendSuper)(draft, re, ready, null, { topic: topicName, takesBack });
         runBody.scrollTop = runBody.scrollHeight;
         const sent = await sending;
         if (hasPastes && sent?.receipt?.state === "failed" && picked) {
@@ -276,7 +277,7 @@ duomuApp.register(function* (shared) {
         }
         return sent;
       } catch (err) {
-        if (picked) {
+        if (picked && !err.kept) {
           owner.reply ||= picked;
           if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
         }
@@ -290,14 +291,14 @@ duomuApp.register(function* (shared) {
     const last = [...t.items].reverse().find((x) => x.id) || t.root;
     const re = picked || { entry: last.id, who: last.stub ? last.who : runWho(last), text: last.text };
     try {
-      const sent = await (0, shared.sendSuper)(draft, re, ready);
+      const sent = await (0, shared.sendSuper)(draft, re, ready, null, { takesBack });
       if (hasPastes && sent?.receipt?.state === "failed" && picked) {
         owner.reply ||= picked;
         if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
       }
       return sent;
     } catch (err) {
-      if (picked) {
+      if (picked && !err.kept) {
         owner.reply ||= picked;
         if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
       }
