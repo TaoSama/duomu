@@ -413,7 +413,7 @@ func TestHASwitchWithALateClaim(t *testing.T) {
 			r.answer = func(_ http.ResponseWriter, req *http.Request) bool {
 				if n++; n == at {
 					path = req.URL.Path
-					if _, err := r.standby.ha.claimSwitch(primaryOf(t, r)); err != nil {
+					if _, err := r.standby.ha.claimSwitch(haClaimRequest{haOwner: primaryOf(t, r)}); err != nil {
 						t.Error(err)
 					}
 				}
@@ -594,7 +594,7 @@ func TestHASwitchIDs(t *testing.T) {
 	p, s := r.primary, r.standby
 	claim := func() string {
 		t.Helper()
-		got, err := s.ha.claimSwitch(primaryOf(t, r))
+		got, err := s.ha.claimSwitch(haClaimRequest{haOwner: primaryOf(t, r)})
 		must(t, err)
 		if got.ID == "" || got.Role != "standby" {
 			t.Fatalf("%+v", got)

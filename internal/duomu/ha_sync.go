@@ -90,6 +90,7 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 		Role     string `json:"role"`
 		Version  string `json:"version"`
 		Protocol string `json:"protocol"`
+		Votes    bool   `json:"votes"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || !payload.OK || !payload.Ready {
 		return HAProbeResult{URL: cleanURL, Reachable: false, LatencyMS: elapsed, Error: "invalid standby probe payload"}, fmt.Errorf("%w: invalid standby probe payload", errHAProbeFailed)
@@ -101,6 +102,7 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 		Role:       payload.Role,
 		Version:    payload.Version,
 		Protocol:   payload.Protocol,
+		votes:      payload.Votes,
 		LatencyMS:  elapsed,
 		SyncLagSec: -1,
 	}, nil
@@ -557,6 +559,7 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) error {
 	m.mu.RUnlock()
 
 	arbErr := m.confirmArbiterPolicy(ctx, version)
+	m.tellVoter(ctx)
 
 	for _, t := range targets {
 		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -1314,7 +1317,7 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	snapEpoch := m.standbySnapEpoch
 	foreign := m.cfg.Owner != nil && m.cfg.Owner.ID != "" && snapSHA != "" && m.standbySnapFrom != m.cfg.Owner.ID
 	curEpoch := m.cfg.Lease.Epoch
-	if action == "auto-promote" && (!m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
+	if action == "auto-promote" && (!m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "" && !m.primaryVotes) {
 		m.mu.Unlock()
 		return HALease{}, errHAPolicyRevoked
 	}
@@ -1367,6 +1370,10 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 			epoch = grant.Epoch
 		}
 		promotedDeadline = deadline
+	} else if action == "auto-promote" {
+		if epoch, err = m.voteToTakeOver(context.Background(), epoch, policyVer); err != nil {
+			return HALease{}, err
+		}
 	}
 	// Re-verify role, epoch, snapshot freshness, and auto-promote eligibility
 	// under syncCommitMu immediately before swapping herd.db.
@@ -1997,13 +2004,43 @@ func (m *haManager) SetGraceMin(min int) error {
 	if !isValidGraceMin(min) {
 		return errors.New("grace_min must be 0, 5, 10, or 15")
 	}
+	if min > 0 {
+		if err := m.startVotes(context.Background()); errors.Is(err, errHAVotesNotSet) {
+			return errors.Join(err, m.setGrace(0)) // nor was it on before, whatever was chosen then
+		} else if err != nil {
+			return err
+		}
+	}
+	return m.setGrace(min)
+}
+
+func (m *haManager) setGrace(min int) error {
+	voting := m.votesOn()
+	if voting { // a round that asks for a longer lease ends first
+		if err := m.lockLeaseOp(context.Background()); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	m.cfg.GraceMin = min
 	m.bumpPolicyLocked()
+	if active := m.activeWarmLocked(); m.votes.On && active != nil {
+		active.PolicySyncPending = true
+		// A shorter grace period must not find a lease made for a longer one.
+		if short := computeLocalLeaseDeadline(m.now(), m.effectiveLeaseTTLLocked(min), 0); min > 0 && short.Before(m.leaseExpiresAt) {
+			m.setLeaseDeadlineLocked(short)
+		}
+	}
 	err := m.saveConfigLocked()
 	m.mu.Unlock()
+	if voting {
+		m.unlockLeaseOp()
+	}
 	if err == nil {
 		err = m.pushPolicyToStandbys(context.Background())
+		m.mu.Lock()
+		m.settleVotesLocked()
+		m.mu.Unlock()
 		m.wakeLeaseLoop()
 	}
 	return err
@@ -3319,6 +3356,9 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	if needBoot {
 		return m.startAfterClaim(ctx)
 	}
+	if m.votesOn() {
+		return m.renewVotes(ctx)
+	}
 	return nil
 }
 
@@ -3447,13 +3487,13 @@ func (m *haManager) Run(ctx context.Context) {
 func (m *haManager) nextLeaseRenewWait() time.Duration {
 	m.mu.RLock()
 	role := m.role
-	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
+	leased := m.leasedLocked()
 	exp := m.leaseExpiresAt
 	graceMin := m.cfg.GraceMin
 	ttlOv := m.leaseTTLOverride
 	m.mu.RUnlock()
 
-	if leaseURL == "" || role != "primary" {
+	if !leased || role != "primary" {
 		return haLeaseRenewMaxInterval
 	}
 	ttl := computeLeaseTTL(graceMin)
@@ -3672,7 +3712,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	defer m.standbyHealthRunning.Store(false)
 
 	m.mu.RLock()
-	role := m.role
+	role, claim := m.role, m.claim.id
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	m.mu.RUnlock()
 	if role != "standby" {
@@ -3685,6 +3725,12 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	if perr == nil && probe.Reachable && probe.Role == "primary" {
 		m.mu.Lock()
 		m.primaryDownSince = time.Time{}
+		if m.primaryVotes != probe.votes && m.claim.id == claim { // a claim is newer
+			m.primaryVotes = probe.votes
+			if err := m.saveLocalStateLocked(); err != nil {
+				log.Printf("ha standby: save that the primary votes: %v", err)
+			}
+		}
 		m.mu.Unlock()
 		return
 	}
@@ -3711,7 +3757,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	downFor := now.Sub(m.primaryDownSince)
 	nextEpoch := m.cfg.Lease.Epoch + 1
 	graceMin := m.cfg.GraceMin
-	autoEligible := m.autoEligible
+	autoEligible, votes := m.autoEligible, m.primaryVotes
 	m.mu.Unlock()
 
 	if !autoEligible || graceMin <= 0 || downFor < time.Duration(graceMin)*time.Minute {
@@ -3719,7 +3765,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	}
 	// Never unilaterally auto-promote on a 2-node network partition without an
 	// exclusive lease arbiter; only promote after acquiring the arbiter lease.
-	if leaseURL == "" {
+	if leaseURL == "" && !votes {
 		log.Printf("ha standby: primary unreachable for %s (>= %dm) without exclusive lease arbiter (--lease-url); refusing unilateral auto-promote to prevent split-brain", downFor.Round(time.Second), graceMin)
 		return
 	}

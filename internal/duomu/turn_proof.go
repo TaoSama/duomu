@@ -301,10 +301,13 @@ func (p *turnProof) addCodex(line []byte) {
 			}
 		case "reasoning":
 			p.wrote()
+		case "configuration_update": // the reasoning setting, noted with each request
 		default:
 			p.usedTool()
 		}
-	case "session_meta", "turn_context", "token_usage_record", "world_state":
+	case "token_usage_record":
+		p.wrote() // the model answered, whatever it said or called
+	case "session_meta", "turn_context", "world_state":
 	default:
 		p.Unknown = true
 	}
