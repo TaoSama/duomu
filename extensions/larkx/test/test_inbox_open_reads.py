@@ -16,6 +16,7 @@ CHAT, ME = "31", "12"
 QUOTES, TOPICS = "messages.PullMessagesByIdsRequest", "thread.PullThreadsByIDsRequest"
 RECEIPTS, REACTIONS = "messages.PullMessageReadStateRequest", "reactions.PullReactionsRequest"
 NAMES = "chats.PullChatChattersByIDsRequest"
+INFO, MESSAGES = "chats.PullChatsByIdsRequest", "messages.PullMessagesByPositionsRequest"
 EMOJI, RECENT_EMOJI = "reactions.PullEmojiResourcesV2Request", "reactions.PullUserMRUReactionsRequest"
 
 
@@ -307,6 +308,146 @@ class OpenReadsTest(unittest.TestCase):
             reader.join(5)
         self.assertEqual(results[0]["messages"], results[1]["messages"])
         self.assertEqual(self.feishu.calls.count(REACTIONS), 1)
+
+    def heard(self, last=12, **changes):
+        """What the chat said when it was last heard of, as each look at the unread counts leaves it."""
+        info = self.feishu.answer(INFO, {})["chats"][CHAT]
+        self.adapter.names.put("chatinfo:" + CHAT, {**info, "lastVisibleMessagePosition": last, "lastMessagePosition": last, **changes})
+
+    def opened(self, last=None):
+        """An opening once names are known. last: the newest message Feishu has; its positions answer as asked."""
+        self.again()
+        answer = self.feishu.__class__.answer.__get__(self.feishu)
+        asked = self.asked = []
+
+        def positions(method, params):
+            found = answer(method, params)
+            if method == INFO and last is not None:
+                found["chats"][CHAT].update(
+                    lastVisibleMessagePosition=last, lastMessagePosition=last, lastMessagePositionBadgeCount=last,
+                    readPosition=5, readPositionBadgeCount=5)
+            if method == MESSAGES:
+                asked.append(params["positions"])
+                found = {"messages": {str(i): found["messages"].get(str(i)) or self.feishu.raw(80 + i, "21")
+                                      for i in params["positions"] if last is None or i <= last}}
+            return found
+        self.feishu.answer = positions
+
+    @staticmethod
+    def plain(result):
+        """Without when it was read."""
+        history = dict(result["history"])
+        if "read" in history:
+            history["read"] = {k: v for k, v in history["read"].items() if k not in ("sample_source", "sampled_ms")}
+        return {**result, "history": history}
+
+    def test_the_messages_go_beside_the_chat_and_the_answer_is_the_same(self):
+        self.read()
+        self.opened(12)
+        self.adapter.names._m.pop("chatinfo:" + CHAT, None)
+        want = self.plain(self.read())
+        self.assertEqual(self.feishu.calls[:2], [INFO, MESSAGES])
+        for later in (INFO, MESSAGES):  # whichever answers last
+            with self.subTest(later=later):
+                self.opened(12)
+                self.heard()
+                self.feishu.together = dict.fromkeys((INFO, MESSAGES), threading.Barrier(2))
+                self.feishu.waits = {later: 0.1}
+                self.assertEqual(self.plain(self.read()), want)
+                self.assertEqual(self.asked, [list(range(1, 13))])
+                self.assertLessEqual(self.feishu.most, 3)
+
+    def test_a_message_that_came_since_is_read_and_the_read_state_is_the_chats_own(self):
+        self.read()
+        self.opened(13)
+        self.adapter.names._m.pop("chatinfo:" + CHAT, None)
+        want = self.plain(self.read())
+        for later in (INFO, MESSAGES):
+            with self.subTest(later=later):
+                self.opened(13)  # it came while the page up to 12 was being read
+                self.heard(12, readPosition=12, readPositionBadgeCount=12, lastMessagePositionBadgeCount=12)
+                self.feishu.waits = {later: 0.1}
+                got = self.plain(self.read())
+                self.assertEqual(got, want)
+                self.assertEqual([m["id"] for m in got["messages"] if m["id"] == "93"], ["93"])
+                self.assertEqual([got["history"]["read"][k] for k in ("position", "last_position")], [5, 13])
+                self.assertCountEqual(self.asked, [list(range(1, 13)), list(range(2, 14))])
+                self.assertLessEqual(self.feishu.most, 3)
+
+    def test_a_chat_heard_of_otherwise_is_read_as_it_is_now(self):
+        self.read()
+        for change in (dict(last=14), dict(firstChatMessagePosition=4), dict(chatMode=3, lastVisibleThreadPosition=9)):
+            with self.subTest(**change):
+                self.opened(12)
+                self.heard(**change)
+                got = self.read()
+                self.assertIn(list(range(1, 13)), self.asked)
+                self.assertEqual({"81", "92"} - {m["id"] for m in got["messages"]}, set())
+
+    def test_one_of_the_two_that_fails_ends_the_read_and_is_not_asked_for_again(self):
+        self.read()
+        for method in (INFO, MESSAGES):
+            with self.subTest(method=method):
+                self.opened(12)
+                self.heard()
+                self.feishu.failing = {method}
+                with self.assertRaisesRegex(ValueError, "bad answer"):
+                    self.read()
+                self.assertEqual(self.feishu.calls.count(method), 1)
+                self.feishu.failing = set()
+                self.assertTrue(self.read()["messages"], "the next opening reads it all")
+
+    def test_a_page_that_failed_does_not_matter_once_another_is_wanted(self):
+        self.read()
+        self.opened(13)
+        self.heard(12)
+        answer = self.feishu.answer
+
+        def first_fails(method, params):
+            if method == MESSAGES and 13 not in params["positions"]:
+                raise ValueError("bad answer")
+            return answer(method, params)
+        self.feishu.answer = first_fails
+        self.assertIn("93", [m["id"] for m in self.read()["messages"]])
+
+    def test_the_chat_goes_first_after_a_limit_and_ahead_of_an_opening(self):
+        self.read()
+        for how in ("limited", "ahead"):
+            with self.subTest(how=how):
+                self.opened(12)
+                self.heard(11)  # would be asked for in vain
+                self.feishu.waits = {"": 0.01}
+                if how == "limited":
+                    self.limited()
+                    self.read()
+                    import read_ahead
+                    read_ahead._limited_until = 0
+                else:
+                    with reading_ahead():
+                        self.read(keep=False)
+                self.assertEqual(self.asked, [list(range(1, 13))])
+                self.assertEqual(self.feishu.most, 1)
+
+    def test_a_limit_on_the_page_beside_leaves_the_rest_one_by_one(self):
+        import read_ahead
+        self.read()
+        self.opened(13)
+        self.heard(12)
+        answer, most, limited = self.feishu.answer, [], threading.Event()
+
+        def limits(method, params):
+            if method == MESSAGES and 13 not in params["positions"]:
+                read_ahead.note_status(429)
+                limited.set()
+                raise ValueError("limited")
+            if method == INFO:
+                limited.wait(5)
+            if method not in (INFO, MESSAGES):
+                most.append(self.feishu.now)
+            return answer(method, params)
+        self.feishu.answer = limits
+        self.assertIn("93", [m["id"] for m in self.read()["messages"]])
+        self.assertEqual(max(most), 1)
 
     def test_reading_marks_nothing_read(self):
         self.read()

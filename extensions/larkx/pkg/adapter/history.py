@@ -21,7 +21,7 @@ from lark_inbox import (
 import message_view
 import reply_view
 from peer import Error
-from read_ahead import beside, current, one_read
+from read_ahead import beside, current, one_read, under_way
 from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
@@ -491,8 +491,9 @@ class History:
                 raw["_thread"] = by_root.get(root) or tid or root
         return rows
 
-    def _pull_raw(self, chat, info, topic_mode, before):
-        client = require_client(self.adapter)
+    @staticmethod
+    def _positions(info, topic_mode, before=""):
+        """The stream a page is read from ("t" topics, "m" messages), the page's first and last position, and the chat's first."""
         thread_last = info.get("lastVisibleThreadPosition", info.get("lastThreadPosition"))
         mode = "t" if topic_mode and thread_last is not None and int(thread_last) >= 0 else "m"
         if mode == "t":
@@ -506,17 +507,42 @@ class History:
                 raise Error("history_cursor", "历史位置已失效，请重新打开会话")
             last = min(last, int(edge) - 1)
         earliest = int(info.get("threadStartPosition" if mode == "t" else "firstChatMessagePosition") or 0)
-        start = max(0, earliest, last - RECENT_COUNT + 1)
+        return mode, max(0, earliest, last - RECENT_COUNT + 1), last, earliest
+
+    def _pull_positions(self, chat, mode, start, last):
+        client = require_client(self.adapter)
+        positions = list(range(start, last + 1))
+        if mode == "t":
+            return gateway_api(self.adapter, client, "thread.PullThreadsByPositionsRequest", {
+                "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
+            }) or {}
+        return gateway_api(self.adapter, client, "messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
+
+    def _expected(self, chat):
+        """The newest page by what was last heard of the chat, under way while the chat itself is asked for.
+        Returns its positions and a function for the answer, or None: nothing was heard, or there is no room beside."""
+        info = self.adapter.names.peek("chatinfo:" + chat) or {}
+        if not any(info.get(key) is not None for key in ("lastVisibleMessagePosition", "lastMessagePosition")):
+            return None
+        mode, start, last, _ = self._positions(info, self.adapter.U.decoders.is_thread_chat(info))
+        if last < start:
+            return None
+        answer = under_way(READ_POOL, self._pull_positions, chat, mode, start, last)
+        return answer and ((mode, start, last), answer)
+
+    def _pull_raw(self, chat, info, topic_mode, before, expected=None):
+        mode, start, last, earliest = self._positions(info, topic_mode, before)
         history = {"next": f"{mode}:{start}"} if start > max(0, earliest) else {}
         if not before and (not topic_mode or mode == "t") and (boundary := read_boundary(info, mode, self.adapter.me)):
             history["read"] = boundary
         if last < start:
             return [], {}
-        positions = list(range(start, last + 1))
+        # Any other page than the chat has now is not used: a message may have come since.
+        if expected and expected[0] == (mode, start, last):
+            result = expected[1]()
+        else:
+            result = self._pull_positions(chat, mode, start, last)
         if mode == "t":
-            result = gateway_api(self.adapter, client, "thread.PullThreadsByPositionsRequest", {
-                "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
-            }) or {}
             rows = self.thread_rows(chat, result, self.adapter.me)
             if not rows and not before:
                 # Retain the legacy preview when the topic positions have no rows.
@@ -524,7 +550,6 @@ class History:
                 fallback, _ = self._pull_raw(chat, info, False, "")
                 return fallback, {}
             return sorted(rows.values(), key=_raw_time_key), history
-        result = gateway_api(self.adapter, client, "messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
@@ -532,9 +557,10 @@ class History:
     def _read(self, chat, before="", *, locale="", unkept=None, reactions=False):
         adapter = self.adapter
         sample = read_sample()
+        expected = None if before else self._expected(chat)
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
-        raws, history = self._pull_raw(chat, info, topic_mode, before)
+        raws, history = self._pull_raw(chat, info, topic_mode, before, expected)
         if boundary := history.get("read"):
             boundary.update(sample)
         if locale and not before and (name := adapter.inbox_chat_name(chat, info, locale)):

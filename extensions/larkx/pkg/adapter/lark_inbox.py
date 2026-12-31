@@ -398,8 +398,8 @@ class Inbox:
                 messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
-        # One after the other, beside the chat and the messages, which have to be: after those,
-        # the rest of the chat has the room.
+        # One after the other, beside the chat and its messages: after those, the rest of the chat
+        # has the room.
         picker = beside(READ_POOL, lambda: (adapter.emojis(), self._recent_emoji()))
         with gateway_locale(locale):
             messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep, reactions=True)

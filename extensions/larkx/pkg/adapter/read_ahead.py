@@ -140,17 +140,19 @@ def note_status(status):
 
 
 def beside(pool, fn, *args, **kwargs):
-    """A function that returns fn's result: under way in the pool already, or made when it is called.
-    The read's own thread makes requests too, so there is one helper less than it may have under way."""
-    def here():
-        return fn(*args, **kwargs)
+    """A function that returns fn's result: under way in the pool already, or made when it is called."""
+    return under_way(pool, fn, *args, **kwargs) or (lambda: fn(*args, **kwargs))
 
+
+def under_way(pool, fn, *args, **kwargs):
+    """A function that returns the result of fn, which the pool has begun; None without room for it.
+    The read's own thread makes requests too, so there is one helper less than it may have under way."""
     read = _READ.get()
     if read is None:
-        return here
+        return None
     with read.lock:
         if read.helpers >= read.at_once() - 1:
-            return here
+            return None
         read.helpers += 1
 
     def run():
