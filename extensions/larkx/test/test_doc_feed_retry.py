@@ -48,7 +48,7 @@ class DocumentFeedRetryTest(unittest.TestCase):
                     return U.P.Packet(status=self.failure).SerializeToString()
             return post(packet)
 
-        self.backend.client._gateway_post = gateway
+        self.gateway = self.backend.client._gateway_post = gateway
         self.now = 100.0
         clock = patch.object(doc_inbox.time, "monotonic", side_effect=lambda: self.now)
         clock.start()
@@ -114,6 +114,59 @@ class DocumentFeedRetryTest(unittest.TestCase):
         self.assertEqual(self.poll(295), [])
         self.assertEqual(self.poll(10), [700.0])
         self.assertEqual({event["id"] for event in self.delivered}, NOTICES)
+
+    def test_reconnect_starts_the_backoff_over(self):
+        self.failure = requests.ConnectionError()
+        self.connect()
+        self.poll(2000)
+        self.connect()
+        reconnected = self.now
+        self.assertEqual([at - reconnected for at in self.poll(75)], [10, 30, 70])
+
+    def test_reconnect_during_a_rate_limit_drops_only_our_own_longer_backoff(self):
+        self.failure = requests.ConnectionError()
+        self.connect()
+        self.poll(2000)
+        self.failure = http_error(429, "60")
+        while not self.inbox._rate_limited_until > self.now:
+            self.poll(5)
+        limited = self.now
+        self.failure = None
+        self.connect()
+        self.assertEqual(self.poll(55), [])
+        self.assertEqual(self.poll(10), [limited + 60])
+
+    def test_one_forbidden_document_does_not_stop_the_scan(self):
+        api = self.backend.api
+
+        def page(method, params):
+            reply = api(method, params)
+            if method == "feed.PullFeedCardsRequest":
+                # Listed first and lacking its messages, so it has to be fetched on its own.
+                reply["docFeeds"] = {"1001": {"id": "1001", "token": "forbidden_doc", "type": 8,
+                                              "docMessageIds": ["7000000000000000099"]}, **reply["docFeeds"]}
+            return reply
+
+        for refusal in (403, http_error(403)):
+            with self.subTest(refusal=repr(refusal)):
+                self.inbox.checkpoints.clear()
+                self.delivered.clear()
+
+                def post(packet):
+                    if packet.cmd == 14005 and "1001" in U.L.docs.PullDocFeedsByIdsRequest.FromString(
+                            packet.payload).docFeedIds:
+                        if isinstance(refusal, Exception):
+                            raise refusal
+                        return U.P.Packet(status=refusal).SerializeToString()
+                    return self.gateway(packet)
+
+                self.backend.client._gateway_post = post
+                with patch.object(self.backend, "api", side_effect=page):
+                    self.connect()
+                self.assertEqual({event["id"] for event in self.delivered}, NOTICES)
+                self.assertTrue(self.inbox.checkpoints[ACCOUNT + ":inbox"]["complete"])
+                self.assertTrue(self.inbox.checkpoints[ACCOUNT + ":done"]["complete"])
+                self.assertEqual(self.poll(3600, 30), [], "a forbidden document is not worth retrying")
 
     def test_failed_later_page_resumes_from_its_cursor(self):
         key, saved = ACCOUNT + ":inbox", {"cursor": "7000000000000000020", "remaining": 3}
