@@ -192,7 +192,7 @@ test("modified command cards renumber choices without rewriting raw text", () =>
 
 test("context expansion controls appear only for overflowing or expanded text", () => {
   const ctx = vm.createContext({});
-  vm.runInContext(fragment("  function syncApprovalContexts(", "\n  }\n") + "\n  }", ctx);
+  vm.runInContext(fragment("  const contextCut = ", "\n  document.addEventListener("), ctx);
   const body = { scrollHeight: 40, clientHeight: 40 }, toggle = { hidden: false }, actions = { hidden: false };
   const block = {
     classList: { contains: () => false },

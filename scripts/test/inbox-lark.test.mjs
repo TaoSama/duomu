@@ -371,7 +371,7 @@ test("confirming an AI draft retains the selected topic reply or publish payload
     await vm.runInNewContext(app.slice(start, end) + "\nsendInboxReply({}, true)", ctx);
     assert.deepEqual(calls, [{
       path: "/api/inbox/reply",
-      body: { id: "larkx:g", text: "AI 草稿", ai_footer: true, files: [], ...sendOpts },
+      body: { id: "larkx:g", text: "AI 草稿", ai_footer: true, files: [], seen: true, ...sendOpts },
     }]);
   }
 });
@@ -455,7 +455,7 @@ test("Feishu image-only conversations use the same attachment rules for direct r
   for (const confirm of [false, true]) {
     for (const [name, type, error] of cases) {
       const path = "/uploads/" + name;
-      const fileDraft = { files: [{ file: { type }, name, path }] };
+      const fileDraft = { files: [{ file: { type }, name, path, thumb: "blob:" + name }] };
       const warn = {};
       const box = { dataset: { sendMedia: "images" }, querySelector: () => warn };
       const conv = { label: "飞书", send_media: "images" };
@@ -482,7 +482,7 @@ test("Feishu image-only conversations use the same attachment rules for direct r
         assert.deepEqual(calls, []);
         assert.deepEqual(toasts, [[error, "attn"]]);
       } else {
-        assert.deepEqual(calls, [{ id: "larkx:g", text: caption, ai_footer: confirm, files: [{ path, name, mime: type }] }]);
+        assert.deepEqual(calls, [{ id: "larkx:g", text: caption, ai_footer: confirm, files: [{ path, name, mime: type }], seen: true }]);
         assert.deepEqual(toasts, [["已提交，稍后送达", "attn"]]);
       }
     }
