@@ -274,10 +274,12 @@
       if (!state.loaded) return barHTML(t("sm.fbLoadFailed"), state.loadError, barButton("reload", "common.retry"));
       return "";
     }
+    // A backup that is cooling itself answers nothing.
+    const backupCooling = (tk) => state.view.slots.some((v) => v.id === tk.slot_id && v.status === "limited");
     function takeoverHTML(tk) {
       const isReady = tk.phase === "primary_ready", at = dateLabel(tk.cooldown_end), primary = primaryLabel(tk), name = primaryKey(tk);
       const lead = isReady ? t("sm.fbTakeoverReady", { primary }) : at ? t("sm.fbTakeoverCooling", { primary, at }) : t("sm.fbTakeoverCoolingNoAt", { primary });
-      const detail = t("sm.fbTakeoverBy", { n: tk.slot_number, backup: tk.backup_provider_name || tk.backup_provider_id });
+      const detail = backupCooling(tk) ? "" : t("sm.fbTakeoverBy", { n: tk.slot_number, backup: tk.backup_provider_name || tk.backup_provider_id });
       const label = state.busy === name ? "fallback.probing" : isReady ? "fallback.probeRestore" : "fallback.probe";
       return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary);
     }
@@ -372,7 +374,7 @@
     function syncNote() {
       const box = document.querySelector('.ext-card[data-ext="small-model"] .ext-status > div');
       if (!box) return;
-      const rows = state.view.takeovers, [first] = rows;
+      const rows = state.view.takeovers.filter((tk) => !backupCooling(tk)), [first] = rows;
       const text = !first ? "" : rows.length > 1 ? t("sm.fbExtTakeoverSubMany", { count: rows.length })
         : t(first.phase === "primary_ready" ? "sm.fbExtTakeoverSubReady" : "sm.fbExtTakeoverSub", { primary: primaryLabel(first), n: first.slot_number });
       let note = box.querySelector(".sm-ext-takeover-note");

@@ -941,7 +941,8 @@ func (sp *Super) Run(ctx context.Context) {
 			}
 		}()
 		now := sp.now()
-		if sp.expireResourceAlerts(now) {
+		expired := sp.expireResourceAlerts(now)
+		if sp.dropUnusedSmallModelAlerts() || expired {
 			sp.resourceAlertChanged()
 		}
 		sp.maybeSurfaceOfflineAlerts(now)

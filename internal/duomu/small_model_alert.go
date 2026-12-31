@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -23,9 +24,9 @@ const (
 	smallModelAlertWindowMinCalls      = 5
 	smallModelAlertWindowFailureRate   = 0.50
 	smallModelAlertCooldown            = time.Hour
-	smallModelAlertRecoverySuccesses   = 3
 
 	smallModelAlertKind      = "small_model_fail"
+	smallModelAlertLogMuted  = "已静音，未推送"
 	smallModelAlertLogFail   = "small_model_fail"
 	smallModelAlertLogOK     = "small_model_ok"
 	smallModelAlertTagPrefix = "small-model:"
@@ -60,33 +61,33 @@ type smallModelCallSample struct {
 }
 
 type smallModelOutcome struct {
-	providerID    string
-	providerName  string
-	model         string
-	machine       string
-	caller        string
-	apiKey        string
-	proxyURL      string
-	err           error
-	backupHandled bool
-	primaryFailed bool // true when primary actually ran & failed before backup caught the call
+	providerID   string
+	providerName string
+	model        string
+	machine      string
+	caller       string
+	apiKey       string
+	proxyURL     string
+	err          error
+	backup       smallModelAlertKey // the backup that answered; the model itself has not recovered
 }
 
 type smallModelAlertState struct {
 	key          smallModelAlertKey
 	providerName string
 
-	samples              []smallModelCallSample
-	consecutiveFailures  int
-	consecutiveSuccesses int
+	samples             []smallModelCallSample
+	consecutiveFailures int
 
 	incidentFirstFailAt time.Time
 	incidentFailCount   int
 	lastFailureAt       time.Time
+	lastCaller          string // of the last failure
 	lastSafeError       string
 	lastRawError        string
 
 	alerting         bool
+	quiet            bool // raised again within the push cooldown, so nothing was pushed
 	lastAlertAt      time.Time
 	mutedUntil       time.Time
 	lastAlertSummary string
@@ -99,17 +100,18 @@ type smallModelTunnelAlertState struct {
 	lastKey      smallModelAlertKey
 	lastProvider string
 
-	samples              []smallModelCallSample
-	consecutiveFailures  int
-	consecutiveSuccesses int
+	samples             []smallModelCallSample
+	consecutiveFailures int
 
 	incidentFirstFailAt time.Time
 	incidentFailCount   int
 	lastFailureAt       time.Time
+	lastCaller          string // of the last failure
 	lastSafeError       string
 	lastRawError        string
 
 	alerting         bool
+	quiet            bool // raised again within the push cooldown, so nothing was pushed
 	lastAlertAt      time.Time
 	mutedUntil       time.Time
 	lastAlertSummary string
@@ -479,7 +481,17 @@ type smallModelAlertTransition struct {
 	lastFailAt          time.Time
 	lastSafeError       string
 	lastRawError        string
+	backupHandled       bool // recovered through a backup
+	quiet               bool // the same outage was logged and pushed within the hour
 	muted               bool
+}
+
+// surfaced is what the log says about the push, given what it says when pushed.
+func (tr smallModelAlertTransition) surfaced(pushed string) string {
+	if tr.muted {
+		return smallModelAlertLogMuted
+	}
+	return pushed
 }
 
 func (sp *Super) smallModelMachineLabel(machineID string) string {
@@ -566,6 +578,14 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 		return
 	}
 
+	sp.recordSmallModelOutcome(key, out, now)
+	if out.backup != (smallModelAlertKey{}) {
+		// The backup may be another caller's primary, with an alert of its own.
+		sp.recordSmallModelOutcome(out.backup, smallModelOutcome{caller: out.caller}, now)
+	}
+}
+
+func (sp *Super) recordSmallModelOutcome(key smallModelAlertKey, out smallModelOutcome, now time.Time) {
 	tr := sp.smallModelAlerts.record(key, out, now)
 	if tr == nil {
 		return
@@ -574,6 +594,11 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 	case "fail":
 		sp.emitSmallModelFailureAlert(*tr, now)
 	case "recover":
+		if tr.backupHandled {
+			// The bar goes away, but "recovered" would be wrong about the model.
+			sp.resourceAlertChanged()
+			return
+		}
 		sp.emitSmallModelRecoveryAlert(*tr, now)
 	}
 }
@@ -609,7 +634,7 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 
 	st.samples = append(st.samples, smallModelCallSample{at: now, failed: true})
 	st.consecutiveFailures++
-	st.consecutiveSuccesses = 0
+	st.lastCaller = strings.TrimSpace(out.caller)
 	if st.incidentFirstFailAt.IsZero() {
 		st.incidentFirstFailAt = now
 	}
@@ -625,11 +650,14 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 	if !byStreak && !byWindow {
 		return nil
 	}
-	if !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown {
+	quiet := !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown
+	if quiet && st.alerting {
 		return nil
 	}
-	st.alerting = true
-	st.lastAlertAt = now
+	st.alerting, st.quiet = true, quiet
+	if !quiet {
+		st.lastAlertAt = now
+	}
 	firstAt := st.incidentFirstFailAt
 	if !byStreak && !winFirstFail.IsZero() {
 		firstAt = winFirstFail
@@ -651,6 +679,7 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 		lastSafeError:       st.lastSafeError,
 		lastRawError:        st.lastRawError,
 		muted:               now.Before(st.mutedUntil),
+		quiet:               quiet,
 	}
 }
 
@@ -675,7 +704,6 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 	st.samples = pruneSmallModelSamples(st.samples, cutoff)
 	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
 	st.consecutiveFailures = 0
-	st.consecutiveSuccesses++
 	if !st.alerting {
 		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
 			st.incidentFirstFailAt = time.Time{}
@@ -684,9 +712,6 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 			st.lastSafeError = ""
 			st.lastRawError = ""
 		}
-		return nil
-	}
-	if st.consecutiveSuccesses < smallModelAlertRecoverySuccesses {
 		return nil
 	}
 	tr := &smallModelAlertTransition{
@@ -700,16 +725,9 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 		firstFailAt:       st.incidentFirstFailAt,
 		lastFailAt:        st.lastFailureAt,
 		muted:             now.Before(st.mutedUntil),
+		quiet:             st.quiet,
 	}
-	st.alerting = false
-	st.mutedUntil = time.Time{}
-	st.incidentFirstFailAt = time.Time{}
-	st.incidentFailCount = 0
-	st.lastFailureAt = time.Time{}
-	st.lastSafeError = ""
-	st.lastRawError = ""
-	st.lastAlertSummary = ""
-	st.lastAlertReason = ""
+	st.clear()
 	return tr
 }
 
@@ -730,18 +748,14 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	st.samples = pruneSmallModelSamples(st.samples, cutoff)
 	if !st.alerting && st.consecutiveFailures == 0 {
 		if _, prevWinFails, _ := countSmallModelWindow(st.samples); prevWinFails == 0 {
-			st.incidentFirstFailAt = time.Time{}
-			st.incidentFailCount = 0
-			st.lastFailureAt = time.Time{}
-			st.lastSafeError = ""
-			st.lastRawError = ""
+			st.endIncident()
 		}
 	}
 
 	if out.err != nil {
 		st.samples = append(st.samples, smallModelCallSample{at: now, failed: true})
 		st.consecutiveFailures++
-		st.consecutiveSuccesses = 0
+		st.lastCaller = strings.TrimSpace(out.caller)
 		if st.incidentFirstFailAt.IsZero() {
 			st.incidentFirstFailAt = now
 		}
@@ -757,11 +771,16 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 		if !byStreak && !byWindow {
 			return nil
 		}
-		if !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown {
+		// The cooldown limits how often it pushes. A new incident within it still
+		// shows the bar, or an outage right after a recovery would go unseen.
+		quiet := !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown
+		if quiet && st.alerting {
 			return nil
 		}
-		st.alerting = true
-		st.lastAlertAt = now
+		st.alerting, st.quiet = true, quiet
+		if !quiet {
+			st.lastAlertAt = now
+		}
 		firstAt := st.incidentFirstFailAt
 		if !byStreak && !winFirstFail.IsZero() {
 			firstAt = winFirstFail
@@ -781,48 +800,19 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 			lastSafeError:       st.lastSafeError,
 			lastRawError:        st.lastRawError,
 			muted:               now.Before(st.mutedUntil),
+			quiet:               quiet,
 		}
 	}
 
-	// Successful invocation.
-	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
+	// One answer, from the model or from a backup, shows that calls work again.
 	st.consecutiveFailures = 0
-	if out.backupHandled {
-		// A backup channel handled this call: break any consecutive-failure streak
-		// silently without marking primary recovered. If primary actually failed on
-		// this call before backup caught it, reset primary's consecutive-success
-		// counter so 2x primary OK -> primary fail/backup OK -> 1x primary OK does
-		// not falsely emit small_model_ok. When primary was skipped due to cooldown,
-		// simply do not increment consecutiveSuccesses.
-		if out.primaryFailed {
-			st.consecutiveSuccesses = 0
-		}
-		if !st.alerting {
-			if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
-				st.incidentFirstFailAt = time.Time{}
-				st.incidentFailCount = 0
-				st.lastFailureAt = time.Time{}
-				st.lastSafeError = ""
-				st.lastRawError = ""
-			}
-		}
-		return nil
-	}
-	st.consecutiveSuccesses++
 	if !st.alerting {
+		st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
 		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
-			st.incidentFirstFailAt = time.Time{}
-			st.incidentFailCount = 0
-			st.lastFailureAt = time.Time{}
-			st.lastSafeError = ""
-			st.lastRawError = ""
+			st.endIncident()
 		}
 		return nil
 	}
-	if st.consecutiveSuccesses < smallModelAlertRecoverySuccesses {
-		return nil
-	}
-
 	tr := &smallModelAlertTransition{
 		kind:              "recover",
 		key:               key,
@@ -831,18 +821,30 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 		incidentFailCount: st.incidentFailCount,
 		firstFailAt:       st.incidentFirstFailAt,
 		lastFailAt:        st.lastFailureAt,
+		backupHandled:     out.backup != (smallModelAlertKey{}),
 		muted:             now.Before(st.mutedUntil),
+		quiet:             st.quiet,
 	}
-	st.alerting = false
-	st.mutedUntil = time.Time{}
+	st.clear()
+	return tr
+}
+
+// clear ends the alert. The next incident has to show its own failures, and
+// what the user muted and when it last pushed still count for it.
+func (st *smallModelAlertState) clear() {
+	*st = smallModelAlertState{key: st.key, providerName: st.providerName, lastAlertAt: st.lastAlertAt, mutedUntil: st.mutedUntil}
+}
+
+func (st *smallModelTunnelAlertState) clear() {
+	*st = smallModelTunnelAlertState{machine: st.machine, machineLabel: st.machineLabel, lastAlertAt: st.lastAlertAt, mutedUntil: st.mutedUntil}
+}
+
+func (st *smallModelAlertState) endIncident() {
 	st.incidentFirstFailAt = time.Time{}
 	st.incidentFailCount = 0
 	st.lastFailureAt = time.Time{}
 	st.lastSafeError = ""
 	st.lastRawError = ""
-	st.lastAlertSummary = ""
-	st.lastAlertReason = ""
-	return tr
 }
 
 type smallModelUsageInfo struct {
@@ -956,6 +958,17 @@ func smallModelResolvedRuleModel(cfg WatchSemanticConfig, prov *SmallModelProvid
 	return ""
 }
 
+func (sp *Super) smallModelUsers() (rules []ExtWatchRule, kb *kbEngine) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, w := range sp.watches {
+		if w != nil && w.Enabled && w.Action == watchActionSemantic {
+			rules = append(rules, *w)
+		}
+	}
+	return rules, sp.kb
+}
+
 func (sp *Super) smallModelUsageInfo(providerID, model, fallbackCaller string) smallModelUsageInfo {
 	var info smallModelUsageInfo
 	var prov *SmallModelProvider
@@ -965,16 +978,7 @@ func (sp *Super) smallModelUsageInfo(providerID, model, fallbackCaller string) s
 		}
 	}
 
-	var rules []ExtWatchRule
-	sp.mu.Lock()
-	for _, w := range sp.watches {
-		if w != nil && w.Enabled && w.Action == watchActionSemantic {
-			rules = append(rules, *w)
-		}
-	}
-	kb := sp.kb
-	sp.mu.Unlock()
-
+	rules, kb := sp.smallModelUsers()
 	var ruleLabels []string
 	for _, w := range rules {
 		cfg := parseWatchSemanticConfig(w.Semantic)
@@ -1083,7 +1087,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 	}
 	sp.smallModelAlerts.mu.Unlock()
 
-	if sp.db != nil {
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1091,7 +1095,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 			Severity: "danger",
 			Machine:  "hub",
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "已升级提示主会话状态条并推送",
+			Surfaced: tr.surfaced("已升级提示主会话状态条并推送"),
 			DedupKey: smallModelAlertTag(tr.key),
 			RefID:    fmt.Sprintf("small-model-fail:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
 			Detail: map[string]string{
@@ -1105,7 +1109,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 		}
 	}
 
-	sp.resourceAlertBecameVisibleWithHash(noticeText, smallModelAlertTag(tr.key), smallModelSwitchHash, tr.muted)
+	sp.resourceAlertBecameVisibleWithHash(noticeText, smallModelAlertTag(tr.key), smallModelSwitchHash, tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1116,15 +1120,15 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 	fullUsage := usage.text(0)
 	span := formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt)
 
-	stats := fmt.Sprintf("已连续成功 %d 次", smallModelAlertRecoverySuccesses)
+	stats := "已连续成功 1 次"
 	if tr.incidentFailCount > 0 && span != "" {
-		stats = fmt.Sprintf("已连续成功 %d 次（此前共失败 %d 次，%s）", smallModelAlertRecoverySuccesses, tr.incidentFailCount, span)
+		stats = fmt.Sprintf("已连续成功 1 次（此前共失败 %d 次，%s）", tr.incidentFailCount, span)
 	}
 	noticeText := fmt.Sprintf("%s\n影响：%s\n恢复：%s", summary, shortUsage, stats)
 	fullText := fmt.Sprintf("%s\n提供方：%s\n模型：%s\n正在使用：%s\n恢复情况：%s",
 		summary, tr.providerName, tr.key.model, fullUsage, stats)
 
-	if sp.db != nil {
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1132,7 +1136,7 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 			Severity: "ok",
 			Machine:  "hub",
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "主会话状态条已自动收起并推送恢复",
+			Surfaced: tr.surfaced("主会话状态条已自动收起并推送恢复"),
 			RefID:    fmt.Sprintf("small-model-ok:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
 			Detail: map[string]string{
 				"source": "小模型调用监测",
@@ -1145,7 +1149,7 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 		}
 	}
 
-	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.muted)
+	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1177,7 +1181,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 	}
 	sp.smallModelAlerts.mu.Unlock()
 
-	if sp.db != nil {
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1185,7 +1189,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 			Severity: "warn",
 			Machine:  tr.machine,
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "已升级提示主会话状态条并推送",
+			Surfaced: tr.surfaced("已升级提示主会话状态条并推送"),
 			DedupKey: smallModelTunnelAlertTag(tr.machine),
 			RefID:    fmt.Sprintf("small-model-tunnel:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
@@ -1210,7 +1214,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 
 	// Intentionally omit smallModelSwitchHash so neither push notifications nor
 	// Lark cards show a misleading "switch model" button for tunnel glitches.
-	sp.resourceAlertBecameVisible(noticeText, smallModelTunnelAlertTag(tr.machine), tr.muted)
+	sp.resourceAlertBecameVisible(noticeText, smallModelTunnelAlertTag(tr.machine), tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1221,14 +1225,14 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 	fullUsage := usage.text(0)
 	span := formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt)
 
-	stats := fmt.Sprintf("已连续成功 %d 次", smallModelAlertRecoverySuccesses)
+	stats := "已连续成功 1 次"
 	if tr.incidentFailCount > 0 && span != "" {
-		stats = fmt.Sprintf("已连续成功 %d 次（此前共失败 %d 次，%s）", smallModelAlertRecoverySuccesses, tr.incidentFailCount, span)
+		stats = fmt.Sprintf("已连续成功 1 次（此前共失败 %d 次，%s）", tr.incidentFailCount, span)
 	}
 	noticeText := fmt.Sprintf("%s\n影响：%s\n恢复：%s", summary, shortUsage, stats)
 	fullText := fmt.Sprintf("%s\n节点：%s\n正在使用：%s\n恢复情况：%s", summary, machineLabel, fullUsage, stats)
 
-	if sp.db != nil {
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1236,7 +1240,7 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 			Severity: "ok",
 			Machine:  tr.machine,
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "主会话状态条已自动收起并推送恢复",
+			Surfaced: tr.surfaced("主会话状态条已自动收起并推送恢复"),
 			RefID:    fmt.Sprintf("small-model-tunnel-ok:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
 				"source":              "小模型节点隧道监测",
@@ -1247,14 +1251,14 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 				"usage":               fullUsage,
 				"time_span":           span,
 				"incident_fail_count": strconv.Itoa(tr.incidentFailCount),
-				"recovery_successes":  strconv.Itoa(smallModelAlertRecoverySuccesses),
+				"recovery_successes":  "1",
 			},
 		}); err != nil {
 			log.Printf("record small-model tunnel recovery alert: %v", err)
 		}
 	}
 
-	sp.smallModelAlertRecovered(noticeText, smallModelTunnelRecoveredTag(tr.machine), tr.muted)
+	sp.smallModelAlertRecovered(noticeText, smallModelTunnelRecoveredTag(tr.machine), tr.quiet || tr.muted)
 }
 
 func (sp *Super) smallModelAlertRecovered(text, tag string, muted bool) {
@@ -1380,16 +1384,95 @@ func (sp *Super) forgetSmallModelProviderAlerts(providerID string) {
 	hadVisible := false
 	for key, st := range sp.smallModelAlerts.states {
 		if key.providerID == providerID {
-			if st != nil && st.alerting {
-				hadVisible = true
-			}
-			delete(sp.smallModelAlerts.states, key)
+			hadVisible = hadVisible || st.alerting
+			st.clear()
 		}
 	}
 	sp.smallModelAlerts.mu.Unlock()
 	if hadVisible {
 		sp.resourceAlertChanged()
 	}
+}
+
+// dropUnusedSmallModelAlerts ends alerts about a model nothing uses any more:
+// after the rule, the setting or the switch behind it changed, no call is left
+// that could show it works again.
+func (sp *Super) dropUnusedSmallModelAlerts() bool {
+	if sp == nil || sp.s == nil || sp.s.ext == nil || sp.s.ext.smallModel == nil {
+		return false
+	}
+	sp.smallModelAlerts.mu.Lock()
+	models, tunnels := map[smallModelAlertKey]string{}, map[string]string{} // → who called last
+	for key, st := range sp.smallModelAlerts.states {
+		if st.alerting {
+			models[key] = st.lastCaller
+		}
+	}
+	for machine, st := range sp.smallModelAlerts.tunnelStates {
+		if st.alerting {
+			tunnels[machine] = st.lastCaller
+		}
+	}
+	sp.smallModelAlerts.mu.Unlock()
+	maps.DeleteFunc(models, sp.smallModelInUse)
+	maps.DeleteFunc(tunnels, sp.smallModelMachineInUse)
+	sp.smallModelAlerts.mu.Lock()
+	defer sp.smallModelAlerts.mu.Unlock()
+	for key := range models {
+		sp.smallModelAlerts.states[key].clear()
+	}
+	for machine := range tunnels {
+		if st := sp.smallModelAlerts.tunnelStates[machine]; st != nil {
+			st.clear()
+		}
+	}
+	return len(models)+len(tunnels) > 0
+}
+
+// smallModelInUse reports whether anything still calls the model. Previews fall
+// back to the first provider, so they count only when they are what failed.
+func (sp *Super) smallModelInUse(key smallModelAlertKey, caller string) bool {
+	if !sp.s.ext.featureOn(featureSmallModel) {
+		return false
+	}
+	if len(sp.smallModelUsageInfo(key.providerID, key.model, "").labels) > 0 {
+		return true
+	}
+	if m := sp.s.daySummaryModel(); m.missing == "" && m.provider.ID == key.providerID && m.model == key.model {
+		return true
+	}
+	if caller != promptButtonsCaller {
+		return false
+	}
+	p, _, model, ready := sp.s.resolveSmallModelPreviewTarget(sp.s.promptButtonsPreviewPrefs())
+	return ready && p.ID == key.providerID && model == key.model
+}
+
+// smallModelMachineInUse reports whether small-model calls still go through the machine.
+func (sp *Super) smallModelMachineInUse(machine, caller string) bool {
+	if !sp.s.ext.featureOn(featureSmallModel) {
+		return false
+	}
+	sm := sp.s.ext.smallModel
+	rules, kb := sp.smallModelUsers()
+	for _, w := range rules {
+		if parseWatchSemanticConfig(w.Semantic).isDirectFilter() {
+			continue
+		}
+		channels := []string{w.Filter.Channel}
+		if w.Filter.Channel == "" { // takes messages from everywhere
+			channels = []string{larkxID, larkBotID}
+		}
+		if slices.ContainsFunc(channels, func(c string) bool { return sm.sourceMachine(c) == machine }) {
+			return true
+		}
+	}
+	if kb != nil {
+		if cfg := kb.currentSettings(); cfg.Enabled && cfg.Machine == machine {
+			return true
+		}
+	}
+	return sm.defaultMachine() == machine && (caller == promptButtonsCaller || sp.s.daySummaryModel().missing == "")
 }
 
 func (sp *Super) smallModelAlertTagLive(tag string, now time.Time) (live bool, matched bool) {
