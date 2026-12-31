@@ -702,7 +702,7 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Pane      string    `json:"pane"`
-		Worker    string    `json:"worker"` // an ended worker, whose record is open
+		Worker    string    `json:"worker"` // a worker whose record is open
 		CreatedAt time.Time `json:"created_at"`
 	}
 	if !decode(w, r, &body) {
@@ -731,8 +731,14 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 func (sp *Super) seeDeadWorker(name string, createdAt time.Time) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w := sp.st.Workers[name]; w != nil && w.DiedMidTurn && w.CreatedAt.Equal(createdAt) {
+	w := sp.st.Workers[name]
+	switch {
+	case w == nil || !w.CreatedAt.Equal(createdAt):
+	case w.DiedMidTurn:
 		w.DiedMidTurn = false
+		sp.changed()
+	case !w.Ended && !w.ExitKnown:
+		w.ExitKnown = true // its record comes before its exit is confirmed
 		sp.changed()
 	}
 }
@@ -752,7 +758,7 @@ func (s *Server) closedByPage(next http.Handler) http.Handler {
 		defer sup.mu.Unlock()
 		for _, wk := range sup.st.Workers {
 			if !wk.Ended && (wk.PaneID == id || wk.WorkspaceID == id) {
-				wk.PageClosed = true
+				wk.ExitKnown = true
 				sup.changed()
 			}
 		}

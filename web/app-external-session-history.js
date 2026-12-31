@@ -730,7 +730,8 @@ duomuApp.register(function* (shared) {
     if (w.conv && w.failed_trigger) return;
     const h = workerRecord(w);
     if (!h) {
-      if (w.ended && !w.session) seeWorker(w); // it left no record: this page is all there is
+      // It left no record: this page is all there is.
+      if (w.ended && (!w.session || Date.now() >= recordWait.until)) seeWorker(w);
       return;
     }
     clearTimeout(recordWait.timer);
@@ -739,7 +740,7 @@ duomuApp.register(function* (shared) {
     (0, shared.route)();
   }
   // A session that died at work stays marked until you have its record in
-  // front of you; the hub may notice the exit only after you opened it.
+  // front of you.
   function seeRecord() {
     if (shared.view !== "ext" || !extCur?.startsWith("h:") || !(0, shared.$)("#x-thread")._msgs) return;
     const h = historyEntry(extCur.slice(2));
@@ -751,7 +752,8 @@ duomuApp.register(function* (shared) {
   const workerSeenAt = new Map();
   function seeWorker(w) {
     const key = w.name + "|" + w.created_at;
-    if (!w.died_mid_turn || document.hidden || Date.now() - (workerSeenAt.get(key) || 0) < 3000) return;
+    // One not known to have ended yet is noted, so its exit is no news.
+    if ((w.ended ? !w.died_mid_turn : (0, shared.liveWorkerPane)(w)) || document.hidden || Date.now() - (workerSeenAt.get(key) || 0) < 3000) return;
     workerSeenAt.set(key, Date.now());
     (0, shared.api)("/api/seen", { body: { worker: w.name, created_at: w.created_at }, hub: false }).catch(() => workerSeenAt.delete(key));
   }

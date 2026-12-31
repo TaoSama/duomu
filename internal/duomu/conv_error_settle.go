@@ -15,7 +15,7 @@ import (
 const convErrorSettleEvery = time.Minute
 
 // overtakeConvErrors runs once an answer has reached its conversation: failures
-// its sessions still carry from other requests are behind it. Those requests
+// its sessions still carry from earlier requests are behind it. Those requests
 // keep their retry cards.
 func (sp *Super) overtakeConvErrors(o *OutboxItem) {
 	if o.Kind != extproto.KindAnswer || o.answers() == "" {
@@ -34,6 +34,14 @@ func (sp *Super) overtakeConvErrors(o *OutboxItem) {
 	for _, w := range sp.st.Workers {
 		if w.Conv == "" || w.Thread != t.Thread || !w.RuntimeError || w.Overtaken || w.LastFailedTrigger == t.ID {
 			continue
+		}
+		failed, err := sp.deliveryTriggerLocked(w.LastFailedTrigger)
+		if err != nil {
+			log.Printf("overtake conv errors: read %s: %v", w.LastFailedTrigger, err)
+			continue
+		}
+		if failed != nil && !t.At.After(failed.At) {
+			continue // a late answer to an older request
 		}
 		if w.LastFailedTrigger == "" {
 			w.clearResume() // no request hangs on it
@@ -71,7 +79,7 @@ func (sp *Super) settleConvErrorsLocked(now time.Time) {
 	}
 }
 
-// convAnsweredAfterFailure reports whether an answer to another request reached
+// convAnsweredAfterFailure reports whether an answer to a later request reached
 // w's conversation after w failed. It covers failures saved before Overtaken
 // was recorded.
 func (sp *Super) convAnsweredAfterFailure(ctx context.Context, w *Worker) (bool, error) {
@@ -82,6 +90,14 @@ func (sp *Super) convAnsweredAfterFailure(ctx context.Context, w *Worker) (bool,
 	if err != nil || failedAt.IsZero() {
 		return false, err
 	}
+	failed, err := sp.deliveryTriggerContextLocked(ctx, w.LastFailedTrigger)
+	if err != nil {
+		return false, err
+	}
+	var requestedAt time.Time
+	if failed != nil {
+		requestedAt = failed.At
+	}
 	base, _, _ := strings.Cut(w.Conv, "#")
 	var hit int
 	err = sp.db.QueryRowContext(ctx, `
@@ -91,8 +107,9 @@ func (sp *Super) convAnsweredAfterFailure(ctx context.Context, w *Worker) (bool,
 			  AND unixepoch(json_extract(data, '$.done_at')) > ?
 		) o JOIN triggers t ON t.id = o.answers
 		WHERE t.id != ? AND json_extract(t.data, '$.thread') = ?
+		  AND julianday(json_extract(t.data, '$.at')) > julianday(?)
 		LIMIT 1`,
-		base, extproto.DeliverySent, extproto.KindAnswer, failedAt.Unix(), w.LastFailedTrigger, w.Thread,
+		base, extproto.DeliverySent, extproto.KindAnswer, failedAt.Unix(), w.LastFailedTrigger, w.Thread, requestedAt.UTC().Format(time.RFC3339Nano),
 	).Scan(&hit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

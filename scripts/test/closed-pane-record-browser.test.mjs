@@ -156,6 +156,29 @@ test("someone reading a pane that closes keeps the page", async (t) => {
   assert.equal(await hash(page), "#/p/" + encodeURIComponent(PANE));
 });
 
+test("a session whose record never comes is seen on its pane page after a minute", async (t) => {
+  const page = await openPage(t, desktop);
+  await page.clock.install();
+  await page.goto(origin + "/#/duomu");
+  await page.clock.runFor(2000);
+  await page.evaluate(() => window.__closed.die());
+  await chip(page).click();
+  await page.clock.runFor(30_000);
+  await page.locator("#gone").waitFor({ state: "visible" });
+  assert.deepEqual(await workerSeen(page), []);
+  await page.clock.runFor(45_000);
+  await page.waitForFunction(() => window.__closed.seen.some((b) => b.worker));
+});
+
+test("a record read before the exit is confirmed is reported as read", async (t) => {
+  const page = await openPage(t, desktop);
+  await page.goto(origin + "/#/duomu");
+  await page.evaluate(() => window.__closed.save());
+  await page.goto(origin + "/#/p/" + encodeURIComponent(PANE));
+  await page.locator("#x-thread", { hasText: RECORD_TEXT }).waitFor({ state: "visible" });
+  await page.waitForFunction(() => window.__closed.seen.some((b) => b.worker));
+});
+
 test("a session that left no record is seen on its pane page", async (t) => {
   const page = await openPage(t, { ...desktop, worker: { session: "" } });
   await page.goto(origin + "/#/duomu");

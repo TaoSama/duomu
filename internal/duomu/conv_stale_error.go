@@ -675,7 +675,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 			if topic == "" {
 				topic = topicOf(trig.Thread)
 			}
-			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() || plan.calledOff() {
+			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); len(plan.Items) > 0 && plan.Succeeded+plan.Canceled+plan.Expired == len(plan.Items) {
 				resolvedTriggers[trigID] = true
 				return true
 			}

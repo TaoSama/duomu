@@ -161,6 +161,42 @@ func TestConvErrorShownUntilLaterAnswerDelivered(t *testing.T) {
 	}
 }
 
+// An answer to an older request that only now gets out says nothing about a
+// newer failure, while the hub runs or when it starts.
+func TestLateAnswerToOlderRequestKeepsNewerFailure(t *testing.T) {
+	for _, startup := range []bool{false, true} {
+		c := newConvErrorCase(t)
+		c.sp.db.SetMaxOpenConns(1)
+		older := c.answer(t, "o_older", "", time.Now(), extproto.DeliverySent)
+		c.sp.mu.Lock()
+		older.At = c.t.At.Add(-time.Minute)
+		c.sp.changed()
+		c.sp.mu.Unlock()
+		if startup {
+			c.upgrade(t)
+		} else {
+			c.h.onOutboxSent(&OutboxItem{Ref: "o_older", Conv: c.conv.ID, Kind: extproto.KindAnswer, Trigger: older.ID, State: extproto.DeliverySent})
+		}
+		if !shownAsFailing(c.w) {
+			t.Errorf("startup=%v: a late answer to an older request hid the newer failure", startup)
+		}
+	}
+}
+
+func TestReconcileClearsPartlyCanceledConfirm(t *testing.T) {
+	c := newConvErrorCase(t)
+	now := time.Now()
+	c.approve([]ownerConfirmState{{ID: "o_settle", State: ownerConfirmStateSucceeded, At: now}, {ID: "o_second", State: ownerConfirmStateCanceled, At: now}})
+	c.sp.mu.Lock()
+	c.t.OwnerApproved = append(c.t.OwnerApproved, ownerConfirm{ID: "o_second", Ext: larkxID, Action: "send_message", At: c.at, Approved: true})
+	c.sp.changed()
+	c.sp.mu.Unlock()
+	c.upgrade(t)
+	if shownAsFailing(c.w) || c.card.RetryTrigger != "" {
+		t.Fatalf("nothing is left to do, yet failing=%v card=%q", shownAsFailing(c.w), c.card.RetryTrigger)
+	}
+}
+
 func TestOvertakenConvErrorShowsWhenItFailsAgain(t *testing.T) {
 	for name, trigger := range map[string]string{"same request": "", "another request": "t888"} {
 		c := newConvErrorCase(t)
@@ -274,7 +310,7 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 		"idle after quota":  {set: func(w *Worker) { w.Status, w.RuntimeError, w.LastError = "idle", true, "quota limit reached" }},
 		"working":           {set: func(w *Worker) { w.Status = "working" }, died: true},
 		"asking":            {set: func(w *Worker) { w.Status = "blocked" }, died: true},
-		"closed by you":     {set: func(w *Worker) { w.Status, w.PageClosed = "working", true }},
+		"closed by you":     {set: func(w *Worker) { w.Status, w.ExitKnown = "working", true }},
 		"waiting to resume": {set: func(w *Worker) { w.Status, w.ResumeAt = "idle", time.Now().Add(time.Hour) }, died: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -368,8 +404,8 @@ func TestPageCloseIsNoFailure(t *testing.T) {
 				})
 			})
 			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, tc.path, nil))
-			if w.PageClosed != tc.closed || w.midTurn() == tc.closed {
-				t.Fatalf("closed=%v midTurn=%v, want closed=%v", w.PageClosed, w.midTurn(), tc.closed)
+			if w.ExitKnown != tc.closed || w.midTurn() == tc.closed {
+				t.Fatalf("closed=%v midTurn=%v, want closed=%v", w.ExitKnown, w.midTurn(), tc.closed)
 			}
 		})
 	}

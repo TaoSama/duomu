@@ -64,7 +64,7 @@ type Worker struct {
 	Stopped      bool             `json:"stopped,omitempty"`     // explicitly stopped by the user or Router
 	StopReason   workerStopReason `json:"stop_reason,omitempty"` // manual | idle | retry | handover
 	DiedMidTurn  bool             `json:"died_mid_turn,omitempty"` // exited with work under way, and nobody has opened it since
-	PageClosed   bool             `json:"page_closed,omitempty"`   // a person closed its pane from the page
+	ExitKnown    bool             `json:"exit_known,omitempty"`    // a person closed its pane from the page, or read its record before the exit was confirmed
 	Hibernated   bool             `json:"hibernated,omitempty"`  // ended losslessly by idle worker GC; resumable via --resume
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
@@ -164,9 +164,9 @@ func (w *Worker) markEnded(at time.Time) {
 
 // midTurn says whether its agent still had work under way, going by the last
 // status seen. Conversation and draft turns report their own failure, and a
-// person who closed the pane knows.
+// person who closed the pane or read its record knows.
 func (w *Worker) midTurn() bool {
-	return w.Conv == "" && w.DraftTrigger == "" && !w.PageClosed &&
+	return w.Conv == "" && w.DraftTrigger == "" && !w.ExitKnown &&
 		(w.Status == "working" || w.Status == "blocked" || w.compacting || !w.ResumeAt.IsZero() || w.Background.working())
 }
 

@@ -160,7 +160,15 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 	headEnded := ended
 	if !(all || len(ended) <= endedWorkerSnapshotCap) {
 		headEnded = ended[:endedWorkerSnapshotCap]
-		rest := ended[endedWorkerSnapshotCap:]
+		var rest []*Worker
+		for _, w := range ended[endedWorkerSnapshotCap:] {
+			if w.DiedMidTurn {
+				active = append(active, w) // nobody has read its record yet
+			} else {
+				rest = append(rest, w)
+			}
+		}
+		omitted = len(rest)
 		if len(rest) > endedWorkerIndexCap {
 			rest = rest[:endedWorkerIndexCap]
 		}
@@ -173,7 +181,6 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 				Topic: w.Topic, Thread: w.Thread,
 			})
 		}
-		omitted = len(ended) - endedWorkerSnapshotCap
 	}
 	kept = make([]*Worker, 0, len(active)+len(headEnded))
 	kept = append(kept, active...)
@@ -606,8 +613,9 @@ func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
 		// The 12-hour retention window only applies to default snapshots;
-		// workers=all callers need the complete history.
-		if !allWorkers && w.Ended && now.Sub(w.retentionStart()) >= 12*time.Hour {
+		// workers=all callers need the complete history, and one that died at
+		// work stays until its record is read.
+		if !allWorkers && w.Ended && !w.DiedMidTurn && now.Sub(w.retentionStart()) >= 12*time.Hour {
 			continue
 		}
 		workers = append(workers, sp.snapshotWorkerLocked(w))

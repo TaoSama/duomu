@@ -73,7 +73,7 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
-				next.Ended, next.EndedAt, next.Status, next.DiedMidTurn, next.PageClosed = false, time.Time{}, a.Status, false, false
+				next.Ended, next.EndedAt, next.Status, next.DiedMidTurn, next.ExitKnown = false, time.Time{}, a.Status, false, false
 				next.compacting, next.busyPhase = false, busyPhaseNone
 				if a.Status == "working" {
 					next.BusySince = now
@@ -187,6 +187,9 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 		// The pane answered this tick: clear the absence debounce and remember
 		// that this generation has been observed alive.
 		sp.workerSeenLive[w.Name] = true
+		if sp.workerMissed[w.Name] > 0 {
+			w.ExitKnown = false // it had not exited after all
+		}
 		delete(sp.workerMissed, w.Name)
 		delete(sp.workerMissingSince, w.Name)
 		delete(sp.workerMissSample, w.Name)
