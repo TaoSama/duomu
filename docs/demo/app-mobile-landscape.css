@@ -9,6 +9,8 @@
   html[data-mobile-platform="ios"]:not(.kb-open) {
     --safe-b: max(env(safe-area-inset-bottom), env(safe-area-inset-left) / 3);
   }
+  /* Nothing follows the terminal keys, so they must not tuck under a composer. */
+  html[data-mobile-platform="ios"]:not(.kb-open) .viewer[data-mode="screen"] ~ .keys { margin-bottom: 0; }
 
   /* ── Navigation rail: icons only, 44px targets ── */
   body.mob-5tab.show-main .app {
@@ -184,7 +186,7 @@
   .emoji-grid { max-height: calc(var(--vh) * .4); }
   #v-duomu > .d-head { z-index: 20; }
   #v-duomu .task-panel { top: 100%; max-height: calc(var(--vh) - 62px - env(safe-area-inset-bottom)); }
-  .sheet .sheet-foot { padding-block: 8px max(8px, env(safe-area-inset-bottom)); }
+  .sheet .sheet-foot { padding-block: 8px max(8px, var(--safe-b, env(safe-area-inset-bottom))); }
   .sheet.ask .sheet-head { padding-block: 10px 2px; }
   .sheet.ask .sheet-body { padding-block: 0; }
   html.kb-open .sheet:not(.ask) .sheet-head:has(~ * :focus) { display: none; }

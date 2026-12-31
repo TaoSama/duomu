@@ -18,6 +18,17 @@ const click = (selector) => async (page) => {
   await target.waitFor({ state: "attached" });
   await target.evaluate((el) => el.click());
 };
+const openTerminal = async (page) => {
+  await click('[href^="#/p/"]')(page);
+  await click('#mode-seg [data-mode="screen"]')(page);
+};
+const selectFileText = async (page) => {
+  // Quotes carry a content hash, which needs WebCrypto; the demo origin is plain http.
+  await page.evaluate(() => Object.defineProperty(crypto, "subtle", { value: { digest: async () => new ArrayBuffer(32) } }));
+  await click("#super-thread a.fpath:not(.img-link)")(page);
+  await page.locator("#fv-body [data-source-line]").first().waitFor();
+  await page.evaluate(() => getSelection().selectAllChildren(document.querySelector("#fv-body [data-source-line]")));
+};
 const BARS = {
   chat: { hash: "#/duomu", bar: "#super-composer .cbox" },
   session: { hash: "#/duomu", prepare: click('[href^="#/p/"]'), bar: "#detail .composer .cbox" },
@@ -25,6 +36,9 @@ const BARS = {
   topic: { hash: "#/duomu", prepare: click("#super-thread .pt-badge"), bar: ".runpane .composer .cbox" },
   settings: { hash: "#/settings/duomu", bar: ".set-actions .btn" },
   inbox: { hash: "#/auto/inbox", prepare: click("#v-auto .conv, #v-auto [data-conv]"), bar: "#v-auto .conv-dock .cbox" },
+  dialog: { hash: "#/duomu", prepare: click("[data-clear-all]"), bar: ".sheet[open] .sheet-foot .btn" },
+  keys: { hash: "#/duomu", prepare: openTerminal, bar: "#keys button" },
+  quote: { hash: "#/duomu", prepare: selectFileText, bar: ".qt-row .qt-to" },
 };
 let browser;
 
