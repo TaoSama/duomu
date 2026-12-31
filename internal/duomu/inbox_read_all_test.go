@@ -856,13 +856,9 @@ func TestInboxReadAllWithoutReadSourceStaysLocalOnlyAndNeverWritesRemote(t *test
 }
 
 func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *testing.T) {
-	origPostWait := extReadStatePostMarkBatchWait
-	extReadStatePostMarkBatchWait = 40 * time.Millisecond
-	t.Cleanup(func() {
-		extReadStatePostMarkBatchWait = origPostWait
-	})
-
-	// Fake time: each batch takes exactly as long as it says.
+	// Fake time: each batch takes exactly as long as it says, so the real limit
+	// will do. Syncs that earlier tests left behind may still be reading it.
+	const answer = 6 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		_, h, _ := newExtTestHub(t)
 		manifest := fakeManifest(larkxID, "receive")
@@ -911,10 +907,10 @@ func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			// Batches 2 & 3 take 25ms each (total > 90ms >> 40ms single-batch timeout),
-			// each completing within its own independent 40ms budget.
+			// Batches 2 & 3 together take longer than one batch may, each
+			// completing within its own independent limit.
 			select {
-			case <-time.After(25 * time.Millisecond):
+			case <-time.After(answer):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -940,8 +936,8 @@ func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *
 		if len(stateChunks) != 3 {
 			t.Fatalf("expected 3 MReadState batches, got %d", len(stateChunks))
 		}
-		if took := time.Since(started); took != 90*time.Millisecond {
-			t.Fatalf("sync took %s, want one timed-out batch and two answered ones, 90ms", took)
+		if took, want := time.Since(started), extReadStatePostMarkBatchWait+2*answer; took != want {
+			t.Fatalf("sync took %s, want one timed-out batch and two answered ones, %s", took, want)
 		}
 		// Batch 2 and batch 3 chats must have reconciled to AppUnread=0 despite batch 1 timing out.
 		for _, idx := range []int{200, 400} {
