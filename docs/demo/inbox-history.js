@@ -321,9 +321,9 @@
   // follow and a half-composed word. Everything around it is brought up to date.
   function replaceAroundInput(card, stage, nextStage, input, nextInput) {
     const box = input.closest(".conv-cbox"), nextBox = nextInput.closest(".conv-cbox");
-    for (const bound of [".files", 'input[type="file"]', ".attach"]) { // see bindFiles
-      const kept = box.querySelector(bound);
-      if (kept) nextBox.querySelector(bound)?.replaceWith(kept);
+    for (const bound of [".files", 'input[type="file"]', ".attach"]) { // bindFiles holds on to these, and adds file inputs
+      const kept = box.querySelectorAll(bound);
+      if (kept.length) nextBox.querySelector(bound)?.replaceWith(...kept);
     }
     if (input.value !== nextInput.value) {
       input.value = nextInput.value;

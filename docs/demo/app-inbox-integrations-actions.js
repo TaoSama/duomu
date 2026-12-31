@@ -158,18 +158,48 @@ duomuApp.register(function* (shared) {
     }
     if (shared.view === "auto" && shared.autoTab === "hooks") { await (0, shared.fetchAuto)("ext").catch(() => {}); (0, shared.drawAuto)(shared.autoData.settings); }
   }
-  const inboxReplies = new Set();
+  const inboxReplies = new Map(); // conversation → the topic whose text is being sent from the AI mode, or null
   // A conversation sends one reply at a time, so until that one is through no
-  // send button of it takes a click, whichever redraw made the button.
+  // send button of it takes a click, whichever redraw made the button. Nor is a
+  // draft made of the text that is being sent.
   const waitingSends = new WeakSet();
+  const SENDS = "[data-conv-send-reply], [data-conv-draft-send]", DRAFT_GEN = "[data-conv-draft-gen]";
   function syncInboxSending() {
-    const sending = inboxReplies.has(shared.inboxCur);
-    for (const b of (0, shared.$)("#inbox-detail")?.querySelectorAll?.("[data-conv-send-reply], [data-conv-draft-send]") || []) {
-      if (sending && !b.disabled) {
-        waitingSends.add(b);
-        b.disabled = true;
-      } else if (!sending && waitingSends.delete(b)) b.disabled = false;
+    const sending = inboxReplies.has(shared.inboxCur), drafted = sending && inboxReplies.get(shared.inboxCur) === shared.inboxTopicContext;
+    for (const el of (0, shared.$)("#inbox-detail")?.querySelectorAll?.(`${SENDS}, ${DRAFT_GEN}`) || []) {
+      const wait = el.matches(SENDS) ? sending : drafted;
+      if (wait && !el.disabled) {
+        waitingSends.add(el);
+        el.disabled = true;
+      } else if (!wait && waitingSends.delete(el)) el.disabled = false;
     }
+  }
+  let composingIn = null;
+  globalThis.document?.addEventListener?.("compositionstart", (e) => { composingIn = e.target; }, true);
+  globalThis.document?.addEventListener?.("compositionend", () => { composingIn = null; }, true);
+  // What was typed behind a reply while it went out is the next one: only the
+  // text that was sent goes, unless the box was emptied since.
+  function dropSentText(id, topic, sent, emptied) {
+    if (id !== shared.inboxCur) return;
+    const open = topic === shared.inboxTopicContext, saved = open ? null : shared.inboxTopicDrafts.get(topic);
+    if (!open && !saved || (open ? shared.inboxEditorRevisions : saved.revisions)?.emptied !== emptied) return;
+    const box = open ? (0, shared.$)("#inbox-detail [data-conv-input]") : null;
+    if (box && box === composingIn) {
+      box.addEventListener("compositionend", () => dropSentText(id, topic, sent, emptied), { once: true });
+      return;
+    }
+    const text = open ? box?.value ?? shared.inboxInput : saved.input;
+    if (!sent || !text.startsWith(sent)) return;
+    const next = text.slice(sent.length).trimStart(), gone = text.length - next.length;
+    globalThis.duomuInboxMention?.dropHead?.(id, "reply", text, gone, saved && (saved.mentions || {}));
+    if (!open) { saved.input = next; return; }
+    shared.inboxInput = next;
+    if (box) {
+      const at = [box.selectionStart, box.selectionEnd].map((n) => Math.max(0, n - gone));
+      box.value = next;
+      if (box === globalThis.document?.activeElement) box.setSelectionRange(...at);
+    }
+    if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
   }
   async function sendInboxReply(button, confirmDraft) {
     const id = shared.inboxCur, conv = shared.inboxDetail?.conv;
@@ -216,7 +246,7 @@ duomuApp.register(function* (shared) {
     const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
       ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
       : null;
-    inboxReplies.add(id);
+    inboxReplies.set(id, aiDirect ? topicContext : null);
     (0, shared.busy)(button, true, globalThis.DuomuI18n?.t("inbox.sending") ?? "发送中…");
     for (const control of composerControls) control.disabled = true;
     button.disabled = true;
@@ -308,6 +338,7 @@ duomuApp.register(function* (shared) {
             }
           }
         }
+        if (!confirmDraft) dropSentText(id, topicContext, raw, revisions.emptied);
         shared.inboxLoading = null;
       }
       const label = globalThis.DuomuI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.DuomuI18n?.t("inbox.origChat") ?? "原会话");

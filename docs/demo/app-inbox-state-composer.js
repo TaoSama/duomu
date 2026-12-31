@@ -50,6 +50,7 @@ duomuApp.register(function* (shared) {
     set inboxInput(value) {
       inboxInput = value;
       inboxEditorRevisions.reply = ++inboxEditorRevision;
+      if (!value) inboxEditorRevisions.emptied = inboxEditorRevision;
     },
     get inboxEditorRevisions() { return inboxEditorRevisions; },
     get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },

@@ -145,6 +145,17 @@
     return out;
   }
 
+  // The first n characters of raw are gone. saved is a snapshot to change instead of the open editor.
+  function dropHead(convID, editorKey, raw, n, saved) {
+    const st = saved ? saved[editorKey] : editorStates.get(stateKey(convID, editorKey));
+    if (!st) return;
+    const value = raw.slice(n);
+    st.spans = reconcileSpans(reconcileSpans(st.spans, st.value, raw), raw, value, 0, n, 0);
+    st.value = value;
+    st.selStart = Math.max(0, st.selStart - n);
+    st.selEnd = Math.max(0, st.selEnd - n);
+  }
+
   function restore(convID, snap) {
     if (!convID) return;
     clear(convID);
@@ -611,6 +622,7 @@
     serialize,
     snapshot,
     restore,
+    dropHead,
     clear,
     close,
     reconcileSpans,
