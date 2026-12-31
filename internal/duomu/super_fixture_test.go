@@ -30,6 +30,14 @@ func openTestSuper(t testing.TB, s *Server, dir string) (*Super, error) {
 	return sp, nil
 }
 
+// addWorker files w under the lock: from the moment openTestSuper returns, the
+// search backfill may be reading the workers.
+func addWorker(sp *Super, w *Worker) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.st.Workers[w.Name] = w
+}
+
 // waitSearchBackfillEnd stops the search work of sp, and of the server it
 // belongs to, and returns once none of it can touch the database any more.
 func waitSearchBackfillEnd(t testing.TB, sp *Super) {

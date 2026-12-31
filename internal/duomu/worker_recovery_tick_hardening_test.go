@@ -263,7 +263,7 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 
 	const thread = "timer:shared-sub"
 	sp.st.Threads[thread] = &Thread{ID: thread, Subscribers: []string{"healthy-local", "pending-remote"}}
-	sp.st.Workers["healthy-local"] = &Worker{
+	addWorker(sp, &Worker{
 		Name:        "healthy-local",
 		Kind:        "claude",
 		Thread:      thread,
@@ -271,8 +271,8 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 		PaneID:      "wL:p1",
 		WorkspaceID: "wL",
 		CreatedAt:   time.Now().Add(-10 * time.Minute),
-	}
-	sp.st.Workers["pending-remote"] = &Worker{
+	})
+	addWorker(sp, &Worker{
 		Name:        "pending-remote",
 		Kind:        "claude",
 		Machine:     m.ID,
@@ -281,7 +281,7 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 		PaneID:      join("wR:p1", m.ID),
 		WorkspaceID: join("wR", m.ID),
 		CreatedAt:   time.Now().Add(-10 * time.Minute),
-	}
+	})
 	sp.startingRecoveryPending = true
 
 	tr := sp.Ingest("timer", thread, "tm1", "shared thread event", "", "", "tm1")
@@ -388,7 +388,7 @@ func TestPendingRecoveryFilterDoesNotRaceWithReceiptReconcile(t *testing.T) {
 		screen: "running task",
 	}
 
-	sp.st.Workers["pending-rem"] = &Worker{
+	addWorker(sp, &Worker{
 		Name:        "pending-rem",
 		Kind:        "claude",
 		Machine:     m.ID,
@@ -397,8 +397,8 @@ func TestPendingRecoveryFilterDoesNotRaceWithReceiptReconcile(t *testing.T) {
 		PaneID:      join("w1:p1", m.ID),
 		WorkspaceID: join("w1", m.ID),
 		CreatedAt:   time.Now().Add(-time.Minute),
-	}
-	sp.st.Workers["busy-local"] = &Worker{
+	})
+	addWorker(sp, &Worker{
 		Name:        "busy-local",
 		Kind:        "claude",
 		Thread:      mainThread,
@@ -406,7 +406,7 @@ func TestPendingRecoveryFilterDoesNotRaceWithReceiptReconcile(t *testing.T) {
 		PaneID:      "w2:p1",
 		WorkspaceID: "w2",
 		CreatedAt:   time.Now().Add(-5 * time.Minute),
-	}
+	})
 	sp.startingRecoveryPending = true
 
 	now := time.Now()

@@ -301,7 +301,8 @@ for (const lang of ["zh", "en"]) test(`on a foldable the whole name shows and bo
   const { page, id } = await openPair(t, { ...fold, ext: { share: "read" } });
   const together = await shown(page, id);
   assert.equal(together.cut, false);
-  assert.ok(together.width >= alone.width, JSON.stringify({ alone, together }));
+  // Letters land on fractions of a pixel that differ with where the row is.
+  assert.ok(together.width >= alone.width - 1, JSON.stringify({ alone, together }));
 
   const hits = await pair(page).evaluate((el) => {
     const arrow = el.querySelector(".wb-pair-open"), name = el.querySelector(".wb-item"), row = el.getBoundingClientRect();
