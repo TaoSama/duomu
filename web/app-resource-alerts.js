@@ -37,7 +37,10 @@ duomuApp.register(function* (shared) {
   let inlineSnoozeId = null;
   let inlineSnoozeScope = null;
   let expiryTimer = null;
-  const seenActiveIds = new Set();
+  // A reload forgets what this tab saw, so snoozes from before the page began loading count as seen: all its
+  // data is newer. A later one may be another tab's, for an alert the early requests were too soon to include.
+  const seenActiveIds = new Set(Object.entries(model()?.readSnoozed() || {})
+    .filter(([, rec]) => rec.snoozedAt < performance.timeOrigin).map(([id]) => id));
 
   function clearInlineSnooze() {
     inlineSnoozeId = null;

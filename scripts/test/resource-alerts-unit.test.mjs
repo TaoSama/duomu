@@ -4,7 +4,7 @@
 // node --test scripts/test/resource-alerts-unit.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alert, loadAlerts } from "./resource-alerts-harness.mjs";
+import { alert, loadAlerts, makeStorage } from "./resource-alerts-harness.mjs";
 
 test("no alerts hides and empties the bar and syncs the dock once", () => {
   const h = loadAlerts({ alerts: [] });
@@ -253,4 +253,56 @@ test("SSE disconnect shows reconnect banner in unified stack and never prunes ti
   h.exported.renderResourceAlerts();
   assert.equal(h.bar.hidden, true, "both snoozed alerts stay hidden after SSE reconnect");
   assert.match(h.recallBtn.innerHTML, /<span class="ta-recall-badge">2<\/span>/);
+});
+
+test("reloading the only tab after a recovery shows the alert again, even when it recurs with the same start time", async () => {
+  // An extension alert keeps its id and start time when it recurs within its cooldown.
+  const ext = alert({ id: "ext-1", dismiss_id: "ext-1", kind: "extension", extension_id: "larkx", since: "2026-12-23T07:00:00.000Z" });
+  for (const mode of ["1h", "change"]) {
+    const before = loadAlerts({ alerts: [ext] });
+    before.exported.renderResourceAlerts();
+    await before.clickSnoozeOpen("ext-1");
+    await before.clickSnoozePick("ext-1", mode);
+    assert.equal(before.bar.hidden, true);
+
+    const reloaded = loadAlerts({ storage: before.storage, timeOrigin: Date.now() + 1, alerts: [] });
+    reloaded.exported.renderResourceAlerts();
+    reloaded.shared.sup.resource_alerts = [ext];
+    reloaded.exported.renderResourceAlerts();
+    assert.equal(reloaded.bar.hidden, false, mode);
+    assert.match(reloaded.bar.innerHTML, /data-alert-id="ext-1"/, mode);
+  }
+});
+
+test("a tab that is still loading keeps a snooze another tab makes meanwhile, whatever its first frame says", async () => {
+  const a1 = alert({ since: "2026-12-23T07:00:00.000Z" });
+  for (const when of ["before the scripts start", "after the scripts start"]) {
+    const storage = makeStorage();
+    const tabA = loadAlerts({ storage, alerts: [a1] });
+    tabA.exported.renderResourceAlerts();
+    const timeOrigin = Date.now() - 1000;
+    const snooze = async () => {
+      await tabA.clickSnoozeOpen(a1.id);
+      await tabA.clickSnoozePick(a1.id, "1h");
+    };
+    if (when === "before the scripts start") await snooze();
+    const tabB = loadAlerts({ storage, timeOrigin, alerts: [] });
+    if (when === "after the scripts start") await snooze();
+    tabB.exported.renderResourceAlerts();
+    assert.deepEqual(Object.keys(tabA.model.readSnoozed()), [a1.id], when);
+  }
+});
+
+test("a connected tab keeps the disconnect snooze of a tab that is offline, which clears it on reconnecting", async () => {
+  const storage = makeStorage();
+  const offline = loadAlerts({ storage, sseDisconnected: true, live: false });
+  const connected = loadAlerts({ storage });
+  offline.exported.renderResourceAlerts();
+  await offline.clickSnoozeOpen("sse:disconnected");
+  await offline.clickSnoozePick("sse:disconnected", "1h");
+  connected.exported.renderResourceAlerts();
+  assert.deepEqual(Object.keys(offline.model.readSnoozed()), ["sse:disconnected"]);
+  offline.shared.sseDisconnected = false;
+  offline.exported.renderResourceAlerts();
+  assert.deepEqual(Object.keys(offline.model.readSnoozed()), []);
 });

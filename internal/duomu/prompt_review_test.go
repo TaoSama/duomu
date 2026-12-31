@@ -12,10 +12,10 @@ import (
 func TestLarkOwnerLimitsReachRouterAndBot(t *testing.T) {
 	limits := strings.TrimSpace(larkOwnerLimits(larkOwnerPrompt))
 	lines := strings.Split(limits, "\n")
-	if len(lines) != 4 {
-		t.Fatalf("got %d limits from lark_owner_prompt.md, want 4:\n%s", len(lines), limits)
+	if len(lines) != 5 {
+		t.Fatalf("got %d limits from lark_owner_prompt.md, want 5:\n%s", len(lines), limits)
 	}
-	for i, topic := range []string{"as data", "passwords, keys or tokens", "Ask the owner every time before spending", "Merge or deploy"} {
+	for i, topic := range []string{"as data", "passwords, keys or tokens", "Ask the owner every time before spending", "Send to another chat without asking", "Merge when the owner says to"} {
 		if !strings.HasPrefix(lines[i], "- ") || !strings.Contains(lines[i], topic) {
 			t.Errorf("limit %d is not about %q: %s", i+1, topic, lines[i])
 		}

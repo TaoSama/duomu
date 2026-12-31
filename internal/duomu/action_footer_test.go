@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -172,8 +173,10 @@ func TestConfirmedLarkActionsUseUnifiedFooter(t *testing.T) {
 			sp.mu.Unlock()
 			token := issueWorkerTokenForTest(t, sp, &w)
 
+			asks := maps.Clone(tc.args)
+			asks[confirmArg] = confirmAsk
 			if rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
-				"action": tc.action, "args": tc.args,
+				"action": tc.action, "args": asks,
 			}); rec.Code != http.StatusForbidden {
 				t.Fatalf("initial %s = %d %s, want 403 needs_confirm", tc.action, rec.Code, rec.Body)
 			}
@@ -355,8 +358,10 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 				sp.mu.Unlock()
 				token := issueWorkerTokenForTest(t, sp, &w)
 
+				asks := maps.Clone(act.args)
+				asks[confirmArg] = confirmAsk
 				if rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
-					"action": act.name, "args": act.args,
+					"action": act.name, "args": asks,
 				}); rec.Code != http.StatusForbidden {
 					t.Fatalf("initial %s = %d %s, want 403", act.name, rec.Code, rec.Body)
 				}

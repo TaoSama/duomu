@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -125,6 +126,16 @@ func confirmExcerpt(what string, c ownerConfirm) string {
 	return what
 }
 
+// paths are the files c sends, each once.
+func (c ownerConfirm) paths() (out []string) {
+	for path := range strings.Lines(actionString(c.Args, "paths")) {
+		if path = strings.TrimSpace(path); path != "" && !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
 // The inbox already holds the store lock. Avoid calling conv here.
 func (st *extStore) canceledConfirmLabel(m *ExtManifest, c ownerConfirm) string {
 	what := directConfirmActions[c.Action]
@@ -137,12 +148,7 @@ func (st *extStore) canceledConfirmLabel(m *ExtManifest, c ownerConfirm) string 
 		}
 	}
 	if sendsFiles(c.Action) {
-		paths := map[string]bool{}
-		for line := range strings.Lines(actionString(c.Args, "paths")) {
-			if path := strings.TrimSpace(line); path != "" {
-				paths[path] = true
-			}
-		}
+		paths := c.paths()
 		unit := " 个"
 		if c.Action == "send_images" {
 			unit = " 张"
