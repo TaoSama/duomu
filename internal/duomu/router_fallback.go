@@ -368,7 +368,7 @@ func (sp *Super) enterRouterFallbackExhaustedLocked(next routerFallbackRuntime, 
 	}
 	next.RecoveryEntryID = e.ID
 	noticeKey := current.key() + "|" + next.Cooldowns[current.key()].ExhaustReason
-	notify := noticeKey != next.RecoveryNoticeKey || now.Sub(next.RecoveryNotifiedAt) >= 10*time.Minute
+	notify := next.ResumeNotice == "" && (noticeKey != next.RecoveryNoticeKey || now.Sub(next.RecoveryNotifiedAt) >= 10*time.Minute)
 	if notify {
 		next.RecoveryNoticeKey, next.RecoveryNotifiedAt = noticeKey, now
 	}
@@ -434,7 +434,13 @@ func (sp *Super) commitRouterPrimarySettingsLocked(settings Settings) error {
 func (sp *Super) completeRouterPrimaryRestoreLocked() error {
 	rt := sp.routerFallback.clone()
 	primary := rt.Primary
-	delete(rt.Cooldowns, primary.key())
+	cooldown := rt.Cooldowns[primary.key()]
+	if cooldown.LastProbeResult == probeHealthy {
+		delete(rt.Cooldowns, primary.key())
+	} else if cooldown.Key != "" { // untested: its failures count until a turn ends well
+		cooldown.CooldownEnd = time.Time{}
+		rt.Cooldowns[primary.key()] = cooldown
+	}
 	rt.Primary, rt.Current, rt.CurrentSlotID = routerTargetRef{}, routerTargetRef{}, ""
 	rt.SwitchGen++
 	rt.Active, rt.Phase, rt.Intent, rt.PendingTail = false, "", nil, nil
@@ -444,7 +450,7 @@ func (sp *Super) completeRouterPrimaryRestoreLocked() error {
 	if err := sp.commitRouterFallbackLocked(rt); err != nil {
 		return err
 	}
-	if notice := sp.routerRestoredNoticeLocked(primary, sp.now()); notice != nil {
+	if notice := sp.routerRestoredNoticeLocked(primary, cooldown, sp.now()); notice != nil {
 		sp.notifyRouterTransitionLocked(sp.appendEntryLocked(notice), true)
 	}
 	return nil

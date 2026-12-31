@@ -366,6 +366,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		info := sp.workerRunInfo(ctx, &snapshot)
 		run = &info
 	}
+	complete := stop == "" && sp.dispatchTurnComplete(ctx, &snapshot, "")
 	sp.mu.Lock()
 	var stopActivity *ActivityLogInput
 	defer func() {
@@ -400,7 +401,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		return
 	}
-	sp.recordDispatchSuccessLocked(w)
+	if complete {
+		sp.recordDispatchSuccessLocked(w)
+	}
 	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusOK, orStr(summary, timerRunFallbackSummary), "", sp.now())
 	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {
 		return
@@ -434,6 +437,12 @@ func (sp *Super) settleDraftedTurn(w *Worker, request *Trigger, text string) {
 
 func (sp *Super) recordConvSuccess(w *Worker, trigger string) {
 	sp.clearWorkerConvSuccess(w, trigger)
+	sp.mu.Lock()
+	seen := *w
+	sp.mu.Unlock()
+	if !sp.dispatchTurnComplete(context.Background(), &seen, trigger) {
+		return
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.recordDispatchSuccessLocked(w)

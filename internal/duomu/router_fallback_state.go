@@ -65,6 +65,7 @@ type routerFallbackRuntime struct {
 	SuggestPool               bool                           `json:"suggest_pool,omitempty"`
 	RecoveryNoticeKey         string                         `json:"recovery_notice_key,omitempty"`
 	RecoveryNotifiedAt        time.Time                      `json:"recovery_notified_at,omitzero"`
+	ResumeNotice              string                         `json:"resume_notice,omitempty"` // see resumeRouterOnSpare
 	PrimaryReadyNotifiedAt    time.Time                      `json:"primary_ready_notified_at,omitzero"`
 	ReadyDismissedAt          time.Time                      `json:"ready_dismissed_at,omitzero"`
 	CascadeProbe              bool                           `json:"cascade_probe,omitempty"`

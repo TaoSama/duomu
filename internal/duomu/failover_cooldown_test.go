@@ -3,6 +3,8 @@ package duomu
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -258,24 +260,92 @@ func TestFailoverCooldownStepsOncePerCooldown(t *testing.T) {
 	}
 }
 
-// Only a turn that ends well on a rested channel starts its ladder over; one
-// still running from before the quota ran out proves nothing.
+// Only a turn whose log states a normal end, on a rested channel, starts its
+// ladder over.
 func TestDispatchSuccessStartsLadderOver(t *testing.T) {
-	w := &Worker{Name: "worker-open", Kind: "codex", Thread: mainThread, Status: "idle"}
-	sp, _, write := openTurnWorker(t, w)
-	key := workerTargetRef(w).key()
-	streak := func(due time.Time) {
-		sp.dispatchFailover.Cooldowns = map[string]routerCooldownEntry{key: {Key: key, CooldownEnd: due, ConsecutiveExhaustions: 5}}
+	const codexDone = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"1","last_agent_message":"finished"}}` + "\n"
+	for _, tc := range []struct {
+		name, end string
+		due       time.Duration
+		want      int
+	}{
+		{"finished", codexAssistantLine("finished") + codexDone, -time.Minute, 0},
+		{"finished while the channel cools", codexAssistantLine("finished") + codexDone, time.Hour, 5},
+		{"interrupted without a word", codexTurnAborted, -time.Minute, 5},
+		{"interrupted after progress", codexAssistantLine("still looking") + codexTurnAborted, -time.Minute, 5},
+		{"failed after progress", codexAssistantLine("still looking") + codexTurnFailed, -time.Minute, 5},
+		{"ended without a word", codexTurnEnded, -time.Minute, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &Worker{Name: "worker-open", Thread: mainThread, Status: "idle"}
+			sp, _, write := openTurnWorker(t, w)
+			sp.st.Triggers = append(sp.st.Triggers, &Trigger{ID: "t7", Status: "delivered", Targets: []string{w.Name}, Thread: mainThread})
+			key := workerTargetRef(w).key()
+			sp.dispatchFailover.Cooldowns = map[string]routerCooldownEntry{key: {Key: key, CooldownEnd: sp.now().Add(tc.due), ConsecutiveExhaustions: 5}}
+			write(emptyTurnRollout + askedLine(t, "codex", "t7") + tc.end)
+			sp.workerSettled(t.Context(), w, false)
+			if got := sp.dispatchFailover.Cooldowns[key].ConsecutiveExhaustions; got != tc.want {
+				t.Fatalf("%d failures counted afterwards, want %d", got, tc.want)
+			}
+		})
 	}
-	write(codexTurnStarted + emptyTurnRollout + codexAssistantLine("finished") + codexTurnEnded)
-	streak(sp.now().Add(time.Hour))
-	sp.workerSettled(t.Context(), w, false)
-	if got := sp.dispatchFailover.Cooldowns[key]; got.ConsecutiveExhaustions != 5 {
-		t.Fatalf("a turn ending during the cooldown cleared the streak: %+v", got)
+	for name, tc := range map[string]struct {
+		end  string
+		want int
+	}{
+		"Claude finished":    {claudeSaid(`"end_turn"`, "finished") + claudeTurnTime, 0},
+		"Claude interrupted": {claudeSaid(`"tool_use"`, "still looking") + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n", 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSettleFixture(t, "claude", false)
+			f.w.Conv, f.w.ConvTrigger, f.w.Thread = "", "", mainThread
+			f.sp.st.Triggers = append(f.sp.st.Triggers, &Trigger{ID: "t7", Status: "delivered", Targets: []string{f.w.Name}, Thread: mainThread})
+			key := workerTargetRef(f.w).key()
+			f.sp.dispatchFailover.Cooldowns = map[string]routerCooldownEntry{key: {Key: key, ConsecutiveExhaustions: 5}}
+			f.write(askedLine(t, "claude", "t7") + tc.end)
+			f.sp.workerSettled(t.Context(), f.w, false)
+			if got := f.sp.dispatchFailover.Cooldowns[key].ConsecutiveExhaustions; got != tc.want {
+				t.Fatalf("%d failures counted afterwards, want %d", got, tc.want)
+			}
+		})
 	}
-	streak(sp.now().Add(-time.Minute))
-	sp.workerSettled(t.Context(), w, false)
-	if got := sp.dispatchFailover.Cooldowns[key]; got.ConsecutiveExhaustions != 0 {
-		t.Fatalf("a finished turn kept the streak: %+v", got)
+}
+
+// A provider may name the time in its error text alone.
+func TestSmallModelWaitsForTheTimeInTheError(t *testing.T) {
+	now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		header, body string
+		want         time.Duration
+	}{
+		"in the message":            {"", `{"error":{"message":"You exceeded your quota, resets in 3h"}}`, 3 * time.Hour},
+		"try again":                 {"", `{"error":{"message":"Rate limited, please try again in 20m"}}`, 20 * time.Minute},
+		"plain text":                {"", "quota exceeded, resets in 2h", 2 * time.Hour},
+		"in Chinese":                {"", `{"error":{"message":"额度不足，2小时后重置"}}`, 2 * time.Hour},
+		"past the cap":              {"", `{"error":{"message":"resets in 3d"}}`, 24 * time.Hour},
+		"the header goes first":     {"600", `{"error":{"message":"resets in 3h"}}`, 10 * time.Minute},
+		"neither: the ladder's 15m": {"", `{"error":{"message":"quota exceeded"}}`, 15 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				http.Error(w, tc.body, http.StatusTooManyRequests)
+			}))
+			defer upstream.Close()
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			sm.failoverNow = func() time.Time { return now }
+			p, err := sm.upsertProvider(SmallModelUpsert{Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: upstream.URL + "/v1", Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := sm.probePrimary(t.Context(), p.ID, "m1", nil, false)
+			if err != nil || got.CooldownEnd.Sub(now) != tc.want {
+				t.Fatalf("cooled for %v (%v), want %v", got.CooldownEnd.Sub(now), err, tc.want)
+			}
+		})
 	}
 }

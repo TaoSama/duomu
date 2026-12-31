@@ -47,6 +47,25 @@ func parseSmallModelRetryAfter(raw string, now time.Time) (time.Duration, bool) 
 	return 0, false
 }
 
+// smallModelErrorWait is how long an error response asks to wait: by its
+// Retry-After header or else by its text, 0 when neither says.
+func smallModelErrorWait(header string, body []byte, now time.Time) time.Duration {
+	if d, ok := parseSmallModelRetryAfter(header, now); ok {
+		return d
+	}
+	text := string(body)
+	var details struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &details) == nil && details.Error.Message != "" {
+		text = details.Error.Message // the JSON around it would hide where the time ends
+	}
+	reset, _ := extractQuotaResetHint(text, now)
+	return max(reset.Sub(now), 0)
+}
+
 func validSmallModelProtocol(proto string) bool {
 	switch proto {
 	case smallModelProtoOpenAIChat, smallModelProtoOpenAIResponses, smallModelProtoAnthropicMessages:
@@ -351,9 +370,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
-		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
-			upstream.retryAfter = d
-		}
+		upstream.retryAfter = smallModelErrorWait(resp.Header.Get("Retry-After"), raw, sm.now())
 		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		if snippet != "" {
 			upstream.message += ": " + snippet
@@ -577,9 +594,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
-		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
-			upstream.retryAfter = d
-		}
+		upstream.retryAfter = smallModelErrorWait(resp.Header.Get("Retry-After"), raw, sm.now())
 		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		if snippet != "" {
 			upstream.message += ": " + snippet

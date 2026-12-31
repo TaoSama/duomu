@@ -292,6 +292,27 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 	return sp.commitDispatchFailoverLocked(next)
 }
 
+// dispatchTurnComplete reports whether w's channel has failures to clear and
+// the log states that the turn trigger started ended normally. Without trigger
+// it is the last one delivered to w.
+func (sp *Super) dispatchTurnComplete(ctx context.Context, w *Worker, trigger string) bool {
+	target := workerTargetRef(w)
+	sp.mu.Lock()
+	pending := sp.dispatchFailover.Cooldowns[target.key()].ConsecutiveExhaustions > 0 && !sp.dispatchTargetCoolingLocked(target, sp.now())
+	for i := len(sp.st.Triggers) - 1; pending && trigger == "" && i >= 0; i-- {
+		if t := sp.st.Triggers[i]; t.Status == "delivered" && slices.Contains(t.Targets, w.Name) {
+			trigger = t.ID
+		}
+	}
+	sp.mu.Unlock()
+	if !pending || trigger == "" {
+		return false
+	}
+	pane, _ := split(w.PaneID)
+	proof := sp.proveConvTurn(ctx, convTurnBinding{machine: w.Machine, pane: pane, kind: w.Kind, session: w.Session, trigger: trigger})
+	return proof.Outcome == turnOutcomeComplete
+}
+
 // recordDispatchSuccessLocked starts the ladder over after a turn that ended
 // well. One that ends while its channel cools began before the quota ran out.
 func (sp *Super) recordDispatchSuccessLocked(w *Worker) {
