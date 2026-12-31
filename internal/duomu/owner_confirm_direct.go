@@ -113,13 +113,19 @@ func (h *extHost) ownerConfirmsReady() bool {
 
 // runOwnerConfirms runs what was approved in a thread, one batch after another
 // in the order it was approved. fresh is the approval that just came in; without
-// one, a run that is under way is left to it.
+// one, a run that is under way is left to it, and looks again before it ends.
 func (h *extHost) runOwnerConfirms(thread, fresh string) {
 	leave, entered := h.ownerConfirmRuns.enter(thread, fresh != "")
 	if !entered {
 		return
 	}
-	defer leave()
+	for again := true; again; again = leave() {
+		h.runOwnerConfirmsOnce(thread, fresh)
+		fresh = ""
+	}
+}
+
+func (h *extHost) runOwnerConfirmsOnce(thread, fresh string) {
 	for {
 		h.sp.mu.Lock()
 		i := slices.IndexFunc(h.sp.st.Triggers, func(t *Trigger) bool {
