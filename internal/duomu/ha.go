@@ -1081,7 +1081,7 @@ func (m *haManager) Status() HAStatusResponse {
 		GraceMin:           m.cfg.GraceMin,
 		Lease:              lease,
 		Failover:           m.failoverLocked(),
-		BootWait:           m.bootWait,
+		BootWait:           m.bootWaitLocked(),
 		Cold:               cold,
 		Machines:           machines,
 		CommandTemplate:    StandbyStartCommand(pURL, ""),

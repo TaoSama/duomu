@@ -2015,6 +2015,12 @@ func (m *haManager) SetGraceMin(min int) error {
 }
 
 func (m *haManager) setGrace(min int) error {
+	voting := m.votesOn()
+	if voting { // a round that asks for a longer lease ends first
+		if err := m.lockLeaseOp(context.Background()); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	m.cfg.GraceMin = min
 	m.bumpPolicyLocked()
@@ -2027,6 +2033,9 @@ func (m *haManager) setGrace(min int) error {
 	}
 	err := m.saveConfigLocked()
 	m.mu.Unlock()
+	if voting {
+		m.unlockLeaseOp()
+	}
 	if err == nil {
 		err = m.pushPolicyToStandbys(context.Background())
 		m.mu.Lock()

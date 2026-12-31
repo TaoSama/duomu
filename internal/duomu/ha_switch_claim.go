@@ -78,6 +78,8 @@ type haSwitchState struct {
 	// It took writes until it was demoted, and nothing has replaced its data.
 	Latest bool   `json:"latest,omitempty"`
 	Hub    string `json:"hub,omitempty"` // which one it is, see identity
+	// Only with a vote: why it could not take over by itself, see blockedLocked.
+	Blocked string `json:"blocked,omitempty"`
 }
 
 // HABootWait is why a primary does not take writes since its restart.
@@ -315,13 +317,20 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.needsBootArbitration, m.bootWait = false, nil
+	m.needsBootArbitration = false
 	m.setLeaseDeadlineLocked(deadline)
 	m.mu.Unlock()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()
 	}
 	return nil
+}
+
+func (m *haManager) bootWaitLocked() *HABootWait {
+	if !m.needsBootArbitration {
+		return nil
+	}
+	return m.bootWait
 }
 
 func (m *haManager) waitAtBoot(wait HABootWait) {

@@ -40,13 +40,21 @@ var (
 
 type haVoteRequest struct {
 	haOwner
-	TTLMS int64 `json:"ttl_ms"`
+	TTLMS int64  `json:"ttl_ms"`
+	URL   string `json:"url"` // where the primary has the standby
 }
+
+// Why the standby could not take over by itself, although it votes.
+const (
+	haBlockedByAddress = "address" // the primary has it under another one, so it gets no policy
+	haBlockedByVoter   = "voter"   // the voter does not come to it
+)
 
 // haVotes is what one round of asking has brought.
 type haVotes struct {
 	until      time.Time // zero without a vote
 	standbyErr error     // nil with its vote
+	blocked    string    // what that one says, see haBlockedByVoter
 	voterErr   error
 	replaced   bool // the standby says that it takes writes
 	refused    bool // the voter's vote is with the standby
@@ -56,6 +64,7 @@ type haVotes struct {
 type HAVoteStatus struct {
 	MachineID string    `json:"machine_id"`
 	On        bool      `json:"on"`
+	Blocked   string    `json:"blocked,omitempty"` // no takeover by itself, although it is on
 	StandbyAt time.Time `json:"standby_at,omitzero"`
 	MachineAt time.Time `json:"machine_at,omitzero"`
 }
@@ -97,7 +106,17 @@ func (m *haManager) promiseTo(ask haVoteRequest) (haSwitchState, error) {
 		m.promised = m.clock() + time.Duration(ask.TTLMS)*time.Millisecond
 		m.primaryDownSince = time.Time{}
 	}
-	return haSwitchState{Role: m.role, Epoch: m.cfg.Lease.Epoch}, nil
+	return haSwitchState{Role: m.role, Epoch: m.cfg.Lease.Epoch, Blocked: m.blockedLocked(ask.URL)}, nil
+}
+
+func (m *haManager) blockedLocked(url string) string {
+	if own, err := normalizeHAURL(m.opts.AdvertiseURL); err == nil && own != "" && !strings.EqualFold(own, url) {
+		return haBlockedByAddress
+	}
+	if !m.voterLine.there() {
+		return haBlockedByVoter
+	}
+	return ""
 }
 
 // askVotes asks both for a new lease. Needs the lease operation lock.
@@ -123,7 +142,7 @@ func (m *haManager) askVotes(ctx context.Context) haVotes {
 		if err == nil {
 			ctx, cancel := context.WithTimeout(ctx, haVoteTimeout)
 			defer cancel()
-			err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+haVotePath, haVoteRequest{self, ttl.Milliseconds()}, &peer)
+			err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+haVotePath, haVoteRequest{self, ttl.Milliseconds(), standby.URL}, &peer)
 		}
 		asked <- err
 	}()
@@ -132,7 +151,7 @@ func (m *haManager) askVotes(ctx context.Context) haVotes {
 	grant, until, err := m.renewArbiterLeaseBounded(vctx, voterEpoch, ttl)
 	cancel()
 	if out.standbyErr = <-asked; out.standbyErr == nil {
-		out.replaced = peer.Role == "primary"
+		out.replaced, out.blocked = peer.Role == "primary", peer.Blocked
 		if peer.Role != "standby" {
 			out.standbyErr = fmt.Errorf("its role is %q", peer.Role)
 		}
@@ -208,6 +227,9 @@ func (m *haManager) renewVotes(ctx context.Context) error {
 	}
 	if got.until.After(m.now()) {
 		m.setLeaseDeadlineLocked(got.until)
+	}
+	if got.standbyErr == nil {
+		m.votes.Blocked = got.blocked
 	}
 	m.settleVotesLocked()
 	m.mu.Unlock()
@@ -285,7 +307,7 @@ func (m *haManager) stopVotesLocked() {
 	if !m.votes.On {
 		return
 	}
-	m.votes.On = false
+	m.votes.On, m.votes.Blocked = false, ""
 	if err := m.saveLocalStateLocked(); err != nil {
 		m.votes.On = true // goes on needing them, which is safe
 		log.Printf("ha: stop voting: %v", err)

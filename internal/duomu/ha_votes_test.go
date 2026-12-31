@@ -244,6 +244,9 @@ func TestHAVotesTakeover(t *testing.T) {
 	}
 	r.failover(t, "failback")
 	r.want(true, false)
+	if wait := r.primary.ha.Status().BootWait; wait != nil {
+		t.Fatalf("it writes, but still says why it does not: %+v", wait)
+	}
 	r.pass(20 * time.Minute)
 	r.want(true, false)
 	if !r.primary.ha.votesOn() {
@@ -536,6 +539,35 @@ func TestHAVotesSwitchAndBack(t *testing.T) {
 	r.want(true, false)
 }
 
+// It is on, but the standby could not take over: the primary says so.
+func TestHAVotesBlocked(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	blocked := func(want string) {
+		t.Helper()
+		r.pass(5 * time.Second)
+		if got := r.primary.ha.Status().Votes; !got.On || got.Blocked != want {
+			t.Fatalf("%+v, want %q", got, want)
+		}
+	}
+	blocked("")
+	r.stopVoter()
+	blocked(haBlockedByVoter)
+	r.voterAlone.Store(true) // the primary still gets to it
+	r.startVoter()
+	blocked(haBlockedByVoter)
+	r.standby.ha.mu.Lock()
+	r.standby.ha.opts.AdvertiseURL = "https://standby.example.com"
+	r.standby.ha.mu.Unlock()
+	blocked(haBlockedByAddress)
+	if code, body := r.setGrace(0); code != http.StatusOK {
+		t.Fatal(code, body)
+	}
+	if got := r.primary.ha.Status().Votes; got.On || got.Blocked != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestHAVotesShorterGrace(t *testing.T) {
 	r := newVotesRig(t)
 	r.turnOn(15)
@@ -547,6 +579,40 @@ func TestHAVotesShorterGrace(t *testing.T) {
 	r.noPrimary.Store(true)
 	r.pass(2*time.Minute + 35*time.Second)
 	r.want(false, false)
+}
+
+// The primary asks for the longer lease while a person shortens the grace
+// period, and is cut off right after that.
+func TestHAVotesShorterGraceDuringRound(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(15)
+	r.cutOffPrimary(true)
+	r.pass(9 * time.Minute)
+	r.want(false, false)
+	r.cutOffPrimary(false)
+	r.connect()
+	cut := r.answer
+	var once sync.Once
+	done := make(chan struct{})
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path == haVotePath {
+			once.Do(func() {
+				go func() {
+					defer close(done)
+					r.setGrace(5)
+				}()
+				time.Sleep(300 * time.Millisecond) // enough if it does not wait for this round
+			})
+		}
+		return cut(w, req)
+	}
+	must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+	<-done
+	r.sync(t)
+	r.standby.ha.standbyHealthTickOnce(t.Context(), r.standby.ha.opts.PrimaryURL)
+	r.cutOffPrimary(true)
+	r.pass(10 * time.Minute)
+	r.want(false, true)
 }
 
 func TestHAVotesEndWithTheStandby(t *testing.T) {

@@ -88,6 +88,13 @@ type voterRequest struct {
 	answer chan voterCall
 }
 
+// there: the voter is waiting, or between two times.
+func (l *haVoterLine) there() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.asking > 0 || time.Since(l.seen) <= haVoterAnswerLimit
+}
+
 func (l *haVoterLine) RoundTrip(r *http.Request) (*http.Response, error) {
 	var body []byte
 	if r.Body != nil {
@@ -97,11 +104,10 @@ func (l *haVoterLine) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	l.mu.Lock()
-	if l.asking == 0 && time.Since(l.seen) > haVoterAnswerLimit {
-		l.mu.Unlock()
+	if !l.there() {
 		return nil, errHAVoterGone
 	}
+	l.mu.Lock()
 	call := &voterRequest{voterCall{ID: randomToken(), Path: r.URL.Path, Body: body}, make(chan voterCall, 1)}
 	l.call = call
 	if l.wake != nil {
