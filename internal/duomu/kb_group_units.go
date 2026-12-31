@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ type kbGroupChat struct{ source, ref, kind string }
 // it came from.
 type kbGroupLibrary struct {
 	objects map[string]*kbGroupObject
-	groups  map[string]string // kbGroupQuery.Groups
+	group   func(ref string) string // the name of a group, "" if it has none
 	owned   map[string]kbGroupOrigin
 	traced  map[string]kbGroupOrigin
 }
@@ -73,8 +74,8 @@ const (
 	kbGroupModelRefused  = "模型不给"
 )
 
-func loadKBGroupLibrary(ctx context.Context, db *sql.DB, groups map[string]string) (*kbGroupLibrary, error) {
-	l := &kbGroupLibrary{objects: map[string]*kbGroupObject{}, groups: groups,
+func loadKBGroupLibrary(ctx context.Context, db *sql.DB, group func(ref string) string) (*kbGroupLibrary, error) {
+	l := &kbGroupLibrary{objects: map[string]*kbGroupObject{}, group: group,
 		owned: map[string]kbGroupOrigin{}, traced: map[string]kbGroupOrigin{}}
 	err := kbGroupRows(ctx, db, `SELECT o.object_id,o.kind,o.title,o.path,COALESCE(m.aliases_json,'[]'),COALESCE(i.canonical_url,''),`+kbLiveLinkTarget+`
 		FROM kb_objects o LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id LEFT JOIN kb_items i ON i.object_id=o.object_id`, func(scan func(...any) error) error {
@@ -195,7 +196,7 @@ func (l *kbGroupLibrary) conversations(object *kbGroupObject) kbGroupOrigin {
 		o.trouble = kbGroupUnknownOrigin
 	}
 	for _, c := range object.chats {
-		name := strings.TrimSpace(l.groups[c.ref])
+		name := strings.TrimSpace(l.group(c.ref))
 		one := kbGroupOrigin{current: []string{name}}
 		if _, number, ok := strings.Cut(c.ref, ":"); ok {
 			one.ids = []string{kbGroupChatKey(number)}
@@ -257,21 +258,16 @@ func (l *kbGroupLibrary) unit(ref, owner string, r kbGroupResult, sources []stri
 	return kbGroupUnit{kbGroupResult: r, ref: ref, kbGroupOrigin: from}
 }
 
-// title is the name of a project or topic, or "" unless all it was ever built
-// from may be given: the name can be from any of that.
-func (l *kbGroupLibrary) title(id string, policy *kbGroupPolicy) string {
-	title := l.objects[id].title
-	u := kbGroupUnit{kbGroupResult: kbGroupResult{Title: title}, kbGroupOrigin: l.origin(id)}
-	if policy.withhold(&u) != "" {
-		return ""
-	}
-	return title
+// titled tells whether the name of a project or topic may be given: it can be
+// from anything that was ever put into it, so all of that has to be.
+func (l *kbGroupLibrary) titled(id string, policy *kbGroupPolicy) bool {
+	return policy.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Title: l.objects[id].title}, kbGroupOrigin: l.origin(id)}) == ""
 }
 
 // kbGroupUnits lists every entry that is shown to the owner. Summaries are left
 // out: one can sum up lines that are withheld.
-func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGroupPolicy, groups map[string]string) ([]kbGroupUnit, error) {
-	l, err := loadKBGroupLibrary(ctx, db, groups)
+func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGroupPolicy, group func(ref string) string) ([]kbGroupUnit, error) {
+	l, err := loadKBGroupLibrary(ctx, db, group)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +283,7 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 	if err != nil {
 		return nil, err
 	}
-	titles := map[string]string{}
+	titled := map[string]bool{}
 	err = kbGroupRows(ctx, db, lines, func(scan func(...any) error) error {
 		var id, at int64
 		var project, source, sourceName, text string
@@ -295,13 +291,13 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 			return err
 		}
 		if p := l.objects[project]; p != nil && p.live && p.kind == kbKindProject {
-			title, ok := titles[project]
-			if !ok {
-				title = l.title(project, policy)
-				titles[project] = title
+			if _, known := titled[project]; !known {
+				titled[project] = l.titled(project, policy)
 			}
-			r := kbGroupResult{Title: title, Text: text, Day: day(at)}
-			units = append(units, l.unit(fmt.Sprintf("log:%d", id), project, r, []string{source}, sourceName))
+			r := kbGroupResult{Title: p.title, Text: text, Day: day(at)}
+			u := l.unit(fmt.Sprintf("log:%d", id), project, r, []string{source}, sourceName)
+			u.titled = titled[project]
+			units = append(units, u)
 		}
 		return nil
 	})
@@ -323,19 +319,15 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		title := l.title(id, policy)
+		titled := l.titled(id, policy)
 		for _, p := range views[id].Visible {
-			text := strings.TrimSpace(p.Text + "\n" + p.Why)
-			// Headings are shared by the points under them, like the title.
-			if title != "" && len(p.Path) > 0 {
-				text = strings.Join(p.Path, " / ") + "\n" + text
-			}
 			var sources []string
 			for _, s := range p.Sources {
 				sources = append(sources, s.ID)
 			}
-			r := kbGroupResult{Title: title, Text: text, Day: p.When}
+			r := kbGroupResult{Title: l.objects[id].title, Text: strings.TrimSpace(p.Text + "\n" + p.Why), Day: p.When}
 			u := l.unit("point:"+id+"/"+p.ID, id, r, sources)
+			u.titled, u.heading = titled, strings.Join(p.Path, " / ")
 			u.written = []string{p.Text, p.Why}
 			units = append(units, u)
 		}
@@ -358,11 +350,15 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 			return nil
 		}
 		r := kbGroupResult{Title: doc.title, Text: note, Day: day(at), URL: url}
-		units = append(units, l.unit("doc:"+id, id, r, doc.sources, where))
+		u := l.unit("doc:"+id, id, r, doc.sources, where)
+		u.titled = true // its own, not made up from what was written about it
+		units = append(units, u)
 		return nil
 	})
 	return units, err
 }
+
+var kbGroupQuotationRe = regexp.MustCompile(`[“「『"]([^“”「」『』"\n]+)[”」』"]`)
 
 // kbGroupArchives reads conversations, each at most once per question.
 type kbGroupArchives struct {
@@ -375,11 +371,20 @@ type kbGroupArchive struct {
 	err  error
 }
 
-// quotedReason tells whether the text is something a person wrote in one of the
-// conversations it came from: some lines are stored word for word.
+func newKBGroupArchives(store *kbStore) *kbGroupArchives {
+	return &kbGroupArchives{store: store, read: map[string]kbGroupArchive{}}
+}
+
+// quotedReason tells whether the text, or what it puts in quotation marks, is
+// something a person wrote in one of the conversations it came from: some lines
+// are stored word for word.
 func (a *kbGroupArchives) quotedReason(u *kbGroupUnit) string {
+	said := append(slices.Clone(u.written), u.Text)
+	for _, m := range kbGroupQuotationRe.FindAllStringSubmatch(u.Text, -1) {
+		said = append(said, m[1])
+	}
 	var written []string
-	for _, s := range append(slices.Clone(u.written), u.Text) {
+	for _, s := range said {
 		if s = kbNormName(s); s != "" { // a document can be without a summary
 			written = append(written, s)
 		}

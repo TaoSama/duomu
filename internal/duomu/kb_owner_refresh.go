@@ -122,6 +122,7 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 			return nil, err
 		}
 	}
+	o.engine.group.setBlock(cfg.GroupBlock)
 	if !cfg.Settings.Enabled {
 		o.model.clear()
 	}
@@ -196,7 +197,8 @@ func (o *kbOwnerRuntime) readViewLocked(ctx context.Context) (kbOwnerView, error
 		generation.WarningSince, generation.State, lastErr = since, "error", warning
 	}
 	ingestion, err := o.engine.ingestionStatus(ctx)
-	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}, err
+	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion,
+		GroupPending: o.engine.group.pending.Load()}, err
 }
 
 func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {

@@ -63,6 +63,7 @@ type kbPlacement struct {
 	record          kbPlacementRecord
 	verifyHAOwner   bool
 	view            atomic.Pointer[kbPlacementView]
+	groupList       atomic.Pointer[kbGroupCheckedList]
 	lastPrune       time.Time
 	outcomeInstance string
 	outcomeAck      uint64
@@ -164,10 +165,39 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 	if cfg.Route.ID == "" {
 		p.router.reset()
 	}
+	cfg.GroupBlock = p.groupBlock()
 	if recovery := p.record.Recovery; recovery != nil {
 		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Extended: recovery.Extended, Release: recovery.Releasing}
 	}
 	return cfg
+}
+
+// groupBlock is the owner's list, also while the switch is off, so that turning
+// it on finds the entries checked. A damaged list is none; the settings page
+// tells the owner. It is asked for every few seconds and slow to check.
+func (p *kbPlacement) groupBlock() []kbGroupBlock {
+	last := p.groupList.Load()
+	raw, err := kbKVString(p.host.sup.db, kbGroupSettingsKey)
+	if err != nil {
+		p.log("group search settings", err)
+	}
+	if last != nil && (err != nil || last.raw == raw) {
+		return last.block
+	}
+	if err != nil {
+		return nil
+	}
+	list := &kbGroupCheckedList{raw: raw}
+	if cfg, err := decodeKBGroupSettings(raw); err == nil {
+		list.block = cfg.Block
+	}
+	p.groupList.Store(list)
+	return list.block
+}
+
+type kbGroupCheckedList struct {
+	raw   string
+	block []kbGroupBlock
 }
 
 func (p *kbPlacement) run(ctx context.Context) {

@@ -198,7 +198,11 @@ duomuApp.register(function* (shared) {
       // A problem is put right by saving the list, not by the switch.
       toggle.disabled = busy || !cfg || unseen || Boolean(problem);
       save.disabled = busy || !cfg || unseen || !(problem || dirty());
-      status.textContent = text;
+      const pending = cfg?.pending ?? null;
+      const waiting = !cfg?.block.length || pending === 0 ? ""
+        : pending === null ? tt("kb.groupUncounted", "还没数清有多少条要检查，检查过的才会给")
+        : tt("kb.groupPending", `还有 ${pending} 条没检查完，检查完才会给`, { n: pending });
+      status.textContent = text || waiting;
       status.classList.toggle("kb-set-err", Boolean(text));
     }
 
