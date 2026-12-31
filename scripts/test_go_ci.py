@@ -601,7 +601,7 @@ except ChildProcessError:
         self.assertEqual(len(matrices), 3)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual([count for _, count in matrices], ["4", "9", "4"], "more runners make a release wait for a free one")
+        self.assertEqual([count for _, count in matrices], ["4", "10", "4"], "more runners make a release wait for a free one")
 
     def test_the_short_checks_share_the_build_runner(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")

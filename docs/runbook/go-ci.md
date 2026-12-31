@@ -33,7 +33,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例九分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
+`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例十分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
 
 分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。整轮重跑只认这一次 `plan` 的结果；只重跑失败的作业时 `plan` 不会再跑，沿用上次的结果。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
 
@@ -50,10 +50,10 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 
 | 场景 | 开头 | `plan` 结束后最多 |
 |---|---|---|
-| 只有 Go 检查：分片 13 台，加 `plan`、`candidate`；之后 `plan` 换成 `build`、`larkx` | 15 | 16 |
-| 另触发 Web replay（改了 `web/`、`internal/duomu/` 等），多 1 台 | 16 | 17 |
-| 另触发 Release candidate（改了 `go.yml` 或发版脚本等），先 1 台，编译完换成 2 台 macOS | 16 | 18 |
-| 两者都触发 | 17 | 19 |
+| 只有 Go 检查：分片 14 台，加 `plan`、`candidate`；之后 `plan` 换成 `build`、`larkx` | 16 | 17 |
+| 另触发 Web replay（改了 `web/`、`internal/duomu/` 等），多 1 台 | 17 | 18 |
+| 另触发 Release candidate（改了 `go.yml` 或发版脚本等），先 1 台，编译完换成 2 台 macOS | 17 | 19 |
+| 两者都触发 | 18 | 20 |
 
 - 单独一轮不会超出。
 - 另一轮检查同时进行时，后一轮的大部分分片要等前一轮的分片跑完。几分钟内连推几轮时，最后一轮可能多等五分钟以上。
@@ -104,7 +104,7 @@ gh workflow run daily-layout.yml --ref 分支名
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。同时关掉内联、不带调试信息，编译约快三分之一；失败和 panic 的行号不受影响。正式包由 `scripts/release.sh` 另行编译，不用这些参数。
 
-浏览器用例按文件分九片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。每片先跑最长的文件。没有记录的浏览器用例按最长的一条计算并最先开始，跑完打印一条警告，写明实际用时；看到警告就把它补进记录。每片结束时还会列出实际用时和记录相差至少 25% 且至少 15 秒的文件，只提示，不算失败；单轮波动大，连着几轮都列出同一个文件再改，取这几轮的中位数。
+浏览器用例按文件分十片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。每片先跑最长的文件。没有记录的浏览器用例按最长的一条计算并最先开始，跑完打印一条警告，写明实际用时；看到警告就把它补进记录。每片结束时还会列出实际用时和记录相差至少 25% 且至少 15 秒的文件，只提示，不算失败；单轮波动大，连着几轮都列出同一个文件再改，取这几轮的中位数。
 
 多数浏览器用例打开的是脚本已写进 HTML 的页面（`scripts/test/inline-scripts.mjs`），省去每次打开时的约 280 个脚本请求。这只发生在测试自己的页面服务里，网页源码和 `docs/demo/` 不变。`inline-scripts.test.mjs` 核对脚本清单、顺序和内容与原页面一致，`page-scripts-browser.test.mjs` 对照两种打开方式并测脚本加载失败。专看加载过程的用例要用原页面：`installDemoRoute(context, { separateScripts: true })`。
 
