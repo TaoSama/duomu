@@ -9,12 +9,20 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
 
+// The limits below are on synctest's clock: it moves while the search waits for
+// something, such as the remote that never answers, not while the computer is
+// busy.
 func TestSearchSessionsDoesNotBlockOnSlowRemoteHerdr(t *testing.T) {
+	synctest.Test(t, testSearchSessionsDoesNotBlockOnSlowRemoteHerdr)
+}
+
+func testSearchSessionsDoesNotBlockOnSlowRemoteHerdr(t *testing.T) {
 	srv, sp := newTestSessionSearchServer(t)
 	f := newFakeHerdr(t)
 	h := newHerdr("", "hub", t.TempDir())
