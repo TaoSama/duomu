@@ -28,7 +28,7 @@ const fixture = `
 `;
 
 async function openFixture(browser, viewport, theme, lang, { topic = false, skin = "" } = {}) {
-  const mobile = viewport.width === 390;
+  const mobile = viewport.width < 600;
   const context = await browser.newContext({
     viewport, colorScheme: theme, deviceScaleFactor: 2,
     isMobile: mobile, hasTouch: mobile, offline: true, serviceWorkers: "block", reducedMotion: "reduce",
@@ -246,7 +246,7 @@ test("mobile pin labels fit and meet contrast across skins", { skip: !playwright
       try {
         assert.equal(await page.locator("html").getAttribute("data-skin"), skin || null);
         const control = page.locator("#super-thread [data-entry=e301] .reply-defer");
-        assert.equal(await control.innerText(), "Pin & mute");
+        assert.equal(await control.innerText(), "Mute");
         assert.ok((await pinColors(control)).text >= 4.5);
         const unselected = await geometry(page, ["#super-thread .reply-opts", "#super-thread .reply-defer"], true);
         assert.equal(unselected.scrollWidth, unselected.clientWidth);
@@ -262,4 +262,47 @@ test("mobile pin labels fit and meet contrast across skins", { skip: !playwright
       }
     }
   }
+});
+
+test("framed buttons under a card keep their text off the frame and the actions on one line", { skip: !playwright, timeout: 60_000 }, async (t) => {
+  const { chromium } = createRequire(import.meta.url)(playwright);
+  const browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM });
+  t.after(() => browser.close());
+  const read = (page) => page.evaluate(() => {
+    const buttons = [...document.querySelectorAll("#super-thread [data-entry=e301] .reply-more > button")];
+    const middle = (r) => Math.round(r.top + r.height / 2);
+    return {
+      framed: buttons.filter((b) => b.matches(".reply-opt-write, [aria-pressed=true]")).map((b) => {
+        const text = document.createRange(), box = b.getBoundingClientRect(), border = parseFloat(getComputedStyle(b).borderLeftWidth);
+        text.selectNodeContents(b);
+        const rects = [...text.getClientRects()].filter((r) => r.width);
+        return { name: b.className, height: box.height,
+          left: Math.min(...rects.map((r) => r.left)) - box.left - border, right: box.right - border - Math.max(...rects.map((r) => r.right)) };
+      }),
+      core: new Set(buttons.slice(0, 3).map((b) => middle(b.getBoundingClientRect()))).size,
+      all: new Set(buttons.map((b) => middle(b.getBoundingClientRect()))).size,
+    };
+  });
+  const cases = [360, 390, 710, 1440].flatMap((width) => ["zh", "en"].map((lang) => [width, lang]));
+  await Promise.all([0, 1].map(async () => {
+    for (let next; (next = cases.shift());) {
+      const [width, lang] = next, label = `${width} ${lang}`;
+      const { page, context, errors } = await openFixture(browser, { width, height: 844 }, "light", lang);
+      try {
+        const before = await read(page);
+        if (width < 600) assert.equal(before.all, 1, `${label}: ${JSON.stringify(before)}`);
+        await page.locator("#super-thread [data-entry=e301] .reply-defer").click();
+        await page.waitForFunction(() => document.querySelector("#super-thread [data-entry=e301] .reply-defer")?.getAttribute("aria-pressed") === "true");
+        const pinned = await read(page);
+        assert.equal(pinned.framed.length, 2, label);
+        for (const { framed, core } of [before, pinned]) {
+          if (width < 600) assert.equal(core, 1, label);
+          for (const b of framed) assert.ok(b.left >= 6.5 && b.right >= 6.5 && b.height === 32, `${label}: ${JSON.stringify(b)}`);
+        }
+        assert.deepEqual(errors, [], label);
+      } finally {
+        await context.close();
+      }
+    }
+  }));
 });
