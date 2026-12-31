@@ -5,6 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshotDir = process.env.COLLIE_TEST_SCREENSHOTS || "";
@@ -25,7 +26,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       const base = pathname.startsWith("/img/") ? siteRoot : root;
       const file = path.resolve(base, "." + (pathname === "/" ? "/index.html" : pathname));
       if (file !== base && !file.startsWith(base + path.sep)) { res.writeHead(403).end(); return; }
-      let body = await readFile(file);
+      let body = pathname === "/" ? pageWithScripts(root) : await readFile(file);
       if (pathname === "/demo.js") {
         let source = body.toString("utf8");
         source = source.replace("  const aliases = ", `

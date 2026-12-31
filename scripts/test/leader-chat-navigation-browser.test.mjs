@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { extname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const legacy = process.env.COLLIE_TEST_LEADER_NAV_BEFORE === "1";
@@ -40,7 +41,7 @@ async function startDemo() {
         return;
       }
       res.setHeader("content-type", MIME[extname(path)] || "application/octet-stream");
-      res.end(await readFile(path));
+      res.end(relative === "index.html" ? pageWithScripts(demoRoot) : await readFile(path));
     } catch (error) {
       res.writeHead(500, { "content-type": "text/plain" }).end(error.message);
     }

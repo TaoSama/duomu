@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { test, before, after } from "node:test";
 import { appStarted } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEMO = process.env.COLLIE_DEMO_DIR ? path.resolve(process.env.COLLIE_DEMO_DIR) : path.join(ROOT, "docs", "demo");
@@ -41,7 +42,8 @@ before(async () => {
     let fp = path.join(DEMO, clean === "/" ? "index.html" : clean);
     if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) fp = path.join(DEMO, "index.html");
     res.writeHead(200, { "Content-Type": MIME[path.extname(fp)] || "application/octet-stream" });
-    fs.createReadStream(fp).pipe(res);
+    if (path.basename(fp) === "index.html") res.end(pageWithScripts(DEMO));
+    else fs.createReadStream(fp).pipe(res);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   baseUrl = `http://127.0.0.1:${server.address().port}`;

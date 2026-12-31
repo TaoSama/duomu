@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -115,7 +116,7 @@ async function startServer() {
     if (existsSync(filePath) && statSync(filePath).isFile()) {
       const ext = path.extname(filePath);
       res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-      res.end(readFileSync(filePath));
+      res.end(rel === "index.html" ? pageWithScripts(demoDir) : readFileSync(filePath));
     } else {
       res.writeHead(404);
       res.end("Not found");

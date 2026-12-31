@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -176,7 +177,7 @@ export async function openDemo(
     const contentType = MIME[rel.split(".").pop()];
     if (!contentType || rel.includes("..")) return route.fulfill({ status: 404 });
     try {
-      return route.fulfill({ contentType, body: await readFile(path.join(demoDir, rel)) });
+      return route.fulfill({ contentType, body: rel === "index.html" ? pageWithScripts(demoDir) : await readFile(path.join(demoDir, rel)) });
     } catch {
       return route.fulfill({ status: 404 });
     }
