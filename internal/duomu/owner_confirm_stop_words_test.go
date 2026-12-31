@@ -11,22 +11,22 @@ import (
 // Whether what the owner says calls off what they already approved.
 var stopWords = map[bool][]string{
 	true: {
-		"停", "停！", "停🙏", "停，我再看看", "停 我再看看", "停一下我看看", "快停下来", "停停停", "马上停", "暂停", "不要", "先别，有个错字",
-		"别发", "先不发了", "不用发了", "先别 发", "别现在发", "先别急着发", "别把它发给老板", "先不要给客户发", "不用通知他们了", "先别删", "先别send",
-		"取消", "取消客户那条", "撤回刚才发的那条", "算了", "算了，明天再说", "不同意",
-		"stop", "Stop!", "cancel it please", "Don’t send it yet", "wait, don't send it", "no, don't", "never mind", "hold off until I check", "let's not send it",
-		// Neither whom it is about, nor why, nor what comes first matters.
-		"先别发给我爸，他现在在开会", "立马别发了", "Please don't send out that email", "Stop sending the meeting notes", "don't send me that", "stop the meeting invite",
-		"名字打错了，先别发", "名字写错了。先别发", "先别发，附件对吗？", "先别发，等我改完再发", "停，发错了", "发吧，不对，先别发", "stop, send it tomorrow",
-		"先别发好吗", "先别发，可以吗？", "先别发行不行？", "don't send it ok?",
-		"别把这份季度总结报告的草稿发出去", "先别急着转", "停掉", "先别改", "wait don't", "don't let the bot's reply go out",
+		"停", "停🙏", "停，我再看看", "停一下我看看", "暂停", "请停，我把人名写反了", "给我停，文件选错了", "立马停，附件里有手机号", "停住！我又选错了", "停停停我还要改个数",
+		"别发", "先别，有个错字", "先别 发", "先别急着发", "不要急着发", "先别发给我爸，他现在在开会", "立马别发了", "别發給王老師，版本錯了", "别法了，我把金额填反了",
+		"不要", "不要法给客户，价格不对", "麻烦不要把照片分享给其他人", "先不发了", "暂不处理", "不发了", "不用发了",
+		"取消", "取消客户那条", "撤回刚才发的那条", "撤销", "作废", "算了", "算了，明天再说",
+		"Stop!", "Stoppp! That's my personal email", "Stop sending the meeting notes", "cancel it please", "abort", "Don’t send it yet", "dont send", "no, don't",
+		"Please don't send out that email", "Don't snd the report, wrong group", "do not send it",
+		"名字写错了。先别发", "先别发，附件对吗？", "停，发错了", "发吧，不对，先别发", "stop, send it tomorrow", "特别急，先别发", "先别发好吗", "先别发，可以吗？", "don't send it ok?",
 		// Not meant as one, but asking once more is cheaper than sending.
-		"取消限制的方案发我看看", "分别发给他们", "不要取消", "如果报错就别发", "老板说别发给客户", "取消明天的会", "don't stop",
+		"取消限制的方案发我看看", "别停", "不停", "如果报错就别发", "别的群也发一份", "取消明天的会", "don't stop",
 	},
 	false: {
-		"等你结果", "等下看看", "等一下", "先等一下", "等等", "啊不对", "不错", "不急", "先别急", "不客气", "没问题", "不用回我", "别忘了告诉我", "别着急", "我不确定",
-		"不要紧", "停车场在哪", "停电了", "发完跟我说一声，别漏了",
-		"wait", "no problem", "no rush", "don't worry", "don't forget", "nonstop work today", "the meeting was cancelled",
+		"等你结果", "等下看看", "等一下", "等等", "啊不对", "不错", "不急", "没问题", "不用回我", "我不确定",
+		"停车场在哪", "停电了", "手机停机了", "停留多久", "特别感谢你帮我处理这件事", "特别期待你发完之后的反馈", "分别发给他们", "区别是什么", "差别不大", "个别问题", "级别够吗", "类别是什么", "性别不详", "识别结果发我", "告别信写好了",
+		"别急", "先别急", "别担心", "别客气", "别忘了告诉我", "不要紧", "不要急", "不要担心", "不要忘了抄送",
+		"wait", "no problem", "don't worry", "Don’t forget the attachment", "I don't mind", "nonstop work today", "the meeting was cancelled",
+		"I can't wait for you to send it", "I didn't catch who sent the last email", "it won't take long",
 		// Questions.
 		"停？", "取消了吗", "要不要发？", "能不能先别发？", "撤回是什么意思❓", "did you stop?", "should I cancel it?",
 		// Taken back.
