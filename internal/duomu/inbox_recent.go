@@ -168,7 +168,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		}
 		// Preserve browser localization while syncing from the connector's
 		// source locale. Most history reads need no second request.
-		if !prefetch && needsSourceInboxRecent(*c, recent.Messages, before != "") {
+		if !prefetch && s.needsSourceInboxRecent(*c, recent.Messages, before != "") {
 			sourceReq := req
 			sourceReq.Lang = ""
 			var source extproto.InboxRecentResult
@@ -247,20 +247,26 @@ func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Messag
 	}
 }
 
-func needsSourceInboxRecent(c InboxConv, messages []extproto.Message, older bool) bool {
+// needsSourceInboxRecent reports whether the source locale could still change
+// what is stored: an edited message whose stored copy differs from the one just
+// read, or a list line that is behind. Text that depends on the browser's
+// language differs too, so it is read again.
+func (s *Server) needsSourceInboxRecent(c InboxConv, messages []extproto.Message, older bool) bool {
 	for _, m := range messages {
 		if m.ID == "" || m.ChatID != c.Chat {
 			continue
 		}
-		if m.Updated && (m.View == nil || m.View.Kind != "recalled") {
+		if m.Updated && (m.View == nil || m.View.Kind != "recalled") && s.ext.store.msgViewDiffers(c.ID, m.ID, m.Text, m.View) {
 			return true
 		}
 		if older {
 			continue
 		}
 		at := parseAt(m.At)
+		mine := m.Owner != nil && *m.Owner
+		listed := m.Preview != "" && c.Preview == inboxPreview(m.Preview, m.SenderName, mine)
 		if at.After(c.LastAt) || at.Equal(c.LastAt) &&
-			(m.PreviewFallback != "" || legacyInboxPreview.MatchString(c.Preview) ||
+			(!listed && (m.PreviewFallback != "" || legacyInboxPreview.MatchString(c.Preview)) ||
 				c.LatestTopic == nil && latestTopicTarget(m.ID, m.LarkMessage) != nil) {
 			return true
 		}

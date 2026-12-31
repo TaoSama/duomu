@@ -57,7 +57,7 @@ func newPreloadHub(t *testing.T) *preloadHub {
 		p.now++
 		p.most = max(p.most, p.now)
 		free, limited, fail := p.unlimitedOf[req.ChatID], p.limited, p.fail
-		edited := p.onlySource // makes an opening read the source locale too
+		edited := p.onlySource // makes an opening read the source locale too, for a stored message
 		if p.onlySource && req.Lang != "" {
 			limited, fail = false, false
 		}
@@ -282,6 +282,8 @@ func TestInboxPreloadsStopForEveryPageOnceLimited(t *testing.T) {
 				p.unlimitedOf[chat] = true
 			}
 		})
+		// The copy an edit is still to change, so an opening reads the source too.
+		p.h.store.addMsg(InboxMsg{ID: "8", Conv: p.convs[0], At: time.Now(), Text: "原来的消息"})
 		line := p.h.preloadLine(larkxID)
 		clock := time.Now()
 		line.now = func() time.Time { return clock }
