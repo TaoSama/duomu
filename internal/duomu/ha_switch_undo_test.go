@@ -160,6 +160,7 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 					name += "/with " + restart + map[string]string{"primary": " restarted", "standby": " restarted"}[restart]
 				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel() // mostly waits for the disk
 					leaseURL := ""
 					if restart == "arbiter" {
 						arbiter := httptest.NewServer(NewHALeaseArbiterHandler("peer", nil, t.TempDir()))

@@ -23,6 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 WEIGHTS = Path(__file__).resolve().parent / "go_test_weights.json"
 DEFAULT_WEIGHT = 0.06
 TEST_TIMEOUT = "10m"
+# Compiling internal/duomu takes a minute, a third of it for inlining its own functions and
+# for debugger data. What it imports keeps both: those results come from the build cache.
+QUICK_COMPILE = ("-gcflags=-l -dwarf=false", "-ldflags=-w -s")
 TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S*$")
 PACKAGE_FAILURE = re.compile(
     r"^(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
@@ -204,7 +207,7 @@ def build_tests(package, bin_dir, *, env=None):
     directory, import_path = listed.strip().split("\t")
     # Every plan that selects Go tests also runs `go vet ./...` in the build component.
     binary = bin_dir / (import_path.rsplit("/", 1)[-1] + ".test")
-    output_of(["go", "test", "-c", "-vet=off", "-o", str(binary), package], cwd=ROOT, env=env)
+    output_of(["go", "test", "-c", "-vet=off", *QUICK_COMPILE, "-o", str(binary), package], cwd=ROOT, env=env)
     return directory, import_path, binary
 
 
