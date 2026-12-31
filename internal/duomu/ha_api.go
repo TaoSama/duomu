@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) haRoutes(mux *http.ServeMux) {
@@ -487,6 +489,7 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(haRouterCapabilityHeader, haRouterCapability)
 	ha := s.ensureHA()
 	haveEpoch, _ := strconv.ParseUint(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Have-Epoch")), 10, 64)
+	started := time.Now()
 	snap, notModified, err := ha.buildVersionedDBSnapshotFile(r.Context(), r.Header.Get("If-None-Match"), haveEpoch)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -512,6 +515,7 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", `"`+snap.sha256+`"`)
 	w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(snap.epoch, 10))
 	w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(snap.seq, 10))
+	setOwnMS(w.Header(), started)
 	w.Header().Set("X-Duomu-HA-SHA256", snap.sha256)
 	w.Header().Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
 	if eligible {
@@ -602,7 +606,8 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := ha.receiveSyncSnapshotStream(r.Context(), r.Header.Get(haPrimaryHeader), ep, seq, wantSHA, src, closeSrc)
+	body := &haReadClock{Reader: src, last: time.Now()}
+	n, err := ha.receiveSyncSnapshotStream(r.Context(), r.Header.Get(haPrimaryHeader), ep, seq, wantSHA, body, closeSrc)
 	if err != nil {
 		status := http.StatusConflict
 		var maxErr *http.MaxBytesError
@@ -635,6 +640,7 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	setOwnMS(w.Header(), body.last)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "size_bytes": n, "sync_lag_sec": 0})
 }
 
@@ -662,7 +668,7 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "primary", "lease": lease})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "primary", "lease": lease, "steps": ha.lastSteps(cmp.Or(body.Action, "promote"))})
 }
 
 func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {
