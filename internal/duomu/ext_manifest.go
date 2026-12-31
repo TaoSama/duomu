@@ -473,6 +473,10 @@ func decodeExtManifest(r io.Reader) (*ExtManifest, error) {
 	if err := dec.Decode(m); err != nil {
 		return nil, err
 	}
+	if p, ok := m.Configuration.propertyOK(footerColorKey); ok {
+		p.UIHidden = true // extensions released before it moved to 唤起与回复 still show it
+		m.Configuration.Properties[footerColorKey] = p
+	}
 	return m, nil
 }
 

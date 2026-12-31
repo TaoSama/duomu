@@ -68,6 +68,9 @@
 .emoji-choice[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
 .emoji-choice:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 16%, transparent); }
 .reply-settings-card:has(.emoji-picker[open]) { overflow: visible; }
+.reply-footer-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; min-width: 0; }
+.reply-footer-fields .pick.compact { width: 100%; }
+.reply-footer-fields > small { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--t-desc); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .reaction-setting { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
   .reaction-hint { grid-column: 1 / -1; }

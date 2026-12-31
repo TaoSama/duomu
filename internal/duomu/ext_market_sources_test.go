@@ -48,7 +48,7 @@ func TestExtDefaultMarketUpgrade(t *testing.T) {
 			if err := store.writeKV(marketsKey, legacy); err != nil {
 				t.Fatal(err)
 			}
-			sp, srv := &Super{db: db}, &Server{}
+			sp, srv := &Super{db: db, st: &State{}}, &Server{}
 			h := newExtHost(srv, sp, dir)
 			got := h.markets()
 			if len(got) != tc.want || indexOfMarket(got, defaultMarketRepo) < 0 {
@@ -237,7 +237,7 @@ func TestExtDefaultMarketSeededMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return dir, &Super{db: db}, &Server{}
+		return dir, &Super{db: db, st: &State{}}, &Server{}
 	}
 
 	t.Run("migrates seeded legacy default, preserves tokens, other markets, and installed association", func(t *testing.T) {

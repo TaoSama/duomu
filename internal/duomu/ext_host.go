@@ -225,6 +225,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	h.smallModel = newSmallModelHost(h)
+	h.adoptFooterColor()
 	h.recoverActionEchoHolds()
 	return h
 }
@@ -294,6 +295,7 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	if h.smallModel != nil {
 		h.smallModel.reloadFromDB()
 	}
+	h.adoptFooterColor()
 	h.stopActionEchoTimers()
 	h.recoverActionEchoHolds()
 }
@@ -444,6 +446,7 @@ func (h *extHost) configureForUpgrade(id string, m *ExtManifest) (ExtSetting, er
 func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newManifest *ExtManifest, change func(*ExtSetting)) (ExtSetting, error) {
 	h.cfgMu.Lock()
 	defer h.cfgMu.Unlock()
+	footerColor := h.footerColor()
 	h.mu.Lock()
 	beforeManifest := h.cat[id]
 	m := beforeManifest
@@ -499,6 +502,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	if !upgrade {
 		x.Config = m.configWithDefaults(x.Config)
 	}
+	x.Config = m.withFooterColor(x.Config, footerColor)
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
 	}

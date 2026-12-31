@@ -1015,7 +1015,8 @@
         "title": "回复尾标颜色",
         "default": "default",
         "enum": ["default", "rainbow"],
-        "x-labels": ["默认", "七彩"]
+        "x-labels": ["默认", "七彩"],
+        "x-ui-hidden": true
       },
       "personal_tone": {
         "type": "string",

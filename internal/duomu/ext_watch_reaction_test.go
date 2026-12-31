@@ -397,9 +397,8 @@ func TestExtHostLarkFooterDefaultDoesNotRestart(t *testing.T) {
 		t.Fatalf("first save stopped=%v config=%v", stopped, saved.Config)
 	}
 
-	saved, err = h.configure(larkxID, func(x *ExtSetting) {
-		x.Config = map[string]any{"region": "feishu", "hide_muted": false, "footer_color": "rainbow"}
-	})
+	sp.st.Settings.ExtFooterColor = footerColorRainbow
+	saved, err = h.configure(larkxID, func(*ExtSetting) {})
 	if err != nil {
 		t.Fatal(err)
 	}
