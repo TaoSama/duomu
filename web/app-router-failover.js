@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get bindDispatchFailoverSettings() { return dispatchSection.bindSettings; },
     get restoreDispatchFailoverDraft() { return dispatchSection.restoreDraft; },
     get renderRouterFailover() { return render; },
+    get refillFailoverModels() { return refillModels; },
     get focusRouterFailoverSettings() { return focusSettings; },
     get focusDispatchFailoverNext() { return focusDispatchNext; },
   };
@@ -44,24 +45,27 @@ duomuApp.register(function* (shared) {
     }
   });
 
+  const modelTitle = () => globalThis.DuomuI18n.t("set.model");
+
   function retryOptions(n, choices) {
     return opts(choices.map((value) => [value, t(value === 0 ? "retryOff" : value === -1 ? "retryUnlimited" : "retryCount", { n: value })]), n);
   }
 
   function slotHTML(slot, index) {
-    const { id, kind, alias = "", machine = "", enabled } = slot;
+    const { id, kind, alias = "", model = "", machine = "", enabled } = slot;
     const number = index + 1;
     const value = retryValue(slot.same_alias_max_retries, slot.account_mode === "pool");
     const label = (key) => esc(t(key, { n: number }));
     const action = (key, ico, disabled, danger = false) =>
       `<button type="button" class="icon-btn${danger ? " danger" : ""}" data-slot-action="${key}" aria-label="${label(key)}"${disabled ? " disabled" : ""}>${icon(ico)}</button>`;
     const computer = globalThis.DuomuI18n.t("set.computer");
-    const field = (name, title, html) => `<label class="fb-cell"><span>${esc(title)}</span>
-      <select data-slot-field="${name}" data-title="${esc(title)}" aria-label="${esc(t("slotField", { n: number, field: title }))}">${html}</select></label>`;
+    const field = (name, title, html, attrs = "") => `<label class="fb-cell"><span>${esc(title)}</span>
+      <select data-slot-field="${name}"${attrs} data-title="${esc(title)}" aria-label="${esc(t("slotField", { n: number, field: title }))}">${html}</select></label>`;
     return `<div class="fb-row${enabled ? "" : " off"}" data-slot-id="${esc(id)}" data-initial="${esc(JSON.stringify(slot))}">
       <label class="fb-idx"><input type="checkbox" data-slot-field="enabled" aria-label="${label("enable")}"${checked(enabled)}><span>#${number}</span></label>
       ${field("kind", "Agent", kindOpts(kind))}
       ${field("alias", "Alias", shared.aliasOpts([], alias))}
+      ${field("model", modelTitle(), opts([[model, model || globalThis.DuomuI18n.t("set.default")]], model), ` data-value="${esc(model)}"${alias ? " disabled" : ""}`)}
       ${field("machine", computer, shared.machineOptions(shared.machineChoices(machine), machine))}
       ${field("retry", t("retries"), retryOptions(value, [0, ...poolRetries]))}
       <div class="fb-status" data-slot-status></div>
@@ -76,8 +80,13 @@ duomuApp.register(function* (shared) {
     const machine = getSlot(row, "machine").value;
     const retries = +getSlot(row, "retry").value;
     const account_mode = poolRetries.includes(retries) ? "pool" : "single";
+    const modelSel = getSlot(row, "model");
+    const model = modelSel.dataset.value ?? modelSel.value; // data-value until the list is in
     const sameTarget = kind === initial.kind && alias === (initial.alias || "");
-    const config = sameTarget ? { effort: initial.effort, ...(!alias && { model: initial.model, args: initial.args }) } : {};
+    const config = {
+      ...(sameTarget && { effort: initial.effort, ...(!alias && { args: initial.args }) }),
+      ...(!alias && model && { model }),
+    };
     return {
       id: row.dataset.slotId, enabled: getSlot(row, "enabled").checked, kind, alias, machine,
       ...config, account_mode, same_alias_max_retries: retryValue(retries, account_mode === "pool"),
@@ -131,7 +140,7 @@ duomuApp.register(function* (shared) {
       const base = policy.base_cooldown_minutes || 15;
       const choices = [...new Set([15, 30, 60, base])].sort((a, b) => a - b);
       const chain = policy.chain || [];
-      const headers = [t("order"), "Agent", "Alias", globalThis.DuomuI18n.t("set.computer"), t("retries"), t("status"), t("actions")];
+      const headers = [t("order"), "Agent", "Alias", modelTitle(), globalThis.DuomuI18n.t("set.computer"), t("retries"), t("actions")];
       const cooldownBar = hasCooldownBar ? '<div class="fb-cooldown" data-fallback-cooldown role="status" hidden></div>' : "";
       const autoRestoreField = hasAutoRestore
         ? `<label class="set-row-field"><span class="set-row-key">${esc(t("afterCooldown"))}</span><span class="set-row-val"><select name="${autoRestoreName}" data-title="${esc(t("afterCooldown"))}">
@@ -147,7 +156,7 @@ duomuApp.register(function* (shared) {
         </div>
       </header>
       ${cooldownBar}
-      <div class="fb-list">
+      <div class="fb-list fb-agents">
         <div class="fb-list-head" aria-hidden="true">${headers.map((header) => `<span>${esc(header)}</span>`).join("")}</div>
         <div class="fb-chain">${chain.map(slotHTML).join("")}</div>
         <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(t("empty"))}</div>
@@ -201,6 +210,31 @@ duomuApp.register(function* (shared) {
       section.querySelector(".fb-chain").innerHTML = draft.chain.map(slotHTML).join("");
     }
 
+    async function refreshSlot(row, field) {
+      const model = getSlot(row, "model");
+      model._seq = (model._seq || 0) + 1; // a list still on its way is for the old choice
+      if (field) shared.setModelRetry(model, null);
+      if (field === "kind" || (field === "alias" && getSlot(row, "alias").value)) model.dataset.value = "";
+      if (await refreshSlotAliases(row, !field || field === "alias")) await fillSlotModel(row);
+    }
+
+    async function fillSlotModel(row, refresh = false) {
+      const model = getSlot(row, "model");
+      const filled = await shared.fillModelPicker(model, {
+        kind: getSlot(row, "kind").value, machine: getSlot(row, "machine").value, alias: getSlot(row, "alias").value, refresh,
+        reload: () => fillSlotModel(row, true),
+        changed: () => {
+          row._probe = null;
+          syncRows(row.closest(".fb-section"));
+          row.closest("form")._updateSettingsActions?.();
+        },
+      });
+      if (!filled || !row.isConnected) return;
+      syncRows(row.closest(".fb-section"));
+      if (shared.pickOpen === model) shared.rebindPick(model);
+    }
+
+    // Whether the row still wants these aliases once they are in.
     async function refreshSlotAliases(row, keep) {
       const kind = getSlot(row, "kind").value;
       const machine = getSlot(row, "machine").value;
@@ -208,7 +242,7 @@ duomuApp.register(function* (shared) {
       const selected = select.value;
       const generation = select._aliasGen = (select._aliasGen || 0) + 1;
       const list = await shared.aliasesOn(machine);
-      if (!row.isConnected || select._aliasGen !== generation) return;
+      if (!row.isConnected || select._aliasGen !== generation) return false;
       const matching = shared.aliasesOfKind(list, kind);
       const want = keep ? selected : shared.keptAlias(list, matching, selected);
       select.innerHTML = shared.aliasOpts(matching, want);
@@ -218,16 +252,19 @@ duomuApp.register(function* (shared) {
       shared.syncPick?.(select);
       if (shared.pickOpen === select) shared.rebindPick(select);
       renderSlotStatus(row);
+      return true;
     }
 
     function renderSlotStatus(row) {
       const slot = slotValues(row), fallback = getSnapshot();
       const run = fallback?.current;
       const initial = JSON.parse(row.dataset.initial);
-      const configured = slot.kind === initial.kind && slot.alias === (initial.alias || "") && slot.machine === (initial.machine || "");
+      const configured = slot.kind === initial.kind && slot.alias === (initial.alias || "") && slot.machine === (initial.machine || "") &&
+        (slot.alias || (slot.model || "") === (initial.model || ""));
       const poolStatus = configured && fallback?.slots?.find((item) => item.id === slot.id);
       const probe = row._probe || poolStatus;
-      const matches = !isDispatch && run && run.kind === slot.kind && (run.alias || "") === slot.alias && (run.machine || "") === slot.machine;
+      const matches = !isDispatch && run && run.kind === slot.kind && (run.alias || "") === slot.alias && (run.machine || "") === slot.machine &&
+        (slot.alias || (run.model || "") === (slot.model || ""));
       const state = !slot.enabled ? "disabled"
         : (!isDispatch && fallback?.current_slot_id === slot.id && matches && fallback.phase !== "exhausted")
           ? "active"
@@ -281,10 +318,10 @@ duomuApp.register(function* (shared) {
           button.setAttribute("aria-label", t(action, { n }));
           button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
         }
-        for (const name of ["kind", "alias", "machine", "retry"]) {
+        for (const name of ["kind", "alias", "model", "machine", "retry"]) {
           const sel = getSlot(row, name);
           sel.setAttribute("aria-label", t("slotField", { n, field: sel.dataset.title }));
-          if (sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
+          if (!sel.disabled && sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
           shared.syncPick?.(sel);
         }
         renderSlotStatus(row);
@@ -334,7 +371,7 @@ duomuApp.register(function* (shared) {
         const field = event.target.dataset.slotField;
         if (field === "kind" || field === "alias" || field === "machine") {
           row._aliasSuggestsPool = false;
-          void refreshSlotAliases(row, field === "alias");
+          void refreshSlot(row, field);
         }
         syncRows(section);
       });
@@ -371,7 +408,7 @@ duomuApp.register(function* (shared) {
           chain.insertAdjacentHTML("beforeend", slotHTML({ id, kind: defaultKind, enabled: true }, chain.children.length));
           const row = chain.lastElementChild;
           row.querySelectorAll("select").forEach((sel) => shared.enhance?.(sel));
-          void refreshSlotAliases(row, true);
+          void refreshSlot(row);
           focusTarget = getSlot(row, "kind");
         } else {
           const row = button.closest(".fb-row");
@@ -392,8 +429,14 @@ duomuApp.register(function* (shared) {
       });
       syncRows(section);
       void refreshPrimary();
-      chain.querySelectorAll(".fb-row").forEach((row) => { void refreshSlotAliases(row, true); });
+      chain.querySelectorAll(".fb-row").forEach((row) => { void refreshSlot(row); });
       renderSection();
+    }
+
+    function refillModels() {
+      document.querySelectorAll(`#${sectionId} .fb-row`).forEach((row) => {
+        if (!getSlot(row, "model")._pick?.classList.contains("editing")) void fillSlotModel(row);
+      });
     }
 
     function renderSection() {
@@ -404,7 +447,7 @@ duomuApp.register(function* (shared) {
       section.querySelectorAll(".fb-row").forEach(renderSlotStatus);
     }
 
-    return { primaryHTML, settingsHTML, values, bindSettings, restoreDraft, renderSection };
+    return { primaryHTML, settingsHTML, values, bindSettings, restoreDraft, renderSection, refillModels };
   }
 
   const routerSection = createFailoverSection({
@@ -427,6 +470,11 @@ duomuApp.register(function* (shared) {
     shared.renderResourceAlerts?.();
     routerSection.renderSection();
     dispatchSection.renderSection();
+  }
+
+  function refillModels() {
+    routerSection.refillModels();
+    dispatchSection.refillModels();
   }
 
   let actionInFlight = false;
