@@ -383,7 +383,7 @@ func isSuperOrExtActionRoute(r *http.Request) bool {
 func isWorkerReportReplayRoute(r *http.Request) bool {
 	p := r.URL.Path
 	return (r.Method == http.MethodGet && p == "/api/super/report") ||
-		(r.Method == http.MethodPost && p == "/api/super/report/v2")
+		(r.Method == http.MethodPost && p == reportV2Path)
 }
 
 func isDraftRouterAllowedRoute(r *http.Request) bool {
@@ -421,7 +421,7 @@ func isScopedWorkerAllowedRoute(r *http.Request) bool {
 			p == "/api/ext-actions"
 	case http.MethodPost:
 		return p == "/api/super/report" ||
-			p == "/api/super/report/v2" ||
+			p == reportV2Path ||
 			isSingleSegmentPath(p, "/api/super/ext/", "/do") ||
 			isSingleSegmentPath(p, "/api/ext/", "/do")
 	default:

@@ -1453,7 +1453,7 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
-	m.needsBootArbitration = false
+	m.startWritingLocked()
 
 	m.cfg.Lease = HALease{
 		Epoch:     epoch,
@@ -3335,7 +3335,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			if grant.Epoch > m.cfg.Lease.Epoch {
 				m.cfg.Lease.Epoch = grant.Epoch
 			}
-			m.needsBootArbitration = false
+			m.startWritingLocked()
 			m.setLeaseDeadlineLocked(deadline)
 			_ = m.saveConfigLocked()
 			m.mu.Unlock()

@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -24,7 +25,10 @@ import (
 // defaultLocalUI is where a node serves the hub's web UI on its own computer.
 const defaultLocalUI = "127.0.0.1:17788"
 
-const localProxyErrorHeader = "X-Duomu-Proxy-Error"
+const (
+	localProxyErrorHeader  = "X-Duomu-Proxy-Error"
+	localProxyUnsentHeader = "X-Duomu-Proxy-Unsent" // the hub was never reached
+)
 
 // Only the report endpoints need replayable bodies, and their JSON is capped
 // at 1 MiB by the hub decoder. Leave other requests streaming.
@@ -33,7 +37,7 @@ func bufferLocalReport(r *http.Request) error {
 		return nil
 	}
 	switch r.URL.Path {
-	case "/api/super/report", "/api/super/report/v2", "/api/leader/report":
+	case "/api/super/report", reportV2Path, "/api/leader/report":
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return err
@@ -69,6 +73,9 @@ func isolatedNodeDir() string {
 	return filepath.Dir(homes)
 }
 
+// cliNodeDir is where the node of this computer keeps what a command needs.
+func cliNodeDir() string { return cmp.Or(isolatedNodeDir(), collieDir()) }
+
 func publishNodeUI(hub, local string) {
 	if local == "" {
 		if err := os.Remove(nodeUIPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -82,11 +89,7 @@ func publishNodeUI(hub, local string) {
 }
 
 func localNodeProxy(hub string) string {
-	dir := isolatedNodeDir()
-	if dir == "" {
-		dir = collieDir()
-	}
-	b, err := os.ReadFile(filepath.Join(dir, nodeUIFile))
+	b, err := os.ReadFile(filepath.Join(cliNodeDir(), nodeUIFile))
 	target, local, found := strings.Cut(string(b), "\n")
 	if err != nil || !found || target != hub {
 		return ""
@@ -196,10 +199,14 @@ func canRetryLocalUIRead(req *http.Request) bool {
 	return req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
 }
 
+// errHubNotReached is on a request of which nothing was sent.
+var errHubNotReached = errors.New("no connection to the hub")
+
 func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	var reused atomic.Bool
+	var reached, reused atomic.Bool
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
+			reached.Store(true)
 			if info.Reused {
 				reused.Store(true)
 			}
@@ -213,6 +220,9 @@ func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, er
 	}
 	// Evict any other stale idle connections left over from the same outage.
 	base.CloseIdleConnections()
+	if !reached.Load() {
+		return nil, fmt.Errorf("%w: %w", errHubNotReached, err)
+	}
 	// Only retry safe read requests that failed on a reused pooled connection;
 	// never double-dial when the hub itself is unreachable.
 	if !reused.Load() || !canRetryLocalUIRead(req) {
@@ -275,6 +285,7 @@ func startLocalUIWithOptions(ctx context.Context, addr, hub string, srv *Server,
 		FlushInterval: -1, // event streams (SSE) pass through as they come
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del(localProxyErrorHeader)
+			resp.Header.Del(localProxyUnsentHeader)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -283,6 +294,9 @@ func startLocalUIWithOptions(ctx context.Context, addr, hub string, srv *Server,
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set(localProxyErrorHeader, "1")
+			if errors.Is(err, errHubNotReached) {
+				w.Header().Set(localProxyUnsentHeader, "1")
+			}
 			w.WriteHeader(http.StatusBadGateway)
 			w.Write([]byte("连不上 hub（" + sanitizeHubLogURL(hub) + "）：" + sanitizeNodeErrForLog(err, "") + "\n"))
 		},

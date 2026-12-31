@@ -143,6 +143,7 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	if size >= 0 {
 		req.ContentLength = size
 	}
+	cliRewindable(req, rd, size)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if pane := strings.TrimSpace(paneValue); pane != "" {
 		setDualHeader(req.Header, paneHeader, pane)
@@ -159,6 +160,9 @@ func cliSendRequest(req *http.Request, base, local string, dialGuard func() bool
 		// of treating it as a retryable connection error.
 		if errors.Is(err, errCLIPairingChanged) {
 			return nil, err
+		}
+		if errors.Is(err, errCLIUnknownResult) {
+			return nil, &cliTransportError{err}
 		}
 		return nil, &cliTransportError{fmt.Errorf("duomu server unreachable: %w", err)}
 	}

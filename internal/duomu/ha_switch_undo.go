@@ -262,7 +262,7 @@ func (m *haManager) commitWriting(epoch uint64, deadline time.Time, until time.D
 		m.cfg.Lease.HolderURL = m.primaryURL()
 	}
 	m.cfg.Pending = nil
-	m.needsBootArbitration = false
+	m.startWritingLocked()
 	m.primaryDownSince = time.Time{}
 	m.setLeaseDeadlineLocked(deadline)
 	change(epoch)

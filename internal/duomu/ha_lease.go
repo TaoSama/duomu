@@ -326,6 +326,9 @@ func (m *haManager) stopLeaseTimerLocked() {
 func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	m.stopLeaseTimerLocked()
 	m.leaseRenewGen++
+	if !deadline.IsZero() && (m.leaseExpiresAt.IsZero() || leaseOver(m.now(), m.leaseExpiresAt)) {
+		m.writingSince = m.clock() // renewed too late, so there was a break
+	}
 	m.leaseExpiresAt = deadline
 	if m.role != "primary" {
 		return

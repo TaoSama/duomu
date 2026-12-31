@@ -184,6 +184,13 @@ func readReplyFiles(paths []string) ([]map[string]string, error) {
 	return out, nil
 }
 
+// cliRewindable has a file sent from its start again to another hub.
+func cliRewindable(req *http.Request, rd io.Reader, size int64) {
+	if f, ok := rd.(io.ReaderAt); ok && size >= 0 && req.GetBody == nil {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, 0, size)), nil }
+	}
+}
+
 func cliXferDo(ctx context.Context, method, path string, rd io.Reader, size int64, headers map[string]string) (*http.Response, error) {
 	base, tok, err := cliTarget()
 	if err != nil {
@@ -196,6 +203,7 @@ func cliXferDo(ctx context.Context, method, path string, rd io.Reader, size int6
 	if size >= 0 {
 		req.ContentLength = size
 	}
+	cliRewindable(req, rd, size)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
 		setDualHeader(req.Header, watchPaneHeader, pane)
