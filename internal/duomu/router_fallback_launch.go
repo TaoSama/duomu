@@ -257,7 +257,7 @@ func (sp *Super) coldRouterPublishedNoticeLocked(intent routerSwitchIntent, runt
 			}
 		}
 		if c := runtime.Cooldowns[runtime.Primary.key()]; c.CooldownEnd.After(now) {
-			text = fmt.Sprintf("主通道 %s 冷却至 %s，%s", routerFallbackLabel(runtime.Primary), c.CooldownEnd.In(time.Local).Format("01-02 15:04"), text)
+			text = fmt.Sprintf("主通道 %s 冷却至 %s，%s", routerFallbackLabel(runtime.Primary), formatQuotaNoticeTime(c.CooldownEnd), text)
 		}
 	}
 	return &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "info", Text: text, Ref: ref}
