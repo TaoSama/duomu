@@ -408,22 +408,6 @@ func applyDefaultDispatchFallbackSpec(spec *SpawnSpec, picked convChannelTarget)
 	spec.StrictAlias = alias != ""
 }
 
-// resolveDefaultDispatchSpecLocked rewrites an implicit default-dispatch
-// SpawnSpec (ordinary `duomu spawn` with no explicit --kind/--alias/--machine/--model)
-// onto the first available slot in DispatchFailover.Chain when the default
-// dispatch channel is cooling down or unavailable.
-func (sp *Super) resolveDefaultDispatchSpecLocked(spec *SpawnSpec) bool {
-	if spec == nil {
-		return false
-	}
-	picked, ok := sp.nextDefaultDispatchFallbackLocked(*spec, nil)
-	if !ok {
-		return false
-	}
-	applyDefaultDispatchFallbackSpec(spec, picked)
-	return true
-}
-
 func convChannelTargetEqual(a, b convChannelTarget) bool {
 	return a.FromDispatch == b.FromDispatch &&
 		a.SlotID == b.SlotID &&

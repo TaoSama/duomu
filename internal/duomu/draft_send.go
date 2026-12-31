@@ -594,6 +594,10 @@ type draftView struct {
 }
 
 func (s *Server) draftView(id string) (draftView, bool) {
+	return s.draftViewWithGitHub(id, &gitHubDraftItems{})
+}
+
+func (s *Server) draftViewWithGitHub(id string, github *gitHubDraftItems) (draftView, bool) {
 	sup := s.currentSuper()
 	sup.doubtAbandonedDraft(id)
 	sup.mu.Lock()
@@ -617,7 +621,7 @@ func (s *Server) draftView(id string) (draftView, bool) {
 	}
 	v.Channel, v.Topic = t.ext, t.topic
 	if t.ext == managedGitHubID {
-		s.gitHubDraftView(&v, t, e)
+		s.gitHubDraftView(&v, t, e, github)
 	} else if t.conv.ID != "" {
 		s.convDraftView(&v, t, e)
 	}
@@ -707,26 +711,31 @@ func (s *Server) repliedSince(c InboxConv, topic string, since time.Time) (bool,
 	return false, rows.Err()
 }
 
-func (s *Server) gitHubDraftView(v *draftView, t draftTarget, e *Entry) {
+// One request shares a single inbox snapshot, loaded only for GitHub drafts.
+type gitHubDraftItems struct {
+	loaded bool
+	Login  string `json:"login"`
+	Items  []struct {
+		ID     string    `json:"id"`
+		Repo   string    `json:"repo"`
+		Number int       `json:"number"`
+		Actor  string    `json:"actor"`
+		At     time.Time `json:"at"`
+		DoneAt string    `json:"done_at"`
+	} `json:"items"`
+}
+
+func (s *Server) gitHubDraftView(v *draftView, t draftTarget, e *Entry, view *gitHubDraftItems) {
 	v.Label, v.Name, v.Replied = "GitHub", t.id, !e.InboxReminder.RepliedAt.IsZero()
-	ch, ok := s.ext.inboxItemChannels(context.Background())[managedGitHubID]
-	if !ok || !ch.On || len(ch.View) == 0 {
-		return
-	}
-	var view struct {
-		Login string `json:"login"`
-		Items []struct {
-			ID     string    `json:"id"`
-			Repo   string    `json:"repo"`
-			Number int       `json:"number"`
-			Actor  string    `json:"actor"`
-			At     time.Time `json:"at"`
-			DoneAt string    `json:"done_at"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(ch.View, &view); err != nil {
-		log.Printf("draft %s: read GitHub items: %v", v.ID, err)
-		return
+	if !view.loaded {
+		view.loaded = true
+		ch := s.ext.inboxItemChannels(context.Background())[managedGitHubID]
+		if ch.On && len(ch.View) != 0 {
+			if err := json.Unmarshal(ch.View, view); err != nil {
+				log.Printf("draft %s: read GitHub items: %v", v.ID, err)
+				view.Items = nil
+			}
+		}
 	}
 	for _, it := range view.Items {
 		ref := gitHubItemRef(it.Repo, it.Number)
@@ -751,8 +760,9 @@ func (s *Server) inboxReminderDrafts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	drafts := []draftView{}
+	var github gitHubDraftItems
 	for _, id := range ids {
-		if v, ok := s.draftView(strings.TrimSpace(id)); ok {
+		if v, ok := s.draftViewWithGitHub(strings.TrimSpace(id), &github); ok {
 			drafts = append(drafts, v)
 		}
 	}
