@@ -13,19 +13,20 @@ let browser;
 before(async () => { browser = await createRequire(import.meta.url)(playwright).chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function open(t, hash, held) {
+async function open(t, hash, ...held) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce" });
   t.after(() => context.close());
   await context.addInitScript((held) => {
     localStorage.setItem("duomu.lang", JSON.stringify("zh"));
-    const sent = window.__sent = { texts: [], fail: false, release: null };
+    const sent = window.__sent = { texts: [], fail: false, release: null, releases: {} };
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
       window.fetch = async (input, init = {}) => {
         const url = new URL(typeof input === "string" ? input : input.url, location.origin);
-        if (!url.pathname.endsWith(held)) return demo(input, init);
+        const path = held.find((end) => url.pathname.endsWith(end));
+        if (!path) return demo(input, init);
         sent.texts.push(JSON.parse(init.body).text);
-        await new Promise((go) => { sent.release = go; });
+        await new Promise((go) => { sent.release = sent.releases[path] = go; });
         if (sent.fail) return new Response(JSON.stringify({ error: "发送失败" }), { status: 400, headers: { "Content-Type": "application/json" } });
         return demo(input, init);
       };
@@ -134,6 +135,47 @@ for (const mode of Object.keys(GITHUB)) {
   });
 }
 
+for (const mode of Object.keys(GITHUB)) for (const hold of [0, 120]) {
+  test(`GitHub ${mode}: one click ${hold}ms long sends a word still being composed, alone and once`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).click();
+    await page.keyboard.press("End");
+    const keyboard = await page.context().newCDPSession(page);
+    await keyboard.send("Input.imeSetComposition", { text: "你好", selectionStart: 2, selectionEnd: 2 });
+    await release(page);
+    await settled(page, mode);
+    await page.locator(GH_SEND).click({ delay: hold });
+    if (mode === "comment") await page.locator("#ask-ok").click();
+    await sentCount(page, 2);
+    assert.match(await page.evaluate(() => window.__sent.texts[1]), mode === "comment" ? /^你好$/ : /】\n你好\n/);
+    await release(page);
+    await value(page, GH, "");
+    assert.equal(await page.evaluate(() => window.__sent.texts.length), 2);
+  });
+}
+
+const OTHER = "example/shop-web/issues/91", FIRST = "example/shop-api/pulls/412";
+const openItem = async (page, id, mode) => {
+  await page.locator(`[data-gh-item="${id}"] .inbox-open`).click();
+  await page.locator(`[data-gh-current="${id}"] [data-gh-mode="${mode}"]`).click();
+};
+for (const mode of Object.keys(GITHUB)) {
+  test(`GitHub ${mode}: coming back to an item does not send its text again, and the other item is free`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await openItem(page, OTHER, mode);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    assert.equal(await page.locator(GH).inputValue(), "第一条");
+    await release(page);
+    await value(page, GH, "");
+    assert.equal(await page.evaluate(() => window.__sent.texts.length), 1);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+  });
+}
+
 test("GitHub comment: a text typed over the one being sent stays whole", async (t) => {
   const page = await openGitHub(t, "comment");
   await sendGitHub(page, "comment");
@@ -149,7 +191,7 @@ const INPUT = "#inbox-detail [data-conv-input]", HANDOFF = "#inbox-detail [data-
 const pick = (page, mode) => page.locator(`#inbox-detail [data-conv-mode="${mode}"]`).click();
 
 async function openHandoff(t) {
-  const page = await open(t, "#/auto/inbox", "/api/super/say");
+  const page = await open(t, "#/auto/inbox", "/api/super/say", "/api/inbox/reply");
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
   await pick(page, "collie");
   await page.locator(INPUT).fill("第一条");
@@ -197,3 +239,41 @@ test("a chat that could not be handed to Duomu can be handed over again", async 
   await sentCount(page, 2);
   assert.equal(await page.locator(INPUT).inputValue(), "第一条");
 });
+
+for (const [how, submit] of Object.entries({
+  "with Enter": (page) => page.locator(INPUT).press("Enter"),
+  "after a click elsewhere": async (page) => {
+    await page.locator("#inbox-detail .conv-msgs").click({ position: { x: 4, y: 4 } });
+    await page.locator(HANDOFF).click();
+  },
+})) test(`a chat handed over ${how} that failed can be handed over with a click`, async (t) => {
+  const page = await openHandoff(t);
+  await page.evaluate(() => { window.__sent.fail = true; });
+  await submit(page);
+  await sentCount(page, 1);
+  await release(page);
+  await page.waitForFunction((b) => !document.querySelector(b).disabled, HANDOFF);
+  await page.locator(HANDOFF).click({ timeout: 3000 });
+  await sentCount(page, 2);
+});
+
+// The second text goes out with the first still in front of it, by the other way.
+const WAYS = { collie: ["/api/super/say", HANDOFF], reply: ["/api/inbox/reply", "#inbox-detail [data-conv-send-reply]"] };
+for (const [first, second] of [["collie", "reply"], ["reply", "collie"]]) for (const order of [[first, second], [second, first]]) {
+  test(`a text sent by ${first}, then more by ${second}, leaves nothing when ${order[0]} answers first`, async (t) => {
+    const page = await openHandoff(t);
+    await pick(page, first);
+    await page.locator(WAYS[first][1]).click();
+    await sentCount(page, 1);
+    await pick(page, second);
+    await page.locator(INPUT).press("End");
+    await page.keyboard.type("第二条");
+    await page.locator(WAYS[second][1]).click();
+    await sentCount(page, 2);
+    for (const way of order) {
+      await page.evaluate((path) => window.__sent.releases[path](), WAYS[way][0]);
+      await page.waitForFunction((b) => document.querySelector(b)?.disabled !== true, WAYS[way][1]);
+    }
+    await value(page, INPUT, "");
+  });
+}

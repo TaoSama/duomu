@@ -62,7 +62,7 @@
 "inbox-load-failure-browser.test.mjs": 55,
 "inbox-loading-shift-browser.test.mjs": 22,
 "inbox-message-hotspots-browser.test.mjs": 13,
-"inbox-pending-input-browser.test.mjs": 15,
+"inbox-pending-input-browser.test.mjs": 40,
 "inbox-preload-browser.test.mjs": 70,
 "inbox-profile-browser.test.mjs": 19,
 "inbox-send-refresh-input-browser.test.mjs": 45,
