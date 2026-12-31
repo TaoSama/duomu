@@ -52,7 +52,7 @@ func TestConfirmAnswerNamesWhatComesNext(t *testing.T) {
 	} {
 		d := newDirectConfirm(t)
 		asked := d.says(true, "/ai 发给elsewhere群")
-		d.do(assistantFor(asked), "send_message", sendElsewhere("一").args)
+		d.asksFirst(assistantFor(asked), "send_message", sendElsewhere("一").args)
 		d.answers(asked, answer, runInfo{})
 		if got := d.approves(); got.OwnerGoesOn != goesOn {
 			t.Errorf("%q: goes on %v", answer, got.OwnerGoesOn)
