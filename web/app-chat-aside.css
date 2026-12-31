@@ -14,7 +14,7 @@
 .aside-status { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--t-meta); font-size: var(--fs-small); }
 .aside-status:empty { display: none; }
 /* Shared rules stretch a dialog's direct form; here the composer keeps its own height. */
-.aside-sheet > form.composer { flex: none; padding: 6px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.aside-sheet > form.composer { flex: none; padding: 6px 12px 12px; padding-bottom: max(12px, var(--safe-b, env(safe-area-inset-bottom))); }
 /* Docked beside the conversation when app-chat-aside.js finds room by the
    pinned task panel's measure; it sets --aside-dock-width. */
 @media (min-width: 600px) {

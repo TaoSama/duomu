@@ -9,8 +9,6 @@
   html[data-mobile-platform="ios"]:not(.kb-open) {
     --safe-b: max(env(safe-area-inset-bottom), env(safe-area-inset-left) / 3);
   }
-  /* Nothing follows the terminal keys, so they must not tuck under a composer. */
-  html[data-mobile-platform="ios"]:not(.kb-open) .viewer[data-mode="screen"] ~ .keys { margin-bottom: 0; }
 
   /* ── Navigation rail: icons only, 44px targets ── */
   body.mob-5tab.show-main .app {

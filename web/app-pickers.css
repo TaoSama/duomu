@@ -130,7 +130,7 @@ select.picked { display: none; }
 .kind:empty { display: none; }
 
 /* a terminal takes a plain command line: one full-width row, monospace */
-.detail:not(.chat-mode) .composer { padding: 8px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.detail:not(.chat-mode) .composer { padding: 8px 12px 12px; padding-bottom: max(12px, var(--safe-b, env(safe-area-inset-bottom))); }
 .detail:not(.chat-mode) .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; border-radius: calc(12px * var(--round)); box-shadow: none; }
 .detail:not(.chat-mode) .cbox .files { width: 100%; }
 .detail:not(.chat-mode) .cbox > :is(.composer-queue-bar, .prompt-placeholder-bar) { flex: 1 1 100%; }
