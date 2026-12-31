@@ -14,6 +14,7 @@ duomuApp.register(function* (shared) {
     get setHaOutageActive() { return setHaOutageActive; },
     get isHaFormActive() { return isHaFormActive; },
     get haMachinesChanged() { return haMachinesChanged; },
+    get machineUnseen() { return machineUnseen; },
     get fleetUnseen() { return fleetUnseen; },
     get writeRefused() { return writeRefused; },
     get refusedToast() { return refusedToast; },
@@ -211,6 +212,7 @@ duomuApp.register(function* (shared) {
   // A hub that stopped writing has let its computers go. They join the other
   // hub, and this one cannot tell which of them are online there.
   const fleetUnseen = (st = haStatus) => st?.mode === "ha" && st.role === "fenced";
+  const machineUnseen = (m) => fleetUnseen() && !(m.hub || m.local || !m.id);
   const onOtherHub = (st) => st?.sys === "standby" && fleetUnseen(st);
 
   // ───────────────────────────── A write this hub refused (code ha_fenced)
@@ -218,7 +220,9 @@ duomuApp.register(function* (shared) {
   let refused = null; // { text, url } as last shown
   function describeRefusal({ role, lease }) {
     if (role === "standby") return { text: t("ha.refusedStandby"), url: "" };
-    if (role !== "fenced" || haStatus?.sys === "switching" || !lease?.holder_id || lease.holder_id === "primary") {
+    // The refusal may know of a switch that the status read before it was still in.
+    const switching = haStatus?.sys === "switching" && haStatus.lease?.epoch === lease?.epoch;
+    if (role !== "fenced" || switching || !lease?.holder_id || lease.holder_id === "primary") {
       return { text: t("ha.refusedPaused"), url: "" };
     }
     return { text: t("ha.refusedFenced", { standby: lease.holder }), url: normalizeWarmUrl(lease.holder_url || haStatus?.standby_url)?.cleanUrl || "" };

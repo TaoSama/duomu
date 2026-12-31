@@ -9,7 +9,7 @@
     buildChartConfigs, renderChartSVGAndMarkers, renderBlackboxHTML,
   } = C;
 
-  function mount({ api, esc, ico, narrow, bytesText, rateText, pctText }) {
+  function mount({ api, esc, ico, narrow, bytesText, rateText, pctText, unseen = () => false }) {
     const machineStates = new Map(); // id -> { range, anchor, selectedSnapT, cache, loading, error }
     let panel = null;
     let machine = null;
@@ -227,6 +227,8 @@
       const alivePts = pts.filter((p) => !p.gap);
       const gaps = extractGaps(pts, data.from, data.to, data.step || spec.step, data.online, data.gaps);
       const online = !!data.online;
+      const hidden = !online && unseen(machine);
+      if (hidden) for (const g of gaps) if (g.kind === "offline") Object.assign(g, { kind: "trailing", label: tx("mon.gapTrailing", "暂无新样本") });
       const anchored = !!data.anchored;
       const lastSampleAt = data.last_sample_at || (alivePts.at(-1)?.t || 0);
       const lastSnapOrPt = data.blackbox?.at(-1) || data.latest_blackbox || alivePts.at(-1);
@@ -249,7 +251,7 @@
         <div class="mon-banner" role="status">
           <span class="mon-banner-ic">${ico("wifi-off")}</span>
           <div class="mon-banner-t">
-            <b>${esc(machine.name)} ${esc(tx("mon.offlineTitle", "已离线"))}${lastSampleAt ? ` · ${esc(tx("mon.lastSample", "最后样本 {t}", { t: fmtTime(lastSampleAt, "mdhms") }))}${lastMemPct ? `（${esc(tx("mc.mem", "内存"))} ${lastMemPct}%）` : ""}` : ""}</b>
+            <b>${esc(machine.name)} ${esc(hidden ? tx("ha.unseen", "看不到") : tx("mon.offlineTitle", "已离线"))}${lastSampleAt ? ` · ${esc(tx("mon.lastSample", "最后样本 {t}", { t: fmtTime(lastSampleAt, "mdhms") }))}${lastMemPct ? `（${esc(tx("mc.mem", "内存"))} ${lastMemPct}%）` : ""}` : ""}</b>
             <span>${esc(tx("mon.offlineDesc", "当前窗口右端为 {to}；数据持久化于 Hub 独立 metrics.db", { to: fmtTime(data.to, "mdhm") }))}</span>
           </div>
           <div class="mon-banner-acts">${bannerAct}</div>
@@ -266,7 +268,9 @@
         ? tx("mon.onlineStatus", "样本时间 {t} · 每 10s 落库", { t: fmtTime(lastSampleAt || data.to, "mdhms") })
         : (anchored
           ? tx("mon.anchoredStatus", "断联前回放 · 窗口右端 {t}", { t: fmtTime(data.to, "mdhm") })
-          : tx("mon.offlineStatus", "离线态 · 窗口右端 {t}", { t: fmtTime(data.to, "mdhm") }));
+          : hidden
+            ? tx("mon.unseenStatus", "看不到 · 窗口右端 {t}", { t: fmtTime(data.to, "mdhm") })
+            : tx("mon.offlineStatus", "离线态 · 窗口右端 {t}", { t: fmtTime(data.to, "mdhm") }));
 
       const rangeSeg = RANGE_KEYS.map((r) =>
         `<button type="button" class="${range === r ? "on" : ""}" data-mon-range="${r}">${r}</button>`

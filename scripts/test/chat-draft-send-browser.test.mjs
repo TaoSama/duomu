@@ -261,3 +261,14 @@ test("only an answer the page knows settles a send; anything else leaves it unkn
     assert.equal(await other.evaluate(() => hub.calls.length), 1);
   }
 });
+
+test("a hub that takes no writes has not sent the draft", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP);
+  await page.evaluate(() => { hub.reply = (_, answer) => answer({ error: "x", code: "ha_fenced", role: "fenced" }, 503); });
+  await page.click("[data-draft-send]");
+  await page.waitForFunction(() => hub.calls.length === 1 && !document.querySelector("[data-draft-send][disabled]"));
+  await waitCard(page, ".draft-hint");
+  const shown = await card(page);
+  assert.doesNotMatch(shown.hint, /不确定/);
+  assert.deepEqual([shown.button, shown.disabled], ["直接发送", false]);
+});

@@ -61,7 +61,7 @@ duomuApp.register(function* (shared) {
   const level = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
   const machineMonitor = window.duomuMachineMonitor?.mount({
     api: shared.api, esc: shared.esc, ico: shared.ico, narrow: shared.narrow,
-    bytesText, rateText, pctText,
+    bytesText, rateText, pctText, unseen: (m) => !!shared.machineUnseen?.(m),
   }) || { attach() {}, detach() {}, forget() {} };
 
   function applySummaryEntry(entry) {
@@ -300,7 +300,7 @@ duomuApp.register(function* (shared) {
     const busyText = busy ? (globalThis.DuomuI18n?.t("mc.agentBusy", { n: busy }) ?? `，${busy} 个在工作`) : "";
     const agentTitle = mine.length ? (globalThis.DuomuI18n?.t("mc.agentCount", { n: mine.length, busy: busyText }) ?? `${mine.length} 个 Agent${busyText}`) : (globalThis.DuomuI18n?.t("mc.noAgents") ?? "没有 Agent");
     const badge = shared.connBadgeInfo ? shared.connBadgeInfo(m) : { cls: "", text: m.online ? (globalThis.DuomuI18n?.t("dev.online") ?? "在线") : (globalThis.DuomuI18n?.t("dev.offline") ?? "离线") };
-    const said = !m.online ? (globalThis.DuomuI18n?.t("mc.offlineLast", { state: badge.text, time: (0, shared.when)(m.last_seen) }) ?? `${badge.text} · 上次 ${(0, shared.when)(m.last_seen)}`) : agentTitle;
+    const said = !m.online ? (globalThis.DuomuI18n?.t(shared.machineUnseen?.(m) ? "mc.unseenLast" : "mc.offlineLast", { time: (0, shared.when)(m.last_seen) }) ?? `离线 · 上次 ${(0, shared.when)(m.last_seen)}`) : agentTitle;
     const quota = m.online && m.workers_limit > 0 ? (globalThis.DuomuI18n?.t("mc.workersQuota", { running: m.workers_running || 0, limit: m.workers_limit }) ?? `运行中 ${m.workers_running || 0}/${m.workers_limit}`) : "";
     const guardTag = !m.online ? "" : m.guard === "critical" ? `<span class="tag bad" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.DuomuI18n?.t("mc.guardCrit") ?? "已熔断"}</span>` : m.guard === "warning" ? `<span class="tag attn" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.DuomuI18n?.t("mc.guardWarn") ?? "资源预警"}</span>` : "";
     const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);

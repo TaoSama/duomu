@@ -293,7 +293,7 @@ duomuApp.register(function* (shared) {
   }
 
   const connDotClass = (connState, fallback = "online") => MODEL().connDotClass(connState, fallback);
-  const connBadgeInfo = (m) => shared.fleetUnseen?.() && !m.hub
+  const connBadgeInfo = (m) => shared.machineUnseen?.(m)
     ? { cls: "is-offline", text: t("ha.unseen", null, "看不到") }
     : MODEL().connBadgeInfo(m, t);
 

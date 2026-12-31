@@ -308,7 +308,10 @@ duomuApp.register(function* (shared) {
     try {
       if (entry && !entry.id) {
         if (action === "delete") shared.pendingSays.splice(shared.pendingSays.indexOf(entry), 1);
-        else await (0, shared.submitSuperSay)(entry);
+        else {
+          const refusal = await (0, shared.submitSuperSay)(entry);
+          if (refusal) throw refusal;
+        }
         (0, shared.renderSide)();
         (0, shared.renderSuper)();
       } else {

@@ -12,6 +12,9 @@ duomuApp.register(function* (shared) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
     mine.client_id ||= newClientID();
     mine.pending = true;
+    // An earlier try without an answer may have arrived, whatever comes of this one.
+    const unanswered = mine.receipt?.state === "unknown";
+    let refusal = null;
     mine.receipt = { state: "sending" };
     const drawn = mine._drawnText === mine.text;
     delete mine._drawnText;
@@ -64,11 +67,12 @@ duomuApp.register(function* (shared) {
         if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(settledId);
         if (typeof shared.toast === "function") (0, shared.toast)(localizedMsg, "attn");
       } else {
-        const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
+        if (err.code === "ha_fenced") refusal = err; // turned away before anything was read
+        const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed" || (refusal && !unanswered);
         const localizedErr = typeof globalThis.DuomuI18n?.localizeServerText === "function" ? globalThis.DuomuI18n.localizeServerText(err.message) : err.message;
         mine.receipt = {
           state: rejected ? "failed" : "unknown", retry: true,
-          reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? localizedErr : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
+          reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected || refusal ? localizedErr : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
           finished: new Date().toISOString(),
         };
       }
@@ -79,6 +83,7 @@ duomuApp.register(function* (shared) {
       const hit = document.querySelector?.(`#super-thread .msg[data-id="${CSS.escape(mine.id)}"]`);
       if (hit && typeof shared.replayClass === "function") (0, shared.replayClass)(hit, "flash");
     }
+    return refusal;
   }
 
   function newClientID() {
@@ -157,6 +162,13 @@ duomuApp.register(function* (shared) {
     (0, shared.renderSuper)(restore ? { force: true, restore } : { force: true, scrollBottom: true });
     mine._drawnText = mine.text; // submitting it unchanged needs no second draw
     if (!restore) (0, shared.markSuperRead)();
+    const takeBack = () => {
+      const at = shared.pendingSays.indexOf(mine);
+      if (at >= 0) shared.pendingSays.splice(at, 1);
+      (0, shared.renderSide)();
+      (0, shared.renderSuper)();
+      typing?.afterAbort(isPick);
+    };
     try {
       if (mentionReady) {
         const [message, mentions] = await Promise.all([ready, mentionReady]);
@@ -166,14 +178,13 @@ duomuApp.register(function* (shared) {
         mine.text = await ready;
       }
     } catch (err) {
-      shared.pendingSays.splice(shared.pendingSays.indexOf(mine), 1);
-      (0, shared.renderSide)();
-      (0, shared.renderSuper)();
-      typing?.afterAbort(isPick);
+      takeBack();
       throw err;
     }
     typing?.beforeSubmit(isPick);
-    await submitSuperSay(mine, restore ? { restore } : undefined);
+    const refusal = await submitSuperSay(mine, restore ? { restore } : undefined);
+    // For sure not sent: the caller puts it back where it was written.
+    if (refusal) { takeBack(); throw refusal; }
     typing?.afterSend(isPick);
     if (!restore) (0, shared.markSuperRead)();
     return mine;

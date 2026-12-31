@@ -138,7 +138,7 @@
       try { data = await api("/api/wb/asks", { body }); }
       catch (err) {
         if (session.epoch !== epoch) return;
-        if (err.status && err.status < 500 && err.status !== 408) { retries.delete(key); throw err; }
+        if (err.code === "ha_fenced" || err.status && err.status < 500 && err.status !== 408) { retries.delete(key); throw err; }
         retries.set(key, body);
         throw new Error(tx("wb.askUncertainErr", "发送结果未确认，可再次发送同一问题以核对。"), { cause: err });
       }

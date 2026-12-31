@@ -1777,3 +1777,14 @@ test("SE30-03 review: 500 i18n (zh/en) for chunked & direct uploads, 520-530 ret
     );
   }
 });
+
+test("a hub that takes no writes ends an upload at once, other 503s are tried again", async () => {
+  for (const [code, calls] of [["ha_fenced", 1], ["", 3]]) {
+    let n = 0;
+    await assert.rejects(loadXfer().uploadFile(new File([new Uint8Array(64)], "big.bin"), {
+      chunkSize: 16, retryDelays: [1, 1],
+      fetch: async () => { n++; return new Response(JSON.stringify({ error: "no writes", code }), { status: 503, headers: { "Content-Type": "application/json" } }); },
+    }), (err) => err.message === "no writes" && err.status === 503);
+    assert.equal(n, calls, code || "plain 503");
+  }
+});

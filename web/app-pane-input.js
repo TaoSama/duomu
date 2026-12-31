@@ -522,7 +522,7 @@ duomuApp.register(function* (shared) {
           f.verifyErr = false;
           (0, shared.seedImage)(d.path, file, machine);
         }
-      }).catch((err) => { if (f.abort !== ctl) return; f.retrying = false; f.err = err.message; (0, shared.toast)(`${f.name}：${err.message}`, "attn"); }).finally(() => {
+      }).catch((err) => { if (f.abort !== ctl) return; f.retrying = false; f.err = shared.refusedToast?.(err.message).text ?? err.message; (0, shared.toast)(`${f.name}：${f.err}`, "attn"); }).finally(() => {
         if (draft?.files.includes(f)) { f.stamp = duomuShareStorage.newID(); saveFiles(draft); }
         draw();
       });

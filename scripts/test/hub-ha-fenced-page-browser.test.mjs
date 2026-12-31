@@ -75,7 +75,7 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
 
       await toast(page).waitFor();
       assert.equal(await toast(page).locator(".toast-msg").innerText(),
-        en ? "Now on standby-east. Read-only here." : "已切到 standby-east，这里只读");
+        en ? "On standby-east · read-only" : "已切到 standby-east，这里只读");
       await toast(page).locator(".toast-act").click();
       assert.deepEqual(await page.evaluate(() => window.opened), [["https://standby-east.example.com", "_blank", "noopener"]]);
 
@@ -118,8 +118,10 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
       const before = window.fetch;
       window.fetch = async (input, init) => {
         const res = await before(input, init);
-        if (new URL(String(input), location.href).pathname !== "/api/devices" || window.__duomuDemoHA.role === "primary") return res;
+        const { pathname } = new URL(String(input), location.href);
+        if (!["/api/devices", "/api/metrics/history"].includes(pathname) || window.__duomuDemoHA.role === "primary") return res;
         const body = await res.json();
+        if (pathname === "/api/metrics/history") return Response.json({ ...body, online: false, gaps: undefined });
         for (const d of body.devices) if (d.kind === "machine") Object.assign(d, { online: false, conn_state: "offline" });
         return Response.json(body);
       };
@@ -136,9 +138,64 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
     }
     await cards.first().locator(".mc-open-mon").tap();
     assert.equal((await page.locator("#mx .mc-on").innerText()).trim(), unseen);
+    await page.locator("#mx .mon-banner").waitFor();
+    assert.doesNotMatch(await page.locator("#mx").innerText(), /离线|(?<!pre-)offline/i);
     await page.locator("#mx [data-machine-back]").tap();
     await setHA(page, null);
     await page.waitForFunction((gone) => { const el = document.querySelector("#dev-machines"); return el && !el.innerText.includes(gone); }, unseen);
+  });
+
+  test("a message and an answer stay where they were written", async (t) => {
+    const page = await open(t, { width: 1440, height: 900 }), input = page.locator("#super-input");
+    await toStandby(page);
+    const refused = async () => {
+      await toast(page).waitFor();
+      assert.equal(await toast(page).locator(".toast-msg").innerText(), "已切到 standby-east，这里只读");
+      assert.equal(await page.getByText("不确定送进去没有").count(), 0);
+      await page.evaluate(() => document.querySelector("#toasts").replaceChildren());
+    };
+    await input.fill("停写时写的话");
+    await input.press("Enter");
+    await refused();
+    assert.equal(await input.inputValue(), "停写时写的话");
+    assert.equal(await page.locator("#super-thread .msg", { hasText: "停写时写的话" }).count(), 0);
+
+    const option = page.locator("#super-thread .reply-opts:not(.settled-tray) [data-opt]:not([data-delegate]):visible").last(), label = await option.innerText();
+    const id = await option.evaluate((el) => el.closest("[data-entry]").dataset.entry);
+    await option.click();
+    await refused();
+    const again = page.locator(`#super-thread [data-entry="${id}"] [data-opt]`, { hasText: label }).first();
+    assert.equal(await again.isEnabled(), true, "can be chosen again");
+
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.querySelector("#super-input").value === "停写时写的话");
+  });
+
+  test("a session keeps its message too", async (t) => {
+    const page = await open(t, { width: 1440, height: 900 });
+    const id = await page.evaluate(async () => (await (await fetch("/api/state")).json()).agents.find((a) => !a.machine && a.status === "idle").pane_id);
+    await page.evaluate((pane) => { location.hash = "#/p/" + encodeURIComponent(pane); }, id);
+    const input = page.locator("#input");
+    await input.waitFor();
+    await toStandby(page);
+    await input.fill("给会话的话");
+    await input.press("Enter");
+    await toast(page).waitFor();
+    assert.equal(await toast(page).locator(".toast-msg").innerText(), "已切到 standby-east，这里只读");
+    await page.waitForFunction(() => document.querySelector("#input").value === "给会话的话");
+  });
+
+  test("a refusal right after the switch goes by its own lease, not the status read during it", async (t) => {
+    const page = await open(t, { width: 390, height: 844, lang: "en" });
+    await setHA(page, { role: "fenced", failover: { state: "switching", action: "drill", step: 3 } });
+    await write(page);
+    await toast(page).waitFor();
+    assert.equal(await toast(page).innerText(), "Switching hubs · read-only for now");
+    // The page's next reads fail, so it still holds that status.
+    await page.evaluate(() => { const before = window.fetch; window.fetch = (input, init) => String(input).includes("/api/ha/status") ? Promise.reject(new TypeError("cut")) : before(input, init); });
+    await toStandby(page);
+    await write(page);
+    await page.waitForFunction(() => [...document.querySelectorAll("#toasts .toast-msg")].at(-1)?.textContent === "On standby-east · read-only");
   });
 
   test("no standby address or no settled hub: no button", async (t) => {
