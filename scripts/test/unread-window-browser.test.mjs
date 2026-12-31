@@ -345,6 +345,23 @@ async function chatState(page) {
   });
 }
 
+// The first paint (startup rows or the saved snapshot) already ends at the latest message, then
+// the window around the read boundary replaces it until live data arrives and the rows between are
+// loaded. Only a list holding both ends, with nothing newer left to load, is the finished one.
+async function waitForUnreadToLatest(page, anchorId, latestId, label) {
+  await page.waitForFunction(
+    ([anchor, latest]) => {
+      const ids = [...document.querySelectorAll("#super-thread .msg[data-id]")].map((el) => el.dataset.id);
+      return ids.at(-1) === latest && ids.includes(anchor) && !document.querySelector("#super-thread [data-load-newer]");
+    },
+    [anchorId, latestId],
+    { timeout: 5000 },
+  ).catch(async (err) => {
+    const { firstId, lastId, hasNewerBtn } = await chatState(page);
+    throw new Error(`${label}: list never filled from ${anchorId} to ${latestId}, stuck at ${firstId}..${lastId}, load-newer=${hasNewerBtn}`, { cause: err });
+  });
+}
+
 async function saveSnapAndReload(page) {
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { value: true, configurable: true });
@@ -383,12 +400,7 @@ test("unread 0, 40, 70, 200 (and 200+events): cold open and warm reload always s
 
       // 1. First (cold) open via startup=1
       await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-      await page.waitForFunction(
-        (id) => document.querySelector("#super-thread .msg[data-id]:last-of-type")?.dataset.id === id ||
-          [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
-        expectedLatest,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, expectedAnchor, expectedLatest, `${tc.label} cold`);
       await page.waitForTimeout(150);
       const cold = await chatState(page);
       assert.equal(cold.lastId, expectedLatest, `${tc.label} cold: latest message must be present`);
@@ -403,11 +415,7 @@ test("unread 0, 40, 70, 200 (and 200+events): cold open and warm reload always s
 
       // 2. Repeated (warm) open via localStorage snapshot
       await saveSnapAndReload(page);
-      await page.waitForFunction(
-        (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
-        expectedLatest,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, expectedAnchor, expectedLatest, `${tc.label} warm reload`);
       await page.waitForTimeout(150);
       const warm = await chatState(page);
       assert.equal(warm.lastId, expectedLatest, `${tc.label} warm reload: latest message must be present`);
