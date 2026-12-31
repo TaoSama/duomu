@@ -438,3 +438,143 @@ func TestRouterUntestedPrimaryIsNotAnnounced(t *testing.T) {
 		t.Fatalf("announced an untested primary: %+v", sp.notifyBuf)
 	}
 }
+
+// A pane that a switch left open keeps its name, "collie", and its folder. No
+// later launch may take it for the current main session.
+func TestRouterKeptPaneIsNotTakenBack(t *testing.T) {
+	restart := func(t *testing.T, sp *Super, _ *fakeHerdr, _ string) {
+		if err := sp.RestartRouter(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		waitRouterLaunch(t, sp)
+	}
+	exit := func(t *testing.T, sp *Super, f *fakeHerdr, current string) {
+		f.mu.Lock()
+		delete(f.ws, f.panes[current].ws)
+		delete(f.panes, current)
+		f.mu.Unlock()
+		sp.mu.Lock()
+		sp.invalidateRouterLiveLocked()
+		sp.routerLaunchAt = time.Time{}
+		sp.mu.Unlock()
+		launchRouter(t, sp)
+	}
+	dream := func(t *testing.T, sp *Super, _ *fakeHerdr, _ string) {
+		if err := sp.StartDream(t.Context(), "test"); err != nil {
+			t.Fatal(err)
+		}
+		var run *dreamRun
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			sp.mu.Lock()
+			run = sp.dream
+			started := run != nil && run.started
+			sp.mu.Unlock()
+			if started {
+				break
+			}
+			if run == nil || time.Now().After(until) {
+				t.Fatal("the dream did not start")
+			}
+		}
+		sp.finishDream(t.Context(), run, false)
+		waitRouterLaunch(t, sp)
+	}
+	for name, relaunch := range map[string]func(*testing.T, *Super, *fakeHerdr, string){"restart": restart, "nightly dream": dream, "the backup exits": exit} {
+		for _, switches := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s after %d switches", name, switches), func(t *testing.T) {
+				sp, f, pane, now := newOutageRouterTest(t, "idle", backgroundScreen)
+				rt := &sp.routerFallback
+				var kept []string
+				for range switches {
+					if !takeOver(t, sp, f, pane, nil) {
+						t.Fatal("the old pane was closed")
+					}
+					kept = append(kept, pane)
+					pane = rt.Intent.NewPane
+					f.mu.Lock()
+					f.panes[pane].screen = backgroundScreen
+					f.mu.Unlock()
+					*now = now.Add(time.Hour)
+					if len(kept) < switches { // the backup runs out, then recovers
+						if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+						rt.Phase, rt.Active, rt.CurrentSlotID, rt.Intent = fallbackExhausted, false, "", nil
+					}
+				}
+				rt.Intent, rt.PendingTail = nil, nil // the new session took the handoff
+				sp.mu.Lock()
+				err := sp.saveRouterFallbackLocked()
+				sp.routerFallback = routerFallbackRuntime{} // the hub restarts
+				sp.invalidateRouterLiveLocked()
+				sp.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sp.loadRouterFallback(); err != nil {
+					t.Fatal(err)
+				}
+				if live, ok := sp.liveAgents(t.Context()); !ok || live[routerName].Pane != pane {
+					t.Fatalf("after a hub restart the main session is %q, want %q", live[routerName].Pane, pane)
+				}
+
+				for round := range 2 {
+					relaunch(t, sp, f, pane)
+					live, _ := sp.liveAgents(t.Context())
+					current := live[routerName].Pane
+					if current == "" || slices.Contains(kept, current) {
+						t.Fatalf("round %d: the main session is %q, kept panes %v", round, current, kept)
+					}
+					routers := 0
+					f.mu.Lock()
+					for id, p := range f.panes {
+						if validRouterName(p.name) && !slices.Contains(kept, id) {
+							routers++
+						}
+					}
+					for _, id := range kept {
+						if f.panes[id] == nil {
+							t.Errorf("round %d: closed the kept pane %s", round, id)
+						}
+					}
+					f.mu.Unlock()
+					if routers != 1 {
+						t.Fatalf("round %d: %d main sessions besides the kept ones", round, routers)
+					}
+					pane = current
+				}
+			})
+		}
+	}
+}
+
+// The record lasts as long as the pane, even if the user renames its workspace.
+func TestRouterForgetsAKeptPaneOnceItCloses(t *testing.T) {
+	sp, f, pane, _ := newOutageRouterTest(t, "idle", backgroundScreen)
+	if !takeOver(t, sp, f, pane, nil) {
+		t.Fatal("the old pane was closed")
+	}
+	prune := func() {
+		all, err := sp.listRouterWorkspaces(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp.prunePreservedRouterWorkspaces(all)
+	}
+	f.mu.Lock()
+	ws := f.panes[pane].ws
+	f.ws[ws] = "my old session"
+	f.mu.Unlock()
+	prune()
+	if sp.routerFallback.KeptPanes[pane] != ws {
+		t.Fatal("renaming its workspace lost the kept pane")
+	}
+	f.mu.Lock()
+	delete(f.panes, pane)
+	delete(f.ws, ws)
+	f.mu.Unlock()
+	prune()
+	if len(sp.routerFallback.KeptPanes) != 0 {
+		t.Fatalf("still remembers a closed pane: %v", sp.routerFallback.KeptPanes)
+	}
+}

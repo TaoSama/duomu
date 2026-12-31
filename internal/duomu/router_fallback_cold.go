@@ -188,7 +188,7 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 				return false, err
 			}
 			if intent.KeepOldAtWork && sp.routerPaneWork(ctx, p.ID, lists.agents[p.ID].AgentStatus) != paneFree {
-				return sp.keepOldColdRouter(intent, ws)
+				return sp.keepOldColdRouter(intent, ws, p.ID)
 			}
 			if err := sp.archiveOldColdRouter(intent, machine, lists.agents[p.ID]); err != nil {
 				return false, err

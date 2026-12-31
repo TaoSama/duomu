@@ -398,7 +398,7 @@ func (sp *Super) routerFallbackAliasMissingLocked(_ context.Context, target rout
 func (rt routerFallbackRuntime) cleared() routerFallbackRuntime {
 	return routerFallbackRuntime{
 		HubInstanceID: rt.HubInstanceID, SwitchGen: rt.SwitchGen + 1,
-		PreservedWorkspaces: rt.PreservedWorkspaces, PendingTail: rt.PendingTail,
+		PreservedWorkspaces: rt.PreservedWorkspaces, KeptPanes: rt.KeptPanes, PendingTail: rt.PendingTail,
 		RetiredRecoveryPanes: rt.retireInterruptedRecovery(),
 	}
 }

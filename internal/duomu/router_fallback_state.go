@@ -74,6 +74,7 @@ type routerFallbackRuntime struct {
 	RecoveryEntryID           string                         `json:"recovery_entry_id,omitempty"`
 	Cooldowns                 map[string]routerCooldownEntry `json:"cooldowns,omitempty"`
 	PreservedWorkspaces       map[string]string              `json:"preserved_workspaces,omitempty"`
+	KeptPanes                 map[string]string              `json:"kept_panes,omitempty"` // pane left open by a switch → its preserved workspace
 	RetiredRecoveryPanes      map[string]retiredRecoveryPane `json:"retired_recovery_panes,omitempty"`
 	Intent                    *routerSwitchIntent            `json:"intent,omitempty"`
 	PendingTail               *coldSwitchTailRef             `json:"pending_tail,omitempty"`
