@@ -134,6 +134,6 @@ func (sp *Super) keepOldColdRouter(intent *routerSwitchIntent, ws Workspace, pan
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.invalidateRouterLiveLocked()
-	sp.addEntryLocked("event", mainThread, "原会话还有活在做，没有关闭，可在终端查看", "", "info")
+	sp.addEntryLocked("event", mainThread, "原会话还有活在做或有字没发出，没有关闭，可在终端查看", "", "info")
 	return true, nil
 }

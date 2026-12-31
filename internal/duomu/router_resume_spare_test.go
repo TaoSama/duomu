@@ -223,7 +223,10 @@ func TestRouterResumeLeavesWorkRunning(t *testing.T) {
 		"another title":              {"claude", "blocked", strings.Replace(claudeLimitMenu, "What do you want to do?", "How should the job handle this?", 1), maxWait, true},
 		"another CLI's menu":         {"claude", "blocked", codexUsageMenu, maxWait, true},
 		"Codex runs a command":       {"codex", "blocked", "  Would you like to run the following command?\n\n  $ echo Approaching rate limits\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel", maxWait, true},
-		"typing on the page":         {"claude", "idle", "❯ ", maxWait, false},
+		"typing on the page":         {"claude", "idle", "❯ ", maxWait, true},
+		"text not sent, Claude":      {"claude", "idle", "❯ half a thought", 0, true},
+		"text not sent, Codex":       {"codex", "idle", "› half a thought", 0, true},
+		"text not sent, Antigravity": {"agy", "idle", "> half a thought", 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			typing := name == "typing on the page"
