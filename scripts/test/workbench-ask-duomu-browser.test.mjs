@@ -157,32 +157,30 @@ async function openExtension(t, shape) {
 }
 
 for (const [locale, shape] of [["zh-CN", { width: 360, height: 800, mobile: true }], ["en-US", { width: 1440, height: 900 }]]) {
-  {
-    test(`${shape.width}px ${locale}: an extension's summary is shown before it is sent`, async (t) => {
-      const page = await openExtension(t, { ...shape, locale });
-      const button = page.locator(questions).nth(1), question = await button.innerText();
-      const preview = await page.locator("#wb-assistant-preview").innerText();
-      await page.locator("#wb-assistant-question").fill("draft");
-      await button.click();
-      await page.locator(confirmBox).waitFor();
-      assert.deepEqual(await wording(page), WORDING[locale]);
-      assert.equal(await page.locator("#wb-confirm-detail").innerText(), preview);
+  test(`${shape.width}px ${locale}: an extension's summary is shown before it is sent`, async (t) => {
+    const page = await openExtension(t, { ...shape, locale });
+    const button = page.locator(questions).nth(1), question = await button.innerText();
+    const preview = await page.locator("#wb-assistant-preview").innerText();
+    await page.locator("#wb-assistant-question").fill("draft");
+    await button.click();
+    await page.locator(confirmBox).waitFor();
+    assert.deepEqual(await wording(page), WORDING[locale]);
+    assert.equal(await page.locator("#wb-confirm-detail").innerText(), preview);
 
-      await page.locator('#wb-confirm [value="cancel"]').click();
-      await page.locator(confirmBox).waitFor({ state: "detached" });
-      await page.waitForFunction((text) => document.activeElement.textContent === text, question);
-      assert.deepEqual(await asked(page), []);
-      assert.equal(await page.locator("#wb-assistant").isVisible(), true);
-      assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
+    await page.locator('#wb-confirm [value="cancel"]').click();
+    await page.locator(confirmBox).waitFor({ state: "detached" });
+    await page.waitForFunction((text) => document.activeElement.textContent === text, question);
+    assert.deepEqual(await asked(page), []);
+    assert.equal(await page.locator("#wb-assistant").isVisible(), true);
+    assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
 
-      await button.click();
-      await page.locator('#wb-confirm [value="ok"]').dblclick();
-      await page.locator("#wb-assistant-turns .msg.user").waitFor();
-      const sent = await asked(page);
-      assert.deepEqual(sent.map((ask) => [ask.module, ask.question, ask.summary]), [[EXTENSION, question, preview]]);
-      assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
-    });
-  }
+    await button.click();
+    await page.locator('#wb-confirm [value="ok"]').dblclick();
+    await page.locator("#wb-assistant-turns .msg.user").waitFor();
+    const sent = await asked(page);
+    assert.deepEqual(sent.map((ask) => [ask.module, ask.question, ask.summary]), [[EXTENSION, question, preview]]);
+    assert.equal(await page.locator("#wb-assistant-question").inputValue(), "draft");
+  });
 }
 
 test("a typed question about an extension goes out without the confirmation", async (t) => {
