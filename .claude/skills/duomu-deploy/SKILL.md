@@ -408,7 +408,7 @@ hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tm
 
 ### 3.3 程序退回（备站 → 主站 → 节点）
 
-升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时**先退备站，再退主站**（适用于从 `v2026.1231.5` 或更新的版本退回；退到 `v2026.1231.2` 或更早时，另按 `docs/runbook/ha-router.md` 的“退回旧版”做），**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前先 `git fetch --tags` 并用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
+升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时**先退备站，再退主站**（适用于从 `v2026.1231.5` 或更新的版本退回；退到 `v2026.1231.4` 或更早时，另按 `docs/runbook/ha-router.md` 的“退回旧版”做），**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前先 `git fetch --tags` 并用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
 
 1. **先退备站**（仅当备站已升级；在备站本机以服务用户执行，`$OLD_BIN`/`$OLD_SHA`/`$OLD_V`/`$BIN` 取第 2.2 节记录，未预留可从 `$OLD_V` Release 下载校验）：保留 `ha_local_state.json` 与快照，换回 `$OLD_BIN` 并单次重启：
    ```bash
