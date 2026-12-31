@@ -435,7 +435,7 @@ func TestConvReplay2MissingEvidenceOnlyPrompts(t *testing.T) {
 		"Read":                      tool("Read") + codexFailedLine,
 		"MCP":                       tool("mcp__team__get_and_execute") + codexFailedLine,
 		"command":                   tool("exec_command") + codexFailedLine,
-		"unknown record":            `{"type":"brand_new"}` + "\n" + codexFailedLine,
+		"unknown call":              `{"type":"brand_new","payload":{"call_id":"a"}}` + "\n" + codexFailedLine,
 		"newer turn":                codexFailedLine + codexUserTurnLine("t999", "next"),
 	} {
 		for _, mode := range replayModes {

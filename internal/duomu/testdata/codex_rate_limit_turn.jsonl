@@ -1,0 +1,33 @@
+{"type": "session_meta", "payload": {"account_scoped": "x", "session_id": "x", "id": "x", "timestamp": "x", "cwd": "x", "runtime_workspace_roots": "x", "originator": "x", "cli_version": "x", "source": "x", "thread_source": "x", "model_provider": "x", "base_instructions": "x", "history_mode": "x", "multi_agent_version": "x", "context_window": "x"}}
+{"type": "event_msg", "payload": {"type": "task_started", "turn_attribution": "x", "turn_id": "x", "root_turn_id": "x", "started_at": "x", "model_context_window": "x", "collaboration_mode_kind": "x"}}
+{"type": "response_item", "payload": {"type": "additional_tools", "id": "a", "role": "developer", "tools": []}}
+{"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "示例说明"}]}}
+{"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "示例说明"}]}}
+{"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "示例说明"}]}}
+{"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "示例说明"}]}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "示例说明"}]}}
+{"type": "world_state", "payload": {"full": "x", "state": "x"}}
+{"type": "turn_context", "payload": {"turn_id": "x", "root_turn_id": "x", "disabled_plugin_ids": "x", "cwd": "x", "approval_policy": "x", "approvals_reviewer": "x", "permission_profile": "x", "model": "x", "comp_hash": "x", "multi_agent_version": "x", "realtime_active": "x", "effort": "x", "summary": "x", "sandbox_policy": "x"}}
+{"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_id": "x", "thread_settings": "x"}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[collie] 1 new event\n\n#t900 · ext:larkx · 12:10\n  示例请求"}]}}
+{"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "i", "content": []}}}
+{"type": "response_item", "payload": {"type": "configuration_update", "reasoning": {"effort": "medium"}}}
+{"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "u", "last_agent_message": null, "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests", "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}}}}}
+{"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_id": "x", "thread_settings": "x"}}
+{"type": "event_msg", "payload": {"type": "task_started", "turn_attribution": "x", "turn_id": "x", "root_turn_id": "x", "started_at": "x", "model_context_window": "x", "collaboration_mode_kind": "x"}}
+{"type": "turn_context", "payload": {"turn_id": "x", "root_turn_id": "x", "disabled_plugin_ids": "x", "cwd": "x", "approval_policy": "x", "approvals_reviewer": "x", "permission_profile": "x", "model": "x", "comp_hash": "x", "multi_agent_version": "x", "realtime_active": "x", "effort": "x", "summary": "x", "sandbox_policy": "x"}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[collie] 继续 (resume-1)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。"}]}}
+{"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "i", "content": []}}}
+{"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "u", "last_agent_message": null, "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests", "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}}}}}
+{"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_id": "x", "thread_settings": "x"}}
+{"type": "event_msg", "payload": {"type": "task_started", "turn_attribution": "x", "turn_id": "x", "root_turn_id": "x", "started_at": "x", "model_context_window": "x", "collaboration_mode_kind": "x"}}
+{"type": "turn_context", "payload": {"turn_id": "x", "root_turn_id": "x", "disabled_plugin_ids": "x", "cwd": "x", "approval_policy": "x", "approvals_reviewer": "x", "permission_profile": "x", "model": "x", "comp_hash": "x", "multi_agent_version": "x", "realtime_active": "x", "effort": "x", "summary": "x", "sandbox_policy": "x"}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[collie] 继续 (resume-2)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。"}]}}
+{"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "i", "content": []}}}
+{"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "u", "last_agent_message": null, "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests", "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}}}}}
+{"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_id": "x", "thread_settings": "x"}}
+{"type": "event_msg", "payload": {"type": "task_started", "turn_attribution": "x", "turn_id": "x", "root_turn_id": "x", "started_at": "x", "model_context_window": "x", "collaboration_mode_kind": "x"}}
+{"type": "turn_context", "payload": {"turn_id": "x", "root_turn_id": "x", "disabled_plugin_ids": "x", "cwd": "x", "approval_policy": "x", "approvals_reviewer": "x", "permission_profile": "x", "model": "x", "comp_hash": "x", "multi_agent_version": "x", "realtime_active": "x", "effort": "x", "summary": "x", "sandbox_policy": "x"}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[collie] 继续 (resume-3)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。"}]}}
+{"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "i", "content": []}}}
+{"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "u", "last_agent_message": null, "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests", "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}}}}}
