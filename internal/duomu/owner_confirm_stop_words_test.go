@@ -18,8 +18,12 @@ var stopWords = map[bool][]string{
 		"Stop!", "Stoppp! That's my personal email", "Stop sending the meeting notes", "cancel it please", "abort", "Don’t send it yet", "dont send", "no, don't",
 		"Please don't send out that email", "Don't snd the report, wrong group", "do not send it",
 		"名字写错了。先别发", "先别发，附件对吗？", "停，发错了", "发吧，不对，先别发", "stop, send it tomorrow", "特别急，先别发", "先别发好吗", "先别发，可以吗？", "don't send it ok?",
+		"打住，写错了", "住手", "中止吧", "终止这次操作", "放弃吧", "收回刚才的确认", "不同意", "我反悔了", "撤掉", "撤了吧",
+		"不准再转发给群主", "不许给他看", "不能给客户看", "不可以给他", "不想让他看到", "不让他们知道", "甭管了", "切勿外传", "不用通知他们了", "不必转给他", "不再给他推送",
+		"never mind", "Please hold off for ten minutes", "pause it for now", "revoke it", "undo that", "halt", "scrap it", "withdraw it", "nvm", "forget it", "kill it",
+		"scratch that", "hold that message", "call it off", "let's not send it", "never send it", "no need to send it", "no longer send it",
 		// Not meant as one, but asking once more is cheaper than sending.
-		"取消限制的方案发我看看", "别停", "不停", "如果报错就别发", "别的群也发一份", "取消明天的会", "don't stop",
+		"取消限制的方案发我看看", "别停", "不停", "如果报错就别发", "别的群也发一份", "取消明天的会", "时间不准", "don't stop",
 	},
 	false: {
 		"等你结果", "等下看看", "等一下", "等等", "啊不对", "不错", "不急", "没问题", "不用回我", "我不确定",

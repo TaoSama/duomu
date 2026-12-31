@@ -10,8 +10,11 @@ import (
 // stopping costs one more yes, so do not look at what follows the word, nor add
 // more exceptions.
 var (
-	stopCommand = regexp.MustCompile(`停|别|不要|[先暂]不|不(?:用|想|能|再)?发|取消|撤[回销]|作废|算了` +
-		`|\b(?:stop+|cancel|abort|don't|dont|do not)\b`)
+	stopCommand = regexp.MustCompile(`停|别|不要|[先暂]不|甭|切勿|不(?:想|能|可以|许|准|让|同意)|取消|撤[回销掉了]|作废|算了|打住|住手|中止|终止|放弃|收回|反悔` +
+		// 不发了, 不用通知他们了, but not 不用回我
+		`|不(?:用|必|再)?(?:再|[把给跟向往对].*)?(?:发|send|执行|提交|继续|推|送|传|寄|转|通知|回复|删|改|动|弄|处理|操作|确认)` +
+		`|\b(?:stop+|cancel|abort|don't|dont|do not|halt|pause|scrap|revoke|withdraw|undo|never ?mind|nvm|forget it|kill it|scratch that|hold (?:off|it|this|that|the)|call (?:it|this|that) off` +
+		`|(?:not|never|no need to|no longer) (?:send|post|forward|publish|share|submit|deliver|run|execute|delete|proceed|go ahead))\b`)
 
 	// The two exceptions: the command is itself a question, or the owner says
 	// to send after all.
