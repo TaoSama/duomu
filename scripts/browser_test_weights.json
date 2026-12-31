@@ -65,6 +65,7 @@
 "inbox-message-hotspots-browser.test.mjs": 13,
 "inbox-preload-browser.test.mjs": 70,
 "inbox-profile-browser.test.mjs": 19,
+"inbox-send-refresh-input-browser.test.mjs": 45,
 "inbox-topic-feed.test.mjs": 38,
 "inbox-urgent-mention-browser.test.mjs": 17,
 "input-groups-phone-browser.test.mjs": 104,

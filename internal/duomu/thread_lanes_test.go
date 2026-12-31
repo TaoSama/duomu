@@ -2,10 +2,13 @@ package duomu
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 func TestThreadLanesOneAtATimeAndNoneLeft(t *testing.T) {
@@ -84,6 +87,29 @@ func TestOwnerConfirmHearsTheConnectorIsBack(t *testing.T) {
 		t.Fatal("the run ends without hearing of the status")
 	}
 	leave()
+}
+
+// The connector is back just as it turns a call away: the run that is giving up
+// on it is the one that sends it.
+func TestOwnerConfirmRunSendsWhatWasRefusedJustBefore(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
+	approved := d.approves()
+	d.beforeRun = func() {
+		d.refuses = extproto.Errorf(errNotConnected, "飞书没有连上")
+		d.beforeRun = func() { d.refuses = nil }
+		d.h.resumeOwnerConfirms()
+		waitFor(t, "the status to find the run", func() bool {
+			d.h.ownerConfirmRuns.mu.Lock()
+			defer d.h.ownerConfirmRuns.mu.Unlock()
+			return d.h.ownerConfirmRuns.lanes[approved.Thread].again
+		})
+	}
+	d.h.runOwnerConfirms(approved.Thread, approved.ID)
+	if got := d.texts(); !slices.Equal(got, []string{"一"}) {
+		t.Fatalf("the run ended having sent %q", got)
+	}
+	d.waitStatus(approved.Ref, "delivered")
 }
 
 // However many runs race for an approval, it goes out once and no lane stays.

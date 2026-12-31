@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import check
+import ci_reuse
 import ci_selection
 import find_candidate
 
@@ -97,7 +98,7 @@ class SelectionTests(unittest.TestCase):
             return {
                 f"attempts/{attempt}/jobs?per_page=100": {"jobs": [{"name": "browser (0)"}, *plan(seconds)]},
                 f"attempts/{attempt}": {"run_started_at": self.RESTARTED},
-                "artifacts?per_page=100": {"artifacts": [{"name": "go-plan"}] + [
+                "artifacts?per_page=100": {"artifacts": [{"name": "go-plan-abc"}] + [
                     {"name": f"{ci_selection.ARTIFACT}{number}"} for number in present
                 ]},
             }[path]
@@ -133,48 +134,127 @@ class SelectionTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def verdict(self, **changes):
-        env = {
-            "LARKX_RESULT": "success", "LARKX_SELECTED": "true",
-            "PLAN_RESULT": "success", "BUILD_RESULT": "success",
-            "INTERNAL_RESULTS": "success skipped", "BROWSER_RESULTS": "success skipped",
-            "INTERNAL_SELECTED": "true", "BROWSER_SELECTED": "true", **changes,
+    # Nothing checks at run time that a selected job ran: GitHub counts a skipped one as
+    # passed. So every condition is listed here, and none may be added without a look at
+    # whether a selected check could be skipped by it.
+    CONDITIONS = {
+        "plan": ["if: github.event_name == 'push' && github.ref_name != 'release'"],
+        # Only prepares a release. It checks nothing, so it alone may fail.
+        "candidate": [
+            "if: github.event_name == 'push' && vars.DUOMU_CI_RELEASE_ENABLED == 'true' && "
+            "(github.ref_name == github.event.repository.default_branch || github.ref_name == 'release' || startsWith(github.ref_name, 'ship/'))",
+            "continue-on-error: true",
+            *["if: steps.version.outputs.value != ''"] * 3,
+        ],
+        "build": [
+            "needs: plan", "if: needs.plan.outputs.build == 'true'",
+            "if: ${{ !cancelled() && needs.plan.outputs.frontend == 'true' }}",
+            "if: ${{ !cancelled() && needs.plan.outputs.go_other == 'true' }}",
+        ],
+        "internal-duomu": [
+            "if: &beside-plan github.ref_name != github.event.repository.default_branch && github.ref_name != 'release'",
+            "if: steps.selection.outputs.selected == 'true'",
+        ],
+        "internal-duomu-main": [
+            "needs: plan",
+            "if: github.ref_name == github.event.repository.default_branch && needs.plan.outputs.internal_duomu == 'true'",
+        ],
+        "browser": ["if: *beside-plan", "if: steps.selection.outputs.selected == 'true'"],
+        "browser-main": [
+            "needs: plan",
+            "if: github.ref_name == github.event.repository.default_branch && needs.plan.outputs.frontend == 'true'",
+        ],
+        "larkx": ["needs: plan", "if: needs.plan.outputs.larkx == 'true'"],
+    }
+
+    @staticmethod
+    def conditions(workflow):
+        """Every line of each job that decides whether it, or a step of it, runs and counts."""
+        jobs = re.split(r"^  ([\w-]+):\n", workflow.split("\njobs:\n")[1], flags=re.M)[1:]
+        line = re.compile(r"^( *)(?:- )?((?:needs|if|continue-on-error):.*\n(?:\1 +(?! |[\w-]+:\s).*\n)*)", re.M)
+        return {
+            name: [" ".join(found.replace(">-", "").split()) for _, found in line.findall(body)]
+            for name, body in zip(jobs[::2], jobs[1::2])
         }
-        step = re.search(r"        env:\n(.*?)        run: \|\n(.*?)^      #", job("verify"), re.M | re.S)
-        self.assertEqual(set(re.findall(r"^ +(\w+):", step.group(1), re.M)), set(env))
-        script = re.sub(r"^ {10}", "", step.group(2), flags=re.M)
-        return subprocess.run(
-            ["bash", "-c", script], env={"PATH": os.environ["PATH"], **env}, stdout=subprocess.DEVNULL,
-        ).returncode == 0
 
-    def test_verify_accepts_each_way_the_shards_can_run(self):
-        self.assertTrue(self.verdict())
-        self.assertTrue(self.verdict(INTERNAL_RESULTS="skipped success", BROWSER_RESULTS="skipped success"))
-        nothing = {"BUILD_RESULT": "skipped", "INTERNAL_SELECTED": "false", "BROWSER_SELECTED": "false"}
-        self.assertTrue(self.verdict(**nothing))
-        self.assertTrue(self.verdict(**nothing, INTERNAL_RESULTS="skipped skipped", BROWSER_RESULTS="skipped skipped"))
+    def test_no_condition_can_skip_a_selected_check(self):
+        self.assertEqual(self.conditions(WORKFLOW), self.CONDITIONS)
 
-    def test_larkx_runs_only_when_selected_and_must_then_succeed(self):
-        self.assertIn("    needs: plan\n    if: needs.plan.outputs.larkx == 'true'", job("larkx"))
-        self.assertIn("python3 scripts/check.py --component larkx", job("larkx"))
-        self.assertTrue(self.verdict(LARKX_SELECTED="false", LARKX_RESULT="skipped"))
-        for result in ("skipped", "failure", "cancelled"):
-            with self.subTest(result=result):
-                self.assertFalse(self.verdict(LARKX_RESULT=result))
+    def test_a_changed_condition_is_noticed(self):
+        for name, before, after in (
+            ("narrower job", "if: needs.plan.outputs.larkx == 'true'", "if: needs.plan.outputs.larkx == 'true' && github.event_name == 'push'"),
+            ("wrong part", "if: needs.plan.outputs.build == 'true'", "if: needs.plan.outputs.larkx == 'true'"),
+            ("waits for a job that may be skipped", "  larkx:\n    needs: plan\n", "  larkx:\n    needs: [plan, candidate]\n"),
+            ("list of needs", "  larkx:\n    needs: plan\n", "  larkx:\n    needs:\n      - plan\n      - candidate\n"),
+            ("condition over two lines", "if: needs.plan.outputs.larkx == 'true'", "if: >-\n      needs.plan.outputs.larkx == 'true' &&\n      github.actor != 'x'"),
+            ("new condition on a step", "      - name: Test the Lark adapter\n", "      - name: Test the Lark adapter\n        if: false\n"),
+            ("condition first in a step", "      - name: Test the Lark adapter\n", "      - if: false\n        name: Test the Lark adapter\n"),
+            ("a failure that does not count", "  larkx:\n    needs: plan\n", "  larkx:\n    needs: plan\n    continue-on-error: true\n"),
+            ("condition dropped", "    if: *beside-plan\n", ""),
+            ("new job", "\njobs:\n", "\njobs:\n  extra:\n    if: false\n"),
+            ("job gone", "  larkx:\n", "  lark:\n"),
+        ):
+            with self.subTest(name):
+                self.assertIn(before, WORKFLOW)
+                self.assertNotEqual(self.conditions(WORKFLOW.replace(before, after, 1)), self.CONDITIONS)
 
-    def test_verify_refuses_failed_and_missing_shards(self):
-        for name in ("PLAN_RESULT", "BUILD_RESULT"):
-            for result in ("failure", "cancelled"):
-                with self.subTest(name=name, result=result):
-                    self.assertFalse(self.verdict(**{name: result}))
-        for name in ("INTERNAL_RESULTS", "BROWSER_RESULTS"):
-            for results in ("failure skipped", "skipped failure", "cancelled skipped", "success failure", "skipped skipped"):
-                with self.subTest(name=name, results=results):
-                    self.assertFalse(self.verdict(**{name: results}))
+    def test_nothing_hides_a_failure_or_leaves_out_a_shard(self):
+        self.assertNotRegex(WORKFLOW, r"\|\| *(true|:|exit 0)|set \+e|\b(exclude|include):")
 
-    def test_verify_waits_for_every_job_with_shards(self):
-        needed = re.search(r"needs: \[(.+)\]", job("verify")).group(1).split(", ")
-        self.assertEqual(needed, ["plan", "build", "internal-duomu", "internal-duomu-main", "browser", "browser-main", "larkx"])
+    PARTS = ("build", "internal_duomu", "go_other", "frontend", "larkx")
+
+    def plan(self, selected, branch="ship/example", reused=""):
+        """The exit code of the plan's own script, and what it hands to the jobs. Only
+        the commands that choose the checks and look up earlier runs are stand-ins."""
+        script = re.search(r"^      - id: select\n.*?        run: \|\n((?: {10}[^\n]*\n|\n)+)", job("plan"), re.M | re.S).group(1)
+        stubs = """
+            git() { echo abc; }
+            python3() {
+              case "$1" in
+                scripts/check.py) cat "$RUNNER_TEMP/chosen.json" ;;
+                scripts/ci_reuse.py) echo "$REUSED" ;;
+                *) echo abc ;;
+              esac
+            }
+        """
+        chosen = {part: selected for part in self.PARTS if part != "go_other"} | {"go_packages": ["example.com/x"] if selected else []}
+        with tempfile.TemporaryDirectory(prefix="go-plan-test-") as directory:
+            Path(directory, "chosen.json").write_text(json.dumps(chosen))
+            output = Path(directory, "output")
+            code = subprocess.run(["bash", "-c", stubs + script], stdout=subprocess.DEVNULL, env={
+                "PATH": os.environ["PATH"], "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(Path(directory, "summary")), "GITHUB_REPOSITORY": "example/project", "GITHUB_SHA": "abc",
+                "GITHUB_REF_NAME": branch, "DEFAULT_BRANCH": "main", "EVENT_NAME": "push", "PR_BASE": "", "REUSED": reused,
+            }).returncode
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+            record = json.loads(Path(directory, "selected.json").read_text())
+        return code, {part: outputs.get(part) for part in self.PARTS}, record
+
+    def test_the_jobs_get_every_part_the_plan_selected(self):
+        for selected in (True, False):
+            code, outputs, record = self.plan(selected)
+            self.assertEqual((code, outputs), (0, dict.fromkeys(self.PARTS, str(selected).lower())))
+            self.assertEqual(record["frontend"], selected)
+        for part in self.PARTS:
+            self.assertIn(f"      {part}: ${{{{ steps.select.outputs.{part} }}}}\n", job("plan"))
+        for name, components in (("build", ("build", "frontend-unit", "other")), ("browser", ("browser",)), ("larkx", ("larkx",))):
+            for component in components:
+                self.assertRegex(job(name), rf"scripts/check\.py .*--component {component}(\s|$)")
+
+    def test_release_fails_when_it_selects_shards_that_never_start_there(self):
+        self.assertNotEqual(self.plan(True, branch="release")[0], 0)
+        self.assertEqual(self.plan(False, branch="release")[0], 0)
+        self.assertEqual(self.plan(True, branch="main")[0], 0)
+
+    def test_a_record_for_a_tree_says_what_that_run_itself_checked(self):
+        code, outputs, record = self.plan(True, reused="https://example.com/runs/7")
+        self.assertEqual((code, set(outputs.values())), (0, {"false"}))
+        nothing = {"build": False, "internal_duomu": False, "frontend": False, "larkx": False, "go_packages": []}
+        self.assertEqual(record, {**nothing, "base": "abc"})
+        self.assertRegex(job("plan"), (
+            rf"          name: {re.escape(ci_reuse.artifact_name('${{ steps.select.outputs.tree }}'))}\n"
+            rf"          path: \$\{{\{{ runner\.temp \}}\}}/{re.escape(ci_reuse.PLAN_FILE)}\n.*\n          overwrite: true\n"
+        ))
 
     def test_both_jobs_of_a_part_run_the_same_shards_and_steps(self):
         for name, anchor in (("internal-duomu", "go"), ("browser", "browser")):

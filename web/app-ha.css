@@ -933,7 +933,7 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-pop-divider { margin: 10px calc(var(--card-px) * -1); }
   .ha-pop .ha-steps { margin: 6px calc(var(--card-px) * -1) -4px; padding: 10px var(--card-px); }
   .ha-pop-foot { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
-  .ha-pop .ha-pop-foot.is-progress { padding: 8px var(--card-px) max(12px, env(safe-area-inset-bottom)); }
+  .ha-pop .ha-pop-foot.is-progress { padding: 8px var(--card-px) max(12px, var(--safe-b, env(safe-area-inset-bottom))); }
   .ha-pop .ha-pop-link { margin-inline-end: -8px; }
 }
 

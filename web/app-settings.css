@@ -21,7 +21,7 @@
 .set-adv[open] > label { margin-top: 10px; }
 .auto-body:has(.set-actions) { padding-bottom: 0; }
 .auto-body > .settings:has(.set-actions) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-.set-actions { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 8px; margin: 0 -4px; padding: 12px 4px max(12px, env(safe-area-inset-bottom)); background: var(--bg); border-top: var(--bw) solid var(--line); }
+.set-actions { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 8px; margin: 0 -4px; padding: 12px 4px max(12px, var(--safe-b, env(safe-area-inset-bottom))); background: var(--bg); border-top: var(--bw) solid var(--line); }
 .set-actions .grow { flex: 1; }
 .set-grid .span2 { grid-column: span 2; }
 .set-grid .span3 { grid-column: 1 / -1; }

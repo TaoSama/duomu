@@ -154,7 +154,7 @@ function sendFixture({ confirmDraft, mode, fails = false, reminder = true }) {
 async function runSend(f) {
   const button = { hasAttribute: () => false, innerHTML: "发送", disabled: false, closest: () => null };
   f.ctx.testButton = button;
-  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + `\nawait sendInboxReply(testButton, ${f.ctx.inboxDraft ? "true" : "false"});\n})()`, f.ctx);
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") + `\nawait sendInboxReply(testButton, ${f.ctx.inboxDraft ? "true" : "false"});\n})()`, f.ctx);
   return button;
 }
 
@@ -184,7 +184,7 @@ test("AI direct send button respects the AI footer checkbox state", async () => 
       hasAttribute: (name) => name === "data-conv-ai-direct",
       innerHTML: "直接发送", disabled: false, closest: () => null,
     };
-    await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
+    await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
     assert.equal(f.calls[0].body.ai_footer, checked);
   }
 });
@@ -249,7 +249,7 @@ test("watch reminder keeps rule default on draft without poisoning conversation 
     hasAttribute: (name) => name === "data-conv-ai-direct",
     innerHTML: "直接发送", disabled: false, closest: () => null,
   };
-  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", untouchedConfirm.ctx);
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", untouchedConfirm.ctx);
   assert.equal(Object.hasOwn(untouchedConfirm.calls[1].body, "reminder_entry_id"), false);
   assert.equal(untouchedConfirm.calls[1].body.ai_footer, true);
 
@@ -379,7 +379,7 @@ test("C27-08: clearing a no-AI-footer reminder draft then switching mode, topic,
     hasAttribute: (name) => name === "data-conv-ai-direct",
     innerHTML: "直接发送", disabled: false, closest: () => null,
   };
-  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", directSend.ctx);
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", directSend.ctx);
   assert.equal(Object.hasOwn(directSend.calls[0].body, "reminder_entry_id"), false);
   assert.equal(directSend.calls[0].body.ai_footer, true);
 
@@ -432,7 +432,7 @@ test("AI direct send locks the whole composer until the in-flight request settle
     closest: (selector) => selector === ".conv-dock" ? panel : null,
   };
   f.ctx.testButton = button;
-  const pending = vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
+  const pending = vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
   assert.ok(input.disabled && generate.disabled && quick.disabled && button.disabled);
   finish();
   await pending;

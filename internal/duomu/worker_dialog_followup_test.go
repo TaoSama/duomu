@@ -172,14 +172,15 @@ func TestWorkerDialogCountdownKeepsDecisionAndSignedAnswer(t *testing.T) {
 			sp, herdr, worker, _ := decisionTestSuper(t)
 			sp.st.Settings.Paused = true
 			pane := herdr.panes[worker.PaneID]
-			pane.screen = strings.Replace(screen, "<warning>", tt.warnings[0], 1)
+			show := func(screen string) { herdr.set(worker.PaneID, func(p *fakePane) { p.screen = screen }) }
+			show(strings.Replace(screen, "<warning>", tt.warnings[0], 1))
 			sp.tick(t.Context())
 			entry := sp.lastAskLocked(worker.PaneID)
 			if entry == nil || entry.Ask.Sig == "" {
 				t.Fatal("the initial approval was not recorded")
 			}
 			for _, warning := range tt.warnings[1:] {
-				pane.screen = strings.Replace(screen, "<warning>", warning, 1)
+				show(strings.Replace(screen, "<warning>", warning, 1))
 				sp.tick(t.Context())
 			}
 			if sp.lastAskLocked(worker.PaneID) != entry || entry.Ask.Done != nil ||
@@ -191,12 +192,12 @@ func TestWorkerDialogCountdownKeepsDecisionAndSignedAnswer(t *testing.T) {
 			selection := map[string]any{"id": entry.ID, "choice": "Yes"}
 			current := pane.screen
 			for _, commandTime := range []string{"12:50", "4:32"} {
-				pane.screen = strings.Replace(current, commandTime, "9:59", 1)
+				show(strings.Replace(current, commandTime, "9:59", 1))
 				if status, _ := decide(t, sp, selection); status != 409 || len(pane.sentKeys) != 0 {
 					t.Fatalf("a changed command time %s must require a fresh signature: status=%d keys=%v", commandTime, status, pane.sentKeys)
 				}
 			}
-			pane.screen = current
+			show(current)
 			if status, out := decide(t, sp, selection); status != 200 || out["picked"] != "Yes" ||
 				entry.Ask.Done == nil || entry.Ask.Done.Choice != "Yes" || !slices.Equal(pane.sentKeys, []string{"enter"}) {
 				t.Fatalf("the original decision should still be answerable: status=%d result=%v keys=%v", status, out, pane.sentKeys)
