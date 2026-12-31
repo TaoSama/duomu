@@ -30,6 +30,9 @@ func removeStandbyLeftovers(dataDir string) {
 		log.Printf("ha standby: look for unfinished snapshots: %v", err)
 		return
 	}
+	if err := os.RemoveAll(filepath.Join(dir, haLiveDir)); err != nil {
+		log.Printf("ha standby: remove the copy for a switch: %v", err)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		log.Printf("ha standby: look for unfinished snapshots: %v", err)

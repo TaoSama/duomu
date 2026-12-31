@@ -291,6 +291,11 @@ type haManager struct {
 	bootWait                      *HABootWait
 	configLost                    bool
 	watch                         haStopwatch
+	checked                       haChecked
+	liveMu                        sync.Mutex // for the ones below, after mu
+	live                          *haLiveSource
+	liveFile                      *os.File // the open database, see releaseLiveFile
+	liveCopy                      *haLiveCopy
 	timings                       map[string]HASwitchTiming // of the last switches, by action
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"

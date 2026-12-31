@@ -303,24 +303,25 @@ func TestHAKeysTargetIsADirectory(t *testing.T) {
 	for _, c := range []struct {
 		action         string
 		writing, other *testHAHub
-		late           string // a request after the keys were fetched
 	}{
-		{"drill", p, s, "/api/ha/sync/push"},
-		{"failback", s, p, "/api/ha/sync/snapshot"},
+		{"drill", p, s},
+		{"failback", s, p},
 	} {
-		for _, late := range []string{"", c.late} {
-			if late == "" {
+		for _, late := range []bool{false, true} { // after the keys were fetched
+			if !late {
 				block(c.other)
 			}
+			when := late
 			r.answer = func(_ http.ResponseWriter, req *http.Request) bool {
-				if req.URL.Path == late {
+				if late && sendsLastData(req) {
+					late = false
 					block(c.other)
 				}
 				return false
 			}
 			code, body := r.tryFailover(t, c.action)
 			if code == http.StatusOK || !strings.Contains(body, featureSmallModel) {
-				t.Fatalf("%s, %q: %d %s", c.action, late, code, body)
+				t.Fatalf("%s, %v: %d %s", c.action, when, code, body)
 			}
 			r.wantWritable(t, c.writing)
 			r.answer = nil

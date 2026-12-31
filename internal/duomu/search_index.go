@@ -2053,7 +2053,7 @@ func (sp *Super) runSearchBackfill() error {
 		sp.searchHashesInit = false
 		sp.searchHashes = map[string]string{}
 		sp.mu.Unlock()
-		_, _ = walCheckpoint(sp.db, "TRUNCATE")
+		_, _ = sp.mergeWAL("TRUNCATE")
 		log.Printf("search: background index backfill complete")
 		return nil
 	}

@@ -33,7 +33,11 @@ func TestHASwitchTimings(t *testing.T) {
 	r := newKeysRig(t)
 	r.sync(t)
 	const slow = 120 * time.Millisecond
-	r.answer = func(_ http.ResponseWriter, req *http.Request) bool {
+	old := true
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if old && noCopyBefore(w, req) {
+			return true
+		}
 		if strings.HasPrefix(req.URL.Path, "/api/ha/sync/") {
 			time.Sleep(slow)
 		}
@@ -41,7 +45,7 @@ func TestHASwitchTimings(t *testing.T) {
 	}
 	out := captureHALog(t)
 
-	check := func(action string, want, wantParts []string, partsOf, inTransfer string) {
+	check := func(action string, want, wantParts []string, partsOf string, inTransfer ...string) {
 		t.Helper()
 		r.failover(t, action)
 		got := r.primary.ha.Status().SwitchTimings[action]
@@ -56,7 +60,11 @@ func TestHASwitchTimings(t *testing.T) {
 				stopped += s.MS
 			}
 			counting = counting || s.Name == "prepare"
-			if s.Name == "transfer" && (s.MS < slow.Milliseconds() || len(s.Parts) != 1 || s.Parts[0].Name != inTransfer || s.Parts[0].MS < 1 || s.Parts[0].MS > s.MS-slow.Milliseconds()+2) {
+			var parts int64
+			for _, p := range s.Parts {
+				parts += p.MS
+			}
+			if s.Name == "transfer" && (s.MS < slow.Milliseconds() || !slices.Equal(stepNames(s.Parts), inTransfer) || parts < 1 || parts > s.MS-slow.Milliseconds()+2) {
 				t.Fatalf("%s: the slow transfer is %+v", action, s)
 			}
 			if s.Name == partsOf && !slices.Equal(stepNames(s.Parts), wantParts) {
@@ -74,6 +82,12 @@ func TestHASwitchTimings(t *testing.T) {
 	check("drill", []string{"prepare", "stop_tasks", "build", "transfer", "take_over", "finish"},
 		slices.Concat([]string{"verify"}, install, []string{"start", "finish"}), "take_over", "check")
 	check("failback", slices.Concat([]string{"prepare", "stop_standby", "transfer", "uploads"}, install, []string{"start", "finish"}),
+		[]string{"build"}, "transfer", "build")
+
+	old = false // now with a copy made before
+	check("drill", []string{"prepare", "stop_tasks", "transfer", "take_over", "finish"},
+		slices.Concat([]string{"verify"}, install, []string{"start", "finish"}), "take_over", "transfer", "apply", "commit", "uploads", "finish")
+	check("failback", slices.Concat([]string{"prepare", "stop_standby", "transfer", "apply", "uploads"}, install, []string{"start", "finish"}),
 		[]string{"build"}, "transfer", "build")
 
 	restartTestHub(r.primary)
@@ -100,13 +114,13 @@ func TestHASwitchTimingsOfFailedSwitches(t *testing.T) {
 		if code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"}); code == http.StatusOK {
 			t.Fatal(body)
 		}
-		if got := strings.Contains(out.String(), `ha: drill FAILED after "build": `); got != stops {
+		if got := strings.Contains(out.String(), `ha: drill FAILED after "stop_tasks": `); got != stops {
 			t.Fatalf("logged %v, want %v: %s", got, stops, out.String())
 		}
 		if got := r.primary.ha.Status().SwitchTimings; len(got) != 0 {
 			t.Fatal(got)
 		}
-		fail = "/api/ha/sync/push"
+		fail = haLiveFinishPath
 	}
 }
 

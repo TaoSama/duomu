@@ -540,7 +540,7 @@ func TestHASwitchWithARestartAroundTheSave(t *testing.T) {
 					}
 					restartTestHub(r.standby)
 				case len(held) > 0: // it is not back yet
-				case c.path == haUndoPath && req.URL.Path == "/api/ha/sync/snapshot":
+				case c.path == haUndoPath && sendsLastData(req):
 				default:
 					return false
 				}
@@ -579,7 +579,7 @@ func TestHASwitchWithARestartAroundTheSave(t *testing.T) {
 func TestHASwitchAfterARestoredState(t *testing.T) {
 	r := newKeysRig(t)
 	r.sync(t)
-	broken := "/api/ha/sync/push"
+	broken := haLiveFinishPath
 	var held []heldRequest
 	fails := false
 	r.answer = func(w http.ResponseWriter, req *http.Request) bool {

@@ -452,7 +452,7 @@ func TestHAVotesTurnedOffThenSwitchFails(t *testing.T) {
 		}
 		cut := r.answer
 		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path == "/api/ha/sync/push" {
+			if sendsLastData(req) {
 				http.Error(w, "no", http.StatusBadGateway)
 				return true
 			}

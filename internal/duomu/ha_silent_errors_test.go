@@ -192,7 +192,7 @@ func TestHAFailoverConcurrentRollbackDoesNotClobberNextSwitching(t *testing.T) {
 	bPushReached := make(chan struct{})
 	releaseBPush := make(chan struct{})
 	sbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/ha/sync/push" {
+		if sendsLastData(r) {
 			n := pushCalls.Add(1)
 			// Call 1: initial add warm standby push (succeeds).
 			// Call 2: failover A Step 2 push (fails -> triggers rollback to idle).

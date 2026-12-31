@@ -984,7 +984,7 @@ func (sp *Super) Run(ctx context.Context) {
 				log.Printf("notification shutdown exceeded budget")
 			}
 			if sp.db != nil && time.Until(deadline) > dbShutdownCheckpointFloor {
-				_, _ = walCheckpoint(sp.db, "TRUNCATE")
+				_, _ = sp.mergeWAL("TRUNCATE")
 			}
 			return
 		case <-save.C:

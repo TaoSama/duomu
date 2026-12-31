@@ -238,6 +238,7 @@ func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason strin
 		return 0, err
 	}
 	m.watch.writesStart("start")
+	m.closeLive("")
 	m.wakeLeaseLoop()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()

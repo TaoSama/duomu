@@ -42,7 +42,7 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 	// high-latency link. Nothing waits for it: a request whose deadline comes
 	// sooner has timed out, and any other goes straight through.
 	var slowProbe atomic.Bool
-	var finalPushSeen atomic.Bool
+	var finalSeen atomic.Bool
 	var pushCount, pullCount atomic.Int32
 
 	slowLink := roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -53,8 +53,10 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 			slow = true
 		case "/api/ha/sync/push":
 			pushCount.Add(1)
-			if r.Header.Get("X-Duomu-HA-Final") == "1" {
-				finalPushSeen.Store(true)
+			slow = true
+		case haLivePath, haLivePreparePath, haLiveFinishPath:
+			if sendsLastData(r) {
+				finalSeen.Store(true)
 			}
 			slow = true
 		case "/api/ha/promote", "/api/ha/demote":
@@ -107,15 +109,15 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 		t.Fatalf("standby pull did not commit newer snapshot: seq=%d", gotSeq)
 	}
 
-	// 4. Planned switchover (drill with X-Duomu-HA-Final=1 push + slow /api/ha/promote) succeeds.
+	// 4. Planned switchover (drill with slow transfers + slow /api/ha/promote) succeeds.
 	if err := testKVSet(primary.ha.db, "k_final", "final_v3"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := primary.ha.TriggerFailover(ctx, "drill"); err != nil {
 		t.Fatalf("planned drill failover with slow final push/promote failed: %v", err)
 	}
-	if !finalPushSeen.Load() {
-		t.Fatal("expected X-Duomu-HA-Final=1 push during planned drill")
+	if !finalSeen.Load() {
+		t.Fatal("expected the last data to be sent during planned drill")
 	}
 	if standby.ha.Role() != "primary" {
 		t.Fatalf("standby role after drill = %s, want primary", standby.ha.Role())

@@ -144,12 +144,14 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 	steps := []struct{ action, name, path string }{
 		{"drill", "keys", haKeysPath},
 		{"drill", "snapshot", "/api/ha/sync/push"},
+		{"drill", "log", haLiveFinishPath},
 		{"drill", "uploads", haUploadsPath},
 		{"drill", "promotion", "/api/ha/promote"},
 		{"promote", "promotion", "/api/ha/promote"},
 		{"failback", "keys", haKeysPath},
 		{"failback", "demotion", "/api/ha/demote"},
 		{"failback", "snapshot", "/api/ha/sync/snapshot"},
+		{"failback", "log", haLivePath},
 		{"failback", "uploads", haUploadsPath},
 	}
 	for _, step := range steps {
@@ -185,16 +187,19 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						if standby == older && isOlderHub(w, req) {
 							return true
 						}
+						if step.name == "snapshot" && noCopyBefore(w, req) {
+							return true
+						}
 						undo := req.URL.Path == haUndoPath || req.URL.Path == haSwitchPath
 						switch {
-						case req.URL.Path == step.path && !failed:
+						case req.URL.Path == step.path && !failed && (step.path != haLivePath || sendsLastData(req)):
 							failed = true
 						case failed && standby == silent:
 						case failed && standby == late && undo:
 						default:
 							return false
 						}
-						if standby == late && (undo || req.Method == http.MethodPut) {
+						if standby == late && (undo || req.Method == http.MethodPut || req.URL.Path == haLiveFinishPath) {
 							held = append(held, holdRequest(t, req))
 						}
 						http.Error(w, "", http.StatusBadGateway)
@@ -277,9 +282,9 @@ func TestHAFailbackBrokenOffKeepsAllWrites(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(h.dir, "router", "memory", key+".md"), []byte(key), 0o600))
 	}
 	write(r.standby, "before")
-	for i, path := range []string{"/api/ha/sync/snapshot", haUploadsPath} {
+	for i, breaks := range []func(*http.Request) bool{sendsLastData, func(req *http.Request) bool { return req.URL.Path == haUploadsPath }} {
 		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path != path {
+			if !breaks(req) {
 				return false
 			}
 			http.Error(w, "", http.StatusBadGateway)
@@ -491,7 +496,7 @@ func TestHAFailbackTwiceWithALateUndo(t *testing.T) {
 	)
 	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
 		mu.Lock()
-		first := !started && req.URL.Path == "/api/ha/sync/snapshot"
+		first := !started && sendsLastData(req)
 		started = started || first
 		mu.Unlock()
 		switch {
@@ -561,7 +566,7 @@ func TestHASwitchForgottenByThePrimary(t *testing.T) {
 				switch {
 				case req.URL.Path == c.path:
 					held = append(held, holdRequest(t, req))
-				case req.URL.Path == "/api/ha/sync/snapshot":
+				case c.action == "failback" && sendsLastData(req):
 				case req.URL.Path == haSwitchPath && len(held) > 0:
 				default:
 					return false
