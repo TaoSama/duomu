@@ -13,6 +13,10 @@ duomuApp.register(function* (shared) {
     get renderHaRecoveryShell() { return renderHaRecoveryShell; },
     get setHaOutageActive() { return setHaOutageActive; },
     get isHaFormActive() { return isHaFormActive; },
+    get haMachinesChanged() { return haMachinesChanged; },
+    get fleetUnseen() { return fleetUnseen; },
+    get writeRefused() { return writeRefused; },
+    get refusedToast() { return refusedToast; },
   };
 
   const CACHE_KEY = "duomu.ha.lastSnapshot";
@@ -204,6 +208,36 @@ duomuApp.register(function* (shared) {
     return st?.sys === "switching" || st?.sys === "standby" || (st?.lease?.holder_id && st.lease.holder_id !== "primary");
   }
 
+  // A hub that stopped writing has let its computers go. They join the other
+  // hub, and this one cannot tell which of them are online there.
+  const fleetUnseen = (st = haStatus) => st?.mode === "ha" && st.role === "fenced";
+  const onOtherHub = (st) => st?.sys === "standby" && fleetUnseen(st);
+
+  // ───────────────────────────── A write this hub refused (code ha_fenced)
+  const REFUSED_RAW = "hub is fenced or in standby mode; writes are only accepted on the active primary"; // haLeaseGate
+  let refused = null; // { text, url } as last shown
+  function describeRefusal({ role, lease }) {
+    if (role === "standby") return { text: t("ha.refusedStandby"), url: "" };
+    if (role !== "fenced" || haStatus?.sys === "switching" || !lease?.holder_id || lease.holder_id === "primary") {
+      return { text: t("ha.refusedPaused"), url: "" };
+    }
+    return { text: t("ha.refusedFenced", { standby: lease.holder }), url: normalizeWarmUrl(lease.holder_url || haStatus?.standby_url)?.cleanUrl || "" };
+  }
+  function writeRefused(data, here) {
+    refused = describeRefusal(data);
+    if (here) void loadHAStatus({ force: true });
+    return refused.text;
+  }
+  // Uploads do not go through api(), so their error still has the hub's wording.
+  function refusedToast(msg) {
+    let text = String(msg ?? "");
+    if (text.includes(REFUSED_RAW)) text = text.replace(REFUSED_RAW, writeRefused(haStatus || {}, true));
+    if (!refused?.url || !text.includes(refused.text)) return { text };
+    const { url } = refused;
+    return { text, action: { label: t("ha.btnOpenStandby"), onClick: () => openHub(url) } };
+  }
+  function openHub(url) { window.open(url, "_blank", "noopener"); }
+
   function invalidateWarmProbe() {
     if (warmForm.probeAbort) {
       try { warmForm.probeAbort.abort(); } catch {}
@@ -257,6 +291,11 @@ duomuApp.register(function* (shared) {
     return req;
   }
 
+  // Computers leaving or joining may be a switch.
+  function haMachinesChanged() {
+    if (haStatus?.mode === "ha") void loadHAStatus({ force: true });
+  }
+
   function applyHAStatus(next) {
     if (!next) return;
     haStatus = next;
@@ -264,7 +303,11 @@ duomuApp.register(function* (shared) {
     syncHaUI();
   }
 
+  let footerSys = "";
   function syncHaUI() {
+    // Back to normal the sidebar writes the footer text again, over the one set here.
+    if (haStatus?.sys !== footerSys && (haStatus?.sys === "healthy" || haStatus?.sys === "single")) shared.renderSide?.();
+    footerSys = haStatus?.sys;
     syncHaFooterStatus();
     renderHaTopAlert();
     if (popOpen) renderHaPopover();
@@ -939,6 +982,7 @@ duomuApp.register(function* (shared) {
     const connSum = typeof shared.getFleetConnSummary === "function" ? shared.getFleetConnSummary(st) : null;
     const on = connSum ? connSum.activeTotal : (machines.filter((m) => m.online).length + (st.primary?.online !== false ? 1 : 0));
     const total = connSum ? connSum.total : (machines.length + 1);
+    const unseen = fleetUnseen(st);
     const ratioText = connSum ? connSum.popoverRatioText : t("haPop.onlineRatio", { on, total });
     const pName = st.primary?.name || "hub";
     const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
@@ -977,7 +1021,7 @@ duomuApp.register(function* (shared) {
       <div class="ha-pop-sec" id="ha-pop-sec-primary">
         <div class="ha-pop-sec-head">
           <span>${esc(t("haPop.secPrimary"))}</span>
-          ${total > 0 ? `<span class="ha-pop-sec-meta" data-pop-ratio data-conn-cat="${esc(connSum?.category || "online")}" data-conn-transit="${connSum?.transit || 0}">${esc(ratioText)}</span>` : ""}
+          ${total > 0 && !unseen ? `<span class="ha-pop-sec-meta" data-pop-ratio data-conn-cat="${esc(connSum?.category || "online")}" data-conn-transit="${connSum?.transit || 0}">${esc(ratioText)}</span>` : ""}
         </div>
         <div class="ha-pop-hub-row" data-pop-primary>
           <div class="ha-pop-hub-l">
@@ -1048,7 +1092,7 @@ duomuApp.register(function* (shared) {
                 <small class="${overdue ? "attn" : ""}">${esc(t("haPop.coldLast", { when: cWhen }))}</small>
               </div>
             </div>
-            <span class="ha-pop-hub-r${!cOnline ? " off" : ""}">${esc(cOnline && cMs > 0 ? `${cMs}ms` : cOnline ? t("dev.online") : t("dev.offline"))}</span>
+            <span class="ha-pop-hub-r${!cOnline ? " off" : ""}">${esc(cOnline && cMs > 0 ? `${cMs}ms` : cOnline ? t("dev.online") : unseen ? t("ha.unseen") : t("dev.offline"))}</span>
           </div>`;
       }
 
@@ -1058,6 +1102,7 @@ duomuApp.register(function* (shared) {
         if (warm) {
           busyText = probingHealth ? t("ha.checking") : "";
           menuHTML = menuItem("health-check", busyText || (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")), probingHealth)
+            + (onOtherHub(st) && st.standby_url ? menuItem("open-standby", t("ha.btnOpenStandby")) : "")
             + (isStandby ? menuItem("ask-failback", t("ha.btnBackPrimary")) : menuItem("ask-drill", t("ha.btnDrill")));
         } else if (coldId) {
           busyText = coldSnapping ? t("ha.coldSnapping") : "";
@@ -1090,7 +1135,7 @@ duomuApp.register(function* (shared) {
             online: sse ? Boolean(sse.online) : Boolean(m.online),
             conn_state: sse?.conn_state || m.conn_state || "",
           };
-          const mConn = typeof shared.getMachineConnState === "function"
+          const mConn = unseen ? "offline" : typeof shared.getMachineConnState === "function"
             ? shared.getMachineConnState(m.id, mFallback)
             : (connModel ? connModel.normalizeConnState(mFallback) : (m.online ? "online" : "offline"));
           const ri = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(m.id) : null;
@@ -1098,7 +1143,8 @@ duomuApp.register(function* (shared) {
           if (ri?.status === "failed") mDot = "bad";
           else if (ri?.status === "done") mDot = "online";
           const mOff = mConn === "offline";
-          const mRight = typeof shared.renderConnRightHTML === "function"
+          const mRight = unseen && !ri ? esc(t("ha.unseen"))
+            : typeof shared.renderConnRightHTML === "function"
             ? shared.renderConnRightHTML(m.id, mConn, m.latency_ms, false)
             : esc(m.online ? (m.latency_ms > 0 ? `${m.latency_ms}ms` : t("dev.online")) : t("dev.offline"));
           const mErrHTML = typeof shared.renderConnSubErrorHTML === "function"
@@ -1272,10 +1318,26 @@ duomuApp.register(function* (shared) {
     } else if (st.sys === "standby") {
       dot.className = "conn off";
       anchor.classList.add("is-attn");
-      if (text) text.textContent = t("haFoot.standby", { standby: sbName, on, total });
+      if (text) text.textContent = onOtherHub(st) ? t("ha.pillStandby", { standby: sbName }) : t("haFoot.standby", { standby: sbName, on, total });
       if (shortText) shortText.textContent = t("haFoot.standbyShort", { standby: sbName });
     }
     if (typeof shared.syncFoldFooterPill === "function") shared.syncFoldFooterPill();
+  }
+
+  const openStandbyBtn = (st) => st.standby_url ? actButton(["open-standby", t("ha.btnOpenStandby")]) : "";
+  function standbyRowHTML(st, acts, cls = "") {
+    const warm = activeWarmOf(st);
+    const on = (st.machines || []).filter((m) => m.online).length;
+    const total = (st.machines || []).length;
+    const reason = onOtherHub(st) ? t("haBanner.readOnlyHere") : t("haBanner.standbyReason", { on, total, ms: warm?.latency_ms || 1 });
+    return `<div class="ha-ta-row warn${cls}">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("haBanner.standbyTitle", { standby: warm?.name || st.lease?.holder || "" }))}</span>
+          <span class="ha-ta-reason">${esc(reason)}</span>
+        </div>
+        <div class="ha-ta-acts">${acts}</div>
+      </div>`;
   }
 
   shared.narrowMQ?.addEventListener("change", renderHaTopAlert);
@@ -1283,9 +1345,10 @@ duomuApp.register(function* (shared) {
     const st = haStatus;
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
-      alert.hidden = !canVerifyRouter(st);
+      const away = onOtherHub(st);
+      alert.hidden = !away && !canVerifyRouter(st);
       const narrow = shared.narrow?.();
-      alert.innerHTML = alert.hidden ? "" : `<div class="ha-ta-row warn">
+      alert.innerHTML = alert.hidden ? "" : away ? standbyRowHTML(st, openStandbyBtn(st)) : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         ${narrow ? '<button type="button" class="ha-ta-main banner-detail touch-hit"><span class="banner-label">' : '<div class="ha-ta-main">'}
           <span class="ha-ta-title">${esc(t(st.router.read_only ? "ha.routerAlert" : "ha.routerSyncAlert"))}</span>
@@ -1363,19 +1426,7 @@ duomuApp.register(function* (shared) {
         </div>
       </div>`;
     } else if (st.sys === "standby") {
-      const on = (st.machines || []).filter((m) => m.online).length;
-      const total = (st.machines || []).length;
-      html = `<div class="ha-ta-row warn">
-        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
-        <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("haBanner.standbyTitle", { standby: warm.name }))}</span>
-          <span class="ha-ta-reason">${esc(t("haBanner.standbyReason", { on, total, ms: warm.latency_ms || 1 }))}</span>
-        </div>
-        <div class="ha-ta-acts">
-          <button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>
-          ${closeBtn}
-        </div>
-      </div>`;
+      html = standbyRowHTML(st, (onOtherHub(st) ? openStandbyBtn(st) : "") + actButton(["ask-failback", t("ha.btnBackPrimary")]) + closeBtn, " standby");
     }
     slot.innerHTML = html;
     slot.hidden = !html;
@@ -1843,7 +1894,7 @@ duomuApp.register(function* (shared) {
       const ok = await (0, shared.ask)({
         title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
           : t("haConfirm.drillTitle", { standby: sbName }),
-        text: t("haConfirm.textSwitch"),
+        text: (isBack && st.sys === "standby" ? t("haConfirm.textBackPrimary", { primary: pName, standby: sbName }) : "") + t("haConfirm.textSwitch"),
         ok: isBack ? t("haConfirm.okBackPrimary")
           : t("haConfirm.okToStandby", { standby: sbName }),
         warn: true,
@@ -2144,6 +2195,9 @@ duomuApp.register(function* (shared) {
       case "ask-failback":
         void runFailoverAction("failback");
         break;
+      case "open-standby":
+        openHub(normalizeWarmUrl(st.standby_url)?.cleanUrl);
+        break;
       case "cold-snap":
         void runColdSnapshot();
         break;
@@ -2187,7 +2241,8 @@ duomuApp.register(function* (shared) {
   // Periodic background refresh of HA status & latency when visible
   setInterval(() => {
     if (document.hidden) return;
-    if (popOpen || canVerifyRouter(haStatus) || (shared.view === "devices" && shared.devTab === "connect")) {
+    // Away from normal a page has to notice the way back by itself.
+    if (popOpen || (haStatus?.mode === "ha" && haStatus.sys !== "healthy") || canVerifyRouter(haStatus) || (shared.view === "devices" && shared.devTab === "connect")) {
       void loadHAStatus();
     }
   }, 15_000);

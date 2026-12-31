@@ -631,7 +631,8 @@ duomuApp.register(function* (shared) {
     const online = connSum
       ? connSum.activeTotal
       : machines.filter((m) => (m.local ? shared.state?.ok !== false : Boolean(m.online))).length;
-    const partialOffline = !waiting && multi && online > 0 && online < total && !connSum?.hasTransit;
+    const unseen = Boolean(shared.haStatus?.sys === "standby" && shared.fleetUnseen?.());
+    const partialOffline = !unseen && !waiting && multi && online > 0 && online < total && !connSum?.hasTransit;
 
     const st = shared.haStatus;
     const haSys = st && st.mode !== "single" && st.sys !== "healthy" && st.sys !== "single" ? st.sys : "";
@@ -647,7 +648,7 @@ duomuApp.register(function* (shared) {
     const updFailed = updVisible && Boolean(updBtn.classList?.contains?.("is-failed"));
     const updDone = updVisible && Boolean(updBtn.classList?.contains?.("is-done"));
     const updAvailable = updVisible && !updUpdating && !updFailed && !updDone;
-    const fleetLabel = multi
+    const fleetLabel = unseen ? "" : multi
       ? t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`)
       : statusFull;
     const joinNotes = (...parts) => parts.filter(Boolean).join(" · ");
@@ -699,7 +700,7 @@ duomuApp.register(function* (shared) {
         ? t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`)
         : (updUpdating ? (updBtn.textContent?.trim() || statusFull) : statusFull);
       ariaLabel = joinNotes(primaryAria, haNote, multi ? fleetLabel : "");
-    } else if (!online) {
+    } else if (!online && !unseen) {
       mode = "offline";
       tone = "attn";
       narrowText = multi ? `0/${total}` : t("dev.offline", null, "离线");

@@ -413,6 +413,11 @@ duomuApp.register(function* (shared) {
   }
 
   function toast(msg, kind = "", { action, ms, nearFile, getText } = {}) {
+    if (kind === "attn" && shared.refusedToast) {
+      const refused = shared.refusedToast(msg);
+      msg = refused.text;
+      action ??= refused.action;
+    }
     const t = document.createElement("div");
     t.className = ["toast", kind, action ? "has-act" : "", nearFile ? "for-file" : ""].filter(Boolean).join(" ");
     let timer = null;

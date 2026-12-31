@@ -220,7 +220,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
   test("after a switch the menu offers the way back", async (t) => {
     const page = await open(t, "phone", { ha: "standby" });
     await more(page).tap();
-    assert.deepEqual(await items(page), ["健康检查", "切回主服"]);
+    assert.deepEqual(await items(page), ["健康检查", "打开备站", "切回主服"]);
     await page.locator('#ha-pop-menu [data-ha-act="ask-failback"]').tap();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
   });
