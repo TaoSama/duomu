@@ -18,7 +18,7 @@ import (
 func newKBTestEnv(t *testing.T) (*Super, func(method, path string, body any) *httptest.ResponseRecorder) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := openDB(filepath.Join(dir, "herd.db"))
+	db, err := openFreshTestDB(filepath.Join(dir, "herd.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

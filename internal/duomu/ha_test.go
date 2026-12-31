@@ -52,7 +52,7 @@ func testKVGet(db *sql.DB, k string) string {
 func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testHAHub {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := openDB(filepath.Join(dir, "herd.db"))
+	db, err := openFreshTestDB(filepath.Join(dir, "herd.db"))
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
