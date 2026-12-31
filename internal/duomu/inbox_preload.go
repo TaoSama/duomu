@@ -3,6 +3,8 @@ package duomu
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"log"
 	"slices"
 	"sync"
 	"time"
@@ -13,10 +15,13 @@ import (
 // Conversations read before anyone opens them share one line with those being
 // opened, whatever page asks. In memory only.
 const (
-	preloadAtOnce    = 2
-	preloadHeldUp    = 300 * time.Millisecond // an opening this much later than the line's best was held up
-	preloadLineAge   = 30 * time.Minute       // how long one held up, and the line's best time, are remembered
-	preloadPause     = 30 * time.Second       // after a failure or a limit, twice as long each time in a row
+	preloadAtOnce  = 2
+	preloadHeldUp  = 300 * time.Millisecond // an opening this much later than the line's best was held up
+	preloadLineAge = 30 * time.Minute       // how long the line's best time, and an opening that did not come in time, are remembered
+	// Two reads at a time are often this late by themselves, so one held up says
+	// little about the line.
+	preloadHeldUpFor = 3 * time.Minute
+	preloadPause     = 30 * time.Second // after a failure or a limit, twice as long each time in a row
 	preloadPauseMost = 10 * time.Minute
 )
 
@@ -127,7 +132,18 @@ func (l *preloadLine) ahead(conv string) (n int) {
 func (l *preloadLine) single() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.singleUntil = l.now().Add(preloadLineAge)
+	l.singleLocked(preloadLineAge, "the page gave up waiting for an opening")
+}
+
+// singleLocked never shortens an earlier one.
+func (l *preloadLine) singleLocked(wait time.Duration, why string) {
+	now := l.now()
+	if !now.Before(l.singleUntil) {
+		log.Printf("inbox read ahead: one at a time for %v: %s", wait, why)
+	}
+	if until := now.Add(wait); until.After(l.singleUntil) {
+		l.singleUntil = until
+	}
 }
 
 // read notes how a read of the latest window went. ahead is 0 for a preload.
@@ -139,7 +155,7 @@ func (l *preloadLine) read(r inboxRecentResult, outcome string, ahead int) {
 	defer l.mu.Unlock()
 	now := l.now()
 	if outcome == "deadline" && ahead > 0 {
-		l.singleUntil = now.Add(preloadLineAge)
+		l.singleLocked(preloadLineAge, "an opening timed out")
 	}
 	if outcome != "ok" || r.rateLimited {
 		if !now.Before(l.pausedUntil) { // two under way fail together
@@ -161,8 +177,8 @@ func (l *preloadLine) read(r inboxRecentResult, outcome string, ahead int) {
 	line := r.connector - r.extension
 	if l.best == 0 || line < l.best || now.Sub(l.bestAt) > preloadLineAge {
 		l.best, l.bestAt = line, now
-	} else if ahead >= preloadAtOnce && line-l.best > preloadHeldUp {
-		l.singleUntil = now.Add(preloadLineAge)
+	} else if late := line - l.best; ahead >= preloadAtOnce && late > preloadHeldUp {
+		l.singleLocked(preloadHeldUpFor, fmt.Sprintf("an opening was held up by %d ms", late.Milliseconds()))
 	}
 }
 

@@ -1,10 +1,12 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -339,11 +341,13 @@ func TestInboxPreloadAfterTimeoutsGoesOneAtATime(t *testing.T) {
 		outcome string
 		ahead   int
 		want    int
+		lasts   time.Duration
 	}{
-		{"timed out before any read ended", 0, inboxRecentResult{unavailable: true}, "deadline", 2, 1},
-		{"held up", 300 * time.Millisecond, ok(601 * time.Millisecond), "ok", 2, 1},
-		{"not by much", 300 * time.Millisecond, ok(600 * time.Millisecond), "ok", 2, 2},
-		{"slow with one ahead, which stays", 300 * time.Millisecond, ok(900 * time.Millisecond), "ok", 1, 2},
+		{"timed out before any read ended", 0, inboxRecentResult{unavailable: true}, "deadline", 2, 1, preloadLineAge},
+		{"held up", 300 * time.Millisecond, ok(601 * time.Millisecond), "ok", 2, 1, preloadHeldUpFor},
+		{"not by much", 300 * time.Millisecond, ok(600 * time.Millisecond), "ok", 2, 2, 0},
+		{"slow with one ahead, which stays", 300 * time.Millisecond, ok(900 * time.Millisecond), "ok", 1, 2, 0},
+		{"two reads ahead that are slow themselves", 100 * time.Millisecond, ok(1180 * time.Millisecond), "ok", 0, 2, 0},
 	} {
 		clock := time.Now()
 		line := &preloadLine{now: func() time.Time { return clock }}
@@ -355,10 +359,49 @@ func TestInboxPreloadAfterTimeoutsGoesOneAtATime(t *testing.T) {
 		if got := turns(t, line); got != c.want {
 			t.Errorf("%s: %d at a time, want %d", c.name, got, c.want)
 		}
-		clock = clock.Add(preloadLineAge)
-		if got := turns(t, line); got != preloadAtOnce {
-			t.Errorf("%s: %d at a time after a while", c.name, got)
+		if c.lasts == 0 {
+			continue
 		}
+		clock = clock.Add(c.lasts - preloadPause - time.Second)
+		if got := turns(t, line); got != 1 {
+			t.Errorf("%s: %d at a time before %v were over", c.name, got, c.lasts)
+		}
+		clock = clock.Add(time.Second)
+		if got := turns(t, line); got != preloadAtOnce {
+			t.Errorf("%s: %d at a time after %v", c.name, got, c.lasts)
+		}
+	}
+}
+
+// One held up during the half hour after a timeout leaves that half hour alone,
+// and the log says once why the line changed, with nothing of the chat.
+func TestInboxPreloadHeldUpDoesNotCutATimeoutShort(t *testing.T) {
+	var logged bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(old) })
+	clock := time.Now()
+	line := &preloadLine{now: func() time.Time { return clock }, account: "a-secret"}
+	late := func() {
+		line.read(inboxRecentResult{connector: 1100 * time.Millisecond, extension: time.Second}, "ok", 0)
+		line.read(inboxRecentResult{connector: 2 * time.Second, extension: time.Second}, "ok", 2)
+	}
+	line.single()
+	late()
+	clock = clock.Add(preloadLineAge - time.Second)
+	if got := turns(t, line); got != 1 {
+		t.Fatalf("%d at a time within half an hour of a timeout", got)
+	}
+	clock = clock.Add(time.Second)
+	if got := turns(t, line); got != preloadAtOnce {
+		t.Fatalf("%d at a time after it", got)
+	}
+	late()
+	late()
+	want := []string{"one at a time for 30m0s: the page gave up waiting for an opening", "one at a time for 3m0s: an opening was held up by 900 ms"}
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != len(want) || !strings.HasSuffix(lines[0], want[0]) || !strings.HasSuffix(lines[1], want[1]) || strings.Contains(logged.String(), "a-secret") {
+		t.Fatalf("logged %q", lines)
 	}
 }
 
