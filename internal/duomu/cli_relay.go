@@ -3,6 +3,7 @@ package duomu
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ const (
 	cliRelayConnectTimeout = time.Second
 	cliHubConnectTimeout   = 3 * time.Second
 	cliHubSwitchTimeout    = 5 * time.Second
+	cliWroteBeforeMargin   = 5 * time.Second
 )
 
 // The first fallback follows Go's normal proxy decision. On the one permitted
@@ -52,12 +54,13 @@ func cliAlternateTransport(hub string) http.RoundTripper {
 // cliConnect sends the request to the hub, and to the other one after a switch.
 // That takes a hub that did not carry it out: it says that it takes no writes, or
 // it was never reached. What can be sent twice also moves on from a lost answer.
+// When only the gateway of a hub answers, the other hub may know that it did not.
 //
 // A non-nil dialGuard is checked before every physical dial (local proxy, first
 // hub dial and the pre-connection retry); once it reports false the request
 // stops without its body ever reaching the wire.
 func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*http.Response, error) {
-	others := cliOtherHubs(hub)
+	others, sent := cliOtherHubs(hub), sinceBoot()
 	resp, unsent, err := cliConnectHub(req, hub, local, len(others) > 0, dialGuard)
 	if errors.Is(err, errCLIPairingChanged) || req.Context().Err() != nil {
 		return resp, err
@@ -65,7 +68,8 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	repeatable := canRetryLocalUIRead(req) || req.URL.Path == reportV2Path
 	lost := err != nil || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout
-	if !unsent && !notWriting(resp) && !(repeatable && lost) {
+	unsure := !repeatable && err == nil && resp.StatusCode == http.StatusBadGateway && !fromRelay(resp)
+	if !unsent && !notWriting(resp) && !(repeatable && lost) && !unsure {
 		return resp, err
 	}
 	if req.URL.Path == ledgerWritePath || hasBody && req.GetBody == nil { // for this computer only, or gone
@@ -75,6 +79,9 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 		others = cliNamedHub(hub, resp)
 	}
 	for _, other := range others {
+		if unsure && !cliWroteBefore(req.Context(), other, sent) {
+			continue
+		}
 		again := req.Clone(req.Context())
 		if hasBody {
 			var bodyErr error
@@ -82,8 +89,8 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 				return resp, errors.Join(err, bodyErr)
 			}
 		}
-		got, _, gotErr := cliConnectHub(again, other, localNodeProxy(other), true, dialGuard)
-		if gotErr == nil && !notWriting(got) {
+		got, unsent, gotErr := cliConnectHub(again, other, localNodeProxy(other), true, dialGuard)
+		if gotErr == nil && !notWriting(got) && !fromRelay(got) {
 			if resp != nil {
 				resp.Body.Close()
 			}
@@ -92,8 +99,46 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 		if got != nil {
 			got.Body.Close()
 		}
+		if !unsent && !repeatable && !notWriting(got) && !errors.Is(gotErr, errCLIPairingChanged) {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return nil, errors.Join(errCLIUnknownResult, gotErr)
+		}
 	}
 	return resp, err
+}
+
+// errCLIUnknownResult is on a write that a hub got but did not answer.
+var errCLIUnknownResult = errors.New("结果不明：命令可能已经执行，先核对再决定要不要重发")
+
+// fromRelay tells that the answer is not from a hub, but from the relay of this
+// computer, which got none.
+func fromRelay(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusBadGateway && resp.Header.Get(localProxyErrorHeader) == "1"
+}
+
+// cliWroteBefore tells that the hub took writes already when the command was sent.
+// Then no other one can have carried it out. Neither side needs the time of day.
+func cliWroteBefore(ctx context.Context, hub string, sent time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*cliHubSwitchTimeout) // leave some of the time to send it
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/ha/probe", nil)
+	if err != nil {
+		return false
+	}
+	resp, _, err := cliConnectHub(req, hub, localNodeProxy(hub), true, nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var probe struct {
+		WritingMS int64 `json:"writing_ms"` // an older version has none
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&probe) != nil {
+		return false
+	}
+	return time.Duration(probe.WritingMS)*time.Millisecond > sinceBoot()-sent+cliWroteBeforeMargin
 }
 
 func notWriting(resp *http.Response) bool {
@@ -181,7 +226,7 @@ func cliConnectHub(req *http.Request, hub, local string, hasOther bool, dialGuar
 			return nil, false, errCLIPairingChanged
 		}
 		resp, retry, err := attempt(local)
-		relayFailed := err != nil || (resp.StatusCode == http.StatusBadGateway && resp.Header.Get(localProxyErrorHeader) == "1")
+		relayFailed := err != nil || fromRelay(resp)
 		if !retry && !(isolated && relayFailed && canRetryLocalUIRead(req) && req.Context().Err() == nil) {
 			return resp, err == nil && resp.Header.Get(localProxyUnsentHeader) == "1", err
 		}

@@ -332,7 +332,7 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	setHACORS(w, r)
 	ha := s.ensureHA()
 	ha.mu.RLock()
-	role, votes := ha.role, ha.votes.On
+	role, votes, writing := ha.role, ha.votes.On, ha.writingForLocked()
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -343,6 +343,7 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 		"protocol":    haProtocolVersion,
 		"has_arbiter": strings.TrimSpace(ha.opts.LeaseURL) != "",
 		"votes":       votes,
+		"writing_ms":  writing.Milliseconds(),
 	})
 }
 

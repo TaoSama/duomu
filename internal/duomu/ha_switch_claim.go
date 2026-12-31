@@ -317,7 +317,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.needsBootArbitration = false
+	m.startWritingLocked()
 	m.setLeaseDeadlineLocked(deadline)
 	m.mu.Unlock()
 	if m.srv != nil {

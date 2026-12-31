@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -20,14 +22,19 @@ import (
 // cliHub is a hub that notes what it gets.
 type cliHub struct {
 	*httptest.Server
-	mu     sync.Mutex
-	got    []string
-	answer http.HandlerFunc
+	writing time.Duration // what it says to a probe
+	mu      sync.Mutex
+	got     []string
+	answer  http.HandlerFunc
 }
 
 func newCLIHub(t *testing.T, answer http.HandlerFunc) *cliHub {
 	h := &cliHub{answer: answer}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ha/probe" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "writing_ms": h.writing.Milliseconds()})
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		h.mu.Lock()
 		h.got = append(h.got, r.Method+" "+r.URL.Path+" "+string(body)+" "+r.Header.Get("Authorization"))
@@ -231,24 +238,24 @@ func TestCLIFollowsASwitchThereAndBack(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, val)
 		}
 	}
-	for _, p := range []string{"/api/ha/status", "/api/none"} {
-		resp, err := http.Get(primary + p)
+	marked := func(path, auth string) bool {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, primary+path, nil)
+		must(t, err)
+		req.Header.Set("Authorization", auth)
+		resp, err := http.DefaultClient.Do(req)
 		must(t, err)
 		resp.Body.Close()
-		if notWriting(resp) {
-			t.Fatal(p, "is marked on the hub that writes")
-		}
+		return notWriting(resp)
+	}
+	if marked("/api/none", "Bearer x") {
+		t.Fatal("the hub that writes says that it does not")
 	}
 	write("before", r.primary)
 	r.failover(t, "drill")
 	write("on the standby", r.standby)
-	for p, marked := range map[string]bool{"/api/none": true, "/api/ha/status": false} {
-		resp, err := http.Get(primary + p)
-		must(t, err)
-		resp.Body.Close()
-		if notWriting(resp) != marked {
-			t.Fatal(p, resp.Header)
-		}
+	if !marked("/api/none", "Bearer x") || marked("/api/none", "") || marked("/api/ha/status", "Bearer x") {
+		t.Fatal("only commands are told, and not about the switch itself")
 	}
 	r.failover(t, "failback")
 	write("back", r.primary)
@@ -264,4 +271,125 @@ func TestCLIRewindable(t *testing.T) {
 			t.Fatalf("%q", got)
 		}
 	}
+}
+
+// The standby carried it out and its answer got lost.
+func TestCLIWriteIsNotRepeatedAfterALostAnswer(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		for _, addresses := range []int{1, 2} {
+			dir := t.TempDir()
+			t.Setenv("DUOMU_HOME", dir)
+			hub, other, alias := newCLIHub(t, hubFenced("unknown")), newCLIHub(t, hubDrops), newCLIHub(t, hubWrites)
+			if down {
+				hub.Close()
+			}
+			pairCLI(t, dir, hub.URL, []string{other.URL, alias.URL}[:addresses]...)
+			_, err := cliCall("POST", "/api/super/reply", map[string]string{"text": "once"})
+			if !errors.Is(err, errCLIUnknownResult) || strings.Contains(err.Error(), "fenced") || strings.Contains(err.Error(), "unreachable") {
+				t.Fatalf("down %v, %d addresses: %v", down, addresses, err)
+			}
+			if got := len(other.took()) + len(alias.took()); got != 1 {
+				t.Fatalf("down %v, %d addresses: sent %d times", down, addresses, got)
+			}
+		}
+	}
+}
+
+func TestCLIGatewayOfAHubThatIsDown(t *testing.T) {
+	timeout := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) }
+	for _, tc := range []struct {
+		name    string
+		hub     http.HandlerFunc
+		writing time.Duration
+		moves   bool
+	}{
+		{"it has written for long", hubGateway, time.Hour, true},
+		{"it took over just now", hubGateway, cliWroteBeforeMargin - time.Second, false},
+		{"it does not write, or is an older version", hubGateway, 0, false},
+		{"the hub may still be at it", timeout, time.Hour, false},
+		{"the hub broke off", hubDrops, time.Hour, false},
+	} {
+		for _, relayed := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{true: ", relayed"}[relayed], func(t *testing.T) {
+				dir := t.TempDir()
+				t.Setenv("DUOMU_HOME", dir)
+				hub, other := newCLIHub(t, tc.hub), newCLIHub(t, hubWrites)
+				other.writing = tc.writing
+				pairCLI(t, dir, hub.URL, other.URL)
+				if relayed {
+					publishNodeUI(hub.URL, startLocalUI(t.Context(), "127.0.0.1:0", hub.URL, &Server{}, nil))
+				}
+				_, err := cliCall("POST", "/api/super/reply", map[string]string{"text": "once"})
+				if got := len(other.took()); (err == nil) != tc.moves || got != map[bool]int{true: 1}[tc.moves] {
+					t.Fatalf("sent %d times, %v", got, err)
+				}
+			})
+		}
+	}
+	t.Run("a slow answer counts", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("DUOMU_HOME", dir)
+		hub := newCLIHub(t, func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(300 * time.Millisecond)
+			hubGateway(w, r)
+		})
+		other := newCLIHub(t, hubWrites)
+		other.writing = cliWroteBeforeMargin + 200*time.Millisecond // it took over meanwhile
+		pairCLI(t, dir, hub.URL, other.URL)
+		if _, err := cliCall("POST", "/api/super/reply", map[string]string{"text": "once"}); err == nil || len(other.took()) != 0 {
+			t.Fatal("sent again", err)
+		}
+	})
+}
+
+// How long a hub has taken writes starts over with every break, and does not go
+// by the time of day.
+func TestHAProbeTellsForHowLongItWrites(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	writing := func(h *testHAHub) time.Duration {
+		t.Helper()
+		_, body := h.doJSON(t, http.MethodGet, "/api/ha/probe", nil)
+		ms, ok := body["writing_ms"].(float64)
+		if !ok {
+			t.Fatal(body)
+		}
+		return time.Duration(ms) * time.Millisecond
+	}
+	want := func(h *testHAHub, from, to time.Duration) {
+		t.Helper()
+		if got := writing(h); got < from || got > to {
+			t.Fatalf("at %s it says %s, want %s to %s", r.clock(), got, from, to)
+		}
+	}
+	r.pass(2 * time.Minute)
+	want(r.primary, 2*time.Minute, 2*time.Minute+10*time.Second) // renewals are no break
+	want(r.standby, 0, 0)
+	r.primary.ha.mu.Lock()
+	r.primary.ha.nowFn = func() time.Time { return r.now().Add(time.Second) }
+	r.primary.ha.mu.Unlock()
+	want(r.primary, 2*time.Minute, 2*time.Minute+10*time.Second)
+	r.primary.ha.mu.Lock()
+	r.primary.ha.nowFn = r.now
+	r.primary.ha.mu.Unlock()
+
+	r.failover(t, "drill")
+	want(r.primary, 0, 0)
+	want(r.standby, 0, 0)
+	r.pass(time.Minute)
+	want(r.standby, time.Minute, time.Minute)
+	r.failover(t, "failback")
+	want(r.standby, 0, 0)
+	want(r.primary, 0, 0)
+	r.pass(time.Minute)
+	want(r.primary, time.Minute, time.Minute)
+
+	r.noStandby.Store(true) // both votes are lost for a while
+	r.noVoter.Store(true)
+	r.pass(6 * time.Minute)
+	want(r.primary, 0, 0)
+	r.noStandby.Store(false)
+	r.noVoter.Store(false)
+	r.pass(30 * time.Second)
+	want(r.primary, 5*time.Second, 30*time.Second)
 }

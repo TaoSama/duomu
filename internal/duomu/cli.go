@@ -161,6 +161,9 @@ func cliSendRequest(req *http.Request, base, local string, dialGuard func() bool
 		if errors.Is(err, errCLIPairingChanged) {
 			return nil, err
 		}
+		if errors.Is(err, errCLIUnknownResult) {
+			return nil, &cliTransportError{err}
+		}
 		return nil, &cliTransportError{fmt.Errorf("duomu server unreachable: %w", err)}
 	}
 	defer resp.Body.Close()

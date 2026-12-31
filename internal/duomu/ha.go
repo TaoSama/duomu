@@ -286,6 +286,7 @@ type haManager struct {
 	claim                         haClaim    // on the standby
 	clock                         func() time.Duration
 	takeover                      haTakeover // on the standby
+	writingSince                  time.Duration // on clock, see writingForLocked
 	bootWait                      *HABootWait
 	configLost                    bool
 	failover                      HAFailoverState
@@ -371,6 +372,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		allowInsecureHTTP: allowHTTP,
 		clock:             sinceBoot,
 	}
+	m.writingSince = m.clock()
 	m.claim.at = m.clock() // one from before the restart may be under way
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
@@ -478,6 +480,21 @@ func (m *haManager) AcceptsBusinessWrites() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.acceptsBusinessWritesLocked()
+}
+
+// startWritingLocked goes with every change that has this hub take writes.
+func (m *haManager) startWritingLocked() {
+	m.needsBootArbitration = false
+	m.writingSince = m.clock()
+}
+
+// writingForLocked is for how long this hub has taken writes without a break, as
+// far as it knows since it was started. Before that another one may have.
+func (m *haManager) writingForLocked() time.Duration {
+	if !m.acceptsBusinessWritesLocked() {
+		return 0
+	}
+	return m.clock() - m.writingSince
 }
 
 func (m *haManager) acceptsBusinessWritesLocked() bool {

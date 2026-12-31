@@ -24,11 +24,14 @@ const nodeHAHubsPath = "/api/node/ha/hubs"
 // it may be out of date. It has the address of the hub that does, if known.
 const haNotWritingHeader = "X-Duomu-Not-Writing"
 
-func (m *haManager) markNotWriting(h http.Header) {
+func (m *haManager) markNotWriting(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" { // commands have one, and nobody else needs it
+		return
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if !m.acceptsBusinessWritesLocked() {
-		h.Set(haNotWritingHeader, cmp.Or(m.cfg.Lease.HolderURL, "unknown"))
+		w.Header().Set(haNotWritingHeader, cmp.Or(m.cfg.Lease.HolderURL, "unknown"))
 	}
 }
 
@@ -44,7 +47,7 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			if s.ha != nil && !strings.HasPrefix(p, "/api/ha/") {
-				s.ha.markNotWriting(w.Header())
+				s.ha.markNotWriting(w, r)
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -67,7 +70,7 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			}
 			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
-			s.ha.markNotWriting(w.Header())
+			s.ha.markNotWriting(w, r)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error": "hub is fenced or in standby mode; writes are only accepted on the active primary",
 				"code":  "ha_fenced",
