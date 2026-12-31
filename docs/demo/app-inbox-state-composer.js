@@ -48,9 +48,9 @@ duomuApp.register(function* (shared) {
     get inboxAiFooterManual() { return inboxAiFooterManual; }, set inboxAiFooterManual(value) { inboxAiFooterManual = !!value; },
     get inboxInput() { return inboxInput; },
     set inboxInput(value) {
-      inboxInput = value;
       inboxEditorRevisions.reply = ++inboxEditorRevision;
-      if (!value) inboxEditorRevisions.emptied = inboxEditorRevision;
+      if (value !== inboxInput) inboxEditorRevisions.rewritten = inboxEditorRevision; // unless typedInboxInput knows better
+      inboxInput = value;
     },
     get inboxEditorRevisions() { return inboxEditorRevisions; },
     get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },

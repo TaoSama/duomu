@@ -211,17 +211,55 @@ test("a word being composed behind a reply on its way out is finished before the
   assert.deepEqual(await box(page), { text: "你好", same: true, focused: true });
 });
 
-test("the same words typed again after emptying the box stay", async (t) => {
-  const page = await openChat(t, "desktop", "reply");
-  await sendHeld(page, "reply", "第一条");
-  await page.locator(INPUT).fill("");
-  await page.keyboard.type("第一条再说一遍");
-  await release(page, "reply");
-  await release(page, "conv");
-  await release(page, "list");
-  await shown(page, "第一条");
-  assert.equal((await box(page)).text, "第一条再说一遍");
-});
+// A box whose sent text was touched since is a text of its own, even when it starts the same.
+const compose = async (page, spelt, word) => {
+  const keyboard = await page.context().newCDPSession(page);
+  for (let n = 1; n <= spelt.length; n++) await keyboard.send("Input.imeSetComposition", { text: spelt.slice(0, n), selectionStart: n, selectionEnd: n });
+  await keyboard.send("Input.insertText", { text: word });
+};
+const REWRITES = {
+  "emptied and typed again": ["第一条", "第一条再说一遍", async (page) => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Delete");
+    await page.keyboard.type("第一条再说一遍");
+  }],
+  "selected and typed over": ["好", "好的，稍等", async (page) => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("好的，稍等");
+  }],
+  "pasted over": ["好", "好的，稍等", async (page) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.locator(INPUT).fill("好的，稍等"); // copied from the box itself, then put back over what was sent
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.locator(INPUT).fill("好");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+v");
+  }],
+  "taken back by a letter and typed on": ["第一条", "第一条改了", async (page) => {
+    await page.keyboard.press("End");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("条改了");
+  }],
+  "selected and composed over": ["好", "好的", async (page) => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await compose(page, "haode", "好的");
+  }],
+};
+for (const [how, [sent, typed, edit]] of Object.entries(REWRITES)) {
+  test(`a reply on its way out ${how} stays whole`, async (t) => {
+    const page = await openChat(t, "desktop", "reply");
+    await sendHeld(page, "reply", sent);
+    await edit(page);
+    assert.equal((await box(page)).text, typed);
+    for (const what of ["reply", "conv", "list"]) await release(page, what);
+    await shown(page, sent);
+    assert.equal((await box(page)).text, typed);
+    await page.locator(SEND.reply).first().click();
+    await page.waitForFunction(() => window.__chat.replies.length === 2);
+    assert.equal(await page.evaluate(() => window.__chat.replies[1]), typed);
+  });
+}
 
 test("a member mentioned behind a reply on its way out is still mentioned in the next one", async (t) => {
   const page = await openChat(t, "desktop", "reply", { group: true });

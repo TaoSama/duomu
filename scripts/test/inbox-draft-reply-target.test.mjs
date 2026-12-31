@@ -530,19 +530,19 @@ test("a direct reply answered after switching topics takes only the sent text ou
   vm.runInNewContext(web("inbox-mention.js"), page);
   h.ctx.duomuInboxMention = page.duomuInboxMention || page.window.duomuInboxMention;
 
-  for (const [sinceEmptied, input, start] of [[1, "@同事丙 第二条", 0], [9, "第一条\n@同事丙 第二条", 4]]) {
+  for (const [rewritten, input, start] of [[1, "@同事丙 第二条", 0], [9, "第一条\n@同事丙 第二条", 4]]) {
     h.ctx.inboxTopicContext = "topic_A";
     h.ctx.inboxMode = "reply";
     h.ctx.inboxDraft = null;
     h.ctx.inboxInput = "第一条";
-    h.ctx.inboxEditorRevisions = { reply: 1, aiDraft: 0, emptied: 1 };
+    h.ctx.inboxEditorRevisions = { reply: 1, aiDraft: 0, rewritten: 1 };
     const sending = h.send(false);
     await new Promise((r) => setTimeout(r, 0));
     const typed = "第一条\n@同事丙 第二条";
     const saved = {
       input: typed, draft: null, aiFooter: true, aiFooterManual: false,
       mentions: { reply: { value: typed, selStart: typed.length, selEnd: typed.length, spans: [{ id: "ou_3", name: "同事丙", start: 4, end: 8 }] } },
-      revisions: { reply: 10, aiDraft: 0, emptied: sinceEmptied },
+      revisions: { reply: 10, aiDraft: 0, rewritten },
     };
     h.ctx.inboxTopicDrafts.set("topic_A", saved);
     h.ctx.inboxTopicContext = "topic_B";

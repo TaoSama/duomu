@@ -73,6 +73,9 @@ duomuApp.register(function* (shared) {
     shared.botAgents.delete(retry.dataset.botAgentRetry);
     (0, shared.drawAuto)(shared.autoData.settings);
   });
+  (0, shared.$)("#auto-body").addEventListener("beforeinput", (e) => {
+    if (e.target.matches("[data-conv-input]")) (0, shared.beforeInboxInput)(e.target);
+  });
   (0, shared.$)("#auto-body").addEventListener("input", (e) => {
     e.target.closest("[data-bot-profile], [data-bot-agent]")?.classList.add("dirty");
     const cfgInput = e.target.closest("[data-ext-config]");
@@ -92,7 +95,7 @@ duomuApp.register(function* (shared) {
     if (e.target.matches("[data-inbox-search]")) setInboxQuery(e.target.value);
     if (e.target.matches("[data-conv-input]")) {
       if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
-      shared.inboxInput = e.target.value;
+      (0, shared.typedInboxInput)(e.target.value);
       if (shared.activeInboxLink?.prefilled && e.target.dataset.reminder === shared.activeInboxLink.draft) {
         if (typeof shared.editReminderDraft === "function") (0, shared.editReminderDraft)(shared.activeInboxLink.draft, (0, shared.inboxWireText)(shared.inboxCur, "reply", e.target.value));
       }

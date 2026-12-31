@@ -11,6 +11,8 @@ duomuApp.register(function* (shared) {
     get extLoginStep() { return extLoginStep; },
     get sendInboxReply() { return sendInboxReply; },
     get syncInboxSending() { return syncInboxSending; },
+    get beforeInboxInput() { return beforeInboxInput; },
+    get typedInboxInput() { return typedInboxInput; },
     get runInboxAction() { return runInboxAction; },
   };
 
@@ -158,14 +160,14 @@ duomuApp.register(function* (shared) {
     }
     if (shared.view === "auto" && shared.autoTab === "hooks") { await (0, shared.fetchAuto)("ext").catch(() => {}); (0, shared.drawAuto)(shared.autoData.settings); }
   }
-  const inboxReplies = new Map(); // conversation → the topic whose text is being sent from the AI mode, or null
+  const inboxReplies = new Map(); // conversation → { topic, text, ai } of the reply on its way out
   // A conversation sends one reply at a time, so until that one is through no
   // send button of it takes a click, whichever redraw made the button. Nor is a
   // draft made of the text that is being sent.
   const waitingSends = new WeakSet();
   const SENDS = "[data-conv-send-reply], [data-conv-draft-send]", DRAFT_GEN = "[data-conv-draft-gen]";
   function syncInboxSending() {
-    const sending = inboxReplies.has(shared.inboxCur), drafted = sending && inboxReplies.get(shared.inboxCur) === shared.inboxTopicContext;
+    const sending = inboxReplies.get(shared.inboxCur), drafted = sending?.ai && sending.topic === shared.inboxTopicContext;
     for (const el of (0, shared.$)("#inbox-detail")?.querySelectorAll?.(`${SENDS}, ${DRAFT_GEN}`) || []) {
       const wait = el.matches(SENDS) ? sending : drafted;
       if (wait && !el.disabled) {
@@ -177,15 +179,33 @@ duomuApp.register(function* (shared) {
   let composingIn = null;
   globalThis.document?.addEventListener?.("compositionstart", (e) => { composingIn = e.target; }, true);
   globalThis.document?.addEventListener?.("compositionend", () => { composingIn = null; }, true);
+  // An edit that leaves the text being sent as it is, and only that, counts as
+  // typed behind it. Any other one makes the whole box a text of its own.
+  let touchesSent = false;
+  const awaitingWord = new Map(); // conversation → { topic, text } of a reply that is through, to go once the word is composed
+  const sentText = () => {
+    const out = inboxReplies.get(shared.inboxCur) || awaitingWord.get(shared.inboxCur);
+    return out?.topic === shared.inboxTopicContext ? out.text : "";
+  };
+  function beforeInboxInput(box) { touchesSent = box.selectionStart < sentText().length; }
+  function typedInboxInput(value) {
+    const { rewritten } = shared.inboxEditorRevisions, sent = sentText();
+    shared.inboxInput = value;
+    const revisions = shared.inboxEditorRevisions;
+    if (sent) revisions.rewritten = !touchesSent && value.startsWith(sent) ? rewritten : revisions.reply;
+    touchesSent = false;
+  }
   // What was typed behind a reply while it went out is the next one: only the
-  // text that was sent goes, unless the box was emptied since.
-  function dropSentText(id, topic, sent, emptied) {
+  // text that was sent goes, unless the box was rewritten since.
+  function dropSentText(id, topic, sent, rewritten) {
+    awaitingWord.delete(id);
     if (id !== shared.inboxCur) return;
     const open = topic === shared.inboxTopicContext, saved = open ? null : shared.inboxTopicDrafts.get(topic);
-    if (!open && !saved || (open ? shared.inboxEditorRevisions : saved.revisions)?.emptied !== emptied) return;
+    if (!open && !saved || (open ? shared.inboxEditorRevisions : saved.revisions)?.rewritten !== rewritten) return;
     const box = open ? (0, shared.$)("#inbox-detail [data-conv-input]") : null;
     if (box && box === composingIn) {
-      box.addEventListener("compositionend", () => dropSentText(id, topic, sent, emptied), { once: true });
+      awaitingWord.set(id, { topic, text: sent });
+      box.addEventListener("compositionend", () => dropSentText(id, topic, sent, rewritten), { once: true });
       return;
     }
     const text = open ? box?.value ?? shared.inboxInput : saved.input;
@@ -246,7 +266,7 @@ duomuApp.register(function* (shared) {
     const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
       ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
       : null;
-    inboxReplies.set(id, aiDirect ? topicContext : null);
+    inboxReplies.set(id, { topic: topicContext, text: confirmDraft ? "" : raw, ai: aiDirect });
     (0, shared.busy)(button, true, globalThis.DuomuI18n?.t("inbox.sending") ?? "发送中…");
     for (const control of composerControls) control.disabled = true;
     button.disabled = true;
@@ -338,7 +358,7 @@ duomuApp.register(function* (shared) {
             }
           }
         }
-        if (!confirmDraft) dropSentText(id, topicContext, raw, revisions.emptied);
+        if (!confirmDraft) dropSentText(id, topicContext, raw, revisions.rewritten);
         shared.inboxLoading = null;
       }
       const label = globalThis.DuomuI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.DuomuI18n?.t("inbox.origChat") ?? "原会话");
