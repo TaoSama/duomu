@@ -234,8 +234,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			kind := classifyStop(msg)
 			hardQuota := hardQuotaLineMatches(msg) && !transientRateBurstRe.MatchString(msg)
 			fallbackEligible := isConvAutoFallbackError(msg, kind, hardQuota)
-			toBackup := func() (settled bool) {
-				switched, stopBlocked := sp.tryAutoFallbackConvWithStop(ctx, w, request, msg)
+			toBackup := func(canStay bool) (settled bool) {
+				switched, stopBlocked := sp.moveConvToBackup(ctx, w, request, msg, canStay)
 				if stopBlocked {
 					keepTrigger = true
 					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
@@ -244,17 +244,22 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				return switched || stopBlocked
 			}
 			inPlace := kind == stopBlip || (kind == stopQuota && !hardQuota)
-			if inPlace && rateLimitSpent(msg) && sp.ownAITurn(&snapshot, request) {
-				// Its CLI has already waited this limit out: a backup takes the
-				// request at once. When none can, this session carries on, unless
-				// the switch had already stopped it.
-				sp.restOwnAIChannel(workerTargetRef(&snapshot))
-				if toBackup() {
-					return
+			if inPlace && rateLimitSpent(msg) {
+				own, fresh := sp.ownAITurn(&snapshot, request)
+				if own {
+					sp.restOwnAIChannel(workerTargetRef(&snapshot))
 				}
-				sp.mu.Lock()
-				inPlace = !w.Stopped
-				sp.mu.Unlock()
+				if fresh {
+					// Its CLI has already waited this limit out: a backup takes the
+					// request at once. When none can, this session carries on, unless
+					// the switch had already stopped it.
+					if toBackup(true) {
+						return
+					}
+					sp.mu.Lock()
+					inPlace = !w.Stopped
+					sp.mu.Unlock()
+				}
 			}
 			if inPlace {
 				sp.mu.Lock()
@@ -287,7 +292,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			if fallbackEligible && toBackup() {
+			if fallbackEligible && toBackup(false) {
 				return
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")

@@ -1059,7 +1059,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		tried = appendTriedChannel(request.ConvTriedChannels, failed)
 		restrictMachine = sp.convRestrictMachineLocked(c)
 	}
-	target, ok := sp.pickBackupForRequestLocked(c, request, failed, tried, restrictMachine, sp.now())
+	target, ok := sp.pickBackupForRequestLocked(c, request, failed, tried, restrictMachine, false, sp.now())
 	if !ok {
 		return nil, false
 	}
@@ -1119,6 +1119,12 @@ func (sp *Super) tryAutoFallbackConv(w *Worker, request *Trigger, msg string) bo
 // machine, or unknown state), it keeps the association with the old session,
 // does not requeue, and returns stopBlocked=true.
 func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, request *Trigger, msg string) (switched bool, stopBlocked bool) {
+	return sp.moveConvToBackup(ctx, w, request, msg, false)
+}
+
+// moveConvToBackup is tryAutoFallbackConvWithStop, which with canStay says
+// nothing about a session that will not stop: it can still carry on itself.
+func (sp *Super) moveConvToBackup(ctx context.Context, w *Worker, request *Trigger, msg string, canStay bool) (switched bool, stopBlocked bool) {
 	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(msg) {
 		return false, false
 	}
@@ -1202,7 +1208,7 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 			tried = appendTriedChannel(request.ConvTriedChannels, failed)
 			restrictMachine = sp.convRestrictMachineLocked(c)
 		}
-		_, hasCandidate = sp.pickBackupForRequestLocked(c, request, failed, tried, restrictMachine, sp.now())
+		_, hasCandidate = sp.pickBackupForRequestLocked(c, request, failed, tried, restrictMachine, false, sp.now())
 	}
 	if !hasCandidate {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
@@ -1225,6 +1231,10 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, request.ID)
+	if !res.Stopped && canStay && sp.convTurnCurrentLocked(turn) && convWorkerHasLiveSessionLocked(w) {
+		sp.mu.Unlock()
+		return false, false
+	}
 	if !res.Stopped {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		ownerW := w

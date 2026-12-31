@@ -1,7 +1,9 @@
 package duomu
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -168,6 +170,193 @@ func TestSpentRateLimitSwitchesAtOnce(t *testing.T) {
 	_, later := seedDedicatedLarkConv(t, e.sp, e.h, "oc_later", larkOwner)
 	if got := e.chosen(later); got != nil {
 		t.Fatalf("after the rest a request still goes to %+v", got)
+	}
+}
+
+// A resting backup is the last choice, but never worse than a channel known to
+// have no quota or a failed request.
+func TestRestingBackupIsTheLastChoice(t *testing.T) {
+	cx, d1, d2 := routerTargetRef{Kind: "codex", Alias: "cx"}, routerTargetRef{Kind: "claude"}, routerTargetRef{Kind: "codex", Alias: "cx2"}
+	for name, tc := range map[string]struct {
+		used    []routerTargetRef // no quota left
+		resting []routerTargetRef
+		queued  bool // the request was already handed to d1
+		want    string
+	}{
+		"default used up, all backups resting": {used: []routerTargetRef{cx}, resting: []routerTargetRef{d1, d2}, want: "d1"},
+		"default used up, one backup resting":  {used: []routerTargetRef{cx}, resting: []routerTargetRef{d1}, want: "d2"},
+		"default used up, only one left":       {used: []routerTargetRef{cx, d1}, resting: []routerTargetRef{d2}, want: "d2"},
+		"all resting":                          {resting: []routerTargetRef{cx, d1, d2}, want: ""},
+		"handed over, all backups resting":     {used: []routerTargetRef{cx}, resting: []routerTargetRef{d1, d2}, queued: true, want: "d1"},
+		"handed over, one backup resting":      {used: []routerTargetRef{cx}, resting: []routerTargetRef{d1}, queued: true, want: "d2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSpentEnv(t, "")
+			_, next := seedDedicatedLarkConv(t, e.sp, e.h, "oc_next", larkOwner)
+			for _, target := range tc.resting {
+				e.sp.restOwnAIChannel(target)
+			}
+			e.sp.mu.Lock()
+			for _, target := range tc.used {
+				e.sp.recordDispatchQuotaCooldownLocked(target, replayQuotaText)
+			}
+			ok := true
+			if tc.queued {
+				target := convChannelTarget{SlotID: "d1", Kind: "claude", Followed: true, FromDispatch: true, FallbackGen: 1}
+				ok = e.sp.requeueConvTriggerWithTriedLocked(next, target, true, []string{cx.key()}, false, true)
+			}
+			e.sp.mu.Unlock()
+			if !ok {
+				t.Fatal("not queued")
+			}
+			got := ""
+			if c := e.chosen(next); c != nil {
+				got = c.SlotID
+			}
+			if got != tc.want {
+				t.Fatalf("goes to %q, want %q (empty is the default channel)", got, tc.want)
+			}
+		})
+	}
+}
+
+// With its own retries used up, a request takes a resting backup over failing.
+func TestSpentRateLimitTakesRestingBackupAtLast(t *testing.T) {
+	e := newSpentEnv(t, "")
+	e.sp.restOwnAIChannel(routerTargetRef{Kind: "claude"})
+	e.sp.restOwnAIChannel(routerTargetRef{Kind: "codex", Alias: "cx2"})
+	e.sp.mu.Lock()
+	e.w.Resumed = len(routerRetryWait)
+	e.sp.mu.Unlock()
+	e.auto("settle")
+	if !e.queued() || e.trig.ConvChannel == nil || e.trig.ConvChannel.SlotID != "d1" {
+		t.Fatalf("not handed to the resting backup: %+v", e.trig)
+	}
+}
+
+// A quota that runs out in the middle of a request moves it to a resting backup
+// too, rather than failing it.
+func TestUsedUpQuotaTakesRestingBackup(t *testing.T) {
+	for _, mode := range replayModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newReplayEnv(t, "")
+			e.log(e.turn() + codexFailedLine)
+			for _, s := range e.sp.st.Settings.DispatchFailover.Chain {
+				e.sp.restOwnAIChannel(s.target())
+			}
+			e.auto(mode)
+			if !e.queued() || e.trig.ConvChannel == nil || e.trig.ConvChannel.SlotID != "d1" {
+				t.Fatalf("not handed to the resting backup: %+v", e.trig)
+			}
+		})
+	}
+}
+
+// A session that will not stop is not replaced, and carries on by itself until
+// its own retries are used up.
+func TestSpentRateLimitStopFails(t *testing.T) {
+	for _, resumed := range []int{0, len(routerRetryWait)} {
+		e := newSpentEnv(t, "")
+		proveConvTurn(e.sp, e.w, e.trig)
+		e.sp.mu.Lock()
+		e.w.Machine, e.w.Resumed = "offline", resumed
+		e.sp.mu.Unlock()
+		e.auto("settle")
+		e.wantStay("stop failed")
+		last := resumed > 0
+		if e.w.Stopped || e.w.ConvTrigger != e.trig.ID || e.w.RuntimeError != last || e.w.ResumeAt.IsZero() != last {
+			t.Fatalf("after %d retries: %+v", resumed, e.w)
+		}
+	}
+}
+
+// Once stopped, a session cannot carry on: a log that cannot be read then
+// fails the request, once, instead of leaving it waiting.
+func TestSpentRateLimitLogLostAfterStop(t *testing.T) {
+	e := newSpentEnv(t, "")
+	proveConvTurn(e.sp, e.w, e.trig)
+	first := e.sp.turnProofFn
+	e.sp.turnProofFn = func(ctx context.Context, req turnProofRequest) turnProof {
+		if req.pane == "" || req.pane == noPane {
+			return turnProof{}
+		}
+		return first(ctx, req)
+	}
+	e.auto("settle")
+	e.wantStay("log lost")
+	if !e.w.Stopped || !e.w.RuntimeError || e.w.LastFailedTrigger != e.trig.ID || e.w.ConvTrigger != "" {
+		t.Fatalf("the request is neither running nor failed: %+v", e.w)
+	}
+	if n := e.retryCards(); n != 1 {
+		t.Fatalf("%d failure cards, want 1", n)
+	}
+}
+
+// A conversation on a backup stays there while the default channel rests.
+func TestConvStaysOnBackupWhileDefaultRests(t *testing.T) {
+	e := newSpentEnv(t, "")
+	now := time.Now()
+	e.sp.nowFn = func() time.Time { return now }
+	on := *e.w
+	on.Kind, on.Alias, on.ConvTrigger, on.FollowedFallback, on.FallbackGen = "claude", nil, "", true, 1
+	returns := func() bool {
+		e.sp.mu.Lock()
+		defer e.sp.mu.Unlock()
+		return e.sp.shouldReturnConvWorkerToDispatchLocked(&on, e.conv)
+	}
+	e.sp.restOwnAIChannel(workerTargetRef(e.w))
+	if returns() {
+		t.Fatal("went back to a channel that rests")
+	}
+	now = now.Add(ownAIRest + time.Second)
+	if !returns() {
+		t.Fatal("did not go back after the rest")
+	}
+}
+
+// What the owner's /ai already sent out is never sent again by a backup, even
+// when the log shows no tool call.
+func TestSpentRateLimitNeverRepeatsDirectSend(t *testing.T) {
+	d := newDirectConfirm(t)
+	asked := d.says(true, "/ai 跟elsewhere群说你好")
+	call := sendElsewhere("你好")
+	if rec := d.do(assistantFor(asked), call.action, call.args); rec.Code != http.StatusOK || len(d.calls) != 1 {
+		t.Fatalf("send = %d %s", rec.Code, rec.Body)
+	}
+	seedDispatchFailover(d.sp, []RouterFallbackTarget{{ID: "d1", Enabled: true, Kind: "claude"}})
+	_, id, _ := channelOf(asked.Thread)
+	w := &Worker{
+		Name: "me", Kind: "codex", Alias: strPtr("cx"), Thread: asked.Thread, Conv: id, OwnerSession: true, Session: "s",
+		PaneID: "p", Status: "done", ConvTrigger: asked.ID, CreatedAt: time.Now(),
+	}
+	d.sp.mu.Lock()
+	d.sp.st.Workers[w.Name] = w
+	d.sp.mu.Unlock()
+	proveConvTurn(d.sp, w, asked)
+	if own, fresh := d.sp.ownAITurn(w, asked); !own || !fresh {
+		t.Fatalf("own = %v, fresh backup = %v; the switch is not put to the test", own, fresh)
+	}
+	if switched, blocked := d.sp.moveConvToBackup(t.Context(), w, asked, spentRateLimit, true); switched || blocked || w.Stopped || asked.ConvAttempt != 0 {
+		t.Fatalf("switched = %v, blocked = %v: %+v", switched, blocked, asked)
+	}
+	// Even a backup somehow started for it cannot send the same thing.
+	if rec := d.do(assistantFor(asked), call.action, call.args); rec.Code == http.StatusOK || len(d.calls) != 1 {
+		t.Fatalf("sent twice: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A turn whose request record is gone must not take the hub down.
+func TestSpentRateLimitWithoutItsRequest(t *testing.T) {
+	e := newSpentEnv(t, "")
+	if own, fresh := e.sp.ownAITurn(e.w, nil); own || fresh || isOwnAIRequest(e.conv, nil) {
+		t.Fatal("a missing request counts as the owner's /ai")
+	}
+	e.sp.mu.Lock()
+	e.w.ConvTrigger = "t-gone"
+	e.sp.mu.Unlock()
+	e.auto("settle")
+	if e.w.Stopped || e.resting() {
+		t.Fatalf("switched or rested without a request: %+v", e.w)
 	}
 }
 

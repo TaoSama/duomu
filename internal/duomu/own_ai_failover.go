@@ -13,14 +13,22 @@ const ownAIRest = 5 * time.Minute
 // a document. Only these move off a rate limit at once and avoid resting
 // channels: dispatches, bots and other people's requests do neither.
 func isOwnAIRequest(c InboxConv, t *Trigger) bool {
-	return servesOwner(c, t) && !t.LarkRequest.OtherTrigger
+	return t != nil && servesOwner(c, t) && !t.LarkRequest.OtherTrigger
 }
 
-// ownAITurn reports whether w was answering the owner's own /ai.
-func (sp *Super) ownAITurn(w *Worker, request *Trigger) bool {
+// ownAITurn reports whether w was answering the owner's own /ai, and whether a
+// backup that is not resting could take it over.
+func (sp *Super) ownAITurn(w *Worker, request *Trigger) (own, fresh bool) {
 	_, convID, _ := channelOf(w.Thread)
 	c, ok := sp.s.ext.store.conv(convID)
-	return ok && isOwnAIRequest(c, request)
+	if !ok || !isOwnAIRequest(c, request) {
+		return false, false
+	}
+	failed := workerTargetRef(w)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	_, fresh = sp.pickBackupForRequestLocked(c, request, failed, appendTriedChannel(request.ConvTriedChannels, failed), nil, true, sp.now())
+	return true, fresh
 }
 
 // restOwnAIChannel keeps the owner's next /ai requests off a rate-limited
@@ -40,27 +48,34 @@ func (sp *Super) ownAIRestingLocked(target routerTargetRef, now time.Time) bool 
 	return sp.ownAIRests[normalizedConvTarget(target).key()].After(now)
 }
 
-// pickBackupForRequestLocked is pickDedicatedFallbackTargetForConvLocked, which
-// for the owner's /ai also passes over resting channels and, while another
-// backup has room, computers that are full.
-func (sp *Super) pickBackupForRequestLocked(c InboxConv, t *Trigger, failed routerTargetRef, tried []string, restrictMachine *string, now time.Time) (convChannelTarget, bool) {
+// pickBackupForRequestLocked is pickDedicatedFallbackTargetForConvLocked with
+// an order of its own for the owner's /ai: a rested backup with room, then a
+// rested one on a full computer, then, unless freshOnly, a resting one. A short
+// rate limit may have passed by then; no channel at all is a sure failure.
+func (sp *Super) pickBackupForRequestLocked(c InboxConv, t *Trigger, failed routerTargetRef, tried []string, restrictMachine *string, freshOnly bool, now time.Time) (convChannelTarget, bool) {
 	if !isOwnAIRequest(c, t) || !sp.dispatchFailoverConfiguredLocked() {
 		return sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, now)
 	}
-	skip := slices.Clone(tried)
+	resting := slices.Clone(tried)
 	var full []string
 	for _, slot := range sp.st.Settings.DispatchFailover.Chain {
 		target := normalizedConvTarget(slot.target())
 		if sp.ownAIRestingLocked(target, now) {
-			skip = append(skip, target.key())
+			resting = append(resting, target.key())
 		} else if sp.machineFullLocked(target.Machine) {
 			full = append(full, target.key())
 		}
 	}
-	if picked, ok := sp.pickDispatchFallbackTargetLocked(failed, slices.Concat(skip, full), restrictMachine, now); ok {
-		return picked, true
+	skips := [][]string{slices.Concat(resting, full), resting}
+	if !freshOnly {
+		skips = append(skips, tried)
 	}
-	return sp.pickDispatchFallbackTargetLocked(failed, skip, restrictMachine, now)
+	for _, skip := range skips {
+		if picked, ok := sp.pickDispatchFallbackTargetLocked(failed, skip, restrictMachine, now); ok {
+			return picked, true
+		}
+	}
+	return convChannelTarget{}, false
 }
 
 func (sp *Super) machineFullLocked(machine string) bool {
