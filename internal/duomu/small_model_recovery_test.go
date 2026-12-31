@@ -165,7 +165,7 @@ func TestSmallModelBackupCoversEveryPrimaryFault(t *testing.T) {
 		"rate limit":                {failing(http.StatusTooManyRequests, "slow down"), "rate_limit", 1},
 		"no quota":                  {failing(http.StatusPaymentRequired, "pay"), "quota", 1},
 		"no quota as a 502":         {failing(http.StatusBadGateway, "[upstream error] You have exceeded your usage quota for this period."), "quota", 1},
-		"no monthly quota as a 502": {failing(http.StatusBadGateway, "Code 4060: error, status code: 429, message: You have exceeded the monthly usage quota"), "quota", 1},
+		"no monthly quota as a 502": {failing(http.StatusBadGateway, "status code: 429, message: You have exceeded the monthly usage quota. It will reset at 2027-01-01 00:00:00 +0800 CST"), "quota", 1},
 		"bad key":                   {failing(http.StatusUnauthorized, "invalid key"), "auth", 1},
 		"error":                     {failing(http.StatusBadGateway, "bad gateway"), "server", 2},
 		"unreadable":                {saying("maybe"), "invalid_reply", 2},
