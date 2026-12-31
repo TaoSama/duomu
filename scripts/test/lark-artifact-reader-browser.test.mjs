@@ -1361,7 +1361,14 @@ browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades,
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     await page.goto(`http://127.0.0.1:${server.address().port}/?theme=${theme}`);
     await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D5" }));
-    await new Promise((r) => setTimeout(r, 160));
+    // The edge shadows fade in once the reader has measured each table: let that
+    // measurement run (it follows the next layout), then let every fade finish.
+    await page.evaluate(async () => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      await frame();
+      await frame();
+      await Promise.all(document.querySelector(".lk-doc").getAnimations({ subtree: true }).map((a) => a.finished));
+    });
     const m = await page.evaluate(() => {
       const co = document.querySelector('[data-lk-block="co1"]');
       const em = co.querySelector(".lk-callout-emoji");
