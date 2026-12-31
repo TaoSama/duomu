@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -27,6 +28,9 @@ const (
 // claudeQuotaWaitChoiceRe matches Claude's own menu at a usage limit.
 var claudeQuotaWaitChoiceRe = regexp.MustCompile(`(?i)\bwait\b.*\b(?:limit|quota)\b.*\bresets?\b`)
 
+// codexQuotaDialogRe matches Codex's menus at and close to a usage limit.
+var codexQuotaDialogRe = regexp.MustCompile(`^(?:Usage limit reached\b.*\bRequest increase\?|You['’]ve reached your workspace credit limit\b.*\bNotify owner\?|Approaching rate limits(?: .*)?)$`)
+
 // routerInUse reports whether an automatic switch has to wait for the main
 // session. A background command holds off only the return to the primary, while
 // a backup works: a session without a channel cannot use its result, and the
@@ -39,7 +43,7 @@ func (sp *Super) routerInUse(ctx context.Context) bool {
 	exhausted := sp.routerFallback.Phase == fallbackExhausted
 	sp.mu.Unlock()
 	if !busy {
-		work := sp.routerPaneWork(ctx, agent.Pane, agent.Status)
+		work := sp.routerPaneWork(ctx, agent.Pane, agent.Kind, agent.Status)
 		busy = work == paneBusy || work == paneBackground && !exhausted
 	}
 	sp.mu.Lock()
@@ -59,7 +63,7 @@ func (sp *Super) routerInUse(ctx context.Context) bool {
 
 // routerPaneWork is what closing pane would cut short. A screen that cannot be
 // read counts as busy.
-func (sp *Super) routerPaneWork(ctx context.Context, pane, status string) paneWork {
+func (sp *Super) routerPaneWork(ctx context.Context, pane, kind, status string) paneWork {
 	if pane == "" {
 		return paneFree
 	}
@@ -78,7 +82,7 @@ func (sp *Super) routerPaneWork(ctx context.Context, pane, status string) paneWo
 	}
 	dialog, visible := visibleApproval(res.Text)
 	switch {
-	case visible && !channelDialog(dialog), !visible && status == "blocked":
+	case visible && !channelDialog(dialog, kind), !visible && status == "blocked":
 		return paneBusy
 	case hasBackground(res.Text):
 		return paneBackground
@@ -86,13 +90,32 @@ func (sp *Super) routerPaneWork(ctx context.Context, pane, status string) paneWo
 	return paneFree
 }
 
-// channelDialog reports whether a dialog only says that the channel is out of
-// quota or logged out: the moment to switch, and nothing to wait for.
-func channelDialog(dialog Approval) bool {
-	if _, quota := agyQuotaExhaustedDialog(dialog); quota || isLoginApprovalMark(classifyApproval(dialog)) {
-		return true
+// channelDialog reports whether a dialog of kind's CLI only says that the channel
+// is out of quota or logged out: the moment to switch. Any other dialog, such
+// as a question an agent asks about its quota, waits for an answer.
+func channelDialog(dialog Approval, kind string) bool {
+	if mark := classifyApproval(dialog); mark != nil {
+		return isLoginApprovalMark(mark)
 	}
-	return slices.ContainsFunc(dialog.Choices, func(c Choice) bool { return claudeQuotaWaitChoiceRe.MatchString(c.Label) })
+	lines := trimBlank(strings.Split(dialog.Question, "\n"))
+	if len(lines) == 0 {
+		return false
+	}
+	switch normalizeAuthKind(kind) {
+	case "antigravity":
+		_, quota := agyQuotaExhaustedDialog(dialog)
+		return quota
+	case "claude":
+		return strings.TrimSpace(lines[len(lines)-1]) == "What do you want to do?" &&
+			slices.ContainsFunc(dialog.Choices, func(c Choice) bool { return claudeQuotaWaitChoiceRe.MatchString(c.Label) })
+	case "codex":
+		for i := range lines {
+			if codexQuotaDialogRe.MatchString(oneLine(strings.Join(lines[i:], "\n"))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keepOldColdRouter leaves the replaced main session running in its own pane.

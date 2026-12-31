@@ -124,7 +124,26 @@ const (
 	permissionScreen = "Bash command\n\n  rm -rf build\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel"
 	backgroundScreen = "● Running tests in the background\n\n❯ \n  ⏵⏵ bypass permissions on · 1 shell"
 	claudeLimitMenu  = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel"
+
+	codexMenuFooter = "\n\n› 1. Yes\n  2. No\n\n  Press enter to confirm or esc to go back"
+	codexUsageMenu  = "  Usage limit reached\n  You've reached your usage limit. Request increase?" + codexMenuFooter
+	codexCreditMenu = "  You've reached your workspace credit limit\n  Your workspace is out of credits. Notify owner?" + codexMenuFooter
+	codexRateMenu   = "  Approaching rate limits\n  Switch to gpt-5.4-mini for lower credit usage?\n\n› 1. Switch to gpt-5.4-mini\n  2. Keep current model\n\n  Press enter to confirm or esc to go back"
 )
+
+// claudeAsks is a question the agent asks, with the choices it thought of.
+func claudeAsks(question string, choices ...string) string {
+	var b strings.Builder
+	b.WriteString(" ☐ Quota\n\n" + question + "\n\n")
+	for i, c := range append(choices, "Type something.", "Chat about this") {
+		cursor := "  "
+		if i == 0 {
+			cursor = "❯ "
+		}
+		fmt.Fprintf(&b, "%s%d. %s\n", cursor, i+1, c)
+	}
+	return b.String() + "\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+}
 
 // newOutageRouterTest has a main session in its pane, every channel out, and a
 // backup that just recovered.
@@ -178,30 +197,46 @@ func takeOver(t *testing.T, sp *Super, f *fakeHerdr, pane string, between func()
 // hours, then its pane stays open. A command in the background holds nothing
 // off and keeps its pane. A menu about the quota or a login does neither.
 func TestRouterResumeLeavesWorkRunning(t *testing.T) {
+	const maxWait = routerInUseMax
 	for name, tc := range map[string]struct {
-		status, screen string
-		typing         bool
-		wait           time.Duration
-		kept           bool
+		kind, status, screen string
+		wait                 time.Duration
+		kept                 bool
 	}{
-		"idle":                       {"idle", "❯ ", false, 0, false},
-		"the Antigravity quota menu": {"blocked", agyFullQuotaDialogOpus, false, 0, false},
-		"the Claude quota menu":      {"blocked", claudeLimitMenu, false, 0, false},
-		"a login menu":               {"blocked", codexLoginScreen, false, 0, false},
-		"a login behind a bad proxy": {"blocked", codexLoginScreen + "\nProxy Authentication Required (407)", false, 0, false},
-		"a background server":        {"idle", backgroundScreen, false, 0, true},
-		"a turn":                     {"working", "", false, routerInUseMax, true},
-		"compacting":                 {compacting, "", false, routerInUseMax, true},
-		"a permission dialog":        {"blocked", permissionScreen, false, routerInUseMax, true},
-		"a dialog shown as idle":     {"idle", permissionScreen, false, routerInUseMax, true},
-		"a dialog nobody can read":   {"blocked", "", false, routerInUseMax, true},
-		"typing on the page":         {"idle", "❯ ", true, routerInUseMax, false},
+		"idle":                       {"claude", "idle", "❯ ", 0, false},
+		"the Antigravity quota menu": {"agy", "blocked", agyFullQuotaDialogOpus, 0, false},
+		"the Claude quota menu":      {"claude", "blocked", claudeLimitMenu, 0, false},
+		"Codex: usage limit":         {"codex", "blocked", codexUsageMenu, 0, false},
+		"Codex: workspace credits":   {"codex", "blocked", codexCreditMenu, 0, false},
+		"Codex: close to the limit":  {"codex", "blocked", codexRateMenu, 0, false},
+		"a login menu":               {"codex", "blocked", codexLoginScreen, 0, false},
+		"a login behind a bad proxy": {"codex", "blocked", codexLoginScreen + "\nProxy Authentication Required (407)", 0, false},
+		"a background server":        {"claude", "idle", backgroundScreen, 0, true},
+		"a turn":                     {"claude", "working", "", maxWait, true},
+		"compacting":                 {"claude", compacting, "", maxWait, true},
+		"a permission dialog":        {"claude", "blocked", permissionScreen, maxWait, true},
+		"a dialog shown as idle":     {"claude", "idle", permissionScreen, maxWait, true},
+		"a dialog nobody can read":   {"claude", "blocked", "", maxWait, true},
+		"asks: wait for the reset":   {"claude", "blocked", claudeAsks("The quota ran out. How should I go on?", "Wait until the limit resets", "Stop here"), maxWait, true},
+		"asks: switch the model":     {"claude", "blocked", claudeAsks("Quota limit reached. What now?", "Switch model (/model)", "Upgrade to keep going"), maxWait, true},
+		"asks in the menu's words":   {"claude", "blocked", claudeAsks("What do you want to do?", "Stop and wait for limit to reset", "Upgrade your plan"), maxWait, true},
+		"another title":              {"claude", "blocked", strings.Replace(claudeLimitMenu, "What do you want to do?", "How should the job handle this?", 1), maxWait, true},
+		"another CLI's menu":         {"claude", "blocked", codexUsageMenu, maxWait, true},
+		"Codex runs a command":       {"codex", "blocked", "  Would you like to run the following command?\n\n  $ echo Approaching rate limits\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel", maxWait, true},
+		"typing on the page":         {"claude", "idle", "❯ ", maxWait, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			typing := name == "typing on the page"
 			sp, f, pane, now := newOutageRouterTest(t, tc.status, tc.screen)
+			f.mu.Lock()
+			f.panes[pane].kind = tc.kind
+			f.mu.Unlock()
+			if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			start := *now
 			for now.Sub(start) < 24*time.Hour {
-				if tc.typing {
+				if typing {
 					sp.webTyping = map[string]time.Time{"tab": now.Add(time.Second)}
 				}
 				if !sp.routerInUse(t.Context()) {
