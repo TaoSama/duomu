@@ -135,7 +135,7 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 	writeExtView(w, r, map[string]any{
 		"extensions": s.ext.views(), "machines": s.extMachineViews(),
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
-		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
+		"trigger":         set.ExtTrigger, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
 		"working_reaction": set.ExtWorkingReaction,
 		"default_trigger":  defaultTrigger, "default_other_trigger": defaultOtherTrigger,
@@ -162,6 +162,7 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 		OtherTrigger        *string `json:"other_trigger"`
 		WorkingReaction     *string `json:"working_reaction"`
 		Footer              *string `json:"footer"`
+		FooterColor         *string `json:"footer_color"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -207,6 +208,15 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Footer != nil {
 		next.ExtFooter = strings.TrimSpace(clip(*body.Footer, 200))
 	}
+	if body.FooterColor != nil {
+		if *body.FooterColor != footerColorDefault && *body.FooterColor != footerColorRainbow {
+			sp.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": "没有这个回复尾标颜色"})
+			return
+		}
+		next.ExtFooterColor = *body.FooterColor
+	}
+	recolored := next.ExtFooterColor != sp.st.Settings.ExtFooterColor
 	sp.st.Settings = next
 	set := next
 	sp.changed()
@@ -214,7 +224,10 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil || body.WorkingReaction != nil {
 		s.ext.pushSettings()
 	}
-	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter})
+	if recolored {
+		s.ext.pushFooterColor()
+	}
+	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {

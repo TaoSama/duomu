@@ -261,10 +261,13 @@ func (h *extHost) renderExtFooter(ext string, ri runInfo, by string, started tim
 	if h == nil || h.extNoFooter(ext) {
 		return ""
 	}
-	return h.renderExtFooterWithTemplate(ext, h.footer(), ri, by, started)
+	h.sp.mu.Lock()
+	tpl, color := h.footerLocked(), h.sp.st.Settings.ExtFooterColor
+	h.sp.mu.Unlock()
+	return h.renderExtFooterWithTemplate(tpl, color, ri, by, started)
 }
 
-func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by string, started time.Time) string {
+func (h *extHost) renderExtFooterWithTemplate(tpl, color string, ri runInfo, by string, started time.Time) string {
 	now := time.Now()
 	if h != nil && h.sp != nil {
 		now = h.sp.now()
@@ -284,21 +287,14 @@ func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by st
 		"by":      strings.TrimSpace(by),
 		"elapsed": elapsed,
 	}
-	if h != nil && h.rainbowFooter(ext) {
+	// Each line of a colored footer is drawn on its own, so a value must not add
+	// lines the template lacks.
+	if color == footerColorRainbow {
 		for k, v := range vars {
 			vars[k] = footerBreakRe.ReplaceAllString(v, " ")
 		}
 	}
 	return renderFooterCompact(tpl, vars)
-}
-
-// rainbowFooter reports whether ext colors its footers. Each footer line is
-// then drawn on its own, so a value must not add lines the template lacks.
-// It is also called with sp.mu held, hence not h.setting.
-func (h *extHost) rainbowFooter(ext string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.settingLocked(ext).Config["footer_color"] == "rainbow"
 }
 
 // askedBy is who asked for the answer to t: for a watched message, its sender.
@@ -786,7 +782,7 @@ func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg
 		if who == "" {
 			who = strings.TrimSpace(ev.Sender)
 		}
-		footer = h.renderExtFooterWithTemplate(conv.Ext, h.footerLocked(),
+		footer = h.renderExtFooterWithTemplate(h.footerLocked(), h.sp.st.Settings.ExtFooterColor,
 			runInfo{Agent: "固定回复", Model: modelName, Effort: "默认"}, who, ev.At)
 	}
 	ref, err := newRef()

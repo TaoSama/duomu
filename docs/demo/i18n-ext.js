@@ -178,6 +178,9 @@
     "ext.selfMentionLabel": ["@自己唤起", "Trigger on @self"],
     "ext.selfMentionHint": ["你在消息里 @ 自己，也算唤起 agent。", "Mentioning yourself in a message also triggers the agent."],
     "ext.footerLabel": ["回复尾标", "Reply footer"],
+    "ext.footerColorLabel": ["回复尾标颜色", "Reply footer color"],
+    "ext.footerColorDefault": ["默认", "Default"],
+    "ext.footerColorRainbow": ["七彩", "Rainbow"],
     "ext.footerHint": ["留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Duomu 自己发的消息", "Leave blank for default. Tokens: {agent} {model} {effort} {elapsed} {machine} {worker} {ctx} {time} {by}. Also used to identify Duomu's own replies."],
     "ext.marketUpdatePill": ["可更新 · 已装 {ver}", "Update · v{ver} installed"],
     "ext.marketInstalled": ["已安装", "Installed"],
@@ -372,7 +375,6 @@
       warning: "Uses Feishu web APIs which may break after upstream changes; sign-in stays on the host computer. Check company policy before using a work account.",
       props: {
         region: { title: "Region", description: "Changing region requires scanning again; sessions are region-specific.", labels: ["Feishu", "Lark (International)"] },
-        footer_color: { title: "Reply footer color", labels: ["Default", "Rainbow"] },
         personal_tone: { title: "Personal tone", description: "Style reference used when drafting Feishu replies for you. Leave blank for no extra tone constraint.", placeholder: "e.g., Brief and direct, avoid exclamation marks, casual with teammates…" },
         instructions: { title: "Additional rules", description: "Sent with Feishu requests to the target agent and its session logs (avoid secrets). Leave blank for none.", placeholder: "e.g., Allowed scope for requests, reply conventions…" },
         self_mention: { title: "Trigger on @self", description: "Mentioning yourself in a message also triggers the agent." },

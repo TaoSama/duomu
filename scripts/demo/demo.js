@@ -1746,7 +1746,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { name: "set_personal_tone", description: "更新或增量补充飞书个人口吻设置；不重启飞书扩展。", readonly: false, destructive: false, open_world: false },
       ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
-      footer_color: { type: "string", title: "回复尾标颜色", default: "default", enum: ["default", "rainbow"], "x-labels": ["默认", "七彩"] },
+      footer_color: { type: "string", title: "回复尾标颜色", default: "default", enum: ["default", "rainbow"], "x-labels": ["默认", "七彩"], "x-ui-hidden": true },
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
       instructions: { type: "string", title: "附加规则", description: "随飞书请求送入目标助手及对应会话记录，勿填密钥；留空不生效。", default: "", "x-multiline": true, "x-collie-only": true, "x-placeholder": "例如：允许自动处理的范围、答复约定…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
@@ -1828,7 +1828,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       custom_limit: 32,
     };
   };
-  const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
+  const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", footer_color: "default", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
     extensions: [promptButtonsExt, { manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
@@ -3198,7 +3198,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ text: "ok" });
     }
     if (p === "/api/ext/header-status") return json({ slots: [demoHeaderStatusSlot()] });
-    if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer, working_reaction: body.working_reaction ?? extData.working_reaction }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer, working_reaction: extData.working_reaction, default_working_reaction: extData.default_working_reaction }); }
+    if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer, footer_color: body.footer_color ?? extData.footer_color, working_reaction: body.working_reaction ?? extData.working_reaction }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer, footer_color: extData.footer_color, working_reaction: extData.working_reaction, default_working_reaction: extData.default_working_reaction }); }
     if (p === "/api/ext") return json(extData);
     if (p === "/api/ext-markets") return json(marketBundle());
     if (p === "/api/ext-markets/check" && method === "POST") { marketAutoUpdate.last_check_at = new Date().toISOString(); return json(marketBundle()); }

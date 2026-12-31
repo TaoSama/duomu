@@ -534,6 +534,8 @@
     const selfMentionOn = larkx ? larkx.setting?.config?.self_mention !== false : true;
     const selfMentionRow = larkx ? `
           <label class="check span2"><input type="checkbox" class="switch" role="switch" name="self_mention" ${selfMentionOn ? "checked" : ""}><span>${esc(tx("ext.selfMentionLabel", null, "@自己唤起"))}<small>${esc(tx("ext.selfMentionHint", null, "你在消息里 @ 自己，也算唤起 agent。"))}</small></span></label>` : "";
+    const footerColorLabel = tx("ext.footerColorLabel", null, "回复尾标颜色");
+    const footerColors = [["default", tx("ext.footerColorDefault", null, "默认")], ["rainbow", tx("ext.footerColorRainbow", null, "七彩")]];
     return `${pageHead(h)}
       <div class="card reply-settings-card"><form class="form" id="ext-settings-form">
         <div class="set-grid">
@@ -542,8 +544,11 @@
           <label class="check span2"><input type="checkbox" class="switch" role="switch" name="other_trigger_enabled" ${r?.other_trigger_enabled ? "checked" : ""}><span>${esc(tx("ext.otherTriggerEnabled", null, "他人定向唤起"))}<small>${esc(tx("ext.otherTriggerEnabledHint", null, "开启后，他人的裸触发词不再唤起你：使用他人唤起词（群聊/文档 @我 + /aiq 或 /aiq + @我、私聊 /aiq）无需先开单会话权限，仍按非本人受限规则执行；普通 /ai（群聊/文档需真 @你）仍需先开会话处理与任何人；自己的触发方式不变"))}</small></span></label>
           ${emoji}
           ${selfMentionRow}
-          <label class="span2">${esc(tx("ext.footerLabel", null, "回复尾标"))}<input name="footer" value="${esc(r?.footer || "")}" placeholder="${esc(r?.default_footer)}" autocorrect="off" autocapitalize="off" spellcheck="false">
-            <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Duomu 自己发的消息"))}</small></label>
+          <div class="span2 reply-footer-fields">
+            <label>${esc(tx("ext.footerLabel", null, "回复尾标"))}<input name="footer" value="${esc(r?.footer || "")}" placeholder="${esc(r?.default_footer)}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+            <label>${esc(footerColorLabel)}<select name="footer_color" data-pick="compact" data-title="${esc(footerColorLabel)}">${footerColors.map(([v, text]) => `<option value="${v}" ${v === r?.footer_color ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>
+            <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Duomu 自己发的消息"))}</small>
+          </div>
         </div>
         <div class="form-actions"><button class="btn primary small">${esc(tx("common.save", null, "保存"))}</button></div>
       </form></div>`;
