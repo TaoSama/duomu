@@ -2846,6 +2846,8 @@ func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmSt
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return err
@@ -2871,7 +2873,7 @@ func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmSt
 	}
 	_, optional := out.(*haPromoted)
 	if optional { // do not wait for it either
-		defer time.AfterFunc(haStepsWait, func() { resp.Body.Close() }).Stop()
+		defer time.AfterFunc(haStepsWait, cancel).Stop()
 	}
 	b, err = readBoundedHA(resp.Body, 64<<10)
 	if err == nil {

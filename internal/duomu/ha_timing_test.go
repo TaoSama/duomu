@@ -1,6 +1,9 @@
 package duomu
 
 import (
+	"compress/gzip"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -168,6 +171,29 @@ func TestHASwitchDoesNotDependOnTheTimings(t *testing.T) {
 				t.Fatalf("%+v", got)
 			}
 		})
+	}
+}
+
+// As with a standby behind a gateway, where the answer comes packed over HTTP/2.
+func TestHAStalledStepsArePacked(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		if _, err := io.WriteString(z, `{"ok":true,`); err != nil {
+			t.Error(err)
+		}
+		if err := errors.Join(z.Flush(), http.NewResponseController(w).Flush()); err != nil {
+			t.Error(err)
+		}
+		<-req.Context().Done()
+	}))
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	defer ts.Close()
+	p := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: "peer"})
+	started := time.Now()
+	if err := p.ha.callPeer(t.Context(), ts.Client(), WarmStandby{URL: ts.URL}, http.MethodPost, ts.URL, nil, &haPromoted{}); err != nil || time.Since(started) > 2*haStepsWait {
+		t.Fatal(err, time.Since(started))
 	}
 }
 
