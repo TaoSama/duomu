@@ -32,12 +32,16 @@ duomuApp.register(function* (shared) {
   const retryValue = (retry, isPool) => isPool ? (poolRetries.includes(retry) ? retry : DEFAULT_POOL_RETRIES) : 0;
   const getSlot = (row, field) => row.querySelector(`[data-slot-field="${field}"]`);
   const focusControl = (el) => (el?._pick || el)?.focus();
-
-  const slotTitles = () => ({ kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") });
   globalThis.DuomuI18n?.onChange?.(() => {
-    // Settings replace the original select while its menu is still open.
-    const field = shared.pickOpen?.dataset.slotField;
-    if (field) shared.pickPop.querySelector(".ph").textContent = slotTitles()[field];
+    const old = shared.pickOpen;
+    if (!old || old.isConnected) return;
+    if (old.hasAttribute("data-fallback-primary-retry")) {
+      shared.rebindPick(document.getElementById("settings-form")?.elements.namedItem(old.name));
+    } else if (old.dataset.slotField) {
+      const section = document.getElementById(old.closest(".fb-section")?.id);
+      const live = section?.querySelector(`.fb-row[data-slot-id="${CSS.escape(old.closest(".fb-row").dataset.slotId)}"]`);
+      shared.rebindPick(live && getSlot(live, old.dataset.slotField));
+    }
   });
 
   function retryOptions(n, choices) {
@@ -212,6 +216,7 @@ duomuApp.register(function* (shared) {
       select.title = select.selectedOptions?.[0]?.textContent || "";
       row._aliasSuggestsPool = matching.some((alias) => alias.name === want && alias.base_url);
       shared.syncPick?.(select);
+      if (shared.pickOpen === select) shared.rebindPick(select);
       renderSlotStatus(row);
     }
 
@@ -276,11 +281,9 @@ duomuApp.register(function* (shared) {
           button.setAttribute("aria-label", t(action, { n }));
           button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
         }
-        const fieldTitles = slotTitles();
         for (const name of ["kind", "alias", "machine", "retry"]) {
           const sel = getSlot(row, name);
-          if (!sel) continue;
-          sel.setAttribute("aria-label", t("slotField", { n, field: fieldTitles[name] }));
+          sel.setAttribute("aria-label", t("slotField", { n, field: sel.dataset.title }));
           if (sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
           shared.syncPick?.(sel);
         }
