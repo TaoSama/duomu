@@ -249,8 +249,22 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].State = topicDoing
 		}
 	}
+	endedAt := map[string]time.Time{} // when the last worker or task of a topic ended
+	for _, task := range sp.st.TaskFollowups {
+		name := sp.taskTopicLocked(task)
+		i, ok := index[name]
+		if !ok {
+			continue
+		}
+		if !task.ClosedAt.IsZero() {
+			if task.ClosedAt.After(endedAt[name]) {
+				endedAt[name] = task.ClosedAt
+			}
+		} else if out[i].State != topicPending && !sp.taskSetAsideLocked(task) {
+			out[i].State = topicDoing
+		}
+	}
 	latestWorker := map[string]*Worker{}
-	workerDoneAt := map[string]time.Time{}
 	busySince := map[string]time.Time{}
 	busyFallback := map[string]bool{}
 	for _, w := range sp.st.Workers {
@@ -282,8 +296,8 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 				}
 			}
 		}
-		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(workerDoneAt[w.Topic]) {
-			workerDoneAt[w.Topic] = w.EndedAt
+		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(endedAt[w.Topic]) {
+			endedAt[w.Topic] = w.EndedAt
 		}
 		if l := latestWorker[w.Topic]; l == nil || w.CreatedAt.After(l.CreatedAt) || w.CreatedAt.Equal(l.CreatedAt) && w.Name > l.Name {
 			latestWorker[w.Topic] = w
@@ -299,7 +313,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].Latest = at
 		}
 		if out[i].State == topicDone {
-			doneAt := workerDoneAt[out[i].Name]
+			doneAt := endedAt[out[i].Name]
 			if cached := sp.topicDoneAt[out[i].Name]; cached.After(doneAt) {
 				doneAt = cached
 			}
@@ -330,6 +344,38 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	})
 	sp.assignTopicViewsColorsLocked(out)
 	return out
+}
+
+// taskTopicLocked is the topic a task belongs to: its worker's, else the one of
+// the card it was last linked to. Both follow a renamed or merged topic.
+func (sp *Super) taskTopicLocked(task *TaskFollowup) string {
+	if w := sp.taskWorkerLocked(task); w != nil && w.Topic != "" {
+		return w.Topic
+	}
+	if task.Decision == "" {
+		return ""
+	}
+	if e := sp.heldEntryLocked(task.Decision); e != nil && isMainThread(e.Thread) {
+		return e.Topic
+	}
+	return ""
+}
+
+// taskSetAsideLocked reports whether a task waits on a choice the human muted
+// or dismissed. A card with no choices is dismissed by being seen, which leaves
+// its task open.
+func (sp *Super) taskSetAsideLocked(task *TaskFollowup) bool {
+	if !task.Waiting {
+		return false
+	}
+	if sp.st.isDeferred(task.Decision) {
+		return true
+	}
+	if !sp.st.Dismissed[task.Decision] {
+		return false
+	}
+	e := sp.heldEntryLocked(task.Decision)
+	return e != nil && len(cleanOptions(e.Options)) > 0
 }
 
 func isMainThread(thread string) bool { return thread == mainThread || thread == "" }
