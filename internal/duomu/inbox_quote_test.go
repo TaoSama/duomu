@@ -30,7 +30,7 @@ func TestLarkQuoteSelectsOneAnswerOnce(t *testing.T) {
 			f := newOwnerConfirmFixture(t)
 			requests := []*Trigger{f.says(true, "/ai A"), f.says(true, "/ai B")}
 			for i, r := range requests {
-				f.do(assistantFor(r), "send_message", map[string]any{"chat": "elsewhere", "text": []string{"A", "B"}[i]})
+				f.asksFirst(assistantFor(r), "send_message", map[string]any{"chat": "elsewhere", "text": []string{"A", "B"}[i]})
 			}
 			for _, r := range requests {
 				f.answer(r)

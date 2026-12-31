@@ -15,13 +15,14 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-// An action the account owner asks for in Feishu that reaches people outside
-// the chat it was asked in, or that destroys something, runs only after the
-// owner approves it there. The hub keeps the exact call, shows it under the
+// An action the account owner asks for in Feishu that destroys something, or
+// that the assistant is not sure the owner meant, runs only after the owner
+// approves it there. The hub keeps the exact call, shows it under the
 // answer, and runs what it kept once the owner's next message agrees.
 
 const (
 	confirmArg              = "confirm" // duomu ext do … --arg confirm=ID runs an approved call
+	confirmAsk              = "ask"     // --arg confirm=ask has the owner approve this one first
 	errNeedsConfirm         = "needs_confirm"
 	ownerConfirmsMost       = 20
 	ownerConfirmHistoryMost = 64
@@ -401,16 +402,17 @@ func (a *ExtAction) actsOutside() bool {
 	return !a.Readonly && a.Name != "download_media"
 }
 
-// ownerActionNeedsConfirm follows the action's own declaration. Answering in
-// the chat, or the topic, the request came from is not reaching out.
-func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[string]any, scope *extCallerScope) bool {
-	if !a.actsOutside() {
-		return false
-	}
-	if a.Destructive == nil || *a.Destructive || a.Name == larkActionSetTone { // the tone applies to every conversation
-		return true
-	}
-	if !a.OpenWorld {
+// ownerActionNeedsConfirm follows the action's own declaration. The tone
+// applies to every conversation, and urgent texts and calls use up paid quota.
+func ownerActionNeedsConfirm(a *ExtAction, args map[string]any) bool {
+	return a.actsOutside() && (a.Destructive == nil || *a.Destructive || a.Name == larkActionSetTone ||
+		args["confirm_disturb"] == true)
+}
+
+// ownerActionReachesElsewhere: answering in the chat, or the topic, the request
+// came from is not reaching out.
+func (h *extHost) ownerActionReachesElsewhere(id string, a *ExtAction, args map[string]any, scope *extCallerScope) bool {
+	if !a.actsOutside() || !a.OpenWorld {
 		return false
 	}
 	_, origin, _ := channelOf(scope.OwnerThread)

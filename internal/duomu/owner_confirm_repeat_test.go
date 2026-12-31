@@ -17,7 +17,7 @@ func threeWaitingAnswers(t *testing.T) *directConfirm {
 	d := newDirectConfirm(t)
 	requests := []*Trigger{d.says(true, "/ai A"), d.says(true, "/ai B"), d.says(true, "/ai C")}
 	for i, r := range requests {
-		d.do(assistantFor(r), "send_message", sendElsewhere([]string{"A", "B", "C"}[i]).args)
+		d.asksFirst(assistantFor(r), "send_message", sendElsewhere([]string{"A", "B", "C"}[i]).args)
 	}
 	for _, r := range requests {
 		d.answer(r)

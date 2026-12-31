@@ -158,10 +158,13 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}
 	ensureMap(&args)
-	confirmed := false
+	confirmed, asks := false, false
 	var confirmClaim *claimedOwnerConfirm
 	confirmSettled := false
-	if confirm := actionString(args, confirmArg); confirm != "" && scope != nil && scope.OwnerRequest != "" {
+	if confirm := actionString(args, confirmArg); confirm == confirmAsk && scope != nil && scope.OwnerRequest != "" {
+		args, asks = maps.Clone(args), true
+		delete(args, confirmArg)
+	} else if confirm != "" && scope != nil && scope.OwnerRequest != "" {
 		var err error
 		if args, confirmClaim, err = h.takeOwnerConfirm(id, name, confirm, scope); err != nil {
 			return nil, err
@@ -227,9 +230,9 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		}
 	}
 	if !confirmed && !a.Readonly && scope != nil && scope.OwnerRequest != "" && h.ranForRequest(id, name, args, scope.OwnerRequest) {
-		return nil, extproto.Errorf(errRefused, "这个动作已经按本人的确认执行过，不要再执行")
+		return nil, extproto.Errorf(errRefused, errOwnerCallDone)
 	}
-	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
+	if !confirmed && scope != nil && scope.OwnerRequest != "" && (asks || ownerActionNeedsConfirm(a, args)) {
 		digests, err := h.confirmDigests(ctx, r, name, args)
 		if extproto.IsCode(err, errUnknownAction) { // an extension from before it could tell
 			err = nil
@@ -313,6 +316,13 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 			}
 		}
 	}
+	var direct *ownerConfirm
+	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionReachesElsewhere(id, a, args, scope) {
+		direct = &ownerConfirm{ID: ref, Ext: id, Action: name, Args: maps.Clone(args), Request: scope.OwnerRequest, At: h.sp.now()}
+		if err := h.claimOwnerCall(*direct); err != nil {
+			return nil, err
+		}
+	}
 	var inFlight *inFlightActionSend
 	if id == larkxID && larkActionSupportsFooter(name) {
 		inFlight = h.beginActionSend(id, name, ref, callArgs, footer)
@@ -343,6 +353,9 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
+	if direct != nil {
+		h.tellOwnerCall(*direct, scope.OwnerThread, err)
+	}
 	if id == larkxID && larkActionSupportsFooter(name) {
 		h.finishActionSend(id, name, ref, callArgs, footer, inFlight, out.Items, err)
 	}
