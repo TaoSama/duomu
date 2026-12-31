@@ -88,7 +88,7 @@ for (const phone of PHONES) {
   };
 
   test(`${phone.name}: the standing actions of a question share one line and keep their words`, () => withPage(phone, "#/duomu", async (page) => {
-    await checkButtons(page.locator("#super-thread .reply-more").first(), "the actions", actionWords(phone.width <= 380 || !zh ? shortPin : pinName));
+    await checkButtons(page.locator("#super-thread .reply-more").first(), "the actions", actionWords(phone.width < 390 || !zh ? shortPin : pinName));
     await checkButtons(page.locator("#super-thread .reply-check:not(.has-retry)").first(), "the acknowledgement", [...(zh ? ["已看", "忽略"] : ["Got it", "Dismiss"]), !zh && phone.width <= 380 ? shortPin : pinName]);
   }));
 
@@ -98,7 +98,7 @@ for (const phone of PHONES) {
     await page.keyboard.press("Escape");
     const actions = page.locator("#super-thread .reply-more:has(> .has-draft)").first();
     await actions.locator(".draft-dot").waitFor({ state: "visible" });
-    await checkButtons(actions, "the actions", actionWords(phone.width <= 380 || !zh ? shortPin : pinName));
+    await checkButtons(actions, "the actions", actionWords(phone.width < 390 || !zh ? shortPin : pinName));
   }));
 
   test(`${phone.name}: the topic filter note keeps its full wording`, () => withPage(phone, "#/duomu", async (page) => {
