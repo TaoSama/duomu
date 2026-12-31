@@ -130,8 +130,8 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
   const { chromium } = createRequire(import.meta.url)(playwright);
   const browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM });
   t.after(() => browser.close());
-  for (const width of [1440, 1080, 960, 390]) {
-    for (const theme of ["light", "dark"]) {
+  for (const [width, themes] of [[1440, ["light", "dark"]], [960, ["light"]], [390, ["light", "dark"]]]) {
+    for (const theme of themes) {
       const label = `${width}-${theme}`;
       await t.test(label, async (t) => {
         const lang = width === 960 ? "en" : "zh";

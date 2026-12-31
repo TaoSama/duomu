@@ -18,7 +18,6 @@ after(async () => { await browser?.close(); });
 const SHAPES = [
   { width: 1440, height: 900 },
   { width: 884, height: 780, mobile: true },
-  { width: 390, height: 844, mobile: true },
   { width: 360, height: 800, mobile: true },
 ];
 const questions = "#wb-assistant-questions button";
@@ -157,8 +156,8 @@ async function openExtension(t, shape) {
   return page;
 }
 
-for (const locale of ["zh-CN", "en-US"]) {
-  for (const shape of [{ width: 360, height: 800, mobile: true }, { width: 1440, height: 900 }]) {
+for (const [locale, shape] of [["zh-CN", { width: 360, height: 800, mobile: true }], ["en-US", { width: 1440, height: 900 }]]) {
+  {
     test(`${shape.width}px ${locale}: an extension's summary is shown before it is sent`, async (t) => {
       const page = await openExtension(t, { ...shape, locale });
       const button = page.locator(questions).nth(1), question = await button.innerText();

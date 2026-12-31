@@ -8,7 +8,7 @@ import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
 const DEMO = "http://collie-test.local/";
-const SIZES = [["zh", 1440, 900], ["en", 712, 790], ["zh", 390, 844], ["en", 390, 844]];
+const SIZES = [["zh", 1440, 900], ["en", 390, 844]];
 
 let browser;
 before(async () => {

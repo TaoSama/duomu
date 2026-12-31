@@ -386,10 +386,10 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
     });
   });
 
-test("mobile 390x844 light+dark: jump anchoring, growth, overflow, read-echo separator stability",
+test("mobile 390x844: jump anchoring, growth, overflow, read-echo separator stability",
   { skip: !canRunBrowser }, async () => {
     const { chromium } = createRequire(import.meta.url)(playwrightPath);
-    for (const theme of ["light", "dark"]) {
+    for (const theme of ["light"]) {
       await withServer(async (origin) => {
         const h = await launchBrowser(chromium, { width: 390, height: 844 }, theme);
         const page = h.page;

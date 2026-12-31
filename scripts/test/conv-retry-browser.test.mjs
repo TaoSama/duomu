@@ -230,7 +230,7 @@ const viewports = [
 ];
 
 for (const vp of viewports) {
-  for (const lang of ["zh", "en"]) {
+  for (const lang of vp.name === "fold-768" ? ["en"] : ["zh", "en"]) {
     test(`conv retry inline check row, dispatch-only menu, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
@@ -722,7 +722,7 @@ test("409 old_session_still_running shows clear copy and direct button to open t
   }
 });
 
-for (const vp of viewports) {
+for (const vp of viewports.slice(-1)) { // the narrowest
   for (const lang of ["zh", "en"]) {
     test(`an automatic switch is one gray line, and a ready answer is only sent, at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });

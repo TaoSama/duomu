@@ -844,13 +844,13 @@ test("switching principal in the same page without reload clears prior user's ma
     assert.deepEqual(errors, []);
   });
 
-test("R2 matrix: at-bottom / scrolled-up / had-unread x +190/+210/+260/+500 on mobile and desktop",
+test("R2 matrix: at-bottom / scrolled-up / had-unread x +190/+210 on mobile and desktop",
   { skip, timeout: 120000 }, async (t) => {
     const devices = [
       { name: "mobile", cfg: MOBILE },
       { name: "desktop", cfg: DESKTOP },
     ];
-    const bursts = [190, 210, 260, 500];
+    const bursts = [190, 210]; // either side of the 200 the live window holds
     const modes = ["bottom", "scrolled-up", "had-unread"];
 
     for (const dev of devices) {

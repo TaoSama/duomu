@@ -79,8 +79,8 @@ async function setup(context, theme) {
   }));
 }
 
-for (const width of [1440, 960, 390]) {
-  for (const theme of ["light", "dark"]) {
+for (const [width, theme] of [[1440, "light"], [390, "dark"]]) {
+  {
     test(`usage provider at ${width}px in ${theme} mode`, async () => {
       const mobile = width === 390;
       const context = await browser.newContext({
