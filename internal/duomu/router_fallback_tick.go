@@ -119,9 +119,6 @@ func (sp *Super) recoveredRouterSpareLocked(now time.Time) (routerTargetRef, boo
 		!due.After(now) && now.Before(due.Add(routerProbeTTL)) {
 		return routerTargetRef{}, false
 	}
-	if agent, _ := sp.cachedRouterLiveLocked(time.Now()); sp.routerInUseLocked(agent, now) {
-		return routerTargetRef{}, false
-	}
 	for _, slot := range sp.st.Settings.RouterFailover.Chain {
 		target := slot.target()
 		cooldown := rt.Cooldowns[target.key()]
@@ -147,6 +144,9 @@ func (sp *Super) resumeRouterOnSpare(ctx context.Context) {
 	}
 	if err := sp.refreshRouterProbeSource(ctx); err != nil {
 		return // the next tick asks again
+	}
+	if sp.routerInUse(ctx) {
+		return
 	}
 	sp.mu.Lock()
 	now := sp.now()
@@ -175,11 +175,12 @@ func (sp *Super) resumeRouterOnSpare(ctx context.Context) {
 
 	result := sp.probeRouterTarget(ctx, target, nil)
 	sourceErr := sp.refreshRouterProbeSource(ctx)
+	inUse := sourceErr != nil || sp.routerInUse(ctx)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.routerProbeRunning = false
-	current, agent, err := sp.routerProbeSnapshotLocked()
-	if sourceErr != nil || ctx.Err() != nil || err != nil || current != snap || sp.routerInUseLocked(agent, sp.now()) ||
+	current, _, err := sp.routerProbeSnapshotLocked()
+	if inUse || ctx.Err() != nil || err != nil || current != snap ||
 		sp.routerPrimaryProbeAllowedLocked(routerProbeOnly, liveAgent{}, sp.now()) != nil {
 		return
 	}

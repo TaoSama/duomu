@@ -1,10 +1,12 @@
 package duomu
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -365,9 +367,10 @@ func TestFailoverWaitsForTheDateAnUpstreamNamed(t *testing.T) {
 		want   time.Duration
 		ladder bool
 	}{
-		"midnight":         {"2027-01-01 00:00:00 +0800 CST", 7*time.Hour + 8*time.Minute, false},
-		"past":             {"2026-12-01 00:00:00 +0800 CST", 15 * time.Minute, true},
-		"over 35 days out": {"2027-02-05 00:00:00 +0800 CST", 15 * time.Minute, true},
+		"midnight, with a T": {"2027-01-01T00:00:00+0800", 7*time.Hour + 8*time.Minute, false},
+		"midnight":           {"2027-01-01 00:00:00 +0800 CST", 7*time.Hour + 8*time.Minute, false},
+		"past":               {"2026-12-01 00:00:00 +0800 CST", 15 * time.Minute, true},
+		"over 35 days out":   {"2027-02-05 00:00:00 +0800 CST", 15 * time.Minute, true},
 	} {
 		for _, relay := range []string{"", "unexpected status 502 Bad Gateway: ", "API Error: 502 "} {
 			t.Run(name+"/"+relay, func(t *testing.T) {
@@ -407,5 +410,102 @@ func TestFailoverWaitsForTheDateAnUpstreamNamed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// gatewayQuotaBody is what a gateway answered, with HTTP 502. Only error.raw
+// names the time.
+const gatewayQuotaBody = `{"error":{"code":502,"message":"[upstream error] You have exceeded your usage quota for this period. (agent_plan_request_id: 0217987002517149d5df209348e3631331560e6d6f11409a51949)","raw":"{\"code\":4060,\"error\":\"Code 4060: error, status code: 429, message: You have exceeded the monthly usage quota. It will reset at 2027-01-01 00:00:00 +0800 CST. We recommend upgrading your plan for more quota, or waiting for the reset. Request id: 0217987002517149d5df209348e3631331560e6d6f11409a51949\",\"message\":\"You have exceeded your usage quota for this period. (agent_plan_request_id: 0217987002517149d5df209348e3631331560e6d6f11409a51949)\",\"extra\":null,\"model_call_chain\":[{\"provider_model_name\":\"deepseek-v4.1-flash-1214\",\"error\":\"Code 4060: error, status code: 429, message: You have exceeded the monthly usage quota. It will reset at 2027-01-01 00:00:00 +0800 CST. We recommend upgrading your plan for more quota, or waiting for the reset. Request id: 0217987002517149d5df209348e3631331560e6d6f11409a51949\",\"error_stage\":\"connect\",\"timestamp\":1798700251751}]}","type":"upstream_error"}}`
+
+// A gateway may say one thing in error.message and quote its upstream in
+// error.raw. The date there counts, and the quota it names.
+func TestSmallModelReadsTheUpstreamErrorAGatewayQuotes(t *testing.T) {
+	const midnight = 7*time.Hour + 8*time.Minute
+	const upstream = "status code: 429, message: quota exceeded: You have exceeded the monthly usage quota. It will reset at 2027-01-01 00:00:00 +0800 CST"
+	outer := "upstream request failed" + strings.Repeat(", see the gateway log", 15) // past what a notice shows
+	body := func(message string, raw any) string {
+		b, err := json.Marshal(map[string]any{"error": map[string]any{"message": message, "type": "upstream_error", "raw": raw}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for name, tc := range map[string]struct {
+		body   string
+		want   time.Duration
+		reason string
+	}{
+		"as a gateway sent it":        {gatewayQuotaBody, midnight, ""},
+		"text":                        {body(outer, upstream), midnight, "quota"},
+		"JSON in text":                {body(outer, `{"error":{"message":"`+upstream+`"}}`), midnight, "quota"},
+		"an object":                   {body(outer, map[string]any{"error": map[string]any{"message": upstream}}), midnight, "quota"},
+		"no message":                  {body("", upstream), midnight, "quota"},
+		"the message goes first":      {body("Please try again in 20m", upstream), 20 * time.Minute, "quota"},
+		"neither: the ladder's 15m":   {body(outer, "connection refused"), 15 * time.Minute, "rate_limit"},
+		"a past date: the ladder too": {body(outer, "resets at 2026-12-01 00:00:00 +0800 CST"), 15 * time.Minute, "rate_limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				code := http.StatusTooManyRequests
+				if tc.body == gatewayQuotaBody {
+					code = http.StatusBadGateway
+				}
+				http.Error(w, tc.body, code)
+			}))
+			defer gateway.Close()
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			start := time.Date(2026, 12, 31, 8, 52, 0, 0, time.UTC)
+			now := start
+			sm.failoverNow = func() time.Time { return now }
+			sm.failoverPolicy.Enabled = true
+			sm.failoverPolicy.Chain = []SmallModelFallbackSlot{{ID: "s1", Enabled: true, ProviderID: "p2", Model: "m2"}}
+			p, err := sm.upsertProvider(SmallModelUpsert{Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: gateway.URL + "/v1", Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sm.probePrimary(t.Context(), p.ID, "m1", nil, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := sm.failoverRuntime.Targets[smallModelTargetKey(p.ID, "m1")].Reason; tc.reason != "" && got != tc.reason {
+				t.Errorf("cooled for %q, want %q", got, tc.reason)
+			}
+			for sm.resolveFailoverPlan(p.ID, "m1", false).PrimaryCooling && now.Before(start.Add(24*time.Hour)) {
+				now = now.Add(time.Minute)
+			}
+			if got := now.Sub(start); got != tc.want {
+				t.Errorf("tried again after %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Calls that were under way when the quota ran out may end in the gateway's own
+// 503. It never shortens the cooldown, a later date extends it.
+func TestSmallModelCooldownOnlyGrows(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	sm := h.smallModel
+	now := time.Date(2026, 12, 31, 8, 52, 0, 0, time.UTC)
+	sm.failoverNow = func() time.Time { return now }
+	for _, step := range []struct {
+		code       int
+		wait, want time.Duration
+	}{
+		{http.StatusTooManyRequests, 7 * time.Hour, 7 * time.Hour},
+		{http.StatusServiceUnavailable, time.Minute, 7 * time.Hour},
+		{http.StatusServiceUnavailable, time.Minute, 7 * time.Hour},
+		{http.StatusServiceUnavailable, time.Minute, 7 * time.Hour},
+		{http.StatusTooManyRequests, 0, 7 * time.Hour},
+		{http.StatusTooManyRequests, 9 * time.Hour, 9 * time.Hour},
+	} {
+		entry, cooled := sm.recordTargetFailure("p1", "m1", "sk-1", "", &smallModelCallError{httpStatus: step.code, message: "x", retryAfter: step.wait})
+		if got := entry.CooldownEnd.Sub(now); !cooled || got != step.want {
+			t.Fatalf("HTTP %d asking for %v: cools for %v, want %v", step.code, step.wait, got, step.want)
+		}
+	}
+	sm.recordPrimarySuccess("p1", "m1")
+	if entry, _ := sm.recordTargetFailure("p1", "m1", "sk-1", "", &smallModelCallError{httpStatus: http.StatusTooManyRequests, message: "x"}); entry.CooldownEnd.Sub(now) != 15*time.Minute {
+		t.Fatalf("after a success it cools for %v, want 15m", entry.CooldownEnd.Sub(now))
 	}
 }

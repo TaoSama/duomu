@@ -115,12 +115,6 @@ func (sp *Super) refreshRouterProbeSource(ctx context.Context) error {
 	return nil
 }
 
-// routerInUseLocked reports whether someone carried on by hand after every
-// channel ran out. A pane that waits at a quota dialog is not in use.
-func (sp *Super) routerInUseLocked(agent liveAgent, now time.Time) bool {
-	return agent.Status == "working" || !sp.webTypingUntilLocked(now).IsZero()
-}
-
 func (sp *Super) routerPrimaryProbeAllowedLocked(purpose routerProbePurpose, agent liveAgent, now time.Time) error {
 	rt := sp.routerFallback
 	if !sp.st.Settings.RouterFailover.Enabled || rt.Primary.Kind == "" {
@@ -139,9 +133,6 @@ func (sp *Super) routerPrimaryProbeAllowedLocked(purpose routerProbePurpose, age
 			cooldown := rt.Cooldowns[rt.Primary.key()].CooldownEnd
 			if cooldown.IsZero() || cooldown.After(now) {
 				return errRouterProbeChanged
-			}
-			if sp.routerInUseLocked(agent, now) {
-				return errRouterProbeBusy
 			}
 			return nil
 		}
@@ -219,6 +210,9 @@ func (sp *Super) runRouterPrimaryProbeWithBinding(ctx context.Context, purpose r
 	if err := sp.refreshRouterProbeSource(ctx); err != nil {
 		return routerQuotaProbe{}, err
 	}
+	if purpose == routerProbeAutomatic && sp.routerInUse(ctx) {
+		return routerQuotaProbe{}, errRouterProbeBusy
+	}
 	sp.mu.Lock()
 	now := sp.now()
 	snap, agent, err := sp.routerProbeSnapshotLocked()
@@ -257,6 +251,9 @@ func (sp *Super) runRouterPrimaryProbeWithBinding(ctx context.Context, purpose r
 	result := sp.probeRouterTarget(ctx, target, account)
 	if err := sp.refreshRouterProbeSource(ctx); err != nil {
 		return routerQuotaProbe{}, err
+	}
+	if purpose == routerProbeAutomatic && sp.routerInUse(ctx) {
+		return routerQuotaProbe{}, errRouterProbeBusy
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

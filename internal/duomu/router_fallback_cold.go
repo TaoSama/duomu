@@ -43,6 +43,7 @@ type routerSwitchIntent struct {
 	StallNotified        bool            `json:"stall_notified,omitempty"`
 	Published            bool            `json:"published,omitempty"`
 	Recovery             bool            `json:"recovery,omitempty"`
+	KeepOldAtWork        bool            `json:"keep_old_at_work,omitempty"`
 }
 
 func (sp *Super) routerFallbackBlocksLaunchLocked() bool {
@@ -185,6 +186,9 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 			}
 			if err := sp.ensureMemory(); err != nil {
 				return false, err
+			}
+			if intent.KeepOldAtWork && sp.routerPaneAtWork(ctx, p.ID, lists.agents[p.ID].AgentStatus) {
+				return sp.keepOldColdRouter(intent, ws)
 			}
 			if err := sp.archiveOldColdRouter(intent, machine, lists.agents[p.ID]); err != nil {
 				return false, err

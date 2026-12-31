@@ -756,6 +756,21 @@ func (sm *smallModelHost) recordTargetFailureWithEpoch(providerID, model, apiKey
 	}
 	ensureMap(&sm.failoverRuntime.Targets)
 	entry := sm.failoverRuntime.Targets[key]
+	if now.Before(entry.CooldownEnd) {
+		// Checks, calls that were already under way and calls that tried this
+		// channel as the last resort belong to the cooldown that is running. Only
+		// the upstream naming a later time moves its end.
+		wait := min(retryAfter, smallModelRetryAfterMax)
+		if !now.Add(wait).After(entry.CooldownEnd) {
+			return entry, true
+		}
+		entry.CooldownEnd, entry.CooldownDuration, entry.CooldownSource = now.Add(wait), wait, "retry_after"
+		sm.failoverRuntime.Targets[key] = entry
+		if saveErr := sm.saveFailoverRuntimeLocked(); saveErr != nil {
+			log.Printf("small-model: save extended cooldown: %v", saveErr)
+		}
+		return entry, true
+	}
 	entry.ProviderID = providerID
 	entry.Model = model
 	entry.Reason = reason

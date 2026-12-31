@@ -218,6 +218,8 @@ func (sp *Super) commitRouterColdSwitchSettingsLocked(next routerFallbackRuntime
 		Gen: next.SwitchGen, State: coldSwitchPlanned, Target: target, TargetSlotID: target.SlotID,
 		TargetActive: target.SlotID != "", SameAlias: sameAlias, OldPane: oldPane, OldSession: oldSession,
 		NotBefore: notBefore, UpdatedAt: now, Recovery: recovery,
+		// The old session has been idle since the outage, unless someone uses it.
+		KeepOldAtWork: sp.routerFallback.Phase == fallbackExhausted,
 	}
 	if next.PendingTail == nil {
 		next.PendingTail = sp.newColdSwitchTailLocked(next.SwitchGen, now)

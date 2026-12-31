@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -118,40 +119,169 @@ func TestRouterResumeBacksOffAfterFailedChecks(t *testing.T) {
 	}
 }
 
-// Someone who carries on by hand after every channel ran out keeps the pane. A
-// pane that waits at the quota dialog is free.
-func TestRouterResumeLeavesAPaneInUse(t *testing.T) {
-	for _, tc := range []struct {
+const (
+	permissionScreen = "Bash command\n\n  rm -rf build\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel"
+	backgroundScreen = "● Running tests in the background\n\n❯ \n  ⏵⏵ bypass permissions on · 1 shell"
+	claudeLimitMenu  = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel"
+)
+
+// newOutageRouterTest has a main session in its pane, every channel out, and a
+// backup that just recovered.
+func newOutageRouterTest(t *testing.T, status, screen string) (sp *Super, f *fakeHerdr, pane string, now *time.Time) {
+	t.Helper()
+	sp, f, pane = newRouterProbeTest(t, fallbackExhausted, true)
+	clock := sp.now()
+	sp.nowFn = func() time.Time { return clock }
+	policy := &sp.st.Settings.RouterFailover
+	policy.AutoRestore = true
+	policy.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "claude"}}
+	f.mu.Lock()
+	f.panes[pane].status, f.panes[pane].screen = status, screen
+	f.mu.Unlock()
+	if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt := &sp.routerFallback
+	rt.PendingTail = &coldSwitchTailRef{Gen: rt.SwitchGen, CreatedAt: clock, CutoffEntryN: 1}
+	rt.Cooldowns[rt.Primary.key()] = routerCooldownEntry{Key: rt.Primary.key(), CooldownEnd: clock.Add(72 * time.Hour)}
+	return sp, f, pane, &clock
+}
+
+// takeOver switches to the backup and reports whether the old pane is still
+// there and the new session runs in another one.
+func takeOver(t *testing.T, sp *Super, f *fakeHerdr, pane string, between func()) (kept bool) {
+	t.Helper()
+	target, ok := sp.recoveredRouterSpareLocked(sp.now())
+	if !ok {
+		t.Fatal("no backup to carry on with")
+	}
+	if err := sp.finishRouterSpareCheckLocked(target, routerQuotaProbe{Status: probeHealthy}); err != nil {
+		t.Fatal(err)
+	}
+	if between != nil {
+		between()
+	}
+	if err := coldRouterPass(t, sp); err != nil {
+		t.Fatal(err)
+	}
+	rt := sp.routerFallback
+	if !rt.Active || rt.CurrentSlotID != "backup" || rt.Intent.NewPane == "" || rt.Intent.NewPane == pane {
+		t.Fatalf("the backup did not take over: %+v", rt)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.panes[pane] != nil
+}
+
+// A main session at work after every channel ran out holds the switch off for
+// two hours. Then the backup takes over and leaves its pane open.
+func TestRouterResumeLeavesWorkRunning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status, screen string
+		typing, busy   bool
+	}{
+		"idle":                     {"idle", "❯ ", false, false},
+		"the Antigravity menu":     {"blocked", agyFullQuotaDialogOpus, false, false},
+		"the Claude menu":          {"blocked", claudeLimitMenu, false, false},
+		"a turn":                   {"working", "", false, true},
+		"compacting":               {compacting, "", false, true},
+		"a permission dialog":      {"blocked", permissionScreen, false, true},
+		"a dialog shown as idle":   {"idle", permissionScreen, false, true},
+		"a dialog nobody can read": {"blocked", "", false, true},
+		"a background command":     {"idle", backgroundScreen, false, true},
+		"typing on the page":       {"idle", "❯ ", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp, f, pane, now := newOutageRouterTest(t, tc.status, tc.screen)
+			start := *now
+			for now.Sub(start) < 24*time.Hour {
+				if tc.typing {
+					sp.webTyping = map[string]time.Time{"tab": now.Add(time.Second)}
+				}
+				if !sp.routerInUse(t.Context()) {
+					break
+				}
+				*now = now.Add(time.Minute)
+			}
+			want := time.Duration(0)
+			if tc.busy {
+				want = routerInUseMax
+			}
+			if got := now.Sub(start); got != want {
+				t.Fatalf("the switch waited %v, want %v", got, want)
+			}
+			if kept, want := takeOver(t, sp, f, pane, nil), tc.busy && !tc.typing; kept != want {
+				t.Fatalf("the old pane stays open: %v, want %v", kept, want)
+			}
+		})
+	}
+}
+
+func TestRouterResumeWaitsAgainAfterAPause(t *testing.T) {
+	sp, f, pane, now := newOutageRouterTest(t, "working", "")
+	show := func(status string) {
+		f.mu.Lock()
+		f.panes[pane].status = status
+		f.mu.Unlock()
+		if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
 		status string
-		typing bool
-		free   bool
-	}{{"idle", false, true}, {"blocked", false, true}, {"working", false, false}, {"idle", true, false}} {
-		t.Run(fmt.Sprintf("%s typing=%v", tc.status, tc.typing), func(t *testing.T) {
-			sp, f, pane := newRouterProbeTest(t, fallbackExhausted, true)
-			now := sp.now()
-			sp.nowFn = func() time.Time { return now }
-			policy := &sp.st.Settings.RouterFailover
-			policy.AutoRestore = true
-			policy.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "claude"}}
-			f.mu.Lock()
-			f.panes[pane].status = tc.status
-			f.mu.Unlock()
-			if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if tc.typing {
-				sp.webTyping = map[string]time.Time{"tab": now.Add(time.Minute)}
-			}
+		inUse  bool
+	}{{"working", true}, {"idle", false}, {"working", true}} {
+		show(step.status)
+		if got := sp.routerInUse(t.Context()); got != step.inUse {
+			t.Fatalf("%s: in use %v, want %v", step.status, got, step.inUse)
+		}
+		*now = now.Add(routerInUseMax - time.Minute)
+	}
+}
+
+// Work that starts after the switch was planned is safe too.
+func TestRouterResumeLooksAgainBeforeItCloses(t *testing.T) {
+	sp, f, pane, _ := newOutageRouterTest(t, "idle", "❯ ")
+	if !takeOver(t, sp, f, pane, func() {
+		f.mu.Lock()
+		f.panes[pane].screen = backgroundScreen
+		f.mu.Unlock()
+	}) {
+		t.Fatal("closed a pane with a command in the background")
+	}
+	if ws := sp.routerFallback.PreservedWorkspaces; len(ws) != 1 {
+		t.Fatalf("the kept workspace is not protected: %v", ws)
+	}
+	sp.closeOwnRouterWorkspaces(t.Context(), "", "", "")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.panes[pane] == nil || f.panes[sp.routerFallback.Intent.NewPane] == nil {
+		t.Fatal("a later cleanup closed the kept pane or the new one")
+	}
+}
+
+// The primary's own check waits alike: after an outage up to the limit, and
+// while a backup works for as long as a command runs.
+func TestRouterRestoreLeavesWorkRunning(t *testing.T) {
+	for _, tc := range []struct {
+		phase string
+		after bool // may it be checked once the limit is over
+	}{{fallbackExhausted, true}, {fallbackReady, false}} {
+		t.Run(tc.phase, func(t *testing.T) {
+			sp, _, _, now := newOutageRouterTest(t, "idle", backgroundScreen)
 			rt := &sp.routerFallback
-			key := rt.Primary.key()
-			rt.Cooldowns[key] = routerCooldownEntry{Key: key, CooldownEnd: now.Add(72 * time.Hour)}
-			if _, ok := sp.recoveredRouterSpareLocked(now); ok != tc.free {
-				t.Errorf("a backup may take over: %v, want %v", ok, tc.free)
-			}
-			rt.Cooldowns[key] = routerCooldownEntry{Key: key, CooldownEnd: now.Add(-time.Minute)}
-			agent, _ := sp.cachedRouterLiveLocked(time.Now())
-			if err := sp.routerPrimaryProbeAllowedLocked(routerProbeAutomatic, agent, now); (err == nil) != tc.free {
-				t.Errorf("the primary may take over: %v, want free=%v", err, tc.free)
+			rt.Phase = tc.phase
+			rt.Cooldowns[rt.Primary.key()] = routerCooldownEntry{Key: rt.Primary.key(), CooldownEnd: now.Add(-time.Minute)}
+			start := *now
+			for ; now.Sub(start) <= routerInUseMax; *now = now.Add(time.Minute) {
+				_, err := sp.runRouterPrimaryProbe(t.Context(), routerProbeAutomatic)
+				checked := !rt.Cooldowns[rt.Primary.key()].LastProbeAt.IsZero()
+				if want := tc.after && now.Sub(start) >= routerInUseMax; checked != want {
+					t.Fatalf("after %v: checked %v, want %v (%v)", now.Sub(start), checked, want, err)
+				}
+				if !checked && !errors.Is(err, errRouterProbeBusy) {
+					t.Fatalf("after %v: %v", now.Sub(start), err)
+				}
 			}
 		})
 	}
@@ -166,6 +296,11 @@ func TestRouterResumeRechecksAfterTheCheck(t *testing.T) {
 		},
 		"the user types": func(sp *Super, _ *fakeHerdr, _ string) {
 			sp.webTyping = map[string]time.Time{"tab": sp.now().Add(time.Minute)}
+		},
+		"a command starts in the background": func(_ *Super, f *fakeHerdr, pane string) {
+			f.mu.Lock()
+			f.panes[pane].screen = backgroundScreen
+			f.mu.Unlock()
 		},
 		"the pane works again": func(_ *Super, f *fakeHerdr, pane string) {
 			f.mu.Lock()
