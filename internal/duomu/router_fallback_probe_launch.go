@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,7 +26,12 @@ const (
 	probeLimited        = "limited"
 	probeError          = "error"
 	probeUnsupported    = "unsupported"
+
+	probeModelUnavailable = "model_unavailable" // reason code: the channel does not offer the model
 )
+
+// What Claude, OpenAI-style gateways and Gemini say about a model they do not offer.
+var routerProbeModelErrRe = regexp.MustCompile(`(?i)(model_not_found|issue with the selected model|\bmodels?\b[^\n]{0,160}(?:does not exist|is not (?:found|supported)))`)
 
 type routerQuotaProbe struct {
 	Status          string    `json:"status"`
@@ -290,6 +296,9 @@ func routerQuotaProbeResult(kind, stdout, stderr string, runErr error, now time.
 	if code == http.StatusTooManyRequests || classifyRouterQuotaError(diagnostics) != quotaNone {
 		reset, _ := extractQuotaResetHint(diagnostics, now)
 		return routerQuotaProbe{Status: probeLimited, Reason: "该通道仍受额度限制", ResetAt: reset, SuggestPool: isLockedAccount429(diagnostics)}
+	}
+	if routerProbeModelErrRe.MatchString(diagnostics) || routerModelErrRe.MatchString(diagnostics) {
+		return routerQuotaProbe{Status: probeError, Reason: "模型不可用", ReasonCode: probeModelUnavailable}
 	}
 	lower := strings.ToLower(diagnostics)
 	if code == http.StatusUnauthorized || code == http.StatusForbidden || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "not logged in") {
