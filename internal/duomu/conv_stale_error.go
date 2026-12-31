@@ -43,6 +43,12 @@ func (p ownerConfirmRetryPlan) allSucceeded() bool {
 	return len(p.Items) > 0 && p.Succeeded == len(p.Items)
 }
 
+// settled reports whether nothing is left to do or to check: every action ran,
+// was called off, or ran out of time.
+func (p ownerConfirmRetryPlan) settled() bool {
+	return len(p.Items) > 0 && len(p.Pending) == 0 && p.Uncertain == 0
+}
+
 func (p ownerConfirmRetryPlan) noPending() bool {
 	return len(p.Items) > 0 && len(p.Pending) == 0
 }
@@ -497,6 +503,9 @@ func (sp *Super) clearWorkerConvSuccess(w *Worker, triggerID string) {
 		w.clearResume()
 		changed = true
 	}
+	if sp.overtakeConvErrorsLocked(w.Conv, triggerID) {
+		changed = true
+	}
 	if changed {
 		sp.changed()
 	}
@@ -669,7 +678,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 			if topic == "" {
 				topic = topicOf(trig.Thread)
 			}
-			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() {
+			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.settled() {
 				resolvedTriggers[trigID] = true
 				return true
 			}
@@ -677,6 +686,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 		return false
 	}
 
+	var overtakenWorkers []*Worker
 	// Pass 1 (plan only): identify workers with provably resolved or explicitly stopped errors.
 	var clearWorkers []*Worker
 	plannedClearWorker := map[string]bool{}
@@ -719,6 +729,16 @@ func (sp *Super) reconcileStaleConvErrors() {
 				clearWorkers = append(clearWorkers, w)
 				plannedClearWorker[w.Name] = true
 				break
+			}
+		}
+		if w.RuntimeError && !plannedClearWorker[w.Name] && !w.errorOvertaken() {
+			answered, err := sp.convAnsweredAfterFailure(ctx, w)
+			if err != nil {
+				log.Printf("reconcile stale conv errors: later answers of %s: %v", w.Conv, err)
+				return
+			}
+			if answered {
+				overtakenWorkers = append(overtakenWorkers, w)
 			}
 		}
 	}
@@ -832,7 +852,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 		log.Printf("reconcile stale conv errors: timed out before commit")
 		return
 	}
-	if len(clearWorkers) == 0 && len(clearMemEntries) == 0 && len(clearDBEntryIDs) == 0 {
+	if len(clearWorkers) == 0 && len(overtakenWorkers) == 0 && len(clearMemEntries) == 0 && len(clearDBEntryIDs) == 0 {
 		return
 	}
 
@@ -847,16 +867,29 @@ func (sp *Super) reconcileStaleConvErrors() {
 		}
 		defer tx.Rollback()
 
-		for _, w := range clearWorkers {
-			cloned := *w
-			cloned.clearResume()
-			raw, err := json.Marshal(&cloned)
+		save := func(w Worker) bool {
+			raw, err := json.Marshal(&w)
 			if err != nil {
 				log.Printf("reconcile stale conv worker %s marshal: %v", w.Name, err)
-				return
+				return false
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE workers SET data = ? WHERE name = ?`, string(raw), w.Name); err != nil {
 				log.Printf("reconcile stale conv worker %s update: %v", w.Name, err)
+				return false
+			}
+			return true
+		}
+		for _, w := range clearWorkers {
+			cloned := *w
+			cloned.clearResume()
+			if !save(cloned) {
+				return
+			}
+		}
+		for _, w := range overtakenWorkers {
+			cloned := *w
+			cloned.OvertakenTrigger = w.LastFailedTrigger
+			if !save(cloned) {
 				return
 			}
 		}
@@ -893,6 +926,9 @@ func (sp *Super) reconcileStaleConvErrors() {
 	// Commit succeeded: apply the exact same plan to in-memory state.
 	for _, w := range clearWorkers {
 		w.clearResume()
+	}
+	for _, w := range overtakenWorkers {
+		w.OvertakenTrigger = w.LastFailedTrigger
 	}
 	for _, e := range clearMemEntries {
 		clearEntryRetryFields(e)

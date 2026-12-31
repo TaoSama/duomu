@@ -197,7 +197,7 @@ test("crew strip fuses live pane status, enforces 3-tier B2 order, nanosecond ti
     { pane_id: "w3:p1", name: "w-run-a", topic: "Run A", kind: "claude", status: "working" },
     { pane_id: "w4:p1", name: "w-run-ns", topic: "Run NS", kind: "agy", status: "working" },
     { pane_id: "w5:p1", name: "w-quiet", topic: "Quiet Ask", kind: "claude", status: "blocked", quiet_ask: true },
-    // w-err-det has NO live pane (detached) -> recovery "error" overrides "idle", NO href!
+    // w-err-det has NO live pane (detached) -> recovery "error" overrides "idle", still links to its own page!
     // w-live-blk live pane is "blocked" -> overrides worker snapshot "working"!
     { pane_id: "w7:p1", name: "w-live-blk", topic: "Live Blocked", kind: "codex", status: "blocked" },
     // w-retry live pane is "idle" -> recovery "retrying" still overrides "idle" (tier 1)!
@@ -213,7 +213,7 @@ test("crew strip fuses live pane status, enforces 3-tier B2 order, nanosecond ti
     .map((m) => ({ cls: m[1], attrs: m[2], dot: m[3], label: m[4], tag: m[5] }));
 
   // w-ended filtered out -> 9 chips total:
-  // Tier 0 (attn/error): w-err-det (10:04, detached -> no href), w-live-blk (10:03, live pane blocked)
+  // Tier 0 (attn/error): w-err-det (10:04, detached), w-live-blk (10:03, live pane blocked)
   // Tier 1 (running/retrying, first gets tier-gap): w-quiet (10:05.2), w-run-ns (10:05.1000009),
   //   w-run-a (10:05.1000005, name "a" < "b"), w-run-b (10:05.1000005), w-retry (10:02)
   // Tier 2 (rest, first gets tier-gap): w-done (10:05.9), w-remote-hub (10:01, cross-hub ignored -> no href)
@@ -223,7 +223,7 @@ test("crew strip fuses live pane status, enforces 3-tier B2 order, nanosecond ti
     "Done Worker", "w-remote-hub",
   ]);
   assert.equal(chips[0].cls, "chip tier-error");
-  assert.doesNotMatch(chips[0].attrs, /\bhref=/, "detached worker must omit href");
+  assert.match(chips[0].attrs, /href="#\/p\/w6%3Ap1"/, "a failed worker stays openable after its pane closes");
   assert.match(chips[0].attrs, /title="w-err-det · 运行出错"/);
   assert.equal(chips[0].tag, "运行出错");
   assert.equal(chips[1].cls, "chip tier-attn");

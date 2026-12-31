@@ -49,6 +49,7 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, check noAgentCheck, n
 	// The pane is confirmed dead: its argv verification must not survive. The
 	// remaining hardening maps are reaped when the failed worker is GC'd.
 	sp.invalidateBypassVerificationLocked(paneID)
+	w.DiedMidTurn = w.midTurn()
 	w.markEnded(now)
 	w.Status, w.PaneID = "failed", paneID
 	w.Background = nil

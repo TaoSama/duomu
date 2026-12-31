@@ -633,6 +633,8 @@ duomuApp.register(function* (shared) {
       if (!stillOpening() || !(0, shared.hubOf)(h.machine)) return;
     }
     el._historyWorker = isWorkerHistory(h);
+    const died = shared.sup.workers.find((w) => w.died_mid_turn && workerHist(w.name, w.created_at)?.id === h.id);
+    if (died) (0, shared.markSeen)(died);
     const q = new URLSearchParams({ kind: h.kind, session: h.session, cwd: h.cwd });
     if (h.machine) q.set("machine", h.machine);
     const abort = opening.abort = new AbortController();

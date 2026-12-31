@@ -601,7 +601,7 @@ duomuApp.register(function* (shared) {
         (s.workers || []).map((w) => w && [
           w.name, w.status, !!w.ended, w.ended_at || "", w.created_at || "", w.pane_id || "", w.session || "",
           w.conv || "", w.conv_name || "", w.title || "", w.kind || "", w.machine || "",
-          w.recovery || "", w.failed_trigger || "", w.last_error || "", w.last_turn_outcome || "", !!w.quiet_ask, !!w.ask_muted, w.thread || "", w.cwd || "", w.work_dir || "",
+          w.recovery || "", w.failed_trigger || "", !!w.died_mid_turn, w.last_error || "", w.last_turn_outcome || "", !!w.quiet_ask, !!w.ask_muted, w.thread || "", w.cwd || "", w.work_dir || "",
           w.project_path || "", !!w.pinned, !!w.archived, w.git || null,
         ]),
         (s.leaders || []).map((l) => l && [
@@ -949,7 +949,7 @@ duomuApp.register(function* (shared) {
   // it as idle everywhere (herdr itself only counts its own terminal).
   const seenAt = new Map();
   function markSeen(v) {
-    if (v.status !== "done" || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
+    if ((v.status !== "done" && !v.died_mid_turn) || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
     seenAt.set(v.pane_id, Date.now());
     (0, shared.api)("/api/seen", { body: { pane: v.pane_id } }).catch(() => { seenAt.delete(v.pane_id); });
   }

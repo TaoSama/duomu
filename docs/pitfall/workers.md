@@ -21,6 +21,8 @@ alias 往往自带网关，网关只认它自己的模型（`ccx` 配 Fable 会�
 
 - 启动当场关不掉的（机器断连），或结束后仍记着窗格的（`leftoverPane`），由 `finishLaunchCleanup` 在机器应答后经 `stopWorkerSessionGuarded` 关。瞬时错误下一轮重试；窗格被证明在用（前台还有进程、提示符后有未发送的输入）才保留，标记 `ShellCleanup=done` 不再重试。
 - gone 的 worker 保留窗格 ID，等 herdr 重启后接回：窗格不在列表里就只标记 done，不清 ID；窗格里又有 agent 就交给 tick 复活。
+- 页眉下面那排标签里，已退出的会话只有做到一半没了的（`died_mid_turn`：退出前在工作、等确认或等着续跑）才标「运行出错」。打开它的记录就算看过（`/api/seen`），标签随之消失；闲着、做完后关掉的不标。窗格刚关、还没确认退出的那几轮，标签也要能点开记录。
+- 外部会话的失败分两件事：标签表示「这个会话现在有问题」，同一会话后来又答成功就消失（`overtaken_trigger`）；聊天里的卡片表示「那条请求没回」，会一直留着。确认动作已执行、取消或过期都算处理完，标签和卡片按钮一起清（`conv_error_settle.go`）。清理只改状态，不重发请求。
 - 关之前核对工作区仍是这个 worker 的：标签等于 worker 名、只有一个窗格（`workerOwnsWorkspace`）。herdr 重启会复用 ID，旧记录不能关掉人新开的终端。
 - 空 shell 只看屏幕最后一行是不是空提示符（`shellPromptEmpty`），前台进程组必须是 shell 自己（`shellOnlyPane`）。
 - 判断 agent 还在不在先看进程，再看屏幕：被 `kill -9` 的 CLI 来不及清屏，最后一帧（转圈的 “thinking”、输入框）会一直留在 shell 提示符上方。前台只剩 shell（`paneGen` 的 bare shell）就算 agent 已退出，不再用屏幕、会话记录或标题把它判活（`checkPaneLiveness`，`internal/duomu/worker_liveness.go`）；否则 worker 会一直显示 working，窗格也不会被回收。读不到进程信息时仍按原来的屏幕判断。

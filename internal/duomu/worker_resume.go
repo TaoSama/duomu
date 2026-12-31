@@ -212,7 +212,7 @@ func (sp *Super) recordWorkerStopActivity(in *ActivityLogInput) {
 func (w *Worker) clearResume() {
 	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief, w.ResumeProbe = time.Time{}, 0, false, "", ""
 	w.LastError = ""
-	w.LastFailedTrigger = ""
+	w.LastFailedTrigger, w.OvertakenTrigger = "", ""
 	w.ErrorRetries = 0
 }
 
@@ -224,10 +224,16 @@ func (w *Worker) recovery() string {
 	if !w.ResumeAt.IsZero() {
 		return "retrying"
 	}
-	if w.RuntimeError {
+	if w.RuntimeError && !w.errorOvertaken() {
 		return "error"
 	}
 	return ""
+}
+
+// errorOvertaken says whether its conversation answered a later request after
+// the one it failed.
+func (w *Worker) errorOvertaken() bool {
+	return w.LastFailedTrigger != "" && w.OvertakenTrigger == w.LastFailedTrigger
 }
 
 func (sp *Super) clearWorkerRecovery(w *Worker) {

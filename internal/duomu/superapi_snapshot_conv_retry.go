@@ -3,10 +3,22 @@ package duomu
 import "strings"
 
 func workerFailedTrigger(w *Worker) string {
-	if w != nil && w.RuntimeError && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
+	if w != nil && w.RuntimeError && !w.errorOvertaken() && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
 		return w.LastFailedTrigger
 	}
 	return ""
+}
+
+// workerSummaryStatus is workerDisplayStatus with an ended worker's failure
+// settled: one that died at work still needs a look, one overtaken does not.
+func workerSummaryStatus(w *Worker) string {
+	switch {
+	case w.DiedMidTurn && !w.Stopped:
+		return "error"
+	case w.Ended && w.Status == "error" && w.errorOvertaken():
+		return "gone"
+	}
+	return workerDisplayStatus(w)
 }
 
 func (s *Server) snapshotWorkerDefaultAndExtDispatchLocked(st Settings) (*routerFallbackTargetView, map[string]routerFallbackTargetView) {

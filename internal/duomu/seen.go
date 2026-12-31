@@ -711,7 +711,23 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "Duomu 没能保存这次更改，请重试"})
 		return
 	}
+	if sup := s.currentSuper(); sup != nil {
+		sup.seeDeadWorker(body.Pane)
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// seeDeadWorker settles the failure of a worker that died at work once its
+// record has been opened.
+func (sp *Super) seeDeadWorker(pane string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, w := range sp.st.Workers {
+		if w.DiedMidTurn && w.PaneID == pane {
+			w.DiedMidTurn = false
+			sp.changed()
+		}
+	}
 }
 
 func ensureMap[M ~map[K]V, K comparable, V any](m *M) M {
