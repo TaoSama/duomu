@@ -8,6 +8,7 @@ import { appStarted, demoDir, installDemoRoute, measureSettled } from "./activit
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+const IPAD = IPHONE.replace("iPhone; CPU iPhone OS", "iPad; CPU OS");
 const DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const ANDROID = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
 // Safari on a phone with a notch: the toolbar changes the page height and the bottom inset.
@@ -18,9 +19,16 @@ const click = (selector) => async (page) => {
   await target.waitFor({ state: "attached" });
   await target.evaluate((el) => el.click());
 };
-const openTerminal = async (page) => {
+const openPane = (mode) => async (page) => {
   await click('[href^="#/p/"]')(page);
-  await click('#mode-seg [data-mode="screen"]')(page);
+  await click(`#mode-seg [data-mode="${mode}"]`)(page);
+};
+const openAside = async (page) => {
+  const reply = page.locator("#super-thread .msg.assistant .chat-quote-body p", { hasText: "结论：分页重复" }).first();
+  await reply.waitFor();
+  await reply.evaluate((el) => { el.scrollIntoView({ block: "center" }); getSelection().selectAllChildren(el); });
+  await page.locator(".chat-quote-bar:not([hidden]) [data-aside]").waitFor();
+  await click(".chat-quote-bar [data-aside]")(page);
 };
 const selectFileText = async (page) => {
   // Quotes carry a content hash, which needs WebCrypto; the demo origin is plain http.
@@ -36,8 +44,10 @@ const BARS = {
   topic: { hash: "#/duomu", prepare: click("#super-thread .pt-badge"), bar: ".runpane .composer .cbox" },
   settings: { hash: "#/settings/duomu", bar: ".set-actions .btn" },
   inbox: { hash: "#/auto/inbox", prepare: click("#v-auto .conv, #v-auto [data-conv]"), bar: "#v-auto .conv-dock .cbox" },
+  log: { hash: "#/duomu", prepare: openPane("log"), bar: "#detail .composer .cbox" },
+  aside: { hash: "#/duomu", prepare: openAside, bar: ".aside-sheet[open] .composer .cbox" },
   dialog: { hash: "#/duomu", prepare: click("[data-clear-all]"), bar: ".sheet[open] .sheet-foot .btn" },
-  keys: { hash: "#/duomu", prepare: openTerminal, bar: "#keys button" },
+  keys: { hash: "#/duomu", prepare: openPane("screen"), bar: "#keys button" },
   quote: { hash: "#/duomu", prepare: selectFileText, bar: ".qt-row .qt-to" },
 };
 let browser;
@@ -108,5 +118,29 @@ test("other devices and orientations keep their padding", async (t) => {
   for (const [label, [expected, device]] of Object.entries(cases)) {
     const { gap } = await openBar(t, "chat", device);
     assert.equal(await gap(), expected, label);
+  }
+});
+
+test("terminal keys never touch the edge, and take no more height where they had room", async (t) => {
+  const PORTRAIT = { width: 402, height: 760, bottom: 34 };
+  const cases = {
+    "Android landscape": [8, { ua: ANDROID, height: 382, left: 32 }],
+    "Android portrait": [8, { ua: ANDROID, width: 412, height: 860 }],
+    "unfolded foldable": [8, { ua: ANDROID, width: 820, height: 900 }],
+    // The same as before the fix.
+    "iPhone portrait": [26, PORTRAIT],
+    iPad: [12, { ua: IPAD, width: 1180, height: 820, bottom: 20 }],
+    "keyboard open": [0, PORTRAIT, "kb-open"],
+    desktop: [8, { ua: DESKTOP, width: 1440, height: 900, touch: false }],
+  };
+  for (const [label, [expected, device, state]] of Object.entries(cases)) {
+    const { page } = await openBar(t, "keys", device);
+    if (state) await page.evaluate((name) => document.documentElement.classList.add(name), state);
+    // To the end of the session view: upright phones have the tab bar below it.
+    const gap = await measureSettled(page, "#keys", ([keys]) => {
+      const button = [...keys.querySelectorAll("button")].find((el) => el.checkVisibility());
+      return Math.round((keys.parentElement.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom) * 10) / 10;
+    });
+    assert.equal(gap, expected, label);
   }
 });

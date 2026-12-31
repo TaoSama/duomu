@@ -350,7 +350,7 @@ test("the topic feed truncates card text and renders only explicit post titles",
 
 test("confirming an AI draft retains the selected topic reply or publish payload", async () => {
   const app = readAppSource();
-  const start = app.indexOf("  const inboxReplies = new Set();");
+  const start = app.indexOf("  const inboxReplies = new Map();");
   const end = app.indexOf("  const inboxCardActions = new Set();", start);
   assert.ok(start >= 0 && end > start);
   for (const sendOpts of [{ reply_to: topic.id, reply_mode: "comment" }, { reply_mode: "publish" }]) {
@@ -441,7 +441,7 @@ test("topic previews and quoted messages render catalog labels without turning c
 test("Feishu image-only conversations use the same attachment rules for direct replies and AI drafts", async () => {
   const app = readAppSource();
   const composer = app.slice(app.indexOf("  function inboxImageError("), app.indexOf("  function bindInboxComposer("));
-  const send = app.slice(app.indexOf("  const inboxReplies = new Set();"), app.indexOf("  const inboxCardActions = new Set();"));
+  const send = app.slice(app.indexOf("  const inboxReplies = new Map();"), app.indexOf("  const inboxCardActions = new Set();"));
   const format = "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片";
   const other = "飞书扩展目前支持文字和图片，暂不支持发送其他文件";
   const cases = [

@@ -657,9 +657,9 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
       wire: window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value),
     };
   });
-  assert.match(afterDelayedSend.wire, /<at user_id="u_sun">孙凯<\/at>/, "delayed send callback must preserve first @ when composer changed");
-  assert.match(afterDelayedSend.wire, /<at user_id="u_lin">林悦<\/at>/, "delayed send callback must never clear newly added @ mention");
-  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 2);
+  // The first @ went out with the reply; what was typed behind it is the next message.
+  assert.deepEqual(afterDelayedSend, { val: "@林悦 补充说明", wire: '<at user_id="u_lin">林悦</at> 补充说明' });
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 1);
 
   assert.deepEqual(errors, []);
 });

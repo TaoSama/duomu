@@ -139,7 +139,7 @@ function createHarness({
   const linkCode = "let inboxDraftSeq = 0;\n" +
     slice("  let activeInboxLink = null;", "  function updateWorkbenchInboxHeader") +
     "\nawait openInboxLink(activeTestLink);\nthis.activeInboxLink = activeInboxLink;";
-  const sendCode = slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") +
+  const sendCode = slice("  const inboxReplies = new Map();", "  const inboxCardActions = new Set();") +
     "\nawait sendInboxReply(testButton, testConfirmDraft);";
   const convRenderer = ctx.window.duomuExtConv.create({
     esc: (s) => String(s ?? ""), hhmm: () => "10:00", fullTime: () => "10:00", md: (s) => s,
@@ -513,4 +513,45 @@ test("confirming AI draft while switching topics clears saved original topic inp
   assert.equal(savedAEdited.input, "@同事丙 新写的内容", "newly edited input must be preserved");
   assert.equal(savedAEdited.mentions?.aiDraft, undefined, "sent aiDraft mentions must be cleared");
   assert.ok(savedAEdited.mentions?.reply, "newly edited reply mentions must be preserved");
+});
+
+test("a direct reply answered after switching topics takes only the sent text out of the saved input and moves its mentions", async () => {
+  const root = { id: "7000000000000000900", thread_id: "topic_A", sender_name: "同事甲", text: "话题 A" };
+  let releaseReply;
+  const h = createHarness({ topicMode: true, msgs: [root], actionHandler: () => ({ msgs: [root] }) });
+  await h.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000900",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000900", draft: "e2001",
+  });
+  h.ctx.api = () => new Promise((resolve) => { releaseReply = () => resolve({ state: "sent" }); });
+  // The mention module only needs a page once it draws, which nothing here does.
+  const page = { document: { addEventListener() {} }, window: { addEventListener() {} } };
+  page.window.window = page.window;
+  vm.runInNewContext(web("inbox-mention.js"), page);
+  h.ctx.duomuInboxMention = page.duomuInboxMention || page.window.duomuInboxMention;
+
+  for (const [rewritten, input, start] of [[1, "@同事丙 第二条", 0], [9, "第一条\n@同事丙 第二条", 4]]) {
+    h.ctx.inboxTopicContext = "topic_A";
+    h.ctx.inboxMode = "reply";
+    h.ctx.inboxDraft = null;
+    h.ctx.inboxInput = "第一条";
+    h.ctx.inboxEditorRevisions = { reply: 1, aiDraft: 0, rewritten: 1 };
+    const sending = h.send(false);
+    await new Promise((r) => setTimeout(r, 0));
+    const typed = "第一条\n@同事丙 第二条";
+    const saved = {
+      input: typed, draft: null, aiFooter: true, aiFooterManual: false,
+      mentions: { reply: { value: typed, selStart: typed.length, selEnd: typed.length, spans: [{ id: "ou_3", name: "同事丙", start: 4, end: 8 }] } },
+      revisions: { reply: 10, aiDraft: 0, rewritten },
+    };
+    h.ctx.inboxTopicDrafts.set("topic_A", saved);
+    h.ctx.inboxTopicContext = "topic_B";
+    h.ctx.inboxInput = "话题 B 新输入";
+    releaseReply();
+    await sending;
+    assert.equal(saved.input, input);
+    const { value, spans } = JSON.parse(JSON.stringify(saved.mentions.reply));
+    assert.deepEqual({ value, spans: spans.map((s) => [s.start, s.end]) }, { value: input, spans: [[start, start + 4]] });
+    assert.equal(h.ctx.inboxInput, "话题 B 新输入");
+  }
 });
