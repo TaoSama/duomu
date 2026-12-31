@@ -33,8 +33,11 @@
   function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
-    let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
+    let comment = "", task = "", touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
+    // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
+    const outgoing = new Map(), outKey = (id, kind) => `${kind} ${id}`;
+    const waiting = (id, kind) => { const out = outgoing.get(outKey(id, kind)); return out?.through ? null : out; };
     const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, externalImages: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null, preview = false, readOnLoad = "";
@@ -226,6 +229,7 @@
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML()}</div></div>`;
+      syncSend();
       const list = root.querySelector(".inbox-list");
       if (list) list.scrollTop = listTop;
       const newStage = root.querySelector(".gh-stage");
@@ -261,12 +265,16 @@
       cur = id;
       readOnLoad = id && !asPreview ? currentDetailKey() : "";
       detail = null;
-      detailError = detailKey = comment = "";
+      detailError = detailKey = "";
       keepDetailTop = 0;
       const it = current();
       if (it && !data.canRead) seen.set(id, it.version);
       mode = it?.number ? "comment" : "collie";
-      task = it ? defaultTask(it) : "";
+      // Back at an item with a text still on its way, the box has it again.
+      for (const out of outgoing.values()) out.rewritten = true;
+      const back = (kind) => { const out = it && waiting(id, kind); if (out) out.rewritten = false; return out?.text; };
+      comment = back("comment") ?? "";
+      task = back("collie") ?? (it ? defaultTask(it) : "");
     }
 
     const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
@@ -385,13 +393,54 @@
       if (done) toast(tx("gh.markedDoneToast", "已标为已处理：{title}", { title: it.title }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"), onClick: () => mark(it, login, false) } });
     }
 
+    // A comment or task goes out one at a time for each item, whichever redraw made the button.
+    function syncSend() {
+      const b = root.querySelector('[data-gh="send"]');
+      if (b) b.disabled = !!waiting(cur, mode);
+    }
+
+    let composing = null;
+    root.addEventListener("compositionstart", (e) => { composing = e.target; }, true);
+    root.addEventListener("compositionend", () => { composing = null; }, true);
+    const afterComposing = (then) => composing?.isConnected ? composing.addEventListener("compositionend", then, { once: true }) : then();
+    // A redraw between press and release would take the button away from under the click.
+    let pressed = false, afterRelease = [];
+    root.addEventListener("pointerdown", () => { pressed = true; }, true);
+    for (const type of ["pointerup", "pointercancel"]) window.addEventListener?.(type, () => {
+      pressed = false;
+      const waited = afterRelease;
+      afterRelease = [];
+      if (waited.length) setTimeout(() => waited.forEach((then) => then()));
+    }, true);
+    const afterPress = (then) => pressed ? afterRelease.push(then) : then();
+    // What was typed behind the text while it went out is the next one: only what
+    // was sent goes, unless that was edited since.
+    function dropSent(sent, key, out) {
+      const isComment = sent === "comment";
+      // Firefox ends a composition before its last input event: the box is ahead of what was kept.
+      const box = !out.rewritten && sent === mode && root.querySelector("[data-gh-input]");
+      const text = box ? box.value : isComment ? comment : task;
+      if (outgoing.get(key) === out) outgoing.delete(key);
+      if (out.rewritten || !text.startsWith(out.text)) return;
+      const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
+      if (isComment) comment = next; else task = next;
+      if (!box) return;
+      const { selectionStart: start, selectionEnd: end } = box;
+      box.value = next;
+      box.setSelectionRange(Math.max(0, start - gone), Math.max(0, end - gone));
+    }
+
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
       const reminder = isComment && linked?.prefilled;
-      const note = (isComment ? comment : task).trim();
+      const kind = mode, key = outKey(it.id, kind);
+      if (waiting(it.id, kind)) return;
+      const out = { text: isComment ? comment : task, rewritten: false, through: false }, note = out.text.trim();
       if (!note) { toast(isComment ? tx("gh.needComment", "先写下评论") : tx("gh.needTask", "先写下派活说明"), "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       busy(button);
+      outgoing.set(key, out);
+      syncSend();
       try {
         if (isComment) {
           const claim = await draftClaim(reminder, note);
@@ -403,14 +452,14 @@
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
           await api("/api/super/say", { body: { text }, hub: false });
         }
-        if (current()?.id === it.id) {
-          if (isComment) { leaveLink(); comment = ""; await loadDetail(true); }
-          else task = "";
-        }
+        afterComposing(async () => {
+          dropSent(kind, key, out);
+          if (isComment && current()?.id === it.id) { leaveLink(); await loadDetail(true); }
+          afterComposing(() => afterPress(() => { sig = ""; redraw(); }));
+        });
         toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToDuomu", "已带上下文发给 Duomu"));
-        sig = "";
-        redraw();
       } catch (err) {
+        outgoing.delete(key);
         const unknown = err.code === "uncertain" || (!err.code && (err.name === "TypeError" || err.status >= 500));
         if (!isComment || !unknown) throw err;
         toast(tx("gh.commentUncertain", "评论结果不明，请先到 GitHub 核对是否已发布。"), "attn", {
@@ -419,9 +468,16 @@
             if (it.url?.startsWith("https://github.com/")) window.open(it.url, "_blank", "noopener,noreferrer");
           } },
         });
-      } finally { busy(button, false); }
+      } finally {
+        busy(button, false);
+        out.through = true;
+        syncSend();
+      }
     }
 
+    root.addEventListener("beforeinput", (e) => {
+      if (e.target.matches("[data-gh-input]")) touchesSent = e.target.selectionStart < outgoing.get(outKey(cur, mode))?.text.length;
+    });
     root.addEventListener("input", (e) => {
       if (e.target.matches("[data-gh-search]")) {
         query = e.target.value;
@@ -430,6 +486,9 @@
         if (all) all.disabled = !unreadHere().length;
       }
       if (e.target.matches("[data-gh-input]")) {
+        const out = outgoing.get(outKey(cur, mode));
+        if (out && (touchesSent || !e.target.value.startsWith(out.text))) out.rewritten = true;
+        touchesSent = false;
         if (mode === "comment") {
           if (linked) linked.edited = true;
           comment = e.target.value;
