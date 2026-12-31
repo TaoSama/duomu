@@ -757,7 +757,7 @@ func TestHAFailbackReverseSyncFailureStaysFenced(t *testing.T) {
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
 	var failSnapshot atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/ha/sync/snapshot" && failSnapshot.Load() {
+		if sendsLastData(r) && failSnapshot.Load() {
 			http.Error(w, "snapshot unavailable", http.StatusInternalServerError)
 			return
 		}

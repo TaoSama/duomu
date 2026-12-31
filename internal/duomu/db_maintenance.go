@@ -437,7 +437,7 @@ func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMain
 // startDBMaintenanceAsync runs maintenance in a background goroutine with an
 // atomic re-entrancy guard so callers never block on pruning or VACUUM.
 func (sp *Super) startDBMaintenanceAsync(reason string, now time.Time, opts dbMaintenanceOpts) bool {
-	if sp == nil || sp.db == nil {
+	if sp == nil || sp.db == nil || sp.copiedForSwitch() {
 		return false
 	}
 	if !sp.dbMaintRunning.CompareAndSwap(false, true) {

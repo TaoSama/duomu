@@ -228,11 +228,21 @@ func (m *haManager) runUploadLoop(ctx context.Context, primary string) {
 // A final pass runs after writes drain. Reverse replication uses the demoted
 // peer's DB as its reference fence, never the old primary's stale live DB.
 func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string) (err error) {
+	return m.receiveUploads(ctx, peer, token, finalDB, false)
+}
+
+// pullUploadsEarly leaves less to do for the time without writes of a switch. It
+// deletes nothing.
+func (m *haManager) pullUploadsEarly(ctx context.Context, peer, token string) error {
+	return m.receiveUploads(ctx, peer, token, "", true)
+}
+
+func (m *haManager) receiveUploads(ctx context.Context, peer, token, finalDB string, early bool) (err error) {
 	m.uploadMu.Lock()
 	defer m.uploadMu.Unlock()
 	m.mu.Lock()
 	role, epoch := m.role, m.cfg.Lease.Epoch
-	if role != "standby" && !(role == "fenced" && finalDB != "") {
+	if role != "standby" && !(role == "fenced" && (early || finalDB != "")) {
 		m.mu.Unlock()
 		return errors.New("upload receiver is not passive")
 	}
@@ -309,6 +319,9 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 			case <-time.After(delay):
 			}
 		}
+	}
+	if early {
+		return nil
 	}
 	m.mu.RLock()
 	snap, snapEpoch := m.standbySnapPath, m.standbySnapEpoch

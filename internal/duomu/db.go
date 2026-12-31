@@ -843,6 +843,19 @@ func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
 	return res, nil
 }
 
+// mergeWAL never starts the log over while a copy for a switch needs it. SQLite
+// would wait for that, and keep every write waiting too.
+func (sp *Super) mergeWAL(mode string) (walCheckpointResult, error) {
+	if sp.copiedForSwitch() {
+		mode = "PASSIVE"
+	}
+	return walCheckpoint(sp.db, mode)
+}
+
+func (sp *Super) copiedForSwitch() bool {
+	return sp.s != nil && sp.s.ha != nil && sp.s.ha.liveOpen()
+}
+
 func walFileSize(dbPath string) int64 {
 	if dbPath == "" {
 		return 0
@@ -885,6 +898,7 @@ func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentT
 	sp.mu.Unlock()
 
 	mode := ""
+	idle = idle && !sp.copiedForSwitch() // else it would be tried at every tick
 	switch {
 	case idle && now.Sub(lastTruncate) >= walTruncateInterval && (walBytes >= minTruncateBytes || dbPath == ""):
 		mode = "TRUNCATE"
@@ -896,7 +910,7 @@ func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentT
 		return "", walCheckpointResult{}, false
 	}
 
-	res, err := walCheckpoint(sp.db, mode)
+	res, err := sp.mergeWAL(mode)
 	if err != nil {
 		log.Printf("db: wal_checkpoint(%s): %v", mode, err)
 		return mode, res, false

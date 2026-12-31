@@ -352,7 +352,12 @@ func verifySQLiteQuickCheck(ctx context.Context, path string) error {
 // assignment so push and pull replication share one strictly monotonic source
 // sequence per epoch. When ifNoneMatch matches an unchanged DB fingerprint for
 // the same epoch, it returns notModified=true without running VACUUM INTO.
-func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatch string, clientEpoch uint64) (_ versionedSnapshotFile, _ bool, resultErr error) {
+func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatch string, clientEpoch uint64) (versionedSnapshotFile, bool, error) {
+	return m.buildVersioned(ctx, ifNoneMatch, clientEpoch, m.buildDBSnapshotFile)
+}
+
+// buildVersioned leaves it to build what of the database goes with the Router folder.
+func (m *haManager) buildVersioned(ctx context.Context, ifNoneMatch string, clientEpoch uint64, build func(context.Context, *haRouterSnapshot) (string, int64, string, func(), error)) (_ versionedSnapshotFile, _ bool, resultErr error) {
 	m.snapshotGenMu.Lock()
 	defer m.snapshotGenMu.Unlock()
 	defer func() {
@@ -409,7 +414,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		return versionedSnapshotFile{}, false, err
 	}
 	router := haRouterSnapshot{data: tree, status: HARouterStatus{Supported: true, Verified: true, Epoch: curEpoch, Seq: nextSeq, Digest: digest, Files: len(poll.Files), poll: poll}}
-	snapPath, size, shaHex, cleanup, err := m.buildDBSnapshotFile(ctx, &router)
+	snapPath, size, shaHex, cleanup, err := build(ctx, &router)
 	if err != nil {
 		return versionedSnapshotFile{}, false, err
 	}
@@ -1152,8 +1157,10 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, from, standbyD
 	if seq == 0 {
 		return errors.New("snapshot sequence number is required")
 	}
-	if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
-		return err
+	if _, checked := m.justChecked(tmpPath); !checked {
+		if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+			return err
+		}
 	}
 
 	m.syncCommitMu.Lock()
@@ -1360,8 +1367,10 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	if expectedSnapSeq > 0 && snapSeq != expectedSnapSeq {
 		return HALease{}, fmt.Errorf("%w: have seq %d want %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
 	}
-	if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
-		return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+	if _, checked := m.justChecked(snapPath); !checked || expectedSnapSHA == "" {
+		if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
+			return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+		}
 	}
 	router, err := m.checkedRouterSnapshot(context.Background(), snapPath, snapEpoch, snapSeq)
 	if err != nil {
@@ -2240,6 +2249,9 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 	}()
 
+	copied := m.copyBeforeSwitch(ctx, action, standby, primaryWrites, onStandby && pending == nil)
+	defer m.dropLiveCopy()
+
 	// From here on the role of the standby is known, and changes only by what
 	// this switch asks for.
 	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
@@ -2470,7 +2482,11 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 				snapEpoch = nextEpoch - 1
 			}
 			var err error
-			pushMS, _, finalSeq, finalSHA, err = m.pushSnapshotToStandby(ctx, standby, snapEpoch)
+			if copied {
+				finalSeq, finalSHA, err = m.finishLiveOnStandby(ctx, standby)
+			} else {
+				pushMS, _, finalSeq, finalSHA, err = m.pushSnapshotToStandby(ctx, standby, snapEpoch)
+			}
 			if err != nil {
 				return giveUp(2, fmt.Errorf("step 2 snapshot push: %w", err))
 			}
@@ -2614,7 +2630,16 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		if err != nil {
 			return m.Status(), err
 		}
-		pulled, pullErr := m.pullSnapshotToFile(ctx, standby.URL, m.peerTokenFor(standby), "", 0, revDir)
+		var (
+			pulled  pulledSnapshotFile
+			pullErr error
+		)
+		if copied {
+			pulled, pullErr = m.finishLive(ctx, &m.watch)
+		} else {
+			pulled, pullErr = m.pullSnapshotToFile(ctx, standby.URL, m.peerTokenFor(standby), "", 0, revDir)
+			m.watch.lap("transfer", pulled.Build)
+		}
 		if pullErr != nil {
 			// Standby is already demoted: keep primary FENCED (never drop standby writes!).
 			m.mu.Lock()
@@ -2628,7 +2653,6 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("step 2 reverse snapshot pull from standby: %w", pullErr)
 		}
-		m.watch.lap("transfer", pulled.Build)
 		revPath := pulled.FilePath
 		defer os.Remove(revPath)
 		router, routerErr := readHARouterSnapshot(ctx, revPath, pulled.Epoch, pulled.Seq)
@@ -2836,12 +2860,27 @@ func isPeerTooOld(err error) bool {
 	return errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
 }
 
+func readPeerError(resp *http.Response, what string) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	var eb struct{ Error, Owner string }
+	msg := fmt.Sprintf("%s returned HTTP %d", what, resp.StatusCode)
+	if json.Unmarshal(body, &eb) == nil && eb.Error != "" {
+		msg = eb.Error
+	}
+	return haPeerStatusError{resp.StatusCode, msg, eb.Owner}
+}
+
 func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload any) error {
 	return m.callPeer(ctx, client, ws, method, endpoint, payload, nil)
 }
 
 // callPeer decodes the answer into out, if there is one.
 func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload, out any) error {
+	return m.callPeerFrom(ctx, client, ws, method, endpoint, "", payload, out)
+}
+
+// callPeerFrom also says which hub it is that sends data, see takesDataFrom.
+func (m *haManager) callPeerFrom(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint, self string, payload, out any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -2854,19 +2893,16 @@ func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmSt
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(haPeerTokenHeader, m.peerTokenFor(ws))
+	if self != "" {
+		req.Header.Set(haPrimaryHeader, self)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		var eb struct{ Error, Owner string }
-		msg := fmt.Sprintf("peer %s returned HTTP %d", endpoint, resp.StatusCode)
-		if json.Unmarshal(body, &eb) == nil && eb.Error != "" {
-			msg = eb.Error
-		}
-		return haPeerStatusError{resp.StatusCode, msg, eb.Owner}
+		return readPeerError(resp, "peer "+endpoint)
 	}
 	if out == nil {
 		return nil
@@ -3629,7 +3665,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	replica := m.routerStatus
 	m.mu.RUnlock()
 
-	if role != "standby" {
+	if role != "standby" || m.sendingLive() { // that needs the line now
 		return true
 	}
 

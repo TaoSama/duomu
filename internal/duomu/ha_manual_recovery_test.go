@@ -71,17 +71,16 @@ func runbookShell(t *testing.T, keep, data, start string) string {
 
 func TestHAStandbyGoneForGood(t *testing.T) {
 	const (
-		push    = "/api/ha/sync/push"
 		promote = "/api/ha/promote"
 		demote  = "/api/ha/demote"
-		pull    = "/api/ha/sync/snapshot"
+		data    = "the last data"
 	)
 	for _, c := range []struct {
 		name, action, fail string
 		arrives            bool   // the failing request has been done
 		data               string // which is newer
 	}{
-		{"before it took over", "drill", push, false, "主站"},
+		{"before it took over", "drill", data, false, "主站"},
 		{"promotion lost", "drill", promote, false, "主站"},
 		{"promotion broken off", "drill", promote + " unsaved", false, "主站"},
 		{"promotion done, answer lost", "drill", promote, true, "备站"},
@@ -92,7 +91,7 @@ func TestHAStandbyGoneForGood(t *testing.T) {
 		{"took over while the primary was off", "takeover", "", false, "备站"},
 		{"failback, demotion lost", "failback", demote, false, "备站"},
 		{"failback, demoted and not fetched", "failback", demote, true, "备站"},
-		{"failback, half fetched", "failback", pull, false, "备站"},
+		{"failback, half fetched", "failback", data, false, "备站"},
 		{"failback, installed", "failback", "installed", false, "主站"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -117,7 +116,7 @@ func TestHAStandbyGoneForGood(t *testing.T) {
 			}
 			gone, broken := false, ""
 			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-				if fail, unsaved := strings.CutSuffix(broken, " unsaved"); !gone && fail != "" && req.URL.Path == fail {
+				if fail, unsaved := strings.CutSuffix(broken, " unsaved"); !gone && fail != "" && (req.URL.Path == fail || fail == data && sendsLastData(req)) {
 					gone = true
 					held := holdRequest(t, req)
 					if unsaved {

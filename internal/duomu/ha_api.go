@@ -3,6 +3,7 @@ package duomu
 import (
 	"cmp"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,9 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("GET "+haUploadsPath, s.haPeerUploads)
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
+	peer("GET "+haLivePath, s.haPeerLive)
+	peer("POST "+haLivePreparePath, s.haPeerLivePrepare)
+	peer("POST "+haLiveFinishPath, s.haPeerLiveFinish)
 	peer("GET "+haKeysPath, s.haPeerKeys)
 	peer("POST "+haKeysPath, s.haPeerPullKeys)
 	// A downgrade between the health probe and the command must fail closed.
@@ -291,7 +295,8 @@ func (s *Server) haFailover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ha := s.ensureHA()
-	st, err := ha.TriggerFailover(r.Context(), body.Action)
+	// It goes on if the page is closed, or a proxy gives up on it.
+	st, err := ha.TriggerFailover(context.WithoutCancel(r.Context()), body.Action)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -493,6 +498,9 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(haRouterCapabilityHeader, haRouterCapability)
 	ha := s.ensureHA()
 	haveEpoch, _ := strconv.ParseUint(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Have-Epoch")), 10, 64)
+	if ha.Role() == "standby" {
+		ha.closeLive("") // a switch back that began with a copy goes on without
+	}
 	started := time.Now()
 	snap, notModified, err := ha.buildVersionedDBSnapshotFile(r.Context(), r.Header.Get("If-None-Match"), haveEpoch)
 	if err != nil {

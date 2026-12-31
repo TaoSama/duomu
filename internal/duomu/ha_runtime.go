@@ -223,8 +223,11 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	if _, err := statLocalRegularFile(snapPath); err != nil {
 		return fmt.Errorf("verify snapshot file before install: %w", err)
 	}
-	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
-		return fmt.Errorf("verify snapshot before install: %w", err)
+	known, checked := s.ha.justChecked(snapPath)
+	if !checked {
+		if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
+			return fmt.Errorf("verify snapshot before install: %w", err)
+		}
 	}
 	watch.lap("check")
 	snapFile, err := os.Open(snapPath)
@@ -281,9 +284,17 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 
+	s.ha.releaseLiveFile()
 	h := sha256.New()
 	reader := io.TeeReader(snapFile, h)
-	if err := writeAtomicWithCommitReader(realDir, "herd.db", reader, 0o600, func(tmpPath string) error {
+	install := func(finish func(string) error) error {
+		return writeAtomicWithCommitReader(realDir, "herd.db", reader, 0o600, finish, os.Rename)
+	}
+	if checked && known.disposable {
+		wantSHA = "" // nothing is copied that could differ
+		install = func(finish func(string) error) error { return moveNoSymlink(snapPath, dbPath, finish) }
+	}
+	if err := install(func(tmpPath string) error {
 		if wantSHA != "" {
 			gotHex := hex.EncodeToString(h.Sum(nil))
 			if !strings.EqualFold(gotHex, strings.TrimSpace(wantSHA)) {
@@ -291,14 +302,16 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			}
 		}
 		watch.lap("copy")
-		if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
-			return err
+		if !checked {
+			if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+				return err
+			}
 		}
 		if router.data != nil {
 			return router.unpackDB(ctx, tmpPath)
 		}
 		return nil
-	}, os.Rename); err != nil {
+	}); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}
 	watch.lap("check_copy")
@@ -427,6 +440,16 @@ func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode,
 }
 
 const haAtomicTempPrefix = ".tmp-ha-"
+
+func moveNoSymlink(from, to string, finish func(string) error) error {
+	if err := finish(from); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(to); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink destination %q", to)
+	}
+	return os.Rename(from, to)
+}
 
 func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {
 	if strings.TrimSpace(finalName) == "" || strings.ContainsAny(finalName, `/\`) || finalName == "." || finalName == ".." {
