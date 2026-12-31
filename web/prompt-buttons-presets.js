@@ -5,7 +5,7 @@
   const prompts = {
     summaryMain: `请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再在这里回复，手机上一屏左右，篇幅主要留给重点和进展。
 开头一句话说结论；真出了故障，或有事今天就到期，也在这句里说。
-接着用一个 \`kpi\` 代码块放四个数，依次是卡点/待拍板、进行中、排队中、已完成，每行严格写成 \`名称 | 几件 | 半句说明\`。照清单数，一件事只算进一格，没有就写 0 件，数不准的在说明里写明。卡点/待拍板的说明写几件等我、几件卡住。卡住是指要等别人批准、等额度这类外部条件才能往下走，在评审、等上线或到点再看的不算。已完成只算今天的。
+接着用一个 \`kpi\` 代码块放四个数，依次是卡点/待拍板、进行中、排队中、已完成，每行严格写成 \`名称 | 几件 | 半句说明\`。照清单数，一件事只算进一格，没有就写 0 件，数不准的在说明里写明。卡点/待拍板的说明写成「几件等你，几件卡住」。卡住是指要等别人批准、等额度这类外部条件才能往下走，在评审、等上线或到点再看的不算。已完成只算今天做完的，也按事情数，同一件事的几条请求算一件。
 再用一个 \`timeline\` 代码块写进展，三到五行，先写做完的，再写在做的，最后写接下来几点有什么。同类的事并成一行，每行只讲一个重点，说清现在能用上什么或走到哪一步，不要罗列事名。每行严格写成 \`状态 | 一句短话\`，状态只用 done、running、pending。两个代码块的文字里都不用竖线和 Markdown。
 最后用 \`> [!WARNING] 等你和卡住的\` 提示块，最多两行，不再报数：一行点名等我的，只点急的和要我拍板的，其余用「另有几件」带过；一行点名卡住的、各卡在哪。不写代价、建议和背景。没有的那行不写，都没有就省掉整块。
 我答过、忽略或设了免扰的不提，以任务清单的标记为准。用我当时的叫法，不写会话名、版本号和内部步骤，不放链接；没依据的时间不写，上线了没验证的别说成能用了。
@@ -93,10 +93,10 @@
   const promptsEn = {
     summaryMain: `Tell me where everything I asked for stands. First check open requests and the task list against our recent conversation, item by item. Then reply here, in about one phone screen, giving most of the space to the highlights and progress.
 Open with the conclusion in one short sentence. If something is broken or due today, say so in that sentence.
-Next put four numbers in one \`kpi\` code block, in this order: Blocked/Decisions, In progress, Queued, Completed. Write each line strictly as \`name | number | two to four words\`. Count from the lists, put each item under one number only, write 0 when there is none, and say so in the note when a count is uncertain. For Blocked/Decisions, note how many wait on me and how many are blocked. Blocked means it cannot move until something outside happens, such as an approval or a quota reset; items in review, awaiting release or due for a later check are not blocked. For Completed, count today only.
+Next put four numbers in one \`kpi\` code block, in this order: Blocked/Decisions, In progress, Queued, Completed. Write each line strictly as \`name | number | two to four words\`. Count from the lists, put each item under one number only, write 0 when there is none, and say so in the note when a count is uncertain. For Blocked/Decisions, note how many wait on me and how many are blocked. Blocked means it cannot move until something outside happens, such as an approval or a quota reset; items in review, awaiting release or due for a later check are not blocked. For Completed, count only things finished today, with several requests for one thing counted once.
 Then show progress in one \`timeline\` code block of three or four lines: what is finished, then what is in progress, then what is coming up and when. Merge similar items, keep each line to one point in about ten words, and say what I can use now or how far it has got instead of listing names. Write each line strictly as \`status | one short sentence\`, using only done, running or pending. Use no pipes or Markdown in the text of either block.
 End with a \`> [!WARNING] Waiting on you or blocked\` callout of at most two lines, about fifteen words each, without repeating the counts. On one, name what waits on me, only the urgent ones and those I must decide, and cover the rest with "N more". On the other, name what is blocked and on what. Leave out costs, suggestions and background. Drop a line that has nothing to say, and drop the callout if both are empty.
-Skip anything I answered, dismissed or muted, going by the marks in the task list. Use the names I used, without session names, version numbers, internal steps or links. Give no time without evidence, and do not call something usable if it is live but unverified.
+Skip anything I answered, dismissed or muted, going by the marks in the task list. Address me as "you" and use the names I used, without session names, version numbers, internal steps or links. Give no time without evidence, say "no date yet" when a release time is not set, and do not call something usable if it is live but unverified.
 Read only: change no files and send nothing elsewhere.`,
 
     summarySingle: `Tell me where the work I asked for in this session stands. First check every request I made here, one by one. Then write:
