@@ -448,8 +448,7 @@
         seenActiveIds.add("router:failover");
       }
     }
-    if (!sseDown && Object.prototype.hasOwnProperty.call(nextMap, "sse:disconnected")) {
-      seenActiveIds.delete("sse:disconnected");
+    if (!sseDown && seenActiveIds.delete("sse:disconnected") && Object.prototype.hasOwnProperty.call(nextMap, "sse:disconnected")) {
       nextMap = unsnoozeItem(nextMap, "sse:disconnected");
       mapMutated = true;
     } else if (sseDown && activeIds.has("sse:disconnected")) {

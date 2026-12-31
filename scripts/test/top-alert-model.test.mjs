@@ -325,7 +325,7 @@ test("a tab prunes only snoozes of alerts it has seen active itself, for resourc
   assert.equal(recovered.changed, true);
 });
 
-test("an alert that recovered while no tab was open shows again when it recurs", () => {
+test("a recurrence with a new start time shows even when no tab cleared the old snooze", () => {
   const M = loadModel();
   const now = 1_766_500_000_000;
   const build = (since) => M.buildItems({
@@ -343,7 +343,7 @@ test("an alert that recovered while no tab was open shows again when it recurs",
   }
 });
 
-test("a failover that recovered while no tab was open shows again on the next switch", () => {
+test("the next failover shows even when no tab cleared the old snooze", () => {
   const M = loadModel();
   const now = 1_766_500_000_000;
   const build = (switch_gen) => M.buildItems({

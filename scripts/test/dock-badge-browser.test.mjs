@@ -509,6 +509,31 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   assert.deepEqual(errors, [], "page/console errors across staggered tabs");
 });
 
+test("an alert snoozed before a reload shows again when it recurs after recovering", async (t) => {
+  const page = await open(t, { keepStorage: true }, "?failover=active#/duomu");
+  await page.evaluate(() => localStorage.setItem("duomu.dockBadge", JSON.stringify("pending_alerts")));
+  // The same id and start time both times: that is how an extension fault recurs within its cooldown
+  const raise = () => page.evaluate(() => window.demoResourceAlerts([
+    { id: "again", dismiss_id: "again", machine_id: "hub", kind: "small_model_fail", severity: "danger", summary: "model fail", since: "2026-12-23T07:00:00.000Z" },
+  ]));
+  const connected = () => page.waitForFunction(() => document.querySelector("#conn")?.classList.contains("on"));
+  const row = page.locator('#resource-alert-bar .ta-row[data-alert-id="again"]');
+  await page.reload({ waitUntil: "networkidle" });
+  await connected();
+  await raise();
+  await page.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
+  await row.locator("[data-ta-snooze-open]").click();
+  await page.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
+  await page.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
+
+  // The demo starts without alerts, so the reloaded page sees the recovery first
+  await page.reload({ waitUntil: "networkidle" });
+  await connected();
+  await raise();
+  await row.waitFor({ state: "visible" });
+  assert.deepEqual(await page.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });
+});
+
 test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and 3-viewport layout sizing", async (t) => {
   for (const vp of [
     { name: "desktop-1440-default-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh", skin: null, expectedBtnFs: "13px" },

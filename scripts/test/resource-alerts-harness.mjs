@@ -88,6 +88,7 @@ export function loadAlerts(options = {}) {
     console,
     Date,
     Promise,
+    performance: { timeOrigin: options.timeOrigin ?? Date.now() },
     setTimeout,
     clearTimeout,
     localStorage: storage,
