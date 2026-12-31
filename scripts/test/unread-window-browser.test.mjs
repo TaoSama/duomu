@@ -676,11 +676,7 @@ test("P1-2: disconnect with >200 new messages keeps reading position, shows load
       const initLatest = hub.readObj().latest;
 
       await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-      await page.waitForFunction(
-        (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
-        initLatest,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, "e700", initLatest, tc.label);
       await page.waitForTimeout(200);
 
       const topBefore = await page.evaluate(() => {
@@ -698,7 +694,8 @@ test("P1-2: disconnect with >200 new messages keeps reading position, shows load
       }
       const latestNum = Number(latest.id.slice(1));
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await page.waitForTimeout(600);
+      await page.waitForFunction(() => !!document.querySelector("#super-thread [data-load-newer]"), null, { timeout: 5000 });
+      await page.waitForTimeout(150);
 
       const afterReconnect = await domContiguity(page);
       assert.deepEqual(afterReconnect.gaps, [], `${tc.label}: zero silent gaps after >200 reconnect`);
@@ -868,11 +865,8 @@ test("R2 matrix: at-bottom / scrolled-up / had-unread x +190/+210/+260/+500 on m
 
           try {
             await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-            await page.waitForFunction(
-              (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
-              initLatest,
-              { timeout: 5000 },
-            );
+            // The first 24 rows already end at the latest message; e600 comes with the live 200.
+            await waitForUnreadToLatest(page, mode === "had-unread" ? "e700" : "e600", initLatest, label);
             await page.waitForTimeout(100);
 
             let anchorId = "e700";
@@ -1099,13 +1093,10 @@ test("parked on old message when >1 page (+260) arrives: jump-to-latest, search/
     const setupParked = async (devCfg, { markReadOnBurst = false } = {}) => {
       const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 0 });
       const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
+      t.after(() => hub.close());
       const { ctx, page, errors } = await openContext(browser, t, devCfg);
       await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-      await page.waitForFunction(
-        () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
-        null,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, "e501", "e700", "parked setup");
       // Park reader on an older message and prepend one older page (same shape as real reading).
       await page.evaluate(() => { location.hash = "#/duomu?entry=e550"; });
       await page.waitForTimeout(250);

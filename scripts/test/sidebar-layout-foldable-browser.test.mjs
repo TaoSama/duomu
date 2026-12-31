@@ -168,6 +168,13 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
       }
     }
 
+    // Set before the page starts, so the first setup is in its own language too.
+    const startInLang = (context) => context.addInitScript(() => {
+      localStorage.setItem("duomu.lang", JSON.stringify(new URLSearchParams(location.search).get("lang")));
+      localStorage.setItem("duomu.theme", JSON.stringify("dark"));
+    });
+    const TITLE = { zh: "飞书消息任务", en: "Feishu tasks" };
+
     const runFoldable = async () => {
       let curCount = 4;
       const ctx = await browser.newContext({
@@ -179,23 +186,15 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
         reducedMotion: "reduce",
       });
       await installDemoRoute(ctx);
+      await startInLang(ctx);
       await ctx.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demos.get(curCount) }));
       const page = await ctx.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      let seeded = false;
       for (const { lang, offline, count } of configs) {
         curCount = count;
-        // The count keeps each URL distinct; a hash URL opened twice would not reload.
-        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}`;
-        if (!seeded) {
-          await page.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
-          seeded = true;
-        }
-        await page.evaluate((lg) => {
-          localStorage.setItem("duomu.lang", JSON.stringify(lg));
-          localStorage.setItem("duomu.theme", JSON.stringify("dark"));
-        }, lang);
+        // Each URL is distinct; a hash URL opened twice would not reload.
+        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}&lang=${lang}`;
         await page.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
         await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
         if (await page.locator("#app.sidebar-collapsed").count()) {
@@ -242,6 +241,7 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
             rows.push({
               sw,
               cnt: pan.textContent.trim(),
+              title: gn.textContent.trim(),
               gnW: gn.getBoundingClientRect().width,
               gnNeed: textW(gn),
               cnW: cn ? cn.getBoundingClientRect().width : 0,
@@ -257,6 +257,7 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
         const baseDigit = BASE_DIGIT_W[count];
         for (const r of sweep) {
           const tag = `fold710 ${lang} ${offline ? "offline" : "online"} n=${count} sw=${r.sw}`;
+          assert.equal(r.title, TITLE[lang], `${tag}: the title is in this setup's language`);
           assert.equal(r.cnt, String(count), `${tag}: rendered count matches injected tasks`);
           assert.equal(r.alignOk, true, `${tag}: icon centerline and title left stay aligned with pinned header`);
           assert.ok(r.gapR >= 10, `${tag}: count capsule and chevron keep right gutter (gapR=${r.gapR.toFixed(1)})`);
@@ -289,23 +290,15 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
         reducedMotion: "reduce",
       });
       await installDemoRoute(dctx);
+      await startInLang(dctx);
       await dctx.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demos.get(curCount) }));
       const dpage = await dctx.newPage();
       const derrors = [];
       dpage.on("pageerror", (e) => derrors.push(e.message));
-      let seeded = false;
       for (const { lang, offline, count } of configs) {
         curCount = count;
-        // The count keeps each URL distinct; a hash URL opened twice would not reload.
-        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}`;
-        if (!seeded) {
-          await dpage.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
-          seeded = true;
-        }
-        await dpage.evaluate((lg) => {
-          localStorage.setItem("duomu.lang", JSON.stringify(lg));
-          localStorage.setItem("duomu.theme", JSON.stringify("dark"));
-        }, lang);
+        // Each URL is distinct; a hash URL opened twice would not reload.
+        const q = `lark-r2${offline ? "&lark-offline" : ""}&count=${count}&lang=${lang}`;
         await dpage.goto(`http://collie-test.local/?${q}#/duomu`, { waitUntil: "domcontentloaded" });
         await dpage.locator("#app:not([hidden])").waitFor({ state: "visible" });
         await dpage.waitForSelector("#side-groups .group.lark-task-fold");
@@ -324,6 +317,7 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
           const gnR = gn.getBoundingClientRect();
           return {
             cnt: pan.textContent.trim(),
+            title: gn.textContent.trim(),
             gnW: gn.clientWidth,
             gnNeed: gn.scrollWidth,
             cnW: cn ? cn.clientWidth : 0,
@@ -334,6 +328,7 @@ test("Feishu header never ellipsizes more than with a plain count across 222-330
           };
         });
         const dtag = `desk1440 ${lang} ${offline ? "offline" : "online"} n=${count}`;
+        assert.equal(dm.title, TITLE[lang], `${dtag}: the title is in this setup's language`);
         assert.equal(dm.cnt, String(count), `${dtag}: rendered count matches injected tasks`);
         assert.ok(dm.gnW >= dm.gnNeed - 0.5, `${dtag}: title stays complete (${dm.gnW}/${dm.gnNeed})`);
         if (offline) {
