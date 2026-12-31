@@ -628,3 +628,41 @@ func TestSmallModelNodeRetryAfterPropagation(t *testing.T) {
 		t.Fatalf("unexpected node response: status=%d retry_after=%q", out.StatusCode, out.RetryAfter)
 	}
 }
+
+// Cooldowns saved under the former ladder ran up to a day. Loading them caps
+// them like any other, unless the provider named the time.
+func TestSmallModelFailoverLoadCapsOldCooldowns(t *testing.T) {
+	now := time.Date(2026, 12, 31, 7, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		source        string
+		saved, failed time.Duration // failed: how long ago
+		want          time.Duration
+	}{
+		{"a day, just failed", "backoff_ladder", 24 * time.Hour, 10 * time.Minute, 50 * time.Minute},
+		{"4h, failed 2h ago", "backoff_ladder", 4 * time.Hour, 2 * time.Hour, -time.Hour},
+		{"a day, clock went back 2h", "backoff_ladder", 24 * time.Hour, -2 * time.Hour, time.Hour},
+		{"30m is within the cap", "backoff_ladder", 30 * time.Minute, 10 * time.Minute, 20 * time.Minute},
+		{"a day named by the provider", "retry_after", 24 * time.Hour, 10 * time.Minute, 23*time.Hour + 50*time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, h, _ := newExtTestHub(t)
+			sm := h.smallModel
+			sm.failoverNow = func() time.Time { return now }
+			failedAt, key := now.Add(-tc.failed), smallModelTargetKey("p1", "m1")
+			sm.failoverRuntime.Targets = map[string]smallModelCooldownEntry{key: {
+				ProviderID: "p1", Model: "m1", FailedAt: failedAt, CooldownEnd: failedAt.Add(tc.saved),
+				CooldownDuration: tc.saved, CooldownSource: tc.source, ConsecutiveCooldowns: 5,
+			}}
+			if err := sm.saveFailoverRuntimeLocked(); err != nil {
+				t.Fatal(err)
+			}
+			for _, load := range []string{"first", "second"} {
+				sm.loadFailoverLocked()
+				if got := sm.failoverRuntime.Targets[key].CooldownEnd.Sub(now); got != tc.want {
+					t.Fatalf("%s load leaves %v, want %v", load, got, tc.want)
+				}
+			}
+		})
+	}
+}

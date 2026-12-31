@@ -358,12 +358,22 @@ func (sm *smallModelHost) pruneInvalidTakeoversLocked() bool {
 // reboundClockRollbackLocked detects backward wall-clock jumps (e.g. NTP or
 // snapshot restore skew) where a recorded failure timestamp lies in the future
 // or remaining cooldown exceeds 24h, and re-bounds the cooldown window to the
-// original duration from now.
+// original duration from now. It also caps cooldowns saved before the ladder
+// was cut to smallModelCooldownMax.
 func (sm *smallModelHost) reboundClockRollbackLocked(now time.Time) bool {
 	changed := false
 	for k, entry := range sm.failoverRuntime.Targets {
 		if entry.CooldownEnd.IsZero() {
 			continue
+		}
+		// The former ladder ran up to a day.
+		if entry.CooldownSource == "backoff_ladder" && entry.CooldownDuration > smallModelCooldownMax {
+			entry.CooldownDuration = smallModelCooldownMax
+			if limit := entry.FailedAt.Add(smallModelCooldownMax); entry.CooldownEnd.After(limit) {
+				entry.CooldownEnd = limit
+			}
+			sm.failoverRuntime.Targets[k] = entry
+			changed = true
 		}
 		rolledBack := (!entry.FailedAt.IsZero() && entry.FailedAt.After(now)) ||
 			entry.CooldownEnd.Sub(now) > smallModelRetryAfterMax
