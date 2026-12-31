@@ -3412,7 +3412,7 @@ func TestPromptButtonsReorderAndExplicitDraftPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read disk prompt-buttons.json: %v", err)
 	}
-	if !strings.Contains(string(diskRaw), `"defaults_version": 3`) {
-		t.Fatalf("expected defaults_version: 3 on disk, got: %s", string(diskRaw))
+	if !strings.Contains(string(diskRaw), `"defaults_version": 4`) {
+		t.Fatalf("expected defaults_version: 4 on disk, got: %s", string(diskRaw))
 	}
 }

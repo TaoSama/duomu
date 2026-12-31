@@ -50,7 +50,7 @@ test("default-on shortcuts can be disabled and restored independently of colon p
   withPage({}, async (page) => {
     const summary = action(page, "#super-composer", "总结进展");
     await summary.click({ timeout: 5000 });
-    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /我提过的每件事单独一行/.test(r.body?.text || "")));
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /`kpi` 代码块放四个数/.test(r.body?.text || "")));
     assert.equal(await action(page, "#super-composer", "对比方案").count(), 0);
     await page.locator("#super-composer .attach").click();
     await page.locator('.attach-menu [data-attach="prompts"]').click();
