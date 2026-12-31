@@ -205,6 +205,10 @@ func pickChoice(a Approval, want string) (Choice, bool) {
 	if n, err := strconv.Atoi(want); err == nil && n >= 1 && n <= len(a.Choices) {
 		return a.Choices[n-1], true
 	}
+	// "No" may also occur inside a command another option quotes.
+	if c, ok := exactChoice(a, want); ok {
+		return c, true
+	}
 	var hit []Choice
 	for _, c := range a.Choices {
 		if want != "" && strings.Contains(strings.ToLower(c.Label), strings.ToLower(want)) {

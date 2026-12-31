@@ -139,7 +139,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	c, ok := selection.pick(a)
 	isEscape := slices.Equal(c.Keys, []string{"esc"})
 	foldedRejection := a.foldedScreen != "" && selection.Sig != "" &&
-		(isEscape || (c.Label == "No" && c.Desc == ""))
+		(isEscape || c.Reject)
 	if a.foldedScreen != "" && !foldedRejection {
 		return dialogPick{}, errDialogTruncated
 	}
@@ -188,7 +188,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 				return errNotAsking
 			}
 			if !isEscape && !slices.ContainsFunc(live.Choices, func(choice Choice) bool {
-				return choice.Label == "No" && slices.Equal(choice.Keys, c.Keys)
+				return choice.Reject && slices.Equal(choice.Keys, c.Keys)
 			}) {
 				return errNotAsking
 			}
@@ -220,10 +220,15 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 		}
 		return pickChoice(a, d.Choice)
 	}
+	return exactChoice(a, d.Choice)
+}
+
+// exactChoice finds the only choice with this whole label.
+func exactChoice(a Approval, label string) (Choice, bool) {
 	var picked Choice
 	found := false
 	for _, c := range a.Choices {
-		if strings.EqualFold(oneLine(c.Label), d.Choice) {
+		if strings.EqualFold(oneLine(c.Label), label) {
 			if found {
 				return Choice{}, false
 			}

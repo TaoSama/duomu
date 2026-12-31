@@ -328,13 +328,46 @@ func trimOptionBaseIndent(line string, baseIndent int) string {
 	return s[strip:]
 }
 
-// claudeFoldedApproval reports the fullscreen command menu whose earlier rows
-// are hidden. The marker is immediately between the options and the key hint.
-func claudeFoldedApproval(lines []string, start, end int) bool {
-	return start > 0 && end+2 < len(lines) &&
-		strings.TrimSpace(lines[start-1]) == "Do you want to proceed?" &&
-		claudeFoldedLinesRe.MatchString(strings.TrimSpace(lines[end+1])) &&
-		strings.EqualFold(strings.TrimSpace(lines[end+2]), "tab to amend · esc to cancel")
+// claudeFoldedApproval reports the fullscreen confirmation whose earlier rows
+// are hidden. Only the fold marker and the key hint, in either order, may follow
+// the options; "tab to amend" is absent while a lasting approval is highlighted.
+// next is the index below both rows.
+func claudeFoldedApproval(lines []string, start, end int) (marker string, next int, ok bool) {
+	if start < 1 {
+		return "", 0, false
+	}
+	if !strings.HasSuffix(strings.TrimSpace(lines[start-1]), "?") || claudeFoldedQuestion(lines[:start]) == "" {
+		return "", 0, false
+	}
+	hint := false
+	for i := end + 1; i < len(lines); i++ {
+		row := strings.TrimSpace(lines[i])
+		switch {
+		case row == "":
+		case marker == "" && claudeFoldedLinesRe.MatchString(row):
+			marker = row
+		case !hint && (strings.EqualFold(row, "tab to amend · esc to cancel") || strings.EqualFold(row, "esc to cancel")):
+			hint = true
+		default:
+			return "", 0, false
+		}
+		if marker != "" && hint {
+			return marker, i + 1, true
+		}
+	}
+	return "", 0, false
+}
+
+// claudeFoldedQuestion returns the first row of the question ending these
+// lines; a long file name wraps it over several rows.
+func claudeFoldedQuestion(lines []string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		row := strings.TrimSpace(lines[i])
+		if row == "" || strings.HasPrefix(row, "Do you want to ") {
+			return row
+		}
+	}
+	return ""
 }
 
 // extendNumberedLastChoice advances end across continuation or description

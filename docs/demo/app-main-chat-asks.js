@@ -229,7 +229,11 @@ duomuApp.register(function* (shared) {
   }
 
   // Part of what it asks is missing, so it is answered in the terminal.
-  const askCutHTML = (link = "") => `<div class="ask-keys" role="status"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askCut") ?? "内容没有显示完整，请在终端里确认")}</span>${link}</div>`;
+  // The server marks the option that is safe without it.
+  const askCutHTML = (a, choices, link = "") => {
+    const rejects = choices.filter((c) => c.reject);
+    return `${rejects.length ? (0, shared.approvalChoicesHTML)(a, rejects) : ""}<div class="ask-keys" role="status"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askCut") ?? "内容没有显示完整，请在终端里确认")}</span>${link}</div>`;
+  };
 
   function superAskHTML(a, agent, sig) {
     const { q, blocks } = typeof shared.approvalDialogDisplay === "function"
@@ -247,7 +251,7 @@ duomuApp.register(function* (shared) {
     const escBtn = `<button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button>`;
     const footerHTML = a.terminal_only
       ? (isRouterLogin ? `<div class="ask-keys">${cancelBtn}</div>` : "")
-      : a.truncated ? askCutHTML(`<a class="btn small" href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("wb.triageOpenSession") ?? "去会话里看")}</a>`)
+      : a.truncated ? askCutHTML(a, choices, `<a class="btn small" href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("wb.triageOpenSession") ?? "去会话里看")}</a>`)
       : choices.length
         ? (0, shared.approvalChoicesHTML)(a, choices) + `<div class="ask-keys">${isRouterLogin ? cancelBtn : escBtn}</div>`
         : needsSignature

@@ -1004,6 +1004,7 @@ type Choice struct {
 	Desc    string   `json:"desc,omitempty"` // a line under the option that explains it
 	Current bool     `json:"current,omitempty"`
 	Family  string   `json:"family,omitempty"` // Duomu-managed grant; submit this choice as allow-once
+	Reject  bool     `json:"reject,omitempty"` // the one option a folded dialog can take without its hidden rows
 	raw     string   // verbatim screen lines for this option (cursor stripped), used in askSig
 }
 
@@ -1313,20 +1314,18 @@ func parseApproval(screen string) Approval {
 		!isApprovalToolOutputLine(lines[end+1]) {
 		end++
 	}
-	lastNumbered := end
+	lastNumbered, footerStart := end, end+1
 	if numbered {
-		if claudeFoldedApproval(lines, start, end) {
+		if marker, next, ok := claudeFoldedApproval(lines, start, end); ok {
 			// Include all visible rows above the menu, even when a rule
 			// cuts the question shown on the card shorter.
 			prefix := allLines[:len(allLines)-len(lines)+start]
-			a.foldedScreen = strings.Join(trimBlank(prefix), "\n") + "\n" + strings.TrimSpace(lines[end+1])
+			a.foldedScreen = strings.Join(trimBlank(prefix), "\n") + "\n" + marker
+			footerStart = next
 		} else {
 			end = extendNumberedLastChoice(lines, end, width)
+			footerStart = end + 1
 		}
-	}
-	footerStart := end + 1
-	if a.foldedScreen != "" {
-		footerStart++
 	}
 	multiSelect := false
 	for _, l := range lines[footerStart:] {
@@ -1420,6 +1419,7 @@ func parseApproval(screen string) Approval {
 			for i := range a.Choices {
 				c := &a.Choices[i]
 				c.Keys = moveKeys(curChoice, i)
+				c.Reject = a.foldedScreen != "" && c.Label == "No" && c.Desc == ""
 				if multiSelect {
 					agyCheckboxChoice(c)
 				}
