@@ -204,7 +204,12 @@ async function openPage(t, { width, height, mobile, lang }) {
     localStorage.setItem("duomu.lang", JSON.stringify(lg));
   }, lang);
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  const cpuRate = Number(process.env.DUOMU_TEST_CPU_RATE || 1);
+  if (cpuRate > 1) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+  }
+  page.setDefaultTimeout(5000 * cpuRate);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
@@ -632,7 +637,7 @@ test("first user scroll after the language redraw closes the retry picker immedi
   await viewer.hover();
   await page.mouse.wheel(0, -120);
   await page.waitForFunction((before) => document.getElementById("super-thread").parentElement.scrollTop < before, top);
-  assert.equal(await menu.isVisible(), false, "first wheel scroll should close the picker");
+  await menu.waitFor({ state: "hidden" });
 });
 
 test("original Agent picker still closes immediately on scroll while retry picker keeps its own open-scroll grace", async (t) => {

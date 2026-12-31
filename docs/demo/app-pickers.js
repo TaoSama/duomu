@@ -6,6 +6,7 @@ duomuApp.register(function* (shared) {
     get syncPick() { return syncPick; },
     get enhance() { return enhance; },
     get openPick() { return openPick; },
+    get rebindPick() { return rebindPick; },
     get closePick() { return closePick; },
     get syncToastPos() { return syncToastPos; },
     get toast() { return toast; },
@@ -24,7 +25,7 @@ duomuApp.register(function* (shared) {
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
   let pickOpenedAt = 0;
-  let retryLangRedraw = false;
+  let pickLangRedraw = false;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
   const selIcon = (sel) => {
@@ -142,13 +143,64 @@ duomuApp.register(function* (shared) {
     (0, shared.closeAttach)();
     pickOpen = sel;
     pickOpenedAt = Date.now();
-    retryLangRedraw = false;
+    pickLangRedraw = false;
     const drill = "drill" in sel.dataset;
     sel._group = drill ? group ?? null : null;
     // A modal <dialog> sits in the top layer, above any z-index: the menu has
     // to live inside it to show.
     const host = sel.closest("dialog[open]") || document.body;
     if (pickPop.parentNode !== host) host.append(pickBack, pickPop);
+    renderPick(sel);
+    const sheet = (0, shared.narrow)();
+    pickPop.classList.toggle("sheet", sheet);
+    pickBack.hidden = !sheet;
+    pickPop.hidden = false;
+    sel._pick.setAttribute("aria-expanded", "true");
+    if (sheet) {
+      pickPop.style.cssText = "";
+    } else {
+      const r = sel._pick.getBoundingClientRect();
+      const rich = [...sel.options].some((o) => o.dataset.sub);
+      pickPop.style.minWidth = Math.max(r.width, rich ? 180 : 108) + "px";
+      const w = pickPop.offsetWidth, h = pickPop.offsetHeight;
+      const left = Math.min(Math.max(8, r.left), innerWidth - w - 8);
+      const below = innerHeight - r.bottom - 8;
+      const top = below >= h + 6 || below > r.top ? r.bottom + 6 : r.top - h - 6;
+      pickPop.style.left = left + "px";
+      pickPop.style.top = Math.max(8, top) + "px";
+    }
+    focusPickOption();
+    (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
+    const target = sel._pickTarget ??= { select: sel };
+    if (!sel.closest("[data-pick-local]")) (0, shared.trackOverlay)(pickPop, () => openPick(target.select, target.select._group), closePick);
+  }
+  function rebindPick(sel) {
+    if (!sel || sel.disabled) { closePick(); return; }
+    if (pickOpen !== sel) keepPickThroughLangRedraw();
+    const scrollTop = pickPop.scrollTop;
+    enhance(sel);
+    // Keep the original overlay entry pointing at the live select.
+    sel._pickTarget = pickOpen._pickTarget;
+    sel._pickTarget.select = sel;
+    sel._group = pickOpen._group;
+    pickOpen = sel;
+    sel._pick.setAttribute("aria-expanded", "true");
+    renderPick(sel);
+    focusPickOption();
+    pickPop.scrollTop = scrollTop;
+  }
+  function keepPickThroughLangRedraw() {
+    if (pickPop.classList.contains("sheet")) return;
+    // Redraw scroll events arrive before the next frame, even on a slow page.
+    pickOpenedAt = 0;
+    pickLangRedraw = true;
+    requestAnimationFrame(() => { pickLangRedraw = false; });
+  }
+  function focusPickOption() {
+    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled]):not([data-back])", pickPop) || (0, shared.$)(".po", pickPop))?.focus({ preventScroll: true });
+  }
+  function renderPick(sel) {
+    const drill = "drill" in sel.dataset;
     // Options without an icon keep its place when others have one, so the names line up.
     const iconGap = [...sel.options].some((o) => o.dataset.glyph || o.dataset.dot) ? `<span class="pi"></span>` : "";
     const curVal = sel._pickCurrentValue;
@@ -209,27 +261,6 @@ duomuApp.register(function* (shared) {
         <span class="pl"><span>${(0, shared.esc)(retryTitle)}</span><small>${(0, shared.esc)(sub)}</small></span></button>`;
     }
     pickPop.innerHTML = html;
-    const sheet = (0, shared.narrow)();
-    pickPop.classList.toggle("sheet", sheet);
-    pickBack.hidden = !sheet;
-    pickPop.hidden = false;
-    sel._pick.setAttribute("aria-expanded", "true");
-    if (sheet) {
-      pickPop.style.cssText = "";
-    } else {
-      const r = sel._pick.getBoundingClientRect();
-      const rich = [...sel.options].some((o) => o.dataset.sub);
-      pickPop.style.minWidth = Math.max(r.width, rich ? 180 : 108) + "px";
-      const w = pickPop.offsetWidth, h = pickPop.offsetHeight;
-      const left = Math.min(Math.max(8, r.left), innerWidth - w - 8);
-      const below = innerHeight - r.bottom - 8;
-      const top = below >= h + 6 || below > r.top ? r.bottom + 6 : r.top - h - 6;
-      pickPop.style.left = left + "px";
-      pickPop.style.top = Math.max(8, top) + "px";
-    }
-    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled]):not([data-back])", pickPop) || (0, shared.$)(".po", pickPop))?.focus({ preventScroll: true });
-    (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
-    if (!sel.closest("[data-pick-local]")) (0, shared.trackOverlay)(pickPop, () => openPick(sel, sel._group), closePick);
   }
   function closePick(refocus) {
     if (!pickOpen) {
@@ -251,13 +282,7 @@ duomuApp.register(function* (shared) {
       if (keep === false || pickOpen._pick?.isConnected === false) closePick(false);
       else {
         openPick(pickOpen, pickOpen._group);
-        // Chat and crew scroll events from this redraw precede the next frame,
-        // even when rendering takes longer than the initial click grace.
-        if (pickOpen?._openScrollGraceMs && !pickPop.classList.contains("sheet")) {
-          pickOpenedAt = 0;
-          retryLangRedraw = true;
-          requestAnimationFrame(() => { retryLangRedraw = false; });
-        }
+        if (pickOpen?._openScrollGraceMs) keepPickThroughLangRedraw();
       }
     } else if (pickPop.hidden) pickPop.innerHTML = "";
     (0, shared.$$)("select.picked").forEach(syncPick);
@@ -319,7 +344,8 @@ duomuApp.register(function* (shared) {
   addEventListener("resize", () => closePick());
   document.addEventListener("scroll", (e) => {
     if (!pickOpen || pickOpen.closest("[data-pick-local]") || pickPop.classList.contains("sheet") || pickPop.contains(e.target)) return;
-    if (pickOpen._openScrollGraceMs && (retryLangRedraw || Date.now() - pickOpenedAt < pickOpen._openScrollGraceMs)) return;
+    if (pickLangRedraw) return;
+    if (pickOpen._openScrollGraceMs && Date.now() - pickOpenedAt < pickOpen._openScrollGraceMs) return;
     closePick();
   }, true);
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });

@@ -221,10 +221,10 @@ test("settings check renders unsupported slot as plain pill and swaps cooldown a
     classList: { toggle() {} },
     querySelector(sel) {
       if (sel === '[data-slot-field="enabled"]') return { checked: true, setAttribute() {} };
-      if (sel === '[data-slot-field="kind"]') return { value: "antigravity", setAttribute() {}, selectedOptions: [{ textContent: "Antigravity" }] };
-      if (sel === '[data-slot-field="alias"]') return { value: "", setAttribute() {}, selectedOptions: [{ textContent: "-" }] };
-      if (sel === '[data-slot-field="machine"]') return { value: "", setAttribute() {}, selectedOptions: [{ textContent: "hub" }] };
-      if (sel === '[data-slot-field="retry"]') return { value: "0", setAttribute() {}, selectedOptions: [{ textContent: "0" }] };
+      if (sel === '[data-slot-field="kind"]') return { value: "antigravity", dataset: { title: "Agent" }, setAttribute() {}, selectedOptions: [{ textContent: "Antigravity" }] };
+      if (sel === '[data-slot-field="alias"]') return { value: "", dataset: { title: "Alias" }, setAttribute() {}, selectedOptions: [{ textContent: "-" }] };
+      if (sel === '[data-slot-field="machine"]') return { value: "", dataset: { title: "Computer" }, setAttribute() {}, selectedOptions: [{ textContent: "hub" }] };
+      if (sel === '[data-slot-field="retry"]') return { value: "0", dataset: { title: "Retries" }, setAttribute() {}, selectedOptions: [{ textContent: "0" }] };
       if (sel === "[data-slot-status]") return statusEl;
       if (sel.startsWith('[data-slot-action="')) return { disabled: false, setAttribute() {} };
       if (sel === ".fb-idx span") return { textContent: "#1" };
