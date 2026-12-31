@@ -179,10 +179,13 @@ BROWSER_TESTS = (
     "scripts/test/offscreen-rows-browser.test.mjs",
     "scripts/test/ui-pages-phone-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/workbench-nav-pair-browser.test.mjs",
+    "scripts/test/query-rail-tooltip-browser.test.mjs",
 )
 # Layout, spacing and drawing effort on many screens. A defect here looks wrong but loses
 # nothing, so .github/workflows/daily-layout.yml runs them once a day. A push that changes
-# one of these files still runs it.
+# one of these files, or a file it imports, still runs it.
 DAILY_BROWSER_TESTS = (
     "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
     "scripts/test/small-model-failover-browser.test.mjs",
@@ -200,7 +203,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/layout-reads-browser.test.mjs",
     "scripts/test/column-slide-place-browser.test.mjs",
     "scripts/test/hidden-parts-browser.test.mjs",
-    "scripts/test/workbench-nav-pair-browser.test.mjs",
     "scripts/test/workbench-overview-browser.test.mjs",
     "scripts/test/mobile-control-sizes-browser.test.mjs",
     "scripts/test/settings-row-layout-browser.test.mjs",
@@ -214,7 +216,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/ui-options-browser.test.mjs",
     "scripts/test/ui-menus-phone-browser.test.mjs",
     "scripts/test/ui-menus-foldable-browser.test.mjs",
-    "scripts/test/query-rail-tooltip-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/mobile-dense-chat-browser.test.mjs",
     "scripts/test/mobile-dense-lists-browser.test.mjs",
@@ -224,7 +225,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/fold-sidebar-footer-drag-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/sidebar-layout-foldable-browser.test.mjs",
-    "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/memory-cards-browser.test.mjs",
     "scripts/test/layout-shift-more-wb-browser.test.mjs",
     "scripts/test/crew-strip-layout.test.mjs",
@@ -254,6 +254,9 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
     "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
 )
+# Most daily suites import it, so a change to it alone does not run them.
+DAILY_COMMON_HARNESS = "scripts/test/activity-log-browser-harness.mjs"
+
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
     "scripts/test/aside-handover-browser.test.mjs",
@@ -539,7 +542,13 @@ def browser_weights(suites):
 
 
 def merge_browser_tests(changed):
-    return (*BROWSER_TESTS, *(name for name in DAILY_BROWSER_TESTS if name in changed))
+    changed = set(changed) - {DAILY_COMMON_HARNESS}
+
+    def is_affected(name):
+        imports = re.findall(r"""from\s+["'](\.[^"']+)""", (ROOT / name).read_text(encoding="utf-8"))
+        return not changed.isdisjoint([name, *(os.path.normpath(os.path.join(os.path.dirname(name), path)) for path in imports)])
+
+    return (*BROWSER_TESTS, *filter(is_affected, DAILY_BROWSER_TESTS))
 
 
 def browser_shard(suites, index, count):

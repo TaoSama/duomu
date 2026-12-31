@@ -106,6 +106,7 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"API Error: Too Many Requests (429); region is not supported", routerErrServerTransient, stopQuota},
 		{"API Error: Request rejected (429); region is not supported", routerErrServerTransient, stopQuota},
 		{"API Error: 501; region is not supported", routerErrServerTransient, stopBlip},
+		{"unexpected status 502 Bad Gateway", routerErrServerTransient, stopBlip},
 		{"API Error: 503 Service Unavailable", routerErrServerTransient, stopBlip},
 		{"API Error: Service Unavailable (503); region is not supported", routerErrServerTransient, stopBlip},
 		{"API Error: 503 Service Unavailable; region is not supported", routerErrServerTransient, stopBlip},

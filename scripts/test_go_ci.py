@@ -336,6 +336,11 @@ class ShardTests(unittest.TestCase):
         daily, other = check.DAILY_BROWSER_TESTS[:2]
         self.assertEqual(check.merge_browser_tests([daily, "web/index.html"]), (*check.BROWSER_TESTS, daily))
         self.assertNotIn(other, check.merge_browser_tests([daily]))
+        self.assertEqual(
+            set(check.merge_browser_tests(["scripts/test/input-groups-suite.mjs"])) - set(check.BROWSER_TESTS),
+            {"scripts/test/input-groups.test.mjs", "scripts/test/input-groups-phone-browser.test.mjs"},
+        )
+        self.assertEqual(check.merge_browser_tests([check.DAILY_COMMON_HARNESS]), check.BROWSER_TESTS)
 
     def test_checks_without_a_browser_leave_out_every_registered_suite(self):
         with mock.patch.object(check, "run") as run:

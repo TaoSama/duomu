@@ -72,7 +72,7 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 
 ### 每天跑一次的版式用例
 
-只看版式、间距和绘制开销的浏览器用例登记在 `scripts/check.py` 的 `DAILY_BROWSER_TESTS`，由 `.github/workflows/daily-layout.yml` 每天北京时间 03:37 在默认分支上跑一次，也可以手动触发。合入检查不跑它们，只有一种例外：改动了其中某个用例文件时，那个文件照跑。
+只看版式、间距和绘制开销的浏览器用例登记在 `scripts/check.py` 的 `DAILY_BROWSER_TESTS`，由 `.github/workflows/daily-layout.yml` 每天北京时间 03:37 在默认分支上跑一次，也可以手动触发。合入检查不跑它们，只有一种例外：改动了其中某个用例，或它直接引用的文件时，那个用例照跑。多数用例共用的 `activity-log-browser-harness.mjs` 不算，否则等于全跑。
 
 新用例放哪边，看它坏了用户会怎样：会丢内容、发错、误操作、看到不该看的，或者某个操作做不成，放 `BROWSER_TESTS`；只是难看或变慢，放 `DAILY_BROWSER_TESTS`。两边都没登记时检查会失败。
 
