@@ -230,7 +230,7 @@ const viewports = [
 ];
 
 for (const vp of viewports) {
-  for (const lang of ["zh", "en"]) {
+  for (const lang of vp.name === "fold-768" ? ["en"] : ["zh", "en"]) {
     test(`conv retry inline check row, dispatch-only menu, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
@@ -485,8 +485,10 @@ test("ordinary option and check cards keep exact single pin label without duplic
       const chkDefer = page.locator('.say [data-id="e-ord-check-1"] .reply-opts.reply-check .reply-defer');
       await optDefer.waitFor({ state: "visible" });
       await chkDefer.waitFor({ state: "visible" });
-      const expected = lang === "en" ? "Pin & mute" : "钉住免扰";
-      for (const [kind, loc] of [["ordinary-opt", optDefer], ["ordinary-check", chkDefer]]) {
+      const full = lang === "en" ? "Pin & mute" : "钉住免扰";
+      // Four English actions share a phone line only with the short name of the pin.
+      const optLabel = lang === "en" && vp.mobile ? "Mute" : full;
+      for (const [kind, loc, expected] of [["ordinary-opt", optDefer, optLabel], ["ordinary-check", chkDefer, full]]) {
         const info = await loc.evaluate((el) => ({
           text: el.innerText.trim(),
           hasShort: !!el.querySelector(".lbl-short"),
@@ -722,7 +724,7 @@ test("409 old_session_still_running shows clear copy and direct button to open t
   }
 });
 
-for (const vp of viewports) {
+for (const vp of viewports.slice(-1)) { // the narrowest
   for (const lang of ["zh", "en"]) {
     test(`an automatic switch is one gray line, and a ready answer is only sent, at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });

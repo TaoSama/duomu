@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,22 @@ func TestOwnerConfirmSurvivesARestart(t *testing.T) {
 	d.restarts()
 	if len(d.texts()) != 0 || len(d.replies) != 1 {
 		t.Errorf("a second restart ran it again: %v, told %d times", d.texts(), len(d.replies))
+	}
+}
+
+// scripts/deploy_fleet.py restarts the hub while a call waits for the owner's answer.
+func TestOwnerConfirmCanBeAnsweredAfterARestart(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
+	before := d.pending()
+	d.restarts()
+	if after := d.pending(); len(before) != 1 || !reflect.DeepEqual(after, before) || len(d.texts()) != 0 || len(d.replies) != 0 {
+		t.Fatalf("had %+v, kept %+v, ran %v, told %v", before, after, d.texts(), d.replies)
+	}
+	d.approves()
+	d.h.resumeOwnerConfirms()
+	if reply := d.waitReply(); !strings.Contains(reply, "已成功") || strings.Join(d.texts(), "") != "一" {
+		t.Fatalf("told %q, ran %v", reply, d.texts())
 	}
 }
 

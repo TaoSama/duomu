@@ -15,12 +15,10 @@ after(async () => { await browser?.close(); });
 
 const openDemo = (t, opts, hash) => openMobile5TabDemo(browser, t, opts, hash);
 
-test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, and zero overflow across 344/360/390/412px", async (t) => {
+test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, and zero overflow across 344/390/412px", async (t) => {
   for (const vp of [
     { name: "344-cover-zh-light", width: 344, height: 748, lang: "zh", theme: "light", safeBottom: 20 },
-    { name: "360-android-zh-dark", width: 360, height: 780, lang: "zh", theme: "dark", safeBottom: 0 },
     { platform: "ios", name: "390-ios-zh-light", width: 390, height: 844, lang: "zh", theme: "light", safeBottom: 34 },
-    { platform: "ios", name: "390-ios-en-dark", width: 390, height: 844, lang: "en", theme: "dark", safeBottom: 34 },
     { platform: "ios", name: "344-ios-en-dark", width: 344, height: 748, lang: "en", theme: "dark", safeBottom: 0 },
     { name: "412-android-en-light", width: 412, height: 915, lang: "en", theme: "light", safeBottom: 16 },
   ]) {

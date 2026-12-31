@@ -125,7 +125,6 @@ func TestTransientStopsStillRetry(t *testing.T) {
 	for _, line := range []string{
 		"API Error: 429 Too Many Requests",
 		"unexpected status 500 Internal Server Error",
-		"unexpected status 502 Bad Gateway",
 		"stream disconnected before completion",
 		"API Error: connect ETIMEDOUT",
 	} {

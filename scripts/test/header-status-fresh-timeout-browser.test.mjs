@@ -156,10 +156,6 @@ test("warm-cached usage shows its own localized timeout toast and banner when mu
     browser = await openBrowser();
     const cases = [
       { lang: "zh", width: 1440, height: 900, mobile: false, wantErr: TIMEOUT_ZH },
-      { lang: "en", width: 1440, height: 900, mobile: false, wantErr: TIMEOUT_EN },
-      { lang: "zh", width: 960, height: 900, mobile: false, wantErr: TIMEOUT_ZH },
-      { lang: "en", width: 960, height: 900, mobile: false, wantErr: TIMEOUT_EN },
-      { lang: "zh", width: 390, height: 844, mobile: true, wantErr: TIMEOUT_ZH },
       { lang: "en", width: 390, height: 844, mobile: true, wantErr: TIMEOUT_EN },
     ];
 

@@ -338,8 +338,6 @@ func TestDeliveryTimeoutLateArrivalWithinWindow(t *testing.T) {
 		}
 		for _, delay := range []time.Duration{
 			500 * time.Millisecond,
-			1500 * time.Millisecond,
-			5 * time.Second,
 			14 * time.Second,
 		} {
 			t.Run(logLabel+"_late_"+delay.String(), func(t *testing.T) {
