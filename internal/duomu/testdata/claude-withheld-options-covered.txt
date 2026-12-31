@@ -1,0 +1,19 @@
+  Creating a marker file, deleting any .t files in a scratch folder, and printing probe text
+  ⎿  $ L=/tmp/example/none; touch /tmp/example/work/EXECUTED6; rm -f $L/*.t; echo "Dialog probe 01 abcdefghijklmnop" "Dialog
+     probe 02 abcdefghijklmnop" "Dialog probe 03 abcdefghijklmnop" "Dialog probe 04 abcdefghijklmnop" "Dialog probe 05
+     abcdefghijklmnop" "Dialog probe 06 abcdefghijklmnop" "Dialog probe 07 a…
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ │ Create a marker file, delete any .t files in a scratch folder, and print probe text
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ (value cannot be shown in full — approval withheld; one-time options only)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ *, ? and square brackets count as wildcards, so what this may change or delete can't be checked. A path without
+ │ them can be.
+ Rule Bash from command line arguments says to ask.
+ /permissions to update rules
+
+ Do you want to proceed?                  Waiting for your answer (ctrl+end) ↓

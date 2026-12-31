@@ -359,6 +359,23 @@ func claudeFoldedApproval(lines []string, start, end int) (marker string, next i
 	return "", 0, false
 }
 
+// claudeWithheldNotice is what Claude shows instead of a command that is too long.
+const claudeWithheldNotice = "(value cannot be shown in full — approval withheld; one-time options only)"
+
+// claudeWithheldCommand reports whether the notice is all there is between the
+// two dashed lines above the options. A command that quotes it has a bar beside
+// its rows. The notice may wrap.
+func claudeWithheldCommand(above []string, dashes []int) bool {
+	for len(dashes) > 0 && dashes[len(dashes)-1] > len(above) {
+		dashes = dashes[:len(dashes)-1]
+	}
+	if len(dashes) < 2 {
+		return false
+	}
+	command := above[dashes[len(dashes)-2]:dashes[len(dashes)-1]]
+	return oneLine(strings.Join(command, " ")) == claudeWithheldNotice
+}
+
 // claudeFoldedQuestion returns the first row of the question ending these
 // lines; a long file name wraps it over several rows.
 func claudeFoldedQuestion(lines []string) string {
