@@ -316,13 +316,15 @@ type ownerReceipt struct {
 	message string
 	missing bool
 	seen    bool // the owner had it before they wrote, so a yes may be to it
-	passed  bool // it was out by then, so anything but a yes drops it
+	passed  bool // by the hub's clock it was out, so anything but a yes drops it
 }
 
 // Read the outbox before opening a write transaction. A missing receipt, or
-// one whose time in Feishu is not known yet, counts towards ambiguity but
-// cannot authorize a call. at is Feishu's time too: a yes from the same instant
-// may have been written before the answer showed. Quoting the answer proves it.
+// one whose time in Feishu is not known, counts towards ambiguity but cannot
+// authorize a call. Approving and dropping have bounds of their own: approving
+// leans late, and must not make a change of mind look too early to drop it. at is Feishu's time too, or zero when it gave none:
+// when the hub got the message does not tell. A yes from the same instant may
+// have been written before the answer showed. Quoting the answer proves it.
 func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string) map[string]ownerReceipt {
 	receipts := make(map[string]ownerReceipt)
 	for _, c := range confirms {
@@ -341,15 +343,11 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string)
 			receipts[c.Answer] = r
 		default:
 			quotes := quoted != "" && o.MessageID == quoted
-			out := c.ShownAt
-			if out.IsZero() {
-				out = o.DoneAt.Truncate(time.Second) // the hub's clock, good enough to drop it
-			}
 			receipts[c.Answer] = ownerReceipt{
 				message: o.MessageID,
-				missing: !quotes && c.ShownAt.IsZero(),
+				missing: o.DocReply != nil && (at.IsZero() || c.ShownAt.IsZero()), // elsewhere the owner can quote it
 				seen:    quotes || !c.ShownAt.IsZero() && at.After(c.ShownAt),
-				passed:  quotes || !at.Before(out),
+				passed:  quotes || at.IsZero() || !at.Before(o.DoneAt.Truncate(time.Second)),
 			}
 		}
 	}
@@ -376,7 +374,7 @@ func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply, m *ExtM
 		}
 		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			calls, note := a.settleOwnerConfirms(reply.agrees, reply.stops, "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
+			calls, note := a.settleOwnerConfirms(reply.agrees, ownerStops(reply.said), "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
 			approved[reply.floor] = docConfirmResult{calls, note}
 		})
 	}

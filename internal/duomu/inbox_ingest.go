@@ -235,8 +235,8 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		ownerSpoke = !echo
 	}
-	receipts := h.ownerSaw(pendingConfirms, in.At, quoted)
-	if ownerSpoke {
+	receipts := h.ownerSaw(pendingConfirms, in.SentAt, quoted)
+	if ownerSpoke && quoted == "" {
 		h.learnConfirmsShown(pendingConfirms)
 	}
 	stops := ownerSpoke && ownerStops(cmp.Or(request, in.Text))

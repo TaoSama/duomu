@@ -86,18 +86,15 @@ func (c *InboxConv) showsConfirm(answer string) bool {
 }
 
 // shownInThread is when the comment thread has the hub's reply o, to the second
-// like the owner's reply. Without its ID it is the latest that may be it.
+// like the owner's reply. Only its own ID tells which one it is: other replies
+// carry the same footer, and anyone can write the same text.
 func shownInThread(o *OutboxItem, owner docOwnerReply) time.Time {
-	var at int64
-	if o != nil {
+	if o != nil && o.MessageID != "" {
 		for _, r := range owner.thread {
-			if r.ID == o.MessageID || o.MessageID == "" && r.ID != owner.floor.reply && docAIEcho(owner.floor.comment, r, true, []*OutboxItem{o}, "") {
-				at = max(at, r.At)
+			if r.ID == o.MessageID {
+				return topicTime(r.At)
 			}
 		}
 	}
-	if at == 0 {
-		return time.Time{}
-	}
-	return time.Unix(at, 0)
+	return time.Time{}
 }

@@ -286,8 +286,8 @@ type docOwnerReply struct {
 	floor  docFloorKey
 	text   string
 	at     time.Time
-	agrees bool // to the calls waiting in that thread
-	stops  bool // the approved ones too
+	agrees bool   // to the calls waiting in that thread
+	said   string // text without the trigger word
 	thread []extproto.LarkDocReply
 }
 
@@ -318,7 +318,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 			}
 			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			if owner {
-				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: time.Unix(reply.At, 0), stops: ownerStops(cmp.Or(request, reply.Text)), thread: comment.Replies})
+				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: topicTime(reply.At), said: cmp.Or(request, reply.Text), thread: comment.Replies})
 			}
 			if reply.At <= cutoff.Unix() {
 				continue

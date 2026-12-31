@@ -163,6 +163,7 @@ func (d *directConfirm) arrives(text string) string {
 	no, yes := false, true
 	in := incomingMsg{Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true, Topic: "root_1", Text: text, At: time.Now(),
 		Live: true, OtherMention: &no, HumanSender: &yes}
+	in.SentAt = in.At
 	if err := d.h.incoming(d.h.cat[larkxID], in); err != nil {
 		d.t.Fatal(err)
 	}

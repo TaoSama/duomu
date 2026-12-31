@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
@@ -77,7 +79,7 @@ func TestOwnerConfirmLearnsTheTimeOnTheNextYes(t *testing.T) {
 	d := newDirectConfirm(t)
 	d.shows(0)
 	first := d.says(true, "/ai 确认")
-	if len(first.OwnerApproved) != 0 || !strings.Contains(first.PromptNote, "过一会儿再回一次") {
+	if len(first.OwnerApproved) != 0 || !strings.Contains(first.PromptNote, "请引用待确认的答复") {
 		t.Fatalf("approved %d, note %q", len(first.OwnerApproved), first.PromptNote)
 	}
 	d.mu.Lock()
@@ -120,6 +122,134 @@ func TestOwnerDocConfirmYesBeforeTheAnswer(t *testing.T) {
 		yes := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
 		if left := f.pending("first"); len(yes.OwnerApproved) != want || len(left) != 1 {
 			t.Errorf("%v after the answer: approved %d, want %d; %d left", after, len(yes.OwnerApproved), want, len(left))
+		}
+	}
+}
+
+// pushes hands the owner's message to the hub as the connector does.
+func (d *directConfirm) pushes(text, at, quoted string) Trigger {
+	d.t.Helper()
+	no, yes := false, true
+	t := receiveLarkxTrigger(d.t, d.sp, d.h, extproto.Message{ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
+		SenderName: "示例本人", Thread: "root_1", Text: text, At: at, OtherMention: &no, HumanSender: &yes, LarkMessage: extproto.LarkMessage{QuotedID: quoted}})
+	if t == nil {
+		return Trigger{}
+	}
+	d.sp.mu.Lock() // the hub may be running it already
+	defer d.sp.mu.Unlock()
+	return *t
+}
+
+// A yes Feishu gave no usable time runs nothing and drops nothing, however late
+// the hub got it.
+func TestOwnerConfirmYesWithoutATime(t *testing.T) {
+	for _, at := range []string{"", "昨天 10:00", "2026-13-45T00:00:00Z"} {
+		d := newDirectConfirm(t)
+		d.shownAt = time.Now().Add(-10 * time.Second).UTC().Format(time.RFC3339Nano)
+		answer := d.shows(0)
+		d.waitReply()
+		d.forget()
+		next := d.pushes("/ai 确认", at, "")
+		if next.OwnerDirect || len(next.OwnerApproved) != 0 || !strings.Contains(next.PromptNote, "请引用待确认的答复") || len(d.pending()) != 1 || d.pending()[0].Approved {
+			t.Errorf("%q: approved %d, note %q, %d left", at, len(next.OwnerApproved), next.PromptNote, len(d.pending()))
+			continue
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got := d.texts(); len(got) != 0 {
+			t.Errorf("%q: sent %v", at, got)
+		}
+		d.pushes("/ai 确认", at, answer)
+		d.waitReply()
+		if got := d.texts(); len(got) != 1 {
+			t.Errorf("%q, quoted: sent %v", at, got)
+		}
+	}
+}
+
+// A change of mind drops what was asked even in the second the answer came, so
+// a later yes does not bring the old text back.
+func TestOwnerConfirmChangeOfMindThenYes(t *testing.T) {
+	second := time.Now().Add(-20 * time.Second).Truncate(time.Second).UTC()
+	at := func(d time.Duration) string { return second.Add(d).Format(time.RFC3339Nano) }
+	for name, change := range map[string]time.Duration{"same second": 600 * time.Millisecond, "next second": 1200 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.shownAt = at(0)
+			d.shows(0)
+			o := d.h.store.out(d.pending()[0].Answer)
+			o.DoneAt = second.Add(90 * time.Millisecond)
+			if err := d.h.store.putOut(o); err != nil {
+				t.Fatal(err)
+			}
+			d.pushes("/ai 改成明天再发", at(change), "")
+			if left := d.pending(); len(left) != 0 {
+				t.Errorf("%d still waiting after the change", len(left))
+			}
+			if yes := d.pushes("/ai 好", at(2*time.Second), ""); yes.OwnerDirect || len(yes.OwnerApproved) != 0 {
+				t.Errorf("the yes approved %d", len(yes.OwnerApproved))
+			}
+			time.Sleep(100 * time.Millisecond)
+			if got := d.texts(); len(got) != 0 {
+				t.Errorf("sent %v", got)
+			}
+		})
+	}
+}
+
+// A plain stop heard while the call waits for Feishu keeps it from going out.
+func TestOwnerConfirmStopsOnTheWayIn(t *testing.T) {
+	for _, text := range []string{"停一下我看看", "/ai 别发了我改一下", "不要发给他", "/ai please don't send the message", "名字打错了，先别发"} {
+		d := newDirectConfirm(t)
+		d.shownAt = time.Now().Add(-10 * time.Second).UTC().Format(time.RFC3339Nano)
+		d.shows(0)
+		d.waitReply()
+		d.forget()
+		now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+		d.mu.Lock()
+		d.refuses = extproto.Errorf(errNotConnected, "offline")
+		d.mu.Unlock()
+		call := d.pending()[0].ID
+		yes := d.pushes("/ai 确认", now(), "")
+		waitFor(t, "the call to wait", func() bool {
+			_, waits := findConfirmState(d.h.threadAsk(confirmThread).ConfirmStates, call)
+			return !waits && len(d.h.threadAsk(confirmThread).Confirms) == 1
+		})
+		d.pushes(text, now(), "")
+		d.mu.Lock()
+		d.refuses = nil
+		d.mu.Unlock()
+		d.h.run(larkxID).refreshStatus(t.Context())
+		waitFor(t, "the outcome", func() bool { return d.request(yes.Ref).Status == "delivered" })
+		if got := d.texts(); len(got) != 0 {
+			t.Errorf("%q: sent %v", text, got)
+		}
+	}
+}
+
+// Without the floor ID of the answer nothing else in the thread stands in for it.
+func TestOwnerDocConfirmNeedsTheFloorOfTheAnswer(t *testing.T) {
+	const old = "上次的结果在这里\n\n🤖 AI 代答，仅供参考"
+	for _, author := range []string{"1001", "2002"} {
+		for _, sameText := range []bool{false, true} {
+			f := newOwnerDocFixture(t)
+			asked := f.writes("first", true, "/ai 给另一个会话发通知")
+			f.send(f.assistant("mine", asked), map[string]any{"chat": "7000000000000000001", "text": "示例通知"})
+			shown := f.answers("请确认", asked.ID).Text
+			o := f.h.store.out(f.pending("first")[0].Answer)
+			o.MessageID = "" // sent, but Feishu did not return the floor
+			if err := f.h.store.putOut(o); err != nil {
+				t.Fatal(err)
+			}
+			text := old
+			if sameText {
+				text = shown
+			}
+			th := f.threads["first"]
+			th.Replies[len(th.Replies)-1] = docFloor("other", author, text, time.Now().Add(-time.Minute))
+			yes := f.writes("first", true, "/ai 确认")
+			if left := f.pending("first"); yes == nil || len(yes.OwnerApproved) != 0 || !strings.Contains(yes.PromptNote, "过一会儿再回一次") || len(left) != 1 || left[0].Approved {
+				t.Errorf("by %s, same text %v: %+v, %d left", author, sameText, yes, len(left))
+			}
 		}
 	}
 }

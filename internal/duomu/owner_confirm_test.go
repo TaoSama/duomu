@@ -68,6 +68,7 @@ func (f *ownerConfirmFixture) receives(owner bool, text string, with func(*incom
 	if with != nil {
 		with(&in)
 	}
+	in.SentAt = in.At
 	_, trigger, err := f.h.fileIncoming(f.h.cat[larkxID], in)
 	if err != nil {
 		f.t.Fatalf("file %q: %v", text, err)
