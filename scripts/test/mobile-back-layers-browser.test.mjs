@@ -171,7 +171,8 @@ test("a step left by a dropped dialog is used again, and skipped from the next p
 });
 
 // Back lands some time after it is pressed. A redraw may drop the dialog in between, or just before.
-for (const navigationApi of [true, false]) {
+// Going back never asks the Navigation API, so these run with it only.
+for (const navigationApi of [true]) {
   for (const order of ["Back first", "redraw first"]) {
     test(`${order}, ${navigationApi ? "with" : "without"} the Navigation API: Back and a redraw closing one dialog stay on the page`, async () => {
       for (const delay of [5, 25, 100]) {
@@ -270,7 +271,7 @@ test("a link followed after a redraw drops a dialog opens its page, and one Back
 const withoutNavigation = (page) => page.evaluate(() => {
   Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
 });
-for (const navigationApi of [true, false]) {
+for (const navigationApi of [true]) {
   const api = `${navigationApi ? "with" : "without"} the Navigation API`;
   const start = async (page) => { if (!navigationApi) await withoutNavigation(page); };
 

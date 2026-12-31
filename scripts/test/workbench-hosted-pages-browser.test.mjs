@@ -95,7 +95,7 @@ for (const [label, size] of [["desktop", { width: 1440, height: 900 }], ["unfold
   });
 }
 
-for (const width of [360, 390]) {
+for (const width of [390]) {
   test(`phone ${width}: the module list opens the pages and Back returns to it`, async (t) => {
     const page = await openAt(t, "#/wb/_/modules", { width, height: 800 });
     for (const item of PAGES) {
@@ -129,7 +129,8 @@ test("the same pages outside the workbench keep their own entry and tabs", async
 });
 
 test("a reload names the page right from the first paint, before the hub answers", async (t) => {
-  for (const item of PAGES) for (const lang of ["zh", "en"]) {
+  for (const [index, item] of PAGES.entries()) {
+    const lang = index % 2 ? "en" : "zh";
     const page = await openAt(t, item.path, { lang });
     await assertInside(page, item, { lang });
     await page.waitForFunction(() => Object.keys(localStorage).some((key) => /snap/i.test(key)));

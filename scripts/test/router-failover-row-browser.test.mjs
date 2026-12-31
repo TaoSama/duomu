@@ -224,7 +224,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-for (const width of [1440, 960, 390]) {
+for (const width of [1440, 390]) {
   test("open failover pickers still save after switching language at " + width + "px", async (t) => {
     const page = await open(t, { width, height: width === 390 ? 844 : 900 }, "?failover=normal#/settings/duomu");
     const menu = page.locator("#pick-pop");

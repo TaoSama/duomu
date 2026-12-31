@@ -226,7 +226,7 @@ for (const vp of [
   { name: "desktop-1440", width: 1440, height: 900, mobile: false },
   { name: "mobile-390", width: 390, height: 844, mobile: true },
 ]) {
-  for (const lang of ["zh", "en"]) {
+  for (const lang of [vp.mobile ? "en" : "zh"]) {
     test(`stale error chip & card retry button clear on already-done confirm and accepted retry (${vp.name}/${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });

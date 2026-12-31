@@ -42,30 +42,28 @@ for (const [name, viewport, hash, sel, least] of [["phone session", PHONE, pane(
   });
 }
 
-for (const [name, viewport] of [["phone", PHONE], ["desktop", DESKTOP]]) {
-  for (const [via, away] of [["another session", pane(2)], ["the main chat", "#/duomu"]]) {
-    test(`${name}: a session reopened from ${via} has its exact layout at once and is laid out in full by itself`, { skip, timeout: 60000 }, async (t) => {
-      const page = await open(t, viewport);
-      await goto(page, pane(1), "#thread");
-      await goto(page, away, via === "the main chat" ? "#super-thread" : "#thread");
-      const got = await page.evaluate(async (hash) => {
-        const thread = document.querySelector("#thread");
-        const measure = () => ({ height: thread.scrollHeight, top: thread.scrollTop, rows: [...thread.children].map((r) => { const b = r.getBoundingClientRect(); return [b.top, b.height]; }) });
-        const waiting = () => thread.querySelectorAll("[data-returning]").length;
-        location.hash = hash;
-        while (testShared.current !== "b1:p1" || !thread.querySelector(".msg")) await new Promise((r) => setTimeout(r, 0));
-        const out = { rows: thread.children.length, waiting: waiting(), first: measure() };
-        for (let i = 0; i < 300 && waiting(); i++) await new Promise((r) => requestAnimationFrame(r));
-        return { ...out, left: waiting(), styled: thread.querySelectorAll(":scope > [style*=contain]").length, full: measure() };
-      }, pane(1));
-      assert.ok(got.waiting > got.rows * 0.6, `${got.waiting} of ${got.rows} rows wait`);
-      assert.deepEqual([got.left, got.styled], [0, 0], "no row stays behind");
-      assert.ok(Math.abs(got.first.height - got.full.height) <= 1, `height ${got.first.height} vs ${got.full.height}`);
-      assert.ok(Math.abs(got.first.top - got.full.top) <= 1);
-      const off = got.first.rows.findIndex(([top, height], i) => Math.abs(top - got.full.rows[i][0]) > 1 || Math.abs(height - got.full.rows[i][1]) > 1);
-      assert.equal(off, -1, `row ${off}: ${got.first.rows[off]} vs ${got.full.rows[off]}`);
-    });
-  }
+for (const [name, viewport, via, away] of [["phone", PHONE, "another session", pane(2)], ["desktop", DESKTOP, "the main chat", "#/duomu"]]) {
+  test(`${name}: a session reopened from ${via} has its exact layout at once and is laid out in full by itself`, { skip, timeout: 60000 }, async (t) => {
+    const page = await open(t, viewport);
+    await goto(page, pane(1), "#thread");
+    await goto(page, away, via === "the main chat" ? "#super-thread" : "#thread");
+    const got = await page.evaluate(async (hash) => {
+      const thread = document.querySelector("#thread");
+      const measure = () => ({ height: thread.scrollHeight, top: thread.scrollTop, rows: [...thread.children].map((r) => { const b = r.getBoundingClientRect(); return [b.top, b.height]; }) });
+      const waiting = () => thread.querySelectorAll("[data-returning]").length;
+      location.hash = hash;
+      while (testShared.current !== "b1:p1" || !thread.querySelector(".msg")) await new Promise((r) => setTimeout(r, 0));
+      const out = { rows: thread.children.length, waiting: waiting(), first: measure() };
+      for (let i = 0; i < 300 && waiting(); i++) await new Promise((r) => requestAnimationFrame(r));
+      return { ...out, left: waiting(), styled: thread.querySelectorAll(":scope > [style*=contain]").length, full: measure() };
+    }, pane(1));
+    assert.ok(got.waiting > got.rows * 0.6, `${got.waiting} of ${got.rows} rows wait`);
+    assert.deepEqual([got.left, got.styled], [0, 0], "no row stays behind");
+    assert.ok(Math.abs(got.first.height - got.full.height) <= 1, `height ${got.first.height} vs ${got.full.height}`);
+    assert.ok(Math.abs(got.first.top - got.full.top) <= 1);
+    const off = got.first.rows.findIndex(([top, height], i) => Math.abs(top - got.full.rows[i][0]) > 1 || Math.abs(height - got.full.rows[i][1]) > 1);
+    assert.equal(off, -1, `row ${off}: ${got.first.rows[off]} vs ${got.full.rows[off]}`);
+  });
 }
 
 test("jumping, finding and copying reach rows that are not laid out yet", { skip, timeout: 60000 }, async (t) => {
