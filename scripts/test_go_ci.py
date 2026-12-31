@@ -190,7 +190,7 @@ class BrowserGateTests(unittest.TestCase):
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            check.run_browser_tests()
+            check.run_browser_tests(check.BROWSER_TESTS)
 
         (build,), (test,) = run.call_args_list, run_suites.call_args_list
         demo = build.kwargs["env"]["DUOMU_DEMO_OUTPUT"]
@@ -254,7 +254,7 @@ class BrowserGateTests(unittest.TestCase):
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            check.run_browser_tests()
+            check.run_browser_tests(check.BROWSER_TESTS)
         for call in [*run.call_args_list, *run_suites.call_args_list]:
             env = call.kwargs["env"]
             self.assertNotIn("DUOMU_HUB_URL", env)
@@ -291,7 +291,7 @@ class BrowserGateTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaisesRegex(check.CheckError, "(?s)bad.mjs failed.*PingFang SC"),
         ):
-            check.run_browser_tests(base_env={"PATH": os.environ.get("PATH", "")})
+            check.run_browser_tests(check.BROWSER_TESTS, base_env={"PATH": os.environ.get("PATH", "")})
 
     def test_stale_demo_fails_without_starting_browser(self):
         with (
@@ -300,7 +300,7 @@ class BrowserGateTests(unittest.TestCase):
             mock.patch.object(check, "playwright_module") as playwright,
         ):
             with self.assertRaisesRegex(check.CheckError, "Run sh scripts/demo.sh"):
-                check.run_browser_tests()
+                check.run_browser_tests(check.BROWSER_TESTS)
         playwright.assert_not_called()
         run.assert_called_once()
 
@@ -325,12 +325,17 @@ class ShardTests(unittest.TestCase):
     def test_recorded_weights_are_positive_seconds(self):
         self.assertTrue(all(value > 0 for value in shards.load_weights().values()))
         browser = json.loads(check.BROWSER_WEIGHTS.read_text())
-        self.assertLessEqual(set(browser), {Path(name).name for name in check.BROWSER_TESTS})
+        self.assertLessEqual(set(browser), {Path(name).name for name in (*check.BROWSER_TESTS, *check.DAILY_BROWSER_TESTS)})
 
     def test_browser_shards_cover_every_suite_once(self):
         for count in (1, 3, 4):
-            selected = [name for index in range(count) for name in check.browser_shard(index, count)]
+            selected = [name for index in range(count) for name in check.browser_shard(check.BROWSER_TESTS, index, count)]
             self.assertEqual(sorted(selected), sorted(check.BROWSER_TESTS))
+
+    def test_a_changed_daily_suite_runs_with_the_push(self):
+        daily, other = check.DAILY_BROWSER_TESTS[:2]
+        self.assertEqual(check.merge_browser_tests([daily, "web/index.html"]), (*check.BROWSER_TESTS, daily))
+        self.assertNotIn(other, check.merge_browser_tests([daily]))
 
     def with_browser_times(self, times):
         directory = tempfile.TemporaryDirectory(prefix="browser-times-")
@@ -344,7 +349,7 @@ class ShardTests(unittest.TestCase):
 
     def test_the_longest_browser_suite_starts_first(self):
         with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": 5, "short.mjs": 10}):
-            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["long", "mid", "short", "new"])
+            self.assertEqual([Path(name).stem for name in check.browser_shard(check.BROWSER_TESTS, 0, 1)], ["long", "mid", "short", "new"])
 
     def run_suite_file(self, body, limit):
         with tempfile.TemporaryDirectory(prefix="browser-suite-") as directory:
@@ -540,9 +545,9 @@ except ChildProcessError:
     def test_a_browser_suite_without_a_time_starts_first_and_is_reported(self):
         result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
         with self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "short.mjs": 10}):
-            self.assertEqual([Path(name).stem for name in check.browser_shard(0, 1)], ["new", "long", "mid", "short"])
+            self.assertEqual([Path(name).stem for name in check.browser_shard(check.BROWSER_TESTS, 0, 1)], ["new", "long", "mid", "short"])
             # It takes the longest suite's place, so the two never share a runner.
-            self.assertEqual([len(check.browser_shard(index, 2)) for index in range(2)], [2, 2])
+            self.assertEqual([len(check.browser_shard(check.BROWSER_TESTS, index, 2)) for index in range(2)], [2, 2])
             for env, prefix in (({"GITHUB_ACTIONS": "true"}, "::warning "), ({}, "WARNING: ")):
                 output = io.StringIO()
                 with mock.patch.object(check, "run_browser_suite", return_value=result), contextlib.redirect_stdout(output):
@@ -574,29 +579,29 @@ except ChildProcessError:
         # json reads NaN and Infinity too.
         for value in (None, "90", True, False, 0, -5, float("nan"), float("inf"), [90]):
             with self.subTest(value=value), self.with_browser_times({"long.mjs": 200, "mid.mjs": 90, "new.mjs": value, "short.mjs": 10}):
-                weights, unrecorded = check.browser_weights()
+                weights, unrecorded = check.browser_weights(check.BROWSER_TESTS)
                 self.assertEqual([weights[name] for name in check.BROWSER_TESTS], [200, 90, 200, 10])
                 self.assertEqual(unrecorded, {"scripts/test/new.mjs"})
             with self.subTest(removed_suite=value), self.with_browser_times({"long.mjs": 200, "removed.mjs": value}):
-                self.assertEqual(set(check.browser_weights()[0].values()), {200})
+                self.assertEqual(set(check.browser_weights(check.BROWSER_TESTS)[0].values()), {200})
         with self.with_browser_times({"mid.mjs": 90, "removed.mjs": 999}):
-            self.assertEqual(set(check.browser_weights()[0].values()), {90})
+            self.assertEqual(set(check.browser_weights(check.BROWSER_TESTS)[0].values()), {90})
 
     def test_browser_suites_run_without_any_recorded_time(self):
         with self.with_browser_times({}):
             for state in ("empty", "missing"):
                 with self.subTest(state):
-                    self.assertEqual(set(check.browser_weights()[0].values()), {check.DEFAULT_BROWSER_WEIGHT})
-                    self.assertEqual(sorted(check.browser_shard(0, 2) + check.browser_shard(1, 2)), sorted(check.BROWSER_TESTS))
+                    self.assertEqual(set(check.browser_weights(check.BROWSER_TESTS)[0].values()), {check.DEFAULT_BROWSER_WEIGHT})
+                    self.assertEqual(sorted(check.browser_shard(check.BROWSER_TESTS, 0, 2) + check.browser_shard(check.BROWSER_TESTS, 1, 2)), sorted(check.BROWSER_TESTS))
                 check.BROWSER_WEIGHTS.unlink(missing_ok=True)
 
     def test_ci_matrix_covers_every_shard(self):
-        workflow = (check.ROOT / ".github/workflows/go.yml").read_text()
+        workflow = (check.ROOT / ".github/workflows/go.yml").read_text() + (check.ROOT / ".github/workflows/daily-layout.yml").read_text()
         matrices = re.findall(r"shard: \[([\d, ]+)\].*?--shard-count (\d+)", workflow, re.S)
-        self.assertEqual(len(matrices), 2)
+        self.assertEqual(len(matrices), 3)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
-        self.assertEqual([count for _, count in matrices], ["4", "13"], "more runners make a release wait for a free one")
+        self.assertEqual([count for _, count in matrices], ["4", "9", "4"], "more runners make a release wait for a free one")
 
     def test_the_short_checks_share_the_build_runner(self):
         workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
@@ -718,11 +723,11 @@ class ParallelTests(unittest.TestCase):
 
     def test_every_browser_suite_is_registered_once_and_exists(self):
         check.check_browser_registration()
-        self.assertEqual(len(set(check.BROWSER_TESTS)), len(check.BROWSER_TESTS))
-        for name in (*check.BROWSER_TESTS, *check.UNREGISTERED_BROWSER_TESTS):
+        registered = (*check.BROWSER_TESTS, *check.DAILY_BROWSER_TESTS, *check.UNREGISTERED_BROWSER_TESTS)
+        self.assertEqual(len(set(registered)), len(registered))
+        for name in registered:
             self.assertTrue((check.ROOT / name).is_file(), name)
-        self.assertLessEqual(check.CDP_BROWSER_TESTS | set(check.ALLOWED_BROWSER_SKIPS), set(check.BROWSER_TESTS) | set(check.UNREGISTERED_BROWSER_TESTS))
-        self.assertFalse(set(check.BROWSER_TESTS) & set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertLessEqual(check.CDP_BROWSER_TESTS | set(check.ALLOWED_BROWSER_SKIPS), set(registered))
         self.assertTrue(all(check.UNREGISTERED_BROWSER_TESTS.values()))
 
 

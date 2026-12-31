@@ -16,6 +16,7 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 sh scripts/check.sh --component frontend       # 语法、设计规则、Node 测试和浏览器用例
 sh scripts/check.sh --component frontend-unit  # 不含浏览器用例
 sh scripts/check.sh --component browser --shard-index 0 --shard-count 8
+sh scripts/check.sh --component browser-daily  # 每天跑一次的版式用例，见下文
 ```
 
 已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
@@ -32,7 +33,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例十三分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
+`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例九分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
 
 分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。整轮重跑只认这一次 `plan` 的结果；只重跑失败的作业时 `plan` 不会再跑，沿用上次的结果。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
 
@@ -49,14 +50,13 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 
 | 场景 | 开头 | `plan` 结束后最多 |
 |---|---|---|
-| 只有 Go 检查：分片 17 台，加 `plan`、`candidate`；之后 `plan` 换成 `build`、`larkx` | 19 | 20 |
-| 另触发 Web replay（改了 `web/`、`internal/duomu/` 等），多 1 台 | 20 | 21 |
-| 另触发 Release candidate（改了 `go.yml` 或发版脚本等），先 1 台，编译完换成 2 台 macOS | 20 | 22 |
-| 两者都触发 | 21 | 23 |
+| 只有 Go 检查：分片 13 台，加 `plan`、`candidate`；之后 `plan` 换成 `build`、`larkx` | 15 | 16 |
+| 另触发 Web replay（改了 `web/`、`internal/duomu/` 等），多 1 台 | 16 | 17 |
+| 另触发 Release candidate（改了 `go.yml` 或发版脚本等），先 1 台，编译完换成 2 台 macOS | 16 | 18 |
+| 两者都触发 | 17 | 19 |
 
-- 超出时，通常是后启动的短任务在排队：`build`、`larkx` 和 Release candidate 的作业，等 `candidate` 等先结束的让出机器。
-- 两者都触发时开头就超 1 台，排到的也可能是一个分片，约等半分钟，到 `plan` 结束，整轮可能随之变慢。
-- 另一轮检查同时进行时，后一轮的分片基本要等前一轮的分片跑完：晚推 1 分钟约等 5 分钟，晚推 4 分钟约等 2 分钟（按实测用时推算）。
+- 单独一轮不会超出。
+- 另一轮检查同时进行时，后一轮的大部分分片要等前一轮的分片跑完。几分钟内连推几轮时，最后一轮可能多等五分钟以上。
 - 发版一般占 5 台，发版相关文件有改动时短暂占 7 台，也可能和检查同时跑。手机端的检查另算。
 
 加分片前先按这张表重算。
@@ -69,6 +69,18 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 - `release` 分支 push 不重复检查，只用来触发发布，见 `docs/runbook/release-branch.md`。
 
 `.github/actions/setup-go` 按 `go.mod` 装 Go，并恢复依赖的源码和编译结果。这份缓存只由 `main` 上的 `go-cache.yml` 写，依赖变化时更新，每天检查一次是否还在；分支只读。以前每个分支各存一份，加起来超过 10 GB 上限，会互相顶掉。缓存键包含 runner 镜像版本，镜像更新后由 `main` 另存一份。缓存不在或没恢复完整时清空重来，只是慢一些。本项目自己的包每次都变，不存。所有 CI 组件和本地入口调用同一组 Python 脚本。
+
+### 每天跑一次的版式用例
+
+只看版式、间距和绘制开销的浏览器用例登记在 `scripts/check.py` 的 `DAILY_BROWSER_TESTS`，由 `.github/workflows/daily-layout.yml` 每天北京时间 03:37 在默认分支上跑一次，也可以手动触发。合入检查不跑它们，只有一种例外：改动了其中某个用例文件时，那个文件照跑。
+
+新用例放哪边，看它坏了用户会怎样：会丢内容、发错、误操作、看到不该看的，或者某个操作做不成，放 `BROWSER_TESTS`；只是难看或变慢，放 `DAILY_BROWSER_TESTS`。两边都没登记时检查会失败。
+
+定时运行失败时，GitHub 只给最后修改定时设置的人发邮件。改了版式较多的分支，合入前可手动跑一次：
+
+```bash
+gh workflow run daily-layout.yml --ref 分支名
+```
 
 ### 复用同一代码树的结果
 
@@ -92,7 +104,7 @@ Web replay、Android、iOS 和 Release candidate 的自动触发也只限这些�
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。同时关掉内联、不带调试信息，编译约快三分之一；失败和 panic 的行号不受影响。正式包由 `scripts/release.sh` 另行编译，不用这些参数。
 
-浏览器用例按文件分十三片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。每片先跑最长的文件。没有记录的浏览器用例按最长的一条计算并最先开始，跑完打印一条警告，写明实际用时；看到警告就把它补进记录。每片结束时还会列出实际用时和记录相差至少 25% 且至少 15 秒的文件，只提示，不算失败；单轮波动大，连着几轮都列出同一个文件再改，取这几轮的中位数。
+浏览器用例按文件分九片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。每片先跑最长的文件。没有记录的浏览器用例按最长的一条计算并最先开始，跑完打印一条警告，写明实际用时；看到警告就把它补进记录。每片结束时还会列出实际用时和记录相差至少 25% 且至少 15 秒的文件，只提示，不算失败；单轮波动大，连着几轮都列出同一个文件再改，取这几轮的中位数。
 
 多数浏览器用例打开的是脚本已写进 HTML 的页面（`scripts/test/inline-scripts.mjs`），省去每次打开时的约 280 个脚本请求。这只发生在测试自己的页面服务里，网页源码和 `docs/demo/` 不变。`inline-scripts.test.mjs` 核对脚本清单、顺序和内容与原页面一致，`page-scripts-browser.test.mjs` 对照两种打开方式并测脚本加载失败。专看加载过程的用例要用原页面：`installDemoRoute(context, { separateScripts: true })`。
 
