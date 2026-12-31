@@ -1,0 +1,375 @@
+package duomu
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	kbLaneGroupCheck = "group_check"
+
+	kbGroupCheckBatch   = 40
+	kbGroupCheckTimeout = 3 * time.Minute
+	kbGroupCheckTokens  = 6000
+	kbGroupCheckEvery   = 2 * time.Minute
+	kbGroupCheckMaxWait = time.Hour
+	// The model is unsure of a few entries and says one thing now and another
+	// next time. Asked this often, it has to allow an entry every time.
+	kbGroupCheckVotes = 4
+	// Fewer at a time than votes: the rest of the knowledge base and the main
+	// chat use the same model.
+	kbGroupCheckParallel = 3
+	kbGroupOtherReason   = "other"
+	kbGroupAnyName       = "群"
+)
+
+var kbGroupCheckOutput = kbStrictOutput("knowledge_base_group_check", kbGroupCheckTokens, `{
+    "type": "object", "additionalProperties": false, "required": ["items"],
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false, "required": ["id", "reason"],
+          "properties": {"id": {"type": "string"}, "reason": {"type": "string"}}
+        }
+      }
+    }
+  }`)
+
+// kbGroupCategories names the categories of group_check.md for the owner's log.
+var kbGroupCategories = map[string]string{
+	"blocked": "名单里的事", "judgment": "对人的评价", "personnel": "人事", "private": "私事",
+	"access": "账号密钥", "security": "安全", "verbatim": "群里原话", "confidential": "写明保密",
+}
+
+// kbGroupModelReason is what the log tells of a refusal by the model.
+func kbGroupModelReason(reason string) string {
+	if category := kbGroupCategories[reason]; category != "" {
+		return kbGroupModelRefused + "：" + category
+	}
+	return kbGroupModelRefused
+}
+
+// kbGroupChecker has the model look at the entries the rules let through, ahead
+// of any question. An entry without a current mark is never given, so a slow or
+// failing model only delays what colleagues can find.
+type kbGroupChecker struct {
+	block   atomic.Pointer[[]kbGroupBlock] // never nil
+	pending atomic.Pointer[int64]          // entries still waiting for a mark; nil until counted
+	wake    chan struct{}
+
+	// By digest, only for the checking goroutine.
+	retry  map[string]kbGroupRetry
+	quoted map[string]bool // found in a conversation, which need not be read again
+}
+
+// kbGroupTodo is an entry waiting for a mark.
+type kbGroupTodo struct {
+	*kbGroupUnit
+	digest string
+	kbGroupRetry
+}
+
+type kbGroupRetry struct {
+	failed int
+	after  time.Time
+}
+
+func newKBGroupChecker() *kbGroupChecker {
+	c := &kbGroupChecker{wake: make(chan struct{}, 1)}
+	c.block.Store(&[]kbGroupBlock{})
+	return c
+}
+
+// setBlock takes the list from the hub; an empty one stops the checks.
+func (c *kbGroupChecker) setBlock(block []kbGroupBlock) {
+	if slices.Equal(*c.block.Load(), block) {
+		return
+	}
+	c.block.Store(&block)
+	c.pending.Store(nil) // another list voids the marks
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// count tells how many are left, unless the list has changed meanwhile.
+func (c *kbGroupChecker) count(block *[]kbGroupBlock, left int) {
+	if c.block.Load() == block {
+		n := int64(left)
+		c.pending.Store(&n)
+	}
+}
+
+func kbGroupBackoff(failed int) time.Duration {
+	return min(kbGroupCheckEvery<<min(failed, 10), kbGroupCheckMaxWait)
+}
+
+func (e *kbEngine) runGroupChecks(ctx context.Context, wg *sync.WaitGroup) {
+	defer wg.Done()
+	timer := time.NewTimer(kbGroupCheckEvery)
+	defer timer.Stop()
+	failed := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.group.wake:
+			failed = 0
+		case <-timer.C:
+		}
+		if err := e.checkGroupEntries(ctx); err == nil {
+			failed = 0
+		} else if ctx.Err() == nil {
+			failed++
+			log.Printf("knowledge-base: check entries for colleagues: %v", err)
+		}
+		timer.Reset(kbGroupBackoff(failed))
+	}
+}
+
+// checkGroupEntries marks every entry that has no current mark. The first
+// failing call ends the round.
+func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
+	block := e.group.block.Load()
+	if len(*block) == 0 {
+		return nil
+	}
+	policy, err := newKBGroupPolicy(*block)
+	if err != nil {
+		return err
+	}
+	todo, err := e.kbGroupUnchecked(ctx, policy)
+	if err != nil {
+		return err
+	}
+	left := len(todo)
+	e.group.count(block, left)
+	if e.recovery.active() != nil || !e.dedupeModelReady() {
+		return nil
+	}
+	now := e.clock()
+	todo = slices.DeleteFunc(todo, func(u kbGroupTodo) bool { return now.Before(u.after) })
+	slices.SortStableFunc(todo, func(a, b kbGroupTodo) int { return cmp.Compare(a.failed, b.failed) })
+	for len(todo) > 0 && ctx.Err() == nil && e.canRun() && e.group.block.Load() == block {
+		// One bad entry must not keep the others waiting: what failed together
+		// is asked again in smaller batches.
+		failed := todo[0].failed
+		batch := todo[:min(len(todo), max(kbGroupCheckBatch>>failed, 1))]
+		if n := slices.IndexFunc(batch, func(u kbGroupTodo) bool { return u.failed != failed }); n > 0 {
+			batch = batch[:n]
+		}
+		todo = todo[len(batch):]
+		reasons, err := e.askGroupReasons(ctx, policy, batch)
+		// After a channel failure the entries wait for the next channel.
+		if errors.Is(err, errKBModelUnbound) || kbWaitsForChannel(err) || ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := e.saveGroupMarks(ctx, batch, reasons); err != nil {
+			return err
+		}
+		left -= len(reasons)
+		e.group.count(block, left)
+		if err != nil {
+			return errors.New(summarizeSmallModelErrorForNotice(err, "", ""))
+		}
+	}
+	return ctx.Err()
+}
+
+// kbGroupUnchecked lists what the rules allow but the model has not seen in its
+// current form, and drops the marks of entries that are gone.
+func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) ([]kbGroupTodo, error) {
+	// Whether a group has a name, and which, is settled when somebody asks.
+	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, func(string) string { return kbGroupAnyName })
+	if err != nil {
+		return nil, err
+	}
+	marks, err := kbGroupMarks(ctx, e.db)
+	if err != nil {
+		return nil, err
+	}
+	archives := newKBGroupArchives(e.store)
+	retry := map[string]kbGroupRetry{}
+	quoted := map[string]bool{}
+	var todo []kbGroupTodo
+	for i := range units {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		u := &units[i]
+		digest := u.digest(policy)
+		mark, known := marks[u.ref]
+		delete(marks, u.ref)
+		if known && mark.digest == digest {
+			continue
+		}
+		if e.group.quoted[digest] {
+			quoted[digest] = true
+			continue
+		}
+		reason := policy.withhold(u)
+		if reason == "" {
+			reason = archives.quotedReason(u)
+		}
+		if reason != "" {
+			if reason == kbGroupQuoted {
+				quoted[digest] = true
+			}
+			continue
+		}
+		r, ok := e.group.retry[digest]
+		if ok {
+			retry[digest] = r
+		}
+		todo = append(todo, kbGroupTodo{u, digest, r})
+	}
+	e.group.retry, e.group.quoted = retry, quoted
+	return todo, e.dropGroupMarks(ctx, marks)
+}
+
+func (e *kbEngine) dropGroupMarks(ctx context.Context, gone map[string]kbGroupMark) error {
+	if len(gone) == 0 {
+		return nil
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for ref := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_group_marks WHERE ref=?`, ref); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type kbGroupCheckItem struct {
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Belongs []string `json:"belongs,omitempty"`
+	Text    string   `json:"text,omitempty"`
+}
+
+// askGroupReasons returns the model's reason for each entry: one refusal
+// decides, and only as many permissions as there are votes allow. After a
+// failure no further votes are asked for; what has no answer stays withheld.
+func (e *kbEngine) askGroupReasons(ctx context.Context, policy *kbGroupPolicy, batch []kbGroupTodo) (map[string]string, error) {
+	system, err := RenderKBGroupCheckSystem(policy.words)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	items := make([]kbGroupCheckItem, len(batch))
+	for i, u := range batch {
+		id := strconv.Itoa(i + 1)
+		refs[id] = u.ref
+		items[i] = kbGroupCheckItem{ID: id, Title: u.Title, Belongs: u.names, Text: strings.TrimSpace(u.heading + "\n" + u.Text)}
+	}
+	user, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	req := kbModelRequest{
+		Lane: kbLaneGroupCheck, System: system, User: string(user),
+		MaxTokens: kbGroupCheckTokens, responsesOutput: kbGroupCheckOutput,
+	}
+	votes, errs := make([]map[string]string, kbGroupCheckVotes), make([]error, kbGroupCheckVotes)
+	var failed atomic.Bool
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range kbGroupCheckParallel {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < kbGroupCheckVotes && !failed.Load(); i = next.Add(1) - 1 {
+				if votes[i], errs[i] = e.askGroupReasonsOnce(ctx, req, refs); errs[i] != nil {
+					failed.Store(true)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	reasons := map[string]string{}
+	for _, u := range batch {
+		allowed := 0
+		for _, vote := range votes {
+			switch reason, ok := vote[u.ref]; {
+			case reason != "":
+				reasons[u.ref] = reason
+			case ok:
+				allowed++
+			}
+		}
+		if allowed == kbGroupCheckVotes {
+			reasons[u.ref] = ""
+		}
+	}
+	return reasons, errors.Join(errs...)
+}
+
+func (e *kbEngine) askGroupReasonsOnce(ctx context.Context, req kbModelRequest, refs map[string]string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, kbGroupCheckTimeout)
+	defer cancel()
+	raw, err := e.executor.CompleteJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []struct {
+			ID     string  `json:"id"`
+			Reason *string `json:"reason"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode the check: %w", err)
+	}
+	reasons := map[string]string{}
+	for _, item := range out.Items {
+		ref, ok := refs[strings.TrimSpace(item.ID)]
+		if !ok || item.Reason == nil {
+			continue
+		}
+		reason := *item.Reason
+		if reason != "" && kbGroupCategories[reason] == "" {
+			reason = kbGroupOtherReason // the model's own words are kept nowhere
+		}
+		// Of two answers for one entry, the one that withholds it counts.
+		if reasons[ref] == "" {
+			reasons[ref] = reason
+		}
+	}
+	return reasons, nil
+}
+
+// saveGroupMarks stores the answers and puts off the entries without one.
+func (e *kbEngine) saveGroupMarks(ctx context.Context, batch []kbGroupTodo, reasons map[string]string) error {
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := e.clock()
+	for _, u := range batch {
+		reason, answered := reasons[u.ref]
+		if !answered {
+			e.group.retry[u.digest] = kbGroupRetry{failed: u.failed + 1, after: now.Add(kbGroupBackoff(u.failed))}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO kb_group_marks(ref,digest,reason,marked_at) VALUES(?,?,?,?)`,
+			u.ref, u.digest, reason, now.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

@@ -65,8 +65,8 @@ func TestKBTemplatesParseAndCoverAllFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 25 {
-		t.Fatalf("templates/kb has %d files, want 25", len(entries))
+	if len(entries) != 26 {
+		t.Fatalf("templates/kb has %d files, want 26", len(entries))
 	}
 	for _, e := range entries {
 		name := "templates/kb/" + e.Name()
@@ -123,6 +123,9 @@ func TestKBPromptGolden(t *testing.T) {
 		return RenderKBDigest(KBDigestInput{Language: kbLangChinese})
 	}})
 	cases = append(cases, kbLangCases(t, "items-system", RenderKBItemsSystem)...)
+	cases = append(cases, kbRenderCase{"group-check-system", func() (string, error) {
+		return RenderKBGroupCheckSystem([]string{"X 计划", "周年庆"})
+	}})
 	for _, lang := range []string{kbLangChinese, kbLangEnglish, kbLangJapanese} {
 		cases = append(cases, kbRenderCase{
 			name: "items-input-" + lang,

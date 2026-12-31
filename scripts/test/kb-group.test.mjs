@@ -157,7 +157,7 @@ for (const [problem, words] of [["damaged", /名单有误/], ["takeover", /主�
     assert.equal(f.save.disabled, false);
     await f.save.click();
     assert.equal(f.posts[0].takeover, 4);
-    assert.equal(f.status.textContent, "");
+    assert.doesNotMatch(f.status.textContent, words);
     assert.equal(f.toggle.disabled, false);
     assert.equal(f.save.disabled, true);
   });
@@ -217,4 +217,12 @@ test("a save refused for another list of departments shows that one to check aga
   f.server.fail = null;
   await f.toggle.click();
   assert.deepEqual(f.posts.map((post) => post.departments), ["now", "other"]);
+});
+
+test("entries still being checked are counted", async () => {
+  const f = groupFixture({ ...saved, pending: 12 });
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  assert.match(f.status.textContent, /12/);
+  assert.equal(f.status.classList.contains("kb-set-err"), false);
 });

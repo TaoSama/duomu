@@ -53,6 +53,7 @@ type kbEngine struct {
 	wg     sync.WaitGroup
 
 	ingest *kbIngest
+	group  *kbGroupChecker
 
 	// executor is nil until wired to a small-model provider; a nil executor
 	// means generation lanes stay pending while deterministic work continues.
@@ -94,6 +95,7 @@ func openKBEngine(db *sql.DB, store *kbStore, clock func() time.Time) (*kbEngine
 	e := &kbEngine{
 		db: db, store: store, settings: settings, rules: rules,
 		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
+		group: newKBGroupChecker(),
 	}
 	e.ingest.engine = e
 	return e, nil
@@ -263,6 +265,8 @@ func (e *kbEngine) startLocked() {
 	e.bumpRev()
 	e.wg.Add(1)
 	go e.run(ctx, &e.wg)
+	e.wg.Add(1)
+	go e.runGroupChecks(ctx, &e.wg)
 	if resolveFn := e.resolveDocTitle; resolveFn != nil {
 		e.wg.Add(1)
 		go e.runItemTitleResolver(ctx, &e.wg, resolveFn)
