@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -15,9 +16,33 @@ var (
 	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?|f\s+full\s+diff)$`)
 	approvalChineseHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:按\s*)?(?:enter|return|esc|escape|tab|space|shift\+[←→↑↓]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格|方向键|上下键)\s*(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航|主输入框)|(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航)\s*[（(]\s*(?:enter|return|esc|escape|tab|space|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格)\s*[）)])$`)
 	claudeFoldedLinesRe           = regexp.MustCompile(`^↑ [1-9][0-9]* more lines?$`)
-	claudeFoldedHintRe            = regexp.MustCompile(`(?i)^(?:tab to amend · esc to cancel|esc to cancel(?: · tab to amend)?)$`)
+	claudeFoldedHintRe            = regexp.MustCompile(`(?i)^esc to cancel(?: · tab to amend)?$`)
 	approvalFreeformPlaceholderRe = regexp.MustCompile(`(?i)^(?:type your answer|enter your answer|请输入你的回答)`)
 )
+
+// claudeStopAgentsHint is the key hint Claude adds while background agents run.
+const claudeStopAgentsHint = "ctrl+x ctrl+k twice to stop background agents"
+
+// claudeKeyHint recognises the key hint below Claude's confirmations. In a
+// narrow window Claude ends the part before "esc to cancel" with "…". agents
+// reports whether background agents run, or may run because the row was cut.
+func claudeKeyHint(row string) (ok, agents bool) {
+	keys, ok := strings.CutSuffix(strings.ToLower(strings.TrimSpace(row)), " · esc to cancel")
+	if !ok {
+		return false, false
+	}
+	known := []string{"tab to amend", claudeStopAgentsHint}
+	for _, key := range strings.Split(keys, " · ") {
+		start, cut := strings.CutSuffix(key, "…")
+		i := slices.IndexFunc(known, func(k string) bool { return k == key || cut && strings.HasPrefix(k, start) })
+		if i < 0 {
+			return false, false
+		}
+		agents = agents || cut || known[i] == claudeStopAgentsHint
+		known = known[i+1:]
+	}
+	return true, agents
+}
 
 // isStandaloneApprovalHintLine reports whether line consists solely of CLI
 // key-hint segments (e.g. "Enter to confirm · Esc to cancel" or "Esc 取消").
@@ -27,6 +52,9 @@ func isStandaloneApprovalHintLine(line string) bool {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || cells(trimmed) > 120 || approvalRunningBarRe.MatchString(line) {
 		return false
+	}
+	if ok, _ := claudeKeyHint(trimmed); ok {
+		return true
 	}
 	if approvalEndsWithQuestion(trimmed) ||
 		strings.HasSuffix(trimmed, "。") || strings.HasSuffix(trimmed, "！") ||
@@ -343,11 +371,12 @@ func claudeFoldedApproval(lines []string, start, end int) (marker string, next i
 	hint := false
 	for i := end + 1; i < len(lines); i++ {
 		row := strings.TrimSpace(lines[i])
+		keyHint, _ := claudeKeyHint(row)
 		switch {
 		case row == "":
 		case marker == "" && claudeFoldedLinesRe.MatchString(row):
 			marker = row
-		case !hint && claudeFoldedHintRe.MatchString(row):
+		case !hint && (keyHint || claudeFoldedHintRe.MatchString(row)):
 			hint = true
 		default:
 			return "", 0, false

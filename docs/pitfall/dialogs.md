@@ -42,6 +42,15 @@ Claude Code 全屏模式会把当前窗格放不下的命令或文件改动开�
 
 命令再长一些，Claude 一个字都不显示，两条 `╌` 线之间只写 `(value cannot be shown in full — approval withheld; one-time options only)`，也没有 `↑ N more lines`。Duomu 按同样的规则处理：不自动同意，只能点 No；认不准哪项是 No 时只能 `esc`。命令内容里恰好含这句话时，那些行左边有 `│`，仍算普通弹窗。
 
+## 后台子代理运行时，Claude 的按键提示多一段
+
+有后台子代理时，按键提示变成 `tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel`（2.1.358 实测），子代理发起的确认框标题还会带上来源，如 `Bash command · from the Explore agent`。选项下方出现不认识的文字时，解析会当成菜单已经过期、丢掉选项：herdr 仍报 `blocked`，也有卡片，但卡片没有选项，`duomu answer` 报 `isn't showing a dialog now`。
+
+- 窗格窄时 Claude 不折行，只把 `esc to cancel` 前面那段截断成 `…`，如 `tab to amend · ctrl+x ctrl+k twice to s… · esc to cancel`、`tab to amen… · esc to cancel`。完整和截断的写法都由 `claudeKeyHint`（`internal/duomu/approval_scope.go`）识别，折叠框也用它。
+- 带这段提示、或提示被截断而看不出有没有这一段的框，一律不自动同意，由人或 Router 回答（`matchDialogWithGrants`）。
+
+样本：`internal/duomu/testdata/claude-subagent-command*.txt`，测试 `internal/duomu/claude_subagent_dialog_test.go`。
+
 ## 确认卡片不能每次重绘都重新入场
 
 `.ask` 带入场动画 `rise`，元素一被重新插入就会再播一次。和 Duomu 对话里的线程每来一条消息、事件或 worker 状态就整块 `innerHTML` 重建，会话页里光标移动（↑↓）也会重画卡片，所以卡片原先每次都会闪一下（实测线上 60 秒重建 7 次）。
