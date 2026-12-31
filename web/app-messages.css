@@ -543,6 +543,14 @@
   .reply-check.has-retry .reply-defer[aria-pressed="true"] { padding-inline: 6px; }
   html:not([lang^="en"]) .reply-check.has-retry :is(.reply-ack, .reply-defer[aria-pressed="true"]) { padding-inline: 8px; }
 }
+@media (max-width: 380px) {
+  html:not([lang^="en"]) .reply-check.has-retry :is(.reply-ack, .reply-defer[aria-pressed="true"]) { padding-inline: 6px; }
+}
+/* The pinned English row gives up what its framed pin takes. */
+@media (min-width: 380.02px) and (max-width: 480px) {
+  html[lang^="en"] .reply-check.has-retry:has(> [aria-pressed="true"]) > .reply-ack { padding-inline: 6px; }
+  html[lang^="en"] .reply-check.has-retry:has(> [aria-pressed="true"]) > .reply-dismiss:not(.reply-defer) { padding-inline: 2.5px; }
+}
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
 
 /* A reply draft in the chat: where it goes, its text, and the row that sends it. */

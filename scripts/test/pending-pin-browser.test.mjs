@@ -25,9 +25,15 @@ const fixture = `
     entries.forEach((e) => { e.topic = "首页发布"; });
     allDemoEntries.splice(0, allDemoEntries.length, ...entries);
   }
+  if (location.search.includes("rail")) {
+    entries.push(entry("collie", "专属会话本轮没有回复。", { id: "e303", check: true, tone: "error", retry_trigger: "t9001", retry_ext: "larkx" }));
+    entries.forEach((e, i) => { e.topic = ["首页改版", "首页发布", "发布说明", "专属会话"][i]; });
+    allDemoEntries.splice(0, allDemoEntries.length, ...entries);
+    readID = entries.at(-1).id;
+  }
 `;
 
-async function openFixture(browser, viewport, theme, lang, { topic = false, skin = "" } = {}) {
+async function openFixture(browser, viewport, theme, lang, { topic = false, rail = false, skin = "" } = {}) {
   const mobile = viewport.width < 600;
   const context = await browser.newContext({
     viewport, colorScheme: theme, deviceScaleFactor: 2,
@@ -58,8 +64,8 @@ async function openFixture(browser, viewport, theme, lang, { topic = false, skin
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(origin + (topic ? "/?clean&topic#/duomu" : "/?clean#/duomu"), { waitUntil: "domcontentloaded" });
-  await page.locator("#super-thread .reply-check").waitFor();
+  await page.goto(`${origin}/?clean${topic ? "&topic" : ""}${rail ? "&rail" : ""}#/duomu`, { waitUntil: "domcontentloaded" });
+  await page.locator("#super-thread .reply-check").first().waitFor();
   return { page, context, errors, mobile };
 }
 
@@ -305,4 +311,30 @@ test("framed buttons under a card keep their text off the frame and the actions 
       }
     }
   }));
+});
+
+test("a pinned retry card keeps its buttons on one line on narrow phones", { skip: !playwright, timeout: 30_000 }, async (t) => {
+  const { chromium } = createRequire(import.meta.url)(playwright);
+  const browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM });
+  t.after(() => browser.close());
+  for (const width of [344, 360]) {
+    const { page, context, errors } = await openFixture(browser, { width, height: 844 }, "light", "zh", { rail: true });
+    try {
+      const card = page.locator("#super-thread [data-entry=e303].has-retry");
+      await card.locator(".reply-defer").click();
+      await card.locator(".reply-defer[aria-pressed=true]").waitFor();
+      const buttons = await card.evaluate((el) => [...el.querySelectorAll(":scope > button")].map((b) => {
+        const css = getComputedStyle(b), box = b.getBoundingClientRect();
+        return { name: b.innerText.trim(), middle: Math.round(box.top + box.height / 2), framed: b.matches(".reply-ack, [aria-pressed=true]"),
+          left: parseFloat(css.paddingLeft), right: parseFloat(css.paddingRight) };
+      }));
+      const label = `${width}: ${JSON.stringify(buttons)}`;
+      assert.equal(buttons.length, 4, label);
+      assert.equal(new Set(buttons.map((b) => b.middle)).size, 1, label);
+      for (const b of buttons.filter((x) => x.framed)) assert.ok(b.left >= 6 && b.right >= 6, label);
+      assert.deepEqual(errors, [], label);
+    } finally {
+      await context.close();
+    }
+  }
 });
