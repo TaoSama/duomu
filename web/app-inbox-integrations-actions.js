@@ -13,6 +13,7 @@ duomuApp.register(function* (shared) {
     get syncInboxSending() { return syncInboxSending; },
     get beforeInboxInput() { return beforeInboxInput; },
     get typedInboxInput() { return typedInboxInput; },
+    get dropSentText() { return dropSentText; }, get inboxHandoffs() { return inboxHandoffs; },
     get runInboxAction() { return runInboxAction; },
   };
 
@@ -161,15 +162,15 @@ duomuApp.register(function* (shared) {
     if (shared.view === "auto" && shared.autoTab === "hooks") { await (0, shared.fetchAuto)("ext").catch(() => {}); (0, shared.drawAuto)(shared.autoData.settings); }
   }
   const inboxReplies = new Map(); // conversation → { topic, text, ai } of the reply on its way out
-  // A conversation sends one reply at a time, so until that one is through no
-  // send button of it takes a click, whichever redraw made the button. Nor is a
-  // draft made of the text that is being sent.
+  const inboxHandoffs = new Map(); // conversation → { topic, text } being handed to Duomu
+  // Each goes one at a time, so until it is through its buttons take no click,
+  // whichever redraw made them. Nor is a draft made of the text being sent.
   const waitingSends = new WeakSet();
-  const SENDS = "[data-conv-send-reply], [data-conv-draft-send]", DRAFT_GEN = "[data-conv-draft-gen]";
+  const SENDS = "[data-conv-send-reply], [data-conv-draft-send]", DRAFT_GEN = "[data-conv-draft-gen]", HANDOFF = "[data-conv-send-collie]";
   function syncInboxSending() {
     const sending = inboxReplies.get(shared.inboxCur), drafted = sending?.ai && sending.topic === shared.inboxTopicContext;
-    for (const el of (0, shared.$)("#inbox-detail")?.querySelectorAll?.(`${SENDS}, ${DRAFT_GEN}`) || []) {
-      const wait = el.matches(SENDS) ? sending : drafted;
+    for (const el of (0, shared.$)("#inbox-detail")?.querySelectorAll?.(`${SENDS}, ${DRAFT_GEN}, ${HANDOFF}`) || []) {
+      const wait = el.matches(HANDOFF) ? inboxHandoffs.has(shared.inboxCur) : el.matches(SENDS) ? sending : drafted;
       if (wait && !el.disabled) {
         waitingSends.add(el);
         el.disabled = true;
@@ -184,15 +185,14 @@ duomuApp.register(function* (shared) {
   let touchesSent = false;
   const awaitingWord = new Map(); // conversation → { topic, text } of a reply that is through, to go once the word is composed
   const sentText = () => {
-    const out = inboxReplies.get(shared.inboxCur) || awaitingWord.get(shared.inboxCur);
+    const out = inboxReplies.get(shared.inboxCur) || inboxHandoffs.get(shared.inboxCur) || awaitingWord.get(shared.inboxCur);
     return out?.topic === shared.inboxTopicContext ? out.text : "";
   };
   function beforeInboxInput(box) { touchesSent = box.selectionStart < sentText().length; }
   function typedInboxInput(value) {
     const { rewritten } = shared.inboxEditorRevisions, sent = sentText();
     shared.inboxInput = value;
-    const revisions = shared.inboxEditorRevisions;
-    if (sent) revisions.rewritten = !touchesSent && value.startsWith(sent) ? rewritten : revisions.reply;
+    if (sent) shared.inboxEditorRevisions.rewritten = !touchesSent && value.startsWith(sent) ? rewritten : shared.inboxEditorRevisions.reply;
     touchesSent = false;
   }
   // What was typed behind a reply while it went out is the next one: only the

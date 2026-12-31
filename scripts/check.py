@@ -49,6 +49,7 @@ BROWSER_TESTS = (
     "scripts/test/inbox-urgent-mention-browser.test.mjs",
     "scripts/test/inbox-draft-reply-target-browser.test.mjs",
     "scripts/test/inbox-send-refresh-input-browser.test.mjs",
+    "scripts/test/inbox-pending-input-browser.test.mjs",
     "scripts/test/inbox-profile-browser.test.mjs",
     "scripts/test/ext-usage-market-browser.test.mjs",
     "scripts/test/header-status-fresh-timeout-browser.test.mjs",
