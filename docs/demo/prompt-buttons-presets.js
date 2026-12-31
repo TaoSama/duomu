@@ -3,12 +3,13 @@
   const planMarker = "<!-- duomu:plan.ready -->";
 
   const prompts = {
-    summaryMain: `请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再写：
-1. 我提过的每件事单独一行，用我当时的叫法；为它做的评审、合入、发版并进这一行，不同的事不要合并。没交付的一件都不能漏。
-2. 先写等我的，再写没交付的，最后写近一天刚能用的。等我的分两种：要我定的，只列我还没答的决定，过期没答的也算；要我动手的，写清做什么。都没有就直说没有。我答过、忽略或设了免扰的决定，整份都别再提，忽略和免扰以任务清单的标记为准。
-3. 每行先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。上线了还没验证的要写明。
-4. 我多半在手机上看：用短句列表，不用宽表格，不写会话名、版本号和内部步骤。事情多就把次要的收进折叠，里面照样一件一行，标题写明几件：\`<details>\` 独占一行，下一行紧接 \`<summary>另有 N 件</summary>\`，正文之后 \`</details>\` 独占一行。
-只读，只在这里回复，不改文件，不对外发送。`,
+    summaryMain: `请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再在这里回复，手机上一屏左右，篇幅主要留给重点和进展。
+开头一句话说结论；真出了故障，或有事今天就到期，也在这句里说。
+接着用一个 \`kpi\` 代码块放四个数，依次是卡点/待拍板、进行中、排队中、已完成，每行严格写成 \`名称 | 几件 | 半句说明\`。照清单数，一件事只算进一格，没有就写 0 件，数不准的在说明里写明。卡点/待拍板的说明写几件等我、几件卡住。卡住是指要等别人批准、等额度这类外部条件才能往下走，在评审、等上线或到点再看的不算。已完成只算今天的。
+再用一个 \`timeline\` 代码块写进展，三到五行，先写做完的，再写在做的，最后写接下来几点有什么。同类的事并成一行，每行只讲一个重点，说清现在能用上什么或走到哪一步，不要罗列事名。每行严格写成 \`状态 | 一句短话\`，状态只用 done、running、pending。两个代码块的文字里都不用竖线和 Markdown。
+最后用 \`> [!WARNING] 等你和卡住的\` 提示块，最多两行，不再报数：一行点名等我的，只点急的和要我拍板的，其余用「另有几件」带过；一行点名卡住的、各卡在哪。不写代价、建议和背景。没有的那行不写，都没有就省掉整块。
+我答过、忽略或设了免扰的不提，以任务清单的标记为准。用我当时的叫法，不写会话名、版本号和内部步骤，不放链接；没依据的时间不写，上线了没验证的别说成能用了。
+只读，不改文件，不对外发送。`,
 
     summarySingle: `请告诉我，这个会话里我交代的事现在怎么样了。先把我提过的要求逐条对一遍，再写：
 1. 第一句先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。需要我做什么才写，没验证的要写明。
@@ -90,12 +91,13 @@
   };
 
   const promptsEn = {
-    summaryMain: `Tell me where everything I asked for stands. First check open requests and the task list against our recent conversation, item by item. Then write:
-1. One line for each thing I raised, using the name I used. Fold its reviews, merges and releases into that line, and keep separate requests separate. Leave out nothing that is still undelivered.
-2. Start with what is waiting on me, then what is undelivered, then what became usable in the last day. Two kinds of things wait on me: decisions I have not answered, including expired ones, and actions only I can take, with what to do. If there are none, say so. If I answered, dismissed or muted a decision, leave it out of the whole report. Go by the marks in the task list for dismissed and muted.
-3. Lead each line with the outcome: usable now, done and awaiting release, in progress, or blocked. Then say when I can use it; without evidence, write only "no date yet" and do not estimate. Say when something is live but unverified.
-4. I am probably reading on a phone. Use a list of short sentences, with no wide tables, session names, version numbers or internal steps. If there is a lot, fold the less important items, still one per line, and put the count in the title: \`<details>\` on its own line, \`<summary>N more items</summary>\` on the very next line, then the body, then \`</details>\` on its own line.
-Read only: reply here, change no files and send nothing elsewhere.`,
+    summaryMain: `Tell me where everything I asked for stands. First check open requests and the task list against our recent conversation, item by item. Then reply here, in about one phone screen, giving most of the space to the highlights and progress.
+Open with the conclusion in one short sentence. If something is broken or due today, say so in that sentence.
+Next put four numbers in one \`kpi\` code block, in this order: Blocked/Decisions, In progress, Queued, Completed. Write each line strictly as \`name | number | two to four words\`. Count from the lists, put each item under one number only, write 0 when there is none, and say so in the note when a count is uncertain. For Blocked/Decisions, note how many wait on me and how many are blocked. Blocked means it cannot move until something outside happens, such as an approval or a quota reset; items in review, awaiting release or due for a later check are not blocked. For Completed, count today only.
+Then show progress in one \`timeline\` code block of three or four lines: what is finished, then what is in progress, then what is coming up and when. Merge similar items, keep each line to one point in about ten words, and say what I can use now or how far it has got instead of listing names. Write each line strictly as \`status | one short sentence\`, using only done, running or pending. Use no pipes or Markdown in the text of either block.
+End with a \`> [!WARNING] Waiting on you or blocked\` callout of at most two lines, about fifteen words each, without repeating the counts. On one, name what waits on me, only the urgent ones and those I must decide, and cover the rest with "N more". On the other, name what is blocked and on what. Leave out costs, suggestions and background. Drop a line that has nothing to say, and drop the callout if both are empty.
+Skip anything I answered, dismissed or muted, going by the marks in the task list. Use the names I used, without session names, version numbers, internal steps or links. Give no time without evidence, and do not call something usable if it is live but unverified.
+Read only: change no files and send nothing elsewhere.`,
 
     summarySingle: `Tell me where the work I asked for in this session stands. First check every request I made here, one by one. Then write:
 1. Lead with the outcome: usable now, done and awaiting release, in progress, or blocked. Then say when I can use it; without evidence, write only "no date yet" and do not estimate. Mention my part only when I need to act. Say what is unverified.

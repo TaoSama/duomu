@@ -133,7 +133,7 @@ test("comparison is available on messages and selection, never the composer", ()
   assert.equal(messageActions("Plan\n```text\n<!-- duomu:plan.ready -->\n```").includes("start"), false);
   assert.equal(messageActions("Plan").includes("compare"), true);
   assert.equal(selectionActions("file").includes("compare"), true);
-  assert.match(instruction("summary", "super"), /我提过的每件事单独一行/);
+  assert.match(instruction("summary", "super"), /`kpi` 代码块放四个数/);
   assert.match(instruction("summary", "topic"), /这个会话里我交代的事/);
   assert.match(instruction("compare"), /<details>/);
 });

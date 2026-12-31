@@ -41,10 +41,21 @@ func TestSummaryPromptMigrationKeepsUserEdits(t *testing.T) {
 		}
 	}
 
-	// A user who puts the old text back after the upgrade keeps it.
-	restored := migratePromptButtonsConfig(PromptButtonsConfig{DefaultsVersion: 3, Items: stored(func(*PromptButtonConfig) {})})
-	if restored.Items[0].Prompt != legacyDefaultSummaryPrompt {
-		t.Error("version 3 config was migrated again")
+	for _, tc := range []struct {
+		name         string
+		version      int
+		prompt, want string
+	}{
+		{"version 3 default stored by a reorder", 3, v3DefaultSummaryPrompt, def.Prompt},
+		{"version 3 default with an edit", 3, v3DefaultSummaryPrompt + " extra", v3DefaultSummaryPrompt + " extra"},
+		{"oldest text put back on version 3", 3, legacyDefaultSummaryPrompt, legacyDefaultSummaryPrompt},
+		{"version 3 text put back on version 4", 4, v3DefaultSummaryPrompt, v3DefaultSummaryPrompt},
+	} {
+		items := stored(func(it *PromptButtonConfig) { it.Rank, it.Prompt, it.PromptSingle = 10, tc.prompt, "mine" })
+		got := migratePromptButtonsConfig(PromptButtonsConfig{DefaultsVersion: tc.version, Items: items}).Items[0]
+		if got.Prompt != tc.want || got.PromptSingle != "mine" || got.Rank != 10 {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
 	}
 
 	// The page shows English only while the hub's text equals its own default.

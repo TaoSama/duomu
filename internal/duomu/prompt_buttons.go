@@ -21,7 +21,7 @@ import (
 
 const (
 	promptButtonsConfigVersion   = 1
-	promptButtonsDefaultsVersion = 3
+	promptButtonsDefaultsVersion = 4
 	promptButtonsExportFormat    = "duomu-prompt-buttons"
 	promptButtonsConfigFilename = "prompt-buttons.json"
 	maxCustomPromptButtons      = 32
@@ -234,7 +234,8 @@ const legacyDefaultEditPrompt = "请只针对引用的这一段进行修改，�
 	"1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；\n" +
 	"2. 修改后简要说明改了哪里以及为什么这样改。"
 
-// The summary prompts shipped before defaults version 3.
+// The summary prompts shipped before defaults version 3, and the main chat one
+// shipped with version 3.
 const (
 	legacyDefaultSummaryPrompt = "请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：\n" +
 		"1. 顶部用 `kpi` 代码块（每行 `指标名 | 数值 | 简短说明`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；\n" +
@@ -249,6 +250,12 @@ const (
 		"4. 若有卡点、遗留风险或待我拍板项，用 `> [!WARNING]` 块直给问题与建议选项（无则省略）；\n" +
 		"5. 改动文件清单、验证命令输出等细节收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>验证与改动明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），最后用 `- [ ]` 列出紧接着的 1–2 个具体下一步；\n" +
 		"6. 缺少证据的内容标为「待确认」，保留准确的代码/模块/命令名；只读回复，不要改动文件。"
+	v3DefaultSummaryPrompt = "请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再写：\n" +
+		"1. 我提过的每件事单独一行，用我当时的叫法；为它做的评审、合入、发版并进这一行，不同的事不要合并。没交付的一件都不能漏。\n" +
+		"2. 先写等我的，再写没交付的，最后写近一天刚能用的。等我的分两种：要我定的，只列我还没答的决定，过期没答的也算；要我动手的，写清做什么。都没有就直说没有。我答过、忽略或设了免扰的决定，整份都别再提，忽略和免扰以任务清单的标记为准。\n" +
+		"3. 每行先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。上线了还没验证的要写明。\n" +
+		"4. 我多半在手机上看：用短句列表，不用宽表格，不写会话名、版本号和内部步骤。事情多就把次要的收进折叠，里面照样一件一行，标题写明几件：`<details>` 独占一行，下一行紧接 `<summary>另有 N 件</summary>`，正文之后 `</details>` 独占一行。\n" +
+		"只读，只在这里回复，不改文件，不对外发送。"
 )
 
 func isLegacyDefaultEditFields(fields []PromptButtonField) bool {
@@ -293,7 +300,7 @@ func promptButtonMatchesLegacyDefaultContent(ov, def PromptButtonConfig, legacy 
 // refreshLegacySummaryPrompts replaces stored summary prompts that are still the
 // old default. Toggling or reordering a built-in stores its whole definition,
 // which would otherwise pin the old text. Edited prompts stay as they are.
-func refreshLegacySummaryPrompts(items []PromptButtonConfig) {
+func refreshLegacySummaryPrompts(items []PromptButtonConfig, version int) {
 	defaults := defaultPromptButtons()
 	def := defaults[slices.IndexFunc(defaults, func(d PromptButtonConfig) bool { return d.BuiltinID == "summary" })]
 	for i := range items {
@@ -301,24 +308,23 @@ func refreshLegacySummaryPrompts(items []PromptButtonConfig) {
 		if strings.TrimSpace(it.BuiltinID) != "summary" {
 			continue
 		}
-		if strings.TrimSpace(it.Prompt) == legacyDefaultSummaryPrompt {
+		prompt := strings.TrimSpace(it.Prompt)
+		if version < 4 && prompt == v3DefaultSummaryPrompt || version < 3 && prompt == legacyDefaultSummaryPrompt {
 			it.Prompt = def.Prompt
 		}
-		if strings.TrimSpace(it.PromptSingle) == legacyDefaultSummaryPromptSingle {
+		if version < 3 && strings.TrimSpace(it.PromptSingle) == legacyDefaultSummaryPromptSingle {
 			it.PromptSingle = def.PromptSingle
 		}
 	}
 }
 
 // migratePromptButtonsConfig upgrades stored configs once. Configs before
-// version 3 get the new default summary prompts; only those before version 2 go
+// version 4 get the new default summary prompts; only those before version 2 go
 // through the rank and mode migration, so user reorders and explicit mode edits
 // (e.g. summary at rank=20 with mode="draft") made since are never altered.
 func migratePromptButtonsConfig(cfg PromptButtonsConfig) PromptButtonsConfig {
 	out := clonePromptButtonsConfig(cfg)
-	if out.DefaultsVersion < 3 {
-		refreshLegacySummaryPrompts(out.Items)
-	}
+	refreshLegacySummaryPrompts(out.Items, out.DefaultsVersion)
 	if out.DefaultsVersion >= 2 {
 		out.DefaultsVersion = max(out.DefaultsVersion, promptButtonsDefaultsVersion)
 		if len(out.Items) > 0 {
@@ -503,12 +509,13 @@ func defaultPromptButtons() []PromptButtonConfig {
 			ID:      "summary",
 			Label:   "总结进展",
 			LabelEn: "Summarize progress",
-			Prompt: "请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再写：\n" +
-				"1. 我提过的每件事单独一行，用我当时的叫法；为它做的评审、合入、发版并进这一行，不同的事不要合并。没交付的一件都不能漏。\n" +
-				"2. 先写等我的，再写没交付的，最后写近一天刚能用的。等我的分两种：要我定的，只列我还没答的决定，过期没答的也算；要我动手的，写清做什么。都没有就直说没有。我答过、忽略或设了免扰的决定，整份都别再提，忽略和免扰以任务清单的标记为准。\n" +
-				"3. 每行先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。上线了还没验证的要写明。\n" +
-				"4. 我多半在手机上看：用短句列表，不用宽表格，不写会话名、版本号和内部步骤。事情多就把次要的收进折叠，里面照样一件一行，标题写明几件：`<details>` 独占一行，下一行紧接 `<summary>另有 N 件</summary>`，正文之后 `</details>` 独占一行。\n" +
-				"只读，只在这里回复，不改文件，不对外发送。",
+			Prompt: "请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再在这里回复，手机上一屏左右，篇幅主要留给重点和进展。\n" +
+				"开头一句话说结论；真出了故障，或有事今天就到期，也在这句里说。\n" +
+				"接着用一个 `kpi` 代码块放四个数，依次是卡点/待拍板、进行中、排队中、已完成，每行严格写成 `名称 | 几件 | 半句说明`。照清单数，一件事只算进一格，没有就写 0 件，数不准的在说明里写明。卡点/待拍板的说明写几件等我、几件卡住。卡住是指要等别人批准、等额度这类外部条件才能往下走，在评审、等上线或到点再看的不算。已完成只算今天的。\n" +
+				"再用一个 `timeline` 代码块写进展，三到五行，先写做完的，再写在做的，最后写接下来几点有什么。同类的事并成一行，每行只讲一个重点，说清现在能用上什么或走到哪一步，不要罗列事名。每行严格写成 `状态 | 一句短话`，状态只用 done、running、pending。两个代码块的文字里都不用竖线和 Markdown。\n" +
+				"最后用 `> [!WARNING] 等你和卡住的` 提示块，最多两行，不再报数：一行点名等我的，只点急的和要我拍板的，其余用「另有几件」带过；一行点名卡住的、各卡在哪。不写代价、建议和背景。没有的那行不写，都没有就省掉整块。\n" +
+				"我答过、忽略或设了免扰的不提，以任务清单的标记为准。用我当时的叫法，不写会话名、版本号和内部步骤，不放链接；没依据的时间不写，上线了没验证的别说成能用了。\n" +
+				"只读，不改文件，不对外发送。",
 			PromptSingle: "请告诉我，这个会话里我交代的事现在怎么样了。先把我提过的要求逐条对一遍，再写：\n" +
 				"1. 第一句先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。需要我做什么才写，没验证的要写明。\n" +
 				"2. 还没做到的要求每条一行，用我当时的叫法，一条都不能漏；已做到的简短带过。\n" +
