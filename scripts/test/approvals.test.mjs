@@ -47,6 +47,17 @@ test("parsed choices wait for a signature without offering a raw Enter", () => {
   }
 });
 
+test("truncated terminal approvals show the terminal instruction without any choice", () => {
+  const ctx = loadApprovalRenderers();
+  vm.runInContext(fragment("  const askCutHTML =", "\n"), ctx);
+  const approval = { truncated: true, choices: [{ label: "Yes" }, { label: "No" }] };
+  for (const [name, where] of [["askHTML", "agent"], ["superAskHTML", { pane_id: "w1:p1" }]]) {
+    const html = ctx[name](approval, where, "sig");
+    assert.match(html, /内容没有显示完整，请在终端里确认/);
+    assert.doesNotMatch(html, /data-k=|data-choice=/);
+  }
+});
+
 test("terminal-only terms cards show the terminal action without raw keys", () => {
   const heading = "Antigravity · Terms of Service & Data Use";
   const instruction = "Review the terms in the terminal, then select [Done] to continue.";

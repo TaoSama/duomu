@@ -14,6 +14,7 @@ var (
 	approvalHintSplitRe           = regexp.MustCompile(`\s*[·•|,，]\s*|\s{2,}`)
 	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?|f\s+full\s+diff)$`)
 	approvalChineseHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:按\s*)?(?:enter|return|esc|escape|tab|space|shift\+[←→↑↓]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格|方向键|上下键)\s*(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航|主输入框)|(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航)\s*[（(]\s*(?:enter|return|esc|escape|tab|space|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格)\s*[）)])$`)
+	claudeFoldedLinesRe           = regexp.MustCompile(`^↑ [1-9][0-9]* more lines?$`)
 	approvalFreeformPlaceholderRe = regexp.MustCompile(`(?i)^(?:type your answer|enter your answer|请输入你的回答)`)
 )
 
@@ -327,6 +328,15 @@ func trimOptionBaseIndent(line string, baseIndent int) string {
 	return s[strip:]
 }
 
+// claudeFoldedApproval reports the fullscreen command menu whose earlier rows
+// are hidden. The marker is immediately between the options and the key hint.
+func claudeFoldedApproval(lines []string, start, end int) bool {
+	return start > 0 && end+2 < len(lines) &&
+		strings.TrimSpace(lines[start-1]) == "Do you want to proceed?" &&
+		claudeFoldedLinesRe.MatchString(strings.TrimSpace(lines[end+1])) &&
+		strings.EqualFold(strings.TrimSpace(lines[end+2]), "tab to amend · esc to cancel")
+}
+
 // extendNumberedLastChoice advances end across continuation or description
 // lines belonging to the final numbered choice so they are kept verbatim in
 // Choice.Desc and included in dialog signatures without guessing wrap merges.
@@ -362,10 +372,10 @@ func extendNumberedLastChoice(lines []string, end, width int) int {
 // approvalPostMenuStart returns the index of the first line below a candidate
 // menu that belongs to a newer prompt or unrelated text rather than standalone
 // key hints or whitelisted CLI status footers.
-func approvalPostMenuStart(lines []string, end int, numbered bool, _ int) int {
+func approvalPostMenuStart(lines []string, from int, numbered bool) int {
 	sawBlank := false
 	prevHint := ""
-	for i := end + 1; i < len(lines); i++ {
+	for i := from; i < len(lines); i++ {
 		l := lines[i]
 		trimmed := strings.TrimSpace(l)
 		if trimmed == "" {

@@ -1010,7 +1010,7 @@ type Choice struct {
 type Approval struct {
 	Title           string           `json:"title"`
 	TerminalOnly    bool             `json:"terminal_only,omitempty"`
-	Truncated       bool             `json:"truncated,omitempty"` // where the dialog begins can't be told: part of it may be missing
+	Truncated       bool             `json:"truncated,omitempty"` // part of the dialog is missing
 	AuthCLI         string           `json:"auth_cli,omitempty"`
 	Question        string           `json:"question"`
 	Choices         []Choice         `json:"choices"`
@@ -1020,6 +1020,7 @@ type Approval struct {
 	Origin          *Quote           `json:"origin,omitempty"`
 	CommandBoundary string           `json:"command_boundary,omitempty"`
 	MessagePreview  *OutboundPreview `json:"message_preview,omitempty"`
+	foldedScreen    string           // visible Claude fullscreen prompt rows used for signed rejection
 	paneKind        string           // CLI observed before this screen was read
 	loginProxyError bool             // the full screen shows a proxy failure
 	after           int              // lines of other text below the menu
@@ -1221,8 +1222,8 @@ func parseApproval(screen string) Approval {
 		lines = append(lines, l)
 	}
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
-	var scoped, explicitBoundary bool
-	lines, rules, scoped, explicitBoundary = approvalDialogScope(lines, rules)
+	allLines := lines
+	lines, rules, scoped, explicitBoundary := approvalDialogScope(lines, rules)
 
 	// Find the menu block: the last run of numbered or cursor-style options.
 	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can
@@ -1314,10 +1315,21 @@ func parseApproval(screen string) Approval {
 	}
 	lastNumbered := end
 	if numbered {
-		end = extendNumberedLastChoice(lines, end, width)
+		if claudeFoldedApproval(lines, start, end) {
+			// Include all visible rows above the menu, even when a rule
+			// cuts the question shown on the card shorter.
+			prefix := allLines[:len(allLines)-len(lines)+start]
+			a.foldedScreen = strings.Join(trimBlank(prefix), "\n") + "\n" + strings.TrimSpace(lines[end+1])
+		} else {
+			end = extendNumberedLastChoice(lines, end, width)
+		}
+	}
+	footerStart := end + 1
+	if a.foldedScreen != "" {
+		footerStart++
 	}
 	multiSelect := false
-	for _, l := range lines[end+1:] {
+	for _, l := range lines[footerStart:] {
 		multiSelect = multiSelect || strings.Contains(l, " · space Toggle · ")
 		if idleRe.MatchString(l) {
 			a.idleBelow = true
@@ -1326,7 +1338,7 @@ func parseApproval(screen string) Approval {
 			a.after++
 		}
 	}
-	if postMenu := approvalPostMenuStart(lines, end, numbered, width); postMenu >= 0 {
+	if postMenu := approvalPostMenuStart(lines, footerStart, numbered); postMenu >= 0 {
 		a.Question = approvalQuestionTail(lines[postMenu:])
 		return a
 	}
@@ -1420,7 +1432,7 @@ func parseApproval(screen string) Approval {
 	question, complete := approvalQuestion(lines, rules, start, scoped, explicitBoundary)
 	a.Question = question
 	_, quota := agyQuotaExhaustedDialog(a) // its options say all of it
-	a.Truncated = (!complete || strings.TrimSpace(question) == "") && !quota
+	a.Truncated = a.foldedScreen != "" || (!complete || strings.TrimSpace(question) == "") && !quota
 	return a
 }
 

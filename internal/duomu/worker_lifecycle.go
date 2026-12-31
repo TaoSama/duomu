@@ -576,7 +576,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 			leftStatus, leftDialog = screenLeftDialog(kind, screen)
 		}
 	}
-	if dialog != nil && sp.handleWorkerAutoApprove(ctx, w, pane, *dialog, sig) {
+	if dialog != nil && dialog.foldedScreen == "" && sp.handleWorkerAutoApprove(ctx, w, pane, *dialog, sig) {
 		return
 	}
 
@@ -641,7 +641,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	autoApprove := sp.st.Settings.AutoApproveCommand
 	sp.mu.Unlock()
 	routine := auto && routineWorkerDialog(dialog)
-	if auto && dialog != nil && !autoApprove {
+	if auto && dialog != nil && dialog.foldedScreen == "" && !autoApprove {
 		if sp.answerTrust(ctx, pane, dir, *dialog) {
 			return
 		}
@@ -694,6 +694,12 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	audience := "the human also sees it as a card in chat"
 	if entry.quietAsk() {
 		audience = fmt.Sprintf("you have %ds to handle this quietly before it is shown to the human", int(bypassDialogGrace.Seconds()))
+	}
+	if entry.Ask.Folded {
+		sp.ingestWorkerDecisionLocked(w, decision, fmt.Sprintf(
+			"worker %s is BLOCKED on a dialog in its terminal (decision entry %s; %s). %s\nScreen:\n%s\nTo reject, run %s answer %s esc or choose No.",
+			w.Name, decision, audience, dialogTruncatedTextEN, summary, bin, w.Name))
+		return
 	}
 	sp.ingestWorkerDecisionLocked(w, decision,
 		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; %s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, audience, summary, choicesText(dialog), bin, w.Name))

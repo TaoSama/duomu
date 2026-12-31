@@ -745,6 +745,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Worker string `json:"worker"`
 		Choice string `json:"choice"`
+		Lang   string `json:"lang"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -765,7 +766,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	var none noChoiceError
 	switch {
 	case errors.Is(err, errDialogNeedsHuman):
-		writeDialogNeedsHuman(w, err)
+		writeDialogNeedsHumanLocalized(w, err, body.Lang)
 		return
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})

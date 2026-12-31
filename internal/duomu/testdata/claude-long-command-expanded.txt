@@ -1,0 +1,26 @@
+ Bash command
+ Print twenty numbered probe lines
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ printf "%s\n" "Duomu dialog probe 01 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog
+ │  probe 02 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 03
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 04 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 05 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 06
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 07 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 08 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 09
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 10 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 11 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 12
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 13 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 14 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 15
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 16 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 17 abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 18
+ │  abcdefghijklmnopqrst"; printf "%s\n" "Duomu dialog probe 19 abcdefghijklmnopqrst"; printf
+ │  "%s\n" "Duomu dialog probe 20 abcdefghijklmnopqrst"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Rule Bash from command line arguments says to ask.
+ /permissions to update rules
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · esc to cancel

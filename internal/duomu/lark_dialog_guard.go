@@ -8,18 +8,26 @@ import (
 
 var errDialogNeedsHuman = errors.New("this command needs a human decision")
 
-// errDialogTruncated: what the dialog asks can't be read in full, so only
-// someone looking at the terminal may answer it.
+// errDialogTruncated: confirmation requires the full dialog text.
 var errDialogTruncated = fmt.Errorf("the dialog is not fully readable: %w", errDialogNeedsHuman)
 
 const (
-	dialogNeedsHumanText = "这条命令需要你逐次确认"
-	dialogTruncatedText  = "内容没有显示完整，请在终端里确认"
+	dialogNeedsHumanText  = "这条命令需要你逐次确认"
+	dialogTruncatedText   = "内容没有显示完整，请在终端里确认"
+	dialogTruncatedTextEN = "Not shown in full. Confirm in the terminal."
 )
 
 func writeDialogNeedsHuman(w http.ResponseWriter, err error) {
+	writeDialogNeedsHumanLocalized(w, err, "")
+}
+
+func writeDialogNeedsHumanLocalized(w http.ResponseWriter, err error, lang string) {
 	if errors.Is(err, errDialogTruncated) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": dialogTruncatedText, "needs_human": true, "truncated": true})
+		message := dialogTruncatedText
+		if lang == "en" {
+			message = dialogTruncatedTextEN
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": message, "needs_human": true, "truncated": true})
 		return
 	}
 	writeJSON(w, http.StatusConflict, map[string]any{"error": dialogNeedsHumanText, "needs_human": true})

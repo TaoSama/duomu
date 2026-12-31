@@ -491,7 +491,7 @@ test("terminal dialog conflict and auto-pick cancel/correct errors localize clea
     ctx,
   );
 
-  for (const raw of ["对话框已经变化，请重新查看后再选", "对话框已经变化", "请刷新对话框后再选", "这条命令需要你逐次确认"]) {
+  for (const raw of ["对话框已经变化，请重新查看后再选", "对话框已经变化", "请刷新对话框后再选", "这条命令需要你逐次确认", "内容没有显示完整，请在终端里确认"]) {
     nextErr = Object.assign(new Error(raw), { status: 409 });
     await answerCard("pane-1", "sig-1", "Yes", async () => {});
     const [msg, tone] = toasts.at(-1);

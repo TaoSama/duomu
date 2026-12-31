@@ -1,0 +1,174 @@
+package duomu
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func foldedDialogAnswer(t *testing.T, sp *Super, worker, choice, lang string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"worker": worker, "choice": choice, "lang": lang})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := httptest.NewRecorder()
+	sp.s.superAnswer(resp, httptest.NewRequest(http.MethodPost, "/api/super/answer", strings.NewReader(string(body))))
+	return resp
+}
+
+func TestClaudeFoldedDialogAnswer(t *testing.T) {
+	const en = "Not shown in full. Confirm in the terminal."
+	const zh = "内容没有显示完整，请在终端里确认"
+	for _, fixture := range []string{"claude-folded-t115303", "claude-folded-t115459"} {
+		t.Run(fixture, func(t *testing.T) {
+			screen := readDialogFixture(t, fixture)
+			for _, tc := range []struct {
+				choice, lang, message string
+				keys                  []string
+			}{
+				{choice: "1", lang: "en", message: en},
+				{choice: "Yes", lang: "zh", message: zh},
+				{choice: "No", keys: []string{"down", "enter"}},
+				{choice: "2", keys: []string{"down", "enter"}},
+				{choice: "esc", keys: []string{"esc"}},
+			} {
+				t.Run(tc.choice, func(t *testing.T) {
+					sp, f, worker, _ := decisionTestSuper(t)
+					pane := f.panes[worker.PaneID]
+					pane.screen = screen
+					sp.workerDialog(t.Context(), worker)
+					entry := sp.lastAskLocked(worker.PaneID)
+					if entry == nil || len(sp.st.Triggers) != 1 || !strings.Contains(sp.st.Triggers[0].Text, "is BLOCKED") {
+						t.Fatalf("blocked event and card missing: entry=%+v triggers=%v", entry, sp.st.Triggers)
+					}
+					pane.screen = strings.NewReplacer("in 1:54,", "in 1:44,", "in 1:58,", "in 1:48,").Replace(screen)
+					resp := foldedDialogAnswer(t, sp, worker.Name, tc.choice, tc.lang)
+					if tc.message != "" {
+						if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), tc.message) ||
+							!strings.Contains(resp.Body.String(), `"truncated":true`) || entry.Ask.Done != nil || len(pane.sentKeys) != 0 {
+							t.Fatalf("approval = %d %s, decision=%+v, keys=%v", resp.Code, resp.Body, entry.Ask.Done, pane.sentKeys)
+						}
+					} else if resp.Code != http.StatusOK || entry.Ask.Done == nil || !slices.Equal(pane.sentKeys, tc.keys) {
+						t.Fatalf("rejection = %d %s, decision=%+v, keys=%v", resp.Code, resp.Body, entry.Ask.Done, pane.sentKeys)
+					}
+					if !strings.Contains(sp.st.Triggers[0].Text, en) || len(sp.notifyBuf) != 1 {
+						t.Fatalf("missing truncated notice: triggers=%v notices=%v", sp.st.Triggers, sp.notifyBuf)
+					}
+					if note := noticeNote(sp.notifyBuf[0]); !strings.Contains(note.Body, zh) || !strings.Contains(note.bodyEN, en) || note.Answer != nil {
+						t.Fatalf("truncated push = %+v", note)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestClaudeFoldedDialogSignedReadback(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		name := "hub"
+		if remote {
+			name = "node"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, f, worker, _ := decisionTestSuper(t)
+			pane := f.panes[worker.PaneID]
+			if remote {
+				node := &Server{herdr: sp.s.herdr, node: true}
+				hub, machine := remoteNode(t, f, node.NodeRoutes(), true)
+				sp.s.herdr = hub
+				worker.PaneID = join(worker.PaneID, machine.ID)
+			}
+			screen := readDialogFixture(t, "claude-folded-t115459")
+			screen = strings.Replace(screen, "\n │ Dangerous", "\n"+dialogRule+"\n │ Dangerous", 1)
+			pane.screen = screen
+			sp.workerDialog(t.Context(), worker)
+			sig, a := readAsk(t, sp, worker.PaneID)
+			if !a.Truncated || !slices.Equal(choiceLabels(a), []string{"Yes", "No"}) {
+				t.Fatalf("card = %+v", a)
+			}
+			pane.screen = strings.Replace(screen, "in 1:58,", "in 1:48,", 1)
+			if latest, _ := readAsk(t, sp, worker.PaneID); latest != sig {
+				t.Fatalf("countdown changed signature: %s → %s", sig, latest)
+			}
+			if code, out := decide(t, sp, map[string]any{"pane": worker.PaneID, "sig": sig, "choice": "Yes"}); code != 409 || out["truncated"] != true {
+				t.Fatalf("card approval = %d %v, want 409 truncated", code, out)
+			}
+
+			// A separator below a command segment must not exclude that segment from the signature.
+			pane.screen = strings.Replace(pane.screen, "find /tmp", "find /var/tmp", 1)
+			if latest, _ := readAsk(t, sp, worker.PaneID); latest == sig {
+				t.Fatal("changed command kept the signature")
+			}
+			if code, _ := decide(t, sp, map[string]any{"pane": worker.PaneID, "sig": sig, "choice": "No"}); code != 409 {
+				t.Fatalf("stale card rejection = %d, want 409", code)
+			}
+			if resp := foldedDialogAnswer(t, sp, worker.Name, "esc", "en"); resp.Code != 409 || len(pane.sentKeys) != 0 {
+				t.Fatalf("stale CLI rejection = %d %s, keys=%v", resp.Code, resp.Body, pane.sentKeys)
+			}
+			// A newly displayed dialog must be observed before the CLI can reject it.
+			sp.workerDialog(t.Context(), worker)
+			if resp := foldedDialogAnswer(t, sp, worker.Name, "No", "en"); resp.Code != 200 || !slices.Equal(pane.sentKeys, []string{"down", "enter"}) {
+				t.Fatalf("fresh CLI rejection = %d %s, keys=%v", resp.Code, resp.Body, pane.sentKeys)
+			}
+		})
+	}
+}
+
+func TestClaudeFoldedFooterDoesNotReviveStaleChoices(t *testing.T) {
+	screen := readDialogFixture(t, "claude-folded-t115303")
+	for _, s := range []string{
+		screen + "\n❯\n? for shortcuts\n",
+		screen + "\nA different question follows:\n",
+		strings.Replace(screen, "tab to amend · esc to cancel", "Enter to confirm · Esc to cancel", 1),
+		strings.Replace(screen, "❯ 1. Yes", "  1. Yes", 1),
+	} {
+		if a, visible := visibleApproval(s); visible {
+			t.Fatalf("stale choices became actionable: %+v", a)
+		}
+	}
+}
+
+func TestClaudeLongDialogCanBeAnsweredWhenFullyVisible(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	pane := f.panes[worker.PaneID]
+	pane.screen = readDialogFixture(t, "claude-long-command-expanded")
+	sig, a := readAsk(t, sp, worker.PaneID)
+	if a.Truncated || !strings.Contains(a.Question, "Duomu dialog probe 01") || !strings.Contains(a.Question, "Duomu dialog probe 20") {
+		t.Fatalf("expanded card should show the whole command: %+v", a)
+	}
+	body := map[string]any{"pane": worker.PaneID, "sig": sig, "choice": "Yes"}
+	original := pane.screen
+	pane.screen = strings.Replace(original, "Duomu dialog probe 01", "Duomu dialog probe A1", 1)
+	if code, _ := decide(t, sp, body); code != 409 || len(pane.sentKeys) != 0 {
+		t.Fatalf("first command line changed: status=%d keys=%v", code, pane.sentKeys)
+	}
+	pane.screen = original
+	if code, out := decide(t, sp, body); code != 200 || out["picked"] != "Yes" || !slices.Equal(pane.sentKeys, []string{"enter"}) {
+		t.Fatalf("expanded approval = %d %v, keys=%v", code, out, pane.sentKeys)
+	}
+}
+
+func TestClaudeFoldedDialogRejectsCursorChangeBeforeWriting(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	pane := f.panes[worker.PaneID]
+	pane.screen = readDialogFixture(t, "claude-folded-t115303")
+	sig, _ := readAsk(t, sp, worker.PaneID)
+	selection := dialogSelection{Sig: sig, By: byYou, Choice: "No", beforeSend: func() error {
+		f.mu.Lock()
+		pane.screen = strings.NewReplacer("❯ 1. Yes", "  1. Yes", "  2. No", "❯ 2. No").Replace(pane.screen)
+		f.mu.Unlock()
+		return nil
+	}}
+	if _, err := sp.s.submitDialog(t.Context(), worker.PaneID, selection, false); !errors.Is(err, errNotAsking) || len(pane.sentKeys) != 0 {
+		t.Fatalf("moved cursor = %v, keys=%v", err, pane.sentKeys)
+	}
+	selection.beforeSend = nil
+	if _, err := sp.s.submitDialog(t.Context(), worker.PaneID, selection, false); err != nil || !slices.Equal(pane.sentKeys, []string{"enter"}) {
+		t.Fatalf("re-read cursor = %v, keys=%v", err, pane.sentKeys)
+	}
+}
