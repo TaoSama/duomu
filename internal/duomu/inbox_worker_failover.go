@@ -173,6 +173,16 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			convCh = nil
 		}
 	}
+	if convCh != nil && !convCh.Manual && convCh.FromDispatch && h.sp.dispatchMachineFullLocked(convCh.Machine) {
+		// Requests that failed together all picked this backup, and it filled up.
+		if other, ok := h.sp.pickDispatchFallbackTargetLocked(dispatch, t.ConvTriedChannels, h.sp.convRestrictMachineLocked(conv), now); ok && !convChannelTargetEqual(other, *convCh) {
+			h.sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) {
+				tr.ConvChannel = &other
+				tr.ConvAutoSwitched = routerFallbackLabel(other.targetRef())
+			})
+			convCh = cloneConvChannelTarget(&other)
+		}
+	}
 	intended := dispatch
 	if convCh == nil && sameAlias && old.Session != "" && !botRoute.profile.Enabled {
 		intended = workerTargetRef(&old)

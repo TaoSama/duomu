@@ -1112,6 +1112,70 @@ func (sp *Super) tryAutoFallbackConv(w *Worker, request *Trigger, msg string) bo
 	return switched
 }
 
+// convCanSwitchLocked reports whether request may move off failed by itself:
+// nothing it did would happen twice, and there is a channel to move to.
+// answered says it needs no other run at all.
+func (sp *Super) convCanSwitchLocked(convID string, request *Trigger, failed routerTargetRef, msg string) (c InboxConv, can, answered bool) {
+	c, ok := sp.s.ext.store.conv(convID)
+	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
+		return c, false, false
+	}
+	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
+		return c, false, err == nil
+	}
+	if plan := sp.ownerConfirmRetryPlanLocked(c, topicOf(request.Thread), request); plan.allSucceeded() {
+		return c, false, true
+	} else if plan.noPending() || plan.Uncertain > 0 {
+		return c, false, false
+	}
+	if sp.convAutoReplayBlockedLocked(request) {
+		return c, false, false
+	}
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	failedNorm := normalizedConvTarget(failed)
+	if dispatchConfigured && (classifyRouterQuotaError(msg) != quotaNone || hardQuotaLineMatches(msg)) {
+		capLimit := sp.dispatchSameAliasMaxRetriesLocked(failedNorm)
+		if capLimit == SameAliasRetriesUnlimited {
+			capLimit = SameAliasStormCap
+		}
+		used := 0
+		if request.ConvSameChannelKey == failedNorm.key() {
+			used = request.ConvSameChannelRetries
+		}
+		if used < capLimit {
+			return c, true, false
+		}
+	}
+	var tried []string
+	var restrictMachine *string
+	if dispatchConfigured {
+		tried = appendTriedChannel(request.ConvTriedChannels, failed)
+		restrictMachine = sp.convRestrictMachineLocked(c)
+	}
+	_, can = sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
+	return c, can, false
+}
+
+// convSpentCanSwitch reports whether a turn that ended on a spent rate limit
+// can go straight to a backup: it did nothing yet, and a backup is there.
+func (sp *Super) convSpentCanSwitch(ctx context.Context, w *Worker, request *Trigger, msg string) bool {
+	_, convID, ok := channelOf(w.Thread)
+	if !ok || !rateLimitSpent(msg) {
+		return false
+	}
+	sp.mu.Lock()
+	turn, current := sp.bindConvTurnLocked(w, request)
+	on := sp.convAutoSwitchOnLocked()
+	sp.mu.Unlock()
+	if !current || !on || !sp.proveConvTurn(ctx, turn).failedBeforeWork() {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	_, can, _ := sp.convCanSwitchLocked(convID, request, workerTargetRef(w), msg)
+	return can
+}
+
 // tryAutoFallbackConvWithStop confirms the existing conversation session is
 // stopped before requeuing onto a same-channel pool retry or fallback slot.
 // When the old session cannot be confirmed stopped (error, timeout, offline
@@ -1147,64 +1211,12 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 		sp.mu.Unlock()
 		return false, false
 	}
-	c, ok := sp.s.ext.store.conv(convID)
-	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
+	c, can, answered := sp.convCanSwitchLocked(convID, request, failed, msg)
+	if !can {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		sp.mu.Unlock()
-		return false, false
-	}
-	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		if err == nil && dup {
+		if answered {
 			sp.clearConvTriggerFailureLocked(c.convKey(topic), request.ID)
 		}
-		sp.mu.Unlock()
-		return false, false
-	}
-	if plan := sp.ownerConfirmRetryPlanLocked(c, topic, request); plan.allSucceeded() {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		sp.clearConvTriggerFailureLocked(c.convKey(topic), request.ID)
-		sp.mu.Unlock()
-		return false, false
-	} else if plan.noPending() || plan.Uncertain > 0 {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		sp.mu.Unlock()
-		return false, false
-	}
-	if sp.convAutoReplayBlockedLocked(request) {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		sp.mu.Unlock()
-		return false, false
-	}
-	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
-	failedNorm := normalizedConvTarget(failed)
-	hasCandidate := false
-	isQuotaErr := classifyRouterQuotaError(msg) != quotaNone || hardQuotaLineMatches(msg)
-	if dispatchConfigured && isQuotaErr {
-		maxSame := sp.dispatchSameAliasMaxRetriesLocked(failedNorm)
-		capLimit := maxSame
-		if maxSame == SameAliasRetriesUnlimited {
-			capLimit = SameAliasStormCap
-		}
-		used := 0
-		if request.ConvSameChannelKey == failedNorm.key() {
-			used = request.ConvSameChannelRetries
-		}
-		if capLimit > 0 && used < capLimit {
-			hasCandidate = true
-		}
-	}
-	if !hasCandidate {
-		var tried []string
-		var restrictMachine *string
-		if dispatchConfigured {
-			tried = appendTriedChannel(request.ConvTriedChannels, failed)
-			restrictMachine = sp.convRestrictMachineLocked(c)
-		}
-		_, hasCandidate = sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
-	}
-	if !hasCandidate {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.mu.Unlock()
 		return false, false
 	}

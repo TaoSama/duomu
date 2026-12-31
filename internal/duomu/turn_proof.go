@@ -263,7 +263,7 @@ func (p *turnProof) addCodex(line []byte) {
 	switch e.Type {
 	case "event_msg":
 		switch e.Payload.Type {
-		case "token_count", "thread_settings_applied", "user_message":
+		case "user_message":
 		case "task_started":
 			p.Outcome = turnOutcomeOpen
 		case "agent_message", "agent_reasoning":
@@ -291,7 +291,7 @@ func (p *turnProof) addCodex(line []byte) {
 				p.usedTool()
 			}
 		default:
-			p.Unknown = true
+			p.addUnlistedCodex(line)
 		}
 	case "response_item":
 		switch e.Payload.Type {
@@ -302,10 +302,37 @@ func (p *turnProof) addCodex(line []byte) {
 		case "reasoning":
 			p.wrote()
 		default:
-			p.usedTool()
+			p.addUnlistedCodex(line)
 		}
-	case "session_meta", "turn_context", "token_usage_record", "world_state":
+	case "token_usage_record":
+		p.wrote() // the model answered, whatever it said or called
 	default:
+		p.addUnlistedCodex(line)
+	}
+}
+
+// codexWorkFields are what a tool call, its result or something the model
+// said carries, whatever the record is called.
+var codexWorkFields = []string{
+	"call_id", "arguments", "input", "output", "action", "command", "status", "result", "results", "query", "changes", "path",
+	"content", "encrypted_content", "message", "text", "delta",
+}
+
+// addUnlistedCodex judges a record by what it carries, not by its name: Codex
+// keeps adding bookkeeping records, and none of them is work. A call that
+// carries none of these fields still shows in token_usage_record.
+func (p *turnProof) addUnlistedCodex(line []byte) {
+	var e struct {
+		Payload map[string]json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(line, &e) != nil {
 		p.Unknown = true
+		return
+	}
+	for _, field := range codexWorkFields {
+		if _, ok := e.Payload[field]; ok {
+			p.usedTool()
+			return
+		}
 	}
 }

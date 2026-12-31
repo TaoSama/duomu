@@ -233,8 +233,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			// stale chat; fail it visibly once and let the owner or Router re-dispatch.
 			kind := classifyStop(msg)
 			hardQuota := hardQuotaLineMatches(msg) && !transientRateBurstRe.MatchString(msg)
-			if kind == stopBlip || (kind == stopQuota && !hardQuota) {
+			// Its CLI has already waited out a spent rate limit: a backup takes
+			// the request at once, when nothing in it could happen twice.
+			if (kind == stopBlip || (kind == stopQuota && !hardQuota)) && !sp.convSpentCanSwitch(ctx, w, request, msg) {
 				sp.mu.Lock()
+				if rateLimitSpent(msg) {
+					sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+				}
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
 				// Only a real generation change suppresses the retry plan. A
 				// same-turn Status/CompletionSeq refresh (compaction, done ->
@@ -395,6 +400,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// the turn ended, the work did not.
 		now := sp.now()
 		stopActivity = sp.workerStoppedAtLocked(w, stop, summary, occurredAt, now)
+		if rateLimitSpent(stop) {
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), stop)
+		}
 		if w.ResumeAt.IsZero() {
 			sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusFailed, orStr(summary, stop), stop, now)
 		}
