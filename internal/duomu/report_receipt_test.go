@@ -62,7 +62,7 @@ func TestReportReceiptReplaysAcrossReplacementAndRestart(t *testing.T) {
 		t.Fatalf("saved report %q", got)
 	}
 
-	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Thread: "chat:replacement", PaneID: "wB:p2", CreatedAt: time.Now()}
+	addWorker(sp, &Worker{Name: "worker-1", Thread: "chat:replacement", PaneID: "wB:p2", CreatedAt: time.Now()})
 	status, replay := postKeyedReport(sp, body)
 	if status != http.StatusOK || replay["replayed"] != true || replay["trigger_id"] != first["trigger_id"] || replay["entry_id"] != first["entry_id"] || replay["accepted_at"] != first["accepted_at"] {
 		t.Fatalf("replayed report: %d %+v, first %+v", status, replay, first)

@@ -349,7 +349,7 @@ func TestNodeAttachDuringInFlightRecoveryClearsBackoffAndWakesRetry(t *testing.T
 				WorkspaceID: join("wR", oldNode.ID),
 				CreatedAt:   time.Now().Add(-time.Minute),
 			}
-			sp.st.Workers[w.Name] = w
+			addWorker(sp, w)
 			sp.startingRecoveryPending = true
 
 			// Start old recovery probe on the initial node connection.

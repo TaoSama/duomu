@@ -268,7 +268,7 @@ func TestHeldRemoteRecoveryDoesNotBlockLocalSubscriberAndBoundsRetries(t *testin
 
 	const thread = "timer:shared-held"
 	sp.st.Threads[thread] = &Thread{ID: thread, Subscribers: []string{"healthy-local", "pending-remote"}}
-	sp.st.Workers["healthy-local"] = &Worker{
+	addWorker(sp, &Worker{
 		Name:        "healthy-local",
 		Kind:        "claude",
 		Thread:      thread,
@@ -276,8 +276,8 @@ func TestHeldRemoteRecoveryDoesNotBlockLocalSubscriberAndBoundsRetries(t *testin
 		PaneID:      "wL:p1",
 		WorkspaceID: "wL",
 		CreatedAt:   time.Now().Add(-10 * time.Minute),
-	}
-	sp.st.Workers["pending-remote"] = &Worker{
+	})
+	addWorker(sp, &Worker{
 		Name:        "pending-remote",
 		Kind:        "claude",
 		Machine:     m.ID,
@@ -286,7 +286,7 @@ func TestHeldRemoteRecoveryDoesNotBlockLocalSubscriberAndBoundsRetries(t *testin
 		PaneID:      join("wR:p1", m.ID),
 		WorkspaceID: join("wR", m.ID),
 		CreatedAt:   time.Now().Add(-10 * time.Minute),
-	}
+	})
 	sp.startingRecoveryPending = true
 
 	tr := sp.Ingest("timer", thread, "tm1", "shared event while remote holds workspace.list", "", "", "tm1")

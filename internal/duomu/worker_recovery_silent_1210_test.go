@@ -216,7 +216,7 @@ func TestSilent1210RecoveryRemoteRealHomeWiring(t *testing.T) {
 		Status: "starting", PaneID: join("w1:p1", m.ID), WorkspaceID: join("w1", m.ID),
 		CreatedAt: time.Now().Add(-time.Minute),
 	}
-	sp.st.Workers[w.Name] = w
+	addWorker(sp, w)
 	sp.startingRecoveryPending = true
 
 	sp.recoverStartingWorkers(t.Context())
@@ -257,7 +257,7 @@ func TestSilent1210RecoveryRemoteConflictClassifiedRetry(t *testing.T) {
 		Status: "starting", PaneID: join("w1:p1", m.ID), WorkspaceID: join("w1", m.ID),
 		CreatedAt: time.Now().Add(-time.Minute),
 	}
-	sp.st.Workers[w.Name] = w
+	addWorker(sp, w)
 	sp.startingRecoveryPending = true
 
 	sp.recoverStartingWorkers(t.Context())
