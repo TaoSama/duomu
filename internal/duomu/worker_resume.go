@@ -58,6 +58,15 @@ func classifyStop(line string) agentStop {
 	return kind
 }
 
+// cliRetriesSpentRe is the agent CLI giving up after its own retries.
+var cliRetriesSpentRe = regexp.MustCompile(`(?i)\bexceeded retry limit\b`)
+
+// rateLimitSpent reports a rate limit the CLI already retried as often as it
+// may: telling the same session to carry on only repeats it.
+func rateLimitSpent(msg string) bool {
+	return cliRetriesSpentRe.MatchString(msg) && classifyStop(msg) == stopQuota
+}
+
 func (kind agentStop) retryable() bool {
 	return kind == stopQuota || kind == stopBlip
 }
