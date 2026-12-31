@@ -80,22 +80,56 @@ func pendingReadBackUnsent(screen, kind, id string) bool {
 	return screenPrompt(screen, receiptProbe(id), kind).probeTyped
 }
 
+// recoveryCheckWait is for the three looks sendRecoveryEnter takes.
+const recoveryCheckWait = 3 * time.Second
+
+// releaseEnterClaim lets the next reconcile pass try the Enter that was claimed
+// for the batch id leads and never pressed. The message was seen in the input
+// box, which rules out pasting it again.
+func (sp *Super) releaseEnterClaim(target, id string, until time.Time) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	lead := sp.st.trigger(id)
+	if lead == nil {
+		return
+	}
+	claimed := lead.Deliveries[target].ReadBack
+	if claimed == nil || !claimed.EnterSent || !claimed.Until.Equal(until) {
+		return
+	}
+	var list []*Trigger
+	for _, t := range sp.st.Triggers {
+		if t.Deliveries[target].ReadBack == claimed {
+			list = append(list, t)
+		}
+	}
+	next := *claimed
+	next.EnterSent, next.Reason = false, promptTyped.why()
+	sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+		attempt := t.Deliveries[target]
+		attempt.ReadBack = &next
+		t.Deliveries[target] = attempt
+	})
+}
+
 // sendRecoveryEnter re-verifies grace deadline, live agent status, absence of
 // an approval dialog, and the trigger's own event ID in a fresh read-back
-// after EnterSent has been durably claimed, then presses Enter once.
-func (sp *Super) sendRecoveryEnter(ctx context.Context, pane, kind, id string, until time.Time) {
+// after EnterSent has been durably claimed, then presses Enter once. A look
+// that failed has pressed nothing, so it gives the claim back.
+func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id string, until time.Time) {
 	remaining := until.Sub(sp.now())
 	if remaining <= 0 {
 		log.Printf("receipt %s: grace expired during enter claim on %s; skipping send_keys", id, pane)
 		return
 	}
-	checkCtx, cancelCheck := context.WithTimeout(ctx, min(time.Second, remaining))
+	checkCtx, cancelCheck := context.WithTimeout(ctx, min(recoveryCheckWait, remaining))
 	var info struct {
 		Agent Agent `json:"agent"`
 	}
 	if err := sp.s.herdr.Call(checkCtx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
 		cancelCheck()
 		log.Printf("receipt %s: fresh agent check failed before recovery enter on %s: %v", id, pane, err)
+		sp.releaseEnterClaim(target, id, until)
 		return
 	}
 	if info.Agent.AgentStatus == "blocked" {
@@ -107,6 +141,7 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, pane, kind, id string, u
 	if err != nil {
 		cancelCheck()
 		log.Printf("receipt %s: fresh screen read failed before recovery enter on %s: %v", id, pane, err)
+		sp.releaseEnterClaim(target, id, until)
 		return
 	}
 	if screenAsks(res.Text) || receiptOnScreen(res.Text, kind, id) || !pendingReadBackUnsent(res.Text, kind, id) {
@@ -118,6 +153,9 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, pane, kind, id string, u
 	cancelCheck()
 	if !detOK || asking {
 		log.Printf("receipt %s: approval check blocked recovery enter on %s (ok=%v asking=%v)", id, pane, detOK, asking)
+		if !detOK {
+			sp.releaseEnterClaim(target, id, until)
+		}
 		return
 	}
 	remaining = until.Sub(sp.now())

@@ -603,7 +603,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					a.Status != "blocked" && !screenAsks(evidence.screen) &&
 					pendingReadBackUnsent(evidence.screen, kind, id) {
 					if until, claimed := claimEnter(key.target, items); claimed {
-						sp.sendRecoveryEnter(ctx, pane, kind, id, until)
+						sp.sendRecoveryEnter(ctx, key.target, pane, kind, id, until)
 						continue
 					}
 				}
