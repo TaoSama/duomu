@@ -33,7 +33,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例十分片同时进行；固定 `verify` 汇总状态，只有计划成功、选中的检查都真正跑过且全部成功才通过。
+`.github/workflows/go.yml` 在 `main`、`release`、`ship/**`、`ci/**` 的 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 四分片和浏览器用例十分片同时进行；整轮结论为成功才算通过：任何一项失败、超时或取消，整轮都不会是成功，只有不影响检查结果的 `candidate` 例外。GitHub 把跳过的作业也算成功，所以各作业的启动条件逐字登记在 `scripts/test_ci_workflow.py` 的 `CONDITIONS`，改动或新增条件时用例会红，先确认选中的检查不会因此被跳过，再更新登记。
 
 分片和 `plan` 同时启动，先装环境，再用 `scripts/ci_selection.py` 读 `plan` 的结果：没选中就退出，60 秒内读不到就全部跑。整轮重跑只认这一次 `plan` 的结果；只重跑失败的作业时 `plan` 不会再跑，沿用上次的结果。主分支例外，分片等 `plan` 结束再启动（`internal-duomu-main`、`browser-main`，步骤与前者共用），因为主分支多数直接复用已有结果，同时启动会白占机器、挤慢发版。`release` 不跑分片。
 
@@ -84,7 +84,7 @@ gh workflow run daily-layout.yml --ref 分支名
 
 ### 复用同一代码树的结果
 
-分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
+分支 push 时，`plan` 会上传名为 `go-plan-<树 SHA>` 的记录，内容是当次计划。它只用来找到那次运行，不代表通过。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
 
 ### 发布候选
 

@@ -29,8 +29,6 @@ jobs:
       go_other: ${{ steps.select.outputs.go_other }}
       frontend: ${{ steps.select.outputs.frontend }}
       larkx: ${{ steps.select.outputs.larkx }}
-      reused: ${{ steps.select.outputs.reused }}
-      tree: ${{ steps.select.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,10 +93,12 @@ jobs:
           name: go-selection-${{ github.run_attempt }}
           path: ${{ runner.temp }}/selected.json
           retention-days: 7
+      # scripts/ci_reuse.py finds the run of a tree by this, and counts it only once
+      # the whole run has succeeded.
       - if: github.event_name == 'push' && github.ref_name != 'release' && steps.select.outputs.reused == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-plan
+          name: go-plan-${{ steps.select.outputs.tree }}
           path: ${{ runner.temp }}/plan.json
           retention-days: 7
           overwrite: true
@@ -316,44 +316,3 @@ jobs:
         env:
           LARKX_UPSTREAM: ${{ runner.temp }}/larkx-upstream
         run: python3 scripts/check.py --component larkx
-
-  verify:
-    needs: [plan, build, internal-duomu, internal-duomu-main, browser, browser-main, larkx]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require the plan and every selected check to pass
-        shell: bash
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          LARKX_RESULT: ${{ needs.larkx.result }}
-          LARKX_SELECTED: ${{ needs.plan.outputs.larkx }}
-          BUILD_RESULT: ${{ needs.build.result }}
-          INTERNAL_RESULTS: ${{ needs.internal-duomu.result }} ${{ needs.internal-duomu-main.result }}
-          BROWSER_RESULTS: ${{ needs.browser.result }} ${{ needs.browser-main.result }}
-          INTERNAL_SELECTED: ${{ needs.plan.outputs.internal_duomu }}
-          BROWSER_SELECTED: ${{ needs.plan.outputs.frontend }}
-        run: |
-          set -euo pipefail
-          [[ "$PLAN_RESULT" == "success" ]]
-          for result in $BUILD_RESULT $LARKX_RESULT $INTERNAL_RESULTS $BROWSER_RESULTS; do
-            [[ "$result" == "success" || "$result" == "skipped" ]]
-          done
-          [[ "$LARKX_SELECTED" != "true" || "$LARKX_RESULT" == "success" ]]
-          # One of the two jobs with these shards has to have run.
-          [[ "$INTERNAL_SELECTED" != "true" || "$INTERNAL_RESULTS" == *success* ]]
-          [[ "$BROWSER_SELECTED" != "true" || "$BROWSER_RESULTS" == *success* ]]
-          printf 'All selected Go workflow checks passed.\n'
-      # The tree-named record is what scripts/ci_reuse.py accepts as proof.
-      - if: github.event_name == 'push' && github.ref_name != 'release' && needs.plan.outputs.reused == ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: go-plan
-      - if: github.event_name == 'push' && github.ref_name != 'release' && needs.plan.outputs.reused == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: go-green-${{ needs.plan.outputs.tree }}
-          path: plan.json
-          retention-days: 7
-          overwrite: true
