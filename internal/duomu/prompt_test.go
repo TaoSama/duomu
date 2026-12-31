@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -264,19 +265,23 @@ func TestPromptEnterWhenNotInLog(t *testing.T) {
 }
 
 func TestPromptPressesEnterForPasteOnContinuation(t *testing.T) {
-	f, sp, p := simAgent(t)
-	withLog(t, sp, p)
-	p.sim, p.status, p.screen = false, "idle", "────\n❯\n────\n"
-	p.onPrompt = func(string) { p.screen = "────\n❯ [collie] 1 new event\n\n  #t7 · chat:main\n  [Pasted text #1 +4 lines]\n────\n" }
-	p.onKeys = func([]string) { p.box = brief; p.enter(); p.screen = "❯ #t7 · chat:main\n────\n❯\n────\n" }
-	var receipt deliveryReceipt
-	if err := sp.s.herdr.prompt(context.Background(), "worker-1", brief, "#t7 · ", &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if len(p.said) != 1 || p.said[0] != brief || f.count("pane.send_keys") != 1 ||
-		f.count("agent.prompt") != 1 || receipt.Confirmed == nil {
-		t.Fatalf("said %q with %d prompts, %d extra keys, receipt %+v", p.said, f.count("agent.prompt"), f.count("pane.send_keys"), receipt)
-	}
+	wait := promptConfirmWait // simAgent shortens it
+	synctest.Test(t, func(t *testing.T) {
+		f, sp, p := simAgent(t)
+		promptConfirmWait = wait
+		withLog(t, sp, p)
+		p.sim, p.status, p.screen = false, "idle", "────\n❯\n────\n"
+		p.onPrompt = func(string) { p.screen = "────\n❯ [collie] 1 new event\n\n  #t7 · chat:main\n  [Pasted text #1 +4 lines]\n────\n" }
+		p.onKeys = func([]string) { p.box = brief; p.enter(); p.screen = "❯ #t7 · chat:main\n────\n❯\n────\n" }
+		var receipt deliveryReceipt
+		if err := sp.s.herdr.prompt(context.Background(), "worker-1", brief, "#t7 · ", &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.said) != 1 || p.said[0] != brief || f.count("pane.send_keys") != 1 ||
+			f.count("agent.prompt") != 1 || receipt.Confirmed == nil {
+			t.Fatalf("said %q with %d prompts, %d extra keys, receipt %+v", p.said, f.count("agent.prompt"), f.count("pane.send_keys"), receipt)
+		}
+	})
 }
 
 func TestPromptDistinguishesNewPasteFromPreexistingDraft(t *testing.T) {
