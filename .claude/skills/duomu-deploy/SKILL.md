@@ -269,13 +269,17 @@ api() {
 - **升级顺序**：`预检与备份 → 非 Router 节点 → Router 节点 → 备站 → 主站 → 线上核对`（上游任一步未确认前不推进下游）。**退回程序的顺序**：`备站 → 主站 → 节点`（详见第 3.3 节）。
 - **主备同步协议变了的版本，升级顺序改为 `备站 → 主站 → 非 Router 节点 → Router 节点`**。发布后、动手前在仓库里检查（`$OLD_V` 取线上版本，主站和备站不同就各查一次）：
   ```bash
-  git fetch -q origin --tags; P=(internal/duomu/ha.go 'internal/duomu/ha_*.go' internal/duomu/kb_ha.go internal/snapdelta ':!*_test.go')
+  ( set -euo pipefail; W=$(mktemp -d); trap 'rm -rf -- "$W"' EXIT
+  P=(internal/duomu/ha.go 'internal/duomu/ha_*.go' internal/duomu/kb_ha.go internal/snapdelta ':!*_test.go')
   ha_wire() { git grep -hoE '"X-Duomu-(HA|Outage)[A-Za-z-]*"|"/api/ha/[a-z/-]+|peer\("[A-Z]+ [^,]*|json:"[a-z_]+|"[a-z_]+": |(Version|Format|Capability) += "[^"]*"' "$1" -- "${P[@]}" | sort -u; }
-  diff <(ha_wire "$OLD_V") <(ha_wire "$V")   # 接口、请求头、字段、格式号
-  git diff --stat "$OLD_V" "$V" -- "${P[@]}"
+  for v in "$OLD_V" "$V"; do git fetch -q origin "refs/tags/${v}:refs/tags/${v}" || { echo "取不到标签 ${v}，没有比较" >&2; exit 1; }; done
+  ha_wire "$OLD_V" > "$W/old"; ha_wire "$V" > "$W/new"
+  diff "$W/old" "$W/new" || [ $? = 1 ]   # 接口、请求头、字段、格式号
+  git diff --stat "$OLD_V" "$V" -- "${P[@]}"; echo "比较完成" )
   ```
-  - 第一条有输出就是变了，两条都没有就是没变。只有第二条有输出时读这些改动：影响主备之间的请求、快照的内容或编码、主站启动时向备站确认的，也算变了，拿不准按变了处理。
-  - 变了时先做第 2.3 节，再按第 3.2 节第 2、3 步升备站和主站，最后照第 3.1 节运行 `deploy_fleet.py`：它固定先升节点，所以不能一开始就用；两站已到 `$V` 时它会跳过，只分批升节点。备站双端验收没通过，不要升级或重启主站。
+  - 没看到最后的「比较完成」就是没查成，先解决报错再查，不能当成没变。
+  - `diff` 有输出就是变了，两条都没有就是没变。只有 `git diff` 有输出时读这些改动：影响主备之间的请求、快照的内容或编码、主站启动时向备站确认的，也算变了，拿不准按变了处理。
+  - 变了时照第 3.1 节运行，`FLEET_EXTRA` 里加 `--hubs-first`（预检和正式执行都加）。脚本全部下好后先换备站，换好才换主站，节点都连回、会话都在，再分批换节点。**备站换好、主站没换成时会停下，备站留在新版，主站和节点仍是旧版；主站换好后有节点没连回或少了会话，也停下，两站已是新版，节点不动。查明原因后原样重跑，已换好的会跳过；要退回按第 3.3 节。** 脚本不可用时先做第 2.3 节，再按第 3.2 节的 2 → 3 → 1 手动升；备站双端验收没通过，不要升级或重启主站。
 - **升级前预检**（在部署机执行；只有 SSH 替换主站路径检查 systemd、MainPID 和启动参数）：
 ```bash
 api '/api/version?refresh=1'   # latest 应为 $V，所有在线机器版本 <= $V
@@ -322,7 +326,10 @@ gh release download "$V" --repo TaoSama/duomu -p checksums.txt -D "$B"
 
 ### 3.1 首选：分批脚本（`scripts/deploy_fleet.py`，主站本机后台）
 
-从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。非 Router 节点默认**每批 3 台**（`--batch-size` 可改），**第一批就是试水，不要先单独升一台**；一批全部在线、版本正确、稳定 10 秒且会话都在才升下一批，有一台不对就停，后续批次、Router 节点、备站与主站均不动（隔离环境推算 7 节点 3+3 分批约 90 秒，非线上实测）。切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”）。**不再固定等 90 秒**：正常失败会立刻释放登记，查明原因可马上原样重跑（已升好的跳过，备站同版直接沿用）；**仅脚本被强杀或刚单独升过一台**才需等待，脚本会自动等满（上限 100 秒）。已有已验备份加 `--backup-done`（否则自动触发在线冷备）；先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行：
+从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。非 Router 节点默认**每批 3 台**（`--batch-size` 可改），**第一批就是试水，不要先单独升一台**；一批全部在线、版本正确、稳定 10 秒且会话都在才升下一批，有一台不对就停，后续批次、Router 节点、备站与主站均不动（隔离环境推算 7 节点 3+3 分批约 90 秒，非线上实测）。切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”）。**不再固定等 90 秒**：正常失败会立刻释放登记，查明原因可马上原样重跑（已升好的跳过，备站同版直接沿用）；**仅脚本被强杀或刚单独升过一台**才需等待，脚本会自动等满（上限 100 秒）。已有已验备份加 `--backup-done`（否则自动触发在线冷备）；先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行。**得到发版授权后不再逐项人工核对，也不等第二次确认**：条件由脚本检查，全过就直接换。**第一台重启之前有一项不过，就停下，一台也不换；开始换之后出错，就停在那一步，已换好的不退回，先看日志里 `STATE:` 那一行和 `/api/version`。**
+- 有已同意还没执行完的 `/ai` 动作、草稿在写、消息在发，或 `/ai` 助手不空闲（查不到状态也算）时会等。第一台重启前、换主助手所在电脑前、换主站前各等一次，每次最多 3 分钟。**到时间还没空就停下（退出码 10），不会直接换。** 本人还没答复的确认单不用等，换完照样能确认。
+- 备份或演练在别处做时，每项加一个 `--check 名称=文件`，文件写主站上的绝对路径；备份也在别处做时再加 `--backup-done`。下载不等这些结果，第一台重启前要全部通过；失败、版本不对、超过 1 小时，或 30 分钟没等到，都停下。结果怎么写见 `docs/runbook/fleet-upgrade.md`。
+- 执行下面的命令：
 
 ```bash
 # 在部署机仓库根目录执行（传参见上文）
@@ -336,10 +343,10 @@ EOF_FLEET
 htok=\"${HUB_TOKEN_FILE:-\$HOME/.duomu/token}\"; stok=\"${STANDBY_TOKEN_FILE:-\$htok}\"
 hval=\$(cat \"\$htok\"); [ -n \"\$hval\" ]; sb=\"${STANDBY_URL:-}\"
 [ -n \"\$sb\" ] || sb=\$(printf 'Authorization: Bearer %s\n' \"\$hval\" | curl --noproxy '*' -fsS --max-time 15 -H @- 'http://$HUB_ADDR/api/ha/status' | jq -r '.active_warm_id as \$id | (.warm_standbys // [])[] | select(.id == \$id) | .url // empty')
-args=(\"$V\" --hub 'http://$HUB_ADDR' --token-file \"\$htok\" --public-url '$URL' ${FLEET_EXTRA:-})
+args=(\"$V\" --hub 'http://$HUB_ADDR' --token-file \"\$htok\" --database \"\$HOME/.duomu/herd.db\" --public-url '$URL' ${FLEET_EXTRA:-})
 if [ -n \"\$sb\" ]; then sval=\$(cat \"\$stok\"); [ -n \"\$sval\" ]; args+=(--standby \"\$sb\" --standby-token-file \"\$stok\"); else echo 'no active warm standby; skipping standby upgrade (verify against 2.2 /api/ha/status)' >&2; fi
 setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\$d/log\" 2>&1; echo \$? >\"\$d/rc\"' _ \"\$d\" \"\${args[@]}\" </dev/null >/dev/null 2>&1 &"
-  rc=; deadline=$(( $(date +%s) + 2400 ))
+  rc=; deadline=$(( $(date +%s) + 5400 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if rc=$(hub "cat \"\$HOME/$run_dir/rc\"" 2>/dev/null) && [ -n "$rc" ]; then break; fi
     hub_up || true; sleep 2
@@ -349,7 +356,7 @@ setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\
   [ "$rc" = 0 ] )
 ```
 
-- 轮询上限 40 分钟（覆盖两次最多 10 分钟的 Router 等待及全量升级）；若 **`rc` 为空**，说明脚本仍在主站运行，先执行上面打印的 `run_dir=…` 那一行，再运行 `hub "cat \"\$HOME/$run_dir/log\"; cat \"\$HOME/$run_dir/rc\" 2>/dev/null || echo still-running"` 跟踪（断线或换终端亦同），**不要重跑或退回**。退出码非 0 先查 `/api/version` 与日志再决定原样重跑或按第 3.3 节退回。
+- 轮询上限 90 分钟（覆盖等外部结果 30 分钟、两次最多 10 分钟的 Router 等待、三次最多 3 分钟的 `/ai` 和消息等待及全量升级）；若 **`rc` 为空**，说明脚本仍在主站运行，先执行上面打印的 `run_dir=…` 那一行，再运行 `hub "cat \"\$HOME/$run_dir/log\"; cat \"\$HOME/$run_dir/rc\" 2>/dev/null || echo still-running"` 跟踪（断线或换终端亦同），**不要重跑或退回**。退出码非 0 先查 `/api/version` 与日志再决定原样重跑或按第 3.3 节退回。
 
 ### 3.2 备用：手动按顺序升级（节点 → 备站 → 主站）
 
