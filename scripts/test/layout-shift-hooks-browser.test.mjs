@@ -165,6 +165,44 @@ test("Integrations (#/auto/hooks) shows Webhook card immediately and keeps it st
   }
 });
 
+test("Integrations scrolled down: the Webhook card keeps its place in every frame while the extension list arrives", async (t) => {
+  const { page, close } = await openDelayedPage(t, { width: 390, height: 844, holdExt: true });
+  try {
+    await page.waitForSelector('#hooks-top .card[aria-busy="true"]', { timeout: 10000 });
+    await page.waitForSelector("#hooks-wh .card", { timeout: 10000 });
+    await page.waitForFunction(() => !/正在读取市场/.test(document.querySelector("#hooks-top").textContent));
+    const scrolled = await page.evaluate(() => {
+      let sc = document.querySelector("#hooks-wh");
+      while (sc && !(sc.scrollHeight > sc.clientHeight && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
+      sc.scrollTop = 240;
+      return sc.scrollTop;
+    });
+    assert.equal(scrolled, 240, "the page scrolls far enough to show the Webhook card");
+    const tops = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const top = () => Math.round(document.querySelector("#hooks-wh").getBoundingClientRect().top * 10) / 10;
+      // The place it holds for three frames, then the place right after each redraw and in every frame.
+      let before = top();
+      for (let same = 0; same < 3;) { await frame(); same = top() === before ? same + 1 : 0; before = top(); }
+      const seen = [], redraws = new MutationObserver(() => seen.push(["redraw", top()]));
+      redraws.observe(document.querySelector("#hooks-top"), { childList: true });
+      window.__lsReleaseExt();
+      for (let after = 0; after < 20;) {
+        await frame();
+        seen.push(["frame", top()]);
+        if (!document.querySelector('#hooks-top .card[aria-busy="true"]')) after++;
+      }
+      redraws.disconnect();
+      return { before, seen };
+    });
+    assert.ok(tops.seen.some(([when]) => when === "redraw"), "the list redraws when its data arrives");
+    const moved = tops.seen.filter(([, top]) => Math.abs(top - tops.before) > 1);
+    assert.deepEqual(moved, [], `the Webhook card stays at ${tops.before}px`);
+  } finally {
+    await close();
+  }
+});
+
 test("Integrations removes loading min-height once settled so fail, empty, and few states leave no blank space", async (t) => {
   for (const extMode of ["fail", "empty", "few"]) {
     const { page, close } = await openDelayedPage(t, { width: 390, height: 844, hash: "#/auto/hooks", delayMs: 0, holdExt: true, extMode });
