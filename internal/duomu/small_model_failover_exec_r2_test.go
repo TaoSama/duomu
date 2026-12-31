@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -513,33 +514,29 @@ func TestSmallModelFailoverExecR2_P1_Failover422MaxTokensTooLargeStopsImmediatel
 }
 
 // R2 P2 (Router decision): Classify total wall-clock budget with failover enabled
-// must match main's single classifyTO (15s in production, scaled here to 180ms)
+// must match main's single classifyTO (15s, on a synctest clock)
 // so hanging upstreams never delay queued watch messages past main's latency.
 func TestSmallModelFailoverExecR2_P2_ClassifyTotalBudgetMatchesMainTimeout(t *testing.T) {
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-time.After(2 * time.Second):
-		}
-	}))
-	defer mock.Close()
-
 	_, h, _ := newExtTestHub(t)
 	enableSmallModelForTest(t, h)
 	sm := h.smallModel
-	sm.classifyTO = 180 * time.Millisecond
+	var asked atomic.Int32
+	sm.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		asked.Add(1)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
 
 	pPrim, _ := sm.upsertProvider(SmallModelUpsert{
-		Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Name: "Prim", Protocol: smallModelProtoOpenAIChat, BaseURL: "http://hangs.test/v1",
 		Models: []string{"prim-m"}, DefaultModel: "prim-m", APIKey: "sk-1",
 	})
 	pBak1, _ := sm.upsertProvider(SmallModelUpsert{
-		Name: "Bak1", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Name: "Bak1", Protocol: smallModelProtoOpenAIChat, BaseURL: "http://hangs.test/v1",
 		Models: []string{"bak-1"}, DefaultModel: "bak-1", APIKey: "sk-2",
 	})
 	pBak2, _ := sm.upsertProvider(SmallModelUpsert{
-		Name: "Bak2", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Name: "Bak2", Protocol: smallModelProtoOpenAIChat, BaseURL: "http://hangs.test/v1",
 		Models: []string{"bak-2"}, DefaultModel: "bak-2", APIKey: "sk-3",
 	})
 	if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
@@ -559,19 +556,22 @@ func TestSmallModelFailoverExecR2_P2_ClassifyTotalBudgetMatchesMainTimeout(t *te
 			"filter_prompt": "match", "llm_prompt": "reply",
 		},
 	}
-	start := time.Now()
-	_, err := sm.classify(context.Background(), rule, IngressEvent{
-		Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "hello",
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := sm.classify(t.Context(), rule, IngressEvent{
+			Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "hello",
+		})
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected timeout error when all channels hang")
+		}
+		if asked.Load() < 2 {
+			t.Errorf("%d upstreams asked, want a backup among them", asked.Load())
+		}
+		if elapsed != sm.classifyTO {
+			t.Errorf("classify with failover took %v, want 1x classifyTO (%v)", elapsed, sm.classifyTO)
+		}
 	})
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatalf("expected timeout error when all channels hang")
-	}
-	// On 25fbe1d9e9a5 (4/3 * classifyTO = 240ms), elapsed would be ~240ms+.
-	// With main-aligned 1x classifyTO (180ms), elapsed stays <= 220ms.
-	if elapsed > 220*time.Millisecond {
-		t.Fatalf("classify with failover exceeded 1x classifyTO (180ms): elapsed=%v", elapsed)
-	}
 }
 
 // R3 P1: Internal preview budget expiry (45s in production, scaled here to 180ms)

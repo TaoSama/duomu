@@ -559,6 +559,7 @@ duomuApp.register(function* (shared) {
     const f = (0, shared.$)("#settings-form");
     if (f?._bound) {
       for (const who of ["router", "worker"]) if (!f[who + "_model"]._pick?.classList.contains("editing")) (0, shared.fillModels)(f, who);
+      (0, shared.refillFailoverModels)();
       (0, shared.renderAliasList)();
     }
   }

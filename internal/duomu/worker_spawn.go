@@ -465,7 +465,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 
 	// The default alias, model and effort go with the default kind. The
 	// default model only with the default alias: settings take it from that
-	// alias, and another one (or none) brings (or leaves) its own.
+	// alias, and another one (or none) brings (or leaves) its own. A backup
+	// channel never takes them: without a model it runs the agent's own.
 	def, aliasName := kinds[kind] == kinds[sp.st.Settings.WorkerKind], ""
 	if def {
 		aliasName = sp.st.Settings.WorkerAlias
@@ -473,7 +474,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
-	if spec.BotAgentLaunch == "" && def && aliasName == sp.st.Settings.WorkerAlias {
+	if spec.BotAgentLaunch == "" && !spec.FollowedFallback && def && aliasName == sp.st.Settings.WorkerAlias {
 		if model == "" {
 			model = sp.st.Settings.WorkerModel
 		}

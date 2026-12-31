@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Find an earlier green Go workflow run for exactly the same source tree.
 
-A green run uploads its plan as an artifact named after the Git tree. A later
-push with that tree reuses the result only when the earlier run succeeded as a
-whole and had selected every check this push needs. Any difference, missing
+A run uploads what it selected as an artifact named after the Git tree. A
+later push with that tree reuses the result only when the earlier run succeeded
+as a whole and had selected every check this push needs. Any difference, missing
 record or API error means the checks run again.
 """
 
@@ -15,11 +15,11 @@ import tempfile
 from pathlib import Path
 
 WORKFLOW_PATH = ".github/workflows/go.yml"
-PLAN_FILE = "plan.json"
+PLAN_FILE = "selected.json"
 
 
 def artifact_name(tree):
-    return f"go-green-{tree}"
+    return f"go-plan-{tree}"
 
 
 def covers(earlier, needed):
