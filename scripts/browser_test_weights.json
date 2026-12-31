@@ -9,6 +9,7 @@
 "chat-row-patch-browser.test.mjs": 78,
 "cite-jump-e2e.test.mjs": 23,
 "clipboard-rich-browser.test.mjs": 1,
+"closed-pane-record-browser.test.mjs": 15,
 "column-slide-place-browser.test.mjs": 70,
 "composer-draft-flush-browser.test.mjs": 119,
 "composer-shortcuts-browser.test.mjs": 29,

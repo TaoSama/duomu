@@ -160,7 +160,15 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 	headEnded := ended
 	if !(all || len(ended) <= endedWorkerSnapshotCap) {
 		headEnded = ended[:endedWorkerSnapshotCap]
-		rest := ended[endedWorkerSnapshotCap:]
+		var rest []*Worker
+		for _, w := range ended[endedWorkerSnapshotCap:] {
+			if w.DiedMidTurn {
+				active = append(active, w) // nobody has read its record yet
+			} else {
+				rest = append(rest, w)
+			}
+		}
+		omitted = len(rest)
 		if len(rest) > endedWorkerIndexCap {
 			rest = rest[:endedWorkerIndexCap]
 		}
@@ -173,7 +181,6 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 				Topic: w.Topic, Thread: w.Thread,
 			})
 		}
-		omitted = len(ended) - endedWorkerSnapshotCap
 	}
 	kept = make([]*Worker, 0, len(active)+len(headEnded))
 	kept = append(kept, active...)
@@ -195,6 +202,7 @@ type workerSummary struct {
 	ErrorRetries    int       `json:"error_retries,omitempty"`
 	LastError       string    `json:"last_error,omitempty"`
 	FailedTrigger   string    `json:"failed_trigger,omitempty"`
+	DiedMidTurn     bool      `json:"died_mid_turn,omitempty"`
 	Searchable      bool      `json:"searchable,omitempty"`
 	PaneID       string    `json:"pane_id,omitempty"`
 	Machine      string    `json:"machine,omitempty"`
@@ -257,7 +265,7 @@ func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSumma
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: workerFailedTrigger(w), PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince, ReportAt: w.ReportAt,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), DiedMidTurn: w.DiedMidTurn && !w.Stopped, QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: workerFailedTrigger(w), PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince, ReportAt: w.ReportAt,
 			Searchable: w.searchableTask(), Ended: w.Ended, EndedAt: w.EndedAt, Conv: w.Conv, ConvName: convNames[w.Conv], Title: larkTaskTitle(w), Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}
@@ -605,8 +613,9 @@ func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
 		// The 12-hour retention window only applies to default snapshots;
-		// workers=all callers need the complete history.
-		if !allWorkers && w.Ended && now.Sub(w.retentionStart()) >= 12*time.Hour {
+		// workers=all callers need the complete history, and one that died at
+		// work stays until its record is read.
+		if !allWorkers && w.Ended && !w.DiedMidTurn && now.Sub(w.retentionStart()) >= 12*time.Hour {
 			continue
 		}
 		workers = append(workers, sp.snapshotWorkerLocked(w))

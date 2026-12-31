@@ -402,6 +402,8 @@ duomuApp.register(function* (shared) {
     if (status === "blocked" && (pane ? (pane.ask_muted || shared.mutedAsksLocal?.has(pane.pane_id)) : w.ask_muted)) return "muted-wait";
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
+  // A session that died at work is a failure in the strip only: elsewhere it has ended.
+  const crewStatus = (w, pane = liveWorkerPane(w)) => w.died_mid_turn ? "error" : workerStatus(w, pane);
   const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   const cmpCrewLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -417,7 +419,7 @@ duomuApp.register(function* (shared) {
   }
   function sortCrewWorkers(active) {
     return [...(active || [])].sort((a, b) => {
-      const ta = crewTier(workerStatus(a)), tb = crewTier(workerStatus(b));
+      const ta = crewTier(crewStatus(a)), tb = crewTier(crewStatus(b));
       if (ta !== tb) return ta - tb;
       const tc = crewTimeDesc(a.created_at, b.created_at);
       if (tc !== 0) return tc;
@@ -428,8 +430,13 @@ duomuApp.register(function* (shared) {
     let prevTier = -1;
     return workers.map((w, i) => {
       const pane = liveWorkerPane(w);
-      const paneId = pane?.pane_id || (w.ended && w.conv && w.status === "error" && w.failed_trigger ? (w.pane_id || "") : "");
-      const status = workerStatus(w, pane);
+      // Without a live pane, open the record it left, or its pane page until that is saved,
+      // unless another agent (or another hub's) now goes by that pane.
+      const endedConv = w.ended && w.conv;
+      const at = pane?.pane_id || (!endedConv && shared.state.agents.some((a) => a.pane_id === w.pane_id) ? "" : w.pane_id);
+      const paneHref = at ? `#/p/${encodeURIComponent(at)}` : "";
+      const href = (endedConv && paneHref) || shared.workerHref?.(w, pane?.pane_id || "") || paneHref;
+      const status = crewStatus(w, pane);
       const tier = crewTier(status);
       const tierChanged = i > 0 && tier !== prevTier;
       prevTier = tier;
@@ -439,7 +446,7 @@ duomuApp.register(function* (shared) {
       const stTitle = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）") : (shared.STATUS_LABEL[status] || "");
       const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
       const tagText = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
-      const chip = `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
+      const chip = `<a class="chip${tierCls}${gapCls}"${href ? ` href="${(0, shared.esc)(href)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
       if (w.conv && status === "error" && w.failed_trigger) {
         const retryLabel = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
         const ext = String(w.conv).split(":")[0] || "";
@@ -456,7 +463,7 @@ duomuApp.register(function* (shared) {
     const sorted = sortCrewWorkers(active);
     const shown = [], folded = [];
     for (const w of sorted) {
-      if (externalCrewWorker(w) && crewTier(workerStatus(w)) !== 0) folded.push(w);
+      if (externalCrewWorker(w) && crewTier(crewStatus(w)) !== 0) folded.push(w);
       else shown.push(w);
     }
     if (!folded.length) {

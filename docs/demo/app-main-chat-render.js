@@ -457,7 +457,7 @@ duomuApp.register(function* (shared) {
     syncPauseMenuLabel();
 
     if (shared.view === "collie") (0, shared.renderTarget)();
-    const crewWorkers = shared.sup.workers.filter((w) => !w.ended || (w.conv && w.status === "error" && w.failed_trigger));
+    const crewWorkers = shared.sup.workers.filter((w) => !w.ended || w.died_mid_turn || (w.conv && w.status === "error" && w.failed_trigger));
     const crewHTML = (0, shared.crewStripHTML)(crewWorkers);
     if (crewHTML !== prevCrew) {
       const prevScrollLeft = crew.scrollLeft || 0;

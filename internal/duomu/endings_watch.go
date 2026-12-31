@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,6 +22,7 @@ type endingsWatch struct {
 	prev    map[string]*endingSeen
 	liveGen map[string]int
 	last    map[string]Ended
+	filled  map[string]bool // dead workers whose missing record was looked after
 }
 
 func newEndingsWatch() *endingsWatch {
@@ -28,6 +30,7 @@ func newEndingsWatch() *endingsWatch {
 		prev:    map[string]*endingSeen{},
 		liveGen: map[string]int{},
 		last:    map[string]Ended{},
+		filled:  map[string]bool{},
 	}
 }
 
@@ -129,6 +132,49 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 		delete(watch.prev, id)
 	}
 	s.reclaimEndedSessions(watch, at)
+	s.fillDeadWorkerRecords(watch)
+}
+
+// fillDeadWorkerRecords writes the record of workers that died at work while the
+// hub was not watching, as across a restart: nothing else would open from them.
+func (s *Server) fillDeadWorkerRecords(watch *endingsWatch) {
+	sup := s.currentSuper()
+	if sup == nil {
+		return
+	}
+	var missing []Ended
+	sup.mu.Lock()
+	for _, w := range sup.st.Workers {
+		kind := w.Kind
+		if kind == "antigravity" {
+			kind = "agy"
+		}
+		key := endingSessionKey(w.Machine, kind, w.Session)
+		if !w.DiedMidTurn || w.Session == "" || watch.filled[key] || watch.liveGen[key] > 0 {
+			continue
+		}
+		watch.filled[key] = true
+		e := Ended{Kind: kind, Machine: w.Machine, Cwd: w.Cwd, Name: w.Name, IsRouter: new(bool), Session: w.Session, Ended: w.EndedAt, HumanAt: w.CreatedAt, WorkerCreatedAt: w.CreatedAt, WorkerOwned: true}
+		if w.RuntimeError {
+			e.StopReason = "runtime_error"
+		}
+		missing = append(missing, e)
+	}
+	sup.mu.Unlock()
+	for i := range missing {
+		if !s.hasEndedRecord(&missing[i]) {
+			s.remember(&missing[i])
+		}
+	}
+}
+
+func (s *Server) hasEndedRecord(e *Ended) bool {
+	history.Lock()
+	defer history.Unlock()
+	s.loadHistory()
+	return slices.ContainsFunc(history.list, func(x *Ended) bool {
+		return x.Kind == e.Kind && x.Session == e.Session && x.Machine == e.Machine
+	})
 }
 
 // reclaimEndedSessions closes and forgets every registered session that no

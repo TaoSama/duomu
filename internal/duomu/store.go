@@ -63,6 +63,8 @@ type Worker struct {
 	stopping     bool       // pause scheduling until a stop request returns
 	Stopped      bool             `json:"stopped,omitempty"`     // explicitly stopped by the user or Router
 	StopReason   workerStopReason `json:"stop_reason,omitempty"` // manual | idle | retry | handover
+	DiedMidTurn  bool             `json:"died_mid_turn,omitempty"` // exited with work under way, and nobody has opened it since
+	ExitKnown    bool             `json:"exit_known,omitempty"`    // a person closed its pane from the page, or read its record before the exit was confirmed
 	Hibernated   bool             `json:"hibernated,omitempty"`  // ended losslessly by idle worker GC; resumable via --resume
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
@@ -96,6 +98,9 @@ type Worker struct {
 	FollowedFallback  bool      `json:"followed_fallback,omitempty"`
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`
+	// Overtaken: its conversation got an answer out after RuntimeError was set.
+	// The failed request keeps its card, the session is no longer shown failing.
+	Overtaken bool `json:"overtaken,omitempty"`
 	Restricted        bool      `json:"restricted,omitempty"`
 	// OwnerSession answers only the account owner in its Feishu conversation, see servesOwner.
 	OwnerSession bool `json:"owner_session,omitempty"`
@@ -155,6 +160,14 @@ func (w *Worker) markEnded(at time.Time) {
 	w.BusySince = time.Time{}
 	w.compacting = false
 	w.busyPhase = busyPhaseNone
+}
+
+// midTurn says whether its agent still had work under way, going by the last
+// status seen. Conversation and draft turns report their own failure, and a
+// person who closed the pane or read its record knows.
+func (w *Worker) midTurn() bool {
+	return w.Conv == "" && w.DraftTrigger == "" && !w.ExitKnown &&
+		(w.Status == "working" || w.Status == "blocked" || w.compacting || !w.ResumeAt.IsZero() || w.Background.working())
 }
 
 func (w *Worker) retentionStart() time.Time {

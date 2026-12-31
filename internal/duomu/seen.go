@@ -701,9 +701,21 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 // seenPane: the page has this pane open in front of you.
 func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Pane string `json:"pane"`
+		Pane      string    `json:"pane"`
+		Worker    string    `json:"worker"` // a worker whose record is open
+		CreatedAt time.Time `json:"created_at"`
 	}
-	if !decode(w, r, &body) || body.Pane == "" {
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Worker != "" {
+		if sup := s.currentSuper(); sup != nil {
+			sup.seeDeadWorker(body.Worker, body.CreatedAt)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if body.Pane == "" {
 		return
 	}
 	s.seen.attachDB(s.supDB())
@@ -712,6 +724,45 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// seeDeadWorker settles the failure of a worker that died at work once its
+// record has been opened. Its pane ID may be another session's by now.
+func (sp *Super) seeDeadWorker(name string, createdAt time.Time) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	w := sp.st.Workers[name]
+	switch {
+	case w == nil || !w.CreatedAt.Equal(createdAt):
+	case w.DiedMidTurn:
+		w.DiedMidTurn = false
+		sp.changed()
+	case !w.Ended && !w.ExitKnown:
+		w.ExitKnown = true // its record comes before its exit is confirmed
+		sp.changed()
+	}
+}
+
+// closedByPage notes that a person closed a worker's pane or workspace, here on
+// the hub, whichever computer runs it: losing that work is no failure.
+func (s *Server) closedByPage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		id := r.PathValue("id")
+		next.ServeHTTP(rec, r)
+		sup := s.currentSuper()
+		if rec.code >= 300 || sup == nil || id == "" {
+			return
+		}
+		sup.mu.Lock()
+		defer sup.mu.Unlock()
+		for _, wk := range sup.st.Workers {
+			if !wk.Ended && (wk.PaneID == id || wk.WorkspaceID == id) {
+				wk.ExitKnown = true
+				sup.changed()
+			}
+		}
+	})
 }
 
 func ensureMap[M ~map[K]V, K comparable, V any](m *M) M {

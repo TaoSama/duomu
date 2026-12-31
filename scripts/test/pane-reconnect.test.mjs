@@ -55,6 +55,7 @@ function fixture({ mode = "chat", worker = false, random = 0.5, terminalLoad, lo
     drawThread: (msgs, _, empty) => { shown.push(Array.from(msgs, (m) => m.text)); emptyStates.push(empty); },
     drawLog: (log) => shown.push(log), paintScreenFrame: (f) => shown.push(f.text),
     drawLive() {}, drawFallback: (log) => shown.push(log),
+    openRecordOf() {},
     resetChat() { nodes["#thread"]._msgs = null; shown.push([]); },
     scroller: () => nodes["#thread"], toast() {},
     api: loadPage,

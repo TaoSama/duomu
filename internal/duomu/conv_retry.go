@@ -422,7 +422,7 @@ func (sp *Super) notifyConvOldSessionStillRunningLocked(w *Worker, convID, trigg
 	if triggerID != "" {
 		w.LastFailedTrigger = triggerID
 	}
-	w.RuntimeError = true
+	w.fail()
 	if w.LastError == "" {
 		w.LastError = convRetryOldSessionRunningMsg
 	}
@@ -1261,7 +1261,8 @@ func (sp *Super) moveConvToBackup(ctx context.Context, w *Worker, request *Trigg
 	}
 	if !last.failedBeforeWork() {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		w.RuntimeError, w.LastError, w.LastFailedTrigger = true, msg, request.ID
+		w.fail()
+		w.LastError, w.LastFailedTrigger = msg, request.ID
 		sp.changed()
 		if answer == "" {
 			sp.mu.Unlock()

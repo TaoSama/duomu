@@ -438,6 +438,9 @@ func (h *extHost) onOutboxSent(o *OutboxItem) {
 	h.deliverOutboxFeedback(o)
 	h.recordWatchReplySentIfNeeded(o)
 	h.handleLarkProgressOutboxSent(o)
+	if h.sp != nil {
+		h.sp.overtakeConvErrors(o)
+	}
 	sent := *o
 	go h.learnConfirmShown(&sent)
 }

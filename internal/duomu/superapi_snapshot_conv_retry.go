@@ -3,7 +3,7 @@ package duomu
 import "strings"
 
 func workerFailedTrigger(w *Worker) string {
-	if w != nil && w.RuntimeError && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
+	if w != nil && w.RuntimeError && !w.Overtaken && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
 		return w.LastFailedTrigger
 	}
 	return ""

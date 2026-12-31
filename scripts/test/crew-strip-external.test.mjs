@@ -291,3 +291,25 @@ test("headless Chromium: fold, expand, urgent promotion, whole-strip switch, the
     }
   }
 });
+
+test("an exited session's chip opens its record, and only one that died at work is shown failing", () => {
+  for (const [lang, label] of [["zh", "运行出错"], ["en", "Error"]]) {
+    // Its pane is gone, but the hub has yet to confirm the exit.
+    const closing = { ...mainWorker, name: "closing", status: "idle", recovery: "error", pane_id: "w1:p1", created_at: "2026-12-09T10:00:00Z" };
+    const died = { ...mainWorker, name: "died", status: "gone", ended: true, died_mid_turn: true, pane_id: "w2:p1" };
+    const h = createCrewHarness({ workers: [closing, died], lang });
+    const hrefs = () => chips(h.shared.crewStripHTML([closing, died])).map((c) => /href="([^"]*)"/.exec(c.attrs)?.[1]).sort();
+    assert.deepEqual(hrefs(), ["#/p/w1%3Ap1", "#/p/w2%3Ap1"], "pane page until the record is saved");
+    const chip = chips(h.shared.crewStripHTML([died]))[0];
+    assert.ok(chip.text.includes(label) && !/data-conv-retry-menu/.test(chip.html));
+    assert.equal(h.shared.workerStatus(died), "gone", "elsewhere it keeps its own status");
+
+    h.shared.workerHref = (w, pane) => (pane ? "#/p/" + pane : "#/h/" + w.name);
+    assert.deepEqual(hrefs(), ["#/h/closing", "#/h/died"]);
+  }
+  const filter = /const crewWorkers = shared\.sup\.workers\.filter\(([^;]*)\);/.exec(readWeb("app-main-chat-render.js"))[1];
+  const keep = vm.runInNewContext("(" + filter + ")");
+  assert.equal(!!keep({ ended: true, status: "gone" }), false, "an idle session that exits leaves the strip");
+  assert.equal(!!keep({ ended: true, status: "gone", died_mid_turn: true }), true);
+  assert.equal(!!keep({ ended: true, status: "gone", conv: "larkx:1" }), false, "an overtaken failure leaves the strip");
+});

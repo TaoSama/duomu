@@ -249,6 +249,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 2. Worker lifecycle → triggers for the router.
 	live, unconfirmed = sp.filterTickLiveLocked(observed, settled, live, unconfirmed)
 	fin, dead, resumes, noAgentChecks := sp.tickWorkersWithSamplesLocked(now, paused, settled, live, answered, unconfirmed, away, samples)
+	sp.settleConvErrorsLocked(now)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
 	// Retry held self @-mention wakes whose finalization previously failed to

@@ -48,7 +48,7 @@ duomuApp.register(function* (shared) {
   }
   // A worker's session: live, or the one it ended with.
   function workerHref(w, pane = (0, shared.liveWorkerPane)(w)?.pane_id || "") {
-    const past = !pane && (0, shared.workerHist)(w.name, w.created_at);
+    const past = !pane && (0, shared.workerRecord)(w);
     return pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
   }
   // A worker as a link to its session, with its state.

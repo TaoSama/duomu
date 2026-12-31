@@ -143,6 +143,7 @@ type Super struct {
 	watchBatchWakeCh          chan struct{}
 	routerDebounceTimer       *time.Timer
 	routerDebounceDueAt       time.Time
+	convErrorsSettledAt       time.Time // last settleConvErrorsLocked pass
 	routerDebounceDisabled    bool
 	webTyping                 map[string]time.Time
 	nowFn                     func() time.Time
