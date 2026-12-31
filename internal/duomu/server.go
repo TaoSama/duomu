@@ -162,6 +162,7 @@ type Server struct {
 	nodeHubsMu       sync.RWMutex
 	nodeHubs         []string
 	nodeConfigDir    string
+	haVoter          *haVoter // on a node
 }
 
 func (s *Server) Routes() http.Handler {
@@ -334,6 +335,9 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("PUT "+nodeColdUploadsPath, s.nodeColdUploads)
 	mux.HandleFunc("POST "+nodeHAColdSnapshotPath, s.nodeHAColdSnapshot)
 	mux.HandleFunc("POST "+nodeHAHubsPath, s.nodeHAHubs)
+	if s.haVoter != nil {
+		mux.Handle("POST "+nodeHAVotePath+"/", s.haVoter)
+	}
 	if s.kbRuntimeNode != nil {
 		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)
 	}

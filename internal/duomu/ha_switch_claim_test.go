@@ -105,13 +105,13 @@ func TestHAStandbyHasOneOwner(t *testing.T) {
 	if r.standby.ha.cfg.Owner != nil {
 		t.Fatalf("%+v", r.standby.ha.cfg.Owner)
 	}
-	_, err := r.standby.ha.claimSwitch(primaryOf(t, r))
+	_, err := r.standby.ha.claimSwitch(haClaimRequest{haOwner: primaryOf(t, r)})
 	must(t, err)
 
 	// A record that went missing is not a first pairing.
 	editState(t, r.standby, func(state map[string]any) { delete(state, "owner") })
 	for range 2 {
-		if _, err := r.standby.ha.claimSwitch(primaryOf(t, r)); err != errHAOwnerLost {
+		if _, err := r.standby.ha.claimSwitch(haClaimRequest{haOwner: primaryOf(t, r)}); err != errHAOwnerLost {
 			t.Fatal(err)
 		}
 		r.standby.ha.mu.Lock()

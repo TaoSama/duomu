@@ -221,6 +221,15 @@ func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason strin
 			return 0, fmt.Errorf("acquire the exclusive lease: %w", err)
 		}
 		epoch, deadline = grant.Epoch, leaseUntil
+	} else if m.votesOn() {
+		if err := m.lockLeaseOp(ctx); err != nil {
+			return 0, err
+		}
+		defer m.unlockLeaseOp()
+		var err error
+		if deadline, err = m.voteDeadline(ctx); err != nil {
+			return 0, err
+		}
 	}
 	if err := m.commitWriting(epoch, deadline, until, unchanged, change); err != nil {
 		if !deadline.IsZero() {
