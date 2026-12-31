@@ -271,26 +271,21 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 	var window, source string
 	if policy.RespectReset {
 		reset, window, source = computeBlockingResetAt(now, reset, nil, sp.routerProbeModelPool(norm))
-	} else {
-		reset = time.Time{}
-	}
-	duration := routerCooldownDuration(policy, now, reset, before.ConsecutiveExhaustions)
-	if source == "" {
-		source = "backoff_ladder"
-	}
-	if reason == "alias_missing" {
-		duration = 5 * time.Minute
 	}
 	entry := routerCooldownEntry{
 		Key:                    key,
 		AccountMode:            string(norm.AccountMode),
 		ExhaustReason:          reason,
 		ExhaustedAt:            now,
-		CooldownEnd:            now.Add(duration),
-		CooldownSource:         source,
-		ResetWindowKind:        window,
+		CooldownEnd:            before.CooldownEnd,
+		CooldownSource:         before.CooldownSource,
+		ResetWindowKind:        before.ResetWindowKind,
 		ResetHint:              hint,
-		ConsecutiveExhaustions: before.ConsecutiveExhaustions + 1,
+		ConsecutiveExhaustions: before.ConsecutiveExhaustions,
+	}
+	entry.cool(policy, now, reset, source, window)
+	if reason == "alias_missing" && !before.CooldownEnd.After(now) {
+		entry.CooldownEnd = now.Add(aliasMissingCooldown)
 	}
 	next.Cooldowns[key] = entry
 	sp.bumpDispatchCooldownVerLocked(key)
@@ -349,21 +344,13 @@ func (sp *Super) recordDispatchProbeResultsLocked(targets []routerTargetRef, res
 			cd.ExhaustReason = ""
 			cd.ConsecutiveExhaustions = 0
 		case probeLimited:
-			cooldownEnd := now.Add(routerCooldownDuration(policy, now, res.ResetAt, cd.ConsecutiveExhaustions))
-			if cooldownEnd.After(cd.CooldownEnd) {
-				cd.CooldownEnd = cooldownEnd
-				cd.CooldownSource, cd.ResetWindowKind = "backoff_ladder", ""
-				if policy.RespectReset && !res.ResetAt.IsZero() {
-					cd.CooldownSource, cd.ResetWindowKind = res.Source, res.ResetWindowKind
-				}
-			}
+			cd.cool(policy, now, res.ResetAt, res.Source, res.ResetWindowKind)
 			cd.ExhaustedAt = now
 			if res.Reason != "" {
 				cd.ExhaustReason = res.Reason
 			} else if cd.ExhaustReason == "" {
 				cd.ExhaustReason = "quota"
 			}
-			cd.ConsecutiveExhaustions++
 		}
 		next.Cooldowns[key] = cd
 		sp.bumpDispatchCooldownVerLocked(key)

@@ -337,16 +337,7 @@ func (sp *Super) commitRouterPrimaryProbeWithBindingLocked(purpose routerProbePu
 		case probeHealthy:
 			cd.ConsecutiveExhaustions = 0
 		case probeLimited:
-			policy := sp.st.Settings.RouterFailover
-			cooldownEnd := now.Add(routerCooldownDuration(policy, now, result.ResetAt, cd.ConsecutiveExhaustions))
-			if cooldownEnd.After(cd.CooldownEnd) {
-				cd.CooldownEnd = cooldownEnd
-				cd.CooldownSource, cd.ResetWindowKind = "backoff_ladder", ""
-				if policy.RespectReset && !result.ResetAt.IsZero() {
-					cd.CooldownSource, cd.ResetWindowKind = result.Source, result.ResetWindowKind
-				}
-			}
-			cd.ConsecutiveExhaustions++
+			cd.cool(sp.st.Settings.RouterFailover, now, result.ResetAt, result.Source, result.ResetWindowKind)
 			result.ResetWindowKind = cd.ResetWindowKind
 			next.PrimaryReadyNotifiedAt, next.ReadyDismissedAt = time.Time{}, time.Time{}
 			if next.Phase == fallbackReady {

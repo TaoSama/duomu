@@ -3,6 +3,7 @@ package duomu
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -146,9 +147,112 @@ func TestFailoverLoadCapsOldCooldowns(t *testing.T) {
 					t.Errorf("%s: %v left after %d failures, want %v", channel, left, got.ConsecutiveExhaustions, tc.want)
 				}
 			}
-			sp.recordDispatchQuotaCooldownLocked(target, cooldownTestQuota)
-			if got := sp.dispatchFailover.Cooldowns[key].CooldownEnd.Sub(now); got != time.Hour {
+			later := sp.dispatchFailover.Cooldowns[key].CooldownEnd.Add(time.Minute)
+			if later.Before(now) {
+				later = now
+			}
+			if err := sp.recordDispatchCooldownLocked(target, later, "quota", cooldownTestQuota); err != nil {
+				t.Fatal(err)
+			}
+			if got := sp.dispatchFailover.Cooldowns[key].CooldownEnd.Sub(later); got != time.Hour {
 				t.Errorf("the next failure cooled for %v, want 1h", got)
+			}
+		})
+	}
+}
+
+// Sessions sharing an account run out of quota together, and a check may still
+// find the limit: one cooldown is one step, however many failures it sees.
+func TestFailoverCooldownStepsOncePerCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 31, 7, 0, 0, 0, time.UTC)
+	limited := routerQuotaProbe{Status: probeLimited}
+	type channel struct {
+		sp          *Super
+		fail, check func(t *testing.T, raw string)
+		entry       func() routerCooldownEntry
+	}
+	open := map[string]func(t *testing.T) channel{
+		"dispatch": func(t *testing.T) channel {
+			sp := newCooldownDispatchTest(t, &now)
+			target := primaryDispatchTarget(sp.st.Settings)
+			return channel{
+				sp:   sp,
+				fail: func(_ *testing.T, raw string) { sp.recordDispatchQuotaCooldownLocked(target, raw) },
+				check: func(t *testing.T, raw string) {
+					result := limited
+					if result.ResetAt, _ = extractQuotaResetHint(raw, now); !result.ResetAt.IsZero() {
+						result.Source = "error_reset_at"
+					}
+					if err := sp.recordDispatchProbeResultsLocked([]routerTargetRef{target}, []routerQuotaProbe{result}, nil, now, now); err != nil {
+						t.Error(err)
+					}
+				},
+				entry: func() routerCooldownEntry { return sp.dispatchFailover.Cooldowns[target.key()] },
+			}
+		},
+		"main assistant": func(t *testing.T) channel {
+			sp, _, _ := newRouterProbeTest(t, fallbackActive, true)
+			sp.nowFn = func() time.Time { return now }
+			rt := &sp.routerFallback
+			target := rt.Primary
+			return channel{
+				sp:   sp,
+				fail: func(_ *testing.T, raw string) { sp.setRouterCooldownLocked(rt, target, now, "quota", raw, nil) },
+				check: func(t *testing.T, raw string) {
+					result := limited
+					if result.ResetAt, _ = extractQuotaResetHint(raw, now); !result.ResetAt.IsZero() {
+						result.Source = "error_reset_at"
+					}
+					snap, _, err := sp.routerProbeSnapshotLocked()
+					if err == nil {
+						_, err = sp.commitRouterPrimaryProbeLocked(routerProbeOnly, snap, result, false)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				},
+				entry: func() routerCooldownEntry { return rt.Cooldowns[target.key()] },
+			}
+		},
+	}
+	for name, start := range open {
+		t.Run(name, func(t *testing.T) {
+			now = time.Date(2026, 12, 31, 7, 0, 0, 0, time.UTC)
+			ch := start(t)
+			want := func(when string, streak int, left time.Duration) {
+				t.Helper()
+				if got := ch.entry(); got.ConsecutiveExhaustions != streak || got.CooldownEnd.Sub(now) != left {
+					t.Fatalf("%s: step %d, %v left; want step %d, %v", when, got.ConsecutiveExhaustions, got.CooldownEnd.Sub(now), streak, left)
+				}
+			}
+			for i, minutes := range []time.Duration{15, 15, 30} {
+				var wg sync.WaitGroup
+				for range 8 {
+					wg.Go(func() {
+						ch.sp.mu.Lock()
+						defer ch.sp.mu.Unlock()
+						ch.fail(t, cooldownTestQuota)
+					})
+				}
+				wg.Wait()
+				want("8 at once", i+1, minutes*time.Minute)
+				now = now.Add(5 * time.Minute)
+				ch.fail(t, cooldownTestQuota)
+				ch.check(t, "")
+				want("a straggler and a check", i+1, (minutes-5)*time.Minute)
+				now = ch.entry().CooldownEnd
+			}
+			ch.check(t, "")
+			want("a check after the cooldown", 4, 30*time.Minute)
+			ch.check(t, "resets in 3h")
+			want("a check that names a later time", 4, 3*time.Hour+2*time.Minute)
+			ch.fail(t, cooldownTestQuota+", resets in 1h")
+			ch.fail(t, cooldownTestQuota)
+			want("failures that name nothing later", 4, 3*time.Hour+2*time.Minute)
+			ch.fail(t, cooldownTestQuota+", resets in 5h")
+			want("a failure that names a later time", 4, 5*time.Hour+2*time.Minute)
+			if got := ch.entry().CooldownSource; got != "error_reset_at" {
+				t.Fatalf("source = %q, want the named time", got)
 			}
 		})
 	}

@@ -97,7 +97,10 @@ func (rt *routerFallbackRuntime) recordSameAlias(now time.Time, target routerTar
 // failure; the last step repeats.
 var failoverCooldownLadder = [...]time.Duration{1, 1, 2, 2, 4}
 
-const failoverCooldownMax = time.Hour
+const (
+	failoverCooldownMax  = time.Hour
+	aliasMissingCooldown = 5 * time.Minute
+)
 
 // failoverBackoff is how long a channel cools when nothing said when it will
 // be back. The main assistant, dispatches and small models all use it.
@@ -118,6 +121,25 @@ func routerCooldownDuration(policy RouterFailoverPolicy, now, reset time.Time, p
 		return min(max(reset.Add(2*time.Minute).Sub(now), failoverBackoff(policy.BaseCooldownMinutes, 0)), time.Duration(capHours)*time.Hour)
 	}
 	return failoverBackoff(policy.BaseCooldownMinutes, previous)
+}
+
+// cool applies one failure, or one check that found the limit. Those that come
+// while the channel cools belong to that cooldown: sessions sharing an account
+// fail together. Only a later reset time moves its end.
+func (cd *routerCooldownEntry) cool(policy RouterFailoverPolicy, now, reset time.Time, source, window string) {
+	named := policy.RespectReset && reset.After(now)
+	end := now.Add(routerCooldownDuration(policy, now, reset, cd.ConsecutiveExhaustions))
+	if cd.CooldownEnd.After(now) {
+		if !named || !end.After(cd.CooldownEnd) {
+			return
+		}
+	} else {
+		cd.ConsecutiveExhaustions++
+	}
+	if !named {
+		source, window = "backoff_ladder", ""
+	}
+	cd.CooldownEnd, cd.CooldownSource, cd.ResetWindowKind = end, source, window
 }
 
 // capLadderCooldowns shortens cooldowns saved under the former ladder, which ran
@@ -146,23 +168,19 @@ func (sp *Super) setRouterCooldownLocked(rt *routerFallbackRuntime, target route
 	before := rt.Cooldowns[key]
 	reset, hint := extractQuotaResetHint(raw, now)
 	var window, source string
-	if policy := sp.st.Settings.RouterFailover; policy.RespectReset {
+	policy := sp.st.Settings.RouterFailover
+	if policy.RespectReset {
 		reset, window, source = computeBlockingResetAt(now, reset, sp.routerFallbackUsageAccount(target, ev), sp.routerProbeModelPool(target))
-	} else {
-		reset = time.Time{}
-	}
-	duration := routerCooldownDuration(sp.st.Settings.RouterFailover, now, reset, before.ConsecutiveExhaustions)
-	if source == "" {
-		source = "backoff_ladder"
-	}
-	if reason == "alias_missing" {
-		duration = 5 * time.Minute
 	}
 	ensureMap(&rt.Cooldowns)
 	next := routerCooldownEntry{
 		Key: key, AccountMode: string(target.AccountMode), ExhaustReason: reason, ExhaustedAt: now,
-		CooldownEnd: now.Add(duration), CooldownSource: source, ResetWindowKind: window,
-		ResetHint: hint, ConsecutiveExhaustions: before.ConsecutiveExhaustions + 1,
+		CooldownEnd: before.CooldownEnd, CooldownSource: before.CooldownSource, ResetWindowKind: before.ResetWindowKind,
+		ResetHint: hint, ConsecutiveExhaustions: before.ConsecutiveExhaustions,
+	}
+	next.cool(policy, now, reset, source, window)
+	if reason == "alias_missing" && !before.CooldownEnd.After(now) {
+		next.CooldownEnd = now.Add(aliasMissingCooldown)
 	}
 	if ev != nil {
 		next.AccountKey, next.PoolKey = ev.EndpointProvider+":"+ev.AccountHash, ev.PoolKey
