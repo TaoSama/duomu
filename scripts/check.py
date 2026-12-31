@@ -243,6 +243,7 @@ BROWSER_TESTS = (
     "scripts/test/landscape-topic-pending-browser.test.mjs",
     "scripts/test/page-scripts-browser.test.mjs",
     "scripts/test/today-inline-capture-browser.test.mjs",
+    "scripts/test/today-capture-loss-browser.test.mjs",
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
     "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
 )
