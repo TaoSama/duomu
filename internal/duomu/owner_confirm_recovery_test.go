@@ -10,13 +10,14 @@ import (
 )
 
 // approves files the owner's yes without running it, as if the hub stopped there.
+// It returns a copy: the hub writes the request itself once it runs the calls.
 func (d *directConfirm) approves() *Trigger {
 	d.t.Helper()
-	approved := d.says(true, "/ai 确认")
+	approved := d.request(d.says(true, "/ai 确认").Ref)
 	if !approved.OwnerDirect || approved.Status != triggerStatusHeld {
 		d.t.Fatalf("the hub did not take it: %+v", approved)
 	}
-	return approved
+	return &approved
 }
 
 func (d *directConfirm) restarts() {
@@ -86,7 +87,7 @@ func TestOwnerConfirmNeverRunsAfterAFailover(t *testing.T) {
 	d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 	approved := d.approves()
 	d.sp.mu.Lock()
-	approved.OwnerEpoch++
+	d.sp.triggerInMemoryLocked(approved.ID).OwnerEpoch++
 	d.sp.mu.Unlock()
 	d.h.resumeOwnerConfirms()
 	if reply := d.waitReply(); !strings.Contains(reply, "结果不明") || len(d.texts()) != 0 || len(d.pending()) != 0 {

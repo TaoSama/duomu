@@ -178,6 +178,14 @@ func (f *fakeHerdr) add(ws, label, name, kind, cwd string) string {
 	return pane
 }
 
+// set changes a pane under the lock requests read it with: a listing or a
+// dialog check may still be reading it in the background.
+func (f *fakeHerdr) set(pane string, change func(*fakePane)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f.panes[pane])
+}
+
 func (f *fakeHerdr) nameHolder(name, except string) string {
 	for id, p := range f.panes {
 		if p.name == name && id != except {

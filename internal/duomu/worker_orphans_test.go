@@ -114,9 +114,7 @@ func TestReapPaneProcessesEndsOnlyTaggedProcesses(t *testing.T) {
 // the pane was closed by a caller already out of time.
 func TestReapWorkerOrphansKillsWhatIgnoresTermAfterCallerTimesOut(t *testing.T) {
 	shortOrphanGrace(t)
-	prev := reapLocalOrphans
-	reapLocalOrphans = reapPaneProcesses
-	t.Cleanup(func() { reapLocalOrphans = prev })
+	testReaper.use(t, reapPaneProcesses)
 	instance := uniqueInstance(t)
 	_, done := startTagged(t, standInIgnoreTerm, instance)
 
@@ -129,6 +127,35 @@ func TestReapWorkerOrphansKillsWhatIgnoresTermAfterCallerTimesOut(t *testing.T) 
 	exited(t, done, "the leftover that ignores SIGTERM")
 }
 
+// testReaper is the local reaper of every test. A reap may outlive the test
+// that closed the pane, so the next test must not write reapLocalOrphans itself.
+var testReaper orphanReaper
+
+type orphanReaper struct {
+	mu   sync.Mutex
+	reap func(ctx context.Context, pane, instance string) (int, error) // nil finds nothing
+}
+
+func (r *orphanReaper) reapLocal(ctx context.Context, pane, instance string) (int, error) {
+	r.mu.Lock()
+	reap := r.reap
+	r.mu.Unlock()
+	if reap == nil {
+		return 0, nil
+	}
+	return reap(ctx, pane, instance)
+}
+
+func (r *orphanReaper) use(t *testing.T, reap func(ctx context.Context, pane, instance string) (int, error)) {
+	set := func(f func(context.Context, string, string) (int, error)) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.reap = f
+	}
+	set(reap)
+	t.Cleanup(func() { set(nil) })
+}
+
 type orphanCall struct{ pane, instance string }
 
 // recordLocalReaps replaces the local reaper; the returned func lists its
@@ -137,14 +164,12 @@ func recordLocalReaps(t *testing.T, h *Herdr) func() []orphanCall {
 	t.Helper()
 	var mu sync.Mutex
 	var calls []orphanCall
-	prev := reapLocalOrphans
-	reapLocalOrphans = func(_ context.Context, pane, instance string) (int, error) {
+	testReaper.use(t, func(_ context.Context, pane, instance string) (int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, orphanCall{pane, instance})
 		return 1, nil
-	}
-	t.Cleanup(func() { reapLocalOrphans = prev })
+	})
 	return func() []orphanCall {
 		h.orphanReaps.Wait()
 		mu.Lock()
