@@ -211,3 +211,27 @@ test("main chat rows updated in place equal rows drawn anew", { skip, timeout: 1
   assert.deepEqual(got.bad, []);
   assert.ok(got.kept > 0.9, `kept ${got.kept}`);
 });
+
+for (const lang of ["zh", "en"]) {
+  test(`${lang}: approval cards with a long path stay inside a phone screen`, { skip, timeout: 60000 }, async (t) => {
+    const page = await openApprovals(t, PHONE);
+    const got = await page.evaluate((lang) => {
+      const s = testShared, path = "/home/alex/" + "a-long-directory-name/".repeat(6);
+      DuomuI18n.setLang(lang);
+      window.show([[0, "s1"]]);
+      s.state.agents = s.state.agents.map((a) => ({ ...a, status: "blocked", cwd: path }));
+      s.superAsks.get(window.panes[0]).a = { truncated: true, question: `│ ${path}\n\nDo you want to proceed?`, mark: { label: "执行命令 · 显示不全", tone: "attn" },
+        choices: [{ label: "Yes", text: "1" }, { label: "No", text: "2", reject: true }] };
+      s.superAsks.set(window.panes[1], { sig: "", at: Date.now() + 1e9, a: null });
+      s.renderSuper({ force: true });
+      const thread = document.querySelector("#super-thread"), box = document.querySelector(".needs").getBoundingClientRect();
+      const mark = document.querySelector(".need .approval-mark").getBoundingClientRect(), go = document.querySelector(".need .go").getBoundingClientRect();
+      const cards = [...document.querySelectorAll(".needs > :is(.ask, .need)")], sub = document.querySelector(".need .sub");
+      return { cards: cards.length, inside: cards.every((c) => c.getBoundingClientRect().right <= box.right + 1),
+        go: go.right <= box.right, apart: mark.right <= go.left, scroll: thread.scrollWidth <= thread.clientWidth,
+        lines: Math.round(sub.getBoundingClientRect().height / parseFloat(getComputedStyle(sub).lineHeight)), ellipsis: sub.scrollWidth > sub.clientWidth,
+        choices: [...document.querySelectorAll(".needs .choice")].map((c) => c.dataset.label), enter: !!document.querySelector('.needs [data-k="enter"]') };
+    }, lang);
+    assert.deepEqual(got, { cards: 2, inside: true, go: true, apart: true, scroll: true, lines: 1, ellipsis: true, choices: ["No"], enter: false });
+  });
+}

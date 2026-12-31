@@ -766,7 +766,7 @@ duomuApp.register(function* (shared) {
       if (got?.a === undefined) return "";
       return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
       <span class="dot blocked"></span>
-      <span class="body"><div class="name">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.DuomuI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
+      <span class="body"><div class="name">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub${(0, shared.isLocalRouter)(a) ? "" : " path"}">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.DuomuI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
       <span class="go">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.needsGo") ?? "处理 →")}</span></a>`;
     }).join("");
     const mutedText = globalThis.DuomuI18n?.t("chat.askMutedText") ?? "权限审批仍在终端等待 · 已收起提醒（未自动批准）";

@@ -1,0 +1,20 @@
+ │  abcdefghijklmnop" "Dialog probe 53 abcdefghijklmnop" "Dialog probe 54
+ │  abcdefghijklmnop" "Dialog probe 55 abcdefghijklmnop" "Dialog probe 56
+ │  abcdefghijklmnop" "Dialog probe 57 abcdefghijklmnop" "Dialog probe 58
+ │  abcdefghijklmnop" "Dialog probe 59 abcdefghijklmnop" "Dialog probe 60
+ │  abcdefghijklmnop" "Dialog probe 61 abcdefghijklmnop" "Dialog probe 62
+ │  abcdefghijklmnop" "Dialog probe 63 abcdefghijklmnop" "Dialog probe 64
+ │  abcdefghijklmnop" "Dialog probe 65 abcdefghijklmnop" "Dialog probe 66
+ │  abcdefghijklmnop" "Dialog probe 67 abcdefghijklmnop" "Dialog probe 68
+ │  abcdefghijklmnop" "Dialog probe 69 abcdefghijklmnop"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don’t ask again for: /path-to-example/probe Dialog probe 01
+      abcdefghijklmnop *
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel
+ ↑ 63 more lines
+

@@ -37,7 +37,7 @@ func (sp *Super) workerCanDeferAskLocked(w *Worker) bool {
 
 // Only recognized trust and routine continuation prompts get Router priority.
 func routineWorkerDialog(a *Approval) bool {
-	if a == nil {
+	if a == nil || a.foldedScreen != "" {
 		return false
 	}
 	labels := choiceLabels(*a)

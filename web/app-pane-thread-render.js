@@ -723,7 +723,7 @@ duomuApp.register(function* (shared) {
     const escBtn = `<button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button>`;
     const footerHTML = a.terminal_only
       ? (isRouterLogin ? `<div class="ask-keys">${cancelBtn}</div>` : "")
-      : a.truncated ? (0, shared.askCutHTML)()
+      : a.truncated ? (0, shared.askCutHTML)(a, choices)
       : choices.length
         ? (0, shared.approvalChoicesHTML)(a, choices) + `<div class="ask-keys">${isRouterLogin ? cancelBtn : escBtn}</div>`
         : needsSignature

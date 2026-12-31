@@ -477,14 +477,17 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 		}
 		var choices []string
 		sig := ""
-		isRouterAgyQuota := false
+		isRouterAgyQuota, folded := false, false
 		if screen, err := sp.s.herdr.ReadAsk(ctx, pane); err != nil {
 			log.Printf("push: reading %s's dialog: %v", pane, err)
 		} else if a, ok := visibleApproval(screen); ok {
 			if v.IsRouter && externalKinds[v.Kind] == "agy" {
 				_, isRouterAgyQuota = agyQuotaExhaustedDialog(a)
 			}
-			choices, sig = choiceLabels(a), askSig(a)
+			sig, folded = askSig(a), a.foldedScreen != ""
+			if !folded {
+				choices = choiceLabels(a)
+			}
 		}
 		sp.mu.Lock()
 		muted := (v.IsRouter && sp.routerSwitchingOldPaneLocked(pane)) ||
@@ -507,6 +510,10 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 			dialog:         dialog,
 			routerDialog:   v.IsRouter,
 			routerAgyQuota: isRouterAgyQuota,
+		}
+		if folded {
+			p.bodyEN = p.Body + "\n" + dialogTruncatedTextEN
+			p.Body += "\n" + dialogTruncatedText
 		}
 		if len(choices) > 0 {
 			p.Choices, p.Answer = choices, map[string]string{"pane": pane, "sig": sig}

@@ -29,6 +29,7 @@ type DialogAsk struct {
 	Sig        string    `json:"sig,omitempty"` // same question and choices: the same decision
 	Origin     *Quote    `json:"origin,omitempty"`
 	Family     string    `json:"family,omitempty"`
+	Folded     bool      `json:"folded,omitempty"`
 	Boundary   string    `json:"command_boundary,omitempty"`
 	Done       *Answer   `json:"done,omitempty"`
 	GraceUntil time.Time `json:"grace_until,omitzero"`
@@ -143,6 +144,9 @@ func approvalSignature(a Approval, includeDescriptions bool) string {
 		if includeDescriptions && strings.TrimSpace(c.Desc) != "" {
 			fmt.Fprintln(h, "\x00"+strings.TrimRight(c.Desc, " \t\r\n"))
 		}
+	}
+	if a.foldedScreen != "" {
+		fmt.Fprintln(h, "\x02"+claudeApprovalCountdown.ReplaceAllString(a.foldedScreen, "<countdown>"))
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:12]
 }
@@ -425,6 +429,10 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 			return "", errNotAsking
 		}
 	}
+	foldedWorkerAsk := selection.reportWorker != nil && current != nil && current.Ask.Folded && current.Ask.Done == nil
+	if foldedWorkerAsk {
+		selection.Sig = current.Ask.Sig
+	}
 	if sp.answering[pane] {
 		sp.mu.Unlock()
 		return "", errDialogApplying
@@ -439,7 +447,8 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 		sp.mu.Unlock()
 	}()
 	selection.By = by
-	selection.forceHub = commandFamilyLabelKey(selection.Choice) != "" || collieGuard
+	// A node on the old parser cannot handle a signed folded rejection.
+	selection.forceHub = commandFamilyLabelKey(selection.Choice) != "" || collieGuard || foldedWorkerAsk
 	picked, err := sp.s.submitPaneDialog(ctx, pane, selection)
 	if err != nil {
 		return "", err

@@ -226,6 +226,8 @@
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     const map = {
       "登录 · 选择认证方式": "Sign-in · Choose auth method",
+      "执行命令 · 显示不全": "Run command · Not shown in full",
+      "改文件 · 显示不全": "Edit file · Not shown in full",
       "条款确认 · 数据使用": "Terms · Data use",
       "请求格式无效": "Invalid request format",
       "缺少会话窗格标识，请刷新后再试": "Missing session pane ID — refresh and try again",

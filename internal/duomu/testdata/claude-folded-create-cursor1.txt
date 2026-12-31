@@ -1,0 +1,20 @@
+  50 Example line 50 with enough text to occupy the preview.
+  51 Example line 51 with enough text to occupy the preview.
+  52 Example line 52 with enough text to occupy the preview.
+  53 Example line 53 with enough text to occupy the preview.
+  54 Example line 54 with enough text to occupy the preview.
+  55 Example line 55 with enough text to occupy the preview.
+  56 Example line 56 with enough text to occupy the preview.
+  57 Example line 57 with enough text to occupy the preview.
+  58 Example line 58 with enough text to occupy the preview.
+  59 Example line 59 with enough text to occupy the preview.
+  60 Example line 60 with enough text to occupy the preview.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create notes.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this
+      session (shift+tab)
+   3. No
+ ↑ 53 more lines
+ tab to amend · esc to cancel
+
