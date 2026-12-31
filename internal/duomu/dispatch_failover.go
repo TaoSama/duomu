@@ -38,6 +38,7 @@ func (sp *Super) loadDispatchFailover() error {
 		if err := json.Unmarshal([]byte(raw), &sp.dispatchFailover); err != nil {
 			return err
 		}
+		capLadderCooldowns(sp.dispatchFailover.Cooldowns, sp.now())
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -270,30 +271,68 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 	var window, source string
 	if policy.RespectReset {
 		reset, window, source = computeBlockingResetAt(now, reset, nil, sp.routerProbeModelPool(norm))
-	} else {
-		reset = time.Time{}
-	}
-	duration := routerCooldownDuration(policy, now, reset, before.ConsecutiveExhaustions)
-	if source == "" {
-		source = "backoff_ladder"
-	}
-	if reason == "alias_missing" {
-		duration = 5 * time.Minute
 	}
 	entry := routerCooldownEntry{
 		Key:                    key,
 		AccountMode:            string(norm.AccountMode),
 		ExhaustReason:          reason,
 		ExhaustedAt:            now,
-		CooldownEnd:            now.Add(duration),
-		CooldownSource:         source,
-		ResetWindowKind:        window,
+		CooldownEnd:            before.CooldownEnd,
+		CooldownSource:         before.CooldownSource,
+		ResetWindowKind:        before.ResetWindowKind,
 		ResetHint:              hint,
-		ConsecutiveExhaustions: before.ConsecutiveExhaustions + 1,
+		ConsecutiveExhaustions: before.ConsecutiveExhaustions,
+	}
+	entry.cool(policy, now, reset, source, window)
+	if reason == "alias_missing" && !before.CooldownEnd.After(now) {
+		entry.CooldownEnd = now.Add(aliasMissingCooldown)
 	}
 	next.Cooldowns[key] = entry
 	sp.bumpDispatchCooldownVerLocked(key)
 	return sp.commitDispatchFailoverLocked(next)
+}
+
+// dispatchTurnComplete reports whether w's channel has failures to clear and
+// the log states that the turn trigger started ended normally. Without trigger
+// it is the last one delivered to w. Antigravity logs state no end: there
+// trigger's own answer counts, for the cooldown alone and not as a turnProof.
+func (sp *Super) dispatchTurnComplete(ctx context.Context, w *Worker, trigger string) bool {
+	target := workerTargetRef(w)
+	sp.mu.Lock()
+	pending := sp.dispatchFailover.Cooldowns[target.key()].ConsecutiveExhaustions > 0 && !sp.dispatchTargetCoolingLocked(target, sp.now())
+	for i := len(sp.st.Triggers) - 1; pending && trigger == "" && i >= 0; i-- {
+		if t := sp.st.Triggers[i]; t.Status == "delivered" && slices.Contains(t.Targets, w.Name) {
+			trigger = t.ID
+		}
+	}
+	sp.mu.Unlock()
+	if !pending || trigger == "" {
+		return false
+	}
+	if w.Kind == "agy" {
+		_, answered := sp.lastReplyDetails(ctx, w, 0, false, trigger, time.Time{}).finalAnswer()
+		return answered
+	}
+	pane, _ := split(w.PaneID)
+	proof := sp.proveConvTurn(ctx, convTurnBinding{machine: w.Machine, pane: pane, kind: w.Kind, session: w.Session, trigger: trigger})
+	return proof.Outcome == turnOutcomeComplete
+}
+
+// recordDispatchSuccessLocked starts the ladder over after a turn that ended
+// well. One that ends while its channel cools began before the quota ran out.
+func (sp *Super) recordDispatchSuccessLocked(w *Worker) {
+	target := workerTargetRef(w)
+	key := target.key()
+	entry := sp.dispatchFailover.Cooldowns[key]
+	if entry.ConsecutiveExhaustions == 0 || sp.dispatchTargetCoolingLocked(target, sp.now()) {
+		return
+	}
+	next := sp.dispatchFailover.clone()
+	entry.ConsecutiveExhaustions = 0
+	next.Cooldowns[key] = entry
+	if err := sp.commitDispatchFailoverLocked(next); err != nil {
+		log.Printf("dispatch failover: clear failures of %s: %v", key, err)
+	}
 }
 
 func (sp *Super) recordDispatchProbeResultsLocked(targets []routerTargetRef, results []routerQuotaProbe, beforeVer map[string]uint64, probeStartedAt, now time.Time) error {
@@ -331,21 +370,13 @@ func (sp *Super) recordDispatchProbeResultsLocked(targets []routerTargetRef, res
 			cd.ExhaustReason = ""
 			cd.ConsecutiveExhaustions = 0
 		case probeLimited:
-			cooldownEnd := now.Add(routerCooldownDuration(policy, now, res.ResetAt, cd.ConsecutiveExhaustions))
-			if cooldownEnd.After(cd.CooldownEnd) {
-				cd.CooldownEnd = cooldownEnd
-				cd.CooldownSource, cd.ResetWindowKind = "backoff_ladder", ""
-				if policy.RespectReset && !res.ResetAt.IsZero() {
-					cd.CooldownSource, cd.ResetWindowKind = res.Source, res.ResetWindowKind
-				}
-			}
+			cd.cool(policy, now, res.ResetAt, res.Source, res.ResetWindowKind)
 			cd.ExhaustedAt = now
 			if res.Reason != "" {
 				cd.ExhaustReason = res.Reason
 			} else if cd.ExhaustReason == "" {
 				cd.ExhaustReason = "quota"
 			}
-			cd.ConsecutiveExhaustions++
 		}
 		next.Cooldowns[key] = cd
 		sp.bumpDispatchCooldownVerLocked(key)

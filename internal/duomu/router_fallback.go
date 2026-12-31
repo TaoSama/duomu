@@ -93,20 +93,74 @@ func (rt *routerFallbackRuntime) recordSameAlias(now time.Time, target routerTar
 	return wait, ""
 }
 
-func routerCooldownDuration(policy RouterFailoverPolicy, now, reset time.Time, previous int) time.Duration {
-	base := time.Duration(policy.BaseCooldownMinutes) * time.Minute
-	if base == 0 {
-		base = 15 * time.Minute
+// failoverCooldownLadder multiplies the base cooldown for each consecutive
+// failure; the last step repeats.
+var failoverCooldownLadder = [...]time.Duration{1, 1, 2, 2, 4}
+
+const (
+	failoverCooldownMax  = time.Hour
+	aliasMissingCooldown = 5 * time.Minute
+)
+
+// failoverBackoff is how long a channel cools when nothing said when it will
+// be back. The main assistant, dispatches and small models all use it.
+func failoverBackoff(baseMinutes, previous int) time.Duration {
+	if baseMinutes <= 0 {
+		baseMinutes = 15
 	}
+	step := failoverCooldownLadder[min(previous, len(failoverCooldownLadder)-1)]
+	return min(time.Duration(baseMinutes)*time.Minute*step, failoverCooldownMax)
+}
+
+func routerCooldownDuration(policy RouterFailoverPolicy, now, reset time.Time, previous int) time.Duration {
 	capHours := policy.MaxCooldownHours
 	if capHours == 0 {
 		capHours = 168
 	}
 	if policy.RespectReset && reset.After(now) {
-		return min(max(reset.Add(2*time.Minute).Sub(now), base), time.Duration(capHours)*time.Hour)
+		return min(max(reset.Add(2*time.Minute).Sub(now), failoverBackoff(policy.BaseCooldownMinutes, 0)), time.Duration(capHours)*time.Hour)
 	}
-	ladder := [...]time.Duration{1, 4, 16, 48, 96}
-	return min(base*ladder[min(previous, len(ladder)-1)], 24*time.Hour)
+	return failoverBackoff(policy.BaseCooldownMinutes, previous)
+}
+
+// cool applies one failure, or one check that found the limit. Those that come
+// while the channel cools belong to that cooldown: sessions sharing an account
+// fail together. Only a later reset time moves its end.
+func (cd *routerCooldownEntry) cool(policy RouterFailoverPolicy, now, reset time.Time, source, window string) {
+	named := policy.RespectReset && reset.After(now)
+	end := now.Add(routerCooldownDuration(policy, now, reset, cd.ConsecutiveExhaustions))
+	if cd.CooldownEnd.After(now) {
+		if !named || !end.After(cd.CooldownEnd) {
+			return
+		}
+	} else {
+		cd.ConsecutiveExhaustions++
+	}
+	if !named {
+		source, window = "backoff_ladder", ""
+	}
+	cd.CooldownEnd, cd.CooldownSource, cd.ResetWindowKind = end, source, window
+}
+
+// capLadderCooldowns shortens cooldowns saved under the former ladder, which ran
+// up to a day. Those that follow a named reset time keep it.
+func capLadderCooldowns(cooldowns map[string]routerCooldownEntry, now time.Time) {
+	for key, entry := range cooldowns {
+		if entry.CooldownSource != "backoff_ladder" {
+			continue
+		}
+		failed := entry.ExhaustedAt
+		if (entry.LastProbeResult == probeLimited || entry.LastProbeResult == probeError) && entry.LastProbeAt.After(failed) {
+			failed = entry.LastProbeAt
+		}
+		if failed.After(now) { // the clock went back
+			failed = now
+		}
+		if limit := failed.Add(failoverCooldownMax); entry.CooldownEnd.After(limit) {
+			entry.CooldownEnd = limit
+			cooldowns[key] = entry
+		}
+	}
 }
 
 func (sp *Super) setRouterCooldownLocked(rt *routerFallbackRuntime, target routerTargetRef, now time.Time, reason, raw string, ev *confirmedAccountEvidence) {
@@ -114,23 +168,19 @@ func (sp *Super) setRouterCooldownLocked(rt *routerFallbackRuntime, target route
 	before := rt.Cooldowns[key]
 	reset, hint := extractQuotaResetHint(raw, now)
 	var window, source string
-	if policy := sp.st.Settings.RouterFailover; policy.RespectReset {
+	policy := sp.st.Settings.RouterFailover
+	if policy.RespectReset {
 		reset, window, source = computeBlockingResetAt(now, reset, sp.routerFallbackUsageAccount(target, ev), sp.routerProbeModelPool(target))
-	} else {
-		reset = time.Time{}
-	}
-	duration := routerCooldownDuration(sp.st.Settings.RouterFailover, now, reset, before.ConsecutiveExhaustions)
-	if source == "" {
-		source = "backoff_ladder"
-	}
-	if reason == "alias_missing" {
-		duration = 5 * time.Minute
 	}
 	ensureMap(&rt.Cooldowns)
 	next := routerCooldownEntry{
 		Key: key, AccountMode: string(target.AccountMode), ExhaustReason: reason, ExhaustedAt: now,
-		CooldownEnd: now.Add(duration), CooldownSource: source, ResetWindowKind: window,
-		ResetHint: hint, ConsecutiveExhaustions: before.ConsecutiveExhaustions + 1,
+		CooldownEnd: before.CooldownEnd, CooldownSource: before.CooldownSource, ResetWindowKind: before.ResetWindowKind,
+		ResetHint: hint, ConsecutiveExhaustions: before.ConsecutiveExhaustions,
+	}
+	next.cool(policy, now, reset, source, window)
+	if reason == "alias_missing" && !before.CooldownEnd.After(now) {
+		next.CooldownEnd = now.Add(aliasMissingCooldown)
 	}
 	if ev != nil {
 		next.AccountKey, next.PoolKey = ev.EndpointProvider+":"+ev.AccountHash, ev.PoolKey
@@ -168,6 +218,8 @@ func (sp *Super) commitRouterColdSwitchSettingsLocked(next routerFallbackRuntime
 		Gen: next.SwitchGen, State: coldSwitchPlanned, Target: target, TargetSlotID: target.SlotID,
 		TargetActive: target.SlotID != "", SameAlias: sameAlias, OldPane: oldPane, OldSession: oldSession,
 		NotBefore: notBefore, UpdatedAt: now, Recovery: recovery,
+		// The old session has been idle since the outage, unless someone uses it.
+		KeepOldAtWork: sp.routerFallback.Phase == fallbackExhausted,
 	}
 	if next.PendingTail == nil {
 		next.PendingTail = sp.newColdSwitchTailLocked(next.SwitchGen, now)
@@ -318,7 +370,7 @@ func (sp *Super) enterRouterFallbackExhaustedLocked(next routerFallbackRuntime, 
 	}
 	next.RecoveryEntryID = e.ID
 	noticeKey := current.key() + "|" + next.Cooldowns[current.key()].ExhaustReason
-	notify := noticeKey != next.RecoveryNoticeKey || now.Sub(next.RecoveryNotifiedAt) >= 10*time.Minute
+	notify := next.ResumeNotice == "" && (noticeKey != next.RecoveryNoticeKey || now.Sub(next.RecoveryNotifiedAt) >= 10*time.Minute)
 	if notify {
 		next.RecoveryNoticeKey, next.RecoveryNotifiedAt = noticeKey, now
 	}
@@ -346,7 +398,7 @@ func (sp *Super) routerFallbackAliasMissingLocked(_ context.Context, target rout
 func (rt routerFallbackRuntime) cleared() routerFallbackRuntime {
 	return routerFallbackRuntime{
 		HubInstanceID: rt.HubInstanceID, SwitchGen: rt.SwitchGen + 1,
-		PreservedWorkspaces: rt.PreservedWorkspaces, PendingTail: rt.PendingTail,
+		PreservedWorkspaces: rt.PreservedWorkspaces, KeptPanes: rt.KeptPanes, PendingTail: rt.PendingTail,
 		RetiredRecoveryPanes: rt.retireInterruptedRecovery(),
 	}
 }
@@ -383,12 +435,25 @@ func (sp *Super) commitRouterPrimarySettingsLocked(settings Settings) error {
 
 func (sp *Super) completeRouterPrimaryRestoreLocked() error {
 	rt := sp.routerFallback.clone()
-	delete(rt.Cooldowns, rt.Primary.key())
+	primary := rt.Primary
+	cooldown := rt.Cooldowns[primary.key()]
+	if cooldown.LastProbeResult == probeHealthy {
+		delete(rt.Cooldowns, primary.key())
+	} else if cooldown.Key != "" { // untested: its failures count until a turn ends well
+		cooldown.CooldownEnd = time.Time{}
+		rt.Cooldowns[primary.key()] = cooldown
+	}
 	rt.Primary, rt.Current, rt.CurrentSlotID = routerTargetRef{}, routerTargetRef{}, ""
 	rt.SwitchGen++
 	rt.Active, rt.Phase, rt.Intent, rt.PendingTail = false, "", nil, nil
 	rt.RecoveryEntryID, rt.HopsThisOutage = "", 0
 	rt.PrimaryReadyNotifiedAt, rt.ReadyDismissedAt = time.Time{}, time.Time{}
 	rt.clearSameAlias()
-	return sp.commitRouterFallbackLocked(rt)
+	if err := sp.commitRouterFallbackLocked(rt); err != nil {
+		return err
+	}
+	if notice := sp.routerRestoredNoticeLocked(primary, cooldown, sp.now()); notice != nil {
+		sp.notifyRouterTransitionLocked(sp.appendEntryLocked(notice), true)
+	}
+	return nil
 }

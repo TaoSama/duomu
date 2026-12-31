@@ -203,6 +203,11 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 		}
 		notice = sp.coldRouterPublishedNoticeLocked(published, next, now)
 	}
+	announce, inQuiet := notice != nil && !intent.SameAlias, !intent.TargetActive
+	if announce && intent.TargetActive && next.ResumeNotice != "" {
+		announce, inQuiet = next.ResumeNotice == resumeNoticeDue, true
+		next.ResumeNotice = resumeNoticeSent
+	}
 	recordedName := name
 	if name == routerName {
 		recordedName = ""
@@ -232,15 +237,25 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	sp.s.herdr.RememberRun(pane, model, target.Effort)
 	sp.resetRouterPaneLocked(intent.OldPane)
 	sp.routerLaunchOKLocked()
-	if notice != nil && intent.TargetActive && !intent.SameAlias {
-		sp.notifyRouterTransitionLocked(notice, false)
+	if announce {
+		sp.notifyRouterTransitionLocked(notice, inQuiet)
 	}
 	return nil
 }
 
+// routerRestoredNoticeLocked is nil unless Duomu goes back by itself, after a
+// check that found the primary well.
+func (sp *Super) routerRestoredNoticeLocked(primary routerTargetRef, cooldown routerCooldownEntry, now time.Time) *Entry {
+	if !sp.st.Settings.RouterFailover.AutoRestore || cooldown.LastProbeResult != probeHealthy {
+		return nil
+	}
+	return &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "info",
+		Text: "主通道已恢复并切回：" + routerFallbackLabel(primary)}
+}
+
 func (sp *Super) coldRouterPublishedNoticeLocked(intent routerSwitchIntent, runtime routerFallbackRuntime, now time.Time) *Entry {
 	if !intent.TargetActive && !intent.SameAlias {
-		return nil
+		return sp.routerRestoredNoticeLocked(runtime.Primary, runtime.Cooldowns[runtime.Primary.key()], now)
 	}
 	var text, ref string
 	if intent.SameAlias {

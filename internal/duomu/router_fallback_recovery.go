@@ -83,8 +83,13 @@ func (rt routerFallbackRuntime) retiredRecoveryWorkspace(ws Workspace) bool {
 	return false
 }
 
+// routerRecoveryPaneExcludedLocked reports whether pane, though it may have the
+// Router's name and folder, is one that a recovery or a switch left behind.
 func (sp *Super) routerRecoveryPaneExcludedLocked(pane, workspace string) bool {
 	rt := sp.routerFallback
+	if kept, ok := rt.KeptPanes[pane]; ok && (workspace == "" || workspace == kept) {
+		return true
+	}
 	if it := rt.Intent; it != nil && it.State == coldSwitchInterrupted && it.NewPane == pane {
 		return workspace == "" || workspace == it.NewWorkspace
 	}

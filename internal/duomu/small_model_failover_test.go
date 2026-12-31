@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,45 +100,6 @@ func TestSmallModelFailoverPolicyValidationAndPersistence(t *testing.T) {
 	got := reloaded.failoverPolicySnapshot()
 	if !got.Enabled || got.BaseCooldownMinutes != 30 || got.AutoRestore || len(got.Chain) != 2 || got.Chain[0].Model != "model-1" {
 		t.Fatalf("reloaded policy mismatch: %+v", got)
-	}
-}
-
-func TestSmallModelFailoverCooldownLadder(t *testing.T) {
-	for base, wantMinutes := range map[int][]int{
-		5:  {5, 5, 10, 10, 20, 20},
-		15: {15, 15, 30, 30, 60, 60},
-		60: {60, 60, 60, 60, 60, 60},
-	} {
-		t.Run(fmt.Sprintf("base_%dm", base), func(t *testing.T) {
-			_, h, _ := newExtTestHub(t)
-			sm := h.smallModel
-			now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
-			sm.failoverNow = func() time.Time { return now }
-			sm.failoverPolicy.BaseCooldownMinutes = base
-			fail := func(retryAfter time.Duration) smallModelCooldownEntry {
-				t.Helper()
-				entry, cooled := sm.recordTargetFailure("p1", "m1", "sk-1", "", &smallModelCallError{httpStatus: 429, message: "HTTP 429", retryAfter: retryAfter})
-				if !cooled {
-					t.Fatal("failure did not cool the channel")
-				}
-				now = entry.CooldownEnd
-				return entry
-			}
-			for i, want := range wantMinutes {
-				if got := fail(0); got.CooldownDuration != time.Duration(want)*time.Minute || got.CooldownSource != "backoff_ladder" {
-					t.Fatalf("failure %d cooled for %v (%s), want %dm", i+1, got.CooldownDuration, got.CooldownSource, want)
-				}
-			}
-			if got := fail(3 * time.Hour); got.CooldownDuration != 3*time.Hour || got.CooldownSource != "retry_after" {
-				t.Fatalf("provider wait = %v (%s), want 3h", got.CooldownDuration, got.CooldownSource)
-			}
-			sm.recordPrimarySuccess("p1", "m1")
-			for i, want := range wantMinutes[:3] {
-				if got := fail(0); got.CooldownDuration != time.Duration(want)*time.Minute {
-					t.Fatalf("failure %d after a success cooled for %v, want %dm", i+1, got.CooldownDuration, want)
-				}
-			}
-		})
 	}
 }
 

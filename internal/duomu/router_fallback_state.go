@@ -65,6 +65,7 @@ type routerFallbackRuntime struct {
 	SuggestPool               bool                           `json:"suggest_pool,omitempty"`
 	RecoveryNoticeKey         string                         `json:"recovery_notice_key,omitempty"`
 	RecoveryNotifiedAt        time.Time                      `json:"recovery_notified_at,omitzero"`
+	ResumeNotice              string                         `json:"resume_notice,omitempty"` // see resumeRouterOnSpare
 	PrimaryReadyNotifiedAt    time.Time                      `json:"primary_ready_notified_at,omitzero"`
 	ReadyDismissedAt          time.Time                      `json:"ready_dismissed_at,omitzero"`
 	CascadeProbe              bool                           `json:"cascade_probe,omitempty"`
@@ -73,6 +74,7 @@ type routerFallbackRuntime struct {
 	RecoveryEntryID           string                         `json:"recovery_entry_id,omitempty"`
 	Cooldowns                 map[string]routerCooldownEntry `json:"cooldowns,omitempty"`
 	PreservedWorkspaces       map[string]string              `json:"preserved_workspaces,omitempty"`
+	KeptPanes                 map[string]string              `json:"kept_panes,omitempty"` // pane left open by a switch → its preserved workspace
 	RetiredRecoveryPanes      map[string]retiredRecoveryPane `json:"retired_recovery_panes,omitempty"`
 	Intent                    *routerSwitchIntent            `json:"intent,omitempty"`
 	PendingTail               *coldSwitchTailRef             `json:"pending_tail,omitempty"`
@@ -92,6 +94,7 @@ func (sp *Super) loadRouterFallback() error {
 		if err := json.Unmarshal([]byte(raw), &sp.routerFallback); err != nil {
 			return err
 		}
+		capLadderCooldowns(sp.routerFallback.Cooldowns, sp.now())
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}

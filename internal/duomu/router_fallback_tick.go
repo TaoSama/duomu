@@ -48,6 +48,9 @@ func (sp *Super) tickRouterFallback(parent context.Context) {
 	if !reconcile && !cascade && auto && (phase == fallbackReady || phase == fallbackExhausted) {
 		go sp.autoRestorePrimaryRouter(parent)
 	}
+	if !reconcile && !cascade && auto && phase == fallbackExhausted {
+		go sp.resumeRouterOnSpare(parent)
+	}
 }
 
 func (sp *Super) continueRouterQuotaCascade(ctx context.Context, gen uint64) {
@@ -93,7 +96,121 @@ func (sp *Super) advanceRouterCooldownLocked(now time.Time) {
 		log.Printf("record Router cooldown expiry: %v", err)
 		return
 	}
+	if sp.st.Settings.RouterFailover.AutoRestore {
+		return // Duomu checks by itself, and says so once it is back
+	}
 	sp.notifyRouterTransitionLocked(&Entry{Text: "主会话通道冷却已到期，可以试探恢复", Tone: "info"}, true)
+}
+
+// An outage is announced when every channel has run out and when a backup first
+// carries on, then not again until a turn ends well.
+const (
+	resumeNoticeDue  = "due"
+	resumeNoticeSent = "sent"
+)
+
+// recoveredRouterSpareLocked is the first backup to carry on with once every
+// channel has run out. A primary that is due gets its own check first.
+func (sp *Super) recoveredRouterSpareLocked(now time.Time) (routerTargetRef, bool) {
+	rt := sp.routerFallback
+	due := rt.Cooldowns[rt.Primary.key()].CooldownEnd
+	if rt.Phase != fallbackExhausted || !sp.st.Settings.RouterFailover.AutoRestore || sp.routerProbeRunning ||
+		sp.routerPrimaryProbeAllowedLocked(routerProbeOnly, liveAgent{}, now) != nil || !rt.canAutoTransitionLocked(now) ||
+		!due.After(now) && now.Before(due.Add(routerProbeTTL)) {
+		return routerTargetRef{}, false
+	}
+	for _, slot := range sp.st.Settings.RouterFailover.Chain {
+		target := slot.target()
+		cooldown := rt.Cooldowns[target.key()]
+		if !slot.Enabled || cooldown.CooldownEnd.After(now) || now.Sub(cooldown.LastProbeAt) < routerProbeTTL {
+			continue
+		}
+		if _, err := sp.s.herdr.machine(target.Machine); err == nil {
+			return target, true
+		}
+	}
+	return routerTargetRef{}, false
+}
+
+// resumeRouterOnSpare carries on with the first backup that recovers after
+// every channel has run out. It checks the backup first: one that is still
+// limited cools on without a new session or a word to the user.
+func (sp *Super) resumeRouterOnSpare(ctx context.Context) {
+	sp.mu.Lock()
+	target, ok := sp.recoveredRouterSpareLocked(sp.now())
+	sp.mu.Unlock()
+	if !ok {
+		return
+	}
+	if err := sp.refreshRouterProbeSource(ctx); err != nil {
+		return // the next tick asks again
+	}
+	if sp.routerInUse(ctx) {
+		return
+	}
+	sp.mu.Lock()
+	now := sp.now()
+	again, ok := sp.recoveredRouterSpareLocked(now)
+	if !ok || again.key() != target.key() {
+		sp.mu.Unlock()
+		return
+	}
+	next, key := sp.routerFallback.clone(), target.key()
+	ensureMap(&next.Cooldowns)
+	cooldown := next.Cooldowns[key]
+	cooldown.Key, cooldown.LastProbeAt = key, now
+	next.Cooldowns[key] = cooldown
+	if err := sp.commitRouterFallbackLocked(next); err != nil {
+		sp.mu.Unlock()
+		log.Printf("check recovered Router backup: %v", err)
+		return
+	}
+	snap, _, err := sp.routerProbeSnapshotLocked()
+	if err != nil {
+		sp.mu.Unlock()
+		return // the pane changed: the next check starts from the new one
+	}
+	sp.routerProbeRunning = true
+	sp.mu.Unlock()
+
+	result := sp.probeRouterTarget(ctx, target, nil)
+	sourceErr := sp.refreshRouterProbeSource(ctx)
+	inUse := sourceErr != nil || sp.routerInUse(ctx)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.routerProbeRunning = false
+	current, _, err := sp.routerProbeSnapshotLocked()
+	if inUse || ctx.Err() != nil || err != nil || current != snap ||
+		sp.routerPrimaryProbeAllowedLocked(routerProbeOnly, liveAgent{}, sp.now()) != nil {
+		return
+	}
+	if err := sp.finishRouterSpareCheckLocked(target, result); err != nil {
+		log.Printf("carry on with recovered Router backup: %v", err)
+	}
+}
+
+func (sp *Super) finishRouterSpareCheckLocked(target routerTargetRef, result routerQuotaProbe) error {
+	now, key := sp.now(), target.key()
+	next := sp.routerFallback.clone()
+	cooldown := next.Cooldowns[key]
+	cooldown.LastProbeResult = result.Status
+	if result.Status == probeLimited || result.Status == probeError {
+		cooldown.cool(sp.st.Settings.RouterFailover, now, result.ResetAt, result.Source, result.ResetWindowKind)
+	}
+	next.Cooldowns[key] = cooldown
+	if result.Status != probeHealthy && result.Status != probeUnsupported {
+		return sp.commitRouterFallbackLocked(next)
+	}
+	snap, _, err := sp.routerProbeSnapshotLocked()
+	if err != nil {
+		return err
+	}
+	next.HopsThisOutage = 1
+	next.RecentTransitions = append(next.RecentTransitions, routerTransitionStamp{now, fallbackCrossSlot})
+	if next.ResumeNotice == "" {
+		next.ResumeNotice = resumeNoticeDue
+	}
+	return sp.planRouterColdSwitchLocked(next, target, false, time.Time{}, snap.ActivePane, snap.ActiveSession)
 }
 
 func (sp *Super) healthyRouterFallbackLocked() *routerFallbackRuntime {
@@ -103,8 +220,8 @@ func (sp *Super) healthyRouterFallbackLocked() *routerFallbackRuntime {
 	rt := sp.routerFallback.clone()
 	key := sp.currentRouterTargetLocked().key()
 	after := rt.Cooldowns[key]
-	changed := !rt.SameAliasSessionHealthy || rt.SameAliasConsecutiveFails != 0 || after.ConsecutiveExhaustions != 0
-	rt.SameAliasSessionHealthy, rt.SameAliasConsecutiveFails = true, 0
+	changed := !rt.SameAliasSessionHealthy || rt.SameAliasConsecutiveFails != 0 || after.ConsecutiveExhaustions != 0 || rt.ResumeNotice != ""
+	rt.SameAliasSessionHealthy, rt.SameAliasConsecutiveFails, rt.ResumeNotice = true, 0, ""
 	if after.ConsecutiveExhaustions != 0 {
 		after.ConsecutiveExhaustions = 0
 		rt.Cooldowns[key] = after

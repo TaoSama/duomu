@@ -47,6 +47,53 @@ func parseSmallModelRetryAfter(raw string, now time.Time) (time.Duration, bool) 
 	return 0, false
 }
 
+// smallModelErrorTexts is what an error body says: its message, then what a
+// gateway quotes from its upstream in error.raw, itself text or another body.
+func smallModelErrorTexts(body []byte) (message, quoted string) {
+	var details struct {
+		Error struct {
+			Message string          `json:"message"`
+			Raw     json.RawMessage `json:"raw"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &details) != nil || details.Error.Message == "" && len(details.Error.Raw) == 0 {
+		return string(body), ""
+	}
+	quoted = string(details.Error.Raw)
+	var text string
+	if json.Unmarshal(details.Error.Raw, &text) == nil {
+		quoted = text
+	}
+	return details.Error.Message, quoted
+}
+
+// smallModelErrorWait is how long an error response asks to wait: by its
+// Retry-After header or else by its text, 0 when neither says.
+func smallModelErrorWait(header string, body []byte, now time.Time) time.Duration {
+	if d, ok := parseSmallModelRetryAfter(header, now); ok {
+		return d
+	}
+	message, quoted := smallModelErrorTexts(body)
+	reset, _ := extractQuotaResetHint(message, now)
+	if !reset.After(now) && quoted != "" {
+		return smallModelErrorWait("", []byte(quoted), now)
+	}
+	return max(reset.Sub(now), 0)
+}
+
+// smallModelErrorSnippet is the start of an error body, and of the upstream
+// error it quotes when only that one names the quota.
+func smallModelErrorSnippet(body []byte, apiKey, proxyURL string) string {
+	short := func(s string) string {
+		return strings.TrimSpace(clip(scrubSmallModelSecrets(s, apiKey, proxyURL), 240))
+	}
+	snippet := short(string(body))
+	if _, quoted := smallModelErrorTexts(body); !smallModelIsQuotaMessage(snippet) && smallModelIsQuotaMessage(quoted) {
+		snippet += " · " + short(quoted)
+	}
+	return snippet
+}
+
 func validSmallModelProtocol(proto string) bool {
 	switch proto {
 	case smallModelProtoOpenAIChat, smallModelProtoOpenAIResponses, smallModelProtoAnthropicMessages:
@@ -351,10 +398,8 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
-		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
-			upstream.retryAfter = d
-		}
-		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
+		upstream.retryAfter = smallModelErrorWait(resp.Header.Get("Retry-After"), raw, sm.now())
+		snippet := smallModelErrorSnippet(raw, apiKey, proxyURL)
 		if snippet != "" {
 			upstream.message += ": " + snippet
 		}
@@ -577,10 +622,8 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		upstream := &smallModelCallError{
 			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
-		if d, ok := parseSmallModelRetryAfter(resp.Header.Get("Retry-After"), sm.now()); ok {
-			upstream.retryAfter = d
-		}
-		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
+		upstream.retryAfter = smallModelErrorWait(resp.Header.Get("Retry-After"), raw, sm.now())
+		snippet := smallModelErrorSnippet(raw, apiKey, proxyURL)
 		if snippet != "" {
 			upstream.message += ": " + snippet
 		}

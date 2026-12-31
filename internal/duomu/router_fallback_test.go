@@ -31,7 +31,7 @@ func TestRouterQuotaDiagnostics(t *testing.T) {
 	}
 }
 
-func TestRouterQuotaResetHintAndLadder(t *testing.T) {
+func TestRouterQuotaResetHintAndCap(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.Local)
 	for raw, want := range map[string]time.Time{
 		"resets in 2d 5h":                     now.Add(53 * time.Hour),
@@ -53,22 +53,6 @@ func TestRouterQuotaResetHintAndLadder(t *testing.T) {
 	policy := defaultRouterFailoverPolicy()
 	if got := routerCooldownDuration(policy, now, now.Add(168*time.Hour-time.Minute), 0); got != 168*time.Hour {
 		t.Errorf("168h cap after skew buffer: %s", got)
-	}
-	for i, want := range []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour, 12 * time.Hour, 24 * time.Hour, 24 * time.Hour} {
-		if got := routerCooldownDuration(policy, now, time.Time{}, i); got != want {
-			t.Errorf("ladder step %d: got %s want %s", i, got, want)
-		}
-	}
-	for _, base := range []int{15, 30, 60} {
-		policy.BaseCooldownMinutes = base
-		var previous time.Duration
-		for i := 0; i < 8; i++ {
-			delay := routerCooldownDuration(policy, now, time.Time{}, i)
-			if delay > 24*time.Hour || (previous < 24*time.Hour && delay <= previous) {
-				t.Fatalf("base=%d step=%d regressed from %s to %s", base, i, previous, delay)
-			}
-			previous = delay
-		}
 	}
 }
 

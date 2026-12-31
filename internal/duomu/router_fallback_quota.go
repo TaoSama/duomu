@@ -27,6 +27,7 @@ var (
 	routerPoolExhaustedRe = regexp.MustCompile(`(?i)\b(?:no available accounts|all accounts (?:are )?(?:rate[- ]?limited|exhausted|cooling)|account pool exhausted|pool has no healthy)\b|账号池已?(?:耗尽|用完|无可用账号)|暂无可用账号|所有账号均已限流`)
 	routerQuotaAccountRe  = regexp.MustCompile(`(?i)(?:^|[\s,"'{(])(?:account[_ -]?id|tenant[_ -]?id|账号\s*ID|租户\s*ID)["']?\s*[:=]\s*["']?([a-z0-9][a-z0-9_.@-]{0,127})(?:["',}\s)]|$)`)
 	quotaChineseResetRe   = regexp.MustCompile(`(\d{1,4})\s*(天|小时|分钟)后重置`)
+	quotaRetryInRe        = regexp.MustCompile(`(?i)\bretry\s+in\s+(\d[\d.hms]*[hms])`)
 	quotaExplicitResetRe  = regexp.MustCompile(`(?i)(?:resets?\s+at\s+|重置(?:时间)?[：:\s]*)(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?\s*(?:Z\b|UTC\b|[+-]\d\d:?\d\d))`)
 	quotaResetLocalDayRe  = regexp.MustCompile(`(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d\d)`)
 	quotaResetTodayRe     = regexp.MustCompile(`(?:今日|今天)\s*(\d{1,2}):(\d\d)`)
@@ -65,6 +66,9 @@ func routerPlainPoolError(line string) bool {
 	return match != nil && match[0] == 0
 }
 
+// quotaResetMax is the furthest dated reset to believe: a monthly quota's.
+const quotaResetMax = 35 * 24 * time.Hour
+
 func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 	if m := resetRelativeInRe.FindStringSubmatch(raw); m != nil {
 		if wait := parseResetDuration(m[1]); wait > 0 {
@@ -79,6 +83,11 @@ func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 			}
 		}
 	}
+	if m := quotaRetryInRe.FindStringSubmatch(raw); m != nil {
+		if wait, err := time.ParseDuration(strings.ToLower(m[1])); err == nil && wait > 0 {
+			return now.Add(wait), m[0]
+		}
+	}
 	if m := quotaChineseResetRe.FindStringSubmatch(raw); m != nil {
 		return now.Add(quotaDuration(m[1], map[string]byte{"天": 'd', "小时": 'h', "分钟": 'm'}[m[2]])), m[0]
 	}
@@ -87,9 +96,10 @@ func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 		for _, layout := range []string{
 			time.RFC3339Nano, "2006-01-02T15:04Z07:00", "2006-01-02 15:04:05Z07:00",
 			"2006-01-02 15:04Z07:00", "2006-01-02 15:04:05 MST", "2006-01-02 15:04 MST",
+			"2006-01-02 15:04:05 -0700", "2006-01-02 15:04:05 -07:00", "2006-01-02T15:04:05-0700",
 			"2006-01-02 15:04 -0700", "2006-01-02 15:04 -07:00", "2006-01-02T15:04-0700",
 		} {
-			if reset, err := time.Parse(layout, value); err == nil {
+			if reset, err := time.Parse(layout, value); err == nil && reset.After(now) && reset.Sub(now) <= quotaResetMax {
 				return reset, m[1]
 			}
 		}

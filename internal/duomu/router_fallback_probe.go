@@ -210,6 +210,9 @@ func (sp *Super) runRouterPrimaryProbeWithBinding(ctx context.Context, purpose r
 	if err := sp.refreshRouterProbeSource(ctx); err != nil {
 		return routerQuotaProbe{}, err
 	}
+	if purpose == routerProbeAutomatic && sp.routerInUse(ctx) {
+		return routerQuotaProbe{}, errRouterProbeBusy
+	}
 	sp.mu.Lock()
 	now := sp.now()
 	snap, agent, err := sp.routerProbeSnapshotLocked()
@@ -248,6 +251,9 @@ func (sp *Super) runRouterPrimaryProbeWithBinding(ctx context.Context, purpose r
 	result := sp.probeRouterTarget(ctx, target, account)
 	if err := sp.refreshRouterProbeSource(ctx); err != nil {
 		return routerQuotaProbe{}, err
+	}
+	if purpose == routerProbeAutomatic && sp.routerInUse(ctx) {
+		return routerQuotaProbe{}, errRouterProbeBusy
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -337,16 +343,7 @@ func (sp *Super) commitRouterPrimaryProbeWithBindingLocked(purpose routerProbePu
 		case probeHealthy:
 			cd.ConsecutiveExhaustions = 0
 		case probeLimited:
-			policy := sp.st.Settings.RouterFailover
-			cooldownEnd := now.Add(routerCooldownDuration(policy, now, result.ResetAt, cd.ConsecutiveExhaustions))
-			if cooldownEnd.After(cd.CooldownEnd) {
-				cd.CooldownEnd = cooldownEnd
-				cd.CooldownSource, cd.ResetWindowKind = "backoff_ladder", ""
-				if policy.RespectReset && !result.ResetAt.IsZero() {
-					cd.CooldownSource, cd.ResetWindowKind = result.Source, result.ResetWindowKind
-				}
-			}
-			cd.ConsecutiveExhaustions++
+			cd.cool(sp.st.Settings.RouterFailover, now, result.ResetAt, result.Source, result.ResetWindowKind)
 			result.ResetWindowKind = cd.ResetWindowKind
 			next.PrimaryReadyNotifiedAt, next.ReadyDismissedAt = time.Time{}, time.Time{}
 			if next.Phase == fallbackReady {
