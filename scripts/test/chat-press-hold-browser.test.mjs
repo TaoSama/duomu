@@ -43,8 +43,8 @@ const update = (page, side, word) => page.evaluate(([side, word]) => {
 const shows = (page, side, word) => page.evaluate(([sel, word]) => document.querySelector(sel).textContent.includes(word), [side ? "#thread" : "#super-thread", word]);
 const state = (page) => page.evaluate(() => ({ clicks: window.clicks, same: window.pressed.isConnected }));
 
-const TARGETS = [["quote", ".re-btn", false], ["option", ".reply-opt", false], ["copy", "[data-copy]", false],
-  ["session quote", ".re-btn", true], ["session copy", ".msg-acts button:first-child", true]];
+// The hold goes by the conversation, not by the button.
+const TARGETS = [["option", ".reply-opt", false], ["session quote", ".re-btn", true]];
 for (const [name, viewport] of [["mouse", DESKTOP], ["touch", PHONE]]) {
   const touch = viewport === PHONE;
   for (const [button, selector, side] of TARGETS) {

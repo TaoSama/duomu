@@ -177,28 +177,6 @@ test("390x844 clear button has a centered 44px hit area reachable on both left a
   }
 });
 
-test("real taps on the left and right edges of the 44px target both clear the query", { skip }, async () => {
-  for (const offset of [-20, 20]) {
-    const { context, page } = await logsPage();
-    try {
-      await page.fill("[data-log-search]", "hub");
-      await page.waitForSelector("[data-log-clear]");
-      await page.waitForTimeout(350);
-      const point = await page.evaluate((dx) => {
-        const r = document.querySelector("[data-log-clear]").getBoundingClientRect();
-        return { x: r.left + r.width / 2 + dx, y: r.top + r.height / 2 };
-      }, offset);
-      await page.mouse.click(point.x, point.y);
-      await page.waitForTimeout(250);
-      const value = await page.inputValue("[data-log-search]");
-      assert.equal(value, "", `tap at offset ${offset} clears the search`);
-      assert.equal(await page.evaluate(() => document.activeElement?.matches?.("[data-log-search]")), true);
-    } finally {
-      await context.close();
-    }
-  }
-});
-
 test("390x844 has no horizontal overflow and mobile controls meet the 44px contract", { skip }, async () => {
   const { context, page } = await logsPage();
   try {

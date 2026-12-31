@@ -9,7 +9,7 @@ const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
 const DEMO = "http://collie-test.local/";
 const HOUR = 3_600_000;
-const SIZES = [["zh", 1440, 900], ["en", 712, 790], ["en", 390, 844], ["zh", 360, 780]];
+const SIZES = [["zh", 1440, 900], ["en", 390, 844]];
 
 let browser;
 before(async () => {

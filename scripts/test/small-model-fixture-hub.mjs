@@ -14,7 +14,7 @@ export async function startSmallModelHub() {
   const cleanUp = () => rmSync(dir, { recursive: true, force: true });
   process.once("exit", cleanUp);
   // The build check vets the package.
-  execFileSync("go", ["test", "-vet=off", "-c", "-o", binary, "."], { cwd: pkg, stdio: "inherit" });
+  execFileSync("go", ["test", "-vet=off", "-gcflags=-l -dwarf=false", "-ldflags=-w -s", "-c", "-o", binary, "."], { cwd: pkg, stdio: "inherit" });
   const child = spawn(binary, ["-test.run", "^TestSmallModelFailoverFixtureHub$", "-test.timeout", "8m"], {
     cwd: pkg, env: { ...process.env, SMALL_MODEL_FIXTURE_HUB: "1" }, stdio: ["pipe", "pipe", "inherit"],
   });
