@@ -4,33 +4,42 @@ import (
 	"context"
 	"log"
 	"regexp"
+	"slices"
 	"time"
 )
 
-const (
-	// routerInUseMax is how long a main session at work holds off a switch once
-	// every channel has run out. The switch then leaves its pane open.
-	routerInUseMax   = 2 * time.Hour
-	routerInUseEvery = 15 * time.Second // between looks at a session that is at work
-)
+// routerInUseMax is how long a main session at work holds off a switch once
+// every channel has run out. The switch then leaves its pane open.
+const routerInUseMax = 2 * time.Hour
 
 // routerInUse is since when each look found the main session at work.
 type routerInUse struct{ since, checked time.Time }
+
+type paneWork int
+
+const (
+	paneFree       paneWork = iota // idle, or at a menu about the quota or a login
+	paneBackground                 // only a command runs in the background, perhaps a server that never ends
+	paneBusy                       // a turn, a compaction, or a dialog that waits for an answer
+)
 
 // claudeQuotaWaitChoiceRe matches Claude's own menu at a usage limit.
 var claudeQuotaWaitChoiceRe = regexp.MustCompile(`(?i)\bwait\b.*\b(?:limit|quota)\b.*\bresets?\b`)
 
 // routerInUse reports whether an automatic switch has to wait for the main
-// session. While backups still work it waits as long as it takes.
+// session. A background command holds off only the return to the primary, while
+// a backup works: a session without a channel cannot use its result, and the
+// switch leaves the pane open.
 func (sp *Super) routerInUse(ctx context.Context) bool {
 	sp.mu.Lock()
 	now := sp.now()
-	seen := sp.routerInUseSeen
 	agent, _ := sp.cachedRouterLiveLocked(time.Now())
 	busy := !sp.webTypingUntilLocked(now).IsZero()
+	exhausted := sp.routerFallback.Phase == fallbackExhausted
 	sp.mu.Unlock()
 	if !busy {
-		busy = !seen.since.IsZero() && now.Sub(seen.checked) < routerInUseEvery || sp.routerPaneAtWork(ctx, agent.Pane, agent.Status)
+		work := sp.routerPaneWork(ctx, agent.Pane, agent.Status)
+		busy = work == paneBusy || work == paneBackground && !exhausted
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -38,51 +47,51 @@ func (sp *Super) routerInUse(ctx context.Context) bool {
 		sp.routerInUseSeen = routerInUse{}
 		return false
 	}
+	seen := sp.routerInUseSeen
 	if seen.since.IsZero() || now.Sub(seen.checked) > routerInUseMax {
 		seen.since = now
 	}
-	if now.Sub(seen.checked) >= routerInUseEvery {
-		seen.checked = now
-	}
+	seen.checked = now
 	sp.routerInUseSeen = seen
-	return sp.routerFallback.Phase != fallbackExhausted || now.Sub(seen.since) < routerInUseMax
+	return !exhausted || now.Sub(seen.since) < routerInUseMax
 }
 
-// routerPaneAtWork reports whether closing pane would cut work short: a turn, a
-// command in the background or a dialog. A menu about the quota is no work. A
-// screen that cannot be read counts as work.
-func (sp *Super) routerPaneAtWork(ctx context.Context, pane, status string) bool {
+// routerPaneWork is what closing pane would cut short. A screen that cannot be
+// read counts as busy.
+func (sp *Super) routerPaneWork(ctx context.Context, pane, status string) paneWork {
 	if pane == "" {
-		return false
+		return paneFree
 	}
 	if status == "working" || status == compacting {
-		return true
+		return paneBusy
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	res, err := sp.s.herdr.ReadFresh(ctx, pane, "detection", "text", 0)
-	if err != nil {
-		if !notFound(err) {
-			log.Printf("read main session %s before a switch: %v", pane, err)
-		}
-		return !notFound(err)
+	if notFound(err) {
+		return paneFree
 	}
-	if hasBackground(res.Text) {
-		return true
+	if err != nil {
+		log.Printf("read main session %s before a switch: %v", pane, err)
+		return paneBusy
 	}
 	dialog, visible := visibleApproval(res.Text)
-	if !visible {
-		return status == "blocked"
+	switch {
+	case visible && !channelDialog(dialog), !visible && status == "blocked":
+		return paneBusy
+	case hasBackground(res.Text):
+		return paneBackground
 	}
-	if _, quota := agyQuotaExhaustedDialog(dialog); quota {
-		return false
+	return paneFree
+}
+
+// channelDialog reports whether a dialog only says that the channel is out of
+// quota or logged out: the moment to switch, and nothing to wait for.
+func channelDialog(dialog Approval) bool {
+	if _, quota := agyQuotaExhaustedDialog(dialog); quota || isLoginApprovalMark(classifyApproval(dialog)) {
+		return true
 	}
-	for _, choice := range dialog.Choices {
-		if claudeQuotaWaitChoiceRe.MatchString(choice.Label) {
-			return false
-		}
-	}
-	return true
+	return slices.ContainsFunc(dialog.Choices, func(c Choice) bool { return claudeQuotaWaitChoiceRe.MatchString(c.Label) })
 }
 
 // keepOldColdRouter leaves the replaced main session running in its own pane.
