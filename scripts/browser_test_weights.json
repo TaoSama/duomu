@@ -149,7 +149,7 @@
 "sidebar-first-screen-browser.test.mjs": 36,
 "sidebar-fresh-pin-browser.test.mjs": 20,
 "sidebar-layout-browser.test.mjs": 111,
-"sidebar-layout-foldable-browser.test.mjs": 99,
+"sidebar-layout-foldable-browser.test.mjs": 60,
 "sidebar-offline-browser.test.mjs": 11,
 "sidebar-search-browser.test.mjs": 17,
 "sidebar-sent-time-browser.test.mjs": 5,
