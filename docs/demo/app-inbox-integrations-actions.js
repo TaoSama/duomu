@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get revokeSignupAvatar() { return revokeSignupAvatar; },
     get extLoginStep() { return extLoginStep; },
     get sendInboxReply() { return sendInboxReply; },
+    get syncInboxSending() { return syncInboxSending; },
     get runInboxAction() { return runInboxAction; },
   };
 
@@ -158,6 +159,18 @@ duomuApp.register(function* (shared) {
     if (shared.view === "auto" && shared.autoTab === "hooks") { await (0, shared.fetchAuto)("ext").catch(() => {}); (0, shared.drawAuto)(shared.autoData.settings); }
   }
   const inboxReplies = new Set();
+  // A conversation sends one reply at a time, so until that one is through no
+  // send button of it takes a click, whichever redraw made the button.
+  const waitingSends = new WeakSet();
+  function syncInboxSending() {
+    const sending = inboxReplies.has(shared.inboxCur);
+    for (const b of (0, shared.$)("#inbox-detail")?.querySelectorAll?.("[data-conv-send-reply], [data-conv-draft-send]") || []) {
+      if (sending && !b.disabled) {
+        waitingSends.add(b);
+        b.disabled = true;
+      } else if (!sending && waitingSends.delete(b)) b.disabled = false;
+    }
+  }
   async function sendInboxReply(button, confirmDraft) {
     const id = shared.inboxCur, conv = shared.inboxDetail?.conv;
     const personal = !confirmDraft && button.hasAttribute("data-conv-send-personal");
@@ -199,7 +212,7 @@ duomuApp.register(function* (shared) {
     const withFooter = confirmDraft || aiDirect ? !!footerEl?.checked : false;
     const buttonHTML = button.innerHTML;
     const composerPanel = typeof button.closest === "function" ? (confirmDraft ? button.closest(".conv-draft") : button.hasAttribute("data-conv-ai-direct") ? button.closest(".conv-dock") : null) : null;
-    const composerControls = composerPanel ? [...composerPanel.querySelectorAll("textarea, button, input")] : [];
+    const composerControls = composerPanel ? [...composerPanel.querySelectorAll(aiDirect ? "button, input" : "textarea, button, input")] : [];
     const readSnap = !topicContext && typeof shared.inboxReadSnapshot === "function"
       ? (0, shared.inboxReadSnapshot)(id, larkReply?.reply_to)
       : null;
@@ -207,6 +220,17 @@ duomuApp.register(function* (shared) {
     (0, shared.busy)(button, true, globalThis.DuomuI18n?.t("inbox.sending") ?? "发送中…");
     for (const control of composerControls) control.disabled = true;
     button.disabled = true;
+    let sending = true;
+    const settle = () => {
+      if (!sending) return;
+      sending = false;
+      inboxReplies.delete(id);
+      (0, shared.busy)(button, false);
+      if (typeof buttonHTML === "string") button.innerHTML = buttonHTML;
+      for (const control of composerControls) control.disabled = false;
+      button.disabled = false;
+      syncInboxSending();
+    };
     try {
       if (sendFiles.length) {
         await fileBox.ready(sendFiles);
@@ -243,7 +267,7 @@ duomuApp.register(function* (shared) {
             if (confirmDraft || (reminder && sameDraft && shared.inboxDraft?.reminderId === reminder)) {
               shared.inboxDraft = null;
               globalThis.duomuInboxMention?.clear(id, "aiDraft");
-              if (confirmDraft && reminder) shared.inboxMode = "reply";
+              if (confirmDraft && reminder && revisions.mode === current.mode) shared.inboxMode = "reply";
             }
             if (clearInput) {
               shared.inboxInput = "";
@@ -258,6 +282,8 @@ duomuApp.register(function* (shared) {
           shared.inboxLark.sent(larkReply);
           shared.inboxUnread = null;
           shared.inboxNeedBottom = true;
+          // What is typed from here on belongs to the next message.
+          if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
         } else {
           const saved = shared.inboxTopicDrafts.get(topicContext);
           if (saved && saved.revisions) {
@@ -289,6 +315,7 @@ duomuApp.register(function* (shared) {
       if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || (globalThis.DuomuI18n?.t("inbox.submittedLater") ?? "已提交，稍后送达"), "attn");
       else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       else (0, shared.toast)(confirmDraft ? (globalThis.DuomuI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.DuomuI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
+      settle(); // the next reply need not wait for the lists
       await Promise.all([id === shared.inboxCur && (0, shared.loadConv)(), (0, shared.fetchAuto)("inbox")]);
       if (advanceRevisions && id === shared.inboxCur && topicContext === shared.inboxTopicContext &&
           advanceRevisions.reply === shared.inboxEditorRevisions.reply && advanceRevisions.aiDraft === shared.inboxEditorRevisions.aiDraft) {
@@ -298,11 +325,7 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {
-      inboxReplies.delete(id);
-      (0, shared.busy)(button, false);
-      if (typeof buttonHTML === "string") button.innerHTML = buttonHTML;
-      for (const control of composerControls) control.disabled = false;
-      button.disabled = false;
+      settle();
     }
   }
   const inboxCardActions = new Set();
