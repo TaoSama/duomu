@@ -507,7 +507,8 @@ func TestDispatchFailoverOrdinarySpawnDefaultVsExplicitOverride(t *testing.T) {
 			"workstation": {ID: "workstation", Online: true, Agents: []string{"claude", "codex"}},
 		},
 	}
-	sp, _, _ := newConvRetryTestEnvWithHerdr(t, herdr)
+	sp, _, srv := newConvRetryTestEnvWithHerdr(t, herdr)
+	srv.aliases.put("workstation", aliasReport{Aliases: []LauncherAlias{{Name: "cxm", Kind: "codex"}}}, nil)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
@@ -523,49 +524,30 @@ func TestDispatchFailoverOrdinarySpawnDefaultVsExplicitOverride(t *testing.T) {
 
 	// Put default dispatch channel into cooldown.
 	sp.mu.Lock()
-	if err := sp.recordDispatchCooldownLocked(primaryDispatchTarget(sp.st.Settings), now, "quota", "429 quota exceeded"); err != nil {
-		sp.mu.Unlock()
+	err := sp.recordDispatchCooldownLocked(primaryDispatchTarget(sp.st.Settings), now, "quota", "429 quota exceeded")
+	sp.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Implicit default spawn -> rewrites to disp-1 (codex / workstation / cxm).
-	implicitSpec := SpawnSpec{Task: "run checks", Thread: mainThread, Machine: ""}
-	if !sp.resolveDefaultDispatchSpecLocked(&implicitSpec) {
-		sp.mu.Unlock()
-		t.Fatal("implicit default spawn should switch to dispatch fallback slot #1 while primary is cooling")
-	}
-	if implicitSpec.Kind != "codex" || implicitSpec.Machine != "workstation" || implicitSpec.Alias == nil || *implicitSpec.Alias != "cxm" || !implicitSpec.FollowedFallback {
-		sp.mu.Unlock()
-		t.Fatalf("rewritten spec = %+v, want codex/workstation/cxm", implicitSpec)
+	implicit := SpawnSpec{Task: "run checks", Thread: mainThread}
+	if !sp.resolveDefaultDispatchSpec(&implicit) || implicit.Kind != "codex" || implicit.Machine != "workstation" ||
+		implicit.Alias == nil || *implicit.Alias != "cxm" || !implicit.FollowedFallback {
+		t.Fatalf("rewritten spec = %+v, want codex/workstation/cxm", implicit)
 	}
 
-	// 2. Explicit --kind, --alias, --machine, or --model -> NEVER rewritten!
-	explicitKind := SpawnSpec{Kind: "claude", Task: "t", Thread: mainThread, Machine: ""}
-	if sp.resolveDefaultDispatchSpecLocked(&explicitKind) {
-		sp.mu.Unlock()
-		t.Fatalf("explicit --kind must not be rewritten: %+v", explicitKind)
+	for flag, spec := range map[string]SpawnSpec{
+		"--kind":     {Kind: "claude"},
+		"--alias":    {Alias: strPtr("ccf")},
+		"--no-alias": {Alias: strPtr("")},
+		"--machine":  {ExplicitMachine: true},
+		"--model":    {Model: "sonnet"},
+	} {
+		spec.Task, spec.Thread = "run checks", mainThread
+		if sp.resolveDefaultDispatchSpec(&spec) {
+			t.Errorf("explicit %s must not be rewritten: %+v", flag, spec)
+		}
 	}
-	explicitAlias := SpawnSpec{Alias: strPtr("ccf"), Task: "t", Thread: mainThread, Machine: ""}
-	if sp.resolveDefaultDispatchSpecLocked(&explicitAlias) {
-		sp.mu.Unlock()
-		t.Fatalf("explicit --alias must not be rewritten: %+v", explicitAlias)
-	}
-	noAlias := SpawnSpec{Alias: strPtr(""), Task: "t", Thread: mainThread, Machine: ""}
-	if sp.resolveDefaultDispatchSpecLocked(&noAlias) {
-		sp.mu.Unlock()
-		t.Fatalf("explicit --no-alias must not be rewritten: %+v", noAlias)
-	}
-	explicitMachine := SpawnSpec{Machine: "", ExplicitMachine: true, Task: "t", Thread: mainThread}
-	if sp.resolveDefaultDispatchSpecLocked(&explicitMachine) {
-		sp.mu.Unlock()
-		t.Fatalf("explicit --machine must not be rewritten: %+v", explicitMachine)
-	}
-	explicitModel := SpawnSpec{Model: "sonnet", Task: "t", Thread: mainThread, Machine: ""}
-	if sp.resolveDefaultDispatchSpecLocked(&explicitModel) {
-		sp.mu.Unlock()
-		t.Fatalf("explicit --model must not be rewritten: %+v", explicitModel)
-	}
-	sp.mu.Unlock()
 }
 
 func TestDispatchFailoverMenuAPIRejectsRouterSlotsAndSnapshotView(t *testing.T) {

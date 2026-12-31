@@ -431,7 +431,18 @@
     function persistTurn() {
       // A turn still waiting for its files is in the draft; keep the one before it.
       const turn = activeTurn && !activeTurn.committed ? activeTurn.previous : activeTurn;
-      const outbox = unconfirmed().map((p) => ({
+      const pending = unconfirmed();
+      // A send can commit before it joins pendingSays. Once settled, only
+      // unconfirmed messages need the original files for editing and retry.
+      if (!submitting && turns.size) {
+        const keep = new Set(pending.map((p) => p.client_id));
+        for (const [id, sent] of turns) {
+          if (keep.has(id) || (sent === activeTurn && !sent.entryId)) continue;
+          for (const attachment of sent.attachments) attachment.file = null;
+          turns.delete(id);
+        }
+      }
+      const outbox = pending.map((p) => ({
         clientId: p.client_id, text: p.text, at: p.at, body: p.body, re: p.re || null,
         answer: !!p.answer, topic: p.topic || "", state: p.receipt?.state || "", reason: p.receipt?.reason || "",
         option: !!turns.get(p.client_id).option, attachments: savedAttachments(turns.get(p.client_id).attachments),

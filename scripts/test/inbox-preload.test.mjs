@@ -64,6 +64,18 @@ test("every row in view and unread ones below are read, two sent at a time, eigh
   assert.deepEqual(f.ids(), ["c0", "c1", "c2", "c3", "c4", "c5", "c8", "c9"]);
 });
 
+test("a long list puts visible rows first and caps the queue before skipping documents", async () => {
+  let lookups = 0;
+  const f = fixture(Array.from({ length: 1000 }, (_, i) => ({
+    get id() { lookups++; return "c" + i; }, on: true, unread: 1, kind: i === 995 ? "doc" : "group",
+  })));
+  f.slide(99400);
+  f.rest();
+  assert.ok(lookups < 10 * f.convs.length, "avoid scanning every conversation for each row");
+  await f.landAll();
+  assert.deepEqual(f.ids(), ["c994", "c996", "c997", "c998", "c999", "c0", "c1"]);
+});
+
 test("a tall screen has all its rows read, sixteen at most", async () => {
   const f = fixture(Array.from({ length: 30 }, (_, i) => ({ id: "c" + i, ext: "larkx", on: false, last_at: "1", preview: "p" })), 1400);
   f.look();

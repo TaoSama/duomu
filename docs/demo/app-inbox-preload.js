@@ -96,7 +96,10 @@ duomuApp.register(function* (shared) {
     const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
     const rows = [...list.querySelectorAll("#inbox-rows .inbox-row[data-conv]")];
     const inView = rows.filter((row) => within(row, view.top, bottom));
-    const convs = (some) => some.map((row) => convOf(row.dataset.conv)).filter(Boolean);
+    // Match the first conversation for each ID, just like convOf, for this pass only.
+    const byId = new Map();
+    for (const c of shared.autoData.inbox?.convs || []) if (!byId.has(c.id)) byId.set(c.id, c);
+    const convs = (some) => some.map((row) => byId.get(row.dataset.conv)).filter(Boolean);
     const wanted = new Set([
       ...convs(inView).filter((c) => aheadOfView(c) || inViewOnly(c)),
       ...convs(rows).filter((c) => aheadOfView(c) && c.unread && !c.muted),
