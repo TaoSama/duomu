@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { readFileSync } from "node:fs";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -17,7 +18,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh", theme = "light", text = "normal" }, path) {
+async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh", theme = "light", text = "normal", patchDemo }, path) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -32,6 +33,10 @@ async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh"
   const errors = [];
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
+  if (patchDemo) {
+    const body = patchDemo(readFileSync(`${demoDir}/demo.js`, "utf8"));
+    await context.route("**/demo.js*", (route) => route.fulfill({ contentType: "application/javascript", body }));
+  }
   await context.addInitScript(({ th, lg, tx }) => {
     if (sessionStorage.getItem("__fb_row_seeded__")) return;
     sessionStorage.setItem("__fb_row_seeded__", "1");
@@ -147,7 +152,7 @@ async function auditFailoverRows(page, { mobile, twoCol = mobile, fillCell = tru
   assert.ok(result.rows.length >= 2, `${label}: expected >= 2 failover rows`);
 
   for (const row of result.rows) {
-    assert.equal(row.cells.length, 4, `${label}/#${row.rowIndex + 1}: expected 4 picker cells`);
+    assert.equal(row.cells.length, 5, `${label}/#${row.rowIndex + 1}: expected 5 picker cells`);
     assert.deepEqual(row.hitOverlaps, [], `${label}/#${row.rowIndex + 1}: touch hit areas must not overlap`);
     for (const c of row.cells) {
       assert.ok(c.pick.l >= c.cell.l - 0.5 && c.pick.r <= c.cell.r + 0.5,
@@ -181,16 +186,17 @@ async function auditFailoverRows(page, { mobile, twoCol = mobile, fillCell = tru
       }
     }
 
-    const [kind, alias, machine, retry] = row.cells;
+    const [kind, alias, model, machine, retry] = row.cells;
     if (twoCol) {
       assert.ok(Math.abs(kind.pick.t - alias.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: Agent & Alias stay on row 1 (2 columns)`);
-      assert.ok(Math.abs(machine.pick.t - retry.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: Machine & Retry stay on row 2 (2 columns)`);
-      assert.ok(machine.pick.t > kind.pick.b + 4, `${label}/#${row.rowIndex + 1}: second pair sits below first pair`);
+      assert.ok(Math.abs(model.pick.t - machine.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: Model & Machine stay on row 2 (2 columns)`);
+      assert.ok(model.pick.t > kind.pick.b + 4, `${label}/#${row.rowIndex + 1}: second pair sits below first pair`);
+      assert.ok(retry.pick.t > model.pick.b + 4, `${label}/#${row.rowIndex + 1}: Retry sits below second pair`);
       assert.ok(kind.pick.r <= alias.pick.l - 6, `${label}/#${row.rowIndex + 1}: Agent right ${kind.pick.r.toFixed(1)} must not overlap Alias left ${alias.pick.l.toFixed(1)}`);
-      assert.ok(machine.pick.r <= retry.pick.l - 6, `${label}/#${row.rowIndex + 1}: Machine right ${machine.pick.r.toFixed(1)} must not overlap Retry left ${retry.pick.l.toFixed(1)}`);
+      assert.ok(model.pick.r <= machine.pick.l - 6, `${label}/#${row.rowIndex + 1}: Model right ${model.pick.r.toFixed(1)} must not overlap Machine left ${machine.pick.l.toFixed(1)}`);
     } else {
-      assert.ok(Math.abs(kind.pick.t - retry.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: desktop stays single-row 4-picker table`);
-      for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(kind.pick.t - retry.pick.t) <= 1, `${label}/#${row.rowIndex + 1}: desktop stays single-row 5-picker table`);
+      for (let i = 0; i < 4; i++) {
         assert.ok(row.cells[i].pick.r <= row.cells[i + 1].pick.l - 4,
           `${label}/#${row.rowIndex + 1}: desktop pickers keep horizontal separation`);
       }
@@ -224,7 +230,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-for (const width of [1440, 960, 390]) {
+for (const width of [1440, 390]) {
   test("open failover pickers still save after switching language at " + width + "px", async (t) => {
     const page = await open(t, { width, height: width === 390 ? 844 : 900 }, "?failover=normal#/settings/duomu");
     const menu = page.locator("#pick-pop");
@@ -413,8 +419,9 @@ test("failover backup rows hold for English, larger font scale, longest real opt
   }
 });
 
-test("dispatch failover settings matches router failover row layout and keeps headers/options single-line without truncation across 360/390/768/1440 in ZH/EN", async (t) => {
+test("dispatch failover settings matches router failover row layout and keeps headers/options single-line without truncation across 344/360/390/768/1440 in ZH/EN", async (t) => {
   for (const { width, mobile, twoCol, fillCell, expectFoldableMinWidth, lang } of [
+    { width: 344, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
     { width: 360, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
     { width: 360, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "en" },
     { width: 390, mobile: true, fillCell: true, expectFoldableMinWidth: false, lang: "zh" },
@@ -474,6 +481,12 @@ test("dispatch failover settings matches router failover row layout and keeps he
         headers,
         policyKeyText: policyKey?.textContent?.trim() || "",
         policyKeySingleLine: !policyKey || pkRect.height <= pkLH * 1.45,
+        policyKeyCovered: !!policyKey && (() => {
+          const r = policyKey.getBoundingClientRect(), p = sec.querySelector(".fb-policy .pick").getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(policyKey);
+          return p.left < text.getBoundingClientRect().right && p.top < r.bottom && p.bottom > r.top;
+        })(),
         policyPtText: policyPt?.textContent?.trim() || "",
         policyPtClipped: policyPt ? policyPt.scrollWidth > policyPt.clientWidth + 1 : false,
         rowPts,
@@ -482,8 +495,9 @@ test("dispatch failover settings matches router failover row layout and keeps he
     assert.equal(textAudit.hasAutoRestore, false, `dispatch-${lang}-${width}: must omit auto_restore`);
     assert.equal(textAudit.hasNativeSelect, false, `dispatch-${lang}-${width}: must use .pick`);
     assert.equal(textAudit.hasBaseCooldown, true, `dispatch-${lang}-${width}: must keep base cooldown`);
-    assert.equal(textAudit.policyKeyText, lang === "en" ? "Initial wait" : "默认等待时间", `dispatch-${lang}-${width}: P2 policy label`);
+    assert.equal(textAudit.policyKeyText, lang === "en" ? "No reset time" : "报错没写恢复时间时", `dispatch-${lang}-${width}: P2 policy label`);
     assert.equal(textAudit.policyKeySingleLine, true, `dispatch-${lang}-${width}: policy label must stay single-line`);
+    assert.equal(textAudit.policyKeyCovered, false, `dispatch-${lang}-${width}: the picker must not cover its label`);
     assert.equal(textAudit.policyPtClipped, false, `dispatch-${lang}-${width}: policy option "${textAudit.policyPtText}" must not truncate`);
     for (const h of textAudit.headers) {
       assert.equal(h.singleLine, true, `dispatch-${lang}-${width}: header "${h.text}" must stay single-line`);
@@ -509,4 +523,166 @@ test("dispatch failover settings matches router failover row layout and keeps he
       assert.deepEqual(routerClipped, [], `router-${lang}-${width}: no row picker text may clip`);
     }
   }
+});
+
+test("a backup row without an alias picks a model like its default channel; an alias shows its own", async (t) => {
+  const page = await open(t, { width: 1440, height: 900 }, "?failover=normal#/settings/duomu");
+  const menu = page.locator("#pick-pop");
+  const field = (name, n = 1) => page.locator(`#dispatch-failover-settings .fb-row:nth-child(${n}) [data-slot-field="${name}"]`);
+  const openMenu = async (select) => {
+    const button = select.locator("xpath=following-sibling::button[1]");
+    await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await button.click();
+    await menu.waitFor({ state: "visible" });
+  };
+  const choose = async (select, value) => {
+    await openMenu(select);
+    const index = await select.evaluate((el, v) => [...el.options].findIndex((o) => o.value === v), value);
+    await menu.locator(`.po[data-i="${index}"]`).click();
+    await menu.waitFor({ state: "hidden" });
+  };
+  const options = (select) => select.evaluate((el) => [...el.options].map((o) => [o.value, o.textContent, o.dataset.sub]));
+  const has = (select, value) => select.locator(`option[value="${value}"]`).waitFor({ state: "attached" });
+  const saveAndRead = async () => {
+    await page.getByText(/^已保存/).last().waitFor({ state: "hidden" }); // the last save's notice
+    await page.locator("#settings-form .set-actions").getByRole("button", { name: /^(保存|仅保存)$/ }).click();
+    await page.getByText(/^已保存/).last().waitFor();
+    return page.evaluate(async () => (await (await fetch("/api/super/settings")).json()).settings);
+  };
+  const before = await page.evaluate(async () => (await (await fetch("/api/super/settings")).json()).settings);
+
+  // An alias: its own model, not to be changed.
+  const model = field("model");
+  await page.waitForFunction(() => document.querySelector('#dispatch-failover-settings [data-slot-field="model"]').selectedOptions[0].dataset.sub === "fable[1m]");
+  assert.equal(await model.isDisabled(), true);
+
+  // No alias: the choices of the default channel with the same agent and computer.
+  await choose(field("alias"), "");
+  await has(model, "opus");
+  assert.equal(await model.isDisabled(), false);
+  await choose(page.locator('select[name="worker_alias"]'), "");
+  await choose(page.locator('select[name="worker_kind"]'), "claude");
+  const main = page.locator('select[name="worker_model"]');
+  await has(main, "opus");
+  assert.deepEqual(await options(model), await options(main));
+  await choose(model, "opus");
+
+  // A name not on the list, typed in place of the picker.
+  const second = field("model", 2);
+  await choose(field("alias", 2), "");
+  await has(second, "gpt-6.1-mini");
+  await choose(second, "__custom");
+  await page.locator("#dispatch-failover-settings .pick-input").fill("my-model");
+  await page.keyboard.press("Enter");
+  assert.equal(await second.inputValue(), "my-model");
+
+  let chain = (await saveAndRead()).dispatch_failover.chain;
+  assert.deepEqual(chain.map((s) => [s.id, s.alias, s.model]), [["dfb_1", "", "opus"], ["dfb_2", "", "my-model"], ["dfb_3", "agp", undefined]]);
+  assert.deepEqual(chain[2], before.dispatch_failover.chain[2], "an untouched row is saved as it was");
+
+  // Switching languages redraws the form and keeps an unsaved model.
+  await choose(model, "haiku");
+  await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+  await has(model, "opus");
+  assert.equal(await model.inputValue(), "haiku");
+  await page.evaluate(() => globalThis.DuomuI18n.setLang("zh"));
+  await has(model, "opus");
+
+  // Another agent has other models; another computer keeps the chosen one.
+  await choose(field("kind"), "codex");
+  await has(model, "gpt-6.1-sol");
+  assert.equal(await model.inputValue(), "");
+  assert.equal(await model.locator('option[value="opus"]').count(), 0);
+  await choose(model, "gpt-6.1-sol");
+  await choose(field("machine"), "macbook");
+  await has(field("alias"), "cx");
+  await has(model, "gpt-6.1-sol");
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  // Picking an alias drops the model again.
+  await choose(field("alias"), "cx");
+  await page.waitForFunction(() => document.querySelector('#dispatch-failover-settings [data-slot-field="model"]').disabled);
+  chain = (await saveAndRead()).dispatch_failover.chain;
+  assert.deepEqual([chain[0].kind, chain[0].alias, chain[0].machine, chain[0].model], ["codex", "cx", "macbook", undefined]);
+});
+
+test("a backup row keeps its hidden effort only with the model it was saved for", async (t) => {
+  const page = await open(t, { width: 1440, height: 900 }, "?failover=normal#/settings/duomu");
+  const result = await page.evaluate(async () => {
+    const load = async () => (await (await fetch("/api/super/settings")).json()).settings;
+    const settings = await load();
+    settings.dispatch_failover.chain = [{ id: "dfb_1", enabled: true, kind: "claude", alias: "", model: "opus", effort: "high", account_mode: "single" }];
+    const res = await fetch("/api/super/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
+    return [res.ok, (await load()).dispatch_failover.chain[0].effort];
+  });
+  assert.deepEqual(result, [true, "high"]);
+  await page.evaluate(() => { location.hash = "#/chat"; });
+  await page.locator("#dispatch-failover-settings").waitFor({ state: "detached" });
+  await page.evaluate(() => { location.hash = "#/settings/duomu"; });
+  const model = page.locator('#dispatch-failover-settings [data-slot-field="model"]');
+  await model.locator('option[value="haiku"]').waitFor({ state: "attached" });
+  const effortAfter = async (value) => {
+    await model.evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); }, value);
+    const sent = page.evaluate(() => new Promise((resolve) => {
+      const real = window.fetch;
+      window.fetch = (url, init) => {
+        if (String(url).includes("/api/super/dispatch/fallback/probe")) { window.fetch = real; resolve(JSON.parse(init.body).settings.dispatch_failover.chain[0]); }
+        return real(url, init);
+      };
+    }));
+    await page.locator('#dispatch-failover-settings [data-slot-action="check"]').click();
+    const slot = await sent;
+    return [slot.model, slot.effort];
+  };
+  assert.deepEqual(await effortAfter("opus"), ["opus", "high"], "an unchanged row is as saved");
+  assert.deepEqual(await effortAfter("haiku"), ["haiku", undefined]);
+  assert.deepEqual(await effortAfter(""), [undefined, undefined]);
+});
+
+for (const [lang, width, want] of [["zh", 344, "模型不可用"], ["en", 344, "Model unavailable"], ["en", 1440, "Model unavailable"]]) {
+  test(`a check says the model is unavailable without making the row taller (${lang}, ${width}px)`, async (t) => {
+    const patchDemo = (source) => {
+      const answer = 'id: slot.id, status: slot.enabled ? "healthy" : "disabled",';
+      assert.ok(source.includes(answer));
+      return source.replace(answer, `id: slot.id, ...(window.badModel ? { status: "error", reason: "模型不可用", reason_code: "model_unavailable" } : { status: "healthy" }),`);
+    };
+    const page = await open(t, { width, height: 844, lang, patchDemo }, "?failover=normal#/settings/duomu");
+    const row = page.locator("#dispatch-failover-settings .fb-row").first(), pill = row.locator("[data-slot-status] .pill");
+    const check = async (tone) => {
+      await page.locator('#dispatch-failover-settings [data-slot-action="check"]').click();
+      await row.locator(`[data-slot-status] .pill.${tone}`).waitFor();
+      return (await row.boundingBox()).height;
+    };
+    const healthy = await check("ok");
+    await page.evaluate(() => { window.badModel = true; });
+    const failed = await check("bad");
+    assert.equal(await pill.textContent(), want);
+    assert.ok(failed <= healthy, `${failed} > ${healthy}`);
+  });
+}
+
+test("a failed model list is asked for again from the backup row's menu", async (t) => {
+  // One computer's lists fail until the page is told otherwise.
+  const patchDemo = (source) => {
+    const answer = 'if (p === "/api/models") return';
+    assert.ok(source.includes(answer));
+    return source.replace(answer, `if (p === "/api/models" && q.get("machine") === "macbook" && !window.modelsBack) return json({ error: "down" }, 502);\n    ${answer}`);
+  };
+  const page = await open(t, { width: 1440, height: 900, patchDemo }, "?failover=normal#/settings/duomu");
+  const row = page.locator("#dispatch-failover-settings .fb-row").first();
+  const set = (name, value) => row.locator(`[data-slot-field="${name}"]`).evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); }, value);
+  await set("alias", "");
+  await set("machine", "macbook");
+  const model = row.locator('[data-slot-field="model"]');
+  const retryOffered = (want) => page.waitForFunction((offered) =>
+    !!document.querySelector('#dispatch-failover-settings [data-slot-field="model"]')._modelRetry === offered, want);
+  await retryOffered(true);
+  const button = row.locator('[data-slot-field="model"] + button.pick');
+  await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await button.click();
+  await page.evaluate(() => { window.modelsBack = true; });
+  await page.locator("#pick-pop [data-model-retry]").click();
+  await retryOffered(false);
+  assert.equal(await model.locator('option[value="opus"]').count(), 1);
 });

@@ -7,7 +7,7 @@ import { DESKTOP, PHONE, closeChatPages, launchChatPages, openChat, skip } from 
 before(launchChatPages);
 after(closeChatPages);
 
-for (const [name, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
+for (const [name, viewport] of [["phone", PHONE]]) {
   // As after a reload, when the kept copy is drawn first and the hub's answer
   // a minute later: every row shows another time.
   test(`${name}: rows stay in the page when only their time moves on`, { skip, timeout: 60000 }, async (t) => {

@@ -290,19 +290,22 @@ func TestDispatchSuccessStartsLadderOver(t *testing.T) {
 		})
 	}
 	for name, tc := range map[string]struct {
-		end  string
-		want int
+		kind, end string
+		want      int
 	}{
-		"Claude finished":    {claudeSaid(`"end_turn"`, "finished") + claudeTurnTime, 0},
-		"Claude interrupted": {claudeSaid(`"tool_use"`, "still looking") + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n", 5},
+		"Claude finished":                 {"claude", claudeSaid(`"end_turn"`, "finished") + claudeTurnTime, 0},
+		"Claude interrupted":              {"claude", claudeSaid(`"tool_use"`, "still looking") + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}` + "\n", 5},
+		"Antigravity finished":            {"agy", ended("agy", "finished"), 0},
+		"Antigravity stopped with a tool": {"agy", agySaid("RUNNING", "", "still looking"), 5},
+		"Antigravity without a word":      {"agy", "", 5},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newSettleFixture(t, "claude", false)
+			f := newSettleFixture(t, tc.kind, false)
 			f.w.Conv, f.w.ConvTrigger, f.w.Thread = "", "", mainThread
 			f.sp.st.Triggers = append(f.sp.st.Triggers, &Trigger{ID: "t7", Status: "delivered", Targets: []string{f.w.Name}, Thread: mainThread})
 			key := workerTargetRef(f.w).key()
 			f.sp.dispatchFailover.Cooldowns = map[string]routerCooldownEntry{key: {Key: key, ConsecutiveExhaustions: 5}}
-			f.write(askedLine(t, "claude", "t7") + tc.end)
+			f.write(askedLine(t, tc.kind, "t7") + tc.end)
 			f.sp.workerSettled(t.Context(), f.w, false)
 			if got := f.sp.dispatchFailover.Cooldowns[key].ConsecutiveExhaustions; got != tc.want {
 				t.Fatalf("%d failures counted afterwards, want %d", got, tc.want)
@@ -322,6 +325,8 @@ func TestSmallModelWaitsForTheTimeInTheError(t *testing.T) {
 		"try again":                 {"", `{"error":{"message":"Rate limited, please try again in 20m"}}`, 20 * time.Minute},
 		"plain text":                {"", "quota exceeded, resets in 2h", 2 * time.Hour},
 		"in Chinese":                {"", `{"error":{"message":"额度不足，2小时后重置"}}`, 2 * time.Hour},
+		"retry in":                  {"", `{"error":{"message":"Quota exceeded.\nPlease retry in 10h53m20.5s."}}`, 10*time.Hour + 53*time.Minute + 20*time.Second + 500*time.Millisecond},
+		"retry in under a minute":   {"", `{"error":{"message":"Please retry in 34.07s."}}`, time.Minute},
 		"past the cap":              {"", `{"error":{"message":"resets in 3d"}}`, 24 * time.Hour},
 		"the header goes first":     {"600", `{"error":{"message":"resets in 3h"}}`, 10 * time.Minute},
 		"neither: the ladder's 15m": {"", `{"error":{"message":"quota exceeded"}}`, 15 * time.Minute},

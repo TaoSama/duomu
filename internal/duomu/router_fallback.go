@@ -150,7 +150,7 @@ func capLadderCooldowns(cooldowns map[string]routerCooldownEntry, now time.Time)
 			continue
 		}
 		failed := entry.ExhaustedAt
-		if entry.LastProbeResult == probeLimited && entry.LastProbeAt.After(failed) {
+		if (entry.LastProbeResult == probeLimited || entry.LastProbeResult == probeError) && entry.LastProbeAt.After(failed) {
 			failed = entry.LastProbeAt
 		}
 		if failed.After(now) { // the clock went back

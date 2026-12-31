@@ -1,0 +1,33 @@
+name: Daily layout checks
+
+# Browser suites about layout, spacing and drawing effort. They are DAILY_BROWSER_TESTS in
+# scripts/check.py: too slow for every push, and what they catch loses no data.
+on:
+  schedule:
+    # 03:37 in Beijing, when few pushes wait for a runner.
+    - cron: '37 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-layout-${{ github.ref }}
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-go
+      - uses: ./.github/actions/setup-browser
+      - name: Test layout shard ${{ matrix.shard }}
+        run: python3 scripts/check.py --component browser-daily --shard-index ${{ matrix.shard }} --shard-count 4

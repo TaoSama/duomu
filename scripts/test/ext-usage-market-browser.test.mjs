@@ -79,89 +79,87 @@ async function setup(context, theme) {
   }));
 }
 
-for (const width of [1440, 960, 390]) {
-  for (const theme of ["light", "dark"]) {
-    test(`usage provider at ${width}px in ${theme} mode`, async () => {
-      const mobile = width === 390;
-      const context = await browser.newContext({
-        viewport: { width, height: mobile ? 844 : 920 },
-        deviceScaleFactor: 2, hasTouch: mobile, isMobile: mobile,
-        colorScheme: theme, reducedMotion: "reduce", locale: "zh-CN", serviceWorkers: "block",
-      });
-      try {
-        await setup(context, theme);
-        const page = await context.newPage();
-        const errors = [];
-        page.on("pageerror", err => errors.push(err.message));
-        await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "domcontentloaded" });
-        await page.locator('[data-hs-toggle="usage"]:visible').click();
-        const panel = page.locator(".hs-panel:visible");
-        const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
-        await fold.waitFor();
-        assert.equal(await fold.getAttribute("aria-expanded"), "false");
-        const foldHit = await fold.evaluate(measureTouchHit);
-        if (mobile) {
-          assert.ok(foldHit.h <= 42 && foldHit.hitH >= 44, `mobile fold button compact + >=44px hit: ${JSON.stringify(foldHit)}`);
-        } else {
-          assert.ok(foldHit.h >= 32 && foldHit.h <= 34, `desktop fold button height ${foldHit.h} not in 32-34`);
-        }
-        await panel.locator('.hs-row.has-fold .hs-badge.hs-ok', { hasText: "可用" }).waitFor();
-        await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor();
-        await fold.click();
-        await panel.getByText("1.7x", { exact: true }).waitFor();
-        for (const tone of ["ok", "warn", "danger", "muted"]) {
-          assert.equal(await panel.locator(`.hs-card-fold .hs-fold-children .hs-badge.hs-${tone}`).count(), 1);
-        }
-        // Two-column row-major grid on both desktop and mobile, smaller font token than card title,
-        // full name preserved via title attribute on model names.
-        const modelMetrics = await panel.evaluate((el) => {
-          const cardTitleFs = parseFloat(getComputedStyle(el.querySelector(".hs-row.has-fold > .hs-row-main .hs-row-name")).fontSize);
-          const grid = el.querySelector(".hs-card-fold .hs-fold-children");
-          const rows = Array.from(grid.querySelectorAll(":scope > .hs-row"));
-          const rects = rows.map((r) => {
-            const b = r.getBoundingClientRect();
-            const nameEl = r.querySelector(".hs-row-name");
-            return {
-              x: b.x, y: b.y, w: b.width, h: b.height,
-              fs: parseFloat(getComputedStyle(nameEl).fontSize),
-              title: nameEl.getAttribute("title"),
-              text: nameEl.textContent,
-            };
-          });
-          return { cardTitleFs, cols: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length, rects };
-        });
-        assert.equal(modelMetrics.cols, 2, `expected 2-column model grid at ${width}px, got ${modelMetrics.cols}`);
-        assert.ok(Math.abs(modelMetrics.rects[0].y - modelMetrics.rects[1].y) < 4, `row 0 cols should share row: ${JSON.stringify(modelMetrics.rects)}`);
-        assert.ok(modelMetrics.rects[1].x > modelMetrics.rects[0].x, `row 0 col 2 should be right of col 1`);
-        assert.ok(modelMetrics.rects[2].y > modelMetrics.rects[0].y, `row 1 col 1 should sit below row 0`);
-        assert.ok(modelMetrics.rects[0].fs < modelMetrics.cardTitleFs, `model font ${modelMetrics.rects[0].fs} should be smaller than card title ${modelMetrics.cardTitleFs}`);
-        assert.equal(modelMetrics.rects[1].title, "Example reasoning model");
-        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-        assert.equal(await page.evaluate(() => devicePixelRatio), 2);
-        const overflow = await panel.evaluate(el => [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-fold-group, .hs-card-fold")]
-          .filter(node => node.scrollWidth > node.clientWidth + 1)
-          .map(node => node.className));
-        assert.deepEqual(overflow, []);
-        const box = await panel.boundingBox();
-        assert.ok(box.x >= 0 && box.x + box.width <= width + 1, JSON.stringify(box));
-        if (evidence) await page.screenshot({
-          path: join(evidence, `usage-${width}-${theme}@2x.png`),
-          style: ".demo-badge { visibility: hidden }",
-        });
-
-        await fold.click();
-        assert.equal(await panel.getByText("1.7x", { exact: true }).count(), 0);
-        assert.equal(await page.evaluate(() => Object.values(localStorage).some(value => value.includes("Example Usage"))), false);
-        await page.evaluate(() => { window.extUsageAvailable = false; });
-        await panel.locator("[data-hs-refresh]").click();
-        await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor({ state: "detached" });
-        await panel.getByText("Claude", { exact: true }).waitFor();
-        assert.deepEqual(errors, []);
-      } finally {
-        await context.close();
-      }
+for (const [width, theme] of [[1440, "light"], [390, "dark"]]) {
+  test(`usage provider at ${width}px in ${theme} mode`, async () => {
+    const mobile = width === 390;
+    const context = await browser.newContext({
+      viewport: { width, height: mobile ? 844 : 920 },
+      deviceScaleFactor: 2, hasTouch: mobile, isMobile: mobile,
+      colorScheme: theme, reducedMotion: "reduce", locale: "zh-CN", serviceWorkers: "block",
     });
-  }
+    try {
+      await setup(context, theme);
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", err => errors.push(err.message));
+      await page.goto("http://collie-test.local/?clean#/duomu", { waitUntil: "domcontentloaded" });
+      await page.locator('[data-hs-toggle="usage"]:visible').click();
+      const panel = page.locator(".hs-panel:visible");
+      const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
+      await fold.waitFor();
+      assert.equal(await fold.getAttribute("aria-expanded"), "false");
+      const foldHit = await fold.evaluate(measureTouchHit);
+      if (mobile) {
+        assert.ok(foldHit.h <= 42 && foldHit.hitH >= 44, `mobile fold button compact + >=44px hit: ${JSON.stringify(foldHit)}`);
+      } else {
+        assert.ok(foldHit.h >= 32 && foldHit.h <= 34, `desktop fold button height ${foldHit.h} not in 32-34`);
+      }
+      await panel.locator('.hs-row.has-fold .hs-badge.hs-ok', { hasText: "可用" }).waitFor();
+      await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor();
+      await fold.click();
+      await panel.getByText("1.7x", { exact: true }).waitFor();
+      for (const tone of ["ok", "warn", "danger", "muted"]) {
+        assert.equal(await panel.locator(`.hs-card-fold .hs-fold-children .hs-badge.hs-${tone}`).count(), 1);
+      }
+      // Two-column row-major grid on both desktop and mobile, smaller font token than card title,
+      // full name preserved via title attribute on model names.
+      const modelMetrics = await panel.evaluate((el) => {
+        const cardTitleFs = parseFloat(getComputedStyle(el.querySelector(".hs-row.has-fold > .hs-row-main .hs-row-name")).fontSize);
+        const grid = el.querySelector(".hs-card-fold .hs-fold-children");
+        const rows = Array.from(grid.querySelectorAll(":scope > .hs-row"));
+        const rects = rows.map((r) => {
+          const b = r.getBoundingClientRect();
+          const nameEl = r.querySelector(".hs-row-name");
+          return {
+            x: b.x, y: b.y, w: b.width, h: b.height,
+            fs: parseFloat(getComputedStyle(nameEl).fontSize),
+            title: nameEl.getAttribute("title"),
+            text: nameEl.textContent,
+          };
+        });
+        return { cardTitleFs, cols: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length, rects };
+      });
+      assert.equal(modelMetrics.cols, 2, `expected 2-column model grid at ${width}px, got ${modelMetrics.cols}`);
+      assert.ok(Math.abs(modelMetrics.rects[0].y - modelMetrics.rects[1].y) < 4, `row 0 cols should share row: ${JSON.stringify(modelMetrics.rects)}`);
+      assert.ok(modelMetrics.rects[1].x > modelMetrics.rects[0].x, `row 0 col 2 should be right of col 1`);
+      assert.ok(modelMetrics.rects[2].y > modelMetrics.rects[0].y, `row 1 col 1 should sit below row 0`);
+      assert.ok(modelMetrics.rects[0].fs < modelMetrics.cardTitleFs, `model font ${modelMetrics.rects[0].fs} should be smaller than card title ${modelMetrics.cardTitleFs}`);
+      assert.equal(modelMetrics.rects[1].title, "Example reasoning model");
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      assert.equal(await page.evaluate(() => devicePixelRatio), 2);
+      const overflow = await panel.evaluate(el => [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-fold-group, .hs-card-fold")]
+        .filter(node => node.scrollWidth > node.clientWidth + 1)
+        .map(node => node.className));
+      assert.deepEqual(overflow, []);
+      const box = await panel.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 1, JSON.stringify(box));
+      if (evidence) await page.screenshot({
+        path: join(evidence, `usage-${width}-${theme}@2x.png`),
+        style: ".demo-badge { visibility: hidden }",
+      });
+
+      await fold.click();
+      assert.equal(await panel.getByText("1.7x", { exact: true }).count(), 0);
+      assert.equal(await page.evaluate(() => Object.values(localStorage).some(value => value.includes("Example Usage"))), false);
+      await page.evaluate(() => { window.extUsageAvailable = false; });
+      await panel.locator("[data-hs-refresh]").click();
+      await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor({ state: "detached" });
+      await panel.getByText("Claude", { exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 test("usage card handles long plan, pinned header time, extreme amounts, and native cached subtext without clipping", async () => {

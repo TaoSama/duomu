@@ -115,6 +115,12 @@ func (sp *Super) refreshRouterProbeSource(ctx context.Context) error {
 	return nil
 }
 
+// routerInUseLocked reports whether someone carried on by hand after every
+// channel ran out. A pane that waits at a quota dialog is not in use.
+func (sp *Super) routerInUseLocked(agent liveAgent, now time.Time) bool {
+	return agent.Status == "working" || !sp.webTypingUntilLocked(now).IsZero()
+}
+
 func (sp *Super) routerPrimaryProbeAllowedLocked(purpose routerProbePurpose, agent liveAgent, now time.Time) error {
 	rt := sp.routerFallback
 	if !sp.st.Settings.RouterFailover.Enabled || rt.Primary.Kind == "" {
@@ -133,6 +139,9 @@ func (sp *Super) routerPrimaryProbeAllowedLocked(purpose routerProbePurpose, age
 			cooldown := rt.Cooldowns[rt.Primary.key()].CooldownEnd
 			if cooldown.IsZero() || cooldown.After(now) {
 				return errRouterProbeChanged
+			}
+			if sp.routerInUseLocked(agent, now) {
+				return errRouterProbeBusy
 			}
 			return nil
 		}

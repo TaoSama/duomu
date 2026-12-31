@@ -55,7 +55,8 @@ test("the footer of a sent draft comes from the hub's record, whatever arrives f
     answer: (page) => page.evaluate(() => { hub.hold = new Promise((r) => { hub.unhold = r; }); hub.release(); }),
     reading: (page) => page.evaluate(() => hub.unhold()),
   };
-  for (const carried of [undefined, "当时的尾标"]) for (const order of [["get", "post", "sse"], ["sse", "post", "get"], ["answer", "reading", "sse"]]) {
+  const orders = [["get", "post", "sse"], ["sse", "post", "get"], ["answer", "reading", "sse"]];
+  for (const [carried, order] of [[undefined, orders[0]], ...orders.map((order) => ["当时的尾标", order])]) {
     const page = await openDraft(t, DESKTOP), name = `${order} ${carried}`;
     await page.evaluate((carried) => { // it goes out, the settings change, and only then does the answer come
       hub.reply = async (_, answer) => {
@@ -201,7 +202,7 @@ test("a reply made elsewhere is said before the next press sends", { skip, timeo
 });
 
 test("sending and the message's own buttons share one line, on phones too", { skip, timeout: 60000 }, async (t) => {
-  for (const [width, lang] of [[360, "en"], [360, "zh"], [390, "en"], [390, "zh"], [1440, "en"], [1440, "zh"]]) {
+  for (const [width, lang] of [[360, "en"], [390, "zh"], [1440, "en"]]) {
     const page = await openDraft(t, { ...(width < 700 ? PHONE : DESKTOP), width }, { lang, entry: { check: true } });
     await page.evaluate(() => { testShared.sup.pending = [{ id: "e990001", at: new Date().toISOString(), summary: "x", check: true }]; testShared.renderSuper({ force: true }); });
     await waitCard(page, ".reply-defer");

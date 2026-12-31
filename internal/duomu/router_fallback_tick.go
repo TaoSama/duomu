@@ -119,6 +119,9 @@ func (sp *Super) recoveredRouterSpareLocked(now time.Time) (routerTargetRef, boo
 		!due.After(now) && now.Before(due.Add(routerProbeTTL)) {
 		return routerTargetRef{}, false
 	}
+	if agent, _ := sp.cachedRouterLiveLocked(time.Now()); sp.routerInUseLocked(agent, now) {
+		return routerTargetRef{}, false
+	}
 	for _, slot := range sp.st.Settings.RouterFailover.Chain {
 		target := slot.target()
 		cooldown := rt.Cooldowns[target.key()]
@@ -162,7 +165,11 @@ func (sp *Super) resumeRouterOnSpare(ctx context.Context) {
 		log.Printf("check recovered Router backup: %v", err)
 		return
 	}
-	gen := next.SwitchGen
+	snap, _, err := sp.routerProbeSnapshotLocked()
+	if err != nil {
+		sp.mu.Unlock()
+		return // the pane changed: the next check starts from the new one
+	}
 	sp.routerProbeRunning = true
 	sp.mu.Unlock()
 
@@ -171,8 +178,9 @@ func (sp *Super) resumeRouterOnSpare(ctx context.Context) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.routerProbeRunning = false
-	if sourceErr != nil || ctx.Err() != nil || sp.routerFallback.SwitchGen != gen ||
-		!sp.st.Settings.RouterFailover.AutoRestore || sp.routerPrimaryProbeAllowedLocked(routerProbeOnly, liveAgent{}, sp.now()) != nil {
+	current, agent, err := sp.routerProbeSnapshotLocked()
+	if sourceErr != nil || ctx.Err() != nil || err != nil || current != snap || sp.routerInUseLocked(agent, sp.now()) ||
+		sp.routerPrimaryProbeAllowedLocked(routerProbeOnly, liveAgent{}, sp.now()) != nil {
 		return
 	}
 	if err := sp.finishRouterSpareCheckLocked(target, result); err != nil {
@@ -185,7 +193,7 @@ func (sp *Super) finishRouterSpareCheckLocked(target routerTargetRef, result rou
 	next := sp.routerFallback.clone()
 	cooldown := next.Cooldowns[key]
 	cooldown.LastProbeResult = result.Status
-	if result.Status == probeLimited {
+	if result.Status == probeLimited || result.Status == probeError {
 		cooldown.cool(sp.st.Settings.RouterFailover, now, result.ResetAt, result.Source, result.ResetWindowKind)
 	}
 	next.Cooldowns[key] = cooldown

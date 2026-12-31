@@ -294,7 +294,8 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 
 // dispatchTurnComplete reports whether w's channel has failures to clear and
 // the log states that the turn trigger started ended normally. Without trigger
-// it is the last one delivered to w.
+// it is the last one delivered to w. Antigravity logs state no end: there
+// trigger's own answer counts, for the cooldown alone and not as a turnProof.
 func (sp *Super) dispatchTurnComplete(ctx context.Context, w *Worker, trigger string) bool {
 	target := workerTargetRef(w)
 	sp.mu.Lock()
@@ -307,6 +308,10 @@ func (sp *Super) dispatchTurnComplete(ctx context.Context, w *Worker, trigger st
 	sp.mu.Unlock()
 	if !pending || trigger == "" {
 		return false
+	}
+	if w.Kind == "agy" {
+		_, answered := sp.lastReplyDetails(ctx, w, 0, false, trigger, time.Time{}).finalAnswer()
+		return answered
 	}
 	pane, _ := split(w.PaneID)
 	proof := sp.proveConvTurn(ctx, convTurnBinding{machine: w.Machine, pane: pane, kind: w.Kind, session: w.Session, trigger: trigger})

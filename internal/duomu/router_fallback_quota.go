@@ -27,6 +27,7 @@ var (
 	routerPoolExhaustedRe = regexp.MustCompile(`(?i)\b(?:no available accounts|all accounts (?:are )?(?:rate[- ]?limited|exhausted|cooling)|account pool exhausted|pool has no healthy)\b|账号池已?(?:耗尽|用完|无可用账号)|暂无可用账号|所有账号均已限流`)
 	routerQuotaAccountRe  = regexp.MustCompile(`(?i)(?:^|[\s,"'{(])(?:account[_ -]?id|tenant[_ -]?id|账号\s*ID|租户\s*ID)["']?\s*[:=]\s*["']?([a-z0-9][a-z0-9_.@-]{0,127})(?:["',}\s)]|$)`)
 	quotaChineseResetRe   = regexp.MustCompile(`(\d{1,4})\s*(天|小时|分钟)后重置`)
+	quotaRetryInRe        = regexp.MustCompile(`(?i)\bretry\s+in\s+(\d[\d.hms]*[hms])`)
 	quotaExplicitResetRe  = regexp.MustCompile(`(?i)(?:resets?\s+at\s+|重置(?:时间)?[：:\s]*)(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?\s*(?:Z\b|UTC\b|[+-]\d\d:?\d\d))`)
 	quotaResetLocalDayRe  = regexp.MustCompile(`(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d\d)`)
 	quotaResetTodayRe     = regexp.MustCompile(`(?:今日|今天)\s*(\d{1,2}):(\d\d)`)
@@ -77,6 +78,11 @@ func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 			if wait := parseResetDuration(duration); wait > 0 {
 				return now.Add(wait), strings.TrimSpace(m[0])
 			}
+		}
+	}
+	if m := quotaRetryInRe.FindStringSubmatch(raw); m != nil {
+		if wait, err := time.ParseDuration(strings.ToLower(m[1])); err == nil && wait > 0 {
+			return now.Add(wait), m[0]
 		}
 	}
 	if m := quotaChineseResetRe.FindStringSubmatch(raw); m != nil {

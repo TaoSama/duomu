@@ -151,6 +151,7 @@ func runNode(args []string) {
 			_ = searchDB.Close()
 		}()
 	}
+	srv.haVoter = newHAVoter(dir)
 	api := srv.NodeRoutes()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

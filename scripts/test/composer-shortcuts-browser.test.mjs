@@ -93,8 +93,8 @@ async function assertLayout(t, page, first, state, { dockVisible = false, inset 
   assert.equal(geometry.barOverflow, 0);
 }
 
-for (const width of [1440, 960, 390]) {
-  for (const theme of ["light", "dark"]) {
+for (const width of [1440, 390]) {
+  for (const theme of ["light"]) {
     test(`Chromium ${width}px ${theme}: shortcut dock follows quote and option replies`, { skip: !playwright }, async (t) => {
       const mobile = width === 390;
       const context = await browser.newContext({

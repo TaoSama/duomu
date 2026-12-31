@@ -1,8 +1,12 @@
 package duomu
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -92,6 +96,125 @@ func TestRouterResumeStaysQuiet(t *testing.T) {
 	rt.Phase, rt.Intent = fallbackActive, nil
 	if healthy := sp.healthyRouterFallbackLocked(); healthy == nil || healthy.ResumeNotice != "" {
 		t.Fatalf("a turn that ended well did not close the outage: %+v", healthy)
+	}
+}
+
+// A check that fails by itself, say on an expired login, waits like a limit.
+func TestRouterResumeBacksOffAfterFailedChecks(t *testing.T) {
+	sp, backup, now := newExhaustedRouterTest(t, true)
+	start := sp.routerFallback.Cooldowns[backup.key()].CooldownEnd
+	*now = start
+	var checks []int
+	for ; now.Sub(start) < 24*time.Hour; *now = now.Add(time.Minute) {
+		if target, ok := sp.recoveredRouterSpareLocked(*now); ok {
+			checks = append(checks, int(now.Sub(start).Minutes()))
+			if err := sp.finishRouterSpareCheckLocked(target, routerQuotaProbe{Status: probeError}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(checks) != 26 || !slices.Equal(checks[:5], []int{0, 15, 45, 75, 135}) || len(sp.notifyBuf) != 0 {
+		t.Fatalf("a day of failed checks: %d at minutes %v, notices %+v", len(checks), checks, sp.notifyBuf)
+	}
+}
+
+// Someone who carries on by hand after every channel ran out keeps the pane. A
+// pane that waits at the quota dialog is free.
+func TestRouterResumeLeavesAPaneInUse(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		typing bool
+		free   bool
+	}{{"idle", false, true}, {"blocked", false, true}, {"working", false, false}, {"idle", true, false}} {
+		t.Run(fmt.Sprintf("%s typing=%v", tc.status, tc.typing), func(t *testing.T) {
+			sp, f, pane := newRouterProbeTest(t, fallbackExhausted, true)
+			now := sp.now()
+			sp.nowFn = func() time.Time { return now }
+			policy := &sp.st.Settings.RouterFailover
+			policy.AutoRestore = true
+			policy.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "claude"}}
+			f.mu.Lock()
+			f.panes[pane].status = tc.status
+			f.mu.Unlock()
+			if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.typing {
+				sp.webTyping = map[string]time.Time{"tab": now.Add(time.Minute)}
+			}
+			rt := &sp.routerFallback
+			key := rt.Primary.key()
+			rt.Cooldowns[key] = routerCooldownEntry{Key: key, CooldownEnd: now.Add(72 * time.Hour)}
+			if _, ok := sp.recoveredRouterSpareLocked(now); ok != tc.free {
+				t.Errorf("a backup may take over: %v, want %v", ok, tc.free)
+			}
+			rt.Cooldowns[key] = routerCooldownEntry{Key: key, CooldownEnd: now.Add(-time.Minute)}
+			agent, _ := sp.cachedRouterLiveLocked(time.Now())
+			if err := sp.routerPrimaryProbeAllowedLocked(routerProbeAutomatic, agent, now); (err == nil) != tc.free {
+				t.Errorf("the primary may take over: %v, want free=%v", err, tc.free)
+			}
+		})
+	}
+}
+
+// What changes while the backup is checked counts too.
+func TestRouterResumeRechecksAfterTheCheck(t *testing.T) {
+	for name, change := range map[string]func(sp *Super, f *fakeHerdr, pane string){
+		"nothing": nil,
+		"the backup is switched off": func(sp *Super, _ *fakeHerdr, _ string) {
+			sp.st.Settings.RouterFailover.Chain[0].Enabled = false
+		},
+		"the user types": func(sp *Super, _ *fakeHerdr, _ string) {
+			sp.webTyping = map[string]time.Time{"tab": sp.now().Add(time.Minute)}
+		},
+		"the pane works again": func(_ *Super, f *fakeHerdr, pane string) {
+			f.mu.Lock()
+			f.panes[pane].status = "working"
+			f.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installRouterProbeCodex(t)
+			sp, f, pane := newRouterProbeTest(t, fallbackExhausted, true)
+			entered, release := make(chan struct{}), make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(entered)
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"r","object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":1,"output_tokens":1}}`)
+			}))
+			defer upstream.Close()
+			config := fmt.Sprintf("model_provider=\"fx\"\n[model_providers.fx]\nname=\"fx\"\nbase_url=%q\nenv_key=\"OPENAI_API_KEY\"\nwire_api=\"responses\"\n", upstream.URL+"/v1")
+			t.Setenv("OPENAI_API_KEY", "fixture-key")
+			if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			policy := &sp.st.Settings.RouterFailover
+			policy.AutoRestore = true
+			policy.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "codex", Model: "fixture-model", AccountMode: RouterAccountSingle}}
+			sp.st.Settings.RouterKind, sp.st.Settings.RouterModel = "claude", ""
+			rt := &sp.routerFallback
+			rt.Primary = primaryRouterTarget(sp.st.Settings)
+			rt.PendingTail = &coldSwitchTailRef{Gen: rt.SwitchGen, CreatedAt: sp.now(), CutoffEntryN: 1}
+			rt.Cooldowns[rt.Primary.key()] = routerCooldownEntry{Key: rt.Primary.key(), CooldownEnd: sp.now().Add(72 * time.Hour)}
+			done := make(chan struct{})
+			go func() { defer close(done); sp.resumeRouterOnSpare(t.Context()) }()
+			select {
+			case <-entered:
+			case <-done:
+				t.Fatal("the backup was never checked")
+			}
+			if change != nil {
+				sp.mu.Lock()
+				change(sp, f, pane)
+				sp.mu.Unlock()
+			}
+			close(release)
+			<-done
+			if switched := rt.Intent != nil; switched != (change == nil) {
+				t.Fatalf("switched to the backup: %v", switched)
+			}
+		})
 	}
 }
 

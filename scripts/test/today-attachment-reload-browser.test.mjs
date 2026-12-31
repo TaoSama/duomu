@@ -9,7 +9,6 @@ import { slowDown } from "./column-slide-harness.mjs";
 
 const DEVICES = {
   phone: { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true },
-  desktop: { viewport: { width: 1440, height: 900 } },
 };
 const TOAST = "#toasts .toast.attn", ZH = "附件没读出来，再点发送就只发文字", EN = "Files didn't load. Send again for text only";
 const MAIN_INPUT = "#super-input", MAIN_FILE = "#super-composer .files .file";

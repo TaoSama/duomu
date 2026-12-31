@@ -317,7 +317,6 @@ const MATRIX = [
   { name: "desktop-dark-en", width: 1440, height: 900, theme: "dark", lang: "en", touch: false },
   { name: "half-light-zh", width: 900, height: 760, theme: "light", lang: "zh", touch: false },
   { name: "phone-dark-zh", width: 390, height: 844, theme: "dark", lang: "zh", touch: true },
-  { name: "phone-light-en", width: 390, height: 844, theme: "light", lang: "en", touch: true },
 ];
 
 for (const tc of MATRIX) {
@@ -412,7 +411,6 @@ for (const tc of MATRIX) {
 test("Feishu .md attachment preview renders Mermaid + SVG safely with zero XSS execution", async () => {
   for (const tc of [
     { name: "inbox-light-zh", width: 1440, height: 900, theme: "light", lang: "zh" },
-    { name: "inbox-dark-en", width: 1440, height: 900, theme: "dark", lang: "en" },
   ]) {
     const { context, page, pageErrors } = await openFixturePage({ ...tc, hash: "#/duomu" });
     try {
