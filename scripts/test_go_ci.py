@@ -337,6 +337,13 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(check.merge_browser_tests([daily, "web/index.html"]), (*check.BROWSER_TESTS, daily))
         self.assertNotIn(other, check.merge_browser_tests([daily]))
 
+    def test_checks_without_a_browser_leave_out_every_registered_suite(self):
+        with mock.patch.object(check, "run") as run:
+            check.run_frontend_unit()
+        ran = {str(Path(name).relative_to(check.ROOT)) for name in run.call_args.args[0][2:]}
+        self.assertTrue(ran)
+        self.assertEqual(ran & {*check.BROWSER_TESTS, *check.DAILY_BROWSER_TESTS}, set())
+
     def with_browser_times(self, times):
         directory = tempfile.TemporaryDirectory(prefix="browser-times-")
         self.addCleanup(directory.cleanup)

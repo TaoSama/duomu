@@ -502,7 +502,7 @@ def run_frontend_unit(*, env=None):
     for source in sources:
         run(["node", "--check", source], env=env)
     run(["node", "scripts/check-design-system.mjs"], env=env)
-    mandatory = {ROOT / name for name in BROWSER_TESTS}
+    mandatory = {ROOT / name for name in (*BROWSER_TESTS, *DAILY_BROWSER_TESTS)}
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
         raise CheckError("no frontend tests found")
