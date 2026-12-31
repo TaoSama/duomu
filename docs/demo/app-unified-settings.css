@@ -7,6 +7,7 @@
 #settings-tabs a[aria-current="page"] { background: var(--bg-3); color: var(--fg); font-weight: var(--fw-medium); }
 
 #duomu-settings-body { scroll-padding-block: 12px calc(var(--btn-h) + 26px); }
+#duomu-settings-body:has(:is(select[data-slot-field], select[data-fallback-primary-retry]) + .pick[aria-expanded="true"]) { overflow-anchor: none; }
 #prefs-body .pref .seg[data-pref="dockBadge"] { height: max(32px, var(--seg-h)); }
 #prefs-body .pref .seg[data-pref="dockBadge"] button { height: calc(max(32px, var(--seg-h)) - 4px); }
 
