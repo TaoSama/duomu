@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 TEST_PROCS = 4
-COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser", "larkx")
+COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser", "browser-daily", "larkx")
 # The Chinese font every computer has to measure the pages with.
 CJK_FONT = "Noto Sans CJK"
 CJK_FONT_PACKAGE = "fonts-noto-cjk"
@@ -45,41 +45,27 @@ BROWSER_TIME_DRIFT, BROWSER_TIME_DRIFT_SECONDS = 0.25, 15
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
     "scripts/test/main-route-browser.test.mjs",
-    "scripts/test/message-toolbar-browser.test.mjs",
-    "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",
     "scripts/test/inbox-urgent-mention-browser.test.mjs",
     "scripts/test/inbox-draft-reply-target-browser.test.mjs",
     "scripts/test/inbox-profile-browser.test.mjs",
     "scripts/test/ext-usage-market-browser.test.mjs",
     "scripts/test/header-status-fresh-timeout-browser.test.mjs",
-    "scripts/test/icon-tooltip-browser.test.mjs",
-    "scripts/test/router-failover-banner-browser.test.mjs",
-    "scripts/test/mobile-dense-settings-browser.test.mjs",
     "scripts/test/router-failover-row-browser.test.mjs",
-    "scripts/test/small-model-failover-browser.test.mjs",
     "scripts/test/small-model-failover-hub-browser.test.mjs",
     "scripts/test/top-status-alert-banner-browser.test.mjs",
     "scripts/test/top-status-alert-sse-browser.test.mjs",
     "scripts/test/state-patch-browser.test.mjs",
     "scripts/test/state-patch-drafts-browser.test.mjs",
     "scripts/test/state-patch-signout-browser.test.mjs",
-    "scripts/test/dock-badge-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/stale-error-state-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
-    "scripts/test/mobile-topbar-layout-browser.test.mjs",
-    "scripts/test/foldable-source-policies-browser.test.mjs",
-    "scripts/test/foldable-topbar-responsive-browser.test.mjs",
-    "scripts/test/narrow-column-content-browser.test.mjs",
-    "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
-    "scripts/test/fold-sidebar-search-icon-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/mobile-tab-fresh-browser.test.mjs",
     "scripts/test/mobile-tab-press-browser.test.mjs",
-    "scripts/test/mobile-inbox-perf-browser.test.mjs",
     "scripts/test/mobile-inbox-window-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/chat-press-hold-browser.test.mjs",
@@ -88,25 +74,12 @@ BROWSER_TESTS = (
     "scripts/test/chat-draft-inbox-browser.test.mjs",
     "scripts/test/composer-draft-flush-browser.test.mjs",
     "scripts/test/mobile-inbox-badge-browser.test.mjs",
-    "scripts/test/mobile-more-timer-badge-browser.test.mjs",
-    "scripts/test/mobile-update-bar-browser.test.mjs",
-    "scripts/test/page-state-classes-browser.test.mjs",
-    "scripts/test/mobile-inbox-skipped-rows-browser.test.mjs",
-    "scripts/test/layout-reads-browser.test.mjs",
-    "scripts/test/file-rows-browser.test.mjs",
-    "scripts/test/offscreen-rows-browser.test.mjs",
-    "scripts/test/sidebar-first-screen-browser.test.mjs",
-    "scripts/test/column-slide-place-browser.test.mjs",
-    "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
-    "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
     "scripts/test/inbox-emoji-panel-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
     "scripts/test/file-reader-rich-markdown-browser.test.mjs",
     "scripts/test/preview-inline-git-diff-browser.test.mjs",
-    "scripts/test/multifile-sticky-diff-browser.test.mjs",
-    "scripts/test/boot-logo-loader-browser.test.mjs",
     "scripts/test/early-api-browser.test.mjs",
     "scripts/test/dir-quick-create-browser.test.mjs",
     "scripts/test/project-scope-browser.test.mjs",
@@ -115,71 +88,36 @@ BROWSER_TESTS = (
     "scripts/test/history-owned-layers-browser.test.mjs",
     "scripts/test/mobile-tasks-pull-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
-    "scripts/test/workbench-nav-pair-browser.test.mjs",
-    "scripts/test/workbench-fused-v3-browser.test.mjs",
-    "scripts/test/workbench-overview-browser.test.mjs",
     "scripts/test/workbench-daily-brief-browser.test.mjs",
     "scripts/test/workbench-newtab-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
-    "scripts/test/mobile-control-sizes-browser.test.mjs",
-    "scripts/test/settings-row-layout-browser.test.mjs",
     "scripts/test/mobile-tasks-page-browser.test.mjs",
-    "scripts/test/ui-audit-batch3-browser.test.mjs",
-    "scripts/test/ui-audit-batch2-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/mobile-sheet-swipe-close-browser.test.mjs",
     "scripts/test/mobile-sheet-edits-browser.test.mjs",
     "scripts/test/mobile-sheet-unsaved-browser.test.mjs",
-    "scripts/test/thread-rail-overlap-browser.test.mjs",
-    "scripts/test/ui-pages-phone-browser.test.mjs",
-    "scripts/test/ui-pages-landscape-browser.test.mjs",
-    "scripts/test/ui-pages-foldable-browser.test.mjs",
-    "scripts/test/ui-pages-desktop-browser.test.mjs",
-    "scripts/test/ui-probes-browser.test.mjs",
-    "scripts/test/ui-options-browser.test.mjs",
-    "scripts/test/ui-menus-phone-browser.test.mjs",
-    "scripts/test/ui-menus-foldable-browser.test.mjs",
-    "scripts/test/query-rail-tooltip-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
-    "scripts/test/mobile-clipped-text-browser.test.mjs",
-    "scripts/test/mobile-dense-chat-browser.test.mjs",
     "scripts/test/mobile-load-states-browser.test.mjs",
-    "scripts/test/mobile-dense-lists-browser.test.mjs",
-    "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
-    "scripts/test/sidebar-compact-followup-browser.test.mjs",
-    "scripts/test/fold-sidebar-footer-browser.test.mjs",
-    "scripts/test/fold-sidebar-footer-drag-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
-    "scripts/test/sidebar-layout-browser.test.mjs",
-    "scripts/test/sidebar-layout-foldable-browser.test.mjs",
-    "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/workbench-ask-duomu-browser.test.mjs",
     "scripts/test/workbench-triage-answers-browser.test.mjs",
     "scripts/test/workbench-snooze-sync-browser.test.mjs",
     "scripts/test/workbench-shell-browser.test.mjs",
-    "scripts/test/memory-cards-browser.test.mjs",
     "scripts/test/workbench-hosted-pages-browser.test.mjs",
     "scripts/test/workbench-today-copy-browser.test.mjs",
-    "scripts/test/workbench-pages-layout-browser.test.mjs",
-    "scripts/test/layout-shift-more-wb-browser.test.mjs",
     "scripts/test/aside-handover-browser.test.mjs",
     "scripts/test/clipboard-rich-browser.test.mjs",
     "scripts/test/composer-shortcuts-browser.test.mjs",
     "scripts/test/crew-strip-external.test.mjs",
-    "scripts/test/crew-strip-layout.test.mjs",
     "scripts/test/ext-other-trigger-ui.test.mjs",
     "scripts/test/ext-working-reaction-ui.test.mjs",
     "scripts/test/ext-footer-color-ui.test.mjs",
     "scripts/test/handover-switch-browser.test.mjs",
     "scripts/test/header-status-recovery-browser.test.mjs",
     "scripts/test/html-multifile.test.mjs",
-    "scripts/test/html-multifile-phone-browser.test.mjs",
-    "scripts/test/input-groups.test.mjs",
-    "scripts/test/input-groups-phone-browser.test.mjs",
     "scripts/test/kb-map-topics-browser.test.mjs",
     "scripts/test/kb-placement-browser.test.mjs",
     "scripts/test/leader-chat-navigation-browser.test.mjs",
-    "scripts/test/leader-pin-hit-area.test.mjs",
     "scripts/test/mobile-chat-overflow.test.mjs",
     "scripts/test/mobile-msg-acts-persist-browser.test.mjs",
     "scripts/test/msg-trigger-chat-picker.test.mjs",
@@ -188,28 +126,18 @@ BROWSER_TESTS = (
     "scripts/test/prompt-buttons-browser.test.mjs",
     "scripts/test/resource-alerts-browser.test.mjs",
     "scripts/test/run-pane-readers-browser.test.mjs",
-    "scripts/test/share-card-appearance-browser.test.mjs",
     "scripts/test/share-external-browser.test.mjs",
-    "scripts/test/sidebar-filter-row-browser.test.mjs",
     "scripts/test/sidebar-fresh-pin-browser.test.mjs",
     "scripts/test/sidebar-offline-browser.test.mjs",
     "scripts/test/sidebar-search-browser.test.mjs",
-    "scripts/test/sidebar-sent-time-browser.test.mjs",
-    "scripts/test/task-panel-header-layout.test.mjs",
     "scripts/test/topic-card-message-actions-browser.test.mjs",
     "scripts/test/xfer-worker-fallback-browser.test.mjs",
     "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
     "scripts/test/scroll-e2e/scroll-yank-browser.test.mjs",
-    "scripts/test/foldable-layout.test.mjs",
-    "scripts/test/today-summary-shift-browser.test.mjs",
-    "scripts/test/today-fold-toggle-browser.test.mjs",
-    "scripts/test/shared-list-fold-browser.test.mjs",
-    "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/activity-logs-browser.test.mjs",
     "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs",
     "scripts/test/cite-jump-e2e/lark-reader.test.mjs",
     "scripts/test/cite-jump-e2e/new-tab.test.mjs",
-    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs",
     "scripts/test/feedback-browser.test.mjs",
     "scripts/test/header-status-cache-browser.test.mjs",
     "scripts/test/header-status-cache-r4-browser.test.mjs",
@@ -224,31 +152,111 @@ BROWSER_TESTS = (
     "scripts/test/inbox-copy-read-browser.test.mjs",
     "scripts/test/inbox-load-failure-browser.test.mjs",
     "scripts/test/inbox-preload-browser.test.mjs",
-    "scripts/test/inbox-loading-shift-browser.test.mjs",
-    "scripts/test/j-hit-overlap-browser.test.mjs",
     "scripts/test/unread-window-browser.test.mjs",
-    "scripts/test/layout-shift-hooks-browser.test.mjs",
-    "scripts/test/layout-shift-devices-browser.test.mjs",
-    "scripts/test/conn-row-hit-browser.test.mjs",
-    "scripts/test/conn-popover-fold-browser.test.mjs",
     "scripts/test/conn-device-latency-browser.test.mjs",
     "scripts/test/conn-popover-actions-menu-browser.test.mjs",
-    "scripts/test/conn-sheet-consistency-browser.test.mjs",
-    "scripts/test/fold-sidebar-restore-browser.test.mjs",
     "scripts/test/thread-rail-browser.test.mjs",
     "scripts/test/touch-hit-browser.test.mjs",
     "scripts/test/demo-midnight-browser.test.mjs",
     "scripts/test/paste-cards.test.mjs",
-    "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/topic-selected-first-browser.test.mjs",
-    "scripts/test/landscape-topic-pending-browser.test.mjs",
     "scripts/test/page-scripts-browser.test.mjs",
     "scripts/test/today-inline-capture-browser.test.mjs",
     "scripts/test/today-capture-loss-browser.test.mjs",
     "scripts/test/today-attachment-reload-browser.test.mjs",
+    "scripts/test/dock-badge-browser.test.mjs",
+    "scripts/test/icon-tooltip-browser.test.mjs",
+    "scripts/test/mobile-inbox-skipped-rows-browser.test.mjs",
+    "scripts/test/file-rows-browser.test.mjs",
+    "scripts/test/sidebar-first-screen-browser.test.mjs",
+    "scripts/test/multifile-sticky-diff-browser.test.mjs",
+    "scripts/test/workbench-fused-v3-browser.test.mjs",
+    "scripts/test/workbench-pages-layout-browser.test.mjs",
+    "scripts/test/mobile-inbox-perf-browser.test.mjs",
+    "scripts/test/j-hit-overlap-browser.test.mjs",
+    "scripts/test/side-message-toolbar-browser.test.mjs",
+    "scripts/test/boot-logo-loader-browser.test.mjs",
+    "scripts/test/offscreen-rows-browser.test.mjs",
+    "scripts/test/ui-pages-phone-browser.test.mjs",
+    "scripts/test/page-state-classes-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/workbench-nav-pair-browser.test.mjs",
+    "scripts/test/query-rail-tooltip-browser.test.mjs",
+)
+# Layout, spacing and drawing effort on many screens. A defect here looks wrong but loses
+# nothing, so .github/workflows/daily-layout.yml runs them once a day. A push that changes
+# one of these files, or a file it imports, still runs it.
+DAILY_BROWSER_TESTS = (
+    "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
+    "scripts/test/small-model-failover-browser.test.mjs",
+    "scripts/test/router-failover-banner-browser.test.mjs",
+    "scripts/test/mobile-update-bar-browser.test.mjs",
+    "scripts/test/message-toolbar-browser.test.mjs",
+    "scripts/test/mobile-dense-settings-browser.test.mjs",
+    "scripts/test/mobile-topbar-layout-browser.test.mjs",
+    "scripts/test/foldable-source-policies-browser.test.mjs",
+    "scripts/test/foldable-topbar-responsive-browser.test.mjs",
+    "scripts/test/narrow-column-content-browser.test.mjs",
+    "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
+    "scripts/test/fold-sidebar-search-icon-browser.test.mjs",
+    "scripts/test/mobile-more-timer-badge-browser.test.mjs",
+    "scripts/test/layout-reads-browser.test.mjs",
+    "scripts/test/column-slide-place-browser.test.mjs",
+    "scripts/test/hidden-parts-browser.test.mjs",
+    "scripts/test/workbench-overview-browser.test.mjs",
+    "scripts/test/mobile-control-sizes-browser.test.mjs",
+    "scripts/test/settings-row-layout-browser.test.mjs",
+    "scripts/test/ui-audit-batch3-browser.test.mjs",
+    "scripts/test/ui-audit-batch2-browser.test.mjs",
+    "scripts/test/thread-rail-overlap-browser.test.mjs",
+    "scripts/test/ui-pages-landscape-browser.test.mjs",
+    "scripts/test/ui-pages-foldable-browser.test.mjs",
+    "scripts/test/ui-pages-desktop-browser.test.mjs",
+    "scripts/test/ui-probes-browser.test.mjs",
+    "scripts/test/ui-options-browser.test.mjs",
+    "scripts/test/ui-menus-phone-browser.test.mjs",
+    "scripts/test/ui-menus-foldable-browser.test.mjs",
+    "scripts/test/mobile-clipped-text-browser.test.mjs",
+    "scripts/test/mobile-dense-chat-browser.test.mjs",
+    "scripts/test/mobile-dense-lists-browser.test.mjs",
+    "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
+    "scripts/test/sidebar-compact-followup-browser.test.mjs",
+    "scripts/test/fold-sidebar-footer-browser.test.mjs",
+    "scripts/test/fold-sidebar-footer-drag-browser.test.mjs",
+    "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/sidebar-layout-foldable-browser.test.mjs",
+    "scripts/test/memory-cards-browser.test.mjs",
+    "scripts/test/layout-shift-more-wb-browser.test.mjs",
+    "scripts/test/crew-strip-layout.test.mjs",
+    "scripts/test/html-multifile-phone-browser.test.mjs",
+    "scripts/test/input-groups.test.mjs",
+    "scripts/test/input-groups-phone-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/share-card-appearance-browser.test.mjs",
+    "scripts/test/sidebar-filter-row-browser.test.mjs",
+    "scripts/test/sidebar-sent-time-browser.test.mjs",
+    "scripts/test/task-panel-header-layout.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
+    "scripts/test/today-summary-shift-browser.test.mjs",
+    "scripts/test/today-fold-toggle-browser.test.mjs",
+    "scripts/test/shared-list-fold-browser.test.mjs",
+    "scripts/test/fold-header-restore-browser.test.mjs",
+    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs",
+    "scripts/test/inbox-loading-shift-browser.test.mjs",
+    "scripts/test/layout-shift-hooks-browser.test.mjs",
+    "scripts/test/layout-shift-devices-browser.test.mjs",
+    "scripts/test/conn-row-hit-browser.test.mjs",
+    "scripts/test/conn-popover-fold-browser.test.mjs",
+    "scripts/test/conn-sheet-consistency-browser.test.mjs",
+    "scripts/test/fold-sidebar-restore-browser.test.mjs",
+    "scripts/test/topic-card-ui-overlaps.test.mjs",
+    "scripts/test/landscape-topic-pending-browser.test.mjs",
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
     "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
 )
+# Most daily suites import it, so a change to it alone does not run them.
+DAILY_COMMON_HARNESS = "scripts/test/activity-log-browser-harness.mjs"
+
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
     "scripts/test/aside-handover-browser.test.mjs",
@@ -478,10 +486,10 @@ def check_browser_registration():
         for path in (ROOT / "scripts" / "test").rglob("*.test.mjs")
         if path.name.endswith("-browser.test.mjs") or uses_browser(path)
     }
-    missing = sorted(found - set(BROWSER_TESTS) - set(UNREGISTERED_BROWSER_TESTS))
+    missing = sorted(found - set(BROWSER_TESTS) - set(DAILY_BROWSER_TESTS) - set(UNREGISTERED_BROWSER_TESTS))
     if missing:
         raise CheckError(
-            "browser suites CI would never run. Add each to BROWSER_TESTS in scripts/check.py, "
+            "browser suites CI would never run. Add each to BROWSER_TESTS or DAILY_BROWSER_TESTS in scripts/check.py, "
             "or to UNREGISTERED_BROWSER_TESTS with a reason: " + ", ".join(missing)
         )
 
@@ -497,7 +505,7 @@ def run_frontend_unit(*, env=None):
     for source in sources:
         run(["node", "--check", source], env=env)
     run(["node", "scripts/check-design-system.mjs"], env=env)
-    mandatory = {ROOT / name for name in BROWSER_TESTS}
+    mandatory = {ROOT / name for name in (*BROWSER_TESTS, *DAILY_BROWSER_TESTS)}
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
         raise CheckError("no frontend tests found")
@@ -521,22 +529,32 @@ def playwright_module():
     return str(cli.parent)
 
 
-def browser_weights():
+def browser_weights(suites):
     """Seconds per suite, and the suites with no record. Those count as the longest
     one: a long suite that starts last keeps a whole runner waiting for it alone."""
     times = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8")) if BROWSER_WEIGHTS.is_file() else {}
     recorded = {
-        name: times[Path(name).name] for name in BROWSER_TESTS
+        name: times[Path(name).name] for name in suites
         if type(times.get(Path(name).name)) in (int, float) and 0 < times[Path(name).name] < math.inf
     }
     longest = max(recorded.values(), default=DEFAULT_BROWSER_WEIGHT)
-    return {name: recorded.get(name, longest) for name in BROWSER_TESTS}, set(BROWSER_TESTS) - set(recorded)
+    return {name: recorded.get(name, longest) for name in suites}, set(suites) - set(recorded)
 
 
-def browser_shard(index, count):
-    weights, unrecorded = browser_weights()
+def merge_browser_tests(changed):
+    changed = set(changed) - {DAILY_COMMON_HARNESS}
+
+    def is_affected(name):
+        imports = re.findall(r"""from\s+["'](\.[^"']+)""", (ROOT / name).read_text(encoding="utf-8"))
+        return not changed.isdisjoint([name, *(os.path.normpath(os.path.join(os.path.dirname(name), path)) for path in imports)])
+
+    return (*BROWSER_TESTS, *filter(is_affected, DAILY_BROWSER_TESTS))
+
+
+def browser_shard(suites, index, count):
+    weights, unrecorded = browser_weights(suites)
     return sorted(
-        assign(BROWSER_TESTS, count, weights)[index],
+        assign(suites, count, weights)[index],
         key=lambda name: (name not in unrecorded, -weights[name], name),
     )
 
@@ -614,7 +632,7 @@ def drifted_browser_times(took, recorded):
 
 
 def run_browser_suites(suites, *, env):
-    weights, unrecorded = browser_weights()
+    weights, unrecorded = browser_weights(suites)
     end = time.monotonic() + (BROWSER_SHARD_SECONDS if env.get("GITHUB_ACTIONS") else math.inf)
 
     def run_suite(suite):
@@ -648,7 +666,7 @@ def run_browser_suites(suites, *, env):
         raise CheckError(f"browser suite(s) failed: {', '.join(sorted(failures))}")
 
 
-def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
+def run_browser_tests(suites, *, base_env=None, shard_index=0, shard_count=1):
     with tempfile.TemporaryDirectory(prefix="duomu-browser-test-") as directory:
         demo = str(Path(directory) / "demo")
         home = Path(directory) / "home"
@@ -662,7 +680,7 @@ def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
         env = {**env, "COLLIE_TEST_PLAYWRIGHT": playwright_module(), "DUOMU_TEST_DEMO_DIR": demo}
         other_font = check_cjk_font(env)
         try:
-            run_browser_suites(browser_shard(shard_index, shard_count), env=env)
+            run_browser_suites(browser_shard(suites, shard_index, shard_count), env=env)
         except CheckError as error:
             raise CheckError(f"{error}\n{other_font}" if other_font else str(error)) from error
         if other_font:
@@ -733,7 +751,9 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
         if component in ("all", "frontend", "frontend-unit") and plan["frontend"]:
             run_frontend_unit(env=env)
         if component in ("all", "frontend", "browser") and plan["frontend"]:
-            run_browser_tests(base_env=env, shard_index=shard_index, shard_count=shard_count)
+            run_browser_tests(merge_browser_tests(plan["changed"]), base_env=env, shard_index=shard_index, shard_count=shard_count)
+        if component == "browser-daily":
+            run_browser_tests(DAILY_BROWSER_TESTS, base_env=env, shard_index=shard_index, shard_count=shard_count)
         if component in ("all", "larkx") and plan["larkx"]:
             run_larkx(env, temp_home, component)
         if component == "all" and not any(
@@ -747,13 +767,13 @@ def main(argv=None):
     parser.add_argument("--base", default="", help="Git revision to compare with; empty means full")
     parser.add_argument("--component", choices=COMPONENTS, default="all")
     parser.add_argument("--plan", action="store_true", help="print the selected checks as JSON")
-    parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard of --component browser")
+    parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard of the browser components")
     parser.add_argument("--shard-count", type=positive_int, default=1)
     args = parser.parse_args(argv)
     if not 0 <= args.shard_index < args.shard_count:
         parser.error("--shard-index must be in [0, --shard-count)")
-    if args.shard_count > 1 and args.component != "browser":
-        parser.error("--shard-count applies to --component browser")
+    if args.shard_count > 1 and not args.component.startswith("browser"):
+        parser.error("--shard-count applies to --component browser and browser-daily")
 
     try:
         # The standalone adapter job needs neither Go nor Git history.

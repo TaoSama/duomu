@@ -311,13 +311,18 @@ func TestStreamDialerHeaderWriteTimeoutAbortsAndReleasesSlots(t *testing.T) {
 		}
 	})
 
-	t.Run("four streams under production nodeTunnelConfig write timeout abort and free slots for 5th dial", func(t *testing.T) {
+	t.Run("four streams past the write timeout abort and free slots for 5th dial", func(t *testing.T) {
 		clientConn, peerConn := net.Pipe()
 		t.Cleanup(func() {
 			_ = peerConn.Close()
 			_ = clientConn.Close()
 		})
-		sess, err := yamux.Client(clientConn, nodeTunnelConfig())
+		cfg := nodeTunnelConfig()
+		if cfg.ConnectionWriteTimeout != 10*time.Second {
+			t.Errorf("a write to a node may take %v, want 10s", cfg.ConnectionWriteTimeout)
+		}
+		cfg.ConnectionWriteTimeout = time.Second
+		sess, err := yamux.Client(clientConn, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,8 +372,8 @@ func TestStreamDialerHeaderWriteTimeoutAbortsAndReleasesSlots(t *testing.T) {
 		}
 		<-allSynRead
 
-		// Wait past yamux's 10s default ConnectionWriteTimeout, then cancel all 4.
-		cancelTimer := time.AfterFunc(11*time.Second, func() {
+		// Wait past the write timeout, then cancel all 4.
+		cancelTimer := time.AfterFunc(1500*time.Millisecond, func() {
 			for _, cancel := range cancels {
 				cancel()
 			}

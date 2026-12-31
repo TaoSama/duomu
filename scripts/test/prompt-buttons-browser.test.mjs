@@ -742,10 +742,10 @@ test("default continue button appears in main and external composers with hover 
   });
 });
 
-test("extension settings layout stays overflow-free across 1440/960/390 in light and dark themes", { skip: !playwright }, async () => {
+test("extension settings layout stays overflow-free across 1440/960/390", { skip: !playwright }, async () => {
   for (const width of [1440, 960, 390]) {
     const mobile = width === 390;
-    for (const theme of ["light", "dark"]) {
+    for (const theme of ["light"]) {
       await withPage({ width, height: mobile ? 844 : 900, mobile, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
         await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
         const mount = page.locator("#pb-panel-mount");

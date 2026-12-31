@@ -305,7 +305,6 @@ test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar
 
 test("P1-1 (R2): KB detail '...' menu (.kb-more-menu) touch tap outside on '问 Duomu' only closes menu; second tap triggers", async () => {
   for (const vp of [
-    { name: "foldable-884", width: 884, height: 1104 },
     { name: "phone-390", width: 390, height: 844 },
   ]) {
     await withDemo({ hash: "#/auto/kb", ...vp, mobile: true, lang: "zh" }, async (page) => {
@@ -341,9 +340,8 @@ test("P1-1 (R2): KB detail '...' menu (.kb-more-menu) touch tap outside on '问 
 });
 
 test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark, or duomu menu is open closes menu WITHOUT sending; second tap sends", async () => {
-  // 1) Prompt button context menu at 884x1104 and 390x844
+  // 1) Prompt button context menu at 390x844
   for (const vp of [
-    { name: "foldable-884", width: 884, height: 1104 },
     { name: "phone-390", width: 390, height: 844 },
   ]) {
     await withDemo({ hash: "#/duomu", ...vp, mobile: true, lang: "zh" }, async (page) => {

@@ -347,6 +347,11 @@ func TestOwnerApproves(t *testing.T) {
 		"确认": true, "好的": true, "可以，发吧": true, "OK": true, "发吧": true, "同意！": true, "没问题": true, "confirm": true, "Approved!": true, "好，确认": true, "确认发送": true,
 		"确认 顺便建个会": false, "确认，发完告诉我": false,
 		"": false, "不行": false, "好奇怪": false, "先发第一条": false, "行程发我": false, "可以改一下吗": false, "发给谁？": false, "取消": false, "ok but wait": false,
+		"好，发吧": true, "可以": true, "同意执行": true, "行": true, "发": true, "发送吧": true, "可以发了": true, "确认，发吧！": true, "好的发给某某群": false, "好的，发出去吧": false,
+		"确认，但第2条别发": false, "不要发": false, "先别发": false, "确认改成明天": false, "发给乙群": false, "确认后把工单关闭": false, "确认？": false, "确认一下": false, "确定": false, "发了": false,
+		"好了": false, "已经发了": false, "执行了": false, "发送了。": false, "发了啊": false, "发了呀": false, "好了吧": false, "发了哈": false, "已发": false, "发过了": false,
+		"可以❓": false, "发❌": false, "发🚫": false, "可以⁉️": false, "可以⁉": false, "好的❔": false, "发⛔": false, "同意👎": false, "同意👍": false, "好的👍": false,
+		"可以嘛": false, "行嘛": false, "发呢": false, "好的。": true, "可以！": true, "确认，发送": true, "好吧": true, "可以啊": true,
 	} {
 		if got := ownerApproves(text); got != want {
 			t.Errorf("%q = %t, want %t", text, got, want)

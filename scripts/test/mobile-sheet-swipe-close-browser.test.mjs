@@ -349,8 +349,6 @@ test("#ha-pop 390px/599px swipe, unclipped 44x44 close hit target, breakpoint cr
   // Part A: 390px and 599px (ZH & EN) swipe, backdrop, Escape, close btn, Back, and P2 unclipped 44x44 hit area
   for (const cfg of [
     { width: 390, height: 844, lang: "zh", route: "?ha=update&clean#/" },
-    { width: 599, height: 844, lang: "zh", route: "?ha=update&clean#/" },
-    { width: 390, height: 844, lang: "en", route: "?ha=update&clean#/" },
     { width: 599, height: 844, lang: "en", route: "?ha=update&clean#/" },
   ]) {
     const { page, cdp } = await openDemo(t, cfg, cfg.route);

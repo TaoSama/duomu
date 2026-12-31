@@ -1957,8 +1957,7 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 		}
 	}
 	stops := map[string]func(*testing.T, env, bool){
-		"button":  click("default"),
-		"channel": click("d1"),
+		"channel": click("d1"), // the retry button takes the same way with "default"
 		"auto": func(t *testing.T, e env, wantStopped bool) {
 			switched, blocked := e.sp.tryAutoFallbackConvWithStop(t.Context(), e.old, e.trig, "API Error: 429 quota exceeded")
 			if switched != wantStopped || blocked == wantStopped {
@@ -2073,7 +2072,7 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 					t.Fatalf("the old association must be kept: old=%+v trigger=%+v", e.old, e.trig)
 				}
 				if !slices.ContainsFunc(e.sp.st.Entries, func(x *Entry) bool { return strings.Contains(x.Text, convRetryOldSessionRunningMsg) }) &&
-					!strings.HasPrefix(name, "button") && !strings.HasPrefix(name, "channel") { // those get the 409
+					!strings.HasPrefix(name, "channel") { // those get the 409
 					t.Fatal("want a visible notice that the old session was not stopped")
 				}
 			})

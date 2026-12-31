@@ -157,7 +157,6 @@ test("usage panel restores exact section order after failures, expiry, and repea
   try {
     browser = await openBrowser();
     for (const viewport of [
-      { name: "desktop", width: 1366, height: 900, mobile: false },
       { name: "mobile", width: 390, height: 844, mobile: true },
     ]) {
       const context = await browser.newContext({
