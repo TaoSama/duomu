@@ -102,6 +102,29 @@ for (const mode of Object.keys(GITHUB)) {
     await keyboard.send("Input.insertText", { text: "你好" });
     await value(page, GH, "你好");
   });
+
+  // Firefox reports the end of a composition before the input event that carries its text.
+  test(`GitHub ${mode}: a word whose composition ends before its input event is kept as chosen`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).evaluate((box) => {
+      box.focus();
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      box.value += "nihao";
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    });
+    await release(page);
+    await settled(page, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第一条nihao");
+    await page.locator(GH).evaluate((box) => {
+      box.value = "第一条你好";
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+      box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    await value(page, GH, "你好");
+    await sendGitHub(page, mode, 2);
+    assert.match(await page.evaluate(() => window.__sent.texts[1]), mode === "comment" ? /^你好$/ : /】\n你好\n/);
+  });
 }
 
 for (const mode of Object.keys(GITHUB)) {

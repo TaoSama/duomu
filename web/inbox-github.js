@@ -416,12 +416,14 @@
     // What was typed behind the text while it went out is the next one: only what
     // was sent goes, unless that was edited since.
     function dropSent(sent, key, out) {
-      const isComment = sent === "comment", text = isComment ? comment : task;
+      const isComment = sent === "comment";
+      // Firefox ends a composition before its last input event: the box is ahead of what was kept.
+      const box = !out.rewritten && sent === mode && root.querySelector("[data-gh-input]");
+      const text = box ? box.value : isComment ? comment : task;
       if (outgoing.get(key) === out) outgoing.delete(key);
       if (out.rewritten || !text.startsWith(out.text)) return;
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
       if (isComment) comment = next; else task = next;
-      const box = sent === mode && root.querySelector("[data-gh-input]");
       if (!box) return;
       const { selectionStart: start, selectionEnd: end } = box;
       box.value = next;
