@@ -33,6 +33,13 @@ duomuApp.register(function* (shared) {
   const getSlot = (row, field) => row.querySelector(`[data-slot-field="${field}"]`);
   const focusControl = (el) => (el?._pick || el)?.focus();
 
+  const slotTitles = () => ({ kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") });
+  globalThis.DuomuI18n?.onChange?.(() => {
+    // Settings replace the original select while its menu is still open.
+    const field = shared.pickOpen?.dataset.slotField;
+    if (field) shared.pickPop.querySelector(".ph").textContent = slotTitles()[field];
+  });
+
   function retryOptions(n, choices) {
     return opts(choices.map((value) => [value, t(value === 0 ? "retryOff" : value === -1 ? "retryUnlimited" : "retryCount", { n: value })]), n);
   }
@@ -269,7 +276,7 @@ duomuApp.register(function* (shared) {
           button.setAttribute("aria-label", t(action, { n }));
           button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
         }
-        const fieldTitles = { kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") };
+        const fieldTitles = slotTitles();
         for (const name of ["kind", "alias", "machine", "retry"]) {
           const sel = getSlot(row, name);
           if (!sel) continue;

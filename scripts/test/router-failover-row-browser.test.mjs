@@ -195,6 +195,31 @@ async function auditFailoverRows(page, { mobile, twoCol = mobile, fillCell = tru
   return result;
 }
 
+for (const width of [1440, 390]) {
+  test(`open backup picker follows language changes at ${width}px`, async (t) => {
+    const page = await open(t, { width }, "?failover=normal#/settings/duomu");
+    const menu = page.locator("#pick-pop");
+    for (const section of ["router", "dispatch"]) {
+      for (const [field, zh, en] of [["retry", "同通道重试", "Retries"], ["machine", "电脑", "Computer"]]) {
+        const button = page.locator(`#${section}-failover-settings .fb-row [data-slot-field="${field}"] + button.pick`).first();
+        await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await button.click();
+        await menu.waitFor({ state: "visible" });
+        const title = menu.locator(".ph").first();
+        assert.equal(await title.textContent(), zh);
+        for (const [lang, expected] of [["en", en], ["zh", zh]]) {
+          await page.evaluate((next) => globalThis.DuomuI18n.setLang(next), lang);
+          assert.equal(await menu.isVisible(), true);
+          assert.equal(await title.textContent(), expected, `${section} ${field} ${lang}`);
+        }
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+      }
+    }
+  });
+}
+
 test("failover backup rows keep non-overlapping 2-column pickers inside card across 360-430px mobile, 600/720px foldables, and desktop", async (t) => {
   for (const width of [360, 375, 390, 412, 430]) {
     const page = await open(t, { width, mobile: true, lang: "zh" }, "?failover=normal#/settings/duomu");
