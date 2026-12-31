@@ -252,6 +252,7 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/fold-sidebar-restore-browser.test.mjs",
     "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/landscape-topic-pending-browser.test.mjs",
+    "scripts/test/landscape-home-indicator-browser.test.mjs",
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
     "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
 )

@@ -139,7 +139,7 @@ func TestRecoverStartingDefersOnRemotePartialListFailure(t *testing.T) {
 		WorkspaceID: join("w1", m.ID),
 		CreatedAt:   time.Now().Add(-time.Minute),
 	}
-	sp.st.Workers[w.Name] = w
+	addWorker(sp, w)
 	sp.startingRecoveryPending = true
 
 	// Remote agent.list returns empty agents cleanly while workspace.list and
@@ -416,7 +416,7 @@ func TestPendingRemoteRecoveryNotBypassedByRegularTick(t *testing.T) {
 		WorkspaceID: join("w1", m.ID),
 		CreatedAt:   time.Now().Add(-time.Minute),
 	}
-	sp.st.Workers[w.Name] = w
+	addWorker(sp, w)
 	tr := sp.Ingest("system", mainThread, routerName, "deliver only to real claude", "", w.Name, w.Name)
 	tr.Receipt = &deliveryReceipt{Target: w.Name, Machine: m.ID, State: "launching"}
 	sp.startingRecoveryPending = true

@@ -399,7 +399,7 @@
     margin: 8px auto 0;
   }
   .mt-sheet-foot {
-    padding-bottom: max(11px, env(safe-area-inset-bottom));
+    padding-bottom: max(11px, var(--safe-b, env(safe-area-inset-bottom)));
   }
   .mt-grid-2,
   .mt-mode-grid { grid-template-columns: minmax(0, 1fr); }

@@ -301,14 +301,16 @@ func TestPushSessionDialog(t *testing.T) {
 		}
 		sp.push.watch(list)
 	}
-	f.panes[pane].screen, f.panes[pane].status = testDialog, "blocked"
+	status := func(now string) { f.set(pane, func(p *fakePane) { p.status = now }) }
+	f.set(pane, func(p *fakePane) { p.screen = testDialog })
+	status("blocked")
 	look() // already asking when first seen: not news
 	if sp.push.dialogsDue() || len(sp.push.dialogs) != 0 {
 		t.Fatal("a dialog from before the hub looked counted as new")
 	}
-	f.panes[pane].status = "working"
+	status("working")
 	look()
-	f.panes[pane].status = "blocked"
+	status("blocked")
 	look()
 	if sp.push.dialogsDue() {
 		t.Fatal("due before it settled")
@@ -326,9 +328,9 @@ func TestPushSessionDialog(t *testing.T) {
 	}
 
 	// A flicker: the same dialog right back is not pushed again.
-	f.panes[pane].status = "working"
+	status("working")
 	look()
-	f.panes[pane].status = "blocked"
+	status("blocked")
 	look()
 	sp.push.dialogs[pane] = time.Now().Add(-pushSettle)
 	sp.notifyAt = time.Time{}
@@ -339,9 +341,9 @@ func TestPushSessionDialog(t *testing.T) {
 	}
 	// Answered, then asked again: a new decision.
 	sp.push.answered(pane)
-	f.panes[pane].status = "working"
+	status("working")
 	look()
-	f.panes[pane].status = "blocked"
+	status("blocked")
 	look()
 	sp.push.dialogs[pane] = time.Now().Add(-pushSettle)
 	sp.notifyAt = time.Time{}
@@ -349,11 +351,11 @@ func TestPushSessionDialog(t *testing.T) {
 	ps.waitPush(1)
 
 	// Answered before it went out: dropped.
-	f.panes[pane].status = "working"
+	status("working")
 	look()
-	f.panes[pane].status = "blocked"
+	status("blocked")
 	look()
-	f.panes[pane].status = "working"
+	status("working")
 	look()
 	if len(sp.push.dialogs) != 0 {
 		t.Fatal("kept a dialog that was answered before it went out")

@@ -342,7 +342,7 @@ func TestDetachedCodexStopSkipsInterruptWhenSupersededDuringProbe(t *testing.T) 
 		Session:     "codex-shared-thread",
 		CreatedAt:   time.Now().Add(-time.Minute),
 	}
-	sp.st.Workers[oldW.Name] = oldW
+	addWorker(sp, oldW)
 
 	// Replace the worker generation while pane.get probes the detached pane.
 	m.conn.dial = interceptHerdrDial(remote.dial, func(method string, _ map[string]any) error {
