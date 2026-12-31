@@ -55,6 +55,8 @@ type routerListResult struct {
 	timedOut  map[string]bool
 	sampledAt map[string]time.Time
 	ok        bool
+
+	unsyncedRouter liveAgent
 }
 
 func (sp *Super) liveAgentsDetailed(ctx context.Context) routerListResult {
@@ -73,6 +75,14 @@ func (sp *Super) liveAgentsDetailed(ctx context.Context) routerListResult {
 
 // byName is the named agents in list: Duomu's workers, and the Router as routerName.
 func (sp *Super) byName(list []Agent) map[string]liveAgent {
+	m, _ := sp.byNameWithUnsyncedRouter(list)
+	return m
+}
+
+// A candidate without a synced directory is never included in the live map.
+// Auth may use it only to distinguish an incomplete lookup from an absent pane.
+func (sp *Super) byNameWithUnsyncedRouter(list []Agent) (map[string]liveAgent, liveAgent) {
+	var unsynced liveAgent
 	m := map[string]liveAgent{}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -86,7 +96,14 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 		name := *a.Name
 		switch name {
 		case router:
-			if !sp.isRouterAgent(a, router, machine, cwd) || sp.routerRecoveryPaneExcludedLocked(a.PaneID, a.WorkspaceID) {
+			if sp.routerRecoveryPaneExcludedLocked(a.PaneID, a.WorkspaceID) {
+				continue
+			}
+			if machine != "" && cwd == "" && a.Agent != nil && machineOf(a.PaneID) == machine {
+				unsynced = liveAgent{Pane: a.PaneID, WorkspaceID: a.WorkspaceID, Session: workerAgentSession(a)}
+				continue
+			}
+			if !sp.isRouterAgent(a, router, machine, cwd) {
 				continue
 			}
 			name = routerName
@@ -99,7 +116,7 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 		}
 		m[name] = la
 	}
-	return m
+	return m, unsynced
 }
 
 func (sp *Super) tick(parent context.Context) {

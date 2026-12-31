@@ -148,7 +148,10 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 		setDualHeader(req.Header, paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
-	local := localNodeProxy(base)
+	return cliSendRequest(req, base, localNodeProxy(base), dialGuard, true)
+}
+
+func cliSendRequest(req *http.Request, base, local string, dialGuard func() bool, retryAuth bool) ([]byte, error) {
 	resp, err := cliConnect(req, base, local, dialGuard)
 	if err != nil {
 		// A blocked pairing guard is a generation decision, not a transport
@@ -183,6 +186,23 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 				return nil, &cliTransportError{fmt.Errorf("duomu gateway returned %s: %s", resp.Status, httpErr.Message)}
 			}
+		}
+		// Only this auth response precedes dispatch. Never replay a redirect,
+		// an ambiguous gateway failure or a non-rewindable upload.
+		if retryAuth && httpErr.Status == http.StatusServiceUnavailable && httpErr.Code == routerAuthUnavailableCode &&
+			resp.Request.Response == nil && (req.Body == nil || req.GetBody != nil) {
+			select {
+			case <-req.Context().Done():
+				return nil, httpErr
+			case <-time.After(routerViewInterval):
+			}
+			if req.Body != nil {
+				req.Body, err = req.GetBody()
+				if err != nil {
+					return nil, err
+				}
+			}
+			return cliSendRequest(req, base, local, dialGuard, false)
 		}
 		return nil, httpErr
 	}

@@ -47,11 +47,12 @@ func (sp *Super) probeRouterView(ctx context.Context, id routerCacheIdentity) ro
 	}
 	list, answered, timedOut, sampledAt, err := sp.s.herdr.agentsListedDetailed(withScopedAgentRoutes(ctx), id.machine)
 	var byName map[string]liveAgent
+	var unsynced liveAgent
 	if err == nil {
-		byName = sp.byName(list)
+		byName, unsynced = sp.byNameWithUnsyncedRouter(list)
 		sp.recordRouterLive(id, byName, answered, sampledAt)
 	}
-	return routerListResult{identity: id, byName: byName, answered: answered, timedOut: timedOut, sampledAt: sampledAt, ok: err == nil}
+	return routerListResult{identity: id, unsyncedRouter: unsynced, byName: byName, answered: answered, timedOut: timedOut, sampledAt: sampledAt, ok: err == nil}
 }
 
 func (sp *Super) routerFromProbeLocked(res routerListResult, now time.Time) (liveAgent, bool) {
@@ -133,9 +134,9 @@ type routerAuthRead struct {
 
 // refreshRouterAuth shares a bounded live read across concurrent CLI requests.
 // Callers revalidate credentials and launch identity after the read completes.
-func (sp *Super) refreshRouterAuth(ctx context.Context) *routerListResult {
+func (sp *Super) refreshRouterAuth(ctx context.Context, expectedSession string) *routerListResult {
 	sp.mu.Lock()
-	if _, live := sp.cachedRouterLiveLocked(time.Now()); live || sp.routerViewProbe.closed {
+	if a, live := sp.cachedRouterLiveLocked(time.Now()); sp.routerViewProbe.closed || (live && (expectedSession == "" || a.Session != "")) {
 		sp.mu.Unlock()
 		return nil
 	}

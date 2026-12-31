@@ -8,6 +8,10 @@ hub 的 `agent.list` 跨机器合并：没连上（或这次没答）的电脑�
 - herdr 仍拒绝名字 `collie`（`agent_name_taken`）时：占名的是 Router 目录里的活 agent，就保留它、关掉刚起的工作区；否则新 Router 取 `collie-2`…`collie-9`。
 - 实际 herdr 名字记在 kv `router_on` 的 `name`；`liveAgents` 把它映射回逻辑名 `routerName`，发消息用 `routerPane()` 定位当前 Router 的窗格，再走 `Herdr.Prompt`。
 
+hub 重启后，远端 Router 的凭证仍需通过实时身份核对。节点已应答，名字、窗格和工作区相符，但目录尚未同步或已绑定的会话编号暂缺时，返回 `503 router_node_unavailable`。资料补齐就按正常规则核验，最迟到 hub 启动后 `awayGrace`（2 分钟）结束，重连不续期。届时资料仍不全返回 401。凭证无效、窗格消失或身份明确不符立即返回 401。节点本身离线或探活未完成仍按原规则返回 503。
+
+CLI 只在收到上述认证阶段的 503 且请求体可重放、未经过重定向时，等一个探活周期（750 毫秒）再试一次。其他 503 不触发这次重试。
+
 手动切换电脑时，已断连的旧电脑或超过离线宽限期仍未应答的旧电脑可跳过交接。Hub 用已保存的记忆启动新会话，并在聊天里提示已跳过旧机同步。旧电脑在切换前恢复应答时，仍先交接与同步记忆再切换。离线迁出后，旧电脑恢复应答时会回收旧 Router。投递和迟到回执按电脑、目录和会话名称定位当前 Router。暂停投递会取消尚未开始的交接，已经开始写记忆的交接可以继续完成。
 
 代码见 `internal/duomu/router_name.go` 和 `internal/duomu/super_router.go` 的 `ensureRouter`。
