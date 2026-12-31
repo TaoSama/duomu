@@ -47,13 +47,15 @@ type HASwitchStep struct {
 
 // HASwitchTiming is how long the last switch of a kind took. StoppedMS is the
 // time without a hub that takes writes, up to when this hub knew of the end. It
-// is 0 on a standby, which cannot know.
+// is 0 on a standby, which cannot know, and haUnknownMS if nothing told.
 type HASwitchTiming struct {
 	StartedAt time.Time      `json:"started_at"`
 	TotalMS   int64          `json:"total_ms"`
 	StoppedMS int64          `json:"stopped_ms,omitempty"`
 	Steps     []HASwitchStep `json:"steps"`
 }
+
+const haUnknownMS = -1
 
 // haStopwatch measures one switch at a time on this hub. It ignores what comes
 // while there is none.
@@ -91,6 +93,9 @@ func (w *haStopwatch) writesStop(step string) {
 	defer w.mu.Unlock()
 	w.lapLocked(step)
 	w.stopped = w.last
+	if w.cur != nil {
+		w.cur.StoppedMS = haUnknownMS // until writesStart
+	}
 }
 
 func (w *haStopwatch) writesStart(step string, parts ...HASwitchStep) {
@@ -98,7 +103,7 @@ func (w *haStopwatch) writesStart(step string, parts ...HASwitchStep) {
 	defer w.mu.Unlock()
 	w.lapLocked(step, parts...)
 	if w.cur != nil && !w.stopped.IsZero() {
-		w.cur.StoppedMS = w.last.Sub(w.stopped).Milliseconds()
+		w.cur.StoppedMS = max(1, w.last.Sub(w.stopped).Milliseconds())
 	}
 }
 
@@ -115,11 +120,27 @@ func (w *haStopwatch) end() (t HASwitchTiming, stopped bool) {
 	return t, stopped
 }
 
+// haPromoted is the answer of a standby that has taken over. That it has is what
+// counts, so the switch goes on without the steps if they cannot be read.
+type haPromoted struct {
+	Steps []HASwitchStep `json:"steps"`
+}
+
+const haStepsWait = 2 * time.Second
+
 // keepTiming logs a switch and keeps it for the next one to say how long it will
-// take, unless it failed.
-func (m *haManager) keepTiming(action string, t HASwitchTiming, err error) {
+// take. That needs one that worked and was measured from its start to its end.
+func (m *haManager) keepTiming(action string, t HASwitchTiming, resumed bool, err error) {
+	switch {
+	case err != nil:
+		log.Printf("ha: %s FAILED after %q: %v; it %s", action, t.lastStep(), err, t)
+		return
+	case resumed:
+		log.Printf("ha: %s: the rest of one that was broken off %s", action, t)
+		return
+	}
 	log.Printf("ha: %s: %s", action, t)
-	if err != nil {
+	if t.StoppedMS == haUnknownMS {
 		return
 	}
 	m.mu.Lock()
@@ -135,6 +156,17 @@ func (m *haManager) keepTiming(action string, t HASwitchTiming, err error) {
 	}
 }
 
+// lastStep is the last one of a failed switch before it was undone.
+func (t HASwitchTiming) lastStep() string {
+	name := ""
+	for _, s := range t.Steps {
+		if s.Name != "start" && s.Name != "finish" {
+			name = s.Name
+		}
+	}
+	return name
+}
+
 func (m *haManager) lastSteps(action string) []HASwitchStep {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -142,7 +174,15 @@ func (m *haManager) lastSteps(action string) []HASwitchStep {
 }
 
 func (t HASwitchTiming) String() string {
-	return fmt.Sprintf("took %s, no writes for %s: %s", haSeconds(t.TotalMS), haSeconds(t.StoppedMS), stepsString(t.Steps))
+	stopped := ""
+	switch t.StoppedMS {
+	case 0: // not measured on a standby
+	case haUnknownMS:
+		stopped = ", no writes for an unknown time"
+	default:
+		stopped = ", no writes for " + haSeconds(t.StoppedMS)
+	}
+	return fmt.Sprintf("took %s%s: %s", haSeconds(t.TotalMS), stopped, stepsString(t.Steps))
 }
 
 func stepsString(steps []HASwitchStep) string {

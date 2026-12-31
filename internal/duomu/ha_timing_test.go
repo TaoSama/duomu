@@ -3,8 +3,10 @@ package duomu
 import (
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -95,12 +97,87 @@ func TestHASwitchTimingsOfFailedSwitches(t *testing.T) {
 		if code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"}); code == http.StatusOK {
 			t.Fatal(body)
 		}
-		if got := strings.Contains(out.String(), "ha: drill: took "); got != stops {
+		if got := strings.Contains(out.String(), `ha: drill FAILED after "build": `); got != stops {
 			t.Fatalf("logged %v, want %v: %s", got, stops, out.String())
 		}
 		if got := r.primary.ha.Status().SwitchTimings; len(got) != 0 {
 			t.Fatal(got)
 		}
 		fail = "/api/ha/sync/push"
+	}
+}
+
+// The standby has taken over. What it says about its steps never changes that.
+func TestHASwitchDoesNotDependOnTheTimings(t *testing.T) {
+	short := func(w http.ResponseWriter, b []byte) {
+		w.Header().Set("Content-Length", "500")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b[:5])
+	}
+	for _, tc := range []struct {
+		name   string
+		answer func(http.ResponseWriter, *http.Request, []byte)
+		lost   bool
+	}{
+		{"an older version", func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		}, false},
+		{"another format", func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steps": map[string]any{"verify": 3}})
+		}, false},
+		{"cut off", func(w http.ResponseWriter, _ *http.Request, b []byte) { short(w, b) }, false},
+		{"stalled", func(w http.ResponseWriter, req *http.Request, b []byte) {
+			short(w, b)
+			w.(http.Flusher).Flush()
+			<-req.Context().Done()
+		}, false},
+		{"lost", func(http.ResponseWriter, *http.Request, []byte) { panic(http.ErrAbortHandler) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newKeysRig(t)
+			r.sync(t)
+			kept := HASwitchTiming{StoppedMS: 1234}
+			r.primary.ha.timings = map[string]HASwitchTiming{"drill": kept}
+			var promoted atomic.Bool
+			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+				switch {
+				case req.URL.Path == "/api/ha/promote":
+					rec := httptest.NewRecorder()
+					r.standby.ts.Config.Handler.ServeHTTP(rec, req)
+					promoted.Store(rec.Code == http.StatusOK)
+					tc.answer(w, req, rec.Body.Bytes())
+				case promoted.Load() && !tc.lost && req.URL.Path == haSwitchPath: // it must not need to ask
+					http.Error(w, "no", http.StatusBadGateway)
+				default:
+					return false
+				}
+				return true
+			}
+			out := captureHALog(t)
+			started := time.Now()
+			r.failover(t, "drill")
+			if !r.standby.ha.AcceptsBusinessWrites() || r.primary.ha.AcceptsBusinessWrites() || time.Since(started) > 4*haStepsWait {
+				t.Fatal("not switched as before", time.Since(started))
+			}
+			got := r.primary.ha.Status().SwitchTimings["drill"]
+			if tc.lost {
+				if got.StoppedMS != kept.StoppedMS || !strings.Contains(out.String(), "no writes for an unknown time") {
+					t.Fatalf("%+v\n%s", got, out.String())
+				}
+			} else if got.StoppedMS <= 0 || got.StoppedMS == kept.StoppedMS {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+// Only the second part of it was measured.
+func TestHASwitchTimingsOfAResumedSwitch(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+	out := captureHALog(t)
+	r.primary.ha.keepTiming("drill", HASwitchTiming{StoppedMS: 5}, true, nil)
+	if len(r.primary.ha.Status().SwitchTimings) != 0 || !strings.Contains(out.String(), "the rest of one that was broken off") {
+		t.Fatal(out.String())
 	}
 }

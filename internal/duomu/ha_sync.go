@@ -1338,7 +1338,7 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	m.watch.start()
 	defer func() {
 		if t, _ := m.watch.end(); retErr == nil { // a refused takeover is tried again soon
-			m.keepTiming(action, t, nil)
+			m.keepTiming(action, t, false, nil)
 		}
 	}()
 	var promotedDeadline time.Time
@@ -2232,10 +2232,11 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 	}
 
+	resumed := pending != nil
 	m.watch.start()
 	defer func() {
 		if t, stopped := m.watch.end(); stopped {
-			m.keepTiming(action, t, retErr)
+			m.keepTiming(action, t, resumed, retErr)
 		}
 	}()
 
@@ -2500,9 +2501,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		var promoted struct {
-			Steps []HASwitchStep `json:"steps"`
-		}
+		var promoted haPromoted
 		if err := m.callPeer(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload, &promoted); err != nil {
 			// The answer may be lost. It may even be promoted later.
 			m.mu.Lock()
@@ -2867,14 +2866,22 @@ func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmSt
 		}
 		return haPeerStatusError{resp.StatusCode, msg, eb.Owner}
 	}
-	if out != nil {
-		b, err := readBoundedHA(resp.Body, 64<<10)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(b, out)
+	if out == nil {
+		return nil
 	}
-	return nil
+	_, optional := out.(*haPromoted)
+	if optional { // do not wait for it either
+		defer time.AfterFunc(haStepsWait, func() { resp.Body.Close() }).Stop()
+	}
+	b, err = readBoundedHA(resp.Body, 64<<10)
+	if err == nil {
+		err = json.Unmarshal(b, out)
+	}
+	if optional && err != nil {
+		log.Printf("ha: how long %s took is not known: %v", endpoint, err)
+		return nil
+	}
+	return err
 }
 
 // PushHubCandidatesToNodes distributes the current [primary, standby] Hub list
