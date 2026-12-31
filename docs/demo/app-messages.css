@@ -489,12 +489,19 @@
   /* A kept draft adds a dot, which leaves no room for the pen. */
   .reply-more > .has-draft > svg { display: none; }
 }
-@media (max-width: 389.98px) {
+/* Just enough room for the long name when the frame sits a little closer. */
+@media (min-width: 384px) and (max-width: 389.98px) {
+  .reply-more > .reply-opt-write { padding-inline: 6px; }
+}
+@media (max-width: 383.98px) {
   .reply-more .pin-full { display: none; }
   .reply-more .pin-short { display: inline; }
 }
 @media (max-width: 380px) {
-  .reply-more > .reply-opt-write { padding-inline: 7px; }
+  :is(.reply-more, html[lang^="en"] .reply-more) > .reply-opt-write { padding-inline: 7px; }
+  /* The dot of a draft takes room in the full English row. */
+  html[lang^="en"] .reply-more > .has-draft { padding-inline: 6px; }
+  html[lang^="en"] .reply-more > .has-draft ~ .reply-opt-delegate { padding-inline: 3px; }
   html[lang^="en"] .reply-check .pin-full { display: none; }
   html[lang^="en"] .reply-check .pin-short { display: inline; }
 }
