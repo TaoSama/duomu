@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -51,6 +52,10 @@ var (
 		`\bstatus(?:\s+code)?[\s:=]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`^[■⚠⎿●⏺∷\s]*(401|403|429)(?:$|\s*[:：·—])` +
 		`)`)
+
+	// A relay may answer 502 and quote its upstream: "502 Bad Gateway: status
+	// code: 429, message: …".
+	routerRelayed429Re = regexp.MustCompile(`(?i)\bstatus code: 429, message:`)
 
 	// Tier 1b: generic CLI error prefixes followed directly by a bare or
 	// parenthesized status code (e.g. "API Error: 413", "API Error:(413)",
@@ -181,6 +186,9 @@ func matchHTTPStatus(re *regexp.Regexp, s string) (int, bool) {
 
 func extractExplicitHTTPStatus(s string) (int, bool) {
 	if code, ok := matchHTTPStatus(routerLabeledHTTPStatusRe, s); ok {
+		if code >= 500 && routerRelayed429Re.MatchString(s) {
+			return http.StatusTooManyRequests, true
+		}
 		return code, true
 	}
 	if code, ok := matchHTTPStatus(routerPrefixHTTPStatusRe, s); ok {

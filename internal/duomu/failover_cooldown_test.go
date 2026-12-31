@@ -354,3 +354,58 @@ func TestSmallModelWaitsForTheTimeInTheError(t *testing.T) {
 		})
 	}
 }
+
+// A relay answered 502 and quoted its upstream. The channels rest until the
+// date in it, untouched, and take the ladder when the date is past or absurd.
+func TestFailoverWaitsForTheDateAnUpstreamNamed(t *testing.T) {
+	now := time.Date(2026, 12, 31, 8, 52, 0, 0, time.UTC)
+	const quota = "status code: 429, message: You have exceeded the monthly usage quota. It will reset at "
+	for name, tc := range map[string]struct {
+		date   string
+		want   time.Duration
+		ladder bool
+	}{
+		"midnight":         {"2027-01-01 00:00:00 +0800 CST", 7*time.Hour + 8*time.Minute, false},
+		"past":             {"2026-12-01 00:00:00 +0800 CST", 15 * time.Minute, true},
+		"over 35 days out": {"2027-02-05 00:00:00 +0800 CST", 15 * time.Minute, true},
+	} {
+		for _, relay := range []string{"", "unexpected status 502 Bad Gateway: ", "API Error: 502 "} {
+			t.Run(name+"/"+relay, func(t *testing.T) {
+				raw, padded := relay+quota+tc.date, tc.want
+				if !tc.ladder {
+					padded += 2 * time.Minute // what the main assistant and dispatches add
+				}
+				main, _, pane := newRouterProbeTest(t, fallbackActive, true)
+				clock := now
+				main.nowFn = func() time.Time { return clock }
+				main.st.Settings.RouterFailover.AutoRestore = true
+				rt := &main.routerFallback
+				rt.Active, rt.Phase = false, "" // on the primary
+				key := main.currentRouterTargetLocked().key()
+				main.handleRouterQuotaLocked(pane, "running-session", raw, nil)
+				if got := rt.Cooldowns[key].CooldownEnd.Sub(now); got != padded || rt.Phase != fallbackExhausted {
+					t.Errorf("main assistant cooled for %v in phase %s, want %v", got, rt.Phase, padded)
+				}
+				for clock.Before(now.Add(24*time.Hour)) && main.routerPrimaryProbeAllowedLocked(routerProbeAutomatic, liveAgent{}, clock) != nil {
+					clock = clock.Add(time.Minute)
+				}
+				if first := clock.Sub(now); first != padded {
+					t.Errorf("main assistant checked its primary after %v, want %v", first, padded)
+				}
+				dispatch := newCooldownDispatchTest(t, &now)
+				target := primaryDispatchTarget(dispatch.st.Settings)
+				dispatch.recordDispatchQuotaCooldownLocked(target, raw)
+				if got := dispatch.dispatchFailover.Cooldowns[target.key()].CooldownEnd.Sub(now); got != padded {
+					t.Errorf("dispatch cooled for %v, want %v", got, padded)
+				}
+				want := tc.want
+				if tc.ladder {
+					want = 0 // nothing to follow
+				}
+				if got := smallModelErrorWait("", []byte(raw), now); got != want {
+					t.Errorf("a small model would wait %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}

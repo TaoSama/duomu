@@ -66,6 +66,9 @@ func routerPlainPoolError(line string) bool {
 	return match != nil && match[0] == 0
 }
 
+// quotaResetMax is the furthest dated reset to believe: a monthly quota's.
+const quotaResetMax = 35 * 24 * time.Hour
+
 func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 	if m := resetRelativeInRe.FindStringSubmatch(raw); m != nil {
 		if wait := parseResetDuration(m[1]); wait > 0 {
@@ -93,9 +96,10 @@ func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 		for _, layout := range []string{
 			time.RFC3339Nano, "2006-01-02T15:04Z07:00", "2006-01-02 15:04:05Z07:00",
 			"2006-01-02 15:04Z07:00", "2006-01-02 15:04:05 MST", "2006-01-02 15:04 MST",
+			"2006-01-02 15:04:05 -0700", "2006-01-02 15:04:05 -07:00",
 			"2006-01-02 15:04 -0700", "2006-01-02 15:04 -07:00", "2006-01-02T15:04-0700",
 		} {
-			if reset, err := time.Parse(layout, value); err == nil {
+			if reset, err := time.Parse(layout, value); err == nil && reset.After(now) && reset.Sub(now) <= quotaResetMax {
 				return reset, m[1]
 			}
 		}
