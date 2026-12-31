@@ -162,6 +162,7 @@
 "task-panel-header-layout.test.mjs": 21,
 "thread-rail-browser.test.mjs": 21,
 "thread-rail-overlap-browser.test.mjs": 27,
+"today-attachment-reload-browser.test.mjs": 40,
 "today-fold-toggle-browser.test.mjs": 19,
 "today-capture-loss-browser.test.mjs": 93,
 "today-inline-capture-browser.test.mjs": 64,

@@ -188,7 +188,9 @@
       }
     });
   }
-  const getDraft = (key, session) => inSession(DRAFT_CONTENT_STORES, session, (store, finish) => readDraft(store, key, finish), "readonly");
+  const readDraftOnce = (key, session) => inSession(DRAFT_CONTENT_STORES, session, (store, finish) => readDraft(store, key, finish), "readonly");
+  // A read that fails once must not make a saved draft look empty.
+  const getDraft = (key, session) => readDraftOnce(key, session).catch(() => readDraftOnce(key, session));
   // A failed or partial session list can omit an active conversation.
   // Track absence within this page's observations and reset on reappearance.
   function orphanDeadline(missingSince, key, missing, now) {
