@@ -26,6 +26,7 @@ const (
 	smallModelAlertCooldown            = time.Hour
 
 	smallModelAlertKind      = "small_model_fail"
+	smallModelAlertLogMuted  = "已静音，未推送"
 	smallModelAlertLogFail   = "small_model_fail"
 	smallModelAlertLogOK     = "small_model_ok"
 	smallModelAlertTagPrefix = "small-model:"
@@ -481,7 +482,16 @@ type smallModelAlertTransition struct {
 	lastSafeError       string
 	lastRawError        string
 	backupHandled       bool // recovered through a backup
+	quiet               bool // the same outage was logged and pushed within the hour
 	muted               bool
+}
+
+// surfaced is what the log says about the push, given what it says when pushed.
+func (tr smallModelAlertTransition) surfaced(pushed string) string {
+	if tr.muted {
+		return smallModelAlertLogMuted
+	}
+	return pushed
 }
 
 func (sp *Super) smallModelMachineLabel(machineID string) string {
@@ -668,7 +678,8 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 		lastFailAt:          now,
 		lastSafeError:       st.lastSafeError,
 		lastRawError:        st.lastRawError,
-		muted:               quiet || now.Before(st.mutedUntil),
+		muted:               now.Before(st.mutedUntil),
+		quiet:               quiet,
 	}
 }
 
@@ -713,7 +724,8 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 		incidentFailCount: st.incidentFailCount,
 		firstFailAt:       st.incidentFirstFailAt,
 		lastFailAt:        st.lastFailureAt,
-		muted:             st.quiet || now.Before(st.mutedUntil),
+		muted:             now.Before(st.mutedUntil),
+		quiet:             st.quiet,
 	}
 	st.clear()
 	return tr
@@ -787,7 +799,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 			lastFailAt:          now,
 			lastSafeError:       st.lastSafeError,
 			lastRawError:        st.lastRawError,
-			muted:               quiet || now.Before(st.mutedUntil),
+			muted:               now.Before(st.mutedUntil),
+			quiet:               quiet,
 		}
 	}
 
@@ -809,7 +822,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 		firstFailAt:       st.incidentFirstFailAt,
 		lastFailAt:        st.lastFailureAt,
 		backupHandled:     out.backup != (smallModelAlertKey{}),
-		muted:             st.quiet || now.Before(st.mutedUntil),
+		muted:             now.Before(st.mutedUntil),
+		quiet:             st.quiet,
 	}
 	st.clear()
 	return tr
@@ -1073,7 +1087,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 	}
 	sp.smallModelAlerts.mu.Unlock()
 
-	if sp.db != nil && !tr.muted { // the log says it was pushed
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1081,7 +1095,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 			Severity: "danger",
 			Machine:  "hub",
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "已升级提示主会话状态条并推送",
+			Surfaced: tr.surfaced("已升级提示主会话状态条并推送"),
 			DedupKey: smallModelAlertTag(tr.key),
 			RefID:    fmt.Sprintf("small-model-fail:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
 			Detail: map[string]string{
@@ -1095,7 +1109,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 		}
 	}
 
-	sp.resourceAlertBecameVisibleWithHash(noticeText, smallModelAlertTag(tr.key), smallModelSwitchHash, tr.muted)
+	sp.resourceAlertBecameVisibleWithHash(noticeText, smallModelAlertTag(tr.key), smallModelSwitchHash, tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1114,7 +1128,7 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 	fullText := fmt.Sprintf("%s\n提供方：%s\n模型：%s\n正在使用：%s\n恢复情况：%s",
 		summary, tr.providerName, tr.key.model, fullUsage, stats)
 
-	if sp.db != nil && !tr.muted { // the log says it was pushed
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1122,7 +1136,7 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 			Severity: "ok",
 			Machine:  "hub",
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "主会话状态条已自动收起并推送恢复",
+			Surfaced: tr.surfaced("主会话状态条已自动收起并推送恢复"),
 			RefID:    fmt.Sprintf("small-model-ok:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
 			Detail: map[string]string{
 				"source": "小模型调用监测",
@@ -1135,7 +1149,7 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 		}
 	}
 
-	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.muted)
+	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1167,7 +1181,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 	}
 	sp.smallModelAlerts.mu.Unlock()
 
-	if sp.db != nil && !tr.muted { // the log says it was pushed
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1175,7 +1189,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 			Severity: "warn",
 			Machine:  tr.machine,
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "已升级提示主会话状态条并推送",
+			Surfaced: tr.surfaced("已升级提示主会话状态条并推送"),
 			DedupKey: smallModelTunnelAlertTag(tr.machine),
 			RefID:    fmt.Sprintf("small-model-tunnel:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
@@ -1200,7 +1214,7 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 
 	// Intentionally omit smallModelSwitchHash so neither push notifications nor
 	// Lark cards show a misleading "switch model" button for tunnel glitches.
-	sp.resourceAlertBecameVisible(noticeText, smallModelTunnelAlertTag(tr.machine), tr.muted)
+	sp.resourceAlertBecameVisible(noticeText, smallModelTunnelAlertTag(tr.machine), tr.quiet || tr.muted)
 }
 
 func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
@@ -1218,7 +1232,7 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 	noticeText := fmt.Sprintf("%s\n影响：%s\n恢复：%s", summary, shortUsage, stats)
 	fullText := fmt.Sprintf("%s\n节点：%s\n正在使用：%s\n恢复情况：%s", summary, machineLabel, fullUsage, stats)
 
-	if sp.db != nil && !tr.muted { // the log says it was pushed
+	if sp.db != nil && !tr.quiet {
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At:       now,
 			Category: "alert",
@@ -1226,7 +1240,7 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 			Severity: "ok",
 			Machine:  tr.machine,
 			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
-			Surfaced: "主会话状态条已自动收起并推送恢复",
+			Surfaced: tr.surfaced("主会话状态条已自动收起并推送恢复"),
 			RefID:    fmt.Sprintf("small-model-tunnel-ok:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
 				"source":              "小模型节点隧道监测",
@@ -1244,7 +1258,7 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 		}
 	}
 
-	sp.smallModelAlertRecovered(noticeText, smallModelTunnelRecoveredTag(tr.machine), tr.muted)
+	sp.smallModelAlertRecovered(noticeText, smallModelTunnelRecoveredTag(tr.machine), tr.quiet || tr.muted)
 }
 
 func (sp *Super) smallModelAlertRecovered(text, tag string, muted bool) {
@@ -1442,7 +1456,14 @@ func (sp *Super) smallModelMachineInUse(machine, caller string) bool {
 	sm := sp.s.ext.smallModel
 	rules, kb := sp.smallModelUsers()
 	for _, w := range rules {
-		if !parseWatchSemanticConfig(w.Semantic).isDirectFilter() && sm.sourceMachine(w.Filter.Channel) == machine {
+		if parseWatchSemanticConfig(w.Semantic).isDirectFilter() {
+			continue
+		}
+		channels := []string{w.Filter.Channel}
+		if w.Filter.Channel == "" { // takes messages from everywhere
+			channels = []string{larkxID, larkBotID}
+		}
+		if slices.ContainsFunc(channels, func(c string) bool { return sm.sourceMachine(c) == machine }) {
 			return true
 		}
 	}

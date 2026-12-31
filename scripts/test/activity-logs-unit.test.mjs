@@ -529,7 +529,7 @@ test("R1 P1#6: small_model_tunnel and small_model_tunnel_ok logs localize across
     severity: "warn",
     machine: "node-b",
     summary: "节点隧道异常（小模型调用受影响）：node-b（近 10 分钟失败 4/5 次（80%，16:00–16:05））",
-    surfaced: "已升级提示主会话状态条并推送",
+    surfaced: "已静音，未推送",
     detail: {
       source: "小模型节点隧道监测",
       action: "检查节点 node-b 的网络连接与运行状态，无需更换模型",
@@ -572,6 +572,7 @@ test("R1 P1#6: small_model_tunnel and small_model_tunnel_ok logs localize across
   assert.match(withoutRaw, /Node tunnel resumed normal calls/);
   assert.match(withoutRaw, /Escalated to main status bar and pushed/);
   assert.match(withoutRaw, /Auto-cleared from status bar and sent recovery push/);
+  assert.match(withoutRaw, /Muted, not pushed/);
   assert.match(withoutRaw, /KB indexing/);
   // Raw diagnostic records remain intact.
   assert.match(h.body.innerHTML, /<pre class="log-raw">原始诊断记录：node-a EOF<\/pre>/);

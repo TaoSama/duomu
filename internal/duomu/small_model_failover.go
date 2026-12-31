@@ -190,7 +190,7 @@ func smallModelIsQuotaMessage(msg string) bool {
 	for _, token := range []string{
 		"insufficient_quota", "quota_exceeded", "quota exceeded",
 		"insufficient_balance", "insufficient balance", "credit balance is too low",
-		"billing hard limit", "exceeded your current quota", "exceeded your usage quota", "余额不足", "额度不足", "额度已用完",
+		"billing hard limit", "exceeded your current quota", "usage quota", "余额不足", "额度不足", "额度已用完",
 	} {
 		if strings.Contains(lower, token) {
 			return true

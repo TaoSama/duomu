@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -161,13 +162,14 @@ func TestSmallModelBackupCoversEveryPrimaryFault(t *testing.T) {
 		reason string
 		asked  int // calls until the primary cools
 	}{
-		"rate limit":        {failing(http.StatusTooManyRequests, "slow down"), "rate_limit", 1},
-		"no quota":          {failing(http.StatusPaymentRequired, "pay"), "quota", 1},
-		"no quota as a 502": {failing(http.StatusBadGateway, "[upstream error] You have exceeded your usage quota for this period."), "quota", 1},
-		"bad key":           {failing(http.StatusUnauthorized, "invalid key"), "auth", 1},
-		"error":             {failing(http.StatusBadGateway, "bad gateway"), "server", 2},
-		"unreadable":        {saying("maybe"), "invalid_reply", 2},
-		"timeout":           {func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, "timeout", 2},
+		"rate limit":                {failing(http.StatusTooManyRequests, "slow down"), "rate_limit", 1},
+		"no quota":                  {failing(http.StatusPaymentRequired, "pay"), "quota", 1},
+		"no quota as a 502":         {failing(http.StatusBadGateway, "[upstream error] You have exceeded your usage quota for this period."), "quota", 1},
+		"no monthly quota as a 502": {failing(http.StatusBadGateway, "Code 4060: error, status code: 429, message: You have exceeded the monthly usage quota"), "quota", 1},
+		"bad key":                   {failing(http.StatusUnauthorized, "invalid key"), "auth", 1},
+		"error":                     {failing(http.StatusBadGateway, "bad gateway"), "server", 2},
+		"unreadable":                {saying("maybe"), "invalid_reply", 2},
+		"timeout":                   {func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, "timeout", 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRecoveryFixture(t)
@@ -506,8 +508,8 @@ func TestSmallModelMuteOutlastsAnAnswer(t *testing.T) {
 	}
 }
 
-// The log says "pushed", so an outage that pushed nothing is not in it.
-func TestSmallModelLogHasOnlyWhatWasPushed(t *testing.T) {
+// An outage that comes back within the hour is neither pushed nor logged again.
+func TestSmallModelLogSkipsRepeatsWithinTheHour(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.sp.st.Settings.NotifyLark = true
 	f.breakAll()
@@ -517,6 +519,32 @@ func TestSmallModelLogHasOnlyWhatWasPushed(t *testing.T) {
 	logged := f.logs(smallModelAlertLogFail) + f.logs(smallModelAlertLogOK)
 	if pushed := f.pushes(); logged != pushed || logged != 2 {
 		t.Fatalf("logged %d, pushed %d, want 2 each", logged, pushed)
+	}
+}
+
+func TestSmallModelMutedOutagesAreLogged(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.sp.st.Settings.NotifyLark = true
+	f.breakAll()
+	f.sp.muteSmallModelAlerts(f.now)
+	before := f.pushes()
+	f.flap(65 * time.Minute) // recovers, and breaks again past the hour
+	for range 3 {
+		f.flap(10 * time.Minute) // repeats
+	}
+	got := map[string]int{}
+	for _, row := range activityRows(t, f.sp.db) {
+		if row.Kind == smallModelAlertLogFail || row.Kind == smallModelAlertLogOK {
+			got[row.Kind+" "+row.Surfaced] += row.MergedCount
+		}
+	}
+	want := map[string]int{
+		smallModelAlertLogFail + " 已升级提示主会话状态条并推送": 1,
+		smallModelAlertLogFail + " 已静音，未推送":        1,
+		smallModelAlertLogOK + " 已静音，未推送":          2,
+	}
+	if !maps.Equal(got, want) || f.pushes() != before {
+		t.Fatalf("logged %v, want %v; %d pushes while muted", got, want, f.pushes()-before)
 	}
 }
 
@@ -591,6 +619,11 @@ func TestSmallModelTunnelAlertEnds(t *testing.T) {
 		"one answer": {func(f *recoveryFixture) {
 			f.sp.observeSmallModelOutcome(smallModelOutcome{providerID: f.ids["prim"], model: "prim", machine: "old"})
 		}, false},
+		"used by a rule for every channel": {func(f *recoveryFixture) {
+			f.sp.mu.Lock()
+			f.sp.watches[0].Filter = WatchFilter{Keywords: []string{"x"}}
+			f.sp.mu.Unlock()
+		}, true},
 		"moved to another computer": {func(f *recoveryFixture) { setSmallModelTestRuntime(f.sp.s.ext, larkxID, "new", true, true) }, false},
 		"no rule uses a model": {func(f *recoveryFixture) {
 			f.sp.mu.Lock()

@@ -750,15 +750,18 @@ func TestSmallModelPlanCTunnelErrorsDistinctFromModelFailureAndRecovery(t *testi
 		t.Fatalf("tunnel alert should have cleared after a node round-trip, got %+v", views)
 	}
 
-	// The alert was muted, so its recovery was neither pushed nor logged as pushed.
+	// The alert was muted: its recovery is in the log, which says it was not pushed.
 	var tunnelOKLogs int
 	for _, row := range activityRows(t, sp.db) {
 		if row.Kind == smallModelTunnelAlertLogOK {
 			tunnelOKLogs++
+			if row.Surfaced != smallModelAlertLogMuted {
+				t.Errorf("muted recovery logged as %q", row.Surfaced)
+			}
 		}
 	}
-	if tunnelOKLogs != 0 {
-		t.Fatalf("small_model_tunnel_ok logs = %d, want 0", tunnelOKLogs)
+	if tunnelOKLogs != 1 {
+		t.Fatalf("small_model_tunnel_ok logs = %d, want 1", tunnelOKLogs)
 	}
 
 	// 3) Verify tunnel timeout classification directly.

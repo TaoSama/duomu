@@ -445,6 +445,7 @@
     s = s.replace(/节点隧道已恢复正常调用/g, "Node tunnel resumed normal calls");
     s = s.replace(/已升级提示主会话状态条并推送/g, "Escalated to main status bar and pushed");
     s = s.replace(/主会话状态条已自动收起并推送恢复/g, "Auto-cleared from status bar and sent recovery push");
+    s = s.replace(/^已静音，未推送$/g, "Muted, not pushed");
     s = s.replace(/；使用方：/g, "; Used by: ");
     s = s.replace(/^使用方：/g, "Used by: ");
     s = s.replace(/；最近报错：/g, "; Last error: ");
