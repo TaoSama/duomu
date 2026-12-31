@@ -154,6 +154,7 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 		{"failback", "log", haLivePath},
 		{"failback", "uploads", haUploadsPath},
 	}
+	early := map[string]bool{haLivePath: true, haUploadsPath: true} // asked for before the stop too, where a failure does not matter
 	for _, step := range steps {
 		for _, standby := range []string{answers, silent, late, older} {
 			for _, restart := range []string{"", "primary", "standby", "arbiter", "primary forgets", "standby forgets"} {
@@ -192,7 +193,7 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						}
 						undo := req.URL.Path == haUndoPath || req.URL.Path == haSwitchPath
 						switch {
-						case req.URL.Path == step.path && !failed && (step.path != haLivePath || sendsLastData(req)):
+						case req.URL.Path == step.path && !failed && (!early[step.path] || req.URL.Query().Has("final")):
 							failed = true
 						case failed && standby == silent:
 						case failed && standby == late && undo:
