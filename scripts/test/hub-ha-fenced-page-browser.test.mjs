@@ -34,7 +34,7 @@ async function open(t, { width, height, lang = "zh" }) {
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   await page.goto(`${DEMO_URL}?clean#/duomu`, { waitUntil: "networkidle" });
-  await page.waitForFunction(() => window.__duomuDemoHA);
+  await page.waitForFunction(() => window.__duomuDemoHA && document.querySelector("[data-ack]"));
   // From here on the hub refuses writes whenever its role is not primary.
   await page.evaluate((error) => {
     const demoFetch = window.fetch;
@@ -54,11 +54,19 @@ const setHA = (page, next) => page.evaluate((v) => {
   ha.machines.forEach((m, i) => { m.online = online ? online[i] : false; });
 }, next);
 const toStandby = (page) => setHA(page, { role: "fenced", lease: STANDBY, failover: { state: "standby", action: "drill", step: 4 } });
-const write = (page) => page.evaluate(() => document.querySelector("[data-ack]").click());
+// The page draws its buttons once its data is in, and on Devices the chat's are hidden:
+// waits for one that can be pressed and presses it at once, before a redraw takes it away.
+const press = (page, selector) => page.waitForFunction((sel) => {
+  const button = document.querySelector(sel);
+  if (!button || button.disabled) return false;
+  button.click();
+  return true;
+}, selector);
+const write = (page) => press(page, "[data-ack]");
 const toast = (page) => page.locator("#toasts .toast").last();
 const chatBanner = (page) => page.locator("#ha-router-alert .ha-ta-row");
 const openMenu = async (page) => {
-  await page.evaluate(() => document.querySelector("#nav-devices").click());
+  await press(page, "#nav-devices");
   await page.locator("#ha-pop-sec-standby").waitFor({ state: "visible" });
 };
 
@@ -188,9 +196,11 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
 
   for (const width of [390, 1440]) test(`${width}: refused after the topic changed, a message still goes to its own topic`, async (t) => {
     const page = await open(t, { width, height: 860 }), input = page.locator("#super-input");
-    const names = await page.locator("#ptx-bar [data-ptx-filter]").evaluateAll((els) => [...new Set(els.map((el) => el.dataset.ptxFilter))].filter(Boolean));
-    const pick = (name) => page.evaluate((want) => [...document.querySelectorAll("#ptx-bar [data-ptx-filter]")].find((el) => el.dataset.ptxFilter === want).click(), name);
-    assert.ok(names.length > 1, names.join());
+    const names = await (await page.waitForFunction(() => {
+      const all = new Set([...document.querySelectorAll("#ptx-bar [data-ptx-filter]")].map((el) => el.dataset.ptxFilter).filter(Boolean));
+      return all.size > 1 && [...all];
+    })).jsonValue();
+    const pick = (name) => press(page, `#ptx-bar [data-ptx-filter=${JSON.stringify(name)}]`);
     const [a, b] = names;
     await pick(a);
     await holdSays(page);
