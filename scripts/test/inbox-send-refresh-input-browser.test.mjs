@@ -57,6 +57,7 @@ async function openChat(t, screen, mode, { group = false, draft = "" } = {}) {
           const body = JSON.parse(init.body);
           chat.replies.push(body.text);
           await gate("reply");
+          if (chat.fenced) return json({ error: "read-only", code: "ha_fenced", role: "standby", lease: {} }, 503);
           if (chat.fail) return json({ error: "发送失败" }, 502);
           msgs.push({ id: `70000000000000004${chat.replies.length}`, conv: conv.id, at: "2026-12-23T14:05:00Z", mine: true, text: body.text });
           return json({ ok: true, ref: "out-test", state: "sent", conv });
@@ -160,6 +161,22 @@ for (const screen of Object.keys(SCREENS)) for (const mode of Object.keys(SEND))
     assert.deepEqual(await page.evaluate(() => window.__chat.replies), ["第一条", "第一条"]);
   });
 }
+
+for (const screen of Object.keys(SCREENS)) test(`${screen}: a reply refused by a stopped hub keeps its text and what was typed behind it`, async (t) => {
+  const page = await openChat(t, screen, "reply");
+  await page.evaluate(() => { window.__chat.fenced = true; });
+  await sendHeld(page, "reply", "第一条");
+  await page.keyboard.press("End");
+  await page.keyboard.type("，后打的");
+  await release(page, "reply");
+  await page.locator("#toasts .toast", { hasText: "这里是备站，只有主站能改。" }).waitFor();
+  assert.deepEqual(await box(page), { text: "第一条，后打的", same: true, focused: true });
+  assert.equal(await page.evaluate(() => window.__chat.replies.length), 1, "not sent again by itself");
+  await page.evaluate(() => { window.__chat.fenced = false; });
+  await page.locator(SEND.reply).first().click();
+  await page.waitForFunction((input) => document.querySelector(input).value === "", INPUT);
+  assert.deepEqual(await page.evaluate(() => window.__chat.replies), ["第一条", "第一条，后打的"]);
+});
 
 // The first reply has no answer yet while these type on behind it.
 for (const screen of Object.keys(SCREENS)) for (const mode of Object.keys(SEND)) {
