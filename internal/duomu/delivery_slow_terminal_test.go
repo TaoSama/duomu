@@ -59,9 +59,14 @@ func TestSlowTerminalStillSubmitsTheMessage(t *testing.T) {
 					p.screen = "❯ " + receiptProbe(tr.ID) + "chat:main\n────\n❯\n────\n"
 				}
 				sp.deliver(t.Context(), "worker-1", []*Trigger{tr})
-				for end := time.Now().Add(3 * time.Minute); tr.Status != "delivered" && tr.Status != "failed"; {
+				status := func() string {
+					sp.mu.Lock()
+					defer sp.mu.Unlock()
+					return tr.Status
+				}
+				for end := time.Now().Add(3 * time.Minute); status() != "delivered" && status() != "failed"; {
 					if time.Now().After(end) {
-						t.Fatalf("still %s after 3 minutes", tr.Status)
+						t.Fatalf("still %s after 3 minutes", status())
 					}
 					time.Sleep(2 * time.Second)
 					sp.tick(t.Context())
