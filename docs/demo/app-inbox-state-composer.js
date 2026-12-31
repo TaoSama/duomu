@@ -30,7 +30,11 @@ duomuApp.register(function* (shared) {
     get inboxSearchTimer() { return inboxSearchTimer; }, set inboxSearchTimer(value) { inboxSearchTimer = value; },
     get inboxSearchRequest() { return inboxSearchRequest; }, set inboxSearchRequest(value) { inboxSearchRequest = value; },
     get inboxSearchMatches() { return inboxSearchMatches; }, set inboxSearchMatches(value) { inboxSearchMatches = value; },
-    get inboxMode() { return inboxMode; }, set inboxMode(value) { inboxMode = value; },
+    get inboxMode() { return inboxMode; },
+    set inboxMode(value) {
+      inboxMode = value;
+      inboxEditorRevisions.mode = ++inboxEditorRevision;
+    },
     get inboxDraft() { return inboxDraft; },
     get inboxWireText() { return inboxWireText; },
     set inboxDraft(value) {
@@ -44,8 +48,9 @@ duomuApp.register(function* (shared) {
     get inboxAiFooterManual() { return inboxAiFooterManual; }, set inboxAiFooterManual(value) { inboxAiFooterManual = !!value; },
     get inboxInput() { return inboxInput; },
     set inboxInput(value) {
-      inboxInput = value;
       inboxEditorRevisions.reply = ++inboxEditorRevision;
+      if (value !== inboxInput) inboxEditorRevisions.rewritten = inboxEditorRevision; // unless typedInboxInput knows better
+      inboxInput = value;
     },
     get inboxEditorRevisions() { return inboxEditorRevisions; },
     get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },
@@ -428,6 +433,7 @@ duomuApp.register(function* (shared) {
     }
   }
   function bindInboxComposer() {
+    (0, shared.syncInboxSending)();
     const box = (0, shared.$)("#inbox-detail .conv-cbox");
     if (!box) { inboxFileBox = null; return; }
     if (!box._filesBound) {

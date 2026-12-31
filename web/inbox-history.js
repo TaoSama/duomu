@@ -143,7 +143,7 @@
     return template.content;
   };
 
-  function replaceAround(parent, keep, nextKeep, sides = ["previous", "next"]) {
+  function replaceAround(parent, keep, nextKeep, sides = ["previous", "next"], stops = []) {
     const active = document.activeElement;
     const focusSel = active && !keep.contains(active)
       ? (globalThis.duomuViewState?.captureFocus(parent, ["data-conv-mode", ["data-conv-set", "data-conv-val"], "data-conv-set", "data-conv-cfg", "data-conv-on", "data-conv-danger"]) || "")
@@ -152,8 +152,8 @@
     for (const side of sides) {
       const sibling = side + "Sibling";
       const old = [], fresh = [];
-      for (let n = keep[sibling]; n; n = n[sibling]) old.push(n);
-      for (let n = nextKeep[sibling]; n; n = n[sibling]) fresh.push(n);
+      for (let n = keep[sibling]; n && !stops.includes(n); n = n[sibling]) old.push(n);
+      for (let n = nextKeep[sibling]; n && !stops.includes(n); n = n[sibling]) fresh.push(n);
       if (old.length === fresh.length && old.every((n, i) => n.isEqualNode(fresh[i]))) continue;
       replaced = true;
       old.forEach((n) => n.remove());
@@ -317,6 +317,28 @@
     }
   }
 
+  // The box being typed in stays: a new one would drop the caret, the keys that
+  // follow and a half-composed word. Everything around it is brought up to date.
+  function replaceAroundInput(card, stage, nextStage, input, nextInput) {
+    const box = input.closest(".conv-cbox"), nextBox = nextInput.closest(".conv-cbox");
+    for (const bound of [".files", 'input[type="file"]', ".attach"]) { // bindFiles holds on to these, and adds file inputs
+      const kept = box.querySelectorAll(bound);
+      if (kept.length) nextBox.querySelector(bound)?.replaceWith(...kept);
+    }
+    if (input.value !== nextInput.value) {
+      input.value = nextInput.value;
+      input.style.height = "";
+    }
+    let keep = input, nextKeep = nextInput;
+    for (;; keep = keep.parentElement, nextKeep = nextKeep.parentElement) {
+      for (const { name, value } of nextKeep.attributes) if (keep.getAttribute(name) !== value) keep.setAttribute(name, value);
+      if (keep.parentElement === card) break;
+      replaceAround(keep.parentElement, keep, nextKeep);
+    }
+    replaceAround(card, keep, nextKeep, ["previous", "next"], [stage, nextStage]);
+    replaceAround(card, stage, nextStage, ["previous"]);
+  }
+
   function patchDetail(detail, html, preserve) {
     const next = parse(html), stage = detail.querySelector(".conv-stage"), nextStage = next.querySelector(".conv-stage");
     const documentCard = detail.querySelector(".doc-card");
@@ -338,6 +360,13 @@
     card.className = nextCard.className;
     patchRows(list, nextList);
     replaceAround(stage, list, nextList);
+    const dock = prevInput?.closest(".conv-dock"), nextDock = nextCard.querySelector(".conv-dock");
+    const typedIn = prevInput && prevInput === document.activeElement && dock?.dataset.mode === nextDock?.dataset.mode
+      && nextDock.querySelector(prevSel.attr);
+    if (typedIn) {
+      replaceAroundInput(card, stage, nextStage, prevInput, typedIn);
+      return;
+    }
     replaceAround(card, stage, nextStage);
     if (prevSel && prevSel.start != null) {
       const nextInput = card.querySelector?.(prevSel.attr);
