@@ -124,6 +124,7 @@ type Super struct {
 	routerFallback                routerFallbackRuntime
 	dispatchFailover              dispatchFailoverRuntime
 	dispatchCooldownSeq           uint64
+	ownAIRests                    map[string]time.Time // channel key -> when it may be used again
 	dispatchCooldownVer           map[string]uint64
 	routerProbeCache              *routerPrimaryProbeCache
 	routerProbeRunning            bool

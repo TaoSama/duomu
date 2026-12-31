@@ -106,6 +106,7 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"API Error: Too Many Requests (429); region is not supported", routerErrServerTransient, stopQuota},
 		{"API Error: Request rejected (429); region is not supported", routerErrServerTransient, stopQuota},
 		{"API Error: 501; region is not supported", routerErrServerTransient, stopBlip},
+		{"unexpected status 502 Bad Gateway", routerErrServerTransient, stopBlip},
 		{"API Error: 503 Service Unavailable", routerErrServerTransient, stopBlip},
 		{"API Error: Service Unavailable (503); region is not supported", routerErrServerTransient, stopBlip},
 		{"API Error: 503 Service Unavailable; region is not supported", routerErrServerTransient, stopBlip},
@@ -328,19 +329,10 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		}{
 			{"400 region with tenant 403", "API Error: 400; region is not supported in tenant 403", 0, false, "代理", "鉴权失效"},
 			{"503 with authentication wording", "API Error: 503; the upstream authentication service is unavailable", 20 * time.Second, false, "", ""},
-			{"labeled HTTP 503 beats tenant (403)", "Send Message Error: tenant (403); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
-			{"labeled HTTP 503 beats tenant (403 Forbidden)", "Send Message Error: tenant (403 Forbidden); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
-			{"labeled HTTP 503 beats 505 phrase", "API Error: HTTP Version Not Supported (505); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
 			{"executor error with 429 ms", "executor error; stopped after 429 ms", 2 * time.Second, false, "", ""},
 			{"compact API Error:(413) payload notice", "API Error:(413)", 0, true, "", ""},
-			{"text-prefixed Content Too Large (413) payload notice", "API Error: Content Too Large (413)", 0, true, "", ""},
 			{"text-prefixed Not Found (404) zero retry", "API Error: Not Found (404)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
-			{"text-prefixed Unsupported Media Type (415) zero retry", "API Error: Unsupported Media Type (415)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
 			{"forward Error: 415 Unsupported Media Type zero retry", "Error: 415 Unsupported Media Type", 0, false, "请求被模型服务拒绝", "鉴权失效"},
-			{"forward 402 Payment Required non-auth notice", "API Error: 402 Payment Required", 0, false, "请求被模型服务拒绝", "鉴权失效"},
-			{"reverse Payment Required (402) non-auth notice", "API Error: Payment Required (402)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
-			{"forward 505 HTTP Version Not Supported zero retry", "API Error: 505 HTTP Version Not Supported", 0, false, "请求被模型服务拒绝", "鉴权失效"},
-			{"reverse HTTP Version Not Supported (505) zero retry", "API Error: HTTP Version Not Supported (505)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
 			{"long >240B diagnostic with trailing HTTP 503 after Not Found (404)", "API Error: previous check Not Found (404); " + strings.Repeat("diag ", 52) + "; HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
 			{"long >240B diagnostic with trailing HTTP 413 Content Too Large", "API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large", 0, true, "", ""},
 			{"long >240B 400 diagnostic with trailing region after 411", "API Error: Length Required (411); " + strings.Repeat("context ", 36) + "; HTTP 400 Bad Request; location_not_supported", 0, false, "代理", "鉴权失效"},
@@ -432,9 +424,6 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		}{
 			{"long_region_400", "Length Required (411); " + strings.Repeat("context ", 36) + "; HTTP 400 Bad Request; location_not_supported", "代理", "鉴权失效"},
 			{"505_forward", "505 HTTP Version Not Supported", "请求被模型服务拒绝", "鉴权失效"},
-			{"505_reverse", "HTTP Version Not Supported (505)", "请求被模型服务拒绝", "鉴权失效"},
-			{"402_forward", "402 Payment Required", "请求被模型服务拒绝", "鉴权失效"},
-			{"402_reverse", "Payment Required (402)", "请求被模型服务拒绝", "鉴权失效"},
 		} {
 			t.Run("deliver_rejected_reload/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)

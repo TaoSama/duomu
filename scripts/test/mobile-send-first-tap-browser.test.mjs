@@ -1249,7 +1249,8 @@ const IME_ACTIONS = {
   "no commit": { commitAfter: null },
 };
 for (const [where, spec] of Object.entries(IME_COMPOSERS)) {
-  for (const order of ["input, compositionend", "compositionend, input"]) {
+  // The session shares the main chat's way of waiting for the word, so one order is enough there.
+  for (const order of where === "session" ? ["input, compositionend"] : ["input, compositionend", "compositionend, input"]) {
     test(`a word still being composed is sent once · ${where} · ${order}`, { skip: !playwright }, async (t) => {
       const { page, errors } = await openMobile(t, spec.hash);
       if (spec.conv) await page.locator(spec.conv).first().tap();

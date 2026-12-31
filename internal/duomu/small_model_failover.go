@@ -23,6 +23,7 @@ const (
 	smallModelFailoverMaxSlots     = routerFallbackMaxSlots
 	smallModelRetryAfterMin        = time.Minute
 	smallModelRetryAfterMax        = 24 * time.Hour
+	smallModelCooldownMax          = time.Hour
 	smallModelTransientCoolAfter   = 2
 	smallModelMaxConcurrentProbes  = 3
 
@@ -276,10 +277,13 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	return smFailoverTransient, "error", 0
 }
 
-// smallModelCooldownDuration reuses routerCooldownDuration's backoff ladder
-// (base * [1, 4, 16, 48, 96], capped at 24h) when the upstream does not supply
-// a Retry-After header.
-func smallModelCooldownDuration(policy SmallModelFailoverPolicy, now time.Time, retryAfter time.Duration, previous int) (time.Duration, string) {
+// smallModelCooldownLadder multiplies the base cooldown for each consecutive
+// cooldown; the last step repeats.
+var smallModelCooldownLadder = [...]time.Duration{1, 1, 2, 2, 4}
+
+// smallModelCooldownDuration follows the upstream's Retry-After when there is
+// one, and otherwise the ladder, capped at smallModelCooldownMax.
+func smallModelCooldownDuration(policy SmallModelFailoverPolicy, retryAfter time.Duration, previous int) (time.Duration, string) {
 	if retryAfter > 0 {
 		return min(max(retryAfter, smallModelRetryAfterMin), smallModelRetryAfterMax), "retry_after"
 	}
@@ -287,11 +291,8 @@ func smallModelCooldownDuration(policy SmallModelFailoverPolicy, now time.Time, 
 	if base <= 0 {
 		base = 15
 	}
-	dur := routerCooldownDuration(RouterFailoverPolicy{
-		BaseCooldownMinutes: base,
-		MaxCooldownHours:    24,
-	}, now, time.Time{}, previous)
-	return dur, "backoff_ladder"
+	step := smallModelCooldownLadder[min(previous, len(smallModelCooldownLadder)-1)]
+	return min(time.Duration(base)*time.Minute*step, smallModelCooldownMax), "backoff_ladder"
 }
 
 func (sm *smallModelHost) nextEpochLocked() uint64 {
@@ -361,12 +362,22 @@ func (sm *smallModelHost) pruneInvalidTakeoversLocked() bool {
 // reboundClockRollbackLocked detects backward wall-clock jumps (e.g. NTP or
 // snapshot restore skew) where a recorded failure timestamp lies in the future
 // or remaining cooldown exceeds 24h, and re-bounds the cooldown window to the
-// original duration from now.
+// original duration from now. It also caps cooldowns saved before the ladder
+// was cut to smallModelCooldownMax.
 func (sm *smallModelHost) reboundClockRollbackLocked(now time.Time) bool {
 	changed := false
 	for k, entry := range sm.failoverRuntime.Targets {
 		if entry.CooldownEnd.IsZero() {
 			continue
+		}
+		// The former ladder ran up to a day.
+		if entry.CooldownSource == "backoff_ladder" && entry.CooldownDuration > smallModelCooldownMax {
+			entry.CooldownDuration = smallModelCooldownMax
+			if limit := entry.FailedAt.Add(smallModelCooldownMax); entry.CooldownEnd.After(limit) {
+				entry.CooldownEnd = limit
+			}
+			sm.failoverRuntime.Targets[k] = entry
+			changed = true
 		}
 		rolledBack := (!entry.FailedAt.IsZero() && entry.FailedAt.After(now)) ||
 			entry.CooldownEnd.Sub(now) > smallModelRetryAfterMax
@@ -783,7 +794,7 @@ func (sm *smallModelHost) recordTargetFailureWithEpoch(providerID, model, apiKey
 
 	cooled := false
 	if forceCool || action == smFailoverImmediateCool || entry.ConsecutiveFailures >= smallModelTransientCoolAfter {
-		dur, src := smallModelCooldownDuration(sm.failoverPolicy, now, retryAfter, entry.ConsecutiveCooldowns)
+		dur, src := smallModelCooldownDuration(sm.failoverPolicy, retryAfter, entry.ConsecutiveCooldowns)
 		entry.CooldownEnd = now.Add(dur)
 		entry.CooldownDuration = dur
 		entry.CooldownSource = src

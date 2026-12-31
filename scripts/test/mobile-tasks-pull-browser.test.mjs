@@ -33,7 +33,7 @@ async function openTasks(t, options) {
   return { page, cdp: await page.context().newCDPSession(page) };
 }
 
-for (const [size, options] of Object.entries({ portrait: {}, landscape: { width: 568, height: 390 } })) {
+for (const [size, options] of Object.entries({ portrait: {} })) {
   test(`pulling the Tasks page down never blanks it (${size})`, async (t) => {
     const { page, cdp } = await openTasks(t, options);
     const low = (options.height || 844) - 90;

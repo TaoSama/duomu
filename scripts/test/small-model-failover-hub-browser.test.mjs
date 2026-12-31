@@ -628,7 +628,7 @@ test("the provider's own wait beats the base cooldown, and the card says so and 
   await ui.act("check").click();
   await ui.toast("检测完成");
   assert.equal((await hub.control({})).calls["gpt-fast-nano"], (calls["gpt-fast-nano"] || 0) + 1, "a check is a real request");
-  assert.equal(await ui.card.locator(".fb-note").innerText(), "服务商指定的冷却时间优先。检测和试探会请求模型，可能计费。\n与主模型相同的备用会跳过。知识库抽取也会用这里的备用（没升级的电脑除外）。");
+  assert.equal(await ui.card.locator(".fb-note").innerText(), "连续失败会逐步延长，最长 1 小时；服务商指定的冷却时间优先。检测和试探会请求模型，可能计费。\n与主模型相同的备用会跳过。知识库抽取也会用这里的备用（没升级的电脑除外）。");
   assert.deepEqual(await ui.card.locator("[data-sm-fb-policy] option").allTextContents(),
     ["5 分钟", "15 分钟", "30 分钟", "60 分钟", "下次调用时试回主通道", "仅提示，手动切回"]);
 });
