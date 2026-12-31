@@ -150,14 +150,17 @@ class DocumentInbox:
 
     def reconcile(self, backend, stop, *, _from_retry=False):
         with self.mu:
-            if (not _from_retry and self.needs_reconcile and self._reconcile_account == backend.personal_account()
-                    and time.monotonic() < self._rate_limited_until):
-                # Reconnecting does not shorten the wait Feishu asked for; the pending retry covers it.
-                return
+            if not _from_retry and not stop.is_set():
+                # Reconnecting starts the backoff over, but does not shorten the wait Feishu asked for.
+                self._reconcile_attempts = 0
+                self._reconcile_after = 0.0
+                if (self._reconcile_account == backend.personal_account()
+                        and time.monotonic() < self._rate_limited_until):
+                    self._reconcile_after = self._rate_limited_until
+                    return
             if self._scan_active:
                 if not _from_retry and not stop.is_set():
                     self._rescan_pending = (backend, stop)
-                    self._reconcile_attempts = 0
                 return
             self._scan_active = True
 
@@ -193,8 +196,6 @@ class DocumentInbox:
                     if outcome == "fetch":
                         self.needs_reconcile = True
                         self._reconcile_account = current_backend.personal_account()
-                        if not from_retry:
-                            self._reconcile_attempts = 0
                         self._advance_reconcile_backoff()
                         self._rate_limited_until = time.monotonic() + detail
                         self._reconcile_after = max(self._reconcile_after, self._rate_limited_until)

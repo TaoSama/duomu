@@ -264,9 +264,10 @@ class DocFeed:
                 try:
                     refreshed, found = self.refresh(client, feed_id, part)
                 except peer.Error as exc:
-                    if exc.code != "missing":
+                    # The page itself was allowed, so a 403 here is about this one document.
+                    if exc.code != "missing" and _failure(exc)[0] != 403:
                         raise
-                    log.info("document feed disappeared during scan")
+                    log.info("document feed skipped during scan: %s", exc.code)
                     feeds.pop(feed_id, None)
                     break
                 feeds[feed_id] = refreshed
