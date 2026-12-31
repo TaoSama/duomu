@@ -35,6 +35,8 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	admin("PUT /api/ha/warm/{id}", s.updateHAWarm)
 	admin("DELETE /api/ha/warm/{id}", s.deleteHAWarm)
 	admin("PUT /api/ha/grace", s.setHAGrace)
+	admin("PUT /api/ha/voter", s.setHAVoter)
+	mux.HandleFunc("POST "+haVoterAskPath, s.haVoterAsks)
 	admin("POST /api/ha/health-check", s.haHealthCheck)
 	admin("POST /api/ha/failover", s.haFailover)
 	admin("PUT /api/ha/cold", s.setHACold)
@@ -54,6 +56,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("POST "+haSwitchPath, s.haPeerClaimSwitch)
 	peer("PUT "+haUndoPath, s.haPeerUndoDemotion)
 	peer("POST "+haReleasePath, s.haPeerRelease)
+	peer("POST "+haVotePath, s.haPeerVote)
 	peer("PUT /api/ha/policy", s.haPeerPolicy)
 	// Rollouts must still be able to revoke a legacy authorization.
 	peer("POST /api/ha/policy", s.haPeerPolicy)
@@ -130,6 +133,8 @@ func writeHAError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "old_standby", "standby": there.standby})
 	case errors.As(err, &owned):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "owner": owned.owner})
+	case errors.Is(err, errHAVotesNotSet):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "no_votes"})
 	case errors.Is(err, errHAStaleTicket):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "stale_ticket"})
 	case errors.Is(err, errHAUnpaired):
@@ -141,7 +146,7 @@ func writeHAError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
 		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch),
-		errors.Is(err, errHAOwnerLost):
+		errors.Is(err, errHAOwnerLost), errors.Is(err, errHAVoterInUse):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -327,7 +332,7 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	setHACORS(w, r)
 	ha := s.ensureHA()
 	ha.mu.RLock()
-	role := ha.role
+	role, votes := ha.role, ha.votes.On
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -337,6 +342,7 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 		"version":     version,
 		"protocol":    haProtocolVersion,
 		"has_arbiter": strings.TrimSpace(ha.opts.LeaseURL) != "",
+		"votes":       votes,
 	})
 }
 

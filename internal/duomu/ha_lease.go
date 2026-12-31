@@ -63,6 +63,9 @@ type HALocalState struct {
 	// Never let an older binary inherit permission to activate a DB-only
 	// generation. The old auto_eligible key is deliberately not written/read.
 	AutoEligible bool      `json:"router_auto_eligible_v1,omitempty"`
+	Voter        string    `json:"voter,omitempty"`
+	VotesOn      bool      `json:"votes_on,omitempty"`
+	PrimaryVotes bool      `json:"primary_votes,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitempty"`
 }
 
@@ -154,6 +157,8 @@ func (m *haManager) loadLocalState() bool {
 	}
 	m.arbiterPolicyPending = st.ArbiterPolicyPending
 	m.autoEligible = st.AutoEligible
+	m.votes = HAVoteStatus{MachineID: st.Voter, On: st.VotesOn}
+	m.primaryVotes = st.PrimaryVotes
 	// The arbiter rejects a changed policy at the same version. Invalidate an
 	// old grant on first boot before a DB-only standby can be re-authorized.
 	if active := m.activeWarmLocked(); !m.opts.Standby && active != nil && !active.Router.Supported && m.cfg.GraceMin > 0 {
@@ -209,6 +214,9 @@ func (m *haManager) saveLocalStateLocked() error {
 		ColdHistory:          m.cfg.ColdHistory,
 		PolicyVersion:        m.policyVersion,
 		AutoEligible:         m.autoEligible,
+		Voter:                m.votes.MachineID,
+		VotesOn:              m.votes.On,
+		PrimaryVotes:         m.primaryVotes,
 		ArbiterPolicyPending: m.arbiterPolicyPending,
 		UpdatedAt:            m.now(),
 	}
@@ -316,7 +324,14 @@ func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	m.stopLeaseTimerLocked()
 	m.leaseRenewGen++
 	m.leaseExpiresAt = deadline
-	if deadline.IsZero() || strings.TrimSpace(m.opts.LeaseURL) == "" || m.role != "primary" {
+	if m.role != "primary" {
+		return
+	}
+	if !m.leasedLocked() {
+		m.endCommitLeaseLocked() // there may be one from before the votes were turned off
+		return
+	}
+	if deadline.IsZero() {
 		return
 	}
 	m.setCommitLeaseLocked(deadline)
@@ -370,12 +385,16 @@ func (m *haManager) cancelActiveStandbyPullLocked() {
 func (m *haManager) fenceIfLeaseExpired() {
 	m.mu.Lock()
 	role := m.role
-	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	exp := m.leaseExpiresAt
 	epoch := m.cfg.Lease.Epoch
-	expired := role == "primary" && leaseURL != "" && !exp.IsZero() && !m.now().Before(exp)
+	expired := role == "primary" && m.leasedLocked() && !exp.IsZero() && leaseOver(m.now(), exp)
 	if !expired {
 		m.mu.Unlock()
+		return
+	}
+	if m.votes.On {
+		m.mu.Unlock()
+		m.pauseWriting()
 		return
 	}
 	m.fenceSelfLocked(epoch, "", "", "local lease deadline reached before renewal")
@@ -394,7 +413,7 @@ func (m *haManager) currentAutoPolicy() *HAAutoPolicy {
 		PolicyVersion: m.policyVersion,
 		GraceMin:      m.cfg.GraceMin,
 	}
-	if active != nil && active.Router.Supported && m.cfg.GraceMin > 0 {
+	if active != nil && active.Router.Supported && m.cfg.GraceMin > 0 && m.leasedLocked() {
 		p.Enabled = true
 		p.AllowedName = active.Name
 		p.AllowedURL = active.URL
@@ -425,8 +444,12 @@ func (m *haManager) leaseArbiterBase() (string, error) {
 
 func (m *haManager) callLeaseArbiter(ctx context.Context, path string, payload any) (HALeaseGrant, int, error) {
 	base, err := m.leaseArbiterBase()
-	if err != nil || base == "" {
-		return HALeaseGrant{}, 0, errHALeaseUnavailable
+	client, header := m.httpClient, http.Header{haPeerTokenHeader: {m.PeerToken()}}
+	if err == nil && base == "" {
+		base, client, header, err = m.voterRoute()
+	}
+	if err != nil {
+		return HALeaseGrant{}, 0, fmt.Errorf("%w: %v", errHALeaseUnavailable, err)
 	}
 	var body io.Reader
 	method := http.MethodGet
@@ -442,11 +465,11 @@ func (m *haManager) callLeaseArbiter(ctx context.Context, path string, payload a
 	if err != nil {
 		return HALeaseGrant{}, 0, err
 	}
+	req.Header = header
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set(haPeerTokenHeader, m.PeerToken())
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return HALeaseGrant{}, 0, fmt.Errorf("%w: %v", errHALeaseUnavailable, err)
 	}
