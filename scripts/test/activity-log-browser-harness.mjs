@@ -76,10 +76,21 @@ export async function tapPickOption(page, index) {
   await page.locator("#pick-pop [role=option]").nth(index).tap();
 }
 
+// Starts the pages of a context at noon. The demo dates its data "N minutes ago", so
+// right after midnight part of it is yesterday's. Only Date moves: context.clock would
+// also replace timers and animation frames, which suites that measure scrolling rely on.
+export const startAtNoon = (context) => context.addInitScript((noon) => {
+  const RealDate = Date, offset = noon - RealDate.now();
+  window.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [RealDate.now() + offset])); }
+    static now() { return RealDate.now() + offset; }
+  };
+}, new Date(2026, 11, 9, 12).getTime());
+
 export async function openDemoPage(browser, options = {}) {
   const {
     width = 1280, height = 900, mobile = false, locale = "zh-CN",
-    query = "", hash = "#/duomu",
+    query = "", hash = "#/duomu", noon = false,
   } = options;
   const context = await browser.newContext({
     viewport: { width, height },
@@ -90,6 +101,7 @@ export async function openDemoPage(browser, options = {}) {
     locale,
     reducedMotion: "reduce",
   });
+  if (noon) await startAtNoon(context);
   await installDemoRoute(context);
   const page = await context.newPage();
   const suffix = query ? `?${query}` : "";

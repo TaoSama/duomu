@@ -25,7 +25,7 @@ after(async () => { await browser?.close(); });
 function phone(title, hash, ready, run) {
   for (const { name, css, ...shape } of SHAPES) {
     test(`${name}: ${title}`, async () => {
-      const { context, page } = await openDemoPage(browser, { ...shape, height: 800, mobile: true, hash });
+      const { context, page } = await openDemoPage(browser, { ...shape, height: 800, mobile: true, hash, noon: true });
       page.setDefaultTimeout(8000);
       try {
         if (css) await page.addStyleTag({ content: css });
