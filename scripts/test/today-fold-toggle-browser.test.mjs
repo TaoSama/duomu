@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { demoDir } from "./activity-log-browser-harness.mjs";
+import { demoDir, startAtNoon } from "./activity-log-browser-harness.mjs";
 
 const require = createRequire(import.meta.url);
 const ORIGIN = "http://collie-test.local";
@@ -315,6 +315,7 @@ async function openToday(t, {
     reducedMotion,
   });
   t.after(() => context.close());
+  await startAtNoon(context);
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) return route.abort();
