@@ -1176,7 +1176,7 @@ dialog.sc-sheet::backdrop {
   .sc-foot {
     flex-wrap: wrap;
     gap: 8px;
-    padding: 10px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    padding: 10px max(12px, env(safe-area-inset-right)) max(10px, var(--safe-b, env(safe-area-inset-bottom))) max(12px, env(safe-area-inset-left));
   }
   .sc-foot-acts {
     flex: 1 1 auto;

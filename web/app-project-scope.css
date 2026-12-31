@@ -614,7 +614,7 @@ dialog.scope-sheet .scopes-form textarea {
   }
 
   dialog.scope-sheet .scopes-form-foot {
-    padding-bottom: max(12px, env(safe-area-inset-bottom));
+    padding-bottom: max(12px, var(--safe-b, env(safe-area-inset-bottom)));
   }
 
   html.kb-open dialog.scope-sheet .scopes-form-foot {
