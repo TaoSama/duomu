@@ -1448,6 +1448,25 @@ test("no loss · attachments go to the computer Duomu runs on", { skip: !playwri
   }
 });
 
+test("no loss · retrying a refused message keeps the uploaded attachment", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page, net } = await lossPage(hub);
+  try {
+    net.say = "refuse";
+    await compose(page, "both");
+    await press(page);
+    await page.waitForSelector(BAD);
+    net.say = "";
+    await page.click("[data-wb-cap-retry]");
+    await page.waitForSelector(DELIVERED);
+    assert.deepEqual(received(hub), [message("both")]);
+    assert.equal(hub.uploadCalls.length, 1);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
+
 test("no loss · editing a refused message keeps its attachments in front of the newer ones", { skip: !playwrightPath }, async () => {
   const hub = await startMockHub();
   const { context, page, net } = await lossPage(hub);
