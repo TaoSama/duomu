@@ -161,6 +161,34 @@ func TestTaskTopicFollowsRenameAndMerge(t *testing.T) {
 	}
 }
 
+// Resuming a worker gives its name a new record, which the task is not bound to.
+func TestTopicWithOpenTaskFollowsResumedWorker(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	card, task := openTaskCard(t, sp, []string{"Go", "Wait"}, false)
+	again := func(topic, resume string) *Worker {
+		w := &Worker{Name: task.Worker, Topic: topic, Status: "gone", CreatedAt: task.WorkerCreated.Add(10 * time.Minute), Session: resume}
+		w.setSession("session")
+		w.markEnded(w.CreatedAt.Add(time.Minute))
+		sp.st.Workers[w.Name] = w
+		return w
+	}
+	again("Build", "session")
+	if rec := call(http.MethodPost, "/api/super/say", map[string]any{"text": "Go", "re": card.ID, "pick": true}); rec.Code != http.StatusOK {
+		t.Fatalf("say = %d: %s", rec.Code, rec.Body)
+	}
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+
+	closedAt := time.Now().Add(time.Minute)
+	changeTask(t, sp, closedAt, TaskUpdate{Action: "close", Path: task.Path, Outcome: taskOutcomeDone, Detail: "accepted"})
+	wantTopic(t, sp, "Build", topicDone, closedAt)
+
+	// A fresh worker under the same name does other work.
+	again("Release", "")
+	if got := sp.taskTopicLocked(task); got != "" {
+		t.Fatalf("task moved to %q with a fresh worker", got)
+	}
+}
+
 // A task never brings back a topic that has left the list.
 func TestOpenTaskDoesNotRestoreOldTopic(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)

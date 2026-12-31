@@ -347,9 +347,12 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 }
 
 // taskTopicLocked is the topic a task belongs to: its worker's, else the one of
-// the card it was last linked to. Both follow a renamed or merged topic.
+// the card it was last linked to. Both follow a renamed or merged topic. A
+// resumed worker has a new creation time and no first session; it still counts,
+// while a fresh one that only reuses the name does not.
 func (sp *Super) taskTopicLocked(task *TaskFollowup) string {
-	if w := sp.taskWorkerLocked(task); w != nil && w.Topic != "" {
+	if w := sp.st.Workers[task.Worker]; w != nil && w.Topic != "" &&
+		(w.CreatedAt.Equal(task.WorkerCreated) || w.Session != "" && w.FirstSession == "") {
 		return w.Topic
 	}
 	if task.Decision == "" {
