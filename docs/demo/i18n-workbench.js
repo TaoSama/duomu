@@ -333,6 +333,7 @@
     "wb.capLegacyHint": ["主对话已有新回复", "New replies in chat"],
     "wb.capUploading": ["上传中", "Uploading"],
     "wb.capUploadFailed": ["上传失败", "Upload failed"],
+    "wb.capFilesUnread": ["附件没读出来，再点发送就只发文字", "Files didn't load. Send again for text only"],
     "wb.capWaitUpload": ["等待附件上传完成…", "Waiting for upload…"],
     "wb.laterCount": ["明天及以后 {n} 项", "Upcoming ({n})"],
 
