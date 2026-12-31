@@ -217,7 +217,8 @@ func startRealSearchNodeWithMiddleware(
 	wrap func(http.Handler) http.Handler,
 ) (*Server, func()) {
 	t.Helper()
-	socket := filepath.Join(nodeHome, "test-herdr.sock")
+	// Next to nodeHome the path outgrows what a socket may have under a long test name.
+	socket := filepath.Join(newShortHerdrHome(t), "herdr.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
