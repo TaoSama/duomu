@@ -92,6 +92,9 @@ func (m *haManager) changeStandby(ctx context.Context, next *WarmStandby, oldOff
 		}
 		log.Printf("ha: %s was not released: %v", old.Name, err)
 	}
+	m.mu.Lock()
+	m.stopVotesLocked() // the next one has not shown that it can vote
+	m.mu.Unlock()
 	if next != nil { // it may be the same hub after all
 		return m.claimToEnable(ctx, next)
 	}

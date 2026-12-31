@@ -63,6 +63,13 @@ type haClaim struct {
 	at time.Duration
 }
 
+// haClaimRequest is a primary that claims its standby. An older version does not
+// know about votes, so it does not say that it writes only with them.
+type haClaimRequest struct {
+	haOwner
+	Votes bool `json:"votes"`
+}
+
 // haSwitchState is a hub answering a claim, or the undoing of its demotion.
 type haSwitchState struct {
 	ID    string `json:"id"`
@@ -71,6 +78,8 @@ type haSwitchState struct {
 	// It took writes until it was demoted, and nothing has replaced its data.
 	Latest bool   `json:"latest,omitempty"`
 	Hub    string `json:"hub,omitempty"` // which one it is, see identity
+	// Only with a vote: why it could not take over by itself, see blockedLocked.
+	Blocked string `json:"blocked,omitempty"`
 }
 
 // HABootWait is why a primary does not take writes since its restart.
@@ -101,7 +110,7 @@ func (m *haManager) identity() (haOwner, error) {
 }
 
 func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
-	var primary haOwner
+	var primary haClaimRequest
 	if !decode(w, r, &primary) {
 		return
 	}
@@ -115,7 +124,7 @@ func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
 
 // claimSwitch gives this hub to a new switch of its primary. The first primary
 // to claim it becomes its owner. What it answers is saved.
-func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
+func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	if primary.ID == "" {
 		return haSwitchState{}, errors.New("the primary did not say which it is")
 	}
@@ -134,9 +143,13 @@ func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
 	case owner != nil && owner.ID != "" && owner.ID != primary.ID:
 		return haSwitchState{}, haOwnedError{owner.Name}
 	}
+	votes := m.primaryVotes
 	m.cfg.Owner = &haOwner{ID: primary.ID, Name: primary.Name}
+	// Its answer to a probe may never get here. Only a probe sets this again, as a
+	// claim may come late.
+	m.primaryVotes = votes && primary.Votes
 	if err := m.saveConfigLocked(); err != nil {
-		m.cfg.Owner = owner
+		m.cfg.Owner, m.primaryVotes = owner, votes
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
@@ -168,7 +181,7 @@ func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path 
 	if err != nil {
 		return err
 	}
-	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, self, out)
+	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, haClaimRequest{self, m.votesOn()}, out)
 	if isPeerTooOld(err) {
 		return errHAPeerTooOld
 	}
@@ -286,9 +299,17 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 			return errHALeaseHeld
 		}
 		until = m.claimUntil()
+	} else {
+		m.mu.Lock()
+		m.stopVotesLocked() // a person has released the standby, and nobody else can take over
+		m.mu.Unlock()
+	}
+	deadline, err := m.voteDeadline(ctx)
+	if err != nil {
+		return err
 	}
 	m.mu.Lock()
-	err := m.saveLocalStateLocked()
+	err = m.saveLocalStateLocked()
 	if err == nil && (m.role != "primary" || until > 0 && m.clock() > until) {
 		err = errHASwitchChanged
 	}
@@ -296,12 +317,20 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.needsBootArbitration, m.bootWait = false, nil
+	m.needsBootArbitration = false
+	m.setLeaseDeadlineLocked(deadline)
 	m.mu.Unlock()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()
 	}
 	return nil
+}
+
+func (m *haManager) bootWaitLocked() *HABootWait {
+	if !m.needsBootArbitration {
+		return nil
+	}
+	return m.bootWait
 }
 
 func (m *haManager) waitAtBoot(wait HABootWait) {
