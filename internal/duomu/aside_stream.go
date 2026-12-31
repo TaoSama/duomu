@@ -331,7 +331,7 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		if bin == "agy" {
 			baseEnv = setEnvKV(s.agyBackgroundEnv(runCtx, asideEnv(os.Environ()), aliasEnv), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 		}
-		cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via, baseEnv)
+		cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via, baseEnv, nil)
 		if err != nil {
 			return "", false, err
 		}
@@ -670,24 +670,9 @@ func hasHeaderCaseInsensitive(headers map[string]string, name string) bool {
 //     context and tools such as request_user_input).
 func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort, profile string, keep []string, aliasEnv map[string]string) (codexDirectProvider, error) {
 	chome := codexEffectiveHome(s.home, aliasEnv)
-	var cfg routerProbeCodexConfig
-	if _, err := readRouterProbeCodexConfig(filepath.Join(chome, "config.toml"), &cfg); err != nil {
-		return codexDirectProvider{}, fmt.Errorf("无法读取 Codex 配置：%w", err)
-	}
-	profileName := cmp.Or(profile, cfg.Profile)
-	if profileName != "" {
-		if !routerProbeConfigKey.MatchString(profileName) {
-			return codexDirectProvider{}, fmt.Errorf("Codex profile 名称 %q 无效", profileName)
-		}
-		profile, inline := cfg.Profiles[profileName]
-		found, err := readRouterProbeCodexConfig(filepath.Join(chome, profileName+".config.toml"), &profile)
-		if err != nil || (!found && !inline) {
-			return codexDirectProvider{}, fmt.Errorf("无法读取 Codex profile %q", profileName)
-		}
-		cfg.merge(profile)
-	}
-	if err := applyRouterProbeCodexOverrides(keep, &cfg); err != nil {
-		return codexDirectProvider{}, fmt.Errorf("无法解析 Codex 启动覆盖参数：%w", err)
+	cfg, err := codexLaunchConfig(chome, profile, keep)
+	if err != nil {
+		return codexDirectProvider{}, err
 	}
 
 	flagModel, flagEffort := launchFlags("codex", keep)

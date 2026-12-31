@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,17 +25,24 @@ const (
 )
 
 type routerProbeCodexConfig struct {
-	Profile   string                              `toml:"profile"`
-	Model     string                              `toml:"model"`
-	Provider  string                              `toml:"model_provider"`
-	Effort    string                              `toml:"model_reasoning_effort"`
-	BaseURL   string                              `toml:"openai_base_url"`
-	AuthStore string                              `toml:"cli_auth_credentials_store"`
-	Providers map[string]routerProbeCodexProvider `toml:"model_providers"`
-	Profiles  map[string]routerProbeCodexConfig   `toml:"profiles"`
+	Catalog     string                              `toml:"model_catalog_json"`
+	ServiceTier string                              `toml:"service_tier"`
+	Profile     string                              `toml:"profile"`
+	Model       string                              `toml:"model"`
+	Provider    string                              `toml:"model_provider"`
+	Effort      string                              `toml:"model_reasoning_effort"`
+	BaseURL     string                              `toml:"openai_base_url"`
+	AuthStore   string                              `toml:"cli_auth_credentials_store"`
+	Providers   map[string]routerProbeCodexProvider `toml:"model_providers"`
+	Profiles    map[string]routerProbeCodexConfig   `toml:"profiles"`
 }
 
 type routerProbeCodexProvider struct {
+	RequestRetries     *uint64           `toml:"request_max_retries"`
+	StreamRetries      *uint64           `toml:"stream_max_retries"`
+	IdleTimeout        *uint64           `toml:"stream_idle_timeout_ms"`
+	Name               string            `toml:"name"`
+	SupportsWebsockets *bool             `toml:"supports_websockets"`
 	BaseURL            string            `toml:"base_url"`
 	WireAPI            string            `toml:"wire_api"`
 	KeyEnv             string            `toml:"env_key"`
@@ -50,6 +58,7 @@ var routerProbeConfigKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 var routerProbeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (c *routerProbeCodexConfig) merge(profile routerProbeCodexConfig) {
+	c.ServiceTier = orStr(profile.ServiceTier, c.ServiceTier)
 	c.Model = orStr(profile.Model, c.Model)
 	c.Provider = orStr(profile.Provider, c.Provider)
 	c.Effort = orStr(profile.Effort, c.Effort)
@@ -271,6 +280,9 @@ func applyRouterProbeCodexOverrides(raw []string, cfg *routerProbeCodexConfig) e
 			overrides[strings.TrimSpace(key)] = strings.TrimSpace(val)
 		}
 	}
+	if v := overrides["service_tier"]; v != "" {
+		cfg.ServiceTier = tomlString(v)
+	}
 	if v := overrides["model"]; v != "" {
 		cfg.Model = tomlString(v)
 	}
@@ -286,15 +298,30 @@ func applyRouterProbeCodexOverrides(raw []string, cfg *routerProbeCodexConfig) e
 	if v := overrides["openai_base_url"]; v != "" {
 		cfg.BaseURL = tomlString(v)
 	}
-	prefix := "model_providers." + orStr(cfg.Provider, "openai") + "."
-	provider := cfg.Providers[orStr(cfg.Provider, "openai")]
+	name := orStr(cfg.Provider, "openai")
+	prefix := "model_providers." + name
+	provider := cfg.Providers[name]
+	if inline, ok := overrides[prefix]; ok {
+		var table struct {
+			Provider routerProbeCodexProvider `toml:"provider"`
+		}
+		if err := decodeRouterProbeTOML(strings.NewReader("provider = "+inline), &table); err != nil {
+			return err
+		}
+		provider = table.Provider
+		ensureMap(&cfg.Providers)
+		cfg.Providers[name] = provider
+	}
 	for key, val := range overrides {
-		if field, ok := strings.CutPrefix(key, prefix); ok {
+		if field, ok := strings.CutPrefix(key, prefix+"."); ok {
 			if err := decodeRouterProbeTOML(strings.NewReader(field+" = "+val), &provider); err != nil {
-				return err
+				// Codex treats an unquoted -c value that is not TOML as a string.
+				if err := decodeRouterProbeTOML(strings.NewReader(field+" = "+strconv.Quote(val)), &provider); err != nil {
+					return err
+				}
 			}
 			ensureMap(&cfg.Providers)
-			cfg.Providers[orStr(cfg.Provider, "openai")] = provider
+			cfg.Providers[name] = provider
 		}
 	}
 	return nil

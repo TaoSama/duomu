@@ -187,7 +187,7 @@ func TestAgyR3P0AsideNoPlaintextProxyInArgvAndP1ProfileNoProxyMerge(t *testing.T
 
 	// Direct argv inspection: no proxy URL, user, password, or NO_PROXY value in cmd.Args.
 	baseEnv := s.agyBackgroundEnv(t.Context(), asideEnv(os.Environ()), al.rawEnv)
-	cmd, err := s.asideCommand(t.Context(), bin, []string{"--no-server"}, al.rawEnv, al.Via, baseEnv)
+	cmd, err := s.asideCommand(t.Context(), bin, []string{"--no-server"}, al.rawEnv, al.Via, baseEnv, nil)
 	if err != nil {
 		t.Fatalf("asideCommand: %v", err)
 	}

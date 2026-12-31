@@ -1568,7 +1568,15 @@ wire_api = "responses"
 		if err := os.WriteFile(cfgPath, []byte(tomlCfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got := strings.Join(codexConfigProviderArgs(cfgPath), " ")
+		cfg, err := codexLaunchConfig(filepath.Dir(cfgPath), "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, _, err := codexConfigProviderArgs(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(args, " ")
 		for _, want := range []string{
 			`model_provider="openai_http"`,
 			`model_catalog_json="/tmp/catalog.json"`,
