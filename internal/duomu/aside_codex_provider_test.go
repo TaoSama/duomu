@@ -41,7 +41,8 @@ command="fixture-private"
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fakeAgentBin(t, "codex", `set -eu
+	fakeAgentBin(t, "codex", `[ "$1" = exec ] || exit 1
+set -eu
 cat >/dev/null
 args=$(printf '%s\n' "$@")
 for flag in '--ignore-user-config' '--ignore-rules' '--ephemeral' 'read-only' 'features.hooks=false' 'features.shell_tool=false' 'gpt-test' 'model_provider="fixture"' 'model_providers.fixture.base_url="https://example.invalid/v1"' 'model_providers.fixture.env_key="FIXTURE_KEY"'; do
@@ -125,7 +126,8 @@ env_key = "FIXTURE_KEY"
 			}
 			s.aliases.put("", aliasReport{Aliases: []LauncherAlias{a}}, nil)
 			capture := filepath.Join(t.TempDir(), "args")
-			fakeAgentBin(t, "codex", `set -eu
+			fakeAgentBin(t, "codex", `[ "$1" = exec ] || exit 1
+set -eu
 cat >/dev/null
 test "$CODEX_HOME" = "$FIXTURE_HOME"
 printf '%s\n' "$@" >`+shellQuote(capture)+`
@@ -139,7 +141,7 @@ printf 'ok' >reply.txt`)
 				t.Fatal(err)
 			}
 			args := string(data)
-			if !strings.Contains(args, "model_providers."+tc.want+".base_url=") || strings.Count(args, ".base_url=") != 1 || strings.Contains(args, "wrong") || strings.Contains(args, "/private/") || strings.Contains(args, "\n-p\n") {
+			if !strings.Contains(args, "model_providers."+tc.want+".base_url=") || strings.Count(args, ".base_url=") != 1 || strings.Contains(args, "wrong") || !strings.Contains(args, `model_catalog_json="/private/catalog"`) || strings.Contains(args, "\n-p\n") {
 				t.Fatalf("unexpected CLI arguments: %s", args)
 			}
 		})
@@ -173,7 +175,7 @@ env_key="FIXTURE_KEY"
 			t.Fatalf("expected redacted auth error, got %v", err)
 		}
 	}
-	for _, field := range []string{`experimental_bearer_token="opaque-fixture-value"`, `base_url="https://example.invalid/?key=opaque-fixture-value"`, `http_headers.Authorization="opaque-fixture-value"`} {
+	for _, field := range []string{`experimental_bearer_token="opaque-fixture-value"`, `base_url="https://example.invalid/?key=opaque-fixture-value"`, `query_params.api_key="opaque-fixture-value"`} {
 		write(field)
 		cfg, err := codexLaunchConfig(home, "", nil)
 		if err != nil {

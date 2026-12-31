@@ -264,30 +264,27 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	} else if bin == "claude" {
 		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
 	}
-	var codexKeys []string
+	var auth codexAsideAuth
 	if bin == "codex" {
-		if value := aliasEnv["CODEX_HOME"]; shellOnly(value) {
-			root, ok := routerProbeLauncherValue(value, aliasEnv)
-			if !ok || root == "" {
-				return "", errors.New("无法确定 Codex 配置目录")
-			}
-			aliasEnv["CODEX_HOME"] = expandTilde(root, s.home)
-		}
-		root := codexEffectiveHome(s.home, aliasEnv)
-		cfg, err := codexLaunchConfig(root, profile, keep)
+		unresolved := s.expandCodexAlias(ctx, via, aliasEnv, keep)
+		cfg, err := codexLaunchConfig(codexEffectiveHome(s.home, aliasEnv), profile, keep)
 		if err != nil {
 			return "", err
 		}
-		if run.Alias == "" && run.Model == "" {
+		if model == "" {
 			run.Model, model = cfg.Model, cfg.Model
 		}
-		if run.Alias != "" {
-			cfg.Catalog = ""
+		if run.Alias != "" && run.Effort == "" {
+			if _, pinned := launchFlags(bin, keep); pinned == "" {
+				run.Effort = cfg.Effort
+			}
 		}
-		keep, codexKeys, err = codexConfigProviderArgs(cfg, keep)
+		auth.env = codexCredentialEnv(&cfg)
+		keep, auth.keys, err = codexConfigProviderArgs(cfg, keep)
 		if err != nil {
 			return "", err
 		}
+		s.resolveCodexAuth(ctx, via, aliasEnv, unresolved, &auth)
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -343,6 +340,12 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			args = append(args, "--system-prompt", run.SystemPrompt)
 		}
 		if bin == "codex" {
+			// A model catalog can include instructions. Pin our own instead.
+			instructions := filepath.Join(dir, "instructions.md")
+			if err := os.WriteFile(instructions, []byte(cmp.Or(run.SystemPrompt, asidePreamble)), 0600); err != nil {
+				return "", err
+			}
+			keep = append(keep, "-c", fmt.Sprintf("model_instructions_file=%q", instructions))
 			prefix := []string{args[0]}
 			if run.SystemPrompt != "" {
 				prefix = append(prefix, "--json")
@@ -358,6 +361,9 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv)
 		if err != nil {
 			return "", err
+		}
+		for k, v := range auth.env {
+			cmd.Env = setEnvKV(cmd.Env, k, v)
 		}
 		cmd.Dir = dir
 		prompt := asidePreamble + run.Prompt
@@ -415,8 +421,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 				stderrMsg = stripPromptEchoLines(stderrMsg, prompt)
 			}
 			if bin == "codex" {
+				if auth.hideDiagnostics {
+					return "", fmt.Errorf("Codex 调用失败: %w", err)
+				}
 				jerr := codexAsideError(data, cmd.Env)
-				for _, key := range codexKeys {
+				for _, key := range auth.keys {
 					secret := envLookup(cmd.Env, key)
 					jerr = scrubSecret(jerr, secret)
 					stderrMsg = scrubSecret(stderrMsg, secret)
@@ -644,7 +653,7 @@ func asideAliasArgs(bin string, raw []string, home string) ([]string, string, er
 			i++
 			val = raw[i]
 		}
-		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
+		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") && !codexRoutingArg(val) {
 			continue
 		}
 		out = append(out, flag, expandTilde(val, home))

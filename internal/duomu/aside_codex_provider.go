@@ -62,37 +62,43 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 			switch strings.TrimSpace(key) {
 			case "model_provider":
 				selector = "model_provider=" + cfg.Provider
-			case codexModelKey, codexEffortKey, "model_context_window", "model_auto_compact_token_limit", "model_catalog_json":
+			case codexModelKey, codexEffortKey, "model_context_window", "model_auto_compact_token_limit":
 				args = append(args, "-c", keep[i])
 			}
 		default:
 			args = append(args, keep[i])
 		}
 	}
+	if cfg.Catalog != "" && !shellOnly(cfg.Catalog) {
+		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", cfg.Catalog))
+	}
+	if cfg.ServiceTier != "" && routerProbeConfigKey.MatchString(cfg.ServiceTier) {
+		args = append(args, "-c", fmt.Sprintf("service_tier=%q", cfg.ServiceTier))
+	}
 	provider := cfg.Provider
 	if provider == "" || provider == "openai" {
+		if cfg.BaseURL != "" {
+			if !safeCodexEndpoint(cfg.BaseURL) {
+				return nil, nil, errors.New("Codex 提供方地址无效")
+			}
+			args = append(args, "-c", fmt.Sprintf("openai_base_url=%q", cfg.BaseURL))
+		}
 		return args, nil, nil
 	}
 	if !routerProbeConfigKey.MatchString(provider) {
 		return nil, nil, errors.New("Codex 提供方名称无效")
 	}
 	p := cfg.Providers[provider]
-	if p.BearerToken != "" || len(p.AuthCommand) > 0 || len(p.Headers) > 0 || len(p.QueryParams) > 0 {
+	if p.BearerToken != "" || len(p.AuthCommand) > 0 || len(p.Headers) > 0 {
 		return nil, nil, errors.New("请使用环境变量配置 Codex 提供方认证")
 	}
-	if p.BaseURL != "" {
-		u, err := url.Parse(p.BaseURL)
-		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return nil, nil, errors.New("Codex 提供方地址无效")
-		}
+	if p.BaseURL != "" && !safeCodexEndpoint(p.BaseURL) {
+		return nil, nil, errors.New("Codex 提供方地址无效")
 	}
-	if shellOnly(p.Name) || shellOnly(p.WireAPI) || shellOnly(p.BaseURL) || shellOnly(cfg.Catalog) {
-		return nil, nil, errors.New("Codex 提供方配置不能包含 shell 表达式")
+	if shellOnly(p.Name) || shellOnly(p.WireAPI) {
+		return nil, nil, errors.New("Codex 提供方名称或协议包含未展开的变量")
 	}
 	args = append(args, "-c", selector)
-	if cfg.Catalog != "" {
-		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", cfg.Catalog))
-	}
 	add := func(k string, v any) {
 		args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%v", provider, k, v))
 	}
@@ -104,6 +110,15 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 	str("name", p.Name)
 	str("base_url", p.BaseURL)
 	str("wire_api", p.WireAPI)
+	if p.RequestRetries != nil {
+		add("request_max_retries", *p.RequestRetries)
+	}
+	if p.StreamRetries != nil {
+		add("stream_max_retries", *p.StreamRetries)
+	}
+	if p.IdleTimeout != nil {
+		add("stream_idle_timeout_ms", *p.IdleTimeout)
+	}
 	if p.RequiresOpenAIAuth {
 		add("requires_openai_auth", true)
 	}
@@ -114,13 +129,23 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 		keys = append(keys, p.KeyEnv)
 		str("env_key", p.KeyEnv)
 	}
+	for _, name := range slices.Sorted(maps.Keys(p.QueryParams)) {
+		value := p.QueryParams[name]
+		if !routerProbeConfigKey.MatchString(name) || secretNameRe.MatchString(name) || secretVal(value) || shellOnly(value) {
+			return nil, nil, errors.New("Codex 查询参数可能含凭据，请通过环境变量提供认证")
+		}
+	}
+	if len(p.QueryParams) > 0 {
+		add("query_params", codexInlineTable(p.QueryParams))
+	}
 	for _, header := range slices.Sorted(maps.Keys(p.EnvHeaders)) {
 		if shellOnly(header) {
 			return nil, nil, errors.New("Codex 提供方请求头无效")
 		}
-		key := p.EnvHeaders[header]
-		keys = append(keys, key)
-		str(fmt.Sprintf("env_http_headers.%q", header), key)
+		keys = append(keys, p.EnvHeaders[header])
+	}
+	if len(p.EnvHeaders) > 0 {
+		add("env_http_headers", codexInlineTable(p.EnvHeaders))
 	}
 	for _, key := range keys {
 		if !routerProbeEnvName.MatchString(key) {
@@ -128,4 +153,17 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 		}
 	}
 	return args, keys, nil
+}
+
+func safeCodexEndpoint(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" && !shellOnly(value)
+}
+
+func codexInlineTable(values map[string]string) string {
+	var fields []string
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		fields = append(fields, fmt.Sprintf("%q=%q", k, values[k]))
+	}
+	return "{" + strings.Join(fields, ",") + "}"
 }
