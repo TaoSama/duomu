@@ -18,7 +18,7 @@ test("opening remote hub history routes both hub-local and node transcripts via 
     sup: { workers: [{ ended: true, session: "b", machine: "box!other" }] },
     hubs: [hub], remote: new Map([[hub.key, { online: true }]]), URLSearchParams, AbortController,
     $: (id) => { if (!els.has(id)) els.set(id, {}); return els.get(id); },
-    resetEarlier: (el) => (el._earlier = {}), resetTailView() {}, renderHistHead() {}, primeThread() {}, keepThread() {}, sameMessages: (_, msgs) => msgs,
+    resetEarlier: (el) => (el._earlier = {}), resetTailView() {}, renderHistHead() {}, seeRecord() {}, primeThread() {}, keepThread() {}, sameMessages: (_, msgs) => msgs,
     threadMsgs: (el) => el._msgs, drawThread: (msgs, el) => { el.visible = msgs[0].text; },
     api: async (path, opts) => {
       if (path === "/api/history") {
@@ -85,7 +85,7 @@ test("R2 C12-01: a stale history failure cannot undo a newer ready response", as
   let rejectOld, fail = true;
   const context = vm.createContext({
     sessionListsVersion: 1, localHistReady: false, hist: [],
-    loadMarks() {}, fromHubs: async () => [], renderHist() {}, renderSuper() {}, renderHistHead() {},
+    loadMarks() {}, fromHubs: async () => [], renderHist() {}, renderSuper() {}, renderHistHead() {}, followRecord() {},
     view: "other", extCur: null, tabShell: tabShellStub(),
     api: async () => {
       if (!fail) return { sessions: [] };

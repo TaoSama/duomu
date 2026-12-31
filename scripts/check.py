@@ -60,6 +60,7 @@ BROWSER_TESTS = (
     "scripts/test/state-patch-signout-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/stale-error-state-browser.test.mjs",
+    "scripts/test/closed-pane-record-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",

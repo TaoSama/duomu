@@ -303,6 +303,7 @@ test("C-N04: memory done tasks omit crew links and workerHref/paneOf reuse liveW
     hist: [
       { id: "hist-old", name: "builder", session: "sess-old", ended: "2026-12-09T10:00:00Z" },
     ],
+    workerRecord: (w) => shared.workerHist(w.name, w.created_at),
     workerHist: (name, at) => {
       if (name === "builder" && at === "2026-12-09T09:00:00Z") {
         return { id: "hist-old", name: "builder", ended: "2026-12-09T10:00:00Z" };

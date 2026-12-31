@@ -95,9 +95,11 @@ func (c *convErrorCase) upgrade(t *testing.T) {
 	c.sp.reconcileStaleConvErrors()
 }
 
+// shownAsFailing is what the page marks a session in the strip by. Its own
+// status stays as recorded.
 func shownAsFailing(w *Worker) bool {
 	v := summarizeWorkers([]*Worker{w}, nil)[0]
-	return v.Recovery == "error" || v.FailedTrigger != "" || v.Status == "error" || v.DiedMidTurn
+	return v.Recovery == "error" || v.FailedTrigger != "" || v.DiedMidTurn
 }
 
 // sends is everything that could reach a chat: queued requests and outbox rows.
@@ -116,7 +118,9 @@ func (c *convErrorCase) sends(t *testing.T) (queued, outbox int) {
 	return queued, outbox
 }
 
-func TestConvErrorShownUntilLaterAnswer(t *testing.T) {
+// An answer that is only queued, or handed over as a draft, has not reached the
+// conversation: the failure stays until it has.
+func TestConvErrorShownUntilLaterAnswerDelivered(t *testing.T) {
 	for _, ended := range []bool{false, true} {
 		c := newConvErrorCase(t)
 		if ended {
@@ -125,15 +129,28 @@ func TestConvErrorShownUntilLaterAnswer(t *testing.T) {
 		if !shownAsFailing(c.w) {
 			t.Fatal("an unanswered request must show")
 		}
-		other := &Worker{Name: "larkx-other", Conv: c.conv.ID + "#topic", Status: "done", RuntimeError: true, LastFailedTrigger: "t9"}
+		other := &Worker{Name: "larkx-other", Conv: c.conv.ID + "#topic", Thread: c.conv.threadOf("topic"), Status: "done", RuntimeError: true, LastFailedTrigger: "t9"}
 		next := &Worker{Name: "larkx-settle-13", Conv: c.conv.ID, Thread: c.w.Thread, Status: "done"}
 		c.sp.mu.Lock()
 		c.sp.st.Workers[other.Name], c.sp.st.Workers[next.Name] = other, next
 		c.sp.mu.Unlock()
 
-		c.sp.clearWorkerConvSuccess(next, "t777")
+		later := c.answer(t, "o_later", "", time.Now(), outPending)
+		c.sp.clearWorkerConvSuccess(next, later.ID)
+		if !shownAsFailing(c.w) {
+			t.Fatalf("ended=%v: cleared by an answer still in the outbox", ended)
+		}
+		deliver := func(ref, trigger, kind string) {
+			c.h.onOutboxSent(&OutboxItem{Ref: ref, Conv: c.conv.ID, Kind: kind, Text: "ok", Trigger: trigger, State: extproto.DeliverySent, DoneAt: time.Now()})
+		}
+		deliver("o_notice", later.ID, "notice")
+		deliver("o_same", c.t.ID, extproto.KindAnswer)
+		if !shownAsFailing(c.w) {
+			t.Fatalf("ended=%v: cleared by something other than a later answer", ended)
+		}
+		deliver("o_later", later.ID, extproto.KindAnswer)
 		if shownAsFailing(c.w) {
-			t.Fatalf("ended=%v: still shown as failing after a later answer", ended)
+			t.Fatalf("ended=%v: still shown as failing after a later answer arrived", ended)
 		}
 		if !shownAsFailing(other) {
 			t.Fatal("another topic's failure was cleared")
@@ -141,10 +158,23 @@ func TestConvErrorShownUntilLaterAnswer(t *testing.T) {
 		if c.card.RetryTrigger != c.t.ID || c.w.LastFailedTrigger != c.t.ID {
 			t.Fatal("the unanswered request lost its retry card")
 		}
-		// The next failure is news again.
-		c.w.LastFailedTrigger = "t888"
+	}
+}
+
+func TestOvertakenConvErrorShowsWhenItFailsAgain(t *testing.T) {
+	for name, trigger := range map[string]string{"same request": "", "another request": "t888"} {
+		c := newConvErrorCase(t)
+		later := c.answer(t, "o_later", "", time.Now(), extproto.DeliverySent)
+		c.h.onOutboxSent(&OutboxItem{Ref: "o_later", Conv: c.conv.ID, Kind: extproto.KindAnswer, Trigger: later.ID, State: extproto.DeliverySent})
+		if shownAsFailing(c.w) {
+			t.Fatal("not overtaken")
+		}
+		if trigger == "" {
+			trigger = c.t.ID
+		}
+		c.sp.markWorkerConvError(c.w, "failed again", trigger)
 		if !shownAsFailing(c.w) {
-			t.Fatal("a new failure is hidden by the old answer")
+			t.Errorf("%s: the new failure is hidden by the old answer", name)
 		}
 	}
 }
@@ -158,8 +188,9 @@ func TestConvErrorSettledConfirm(t *testing.T) {
 		states  []ownerConfirmState
 		waiting []ownerConfirm
 		clears  bool
+		running bool // carried out, but the hub is up: the chat may still be owed a reply
 	}{
-		"succeeded": {states: []ownerConfirmState{{ID: "o_settle", State: ownerConfirmStateSucceeded, At: now}}, clears: true},
+		"succeeded": {states: []ownerConfirmState{{ID: "o_settle", State: ownerConfirmStateSucceeded, At: now}}, clears: true, running: true},
 		"canceled":  {states: []ownerConfirmState{{ID: "o_settle", State: ownerConfirmStateCanceled, At: now}}, clears: true},
 		"expired":   {waiting: []ownerConfirm{confirm(now.Add(-30 * 24 * time.Hour))}, clears: true},
 		"waiting":   {waiting: []ownerConfirm{confirm(now)}},
@@ -178,7 +209,8 @@ func TestConvErrorSettledConfirm(t *testing.T) {
 				c.sp.settleConvErrorsLocked(now)
 				c.sp.mu.Unlock()
 			}
-			if shownAsFailing(c.w) == tc.clears || (c.card.RetryTrigger == "") != tc.clears {
+			clears := tc.clears && (startup || !tc.running)
+			if shownAsFailing(c.w) == clears || (c.card.RetryTrigger == "") != clears {
 				t.Errorf("%s startup=%v: failing=%v card=%q", name, startup, shownAsFailing(c.w), c.card.RetryTrigger)
 			}
 			if q2, o2 := c.sends(t); q2 != q || o2 != o {
@@ -242,6 +274,7 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 		"idle after quota":  {set: func(w *Worker) { w.Status, w.RuntimeError, w.LastError = "idle", true, "quota limit reached" }},
 		"working":           {set: func(w *Worker) { w.Status = "working" }, died: true},
 		"asking":            {set: func(w *Worker) { w.Status = "blocked" }, died: true},
+		"closed by you":     {set: func(w *Worker) { w.Status, w.PageClosed = "working", true }},
 		"waiting to resume": {set: func(w *Worker) { w.Status, w.ResumeAt = "idle", time.Now().Add(time.Hour) }, died: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -266,8 +299,8 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 			sp.st.Workers[w.Name] = w
 			sp.mu.Unlock()
 			gone()
-			if shownAsFailing(w) != tc.died {
-				t.Fatalf("failing=%v, want %v", shownAsFailing(w), tc.died)
+			if v := summarizeWorkers([]*Worker{w}, nil)[0]; v.DiedMidTurn != tc.died || v.Status != "gone" {
+				t.Fatalf("died=%v status=%q, want died=%v and its own status", v.DiedMidTurn, v.Status, tc.died)
 			}
 			if !tc.died {
 				return
@@ -277,11 +310,21 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 				t.Fatalf("restored worker still shown as failing: %+v", w)
 			}
 			gone()
-			seen(t, srv, "w9:p9")
-			if !shownAsFailing(w) {
-				t.Fatal("opening another session cleared it")
+			at := w.CreatedAt.Format(time.RFC3339Nano)
+			for _, body := range []string{
+				`{"pane":"w1:p1"}`, // the pane ID may be another session's by now
+				`{"worker":"other","created_at":"` + at + `"}`,
+				`{"worker":"task","created_at":"` + w.CreatedAt.Add(-time.Hour).Format(time.RFC3339Nano) + `"}`,
+			} {
+				seen(t, srv, body)
+				if !shownAsFailing(w) {
+					t.Fatalf("%s cleared it", body)
+				}
 			}
-			seen(t, srv, "w1:p1")
+			seen(t, srv, `{"worker":"task","created_at":"`+at+`"}`)
+			if v := summarizeWorkers([]*Worker{w}, nil)[0]; v.Status != "gone" {
+				t.Fatalf("status in the dispatch record = %q", v.Status)
+			}
 			if shownAsFailing(w) {
 				t.Fatal("still shown as failing after its record was opened")
 			}
@@ -289,11 +332,45 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 	}
 }
 
-func seen(t *testing.T, srv *Server, pane string) {
+func seen(t *testing.T, srv *Server, body string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	srv.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", strings.NewReader(`{"pane":"`+pane+`"}`)))
+	srv.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/seen = %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPageCloseIsNoFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path   string
+		code   int
+		closed bool
+	}{
+		"pane":              {path: "/api/panes/w1:p1@box/close", code: 200, closed: true},
+		"workspace":         {path: "/api/workspaces/w1@box/close", code: 200, closed: true},
+		"refused":           {path: "/api/panes/w1:p1@box/close", code: 409},
+		"another workspace": {path: "/api/workspaces/w2@box/close", code: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp, _, srv := newConvRetryTestEnv(t)
+			srv.sup = sp
+			w := &Worker{Name: "task", Kind: "agy", Thread: mainThread, Status: "working", PaneID: "w1:p1@box", WorkspaceID: "w1@box"}
+			sp.mu.Lock()
+			sp.st.Workers[w.Name] = w
+			sp.mu.Unlock()
+			mux := http.NewServeMux()
+			// A pane on another computer: the hub rewrites the path and forwards it.
+			srv.machineRoutes(mux, func(http.HandlerFunc) http.Handler {
+				return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+					r.SetPathValue("id", "forwarded")
+					rw.WriteHeader(tc.code)
+				})
+			})
+			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, tc.path, nil))
+			if w.PageClosed != tc.closed || w.midTurn() == tc.closed {
+				t.Fatalf("closed=%v midTurn=%v, want closed=%v", w.PageClosed, w.midTurn(), tc.closed)
+			}
+		})
 	}
 }

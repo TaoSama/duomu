@@ -43,10 +43,10 @@ func (p ownerConfirmRetryPlan) allSucceeded() bool {
 	return len(p.Items) > 0 && p.Succeeded == len(p.Items)
 }
 
-// settled reports whether nothing is left to do or to check: every action ran,
-// was called off, or ran out of time.
-func (p ownerConfirmRetryPlan) settled() bool {
-	return len(p.Items) > 0 && len(p.Pending) == 0 && p.Uncertain == 0
+// calledOff reports whether every action was canceled or ran out of time, so the
+// request has nothing left to answer for.
+func (p ownerConfirmRetryPlan) calledOff() bool {
+	return len(p.Items) > 0 && p.Canceled+p.Expired == len(p.Items)
 }
 
 func (p ownerConfirmRetryPlan) noPending() bool {
@@ -503,9 +503,6 @@ func (sp *Super) clearWorkerConvSuccess(w *Worker, triggerID string) {
 		w.clearResume()
 		changed = true
 	}
-	if sp.overtakeConvErrorsLocked(w.Conv, triggerID) {
-		changed = true
-	}
 	if changed {
 		sp.changed()
 	}
@@ -678,7 +675,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 			if topic == "" {
 				topic = topicOf(trig.Thread)
 			}
-			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.settled() {
+			if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() || plan.calledOff() {
 				resolvedTriggers[trigID] = true
 				return true
 			}
@@ -731,7 +728,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 				break
 			}
 		}
-		if w.RuntimeError && !plannedClearWorker[w.Name] && !w.errorOvertaken() {
+		if w.RuntimeError && !plannedClearWorker[w.Name] && !w.Overtaken {
 			answered, err := sp.convAnsweredAfterFailure(ctx, w)
 			if err != nil {
 				log.Printf("reconcile stale conv errors: later answers of %s: %v", w.Conv, err)
@@ -888,7 +885,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 		}
 		for _, w := range overtakenWorkers {
 			cloned := *w
-			cloned.OvertakenTrigger = w.LastFailedTrigger
+			cloned.Overtaken = true
 			if !save(cloned) {
 				return
 			}
@@ -928,7 +925,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 		w.clearResume()
 	}
 	for _, w := range overtakenWorkers {
-		w.OvertakenTrigger = w.LastFailedTrigger
+		w.Overtaken = true
 	}
 	for _, e := range clearMemEntries {
 		clearEntryRetryFields(e)

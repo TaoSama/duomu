@@ -806,6 +806,7 @@ duomuApp.register(function* (shared) {
         shared.chatTopicRevisionChanged?.();
       }
       superRead.receive(sup.read);
+      shared.seeRecord?.();
       const historyChanged = typeof shared.syncHistoryWithLive === "function"
         && !!(0, shared.syncHistoryWithLive)(prevSup, { live: true, prevUnread, prevAboveBottom });
       (0, shared.renderResourceAlerts)();
@@ -949,7 +950,7 @@ duomuApp.register(function* (shared) {
   // it as idle everywhere (herdr itself only counts its own terminal).
   const seenAt = new Map();
   function markSeen(v) {
-    if ((v.status !== "done" && !v.died_mid_turn) || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
+    if (v.status !== "done" || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
     seenAt.set(v.pane_id, Date.now());
     (0, shared.api)("/api/seen", { body: { pane: v.pane_id } }).catch(() => { seenAt.delete(v.pane_id); });
   }

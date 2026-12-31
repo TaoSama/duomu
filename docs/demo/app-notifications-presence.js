@@ -402,6 +402,8 @@ duomuApp.register(function* (shared) {
     if (status === "blocked" && (pane ? (pane.ask_muted || shared.mutedAsksLocal?.has(pane.pane_id)) : w.ask_muted)) return "muted-wait";
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
+  // A session that died at work is a failure in the strip only: elsewhere it has ended.
+  const crewStatus = (w, pane = liveWorkerPane(w)) => w.died_mid_turn ? "error" : workerStatus(w, pane);
   const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   const cmpCrewLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -417,7 +419,7 @@ duomuApp.register(function* (shared) {
   }
   function sortCrewWorkers(active) {
     return [...(active || [])].sort((a, b) => {
-      const ta = crewTier(workerStatus(a)), tb = crewTier(workerStatus(b));
+      const ta = crewTier(crewStatus(a)), tb = crewTier(crewStatus(b));
       if (ta !== tb) return ta - tb;
       const tc = crewTimeDesc(a.created_at, b.created_at);
       if (tc !== 0) return tc;
@@ -434,7 +436,7 @@ duomuApp.register(function* (shared) {
       const at = pane?.pane_id || (!endedConv && shared.state.agents.some((a) => a.pane_id === w.pane_id) ? "" : w.pane_id);
       const paneHref = at ? `#/p/${encodeURIComponent(at)}` : "";
       const href = (endedConv && paneHref) || shared.workerHref?.(w, pane?.pane_id || "") || paneHref;
-      const status = workerStatus(w, pane);
+      const status = crewStatus(w, pane);
       const tier = crewTier(status);
       const tierChanged = i > 0 && tier !== prevTier;
       prevTier = tier;
@@ -461,7 +463,7 @@ duomuApp.register(function* (shared) {
     const sorted = sortCrewWorkers(active);
     const shown = [], folded = [];
     for (const w of sorted) {
-      if (externalCrewWorker(w) && crewTier(workerStatus(w)) !== 0) folded.push(w);
+      if (externalCrewWorker(w) && crewTier(crewStatus(w)) !== 0) folded.push(w);
       else shown.push(w);
     }
     if (!folded.length) {

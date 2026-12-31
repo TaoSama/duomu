@@ -258,7 +258,7 @@ func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSumma
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerSummaryStatus(w), DiedMidTurn: w.DiedMidTurn && !w.Stopped, QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: workerFailedTrigger(w), PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince, ReportAt: w.ReportAt,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), DiedMidTurn: w.DiedMidTurn && !w.Stopped, QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: workerFailedTrigger(w), PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince, ReportAt: w.ReportAt,
 			Searchable: w.searchableTask(), Ended: w.Ended, EndedAt: w.EndedAt, Conv: w.Conv, ConvName: convNames[w.Conv], Title: larkTaskTitle(w), Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}

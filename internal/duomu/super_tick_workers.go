@@ -73,7 +73,7 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
-				next.Ended, next.EndedAt, next.Status, next.DiedMidTurn = false, time.Time{}, a.Status, false
+				next.Ended, next.EndedAt, next.Status, next.DiedMidTurn, next.PageClosed = false, time.Time{}, a.Status, false, false
 				next.compacting, next.busyPhase = false, busyPhaseNone
 				if a.Status == "working" {
 					next.BusySince = now

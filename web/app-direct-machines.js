@@ -196,7 +196,7 @@ duomuApp.register(function* (shared) {
         if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
       });
       listen("error", () => typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id));
-      listen("gone", () => { typeof shared.delegated !== "undefined" && shared.delegated.leave(); (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
+      listen("gone", () => { typeof shared.delegated !== "undefined" && shared.delegated.leave(); (0, shared.$)("#gone").hidden = false; if (!pane.answered) (0, shared.openRecordOf)(id); (0, shared.closeStream)(); });
     });
     th._redraw = () => {
       if (shared.stream === pane) {

@@ -145,7 +145,7 @@ func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota
 	w.clearResume()
 	w.ErrorRetries = n
 	w.LastError = msg
-	w.RuntimeError = true
+	w.fail()
 	return n, false
 }
 
@@ -212,7 +212,7 @@ func (sp *Super) recordWorkerStopActivity(in *ActivityLogInput) {
 func (w *Worker) clearResume() {
 	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief, w.ResumeProbe = time.Time{}, 0, false, "", ""
 	w.LastError = ""
-	w.LastFailedTrigger, w.OvertakenTrigger = "", ""
+	w.LastFailedTrigger, w.Overtaken = "", false
 	w.ErrorRetries = 0
 }
 
@@ -224,17 +224,14 @@ func (w *Worker) recovery() string {
 	if !w.ResumeAt.IsZero() {
 		return "retrying"
 	}
-	if w.RuntimeError && !w.errorOvertaken() {
+	if w.RuntimeError && !w.Overtaken {
 		return "error"
 	}
 	return ""
 }
 
-// errorOvertaken says whether its conversation answered a later request after
-// the one it failed.
-func (w *Worker) errorOvertaken() bool {
-	return w.LastFailedTrigger != "" && w.OvertakenTrigger == w.LastFailedTrigger
-}
+// fail marks a new failure, which no earlier answer speaks for.
+func (w *Worker) fail() { w.RuntimeError, w.Overtaken = true, false }
 
 func (sp *Super) clearWorkerRecovery(w *Worker) {
 	sp.mu.Lock()
@@ -248,8 +245,8 @@ func (sp *Super) clearWorkerRecovery(w *Worker) {
 func (sp *Super) markWorkerRuntimeError(w *Worker) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st.Workers[w.Name] == w && !w.Ended && !w.RuntimeError {
-		w.RuntimeError = true
+	if sp.st.Workers[w.Name] == w && !w.Ended && (!w.RuntimeError || w.Overtaken) {
+		w.fail()
 		sp.changed()
 	}
 }
@@ -260,8 +257,8 @@ func (sp *Super) markWorkerConvError(w *Worker, msg, trigger string) {
 	if sp.st.Workers[w.Name] != w || w.Ended {
 		return
 	}
-	changed := !w.RuntimeError
-	w.RuntimeError = true
+	changed := !w.RuntimeError || w.Overtaken
+	w.fail()
 	if msg != "" && w.LastError != msg {
 		w.LastError = msg
 		changed = true

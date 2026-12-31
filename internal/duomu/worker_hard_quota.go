@@ -428,7 +428,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			// Old session could not be confirmed stopped: keep it alive and
 			// linked, record quota cooldown, do NOT requeue, and hand to human.
 			w.Status = "error"
-			w.RuntimeError = true
+			w.fail()
 			w.LastError = errMsg
 			w.Note = errMsg
 			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
@@ -440,7 +440,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 
 		w.Status = "error"
 		w.markEnded(sp.now())
-		w.RuntimeError = true
+		w.fail()
 		w.LastError = errMsg
 		w.Note = errMsg
 		w.PaneID, w.WorkspaceID = "", ""
@@ -506,7 +506,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 
 	w.Status = "error"
 	w.markEnded(sp.now())
-	w.RuntimeError = true
+	w.fail()
 	w.LastError = errMsg
 	w.Note = errMsg
 	sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)

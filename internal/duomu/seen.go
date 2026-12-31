@@ -701,9 +701,21 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 // seenPane: the page has this pane open in front of you.
 func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Pane string `json:"pane"`
+		Pane      string    `json:"pane"`
+		Worker    string    `json:"worker"` // an ended worker, whose record is open
+		CreatedAt time.Time `json:"created_at"`
 	}
-	if !decode(w, r, &body) || body.Pane == "" {
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Worker != "" {
+		if sup := s.currentSuper(); sup != nil {
+			sup.seeDeadWorker(body.Worker, body.CreatedAt)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if body.Pane == "" {
 		return
 	}
 	s.seen.attachDB(s.supDB())
@@ -711,23 +723,40 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "Duomu 没能保存这次更改，请重试"})
 		return
 	}
-	if sup := s.currentSuper(); sup != nil {
-		sup.seeDeadWorker(body.Pane)
-	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // seeDeadWorker settles the failure of a worker that died at work once its
-// record has been opened.
-func (sp *Super) seeDeadWorker(pane string) {
+// record has been opened. Its pane ID may be another session's by now.
+func (sp *Super) seeDeadWorker(name string, createdAt time.Time) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	for _, w := range sp.st.Workers {
-		if w.DiedMidTurn && w.PaneID == pane {
-			w.DiedMidTurn = false
-			sp.changed()
-		}
+	if w := sp.st.Workers[name]; w != nil && w.DiedMidTurn && w.CreatedAt.Equal(createdAt) {
+		w.DiedMidTurn = false
+		sp.changed()
 	}
+}
+
+// closedByPage notes that a person closed a worker's pane or workspace, here on
+// the hub, whichever computer runs it: losing that work is no failure.
+func (s *Server) closedByPage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		id := r.PathValue("id")
+		next.ServeHTTP(rec, r)
+		sup := s.currentSuper()
+		if rec.code >= 300 || sup == nil || id == "" {
+			return
+		}
+		sup.mu.Lock()
+		defer sup.mu.Unlock()
+		for _, wk := range sup.st.Workers {
+			if !wk.Ended && (wk.PaneID == id || wk.WorkspaceID == id) {
+				wk.PageClosed = true
+				sup.changed()
+			}
+		}
+	})
 }
 
 func ensureMap[M ~map[K]V, K comparable, V any](m *M) M {

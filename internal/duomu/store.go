@@ -64,6 +64,7 @@ type Worker struct {
 	Stopped      bool             `json:"stopped,omitempty"`     // explicitly stopped by the user or Router
 	StopReason   workerStopReason `json:"stop_reason,omitempty"` // manual | idle | retry | handover
 	DiedMidTurn  bool             `json:"died_mid_turn,omitempty"` // exited with work under way, and nobody has opened it since
+	PageClosed   bool             `json:"page_closed,omitempty"`   // a person closed its pane from the page
 	Hibernated   bool             `json:"hibernated,omitempty"`  // ended losslessly by idle worker GC; resumable via --resume
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
@@ -97,10 +98,9 @@ type Worker struct {
 	FollowedFallback  bool      `json:"followed_fallback,omitempty"`
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`
-	// OvertakenTrigger is the LastFailedTrigger its conversation has since moved
-	// past with a later answer: the request keeps its card, the session is no
-	// longer shown as failing.
-	OvertakenTrigger string `json:"overtaken_trigger,omitempty"`
+	// Overtaken: its conversation got an answer out after RuntimeError was set.
+	// The failed request keeps its card, the session is no longer shown failing.
+	Overtaken bool `json:"overtaken,omitempty"`
 	Restricted        bool      `json:"restricted,omitempty"`
 	// OwnerSession answers only the account owner in its Feishu conversation, see servesOwner.
 	OwnerSession bool `json:"owner_session,omitempty"`
@@ -163,9 +163,10 @@ func (w *Worker) markEnded(at time.Time) {
 }
 
 // midTurn says whether its agent still had work under way, going by the last
-// status seen. Conversation and draft turns report their own failure.
+// status seen. Conversation and draft turns report their own failure, and a
+// person who closed the pane knows.
 func (w *Worker) midTurn() bool {
-	return w.Conv == "" && w.DraftTrigger == "" &&
+	return w.Conv == "" && w.DraftTrigger == "" && !w.PageClosed &&
 		(w.Status == "working" || w.Status == "blocked" || w.compacting || !w.ResumeAt.IsZero() || w.Background.working())
 }
 

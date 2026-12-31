@@ -14,30 +14,39 @@ import (
 
 const convErrorSettleEvery = time.Minute
 
-// overtakeConvErrorsLocked records that the conversation answered triggerID, so
-// failures its sessions still carry from other requests are behind it. Those
-// requests keep their retry cards.
-func (sp *Super) overtakeConvErrorsLocked(convKey, triggerID string) bool {
-	if convKey == "" || triggerID == "" {
-		return false
+// overtakeConvErrors runs once an answer has reached its conversation: failures
+// its sessions still carry from other requests are behind it. Those requests
+// keep their retry cards.
+func (sp *Super) overtakeConvErrors(o *OutboxItem) {
+	if o.Kind != extproto.KindAnswer || o.answers() == "" {
+		return
 	}
-	changed := false
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t, err := sp.deliveryTriggerLocked(o.answers())
+	if err != nil {
+		log.Printf("overtake conv errors: read %s: %v", o.answers(), err)
+		return
+	}
+	if t == nil {
+		return
+	}
 	for _, w := range sp.st.Workers {
-		if w.Conv != convKey || !w.RuntimeError || w.LastFailedTrigger == triggerID || w.errorOvertaken() {
+		if w.Conv == "" || w.Thread != t.Thread || !w.RuntimeError || w.Overtaken || w.LastFailedTrigger == t.ID {
 			continue
 		}
 		if w.LastFailedTrigger == "" {
 			w.clearResume() // no request hangs on it
 		} else {
-			w.OvertakenTrigger = w.LastFailedTrigger
+			w.Overtaken = true
 		}
-		changed = true
+		sp.changed()
 	}
-	return changed
 }
 
-// settleConvErrorsLocked clears failures whose approved actions have since been
-// carried out, called off or expired, none of which reaches the failed session.
+// settleConvErrorsLocked clears failures of requests whose approved actions have
+// since been canceled or expired, which never reaches the failed session. Ones
+// carried out may still owe the chat a reply.
 func (sp *Super) settleConvErrorsLocked(now time.Time) {
 	if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil || now.Sub(sp.convErrorsSettledAt) < convErrorSettleEvery {
 		return
@@ -56,15 +65,15 @@ func (sp *Super) settleConvErrorsLocked(now time.Time) {
 			continue
 		}
 		base, topic, _ := strings.Cut(w.Conv, "#")
-		if conv, ok := sp.s.ext.store.conv(base); ok && sp.ownerConfirmRetryPlanLocked(conv, topic, t).settled() {
+		if conv, ok := sp.s.ext.store.conv(base); ok && sp.ownerConfirmRetryPlanLocked(conv, topic, t).calledOff() {
 			sp.clearConvTriggerFailureLocked(w.Conv, t.ID)
 		}
 	}
 }
 
-// convAnsweredAfterFailure reports whether w's conversation sent an answer to
-// another request after w failed. It covers failures saved before
-// OvertakenTrigger was recorded.
+// convAnsweredAfterFailure reports whether an answer to another request reached
+// w's conversation after w failed. It covers failures saved before Overtaken
+// was recorded.
 func (sp *Super) convAnsweredAfterFailure(ctx context.Context, w *Worker) (bool, error) {
 	if sp.db == nil {
 		return false, nil
@@ -78,11 +87,12 @@ func (sp *Super) convAnsweredAfterFailure(ctx context.Context, w *Worker) (bool,
 	err = sp.db.QueryRowContext(ctx, `
 		SELECT 1 FROM (
 			SELECT `+outboxAnswersSQL+` AS answers FROM ext_outbox
-			WHERE conv = ? AND state = ? AND at > ? AND json_extract(data, '$.kind') = ?
+			WHERE conv = ? AND state = ? AND json_extract(data, '$.kind') = ?
+			  AND unixepoch(json_extract(data, '$.done_at')) > ?
 		) o JOIN triggers t ON t.id = o.answers
 		WHERE t.id != ? AND json_extract(t.data, '$.thread') = ?
 		LIMIT 1`,
-		base, extproto.DeliverySent, failedAt.Unix(), extproto.KindAnswer, w.LastFailedTrigger, w.Thread,
+		base, extproto.DeliverySent, extproto.KindAnswer, failedAt.Unix(), w.LastFailedTrigger, w.Thread,
 	).Scan(&hit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

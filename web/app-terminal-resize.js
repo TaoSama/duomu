@@ -189,6 +189,7 @@ duomuApp.register(function* (shared) {
       const ready = () => {
         if (retries) setPaneRetry(false);
         retries = 0;
+        pane.answered = true;
       };
       const reopen = () => { if (pane.es === es) start(); };
       listen("error", () => {
@@ -278,7 +279,7 @@ duomuApp.register(function* (shared) {
         const h = JSON.parse(e.data).hist || 0;
         if (shared.screenCache.setHistHint(h)) (0, shared.updateScreenScrollbar)();
       });
-      listen("gone", () => { (0, shared.$)("#gone").hidden = false; shared.wheelUp.forget(); closeStream(); });
+      listen("gone", () => { (0, shared.$)("#gone").hidden = false; if (!shared.stream.answered) (0, shared.openRecordOf)(id); shared.wheelUp.forget(); closeStream(); });
     });
   }
   function closeStream() {

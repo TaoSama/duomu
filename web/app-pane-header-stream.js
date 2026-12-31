@@ -53,7 +53,7 @@ duomuApp.register(function* (shared) {
     typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     const pane = (0, shared.find)(shared.current);
     let worker = (0, shared.workerAtPane)(shared.current, pane);
-    if (!worker && shared.current) {
+    if (!worker && !pane && shared.current) {
       worker = shared.sup.workers.find((w) => w.pane_id === shared.current && (w.died_mid_turn || (w.ended && w.conv && w.status === "error" && w.failed_trigger)));
     }
     (0, shared.$)('#more-menu [data-act="stop-worker"]').hidden = !worker?.created_at || !!worker?.ended;

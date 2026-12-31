@@ -26,12 +26,15 @@ duomuApp.register(function* (shared) {
     get lifecycleChanged() { return lifecycleChanged; },
     get unarchiveLifecycle() { return unarchiveLifecycle; },
     get workerHist() { return workerHist; },
+    get workerRecord() { return workerRecord; },
     get routerHist() { return routerHist; },
     get loadHistory() { return loadHistory; },
     get ago() { return ago; },
     get histName() { return histName; },
     get renderHistHead() { return renderHistHead; },
     get openHist() { return openHist; },
+    get openRecordOf() { return openRecordOf; },
+    get seeRecord() { return seeRecord; },
     get continueHist() { return continueHist; },
     get extName() { return extName; },
     get RECENT_N() { return RECENT_N; },
@@ -493,6 +496,11 @@ duomuApp.register(function* (shared) {
     for (const h of hist) if (h.name === name && new Date(h.ended) >= t && (!best || new Date(h.ended) < new Date(best.ended))) best = h;
     return best;
   };
+  // workerRecord: the record w left. A worker that switched sessions left one for
+  // each, so until it is known to have ended only its last session's counts.
+  const sameSession = (w, h) => !!w.session && w.session === h.session && (w.machine || "") === (h.machine || "");
+  const workerRecord = (w) => hist.find((h) => sameSession(w, h) && new Date(h.ended) >= new Date(w.created_at))
+    || (w.ended || !w.session ? workerHist(w.name, w.created_at) : null);
   // routerHist: the ended Duomu session closest in time to an older
   // handover/dream line written before explicit "h:<id>" refs.
   const routerHist = (at) => {
@@ -523,6 +531,7 @@ duomuApp.register(function* (shared) {
     hist = rows;
     localHistReady = true;
     checkHistGone();
+    followRecord();
     if (wasReady && version === lastHistVersion && sig === lastHistSig) return;
     lastHistVersion = version;
     lastHistSig = sig;
@@ -633,8 +642,6 @@ duomuApp.register(function* (shared) {
       if (!stillOpening() || !(0, shared.hubOf)(h.machine)) return;
     }
     el._historyWorker = isWorkerHistory(h);
-    const died = shared.sup.workers.find((w) => w.died_mid_turn && workerHist(w.name, w.created_at)?.id === h.id);
-    if (died) (0, shared.markSeen)(died);
     const q = new URLSearchParams({ kind: h.kind, session: h.session, cwd: h.cwd });
     if (h.machine) q.set("machine", h.machine);
     const abort = opening.abort = new AbortController();
@@ -656,6 +663,7 @@ duomuApp.register(function* (shared) {
     (0, shared.keepThread)("h:" + hid, el._msgs, el._plan);
     el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, globalThis.DuomuI18n?.t("hist.empty") ?? "这个会话没有消息。"); };
     el._redraw();
+    seeRecord();
   }
   const RESUME = { claude: (s) => ["--resume", s], codex: (s) => ["resume", s], agy: (s) => ["--conversation", s] };
   async function continueHist(hid) {
@@ -691,6 +699,63 @@ duomuApp.register(function* (shared) {
     if (shared.store.get("last") === location.hash) shared.store.set("last", duomuMainRoute.home);
     (0, shared.goBack)(true);
   });
+  // A worker whose pane had closed before its page opened: that page moves on
+  // to the record it left, which is saved seconds after the pane goes.
+  const RECORD_POLL_MS = 1000, RECORD_WAIT_MS = 60_000;
+  let recordWait = null;
+  function openRecordOf(pane) {
+    clearTimeout(recordWait?.timer);
+    recordWait = { pane, until: Date.now() + RECORD_WAIT_MS };
+    void pollRecord(recordWait);
+  }
+  async function pollRecord(wait) {
+    await loadHistory();
+    if (recordWait === wait && Date.now() < wait.until) wait.timer = setTimeout(() => void pollRecord(wait), RECORD_POLL_MS);
+  }
+  // Runs after each load of the ended sessions, so a late record still opens.
+  function followRecord() {
+    if (!recordWait) return;
+    if (shared.view !== "pane" || shared.current !== recordWait.pane || (0, shared.$)("#gone").hidden) {
+      clearTimeout(recordWait.timer);
+      recordWait = null;
+      return;
+    }
+    const workers = shared.sup.workers;
+    recordWait.worker ||= workers.filter((w) => w.pane_id === recordWait.pane)
+      .reduce((a, b) => (a && Date.parse(a.created_at) >= Date.parse(b.created_at) ? a : b), null);
+    const first = recordWait.worker;
+    if (!first) return;
+    const w = workers.find((x) => x.name === first.name && x.created_at === first.created_at) || first;
+    // The retry button of a failed conversation session is on this page.
+    if (w.conv && w.failed_trigger) return;
+    const h = workerRecord(w);
+    if (!h) {
+      if (w.ended && !w.session) seeWorker(w); // it left no record: this page is all there is
+      return;
+    }
+    clearTimeout(recordWait.timer);
+    recordWait = null;
+    (0, shared.replaceHash)("#/h/" + encodeURIComponent(h.id));
+    (0, shared.route)();
+  }
+  // A session that died at work stays marked until you have its record in
+  // front of you; the hub may notice the exit only after you opened it.
+  function seeRecord() {
+    if (shared.view !== "ext" || !extCur?.startsWith("h:") || !(0, shared.$)("#x-thread")._msgs) return;
+    const h = historyEntry(extCur.slice(2));
+    if (!h) return;
+    for (const w of shared.sup.workers) {
+      if (sameSession(w, h) || workerRecord(w)?.id === h.id) seeWorker(w);
+    }
+  }
+  const workerSeenAt = new Map();
+  function seeWorker(w) {
+    const key = w.name + "|" + w.created_at;
+    if (!w.died_mid_turn || document.hidden || Date.now() - (workerSeenAt.get(key) || 0) < 3000) return;
+    workerSeenAt.set(key, Date.now());
+    (0, shared.api)("/api/seen", { body: { worker: w.name, created_at: w.created_at }, hub: false }).catch(() => workerSeenAt.delete(key));
+  }
+  document.addEventListener("visibilitychange", seeRecord);
   const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || shared.KIND_LABEL[e.kind] || e.kind;
   // The sidebar lists sessions by project (the repository they run in), what
   // needs you on top. The view shows them all, one computer's, or by what
