@@ -50,7 +50,7 @@ test("default-on shortcuts can be disabled and restored independently of colon p
   withPage({}, async (page) => {
     const summary = action(page, "#super-composer", "总结进展");
     await summary.click({ timeout: 5000 });
-    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /多件事并行/.test(r.body?.text || "")));
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /我提过的每件事单独一行/.test(r.body?.text || "")));
     assert.equal(await action(page, "#super-composer", "对比方案").count(), 0);
     await page.locator("#super-composer .attach").click();
     await page.locator('.attach-menu [data-attach="prompts"]').click();
@@ -338,7 +338,7 @@ test("writable external session isolates actual failures, transient retries and 
   withPage({ hash: "#/x/cd-2" }, async (page) => {
     const failure = action(page, "#x-composer", "排查失败");
     await action(page, "#x-composer", "总结进展").click();
-    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/external/cd-2/send" && /这「一件事」/.test(r.body?.text || "")));
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/external/cd-2/send" && /这个会话里我交代的事/.test(r.body?.text || "")));
     await externalSignal(page, "load-error", { retrying: true });
     assert.equal(await failure.count(), 0);
     await externalSignal(page, "run-error", { error: "测试失败" });
@@ -412,7 +412,7 @@ for (const width of [1440, 1080, 960, 390]) {
       await page.keyboard.press("Escape");
       await page.locator("dialog.prompt-result-sheet").waitFor({ state: "hidden" });
       await summary.click();
-      await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path.startsWith("/api/panes/") && /timeline/.test(r.body?.text || "")));
+      await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path.startsWith("/api/panes/") && /这个会话里我交代的事/.test(r.body?.text || "")));
     }));
 }
 
@@ -466,7 +466,7 @@ test("main Router error stays out of the single-topic drawer", { skip: !playwrig
     const topic = page.locator("#super-thread [data-pt-open]").last();
     await topic.click();
     await action(page, "#run-composer", "总结进展").click({ modifiers: ["Control"] });
-    assert.match(await page.inputValue("#run-input"), /这「一件事」/);
+    assert.match(await page.inputValue("#run-input"), /这个会话里我交代的事/);
     await page.evaluate(async () => {
       const response = await fetch("/api/super");
       const sup = await response.json();
@@ -477,7 +477,7 @@ test("main Router error stays out of the single-topic drawer", { skip: !playwrig
     await action(page, "#super-composer", "排查失败").waitFor();
     await page.fill("#run-input", "");
     await action(page, "#run-composer", "总结进展").click();
-    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /这「一件事」/.test(r.body?.text || "")));
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /这个会话里我交代的事/.test(r.body?.text || "")));
   }));
 
 test("read-only external previews can carry the result back to main without sending", { skip: !playwright }, () =>
@@ -1672,8 +1672,8 @@ test("defaults sync: no reply preset, edit uses native quote without modal on de
     await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && r.body?.text === "Yes, continue"));
 
     await action(page, "#super-composer", "Summarize progress").click();
-    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /parallel multi-item progress report/.test(r.body?.text || "")));
-    const sumSent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say" && /parallel multi-item progress report/.test(r.body?.text || "")).body.text);
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /where everything I asked for stands/.test(r.body?.text || "")));
+    const sumSent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say" && /where everything I asked for stands/.test(r.body?.text || "")).body.text);
     assert.equal(/[\u4e00-\u9fff]/.test(sumSent), false, `English summary prompt leaked Chinese: ${sumSent}`);
   });
 });

@@ -133,8 +133,8 @@ test("comparison is available on messages and selection, never the composer", ()
   assert.equal(messageActions("Plan\n```text\n<!-- duomu:plan.ready -->\n```").includes("start"), false);
   assert.equal(messageActions("Plan").includes("compare"), true);
   assert.equal(selectionActions("file").includes("compare"), true);
-  assert.match(instruction("summary", "super"), /多件事并行/);
-  assert.match(instruction("summary", "topic"), /timeline/);
+  assert.match(instruction("summary", "super"), /我提过的每件事单独一行/);
+  assert.match(instruction("summary", "topic"), /这个会话里我交代的事/);
   assert.match(instruction("compare"), /<details>/);
 });
 
@@ -300,6 +300,21 @@ test("prompt-buttons Feishu preview renders AI footer toggle for self-send chats
 
   assert.match(src, /const includeFooter = !larkConvNoFooter\(conv\) && run\.larkAiFooter !== false;/);
   assert.match(src, /const payload = \{ id: conv\.id, text: run\.reply, ai_footer: includeFooter \};/);
+});
+
+test("a reordered summary button follows the page language, an edited one keeps the user's text", () => {
+  for (const [lang, main, single] of [["zh", "prompt", "prompt_single"], ["en", "prompt_en", "prompt_single_en"]]) {
+    const m = model(lang);
+    const { prompt_en, prompt_single_en, ...stored } = m.DEFAULT_PRESETS.find((p) => p.id === "summary");
+    const def = m.DEFAULT_PRESETS.find((p) => p.id === "summary");
+    m.applyConfig({ revision: 1, items: [{ ...stored, rank: 5 }] });
+    assert.ok(m.instruction("summary", "super").startsWith(def[main]));
+    assert.match(m.instruction("summary", "super"), /<!-- duomu:brief\.ready -->/);
+    assert.equal(m.instruction("summary", "pane"), def[single]);
+    m.applyConfig({ revision: 2, items: [{ ...stored, prompt: "我的写法", prompt_single: "我的单会话写法" }] });
+    assert.ok(m.instruction("summary", "super").startsWith("我的写法"));
+    assert.equal(m.instruction("summary", "pane"), "我的单会话写法");
+  }
 });
 
 test("displayFields preserves saved user parameter edits in English and across zh/en switches", () => {
