@@ -1,0 +1,20 @@
+ 50 +New example line 50 with enough text to occupy the preview.
+ 51 +New example line 51 with enough text to occupy the preview.
+ 52 +New example line 52 with enough text to occupy the preview.
+ 53 +New example line 53 with enough text to occupy the preview.
+ 54 +New example line 54 with enough text to occupy the preview.
+ 55 +New example line 55 with enough text to occupy the preview.
+ 56 +New example line 56 with enough text to occupy the preview.
+ 57 +New example line 57 with enough text to occupy the preview.
+ 58 +New example line 58 with enough text to occupy the preview.
+ 59 +New example line 59 with enough text to occupy the preview.
+ 60 +New example line 60 with enough text to occupy the preview.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make this edit to sample.txt?
+   1. Yes
+ ❯ 2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this
+      session (shift+tab)
+   3. No
+ ↑ 113 more lines
+ Esc to cancel
+

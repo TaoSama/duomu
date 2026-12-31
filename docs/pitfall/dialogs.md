@@ -38,7 +38,7 @@ herdr 此时报 `blocked`，屏幕上却没有选项，所以卡片只剩 ↑ �
 
 ## Claude 的长确认框可能只显示末尾
 
-Claude Code 全屏模式会把当前窗格放不下的命令或文件改动开头藏起来，在选项下方显示 `↑ N more lines`，它可能在按键提示的上一行或下一行。按键提示通常是 `tab to amend · esc to cancel`，光标移到持续授权的选项时只剩 `esc to cancel`。Duomu 仍把它识别为待处理的弹窗，卡片标「执行命令 · 显示不全」或「改文件 · 显示不全」，只给可以直接点的 No（选项上的 `reject`），并提示「内容没有显示完整，请在终端里确认」。CLI 的 `answer WORKER esc` 或 `answer WORKER No` 在当前读屏与已记录的可见内容匹配时可以拒绝。放高窗格直到内容完整显示后，等 Duomu 重新读取弹窗再确认。
+Claude Code 全屏模式会把当前窗格放不下的命令或文件改动开头藏起来，在选项下方显示 `↑ N more lines`，它可能在按键提示的上一行或下一行。按键提示通常是 `tab to amend · esc to cancel`，较早的版本写作 `Esc to cancel · Tab to amend`；光标移到持续授权的选项时只剩 `esc to cancel`。实测 2.1.328 起有折叠提示，2.1.327 没有。Duomu 仍把它识别为待处理的弹窗，卡片标「执行命令 · 显示不全」或「改文件 · 显示不全」，只给可以直接点的 No（选项上的 `reject`），并提示「内容没有显示完整，请在终端里确认」。CLI 的 `answer WORKER esc` 或 `answer WORKER No` 在当前读屏与已记录的可见内容匹配时可以拒绝。放高窗格直到内容完整显示后，等 Duomu 重新读取弹窗再确认。
 
 ## 确认卡片不能每次重绘都重新入场
 

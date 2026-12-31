@@ -15,6 +15,7 @@ var (
 	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?|f\s+full\s+diff)$`)
 	approvalChineseHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:按\s*)?(?:enter|return|esc|escape|tab|space|shift\+[←→↑↓]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格|方向键|上下键)\s*(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航|主输入框)|(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航)\s*[（(]\s*(?:enter|return|esc|escape|tab|space|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格)\s*[）)])$`)
 	claudeFoldedLinesRe           = regexp.MustCompile(`^↑ [1-9][0-9]* more lines?$`)
+	claudeFoldedHintRe            = regexp.MustCompile(`(?i)^(?:tab to amend · esc to cancel|esc to cancel(?: · tab to amend)?)$`)
 	approvalFreeformPlaceholderRe = regexp.MustCompile(`(?i)^(?:type your answer|enter your answer|请输入你的回答)`)
 )
 
@@ -346,7 +347,7 @@ func claudeFoldedApproval(lines []string, start, end int) (marker string, next i
 		case row == "":
 		case marker == "" && claudeFoldedLinesRe.MatchString(row):
 			marker = row
-		case !hint && (strings.EqualFold(row, "tab to amend · esc to cancel") || strings.EqualFold(row, "esc to cancel")):
+		case !hint && claudeFoldedHintRe.MatchString(row):
 			hint = true
 		default:
 			return "", 0, false

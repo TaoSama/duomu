@@ -76,7 +76,7 @@ func TestClaudeFoldedDialogAtEveryCursor(t *testing.T) {
 	for _, box := range []struct {
 		name    string
 		options int
-	}{{"command", 4}, {"edit", 3}, {"create", 3}} {
+	}{{"command", 4}, {"edit", 3}, {"edit-v21330", 3}, {"create", 3}} {
 		for cursor := 1; cursor <= box.options; cursor++ {
 			fixture := fmt.Sprintf("claude-folded-%s-cursor%d", box.name, cursor)
 			t.Run(fixture, func(t *testing.T) {
