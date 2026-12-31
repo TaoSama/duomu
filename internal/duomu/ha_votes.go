@@ -29,7 +29,6 @@ import (
 const (
 	haVotePath    = "/api/ha/vote"
 	haVoteTimeout = 4 * time.Second
-	haNeverEnds   = 100 * 365 * 24 * time.Hour
 )
 
 var (
@@ -296,7 +295,7 @@ func (m *haManager) stopVotesLocked() {
 		return
 	}
 	m.setLeaseDeadlineLocked(time.Time{})
-	m.setCommitLeaseLocked(m.now().Add(haNeverEnds))
+	m.endCommitLeaseLocked()
 }
 
 func (m *haManager) votesOn() bool {

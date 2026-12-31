@@ -305,7 +305,11 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		return err
 	}
 	m.needsBootArbitration, m.bootWait = false, nil
-	m.setLeaseDeadlineLocked(deadline)
+	if m.votes.On {
+		m.setLeaseDeadlineLocked(deadline)
+	} else {
+		m.endCommitLeaseLocked() // the votes may have been turned off while it did not write
+	}
 	m.mu.Unlock()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()

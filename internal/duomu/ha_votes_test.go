@@ -153,7 +153,11 @@ func (r *votesRig) pass(d time.Duration) {
 
 func (r *votesRig) want(primary, standby bool) {
 	r.t.Helper()
-	if p, s := takesWrites(r.t, r.primary), takesWrites(r.t, r.standby); p != primary || s != standby {
+	writes := func(h *testHAHub) bool {
+		code, _ := h.doJSON(r.t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "k", "val": "v"})
+		return code == http.StatusOK
+	}
+	if p, s := writes(r.primary), writes(r.standby); p != primary || s != standby {
 		r.t.Fatalf("at %s: primary writes %v, standby writes %v; want %v and %v", r.clock(), p, s, primary, standby)
 	}
 }
@@ -360,7 +364,7 @@ func TestHAVotesWithOlderVersions(t *testing.T) {
 		r := newVotesRig(t)
 		r.turnOn(10)
 		r.primary.ha.mu.Lock()
-		r.primary.ha.votes.On = false // it knows nothing of votes, and its answers do not say otherwise
+		r.primary.ha.stopVotesLocked() // it knows nothing of votes, and its answers do not say otherwise
 		r.primary.ha.mu.Unlock()
 		r.pass(5 * time.Second)
 		r.cutOffPrimary(true)
@@ -392,6 +396,37 @@ func TestHAVotesTurnedOff(t *testing.T) {
 	r.pass(30 * time.Minute)
 	r.want(true, false)
 	must(t, r.primary.ha.SetVoter(""))
+}
+
+func TestHAVotesTurnedOffWhilePaused(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	r.cutOffPrimary(true)
+	r.pass(6 * time.Minute)
+	r.want(false, false)
+	r.cutOffPrimary(false)
+	if code, body := r.setGrace(0); code != http.StatusOK {
+		t.Fatal(code, body)
+	}
+	r.pass(10 * time.Second)
+	if r.primary.ha.votesOn() {
+		t.Fatal("still voting")
+	}
+	r.want(true, false)
+}
+
+func TestHAVotesSwitchAndBack(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	r.failover(t, "drill")
+	r.want(false, true)
+	r.pass(20 * time.Minute)
+	r.want(false, true)
+	r.failover(t, "failback")
+	r.want(true, false)
+	r.noVoter.Store(true)
+	r.pass(20 * time.Minute)
+	r.want(true, false)
 }
 
 func TestHAVotesShorterGrace(t *testing.T) {

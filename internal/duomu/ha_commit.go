@@ -125,6 +125,17 @@ func (m *haManager) setCommitLeaseLocked(deadline time.Time) {
 	d.lease.Store(l)
 }
 
+// endCommitLeaseLocked lets a hub commit that writes without a lease from now
+// on. What is under way goes on, so the lease stays, but does not end.
+func (m *haManager) endCommitLeaseLocked() {
+	if m.db == nil {
+		return
+	}
+	if d, ok := m.db.Driver().(*leaseDriver); ok && d.lease.Load() != nil {
+		m.setCommitLeaseLocked(m.now().AddDate(100, 0, 0))
+	}
+}
+
 func (m *haManager) businessLease() *commitLease {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
