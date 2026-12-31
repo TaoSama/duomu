@@ -155,6 +155,14 @@ func (k *sourceTurnKeys) answerKey(rawTK string) (key string, certain bool) {
 	return matched[0], true
 }
 
+// contradictsTurnGroup says whether a hit's v2 key shows that its turn is not the
+// one of its group. A legacy key without a time joins the only turn it could be,
+// and the upgraded key can turn out to have another time or another full text.
+func contradictsTurnGroup(rawTK, group string) bool {
+	p := parseTurnKey(rawTK)
+	return p.hasFP && group != rawTK && !strings.HasPrefix(group, "ambig:") && !legacyMatchesV2(parseTurnKey(group), p)
+}
+
 type sessionSearchCursor struct {
 	NowMS        int64                        `json:"n,omitempty"`
 	Score        float64                      `json:"s,omitempty"`
@@ -1549,6 +1557,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if lm := logicalTurnKeyBySource[si]; lm != nil {
 			if mapped, ok := lm[answerTK]; ok && mapped != "" {
 				logicalTK = mapped
+				if answerTK != rawTK && contradictsTurnGroup(rawTK, mapped) {
+					answerTK, logicalTK = rawTK, rawTK
+				}
 			}
 		}
 		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK, rawTurnKey: rawTK}, answerTK, true

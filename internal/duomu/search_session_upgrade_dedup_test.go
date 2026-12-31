@@ -5,12 +5,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -228,5 +231,140 @@ func TestSourceTurnKeysAnswerKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two computers hold the same conversation, and its oldest turn was recorded at
+// another time on one of them. That one lists its keys from before turn times,
+// then upgrades, so only the rest of its hits tell the two turns apart.
+func TestSearchUpgradedAfterListingKeysKeepsTurnsOfOtherTimes(t *testing.T) {
+	const turns, firstPage, otherTurns = 46, 40, 400
+	const upgrading, steady = "m-upgrade-z", "m-upgrade-m"
+	oldest := time.Date(2026, 6, 5, 12, 0, 0, 0, time.UTC)
+	for _, steadyKeys := range []string{"new", "old with times"} {
+		for _, shift := range []time.Duration{0, 5 * time.Millisecond, 5 * time.Second, -5 * time.Minute, 5 * time.Minute} {
+			t.Run(steadyKeys+"/"+shift.String(), func(t *testing.T) {
+				hubSrv, _, hubHTTP := newR1TestHub(t)
+				tokUp := addR1TestMachine(hubSrv, upgrading, "node-upgrading", "tok-upgrading")
+				tokSteady := addR1TestMachine(hubSrv, steady, "node-steady", "tok-steady")
+				homeUp, homeSteady := t.TempDir(), t.TempDir()
+				write := func(home, session, token string, first time.Time, turns int, extra ...string) {
+					var b strings.Builder
+					line := func(at time.Time, text string) {
+						fmt.Fprintf(&b, `{"type":"user","timestamp":%q,"message":{"role":"user","content":"%s %s"}}`+"\n", at.Format("2006-01-02T15:04:05.000Z"), token, text)
+					}
+					line(first, "turn 01")
+					for i := 2; i <= turns; i++ {
+						line(oldest.Add(time.Hour+time.Duration(i)*time.Minute), fmt.Sprintf("turn %02d", i))
+					}
+					for i, text := range extra {
+						line(oldest.Add(24*time.Hour+time.Duration(i)*time.Minute), text)
+					}
+					dir := filepath.Join(home, ".claude", "projects", "-proj-upgrade")
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, session+".jsonl"), []byte(b.String()), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Each side has a turn of its own, or the search leaves out the copy
+				// that adds nothing. The steady one has more, so its turns are shown.
+				write(homeSteady, upgradeDedupSession, upgradeDedupToken, oldest, turns, "mine", "mine too")
+				write(homeUp, upgradeDedupSession, upgradeDedupToken, oldest.Add(shift), turns, "other")
+				// The token is rarer here, so these hits score higher. The first page
+				// then has to ask this node for more than its first hits.
+				write(homeUp, upgradeDedupSession2, "something_else", oldest, otherTurns)
+
+				var node *Server
+				unlock := func() {}
+				var refills atomic.Int32
+				upgrade := sync.OnceFunc(func() {
+					unlock()
+					node.runSessionSearchIndexPass(2*time.Second, false)
+					refills.Store(0)
+				})
+				node, stop := startRealSearchNodeWithMiddleware(t, hubHTTP.URL, upgrading, "node-upgrading", tokUp, homeUp, nil, func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != nodeSessionSearchPath {
+							next.ServeHTTP(w, r)
+							return
+						}
+						raw, err := io.ReadAll(r.Body)
+						if err != nil {
+							t.Error(err)
+						}
+						r.Body = io.NopCloser(bytes.NewReader(raw))
+						refills.Add(1)
+						if !bytes.Contains(raw, []byte(`"keys_only":true`)) {
+							next.ServeHTTP(w, r)
+							return
+						}
+						answer := httptest.NewRecorder()
+						next.ServeHTTP(answer, r)
+						upgrade()
+						maps.Copy(w.Header(), answer.Header())
+						w.WriteHeader(answer.Code)
+						if _, err := w.Write(answer.Body.Bytes()); err != nil {
+							t.Error(err)
+						}
+					})
+				})
+				defer stop()
+				other, stopSteady := startRealSearchNode(t, hubHTTP.URL, steady, "node-steady", tokSteady, homeSteady, nil)
+				defer stopSteady()
+				waitMachineSearchReady(t, hubSrv, upgrading)
+				waitMachineSearchReady(t, hubSrv, steady)
+
+				if steadyKeys != "new" {
+					if _, err := other.sessionSearchDB.Exec(`UPDATE search_docs SET route_json=json_remove(route_json,'$.turn_fp') WHERE kind='session_turn'`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Every index pass takes this lock, also the one a search starts by itself.
+				idx := node.getSessionIndexer()
+				idx.mu.Lock()
+				unlock = sync.OnceFunc(idx.mu.Unlock)
+				defer unlock()
+				_, err := node.sessionSearchDB.Exec(`UPDATE search_docs SET route_json=json_remove(route_json,'$.msg_ts','$.turn_fp'), hash='before-fingerprints-'||doc_id WHERE kind='session_turn'`)
+				if err == nil {
+					_, err = node.sessionSearchDB.Exec(`UPDATE search_session_state SET turn_id_ver=0`)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				idx.invalidateStatsCache()
+
+				got := map[int]int{}
+				for cursor, page := "", 1; ; page++ {
+					res, err := hubSrv.SearchSessions(t.Context(), sessionSearchRequest{Query: upgradeDedupToken, Limit: firstPage, Cursor: cursor})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if c := res.Coverage; c.OfflineMachines+c.TimedOutMachines+c.FailedMachines > 0 || page > 5 {
+						t.Fatalf("page %d: %+v", page, c)
+					}
+					if page == 1 && refills.Load() == 0 {
+						t.Fatalf("the first page did not ask the upgraded node for more hits: %+v", res.Coverage)
+					}
+					for _, h := range res.Results {
+						got[h.Turn]++
+					}
+					if !res.HasMore {
+						break
+					}
+					cursor = res.NextCursor
+				}
+				for turn := 1; turn <= turns; turn++ {
+					want := 1
+					if turn == 1 && shift != 0 {
+						want = 2
+					}
+					if got[turn] != want {
+						t.Errorf("turn %d is shown %d times, want %d", turn, got[turn], want)
+					}
+				}
+			})
+		}
 	}
 }
