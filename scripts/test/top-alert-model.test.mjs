@@ -299,6 +299,69 @@ test("R3 P1#1: per-domain isLiveAlerts and isLiveFallback reconcile independentl
   assert.deepEqual(Object.keys(clearedFb.nextMap), []);
 });
 
+test("a tab prunes only snoozes of alerts it has seen active itself, for resource alerts and failover alike", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const items = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", since: "2026-12-23T07:00:00.000Z" }],
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen: 1 },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+    nowMs: now,
+  });
+  const map = items.reduce((acc, item) => M.snoozeItem(acc, item, "1h", now), {});
+  const live = { snoozedMap: map, isLiveAlerts: true, isLiveFallback: true, sseDown: false };
+
+  // The lagging tab's frames predate both alerts.
+  const seen = new Set();
+  const lagging = M.reconcileLiveState({ ...live, items: [], seenActiveIds: seen, hasFailover: false, nowMs: now + 1000 });
+  assert.deepEqual(Object.keys(lagging.nextMap).sort(), ["router:failover", "sm-1"]);
+  assert.equal(lagging.changed, false, "a lagging tab must not write the shared records");
+
+  // Once it has seen them, their recovery clears both.
+  const caughtUp = M.reconcileLiveState({ ...live, items, seenActiveIds: seen, hasFailover: true, nowMs: now + 2000 });
+  assert.equal(caughtUp.snoozed.length, 2);
+  const recovered = M.reconcileLiveState({ ...live, items: [], seenActiveIds: seen, hasFailover: false, nowMs: now + 3000 });
+  assert.deepEqual(Object.keys(recovered.nextMap), []);
+  assert.equal(recovered.changed, true);
+});
+
+test("an alert that recovered while no tab was open shows again when it recurs", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const build = (since) => M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", since }],
+    nowMs: now,
+  });
+  for (const mode of ["1h", "change"]) {
+    const map = M.snoozeItem({}, build("2026-12-23T07:00:00.000Z")[0], mode, now);
+    const live = { seenActiveIds: new Set(), isLiveAlerts: true, sseDown: false };
+    const reopened = M.reconcileLiveState({ ...live, items: [], snoozedMap: map, nowMs: now + 1000 });
+    assert.deepEqual(Object.keys(reopened.nextMap), ["sm-1"]);
+    const recurred = M.reconcileLiveState({ ...live, items: build("2026-12-23T07:20:00.000Z"), snoozedMap: reopened.nextMap, nowMs: now + 2000 });
+    assert.deepEqual(Array.from(recurred.visible, (item) => item.id), ["sm-1"], mode);
+    assert.deepEqual(Object.keys(recurred.nextMap), [], mode);
+  }
+});
+
+test("a failover that recovered while no tab was open shows again on the next switch", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const build = (switch_gen) => M.buildItems({
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+    nowMs: now,
+  });
+  for (const mode of ["1h", "change"]) {
+    const map = M.snoozeItem({}, build(1)[0], mode, now);
+    const live = { seenActiveIds: new Set(), isLiveFallback: true, sseDown: false };
+    const reopened = M.reconcileLiveState({ ...live, items: [], snoozedMap: map, hasFailover: false, nowMs: now + 1000 });
+    assert.deepEqual(Object.keys(reopened.nextMap), ["router:failover"]);
+    const recurred = M.reconcileLiveState({ ...live, items: build(2), snoozedMap: reopened.nextMap, hasFailover: true, nowMs: now + 2000 });
+    assert.deepEqual(Array.from(recurred.visible, (item) => item.id), ["router:failover"], mode);
+    assert.deepEqual(Object.keys(recurred.nextMap), [], mode);
+  }
+});
+
 test("cache_low timed snoozes (15m/1h/today) survive live hit-rate fluctuations while change/escalation/new-since still restore", () => {
   const M = loadModel();
   const now = 1_766_500_000_000;

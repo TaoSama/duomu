@@ -440,6 +440,9 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
 
   const pageB = await context.newPage();
   attachErrorListeners(pageB, "tabB");
+  // Tab B runs slowly until it has worked through a frame older than tab A's snooze.
+  const cpuB = await context.newCDPSession(pageB);
+  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 4 });
   await pageB.goto(demo + "?failover=active#/duomu", { waitUntil: "networkidle" });
   await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
 
@@ -457,12 +460,25 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   await pageA.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
   await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
 
-  // Also trigger foreground focus & visibilitychange on lagging Tab B, then wait to ensure no boomerang wipe
+  // Lagging Tab B now handles an authoritative frame from before "new1" existed; its warning row proves it did
+  await pageB.waitForFunction(() => document.querySelector("#conn")?.classList.contains("on"));
+  await pageB.evaluate(() => window.demoResourceAlerts([
+    { id: "older", dismiss_id: "older", machine_id: "hub", kind: "cache_low", severity: "warn", summary: "older warning" },
+  ]));
+  await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="older"]').waitFor({ state: "visible" });
+  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+
+  // Also trigger foreground focus & visibilitychange on lagging Tab B. Storage changes reach Tab A in the
+  // order Tab B made them, so once this last one arrives, any boomerang wipe has arrived too
+  await pageA.evaluate(() => {
+    window.addEventListener("storage", (e) => { if (e.key === "test.tabBDone") window.__tabBDone = true; });
+  });
   await pageB.evaluate(() => {
     window.dispatchEvent(new Event("focus"));
     document.dispatchEvent(new Event("visibilitychange"));
+    localStorage.setItem("test.tabBDone", "1");
   });
-  await pageA.waitForTimeout(300);
+  await pageA.waitForFunction(() => window.__tabBDone);
 
   // Tab A must NOT bounce back to 2, fatal row stays hidden, and localStorage keeps "new1"
   assert.deepEqual(await pageA.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });

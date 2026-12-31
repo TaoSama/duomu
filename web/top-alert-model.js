@@ -407,6 +407,8 @@
 
   // Reconcile snooze persistence per domain: only explicit authoritative live
   // fields prune recovered records; truncated/empty/disconnect frames never do.
+  // Tabs share the records but not their frames, so a tab only prunes what it
+  // has itself seen active: one that lags would wipe a snooze just made elsewhere.
   function reconcileLiveState({
     items = [],
     snoozedMap = {},
@@ -424,7 +426,7 @@
     let mapMutated = false;
 
     if (isLiveAlerts && !sseDown) {
-      for (const id of new Set([...seenActiveIds, ...Object.keys(nextMap)])) {
+      for (const id of [...seenActiveIds]) {
         if (id === "router:failover" || id === "router:startup_cancelled" || id === "sse:disconnected" || activeIds.has(id)) continue;
         seenActiveIds.delete(id);
         if (Object.prototype.hasOwnProperty.call(nextMap, id)) {
@@ -438,8 +440,7 @@
     }
     if (isLiveFallback && !sseDown) {
       if (!hasFailover) {
-        seenActiveIds.delete("router:failover");
-        if (Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
+        if (seenActiveIds.delete("router:failover") && Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
           nextMap = unsnoozeItem(nextMap, "router:failover");
           mapMutated = true;
         }
