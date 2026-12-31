@@ -20,6 +20,19 @@
     }
   }
 
+  // The computer's usual lark-cli looks up what a message answers and whom it mentions.
+  function unread(lacks, machine) {
+    const vars = { machine, profile: lacks.profile || "", login: lacks.login || "", missing: (lacks.missing || []).join(" "), error: lacks.error || "" };
+    const why = {
+      no_cli: () => tx("ext.badgeReadNoCLI", "{machine} 上没有平时用的 lark-cli，请安装并授权读取消息", vars),
+      no_bot: () => tx("ext.badgeReadNoBot", "{machine} 上平时用的 lark-cli 没有配置应用，请配置并授权读取消息", vars),
+      not_authorized: () => tx("ext.badgeReadNotAuthorized", "lark-cli 的 {profile} 没有登录，请在 {machine} 上运行 {login}", vars),
+      expired: () => tx("ext.badgeReadExpired", "lark-cli 的 {profile} 登录已过期，请在 {machine} 上运行 {login}", vars),
+      scope: () => tx("ext.badgeReadScope", "lark-cli 的 {profile} 缺少权限 {missing}，请在 {machine} 上运行 {login}", vars),
+    }[lacks.code] || (() => tx("ext.badgeReadFailed", "{machine} 上的 lark-cli 读不了你的消息：{error}", vars));
+    return tx("ext.badgeRead", "引用、话题回复和 @ 人的消息暂时不带角标：{why}", { why: why() });
+  }
+
   function field({ app, name, esc }) {
     const label = tx("ext.badgeBot", "机器人");
     return `<div class="span2 reply-badge-fields">
@@ -37,6 +50,7 @@
     const saved = select.value, savedName = select.selectedOptions[0]?.textContent || "";
     const bot = form.querySelector(".reply-badge-bot"), state = form.querySelector(".reply-badge-state");
     let found = null, turn = 0;
+    on._badgeChecking = () => on.checked && !found;
     const say = (text, bad = false) => { state.textContent = text; state.classList.toggle("bad", bad); };
     const show = () => {
       state.hidden = !on.checked;
@@ -44,7 +58,11 @@
       if (!on.checked || !found) return;
       const chosen = found.bots?.find((one) => one.app === select.value);
       const lacks = found.code ? found : chosen || { ...found, code: "no_bot" };
-      if (!lacks.code) { say(tx("ext.badgeWorks", "消息下方会显示「由{name}发送」", { name: chosen.name })); return; }
+      if (!lacks.code) {
+        const works = tx("ext.badgeWorks", "消息下方会显示「由{name}发送」", { name: chosen.name });
+        say(found.reading ? `${works}${tx("ext.badgeStop", "。")}${unread(found.reading, machine)}` : works, !!found.reading);
+        return;
+      }
       const now = saved && saved === select.value ? tx("ext.badgeNow", "；现在发出的消息都不带角标") : "";
       say(problem(lacks, machine) + now, true);
     };
@@ -64,17 +82,23 @@
       sync(select);
       show();
     };
-    on.addEventListener("change", () => { show(); if (on.checked) void look(); });
+    on.addEventListener("change", () => {
+      if (on.checked) void look();
+      else { turn++; show(); }
+    });
     select.addEventListener("change", show);
     if (on.checked) void look();
   }
 
+  const checking = (form) => !!form.badge_on?._badgeChecking?.();
+
   // What a save says: a switch that is on without an app must not pass for on.
+  // While the apps are still being looked up it is left as saved, and only that.
   function value(form) {
-    if (!form.badge_on) return {};
+    if (!form.badge_on || checking(form)) return {};
     if (form.badge_on.checked && !form.badge_app.value) throw new Error(tx("ext.badgePick", "没有可用的机器人，角标发送还不能打开"));
     return { badge_app: form.badge_on.checked ? form.badge_app.value : "" };
   }
 
-  globalThis.duomuExtBadge = { field, bind, value };
+  globalThis.duomuExtBadge = { field, bind, value, checking };
 })();

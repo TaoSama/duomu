@@ -11,8 +11,9 @@ import shutil
 import subprocess
 
 OLDEST = (1, 0, 102)  # the first that signs in to apps without an App Secret
-# Refusals of lark-cli itself, made before or instead of asking Feishu.
-LOCAL_REFUSALS = ("validation", "config", "authentication", "authorization", "policy")
+# Refusals of lark-cli itself, made before or instead of asking Feishu. "policy" is none:
+# its content check withholds the answer to a call that was carried out.
+LOCAL_REFUSALS = ("validation", "config", "authentication", "authorization")
 SERVER_FAULTS = (230049, 1500, 2200, 5000, 55001)  # still sending, or Feishu's own failures
 
 
@@ -32,6 +33,9 @@ class Cli:
         self._own = {"LARKSUITE_CLI_CONFIG_DIR": self.home, "LARKSUITE_CLI_DATA_DIR": self.home} if home else {}
         self.program = os.path.join(self.home, "bin", "lark-cli") if home else "lark-cli"
 
+    def installed(self):
+        return bool(shutil.which(self.program))
+
     def _launch(self, args, data, timeout):
         path = shutil.which(self.program)
         if not path:
@@ -45,7 +49,8 @@ class Cli:
 
     def command(self, *args):
         """What to type to run it by hand on the same files."""
-        return shlex.join(["env", *("%s=%s" % one for one in self._own.items()), self.program, *args])
+        own = ["env", *("%s=%s" % one for one in self._own.items())] if self._own else []
+        return shlex.join([*own, self.program, *args])
 
     def run(self, args, *, data=None, timeout):
         """One command's JSON; data goes to its stdin, so no message shows in the process list."""

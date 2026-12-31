@@ -71,10 +71,11 @@
 .reply-footer-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; min-width: 0; }
 .reply-footer-fields .pick.compact { width: 100%; }
 .reply-footer-fields > small { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--t-desc); }
-.reply-badge-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; min-width: 0; }
+.reply-badge-fields { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; min-width: 0; }
+.reply-badge-fields > .check { flex: 1 1 240px; min-width: 0; } /* a bot with a long name goes below it */
 .reply-badge-fields [hidden] { display: none !important; }
-.reply-badge-bot { max-width: 220px; min-width: 0; }
-.reply-badge-state { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--t-desc); overflow-wrap: anywhere; }
+.reply-badge-bot { max-width: min(220px, 100%); min-width: 0; }
+.reply-badge-state { flex: 1 0 100%; min-width: 0; font-size: var(--fs-small); color: var(--t-desc); overflow-wrap: anywhere; }
 .reply-badge-state.bad { color: var(--attn); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .reaction-setting { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }

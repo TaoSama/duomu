@@ -512,6 +512,17 @@ type BadgeStatus struct {
 	Program string     `json:"program,omitempty"` // where the lark-cli that sends belongs
 	Setup   string     `json:"setup,omitempty"`   // the command that adds an app to it
 	Bots    []BadgeBot `json:"bots"`
+	// Reading is what the computer's own lark-cli lacks to look messages up. Quotes,
+	// replies in topics and mentions go out without the badge until then.
+	Reading *BadgeReading `json:"reading,omitempty"`
+}
+
+type BadgeReading struct {
+	Code    string   `json:"code"` // no_cli | no_bot | not_authorized | expired | scope | unreachable
+	Profile string   `json:"profile,omitempty"`
+	Login   string   `json:"login,omitempty"`
+	Missing []string `json:"missing,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 type BadgeBot struct {

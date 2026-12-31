@@ -581,7 +581,7 @@ duomuApp.register(function* (shared) {
         }
       } else if (f.id === "ext-settings-form") {
         const reaction = f.querySelector('input[name="working_reaction"]'), save = f.querySelector(".form-actions .btn");
-        const badge = globalThis.duomuExtBadge?.value(f) || {};
+        const badge = globalThis.duomuExtBadge?.value(f) || {}, badgeLeft = globalThis.duomuExtBadge?.checking(f);
         (0, shared.busy)(save); // checking the app takes a few seconds
         try { await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, other_trigger_enabled: f.other_trigger_enabled.checked, other_trigger: f.other_trigger.value, footer: f.footer.value, footer_color: f.footer_color.value, ...(reaction ? { working_reaction: reaction.value } : {}), ...badge } }); }
         finally { (0, shared.busy)(save, false); }
@@ -589,7 +589,7 @@ duomuApp.register(function* (shared) {
           const ok = await (0, shared.extConfigure)("larkx", { config: { self_mention: f.self_mention.checked }, merge_config: true });
           if (!ok) return;
         }
-        (0, shared.toast)("已保存");
+        (0, shared.toast)(badgeLeft ? globalThis.DuomuI18n?.t("ext.badgeLeft") ?? "其他设置已保存；角标发送正在检查，没有改动，请稍后再保存" : "已保存");
         (0, shared.fetchAuto)("ext").catch(() => {});
       } else if (f.classList.contains("mem-edit")) {
         const path = f.closest("[data-path]").dataset.path;

@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import cycle
 
+from google.protobuf.message import DecodeError
+
 import lark_cli
 import lark_inbox
 import peer
@@ -36,6 +38,10 @@ KNOWN_FOR = 60 * 60  # names and people's IDs hardly change
 MISSING_FOR = 60  # what was not found may turn up soon
 POST_MOST = 30 << 10
 THREAD_PAGES = 4
+OUTSIDE = ("isCrossTenant", "isCrossTenantV1", "isCrossWithKa")  # each marks a chat with people of another company
+UNREADABLE = (OSError, ValueError, DecodeError, peer.Error)  # what reading from the web client's gateway raises
+# From the nearest to working to the farthest, for naming one sign-in that should read messages.
+NEAREST = ("expired", "unreachable", "scope", "not_authorized")
 RECENT = 20
 
 log = logging.getLogger("larkx")
@@ -51,8 +57,9 @@ class Skip(Exception):
 
 # The post as the open platform takes it.
 
-def _markdown(pieces, people):
+def _markdown(pieces, people, labels):
     """A line that needs a Markdown element: inline code or a quote."""
+    _no_emojis(pieces, labels)
     out = []
     for kind, *rest in pieces:
         if kind == "code":
@@ -71,9 +78,14 @@ def _markdown(pieces, people):
     return "".join(out)
 
 
+def _no_emojis(pieces, labels):
+    if any(key for p in pieces if p[0] == "text" for _, key in richtext.split_emojis(p[1], labels)):
+        raise Skip("引用、尾标或行内代码旁有飞书表情，这样发只会显示成文字")
+
+
 def _line(pieces, people, labels):
     if any(p[0] == "code" for p in pieces):
-        return [{"tag": "md", "text": _markdown(pieces, people)}]
+        return [{"tag": "md", "text": _markdown(pieces, people, labels)}]
     out = []
     for kind, *rest in pieces or [("text", " ", {})]:
         if kind == "a":
@@ -102,7 +114,7 @@ def post_content(markdown, footer, people, labels, rainbow):
         if kind == "p":
             lines.append(_line(rest[0], people, labels))
         elif kind == "quote":
-            lines.append([{"tag": "md", "text": "\n".join("> " + _markdown(p, people) for p in rest[0])}])
+            lines.append([{"tag": "md", "text": "\n".join("> " + _markdown(p, people, labels) for p in rest[0])}])
         else:
             lines.append([{"tag": "code_block", "language": richtext.LANGUAGES.get(rest[0], ""),
                            "text": "\n".join(rest[1])}])
@@ -111,7 +123,7 @@ def post_content(markdown, footer, people, labels, rainbow):
         quoted = richtext.blocks("", footer)[-1][1]
         lines.append([{"tag": "md", "text": "\n".join(
             "> " + (richtext.rainbow_line(richtext.pieces_text(p), colors) if rainbow and richtext.colorable(p)
-                    else _markdown(p, people)) for p in quoted)}])
+                    else _markdown(p, people, labels)) for p in quoted)}])
     return lines
 
 
@@ -143,15 +155,24 @@ class Badge:
     # Which apps can send.
 
     @staticmethod
-    def _sign_in(cli, profile, left):
-        """The profile's user sign-in, which lark-cli reads without asking Feishu."""
+    def _sign_in(cli, profile, scopes, left):
+        """The profile's user sign-in with these scopes, which lark-cli reads without asking Feishu."""
         user = (cli.run(["auth", "status", "--profile", profile], timeout=left()).get("identities") or {}).get("user") or {}
         until = user.get("refreshExpiresAt")  # lark-cli renews the sign-in itself up to then
         if until and datetime.fromisoformat(until) <= datetime.now(timezone.utc):
             raise Skip("机器人的授权已过期", "expired")
         if not user.get("available"):
             raise Skip("机器人还没有授权", "not_authorized")
+        if missing := [s for s in scopes if s not in user.get("scope", "").split()]:
+            raise Skip("机器人缺少权限：" + "、".join(missing), "scope", missing=missing)
         return user
+
+    @staticmethod
+    def _lack(error):
+        """What the settings page is told of it."""
+        if isinstance(error, Skip) and error.code:
+            return {"code": error.code, **error.detail}
+        return {"code": "unreachable", "error": str(error)}
 
     def _profiles(self, left):
         """The apps that may send and the lark-cli profile of each."""
@@ -175,25 +196,33 @@ class Badge:
         return str((self.adapter.chats_now([chat]).get(chat) or {}).get("openChatId") or "")
 
     def _reader(self, left):
-        """A profile of the usual lark-cli that may read messages and is yours: only you can read your chat with yourself."""
-        def look():
+        """The profile of the usual lark-cli that _find_reader finds, or None."""
+        return self._keep("reader", lambda: self._find_reader(left)[0])
+
+    def _find_reader(self, left):
+        """A profile of the usual lark-cli that may read messages and is yours: only you can
+        read your chat with yourself. Without one, None and what the nearest to it lacks."""
+        if not self.usual.installed():
+            return None, {"code": "no_cli"}
+        try:
             mine = self.adapter.self_chat and self._open_chat(self.adapter.self_chat)
+            if not mine:
+                raise Skip("没找到你和自己的会话")
+            profiles = self._list(self.usual, left)
+        except (Skip, CliError, *UNREADABLE) as e:
+            return None, self._lack(e)
+        lacks = []
+        for profile in profiles.values():
+            login = self.usual.command("auth", "login", "--profile", profile, "--scope", " ".join(READ_SCOPES))
             try:
-                profiles = self._list(self.usual, left) if mine else {}
-            except CliError as e:
-                log.debug("the usual lark-cli lists no profiles: %s", e)
-                return None
-            for profile in profiles.values():
-                try:
-                    if not set(READ_SCOPES) <= set(self._sign_in(self.usual, profile, left).get("scope", "").split()):
-                        continue
-                    self.usual.api(profile, "GET", "/open-apis/im/v1/messages", timeout=left(), params={
-                        "container_id_type": "chat", "container_id": mine, "page_size": 1})
-                    return profile
-                except (Skip, CliError) as e:
-                    log.debug("lark-cli profile %s cannot read messages: %s", profile, e)
-            return None
-        return self._keep("reader", look)
+                self._sign_in(self.usual, profile, READ_SCOPES, left)
+                self.usual.api(profile, "GET", "/open-apis/im/v1/messages", timeout=left(), params={
+                    "container_id_type": "chat", "container_id": mine, "page_size": 1})
+                return profile, None
+            except (Skip, CliError) as e:
+                log.debug("lark-cli profile %s cannot read messages: %s", profile, e)
+                lacks.append({"profile": profile, "login": login, **self._lack(e)})
+        return None, min(lacks, key=lambda lack: NEAREST.index(lack["code"]), default={"code": "no_bot"})
 
     def _check_person(self, app, profile, user, left):
         """The app must be signed in to by the person larkx is signed in as."""
@@ -213,10 +242,7 @@ class Badge:
         profile = profiles.get(app)
         if not profile:
             raise Skip("这台电脑没有配置所选的机器人", "no_bot")
-        user = self._sign_in(self.own, profile, left)
-        missing = [s for s in SEND_SCOPES if s not in user.get("scope", "").split()]
-        if missing:
-            raise Skip("机器人缺少权限：" + "、".join(missing), "scope", missing=missing)
+        user = self._sign_in(self.own, profile, SEND_SCOPES, left)
         self._check_person(app, profile, user, left)
         return profile
 
@@ -246,15 +272,14 @@ class Badge:
                    "login": self.own.command("auth", "login", "--profile", profile, "--scope", " ".join(SEND_SCOPES))}
             try:
                 self._check(app, profiles, left)
-            except Skip as e:
-                bot.update(code=e.code, **e.detail)
-            except (CliError, OSError, ValueError, peer.Error) as e:
-                bot.update(code="unreachable", error=str(e))
+            except (Skip, CliError, *UNREADABLE) as e:
+                bot.update(self._lack(e))
             return bot
 
-        self._reader(left)  # once, before every app asks for it
+        reader, lacks = self._find_reader(left)
+        self._keep("reader", lambda: reader)  # before every app asks for it
         with ThreadPoolExecutor(max_workers=4) as pool:
-            return {"code": "", **by_hand(profiles.values()), "bots": list(pool.map(look, profiles.items()))}
+            return {"code": "", **({"reading": lacks} if lacks else {}), **by_hand(profiles.values()), "bots": list(pool.map(look, profiles.items()))}
 
     def _bot_name(self, app, profile):
         def look():
@@ -342,8 +367,10 @@ class Badge:
         adapter = self.adapter
         try:
             info = adapter.chats_now([chat]).get(chat) or {}
-            if info.get("isCrossTenant") is not False:  # Feishu says so of every chat it knows
-                raise Skip("会话里有公司外部的人，或者确认不了")
+            if any(info.get(mark) for mark in OUTSIDE):
+                raise Skip("会话里有公司外部的人")
+            if unsaid := [mark for mark in OUTSIDE if info.get(mark) is not False]:
+                raise Skip("确认不了会话里有没有公司外部的人：飞书没说明 " + "、".join(unsaid))
             open_chat = str(info.get("openChatId") or "")
             if not open_chat:
                 raise Skip("换不出会话的 ID")
@@ -353,7 +380,7 @@ class Badge:
             reader = self._reader(left) if anchor.parentId or mentions else None
             parent = self._open_message(reader, chat, open_chat, anchor.parentId, left) if anchor.parentId else ""
             people = {uid: self._person(reader, uid, name, left) for uid, name in mentions.items()}
-            labels = richtext.emoji_keys(adapter.emojis()) if "[" in markdown else {}
+            labels = richtext.emoji_keys(adapter.emojis()) if "[" in markdown + footer else {}
             text = post_content(markdown, footer, people, labels, adapter.rainbow_footer)
             if len(json.dumps(text, ensure_ascii=False).encode()) > POST_MOST - 200 * len(images):
                 raise Skip("内容超过 30 KB")  # before any picture is uploaded for nothing
@@ -362,7 +389,7 @@ class Badge:
             content = json.dumps({"zh_cn": {"title": "", "content": with_images(text, keys, footer)}}, ensure_ascii=False)
             in_thread = bool(anchor.isReplyInThread) or bool(parent) and client.is_thread_chat(chat)
             left()
-        except (CliError, NotSent, OSError, ValueError, KeyError, peer.Error) as e:
+        except (CliError, NotSent, KeyError, *UNREADABLE) as e:
             raise Skip(str(e) or type(e).__name__) from e
         return profile, open_chat, parent, in_thread, content
 
@@ -437,12 +464,13 @@ class Badge:
     def _is(self, client, chat, mid, *created):
         try:
             return self._matches(lark_inbox.pull_message(self.adapter, client, chat, mid), *created)
-        except (OSError, ValueError, peer.Error) as e:
+        except UNREADABLE as e:
             log.warning("reading message %s to match a send: %s", mid, e)
             return False
 
     def _native_id(self, client, chat, data):
-        """The number of the message just sent; its om_ ID when Feishu does not show it in time."""
+        """The number of the message just sent; its om_ ID when Feishu does not show it in time.
+        Feishu has taken the message by now, so nothing that fails here may say otherwise."""
         created, looked = _created(data), set()
         until = time.monotonic() + ECHO_WAIT
         while (rest := until - time.monotonic()) > 0:
@@ -464,7 +492,7 @@ class Badge:
                 if self._matches(raw, created):
                     self.adapter._record_own_mid(str(raw["id"]))
                     return str(raw["id"])
-        except (OSError, ValueError, peer.Error) as e:
+        except UNREADABLE as e:
             log.warning("finding a message just sent with the badge: %s", e)
         with self.arrived:
             self.late.setdefault(chat, []).append((time.monotonic() + LATE_FOR, created))

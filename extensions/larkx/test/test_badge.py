@@ -15,6 +15,7 @@ from test_send_images import backend, blob, extension
 import lark_badge
 import lark_cli
 import richtext
+from google.protobuf.message import DecodeError
 from peer import Error
 
 APP, READER = "cli_example_badge", "cli_example_reader"
@@ -50,6 +51,7 @@ if "raw" in reply: sys.stdout.write(reply["raw"]); sys.exit(reply.get("exit", 0)
 if "error" in reply: sys.stderr.write(json.dumps({"ok": False, "error": reply["error"]})); sys.exit(1)
 print(json.dumps({"ok": True, "data": reply}))
 """ % sys.executable
+OUTSIDE = ("isCrossTenant", "isCrossTenantV1", "isCrossWithKa")
 SEND = "POST /open-apis/im/v1/messages"
 REPLY = SEND + "/om_parent/reply"
 SENT = {"message_id": "om_sent", "create_time": CREATED}
@@ -59,6 +61,10 @@ ALL = " ".join(lark_badge.SEND_SCOPES)
 def user(scope=ALL, **more):
     return {"available": True, "tokenStatus": "valid", "scope": scope, "openId": "ou_example",
             "refreshExpiresAt": "2999-01-01T00:00:00+08:00", **more}
+
+
+def unreadable(*_, **__):
+    raise DecodeError("garbled")
 
 
 class Badge(unittest.TestCase):
@@ -84,7 +90,8 @@ class Badge(unittest.TestCase):
         }}
         self.f = f = backend(answer("123"))
         f.me, f.self_chat = ME, SELF
-        self.chat = {"openChatId": "oc_chat", "isCrossTenant": False, "lastMessagePosition": 3}
+        f.user_name = lambda *_: "示例账号"
+        self.chat = {"openChatId": "oc_chat", **dict.fromkeys(OUTSIDE, False), "lastMessagePosition": 3}
         f.chats_now = lambda ids: {i: dict(self.chat, openChatId="oc_" + ("self" if i == SELF else "chat")) for i in ids}
         f.emojis = lambda: {"OK": ("OK", "")}
         self.raws = {"55": {"id": "55", "chatId": CHAT, "fromId": ME, "createTimeMs": CREATED}}
@@ -209,9 +216,11 @@ class Badge(unittest.TestCase):
         def profile(**change):
             self.state["profiles"]["badge"]["user"].update(change)
         cases = {
-            "cross tenant": (lambda: self.chat.update(isCrossTenant=True), "外部"),
-            "tenant not said": (lambda: self.chat.pop("isCrossTenant"), "外部"),
-            "no chat id": (lambda: setattr(self.f, "chats_now", lambda ids: {i: {"isCrossTenant": False} for i in ids}), "会话的 ID"),
+            **{"outside by " + mark: (lambda mark=mark: self.chat.update({mark: True}), "公司外部") for mark in OUTSIDE},
+            **{mark + " not said": (lambda mark=mark: self.chat.pop(mark), mark) for mark in OUTSIDE},
+            "chat not known": (lambda: setattr(self.f, "chats_now", lambda ids: {}), "公司外部"),
+            "chat unreadable": (lambda: setattr(self.f, "chats_now", unreadable), "garbled"),
+            "no chat id": (lambda: setattr(self.f, "chats_now", lambda ids: {i: dict.fromkeys(OUTSIDE, False) for i in ids}), "会话的 ID"),
             "not installed": (lambda: (self.home / "bin/lark-cli").unlink(), "没有角标专用的 lark-cli"),
             "old": (lambda: self.state.update(version="1.0.95"), "版本太旧"),
             "expired": (lambda: profile(refreshExpiresAt="2020-01-01T00:00:00+08:00"), "过期"),
@@ -235,7 +244,11 @@ class Badge(unittest.TestCase):
         long = "字" * 11000
         for name, params, why in (("mention", {"text": '<at user_id="42">示例</at>'}, "@示例"),
                                   ("quote", {"reply_to": "55", "reply_mode": "quote"}, "原消息"),
-                                  ("long", {"text": long}, "30 KB")):
+                                  ("long", {"text": long}, "30 KB"),
+                                  # Where only Markdown keeps the look, Feishu shows an emoji as its name.
+                                  ("emoji in a quote", {"text": "> 收到 [OK]"}, "表情"),
+                                  ("emoji beside code", {"text": "跑 `x` [OK]"}, "表情"),
+                                  ("emoji in the footer", {"text": "好\n\n尾标 [OK]", "footer": "尾标 [OK]"}, "表情")):
             with self.subTest(name):
                 self.f.client.sent.clear()
                 self.assertNative(self.send(ref=name, **params), why)
@@ -246,7 +259,6 @@ class Badge(unittest.TestCase):
 
     def test_ordinary_messages_need_no_reader(self):
         (self.usual / "lark-cli").unlink()
-        self.f.user_name = lambda *_: "示例账号"
         self.assertEqual(self.send(), {"message_id": "55"})
 
     def test_a_refusal_is_not_sent_and_may_be_sent_again(self):
@@ -261,6 +273,7 @@ class Badge(unittest.TestCase):
 
     def test_an_unknown_result_is_never_sent_again_by_either_channel(self):
         for name, reply in {"network": {"error": {"type": "network", "message": "reset"}},
+                            "answer held back": {"error": {"type": "policy", "subtype": "content_safety", "message": "blocked"}},
                             "still sending": {"error": {"type": "api", "code": 230049, "message": "being sent"}},
                             "garbled": {"raw": "<html>", "exit": 1}, "killed": {"raw": "", "exit": 137},
                             "no id": {}, "slow": {"sleep": 5}}.items():
@@ -273,6 +286,19 @@ class Badge(unittest.TestCase):
                     self.assertEqual(e.exception.code, "uncertain")
                 self.assertEqual(len(self.calls(SEND)), 1)
                 self.assertEqual(self.f.client.sent, [])
+
+    def test_a_sent_message_stays_sent_when_looking_for_it_fails(self):
+        for name, broken in (("echo", {"pull_message": unreadable}), ("list", {"gateway_api": unreadable})):
+            with self.subTest(name), patch.multiple(lark_badge.lark_inbox, **broken):
+                if name == "echo":
+                    self.state["replies"][SEND] = dict(SENT, sleep=0.3)
+
+                    def echo(until=time.monotonic() + 10):
+                        while not self.f.badge.hold({"chat_id": CHAT, "from_id": ME, "msg_id": "55"}, None, 0) and time.monotonic() < until:
+                            time.sleep(0.01)
+                    threading.Thread(target=echo).start()
+                self.assertEqual(self.send(ref=name)["message_id"], "55" if name == "echo" else "om_sent")
+        self.assertEqual(len(self.calls(SEND)), 2)
 
     def push(self, mid, created=CREATED, sender=ME):
         self.raws[mid] = {"id": mid, "chatId": CHAT, "fromId": sender, "createTimeMs": created}
@@ -348,6 +374,32 @@ class Badge(unittest.TestCase):
         (self.home / "bin/lark-cli").unlink()
         self.assertEqual(self.ext.handle("connector.badge.status", {}),
                          {"code": "no_cli", "oldest": "1.0.102", **by_hand, "bots": []})
+
+    def test_status_says_when_messages_cannot_be_read(self):
+        """Quotes, replies in a topic and mentions then go out without the badge."""
+        reader = self.state["usual"]["profiles"]["reader"]["user"]
+        login = "lark-cli auth login --profile reader --scope '%s'" % " ".join(lark_badge.READ_SCOPES)
+
+        def lacks():
+            self.write()
+            status = self.ext.handle("connector.badge.status", {})
+            self.assertEqual([b["code"] for b in status["bots"]], [""])  # the rest works
+            return status.get("reading")
+        self.assertIsNone(lacks())
+        reader["refreshExpiresAt"] = "2020-01-01T00:00:00+08:00"
+        self.assertEqual(lacks(), {"code": "expired", "profile": "reader", "login": login})
+        reader.update(refreshExpiresAt="2999-01-01T00:00:00+08:00", scope="docs:doc " + lark_badge.READ_SCOPES[0])
+        self.assertEqual(lacks(), {"code": "scope", "profile": "reader", "login": login, "missing": list(lark_badge.READ_SCOPES[1:])})
+        reader["scope"] = " ".join(lark_badge.READ_SCOPES)
+        self.state["replies"]["reader GET /open-apis/im/v1/messages"] = {"error": {"type": "api", "code": 230002, "message": "not in chat"}}
+        self.assertEqual(lacks(), {"code": "unreachable", "profile": "reader", "login": login, "error": "not in chat"})
+        # The nearest to working is named, not merely the last.
+        self.state["usual"]["profiles"]["other"] = {"app": "cli_other", "user": user("docs:doc")}
+        self.assertEqual(lacks()["profile"], "reader")
+        self.state["usual"]["profiles"].clear()
+        self.assertEqual(lacks(), {"code": "no_bot"})
+        (self.usual / "lark-cli").unlink()
+        self.assertEqual(lacks(), {"code": "no_cli"})
 
     def test_neither_lark_cli_gets_the_files_of_the_other(self):
         self.f.native_inbox.message = lambda chat, mid: {

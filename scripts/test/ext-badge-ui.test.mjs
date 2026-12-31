@@ -26,7 +26,7 @@ async function serveDemo() {
   return server;
 }
 
-for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["half", 960, 900, false], ["phone", 390, 844, true]]) {
+for (const [name, width, height, mobile] of [["narrow", 344, 800, true], ["desktop", 1440, 900, false], ["half", 960, 900, false], ["phone", 390, 844, true]]) {
   test(`the badge is off until an app that works is picked (${name})`, { skip: !playwrightPath, timeout: 60000 }, async (t) => {
     const { chromium } = createRequire(import.meta.url)(playwrightPath);
     const server = await serveDemo();
@@ -40,7 +40,7 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     const field = page.locator(".reply-badge-fields"), on = field.locator('input[name="badge_on"]');
     const bot = field.locator(".reply-badge-bot"), state = field.locator(".reply-badge-state"), select = field.locator("select");
     await field.waitFor();
-    const says = (text) => page.waitForFunction((want) => document.querySelector(".reply-badge-state")?.textContent.includes(want), text);
+    const says = (text) => page.waitForFunction((want) => document.querySelector(".reply-badge-state")?.textContent.includes(want), text, { timeout: 8000 });
     const save = async (text) => {
       await page.evaluate(() => document.querySelectorAll(".toast").forEach((el) => el.remove()));
       const told = page.waitForFunction((want) => [...document.querySelectorAll(".toast")].some((el) => el.textContent.includes(want)), text);
@@ -87,6 +87,28 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     assert.ok(!(await state.textContent()).includes("都不带角标")); // Duomu is still the saved one
     await fits("lacking");
 
+    // Reading messages lacks its own sign-in: what works and what does not are both said.
+    const answers = (body) => page.evaluate((json) => {
+      const real = window.realFetch ||= window.fetch;
+      window.fetch = async (input, init) => {
+        if (!String(input?.url || input).includes("/api/ext/badge")) return real(input, init);
+        await window.badgeWait;
+        return new Response(JSON.stringify(json), { headers: { "Content-Type": "application/json" } });
+      };
+    }, body);
+    const long = "Customer Support Assistant for Every Region";
+    await answers({ bots: [{ app: "cli_demo_duomu", name: long }], reading: { code: "expired", profile: "reader", login: "lark-cli auth login --profile reader --scope 'im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user'" } });
+    for (const [lang, parts] of [["zh", ["由" + long + "发送", "引用", "@ 人", "reader", "已过期", "auth login --profile reader"]], ["en", [`sent by ${long}`, "Quotes", "mentions", "reader", "expired", "auth login --profile reader"]]]) {
+      await page.evaluate((to) => globalThis.DuomuI18n.setLang(to), lang === "zh" ? "en" : "zh");
+      await page.evaluate((to) => globalThis.DuomuI18n.setLang(to), lang);
+      for (const part of parts) await says(part);
+      await fits("reading " + lang);
+      const hint = await field.locator(".check small").evaluate((el) => el.getBoundingClientRect().width);
+      assert.ok(hint >= 180, `${name} ${lang}: the hint is ${hint}px wide beside a long name`);
+      await shot(`reading-${lang}`);
+    }
+    await page.evaluate(() => { window.fetch = window.realFetch; globalThis.DuomuI18n.setLang("zh"); });
+
     await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
     await says("sent by Duomu");
     await fits("en");
@@ -113,6 +135,18 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     await save("已保存");
     await again();
     assert.equal(await on.isChecked(), false);
+
+    // Saved while still looking: the rest is kept, the badge stays as it was, and it says so.
+    await page.evaluate(() => { window.badgeWait = new Promise((done) => { window.badgeDone = done; }); });
+    await answers({ bots: [{ app: "cli_demo_duomu", name: "Duomu" }] });
+    await field.locator("..").locator('input[name="footer"]').fill("新尾标");
+    await on.check();
+    await says("正在检查");
+    await save("正在检查");
+    await again();
+    assert.equal(await page.locator('input[name="footer"]').inputValue(), "新尾标");
+    assert.equal(await on.isChecked(), false);
+    await page.evaluate(() => { window.badgeDone(); window.badgeWait = null; });
 
     // Nothing to pick: it cannot be turned on.
     await page.evaluate(() => {
