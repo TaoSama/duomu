@@ -58,7 +58,9 @@ worker 一轮结束时屏幕底部是 agent 的错误，就按类型处理（`cl
 - 额度并且读得出重置时间（`resets 3pm (Asia/Shanghai)`、`Resets in 56h34m16s`、`try again at …`、`try again in 2 hours`、`可于 11:02 UTC (in 3h15m)`、`可于 03:02 UTC 后重试`、`|<unix 秒>`）：等到重置时间后一分钟再续跑，同时告诉 Router 一次，等不及的话由 Router 先 `stop` 再换人。没写时区的按 hub 本地时间算。
 - 确定性非重试错误（登录/密钥/余额如 `/login`、401/403、credit balance；确定性 4xx/505 如 400/404/409/422、不允许切换账号；地区限制；413 请求体超限）：不自动续跑，直接交给 Router 处理。
 
-专属外部会话（飞书等）的 worker 在同步等本轮答复：瞬时故障（`stopBlip`）和没有确定性耗尽标记的通用 429（`stopQuota` 但不命中硬额度）仍在原会话静默短重试，保留 `ConvTrigger` 锚点；只有硬额度（明确 `quota reached/exhausted`、用量/计费上限或已知数十小时重置）不在原地续跑，而是在 Duomu 内可见报错一次并结束本轮、清理 `ConvTrigger`，由人或 Router 在额度恢复后重新派发，避免给早已离开的外部聊天补发迟到答复。重复结算且本轮已失败时各渠道都只提示一次（`workerSettled`，`internal/duomu/worker_lifecycle.go`）。
+专属外部会话等本轮答复时，瞬时故障（`stopBlip`）和通用 429（`stopQuota`）先在原会话静默重试，保留 `ConvTrigger`。明确额度耗尽时跳过原地重试。额度耗尽或 429 重试用尽后，先按下节规则尝试换通道。若无法切换，或备用会话最终也没能启动，Duomu 保留失败卡，飞书里仍在等答复的请求在原会话或话题最多收到一次提示。
+
+还有会话在答、已答复、已有待发答案、起过草稿、对外动作已成功或结果不明时，都不发额度提示。发送动作明确失败后遇到额度耗尽，只发提示，不重放动作。扩展重连时重新核对请求和尝试次数。离线期间同一请求重试后再次耗尽，沿用原提示的发送编号（`internal/duomu/lark_no_answer.go`、`ext_store_outbox.go`）。
 
 ### 专属会话换通道重试
 

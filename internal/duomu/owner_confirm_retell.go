@@ -40,7 +40,7 @@ func (h *extHost) retellOwnerConfirms(request, ref string) {
 	sp.changed()
 	sp.mu.Unlock()
 	text := strings.TrimSuffix(o.Text, "\n\n"+o.Footer)
-	again, _, _, err := h.sendOutMessageInternal(next.Thread, text, extproto.KindProgress, next.ownerRun(), request, nil, nil, nil, "", 0, progressOutcome)
+	again, _, _, err := h.sendOutMessageInternal(next.Thread, text, extproto.KindProgress, next.ownerRun(), request, nil, nil, nil, "", 0, progressMode{kind: progressOutcome})
 	if err == nil {
 		err = h.saveOwnerConfirms(request, func(t *Trigger) { t.OwnerTold = again.Ref })
 	}

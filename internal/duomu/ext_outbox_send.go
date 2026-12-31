@@ -115,6 +115,7 @@ func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 		if current == nil || current.State != outPending {
 			return trySendSettled
 		}
+		o.QuotaAttempt = current.QuotaAttempt
 	}
 	// Stop sending stale placeholders and hand their refs to the durable
 	// receipt queue before moving on to the main reply.

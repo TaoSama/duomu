@@ -983,9 +983,9 @@ func (s *Server) directDraftFooter(id, ext string) string {
 	return s.draftFooter(e, ext)
 }
 
-// draftRun is who writes the draft r submits for event ref, since when, and for
-// whom: what the footer of an automatic answer to that event would say.
-func (s *Server) draftRun(r *http.Request, ref string) (runInfo, string) {
+// draftRun supplies the footer and the original Feishu request, even when
+// the dedicated worker left the draft without quoting an event.
+func (s *Server) draftRun(r *http.Request, ref string) (runInfo, string, string) {
 	sp := s.sup
 	var t, report *Trigger
 	var writer *Worker
@@ -1024,5 +1024,13 @@ func (s *Server) draftRun(r *http.Request, ref string) (runInfo, string) {
 		}
 	}
 	ri.StartedAt = ri.StartedAt.UTC().Round(0) // reads back from the database unchanged
-	return ri, by
+	var trigger string
+	if writer != nil && writer.ConvTrigger != "" {
+		if ext, _, ok := channelOf(writer.Thread); ok && isLarkExtension(ext) {
+			trigger = writer.ConvTrigger
+		}
+	} else if t != nil && isLarkSource(t.Source) {
+		trigger = t.ID
+	}
+	return ri, by, trigger
 }

@@ -128,6 +128,8 @@ type Trigger struct {
 	// already used an automatic fallback attempt (kept for compatibility with
 	// single-shot fallback when dispatch failover is not configured).
 	ConvFallbackTried bool `json:"conv_fallback_tried,omitempty"`
+	// ConvQuotaFallback records why this attempt was queued, even across launch failures.
+	ConvQuotaFallback bool `json:"conv_quota_fallback,omitempty"`
 	// ConvTriedChannels records channel keys already tried for this dedicated
 	// conversation trigger so multi-slot dispatch failover progresses #1->#2->#3
 	// without looping back to previously attempted channels.
