@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { openDemoPage } from "./activity-log-browser-harness.mjs";
+import { measureOneSettled, measureSettled, openDemoPage } from "./activity-log-browser-harness.mjs";
 
 const PHONE = { width: 360, height: 800, mobile: true };
 const KEYBOARD = 300;
@@ -29,38 +29,33 @@ async function withPage(shape, hash, run) {
 for (const [width, height] of [[844, 390], [667, 375]]) {
   test(`${width}x${height}: a phone on its side names each pending item`, () => withPage({ width, height, mobile: true }, "#/duomu", async (page) => {
     await page.locator("#pending-bar .pending-main").click();
-    const titles = page.locator("#pending-list .pending-sum");
-    await titles.first().waitFor({ state: "visible" });
-    assert.ok((await titles.evaluateAll((list) => list.map((el) => el.clientWidth))).every((shown) => shown > 100));
-    const reachable = await page.locator("#pending-list .pending-x, #pending-list .pending-defer").evaluateAll((list) =>
+    const widths = await measureSettled(page, "#pending-list .pending-sum", (list) => list.map((el) => el.clientWidth));
+    assert.ok(widths.every((shown) => shown > 100));
+    const reachable = await measureSettled(page, "#pending-list .pending-x, #pending-list .pending-defer", (list) =>
       list.filter((el) => el.checkVisibility()).map((el) => { const { left, right } = el.getBoundingClientRect(); return left >= 0 && right <= innerWidth; }));
     assert.ok(reachable.length && reachable.every(Boolean));
   }));
 }
 
 test("a hint that does not fit an empty composer ends in an ellipsis", () => withPage({ ...PHONE, locale: "en-US" }, "#/x/cd-2", async (page) => {
-  const input = page.locator("#x-input");
-  await input.waitFor({ state: "visible" });
-  const look = () => input.evaluate((el) => {
+  // The hint is set and measured in one step: a page that draws again in between would drop it.
+  const look = (hintText = null) => measureOneSettled(page, "#x-input", (el, text) => {
+    if (text !== null) el.placeholder = text;
     const { textOverflow, whiteSpace } = getComputedStyle(el), hint = getComputedStyle(el, "::placeholder").textOverflow;
     return { textOverflow, hint, whiteSpace, wide: el.scrollWidth > el.clientWidth, height: el.scrollHeight };
-  });
-  await input.evaluate((el) => { el.placeholder = "a long hint that cannot fit in one line of a phone ".repeat(3); });
-  const empty = await look();
+  }, hintText);
+  const empty = await look("a long hint that cannot fit in one line of a phone ".repeat(3));
   assert.equal(empty.textOverflow, "ellipsis");
   assert.equal(empty.hint, "ellipsis");
-  await input.evaluate((el) => { el.placeholder = "a"; });
-  assert.equal(empty.height, (await look()).height, "the hint stays on one line");
-  await input.fill("typed text wraps as before ".repeat(6));
+  assert.equal(empty.height, (await look("a")).height, "the hint stays on one line");
+  await page.locator("#x-input").fill("typed text wraps as before ".repeat(6));
   const typed = await look();
   assert.equal(typed.whiteSpace, "pre-wrap");
   assert.ok(typed.height > empty.height);
 }));
 
 test("the GitHub account row wraps", () => withPage(PHONE, "#/auto/hooks/ext/github", async (page) => {
-  const note = page.locator('.gh-set-row:has(> [data-gh="connect"]) > .muted');
-  await note.waitFor({ state: "visible" });
-  const lines = await note.evaluate((el) => el.getClientRects()[0].height / parseFloat(getComputedStyle(el).lineHeight));
+  const lines = await measureOneSettled(page, '.gh-set-row:has(> [data-gh="connect"]) > .muted', (el) => el.getClientRects()[0].height / parseFloat(getComputedStyle(el).lineHeight));
   assert.ok(lines < 1.5, `the note takes ${lines} lines`);
 }));
 
@@ -77,8 +72,7 @@ for (const [shape, keyboard] of [[PHONE, "shrinks"], [{ width: 710, height: 790,
     const mode = await page.locator("meta[name=viewport]").getAttribute("content");
     assert.ok(mode.includes(keyboard === "covers" ? "resizes-visual" : "resizes-content"), mode);
     await page.locator("[data-pb-new]").click();
-    const dialog = page.locator(".pb-editor-sheet[open]");
-    const place = () => dialog.evaluate((el) => { const { top, bottom } = el.getBoundingClientRect(); return [top, bottom].map(Math.round); });
+    const place = () => measureOneSettled(page, ".pb-editor-sheet[open]", (el) => { const { top, bottom } = el.getBoundingClientRect(); return [top, bottom].map(Math.round); });
     await page.locator("#pb-ed-prompt").evaluate((el) => el.focus({ preventScroll: true }));
     const before = await place();
     await keyboards[keyboard](page, shape, true);
