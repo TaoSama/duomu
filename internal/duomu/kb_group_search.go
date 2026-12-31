@@ -53,13 +53,27 @@ type kbGroupUnit struct {
 	kbGroupResult
 	kbGroupOrigin // trouble alone rules the entry out
 	ref           string
-	written       []string // what Text was put together from, without headings
+	heading       string   // the headings a point of a topic is under
+	written       []string // what Text was put together from
+	titled        bool     // title and heading may be given with it
+}
+
+// given is what goes out of the entry.
+func (u *kbGroupUnit) given() kbGroupResult {
+	r := u.kbGroupResult
+	switch {
+	case !u.titled:
+		r.Title = ""
+	case u.heading != "":
+		r.Text = u.heading + "\n" + r.Text
+	}
+	return r
 }
 
 // digest is what a model mark was made for. A changed text, name or list makes
 // the mark void.
 func (u *kbGroupUnit) digest(p *kbGroupPolicy) string {
-	raw, err := json.Marshal([]any{kbGroupMarkVersion, p.words, u.kbGroupResult, u.names})
+	raw, err := json.Marshal([]any{kbGroupMarkVersion, p.words, u.kbGroupResult, u.heading, u.names})
 	if err != nil {
 		return ""
 	}
@@ -78,7 +92,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 	if len(words) == 0 {
 		return reply, nil
 	}
-	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, in.Groups)
+	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, func(ref string) string { return in.Groups[ref] })
 	if err != nil {
 		return reply, err
 	}
@@ -102,7 +116,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 	if err != nil {
 		return reply, err
 	}
-	archives := kbGroupArchives{store: e.store, read: map[string]kbGroupArchive{}}
+	archives := newKBGroupArchives(e.store)
 	judge := func(u *kbGroupUnit) string {
 		if reason := policy.withhold(u); reason != "" {
 			return reason
@@ -111,7 +125,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 		case !ok || mark.digest == "" || mark.digest != u.digest(policy):
 			return kbGroupUnmarked
 		case mark.reason != "":
-			return kbGroupModelRefused
+			return kbGroupModelReason(mark.reason)
 		}
 		return archives.quotedReason(u) // last, as it reads files
 	}
@@ -136,8 +150,9 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 			continue
 		}
 		if len(reply.Results) < kbGroupResultLimit {
-			reply.Results = append(reply.Results, h.kbGroupResult)
-			reply.Shown = append(reply.Shown, kbGroupNote{h.ref, h.Title})
+			given := h.given()
+			reply.Results = append(reply.Results, given)
+			reply.Shown = append(reply.Shown, kbGroupNote{h.ref, given.Title})
 		}
 	}
 	return reply, nil
@@ -156,7 +171,8 @@ func kbGroupWords(query string) []string {
 // score is zero unless at least half of the words occur.
 func (u *kbGroupUnit) score(words []string) (score int) {
 	index := func(s string) string { return " " + searchIndexText(s) + " " }
-	title, text := index(u.Title), index(u.Text)
+	given := u.given()
+	title, text := index(given.Title), index(given.Text)
 	found := 0
 	for _, w := range words {
 		w = " " + w + " "

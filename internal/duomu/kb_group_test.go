@@ -262,7 +262,7 @@ func (r kbGroupRig) mark(reason string) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, r.sp.s.ext.kbGroupNames())
+	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.ext.kbGroupNames()[ref] })
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -463,6 +463,18 @@ func TestKBGroupSearchOnAnotherComputer(t *testing.T) {
 	reply, err = sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Groups: groups, Query: "压测", Block: []kbGroupBlock{{Text: "丙丁", Mention: true}, {Text: "压测"}}})
 	if err != nil || len(reply.Results) != 0 || reply.Withheld[kbGroupListed] != 1 {
 		t.Errorf("after adding the name: %+v, %v", reply, err)
+	}
+	// The checks run where the knowledge base is, with the hub's list.
+	saved, err := json.Marshal(kbGroupSettings{Block: []kbGroupBlock{{Text: "丙丁乙", Mention: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kbPutKV(sp.db, kbGroupSettingsKey, json.RawMessage(saved)); err != nil {
+		t.Fatal(err)
+	}
+	stepKBPlacement(t, p)
+	if block := remote.kb.group.block.Load(); block == nil || len(*block) != 1 || (*block)[0].Text != "丙丁乙" {
+		t.Errorf("the list on the other computer = %v", block)
 	}
 	if err := node.pauseEpoch(p.view.Load().Epoch); err != nil {
 		t.Fatal(err)

@@ -204,6 +204,8 @@
     "kb.groupNames": ["只挡这个名字", "Withhold this name only"],
     "kb.groupNamesDesc": ["每行一个项目、主题、文档或群的完整名字。只挡它自己和来自它的内容，别处提到不受影响。行首写群的数字 ID 或文档链接就按它认，改名后也挡。", "One full project, topic, document or group name per line. Only that one and what came from it are withheld, not mentions elsewhere. A line that starts with a chat's numeric ID or a document link goes by that, also after a rename."],
     "kb.groupNamesPlaceholder": ["例如：示例项目周会群", "e.g. Example project weekly group"],
+    "kb.groupUncounted": ["还没数清有多少条要检查，检查过的才会给", "Counting the entries to check; only checked ones are given"],
+    "kb.groupPending": ["还有 {n} 条没检查完，检查完才会给", "{n} entries are still being checked and are withheld until then"],
     "kb.groupSave": ["保存名单", "Save list"],
     "kb.groupProblemDamaged": ["名单有误，现在搜什么都不给。改好后保存", "The list is damaged, so nothing is given now. Correct it and save."],
     "kb.groupProblemTakeover": ["主备切换过，两份名单都可能不是最新的，现在搜什么都不给。核对后保存名单", "The main and standby hubs were switched, so both lists may be out of date and nothing is given now. Check them, then save the list."],

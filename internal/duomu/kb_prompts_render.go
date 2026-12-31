@@ -15,6 +15,7 @@ const (
 	kbTmplDedupeSide         = "dedupe_side.md"
 	kbTmplDigest             = "digest.md"
 	kbTmplItems              = "items.md"
+	kbTmplGroupCheck         = "group_check.md"
 	kbTmplItemsInput         = "items_input.md"
 	kbTmplKnownProjects      = "known_projects.md"
 	kbTmplKnownProjectsLocal = "known_projects_localized.md"
@@ -61,6 +62,12 @@ func kbAssembleSystem(lang, body string, data any) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(preamble) + "\n\n" + tail, nil
+}
+
+// RenderKBGroupCheckSystem renders the check of what colleagues may be given.
+// block holds the words the owner never wants mentioned to them.
+func RenderKBGroupCheckSystem(block []string) (string, error) {
+	return kbAssembleSystem(kbLangEnglish, kbTmplGroupCheck, struct{ Block []string }{block})
 }
 
 // RenderKBCompressSystem renders the chat rolling-compression system prompt.

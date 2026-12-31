@@ -303,13 +303,14 @@ func (p *kbGroupPolicy) addDocuments(ctx context.Context, db *sql.DB, units []kb
 	return nil
 }
 
-func (r kbGroupResult) given() string {
-	return strings.Join([]string{r.Title, r.Text, r.URL}, "\n")
+// all is everything the entry says, also what isn't given of it.
+func (u *kbGroupUnit) all() string {
+	return strings.Join([]string{u.Title, u.heading, u.Text, u.URL}, "\n")
 }
 
-func (r kbGroupResult) linksTo(tokens []string) bool {
-	given := r.given()
-	return slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(given, token) })
+func (u *kbGroupUnit) linksTo(tokens []string) bool {
+	all := u.all()
+	return slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(all, token) })
 }
 
 // withhold tells why the entry stays hidden, or "".
@@ -335,8 +336,8 @@ func (p *kbGroupPolicy) withhold(u *kbGroupUnit) string {
 	if u.linksTo(p.tokens) {
 		return kbGroupListed
 	}
-	given := u.given()
-	text := kbGroupFold(strings.Join(names, "\n") + "\n" + given)
+	all := u.all()
+	text := kbGroupFold(strings.Join(names, "\n") + "\n" + all)
 	for _, re := range p.mentions {
 		if re.MatchString(text) {
 			return kbGroupListed
@@ -345,7 +346,7 @@ func (p *kbGroupPolicy) withhold(u *kbGroupUnit) string {
 	switch {
 	case kbGroupQuoteRe.MatchString(u.Text):
 		return kbGroupQuoted
-	case daySummarySecret(given) || kbGroupAddressRe.MatchString(given):
+	case daySummarySecret(all) || kbGroupAddressRe.MatchString(all):
 		return kbGroupSecret
 	}
 	return ""
