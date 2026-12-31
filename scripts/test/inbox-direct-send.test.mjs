@@ -176,6 +176,17 @@ test("AI input direct send clears its shared input without generating", async ()
   assert.equal(f.ctx.inboxInput, "");
 });
 
+test("a send says it was seen unless a file shows only its name", async () => {
+  const picture = { path: "/tmp/a.png", name: "a.png", thumb: "blob:a" }, paper = { path: "/tmp/b.pdf", name: "b.pdf" };
+  for (const [files, seen] of [[[], true], [[picture], true], [[picture, paper], false]]) {
+    const f = sendFixture({ confirmDraft: false });
+    f.ctx.selectInboxFiles = () => ({ files });
+    f.ctx.inboxFileBox = { ready: async () => {}, release: () => {} };
+    await runSend(f);
+    assert.equal(f.calls[0].body.seen, seen);
+  }
+});
+
 test("AI direct send button respects the AI footer checkbox state", async () => {
   for (const checked of [true, false]) {
     const f = sendFixture({ confirmDraft: false, mode: "ai" });

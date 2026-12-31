@@ -551,13 +551,13 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		text = "（这一轮没有文字回复）"
 	}
 	var confirmNote string
-	var confirmIDs []string
+	var confirmed []ownerConfirm
 	confirmTopic := topic
 	if docRoute != nil {
 		confirmTopic = docRoute.Comment
 	}
 	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
-		confirmNote, confirmIDs = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
+		confirmNote, confirmed = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
 		told, said, err := h.toldAlready(t, text, confirmNote == "" && len(files) == 0 && wakePlan == nil)
 		if err != nil || told != nil {
 			return told, told != nil, nil, err
@@ -608,7 +608,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer, settle)
 		if docErr == nil {
-			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, ri, confirmIDs)
+			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, ri, confirmed)
 		}
 		return docOut, false, nil, docErr
 	}
@@ -683,7 +683,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
-	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, ri, confirmIDs)
+	h.markOwnerConfirmsShown(convID, confirmTopic, saved.Ref, ri, confirmed)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)

@@ -262,8 +262,10 @@ def _send_params(args, request_id, footer=None):
         params["reply_mode"] = mode
     return chat, params
 
-def _send_message(ext, args, request_id, footer=None):
+def _send_message(ext, args, request_id, footer=None, badge_app=""):
     chat, params = _send_params(args, request_id, footer=footer)
+    if badge_app:
+        params["badge_app"] = badge_app
     params["text"] = _require(args, "text")
     result = ext.send(params) or {}
     mid = str(result.get("message_id") or "")
@@ -685,7 +687,7 @@ FILES_CHANGED = "文件内容在确认之后变了"
 MEDIA_SENDS = ("send_images", "send_files")
 DOC_WRITES = ("reply_doc_comment", "set_doc_comment_status")
 
-def _run_confirmed(ext, call, rid, footer, footer_prefix):
+def _run_confirmed(ext, call, rid, footer, footer_prefix, badge_app=""):
     """For the host: run an action the account's owner approved, as that account
     and with the files it was approved with. not_connected and account_changed
     mean nothing was done; past these checks errors are the action's own. A
@@ -702,11 +704,11 @@ def _run_confirmed(ext, call, rid, footer, footer_prefix):
             raise peer.Error("account_changed", "飞书本人账号已变更")
         if name in MEDIA_SENDS:
             return HANDLERS[name](ext, args, rid, footer=footer, digests=_require(call, "digests"))
-        return execute(ext, name, args, rid, footer=footer, footer_prefix=footer_prefix)
+        return execute(ext, name, args, rid, footer=footer, footer_prefix=footer_prefix, badge_app=badge_app)
 
 FOOTER_ACTIONS = frozenset(("send_message", "send_images", "send_files", "edit_message", "reply_doc_comment"))
 
-def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None):
+def execute(ext, name, args, request_id, footer=None, footer_prefix=None, recorded_footer=None, badge_app=""):
     """Run one action; ValueError/JSON problems become invalid_params.
 
     peer.Error is preserved (uncertain/not_signed_in/media errors...); other
@@ -717,7 +719,7 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, record
         if action == "file_digests":  # not in the manifest: agents cannot call it
             return _file_digests(_as_args(args))
         if action == "run_confirmed":  # nor this
-            return _run_confirmed(ext, _as_args(args), str(request_id or ""), footer, footer_prefix)
+            return _run_confirmed(ext, _as_args(args), str(request_id or ""), footer, footer_prefix, badge_app)
         handler = HANDLERS.get(action)
         if handler is None:
             raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)
@@ -726,6 +728,8 @@ def execute(ext, name, args, request_id, footer=None, footer_prefix=None, record
         if action == "edit_message":
             return handler(ext, parsed, rid, footer=footer, footer_prefix=footer_prefix,
                            recorded_footer=recorded_footer)
+        if action == "send_message":
+            return handler(ext, parsed, rid, footer=footer, badge_app=badge_app)
         if action in FOOTER_ACTIONS:
             return handler(ext, parsed, rid, footer=footer)
         return handler(ext, parsed, rid)

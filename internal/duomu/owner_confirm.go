@@ -111,6 +111,8 @@ type ownerConfirm struct {
 	Run             runInfo        `json:"run,omitzero"`      // what wrote the answer that shows it, for the footer
 	By              string         `json:"by,omitempty"`      // the message that approved it, see owner_confirm_withdraw.go
 	ByText          string         `json:"by_text,omitempty"` // what that message said
+	Named           bool           `json:"named,omitempty"`   // the answer names the chat it writes to
+	Chats           int            `json:"chats,omitempty"`   // how many chats the calls in that answer write to
 	Running         bool           `json:"running,omitempty"` // sent without asking, and how it went is not told yet, see owner_direct.go
 }
 
@@ -644,22 +646,24 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, diges
 	return extproto.Errorf(errNeedsConfirm, "已记下，等本人确认，现在没有执行。把其余要确认的动作也都调用一遍，一次问清；Duomu 会把完整内容附在你的答复后面。本人同意后你会收到执行命令。")
 }
 
-// ownerConfirmText lists what the answer to request must put to the owner.
-func (h *extHost) ownerConfirmText(ask ConvAsk, request string) (string, []string) {
+// ownerConfirmText lists what the answer to request must put to the owner, and
+// returns the calls it lists.
+func (h *extHost) ownerConfirmText(ask ConvAsk, request string) (string, []ownerConfirm) {
 	var b strings.Builder
-	var ids []string
+	var shown []ownerConfirm
 	for _, c := range ask.Confirms {
 		if c.Answer != "" || c.Request != request {
 			continue
 		}
-		ids = append(ids, c.ID)
-		fmt.Fprintf(&b, "\n%d. %s", len(ids), h.describeConfirm(c))
+		shown = append(shown, c)
+		fmt.Fprintf(&b, "\n%d. %s", len(shown), h.describeConfirm(c))
 	}
-	if len(ids) == 0 {
+	if len(shown) == 0 {
 		return "", nil
 	}
+	h.noteTargets(shown)
 	word, _ := h.sp.settings().triggerWords()
-	return fmt.Sprintf(ownerConfirmHeading+"%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), ids
+	return fmt.Sprintf(ownerConfirmHeading+"%s\n\n在这里回复「%s 确认」就执行；回复别的就作废。", b.String(), word), shown
 }
 
 // Shown, not sent: a mention in the text must not ping anyone yet.
@@ -688,16 +692,17 @@ func (h *extHost) describeConfirm(c ownerConfirm) string {
 
 // markOwnerConfirmsShown ties the listed calls to the send that shows them, and
 // to what wrote it.
-func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, run runInfo, ids []string) {
-	if len(ids) == 0 {
+func (h *extHost) markOwnerConfirmsShown(conv, topic, answer string, run runInfo, shown []ownerConfirm) {
+	if len(shown) == 0 {
 		return
 	}
 	h.store.update(conv, func(c *InboxConv) {
 		c.setAsk(topic, func(a *ConvAsk) {
 			a.Confirms = slices.Clone(a.Confirms)
 			for i := range a.Confirms {
-				if slices.Contains(ids, a.Confirms[i].ID) {
-					a.Confirms[i].Answer, a.Confirms[i].Run = answer, run
+				c := &a.Confirms[i]
+				if j := slices.IndexFunc(shown, func(s ownerConfirm) bool { return s.ID == c.ID }); j >= 0 {
+					c.Answer, c.Run, c.Named, c.Chats = answer, run, shown[j].Named, shown[j].Chats
 				}
 			}
 		})

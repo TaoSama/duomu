@@ -25,7 +25,7 @@ test("a Feishu draft is shown whole and sent once to the message it answers", { 
   const done = await card(page);
   assert.deepEqual([done.pill, done.button, done.link, done.footer], ["已发送", undefined, "#/inbox/larkx/71/7001?draft=e990001", GROUP.footer]);
   assert.deepEqual(await page.evaluate(() => hub.calls), [{ path: "/api/inbox/reply", body: { id: "larkx:71", text: "收到，今晚 20:00 我来盯。",
-    reply_to: "7001", reply_mode: "quote", read_seen_ids: [], reminder_entry_id: "e990001", draft_direct: true } }]);
+    reply_to: "7001", reply_mode: "quote", read_seen_ids: [], seen: true, reminder_entry_id: "e990001", draft_direct: true } }]);
 });
 
 test("a sent draft keeps the footer it went out with", { skip, timeout: 60000 }, async (t) => {
@@ -143,6 +143,18 @@ test("an inbox edit is saved with the message, and the chat sends the edited tex
   await waitCard(page, ".settled-pill");
   const sent = await page.evaluate(() => hub.calls.filter((c) => c.path === "/api/inbox/reply").map((c) => c.body.text));
   assert.deepEqual(sent, ["收到，今晚 20:00 我来盯。21:00 换人。"]);
+});
+
+test("only a draft shown in full is sent as seen", { skip, timeout: 60000 }, async (t) => {
+  for (const expand of [false, true]) {
+    const page = await openDraft(t, DESKTOP);
+    await push(page, { draft: Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join("\n") });
+    await waitCard(page, "[data-context-toggle]:not([hidden])");
+    if (expand) await page.click("[data-draft-card] [data-context-toggle]");
+    await page.click("[data-draft-send]");
+    await waitCard(page, ".settled-pill");
+    assert.deepEqual(await page.evaluate(() => hub.calls.map((c) => c.body.seen)), [expand]);
+  }
 });
 
 test("failures, unknown results and what happened meanwhile are told apart", { skip, timeout: 60000 }, async (t) => {

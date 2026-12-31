@@ -552,7 +552,7 @@ duomuApp.register(function* (shared) {
         ? [...phaseOverlay.entries()].map(([pid, job]) => [pid, job?.phase || "", job?.to || ""])
         : null;
       const data = id ? [extViewSig, hState.alertReason, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data, marketsSig, phaseSig]
-        : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.footer_color, ext?.default_footer, !!ext, hState.extErr, (ext?.extensions || []).find((v) => v.manifest?.id === "larkx")?.setting?.config?.self_mention]
+        : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.footer_color, ext?.badge_app, ext?.badge_name, ext?.default_footer, !!ext, hState.extErr, (ext?.extensions || []).find((v) => v.manifest?.id === "larkx")?.setting?.config?.self_mention]
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url, v.setting?.auto_update || ""]), hState.marketChecking ? 1 : 0, hState.marketUpdatingAll ? 1 : 0, phaseSig]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
@@ -595,6 +595,13 @@ duomuApp.register(function* (shared) {
         : sub === "markets" ? duomuExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr, ext, checking: hState.marketChecking, updatingAll: hState.marketUpdatingAll, phaseOverlay: hState.phaseOverlay })
         : sub === "webhooks" ? duomuExt.pageHead(globalThis.DuomuI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
         : duomuExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
+      const replyForm = sub === "reply" && body.querySelector("#ext-settings-form");
+      if (replyForm?.badge_on) {
+        const larkx = ext.extensions.find((v) => v.manifest?.id === "larkx");
+        globalThis.duomuExtBadge.bind(replyForm, { esc: shared.esc, sync: shared.syncPick,
+          machine: duomuExt.machineName(ext.machines || [], larkx.setting?.machine),
+          read: () => (0, shared.api)("/api/ext/badge") });
+      }
       const marketForm = body.querySelector("#market-form");
       marketForm?.source_kind.addEventListener("change", () => {
         const isGit = marketForm.source_kind.value === "git";

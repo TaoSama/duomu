@@ -25,6 +25,7 @@
 "dir-quick-create-browser.test.mjs": 34,
 "dock-badge-browser.test.mjs": 40,
 "early-api-browser.test.mjs": 136,
+"ext-badge-ui.test.mjs": 9,
 "ext-footer-color-ui.test.mjs": 6,
 "ext-other-trigger-ui.test.mjs": 5,
 "ext-usage-market-browser.test.mjs": 23,

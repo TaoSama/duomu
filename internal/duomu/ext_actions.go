@@ -339,6 +339,12 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		RecordedFooter: recordedFooter,
 		RequestID:      ref,
 	}
+	if name == "send_message" || sendsFiles(name) {
+		app, why := h.badgeFor(id, takenConfirm.seen())
+		if call.BadgeApp = app; inFlight != nil {
+			inFlight.noBadge = why
+		}
+	}
 	if takenConfirm.runsDirectly() {
 		call = takenConfirm.checkedCall(call)
 	}

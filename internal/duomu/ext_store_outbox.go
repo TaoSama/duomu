@@ -59,6 +59,9 @@ type OutboxItem struct {
 	Feedback          []duomuFeedback `json:"feedback,omitempty"`
 	MalformedFeedback []string        `json:"malformed_feedback,omitempty"`
 	AttemptAt time.Time `json:"attempt_at,omitzero"`
+	// Seen: you sent it yourself, with its recipient and all of it in view.
+	Seen    bool   `json:"seen,omitempty"`
+	NoBadge string `json:"no_badge,omitempty"` // why it went out without the badge while 角标发送 was on
 }
 
 func (o *OutboxItem) isWatchAutoReply() bool {

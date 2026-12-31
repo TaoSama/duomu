@@ -1828,7 +1828,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       custom_limit: 32,
     };
   };
-  const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", footer_color: "default", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
+  const demoBadge = { bots: [{ app: "cli_demo_duomu", name: "Duomu", profile: "duomu" }, { app: "cli_demo_notes", name: "Notes Helper", profile: "notes", code: "scope", missing: ["im:message.send_as_user"] }] };
+  const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", footer_color: "default", badge_app: "", badge_name: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
     extensions: [promptButtonsExt, { manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
@@ -3198,7 +3199,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ text: "ok" });
     }
     if (p === "/api/ext/header-status") return json({ slots: [demoHeaderStatusSlot()] });
-    if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer, footer_color: body.footer_color ?? extData.footer_color, working_reaction: body.working_reaction ?? extData.working_reaction }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer, footer_color: extData.footer_color, working_reaction: extData.working_reaction, default_working_reaction: extData.default_working_reaction }); }
+    if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer, footer_color: body.footer_color ?? extData.footer_color, badge_app: body.badge_app ?? extData.badge_app, badge_name: demoBadge.bots.find((b) => b.app === (body.badge_app ?? extData.badge_app))?.name || "", working_reaction: body.working_reaction ?? extData.working_reaction }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer, footer_color: extData.footer_color, working_reaction: extData.working_reaction, default_working_reaction: extData.default_working_reaction }); }
+    if (p === "/api/ext/badge") return json(demoBadge);
     if (p === "/api/ext") return json(extData);
     if (p === "/api/ext-markets") return json(marketBundle());
     if (p === "/api/ext-markets/check" && method === "POST") { marketAutoUpdate.last_check_at = new Date().toISOString(); return json(marketBundle()); }

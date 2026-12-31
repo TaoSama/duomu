@@ -643,10 +643,20 @@ class FeishuConversations:
         return names.get("user:" + uid, lambda: self._lookup_user_name(client, uid, target_chat))
 
     def _record_own_cid(self, cid):
+        self._record_own(self.own_cids, cid)
+
+    def _record_own_mid(self, mid):
+        self._record_own(self.own_mids, mid)
+
+    def _record_own(self, kept, value):
         with self._mu:
-            self.own_cids[cid] = True
-            while len(self.own_cids) > RECENT_MOST:
-                self.own_cids.popitem(last=False)
+            kept[value] = True
+            while len(kept) > RECENT_MOST:
+                kept.popitem(last=False)
+
+    def sent_by_me(self, msg):
+        """Whether a push is the echo of what this adapter sent. The caller holds _mu."""
+        return msg.get("cid") in self.own_cids or str(msg.get("msg_id") or "") in self.own_mids
 
     def inbox_recent(self, chat, before="", lang="", keep=True):
         return self.native_inbox.recent(chat, before, lang, keep)
@@ -668,7 +678,7 @@ class FeishuConversations:
         if defer_group_message(self, msg):
             return
         with self._mu:
-            echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids
+            echo = self.sent_by_me(msg)
         at = int(msg.get("create_time") or 0)
         at = at / 1000 if at > 10 ** 12 else at
         # Only what Duomu will take: not ignored by 来源策略, not this adapter's own post, not history.

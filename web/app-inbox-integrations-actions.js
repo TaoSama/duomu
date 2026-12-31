@@ -220,7 +220,7 @@ duomuApp.register(function* (shared) {
         read_seen_ids: readSnap.seenIds || [],
       } : {};
       const claim = reminder && text ? await (0, shared.reminderClaim)(reminder, text) : {};
-      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, ...larkReply, ...readReplyPayload, ...(personal ? { personal: true } : {}), ...claim } });
+      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, seen: sendFiles.every((f) => f.thumb), ...larkReply, ...readReplyPayload, ...(personal ? { personal: true } : {}), ...claim } });
       if (reminder) {
         (0, shared.markInboxReminderUsed)(reminder);
         if (linked?.prefilled && linked.draft === reminder) linked.prefilled = false;

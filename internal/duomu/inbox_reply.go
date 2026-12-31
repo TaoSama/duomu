@@ -163,7 +163,7 @@ func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool
 	if h.sp != nil {
 		now = h.sp.now()
 	}
-	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: now, ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal, ReminderEntry: draft.Entry}
+	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: now, ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal, ReminderEntry: draft.Entry, Seen: draft.Seen}
 	if watchRuleID != "" && watchMsgKey != "" && strings.HasPrefix(watchMsgKey, c.ID+":") {
 		o.WatchRuleID = watchRuleID
 		o.WatchMsgKey = watchMsgKey
@@ -291,6 +291,8 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		ReadMessageID string                  `json:"read_message_id"`
 		ReadPosition  *extproto.InboxPosition `json:"read_position"`
 		ReadSeenIDs   []string                `json:"read_seen_ids"`
+		// Seen: the page showed the recipient and all that is sent here.
+		Seen bool `json:"seen"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -389,7 +391,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	// mark the whole tail read on reply (which could mark unseen messages read
 	// and race with outgoing message delivery). Sync only screen-visible and
 	// replied-to messages instead.
-	draft := outDraft{Entry: strings.TrimSpace(body.ReminderEntryID)}
+	draft := outDraft{Entry: strings.TrimSpace(body.ReminderEntryID), Seen: body.Seen}
 	if body.DraftDirect {
 		draft.Footer = s.directDraftFooter(draft.Entry, c.Ext)
 		aiFooter = draft.Footer != ""

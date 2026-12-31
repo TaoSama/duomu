@@ -378,7 +378,7 @@ class Post(unittest.TestCase):
         self.assertEqual(richtext.to_text(U.L, protobuf_to_dict(rich), emojis=emojis),
                          richtext.to_text(U.L, protobuf_to_dict(plain), emojis=emojis))
         for line in ("a_b * <x> & ~ [y] \\ | $x$", "&lt;b&gt;", "- 甲", "# 1", "🤖 AI 代答，仅供参考 · Codex · GPT-6.2 Sol · 1分"):
-            made = richtext._rainbow_line(line, itertools.cycle(richtext.RAINBOW_COLORS))
+            made = richtext.rainbow_line(line, itertools.cycle(richtext.RAINBOW_COLORS))
             self.assertEqual(richtext.rainbow_text(made), line)
         for other in ("**正文**", '<span style="color:#DC3B65"><b>x</b></span>', "<font color='red'>x</font>"):
             self.assertIsNone(richtext.rainbow_text(other))
@@ -388,7 +388,7 @@ class Post(unittest.TestCase):
                      "x\r# y", "x\u2028y"):
             footer = "    AI 代答 · " + name + " · 1分"
             with self.subTest(name=name):
-                content = richtext._rainbow_line(footer, itertools.cycle(richtext.RAINBOW_COLORS))
+                content = richtext.rainbow_line(footer, itertools.cycle(richtext.RAINBOW_COLORS))
                 self.assertEqual(content.splitlines(), [content])
                 self.assertFalse(content[0].isspace())
                 visible = re.sub(r'<span style="color:#[0-9A-F]{6}">|</span>', "", content)

@@ -102,6 +102,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/inbox/reminder", s.inboxReminderEdit)
 	api("GET /api/inbox/reminders", s.inboxReminderDrafts)
 	api("GET /api/inbox/avatar", s.inboxAvatar)
+	api("GET /api/ext/badge", s.extBadge)
 	s.smallModelRoutes(api)
 }
 
@@ -136,6 +137,7 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 		"extensions": s.ext.views(), "machines": s.extMachineViews(),
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor,
+		"badge_app": set.ExtBadgeApp, "badge_name": set.ExtBadgeName,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
 		"working_reaction": set.ExtWorkingReaction,
 		"default_trigger":  defaultTrigger, "default_other_trigger": defaultOtherTrigger,
@@ -163,11 +165,20 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 		WorkingReaction     *string `json:"working_reaction"`
 		Footer              *string `json:"footer"`
 		FooterColor         *string `json:"footer_color"`
+		BadgeApp            *string `json:"badge_app"` // "" turns 角标发送 off
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	sp := s.sup
+	var badge extproto.BadgeBot
+	if body.BadgeApp != nil {
+		var err error
+		if badge, err = s.ext.pickBadgeApp(r.Context(), strings.TrimSpace(*body.BadgeApp)); err != nil {
+			writeBadgeError(w, err)
+			return
+		}
+	}
 	sp.mu.Lock()
 	next := sp.st.Settings
 	if body.Trigger != nil {
@@ -216,6 +227,9 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.ExtFooterColor = *body.FooterColor
 	}
+	if body.BadgeApp != nil {
+		next.ExtBadgeApp, next.ExtBadgeName = badge.App, badge.Name
+	}
 	recolored := next.ExtFooterColor != sp.st.Settings.ExtFooterColor
 	sp.st.Settings = next
 	set := next
@@ -227,7 +241,7 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if recolored {
 		s.ext.pushFooterColor()
 	}
-	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor})
+	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor, "badge_app": set.ExtBadgeApp, "badge_name": set.ExtBadgeName})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {

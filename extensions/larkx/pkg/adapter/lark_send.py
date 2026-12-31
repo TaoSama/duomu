@@ -2,6 +2,7 @@
 import hashlib
 import logging
 
+import lark_badge
 import richtext
 from lark_conversations import DOC_CHAT, NotSent, Unsure
 from lark_files import upload_files
@@ -21,7 +22,8 @@ def request_cid(ref):
 class FeishuSending:
     rainbow_footer = False
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None, ref=""):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", before_submit=None, ref="",
+             badge_app="", on_no_badge=None):
         """Sends the files as file messages and the text/images as one post.
 
         Uploads finish before any message goes out. If a later send fails, the
@@ -32,6 +34,9 @@ class FeishuSending:
         before_submit(rendered) runs once, when all is ready and nothing has
         gone out: rendered is the post's visible text, "" for files alone. What
         it raises stops the send.
+
+        badge_app sends through that app instead (lark_badge.py). When that is
+        known beforehand not to work, on_no_badge(reason) runs and it goes out here.
         """
         client = self.client
         if client is None:
@@ -39,17 +44,28 @@ class FeishuSending:
         if str(chat).startswith(DOC_CHAT):
             raise NotSent("文档评论暂时只收不回")
         U = self.U
+        body = (markdown + "\n\n" + link).strip() if link else markdown
+        if badge_app:
+            try:
+                if files:
+                    raise lark_badge.Skip("带文件")
+                anchor = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, "")
+                ready = self.badge.prepare(badge_app, client, chat, body, footer, anchor, images)
+            except lark_badge.Skip as e:
+                log.info("no badge on a message to %s: %s", chat, e)
+                if on_no_badge is not None:
+                    on_no_badge(str(e))
+            else:
+                if before_submit is not None:
+                    before_submit(self._rendered(U, self._rich(U, body, footer, [("", i.width, i.height) for i in images])))
+                return self.badge.submit(ready, client, chat, ref)
         uploaded_files = upload_files(client.auth, U.L.pan, files) if files else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
-        body = (markdown + "\n\n" + link).strip() if link else markdown
         rich, rendered = None, ""
         if body or footer or images:
             rich = self._build_rich(client, U, body, footer, images)
-            try:
-                rendered = richtext.rendered_text(U.L, rich, emojis=self.emojis)
-            except Exception as e:
-                log.warning("rendering a post's visible text: %s", e)
+            rendered = self._rendered(U, rich)
         elif not uploaded_files:
             raise NotSent("没有可发送的内容")
         if before_submit is not None:
@@ -75,6 +91,13 @@ class FeishuSending:
             raise
         return sent_ids[-1]
 
+    def _rendered(self, U, rich):
+        try:
+            return richtext.rendered_text(U.L, rich, emojis=self.emojis)
+        except Exception as e:
+            log.warning("rendering a post's visible text: %s", e)
+            return ""
+
     def _new_post(self, client, U, chat, kind, reply_to, reply_mode, topic_root, cid=""):
         req = U.L.messages.PutMessageRequest()
         req.type = kind
@@ -97,7 +120,10 @@ class FeishuSending:
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
-        return richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
+        return self._rich(U, markdown, footer, uploaded)
+
+    def _rich(self, U, markdown, footer, images):
+        return richtext.build(U.L, markdown, footer, emojis=self.emojis, images=images,
                               rainbow_footer=self.rainbow_footer)
 
     def _post_rich(self, client, U, chat, rich, reply_to, reply_mode, topic_root, cid=""):

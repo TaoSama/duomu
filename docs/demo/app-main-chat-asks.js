@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get approvalBoundaryHTML() { return approvalBoundaryHTML; },
     get approvalPreviewHTML() { return approvalPreviewHTML; },
     get syncApprovalContexts() { return syncApprovalContexts; },
+    get contextCut() { return contextCut; },
     get approvalDialogDisplay() { return approvalDialogDisplay; },
     get askCutHTML() { return askCutHTML; },
     get superAskHTML() { return superAskHTML; },
@@ -167,6 +168,8 @@ duomuApp.register(function* (shared) {
     return `<section class="approval-preview" data-message-preview="">${rows.join("")}</section>`;
   }
 
+  // Whether part of a card's text is hidden behind 展开.
+  const contextCut = (body) => body.scrollHeight > body.clientHeight + 1;
   function syncApprovalContexts(root) {
     const blocks = root.matches?.(".approval-context") ? [root] : root.querySelectorAll?.(".approval-context") || [];
     for (const block of blocks) {
@@ -174,7 +177,7 @@ duomuApp.register(function* (shared) {
       const actions = block.querySelector(".approval-context-actions"), source = block.querySelector(".approval-context-source");
       if (!body || !toggle || !actions) continue;
       const expanded = block.classList.contains("expanded");
-      toggle.hidden = !expanded && body.scrollHeight <= body.clientHeight + 1;
+      toggle.hidden = !expanded && !contextCut(body);
       actions.hidden = !source && toggle.hidden;
     }
   }

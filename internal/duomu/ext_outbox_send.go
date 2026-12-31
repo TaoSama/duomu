@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"log"
@@ -20,6 +21,9 @@ const larkMediaSendWait = 11 * time.Minute
 func extSendWait(id string, send extproto.Send) time.Duration {
 	if id == larkxID && (len(send.Images) > 0 || len(send.Files) > 0) {
 		return larkMediaSendWait
+	}
+	if send.BadgeApp != "" {
+		return extCallWait + badgeSendWait
 	}
 	return extCallWait
 }
@@ -284,6 +288,7 @@ func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 			// suffix before rendering the footer once as its own quote.
 			send.Text = withBigFileLinks(send.Text, o.Footer, inlineLinks)
 		}
+		send.BadgeApp, o.NoBadge = h.badgeFor(conv.Ext, o.seen(len(inlineLinks) > 0))
 		inFlight := h.beginOutboxSend(conv.Ext, send)
 		// Runs once the outcome is saved, so a held echo finds its receipt.
 		defer func() { h.endInFlightSend(inFlight, map[string]bool{o.MessageID: o.MessageID != ""}) }()
@@ -330,6 +335,8 @@ func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 	case err == nil:
 		o.State, o.MessageID, o.DoneAt = extproto.DeliverySent, res.MessageID, time.Now()
+		o.NoBadge = cmp.Or(o.NoBadge, res.NoBadge)
+		noteNoBadge(r.man.ID, o.Ref, o.NoBadge)
 	case extproto.IsCode(err, extproto.ErrNotReady):
 		return trySendConnectorBlocked
 	case unreachable(err):

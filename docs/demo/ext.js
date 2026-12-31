@@ -549,6 +549,7 @@
             <label>${esc(footerColorLabel)}<select name="footer_color" data-pick="compact" data-title="${esc(footerColorLabel)}">${footerColors.map(([v, text]) => `<option value="${v}" ${v === r?.footer_color ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>
             <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Duomu 自己发的消息"))}</small>
           </div>
+          ${larkx && globalThis.duomuExtBadge ? globalThis.duomuExtBadge.field({ app: r?.badge_app, name: r?.badge_name, esc }) : ""}
         </div>
         <div class="form-actions"><button class="btn primary small">${esc(tx("common.save", null, "保存"))}</button></div>
       </form></div>`;
@@ -700,7 +701,7 @@
 
   window.duomuExt = {
     usesSecretLogin, signupAvatarField, init, machineOptions, runtimeMachineSelect,
-    hooksList, extPage, replyPage, marketsHTML, pageHead,
+    hooksList, extPage, replyPage, marketsHTML, pageHead, machineName,
     wechatAvatarField, label, logo, learn, learned, stateOf,
     versionLess, marketModel, marketUpgradable, failureFor, jobPhaseLabel,
     updateBarHTML, autoPrefHTML, extUpdateInfo, entryDisplayName, autoOffIds,

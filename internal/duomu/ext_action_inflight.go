@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,7 @@ type inFlightActionSend struct {
 	normTexts    []string
 	footer       string
 	startedAt    time.Time
+	noBadge      string         // why it was sent without the badge, see badgeFor
 	words        *regexp.Regexp // echoWords of a chat message whose rendered text is not known up front
 }
 
@@ -612,11 +614,13 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 			chat := strings.TrimSpace(actionString(args, "chat"))
 			if chat != "" {
 				conv := convID(ext, chat)
+				noBadge := ""
+				if inFlight != nil {
+					noBadge = inFlight.noBadge
+				}
 				idx := 0
 				for _, raw := range items {
-					var item struct {
-						MessageID string `json:"message_id"`
-					}
+					var item extproto.SendResult
 					if json.Unmarshal(raw, &item) != nil {
 						continue
 					}
@@ -625,6 +629,7 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 						continue
 					}
 					confirmedIDs[mid] = true
+					noteNoBadge(ext, ref, cmp.Or(noBadge, item.NoBadge))
 					itemRef := ref
 					if idx > 0 {
 						itemRef = fmt.Sprintf("%s-%d", ref, idx)
@@ -641,6 +646,7 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 						State:        extproto.DeliverySent,
 						At:           now,
 						DoneAt:       now,
+						NoBadge:      cmp.Or(noBadge, item.NoBadge),
 					}); err != nil {
 						log.Printf("ext %s: record action receipt %s (%s): %v", ext, action, mid, err)
 					}

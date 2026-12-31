@@ -337,6 +337,10 @@ type Settings struct {
 	// ExtFooterColor is footerColorDefault or footerColorRainbow; "" only until
 	// adoptFooterColor has run.
 	ExtFooterColor string `json:"ext_footer_color,omitempty"`
+	// ExtBadgeApp is the Feishu app that messages you confirmed go out through
+	// (ext_badge.go), "" for none; ExtBadgeName is what it was called.
+	ExtBadgeApp  string `json:"ext_badge_app,omitempty"`
+	ExtBadgeName string `json:"ext_badge_name,omitempty"`
 	// MaxWorkersPerNode overrides the default per-node concurrency cap (0 = 2 × node CPU cores).
 	MaxWorkersPerNode int `json:"max_workers_per_node,omitempty"`
 	// MachineMaxWorkers overrides the concurrency cap for specific machine IDs ("hub" or node ID).

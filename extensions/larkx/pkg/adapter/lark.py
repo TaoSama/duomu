@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import actions
 import history
+import lark_badge
 import lark_inbox
 from user_profile import (
     PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, is_profile_sender,
@@ -303,6 +304,8 @@ class Feishu(FeishuConversations, FeishuSending):
         self.recent = collections.OrderedDict()  # message id -> (topic root id, text)
         self.doc_feed = doc_feed.DocFeed(self)
         self.own_cids = collections.OrderedDict()  # what this adapter sent: its echo is not news
+        self.own_mids = collections.OrderedDict()  # the same by message id, for what lark-cli sent
+        self.badge = lark_badge.Badge(self)
         self._mu = threading.Lock()
         self._emoji_lock = threading.Lock()
         self._set_client(None)
@@ -827,6 +830,8 @@ class Feishu(FeishuConversations, FeishuSending):
         self._deliver_body(msg, on_message)
 
     def _deliver_push(self, msg, on_message, got=None):
+        if self.badge.hold(msg, on_message, got):
+            return
         deadline = (got if got is not None else time.monotonic()) + request_context.REQUEST_CONTEXT_TIMEOUT
         try:
             self._quick(msg, got)
@@ -879,7 +884,7 @@ class Feishu(FeishuConversations, FeishuSending):
                 inbox.invalidate(chat)
             return None  # system notices appear in history without increasing the unread count
         with self._mu:
-            if not edited and not recalled and msg.get("cid") and msg["cid"] in self.own_cids:
+            if not edited and not recalled and self.sent_by_me(msg):
                 return None
             seen_before = mid in self.recent
         p2p = msg.get("chat_type") == CHAT_P2P

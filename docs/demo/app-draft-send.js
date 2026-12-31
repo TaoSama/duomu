@@ -193,7 +193,8 @@ duomuApp.register(function* (shared) {
     const button = event.target.closest("[data-draft-send]");
     if (!button) return;
     event.preventDefault();
-    void send(button.dataset.draftSend);
+    const shown = button.closest(".draft-acts")?.previousElementSibling?.querySelector(".approval-context-text");
+    void send(button.dataset.draftSend, !!shown && !(0, shared.contextCut)(shown));
   });
 
   // ── Sending.
@@ -238,7 +239,8 @@ duomuApp.register(function* (shared) {
     return comment;
   }
   // The last request of a send, and how its answer says that it went out.
-  async function request(id, text, view) {
+  // whole: the card showed all of the draft, not a part with 展开 below it.
+  async function request(id, text, view, whole) {
     const claim = { reminder_entry_id: id, draft_direct: true, ...(view.replied ? { draft_replied_seen: true } : {}) };
     if (view.channel === "github") {
       return { path: "/api/inbox/channel/github/comment", body: { id: view.conv, login: view.login, text, ...claim }, sent: (res) => res?.ok === true };
@@ -249,9 +251,9 @@ duomuApp.register(function* (shared) {
       return { path: "/api/inbox/lark-doc", body: { ...common, action: "reply", text: ready.text || text, ref: ready.ref, proof: ready.proof }, sent: (res) => !!res?.reply?.id };
     }
     // Nothing of the conversation was on screen, so nothing of it is marked read.
-    return { path: "/api/inbox/reply", body: { id: view.conv, text, ...await targetOf(id, view), read_seen_ids: [], ...claim }, sent: (res) => res?.state === "sent" };
+    return { path: "/api/inbox/reply", body: { id: view.conv, text, ...await targetOf(id, view), read_seen_ids: [], seen: whole && !!view.name, ...claim }, sent: (res) => res?.state === "sent" };
   }
-  async function send(id) {
+  async function send(id, whole) {
     const entry = findEntry(id), { draft, send: before, view } = current(entry);
     if (!view?.sendable || sending.has(id) || before.state === "sending" || over(before.state)) return;
     const failedAs = (kind) => problems.set(id, { kind, try: before.try || 0 });
@@ -262,7 +264,7 @@ duomuApp.register(function* (shared) {
     try {
       await flushReminderDrafts(id);
       if (edits.has(id)) throw new Error(tx("draft.unsaved", "刚才的修改还没存上，没有发出"));
-      const { path, body, sent } = await request(id, draft, view);
+      const { path, body, sent } = await request(id, draft, view, whole);
       out = true;
       const res = await (0, shared.api)(path, { body, hub: false });
       if (sent(res)) {

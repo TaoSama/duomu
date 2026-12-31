@@ -177,6 +177,29 @@ def inner_text(bl):
 
 
 EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
+
+
+def emoji_keys(catalog):
+    """Feishu's emoji keys by the label shown for them."""
+    labels = {}
+    for key, (label, _) in catalog.items():
+        labels.setdefault(label, key)
+    return labels
+
+
+def split_emojis(text, labels):
+    """Text around its [label] emojis, as (text, "") and (token, key)."""
+    start = 0
+    for match in EMOJI_TOKEN.finditer(text):
+        if key := labels.get(match[1]):
+            if start < match.start():
+                yield text[start:match.start()], ""
+            yield match[0], key
+            start = match.end()
+    if start < len(text):
+        yield text[start:], ""
+
+
 RAINBOW_COLORS = ("#DC3B65", "#C95A24", "#946B00", "#168153", "#007D98", "#4169D8", "#894CC8")
 # Keep marks, punctuation and emoji with the preceding letter or digit.
 RAINBOW_RUN = re.compile(r"[^\W_][\W_]*|[\W_]+")
@@ -192,24 +215,28 @@ _RAINBOW_TAG = re.compile(r"</?span[^>]*>")
 _MARKDOWN_MARKS = re.compile(r"^[#+=-]|[\\`*_~\[\]<>&$|]")
 
 
-def _colorable(pieces):
+def colorable(pieces):
     """Links, code and Feishu emoji need native elements, so their line cannot be Markdown."""
     text = pieces_text(pieces)
     return all(p[0] == "text" for p in pieces) and any(map(str.isalnum, text)) and not EMOJI_TOKEN.search(text)
 
 
-def _rainbow_line(text, colors):
+def escape_markdown(text):
+    return _MARKDOWN_MARKS.sub(lambda m: "&#%d;" % ord(m[0]), text)
+
+
+def rainbow_line(text, colors):
     """One footer line as Markdown that both the phone and web clients color."""
     out = []
     # A carriage return would end the Markdown line and an indent would make it code.
     for run in RAINBOW_RUN.findall(" ".join(text.splitlines()).strip()):
-        shown = _MARKDOWN_MARKS.sub(lambda m: "&#%d;" % ord(m[0]), run)
+        shown = escape_markdown(run)
         out.append('<span style="color:%s">%s</span>' % (next(colors), shown) if run[0].isalnum() else shown)
     return "".join(out)
 
 
 def rainbow_text(markdown):
-    """The visible text of a line made by _rainbow_line, or None for other Markdown."""
+    """The visible text of a line made by rainbow_line, or None for other Markdown."""
     if "<span style" not in markdown or not _RAINBOW_LINE.fullmatch(markdown):
         return None
     return html.unescape(_RAINBOW_TAG.sub("", markdown))
@@ -253,22 +280,13 @@ def build(L, markdown, footer="", emojis=None, images=(), *, rainbow_footer=Fals
                 paint = dict(style, color=next(rainbow)) if colored and run[0].isalnum() else style
                 add(parent, TAG_TEXT, E.TextProperty(content=run), paint)
 
-        start = 0
-        for match in EMOJI_TOKEN.finditer(text):
-            if labels is None:
-                catalog = (emojis() if callable(emojis) else emojis) or {}
-                labels = {}
-                for key, (label, _) in catalog.items():
-                    labels.setdefault(label, key)
-            key = labels.get(match[1])
-            if not key:
-                continue
-            if start < match.start():
-                emit(text[start:match.start()])
-            add(parent, TAG_EMOTION, E.EmotionProperty(key=key))
-            start = match.end()
-        if start < len(text):
-            emit(text[start:])
+        if labels is None and EMOJI_TOKEN.search(text):
+            labels = emoji_keys((emojis() if callable(emojis) else emojis) or {})
+        for value, key in split_emojis(text, labels or {}):
+            if key:
+                add(parent, TAG_EMOTION, E.EmotionProperty(key=key))
+            else:
+                emit(value)
 
     def paragraph(parent, pieces, colored=False):
         p = add(parent, TAG_P, E.ParagraphProperty())
@@ -302,8 +320,8 @@ def build(L, markdown, footer="", emojis=None, images=(), *, rainbow_footer=Fals
         elif b[0] == "quote":
             q = add(rt.elementIds, TAG_QUOTE, E.QuoteProperty())
             for pieces in b[1]:
-                if index == footer_index and _colorable(pieces):
-                    content = _rainbow_line(pieces_text(pieces), rainbow)
+                if index == footer_index and colorable(pieces):
+                    content = rainbow_line(pieces_text(pieces), rainbow)
                     add(q.childIds, TAG_MARKDOWN, E.MarkdownProperty(content=content))
                     rt.markdownIds.append(q.childIds[-1])
                 else:

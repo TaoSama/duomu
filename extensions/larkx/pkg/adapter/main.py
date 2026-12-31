@@ -102,13 +102,16 @@ class Extension(PendingMessages):
             return self.send(params)
         if method == "channel.send_status":
             return self.send_status(params)
+        if method == "connector.badge.status":
+            return self._backend().badge.status()
         if method == "connector.actions.do":
             import agent_actions
 
             return agent_actions.execute(self, params.get("name") or "", params.get("args") or {},
                                          params.get("request_id") or "", footer=params.get("footer"),
                                          footer_prefix=params.get("footer_prefix"),
-                                         recorded_footer=params.get("recorded_footer"))
+                                         recorded_footer=params.get("recorded_footer"),
+                                         badge_app=params.get("badge_app") or "")
         if method == "connector.bot_dm.verify":
             return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
                                                             params.get("chat") or "", params.get("code") or "")}
@@ -370,6 +373,7 @@ class Extension(PendingMessages):
             self._announce_sending(ref, chat, rendered)
             self._claim_send(ref)
 
+        no_badge = []
         try:
             link = p.get("link") or ""
             if expected:
@@ -379,7 +383,8 @@ class Extension(PendingMessages):
                 mid = backend.post_bot_dm_text(expected, chat, text)
             else:
                 mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
-                                   images=images, files=files, link=link, before_submit=before_submit, ref=ref)
+                                   images=images, files=files, link=link, before_submit=before_submit, ref=ref,
+                                   badge_app=p.get("badge_app") or "", on_no_badge=no_badge.append)
         except peer.Error:  # from before_submit: nothing went out
             raise
         except lark.NotSent as e:
@@ -393,7 +398,7 @@ class Extension(PendingMessages):
             self._mark(ref, {"at": time.time(), "id": mid})
         except OSError as e:  # it went out: say so even if the record didn't stick
             log.error("recording send %s: %s", ref, e)
-        return {"message_id": mid}
+        return {"message_id": mid, **({"no_badge": no_badge[0]} if no_badge else {})}
 
     def _announce_sending(self, ref, chat, rendered):
         """Gives the host the visible text so it can hold the echo; a slow or older host never stops the send."""

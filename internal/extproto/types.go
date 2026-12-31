@@ -201,6 +201,7 @@ type ActionsDo struct {
 	FooterPrefix   string         `json:"footer_prefix,omitempty"`
 	RecordedFooter string         `json:"recorded_footer,omitempty"`
 	RequestID      string         `json:"request_id"`
+	BadgeApp       string         `json:"badge_app,omitempty"` // as in Send
 }
 
 type ActionResult struct {
@@ -481,6 +482,9 @@ type Send struct {
 	// Link is a download address for a file too big to send (result kind).
 	Link     string        `json:"link,omitempty"`
 	Decision *DecisionCard `json:"decision,omitempty"`
+	// BadgeApp is the Feishu app to send it through, which Feishu then names
+	// under it. A message it cannot carry goes out as usual.
+	BadgeApp string `json:"badge_app,omitempty"`
 }
 
 // SendResult is channel.send's answer. A send that has to wait (WeChat's
@@ -489,6 +493,32 @@ type SendResult struct {
 	MessageID string `json:"message_id,omitempty"`
 	Deferred  bool   `json:"deferred,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	NoBadge   string `json:"no_badge,omitempty"` // why it went out without BadgeApp
+}
+
+// MBadgeStatus asks which apps of its computer the extension can send through.
+const MBadgeStatus = "connector.badge.status"
+
+type BadgeStatusRequest struct {
+	Contribution string `json:"contribution,omitempty"`
+}
+
+// BadgeStatus is its answer. Code says what keeps every app from working.
+type BadgeStatus struct {
+	Code    string     `json:"code,omitempty"` // no_cli | old_cli | unreachable
+	Error   string     `json:"error,omitempty"`
+	Version string     `json:"version,omitempty"`
+	Oldest  string     `json:"oldest,omitempty"`
+	Bots    []BadgeBot `json:"bots"`
+}
+
+type BadgeBot struct {
+	App     string   `json:"app"`
+	Name    string   `json:"name"`
+	Profile string   `json:"profile"`
+	Code    string   `json:"code,omitempty"` // "" works | not_authorized | expired | scope | other_account | unreachable
+	Missing []string `json:"missing,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // SendStatusRequest queries an extension's persisted receipt for Ref without

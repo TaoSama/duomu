@@ -956,7 +956,10 @@ func gitHubItemRef(repo string, number int) string {
 }
 
 // outDraft is the message draft an inbox reply sends, with its ref and footer.
-type outDraft struct{ Entry, Ref, Footer string }
+type outDraft struct {
+	Entry, Ref, Footer string
+	Seen               bool // see OutboxItem.Seen
+}
 
 // draftFooter is the footer an automatic answer from the draft's source would
 // carry now: the source rule's switch, or without a rule the extension's own,

@@ -152,7 +152,7 @@ def may_enrich(adapter, msg):
         if hasattr(adapter, "is_known_recalled") and adapter.is_known_recalled(chat, mid):
             return False
         with adapter._mu:
-            if msg.get("cid") and msg["cid"] in adapter.own_cids:
+            if adapter.sent_by_me(msg):
                 return False
             if mid in adapter.recent:
                 return False

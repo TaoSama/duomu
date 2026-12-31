@@ -111,6 +111,7 @@ BROWSER_TESTS = (
     "scripts/test/crew-strip-external.test.mjs",
     "scripts/test/ext-other-trigger-ui.test.mjs",
     "scripts/test/ext-working-reaction-ui.test.mjs",
+    "scripts/test/ext-badge-ui.test.mjs",
     "scripts/test/ext-footer-color-ui.test.mjs",
     "scripts/test/handover-switch-browser.test.mjs",
     "scripts/test/header-status-recovery-browser.test.mjs",
