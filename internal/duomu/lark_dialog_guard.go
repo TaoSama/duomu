@@ -50,7 +50,11 @@ func (sp *Super) canAutoDialogLocked(match autoDialogMatch) bool {
 
 // matchDialogWithGrants keeps every lark-cli command out of the generic
 // always-allow matcher. Only an explicit Duomu grant can automate it.
+// Dialogs shown while Claude runs background agents always wait for an answer.
 func (sp *Super) matchDialogWithGrants(a Approval) (autoDialogMatch, bool) {
+	if _, agents := claudeKeyHint(a.Hint); agents {
+		return autoDialogMatch{}, false
+	}
 	decision := classifyLarkApproval(&a)
 	if decision.Class == larkCommandOther {
 		return matchAutoDialog(a)
