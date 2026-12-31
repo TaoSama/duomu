@@ -589,6 +589,51 @@ test("switching language while crew or inline retry picker is open rebinds opene
   await menu.waitFor({ state: "hidden" });
 });
 
+test("language redraw of a horizontally scrolled crew strip keeps the inline retry picker open", async (t) => {
+  const page = await openPage(t, { width: 960, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const crew = page.locator("#crew");
+  await crew.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  assert.ok(await crew.evaluate((el) => el.scrollLeft > 0), "crew strip must overflow");
+  const opener = page.locator('.event[data-id="e-conv-err-2"] button[data-conv-retry-menu]');
+  await opener.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await opener.click();
+  const menu = page.locator("#pick-pop");
+  await menu.waitFor({ state: "visible" });
+  // Isolate the existing 150 ms grace from machine speed while the strip resizes.
+  await page.clock.setFixedTime(new Date());
+  const scrolled = await crew.evaluate(async (el) => {
+    let moved = false;
+    el.addEventListener("scroll", () => { moved = true; }, { once: true });
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+    return moved;
+  });
+  assert.ok(scrolled, "language switch should scroll the strip to its new right edge");
+  assert.equal(await menu.isVisible(), true, "crew redraw should keep the retry menu open");
+});
+
+test("first user scroll after the language redraw closes the retry picker immediately", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  await page.locator('#crew button.chip.tier-error-act[data-trigger="t9001"]').click();
+  const menu = page.locator("#pick-pop");
+  await menu.waitFor({ state: "visible" });
+  // Keep elapsed time below the click grace, even on a slow runner.
+  await page.clock.setFixedTime(new Date());
+  await page.evaluate(async () => {
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await menu.isVisible(), true);
+  const viewer = page.locator("#v-duomu > .viewer.chatbg");
+  const top = await viewer.evaluate((el) => el.scrollTop);
+  await viewer.hover();
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction((before) => document.getElementById("super-thread").parentElement.scrollTop < before, top);
+  assert.equal(await menu.isVisible(), false, "first wheel scroll should close the picker");
+});
+
 test("original Agent picker still closes immediately on scroll while retry picker keeps its own open-scroll grace", async (t) => {
   const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
   await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
