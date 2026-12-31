@@ -166,20 +166,10 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			current := *c
 			s.repairInboxPreview(&current, recent.Messages, true)
 		}
-		// Preserve browser localization while syncing from the connector's
-		// source locale. Most history reads need no second request.
-		if !prefetch && s.needsSourceInboxRecent(*c, recent.Messages, before != "") {
-			sourceReq := req
-			sourceReq.Lang = ""
-			var source extproto.InboxRecentResult
-			if err := run.call(ctx, extproto.MInboxRecent, sourceReq, &source); err != nil {
-				log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
-				line.read(result, inboxReadOutcome(ctx, err), ahead)
-			} else {
-				result.rateLimited = result.rateLimited || source.RateLimited
-				canonical = source.Messages
-				retainRecentRecalls(c.Chat, canonical, recent.Messages)
-			}
+		// The page shows what was just read. What is stored follows the
+		// connector's source locale, and the page does not wait for that.
+		if !prefetch && s.needsSourceInboxRecent(*c, stored, outs, recent.Messages, before != "") {
+			s.syncSourceInboxRecent(ctx, run, line, *c, stored, outs, req, recent.Messages)
 		}
 	}
 	if c.Ext != larkBotID && !unopened {
@@ -203,24 +193,15 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.inboxEmojiURLs(*c, recent.Lark)
 		result.lark = recent.Lark
 	}
+	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
 	if req.Lang != "" {
 		result.localized = true
 		if recent.Chat != nil {
 			result.chatName = recent.Chat.Name
 		}
-		if len(canonical) > 0 {
-			current := *c
-			merged := mergeInboxRecent(current, slices.Clone(stored), canonical, outs, s.ext.footer())
-			s.syncRecentInboxList(&current, canonical, merged)
-		}
-	} else {
-		result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
-		if !prefetch {
-			s.syncRecentInboxList(c, canonical, result.msgs)
-		}
-		return result
+	} else if !prefetch {
+		s.syncRecentInboxList(c, canonical, result.msgs)
 	}
-	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
 	return result
 }
 
@@ -247,11 +228,51 @@ func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Messag
 	}
 }
 
+// syncSourceInboxRecent reads the window again in the source locale, for the
+// stored messages and the list line only, after the page has its answer. One at
+// a time for a conversation: what a skipped one would change, the next opening
+// finds still different.
+func (s *Server) syncSourceInboxRecent(ctx context.Context, run *extRun, line *preloadLine, c InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, req extproto.InboxRecentRequest, shown []extproto.Message) {
+	if _, busy := s.ext.sourceReads.LoadOrStore(c.ID, true); busy {
+		return
+	}
+	stored = slices.Clone(stored) // the page's answer is merged into the other
+	req.Lang = ""
+	go func() {
+		defer s.ext.sourceReads.Delete(c.ID)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxOpenWait)
+		defer cancel()
+		var source extproto.InboxRecentResult
+		if err := run.call(ctx, extproto.MInboxRecent, req, &source); err != nil {
+			log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
+			line.read(inboxRecentResult{}, inboxReadOutcome(ctx, err), 0)
+			return
+		}
+		if source.RateLimited {
+			line.read(inboxRecentResult{rateLimited: true}, "ok", 0)
+		}
+		retainRecentRecalls(c.Chat, source.Messages, shown)
+		s.syncRecentMessageViews(&c, source.Messages, true)
+		if req.Before == "" && len(source.Messages) > 0 {
+			merged := mergeInboxRecent(c, stored, source.Messages, outs, s.ext.footer())
+			s.syncRecentInboxList(&c, source.Messages, merged)
+		}
+	}()
+}
+
 // needsSourceInboxRecent reports whether the source locale could still change
 // what is stored: an edited message whose stored copy differs from the one just
 // read, or a list line that is behind. Text that depends on the browser's
 // language differs too, so it is read again.
-func (s *Server) needsSourceInboxRecent(c InboxConv, messages []extproto.Message, older bool) bool {
+func (s *Server) needsSourceInboxRecent(c InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, messages []extproto.Message, older bool) bool {
+	// The list keeps the time of a message Duomu sent as it was sent; the chat
+	// app's is a little later, and is no newer message.
+	sentAt := map[string]time.Time{}
+	for _, m := range stored {
+		if o := outs[m.Ref]; o != nil && o.MessageID != "" {
+			sentAt[o.MessageID] = m.At
+		}
+	}
 	for _, m := range messages {
 		if m.ID == "" || m.ChatID != c.Chat {
 			continue
@@ -263,11 +284,15 @@ func (s *Server) needsSourceInboxRecent(c InboxConv, messages []extproto.Message
 			continue
 		}
 		at := parseAt(m.At)
+		listAt := at
+		if sent, ok := sentAt[m.ID]; ok {
+			listAt = sent
+		}
 		mine := m.Owner != nil && *m.Owner
 		listed := m.Preview != "" && c.Preview == inboxPreview(m.Preview, m.SenderName, mine)
-		if at.After(c.LastAt) || at.Equal(c.LastAt) &&
-			(!listed && (m.PreviewFallback != "" || legacyInboxPreview.MatchString(c.Preview)) ||
-				c.LatestTopic == nil && latestTopicTarget(m.ID, m.LarkMessage) != nil) {
+		if listAt.After(c.LastAt) ||
+			at.Equal(c.LastAt) && !listed && (m.PreviewFallback != "" || legacyInboxPreview.MatchString(c.Preview)) ||
+			listAt.Equal(c.LastAt) && c.LatestTopic == nil && latestTopicTarget(m.ID, m.LarkMessage) != nil {
 			return true
 		}
 	}

@@ -112,6 +112,7 @@ func (f *secondReadHub) open(step, lang, query, want string, reads int) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 		f.t.Errorf("%s: HTTP %d, want %q in %s", step, rec.Code, want, rec.Body.String())
 	}
+	sourceReadsEnd(f.t, f.h)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if got := f.source - before; got != reads {
@@ -122,6 +123,21 @@ func (f *secondReadHub) open(step, lang, query, want string, reads int) {
 	}
 	if c, _ := f.h.store.conv(f.conv.ID); c.Unread != 3 {
 		f.t.Errorf("%s: unread went from 3 to %d", step, c.Unread)
+	}
+}
+
+// sourceReadsEnd waits for the reads that follow an answer.
+func sourceReadsEnd(t *testing.T, h *extHost) {
+	t.Helper()
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		busy := false
+		h.sourceReads.Range(func(any, any) bool { busy = true; return false })
+		if !busy {
+			return
+		}
+		if time.Now().After(until) {
+			t.Fatal("the second read did not end")
+		}
 	}
 }
 
@@ -265,4 +281,75 @@ func TestInboxSecondReadForMessageSentFromDuomu(t *testing.T) {
 	f.open("edited in the app", "zh", "", "sent, then edited", 1)
 	f.stored("edited in the app", "out:r1", "sent, then edited")
 	f.open("unchanged", "zh", "", "sent, then edited", 0)
+}
+
+// The hub notes when it sent a message, the chat app when it got it.
+func TestInboxSecondReadSkipsTheLaterTimeOfASentMessage(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newSecondReadHub(t, on)
+		sentAt := f.now.Add(time.Second)
+		if err := f.h.store.putOut(&OutboxItem{Ref: "r1", Conv: f.conv.ID, At: sentAt, State: "sent", MessageID: "90"}); err != nil {
+			t.Fatal(err)
+		}
+		f.h.store.addMsg(InboxMsg{ID: "out:r1", Ref: "r1", Conv: f.conv.ID, At: sentAt, Mine: true, Text: "sent"})
+		f.h.store.update(f.conv.ID, func(c *InboxConv) { c.LastAt, c.Preview = sentAt, "sent" })
+		sent := f.msg("90", "sent")
+		sent.At = sentAt.Add(661 * time.Millisecond).Format(time.RFC3339Nano)
+		f.says(sent)
+		f.open("sent last", "zh", "", "sent", 0)
+
+		next := f.msg("91", "typed in the app")
+		next.At = sentAt.Add(2 * time.Second).Format(time.RFC3339Nano)
+		f.says(sent, next)
+		f.open("newer message", "zh", "", "typed in the app", 1)
+		f.listed("newer message", "typed in the app")
+		f.open("list caught up", "zh", "", "typed in the app", 0)
+	}
+}
+
+func TestInboxPageDoesNotWaitForTheSecondRead(t *testing.T) {
+	f := newSecondReadHub(t, true)
+	f.file("10", "before", f.now)
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	f.answers(func(lang string) ([]extproto.Message, error) {
+		if lang == "" {
+			f.mu.Unlock() // the page's own reads go on meanwhile
+			started <- struct{}{}
+			<-release
+			f.mu.Lock()
+		}
+		return []extproto.Message{f.edited("10", "after")}, nil
+	})
+	page := func(step string) {
+		t.Helper()
+		ctx, leave := context.WithCancel(t.Context())
+		rec, done := httptest.NewRecorder(), make(chan struct{})
+		go func() {
+			defer close(done)
+			f.sp.s.inboxConv(rec, httptest.NewRequest(http.MethodGet, "/api/inbox/conv?lang=zh&id="+url.QueryEscape(f.conv.ID), nil).WithContext(ctx))
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the page waits for the second read", step)
+		}
+		leave() // its request is over, the second read is not
+		if !strings.Contains(rec.Body.String(), "after") || strings.Contains(rec.Body.String(), "before") {
+			t.Errorf("%s: the page shows %s", step, rec.Body.String())
+		}
+	}
+	page("first")
+	<-started
+	f.stored("under way", "10", "before")
+	page("again")
+	free()
+	sourceReadsEnd(t, f.h)
+	f.stored("released", "10", "after")
+	if f.source != 1 {
+		t.Errorf("%d second reads at once, want 1", f.source)
+	}
+	f.open("settled", "zh", "", "after", 0)
 }
