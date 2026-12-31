@@ -101,6 +101,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 		})
 	}
 	dispatchConfigured := h.sp.dispatchFailoverConfiguredLocked()
+	ownAI := isOwnAIRequest(conv, t)
 	var extraTried []string
 	if convCh != nil {
 		// Re-validate any queued ConvChannel against the latest LimitToCwd,
@@ -134,6 +135,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			}
 		}
 		autoUnavailable := !convCh.Manual && (h.sp.targetKnownQuotaLimitedLocked(convCh.targetRef(), now) ||
+			(ownAI && h.sp.ownAIRestingLocked(convCh.targetRef(), now)) ||
 			(dispatchConfigured && !h.sp.dispatchTargetAvailableLocked(convCh.targetRef(), now)))
 		if violatesLimit || slotInvalid || autoUnavailable {
 			if autoUnavailable && !slotInvalid {
@@ -173,9 +175,9 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 			convCh = nil
 		}
 	}
-	if convCh != nil && !convCh.Manual && convCh.FromDispatch && h.sp.dispatchMachineFullLocked(convCh.Machine) {
+	if ownAI && convCh != nil && !convCh.Manual && convCh.FromDispatch && h.sp.machineFullLocked(convCh.Machine) {
 		// Requests that failed together all picked this backup, and it filled up.
-		if other, ok := h.sp.pickDispatchFallbackTargetLocked(dispatch, t.ConvTriedChannels, h.sp.convRestrictMachineLocked(conv), now); ok && !convChannelTargetEqual(other, *convCh) {
+		if other, ok := h.sp.pickBackupForRequestLocked(conv, t, dispatch, t.ConvTriedChannels, nil, now); ok && !convChannelTargetEqual(other, *convCh) {
 			h.sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) {
 				tr.ConvChannel = &other
 				tr.ConvAutoSwitched = routerFallbackLabel(other.targetRef())
@@ -194,6 +196,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 		// failover is configured) unavailable/offline; then fall back via
 		// DispatchFailover.Chain (or legacy active/backup #1 when unconfigured).
 		needFallback := h.sp.targetKnownQuotaLimitedLocked(intended, now) ||
+			(ownAI && h.sp.ownAIRestingLocked(intended, now)) ||
 			(h.sp.dedicatedOfflineFallbackEnabledLocked() && !h.sp.convTargetAvailableLocked(intended, now))
 		if needFallback && h.sp.convAllowsAutoFallbackLocked(conv, t) {
 			if dup, err := hasActiveTriggerAnswerExec(h.sp.db, conv.ID, t.ID); err == nil && !dup {
@@ -211,7 +214,7 @@ func (h *extHost) planConvWorkerLaunch(conv InboxConv, old Worker, t *Trigger, b
 						restrictMachine = &m
 					}
 				}
-				if picked, ok := h.sp.pickDedicatedFallbackTargetForConvLocked(intended, tried, restrictMachine, now); ok {
+				if picked, ok := h.sp.pickBackupForRequestLocked(conv, t, intended, tried, restrictMachine, now); ok {
 					autoFollow = &picked
 					if cur := h.sp.st.trigger(t.ID); cur != nil {
 						h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {

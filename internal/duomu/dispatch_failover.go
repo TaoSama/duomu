@@ -17,12 +17,6 @@ const (
 	dispatchFailoverPolicyKVKey = "dispatch_failover_policy"
 )
 
-// A spent rate limit names no reset time, so its channel rests only briefly.
-const (
-	dispatchRateLimited       = "rate_limited"
-	dispatchRateLimitCooldown = 5 * time.Minute
-)
-
 // dispatchFailoverRuntime persists cooldowns and probe results for the default
 // dispatch channel and dispatch fallback chain independently of kv.router_fallback.
 type dispatchFailoverRuntime struct {
@@ -223,14 +217,12 @@ func (sp *Super) sameDispatchSinglePoolLocked(a, b routerTargetRef) bool {
 // pickDispatchFallbackTargetLocked walks DispatchFailover.Chain (#1 -> #2 -> #3)
 // and selects the first enabled, online, non-cooling, non-missing-alias slot
 // that has not already been tried and (when restrictMachine != nil) stays on
-// *restrictMachine. A slot on a computer with no free worker place is only
-// taken when no other slot is left.
+// *restrictMachine.
 func (sp *Super) pickDispatchFallbackTargetLocked(failed routerTargetRef, triedKeys []string, restrictMachine *string, now time.Time) (convChannelTarget, bool) {
 	if !sp.dispatchFailoverConfiguredLocked() {
 		return convChannelTarget{}, false
 	}
 	failedNorm := normalizedConvTarget(failed)
-	var full *convChannelTarget
 	for _, slot := range sp.st.Settings.DispatchFailover.Chain {
 		if !slot.Enabled {
 			continue
@@ -249,7 +241,7 @@ func (sp *Super) pickDispatchFallbackTargetLocked(failed routerTargetRef, triedK
 		if !sp.dispatchTargetAvailableLocked(cand, now) {
 			continue
 		}
-		picked := convChannelTarget{
+		return convChannelTarget{
 			SlotID:       cand.SlotID,
 			Kind:         cand.Kind,
 			Machine:      cand.Machine,
@@ -259,26 +251,9 @@ func (sp *Super) pickDispatchFallbackTargetLocked(failed routerTargetRef, triedK
 			Followed:     true,
 			FromDispatch: true,
 			FallbackGen:  1,
-		}
-		if !sp.dispatchMachineFullLocked(cand.Machine) {
-			return picked, true
-		}
-		if full == nil {
-			full = &picked
-		}
-	}
-	if full != nil {
-		return *full, true
+		}, true
 	}
 	return convChannelTarget{}, false
-}
-
-func (sp *Super) dispatchMachineFullLocked(machine string) bool {
-	if sp.s == nil || sp.s.herdr == nil {
-		return false
-	}
-	m, err := sp.s.herdr.machine(machine)
-	return err == nil && sp.checkMachineCapacityLocked(*m, sp.cachedAllMachineCores()) != nil
 }
 
 func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.Time, reason, raw string) error {
@@ -315,13 +290,6 @@ func (sp *Super) recordDispatchCooldownLocked(target routerTargetRef, now time.T
 		ResetWindowKind:        window,
 		ResetHint:              hint,
 		ConsecutiveExhaustions: before.ConsecutiveExhaustions + 1,
-	}
-	if reason == dispatchRateLimited {
-		entry.CooldownEnd = now.Add(dispatchRateLimitCooldown)
-		entry.ConsecutiveExhaustions = before.ConsecutiveExhaustions // not a used-up quota
-		if before.CooldownEnd.After(entry.CooldownEnd) {
-			return nil
-		}
 	}
 	next.Cooldowns[key] = entry
 	sp.bumpDispatchCooldownVerLocked(key)
@@ -495,14 +463,10 @@ func (sp *Super) recordDispatchQuotaCooldownLocked(target routerTargetRef, msg s
 	if !sp.dispatchFailoverConfiguredLocked() || isConvAuthError(msg) {
 		return
 	}
-	reason := "quota"
 	if classifyRouterQuotaError(msg) == quotaNone && !hardQuotaLineMatches(msg) {
-		if !rateLimitSpent(msg) {
-			return
-		}
-		reason = dispatchRateLimited
+		return
 	}
-	if err := sp.recordDispatchCooldownLocked(target, sp.now(), reason, msg); err != nil {
+	if err := sp.recordDispatchCooldownLocked(target, sp.now(), "quota", msg); err != nil {
 		log.Printf("dispatch failover: record cooldown for %s: %v", target.key(), err)
 	}
 }

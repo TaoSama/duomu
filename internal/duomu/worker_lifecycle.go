@@ -233,13 +233,31 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			// stale chat; fail it visibly once and let the owner or Router re-dispatch.
 			kind := classifyStop(msg)
 			hardQuota := hardQuotaLineMatches(msg) && !transientRateBurstRe.MatchString(msg)
-			// Its CLI has already waited out a spent rate limit: a backup takes
-			// the request at once, when nothing in it could happen twice.
-			if (kind == stopBlip || (kind == stopQuota && !hardQuota)) && !sp.convSpentCanSwitch(ctx, w, request, msg) {
-				sp.mu.Lock()
-				if rateLimitSpent(msg) {
-					sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			fallbackEligible := isConvAutoFallbackError(msg, kind, hardQuota)
+			toBackup := func() (settled bool) {
+				switched, stopBlocked := sp.tryAutoFallbackConvWithStop(ctx, w, request, msg)
+				if stopBlocked {
+					keepTrigger = true
+					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
 				}
+				return switched || stopBlocked
+			}
+			inPlace := kind == stopBlip || (kind == stopQuota && !hardQuota)
+			if inPlace && rateLimitSpent(msg) && sp.ownAITurn(&snapshot, request) {
+				// Its CLI has already waited this limit out: a backup takes the
+				// request at once. When none can, this session carries on, unless
+				// the switch had already stopped it.
+				sp.restOwnAIChannel(workerTargetRef(&snapshot))
+				if toBackup() {
+					return
+				}
+				sp.mu.Lock()
+				inPlace = !w.Stopped
+				sp.mu.Unlock()
+			}
+			if inPlace {
+				sp.mu.Lock()
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
 				// Only a real generation change suppresses the retry plan. A
 				// same-turn Status/CompletionSeq refresh (compaction, done ->
@@ -269,18 +287,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			fallbackEligible := isConvAutoFallbackError(msg, kind, hardQuota)
-			if fallbackEligible {
-				switched, stopBlocked := sp.tryAutoFallbackConvWithStop(ctx, w, request, msg)
-				if switched {
-					return
-				}
-				if stopBlocked {
-					keepTrigger = true
-					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
-					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
-					return
-				}
+			if fallbackEligible && toBackup() {
+				return
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, msg, trigger)
@@ -400,9 +408,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// the turn ended, the work did not.
 		now := sp.now()
 		stopActivity = sp.workerStoppedAtLocked(w, stop, summary, occurredAt, now)
-		if rateLimitSpent(stop) {
-			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), stop)
-		}
 		if w.ResumeAt.IsZero() {
 			sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusFailed, orStr(summary, stop), stop, now)
 		}

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const spentRateLimit = "exceeded retry limit, last status: 429 Too Many Requests"
@@ -58,6 +60,9 @@ func TestTurnProofRateLimitedLog(t *testing.T) {
 		"web search":                {`{"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{}}}`, true},
 		"new kind of call":          {`{"type":"response_item","payload":{"type":"brand_new","call_id":"c"}}`, true},
 		"new event of a call":       {`{"type":"event_msg","payload":{"type":"brand_new","command":["x"]}}`, true},
+		"new wrapped item":          {`{"type":"brand_new","payload":{"item":{"type":"x"}}}`, true},
+		"new named call":            {`{"type":"response_item","payload":{"type":"brand_new","name":"x"}}`, true},
+		"new camel-case call":       {`{"type":"response_item","payload":{"type":"brand_new","callId":"c"}}`, true},
 		"new output":                {`{"type":"brand_new","payload":{"text":"hi"}}`, true},
 		"finished item":             {`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"BrandNew","id":"i"}}}`, true},
 		"answer":                    {strings.TrimSuffix(codexConvAssistantLine("hi"), "\n"), true},
@@ -91,6 +96,26 @@ func newSpentEnv(t *testing.T, extra string) *replayEnv {
 	return nil
 }
 
+// wantDispatchUntouched checks that the rate limit left nothing a dispatch reads.
+func (e *replayEnv) wantDispatchUntouched() {
+	e.t.Helper()
+	spec := SpawnSpec{Task: "x", Thread: mainThread}
+	if e.sp.resolveDefaultDispatchSpec(&spec) || spec.Kind != "" || spec.Alias != nil {
+		e.t.Fatalf("a default dispatch was moved: %+v", spec)
+	}
+	e.sp.mu.Lock()
+	defer e.sp.mu.Unlock()
+	if n := len(e.sp.dispatchFailover.Cooldowns); n != 0 {
+		e.t.Fatalf("%d dispatch cooldowns recorded, want none", n)
+	}
+}
+
+func (e *replayEnv) resting() bool {
+	e.sp.mu.Lock()
+	defer e.sp.mu.Unlock()
+	return e.sp.ownAIRestingLocked(workerTargetRef(e.w), e.sp.now())
+}
+
 func (e *replayEnv) chosen(trig *Trigger) *convChannelTarget {
 	e.t.Helper()
 	plan := e.h.planConvWorkerLaunch(e.conv, Worker{}, trig, larkBotRoute{}, false)
@@ -122,15 +147,24 @@ func TestSpentRateLimitSwitchesAtOnce(t *testing.T) {
 	if got := e.chosen(&byHand); got != nil {
 		t.Fatalf("a request naming its channel was moved to %+v", got)
 	}
-	spec := SpawnSpec{Task: "x", Thread: mainThread}
-	if !e.sp.resolveDefaultDispatchSpec(&spec) || spec.Kind != "claude" {
-		t.Fatalf("default dispatch goes to %+v, want the backup", spec)
+	_, other := seedDedicatedLarkConv(t, e.sp, e.h, "oc_other", larkMember)
+	aiq := *next
+	aiq.ID, aiq.LarkRequest = "t-aiq", &larkRequest{Actor: larkOwner, OtherTrigger: true}
+	for name, trig := range map[string]*Trigger{"someone else": other, "/aiq": &aiq} {
+		if got := e.chosen(trig); got != nil {
+			t.Fatalf("a request from %s was moved to %+v", name, got)
+		}
 	}
-	spec = SpawnSpec{Task: "x", Thread: mainThread, Alias: strPtr("cx")}
-	if e.sp.resolveDefaultDispatchSpec(&spec) {
-		t.Fatalf("a dispatch naming its channel was moved: %+v", spec)
+	e.h.store.update(e.conv.ID, func(c *InboxConv) { c.Doc, c.DocAI = &extproto.LarkDocSource{}, &larkDocWatch{} })
+	e.conv, _ = e.h.store.conv(e.conv.ID)
+	doc := *e.trig
+	doc.ConvChannel, doc.ConvTriedChannels, doc.ConvFallbackTried = nil, nil, false
+	doc.ID, doc.LarkRequest = "t-doc", &larkRequest{Actor: larkOwner, Doc: &larkDocReplyRoute{}}
+	if got := e.chosen(&doc); got == nil || got.SlotID != "d1" {
+		t.Fatalf("the owner's document request goes to %+v, want the backup", got)
 	}
-	now = now.Add(dispatchRateLimitCooldown + time.Second)
+	e.wantDispatchUntouched()
+	now = now.Add(ownAIRest + time.Second)
 	_, later := seedDedicatedLarkConv(t, e.sp, e.h, "oc_later", larkOwner)
 	if got := e.chosen(later); got != nil {
 		t.Fatalf("after the rest a request still goes to %+v", got)
@@ -141,6 +175,7 @@ func TestSpentRateLimitKeepsRetryingInPlace(t *testing.T) {
 	for name, tc := range map[string]struct {
 		log    string
 		change func(*replayEnv)
+		others bool // not the owner's own /ai, so its channel does not rest
 	}{
 		"used a tool":    {log: codexToolCallLine("a", "exec_command", map[string]string{"cmd": "x"})},
 		"said something": {log: codexConvAssistantLine("MID")},
@@ -149,9 +184,19 @@ func TestSpentRateLimitKeepsRetryingInPlace(t *testing.T) {
 			e.sp.st.Settings.RouterFailover.Enabled = false
 		}},
 		"backups resting": {change: func(e *replayEnv) {
+			ensureMap(&e.sp.ownAIRests)
 			for _, s := range e.sp.st.Settings.DispatchFailover.Chain {
-				e.sp.recordDispatchQuotaCooldownLocked(s.target(), spentRateLimit)
+				e.sp.ownAIRests[s.target().key()] = e.sp.now().Add(ownAIRest)
 			}
+		}},
+		"log unreadable": {change: func(e *replayEnv) {
+			if err := os.RemoveAll(e.home); err != nil {
+				e.t.Fatal(err)
+			}
+		}},
+		"/aiq": {others: true, change: func(e *replayEnv) { e.trig.LarkRequest.OtherTrigger = true }},
+		"someone else": {others: true, change: func(e *replayEnv) {
+			e.trig.LarkRequest.Actor, e.w.OwnerSession = larkMember, false
 		}},
 		"channel named":  {change: func(e *replayEnv) { e.trig.Alias = "cx" }},
 		"chosen by hand": {change: func(e *replayEnv) { e.trig.ConvManualChannel = true }},
@@ -174,21 +219,11 @@ func TestSpentRateLimitKeepsRetryingInPlace(t *testing.T) {
 			if e.w.Stopped || e.w.ResumeAt.IsZero() || e.w.Resumed != 1 || e.w.ConvTrigger != e.trig.ID {
 				t.Fatalf("the session should carry on by itself: %+v", e.w)
 			}
+			if want := !tc.others && name != "no backup"; e.resting() != want {
+				t.Fatalf("channel resting = %v, want %v", !want, want)
+			}
+			e.wantDispatchUntouched()
 		})
-	}
-}
-
-// A used-up quota rests longer than a rate limit and must not be cut short.
-func TestRateLimitCooldownKeepsLongerOne(t *testing.T) {
-	e := newReplayEnv(t, "")
-	target := routerTargetRef{Kind: "codex", Alias: "cx"}
-	e.sp.mu.Lock()
-	defer e.sp.mu.Unlock()
-	e.sp.recordDispatchQuotaCooldownLocked(target, replayQuotaText)
-	before := e.sp.dispatchFailover.Cooldowns[target.key()]
-	e.sp.recordDispatchQuotaCooldownLocked(target, spentRateLimit)
-	if got := e.sp.dispatchFailover.Cooldowns[target.key()]; got != before {
-		t.Fatalf("cooldown = %+v, want %+v", got, before)
 	}
 }
 
@@ -212,7 +247,6 @@ func TestSpentRateLimitSpreadsOverBackups(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias = "codex", "cx"
 	sp.st.Settings.MachineMaxWorkers = map[string]int{"box-a": 2, "box-b": 4}
-	sp.recordDispatchQuotaCooldownLocked(failed, spentRateLimit)
 	sp.mu.Unlock()
 	type switched struct {
 		conv InboxConv
@@ -237,7 +271,7 @@ func TestSpentRateLimitSpreadsOverBackups(t *testing.T) {
 			for range requests {
 				chosen := h.planConvWorkerLaunch(conv, Worker{}, trig, larkBotRoute{}, false).chosen
 				sp.mu.Lock()
-				free := chosen != nil && !sp.dispatchMachineFullLocked(chosen.Machine)
+				free := chosen != nil && !sp.machineFullLocked(chosen.Machine)
 				if free {
 					sp.st.Workers[name] = &Worker{Name: name, Machine: chosen.Machine, Status: "working"}
 				}
@@ -259,18 +293,46 @@ func TestSpentRateLimitSpreadsOverBackups(t *testing.T) {
 	}
 }
 
-func TestDispatchedWorkerRateLimitRestsItsChannel(t *testing.T) {
+func TestDispatchedWorkerRateLimitChangesNothing(t *testing.T) {
 	e := newSpentEnv(t, "")
 	e.sp.mu.Lock()
 	e.w.Conv, e.w.ConvTrigger, e.w.OwnerSession, e.w.Thread = "", "", false, mainThread
 	e.sp.mu.Unlock()
 	e.auto("settle")
-	e.sp.mu.Lock()
-	defer e.sp.mu.Unlock()
 	if e.w.Stopped || e.w.ResumeAt.IsZero() || e.w.Resumed != 1 {
 		t.Fatalf("a dispatched worker should carry on by itself: %+v", e.w)
 	}
-	if !e.sp.dispatchTargetCoolingLocked(workerTargetRef(e.w), e.sp.now()) {
-		t.Fatal("its channel is not resting")
+	if e.resting() {
+		t.Fatal("a dispatch put its channel to rest")
+	}
+	e.wantDispatchUntouched()
+}
+
+// A default dispatch takes the first backup in the list, full computer or not,
+// and ignores the channels the owner's /ai is resting.
+func TestDispatchFallbackIgnoresOwnAIRules(t *testing.T) {
+	herdr := &Herdr{
+		local: &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex"}},
+		remote: map[string]*Machine{
+			"box-a": {ID: "box-a", Online: true, Agents: []string{"claude"}},
+			"box-b": {ID: "box-b", Online: true, Agents: []string{"claude"}},
+		},
+	}
+	sp, _, _ := newConvRetryTestEnvWithHerdr(t, herdr)
+	seedDispatchFailover(sp, []RouterFallbackTarget{
+		{ID: "d1", Enabled: true, Kind: "claude", Machine: "box-a"},
+		{ID: "d2", Enabled: true, Kind: "claude", Machine: "box-b"},
+	})
+	sp.mu.Lock()
+	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias = "codex", "cx"
+	sp.st.Settings.MachineMaxWorkers = map[string]int{"box-a": 1}
+	sp.st.Workers["busy"] = &Worker{Name: "busy", Machine: "box-a", Status: "working"}
+	sp.recordDispatchQuotaCooldownLocked(primaryDispatchTarget(sp.st.Settings), replayQuotaText)
+	full := sp.machineFullLocked("box-a")
+	sp.mu.Unlock()
+	sp.restOwnAIChannel(routerTargetRef{Kind: "claude", Machine: "box-a"})
+	spec := SpawnSpec{Task: "x", Thread: mainThread}
+	if !full || !sp.resolveDefaultDispatchSpec(&spec) || spec.Machine != "box-a" {
+		t.Fatalf("box-a full = %v, dispatch goes to %+v, want box-a", full, spec)
 	}
 }

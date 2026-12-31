@@ -315,7 +315,7 @@ func (p *turnProof) addCodex(line []byte) {
 // said carries, whatever the record is called.
 var codexWorkFields = []string{
 	"call_id", "arguments", "input", "output", "action", "command", "status", "result", "results", "query", "changes", "path",
-	"content", "encrypted_content", "message", "text", "delta",
+	"content", "encrypted_content", "message", "text", "delta", "item", "name", "callId",
 }
 
 // addUnlistedCodex judges a record by what it carries, not by its name: Codex
