@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -59,14 +60,16 @@ func TestKBStatementsReopenAndMigrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id int
+	var first *kbStatement
 	for range 2 {
 		if err := db.QueryRow(query, 7).Scan(&id); err != nil || id != 7 {
 			t.Fatal(id, err)
 		}
-	}
-	_, first := kbStatementSnapshot(t, db, query)
-	if first == nil {
-		t.Fatal("query was not cached")
+		_, got := kbStatementSnapshot(t, db, query)
+		if got == nil || first != nil && got != first {
+			t.Fatal("statement not reused")
+		}
+		first = got
 	}
 	if _, err := db.Exec("ALTER TABLE kb_sample ADD COLUMN label TEXT DEFAULT 'new'; VACUUM"); err != nil {
 		t.Fatal(err)
@@ -75,8 +78,8 @@ func TestKBStatementsReopenAndMigrate(t *testing.T) {
 	if err := db.QueryRow(query, 7).Scan(&id, &label); err != nil || label != "new" {
 		t.Fatal(label, err)
 	}
-	if _, got := kbStatementSnapshot(t, db, query); got != first {
-		t.Fatal("statement not reused")
+	if _, got := kbStatementSnapshot(t, db, query); got == nil || got == first {
+		t.Fatal("expected fresh statement after ALTER TABLE")
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -234,4 +237,89 @@ func TestKBStatementsConcurrentCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	kbStatementSnapshot(t, db, query)
+}
+
+func TestKBStatementsPartialIndex(t *testing.T) {
+	db := openKBStatementTestDB(t, filepath.Join(t.TempDir(), kbRuntimeDBFile))
+	if _, err := db.Exec(`CREATE TABLE kb_o(id INTEGER PRIMARY KEY, k TEXT, s TEXT COLLATE NOCASE, n INT);
+ INSERT INTO kb_o(k,s,n) VALUES('B','B',753);
+ ALTER TABLE kb_o ADD COLUMN extra TEXT DEFAULT 'q'`); err != nil {
+		t.Fatal(err)
+	}
+	const query = "SELECT extra FROM kb_o WHERE k=?"
+	var got string
+	if err := db.QueryRow(query, "").Scan(&got); err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("SELECT 1; create index i2 ON kb_o(n) WHERE k='a'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(query, "a").Scan(&got); err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(query, "B").Scan(&got); err != nil || got != "q" {
+		t.Fatal(got, err)
+	}
+}
+
+type kbCountingStmt struct {
+	driver.Stmt
+	closes int
+}
+
+func (s *kbCountingStmt) Close() error { s.closes++; return nil }
+
+func TestKBStatementsRelease(t *testing.T) {
+	base, err := registeredSQLiteDriver()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := (kbConnector{base: base, dsn: ":memory:"}).Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := raw.(*kbConnection)
+	idle, busy := new(kbCountingStmt), new(kbCountingStmt)
+	c.statements = map[string]*kbStatement{
+		"idle": {Stmt: idle, owner: c, query: "idle"},
+		"busy": {Stmt: busy, owner: c, query: "busy", busy: true},
+	}
+	if err := c.evictIdle(); err != nil {
+		t.Error(err)
+	}
+	if idle.closes != 1 || busy.closes != 0 {
+		t.Error("eviction", idle.closes, busy.closes)
+	}
+	c.statements["busy"].busy = false
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if idle.closes != 1 || busy.closes != 1 {
+		t.Fatal("connection close", idle.closes, busy.closes)
+	}
+}
+
+func TestKBStatementsDiscardErrors(t *testing.T) {
+	db := openKBStatementTestDB(t, filepath.Join(t.TempDir(), kbRuntimeDBFile))
+	const query = "SELECT json(?) AS kb_value UNION ALL SELECT json(?)"
+	for _, args := range [][2]string{{"bad", "1"}, {"1", "bad"}} {
+		rows, err := db.Query(query, args[0], args[1])
+		if args[0] == "bad" {
+			if err == nil {
+				rows.Close()
+				t.Fatal("expected query error")
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rows.Next() || rows.Next() || rows.Err() == nil {
+				rows.Close()
+				t.Fatal("expected error on second row")
+			}
+		}
+		if _, s := kbStatementSnapshot(t, db, query); s != nil {
+			t.Fatal("failed statement retained", args)
+		}
+	}
 }

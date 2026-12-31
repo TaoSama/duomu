@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -36,6 +37,31 @@ type kbStatement struct {
 	owner *kbConnection
 	query string
 	busy  bool
+	stale bool
+}
+
+// A reprepare after CREATE INDEX can keep the old parameter sensitivity
+// and use a partial index even after its predicate no longer matches.
+// Treat leading comments conservatively and check every statement in scripts.
+var kbPlanChange = regexp.MustCompile(`(?i)^(CREATE\b|DROP\b|ALTER\b|ANALYZE\b|--|/\*)`)
+
+func (c *kbConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if len(c.statements) > 0 {
+		for part := range strings.SplitSeq(query, ";") {
+			if !kbPlanChange.MatchString(strings.TrimSpace(part)) {
+				continue
+			}
+			for _, s := range c.statements {
+				if s.busy {
+					s.stale = true
+				} else if err := s.discard(nil); err != nil {
+					return nil, err
+				}
+			}
+			break
+		}
+	}
+	return c.sqliteConnection.ExecContext(ctx, query, args)
 }
 
 // database/sql serializes driver calls on one connection, including Rows.Close.
@@ -58,7 +84,6 @@ func (c *kbConnection) QueryContext(ctx context.Context, query string, args []dr
 				return c.sqliteConnection.QueryContext(ctx, query, args)
 			}
 		}
-		// SQLite prepare_v2 recompiles on schema changes at the next step.
 		stmt, err := c.PrepareContext(ctx, query)
 		if err != nil {
 			return nil, err
@@ -110,7 +135,7 @@ type kbRows struct {
 }
 
 func (r *kbRows) Close() error {
-	if err := r.sqliteRows.Close(); err != nil {
+	if err := r.sqliteRows.Close(); err != nil || r.stmt.stale {
 		return r.stmt.discard(err)
 	}
 	r.stmt.busy = false
