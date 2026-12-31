@@ -440,9 +440,6 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
 
   const pageB = await context.newPage();
   attachErrorListeners(pageB, "tabB");
-  // Tab B runs slowly until it has worked through a frame older than tab A's snooze.
-  const cpuB = await context.newCDPSession(pageB);
-  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 4 });
   await pageB.goto(demo + "?failover=active#/duomu", { waitUntil: "networkidle" });
   await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
 
@@ -460,13 +457,13 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   await pageA.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
   await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
 
-  // Lagging Tab B now handles an authoritative frame from before "new1" existed; its warning row proves it did
+  // Only now does lagging Tab B get an authoritative frame from before "new1" existed; its warning row
+  // proves it has handled that frame
   await pageB.waitForFunction(() => document.querySelector("#conn")?.classList.contains("on"));
   await pageB.evaluate(() => window.demoResourceAlerts([
     { id: "older", dismiss_id: "older", machine_id: "hub", kind: "cache_low", severity: "warn", summary: "older warning" },
   ]));
   await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="older"]').waitFor({ state: "visible" });
-  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 
   // Also trigger foreground focus & visibilitychange on lagging Tab B. Storage changes reach Tab A in the
   // order Tab B made them, so once this last one arrives, any boomerang wipe has arrived too
