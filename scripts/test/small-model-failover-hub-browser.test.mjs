@@ -714,3 +714,56 @@ test("the demo has the hub's requests, fields and errors", async (t) => {
   const [real, fake] = [await hub.api(P), await demo(P)];
   assert.deepEqual(Object.keys(fake.data).sort(), Object.keys(real.data).sort(), "the provider list");
 });
+
+// The red bar on top of the main chat and the card in the settings, on one hub.
+for (const [width, lang] of [[1440, "zh"], [1440, "en"], [390, "zh"], [390, "en"]]) {
+  test(`the red bar shows only while no channel answers (${width}px, ${lang})`, async (t) => {
+    const ui = await open(t, { start: policy({ chain: [SLOT_ALT] }), width, lang, clock: true });
+    const chat = await ui.page.context().newPage();
+    chat.setDefaultTimeout(8000);
+    await chat.goto(`${hub.origin}/#/duomu`);
+    const red = chat.locator('.ta-row[data-alert-id^="small-model:"]'), takeover = ui.card.locator(".fb-cooldown");
+    const down = { status: 503 }, limited = { status: 429 }, minute = () => ui.page.clock.fastForward("01:01");
+    const answers = (primary, backup) => hub.control({ answers: { [PRIMARY.model]: primary, [SLOT_ALT.model]: backup } });
+    const call = () => hub.control({ call: PRIMARY });
+    const calls = async () => { const { calls: n } = await hub.control({}); return [n[PRIMARY.model] || 0, n[SLOT_ALT.model] || 0]; };
+
+    // The primary is limited, the backup answers: a line in the settings, no red bar.
+    await answers(limited, {});
+    for (let i = 0; i < 4; i++) await call();
+    assert.deepEqual(await calls(), [1, 4]);
+    await minute();
+    await takeover.waitFor();
+    assert.match(await takeover.innerText(), lang === "zh" ? /冷却至 .+ · 当前由备用 #1（备用推理网关）接管/ : /#1/);
+    await chat.waitForTimeout(300);
+    assert.equal(await red.count(), 0);
+
+    // It works again after the cooldown: the next call goes back by itself.
+    await answers({}, {});
+    await hub.control({ ahead_minutes: 16 });
+    await call();
+    assert.deepEqual(await calls(), [2, 4]);
+    await minute();
+    await takeover.waitFor({ state: "detached" });
+
+    // Nothing answers: the red bar shows. One answer from the backup, and it is gone.
+    await answers(limited, down);
+    for (let i = 0; i < 3; i++) await assert.rejects(call());
+    await red.waitFor();
+    assert.equal(await chat.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.SMALL_MODEL_SHOTS) {
+      await minute();
+      await chat.screenshot({ path: `${process.env.SMALL_MODEL_SHOTS}/${width}-${lang}-bar.png` });
+      await ui.page.locator(CARD).scrollIntoViewIfNeeded();
+      await ui.page.screenshot({ path: `${process.env.SMALL_MODEL_SHOTS}/${width}-${lang}-card.png` });
+    }
+    await answers(limited, {});
+    await hub.control({ ahead_minutes: 60 });
+    await call();
+    await red.waitFor({ state: "detached" });
+    await chat.reload();
+    await chat.locator("#resource-alert-bar").waitFor({ state: "attached" });
+    await chat.waitForTimeout(300);
+    assert.equal(await red.count(), 0, "still gone after a reload");
+  });
+}

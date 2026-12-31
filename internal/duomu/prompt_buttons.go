@@ -38,6 +38,9 @@ const (
 	promptPreviewSmallModelTO   = 45 * time.Second
 )
 
+// promptButtonsCaller is what alerts call the shortcut buttons.
+const promptButtonsCaller = "快捷按钮预览"
+
 // promptPreviewSmallModelBudget is the internal wall-clock budget for small-model
 // prompt preview calls (overridable in unit tests to avoid sleeping 45s).
 var promptPreviewSmallModelBudget = promptPreviewSmallModelTO
@@ -1965,29 +1968,37 @@ func (s *Server) refinePromptButtonSuggestionWithAI(ctx context.Context, desc st
 	if !ready {
 		return base, false
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
+	const budget = 12 * time.Second
 	sys := "You configure a Duomu shortcut button. Return ONLY valid JSON with keys: label (<=16 chars), icon (lucide kebab-case), tone (analysis|language|review|error), mode (draft|fill|preview), input_source (\"\"|draft|latest), mounts ({dock: none|top|tools|left|right|finder, session_scope: \"\"|main|single|dev, message: bool, selection: bool, selection_in: [chat|doc|file|inbox], code: bool, inbox: \"\"|ai|duomu|github}), prompt (concise Chinese instruction)."
-	reply, err := s.ext.smallModel.callProtocol(callCtx, smallModelCall{
-		proto:      p.Protocol,
-		baseURL:    p.BaseURL,
-		proxyURL:   p.ProxyURL,
-		machine:    s.ext.smallModel.defaultMachine(),
-		apiKey:     apiKey,
-		model:      chosenModel,
-		sysPrompt:  sys,
-		userPrompt: desc,
-		maxTokens:  600,
-	})
-	if err != nil {
-		return base, false
-	}
-	raw := strings.TrimSpace(reply)
-	if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
-		raw = raw[start : end+1]
+	sm := s.ext.smallModel
+	var perAttempt time.Duration
+	if sm.hasEligibleBackup(p.ID, chosenModel) {
+		perAttempt = budget / 2
 	}
 	var parsed PromptButtonConfig
-	if json.Unmarshal([]byte(raw), &parsed) != nil {
+	_, err := sm.callWithFallback(ctx, smallModelFallbackOpts{
+		primaryProvider:      p,
+		primaryAPIKey:        apiKey,
+		primaryModel:         chosenModel,
+		machine:              sm.defaultMachine(),
+		caller:               promptButtonsCaller,
+		sysPrompt:            sys,
+		userPrompt:           desc,
+		maxTokens:            600,
+		perAttemptTimeout:    perAttempt,
+		backupAttemptTimeout: perAttempt,
+		totalBudget:          budget,
+		alertOnAllFailed:     sm.hasConfiguredBackup(p.ID, chosenModel),
+		validateReply: func(reply string) error {
+			raw := strings.TrimSpace(reply)
+			if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
+				raw = raw[start : end+1]
+			}
+			parsed = PromptButtonConfig{}
+			return json.Unmarshal([]byte(raw), &parsed)
+		},
+	})
+	if err != nil {
 		return base, false
 	}
 	parsed.Enabled = true
@@ -2060,7 +2071,7 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
 		machine:              machine,
-		caller:               "快捷按钮预览",
+		caller:               promptButtonsCaller,
 		sysPrompt:            asidePreamble,
 		userPrompt:           string(payload),
 		maxTokens:            promptPreviewMaxTokens,
@@ -2100,7 +2111,7 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
 		machine:              machine,
-		caller:               "快捷按钮预览",
+		caller:               promptButtonsCaller,
 		sysPrompt:            asidePreamble,
 		userPrompt:           string(payload),
 		maxTokens:            promptPreviewMaxTokens,

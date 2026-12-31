@@ -549,9 +549,8 @@ func TestSmallModelFailoverExecR1P8_SelfOrInvalidBackupKeepsPrimaryBehavior(t *t
 	}
 }
 
-// R1 P1-9: Prompt button AI generation (refinePromptButtonSuggestionWithAI) is
-// out of scope and MUST NOT fail over to fallback channels.
-func TestSmallModelFailoverExecR1P9_PromptButtonAIGenerationDoesNotFailover(t *testing.T) {
+// R1 P1-9: Prompt button AI generation uses the backups like every other caller.
+func TestSmallModelFailoverExecR1P9_PromptButtonAIGenerationFailsOver(t *testing.T) {
 	var primCalls, bakCalls atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -564,7 +563,7 @@ func TestSmallModelFailoverExecR1P9_PromptButtonAIGenerationDoesNotFailover(t *t
 		bakCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]any{"content": `{"label":"翻译","icon":"languages","tone":"language","mode":"preview","prompt":"翻译为中文"}`}}},
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"label":"翻译","icon":"languages","tone":"language","mode":"preview","mounts":{"message":true},"prompt":"翻译为中文"}`}}},
 		})
 	}))
 	defer mock.Close()
@@ -588,12 +587,12 @@ func TestSmallModelFailoverExecR1P9_PromptButtonAIGenerationDoesNotFailover(t *t
 	}
 
 	base := PromptButtonConfig{ID: "btn_1", Label: "默认", Prompt: "原始提示词", Enabled: true}
-	_, ok := sp.s.refinePromptButtonSuggestionWithAI(context.Background(), "帮我做一个翻译按钮", base)
-	if ok {
-		t.Fatal("refinePromptButtonSuggestionWithAI should fail when primary fails instead of failing over")
+	item, ok := sp.s.refinePromptButtonSuggestionWithAI(context.Background(), "帮我做一个翻译按钮", base)
+	if !ok || item.Label != "翻译" {
+		t.Fatalf("the backup's suggestion was not used: %+v ok=%v", item, ok)
 	}
-	if primCalls.Load() != 1 || bakCalls.Load() != 0 {
-		t.Fatalf("AI generation calls: prim=%d bak=%d, want prim=1 bak=0", primCalls.Load(), bakCalls.Load())
+	if primCalls.Load() != 1 || bakCalls.Load() != 1 {
+		t.Fatalf("AI generation calls: prim=%d bak=%d, want 1 and 1", primCalls.Load(), bakCalls.Load())
 	}
 }
 

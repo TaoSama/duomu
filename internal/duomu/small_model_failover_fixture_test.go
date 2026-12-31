@@ -139,6 +139,7 @@ func TestSmallModelFailoverFixtureHub(t *testing.T) {
 			_, err := sm.callWithFallback(r.Context(), smallModelFallbackOpts{
 				primaryProvider: p, primaryAPIKey: key, primaryModel: cmd.Call.Model,
 				userPrompt: "ping", maxTokens: 8, perAttemptTimeout: 5 * time.Second,
+				caller: "飞书规则「分流」", observeAlerts: true,
 			})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)

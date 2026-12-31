@@ -161,8 +161,9 @@ type smallModelFallbackOpts struct {
 	backupAttemptTimeout time.Duration
 	totalBudget          time.Duration
 	validateReply        func(reply string) error
-	observeAlerts        bool // observe on both primary success and failure
-	alertOnAllFailed     bool // observe when failover ran (success resets streak; all-failed alerts)
+	// Successes always count: they end an alert whoever raised it.
+	observeAlerts    bool // count failures
+	alertOnAllFailed bool // count failures when a backup is configured
 }
 
 type smallModelFallbackResult struct {
@@ -380,12 +381,10 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			}
 			return smallModelFallbackResult{Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 1}, err
 		}
-		if opts.observeAlerts || opts.alertOnAllFailed {
-			sm.observeCallOutcome(smallModelOutcome{
-				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-				machine: opts.machine, caller: opts.caller,
-			})
-		}
+		sm.observeCallOutcome(smallModelOutcome{
+			providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+			machine: opts.machine, caller: opts.caller,
+		})
 		return smallModelFallbackResult{
 			Reply: reply, Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 1,
 		}, nil
@@ -472,12 +471,10 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			if cand.IsPrimary {
 				restored := sm.recordPrimarySuccessWithEpoch(cand.Provider.ID, cand.Model, cand.ConfigEpoch)
 				sm.logPrimaryRestored(cand.Provider, cand.Model, restored)
-				if opts.observeAlerts || opts.alertOnAllFailed {
-					sm.observeCallOutcome(smallModelOutcome{
-						providerID: cand.Provider.ID, providerName: cand.Provider.Name, model: cand.Model,
-						machine: opts.machine, caller: opts.caller,
-					})
-				}
+				sm.observeCallOutcome(smallModelOutcome{
+					providerID: cand.Provider.ID, providerName: cand.Provider.Name, model: cand.Model,
+					machine: opts.machine, caller: opts.caller,
+				})
 				return smallModelFallbackResult{
 					Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,
 					UsedBackup: false, Attempted: attempted,
@@ -486,15 +483,11 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			if sm.recordBackupSuccess(primary.ID, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey, primary.ProxyURL) {
 				sm.logSwitchToBackup(primary, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey)
 			}
-			// Backup handled the call cleanly: break failure streak silently without
-			// falsely marking the cooling primary itself as recovered.
-			if opts.observeAlerts || opts.alertOnAllFailed {
-				sm.observeCallOutcome(smallModelOutcome{
-					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
-					backupHandled: true, primaryFailed: firstPrimaryErr != nil,
-				})
-			}
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+				machine: opts.machine, caller: opts.caller,
+				backupHandled: true,
+			})
 			return smallModelFallbackResult{
 				Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,
 				UsedBackup: true, SlotID: cand.SlotID, SlotNumber: cand.SlotNumber,
@@ -619,19 +612,17 @@ func (sm *smallModelHost) callStreamWithFallback(
 			}
 			return nil
 		})
-		if opts.observeAlerts || opts.alertOnAllFailed {
-			if callErr == nil {
-				sm.observeCallOutcome(smallModelOutcome{
-					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
-				})
-			} else if !emitted && !clientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(callErr, errSmallModelTruncated) {
-				sm.observeCallOutcome(smallModelOutcome{
-					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
-					apiKey: opts.primaryAPIKey, proxyURL: primary.ProxyURL, err: callErr,
-				})
-			}
+		if callErr == nil {
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+				machine: opts.machine, caller: opts.caller,
+			})
+		} else if (opts.observeAlerts || opts.alertOnAllFailed) && !emitted && !clientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(callErr, errSmallModelTruncated) {
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+				machine: opts.machine, caller: opts.caller,
+				apiKey: opts.primaryAPIKey, proxyURL: primary.ProxyURL, err: callErr,
+			})
 		}
 		return smallModelFallbackResult{
 			Reply: reply, Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 1,
@@ -731,12 +722,10 @@ func (sm *smallModelHost) callStreamWithFallback(
 			if cand.IsPrimary {
 				restored := sm.recordPrimarySuccessWithEpoch(cand.Provider.ID, cand.Model, cand.ConfigEpoch)
 				sm.logPrimaryRestored(cand.Provider, cand.Model, restored)
-				if opts.observeAlerts || opts.alertOnAllFailed {
-					sm.observeCallOutcome(smallModelOutcome{
-						providerID: cand.Provider.ID, providerName: cand.Provider.Name, model: cand.Model,
-						machine: opts.machine, caller: opts.caller,
-					})
-				}
+				sm.observeCallOutcome(smallModelOutcome{
+					providerID: cand.Provider.ID, providerName: cand.Provider.Name, model: cand.Model,
+					machine: opts.machine, caller: opts.caller,
+				})
 				return smallModelFallbackResult{
 					Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,
 					UsedBackup: false, Attempted: attempted,
@@ -745,13 +734,11 @@ func (sm *smallModelHost) callStreamWithFallback(
 			if sm.recordBackupSuccess(primary.ID, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey, primary.ProxyURL) {
 				sm.logSwitchToBackup(primary, primaryModel, cand, firstPrimaryErr, opts.primaryAPIKey)
 			}
-			if opts.observeAlerts || opts.alertOnAllFailed {
-				sm.observeCallOutcome(smallModelOutcome{
-					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller,
-					backupHandled: true, primaryFailed: firstPrimaryErr != nil,
-				})
-			}
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
+				machine: opts.machine, caller: opts.caller,
+				backupHandled: true,
+			})
 			return smallModelFallbackResult{
 				Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,
 				UsedBackup: true, SlotID: cand.SlotID, SlotNumber: cand.SlotNumber,

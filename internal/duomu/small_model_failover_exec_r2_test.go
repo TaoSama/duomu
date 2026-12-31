@@ -361,30 +361,24 @@ func TestSmallModelFailoverExecR2_P1_BackupSuccessDoesNotFalselyEmitPrimaryRecov
 			okCount++
 		}
 	}
+	if alerts := sp.smallModelAlertViews(now); len(alerts) != 0 {
+		t.Fatalf("the backup answers, yet the bar is still there: %+v", alerts)
+	}
 	if okCount != 0 {
 		t.Fatalf("must NOT emit small_model_ok while primary is still cooling, got %d logs", okCount)
 	}
 
-	// Step 3: Advance clock past 15m cooldown, primary recovers and succeeds 3 times -> NOW small_model_ok fires!
+	// Step 3: past the cooldown the next call goes back to the primary by itself.
 	now = now.Add(16 * time.Minute)
 	primaryHealthy.Store(true)
-	for i := 1; i <= 3; i++ {
-		if _, err := sm.classify(context.Background(), rule, ev); err != nil {
-			t.Fatalf("primary recovery call %d failed: %v", i, err)
-		}
+	if _, err := sm.classify(context.Background(), rule, ev); err != nil {
+		t.Fatalf("primary recovery call failed: %v", err)
 	}
-	allLogs3, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	if primaryCalls.Load() != primBefore+1 {
+		t.Fatal("the primary was not retried after its cooldown")
 	}
-	okCountAfter := 0
-	for _, l := range allLogs3 {
-		if l.Kind == smallModelAlertLogOK {
-			okCountAfter++
-		}
-	}
-	if okCountAfter == 0 {
-		t.Fatalf("expected small_model_ok once primary itself succeeded 3 times")
+	if view := sm.failoverView(); len(view.ActiveTakeovers) != 0 || len(sm.failoverRuntime.Takeovers) != 0 {
+		t.Fatalf("still on the backup: %+v", view.ActiveTakeovers)
 	}
 }
 
@@ -740,168 +734,6 @@ func TestSmallModelFailoverExecR3_PreviewConcurrentAllHangAlertsExactlyOnceAndUs
 	sm.mu.Unlock()
 	if !cancelEntry.CooldownEnd.IsZero() {
 		t.Fatalf("user cancel must NOT cool primary, got cooldown %v", cancelEntry.CooldownEnd)
-	}
-}
-
-// R3 P2: While an alert is active, sequence [primary OK x2] -> [primary fails
-// and backup catches it] -> [primary OK x1] MUST reset primary's consecutive
-// success counter on the primary failure so it does NOT falsely emit small_model_ok
-// until primary genuinely succeeds 3 consecutive times.
-func TestSmallModelFailoverExecR3_P2_PrimaryFailCaughtByBackupResetsRecoveryStreak(t *testing.T) {
-	var primMode atomic.Int32 // 0=ok, 1=503
-	var bakMode atomic.Int32  // 0=ok, 1=503
-	var primHits atomic.Int32
-	var bakHits atomic.Int32
-
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		model, _ := body["model"].(string)
-		switch model {
-		case "prim-seq":
-			primHits.Add(1)
-			if primMode.Load() == 1 {
-				http.Error(w, `{"error":{"message":"prim 503"}}`, http.StatusServiceUnavailable)
-				return
-			}
-		case "bak-seq":
-			bakHits.Add(1)
-			if bakMode.Load() == 1 {
-				http.Error(w, `{"error":{"message":"bak 503"}}`, http.StatusServiceUnavailable)
-				return
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]any{"content": `{"match":true,"reason":"ok"}`}}},
-		})
-	}))
-	defer mock.Close()
-
-	sp, h, _ := newExtTestHub(t)
-	enableSmallModelForTest(t, h)
-	sm := h.smallModel
-	now := time.Date(2026, 12, 30, 23, 30, 0, 0, time.UTC)
-	sm.failoverNow = func() time.Time { return now }
-
-	pPrim, _ := sm.upsertProvider(SmallModelUpsert{
-		Name: "PrimSeq", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
-		Models: []string{"prim-seq"}, DefaultModel: "prim-seq", APIKey: "sk-1",
-	})
-	pBak, _ := sm.upsertProvider(SmallModelUpsert{
-		Name: "BakSeq", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
-		Models: []string{"bak-seq"}, DefaultModel: "bak-seq", APIKey: "sk-2",
-	})
-	if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
-		Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
-		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-seq"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	rule := ExtWatchRule{
-		ID: "r-seq", Name: "SeqRule", Action: watchActionSemantic,
-		Semantic: map[string]any{
-			"provider_id": pPrim.ID, "model": "prim-seq",
-			"filter_prompt": "match", "llm_prompt": "reply",
-		},
-	}
-	ev := IngressEvent{Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "hello"}
-
-	// Step 1: Both fail 3x -> active small_model_fail alert.
-	primMode.Store(1)
-	bakMode.Store(1)
-	for i := 0; i < 3; i++ {
-		if _, err := sm.classify(context.Background(), rule, ev); err == nil {
-			t.Fatalf("all-fail round %d: expected error", i+1)
-		}
-	}
-	logsFail, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundFail := false
-	for _, l := range logsFail {
-		if l.Kind == smallModelAlertLogFail {
-			foundFail = true
-		}
-	}
-	if !foundFail {
-		t.Fatalf("expected active small_model_fail alert after 3 all-fail rounds")
-	}
-
-	// Advance past exponential backoff cooldown (15m -> 30m -> 60m); primary succeeds 2x.
-	now = now.Add(65 * time.Minute)
-	primMode.Store(0)
-	bakMode.Store(0)
-	primBefore := primHits.Load()
-	bakBefore := bakHits.Load()
-	for i := 0; i < 2; i++ {
-		if _, err := sm.classify(context.Background(), rule, ev); err != nil {
-			t.Fatalf("primary ok %d failed: %v", i+1, err)
-		}
-	}
-	if primHits.Load()-primBefore != 2 || bakHits.Load()-bakBefore != 0 {
-		t.Fatalf("expected 2 primary hits and 0 backup hits, got prim=%d bak=%d",
-			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
-	}
-
-	// Step 2: Primary actually fails (1st transient 503, not yet cooled), backup catches it ->
-	// primary's consecutiveSuccesses MUST reset from 2 to 0.
-	primMode.Store(1)
-	primBefore, bakBefore = primHits.Load(), bakHits.Load()
-	if _, err := sm.classify(context.Background(), rule, ev); err != nil {
-		t.Fatalf("backup catch failed: %v", err)
-	}
-	if primHits.Load()-primBefore != 1 || bakHits.Load()-bakBefore != 1 {
-		t.Fatalf("step 2 expected 1 primary fail + 1 backup catch, got prim=%d bak=%d",
-			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
-	}
-
-	// Step 3: Primary succeeds 1x -> MUST NOT emit small_model_ok yet
-	// (only 1 genuine consecutive primary success; on old code 2+1=3 falsely emitted small_model_ok).
-	primMode.Store(0)
-	primBefore, bakBefore = primHits.Load(), bakHits.Load()
-	if _, err := sm.classify(context.Background(), rule, ev); err != nil {
-		t.Fatalf("primary ok after fail failed: %v", err)
-	}
-	if primHits.Load()-primBefore != 1 || bakHits.Load()-bakBefore != 0 {
-		t.Fatalf("step 3 expected 1 primary hit + 0 backup hits, got prim=%d bak=%d",
-			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
-	}
-	logsMid, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, l := range logsMid {
-		if l.Kind == smallModelAlertLogOK {
-			t.Fatalf("must NOT emit small_model_ok after [ok, ok, prim-fail/bak-ok, ok]")
-		}
-	}
-
-	// Step 4: Two more consecutive primary OKs (total 3 consecutive) -> NOW emits small_model_ok!
-	primBefore, bakBefore = primHits.Load(), bakHits.Load()
-	for i := 0; i < 2; i++ {
-		if _, err := sm.classify(context.Background(), rule, ev); err != nil {
-			t.Fatalf("final primary ok %d failed: %v", i+1, err)
-		}
-	}
-	if primHits.Load()-primBefore != 2 || bakHits.Load()-bakBefore != 0 {
-		t.Fatalf("step 4 expected 2 primary hits + 0 backup hits, got prim=%d bak=%d",
-			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
-	}
-	logsEnd, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundOK := false
-	for _, l := range logsEnd {
-		if l.Kind == smallModelAlertLogOK {
-			foundOK = true
-		}
-	}
-	if !foundOK {
-		t.Fatalf("expected small_model_ok after 3 genuine consecutive primary successes")
 	}
 }
 

@@ -733,12 +733,10 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 					sm.logSwitchToBackup(in.primary, in.model, cand, firstPrimaryErr, in.apiKey)
 				}
 			}
-			// Backup handled the request cleanly: break failure streak silently
-			// without falsely marking a cooling primary as recovered.
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
 				machine: in.execMachine, caller: in.caller,
-				backupHandled: true, primaryFailed: firstPrimaryErr != nil,
+				backupHandled: true,
 			})
 		}
 		verdict := watchActionIgnore

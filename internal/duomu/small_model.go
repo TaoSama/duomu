@@ -371,6 +371,12 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 		defModel = models[0]
 	}
 
+	endpointOrSecretChanged := false
+	defer func() { // after sm.mu is released
+		if endpointOrSecretChanged && sm.h != nil {
+			sm.h.sp.forgetSmallModelProviderAlerts(id)
+		}
+	}()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -422,7 +428,7 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 		}
 	}
 	runtimeChanged := false
-	endpointOrSecretChanged := idx < 0 || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || secretsChanged
+	endpointOrSecretChanged = idx < 0 || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || secretsChanged
 	if endpointOrSecretChanged {
 		sm.bumpProviderEpochLocked(id)
 	}

@@ -286,29 +286,14 @@ func TestSmallModelAlertRecoveryNotification(t *testing.T) {
 	sp.sendNotificationsForce(true)
 	_ = waitPushNotes(t, ps, 1)
 
-	// 2 successes followed by a failure must NOT recover.
+	// The first success sends "已恢复" and clears the alert bar.
 	record(3*time.Minute, nil)
-	record(4*time.Minute, nil)
-	if views := sp.resourceAlertViews(*cur); len(views) != 1 {
-		t.Fatalf("should still be alerting after 2 successes: %+v", views)
-	}
-	record(5*time.Minute, failErr)
-
-	// 2 successes after failure still not enough.
-	record(6*time.Minute, nil)
-	record(7*time.Minute, nil)
-	if views := sp.resourceAlertViews(*cur); len(views) != 1 {
-		t.Fatalf("should still be alerting after reset + 2 successes: %+v", views)
-	}
-
-	// 3rd consecutive success sends "已恢复" and clears the alert bar.
-	record(8*time.Minute, nil)
 	if views := sp.resourceAlertViews(*cur); len(views) != 0 {
-		t.Fatalf("alert view should clear after 3 consecutive successes: %+v", views)
+		t.Fatalf("alert view should clear after one success: %+v", views)
 	}
 	sp.sendNotificationsForce(true)
 	notes := waitPushNotes(t, ps, 1)
-	if !strings.Contains(notes[0].Body, "小模型已恢复：gateway-rec / mini-rec") || !strings.Contains(notes[0].Body, "已连续成功 3 次") {
+	if !strings.Contains(notes[0].Body, "小模型已恢复：gateway-rec / mini-rec") || !strings.Contains(notes[0].Body, "已连续成功 1 次（此前共失败 3 次，12:00–12:02）") {
 		t.Errorf("unexpected recovery push body: %q", notes[0].Body)
 	}
 
@@ -322,22 +307,30 @@ func TestSmallModelAlertRecoveryNotification(t *testing.T) {
 		t.Fatalf("activity_logs recovery count = %d, want 1", len(okLogs))
 	}
 
-	// 4th success must NOT emit another recovery notification.
+	// Further successes must NOT emit another recovery notification.
 	record(9*time.Minute, nil)
 	sp.mu.Lock()
 	bufLen := len(sp.notifyBuf)
 	sp.mu.Unlock()
 	if bufLen != 0 {
-		t.Fatalf("4th success emitted duplicate recovery notice: buf=%d", bufLen)
+		t.Fatalf("another success emitted duplicate recovery notice: buf=%d", bufLen)
 	}
 
-	// Flapping again inside the 1h cooldown stays suppressed and does not emit spurious recovery later.
+	// A new outage inside the 1h cooldown shows the bar again, and pushes
+	// neither its start nor its end.
 	record(10*time.Minute, failErr)
 	record(11*time.Minute, failErr)
+	if views := sp.resourceAlertViews(*cur); len(views) != 0 {
+		t.Fatalf("failures from before the recovery still count: %+v", views)
+	}
 	record(12*time.Minute, failErr)
+	if views := sp.resourceAlertViews(*cur); len(views) != 1 || !strings.Contains(views[0].Reason, "连续失败 3 次（12:10–12:12）") {
+		t.Fatalf("a new outage must show the bar: %+v", views)
+	}
 	record(13*time.Minute, nil)
-	record(14*time.Minute, nil)
-	record(15*time.Minute, nil)
+	if views := sp.resourceAlertViews(*cur); len(views) != 0 {
+		t.Fatalf("alert view should clear again: %+v", views)
+	}
 	sp.mu.Lock()
 	bufLen = len(sp.notifyBuf)
 	sp.mu.Unlock()

@@ -189,7 +189,7 @@ func smallModelIsQuotaMessage(msg string) bool {
 	for _, token := range []string{
 		"insufficient_quota", "quota_exceeded", "quota exceeded",
 		"insufficient_balance", "insufficient balance", "credit balance is too low",
-		"billing hard limit", "exceeded your current quota", "余额不足", "额度不足", "额度已用完",
+		"billing hard limit", "exceeded your current quota", "exceeded your usage quota", "余额不足", "额度不足", "额度已用完",
 	} {
 		if strings.Contains(lower, token) {
 			return true
@@ -257,6 +257,10 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 			}
 			return smFailoverNone, "", 0
 		case code >= 500:
+			// Gateways wrap an exhausted quota in a 502.
+			if smallModelIsQuotaMessage(callErr.message) {
+				return smFailoverImmediateCool, "quota", callErr.retryAfter
+			}
 			return smFailoverTransient, "server", callErr.retryAfter
 		}
 	}
@@ -755,6 +759,21 @@ func (sm *smallModelHost) recordTargetFailureWithEpoch(providerID, model, apiKey
 	}
 	ensureMap(&sm.failoverRuntime.Targets)
 	entry := sm.failoverRuntime.Targets[key]
+	if !forceCool && now.Before(entry.CooldownEnd) {
+		// Calls that were already under way, or that tried this channel as the
+		// last resort, belong to the cooldown that is running. Only the upstream
+		// naming a later time moves its end.
+		wait := min(retryAfter, smallModelRetryAfterMax)
+		if !now.Add(wait).After(entry.CooldownEnd) {
+			return entry, true
+		}
+		entry.CooldownEnd, entry.CooldownDuration, entry.CooldownSource = now.Add(wait), wait, "retry_after"
+		sm.failoverRuntime.Targets[key] = entry
+		if saveErr := sm.saveFailoverRuntimeLocked(); saveErr != nil {
+			log.Printf("small-model: save extended cooldown: %v", saveErr)
+		}
+		return entry, true
+	}
 	entry.ProviderID = providerID
 	entry.Model = model
 	entry.Reason = reason
@@ -1038,12 +1057,12 @@ func (sm *smallModelHost) failoverView() SmallModelFailoverView {
 			v.Status = "no_key"
 		case !providerSupportsModel(prov, slot.Model):
 			v.Status = "model_unavailable"
-		case activeSlotIDs[slot.ID]:
-			v.Status = "active"
 		case !tEntry.CooldownEnd.IsZero() && now.Before(tEntry.CooldownEnd):
 			v.Status = "limited"
 			v.CooldownEnd = tEntry.CooldownEnd
 			v.ErrorSummary = tEntry.ErrorSummary
+		case activeSlotIDs[slot.ID]:
+			v.Status = "active"
 		case tEntry.LastProbeResult != "":
 			v.Status = tEntry.LastProbeResult
 			v.ErrorSummary = tEntry.LastProbeError
@@ -1452,6 +1471,7 @@ func (sm *smallModelHost) probePrimary(ctx context.Context, providerID, model st
 		// Only report restored=true if the provider config epoch is still current.
 		if sm.providerEpoch(providerID) == outcome.configEpoch {
 			out.Restored = true
+			sm.observeCallOutcome(smallModelOutcome{providerID: providerID, providerName: prov.Name, model: model})
 		}
 		if restored != nil {
 			pName := orStr(prov.Name, providerID)

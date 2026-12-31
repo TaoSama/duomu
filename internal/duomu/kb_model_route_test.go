@@ -632,7 +632,7 @@ func TestKBRouteOldNodeKeepsPrimary(t *testing.T) {
 func TestKBRouteIgnoresReportsFromEarlierDecision(t *testing.T) {
 	bothKBOwners(t, func(t *testing.T, remote bool) {
 		f := newKBRouteFixture(t, remote, "b1")
-		for range smallModelAlertRecoverySuccesses {
+		for range 3 {
 			if err := f.call(t.Context()); err != nil {
 				t.Fatal(err)
 			}

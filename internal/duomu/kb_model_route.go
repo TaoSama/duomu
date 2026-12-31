@@ -188,7 +188,7 @@ func (r *kbModelRouter) settle(sm *smallModelHost, id string, out *smallModelOut
 		if sm.recordBackupSuccess(r.primary.ID, r.primaryModel, cand, primaryErr, r.primaryKey, r.primary.ProxyURL) {
 			sm.logSwitchToBackup(r.primary, r.primaryModel, cand, primaryErr, r.primaryKey)
 		}
-		out.backupHandled, out.primaryFailed = true, primaryErr != nil
+		out.backupHandled = true
 		return true
 	}
 	if action, _, _ := classifySmallModelFailoverError(out.err); action == smFailoverNone {
@@ -196,6 +196,7 @@ func (r *kbModelRouter) settle(sm *smallModelHost, id string, out *smallModelOut
 		return true
 	}
 	sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, out.err, cand.ConfigEpoch, r.probing)
+	r.probing = false // jobs that failed at the same time lengthen the cooldown once
 	if cand.IsPrimary {
 		r.primaryErr = out.err
 	}
