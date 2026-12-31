@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -235,6 +236,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		ownerSpoke = !echo
 	}
 	receipts := h.ownerSaw(pendingConfirms, in.At, quoted)
+	if ownerSpoke {
+		h.learnConfirmsShown(pendingConfirms)
+	}
+	stops := ownerSpoke && ownerStops(cmp.Or(request, in.Text))
 	var goesOn map[string]bool
 	if ownerSpoke && in.agreesPlainly(reqStr) {
 		goesOn = h.confirmsGoOnLocked(pendingConfirms)
@@ -324,7 +329,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			applyTriggerContextWindow(t, &ctxWin)
 			if ownerSpoke && t.Status != "ignored" {
 				c.setAsk(topic, func(a *ConvAsk) {
-					t.OwnerApproved, t.PromptNote = a.settleOwnerConfirms(in.agreesPlainly(reqStr), quoted, in.ID, in.Text, now, receipts, store, m)
+					t.OwnerApproved, t.PromptNote = a.settleOwnerConfirms(in.agreesPlainly(reqStr), stops, quoted, in.ID, in.Text, now, receipts, store, m)
 				})
 				ownerSpoke = false
 			}
@@ -370,7 +375,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 	if ownerSpoke { // not a request, so it agrees to nothing
-		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, quoted, in.ID, in.Text, now, receipts, store, m) })
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, stops, quoted, in.ID, in.Text, now, receipts, store, m) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)

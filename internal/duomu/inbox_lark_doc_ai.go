@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -286,6 +287,8 @@ type docOwnerReply struct {
 	text   string
 	at     time.Time
 	agrees bool // to the calls waiting in that thread
+	stops  bool // the approved ones too
+	thread []extproto.LarkDocReply
 }
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, []docOwnerReply, error) {
@@ -313,14 +316,14 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 			if _, fresh := unseen[floor]; !fresh || docAIEcho(comment.ID, reply, owner, sends, footer) {
 				continue
 			}
+			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			if owner {
-				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: time.Unix(reply.At, 0)})
+				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: time.Unix(reply.At, 0), stops: ownerStops(cmp.Or(request, reply.Text)), thread: comment.Replies})
 			}
 			if reply.At <= cutoff.Unix() {
 				continue
 			}
 			mentions := docReplyMentions(reply)
-			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			otherTrigger := false
 			switch {
 			case !docAIOn:

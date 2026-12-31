@@ -102,7 +102,8 @@ type ownerConfirm struct {
 	WatchRuleID     string         `json:"watch_rule_id,omitempty"`
 	WatchNoAIFooter bool           `json:"watch_no_ai_footer,omitempty"`
 	At              time.Time      `json:"at"`
-	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
+	Answer          string         `json:"answer,omitempty"`  // the send that shows it to the owner
+	ShownAt         time.Time      `json:"shown_at,omitzero"` // when Feishu has that send, see owner_confirm_shown.go
 	Approved        bool           `json:"approved,omitempty"`
 	Digests         string         `json:"digests,omitempty"` // of the files it sends, see confirmDigests
 	Account         string         `json:"account,omitempty"` // the Feishu account it was asked for
@@ -179,8 +180,10 @@ func (a ConvAsk) quotedConfirmState(quoted string) string {
 
 // A quoted yes can only approve the named answer. An unrelated yes must
 // never turn into a refusal of the answers that are still waiting.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt, store *extStore, m *ExtManifest) (approved []ownerConfirm, note string) {
-	holds := ownerHoldsBack.MatchString(text)
+// Vague words refuse only what is not approved yet; what is approved or under
+// way takes a plain word to stop, see ownerStops.
+func (a *ConvAsk) settleOwnerConfirms(agrees, stops bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt, store *extStore, m *ExtManifest) (approved []ownerConfirm, note string) {
+	holds := stops || ownerHoldsBack.MatchString(text)
 	var matched, awaiting, alreadyApproved bool
 	if quoted != "" {
 		for _, c := range a.Confirms {
@@ -245,13 +248,13 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 		switch {
 		case c.expired(now):
 			continue
-		case holds && (c.Approved || c.Answer != "") && selected:
+		case selected && (stops && c.Approved || holds && !c.Approved && c.Answer != ""):
 			if c.Approved {
 				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now, AnswerMessage: receipt.message})
 			}
 			canceled = append(canceled, store.canceledConfirmLabel(m, c))
 			continue
-		case !holds && !c.Approved && receipt.seen && !agrees:
+		case !holds && !c.Approved && receipt.passed && !agrees:
 			continue
 		case agrees && !c.Approved && receipt.seen && selected:
 			c.Approved, c.By, c.ByText = true, message, text
@@ -260,13 +263,13 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 		kept = append(kept, c)
 	}
 	a.Confirms = kept
-	if holds {
+	if stops {
 		a.stopClaimed(now, selects)
-		if len(canceled) > 0 {
-			note = "请告诉本人，以下待确认动作已作废：" + strings.Join(canceled, "、") + "。"
-			if unresolved {
-				note += "分不清你引用的是哪一条，所以上面这几条都先作废了。还要发的话，请重新提一次。"
-			}
+	}
+	if len(canceled) > 0 {
+		note = "请告诉本人，以下待确认动作已作废：" + strings.Join(canceled, "、") + "。"
+		if unresolved {
+			note += "分不清你引用的是哪一条，所以上面这几条都先作废了。还要发的话，请重新提一次。"
 		}
 	}
 	return approved, note
@@ -312,12 +315,14 @@ func (a ConvAsk) running() bool {
 type ownerReceipt struct {
 	message string
 	missing bool
-	seen    bool
+	seen    bool // the owner had it before they wrote, so a yes may be to it
+	passed  bool // it was out by then, so anything but a yes drops it
 }
 
-// Read the outbox before opening a write transaction. A missing receipt
-// counts towards ambiguity but cannot authorize a call. DoneAt is the hub's
-// bookkeeping time, so a matching native reply takes precedence over it.
+// Read the outbox before opening a write transaction. A missing receipt, or
+// one whose time in Feishu is not known yet, counts towards ambiguity but
+// cannot authorize a call. at is Feishu's time too: a yes from the same instant
+// may have been written before the answer showed. Quoting the answer proves it.
 func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string) map[string]ownerReceipt {
 	receipts := make(map[string]ownerReceipt)
 	for _, c := range confirms {
@@ -335,9 +340,16 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string)
 			}
 			receipts[c.Answer] = r
 		default:
+			quotes := quoted != "" && o.MessageID == quoted
+			out := c.ShownAt
+			if out.IsZero() {
+				out = o.DoneAt.Truncate(time.Second) // the hub's clock, good enough to drop it
+			}
 			receipts[c.Answer] = ownerReceipt{
 				message: o.MessageID,
-				seen:    quoted != "" && o.MessageID == quoted || !at.Before(o.DoneAt.Truncate(time.Second)),
+				missing: !quotes && c.ShownAt.IsZero(),
+				seen:    quotes || !c.ShownAt.IsZero() && at.After(c.ShownAt),
+				passed:  quotes || !at.Before(out),
 			}
 		}
 	}
@@ -355,13 +367,16 @@ type docConfirmResult struct {
 func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply, m *ExtManifest) map[docFloorKey]docConfirmResult {
 	approved := map[docFloorKey]docConfirmResult{}
 	for _, reply := range owned {
-		pending := c.askOf(reply.floor.comment).Confirms
+		pending := slices.Clone(c.askOf(reply.floor.comment).Confirms)
 		if len(pending) == 0 {
 			continue
 		}
+		for i := range pending {
+			pending[i].ShownAt = shownInThread(h.store.out(pending[i].Answer), reply)
+		}
 		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			calls, note := a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
+			calls, note := a.settleOwnerConfirms(reply.agrees, reply.stops, "", "", reply.text, h.sp.now(), receipts, h.store, m) // a comment is not withdrawn by message
 			approved[reply.floor] = docConfirmResult{calls, note}
 		})
 	}

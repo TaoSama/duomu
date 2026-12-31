@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -217,6 +218,11 @@ func (a *ConvAsk) lastAt() time.Time {
 		at = maxTime(at, c.At)
 	}
 	return at
+}
+
+// askTopics are the topics with something open, and "" for the conversation itself.
+func (c *InboxConv) askTopics() []string {
+	return append(slices.Collect(maps.Keys(c.Topics)), "")
 }
 
 // setAsk changes the chat's own request and agent, or a topic's.

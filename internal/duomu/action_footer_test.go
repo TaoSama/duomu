@@ -195,6 +195,7 @@ func TestConfirmedLarkActionsUseUnifiedFooter(t *testing.T) {
 			if err := h.store.putOut(settled); err != nil {
 				t.Fatal(err)
 			}
+			h.setConfirmShown(settled.Conv, settled.Ref, settled.DoneAt)
 
 			agreed := receiveLarkxTrigger(t, sp, h, extproto.Message{
 				ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
@@ -375,6 +376,7 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 				if err := h.store.putOut(settled); err != nil {
 					t.Fatal(err)
 				}
+				h.setConfirmShown(settled.Conv, settled.Ref, settled.DoneAt)
 				agreed := receiveLarkxTrigger(t, sp, h, extproto.Message{
 					ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
 					SenderName: "示例本人", Thread: "root_1", Text: "/ai 确认",

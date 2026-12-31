@@ -108,6 +108,9 @@ func (f *ownerConfirmFixture) settle(ref, state string) {
 	if err := f.h.store.putOut(o); err != nil {
 		f.t.Fatal(err)
 	}
+	if state == extproto.DeliverySent {
+		f.h.setConfirmShown(o.Conv, ref, o.DoneAt)
+	}
 }
 
 func (f *ownerConfirmFixture) pending() []ownerConfirm {
