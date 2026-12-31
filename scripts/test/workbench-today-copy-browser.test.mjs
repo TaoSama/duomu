@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { installDemoRoute, startAtNoon } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -23,6 +23,7 @@ async function open(t, width, height, lang, failFeed = false) {
   t.after(() => context.close());
   const errors = [];
   await context.route("**/*", (route) => route.abort());
+  await startAtNoon(context);
   await installDemoRoute(context);
   await context.addInitScript((lg) => localStorage.setItem("duomu.lang", JSON.stringify(lg)), lang);
   if (failFeed) await context.addInitScript(() => {
