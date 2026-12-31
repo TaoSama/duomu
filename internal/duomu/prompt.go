@@ -193,7 +193,11 @@ func (h *Herdr) awaitReceiptWithLog(parentCtx context.Context, pane, probe strin
 			// the input box; anonymous collapsed pastes stay read-only.
 			if now.probeTyped && !before.probeTyped && now.status != "blocked" && !screenAsks(screen) &&
 				enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
-				if err := h.SendKeys(ctx, pane, "enter"); isPaneChanged(err) {
+				// A slow terminal leaves little of the wait: the key has its own.
+				enterCtx, cancelEnter := context.WithTimeout(parentCtx, promptConfirmWait)
+				err := h.SendKeys(enterCtx, pane, "enter")
+				cancelEnter()
+				if isPaneChanged(err) {
 					return err
 				} else if err == nil && r.Submitted == nil {
 					r.Submitted = receiptTime()
