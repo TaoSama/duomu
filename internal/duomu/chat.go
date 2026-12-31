@@ -1021,7 +1021,7 @@ type Approval struct {
 	Origin          *Quote           `json:"origin,omitempty"`
 	CommandBoundary string           `json:"command_boundary,omitempty"`
 	MessagePreview  *OutboundPreview `json:"message_preview,omitempty"`
-	foldedScreen    string           // visible Claude fullscreen prompt rows used for signed rejection
+	foldedScreen    string           // Claude hid part of what it asks: its visible rows, or the notice shown instead of the command
 	paneKind        string           // CLI observed before this screen was read
 	loginProxyError bool             // the full screen shows a proxy failure
 	after           int              // lines of other text below the menu
@@ -1199,6 +1199,7 @@ func parseApproval(screen string) Approval {
 	// reflow the dialog's text; a long rule marks where the dialog begins.
 	var lines []string
 	var rules []approvalRule
+	var dashes []int // where the lines Claude draws around a command are
 	width := 0
 	for _, l := range strings.Split(screen, "\n") {
 		width = max(width, cells(strings.TrimRight(l, " ")))
@@ -1207,6 +1208,9 @@ func parseApproval(screen string) Approval {
 			// Indented like the dialog's text, it is part of the text.
 			if ruleRe.MatchString(l) && approvalIndent(l) < 2 {
 				rules = append(rules, approvalRule{idx: len(lines)})
+			}
+			if strings.Contains(l, "╌╌╌") {
+				dashes = append(dashes, len(lines))
 			}
 			if len(lines) > 0 && lines[len(lines)-1] != "" {
 				lines = append(lines, "")
@@ -1316,15 +1320,19 @@ func parseApproval(screen string) Approval {
 	}
 	lastNumbered, footerStart := end, end+1
 	if numbered {
+		// All visible rows above the menu, even when a rule cuts the question
+		// shown on the card shorter.
+		prefix := allLines[:len(allLines)-len(lines)+start]
 		if marker, next, ok := claudeFoldedApproval(lines, start, end); ok {
-			// Include all visible rows above the menu, even when a rule
-			// cuts the question shown on the card shorter.
-			prefix := allLines[:len(allLines)-len(lines)+start]
 			a.foldedScreen = strings.Join(trimBlank(prefix), "\n") + "\n" + marker
 			footerStart = next
 		} else {
 			end = extendNumberedLastChoice(lines, end, width)
 			footerStart = end + 1
+			if claudeWithheldCommand(prefix, dashes) {
+				// The rows above are the transcript, which keeps changing.
+				a.foldedScreen = claudeWithheldNotice
+			}
 		}
 	}
 	multiSelect := false

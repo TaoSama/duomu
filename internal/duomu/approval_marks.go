@@ -278,7 +278,7 @@ func foldedApprovalMark(screen string, question []string) *approvalMark {
 			command = append(command, row)
 		}
 	}
-	if len(command) == 0 {
+	if len(command) == 0 && screen != claudeWithheldNotice {
 		return nil
 	}
 	if mark := commandApprovalMark(strings.Join(command, "\n")); mark != nil && mark.Tone == "danger" {

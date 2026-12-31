@@ -1,0 +1,30 @@
+❯ Read cmd.txt, then use the Bash tool to run its exact
+  single-line content as the command, verbatim. Do nothing
+  else. If denied, stop.
+
+  Read 1 file (ctrl+o to expand)
+
+● Harmless command (ls on a nonexistent dir, then echo).
+
+● Bash(L=/tmp/no-such-dir; ls $L/*.t; echo "Dialog probe 001
+      abcdefghijklmnop" "Dialog probe 002 abcdefghijklmnop"
+      "Dialog probe 003 abcdefghijklmnop" "Dialog probe
+      00…)
+  ⎿  Waiting…
+
+────────────────────────────────────────────────────────────
+ Bash command
+ List .t files in a missing directory, then print 140 probe
+ strings
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ (value cannot be shown in full — approval withheld;
+ one-time options only)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · esc to cancel
+

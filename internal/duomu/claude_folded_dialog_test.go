@@ -164,6 +164,67 @@ func TestClaudeFoldedDialogSignedReadback(t *testing.T) {
 	}
 }
 
+// Automation stays on here: neither kind of hidden command may be approved by it.
+func TestClaudeHiddenCommandIsNeverAutoApproved(t *testing.T) {
+	for fixture, mark := range map[string]string{
+		"claude-folded-edit-cursor1":     "改文件 · 显示不全",
+		"claude-withheld-command":        "执行命令 · 显示不全",
+		"claude-withheld-command-narrow": "执行命令 · 显示不全",
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			sp, f, worker, _ := decisionTestSuper(t)
+			sp.st.Settings.AutoApproveCommand = true
+			pane := f.panes[worker.PaneID]
+			pane.screen = readDialogFixture(t, fixture)
+			a, _ := visibleApproval(pane.screen)
+			if got := classifyApproval(a); got == nil || got.Label != mark || !a.Truncated {
+				t.Fatalf("mark = %+v, approval = %+v", got, a)
+			}
+			sp.workerDialog(t.Context(), worker)
+			if len(pane.sentKeys) != 0 || len(sp.lastAutoApprove) != 0 || sp.lastAskLocked(worker.PaneID) == nil {
+				t.Fatalf("keys=%v attempts=%v ask=%+v", pane.sentKeys, sp.lastAutoApprove, sp.lastAskLocked(worker.PaneID))
+			}
+			sig := askSig(a)
+			if code, out := decide(t, sp, map[string]any{"pane": worker.PaneID, "sig": sig, "choice": "Yes"}); code != http.StatusConflict || len(pane.sentKeys) != 0 {
+				t.Fatalf("card approval = %d %v, keys=%v", code, out, pane.sentKeys)
+			}
+			if code, out := decide(t, sp, map[string]any{"pane": worker.PaneID, "sig": sig, "choice": "No"}); code != http.StatusOK || !slices.Equal(pane.sentKeys, moveKeys(0, len(a.Choices)-1)) {
+				t.Fatalf("card rejection = %d %v, keys=%v", code, out, pane.sentKeys)
+			}
+		})
+	}
+}
+
+// Claude's scroll hint can cover the options: esc is the only answer that needs no guess.
+func TestClaudeWithheldCommandWithCoveredNo(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	pane := f.panes[worker.PaneID]
+	pane.screen = strings.Replace(readDialogFixture(t, "claude-withheld-command"), "  2. No", "  2. No       Waiting for your answer (ctrl+end) ↓", 1)
+	a, visible := visibleApproval(pane.screen)
+	if !visible || slices.ContainsFunc(a.Choices, func(c Choice) bool { return c.Reject }) {
+		t.Fatalf("visible=%v choices=%+v", visible, a.Choices)
+	}
+	sp.workerDialog(t.Context(), worker)
+	for _, choice := range []string{"1", "2", "No"} {
+		if resp := foldedDialogAnswer(t, sp, worker.Name, choice, "zh"); resp.Code != http.StatusConflict || len(pane.sentKeys) != 0 {
+			t.Fatalf("answer %s = %d %s, keys=%v", choice, resp.Code, resp.Body, pane.sentKeys)
+		}
+	}
+	if resp := foldedDialogAnswer(t, sp, worker.Name, "esc", "zh"); resp.Code != http.StatusOK || !slices.Equal(pane.sentKeys, []string{"esc"}) {
+		t.Fatalf("esc = %d %s, keys=%v", resp.Code, resp.Body, pane.sentKeys)
+	}
+	if a, visible := visibleApproval(readDialogFixture(t, "claude-withheld-options-covered")); visible {
+		t.Fatalf("no option can be read: %+v", a)
+	}
+}
+
+func TestClaudeCommandQuotingTheWithheldNotice(t *testing.T) {
+	a, visible := visibleApproval(readDialogFixture(t, "claude-withheld-notice-quoted"))
+	if !visible || a.Truncated || slices.ContainsFunc(a.Choices, func(c Choice) bool { return c.Reject }) {
+		t.Fatalf("visible=%v approval=%+v", visible, a)
+	}
+}
+
 func TestClaudeFoldedDialogWithWrappedQuestion(t *testing.T) {
 	screen := strings.Replace(readDialogFixture(t, "claude-folded-edit-cursor2"), "make this edit to sample.txt?", "make this edit to\n a-rather-long-file-name.txt?", 1)
 	a, visible := visibleApproval(screen)
