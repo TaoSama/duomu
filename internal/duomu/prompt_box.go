@@ -115,7 +115,9 @@ func (sp *Super) releaseEnterClaim(target, id string, until time.Time) {
 // sendRecoveryEnter re-verifies grace deadline, live agent status, absence of
 // an approval dialog, and the trigger's own event ID in a fresh read-back
 // after EnterSent has been durably claimed, then presses Enter once. A look
-// that failed has pressed nothing, so it gives the claim back.
+// that failed has pressed nothing, so it gives the claim back. The last look
+// is a fresh one and has to show the message too: on a slow terminal the user
+// may have replaced it since the look before.
 func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id string, until time.Time) {
 	remaining := until.Sub(sp.now())
 	if remaining <= 0 {
@@ -144,18 +146,23 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 		sp.releaseEnterClaim(target, id, until)
 		return
 	}
-	if screenAsks(res.Text) || receiptOnScreen(res.Text, kind, id) || !pendingReadBackUnsent(res.Text, kind, id) {
+	stillUnsent := func(screen string) bool {
+		return !screenAsks(screen) && !receiptOnScreen(screen, kind, id) && pendingReadBackUnsent(screen, kind, id)
+	}
+	if !stillUnsent(res.Text) {
 		cancelCheck()
 		log.Printf("receipt %s: composer changed during enter claim on %s; keeping read-only", id, pane)
 		return
 	}
-	asking, detOK := sp.s.herdr.screenAsksChecked(checkCtx, pane)
+	res, err = sp.s.herdr.ReadFresh(checkCtx, pane, "detection", "text", 0)
 	cancelCheck()
-	if !detOK || asking {
-		log.Printf("receipt %s: approval check blocked recovery enter on %s (ok=%v asking=%v)", id, pane, detOK, asking)
-		if !detOK {
-			sp.releaseEnterClaim(target, id, until)
-		}
+	if err != nil {
+		log.Printf("receipt %s: approval check failed before recovery enter on %s: %v", id, pane, err)
+		sp.releaseEnterClaim(target, id, until)
+		return
+	}
+	if !stillUnsent(res.Text) {
+		log.Printf("receipt %s: a dialog opened or composer changed before recovery enter on %s; keeping read-only", id, pane)
 		return
 	}
 	remaining = until.Sub(sp.now())
