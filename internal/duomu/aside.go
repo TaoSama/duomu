@@ -340,7 +340,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			args = append(args, "--system-prompt", run.SystemPrompt)
 		}
 		if bin == "codex" {
-			// A model catalog can include instructions. Pin our own instead.
+			// Keep the system prompt separate from untrusted input.
 			instructions := filepath.Join(dir, "instructions.md")
 			if err := os.WriteFile(instructions, []byte(cmp.Or(run.SystemPrompt, asidePreamble)), 0600); err != nil {
 				return "", err
@@ -358,21 +358,16 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if bin == "agy" {
 			baseEnv = setEnvKV(s.agyBackgroundEnv(ctx, asideEnv(os.Environ()), aliasEnv), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 		}
-		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv)
+		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv, auth.env)
 		if err != nil {
 			return "", err
 		}
-		for k, v := range auth.env {
-			cmd.Env = setEnvKV(cmd.Env, k, v)
-		}
 		cmd.Dir = dir
-		prompt := asidePreamble + run.Prompt
-		if run.SystemPrompt != "" {
-			if bin == "claude" {
-				prompt = run.Prompt
-			} else {
-				prompt = run.SystemPrompt + "\n" + run.Prompt
-			}
+		prompt := run.Prompt
+		if bin == "agy" && run.SystemPrompt != "" {
+			prompt = run.SystemPrompt + "\n" + run.Prompt
+		} else if bin != "codex" && run.SystemPrompt == "" {
+			prompt = asidePreamble + run.Prompt
 		}
 		cmd.Stdin = strings.NewReader(prompt)
 		if bin == "agy" {
@@ -476,11 +471,14 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 // names shell variables is left to the shell that defines them: via, the
 // alias's own, or the login shell. Proxy credentials and merged NO_PROXY
 // baselines travel strictly via process environment variables (never argv).
-func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string, baseEnvs ...[]string) (*exec.Cmd, error) {
+func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string, baseEnv []string, pinned map[string]string) (*exec.Cmd, error) {
 	procEnv := asideEnv(os.Environ())
 	env := slices.Clone(procEnv)
-	if len(baseEnvs) > 0 && baseEnvs[0] != nil {
-		env = slices.Clone(baseEnvs[0])
+	if baseEnv != nil {
+		env = slices.Clone(baseEnv)
+	}
+	for k, v := range pinned {
+		env = setEnvKV(env, k, v)
 	}
 	procHasAll := envLookupCI(procEnv, "ALL_PROXY", "all_proxy") != ""
 	type dynKV struct{ k, v string }
@@ -522,6 +520,10 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 		env = setEnvKV(env, pinKey, val)
 		unsetKeys = append(unsetKeys, pinKey)
 		return `"${` + pinKey + `}"`
+	}
+	// Shell startup may export a different credential for the same name.
+	for _, k := range slices.Sorted(maps.Keys(pinned)) {
+		words = append(words, k+"="+pinEnv(k, pinned[k]))
 	}
 	for _, pair := range agyProxyEndpointPairs {
 		upper, lower := pair[0], pair[1]

@@ -331,7 +331,7 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		if bin == "agy" {
 			baseEnv = setEnvKV(s.agyBackgroundEnv(runCtx, asideEnv(os.Environ()), aliasEnv), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 		}
-		cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via, baseEnv)
+		cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via, baseEnv, nil)
 		if err != nil {
 			return "", false, err
 		}

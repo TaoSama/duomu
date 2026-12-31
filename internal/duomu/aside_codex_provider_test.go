@@ -141,7 +141,7 @@ printf 'ok' >reply.txt`)
 				t.Fatal(err)
 			}
 			args := string(data)
-			if !strings.Contains(args, "model_providers."+tc.want+".base_url=") || strings.Count(args, ".base_url=") != 1 || strings.Contains(args, "wrong") || !strings.Contains(args, `model_catalog_json="/private/catalog"`) || strings.Contains(args, "\n-p\n") {
+			if !strings.Contains(args, "model_providers."+tc.want+".base_url=") || strings.Count(args, ".base_url=") != 1 || strings.Contains(args, "wrong") || strings.Contains(args, "model_catalog_json") || strings.Contains(args, "\n-p\n") {
 				t.Fatalf("unexpected CLI arguments: %s", args)
 			}
 		})

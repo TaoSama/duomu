@@ -95,7 +95,7 @@ func (s *Server) expandCodexAlias(ctx context.Context, via string, env map[strin
 }
 
 func codexRoutingArg(v string) bool {
-	return strings.HasPrefix(v, "model_provider") || strings.HasPrefix(v, "model_catalog_json=") || strings.HasPrefix(v, "openai_base_url=") || strings.HasPrefix(v, "service_tier=")
+	return strings.HasPrefix(v, "model_provider") || strings.HasPrefix(v, "openai_base_url=") || strings.HasPrefix(v, "service_tier=")
 }
 
 // Codex accepts the same header via env_http_headers. Pin the value only

@@ -26,7 +26,6 @@ const (
 
 type routerProbeCodexConfig struct {
 	ServiceTier string                              `toml:"service_tier"`
-	Catalog     string                              `toml:"model_catalog_json"`
 	Profile     string                              `toml:"profile"`
 	Model       string                              `toml:"model"`
 	Provider    string                              `toml:"model_provider"`
@@ -58,7 +57,6 @@ var routerProbeConfigKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 var routerProbeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (c *routerProbeCodexConfig) merge(profile routerProbeCodexConfig) {
-	c.Catalog = orStr(profile.Catalog, c.Catalog)
 	c.ServiceTier = orStr(profile.ServiceTier, c.ServiceTier)
 	c.Model = orStr(profile.Model, c.Model)
 	c.Provider = orStr(profile.Provider, c.Provider)
@@ -280,9 +278,6 @@ func applyRouterProbeCodexOverrides(raw []string, cfg *routerProbeCodexConfig) e
 		if ok {
 			overrides[strings.TrimSpace(key)] = strings.TrimSpace(val)
 		}
-	}
-	if v := overrides["model_catalog_json"]; v != "" {
-		cfg.Catalog = tomlString(v)
 	}
 	if v := overrides["service_tier"]; v != "" {
 		cfg.ServiceTier = tomlString(v)

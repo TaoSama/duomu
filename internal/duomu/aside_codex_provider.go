@@ -69,9 +69,7 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 			args = append(args, keep[i])
 		}
 	}
-	if cfg.Catalog != "" && !shellOnly(cfg.Catalog) {
-		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", cfg.Catalog))
-	}
+	// Catalogs can enable collaboration tools even when multi_agent is off.
 	if cfg.ServiceTier != "" && routerProbeConfigKey.MatchString(cfg.ServiceTier) {
 		args = append(args, "-c", fmt.Sprintf("service_tier=%q", cfg.ServiceTier))
 	}
