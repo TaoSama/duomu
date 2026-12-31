@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -192,7 +193,7 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 				typing := !sp.webTypingUntilLocked(sp.now()).IsZero()
 				sp.mu.Unlock()
 				if typing || sp.routerPaneHolds(ctx, p.ID, deref(lists.agents[p.ID].Agent), lists.agents[p.ID].AgentStatus) {
-					return sp.keepOldColdRouter(intent, ws, p.ID)
+					return sp.keepOldColdRouter(intent, ws, p.ID, cmp.Or(workerAgentSession(lists.agents[p.ID]), intent.OldSession))
 				}
 			}
 			if err := sp.archiveOldColdRouter(intent, machine, lists.agents[p.ID]); err != nil {

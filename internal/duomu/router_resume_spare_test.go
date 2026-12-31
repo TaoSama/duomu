@@ -227,6 +227,11 @@ func TestRouterResumeLeavesWorkRunning(t *testing.T) {
 		"text not sent, Claude":      {"claude", "idle", "❯ half a thought", 0, true},
 		"text not sent, Codex":       {"codex", "idle", "› half a thought", 0, true},
 		"text not sent, Antigravity": {"agy", "idle", "> half a thought", 0, true},
+		"a ! command":                {"claude", "idle", "● Done.\n\n────\n! make deploy\n────\n  ! for bash mode", 0, true},
+		"an unknown page":            {"claude", "idle", "Welcome\n\nSomething new to read", 0, true},
+		"a blank screen":             {"claude", "idle", "", 0, true},
+		"empty, Codex":               {"codex", "idle", workerIdleScreen("codex"), 0, false},
+		"empty, Antigravity":         {"agy", "idle", workerIdleScreen("agy"), 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			typing := name == "typing on the page"
