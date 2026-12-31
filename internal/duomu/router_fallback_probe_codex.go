@@ -25,6 +25,7 @@ const (
 )
 
 type routerProbeCodexConfig struct {
+	Catalog     string                              `toml:"model_catalog_json"`
 	ServiceTier string                              `toml:"service_tier"`
 	Profile     string                              `toml:"profile"`
 	Model       string                              `toml:"model"`

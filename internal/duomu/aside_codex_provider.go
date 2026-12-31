@@ -17,6 +17,10 @@ func codexLaunchConfig(chome, profile string, keep []string) (routerProbeCodexCo
 	if _, err := readRouterProbeCodexConfig(filepath.Join(chome, "config.toml"), &cfg); err != nil {
 		return routerProbeCodexConfig{}, errors.New("无法读取 Codex 配置")
 	}
+	// Only a top-level custom provider carries the default fast-tier catalog.
+	if provider := strings.TrimSpace(cfg.Provider); provider == "" || provider == "openai" {
+		cfg.Catalog = ""
+	}
 	profileName := cmp.Or(profile, cfg.Profile)
 	if profileName != "" {
 		if !routerProbeConfigKey.MatchString(profileName) {
@@ -69,9 +73,11 @@ func codexConfigProviderArgs(cfg routerProbeCodexConfig, keep []string) ([]strin
 			args = append(args, keep[i])
 		}
 	}
-	// Catalogs can enable collaboration tools even when multi_agent is off.
 	if cfg.ServiceTier != "" && routerProbeConfigKey.MatchString(cfg.ServiceTier) {
 		args = append(args, "-c", fmt.Sprintf("service_tier=%q", cfg.ServiceTier))
+	}
+	if catalog := strings.TrimSpace(cfg.Catalog); catalog != "" {
+		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", catalog))
 	}
 	provider := cfg.Provider
 	if provider == "" || provider == "openai" {

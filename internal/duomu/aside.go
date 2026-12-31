@@ -274,8 +274,10 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if model == "" {
 			run.Model, model = cfg.Model, cfg.Model
 		}
-		if run.Alias != "" && run.Effort == "" {
-			if _, pinned := launchFlags(bin, keep); pinned == "" {
+		if run.Alias != "" {
+			// Catalogs can enable collaboration tools even when multi_agent is off.
+			cfg.Catalog = ""
+			if _, pinned := launchFlags(bin, keep); run.Effort == "" && pinned == "" {
 				run.Effort = cfg.Effort
 			}
 		}

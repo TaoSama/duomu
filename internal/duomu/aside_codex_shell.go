@@ -155,4 +155,8 @@ func (s *Server) resolveCodexAuth(ctx context.Context, via string, aliasEnv map[
 		}
 	}
 	maps.Copy(auth.env, s.codexShellVars(ctx, via, missing))
+	// Keep the alias home visible to effort resolution and pin it across shell startup.
+	if home, ok := aliasEnv["CODEX_HOME"]; ok && !unresolved["CODEX_HOME"] {
+		auth.env["CODEX_HOME"] = home
+	}
 }

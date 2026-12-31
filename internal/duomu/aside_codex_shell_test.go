@@ -29,6 +29,7 @@ env_key="FIXTURE_API"
 		{"header echo", "", `http_headers = { "X-Team" = "private-fixture-value" }`, `echo "ERROR: 401 $DUOMU_CODEX_HEADER_0" >&2; exit 1`, true},
 		{"fixed header", "", `http_headers = { "X-Team" = "private-fixture-value" }`, `case "$*" in *env_http_headers*X-Team*) ;; *) exit 8;; esac
 test "$DUOMU_CODEX_HEADER_0" = private-fixture-value`, false},
+		{"alias home wins over rc", `CODEX_HOME="$FIXTURE_ALT" codex --model "$M"`, "", `test "$CODEX_HOME" = "$HOME/my dir"`, false},
 		{"alias wins over rc", `FIXTURE_API="$FIXTURE_OTHER" codex --model "$M"`, "", checkKey, false},
 		{"node shell", "codex --model gpt-test", "", checkKey, false},
 	} {
@@ -45,7 +46,7 @@ test "$DUOMU_CODEX_HEADER_0" = private-fixture-value`, false},
 			if tc.name == "alias wins over rc" {
 				t.Setenv("FIXTURE_OVERRIDE", "yes")
 			}
-			if tc.name == "home" {
+			if tc.name == "home" || tc.name == "alias home wins over rc" {
 				t.Setenv("CODEX_HOME", dir)
 			}
 			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config+tc.extra), 0600); err != nil {
@@ -58,6 +59,8 @@ FIXTURE_OTHER=private-fixture-value
 FIXTURE_URL=https://override.invalid
 export FIXTURE_API=private-fixture-value
 M=gpt-test
+FIXTURE_ALT="$HOME/my dir"
+export CODEX_HOME="$HOME/wrong-account"
 if [ -n "$FIXTURE_OVERRIDE" ]; then export FIXTURE_API=wrong-account; fi
 eval "$2"
 `), 0700); err != nil {
@@ -107,11 +110,24 @@ base_url="https://base.invalid"
 		name, cmd, config string
 		want              []string
 	}{
+		{"no alias", "", base, []string{`model_catalog_json="/example/catalog"`}},
+		{"profile selects built-in", "", `profile="work"
+model_provider="x"
+model_catalog_json="/example/catalog"
+[profiles.work]
+model_provider="openai"`, []string{`model_catalog_json="/example/catalog"`}},
+		{"profile selects custom", "", `profile="work"
+model_catalog_json="/example/catalog"
+[profiles.work]
+model_provider="x"
+[model_providers.x]
+name="fixture"`, []string{`model_provider="x"`}},
+		{"relative alias", "codex", strings.ReplaceAll(base, "/example/catalog", "catalog.json"), []string{"-m", "cfg-model"}},
 		{"config model", "codex", base, []string{"-m", "cfg-model"}},
 		{"profile model", "codex -p work", base, []string{"-m", "work-model"}},
 		{"tier and effort", "codex", base, []string{`service_tier="priority"`, `model_reasoning_effort="medium"`}},
 		{"query", "codex", base + `query_params={"api-version"="2026-01-01"}`, []string{"api-version", "2026-01-01"}},
-		{"transport", "", base + "request_max_retries=0\nstream_max_retries=3\nstream_idle_timeout_ms=9000\n", []string{"request_max_retries=0", "stream_max_retries=3", "stream_idle_timeout_ms=9000"}},
+		{"transport", "", base + "request_max_retries=0\nstream_max_retries=3\nstream_idle_timeout_ms=9000\n", []string{`model_catalog_json="/example/catalog"`, "request_max_retries=0", "stream_max_retries=3", "stream_idle_timeout_ms=9000"}},
 		{"openai base", "codex", `openai_base_url="https://base.invalid"`, []string{`openai_base_url="https://base.invalid"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,8 +156,8 @@ printf ok >reply.txt`)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(data), "model_catalog_json") {
-				t.Fatal("isolated CLI inherited model catalog")
+			if strings.Contains(string(data), "model_catalog_json") && !strings.Contains(strings.Join(tc.want, " "), "model_catalog_json") {
+				t.Fatal("unexpected model catalog")
 			}
 			for _, w := range tc.want {
 				if !strings.Contains(string(data), w) {
@@ -167,7 +183,8 @@ experimental_bearer_token="private-fixture-value"
 set -eu
 cat >/dev/null
 test "$DUOMU_CODEX_BEARER" = private-fixture-value
-case "$*" in *private-fixture-value*|*private-instructions*|*fixture-prompt*|*model_catalog_json*) exit 9;; esac
+case "$*" in *private-fixture-value*|*private-instructions*|*fixture-prompt*) exit 9;; esac
+case "$*" in *model_catalog_json=\"catalog.json\"*) ;; *) exit 8;; esac
 for arg in "$@"; do
  case "$arg" in
  model_instructions_file=*)

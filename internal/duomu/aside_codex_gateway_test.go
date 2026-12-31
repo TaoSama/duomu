@@ -26,6 +26,7 @@ func TestCodexAsideGatewayIsolation(t *testing.T) {
 		"shell_type":"shell_command","visibility":"list","supported_in_api":true,"priority":1,"base_instructions":"fixture",
 		"supports_reasoning_summaries":true,"support_verbosity":true,
 		"truncation_policy":{"mode":"tokens","limit":10000},"supports_parallel_tool_calls":true,
+		"service_tiers":[{"id":"priority","name":"Fast","description":"Fast"}],"additional_speed_tiers":["fast"],
 		"experimental_supported_tools":["request_user_input_async"],
 		"tool_mode":"code_mode_only","multi_agent_version":"v2","use_responses_lite":true
 	}]}`
@@ -43,9 +44,10 @@ func TestCodexAsideGatewayIsolation(t *testing.T) {
 					Tools []tool
 				}
 				var req struct {
-					Tools     []tool
-					Input     []struct{ Tools []tool }
-					Reasoning struct{ Effort string }
+					ServiceTier string `json:"service_tier"`
+					Tools       []tool
+					Input       []struct{ Tools []tool }
+					Reasoning   struct{ Effort string }
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					t.Error(err)
@@ -55,15 +57,21 @@ func TestCodexAsideGatewayIsolation(t *testing.T) {
 				if req.Reasoning.Effort != "medium" {
 					t.Errorf("effort=%s", req.Reasoning.Effort)
 				}
-				tools := req.Tools
-				for _, i := range req.Input {
-					tools = append(tools, i.Tools...)
-				}
-				// Codex declares request_user_input even in Default mode, where
-				// calling it is rejected. No other tools or namespaces are allowed.
-				for _, item := range tools {
-					if item.Name != "request_user_input" || len(item.Tools) != 0 {
-						t.Errorf("unexpected tool or namespace %q", item.Name)
+				if alias == "" {
+					if req.ServiceTier != "priority" {
+						t.Errorf("non-alias service tier = %q, want priority", req.ServiceTier)
+					}
+				} else {
+					tools := req.Tools
+					for _, i := range req.Input {
+						tools = append(tools, i.Tools...)
+					}
+					// Codex declares request_user_input even in Default mode, where
+					// calling it is rejected. No other tools or namespaces are allowed.
+					for _, item := range tools {
+						if item.Name != "request_user_input" || len(item.Tools) != 0 {
+							t.Errorf("unexpected tool or namespace %q", item.Name)
+						}
 					}
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
