@@ -278,7 +278,7 @@ duomuApp.register(function* (shared) {
       const code = String(err.code || "");
       if (code === "draft_target") targets.delete(id);
       // Only a refusal in the hub's own words says that nothing went out.
-      const refused = err.status >= 400 && err.status < 500 && !!err.data?.error && !/^(draft_)?uncertain$/.test(code);
+      const refused = code === "ha_fenced" || err.status >= 400 && err.status < 500 && !!err.data?.error && !/^(draft_)?uncertain$/.test(code);
       if (out && !refused) failedAs("uncertain");
       else if (!code.startsWith("draft_") || code === "draft_target") failedAs("unsent");
       // Taken by another page: the card says how that went.

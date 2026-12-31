@@ -53,6 +53,7 @@
 "html-multifile.test.mjs": 62,
 "html-preview.test.mjs": 42,
 "hub-ha-browser.test.mjs": 90,
+"hub-ha-fenced-page-browser.test.mjs": 16,
 "icon-tooltip-browser.test.mjs": 114,
 "inbox-copy-read-browser.test.mjs": 44,
 "inbox-draft-reply-target-browser.test.mjs": 17,

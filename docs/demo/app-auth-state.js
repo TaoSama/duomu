@@ -862,6 +862,7 @@ duomuApp.register(function* (shared) {
       if (versions !== machineVersions) {
         machineVersions = versions;
         (0, shared.checkUpdates)(true);
+        if (typeof shared.haMachinesChanged === "function") shared.haMachinesChanged();
       }
       shared.localShareStateReady = true;
       const next = mergedState();

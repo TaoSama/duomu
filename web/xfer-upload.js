@@ -125,6 +125,16 @@
     return res.statusText || fallback || `HTTP ${res.status}`;
   }
 
+  // A hub that stopped writing says so with a 503 that no retry gets past.
+  async function responseError(res) {
+    let code = "";
+    if (res.status === 503) {
+      try { code = (await res.clone().json()).code; } catch {} // not the hub's own answer
+    }
+    return Object.assign(new Error(await readErrorMessage(res)),
+      { status: res.status, code, nonRetryable: code === "ha_fenced" || !isRetryableStatus(res.status) });
+  }
+
   async function hashFileFull(file, chunkSize, signal) {
     const h = createAsyncSha256();
     const step = chunkSize || CHUNK_SIZE;
@@ -259,8 +269,7 @@
             throw Object.assign(new Error("xfer unsupported"), { unsupported: true, nonRetryable: true });
           }
           if (!res.ok) {
-            const msg = await readErrorMessage(res);
-            throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
+            throw await responseError(res);
           }
           return res.json();
         }, { signal, delays, onRetry: () => onProgress?.({ loaded: 0, total: file.size, percent: 0, retrying: true }) });
@@ -346,8 +355,7 @@
               if (d?.committed && d.result?.path) return { committed: true, result: d.result, offset: file.size };
               if (typeof d?.expected_offset === "number") return { offset: d.expected_offset, conflict: true };
             }
-            const msg = await readErrorMessage(res);
-            throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
+            throw await responseError(res);
           }, {
             signal,
             delays,
@@ -421,8 +429,7 @@
           return { _restart: true, _freshKey: true, _error: msg };
         }
         if (!res.ok) {
-          const msg = await readErrorMessage(res);
-          throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
+          throw await responseError(res);
         }
         return res.json();
       }, { signal, delays });

@@ -177,3 +177,21 @@ test("an uncertain ask only reuses its client ID after the user explicitly resub
   assert.equal(ui.turnNodes().length, 1);
   life.abort();
 });
+
+test("a refused try between a lost answer and the next one keeps the client ID", async () => {
+  const bodies = [];
+  const ui = harness(async (_path, { body }) => {
+    if (!body) return { question: "同一问题", state: "queued", replies: [] };
+    bodies.push(body);
+    if (bodies.length === 1) throw new TypeError("connection lost");
+    if (bodies.length === 2) throw Object.assign(new Error("read-only here"), { status: 503, code: "ha_fenced" });
+    return { id: "qa", state: "queued" };
+  });
+  const life = new AbortController();
+  const opened = ui.answers.open("books", life.signal);
+  await assert.rejects(ui.answers.submit(opened, "同一问题", null), /发送结果未确认/);
+  await assert.rejects(ui.answers.submit(opened, "同一问题", null), /read-only here/);
+  await ui.answers.submit(opened, "同一问题", null);
+  assert.equal(new Set(bodies.map((b) => b.client_id)).size, 1);
+  life.abort();
+});

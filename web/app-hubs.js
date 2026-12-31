@@ -127,7 +127,8 @@ duomuApp.register(function* (shared) {
       const missingRoute = !res.headers.get("Content-Type")?.startsWith("application/json") &&
         (res.status === 404 || res.status === 405);
       // HTTP/2 has no status text: a gateway's bare 502 still says what failed.
-      throw Object.assign(new Error(data.error || (missingRoute && opts.missingRouteMessage) || res.statusText || `HTTP ${res.status}`),
+      const refused = data.code === "ha_fenced" && shared.writeRefused?.(data, !r.hub);
+      throw Object.assign(new Error(refused || data.error || (missingRoute && opts.missingRouteMessage) || res.statusText || `HTTP ${res.status}`),
         { status: res.status, code: data.code || data.error_code, data });
     }
     if (badJSON) throw Object.assign(new Error("invalid JSON response"), { status: res.status });

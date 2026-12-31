@@ -717,7 +717,7 @@ duomuApp.register(function* (shared) {
       const deliver = async () => {
         // The last arg is the raw textarea text: envelopes (quotes, paste
         // cards, local attachment paths) must not enter prompt history.
-        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text, includeReply);
+        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text, includeReply, restore);
         save(owner);
         return sent;
       };
@@ -733,7 +733,11 @@ duomuApp.register(function* (shared) {
         if (held) save(owner);
         if (files.length) files.forEach(fileBox.release);
       }, (err) => {
-        if (restore) restoreDraft(owner, text, files, quotes, pastes, held).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
+        if (err.kept) { // its bubble has it
+          release(owner, held);
+          if (held) save(owner);
+          if (files.length) files.forEach(fileBox.release);
+        } else if (restore) restoreDraft(owner, text, files, quotes, pastes, held).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
         (0, shared.toast)(err.message, "attn", err.toastOpts);
       }).finally(() => {
         for (const f of files) inflightFiles.delete(f);

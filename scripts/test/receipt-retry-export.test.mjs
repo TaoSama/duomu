@@ -43,12 +43,12 @@ function baseShared(api) {
   };
 }
 
-function sendFixture(prepareMentionRefs) {
+function sendFixture(prepareMentionRefs, api) {
   const requests = [];
-  const shared = baseShared(async (path, opts) => {
+  const shared = baseShared(api || (async (path, opts) => {
     requests.push([path, opts]);
     return { entry: "e-mention", text: opts.body.text };
-  });
+  }));
   Object.assign(shared, {
     view: "run",
     target: {},
@@ -57,7 +57,7 @@ function sendFixture(prepareMentionRefs) {
     markSuperRead() {},
     prepareMentionRefs,
   });
-  return { ctx: registerComposer(shared), requests };
+  return { ctx: registerComposer(shared), requests, shared };
 }
 
 test("composer exposes submitSuperSay through the shared module yield", () => {
@@ -110,6 +110,31 @@ test("shared submitSuperSay records a retryable failure without throwing", async
   assert.equal(mine.pending, false);
   assert.equal(mine.receipt.retry, true);
   assert.ok(["failed", "unknown"].includes(mine.receipt.state));
+});
+
+const refuse = async () => { throw Object.assign(new Error("read-only here"), { status: 503, code: "ha_fenced" }); };
+
+test("a hub that takes no writes turns a new message back to its box", async () => {
+  const { ctx, shared } = sendFixture(async () => [], refuse);
+  await assert.rejects(ctx.yielded.sendSuper("别丢了", null, "别丢了", null, {}), /read-only here/);
+  assert.equal(shared.pendingSays.length, 0, "no bubble that claims it may have arrived");
+});
+
+test("a refused message that cannot go back to its box stays as not sent, with its topic", async () => {
+  const { ctx, shared } = sendFixture(async () => [], refuse);
+  await assert.rejects(ctx.yielded.sendSuper("别丢了", null, "别丢了", null, { topic: "A", takesBack: () => false }), (err) => err.kept === true);
+  const [mine] = shared.pendingSays;
+  assert.deepEqual([mine.text, mine.body.topic, mine.receipt.state, mine.receipt.retry], ["别丢了", "A", "failed", true]);
+});
+
+test("sending an earlier bubble again keeps it when the hub takes no writes", async () => {
+  for (const [before, after] of [["unknown", "unknown"], ["failed", "failed"]]) {
+    const ctx = registerComposer(baseShared(refuse));
+    const mine = { client_id: "c1", pending: false, body: {}, text: "old", receipt: { state: before, retry: true } };
+    const refusal = await ctx.yielded.submitSuperSay(mine);
+    assert.equal(refusal.code, "ha_fenced");
+    assert.deepEqual([mine.receipt.state, mine.receipt.retry, mine.receipt.reason], [after, true, "read-only here"]);
+  }
 });
 
 test("receipts retries pending entries through shared.submitSuperSay, not a bare symbol", () => {

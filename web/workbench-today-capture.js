@@ -1127,7 +1127,8 @@
       const sending = submitSuperSay(target);
       refreshTurn();
       try {
-        await sending;
+        const refusal = await sending;
+        if (refusal) toast?.(refusal.message, "attn");
         if (target.id) turn.entryId = target.id;
       } finally {
         if (era === epoch) {
