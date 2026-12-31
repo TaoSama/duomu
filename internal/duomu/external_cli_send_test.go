@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -312,6 +313,12 @@ echo '{"type":"result","status":"SUCCESS"}'
 }
 
 func TestHeadlessSerialQueueAndStop(t *testing.T) {
+	// The hub and the node catch SIGINT. Without that, a test run whose parent
+	// ignores it passes that on to the CLI, which no SIGINT stops then.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	t.Cleanup(func() { signal.Stop(interrupts) })
+
 	home := t.TempDir()
 	binDir := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "order.log")
@@ -350,10 +357,11 @@ echo '{"type":"result","status":"SUCCESS"}'
 		t.Fatalf("serial execution log = %v, want strictly sequential first then second", lines)
 	}
 
-	// Now test cancellation via POST /api/external/{id}/stop.
+	// Now test cancellation of a running turn via POST /api/external/{id}/stop.
+	started := filepath.Join(t.TempDir(), "started")
 	// exec, not a trap: a shell interrupted between its trap and its sleep only
 	// runs the trap once the sleep is over.
-	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), fmt.Appendf(nil, "#!/bin/sh\necho up > %q\nexec sleep 30\n", started), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.sendHeadless(context.Background(), e, "long-turn", ""); err != nil {
@@ -362,6 +370,7 @@ echo '{"type":"result","status":"SUCCESS"}'
 	if _, err := s.sendHeadless(context.Background(), e, "queued-after", ""); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, 5*time.Second, func() bool { return isFile(started) })
 	externalCache.Lock()
 	externalCache.at = time.Now()
 	externalCache.list = []*External{e}
