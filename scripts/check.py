@@ -242,6 +242,7 @@ BROWSER_TESTS = (
     "scripts/test/topic-card-ui-overlaps.test.mjs",
     "scripts/test/topic-selected-first-browser.test.mjs",
     "scripts/test/landscape-topic-pending-browser.test.mjs",
+    "scripts/test/landscape-home-indicator-browser.test.mjs",
     "scripts/test/page-scripts-browser.test.mjs",
     "scripts/test/today-inline-capture-browser.test.mjs",
     "scripts/test/today-capture-loss-browser.test.mjs",
