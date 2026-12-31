@@ -234,13 +234,13 @@ func (m *haManager) pauseWriting() {
 // startVotes makes writing depend on votes. This comes before the standby may
 // take over by itself, and only once both have shown that they can vote.
 func (m *haManager) startVotes(ctx context.Context) error {
+	if _, ok := m.activeWarm(); !ok || m.voter() == "" || strings.TrimSpace(m.opts.LeaseURL) != "" || m.votesOn() {
+		return nil
+	}
 	if err := m.lockLeaseOp(ctx); err != nil {
 		return err
 	}
 	defer m.unlockLeaseOp()
-	if _, ok := m.activeWarm(); !ok || m.voter() == "" || strings.TrimSpace(m.opts.LeaseURL) != "" || m.votesOn() {
-		return nil
-	}
 	if !m.AcceptsBusinessWrites() {
 		return errHALeaseLocked
 	}
