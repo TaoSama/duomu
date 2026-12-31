@@ -59,9 +59,12 @@ type routerCallerTokenRecord struct {
 	GraceUntil time.Time `json:"grace_until,omitempty"`
 }
 
+func (r routerCallerTokenRecord) matchesPane(a liveAgent) bool {
+	return r.Pane != "" && r.Workspace != "" && a.Pane == r.Pane && a.WorkspaceID == r.Workspace
+}
+
 func (r routerCallerTokenRecord) matches(a liveAgent) bool {
-	return r.Pane != "" && r.Workspace != "" && a.Pane == r.Pane && a.WorkspaceID == r.Workspace &&
-		(r.Session == "" || a.Session == r.Session)
+	return r.matchesPane(a) && (r.Session == "" || a.Session == r.Session)
 }
 
 func machineFromPrincipal(principal string) string {
@@ -332,7 +335,7 @@ func (sp *Super) lookupWorkerCallerToken(instanceID string) (workerCallerTokenRe
 func (sp *Super) lookupRouterCallerToken(ctx context.Context, id, hash string) (routerCallerTokenRecord, bool, bool) {
 	rec, valid, refresh := sp.checkRouterCallerToken(id, hash, nil)
 	if refresh {
-		result := sp.refreshRouterAuth(ctx)
+		result := sp.refreshRouterAuth(ctx, rec.Session)
 		rec, valid, refresh = sp.checkRouterCallerToken(id, hash, result)
 	}
 	return rec, valid, refresh && rec.Machine != ""
@@ -354,9 +357,13 @@ func (sp *Super) checkRouterCallerToken(id, hash string, result *routerListResul
 		if sp.routerStartupCancelled || launch.CallerID != id || launch.Machine != rec.Machine {
 			break
 		}
+		// Bound incomplete metadata to the hub's startup grace. A new
+		// request or a reconnect must never extend this window.
+		starting := rec.Machine != "" && now.Before(sp.startedAt.Add(awayGrace))
 		a, live := sp.cachedRouterLiveLocked(time.Now())
 		if live {
-			return rec, rec.matches(a), false
+			missingSession := rec.Session != "" && a.Session == "" && rec.matchesPane(a)
+			return rec, rec.matches(a), starting && missingSession
 		}
 		// Only an answer from this attachment can establish absence.
 		answered := result != nil && result.ok && result.answered[rec.Machine] &&
@@ -370,7 +377,12 @@ func (sp *Super) checkRouterCallerToken(id, hash string, result *routerListResul
 		sampleAt := result.sampledAt[rec.Machine]
 		a, present := result.byName[routerName]
 		newerAbsence := sp.routerLiveKnown && sp.lastRouterLive == nil && sp.routerLiveSampleAt.After(sampleAt)
-		rejected := !present || !rec.matches(a) || newerAbsence ||
+		if !present && starting {
+			a = result.unsyncedRouter
+		}
+		// Even an exact match here can only justify retrying, never access.
+		possible := rec.matches(a) || (starting && rec.matchesPane(a) && a.Session == "")
+		rejected := !possible || newerAbsence ||
 			sp.routerClosedSince(rec.Machine, a.Pane, a.WorkspaceID, result.identity.closeSeq, sampleAt)
 		return rec, false, !rejected
 	}
@@ -400,7 +412,7 @@ func (sp *Super) confirmRouterCallerLocked(a liveAgent) {
 func (sp *Super) isLegacyMachineRouter(ctx context.Context, machine, pane string) bool {
 	valid, refresh := sp.checkLegacyMachineRouter(machine, pane)
 	if refresh {
-		sp.refreshRouterAuth(ctx)
+		sp.refreshRouterAuth(ctx, "")
 		valid, _ = sp.checkLegacyMachineRouter(machine, pane)
 	}
 	return valid

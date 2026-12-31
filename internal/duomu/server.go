@@ -565,9 +565,11 @@ func (s *Server) authed(r *http.Request) bool {
 	return s.authorizeRequest(r) == 0
 }
 
+const routerAuthUnavailableCode = "router_node_unavailable"
+
 func writeRouterAuthUnavailable(w http.ResponseWriter) {
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"code":  "router_node_unavailable",
+		"code":  routerAuthUnavailableCode,
 		"error": "Router 节点暂时离线或探活未完成，请稍后重试",
 	})
 }

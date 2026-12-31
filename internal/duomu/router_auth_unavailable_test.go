@@ -135,3 +135,110 @@ func TestRouterCallerRevokedWhileOffline(t *testing.T) {
 		t.Fatalf("after revocation: got %d, want 401", got)
 	}
 }
+
+func TestRouterCallerRestartReadiness(t *testing.T) {
+	sp, f, _, token := newRemoteRouterCaller(t)
+	machine, dir := sp.rsync.machine, sp.rsync.dir
+	sp.startedAt = sp.now()
+	sp.rsync.dir = ""
+	rec := &sp.routerCallerTokens[0]
+	rec.Session = "original"
+	addOnlineRemoteMachine(sp.s.herdr, machine, dir, f.dial)
+	check := func(tok string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/super/triggers", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if got := sp.s.authorizeRequest(req); got != want {
+			t.Errorf("got %d, want %d", got, want)
+		}
+	}
+	check(token+"x", 401)
+	rec.Active, rec.GraceUntil = false, sp.now().Add(-time.Second)
+	check(token, 401)
+	rec.Active = true
+	check(token, 503)
+	sp.startedAt = sp.now().Add(-awayGrace)
+	check(token, 401)
+	sp.startedAt = sp.now()
+	sp.rsync.dir = t.TempDir()
+	check(token, 401)
+	sp.rsync.dir = dir
+	check(token, 503)
+	sp.startedAt = sp.now().Add(-awayGrace)
+	check(token, 401)
+	sp.startedAt = sp.now()
+	f.mu.Lock()
+	for _, pane := range f.panes {
+		pane.session = rec.Session
+	}
+	f.mu.Unlock()
+	check(token, 0)
+	check(token+"x", 401)
+}
+
+func TestRouterCallerRestartDifferentSession(t *testing.T) {
+	sp, f, _, token := newRemoteRouterCaller(t)
+	sp.startedAt = sp.now()
+	sp.routerCallerTokens[0].Session = "original"
+	for _, pane := range f.panes {
+		pane.session = "replacement"
+	}
+	addOnlineRemoteMachine(sp.s.herdr, sp.rsync.machine, sp.rsync.dir, f.dial)
+	dir := sp.rsync.dir
+	for _, cwd := range []string{"", dir} {
+		sp.rsync.dir = cwd
+		req := httptest.NewRequest(http.MethodGet, "/api/super/triggers", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if got := sp.s.authorizeRequest(req); got != http.StatusUnauthorized {
+			t.Fatalf("different session: got %d, want 401", got)
+		}
+	}
+}
+
+func TestRouterCallerRestartAbsent(t *testing.T) {
+	sp, _, _, token := newRemoteRouterCaller(t)
+	sp.startedAt = sp.now()
+	addOnlineRemoteMachine(sp.s.herdr, sp.rsync.machine, sp.rsync.dir, newFakeHerdr(t).dial)
+	sp.rsync.dir = ""
+	req := httptest.NewRequest(http.MethodGet, "/api/super/triggers", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	if got := sp.s.authorizeRequest(req); got != http.StatusUnauthorized {
+		t.Fatalf("empty list: got %d, want 401", got)
+	}
+}
+
+func TestCLIRouterAuthRetry(t *testing.T) {
+	for _, tc := range []struct {
+		code              string
+		attempts, handled int
+	}{
+		{"router_node_unavailable", 2, 1},
+		{"other", 1, 0},
+		{"persistent", 2, 0},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			var attempts, handled int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				if attempts == 1 || tc.code == "persistent" {
+					if tc.code == "other" {
+						writeJSON(w, 503, map[string]string{"code": "other", "error": "busy"})
+					} else {
+						writeRouterAuthUnavailable(w)
+					}
+					return
+				}
+				if err := r.ParseForm(); err != nil || r.Form.Get("text") != "once" {
+					t.Errorf("retry body: %v, %v", r.Form, err)
+				}
+				handled++
+			}))
+			_, err := cliDoTo(server.URL, "rct.test.secret", http.MethodPost, "/api/super/reply",
+				strings.NewReader("text=once"), -1, "application/x-www-form-urlencoded", 5*time.Second, nil)
+			server.Close()
+			if attempts != tc.attempts || handled != tc.handled || (err == nil) != (handled == 1) {
+				t.Fatalf("attempts=%d handled=%d err=%v", attempts, handled, err)
+			}
+		})
+	}
+}

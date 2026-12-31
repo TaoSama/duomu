@@ -92,7 +92,11 @@ func (f *ownerDocFixture) answers(text, trigger string) extproto.LarkDocRequest 
 		f.t.Fatal(err)
 	}
 	waitFor(f.t, "document reply", func() bool { return f.h.store.out(o.Ref).State == extproto.DeliverySent })
-	return <-f.sent
+	req := <-f.sent
+	if th := f.threads[req.Comment]; th != nil {
+		th.Replies = append(th.Replies, docFloor("sent-"+req.Ref, "1001", req.Text, time.Now()))
+	}
+	return req
 }
 
 func (f *ownerDocFixture) pending(comment string) []ownerConfirm {

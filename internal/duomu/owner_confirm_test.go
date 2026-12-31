@@ -68,6 +68,7 @@ func (f *ownerConfirmFixture) receives(owner bool, text string, with func(*incom
 	if with != nil {
 		with(&in)
 	}
+	in.SentAt = in.At
 	_, trigger, err := f.h.fileIncoming(f.h.cat[larkxID], in)
 	if err != nil {
 		f.t.Fatalf("file %q: %v", text, err)
@@ -107,6 +108,9 @@ func (f *ownerConfirmFixture) settle(ref, state string) {
 	o.MessageID = fmt.Sprintf("sent_%d", f.settled)
 	if err := f.h.store.putOut(o); err != nil {
 		f.t.Fatal(err)
+	}
+	if state == extproto.DeliverySent {
+		f.h.setConfirmShown(o.Conv, ref, o.DoneAt)
 	}
 }
 

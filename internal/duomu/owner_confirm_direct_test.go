@@ -34,7 +34,8 @@ type directConfirm struct {
 	sends      int     // replies tried
 	tried      []string
 	duringSend func()       // runs before the connector answers a send
-	reads      func() error // what reading the approving message back fails with
+	reads      func() error // what reading a message back fails with
+	shownAt    string       // when the chat app has the message read back
 }
 
 func newDirectConfirm(t *testing.T) *directConfirm {
@@ -79,7 +80,7 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 						return nil, err
 					}
 				}
-				return extproto.ActionResult{Items: []json.RawMessage{json.RawMessage(`{"text":"/ai 确认"}`)}}, nil
+				return extproto.ActionResult{Items: []json.RawMessage{json.RawMessage(`{"text":"/ai 确认","at":"` + d.shownAt + `"}`)}}, nil
 			}
 			d.calls = append(d.calls, req)
 			if d.duringSend != nil {
@@ -162,6 +163,7 @@ func (d *directConfirm) arrives(text string) string {
 	no, yes := false, true
 	in := incomingMsg{Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true, Topic: "root_1", Text: text, At: time.Now(),
 		Live: true, OtherMention: &no, HumanSender: &yes}
+	in.SentAt = in.At
 	if err := d.h.incoming(d.h.cat[larkxID], in); err != nil {
 		d.t.Fatal(err)
 	}

@@ -347,19 +347,24 @@ async function chatState(page) {
 
 // The first paint (startup rows or the saved snapshot) already ends at the latest message, then
 // the window around the read boundary replaces it until live data arrives and the rows between are
-// loaded. Only a list holding both ends, with nothing newer left to load, is the finished one.
+// loaded. Only a list holding both ends, with neither the load-newer button nor its loading line
+// left below, is the finished one.
 async function waitForUnreadToLatest(page, anchorId, latestId, label) {
   await page.waitForFunction(
     ([anchor, latest]) => {
       const ids = [...document.querySelectorAll("#super-thread .msg[data-id]")].map((el) => el.dataset.id);
-      return ids.at(-1) === latest && ids.includes(anchor) && !document.querySelector("#super-thread [data-load-newer]");
+      return ids.at(-1) === latest && ids.includes(anchor) && !document.querySelector("#super-thread .newer-row");
     },
     [anchorId, latestId],
     { timeout: 5000 },
   ).catch(async (err) => {
     const { firstId, lastId, hasNewerBtn } = await chatState(page);
-    throw new Error(`${label}: list never filled from ${anchorId} to ${latestId}, stuck at ${firstId}..${lastId}, load-newer=${hasNewerBtn}`, { cause: err });
+    throw new Error(`${label}: list never filled from ${anchorId} to ${latestId}, stuck at ${firstId}..${lastId}, load-newer=${hasNewerBtn}, loading=${await newerLoading(page)}`, { cause: err });
   });
+}
+
+function newerLoading(page) {
+  return page.evaluate(() => !!document.querySelector('#super-thread .newer-row[role="status"]'));
 }
 
 async function saveSnapAndReload(page) {
@@ -603,11 +608,7 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       const { page, errors } = await openContext(browser, t, tc.device);
 
       await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-      await page.waitForFunction(
-        () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e820",
-        null,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, "e700", "e820", `${tc.label} before closing`);
       await page.waitForTimeout(150);
 
       // Save launch snapshot (simulates closing the page with 120 unread)
@@ -624,17 +625,15 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       const latestNum = Number(latest.id.slice(1));
 
       await page.reload({ waitUntil: "load" });
-      // Wait for boot + any in-flight auto-bridging page to settle
-      await page.waitForTimeout(900);
-      await page.waitForFunction(
-        () => !document.querySelector('#super-thread .newer-row[role="status"]') &&
-          document.querySelectorAll("#super-thread .msg[data-id]").length > 0,
-        null,
-        { timeout: 6000 },
-      );
+      // Pages are filled in by themselves once live data is there, up to a limit. Until then the
+      // button shows for a moment too, so only a list that still has it after 5 seconds has stopped.
+      await waitForUnreadToLatest(page, "e700", latest.id, tc.label).catch(async (err) => {
+        if (err.cause?.name !== "TimeoutError" || !(await domContiguity(page)).hasNewerBtn) throw err;
+      });
       await page.waitForTimeout(150);
       const st = await domContiguity(page);
       assert.deepEqual(st.gaps, [], `${tc.label}: DOM must have zero silent gaps (got ${JSON.stringify(st.gaps)})`);
+      assert.equal(await newerLoading(page), false, `${tc.label}: no loading line left below the list`);
       assert.deepEqual(st.dups, [], `${tc.label}: DOM must have zero duplicate entries`);
       if (st.last < latestNum) {
         assert.equal(st.hasNewerBtn, true, `${tc.label}: stopped before ${latest.id} (at e${st.last}) so load-newer button must be visible`);
@@ -650,6 +649,7 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
         assert.deepEqual(afterClick.gaps, [], `${tc.label}: zero silent gaps after clicking load-newer`);
         assert.equal(afterClick.last, latestNum, `${tc.label}: clicking load-newer reaches latest ${latest.id}`);
         assert.equal(afterClick.hasNewerBtn, false, `${tc.label}: joined live after bridging`);
+        assert.equal(await newerLoading(page), false, `${tc.label}: no loading line left after clicking load-newer`);
       } else {
         assert.equal(st.last, latestNum, `${tc.label}: bridged to latest ${latest.id}`);
         assert.equal(st.hasNewerBtn, false, `${tc.label}: no leftover load-newer button once joined`);

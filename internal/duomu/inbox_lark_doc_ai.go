@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -285,7 +286,9 @@ type docOwnerReply struct {
 	floor  docFloorKey
 	text   string
 	at     time.Time
-	agrees bool // to the calls waiting in that thread
+	agrees bool   // to the calls waiting in that thread
+	said   string // text without the trigger word
+	thread []extproto.LarkDocReply
 }
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, []docOwnerReply, error) {
@@ -313,14 +316,17 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 			if _, fresh := unseen[floor]; !fresh || docAIEcho(comment.ID, reply, owner, sends, footer) {
 				continue
 			}
+			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			if owner {
-				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: time.Unix(reply.At, 0)})
+				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: topicTime(reply.At), said: cmp.Or(request, reply.Text), thread: comment.Replies})
 			}
-			if reply.At <= cutoff.Unix() {
+			// Without a time it is as good as old, unless it agrees to a call waiting here:
+			// the owner is told to say so again.
+			undated := owner && reply.At == 0 && ownerApproves(request) && len(c.askOf(comment.ID).Confirms) > 0
+			if reply.At <= cutoff.Unix() && !undated {
 				continue
 			}
 			mentions := docReplyMentions(reply)
-			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			otherTrigger := false
 			switch {
 			case !docAIOn:

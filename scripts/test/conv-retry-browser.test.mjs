@@ -204,7 +204,12 @@ async function openPage(t, { width, height, mobile, lang }) {
     localStorage.setItem("duomu.lang", JSON.stringify(lg));
   }, lang);
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  const cpuRate = Number(process.env.DUOMU_TEST_CPU_RATE || 1);
+  if (cpuRate > 1) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+  }
+  page.setDefaultTimeout(5000 * cpuRate);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
@@ -528,8 +533,21 @@ test("switching language while crew or inline retry picker is open rebinds opene
   assert.equal(before.header, "换通道重试");
   assert.ok(before.popTop > 30, `initial crew picker should anchor below crew strip, got top=${before.popTop}`);
 
+  // A slow language redraw can delay the browser's scroll event past the
+  // retry menu's 150 ms grace. Let the real scroll run before inspecting it.
+  const switchLanguage = (lang) => page.evaluate(async (next) => {
+    const now = Date.now;
+    try {
+      globalThis.DuomuI18n.setLang(next);
+      Date.now = () => now() + 250;
+      await new Promise(requestAnimationFrame);
+    } finally {
+      Date.now = now;
+    }
+  }, lang);
+
   // Switch ZH -> EN while picker is open
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await switchLanguage("en");
   const afterEn = await readSnap(crewQuery);
   assert.equal(afterEn.hidden, false, "crew picker should remain open after language switch");
   assert.equal(afterEn.pickConnected, true, "sel._pick must rebind to the live re-rendered crew button");
@@ -540,7 +558,7 @@ test("switching language while crew or inline retry picker is open rebinds opene
     `picker jumped off anchor after ZH->EN: pop=(${afterEn.popLeft},${afterEn.popTop}) btn=(${afterEn.btnLeft},${afterEn.btnBottom})`);
 
   // Switch EN -> ZH while picker is open
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); });
+  await switchLanguage("zh");
   const afterZh = await readSnap(crewQuery);
   assert.equal(afterZh.hidden, false);
   assert.equal(afterZh.pickConnected, true);
@@ -563,7 +581,7 @@ test("switching language while crew or inline retry picker is open rebinds opene
   await inlineBtn.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await inlineBtn.click();
   await menu.waitFor({ state: "visible" });
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await switchLanguage("en");
   const inlineAfterEn = await readSnap(inlineQuery);
   assert.equal(inlineAfterEn.hidden, false, "inline retry picker should remain open after language switch");
   assert.equal(inlineAfterEn.pickConnected, true, "inline retry sel._pick must stay bound to live button");
@@ -573,6 +591,52 @@ test("switching language while crew or inline retry picker is open rebinds opene
   assert.ok(inlineAfterEn.popLeft > 20 && inlineAfterEn.popTop > 30,
     `inline picker must stay anchored instead of jumping to (8,8): pop=(${inlineAfterEn.popLeft},${inlineAfterEn.popTop})`);
   await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+});
+
+test("language redraw of a horizontally scrolled crew strip keeps the inline retry picker open", async (t) => {
+  const page = await openPage(t, { width: 960, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  const crew = page.locator("#crew");
+  await crew.locator('button.chip.tier-error-act[data-trigger="t9001"]').waitFor({ state: "visible" });
+  await crew.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  assert.ok(await crew.evaluate((el) => el.scrollLeft > 0), "crew strip must overflow");
+  const opener = page.locator('.event[data-id="e-conv-err-2"] button[data-conv-retry-menu]');
+  await opener.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await opener.click();
+  const menu = page.locator("#pick-pop");
+  await menu.waitFor({ state: "visible" });
+  // Isolate the existing 150 ms grace from machine speed while the strip resizes.
+  await page.clock.setFixedTime(new Date());
+  const scrolled = await crew.evaluate(async (el) => {
+    let moved = false;
+    el.addEventListener("scroll", () => { moved = true; }, { once: true });
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+    return moved;
+  });
+  assert.ok(scrolled, "language switch should scroll the strip to its new right edge");
+  assert.equal(await menu.isVisible(), true, "crew redraw should keep the retry menu open");
+});
+
+test("first user scroll after the language redraw closes the retry picker immediately", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 900, mobile: false, lang: "zh" });
+  await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+  await page.locator('#crew button.chip.tier-error-act[data-trigger="t9001"]').click();
+  const menu = page.locator("#pick-pop");
+  await menu.waitFor({ state: "visible" });
+  // Keep elapsed time below the click grace, even on a slow runner.
+  await page.clock.setFixedTime(new Date());
+  await page.evaluate(async () => {
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await menu.isVisible(), true);
+  const viewer = page.locator("#v-duomu > .viewer.chatbg");
+  const top = await viewer.evaluate((el) => el.scrollTop);
+  await viewer.hover();
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction((before) => document.getElementById("super-thread").parentElement.scrollTop < before, top);
   await menu.waitFor({ state: "hidden" });
 });
 

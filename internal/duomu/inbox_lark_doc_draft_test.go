@@ -187,6 +187,7 @@ echo '{"result":"建议补充 5xx 阈值并人工确认。","is_error":false}'`
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi
+  case "$a" in model_instructions_file=*) path=${a#*=}; path=${path#\"}; cat "${path%\"}" > ` + shellQuote(captureFile+".instructions") + `;; esac
   prev="$a"
 done
 cat > ` + shellQuote(captureFile+".stdin") + `
@@ -274,6 +275,11 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"已记录，补
 			if tc.bin == "claude" {
 				if !strings.Contains(argsStr, "--system-prompt\n"+wantDocDraftSystemPrompt) {
 					t.Fatalf("claude missing exact system prompt in args: %q", argsStr)
+				}
+			} else if tc.bin == "codex" {
+				instructions, err := os.ReadFile(capture + ".instructions")
+				if err != nil || string(instructions) != wantDocDraftSystemPrompt || strings.Contains(stdinStr, wantDocDraftSystemPrompt) {
+					t.Fatalf("expected Codex system prompt only in instructions file: %v", err)
 				}
 			} else {
 				if !strings.Contains(stdinStr, wantDocDraftSystemPrompt) {

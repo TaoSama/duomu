@@ -46,6 +46,10 @@ async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh"
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + path, { waitUntil: "networkidle" });
   await page.locator("#router-failover-settings .fb-row").first().waitFor({ state: "visible" });
+  if (process.env.DUOMU_TEST_CPU_RATE) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.DUOMU_TEST_CPU_RATE) });
+  }
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
 }
@@ -223,10 +227,6 @@ for (const width of [1440, 390]) {
 for (const width of [1440, 960, 390]) {
   test("open failover pickers still save after switching language at " + width + "px", async (t) => {
     const page = await open(t, { width, height: width === 390 ? 844 : 900 }, "?failover=normal#/settings/duomu");
-    if (process.env.DUOMU_TEST_CPU_RATE) {
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.DUOMU_TEST_CPU_RATE) });
-    }
     const menu = page.locator("#pick-pop");
     const saved = () => page.evaluate(async () => (await (await fetch("/api/super/settings")).json()).settings);
     const before = await saved();
@@ -296,6 +296,23 @@ test("language refresh preserves picker history and closes a removed failover ro
     el.remove();
     globalThis.DuomuI18n.setLang("zh");
   });
+  await menu.waitFor({ state: "hidden" });
+});
+
+test("first user scroll after the language redraw closes the failover picker", async (t) => {
+  const page = await open(t, { width: 1440, height: 900 }, "?failover=normal#/settings/duomu");
+  const button = page.locator('#dispatch-failover-settings [data-slot-field="retry"] + button.pick').first();
+  const menu = page.locator("#pick-pop");
+  await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await button.click();
+  await page.evaluate(async () => {
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await menu.isVisible(), true);
+  await page.locator("#duomu-settings-body").hover({ position: { x: 30, y: 100 } });
+  await page.mouse.wheel(0, -120);
   await menu.waitFor({ state: "hidden" });
 });
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"time"
 
@@ -37,7 +36,7 @@ func (st *extStore) withoutConfirmsLocked(conv string, gone func(ownerConfirm) b
 		return nil
 	}
 	c, changed := *cur, false
-	for _, topic := range append(slices.Collect(maps.Keys(cur.Topics)), "") {
+	for _, topic := range cur.askTopics() {
 		match := func(p ownerConfirm) bool { return p.Approved && p.By != "" && gone(p) }
 		if !slices.ContainsFunc(c.askOf(topic).Confirms, match) {
 			continue
@@ -148,23 +147,11 @@ func (h *extHost) askConfirmStands(ctx context.Context, t *Trigger) error {
 	if t.OwnerApproved[0].Account != h.larkAccountID() {
 		return nil // another account may not see it; the calls are refused for that
 	}
-	var out extproto.ActionResult
-	err := r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,
-		Name: "read_message", Args: map[string]any{"chat": conv.Chat, "message_id": t.Ref}}, &out)
+	now, err := r.readLarkMessage(ctx, conv.Chat, t.Ref)
 	if extproto.IsCode(err, extproto.ErrMessageRecalled) || extproto.IsCode(err, extproto.ErrMessageNotFound) {
 		return h.store.withdrawConfirms(id, t.Ref)
 	}
 	if err != nil {
-		return err
-	}
-	var now struct {
-		Text string                `json:"text"`
-		View *extproto.MessageView `json:"view"`
-	}
-	if len(out.Items) == 0 {
-		return fmt.Errorf("no message %s in the answer", t.Ref)
-	}
-	if err := json.Unmarshal(out.Items[0], &now); err != nil {
 		return err
 	}
 	if now.View != nil && now.View.Kind == "recalled" ||
@@ -172,6 +159,25 @@ func (h *extHost) askConfirmStands(ctx context.Context, t *Trigger) error {
 		return h.store.withdrawConfirms(id, t.Ref)
 	}
 	return nil
+}
+
+type larkMessageNow struct {
+	Text string                `json:"text"`
+	View *extproto.MessageView `json:"view"`
+	At   string                `json:"at"`
+}
+
+// readLarkMessage reads one message as Feishu has it now.
+func (r *extRun) readLarkMessage(ctx context.Context, chat, id string) (m larkMessageNow, err error) {
+	var out extproto.ActionResult
+	if err := r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,
+		Name: "read_message", Args: map[string]any{"chat": chat, "message_id": id}}, &out); err != nil {
+		return m, err
+	}
+	if len(out.Items) == 0 {
+		return m, fmt.Errorf("no message %s in the answer", id)
+	}
+	return m, json.Unmarshal(out.Items[0], &m)
 }
 
 func (st *extStore) recalled(conv, message string) bool {

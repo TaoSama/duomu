@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // Side chat about a selected passage: one question to the Router's model CLI.
@@ -238,14 +236,14 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		return "", fmt.Errorf("%s not found", bin)
 	}
 	var keep []string
-	model := run.Model
+	model, profile := run.Model, ""
 	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
 		a, err := s.aliasOn(ctx, "", run.Alias, bin)
 		if err != nil {
 			return "", err
 		}
-		keep, _, err = asideAliasArgs(bin, a.launchArgs(), s.home)
+		keep, profile, err = asideAliasArgs(bin, a.launchArgs(), s.home)
 		if err != nil {
 			return "", err
 		}
@@ -263,17 +261,32 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
 		}
-	} else if bin == "codex" {
-		// The isolated process skips the user config, so carry its default model
-		// and any custom model_provider definition needed to reach the API.
-		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
-		if run.Model == "" {
-			run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
-			model = run.Model
-		}
-		keep = append(keep, codexConfigProviderArgs(file)...)
 	} else if bin == "claude" {
 		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
+	}
+	var auth codexAsideAuth
+	if bin == "codex" {
+		unresolved := s.expandCodexAlias(ctx, via, aliasEnv, keep)
+		cfg, err := codexLaunchConfig(codexEffectiveHome(s.home, aliasEnv), profile, keep)
+		if err != nil {
+			return "", err
+		}
+		if model == "" {
+			run.Model, model = cfg.Model, cfg.Model
+		}
+		if run.Alias != "" {
+			// Catalogs can enable collaboration tools even when multi_agent is off.
+			cfg.Catalog = ""
+			if _, pinned := launchFlags(bin, keep); run.Effort == "" && pinned == "" {
+				run.Effort = cfg.Effort
+			}
+		}
+		auth.env = codexCredentialEnv(&cfg)
+		keep, auth.keys, err = codexConfigProviderArgs(cfg, keep)
+		if err != nil {
+			return "", err
+		}
+		s.resolveCodexAuth(ctx, via, aliasEnv, unresolved, &auth)
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -329,6 +342,12 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			args = append(args, "--system-prompt", run.SystemPrompt)
 		}
 		if bin == "codex" {
+			// Keep the system prompt separate from untrusted input.
+			instructions := filepath.Join(dir, "instructions.md")
+			if err := os.WriteFile(instructions, []byte(cmp.Or(run.SystemPrompt, asidePreamble)), 0600); err != nil {
+				return "", err
+			}
+			keep = append(keep, "-c", fmt.Sprintf("model_instructions_file=%q", instructions))
 			prefix := []string{args[0]}
 			if run.SystemPrompt != "" {
 				prefix = append(prefix, "--json")
@@ -341,18 +360,16 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if bin == "agy" {
 			baseEnv = setEnvKV(s.agyBackgroundEnv(ctx, asideEnv(os.Environ()), aliasEnv), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 		}
-		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv)
+		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv, auth.env)
 		if err != nil {
 			return "", err
 		}
 		cmd.Dir = dir
-		prompt := asidePreamble + run.Prompt
-		if run.SystemPrompt != "" {
-			if bin == "claude" {
-				prompt = run.Prompt
-			} else {
-				prompt = run.SystemPrompt + "\n" + run.Prompt
-			}
+		prompt := run.Prompt
+		if bin == "agy" && run.SystemPrompt != "" {
+			prompt = run.SystemPrompt + "\n" + run.Prompt
+		} else if bin != "codex" && run.SystemPrompt == "" {
+			prompt = asidePreamble + run.Prompt
 		}
 		cmd.Stdin = strings.NewReader(prompt)
 		if bin == "agy" {
@@ -401,7 +418,16 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 				stderrMsg = stripPromptEchoLines(stderrMsg, prompt)
 			}
 			if bin == "codex" {
-				if jerr := codexAsideError(data, cmd.Env); jerr != "" {
+				if auth.hideDiagnostics {
+					return "", fmt.Errorf("Codex 调用失败: %w", err)
+				}
+				jerr := codexAsideError(data, cmd.Env)
+				for _, key := range auth.keys {
+					secret := envLookup(cmd.Env, key)
+					jerr = scrubSecret(jerr, secret)
+					stderrMsg = scrubSecret(stderrMsg, secret)
+				}
+				if jerr != "" {
 					return "", fmt.Errorf("%w: %s", err, clip(oneLine(jerr), 240))
 				}
 				if stderrMsg != "" {
@@ -447,11 +473,14 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 // names shell variables is left to the shell that defines them: via, the
 // alias's own, or the login shell. Proxy credentials and merged NO_PROXY
 // baselines travel strictly via process environment variables (never argv).
-func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string, baseEnvs ...[]string) (*exec.Cmd, error) {
+func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string, baseEnv []string, pinned map[string]string) (*exec.Cmd, error) {
 	procEnv := asideEnv(os.Environ())
 	env := slices.Clone(procEnv)
-	if len(baseEnvs) > 0 && baseEnvs[0] != nil {
-		env = slices.Clone(baseEnvs[0])
+	if baseEnv != nil {
+		env = slices.Clone(baseEnv)
+	}
+	for k, v := range pinned {
+		env = setEnvKV(env, k, v)
 	}
 	procHasAll := envLookupCI(procEnv, "ALL_PROXY", "all_proxy") != ""
 	type dynKV struct{ k, v string }
@@ -493,6 +522,10 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 		env = setEnvKV(env, pinKey, val)
 		unsetKeys = append(unsetKeys, pinKey)
 		return `"${` + pinKey + `}"`
+	}
+	// Shell startup may export a different credential for the same name.
+	for _, k := range slices.Sorted(maps.Keys(pinned)) {
+		words = append(words, k+"="+pinEnv(k, pinned[k]))
 	}
 	for _, pair := range agyProxyEndpointPairs {
 		upper, lower := pair[0], pair[1]
@@ -624,7 +657,7 @@ func asideAliasArgs(bin string, raw []string, home string) ([]string, string, er
 			i++
 			val = raw[i]
 		}
-		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
+		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") && !codexRoutingArg(val) {
 			continue
 		}
 		out = append(out, flag, expandTilde(val, home))
@@ -650,47 +683,6 @@ func claudeAsideReply(out []byte, envs ...[]string) (string, error) {
 		return res.Result, nil
 	}
 	return "", fmt.Errorf("claude gave no result")
-}
-
-// codexConfigProviderArgs extracts custom model_provider settings from Codex's
-// config.toml so isolated `codex exec --ignore-user-config` invocations still
-// reach custom endpoints without inheriting tools, MCP servers, or hooks.
-func codexConfigProviderArgs(file string) []string {
-	raw, err := os.ReadFile(file)
-	if err != nil || len(raw) == 0 {
-		return nil
-	}
-	var cfg map[string]any
-	if toml.Unmarshal(raw, &cfg) != nil {
-		return nil
-	}
-	provider, _ := cfg["model_provider"].(string)
-	provider = strings.TrimSpace(provider)
-	if provider == "" || provider == "openai" {
-		return nil
-	}
-	var args []string
-	args = append(args, "-c", fmt.Sprintf("model_provider=%q", provider))
-	if cat, ok := cfg["model_catalog_json"].(string); ok && strings.TrimSpace(cat) != "" {
-		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", strings.TrimSpace(cat)))
-	}
-	if providers, ok := cfg["model_providers"].(map[string]any); ok {
-		if pdef, ok := providers[provider].(map[string]any); ok {
-			for _, k := range slices.Sorted(maps.Keys(pdef)) {
-				switch v := pdef[k].(type) {
-				case string:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%q", provider, k, v))
-				case bool:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%t", provider, k, v))
-				case int64:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%d", provider, k, v))
-				case float64:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%g", provider, k, v))
-				}
-			}
-		}
-	}
-	return args
 }
 
 // claudeSettingsSafeEnv reads only API/model transport environment variables
