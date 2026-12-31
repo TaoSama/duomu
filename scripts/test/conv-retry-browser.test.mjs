@@ -593,6 +593,7 @@ test("language redraw of a horizontally scrolled crew strip keeps the inline ret
   const page = await openPage(t, { width: 960, height: 900, mobile: false, lang: "zh" });
   await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
   const crew = page.locator("#crew");
+  await crew.locator('button.chip.tier-error-act[data-trigger="t9001"]').waitFor({ state: "visible" });
   await crew.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
   assert.ok(await crew.evaluate((el) => el.scrollLeft > 0), "crew strip must overflow");
   const opener = page.locator('.event[data-id="e-conv-err-2"] button[data-conv-retry-menu]');
