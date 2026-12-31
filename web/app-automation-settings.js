@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get fillModels() { return fillModels; },
+    get fillModelPicker() { return fillModelPicker; },
     get fillAliases() { return fillAliases; },
     get bindSettings() { return bindSettings; },
     get bindAgentSettings() { return bindAgentSettings; },
@@ -16,15 +17,14 @@ duomuApp.register(function* (shared) {
   };
 
   // ───────────────────────────── settings: grouped by what they are about
-  // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who, refresh = false, selectionChanged = form._updateSettingsActions) {
-    const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
-    const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
+  // Fills a model picker from what that agent offers there: an alias's own
+  // model, else the list to pick from. Null when it was filled again meanwhile.
+  async function fillModelPicker(modelSel, { kind, machine, alias, refresh = false, reload, changed }) {
     const want = modelSel.dataset.value ?? modelSel.value;
     const seq = modelSel._seq = (modelSel._seq || 0) + 1;
-    const [info, a] = await Promise.all([(0, shared.modelsFor)(kindSel.value, machine, refresh), (0, shared.aliasNamed)(machine, form[who + "_alias"]?.value)]);
-    if (seq !== modelSel._seq) return; // filled again meanwhile
-    (0, shared.setModelRetry)(modelSel, info, () => fillModels(form, who, true, selectionChanged));
+    const [info, a] = await Promise.all([(0, shared.modelsFor)(kind, machine, refresh), (0, shared.aliasNamed)(machine, alias)]);
+    if (seq !== modelSel._seq) return null;
+    (0, shared.setModelRetry)(modelSel, info, reload);
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
     const sub = (m) => [(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
@@ -37,6 +37,31 @@ duomuApp.register(function* (shared) {
       modelSel.value = want;
       (0, shared.syncPick)(modelSel);
     }
+    let prev = modelSel.value;
+    const onchange = modelSel.onchange = () => {
+      if (modelSel.value !== "__custom") { prev = modelSel.value; changed(); return; }
+      modelSel.value = prev;
+      customModel(modelSel, (v) => {
+        // The list may have been refilled (agent or computer changed) meanwhile.
+        if (!v || modelSel.onchange !== onchange) return;
+        if (![...modelSel.options].some((o) => o.value === v)) modelSel.add(new Option(v, v), 1);
+        modelSel.value = prev = v;
+        (0, shared.syncPick)(modelSel);
+        changed();
+      });
+    };
+    return { info, a };
+  }
+  const formMachine = (form, who) => (form[who + "_machine"] ? form[who + "_machine"].value : "");
+  // Fills a model picker and its effort picker from what that agent offers.
+  async function fillModels(form, who, refresh = false, selectionChanged = form._updateSettingsActions) {
+    const modelSel = form[who + "_model"], effSel = form[who + "_effort"];
+    const filled = await fillModelPicker(modelSel, {
+      kind: form[who + "_kind"].value, machine: formMachine(form, who), alias: form[who + "_alias"]?.value, refresh,
+      reload: () => fillModels(form, who, true, selectionChanged), changed: () => fillEffort(),
+    });
+    if (!filled) return;
+    const { info, a } = filled;
     const fillEffort = (keepCurrent = false) => {
       const m = (0, shared.modelOption)(info, a ? (0, shared.aliasRuns)(a) : modelSel.value);
       const cur = effSel.dataset.value ?? effSel.value;
@@ -59,19 +84,6 @@ duomuApp.register(function* (shared) {
       selectionChanged?.();
     };
     fillEffort(true);
-    let prev = modelSel.value;
-    const onchange = modelSel.onchange = () => {
-      if (modelSel.value !== "__custom") { prev = modelSel.value; fillEffort(); return; }
-      modelSel.value = prev;
-      customModel(modelSel, (v) => {
-        // The list may have been refilled (agent or computer changed) meanwhile.
-        if (!v || modelSel.onchange !== onchange) return;
-        if (![...modelSel.options].some((o) => o.value === v)) modelSel.add(new Option(v, v), 1);
-        modelSel.value = prev = v;
-        (0, shared.syncPick)(modelSel);
-        fillEffort();
-      });
-    };
   }
   // A model name typed in place of the picker, styled like it: Enter keeps
   // it, Esc or leaving it empty goes back to the list.
@@ -97,7 +109,6 @@ duomuApp.register(function* (shared) {
       b.focus({ preventScroll: true });
     });
   }
-  const formMachine = (form, who) => (form[who + "_machine"] ? form[who + "_machine"].value : "");
   async function fillAliases(form, who, all = null) {
     const sel = form[who + "_alias"], machine = formMachine(form, who);
     const kind = form[who + "_kind"].value;

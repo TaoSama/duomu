@@ -108,17 +108,17 @@ func TestOwnerConfirmReplies(t *testing.T) {
 	} {
 		d := newDirectConfirm(t)
 		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
-		got := d.request(d.arrives("/ai " + reply))
-		if got.OwnerDirect != direct {
-			t.Errorf("%q: run by the hub %v, want %v", reply, got.OwnerDirect, direct)
-		}
+		id := d.arrives("/ai " + reply)
 		if !direct {
-			if len(got.OwnerApproved) != 0 || len(d.texts()) != 0 {
-				t.Errorf("%q: approved %d, sent %v", reply, len(got.OwnerApproved), d.texts())
+			if got := d.request(id); got.OwnerDirect || got.Status != "queued" || len(got.OwnerApproved) != 0 || len(d.texts()) != 0 {
+				t.Errorf("%q: run by the hub %v, %s, approved %d, sent %v", reply, got.OwnerDirect, got.Status, len(got.OwnerApproved), d.texts())
 			}
 			continue
 		}
+		// Nobody plays the assistant here, so only the hub can finish it, and it
+		// may have done so already.
 		d.waitReply()
+		d.waitStatus(id, "delivered")
 		if len(d.texts()) != 1 {
 			t.Errorf("%q: sent %v", reply, d.texts())
 		}

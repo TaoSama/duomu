@@ -22,7 +22,7 @@ globalThis.DuomuI18n?.add({
     "fallback.enable": ["启用备用 #{n}", "Enable backup #{n}"],
     "fallback.slotField": ["备用 #{n} {field}", "Backup #{n} {field}"],
     "fallback.empty": ["未配置备用通道", "No backup channels"],
-    "fallback.backoff": ["默认等待时间", "Initial wait"],
+    "fallback.backoff": ["报错没写恢复时间时", "No reset time"],
     "fallback.backoffMinutes": ["从 {n} 分钟起，最长 24 小时", "From {n} min, max 24h"],
     "fallback.afterCooldown": ["主通道到期后", "After primary cooldown"],
     "fallback.prompt": ["仅提示，手动切回", "Notify and restore manually"],
