@@ -39,7 +39,7 @@ BROWSER_SUITE_SECONDS = 360
 # nothing, after 600. The slowest shard that passed took 442.
 BROWSER_SHARD_SECONDS = 480
 # Each suite drives its own Chromium. More of them starve a four-core runner.
-BROWSER_PROCS = 3
+BROWSER_PROCS = 4
 # How far a suite may be from its recorded time, in share and in seconds, before the run says so.
 BROWSER_TIME_DRIFT, BROWSER_TIME_DRIFT_SECONDS = 0.25, 15
 BROWSER_TESTS = (
