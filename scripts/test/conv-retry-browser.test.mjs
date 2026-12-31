@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const demoDir = process.env.DUOMU_TEST_DEMO_DIR;
@@ -173,7 +175,7 @@ async function mountConvRetryDemo(context) {
     const contentType = types[rel.split(".").pop()];
     if (!contentType || !/^[-\w./]+$/.test(rel) || rel.includes("..")) return route.fulfill({ status: 404 });
     try {
-      return route.fulfill({ contentType, body: await readFile(new URL(rel, assets)) });
+      return route.fulfill({ contentType, body: rel === "index.html" ? pageWithScripts(fileURLToPath(assets)) : await readFile(new URL(rel, assets)) });
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       return route.fulfill({ status: 404 });

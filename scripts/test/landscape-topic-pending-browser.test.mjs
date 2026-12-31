@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir } from "./activity-log-browser-harness.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -211,7 +212,7 @@ async function openMobileChat({
     return route.fulfill({
       status: 200,
       contentType: MIME[path.extname(full)] || "application/octet-stream",
-      body: readFileSync(full),
+      body: rel === "/index.html" ? pageWithScripts(demoDir) : readFileSync(full),
     });
   });
   const errors = [];
@@ -786,7 +787,7 @@ test("visible #notify-stash-wrap keeps topic panel and pending list identical to
         return route.fulfill({
           status: 200,
           contentType: MIME[path.extname(full)] || "application/octet-stream",
-          body: readFileSync(full),
+          body: rel === "/index.html" ? pageWithScripts(demoDir) : readFileSync(full),
         });
       });
       const errors = [];

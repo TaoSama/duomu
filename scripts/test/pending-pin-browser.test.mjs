@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { assertTappable } from "./touch-hit-assert.mjs";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshots = process.env.COLLIE_TEST_SCREENSHOTS;
@@ -52,7 +53,7 @@ async function openFixture(browser, viewport, theme, lang, { topic = false, skin
       assert.ok(source.includes(marker));
       await route.fulfill({ contentType: "text/javascript", body: source.replace(marker, fixture + marker) });
     } else {
-      await route.fulfill({ path: fileURLToPath(asset) });
+      await route.fulfill(url.pathname === "/" ? { contentType: "text/html", body: pageWithScripts(fileURLToPath(demo)) } : { path: fileURLToPath(asset) });
     }
   });
   const page = await context.newPage();
