@@ -165,6 +165,7 @@ test("Integrations (#/auto/hooks) shows Webhook card immediately and keeps it st
   }
 });
 
+const FRAMES_LIMIT_MS = 10_000;
 test("Integrations scrolled down: the Webhook card keeps its place in every frame while the extension list arrives", async (t) => {
   const { page, close } = await openDelayedPage(t, { width: 390, height: 844, holdExt: true });
   try {
@@ -178,8 +179,11 @@ test("Integrations scrolled down: the Webhook card keeps its place in every fram
       return sc.scrollTop;
     });
     assert.equal(scrolled, 240, "the page scrolls far enough to show the Webhook card");
-    const tops = await page.evaluate(async () => {
-      const frame = () => new Promise(requestAnimationFrame);
+    const tops = await page.evaluate(async (limitMs) => {
+      const loading = () => !!document.querySelector('#hooks-top .card[aria-busy="true"]');
+      const late = new Promise((_, reject) => setTimeout(() => reject(
+        new Error(`not settled in ${limitMs} ms: the Webhook card is at ${top()}px, the list is ${loading() ? "still loading" : "loaded"}`)), limitMs));
+      const frame = () => Promise.race([new Promise(requestAnimationFrame), late]);
       const top = () => Math.round(document.querySelector("#hooks-wh").getBoundingClientRect().top * 10) / 10;
       // The place it holds for three frames, then the place right after each redraw and in every frame.
       let before = top();
@@ -190,11 +194,11 @@ test("Integrations scrolled down: the Webhook card keeps its place in every fram
       for (let after = 0; after < 20;) {
         await frame();
         seen.push(["frame", top()]);
-        if (!document.querySelector('#hooks-top .card[aria-busy="true"]')) after++;
+        if (!loading()) after++;
       }
       redraws.disconnect();
       return { before, seen };
-    });
+    }, FRAMES_LIMIT_MS);
     assert.ok(tops.seen.some(([when]) => when === "redraw"), "the list redraws when its data arrives");
     const moved = tops.seen.filter(([, top]) => Math.abs(top - tops.before) > 1);
     assert.deepEqual(moved, [], `the Webhook card stays at ${tops.before}px`);
