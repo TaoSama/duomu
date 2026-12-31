@@ -440,6 +440,9 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
 
   const pageB = await context.newPage();
   attachErrorListeners(pageB, "tabB");
+  // Tab B runs slowly until it has worked through a frame older than tab A's snooze.
+  const cpuB = await context.newCDPSession(pageB);
+  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 4 });
   await pageB.goto(demo + "?failover=active#/duomu", { waitUntil: "networkidle" });
   await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
 
@@ -457,12 +460,25 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   await pageA.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
   await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
 
-  // Also trigger foreground focus & visibilitychange on lagging Tab B, then wait to ensure no boomerang wipe
+  // Lagging Tab B now handles an authoritative frame from before "new1" existed; its warning row proves it did
+  await pageB.waitForFunction(() => document.querySelector("#conn")?.classList.contains("on"));
+  await pageB.evaluate(() => window.demoResourceAlerts([
+    { id: "older", dismiss_id: "older", machine_id: "hub", kind: "cache_low", severity: "warn", summary: "older warning" },
+  ]));
+  await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="older"]').waitFor({ state: "visible" });
+  await cpuB.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+
+  // Also trigger foreground focus & visibilitychange on lagging Tab B. Storage changes reach Tab A in the
+  // order Tab B made them, so once this last one arrives, any boomerang wipe has arrived too
+  await pageA.evaluate(() => {
+    window.addEventListener("storage", (e) => { if (e.key === "test.tabBDone") window.__tabBDone = true; });
+  });
   await pageB.evaluate(() => {
     window.dispatchEvent(new Event("focus"));
     document.dispatchEvent(new Event("visibilitychange"));
+    localStorage.setItem("test.tabBDone", "1");
   });
-  await pageA.waitForTimeout(300);
+  await pageA.waitForFunction(() => window.__tabBDone);
 
   // Tab A must NOT bounce back to 2, fatal row stays hidden, and localStorage keeps "new1"
   assert.deepEqual(await pageA.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });
@@ -491,6 +507,31 @@ test("cross-tab staggered alert frames: lagging tab storage/focus never wipes ne
   assert.equal(await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').count(), 1);
   assert.deepEqual(await pageA.evaluate(() => Object.keys(window.duomuTopAlerts.readSnoozed())), []);
   assert.deepEqual(errors, [], "page/console errors across staggered tabs");
+});
+
+test("an alert snoozed before a reload shows again when it recurs after recovering", async (t) => {
+  const page = await open(t, { keepStorage: true }, "?failover=active#/duomu");
+  await page.evaluate(() => localStorage.setItem("duomu.dockBadge", JSON.stringify("pending_alerts")));
+  // The same id and start time both times: that is how an extension fault recurs within its cooldown
+  const raise = () => page.evaluate(() => window.demoResourceAlerts([
+    { id: "again", dismiss_id: "again", machine_id: "hub", kind: "small_model_fail", severity: "danger", summary: "model fail", since: "2026-12-23T07:00:00.000Z" },
+  ]));
+  const connected = () => page.waitForFunction(() => document.querySelector("#conn")?.classList.contains("on"));
+  const row = page.locator('#resource-alert-bar .ta-row[data-alert-id="again"]');
+  await page.reload({ waitUntil: "networkidle" });
+  await connected();
+  await raise();
+  await page.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
+  await row.locator("[data-ta-snooze-open]").click();
+  await page.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
+  await page.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
+
+  // The demo starts without alerts, so the reloaded page sees the recovery first
+  await page.reload({ waitUntil: "networkidle" });
+  await connected();
+  await raise();
+  await row.waitFor({ state: "visible" });
+  assert.deepEqual(await page.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });
 });
 
 test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and 3-viewport layout sizing", async (t) => {
