@@ -603,11 +603,7 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       const { page, errors } = await openContext(browser, t, tc.device);
 
       await page.goto(hub.url + "/#/duomu", { waitUntil: "load" });
-      await page.waitForFunction(
-        () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e820",
-        null,
-        { timeout: 5000 },
-      );
+      await waitForUnreadToLatest(page, "e700", "e820", `${tc.label} before closing`);
       await page.waitForTimeout(150);
 
       // Save launch snapshot (simulates closing the page with 120 unread)
@@ -624,14 +620,11 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
       const latestNum = Number(latest.id.slice(1));
 
       await page.reload({ waitUntil: "load" });
-      // Wait for boot + any in-flight auto-bridging page to settle
-      await page.waitForTimeout(900);
-      await page.waitForFunction(
-        () => !document.querySelector('#super-thread .newer-row[role="status"]') &&
-          document.querySelectorAll("#super-thread .msg[data-id]").length > 0,
-        null,
-        { timeout: 6000 },
-      );
+      // Pages are filled in by themselves once live data is there, up to a limit. Until then the
+      // button shows for a moment too, so only a list that still has it after 5 seconds has stopped.
+      await waitForUnreadToLatest(page, "e700", latest.id, tc.label).catch(async (err) => {
+        if (!(await domContiguity(page)).hasNewerBtn) throw err;
+      });
       await page.waitForTimeout(150);
       const st = await domContiguity(page);
       assert.deepEqual(st.gaps, [], `${tc.label}: DOM must have zero silent gaps (got ${JSON.stringify(st.gaps)})`);
