@@ -161,7 +161,7 @@ class DeployFleetTests(unittest.TestCase):
         self.token = Path(directory.name, "token")
         self.token.write_text("secret\n", encoding="utf-8")
         for name, value in (("POLL_SECONDS", 0.01), ("KB_POLL_SECONDS", 0.02), ("KB_STEADY_SECONDS", 0.3), ("KB_TIMEOUT", 1.5),
-                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SESSION_TIMEOUT", 0.2), ("PAGE_TIMEOUT", 2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
+                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("WORK_TIMEOUT", 2), ("SESSION_TIMEOUT", 0.2), ("PAGE_TIMEOUT", 2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
             patch = mock.patch.object(deploy_fleet, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -228,6 +228,9 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertEqual(code, 20, output)
                 self.assertIn(expected, output)
                 self.assertEqual(self.switched(), switched)
+                self.assertIn(f"STATE: on {NEW}: " + {"standby": "none; told to switch, not back on it: standby hub; not touched: a, b, r, primary hub",
+                                                      "primary": "standby hub; told to switch, not back on it: primary hub; not touched: a, b, r"}.get(
+                                                          name, "primary hub, standby hub; told to switch, not back on it: none"), output)
 
     def test_with_the_hubs_first_a_knowledge_base_problem_does_not_name_the_primary(self):
         self.fleet.kb["machine"] = "a"
@@ -248,21 +251,33 @@ class DeployFleetTests(unittest.TestCase):
             db.commit()
         return "--database", str(path)
 
+    @staticmethod
+    def change(option, statement):
+        with contextlib.closing(sqlite3.connect(option[1])) as db:
+            db.execute(statement)
+            db.commit()
+
     def test_nothing_restarts_while_work_is_in_progress(self):
         def conv(data):
             return "INSERT INTO ext_convs VALUES ('" + json.dumps(data) + "')"
         done = {"confirm_states": [{"id": "1", "state": "succeeded"}], "confirms": []}
         for statement, worker, expected in (
             (conv(done), {"name": "x", "status": "working"}, ""),
-            (conv({"confirms": [{"id": "1"}]}), {}, "1 action(s) wait for a confirmation"),
-            (conv({"topics": {"t": {"confirms": [{"id": "1"}]}}}), {}, "1 action(s) wait for a confirmation"),
+            (conv({"confirms": [{"id": "1"}]}), {}, ""),  # nobody answered it, and it outlives the restart
+            (conv({"confirms": [{"id": "1", "approved": True}]}), {}, "1 approved action(s) wait to run"),
+            (conv({"topics": {"t": {"confirms": [{"id": "1", "approved": True}]}}}), {}, "1 approved action(s) wait to run"),
             (conv({"confirm_states": [{"id": "1", "state": "claimed"}]}), {}, "1 approved action(s) are running"),
             ("INSERT INTO triggers VALUES ('held')", {}, "1 request(s) are held"),
             ("INSERT INTO inbox_drafts VALUES ('pending')", {}, "1 draft(s) are being written"),
             ("INSERT INTO ext_outbox VALUES ('pending')", {}, "1 message(s) are being sent"),
-            (conv(done), {"name": "x", "conv": "c", "status": "working"}, "1 /ai assistant(s) are busy"),
+            (conv(done), {"name": "x", "conv": "c", "status": "working"}, "1 /ai assistant(s) are busy (working)"),
+            (conv(done), {"name": "x", "conv": "c", "status": "unknown"}, "1 /ai assistant(s) are busy (unknown)"),
+            (conv(done), {"name": "x", "conv": "c", "status": "compacting"}, "1 /ai assistant(s) are busy (compacting)"),
+            (conv(done), {"name": "x", "conv": "c"}, "1 /ai assistant(s) are busy (unknown)"),
+            (conv(done), {"name": "x", "conv": "c", "status": "gone", "ended": "t"}, ""),
+            (conv(done), {"name": "x", "conv": "c", "status": "done"}, ""),
         ):
-            with self.subTest(statement=statement, worker=worker), mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 0.05):
+            with self.subTest(statement=statement, worker=worker), mock.patch.object(deploy_fleet, "WORK_TIMEOUT", 0.05):
                 self.fleet.__init__()
                 self.fleet.workers = [worker] if worker else []
                 code, output = self.deploy(*self.database(statement))
@@ -272,21 +287,54 @@ class DeployFleetTests(unittest.TestCase):
 
     def test_work_that_ends_or_starts_in_between_is_noticed(self):
         option = self.database("INSERT INTO ext_outbox VALUES ('pending')")
-
-        def change(statement):
-            with contextlib.closing(sqlite3.connect(option[1])) as db:
-                db.execute(statement)
-                db.commit()
-        timer = threading.Timer(0.3, change, ("UPDATE ext_outbox SET state = 'sent'",))
+        timer = threading.Timer(0.3, self.change, (option, "UPDATE ext_outbox SET state = 'sent'"))
         timer.start()
         self.addCleanup(timer.join)
-        self.fleet.on_switch = lambda target: change("INSERT INTO triggers VALUES ('held')") if target == "standby" else None
-        with mock.patch.object(deploy_fleet, "ROUTER_TIMEOUT", 1):
+        self.fleet.on_switch = lambda target: self.change(option, "INSERT INTO triggers VALUES ('held')") if target == "standby" else None
+        with mock.patch.object(deploy_fleet, "WORK_TIMEOUT", 1):
             code, output = self.deploy(*option)
         self.assertEqual(code, 10, output)
         self.assertIn("waiting for the work in progress before restarting any computer: 1 message(s) are being sent", output)
         self.assertIn("1 request(s) are held", output)
         self.assertEqual(self.switched()[-1], "standby")
+        self.assertIn(f"STATE: on {NEW}: a, b, r, standby hub; told to switch, not back on it: none; not touched: primary hub; no answer: none", output)
+
+    def test_a_primary_that_does_not_answer_still_leaves_a_full_state(self):
+        deployment = deploy_fleet.Deployment(NEW, deploy_fleet.Hub("http://127.0.0.1:1", "x"), None, allow_direct=False, backup_done=True)
+        deployment.names, deployment.local_name = {"local": "host", "a": "a", "b": "b"}, "host"
+        deployment.asked = {"a", "primary hub"}
+        self.assertEqual(deployment.state(), f"on {NEW}: none; told to switch, not back on it: a, primary hub; not touched: none; no answer: b")
+
+    def test_a_computer_that_leaves_while_work_ends_stops_everything(self):
+        for extra in ((), ("--hubs-first",)):
+            with self.subTest(extra):
+                self.fleet.__init__()
+                option = self.database("INSERT INTO ext_outbox VALUES ('pending')")
+
+                def leave():
+                    self.fleet.offline.add("b")
+                    self.change(option, "UPDATE ext_outbox SET state = 'sent'")
+                timer = threading.Timer(0.5, leave)
+                timer.start()
+                code, output = self.deploy("--backup-done", *option, *extra)
+                timer.join()
+                self.assertEqual(code, 30, output)
+                self.assertIn("waiting for the work in progress", output)
+                self.assertIn("ERROR: offline: b", output)
+                self.assertIn(f"STATE: on {NEW}: none; told to switch, not back on it: none; not touched: ", output)
+                self.assertEqual(self.switched(), [])
+
+    def test_work_that_begins_during_the_last_preflight_is_waited_for(self):
+        option = self.database()
+        preflight = deploy_fleet.Deployment.preflight_again
+
+        def begins(deployment):
+            preflight(deployment)
+            self.change(option, "INSERT INTO triggers VALUES ('held')")
+        with mock.patch.object(deploy_fleet.Deployment, "preflight_again", begins), mock.patch.object(deploy_fleet, "WORK_TIMEOUT", 0.1):
+            code, output = self.deploy("--backup-done", *option)
+        self.assertEqual(code, 10, output)
+        self.assertEqual(self.switched(), [])
 
     def check(self, name, **result):
         """Writes a result like a check does, at once, and returns its option."""
@@ -554,7 +602,7 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertEqual(sorted(self.switched()), ["a", "b"])
 
     def test_the_primary_waits_until_the_router_is_idle(self):
-        for idle in deploy_fleet.ROUTER_IDLE:
+        for idle in deploy_fleet.IDLE:
             with self.subTest(idle):
                 self.fleet.__init__()
                 reads = []

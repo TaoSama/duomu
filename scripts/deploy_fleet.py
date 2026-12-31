@@ -6,9 +6,10 @@ place. All computers download and verify the release at the same time as an
 online backup runs. Nothing restarts until every download and the backup are
 done. Then nodes switch a few at a time, the Router's node after them, then the
 standby, then the primary. With --hubs-first the standby and the primary switch
-before the nodes. With --database nothing restarts while an /ai action waits or
+before the nodes. With --database nothing restarts while an approved /ai action
 runs, or a message is on its way out. With --check it also waits for results
-written elsewhere, such as a drill, and stops if one failed. The Router's node and the primary wait until the
+written elsewhere, such as a drill, and stops if one failed. After these waits it
+looks at every computer again. The Router's node and the primary wait until the
 Router is idle. Each batch must stay up for a while and keep its sessions before
 the next one starts, so the first batch is the trial. The primary also waits
 until the computer that holds the knowledge base has stayed healthy. The primary
@@ -17,7 +18,8 @@ one left behind.
 
 Exit codes: 0 done, 10 the Router is busy or another upgrade is running, 20 a
 computer or the network did not answer, 30 the release, backup or final state is
-not acceptable.
+not acceptable. After any failure a line that starts with "STATE:" says which
+computers run the release.
 """
 
 import argparse
@@ -61,10 +63,10 @@ CLAIM_RENEW_SECONDS = 20  # the hub keeps a claim for 90 s after the last reques
 CLAIM_WAIT_SECONDS = 100
 CLAIM_BUSY = "upgrade_running"  # upgrade_run.go
 ROUTER_TIMEOUT = 600
+WORK_TIMEOUT = 180
 CHECK_TIMEOUT = 1800
 CHECK_MAX_AGE = 3600  # an older result belongs to an earlier attempt
-ROUTER_IDLE = ("idle", "done")
-ASSISTANT_BUSY = ("working", "blocked", "starting", "launching")
+IDLE = ("idle", "done")
 UPDATE_FAILED = "update_failed"  # updates.go: the computer kept its old version
 # The computer with the knowledge base may drop again right after it reconnects.
 # The window covers its longest cold start (45 s), three ownership leases (20 s
@@ -231,8 +233,10 @@ class Deployment:
         self.nodes = []
         self.primary_outdated = False
         self.names = {}
+        self.local_name = ""
         self.router_machine = self.router_pane = ""
         self.kb = None
+        self.asked = set()  # computers told to switch
         self.claim = Claim(hub, version, allow_direct)
         self.watcher = self.kb_watch = None  # run kb_steady during an upgrade
         self.kb_node_back = threading.Event()
@@ -252,13 +256,14 @@ class Deployment:
             return f"{queued} event(s) are queued"
         if router.get("handover") or router.get("dreaming"):
             return "it is handing over or dreaming"
-        if router.get("status") not in ROUTER_IDLE and not self.ignore_busy:
+        if router.get("status") not in IDLE and not self.ignore_busy:
             return f"it is {router.get('status') or 'in an unknown state'}"
         return ""
 
     def work_problem(self):
-        """A restart would cut an /ai action the owner approves or that runs, and
-        a message on its way out. Only counts are printed."""
+        """A restart would cut an approved /ai action and a message on its way out.
+        An action the owner has not answered is stored and can be approved after
+        the restart. Only counts and states are printed."""
         if not self.database:
             return ""
         with contextlib.closing(sqlite3.connect(f"{Path(self.database).absolute().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
@@ -267,39 +272,60 @@ class Deployment:
             convs = [json.loads(data) for data, in db.execute("SELECT data FROM ext_convs WHERE instr(data, '\"confirm') > 0")]
             asks = [ask for conv in convs for ask in (conv, *(conv.get("topics") or {}).values())]
             found = {
-                "action(s) wait for a confirmation": sum(len(ask.get("confirms") or []) for ask in asks),
+                "approved action(s) wait to run": sum(bool(confirm.get("approved")) for ask in asks for confirm in ask.get("confirms") or []),
                 "approved action(s) are running": sum(state["state"] == "claimed" for ask in asks for state in ask.get("confirm_states") or []),
                 "request(s) are held": count("SELECT count(*) FROM triggers WHERE status = 'held'"),
                 "draft(s) are being written": count("SELECT count(*) FROM inbox_drafts WHERE status = 'pending'"),
                 "message(s) are being sent": count("SELECT count(*) FROM ext_outbox WHERE state = 'pending'"),
             }
         workers = self.hub.json("/api/super?workers=summary&entries=0")["workers"]
-        found["/ai assistant(s) are busy"] = sum(bool(row.get("conv")) and row.get("status") in ASSISTANT_BUSY for row in workers)
+        ended = ("ended", "stopped", "hibernated")
+        states = [row.get("status") or "unknown" for row in workers if row.get("conv") and not any(map(row.get, ended))]
+        busy = [state for state in states if state not in IDLE]  # an unknown state may hide work
+        found[f"/ai assistant(s) are busy ({', '.join(sorted(set(busy)))})"] = len(busy)
         return ", ".join(f"{number} {what}" for what, number in found.items() if number)
 
     def wait_router(self, what):
         """Returns once the Router and the work around it can be interrupted. It
         never goes on without that."""
-        self.wait_idle("the Router", what, lambda: self.router_problem() or self.work_problem())
+        self.wait_idle(what, {}, (("the Router", ROUTER_TIMEOUT, self.router_problem), self.work()))
+
+    def work(self):
+        return "the work in progress", WORK_TIMEOUT, self.work_problem
 
     @staticmethod
-    def wait_idle(who, what, check):
-        deadline = time.monotonic() + ROUTER_TIMEOUT
-        waiting = False
+    def wait_idle(what, begun, checks):
+        """Waits until all checks report no problem in one pass. Each has its own
+        limit. begun keeps when each first had to wait, over several calls too."""
+        waited = False
         while True:
-            code = 10
-            try:
-                problem = check()
-            except (OSError, KeyError, ValueError, sqlite3.Error) as error:
-                code, problem = 20, f"its state is unknown: {explain(error)}"
-            if not problem:
-                return
-            if time.monotonic() > deadline:
-                raise DeployError(code, f"{who} did not become idle within {ROUTER_TIMEOUT}s, {what} was not restarted: {problem}")
-            if not waiting:
+            for who, seconds, check in checks:
+                code = 10
+                try:
+                    problem = check()
+                except (OSError, KeyError, ValueError, sqlite3.Error) as error:
+                    code, problem = 20, f"its state is unknown: {explain(error)}"
+                if problem:
+                    break
+            else:
+                return waited
+            waited = True
+            if who not in begun:
+                begun[who] = time.monotonic()
                 print(f"waiting for {who} before restarting {what}: {problem}", flush=True)
-                waiting = True
+            if time.monotonic() - begun[who] > seconds:
+                raise DeployError(code, f"{who} did not become idle within {seconds}s, {what} was not restarted: {problem}")
             time.sleep(POLL_SECONDS)
+
+    def wait_ready(self):
+        """The last look before the first restart. A computer may drop off while
+        work ends, and work may begin while the computers are looked at."""
+        begun = {}
+        self.wait_idle("any computer", begun, (self.work(),))
+        while True:
+            self.preflight_again()
+            if not self.wait_idle("any computer", begun, (self.work(),)):
+                return
 
     def wait_checks(self):
         """Returns once every check from outside passed. One that failed, does not
@@ -324,7 +350,7 @@ class Deployment:
             time.sleep(POLL_SECONDS)
 
     def preflight_again(self):
-        """The checks take minutes. A computer that dropped off for a moment may come back."""
+        """The waits take minutes. A computer that dropped off for a moment may come back."""
         deadline = time.monotonic() + SESSION_TIMEOUT
         while True:
             try:
@@ -342,6 +368,7 @@ class Deployment:
         state = self.hub.version()
         machines = state["machines"]
         self.names = {row["id"]: row["name"] for row in machines}
+        self.local_name = next((row["name"] for row in machines if row["local"]), "")
         offline = [row["name"] for row in machines if not row["online"]]
         if offline:
             raise DeployError(30, f"offline: {', '.join(offline)}")
@@ -359,8 +386,8 @@ class Deployment:
         for name, current in versions.items():
             if not VERSION.fullmatch(current) or number(current) > number(self.version):
                 raise DeployError(30, f"{name} runs {current or 'an unknown version'}, cannot go to {self.version}")
-        self.left = {node: nodes[node]["version"] for node in self.leave if nodes[node]["version"] != self.version}
-        if self.left:
+        before, self.left = self.left, {node: nodes[node]["version"] for node in self.leave if nodes[node]["version"] != self.version}
+        if self.left != before:
             print(f"left as they are: {self.describe_left()}", flush=True)
         outdated = [row for row in machines if row["version"] != self.version and row["id"] not in self.left]
         self.nodes = [row["id"] for row in outdated if not row["local"]]
@@ -546,6 +573,7 @@ class Deployment:
     def switch(self, hub, machine=""):
         """Returns an error when the computer refused, or "" when its version decides."""
         label = self.label(hub, machine)
+        self.asked.add(label)
         try:
             hub.call(hub.update_path("", self.version, machine, self.run_id(hub)), method="POST", timeout=SWITCH_TIMEOUT)
         except urllib.error.HTTPError as error:
@@ -698,6 +726,23 @@ class Deployment:
             return "the Router is not back in its pane"
         return ""
 
+    def state(self):
+        """Which computers run the release now, for whoever goes on after a failure."""
+        found = dict.fromkeys(self.names.values())  # None: no answer
+        found.pop(self.local_name, None)  # the primary goes by its label, like in switch()
+        for hub in filter(None, (self.hub, self.standby)):
+            found[self.label(hub, "")] = None
+            with contextlib.suppress(OSError, KeyError, ValueError):
+                state = hub.version()
+                found[self.label(hub, "")] = state["version"] == self.version
+                if hub is self.hub:
+                    found.update({row["name"]: row["version"] == self.version and row["online"] for row in state["machines"] if not row["local"]})
+        on, asked, untouched, silent = f"on {self.version}", "told to switch, not back on it", "not touched", "no answer"
+        groups = {on: [], asked: [], untouched: [], silent: []}
+        for name, done in found.items():
+            groups[on if done else asked if name in self.asked else silent if done is None else untouched].append(name)
+        return "; ".join(f"{what}: {', '.join(names) or 'none'}" for what, names in groups.items())
+
     def verify(self, public_url):
         def check():
             rows = self.hub.version()["machines"]
@@ -741,9 +786,7 @@ class Deployment:
         timer.step("download, backup and checks", self.prepare)
         if self.checks:
             timer.step("checks", self.wait_checks)
-            timer.step("preflight again", self.preflight_again)
-        if self.database:
-            timer.step("work in progress", self.wait_idle, "the work in progress", "any computer", self.work_problem)
+        timer.step("work in progress and preflight again", self.wait_ready)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as self.watcher:
             try:
                 if self.hubs_first:
@@ -804,7 +847,7 @@ def main(argv=None):
     parser.add_argument("--ignore-busy-router", action="store_true",
                         help="restart the Router's computer and the primary hub even while the Router works")
     parser.add_argument("--database", default="", metavar="FILE",
-                        help="the primary hub's herd.db, read only: also wait until no /ai action waits or runs "
+                        help="the primary hub's herd.db, read only: also wait until no approved /ai action runs "
                              "and no message is on its way out")
     parser.add_argument("--check", action="append", default=[], type=named_file, metavar="NAME=FILE",
                         help='wait for this result before the first restart, repeat for more. The file appears once the check ended: '
@@ -825,6 +868,7 @@ def main(argv=None):
         parser.error("--standby and --standby-token-file go together")
 
     timer = Timer()
+    deployment = None
     try:
         hub = Hub(args.hub, read_token(args.token_file))
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
@@ -833,12 +877,11 @@ def main(argv=None):
                                 ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave,
                                 hubs_first=args.hubs_first, database=args.database, checks=args.check)
         deployment.run(args.public_url, args.dry_run, timer)
-    except DeployError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
-        return error.code
-    except (OSError, KeyError, ValueError) as error:
+    except (DeployError, OSError, KeyError, ValueError) as error:
         print(f"ERROR: {explain(error)}", file=sys.stderr)
-        return 20
+        if deployment and not args.dry_run:
+            print(f"STATE: {deployment.state()}", flush=True)
+        return error.code if isinstance(error, DeployError) else 20
     finally:
         timer.report()
     done = "the fleet is ready" if args.dry_run else f"every computer runs {args.version}"
