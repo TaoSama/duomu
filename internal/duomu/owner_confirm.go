@@ -111,6 +111,11 @@ type ownerConfirm struct {
 	Run             runInfo        `json:"run,omitzero"`      // what wrote the answer that shows it, for the footer
 	By              string         `json:"by,omitempty"`      // the message that approved it, see owner_confirm_withdraw.go
 	ByText          string         `json:"by_text,omitempty"` // what that message said
+	Running         bool           `json:"running,omitempty"` // sent without asking, and how it went is not told yet, see owner_direct.go
+}
+
+func (c ownerConfirm) sameCall(ext, action string, args map[string]any) bool {
+	return c.Ext == ext && c.Action == action && reflect.DeepEqual(c.Args, args)
 }
 
 // ownerConfirmHeading starts what the hub adds below the assistant's own answer.
@@ -608,7 +613,7 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, diges
 		want.Account = h.larkAccountID()
 	}
 	same := func(p ownerConfirm) bool {
-		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
+		return p.Request == want.Request && p.sameCall(ext, action, args)
 	}
 	n := utf8.RuneCountInString(h.describeConfirm(want))
 	for _, p := range c.askOf(scope.OwnerTopic).Confirms {

@@ -232,7 +232,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	if !confirmed && !a.Readonly && scope != nil && scope.OwnerRequest != "" && h.ranForRequest(id, name, args, scope.OwnerRequest) {
 		return nil, extproto.Errorf(errRefused, errOwnerCallDone)
 	}
-	if !confirmed && scope != nil && scope.OwnerRequest != "" && (asks || ownerActionNeedsConfirm(a, args)) {
+	if !confirmed && scope != nil && scope.OwnerRequest != "" && (asks || ownerActionNeedsConfirm(a, args) || h.awaitsOwner(id, name, args, scope)) {
 		digests, err := h.confirmDigests(ctx, r, name, args)
 		if extproto.IsCode(err, errUnknownAction) { // an extension from before it could tell
 			err = nil
@@ -354,7 +354,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
 	if direct != nil {
-		h.tellOwnerCall(*direct, scope.OwnerThread, err)
+		h.tellOwnerCall(*direct, err)
 	}
 	if id == larkxID && larkActionSupportsFooter(name) {
 		h.finishActionSend(id, name, ref, callArgs, footer, inFlight, out.Items, err)

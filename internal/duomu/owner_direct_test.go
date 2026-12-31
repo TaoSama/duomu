@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -117,8 +118,11 @@ func TestOwnerActionsStillAskedFirst(t *testing.T) {
 func TestOwnerCallNoteLinksTheRequest(t *testing.T) {
 	d := newDirectConfirm(t)
 	asked := d.says(true, "/ai 发两条")
+	d.sp.mu.Lock()
+	asked.Thread = "ext:larkx:7000000000000000001#7000000000000000002"
+	d.sp.mu.Unlock()
 	for _, text := range []string{"一", "二"} {
-		d.h.tellOwnerCall(ownerConfirm{Ext: larkxID, Action: "send_message", Args: sendElsewhere(text).args, Request: asked.ID}, "ext:larkx:7000000000000000001#7000000000000000002", nil)
+		d.h.tellOwnerCall(ownerConfirm{Ext: larkxID, Action: "send_message", Args: sendElsewhere(text).args, Request: asked.ID}, nil)
 	}
 	const want = "已按你的 `/ai` 发到「elsewhere群」：“一”。\n\n已按你的 `/ai` 发到「elsewhere群」：“二”。\n\n[查看原请求](#/inbox/larkx/7000000000000000001/7000000000000000002)"
 	if notes := d.notes(); len(notes) != 1 || notes[0].Text != want {
@@ -148,5 +152,91 @@ func TestOwnerCallNotesOnlyCoverSendsElsewhere(t *testing.T) {
 	defer d.sp.mu.Unlock()
 	if code != http.StatusOK || !slices.ContainsFunc(d.sp.st.Entries, func(e *Entry) bool { return e.Thread == mainThread && e.Text == "已合并" && e.Check }) {
 		t.Errorf("reply --check = %d %s", code, body)
+	}
+}
+
+// Once a call is up for the owner to approve, sending it at once would send it
+// again when they do.
+func TestOwnerCallAlreadyShownWaitsForTheOwner(t *testing.T) {
+	d := newDirectConfirm(t)
+	asked := d.says(true, "/ai 发给elsewhere群")
+	call := sendElsewhere("你好")
+	d.asksFirst(assistantFor(asked), call.action, call.args)
+	for _, when := range []string{"before", "after"} {
+		if rec := d.do(assistantFor(asked), call.action, call.args); rec.Code != http.StatusForbidden || len(d.calls) != 0 || len(d.pending()) != 1 {
+			t.Fatalf("%s the answer: %d %s, %d calls, %d pending", when, rec.Code, rec.Body, len(d.calls), len(d.pending()))
+		}
+		if when == "before" {
+			d.answer(asked)
+		}
+	}
+	// What was not put to the owner still goes out.
+	if rec := d.do(assistantFor(asked), call.action, sendElsewhere("另一条").args); rec.Code != http.StatusOK {
+		t.Fatalf("another message = %d %s", rec.Code, rec.Body)
+	}
+	d.arrives("/ai 确认")
+	waitFor(t, "the approved call", func() bool { return len(d.texts()) == 2 })
+	if got := d.texts(); !slices.Equal(got, []string{"另一条", "你好"}) {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// The hub stops between taking a call and hearing back.
+func TestOwnerCallCutShortByARestart(t *testing.T) {
+	d := newDirectConfirm(t)
+	asked := d.says(true, "/ai 跟elsewhere群说你好")
+	call := sendElsewhere("你好")
+	if err := d.h.claimOwnerCall(ownerConfirm{ID: "r1", Ext: larkxID, Action: call.action, Args: call.args, Request: asked.ID}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		d.restarts()
+		d.h.tellInterruptedOwnerCalls()
+		if notes := d.notes(); len(notes) != 1 || !notes[0].Check || strings.Count(notes[0].Text, "不确定有没有发到「elsewhere群」：“你好”") != 1 {
+			t.Fatalf("main chat got %+v", notes)
+		}
+		if rec := d.do(assistantFor(asked), call.action, call.args); rec.Code == http.StatusOK || len(d.calls) != 0 {
+			t.Fatalf("sent after a restart: %d %s", rec.Code, rec.Body)
+		}
+	}
+	// One that ended is not told again.
+	d.do(assistantFor(asked), call.action, sendElsewhere("第二条").args)
+	d.restarts()
+	d.h.tellInterruptedOwnerCalls()
+	if notes := d.notes(); len(notes) != 1 || strings.Count(notes[0].Text, "第二条") != 1 {
+		t.Errorf("main chat got %+v", notes)
+	}
+}
+
+func TestOwnerCallNoteSaysWhatWentOut(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.h.store.addMsg(InboxMsg{ID: "root_1", Conv: convID(larkxID, "group"), At: time.Now(), Text: strings.Repeat("长", ownerCallExcerptRunes+1)})
+	excerpt := strings.Repeat("长", ownerCallExcerptRunes) + " …"
+	for _, tc := range []struct {
+		action string
+		args   map[string]any
+		zh, en string
+	}{
+		{"forward_message", map[string]any{"chat": "group", "message_id": "root_1", "target": "elsewhere"},
+			"转发到「elsewhere群」：引用的消息：“" + excerpt + "”。", "forwarded to “elsewhere群”: the message you referred to: “" + excerpt + "”."},
+		{"forward_message", map[string]any{"chat": "group", "message_id": "gone", "target": "elsewhere"},
+			"转发到「elsewhere群」：引用的消息。", "forwarded to “elsewhere群”: the message you referred to."},
+		{"forward_topic", map[string]any{"chat": "group", "thread_id": "th", "message_id": "root_1", "target": "elsewhere"},
+			"转发到「elsewhere群」：话题：“" + excerpt + "”。", "forwarded to “elsewhere群”: a topic: “" + excerpt + "”."},
+		{"send_files", map[string]any{"chat": "elsewhere", "paths": "/tmp/dir/a.pdf\n/tmp/b, c.zip\n", "text": "看附件"},
+			"发到「elsewhere群」：a.pdf、b, c.zip：“看附件”。", "sent to “elsewhere群”: a.pdf, b, c.zip: “看附件”."},
+		{"send_images", map[string]any{"chat": "elsewhere", "paths": "/tmp/a.png"},
+			"发到「elsewhere群」：a.png。", "sent to “elsewhere群”: a.png."},
+		{"urgent_message", map[string]any{"chat": "elsewhere", "message_id": "x"},
+			"发应用内加急到「elsewhere群」。", "sent as an in-app alert to “elsewhere群”."},
+	} {
+		for request, want := range map[string]string{"/ai 去做": "已按你的 `/ai` " + tc.zh, "/ai do it": "As you asked with `/ai`, " + tc.en} {
+			asked := d.says(true, request)
+			d.h.tellOwnerCall(ownerConfirm{Ext: larkxID, Action: tc.action, Args: tc.args, Request: asked.ID}, nil)
+			notes := d.notes()
+			if got, _, _ := strings.Cut(notes[len(notes)-1].Text, "\n"); got != want {
+				t.Errorf("%s: got %q, want %q", tc.action, got, want)
+			}
+		}
 	}
 }

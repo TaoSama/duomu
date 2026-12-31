@@ -303,6 +303,7 @@ func (h *extHost) reloadFromDB(sp *Super) {
 // Run starts the enabled extensions and keeps their housekeeping going.
 func (h *extHost) Run(ctx context.Context) {
 	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages
+	h.tellInterruptedOwnerCalls()
 	h.mu.Lock()
 	h.ctx = ctx
 	for id, set := range h.sets {
