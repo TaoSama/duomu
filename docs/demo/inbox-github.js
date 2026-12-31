@@ -226,6 +226,7 @@
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML()}</div></div>`;
+      syncSend();
       const list = root.querySelector(".inbox-list");
       if (list) list.scrollTop = listTop;
       const newStage = root.querySelector(".gh-stage");
@@ -387,6 +388,14 @@
       if (done) toast(tx("gh.markedDoneToast", "已标为已处理：{title}", { title: it.title }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"), onClick: () => mark(it, login, false) } });
     }
 
+    // A comment or task goes out one at a time for each item, whichever redraw made the button.
+    const sending = new Set();
+    const sendKey = (id, kind) => `${kind} ${id}`;
+    function syncSend() {
+      const b = root.querySelector('[data-gh="send"]');
+      if (b) b.disabled = sending.has(sendKey(cur, mode));
+    }
+
     let composing = null;
     root.addEventListener("compositionstart", (e) => { composing = e.target; });
     root.addEventListener("compositionend", () => { composing = null; });
@@ -409,11 +418,15 @@
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
       const reminder = isComment && linked?.prefilled;
-      const kind = mode, out = { text: isComment ? comment : task, rewritten: false }, note = out.text.trim();
+      const kind = mode, key = sendKey(it.id, kind);
+      if (sending.has(key)) return;
+      const out = { text: isComment ? comment : task, rewritten: false }, note = out.text.trim();
       if (!note) { toast(isComment ? tx("gh.needComment", "先写下评论") : tx("gh.needTask", "先写下派活说明"), "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       busy(button);
       outgoing[kind] = out;
+      sending.add(key);
+      syncSend();
       try {
         if (isComment) {
           const claim = await draftClaim(reminder, note);
@@ -441,7 +454,11 @@
             if (it.url?.startsWith("https://github.com/")) window.open(it.url, "_blank", "noopener,noreferrer");
           } },
         });
-      } finally { busy(button, false); }
+      } finally {
+        busy(button, false);
+        sending.delete(key);
+        syncSend();
+      }
     }
 
     root.addEventListener("beforeinput", (e) => {

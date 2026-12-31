@@ -103,6 +103,37 @@ for (const mode of Object.keys(GITHUB)) {
   });
 }
 
+for (const mode of Object.keys(GITHUB)) {
+  const away = async (page) => {
+    for (const m of [mode === "comment" ? "collie" : "comment", mode]) await page.locator(`#inbox-detail [data-gh-mode="${m}"]`).click();
+  };
+
+  test(`GitHub ${mode}: a text on its way out is not sent again after switching modes`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await away(page);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    await page.locator(GH_SEND).evaluate((b) => { b.disabled = false; b.click(); });
+    assert.equal(await page.locator("#ask[open]").count(), 0);
+    await release(page);
+    await value(page, GH, "");
+    assert.equal(await page.evaluate(() => window.__sent.texts.length), 1);
+    await page.locator(GH).fill("第二条");
+    await sendGitHub(page, mode, 2);
+  });
+
+  test(`GitHub ${mode}: a text that failed can be sent again`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await page.evaluate(() => { window.__sent.fail = true; });
+    await sendGitHub(page, mode);
+    await away(page);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    await release(page);
+    assert.equal(await page.locator(GH).inputValue(), "第一条");
+    await sendGitHub(page, mode, 2);
+  });
+}
+
 test("GitHub comment: a text typed over the one being sent stays whole", async (t) => {
   const page = await openGitHub(t, "comment");
   await sendGitHub(page, "comment");
