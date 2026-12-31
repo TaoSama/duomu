@@ -87,6 +87,7 @@ func TestOwnerConfirmResultsRefusedAfterTheAnswer(t *testing.T) {
 		if _, err := d.h.sendOut(got.Thread, answer, extproto.KindAnswer, runInfo{}, got.ID); err != nil {
 			t.Fatal(err)
 		}
+		d.waitReplyTexts(want[:len(want)-1]...) // the answer is out, and sendOut only queues it
 		d.refuseLater(told)
 		d.waitReplyTexts(want...)
 		if len(d.texts()) != 1 {
