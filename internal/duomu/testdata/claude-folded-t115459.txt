@@ -1,0 +1,17 @@
+│  /tmp/duomu-test-home-1234567890
+ │ find /tmp -maxdepth 1 -name 'vkb-*' -delete
+ │ cd ~/workspace/project; for v in new old; do git -C .claude/worktrees/verify-kb-$v status --short; git worktree
+ │  remove .claude/worktrees/verify-kb-$v; done
+ │ ls $D $D/../kb-12345678-race; du -sh $D; git worktree list | grep verify-kb; pgrep -af 'vkb|kb-123456'
+ │ git ls-remote origin refs/heads/fix/kb-statement-cache-reset refs/heads/main; git -C
+ │  .claude/worktrees/kb-reuse-prepared-statements status --short
+
+ │ Dangerous rm operation on possibly-empty variable path: $D/$f in `rm $D/$f` (rewrite it as "${D:?}"/"${f:?}" or use
+ │ a literal path)
+ ⚠ Claude Code will automatically block this request in 1:58, to avoid holding up an unattended session
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 1 more line
+ tab to amend · esc to cancel

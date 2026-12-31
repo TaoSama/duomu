@@ -190,6 +190,9 @@ func classifyApproval(a Approval) *approvalMark {
 	if a.TerminalOnly {
 		return nil
 	}
+	if a.foldedScreen != "" {
+		return foldedApprovalMark(a.foldedScreen, lines)
+	}
 	prompt := strings.TrimSpace(lines[len(lines)-1])
 	for i := len(lines) - 1; i >= 0; i-- {
 		heading := strings.ToLower(strings.TrimSpace(lines[i]))
@@ -257,6 +260,31 @@ func classifyApproval(a Approval) *approvalMark {
 		return &approvalMark{loginApprovalLabel, "attn"}
 	}
 	return nil
+}
+
+// A folded dialog hides its heading, so the question and the bar Claude draws
+// beside a command tell what it is. Only a visible deletion is worth naming.
+func foldedApprovalMark(screen string, question []string) *approvalMark {
+	prompt := claudeFoldedQuestion(question)
+	if prompt != "Do you want to proceed?" {
+		if strings.HasPrefix(prompt, "Do you want to make this edit") || strings.HasPrefix(prompt, "Do you want to create ") {
+			return &approvalMark{"改文件 · 显示不全", "attn"}
+		}
+		return nil
+	}
+	var command []string
+	for _, line := range strings.Split(screen, "\n") {
+		if row, ok := strings.CutPrefix(strings.TrimSpace(line), "│"); ok {
+			command = append(command, row)
+		}
+	}
+	if len(command) == 0 && screen != claudeWithheldNotice {
+		return nil
+	}
+	if mark := commandApprovalMark(strings.Join(command, "\n")); mark != nil && mark.Tone == "danger" {
+		return mark
+	}
+	return &approvalMark{"执行命令 · 显示不全", "attn"}
 }
 
 func hooksApprovalMark(lines []string) *approvalMark {

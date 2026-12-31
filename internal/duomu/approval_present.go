@@ -95,6 +95,10 @@ func presentedCommandChoices(choices []Choice, family, boundary string) []Choice
 // Duomu-managed choice set. Origin is not part of the signature.
 func configureDialogAsk(ask *DialogAsk, a Approval) {
 	ask.Sig = askSig(a)
+	if a.foldedScreen != "" {
+		ask.Folded = true
+		return
+	}
 	ask.Family, ask.Boundary = commandPresentation(a)
 	if ask.Family != "" || ask.Boundary != "" {
 		a.Choices = presentedCommandChoices(a.Choices, ask.Family, ask.Boundary)

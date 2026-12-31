@@ -34,13 +34,8 @@ func TestRainbowFooterKeepsValuesOnOneLineInChannelSend(t *testing.T) {
 				sends <- send
 				return extproto.SendResult{MessageID: "954"}, nil
 			})
-			h.mu.Lock()
-			set := h.sets[larkxID]
-			set.Config = map[string]any{"footer_color": tc.color}
-			h.sets[larkxID] = set
-			h.mu.Unlock()
 			sp.mu.Lock()
-			sp.st.Settings.ExtFooter = "AI 代答 · {model}\n第二行 · {agent}"
+			sp.st.Settings.ExtFooter, sp.st.Settings.ExtFooterColor = "AI 代答 · {model}\n第二行 · {agent}", tc.color
 			sp.mu.Unlock()
 			c := InboxConv{ID: convID(larkxID, "139"), Ext: larkxID, Chat: "139", Name: "示例群", Kind: chatGroup, On: true, Anyone: true}
 			putLarkActionConv(t, sp, h, c)

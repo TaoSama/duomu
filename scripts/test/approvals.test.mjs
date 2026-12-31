@@ -47,6 +47,22 @@ test("parsed choices wait for a signature without offering a raw Enter", () => {
   }
 });
 
+test("truncated terminal approvals offer only the option marked safe", () => {
+  const ctx = loadApprovalRenderers();
+  vm.runInContext(fragment("  const askCutHTML =", "\n  };\n") + "\n  };", ctx);
+  const approval = { truncated: true, choices: [{ label: "Yes" }, { label: "No" }] };
+  for (const [name, where] of [["askHTML", "agent"], ["superAskHTML", { pane_id: "w1:p1" }]]) {
+    const html = ctx[name](approval, where, "sig");
+    assert.match(html, /内容没有显示完整，请在终端里确认/);
+    assert.doesNotMatch(html, /data-k=|data-choice=/);
+    const folded = { truncated: true, choices: [{ label: "Yes", text: "1" }, { label: "No", text: "2", reject: true }] };
+    const rejectable = ctx[name](folded, where, "sig");
+    assert.deepEqual([...rejectable.matchAll(/data-label="([^"]*)"/g)].map((m) => m[1]), ["No"]);
+    assert.match(rejectable, /内容没有显示完整，请在终端里确认/);
+    assert.doesNotMatch(ctx[name](folded, where, ""), /data-label=/);
+  }
+});
+
 test("terminal-only terms cards show the terminal action without raw keys", () => {
   const heading = "Antigravity · Terms of Service & Data Use";
   const instruction = "Review the terms in the terminal, then select [Done] to continue.";

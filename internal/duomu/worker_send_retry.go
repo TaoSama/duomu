@@ -155,17 +155,13 @@ func (sp *Super) claimPreRetryEnterLocked(target string, list []*Trigger, reason
 	at := sp.now()
 	submitted := at
 	until := at.Add(receiptReadBackWait)
+	readBack := &deliveryReadBack{Submitted: &submitted, Until: until, Reason: reason, EnterSent: true}
 	ok := sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		if attempt.Pane == "" {
 			return
 		}
-		attempt.ReadBack = &deliveryReadBack{
-			Submitted: &submitted,
-			Until:     until,
-			Reason:    reason,
-			EnterSent: true,
-		}
+		attempt.ReadBack = readBack
 		t.Deliveries[target] = attempt
 		t.RetryHoldUntil = time.Time{}
 		if tracksDelivery(t, target) {
@@ -250,7 +246,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		sp.mu.Unlock()
 		if claimed {
-			sp.sendRecoveryEnter(ctx, pane, kind, id, until)
+			sp.sendRecoveryEnter(ctx, target, pane, kind, id, until)
 		}
 		return true
 	}

@@ -306,7 +306,7 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 			x := newDraftEnv(t)
 			x.h.mu.Lock()
 			x.h.cat[larkxID].Contributes.Channel.NoFooter = tc.channelOff
-			x.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Config: map[string]any{"footer_color": tc.color}}
+			x.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
 			x.h.mu.Unlock()
 			rem := &inboxReminder{Href: "#/inbox/larkx/g1", Draft: "起草的原文", DirectSend: true, Run: tc.run}
 			if tc.run.Agent != "" {
@@ -329,7 +329,7 @@ func TestDraftDirectSendFollowsTheFooterRules(t *testing.T) {
 				setRule(tc.laterSet)
 			}
 			x.sp.mu.Lock()
-			x.sp.st.Settings.ExtFooter = tc.template
+			x.sp.st.Settings.ExtFooter, x.sp.st.Settings.ExtFooterColor = tc.template, tc.color
 			x.sp.mu.Unlock()
 			// Edited in the inbox, then sent from the chat.
 			if rec := x.edit(fmt.Sprintf(`{"id":%q,"draft":"改过的草稿"}`, e.ID)); rec.Code != 200 {

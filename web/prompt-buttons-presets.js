@@ -3,20 +3,19 @@
   const planMarker = "<!-- duomu:plan.ready -->";
 
   const prompts = {
-    summaryMain: `请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：
-1. 顶部用 \`kpi\` 代码块（每行 \`指标名 | 数值 | 简短说明\`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；
-2. 若有卡点、异常或待我拍板项，紧接着用 \`> [!WARNING]\` 高亮块置顶说明需要我决定什么（只放简短行内文字，无卡点则省略）；
-3. 用 Markdown 表格按事项（或话题/Worker）分条列出进行中与排队中的事项：事项、状态、最新已验证进展或产物、下一步；
-4. 已完成或次要明细收进折叠块（按 Duomu 协议逐行书写：\`<details>\` 独占一行，紧接下一行写 \`<summary>已完成与支撑明细</summary>\` 且中间无空行，正文写 Markdown，最后 \`</details>\` 独占一行），结论与待我动作留在折叠外；
-5. 严格只用 Duomu 真实支持的富文本语法（\`kpi\`、callout、Markdown 表格、\`<details>\`、\`==重点==\`），缺少证据的标为「待确认」，保留准确的项目/模块/Worker 名称；只在本会话回复，不要改动文件或对外发送。`,
+    summaryMain: `请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再写：
+1. 我提过的每件事单独一行，用我当时的叫法；为它做的评审、合入、发版并进这一行，不同的事不要合并。没交付的一件都不能漏。
+2. 先写等我的，再写没交付的，最后写近一天刚能用的。等我的分两种：要我定的，只列我还没答的决定，过期没答的也算；要我动手的，写清做什么。都没有就直说没有。我答过、忽略或设了免扰的决定，整份都别再提，忽略和免扰以任务清单的标记为准。
+3. 每行先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。上线了还没验证的要写明。
+4. 我多半在手机上看：用短句列表，不用宽表格，不写会话名、版本号和内部步骤。事情多就把次要的收进折叠，里面照样一件一行，标题写明几件：\`<details>\` 独占一行，下一行紧接 \`<summary>另有 N 件</summary>\`，正文之后 \`</details>\` 独占一行。
+只读，只在这里回复，不改文件，不对外发送。`,
 
-    summarySingle: `请聚焦当前会话这「一件事」，仅依据已有上下文和已验证结果，用 Duomu 富文本块做一次简明收口总结（若当前环境不支持富文本块，自动改用紧凑 Markdown 表格与列表）：
-1. 首行一句话对齐当前目标与最新结论（关键结果可用 \`==高亮==\` 标出）；
-2. 用 \`kpi\` 代码块（2–4 行，格式 \`指标名 | 数值 | 说明\`）展示核心量化进度（如已完成步骤、改动文件数、验证通过情况、阻塞项）；
-3. 用 \`timeline\` 代码块（每行 \`done|running|failed|pending | 步骤说明\`）按顺序列出这件事做到哪一步、哪步在跑、哪步卡住；
-4. 若有卡点、遗留风险或待我拍板项，用 \`> [!WARNING]\` 块直给问题与建议选项（无则省略）；
-5. 改动文件清单、验证命令输出等细节收进折叠块（按 Duomu 协议逐行书写：\`<details>\` 独占一行，紧接下一行写 \`<summary>验证与改动明细</summary>\` 且中间无空行，正文写 Markdown，最后 \`</details>\` 独占一行），最后用 \`- [ ]\` 列出紧接着的 1–2 个具体下一步；
-6. 缺少证据的内容标为「待确认」，保留准确的代码/模块/命令名；只读回复，不要改动文件。`,
+    summarySingle: `请告诉我，这个会话里我交代的事现在怎么样了。先把我提过的要求逐条对一遍，再写：
+1. 第一句先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。需要我做什么才写，没验证的要写明。
+2. 还没做到的要求每条一行，用我当时的叫法，一条都不能漏；已做到的简短带过。
+3. 要我定的只列我还没答、也没忽略的，附上你的建议；没有就直说没有。
+4. 我多半在手机上看：用短句和列表，事情简单就几句话说完，不凑数字和表格。文件、命令等细节只留我用得上的，放在最后。
+只读，不改文件，不对外发送。`,
 
     plan: `请围绕「{{?目标}}」先做只读调研并给出可落地的分步方案：
 1. 明确核心目标、边界和关键假设（信息不足先向我确认）；
@@ -91,20 +90,19 @@
   };
 
   const promptsEn = {
-    summaryMain: `Based solely on existing records and verified results in this main chat, produce a parallel multi-item progress report using Duomu rich blocks (what was done today, current status, what is queued, and any blockers) without mixing distinct items together:
-1. Start with a \`kpi\` code block (each line \`Metric | Value | Brief note\`) listing 4 overview items: Blockers/Decisions, In Progress, Queued, and Completed;
-2. If there are blockers, anomalies, or items needing my decision, immediately follow with a \`> [!WARNING]\` callout stating what needs my decision (keep inline text brief; omit if none);
-3. Use a Markdown table grouped by item (or topic/Worker) for in-progress and queued work: Item, Status, Latest verified progress or artifact, Next step;
-4. Put completed or secondary details inside a collapsible block (follow the Duomu protocol line by line: \`<details>\` on its own line, \`<summary>Completed & supporting details</summary>\` on the next line with no blank line between them, Markdown body, then \`</details>\` on its own line), keeping conclusions and needed actions outside;
-5. Use only Duomu-supported rich syntax (\`kpi\`, callout, Markdown table, \`<details>\`, \`==highlight==\`), mark unverified items as "TBD", and preserve exact project/module/Worker names. Reply here only — do not modify files or send externally.`,
+    summaryMain: `Tell me where everything I asked for stands. First check open requests and the task list against our recent conversation, item by item. Then write:
+1. One line for each thing I raised, using the name I used. Fold its reviews, merges and releases into that line, and keep separate requests separate. Leave out nothing that is still undelivered.
+2. Start with what is waiting on me, then what is undelivered, then what became usable in the last day. Two kinds of things wait on me: decisions I have not answered, including expired ones, and actions only I can take, with what to do. If there are none, say so. If I answered, dismissed or muted a decision, leave it out of the whole report. Go by the marks in the task list for dismissed and muted.
+3. Lead each line with the outcome: usable now, done and awaiting release, in progress, or blocked. Then say when I can use it; without evidence, write only "no date yet" and do not estimate. Say when something is live but unverified.
+4. I am probably reading on a phone. Use a list of short sentences, with no wide tables, session names, version numbers or internal steps. If there is a lot, fold the less important items, still one per line, and put the count in the title: \`<details>\` on its own line, \`<summary>N more items</summary>\` on the very next line, then the body, then \`</details>\` on its own line.
+Read only: reply here, change no files and send nothing elsewhere.`,
 
-    summarySingle: `Focus on this single session and, based solely on existing context and verified results, write a concise wrap-up using Duomu rich blocks (fall back to a compact Markdown table and list if rich blocks are unavailable):
-1. Open with one sentence aligning the current goal and latest conclusion (highlight key outcomes with \`==highlight==\`);
-2. Use a \`kpi\` code block (2–4 lines, \`Metric | Value | Note\`) for key quantitative progress (steps done, files changed, verification status, blockers);
-3. Use a \`timeline\` code block (each line \`done|running|failed|pending | Step description\`) showing what is done, running, or blocked;
-4. If there are blockers, remaining risks, or decisions needed from me, add a \`> [!WARNING]\` callout with the issue and recommended options (omit if none);
-5. Tuck changed files and verification command outputs into a collapsible block (\`<details>\` on its own line, \`<summary>Verification & change details</summary>\` on the next line with no blank line, Markdown body, \`</details>\` on its own line), then list 1–2 concrete next steps using \`- [ ]\`;
-6. Mark unverified claims as "TBD" and preserve exact code/module/command names. Read-only reply — do not modify files.`,
+    summarySingle: `Tell me where the work I asked for in this session stands. First check every request I made here, one by one. Then write:
+1. Lead with the outcome: usable now, done and awaiting release, in progress, or blocked. Then say when I can use it; without evidence, write only "no date yet" and do not estimate. Mention my part only when I need to act. Say what is unverified.
+2. Give each unmet request its own line, using the name I used, and leave none out. Cover finished ones briefly.
+3. List only decisions I have neither answered nor dismissed, each with your recommendation. If there are none, say so.
+4. I am probably reading on a phone. Use short sentences and lists, and a few sentences when the work is simple. Do not pad with metrics or tables. Keep only the file and command details I can use, and put them last.
+Read only: change no files and send nothing elsewhere.`,
 
     plan: `Please do read-only research on "{{?Goal}}" and propose a concrete step-by-step plan:
 1. Clarify core objectives, scope boundaries, and key assumptions (ask me first if information is missing);

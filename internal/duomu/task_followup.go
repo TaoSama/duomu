@@ -62,6 +62,8 @@ type TaskFollowup struct {
 	Projects       []taskProject   `json:"projects,omitempty"`
 	Worktrees      []TaskWorktree  `json:"worktrees,omitempty"`
 	DeliveryCursor *deliveryCursor `json:"delivery_cursor,omitempty"`
+
+	DecisionDismissed bool `json:"decision_dismissed,omitempty"` // view-only: the human dismissed last_decision
 }
 
 type TaskUpdate struct {
@@ -109,6 +111,7 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 	view.Decision = ""
 	view.DecisionDeferred = false
 	view.LastDecision = ""
+	view.DecisionDismissed = false
 	switch {
 	case !task.ClosedAt.IsZero():
 		view.Status = "closed"
@@ -119,7 +122,7 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 			break
 		}
 		if sp.taskDecisionLocked(task.Decision, now) == nil {
-			view.LastDecision = task.Decision
+			view.LastDecision, view.DecisionDismissed = task.Decision, sp.st.Dismissed[task.Decision]
 			if !task.OfflineAt.IsZero() {
 				view.Status, view.NextAt = "offline", task.OfflineAt
 			} else if task.Review != "" {

@@ -21,7 +21,7 @@ import (
 
 const (
 	promptButtonsConfigVersion   = 1
-	promptButtonsDefaultsVersion = 2
+	promptButtonsDefaultsVersion = 3
 	promptButtonsExportFormat    = "duomu-prompt-buttons"
 	promptButtonsConfigFilename = "prompt-buttons.json"
 	maxCustomPromptButtons      = 32
@@ -231,6 +231,23 @@ const legacyDefaultEditPrompt = "请只针对引用的这一段进行修改，�
 	"1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；\n" +
 	"2. 修改后简要说明改了哪里以及为什么这样改。"
 
+// The summary prompts shipped before defaults version 3.
+const (
+	legacyDefaultSummaryPrompt = "请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：\n" +
+		"1. 顶部用 `kpi` 代码块（每行 `指标名 | 数值 | 简短说明`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；\n" +
+		"2. 若有卡点、异常或待我拍板项，紧接着用 `> [!WARNING]` 高亮块置顶说明需要我决定什么（只放简短行内文字，无卡点则省略）；\n" +
+		"3. 用 Markdown 表格按事项（或话题/Worker）分条列出进行中与排队中的事项：事项、状态、最新已验证进展或产物、下一步；\n" +
+		"4. 已完成或次要明细收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>已完成与支撑明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），结论与待我动作留在折叠外；\n" +
+		"5. 严格只用 Duomu 真实支持的富文本语法（`kpi`、callout、Markdown 表格、`<details>`、`==重点==`），缺少证据的标为「待确认」，保留准确的项目/模块/Worker 名称；只在本会话回复，不要改动文件或对外发送。"
+	legacyDefaultSummaryPromptSingle = "请聚焦当前会话这「一件事」，仅依据已有上下文和已验证结果，用 Duomu 富文本块做一次简明收口总结（若当前环境不支持富文本块，自动改用紧凑 Markdown 表格与列表）：\n" +
+		"1. 首行一句话对齐当前目标与最新结论（关键结果可用 `==高亮==` 标出）；\n" +
+		"2. 用 `kpi` 代码块（2–4 行，格式 `指标名 | 数值 | 说明`）展示核心量化进度（如已完成步骤、改动文件数、验证通过情况、阻塞项）；\n" +
+		"3. 用 `timeline` 代码块（每行 `done|running|failed|pending | 步骤说明`）按顺序列出这件事做到哪一步、哪步在跑、哪步卡住；\n" +
+		"4. 若有卡点、遗留风险或待我拍板项，用 `> [!WARNING]` 块直给问题与建议选项（无则省略）；\n" +
+		"5. 改动文件清单、验证命令输出等细节收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>验证与改动明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），最后用 `- [ ]` 列出紧接着的 1–2 个具体下一步；\n" +
+		"6. 缺少证据的内容标为「待确认」，保留准确的代码/模块/命令名；只读回复，不要改动文件。"
+)
+
 func isLegacyDefaultEditFields(fields []PromptButtonField) bool {
 	if len(fields) == 0 {
 		return true
@@ -270,13 +287,37 @@ func promptButtonMatchesLegacyDefaultContent(ov, def PromptButtonConfig, legacy 
 	return promptButtonsEqualContent(cmpOv, want)
 }
 
-// migratePromptButtonsConfig upgrades legacy configs (DefaultsVersion < 2) once
-// without ever relying on rank heuristics for v2+ configs. Once DefaultsVersion
-// reaches promptButtonsDefaultsVersion, user reorders and explicit mode edits
-// (e.g. summary at rank=20 with mode="draft") are never altered.
+// refreshLegacySummaryPrompts replaces stored summary prompts that are still the
+// old default. Toggling or reordering a built-in stores its whole definition,
+// which would otherwise pin the old text. Edited prompts stay as they are.
+func refreshLegacySummaryPrompts(items []PromptButtonConfig) {
+	defaults := defaultPromptButtons()
+	def := defaults[slices.IndexFunc(defaults, func(d PromptButtonConfig) bool { return d.BuiltinID == "summary" })]
+	for i := range items {
+		it := &items[i]
+		if strings.TrimSpace(it.BuiltinID) != "summary" {
+			continue
+		}
+		if strings.TrimSpace(it.Prompt) == legacyDefaultSummaryPrompt {
+			it.Prompt = def.Prompt
+		}
+		if strings.TrimSpace(it.PromptSingle) == legacyDefaultSummaryPromptSingle {
+			it.PromptSingle = def.PromptSingle
+		}
+	}
+}
+
+// migratePromptButtonsConfig upgrades stored configs once. Configs before
+// version 3 get the new default summary prompts; only those before version 2 go
+// through the rank and mode migration, so user reorders and explicit mode edits
+// (e.g. summary at rank=20 with mode="draft") made since are never altered.
 func migratePromptButtonsConfig(cfg PromptButtonsConfig) PromptButtonsConfig {
 	out := clonePromptButtonsConfig(cfg)
-	if out.DefaultsVersion >= promptButtonsDefaultsVersion {
+	if out.DefaultsVersion < 3 {
+		refreshLegacySummaryPrompts(out.Items)
+	}
+	if out.DefaultsVersion >= 2 {
+		out.DefaultsVersion = max(out.DefaultsVersion, promptButtonsDefaultsVersion)
 		if len(out.Items) > 0 {
 			out.Items = slices.DeleteFunc(out.Items, func(it PromptButtonConfig) bool {
 				return retiredBuiltinPromptButtons[strings.TrimSpace(it.BuiltinID)]
@@ -459,19 +500,18 @@ func defaultPromptButtons() []PromptButtonConfig {
 			ID:      "summary",
 			Label:   "总结进展",
 			LabelEn: "Summarize progress",
-			Prompt: "请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：\n" +
-				"1. 顶部用 `kpi` 代码块（每行 `指标名 | 数值 | 简短说明`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；\n" +
-				"2. 若有卡点、异常或待我拍板项，紧接着用 `> [!WARNING]` 高亮块置顶说明需要我决定什么（只放简短行内文字，无卡点则省略）；\n" +
-				"3. 用 Markdown 表格按事项（或话题/Worker）分条列出进行中与排队中的事项：事项、状态、最新已验证进展或产物、下一步；\n" +
-				"4. 已完成或次要明细收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>已完成与支撑明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），结论与待我动作留在折叠外；\n" +
-				"5. 严格只用 Duomu 真实支持的富文本语法（`kpi`、callout、Markdown 表格、`<details>`、`==重点==`），缺少证据的标为「待确认」，保留准确的项目/模块/Worker 名称；只在本会话回复，不要改动文件或对外发送。",
-			PromptSingle: "请聚焦当前会话这「一件事」，仅依据已有上下文和已验证结果，用 Duomu 富文本块做一次简明收口总结（若当前环境不支持富文本块，自动改用紧凑 Markdown 表格与列表）：\n" +
-				"1. 首行一句话对齐当前目标与最新结论（关键结果可用 `==高亮==` 标出）；\n" +
-				"2. 用 `kpi` 代码块（2–4 行，格式 `指标名 | 数值 | 说明`）展示核心量化进度（如已完成步骤、改动文件数、验证通过情况、阻塞项）；\n" +
-				"3. 用 `timeline` 代码块（每行 `done|running|failed|pending | 步骤说明`）按顺序列出这件事做到哪一步、哪步在跑、哪步卡住；\n" +
-				"4. 若有卡点、遗留风险或待我拍板项，用 `> [!WARNING]` 块直给问题与建议选项（无则省略）；\n" +
-				"5. 改动文件清单、验证命令输出等细节收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>验证与改动明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），最后用 `- [ ]` 列出紧接着的 1–2 个具体下一步；\n" +
-				"6. 缺少证据的内容标为「待确认」，保留准确的代码/模块/命令名；只读回复，不要改动文件。",
+			Prompt: "请告诉我，我交代的事现在都怎么样了。先拿未完成的请求和任务清单，跟最近对话逐条对一遍，再写：\n" +
+				"1. 我提过的每件事单独一行，用我当时的叫法；为它做的评审、合入、发版并进这一行，不同的事不要合并。没交付的一件都不能漏。\n" +
+				"2. 先写等我的，再写没交付的，最后写近一天刚能用的。等我的分两种：要我定的，只列我还没答的决定，过期没答的也算；要我动手的，写清做什么。都没有就直说没有。我答过、忽略或设了免扰的决定，整份都别再提，忽略和免扰以任务清单的标记为准。\n" +
+				"3. 每行先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。上线了还没验证的要写明。\n" +
+				"4. 我多半在手机上看：用短句列表，不用宽表格，不写会话名、版本号和内部步骤。事情多就把次要的收进折叠，里面照样一件一行，标题写明几件：`<details>` 独占一行，下一行紧接 `<summary>另有 N 件</summary>`，正文之后 `</details>` 独占一行。\n" +
+				"只读，只在这里回复，不改文件，不对外发送。",
+			PromptSingle: "请告诉我，这个会话里我交代的事现在怎么样了。先把我提过的要求逐条对一遍，再写：\n" +
+				"1. 第一句先说结果：能用了、做好等上线、在做，还是卡住；再说什么时候能用，没依据就只写「时间未定」，不要估。需要我做什么才写，没验证的要写明。\n" +
+				"2. 还没做到的要求每条一行，用我当时的叫法，一条都不能漏；已做到的简短带过。\n" +
+				"3. 要我定的只列我还没答、也没忽略的，附上你的建议；没有就直说没有。\n" +
+				"4. 我多半在手机上看：用短句和列表，事情简单就几句话说完，不凑数字和表格。文件、命令等细节只留我用得上的，放在最后。\n" +
+				"只读，不改文件，不对外发送。",
 			Icon:   "layout-list",
 			Tone:   "analysis",
 			Mode:   "send",

@@ -23,6 +23,9 @@ func (sp *Super) queueNotifyLocked(e *Entry) {
 	switch {
 	case e.Ask != nil: // a dialog's screen stays on the page
 		n.decision, n.task, n.options, n.pane, n.sig = e.ID, entryTask(e), e.Ask.Choices, e.Ask.Pane, e.Ask.Sig
+		if e.Ask.Folded {
+			n.summary, n.summaryEN = dialogTruncatedText, dialogTruncatedTextEN
+		}
 	case isDecision(e):
 		n.decision, n.task, n.summary, n.summaryEN = e.ID, entryTask(e), pendingSummary(e.Text, nil), assistantDraftEnglish(e)
 	case e.Tone == toneRemind:

@@ -36,6 +36,12 @@ herdr 此时报 `blocked`，屏幕上却没有选项，所以卡片只剩 ↑ �
 
 样本：`internal/duomu/testdata/codex-question-*.txt`，测试 `TestCodexQueuedQuestion`。
 
+## Claude 的长确认框可能只显示末尾
+
+Claude Code 全屏模式会把当前窗格放不下的命令或文件改动开头藏起来，在选项下方显示 `↑ N more lines`，它可能在按键提示的上一行或下一行。按键提示通常是 `tab to amend · esc to cancel`，较早的版本写作 `Esc to cancel · Tab to amend`；光标移到持续授权的选项时只剩 `esc to cancel`。实测 2.1.328 起有折叠提示，2.1.327 没有。Duomu 仍把它识别为待处理的弹窗，卡片标「执行命令 · 显示不全」或「改文件 · 显示不全」，只给可以直接点的 No（选项上的 `reject`），并提示「内容没有显示完整，请在终端里确认」。CLI 的 `answer WORKER esc` 或 `answer WORKER No` 在当前读屏与已记录的可见内容匹配时可以拒绝。放高窗格直到内容完整显示后，等 Duomu 重新读取弹窗再确认。
+
+命令再长一些，Claude 一个字都不显示，两条 `╌` 线之间只写 `(value cannot be shown in full — approval withheld; one-time options only)`，也没有 `↑ N more lines`。Duomu 按同样的规则处理：不自动同意，只能点 No；认不准哪项是 No 时只能 `esc`。命令内容里恰好含这句话时，那些行左边有 `│`，仍算普通弹窗。
+
 ## 确认卡片不能每次重绘都重新入场
 
 `.ask` 带入场动画 `rise`，元素一被重新插入就会再播一次。和 Duomu 对话里的线程每来一条消息、事件或 worker 状态就整块 `innerHTML` 重建，会话页里光标移动（↑↓）也会重画卡片，所以卡片原先每次都会闪一下（实测线上 60 秒重建 7 次）。

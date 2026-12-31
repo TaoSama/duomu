@@ -798,7 +798,7 @@ func visibleApprovalForKind(screen, kind string) (Approval, bool) {
 	}
 	a := parseApproval(screen)
 	a.paneKind = kind
-	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
+	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu || (a.foldedScreen != "" && a.cursors != 1) {
 		return a, false
 	}
 	visible := a.Hint != "" || a.cursors == 1

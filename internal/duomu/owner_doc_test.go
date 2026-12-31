@@ -147,7 +147,7 @@ func TestOwnerDocConfirmsStayInTheirThread(t *testing.T) {
 	for _, comment := range []string{"first", "second"} {
 		asked[comment] = f.writes(comment, true, "/ai 跟产品群说一声")
 		token := f.assistant("mine", asked[comment])
-		if code, body := f.send(token, map[string]any{"chat": "7000000000000000001", "text": comment + " 的通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
+		if code, body := f.send(token, map[string]any{confirmArg: confirmAsk, "chat": "7000000000000000001", "text": comment + " 的通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
 			t.Fatalf("send = %d %s", code, body)
 		}
 		// However long the answer, the owner sees all of what waits.
@@ -192,7 +192,7 @@ func TestOwnerDocConfirmMissingReceiptNote(t *testing.T) {
 	const comment = "first"
 	asked := f.writes(comment, true, "/ai 给另一个会话发通知")
 	token := f.assistant("mine", asked)
-	if code, body := f.send(token, map[string]any{"chat": "7000000000000000001", "text": "示例通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
+	if code, body := f.send(token, map[string]any{confirmArg: confirmAsk, "chat": "7000000000000000001", "text": "示例通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
 		t.Fatalf("send = %d %s", code, body)
 	}
 	f.answers("请确认", asked.ID)

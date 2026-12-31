@@ -43,14 +43,14 @@ func (s *Server) ownerFeishuScope(r *http.Request) (extCallerScope, bool) {
 	return sc, sc.OwnerRequest != ""
 }
 
-// ownerMayAddress refuses output addressed to another chat, which only
-// owner_confirm.go lets through.
+// ownerMayAddress refuses output addressed to another chat. Sends go through
+// the extension's actions, which run once and are told of in the main chat.
 func (s *Server) ownerMayAddress(w http.ResponseWriter, r *http.Request, thread string) bool {
 	sc, ok := s.ownerFeishuScope(r)
 	if !ok || !strings.HasPrefix(thread, extThreadPrefix) || thread == sc.OwnerThread {
 		return true
 	}
-	writeJSON(w, http.StatusForbidden, map[string]any{"error": "发到别的会话请用 duomu ext do larkx send_message，由本人确认后发送"})
+	writeJSON(w, http.StatusForbidden, map[string]any{"error": "发到别的会话请用 duomu ext do larkx send_message，不要用 duomu reply"})
 	return false
 }
 

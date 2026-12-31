@@ -46,7 +46,7 @@ func TestOwnerHearsBackAfterConfirming(t *testing.T) {
 
 // Asked only in words, the owner would have nothing to confirm.
 func TestOwnerIsToldToCallBeforeAsking(t *testing.T) {
-	const line = "Send Feishu messages only through `duomu ext do larkx` actions, not another command-line tool. For another chat, call the action directly too: Duomu holds and saves it without sending, then adds the receiving chat and exact text under your answer for the owner to confirm. That step is how you ask first, so don't also ask in words.\n"
+	const line = "To ask before sending, add `--arg confirm=ask`: Duomu saves the call without sending, then adds the receiving chat and exact text under your answer for the owner to confirm. Don't also ask in words, unless you need them to pick the chat or supply the text.\n"
 	sp := newDraftWorkerTest(t).sp
 	request := &Trigger{ID: "t1", Source: larkSource, Thread: "ext:larkx:dm", WaitForConvWorker: true}
 	for mode, want := range map[string]int{larkOwner: 1, larkRestricted: 0} {

@@ -511,7 +511,12 @@ func cliAnswer(args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: duomu answer <worker> <choice number | label words | esc>")
 	}
-	return cliPostResult("/api/super/answer", map[string]any{"worker": args[0], "choice": strings.Join(args[1:], " ")})
+	locale := orStr(os.Getenv("LC_ALL"), orStr(os.Getenv("LC_MESSAGES"), os.Getenv("LANG")))
+	lang := strings.ToLower(locale)
+	if i := strings.IndexAny(lang, "_-."); i >= 0 {
+		lang = lang[:i]
+	}
+	return cliPostResult("/api/super/answer", map[string]any{"worker": args[0], "choice": strings.Join(args[1:], " "), "lang": lang})
 }
 
 func cliShow(args []string) error {

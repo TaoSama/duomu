@@ -1,0 +1,17 @@
+│  ) & wait
+ │ grep -hE '^\s*--- FAIL|^panic' $L/hh1 $L/hh2; rm -f $L/*.t; cd ../..
+ │ for r in 12345678901 12345678902 12345678903; do gh api --paginate
+ │  "repos/example/project/actions/runs/$r/jobs?per_page=100" -q '.jobs[]|[.status,.conclusion]|join(" ")' | sort | uniq
+ │  -c | tr '\n' ';' | sed "s/^/$r /"; echo; done
+ │ gh run list -R example/project -b ship/sample-release --json databaseId,name,status -q
+ │  '.[]|[.databaseId,.name,.status]|@tsv'
+
+ │ Dangerous rm operation on possibly-empty variable path: $L/*.t in `rm -f $L/*.t` (rewrite it as "${L:?}"/*.t or use
+ │ a literal path)
+ ⚠ Claude Code will automatically block this request in 1:54, to avoid holding up an unattended session
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 3 more lines
+ tab to amend · esc to cancel

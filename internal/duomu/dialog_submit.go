@@ -137,21 +137,29 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 		a = s.presentApproval(a, pane)
 	}
 	c, ok := selection.pick(a)
+	isEscape := slices.Equal(c.Keys, []string{"esc"})
+	foldedRejection := a.foldedScreen != "" && selection.Sig != "" &&
+		(isEscape || c.Reject)
+	if a.foldedScreen != "" && !foldedRejection {
+		return dialogPick{}, errDialogTruncated
+	}
 	if !ok {
 		return dialogPick{}, noChoiceError{choiceLabels(a)}
 	}
-	if a.Truncated && !slices.Equal(c.Keys, []string{"esc"}) {
+	if a.Truncated && a.foldedScreen == "" && !isEscape {
 		return dialogPick{}, errDialogTruncated
 	}
 	label := oneLine(c.Label)
 	createdFamily := ""
-	if s.sup != nil {
-		createdFamily, err = s.sup.authorizeDialogPick(selection.By, a, &c)
-		if err != nil {
+	if !foldedRejection {
+		if s.sup != nil {
+			createdFamily, err = s.sup.authorizeDialogPick(selection.By, a, &c)
+			if err != nil {
+				return dialogPick{}, err
+			}
+		} else if err := authorizeNodeDialogPick(selection.By, a, &c); err != nil {
 			return dialogPick{}, err
 		}
-	} else if err := authorizeNodeDialogPick(selection.By, a, &c); err != nil {
-		return dialogPick{}, err
 	}
 	rollbackFamily := func(cause error) error {
 		if createdFamily == "" {
@@ -167,8 +175,31 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 			return dialogPick{}, rollbackFamily(err)
 		}
 	}
+	if foldedRejection {
+		// Read again under the write lock. Moving the cursor can change which
+		// keys mean No even though it does not change the dialog signature.
+		ctx = context.WithValue(ctx, paneGuardKey{}, &paneGuard{pane: pane, check: func(ctx context.Context) error {
+			read, err := s.herdr.ReadFresh(ctx, pane, "detection", "text", 0)
+			if err != nil {
+				return fmt.Errorf("%w: reading folded dialog before rejection: %v", errNotAsking, err)
+			}
+			live, visible := visibleApproval(read.Text)
+			if !visible || askSig(live) != sig {
+				return errNotAsking
+			}
+			if !isEscape && !slices.ContainsFunc(live.Choices, func(choice Choice) bool {
+				return choice.Reject && slices.Equal(choice.Keys, c.Keys)
+			}) {
+				return errNotAsking
+			}
+			return nil
+		}})
+	}
 	// If the response is lost after writing, the same screen may still be visible.
 	err = s.herdr.chooseDialog(ctx, pane, c)
+	if errors.Is(err, errNotAsking) {
+		return dialogPick{}, rollbackFamily(err)
+	}
 	submittedSig = sig
 	s.invalidateRouterLoginForDialogWrite(pane)
 	if err != nil {
@@ -182,16 +213,22 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 	if a.TerminalOnly {
 		return Choice{}, false
 	}
-	if d.Sig == "" { // the Router's CLI chooses from the screen it reads now
+	// The folded Claude menu also pins the CLI selection to an observed signature.
+	if d.Sig == "" || (a.foldedScreen != "" && d.By == byCollie && !d.NoUnfold) {
 		if strings.EqualFold(strings.TrimSpace(d.Choice), "esc") {
 			return Choice{Label: "Esc", Keys: []string{"esc"}}, true
 		}
 		return pickChoice(a, d.Choice)
 	}
+	return exactChoice(a, d.Choice)
+}
+
+// exactChoice finds the only choice with this whole label.
+func exactChoice(a Approval, label string) (Choice, bool) {
 	var picked Choice
 	found := false
 	for _, c := range a.Choices {
-		if strings.EqualFold(oneLine(c.Label), d.Choice) {
+		if strings.EqualFold(oneLine(c.Label), label) {
 			if found {
 				return Choice{}, false
 			}

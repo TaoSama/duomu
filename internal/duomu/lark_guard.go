@@ -445,6 +445,7 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 			}
 			fmt.Fprintf(b, "When a reply is needed, use `%s reply --thread %s --re %s` to reply to %s. Pass the body on stdin. If you need separate approval from the owner, follow this event's permission rules.\n", bin, shellQuote(thread), shellQuote(anchorID), destination)
 			if isOwnerLarkx {
+				b.WriteString(strings.ReplaceAll("After a merge or a send to another chat"+larkOwnerMainChatRule+"\n", "{{BIN}}", bin))
 				writeOwnerLarkxChatGuidance(b, bin)
 			}
 		}
@@ -499,7 +500,11 @@ var larkOwnerPrompt string
 
 // This line is apart from lark_owner_prompt.md: the hub cannot see messages
 // sent with other tools, and only a call it has held back can be confirmed.
-const larkOwnerSendRule = "\nSend Feishu messages only through `{{BIN}} ext do larkx` actions, not another command-line tool. For another chat, call the action directly too: Duomu holds and saves it without sending, then adds the receiving chat and exact text under your answer for the owner to confirm. That step is how you ask first, so don't also ask in words.\n"
+const larkOwnerSendRule = "\nSend Feishu messages only through `{{BIN}} ext do larkx` actions, not another command-line tool. To ask before sending, add `--arg confirm=ask`: Duomu saves the call without sending, then adds the receiving chat and exact text under your answer for the owner to confirm. Don't also ask in words, unless you need them to pick the chat or supply the text.\n" +
+	"After a merge" + larkOwnerMainChatRule + " Duomu reports sends to other chats there itself, so don't.\n"
+
+// The hub sees neither merges nor which request a send by the Router is for.
+const larkOwnerMainChatRule = ", or if it fails or its result is unclear, run `{{BIN}} reply --thread chat:main --check` once with a sentence or two: what you did, the result and a link."
 
 const larkOwnerRules = `The owner made this request. Use their usual permissions. ` + larkOwnerReplyRules
 

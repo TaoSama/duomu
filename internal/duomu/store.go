@@ -334,6 +334,9 @@ type Settings struct {
 	// request; "" uses defaultWorkingReaction.
 	ExtWorkingReaction string `json:"ext_working_reaction,omitempty"`
 	ExtFooter          string `json:"ext_footer,omitempty"`
+	// ExtFooterColor is footerColorDefault or footerColorRainbow; "" only until
+	// adoptFooterColor has run.
+	ExtFooterColor string `json:"ext_footer_color,omitempty"`
 	// MaxWorkersPerNode overrides the default per-node concurrency cap (0 = 2 × node CPU cores).
 	MaxWorkersPerNode int `json:"max_workers_per_node,omitempty"`
 	// MachineMaxWorkers overrides the concurrency cap for specific machine IDs ("hub" or node ID).

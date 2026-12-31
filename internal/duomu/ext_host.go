@@ -88,6 +88,7 @@ type extHost struct {
 	deciding         sync.Map // cards whose terminal submission is in progress
 	ownerConfirmRuns threadLanes // one run of approved calls per thread
 	preloads         inboxPreloads
+	sourceReads      sync.Map // conversations whose stored copy is being brought up to date
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex
@@ -224,6 +225,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	h.smallModel = newSmallModelHost(h)
+	h.adoptFooterColor()
 	h.recoverActionEchoHolds()
 	return h
 }
@@ -293,6 +295,7 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	if h.smallModel != nil {
 		h.smallModel.reloadFromDB()
 	}
+	h.adoptFooterColor()
 	h.stopActionEchoTimers()
 	h.recoverActionEchoHolds()
 }
@@ -300,6 +303,7 @@ func (h *extHost) reloadFromDB(sp *Super) {
 // Run starts the enabled extensions and keeps their housekeeping going.
 func (h *extHost) Run(ctx context.Context) {
 	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages
+	h.tellInterruptedOwnerCalls()
 	h.mu.Lock()
 	h.ctx = ctx
 	for id, set := range h.sets {
@@ -443,6 +447,7 @@ func (h *extHost) configureForUpgrade(id string, m *ExtManifest) (ExtSetting, er
 func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newManifest *ExtManifest, change func(*ExtSetting)) (ExtSetting, error) {
 	h.cfgMu.Lock()
 	defer h.cfgMu.Unlock()
+	footerColor := h.footerColor()
 	h.mu.Lock()
 	beforeManifest := h.cat[id]
 	m := beforeManifest
@@ -498,6 +503,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	if !upgrade {
 		x.Config = m.configWithDefaults(x.Config)
 	}
+	x.Config = m.withFooterColor(x.Config, footerColor)
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
 	}

@@ -143,7 +143,7 @@ func (d *directConfirm) asks(request string, calls ...directCall) *Trigger {
 	d.forget()
 	asked := d.says(true, request)
 	for _, c := range calls {
-		d.do(assistantFor(asked), c.action, c.args)
+		d.asksFirst(assistantFor(asked), c.action, c.args)
 	}
 	d.answer(asked)
 	d.waitReply()
@@ -377,7 +377,7 @@ func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
 				d.sp.st.Settings.ExtFooter = tc.setting
 				d.sp.mu.Unlock()
 				asked := d.says(true, request)
-				d.do(assistantFor(asked), "send_message", sendElsewhere("你好").args)
+				d.asksFirst(assistantFor(asked), "send_message", sendElsewhere("你好").args)
 				answer := d.answers(asked, "准备好了", tc.run)
 				d.waitReply()
 				d.forget()
@@ -435,7 +435,7 @@ func TestOwnerConfirmTheAssistantCannotRunItAgain(t *testing.T) {
 	if len(d.texts()) != 0 || len(d.pending()) != 0 {
 		t.Fatalf("ran %v, asks again for %+v", d.texts(), d.pending())
 	}
-	d.do(assistantFor(&got), "send_message", sendElsewhere("三").args)
+	d.asksFirst(assistantFor(&got), "send_message", sendElsewhere("三").args)
 	if left := d.pending(); len(left) != 1 || left[0].Args["text"] != "三" {
 		t.Errorf("another call must still be asked for: %+v", left)
 	}
