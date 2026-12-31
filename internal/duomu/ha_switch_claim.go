@@ -286,9 +286,17 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 			return errHALeaseHeld
 		}
 		until = m.claimUntil()
+	} else {
+		m.mu.Lock()
+		m.stopVotesLocked() // a person has released the standby, and nobody else can take over
+		m.mu.Unlock()
+	}
+	deadline, err := m.voteDeadline(ctx)
+	if err != nil {
+		return err
 	}
 	m.mu.Lock()
-	err := m.saveLocalStateLocked()
+	err = m.saveLocalStateLocked()
 	if err == nil && (m.role != "primary" || until > 0 && m.clock() > until) {
 		err = errHASwitchChanged
 	}
@@ -297,6 +305,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		return err
 	}
 	m.needsBootArbitration, m.bootWait = false, nil
+	m.setLeaseDeadlineLocked(deadline)
 	m.mu.Unlock()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()

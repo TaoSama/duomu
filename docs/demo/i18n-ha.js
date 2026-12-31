@@ -136,6 +136,7 @@ globalThis.DuomuI18n?.add({
   "ha.coldSnapToast": ["{cold} 冷备快照已完成（herd.db + 配置，{size}）", "{cold} cold snapshot saved (herd.db + config, {size})"],
   "ha.coldScheduleToast": ["已将 {cold} 冷备周期设为{mode}", "{cold} cold backup set to {mode}"],
   "ha.graceToastAuto": ["自动切备容忍度已设为 {min} 分钟", "Auto-failover grace period set to {min}m"],
+  "ha.graceNoVotes": ["没能打开自动切备：温备或投票电脑没有响应。请确认两台都在线、都已升级", "Auto-failover wasn't turned on: the warm standby or the voting computer didn't respond. Check that both are online and up to date"],
   "ha.graceToastManual": ["已设为仅手动切备", "Failover set to manual only"],
   "ha.leaseTitle": ["防脑裂租约锁", "Split-brain lease lock"],
   "ha.leaseHeld": ["epoch #{epoch} · {holder} 持有", "epoch #{epoch} · Held by {holder}"],

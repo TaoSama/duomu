@@ -715,6 +715,25 @@ test("Connect card folds details quietly when healthy, deduplicates standby Rout
   assert.match(await page.locator("#ha-connect-card .dev-row .ha-router-status").textContent(), /checksum mismatch/);
 });
 
+test("Auto-failover that could not be turned on shows as manual and says why", async (t) => {
+  for (const [lang, want] of [["zh", /没能打开自动切备/], ["en", /Auto-failover wasn't turned on/]]) {
+    const page = await open(t, { width: 390, height: 844, mobile: true, lang, theme: "light" }, "?clean#/devices/connect");
+    await page.locator("#ha-grace-seg [data-ha-grace='10']").waitFor();
+    await page.evaluate(() => {
+      window.__duomuDemoHA.grace_min = 10;
+      const orig = window.fetch;
+      window.fetch = (url, opts) => {
+        if (!String(url).includes("/api/ha/grace")) return orig(url, opts);
+        window.__duomuDemoHA.grace_min = 0;
+        return Promise.resolve(new Response(JSON.stringify({ error: "x", code: "no_votes" }), { status: 409, headers: { "Content-Type": "application/json" } }));
+      };
+    });
+    await page.locator("#ha-grace-seg [data-ha-grace='10']").click();
+    await page.getByText(want).waitFor();
+    assert.deepEqual(await page.locator("#ha-grace-seg [data-ha-grace].on, #ha-grace-seg [data-ha-grace][aria-pressed='true'], #ha-grace-seg [data-ha-grace][aria-checked='true']").evaluateAll((els) => els.map((el) => el.dataset.haGrace)), ["0"]);
+  }
+});
+
 test("User-expanded folds and in-progress warm form survive automatic HA status refreshes", async (t) => {
   const page = await open(t, { width: 720, height: 900, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   // Capture the real 15s HA polling interval on a fresh reload so we exercise the exact auto-refresh path.

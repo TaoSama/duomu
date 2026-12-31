@@ -2022,7 +2022,11 @@ duomuApp.register(function* (shared) {
         applyHAStatus(res.status);
         rerenderHaCardInPlace();
         (0, shared.toast)(min === 0 ? t("ha.graceToastManual") : t("ha.graceToastAuto", { min }));
-      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+      } catch (err) {
+        if (err.code === "no_votes") await loadHAStatus({ force: true }); // it is on manual now
+        rerenderHaCardInPlace();
+        (0, shared.toast)(err.code === "no_votes" ? t("ha.graceNoVotes") : err.message, "attn");
+      }
       return;
     }
 

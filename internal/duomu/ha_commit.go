@@ -87,7 +87,7 @@ func (c leaseConnector) Connect(context.Context) (driver.Conn, error) {
 		if start != nil && (current == nil || start.epoch != current.epoch || start.ctx.Err() != nil) {
 			return 1
 		}
-		if current != nil && (current.ctx.Err() != nil || !current.now().Before(current.deadline)) {
+		if current != nil && (current.ctx.Err() != nil || leaseOver(current.now(), current.deadline)) {
 			return 1
 		}
 		d.writeGen.Add(1)
