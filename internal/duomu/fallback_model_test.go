@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -184,5 +185,97 @@ func TestFallbackModelUsedByManualRetry(t *testing.T) {
 	defer sp.mu.Unlock()
 	if ch := trig.ConvChannel; ch == nil || ch.Model != "opus" || ch.Effort != "high" || ch.Alias != "" {
 		t.Fatalf("retry channel = %+v", ch)
+	}
+}
+
+// The default model of a backup row is the agent's own, not the one the
+// default channel has just used up.
+func TestFallbackDefaultModelIsNotThePrimaryModel(t *testing.T) {
+	sp, starts := fallbackModelHub(t)
+	saveFallbackChain(t, sp, `{"id":"b1","enabled":true,"kind":"claude","account_mode":"single"}`)
+	sp.mu.Lock()
+	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerModel, sp.st.Settings.WorkerEffort = "claude", "opus", "high"
+	err := sp.recordDispatchCooldownLocked(primaryDispatchTarget(sp.st.Settings), sp.now(), "quota", "429 quota exceeded")
+	sp.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.Spawn(SpawnSpec{Task: "run checks", Name: "on-backup", Cwd: sp.dir, Thread: mainThread}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case args := <-starts:
+		if slices.Contains(args, "--model") || slices.Contains(args, "--effort") {
+			t.Fatalf("started with %q, want the agent's own model and effort", args)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no agent was started")
+	}
+}
+
+// Once the default-model backup fails too, a chat moves on to the next one.
+func TestFallbackDefaultModelMovesOnToNextBackup(t *testing.T) {
+	base, starts := fallbackModelHub(t)
+	sp, h, _ := newConvRetryTestEnvWithHerdr(t, base.s.herdr)
+	seedDispatchFailover(sp, []RouterFallbackTarget{
+		{ID: "b1", Enabled: true, Kind: "claude", AccountMode: RouterAccountSingle},
+		{ID: "b2", Enabled: true, Kind: "claude", Model: "sonnet", AccountMode: RouterAccountSingle},
+	})
+	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_default_model", larkOwner)
+	sp.mu.Lock()
+	sp.st.Settings.WorkerModel = "opus"
+	w := &Worker{Name: "on-default", Kind: "claude", Run: &[2]string{"opus", ""}, Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: sp.now()}
+	sp.st.Workers[w.Name] = w
+	sp.mu.Unlock()
+	for _, slot := range []string{"b1", "b2"} {
+		proveConvTurn(sp, w, trig)
+		if !sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
+			t.Fatalf("no switch to %s", slot)
+		}
+		sp.mu.Lock()
+		chosen := trig.ConvChannel
+		sp.mu.Unlock()
+		if chosen == nil || chosen.SlotID != slot {
+			t.Fatalf("switched to %+v, want %s", chosen, slot)
+		}
+		spec := SpawnSpec{Task: "answer", Name: "on-" + slot, Cwd: sp.dir, Thread: conv.threadOf(""), Conv: conv.ID}
+		applyConvLaunchSpec(&spec, conv, &convLaunchPlan{convCh: chosen, chosen: chosen, dispatchConfigured: true}, Worker{}, false, "")
+		next, started, err := sp.Spawn(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-starts
+		select {
+		case err := <-started:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the worker did not start")
+		}
+		sp.mu.Lock()
+		trig.ConvChannel, next.ConvTrigger, next.Status = nil, trig.ID, "idle"
+		sp.mu.Unlock()
+		w = next
+	}
+}
+
+// A check names a model the channel does not offer; other failures keep their own reason.
+func TestFallbackProbeNamesUnavailableModel(t *testing.T) {
+	for output, want := range map[string]string{
+		`{"is_error":true,"result":"There's an issue with the selected model (nope). It may not exist or you may not have access to it. Run --model to pick a different model."}`: probeModelUnavailable,
+		`HTTP 404 {"error":{"code":"model_not_found","message":"unknown provider for model nope","type":"invalid_request_error"}}`:                                                probeModelUnavailable,
+		`HTTP 400 {"detail":"The 'nope' model is not supported when using Codex with a ChatGPT account."}`:                                                                        probeModelUnavailable,
+		`HTTP 404 {"error":{"message":"models/nope is not found for API version v1beta"}}`:                                                                                        probeModelUnavailable,
+		`HTTP 401 {"error":{"message":"unauthorized"}}`:                                                                                                                           "",
+		`HTTP 500 {"error":{"message":"internal"}}`:                                                                                                                               "",
+	} {
+		got := routerQuotaProbeResult("claude", output, "", errors.New("exit 1"), time.Now())
+		if got.Status != probeError || got.ReasonCode != want || got.Reason == "" {
+			t.Errorf("%s: %+v, want code %q", output, got, want)
+		}
+	}
+	if got := routerQuotaProbeResult("claude", `HTTP 429 {"error":{"message":"quota exceeded for model nope"}}`, "", errors.New("exit 1"), time.Now()); got.Status != probeLimited {
+		t.Errorf("a used-up quota was read as %+v", got)
 	}
 }

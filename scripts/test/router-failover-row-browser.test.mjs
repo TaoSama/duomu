@@ -606,6 +606,61 @@ test("a backup row without an alias picks a model like its default channel; an a
   assert.deepEqual([chain[0].kind, chain[0].alias, chain[0].machine, chain[0].model], ["codex", "cx", "macbook", undefined]);
 });
 
+test("a backup row keeps its hidden effort only with the model it was saved for", async (t) => {
+  const page = await open(t, { width: 1440, height: 900 }, "?failover=normal#/settings/duomu");
+  const result = await page.evaluate(async () => {
+    const load = async () => (await (await fetch("/api/super/settings")).json()).settings;
+    const settings = await load();
+    settings.dispatch_failover.chain = [{ id: "dfb_1", enabled: true, kind: "claude", alias: "", model: "opus", effort: "high", account_mode: "single" }];
+    const res = await fetch("/api/super/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
+    return [res.ok, (await load()).dispatch_failover.chain[0].effort];
+  });
+  assert.deepEqual(result, [true, "high"]);
+  await page.evaluate(() => { location.hash = "#/chat"; });
+  await page.locator("#dispatch-failover-settings").waitFor({ state: "detached" });
+  await page.evaluate(() => { location.hash = "#/settings/duomu"; });
+  const model = page.locator('#dispatch-failover-settings [data-slot-field="model"]');
+  await model.locator('option[value="haiku"]').waitFor({ state: "attached" });
+  const effortAfter = async (value) => {
+    await model.evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); }, value);
+    const sent = page.evaluate(() => new Promise((resolve) => {
+      const real = window.fetch;
+      window.fetch = (url, init) => {
+        if (String(url).includes("/api/super/dispatch/fallback/probe")) { window.fetch = real; resolve(JSON.parse(init.body).settings.dispatch_failover.chain[0]); }
+        return real(url, init);
+      };
+    }));
+    await page.locator('#dispatch-failover-settings [data-slot-action="check"]').click();
+    const slot = await sent;
+    return [slot.model, slot.effort];
+  };
+  assert.deepEqual(await effortAfter("opus"), ["opus", "high"], "an unchanged row is as saved");
+  assert.deepEqual(await effortAfter("haiku"), ["haiku", undefined]);
+  assert.deepEqual(await effortAfter(""), [undefined, undefined]);
+});
+
+for (const [lang, width, want] of [["zh", 344, "模型不可用"], ["en", 344, "Model unavailable"], ["en", 1440, "Model unavailable"]]) {
+  test(`a check says the model is unavailable without making the row taller (${lang}, ${width}px)`, async (t) => {
+    const patchDemo = (source) => {
+      const answer = 'id: slot.id, status: slot.enabled ? "healthy" : "disabled",';
+      assert.ok(source.includes(answer));
+      return source.replace(answer, `id: slot.id, ...(window.badModel ? { status: "error", reason: "模型不可用", reason_code: "model_unavailable" } : { status: "healthy" }),`);
+    };
+    const page = await open(t, { width, height: 844, lang, patchDemo }, "?failover=normal#/settings/duomu");
+    const row = page.locator("#dispatch-failover-settings .fb-row").first(), pill = row.locator("[data-slot-status] .pill");
+    const check = async (tone) => {
+      await page.locator('#dispatch-failover-settings [data-slot-action="check"]').click();
+      await row.locator(`[data-slot-status] .pill.${tone}`).waitFor();
+      return (await row.boundingBox()).height;
+    };
+    const healthy = await check("ok");
+    await page.evaluate(() => { window.badModel = true; });
+    const failed = await check("bad");
+    assert.equal(await pill.textContent(), want);
+    assert.ok(failed <= healthy, `${failed} > ${healthy}`);
+  });
+}
+
 test("a failed model list is asked for again from the backup row's menu", async (t) => {
   // One computer's lists fail until the page is told otherwise.
   const patchDemo = (source) => {

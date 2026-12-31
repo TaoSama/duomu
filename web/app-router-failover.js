@@ -47,6 +47,9 @@ duomuApp.register(function* (shared) {
 
   const modelTitle = () => globalThis.DuomuI18n.t("set.model");
 
+  // Why a check failed, in words that fit a status pill; "" when it is anything else.
+  const knownProbeError = (result) => result?.reason_code === "model_unavailable" ? t("modelUnavailable") : "";
+
   function retryOptions(n, choices) {
     return opts(choices.map((value) => [value, t(value === 0 ? "retryOff" : value === -1 ? "retryUnlimited" : "retryCount", { n: value })]), n);
   }
@@ -83,8 +86,10 @@ duomuApp.register(function* (shared) {
     const modelSel = getSlot(row, "model");
     const model = modelSel.dataset.value ?? modelSel.value; // data-value until the list is in
     const sameTarget = kind === initial.kind && alias === (initial.alias || "");
+    // The effort is not shown here, so it only stays with the model it was saved for.
+    const sameModel = alias || model === (initial.model || "");
     const config = {
-      ...(sameTarget && { effort: initial.effort, ...(!alias && { args: initial.args }) }),
+      ...(sameTarget && { ...(sameModel && { effort: initial.effort }), ...(!alias && { args: initial.args }) }),
       ...(!alias && model && { model }),
     };
     return {
@@ -113,7 +118,7 @@ duomuApp.register(function* (shared) {
     if (result?.status === "unsupported") return t(dispatch ? "dispatchPrimarySkipProbe" : "primarySkipProbe");
     if (result?.status === "error") {
       if (result.reason_code === "complex_alias") return t(keepBackup ? "complexAliasKeepBackup" : "complexAlias");
-      return result.reason || t("checkFailed");
+      return knownProbeError(result) || result.reason || t("checkFailed");
     }
     if (result?.status !== "limited") return "";
     const at = date(result.cooldown_end || result.cooldown_until);
@@ -271,7 +276,7 @@ duomuApp.register(function* (shared) {
           : probe?.status || "unknown";
       const at = date(probe?.cooldown_end || probe?.cooldown_until);
       const label = {
-        active: t("enabled"), disabled: t("disabled"), healthy: t("healthy"), error: t("checkFailed"),
+        active: t("enabled"), disabled: t("disabled"), healthy: t("healthy"), error: knownProbeError(probe) || t("checkFailed"),
         unsupported: t("skipProbe"),
         limited: at ? t("slotLimited", { at }) : t("limited"), unknown: t("slotUnknown"),
       }[state] || t("slotUnknown");
