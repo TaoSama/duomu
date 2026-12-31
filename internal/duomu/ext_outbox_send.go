@@ -437,6 +437,8 @@ func (h *extHost) onOutboxSent(o *OutboxItem) {
 	h.deliverOutboxFeedback(o)
 	h.recordWatchReplySentIfNeeded(o)
 	h.handleLarkProgressOutboxSent(o)
+	sent := *o
+	go h.learnConfirmShown(&sent)
 }
 
 func (h *extHost) cancelPendingWatchAutoIfSelfReplied(conv InboxConv, o *OutboxItem) (bool, error) {

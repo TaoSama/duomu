@@ -9,7 +9,6 @@ import (
 	"log"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -116,14 +115,11 @@ func (h *extHost) ownerConfirmsReady() bool {
 // in the order it was approved. fresh is the approval that just came in; without
 // one, a run that is under way is left to it.
 func (h *extHost) runOwnerConfirms(thread, fresh string) {
-	lane, _ := h.ownerConfirmRuns.LoadOrStore(thread, &sync.Mutex{})
-	mu := lane.(*sync.Mutex)
-	if fresh != "" {
-		mu.Lock()
-	} else if !mu.TryLock() {
+	leave, entered := h.ownerConfirmRuns.enter(thread, fresh != "")
+	if !entered {
 		return
 	}
-	defer mu.Unlock()
+	defer leave()
 	for {
 		h.sp.mu.Lock()
 		i := slices.IndexFunc(h.sp.st.Triggers, func(t *Trigger) bool {

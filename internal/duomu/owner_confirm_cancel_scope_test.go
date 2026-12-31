@@ -54,7 +54,7 @@ func TestOwnerConfirmCancelLegacyMissingIDs(t *testing.T) {
 		Confirms:      []ownerConfirm{{ID: "old", Approved: true, At: now}, {ID: "known", Answer: "answer", At: now}},
 		ConfirmStates: []ownerConfirmState{{ID: "running", State: ownerConfirmStateClaimed}, {ID: "other", State: ownerConfirmStateClaimed, AnswerMessage: "other"}},
 	}
-	a.settleOwnerConfirms(false, "unrelated", "", "取消", now, map[string]ownerReceipt{"answer": {message: "known", seen: true}}, &extStore{}, nil)
+	a.settleOwnerConfirms(false, true, "unrelated", "", "取消", now, map[string]ownerReceipt{"answer": {message: "known", seen: true}}, &extStore{}, nil)
 	if len(a.Confirms) != 1 || a.Confirms[0].ID != "known" || a.ConfirmStates[0].StopAt.IsZero() || !a.ConfirmStates[1].StopAt.IsZero() {
 		t.Fatal("cancellation crossed answer IDs")
 	}
