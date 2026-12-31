@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -26,6 +27,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -36,7 +38,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -49,9 +54,15 @@ class BackgroundKeepAliveRecoveryTest {
     private val stateCalls = AtomicInteger()
     private val completedCalls = AtomicInteger()
     @Volatile private var failNextSessionCount = 0
+    /** Every /api/session request fails while this is set. */
+    @Volatile private var failSessions = false
     @Volatile private var failSuperRequests = false
-    @Volatile private var inboxDelayMillis = 0L
+    /** While set, INBOX requests stay unanswered until the latch opens. */
+    @Volatile private var inboxGate: CountDownLatch? = null
+    private val inboxHeld = CountDownLatch(1)
     @Volatile private var onSessionFailureHook: (() -> Unit)? = null
+    /** The sync pool in use when each /api/session request started. */
+    private val sessionPools = CopyOnWriteArrayList<ConnectionPool>()
     private var stream = Pipe(1 shl 16)
     private var streamSink = stream.sink.buffer()
     private var runtime: CompanionRuntime? = null
@@ -78,7 +89,9 @@ class BackgroundKeepAliveRecoveryTest {
             fun json(body: JSONObject) = ok.body(body.toString().toResponseBody("application/json".toMediaType())).build()
             when (request.url.encodedPath) {
                 "/api/session" -> {
+                    runtime?.let { sessionPools.add(it.api.syncConnectionPool()) }
                     sessionCalls.incrementAndGet()
+                    if (failSessions) throw IOException("simulated outage")
                     if (failNextSessionCount > 0) {
                         failNextSessionCount--
                         onSessionFailureHook?.invoke()
@@ -114,12 +127,9 @@ class BackgroundKeepAliveRecoveryTest {
                     json(JSONObject().put("tasks", JSONArray()))
                 }
                 "/api/inbox" -> {
-                    if (inboxDelayMillis > 0L) {
-                        try {
-                            Thread.sleep(inboxDelayMillis)
-                        } catch (_: InterruptedException) {
-                            throw IOException("inbox interrupted")
-                        }
+                    inboxGate?.let { gate ->
+                        inboxHeld.countDown()
+                        gate.await()
                     }
                     json(JSONObject().put("convs", JSONArray()).put("channels", JSONArray()))
                 }
@@ -139,8 +149,7 @@ class BackgroundKeepAliveRecoveryTest {
 
     @Test
     fun streamIoExceptionRotatesTransportAndForegroundWakesBackoffImmediately() = runBlocking {
-        // Trigger 4 consecutive failures so backoff climbs past several seconds, then let reconnect succeed.
-        failNextSessionCount = 3
+        failSessions = true
         val (rt, session) = pairedRuntime()
         val initialPool = rt.api.syncConnectionPool()
 
@@ -148,12 +157,19 @@ class BackgroundKeepAliveRecoveryTest {
             rt.stayConnected(session, resyncCadence = DecisionResyncCadence.fixed(60_000))
         }
         try {
-            // Wait until the first failure has happened and stayConnected enters reconnect backoff.
-            withTimeout(10_000) { while (sessionCalls.get() < 1 || rt.state.value.status != SyncStatus.OFFLINE) delay(20) }
-            assertNotSame("IOException must rotate sync transport pool before retry", initialPool, rt.api.syncConnectionPool())
+            // Nothing else rotates the transport before a request succeeds, so what the first retry
+            // started with is what the first failure left behind.
+            withTimeout(10_000) { while (sessionCalls.get() < 2) delay(20) }
+            assertSame("the first request uses the initial pool", initialPool, sessionPools[0])
+            assertNotSame("IOException must rotate sync transport pool before the first retry", initialPool, sessionPools[1])
+
+            // From the third failure on, every wait lasts for more than three seconds.
+            withTimeout(20_000) { while (sessionCalls.get() < 3 || rt.backoffWakeup.get() == null) delay(20) }
+            assertEquals("a dropped connection must show as offline", SyncStatus.OFFLINE, rt.state.value.status)
+            assertEquals("no stream before the foreground transition", 0, streamOpens.get())
+            failSessions = false
 
             // Bring app to foreground while stayConnected is sleeping in backoff -> must wake immediately.
-            failNextSessionCount = 0
             val startedAt = System.nanoTime()
             rt.setForeground(true)
             withTimeout(2_000) { while (streamOpens.get() < 1) delay(20) }
@@ -290,8 +306,9 @@ class BackgroundKeepAliveRecoveryTest {
         assertEquals(SyncStatus.SYNCED, rt.state.value.status)
 
         failSuperRequests = true
-        rt.overviewRecoveryFeedTimeoutMillis = 250L
-        inboxDelayMillis = 2_000L
+        // Keep the default feed limit here: it applies to every feed, so a short one can also drop a
+        // healthy answer on a busy machine, and the next recovery is only allowed 30 seconds later.
+        val gate = CountDownLatch(1).also { inboxGate = it }
         val stateBefore = stateCalls.get()
         val resync = launch(Dispatchers.IO) {
             rt.resyncDecisions(session, cadence = DecisionResyncCadence.fixed(50))
@@ -299,6 +316,7 @@ class BackgroundKeepAliveRecoveryTest {
         try {
             withTimeout(5_000) {
                 while (
+                    rt.state.value.dashboard.stateFetchedAt == freshAt ||
                     rt.state.value.dashboard.tasksFetchedAt == null ||
                     rt.state.value.dashboard.completedFetchedAt == null
                 ) {
@@ -317,9 +335,17 @@ class BackgroundKeepAliveRecoveryTest {
                 "healthy COMPLETED response must survive the unrelated INBOX timeout",
                 rt.state.value.dashboard.completedFetchedAt != null,
             )
+            assertTrue("INBOX must still be unanswered while the healthy feeds are shown", inboxHeld.await(5, TimeUnit.SECONDS))
+
+            // Once INBOX runs out of time, recovery ends and the healthy feeds stay.
+            rt.overviewRecoveryFeedTimeoutMillis = 250L
+            withTimeout(5_000) { rt.recoverOverviewFeeds(session) }
+            assertEquals("INBOX was never answered", null, rt.state.value.dashboard.inboxFetchedAt)
+            assertTrue("TASKS must stay after the INBOX timeout", rt.state.value.dashboard.tasksFetchedAt != null)
+            assertTrue("COMPLETED must stay after the INBOX timeout", rt.state.value.dashboard.completedFetchedAt != null)
         } finally {
+            gate.countDown()
             resync.cancelAndJoin()
-            inboxDelayMillis = 0L
         }
     }
 
