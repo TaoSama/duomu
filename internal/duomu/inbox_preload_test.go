@@ -294,6 +294,7 @@ func TestInboxPreloadsStopForEveryPageOnceLimited(t *testing.T) {
 			ahead = ""
 		}
 		p.get(t.Context(), p.convs[0], ahead)
+		sourceReadsEnd(t, p.h)
 		p.set(func() { p.limited, p.fail = false, false })
 		before, _ := p.reads()
 		for range 3 { // the page is loaded again, or another one opened

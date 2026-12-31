@@ -88,6 +88,7 @@ type extHost struct {
 	deciding         sync.Map // cards whose terminal submission is in progress
 	ownerConfirmRuns threadLanes // one run of approved calls per thread
 	preloads         inboxPreloads
+	sourceReads      sync.Map // conversations whose stored copy is being brought up to date
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	actionEchoMu     sync.Mutex
