@@ -605,7 +605,7 @@ duomuApp.register(function* (shared) {
     el._historyWorker = isWorkerHistory(historyEntry(hid));
     el._extGone = false;
     el._extStatus = "";
-    el._histError = false;
+    el._histError = el._transcriptGone = false;
     goneHist = "";
     const mine = () => shared.view === "ext" && extCur === "h:" + hid;
     const stillOpening = () => mine() && el._earlier === opening;
@@ -654,6 +654,7 @@ duomuApp.register(function* (shared) {
       if (stillOpening()) {
         el._restore = null;
         histLoadError(el, hid, restore, err);
+        if (err.status === 404) { el._transcriptGone = true; seeRecord(); }
       }
       return;
     }
@@ -740,9 +741,10 @@ duomuApp.register(function* (shared) {
     (0, shared.route)();
   }
   // A session that died at work stays marked until you have its record in
-  // front of you.
+  // front of you, or its computer says the conversation is no longer there.
   function seeRecord() {
-    if (shared.view !== "ext" || !extCur?.startsWith("h:") || !(0, shared.$)("#x-thread")._msgs) return;
+    const el = (0, shared.$)("#x-thread");
+    if (shared.view !== "ext" || !extCur?.startsWith("h:") || !(el._msgs || el._transcriptGone)) return;
     const h = historyEntry(extCur.slice(2));
     if (!h) return;
     for (const w of shared.sup.workers) {

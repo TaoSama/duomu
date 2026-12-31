@@ -82,6 +82,20 @@ func TestWorkerLostAcrossRestartLeavesRecord(t *testing.T) {
 	}
 }
 
+// A page may be open on the record, which its ID leads to.
+func TestDeadWorkerKeepsRecordOnFile(t *testing.T) {
+	s := lifecycleFixture(t)
+	resetGlobalHistory(t)
+	w := &Worker{Name: "task", Kind: "agy", Cwd: "/w", Session: "sess-kept", Ended: true, DiedMidTurn: true, CreatedAt: time.Now().Add(-time.Hour), EndedAt: time.Now()}
+	s.sup.st = &State{Workers: map[string]*Worker{w.Name: w}}
+	s.remember(&Ended{Kind: "agy", Cwd: w.Cwd, Name: w.Name, Title: "its own title", Session: w.Session, Ended: w.EndedAt})
+	before := *endedRecords(w.Session)[0]
+	s.processEndingsTick(newEndingsWatch(), endingPaneState(""), time.Now()) // the hub has restarted since
+	if got := endedRecords(w.Session); len(got) != 1 || got[0].ID != before.ID || got[0].Title != before.Title {
+		t.Fatalf("records = %+v, want the one on file kept: %+v", got, before)
+	}
+}
+
 func TestRecordReadBeforeExitIsConfirmed(t *testing.T) {
 	sp, _, srv := newConvRetryTestEnv(t)
 	srv.sup = sp

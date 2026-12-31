@@ -30,7 +30,7 @@ function replaceOnce(source, from, to) {
 }
 
 // The demo with one worker whose pane has closed; __closed drives what the hub knows.
-async function openPage(t, { width, height, mobile, lang, worker = {} }) {
+async function openPage(t, { width, height, mobile, lang, worker = {}, http }) {
   let demo = await readFile(new URL("demo.js", assets), "utf8");
   const w = {
     name: "closed-task", kind: "claude", machine: "", status: "working", thread: "chat:main",
@@ -58,6 +58,7 @@ async function openPage(t, { width, height, mobile, lang, worker = {} }) {
       const dead = workers.find((x) => x.name === body.worker && x.created_at === body.created_at);
       if (dead) dead.died_mid_turn = false;`);
   demo = replaceOnce(demo, `    if (p === "/api/history") return`, `    if (p === "/api/transcript" && q.get("session") === "s-closed") {
+      if (window.__closed.transcript === "http") return realFetch("/transcript-over-http");
       if (window.__closed.transcript !== "ok") return json({ error: "offline" }, 502);
       return json({ messages: [{ kind: "assistant", text: ${JSON.stringify(RECORD_TEXT)} }], earlier: 0 });
     }
@@ -72,6 +73,7 @@ async function openPage(t, { width, height, mobile, lang, worker = {} }) {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     const rel = url.pathname.slice(1) || "index.html";
+    if (rel === "transcript-over-http") return http(route);
     if (rel === "demo.js") return route.fulfill({ contentType: types.js, body: demo });
     const contentType = types[rel.split(".").pop()];
     if (!contentType || !/^[-\w./]+$/.test(rel) || rel.includes("..")) return route.fulfill({ status: 404 });
@@ -155,6 +157,30 @@ test("someone reading a pane that closes keeps the page", async (t) => {
   await page.waitForTimeout(2500);
   assert.equal(await hash(page), "#/p/" + encodeURIComponent(PANE));
 });
+
+const failed = (status) => (route) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error: "nope" }) });
+for (const [name, http, seen] of [
+  ["is gone (404) counts as read", failed(404), true],
+  ["fails to load (500) stays marked", failed(500), false],
+  ["cannot be fetched offline stays marked", (route) => route.abort("internetdisconnected"), false],
+  ["times out stays marked", (route) => route.abort("timedout"), false],
+]) {
+  test(`a record whose conversation ${name}`, async (t) => {
+    const page = await openPage(t, { ...desktop, http });
+    await page.goto(origin + "/#/duomu");
+    await page.evaluate(() => { Object.assign(window.__closed, { transcript: "http" }).save(); window.__closed.die(); });
+    await page.goto(origin + "/#/h/h-closed");
+    await page.locator("#x-thread .thread-empty button").waitFor({ state: "visible" }); // still says so, with a retry
+    if (seen) await page.waitForFunction(() => window.__closed.seen.some((b) => b.worker));
+    else {
+      await page.evaluate(() => window.__closed.die()); // a new snapshot changes nothing
+      await page.waitForTimeout(500);
+      assert.deepEqual(await workerSeen(page), []);
+    }
+    await page.goto(origin + "/#/duomu");
+    await chip(page).waitFor({ state: seen ? "detached" : "visible" });
+  });
+}
 
 test("a session whose record never comes is seen on its pane page after a minute", async (t) => {
   const page = await openPage(t, desktop);
