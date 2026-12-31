@@ -2,9 +2,7 @@ package duomu
 
 import (
 	"cmp"
-	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -108,15 +106,13 @@ const (
 	ownerConfirmToldNote = "Duomu will send the results above to the owner. Do not repeat them or redo any action already done. Do what is left of the original request. If nothing is left, reply only 「" + ownerNothingLeft + "」."
 )
 
-// ranForRequest reports whether the hub already ran this very call, or may
-// have, for the request the caller is on.
+// ranForRequest reports whether this very call already ran, or may have,
+// for the request the caller is on.
 func (h *extHost) ranForRequest(ext, action string, args map[string]any, request string) bool {
 	h.sp.mu.Lock()
 	defer h.sp.mu.Unlock()
 	t := h.sp.callerTriggerLocked(request)
-	return t != nil && slices.ContainsFunc(t.OwnerDone, func(c ownerConfirm) bool {
-		return c.Ext == ext && c.Action == action && reflect.DeepEqual(c.Args, args)
-	})
+	return t != nil && t.ownerDid(ext, action, args)
 }
 
 // toldAlready finds the send that already told the owner all text says. It

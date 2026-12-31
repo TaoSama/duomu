@@ -14,7 +14,7 @@ func TestOwnerConfirmNormalizesLarkChatArgs(t *testing.T) {
 	f := newOwnerConfirmFixture(t)
 	w := assistantFor(f.says(true, "/ai 转发到另一个会话"))
 	for _, prefix := range []string{"larkx:", ""} {
-		rec := f.do(w, "forward_message", map[string]any{
+		rec := f.asksFirst(w, "forward_message", map[string]any{
 			"chat": prefix + chat, "target": prefix + target, "message_id": "123",
 		})
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "等本人确认") {

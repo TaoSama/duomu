@@ -15,7 +15,7 @@ import (
 func (d *directConfirm) shows(skew time.Duration) string {
 	d.t.Helper()
 	asked := d.says(true, "/ai 发给elsewhere群")
-	d.do(assistantFor(asked), "send_message", sendElsewhere("一").args)
+	d.asksFirst(assistantFor(asked), "send_message", sendElsewhere("一").args)
 	o, err := d.h.sendOut(confirmThread, "准备好了", extproto.KindAnswer, runInfo{}, asked.ID)
 	if err != nil {
 		d.t.Fatal(err)
@@ -111,7 +111,7 @@ func TestOwnerDocConfirmYesBeforeTheAnswer(t *testing.T) {
 	for after, want := range map[time.Duration]int{-time.Second: 0, 0: 0, time.Second: 1} {
 		f := newOwnerDocFixture(t)
 		asked := f.writes("first", true, "/ai 给另一个会话发通知")
-		f.send(f.assistant("mine", asked), map[string]any{"chat": "7000000000000000001", "text": "示例通知"})
+		f.send(f.assistant("mine", asked), map[string]any{confirmArg: confirmAsk, "chat": "7000000000000000001", "text": "示例通知"})
 		f.answers("请确认", asked.ID)
 		th := f.threads["first"]
 		answer := &th.Replies[len(th.Replies)-1]
@@ -131,7 +131,7 @@ func TestOwnerDocConfirmYesBeforeTheAnswer(t *testing.T) {
 func TestOwnerDocConfirmYesWithoutATime(t *testing.T) {
 	f := newOwnerDocFixture(t)
 	asked := f.writes("first", true, "/ai 给另一个会话发通知")
-	f.send(f.assistant("mine", asked), map[string]any{"chat": "7000000000000000001", "text": "示例通知"})
+	f.send(f.assistant("mine", asked), map[string]any{confirmArg: confirmAsk, "chat": "7000000000000000001", "text": "示例通知"})
 	f.answers("请确认", asked.ID)
 	th := f.threads["first"]
 	undated := docFloor("undated", "1001", "/ai 确认", time.Now())
@@ -270,7 +270,7 @@ func TestOwnerDocConfirmNeedsTheFloorOfTheAnswer(t *testing.T) {
 		for _, sameText := range []bool{false, true} {
 			f := newOwnerDocFixture(t)
 			asked := f.writes("first", true, "/ai 给另一个会话发通知")
-			f.send(f.assistant("mine", asked), map[string]any{"chat": "7000000000000000001", "text": "示例通知"})
+			f.send(f.assistant("mine", asked), map[string]any{confirmArg: confirmAsk, "chat": "7000000000000000001", "text": "示例通知"})
 			shown := f.answers("请确认", asked.ID).Text
 			o := f.h.store.out(f.pending("first")[0].Answer)
 			o.MessageID = "" // sent, but Feishu did not return the floor

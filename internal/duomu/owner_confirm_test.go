@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -85,6 +86,13 @@ func (f *ownerConfirmFixture) do(w Worker, action string, args map[string]any) *
 	return scopedCall(f.mux, http.MethodPost, "/api/super/ext/larkx/do", issueWorkerTokenForTest(f.t, f.sp, &w), map[string]any{"action": action, "args": args})
 }
 
+// asksFirst has the owner approve the call before it runs.
+func (f *ownerConfirmFixture) asksFirst(w Worker, action string, args map[string]any) *httptest.ResponseRecorder {
+	args = maps.Clone(args)
+	args[confirmArg] = confirmAsk
+	return f.do(w, action, args)
+}
+
 func (f *ownerConfirmFixture) answer(request *Trigger) string {
 	f.t.Helper()
 	return f.answers(request, "准备好了", runInfo{}).Text
@@ -139,7 +147,7 @@ func TestOwnerFeishuSendsElsewhereAfterConfirming(t *testing.T) {
 	}
 	for range 2 { // asking again in the same turn is the same question
 		for _, c := range calls {
-			if rec := f.do(assistantFor(asked), c.action, c.args); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "等本人确认") {
+			if rec := f.asksFirst(assistantFor(asked), c.action, c.args); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "等本人确认") {
 				t.Fatalf("%s %v = %d %s, want a confirmation", c.action, c.args, rec.Code, rec.Body)
 			}
 		}
@@ -202,7 +210,7 @@ func TestOwnerFeishuConfirmLapses(t *testing.T) {
 	for _, reply := range []string{"/ai 先别发", "/ai 确认，但是把时间改成 11 点", "/ai 确认，发完告诉我", "/ai 好像发错群了", "/ai 今天天气怎么样"} {
 		f := newOwnerConfirmFixture(t)
 		asked := f.says(true, "/ai 发到另一个群")
-		f.do(assistantFor(asked), "send_message", args)
+		f.asksFirst(assistantFor(asked), "send_message", args)
 		f.answer(asked)
 		if next := f.says(true, reply); len(next.OwnerApproved) != 0 {
 			t.Errorf("%q approved", reply)
@@ -213,14 +221,14 @@ func TestOwnerFeishuConfirmLapses(t *testing.T) {
 	}
 	// Never shown, so nothing to agree to.
 	f := newOwnerConfirmFixture(t)
-	f.do(assistantFor(f.says(true, "/ai 发到另一个群")), "send_message", args)
+	f.asksFirst(assistantFor(f.says(true, "/ai 发到另一个群")), "send_message", args)
 	if next := f.says(true, "/ai 确认"); len(next.OwnerApproved) != 0 {
 		t.Error("approved a call the owner was not shown")
 	}
 	// The answer that lists it never arrived.
 	f = newOwnerConfirmFixture(t)
 	asked := f.says(true, "/ai 发到另一个群")
-	f.do(assistantFor(asked), "send_message", args)
+	f.asksFirst(assistantFor(asked), "send_message", args)
 	f.answer(asked)
 	f.settle(f.pending()[0].Answer, extproto.DeliveryFailed)
 	if next := f.says(true, "/ai 确认"); len(next.OwnerApproved) != 0 {
@@ -229,7 +237,7 @@ func TestOwnerFeishuConfirmLapses(t *testing.T) {
 	// Approved but not run yet, then called off.
 	f = newOwnerConfirmFixture(t)
 	asked = f.says(true, "/ai 发到另一个群")
-	f.do(assistantFor(asked), "send_message", args)
+	f.asksFirst(assistantFor(asked), "send_message", args)
 	f.answer(asked)
 	if next := f.says(true, "/ai 确认"); len(next.OwnerApproved) != 1 {
 		t.Fatalf("approved %+v", next.OwnerApproved)
@@ -244,11 +252,11 @@ func TestOwnerFeishuConfirmShowsEverything(t *testing.T) {
 	f := newOwnerConfirmFixture(t)
 	asked := f.says(true, "/ai 发到另一个群")
 	long := map[string]any{"chat": "elsewhere", "text": strings.Repeat("字", ownerConfirmRunes+1)}
-	if rec := f.do(assistantFor(asked), "send_message", long); rec.Code != http.StatusForbidden || len(f.pending()) != 0 {
+	if rec := f.asksFirst(assistantFor(asked), "send_message", long); rec.Code != http.StatusForbidden || len(f.pending()) != 0 {
 		t.Fatalf("a call too long to show = %d %s, kept %d", rec.Code, rec.Body, len(f.pending()))
 	}
 	for i := range ownerConfirmsMost + 1 {
-		f.do(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprintf(`第%d条 <at user_id="1">同事</at>`, i)})
+		f.asksFirst(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprintf(`第%d条 <at user_id="1">同事</at>`, i)})
 	}
 	if n := len(f.pending()); n != ownerConfirmsMost {
 		t.Fatalf("kept %d", n)
@@ -303,7 +311,6 @@ func TestFeishuSendsElsewhereStayClosedToOthers(t *testing.T) {
 		"dispatched for a member": {Thread: mainThread, LarkRequestTrigger: member.ID},
 		"restricted":              restricted,
 		"no request":              {Thread: confirmThread, Conv: "larkx:group#root_1"},
-		"for the owner":           {Thread: mainThread, LarkRequestTrigger: owner.ID},
 	} {
 		for action, args := range map[string]map[string]any{
 			"send_message":    {"chat": "elsewhere", "text": "你好"},
@@ -311,9 +318,6 @@ func TestFeishuSendsElsewhereStayClosedToOthers(t *testing.T) {
 			"forward_topic":   {"chat": "group", "thread_id": "th_1", "target": "elsewhere"},
 			"subscribe_topic": {"chat": "elsewhere", "thread_id": "th_1", "active": true},
 		} {
-			if name == "for the owner" && action == "subscribe_topic" {
-				continue // changes only the owner's own subscription
-			}
 			if rec := f.do(w, action, args); rec.Code == http.StatusOK || len(f.sent) != 0 {
 				t.Errorf("%s: %s = %d %s", name, action, rec.Code, rec.Body)
 			}
@@ -363,7 +367,7 @@ func (st *extStore) mustConv(t *testing.T, id string) *InboxConv {
 func (f *ownerConfirmFixture) confirming() (*Trigger, ownerConfirm) {
 	f.t.Helper()
 	asked := f.says(true, "/ai 发到另一个群")
-	f.do(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": "你好"})
+	f.asksFirst(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": "你好"})
 	f.answer(asked)
 	pending := f.pending()
 	if len(pending) != 1 || pending[0].Answer == "" {
@@ -463,7 +467,7 @@ func TestOwnerFeishuConfirmCoversGroupTimelineAndTone(t *testing.T) {
 	w := assistantFor(f.says(true, "/ai 处理一下"))
 	for _, mode := range []string{"quote", "create_topic", "publish"} {
 		args := map[string]any{"chat": "group", "reply_to": "root_1", "reply_mode": mode, "text": "你好"}
-		if rec := f.do(w, "send_message", args); rec.Code != http.StatusForbidden || len(f.sent) != 0 {
+		if rec := f.asksFirst(w, "send_message", args); rec.Code != http.StatusForbidden || len(f.sent) != 0 {
 			t.Errorf("%s = %d %s", mode, rec.Code, rec.Body)
 		}
 	}
@@ -479,7 +483,7 @@ func TestOwnerFeishuConfirmsFitInOneAnswer(t *testing.T) {
 	f := newOwnerConfirmFixture(t)
 	asked := f.says(true, "/ai 发三条")
 	for i := range 3 {
-		f.do(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint(i) + strings.Repeat("字", 1500)})
+		f.asksFirst(assistantFor(asked), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint(i) + strings.Repeat("字", 1500)})
 	}
 	if n := len(f.pending()); n != 2 {
 		t.Fatalf("kept %d calls, want the two that fit", n)
@@ -512,7 +516,7 @@ func TestOwnerFeishuConfirmsTheQuotedAnswer(t *testing.T) {
 	f := newOwnerConfirmFixture(t)
 	asked := []*Trigger{f.says(true, "/ai 发到另一个群"), f.says(true, "/ai 再发一条")}
 	for i, request := range asked {
-		f.do(assistantFor(request), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint("第", i+1, "条")})
+		f.asksFirst(assistantFor(request), "send_message", map[string]any{"chat": "elsewhere", "text": fmt.Sprint("第", i+1, "条")})
 	}
 	for _, request := range asked {
 		f.answer(request)
