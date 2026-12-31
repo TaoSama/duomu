@@ -183,6 +183,9 @@ BROWSER_TESTS = (
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/workbench-nav-pair-browser.test.mjs",
     "scripts/test/query-rail-tooltip-browser.test.mjs",
+    "scripts/test/mobile-topbar-layout-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/fold-header-restore-browser.test.mjs",
 )
 # Layout, spacing and drawing effort on many screens. A defect here looks wrong but loses
 # nothing, so .github/workflows/daily-layout.yml runs them once a day. A push that changes
@@ -194,7 +197,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",
     "scripts/test/mobile-dense-settings-browser.test.mjs",
-    "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/foldable-source-policies-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/narrow-column-content-browser.test.mjs",
@@ -231,7 +233,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/html-multifile-phone-browser.test.mjs",
     "scripts/test/input-groups.test.mjs",
     "scripts/test/input-groups-phone-browser.test.mjs",
-    "scripts/test/leader-pin-hit-area.test.mjs",
     "scripts/test/share-card-appearance-browser.test.mjs",
     "scripts/test/sidebar-filter-row-browser.test.mjs",
     "scripts/test/sidebar-sent-time-browser.test.mjs",
@@ -240,7 +241,6 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/today-fold-toggle-browser.test.mjs",
     "scripts/test/shared-list-fold-browser.test.mjs",
-    "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/layout-shift-hooks-browser.test.mjs",
