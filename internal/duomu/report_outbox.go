@@ -52,6 +52,9 @@ func (item reportOutboxItem) key() reportOutboxKey {
 	return reportOutboxKey{instanceID: item.InstanceID, reportID: item.ReportID}
 }
 
+// reportV2Path takes the same report again without a second entry.
+const reportV2Path = "/api/super/report/v2"
+
 type reportOutboxSender struct {
 	store  *reportOutboxStore
 	base   string
@@ -76,7 +79,7 @@ func newReportOutboxSender(store *reportOutboxStore, base, token string) (*repor
 		scope: reportOutboxScopeForToken(token), owner: owner.String(), now: time.Now, jitter: rand.Float64,
 		targetCurrent: cliTarget}
 	sender.send = func(payload []byte) ([]byte, error) {
-		return cliDoTo(sender.base, sender.token, http.MethodPost, "/api/super/report/v2",
+		return cliDoTo(sender.base, sender.token, http.MethodPost, reportV2Path,
 			bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second, sender.pairingCurrent)
 	}
 	return sender, nil

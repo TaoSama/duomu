@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -19,6 +20,18 @@ import (
 
 const nodeHAHubsPath = "/api/node/ha/hubs"
 
+// haNotWritingHeader is on what a hub answers while it does not take writes, as
+// it may be out of date. It has the address of the hub that does, if known.
+const haNotWritingHeader = "X-Duomu-Not-Writing"
+
+func (m *haManager) markNotWriting(h http.Header) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.acceptsBusinessWritesLocked() {
+		h.Set(haNotWritingHeader, cmp.Or(m.cfg.Lease.HolderURL, "unknown"))
+	}
+}
+
 // haLeaseGate enforces split-brain write fencing on every mutating business HTTP
 // request. When the Hub is fenced or running as standby, only read-only routes,
 // login/logout/session, and /api/ha/* control-plane endpoints are permitted. A
@@ -27,12 +40,15 @@ const nodeHAHubsPath = "/api/node/ha/hubs"
 // business writes before taking the final handoff snapshot.
 func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			if s.ha != nil && !strings.HasPrefix(p, "/api/ha/") {
+				s.ha.markNotWriting(w.Header())
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/ha/") || p == "/api/login" || p == "/api/logout" || p == "/api/session" {
 			next.ServeHTTP(w, r)
 			return
@@ -51,6 +67,7 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			}
 			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
+			s.ha.markNotWriting(w.Header())
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error": "hub is fenced or in standby mode; writes are only accepted on the active primary",
 				"code":  "ha_fenced",

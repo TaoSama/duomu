@@ -143,6 +143,7 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	if size >= 0 {
 		req.ContentLength = size
 	}
+	cliRewindable(req, rd, size)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if pane := strings.TrimSpace(paneValue); pane != "" {
 		setDualHeader(req.Header, paneHeader, pane)
