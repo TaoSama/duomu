@@ -453,6 +453,10 @@ test("R2 P1 #6 & #7: 1440 coarse & 390 mobile hit-test >=44px on recall/topics a
     // Go to main chat on 1440 coarse pointer: check recall pill, popover actions, and Tasks -> Topics footer button.
     await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator(".mem-cite[data-auto-recall-entry]").first().waitFor();
+    // The previous topic click can leave the pointer over the citation after navigation.
+    // Its hover popover bridges the gap below the button, covering the lower hit point.
+    await page.mouse.move(0, 0);
+    await page.locator("#mem-cite-pop").waitFor({ state: "hidden" });
     await assertHitTarget44(".mem-cite[data-auto-recall-entry]", "1440 coarse .mem-cite");
 
     await page.locator(".mem-cite[data-auto-recall-entry]").first().click();
