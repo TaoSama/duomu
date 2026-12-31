@@ -19,11 +19,13 @@ export async function launchChatPages() {
 }
 export async function closeChatPages() { await browser?.close(); }
 
-export async function openChat(t, viewport, hash = "#/duomu") {
+// For suites that look at one message, not at a long chat.
+export const SHORT = { messages: 10, earlier: 0, panes: 0 };
+export async function openChat(t, viewport, hash = "#/duomu", { size } = {}) {
   const mobile = viewport.width <= 760;
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN" });
   t.after(() => context.close());
-  const script = demoScript(demoDir, 10);
+  const script = demoScript(demoDir, 10, size);
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) return route.abort();
