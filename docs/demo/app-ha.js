@@ -1362,12 +1362,19 @@ duomuApp.register(function* (shared) {
     const slot = (0, shared.$)("#dev-top-alert");
     if (!slot) return;
     const warm = activeWarmOf(st);
-    if (st?.boot_wait) {
-      slot.innerHTML = `<div class="ha-ta-row warn unfinished">
+    let blocked = null;
+    if (st?.boot_wait) blocked = ["ha.waitTitle", bootWaitText(st), " unfinished"];
+    else if (st?.sys === "healthy" && warm && st.votes?.on && st.votes.blocked) {
+      const voter = (st.machines || []).find((m) => m.id === st.votes.machine_id)?.name || st.votes.machine_id;
+      blocked = ["ha.blockedTitle", t(st.votes.blocked === "address" ? "ha.blockedAddress" : "ha.blockedVoter", { voter, standby: warm.name }), ""];
+    }
+    if (blocked) {
+      const [title, reason, cls] = blocked;
+      slot.innerHTML = `<div class="ha-ta-row warn${cls}">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("ha.waitTitle"))}</span>
-          <span class="ha-ta-reason">${esc(bootWaitText(st))}</span>
+          <span class="ha-ta-title">${esc(t(title))}</span>
+          <span class="ha-ta-reason">${esc(reason)}</span>
         </div>
       </div>`;
       slot.hidden = false;
@@ -2073,7 +2080,11 @@ duomuApp.register(function* (shared) {
         applyHAStatus(res.status);
         rerenderHaCardInPlace();
         (0, shared.toast)(min === 0 ? t("ha.graceToastManual") : t("ha.graceToastAuto", { min }));
-      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+      } catch (err) {
+        if (err.code === "no_votes") await loadHAStatus({ force: true }); // it is on manual now
+        rerenderHaCardInPlace();
+        (0, shared.toast)(err.code === "no_votes" ? t("ha.graceNoVotes") : err.message, "attn");
+      }
       return;
     }
 
