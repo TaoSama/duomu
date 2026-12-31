@@ -320,7 +320,10 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 			if owner {
 				owned = append(owned, docOwnerReply{floor: floor, text: reply.Text, at: topicTime(reply.At), said: cmp.Or(request, reply.Text), thread: comment.Replies})
 			}
-			if reply.At <= cutoff.Unix() {
+			// Without a time it is as good as old, unless it agrees to a call waiting here:
+			// the owner is told to say so again.
+			undated := owner && reply.At == 0 && ownerApproves(request) && len(c.askOf(comment.ID).Confirms) > 0
+			if reply.At <= cutoff.Unix() && !undated {
 				continue
 			}
 			mentions := docReplyMentions(reply)

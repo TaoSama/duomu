@@ -322,9 +322,10 @@ type ownerReceipt struct {
 // Read the outbox before opening a write transaction. A missing receipt, or
 // one whose time in Feishu is not known, counts towards ambiguity but cannot
 // authorize a call. Approving and dropping have bounds of their own: approving
-// leans late, and must not make a change of mind look too early to drop it. at is Feishu's time too, or zero when it gave none:
-// when the hub got the message does not tell. A yes from the same instant may
-// have been written before the answer showed. Quoting the answer proves it.
+// leans late, and must not make a change of mind look too early to drop it.
+// at is Feishu's time too, or zero when it gave none: when the hub got the
+// message does not tell. A yes from the same instant may have been written
+// before the answer showed. Quoting the answer proves it.
 func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string) map[string]ownerReceipt {
 	receipts := make(map[string]ownerReceipt)
 	for _, c := range confirms {

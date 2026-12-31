@@ -126,6 +126,36 @@ func TestOwnerDocConfirmYesBeforeTheAnswer(t *testing.T) {
 	}
 }
 
+// A yes the document gave no time runs nothing and drops nothing, and the next
+// one counts.
+func TestOwnerDocConfirmYesWithoutATime(t *testing.T) {
+	f := newOwnerDocFixture(t)
+	asked := f.writes("first", true, "/ai 给另一个会话发通知")
+	f.send(f.assistant("mine", asked), map[string]any{"chat": "7000000000000000001", "text": "示例通知"})
+	f.answers("请确认", asked.ID)
+	th := f.threads["first"]
+	undated := docFloor("undated", "1001", "/ai 确认", time.Now())
+	undated.At = 0
+	th.Replies = append(th.Replies, undated)
+	c, _ := f.h.store.conv(f.c.ID)
+	n := len(f.sp.st.Triggers)
+	started := time.Now().Add(-time.Hour) // as the hub does: what is older than it is history
+	snapshot := fixtureSnapshot()
+	snapshot.Comments = []extproto.LarkDocComment{*th}
+	if err := f.h.fileDocSnapshot(c, snapshot, started, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if left := f.pending("first"); len(left) != 1 || left[0].Approved {
+		t.Fatalf("%d left after the yes without a time", len(left))
+	}
+	if len(f.sp.st.Triggers) != n+1 || len(f.sp.st.Triggers[n].OwnerApproved) != 0 || !strings.Contains(f.sp.st.Triggers[n].PromptNote, "过一会儿再回一次") {
+		t.Fatalf("the owner is not told: %d new", len(f.sp.st.Triggers)-n)
+	}
+	if yes := f.writes("first", true, "/ai 确认"); yes == nil || len(yes.OwnerApproved) != 1 {
+		t.Fatalf("the next yes: %+v", yes)
+	}
+}
+
 // pushes hands the owner's message to the hub as the connector does.
 func (d *directConfirm) pushes(text, at, quoted string) Trigger {
 	d.t.Helper()
@@ -207,9 +237,16 @@ func TestOwnerConfirmStopsOnTheWayIn(t *testing.T) {
 		now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 		d.mu.Lock()
 		d.refuses = extproto.Errorf(errNotConnected, "offline")
+		attempted := make(chan struct{})
+		d.beforeRun = func() { close(attempted) } // cleared once it ran
 		d.mu.Unlock()
 		call := d.pending()[0].ID
 		yes := d.pushes("/ai 确认", now(), "")
+		select {
+		case <-attempted:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q: the call was never tried", text)
+		}
 		waitFor(t, "the call to wait", func() bool {
 			_, waits := findConfirmState(d.h.threadAsk(confirmThread).ConfirmStates, call)
 			return !waits && len(d.h.threadAsk(confirmThread).Confirms) == 1
