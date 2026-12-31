@@ -63,6 +63,13 @@ type haClaim struct {
 	at time.Duration
 }
 
+// haClaimRequest is a primary that claims its standby. An older version does not
+// know about votes, so it does not say that it writes only with them.
+type haClaimRequest struct {
+	haOwner
+	Votes bool `json:"votes"`
+}
+
 // haSwitchState is a hub answering a claim, or the undoing of its demotion.
 type haSwitchState struct {
 	ID    string `json:"id"`
@@ -101,7 +108,7 @@ func (m *haManager) identity() (haOwner, error) {
 }
 
 func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
-	var primary haOwner
+	var primary haClaimRequest
 	if !decode(w, r, &primary) {
 		return
 	}
@@ -115,7 +122,7 @@ func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
 
 // claimSwitch gives this hub to a new switch of its primary. The first primary
 // to claim it becomes its owner. What it answers is saved.
-func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
+func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	if primary.ID == "" {
 		return haSwitchState{}, errors.New("the primary did not say which it is")
 	}
@@ -134,9 +141,13 @@ func (m *haManager) claimSwitch(primary haOwner) (haSwitchState, error) {
 	case owner != nil && owner.ID != "" && owner.ID != primary.ID:
 		return haSwitchState{}, haOwnedError{owner.Name}
 	}
+	votes := m.primaryVotes
 	m.cfg.Owner = &haOwner{ID: primary.ID, Name: primary.Name}
+	// Its answer to a probe may never get here. Only a probe sets this again, as a
+	// claim may come late.
+	m.primaryVotes = votes && primary.Votes
 	if err := m.saveConfigLocked(); err != nil {
-		m.cfg.Owner = owner
+		m.cfg.Owner, m.primaryVotes = owner, votes
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
@@ -168,7 +179,7 @@ func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path 
 	if err != nil {
 		return err
 	}
-	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, self, out)
+	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, haClaimRequest{self, m.votesOn()}, out)
 	if isPeerTooOld(err) {
 		return errHAPeerTooOld
 	}
@@ -305,11 +316,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		return err
 	}
 	m.needsBootArbitration, m.bootWait = false, nil
-	if m.votes.On {
-		m.setLeaseDeadlineLocked(deadline)
-	} else {
-		m.endCommitLeaseLocked() // the votes may have been turned off while it did not write
-	}
+	m.setLeaseDeadlineLocked(deadline)
 	m.mu.Unlock()
 	if m.srv != nil {
 		m.srv.startActiveRuntime()

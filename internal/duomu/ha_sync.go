@@ -3703,7 +3703,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	defer m.standbyHealthRunning.Store(false)
 
 	m.mu.RLock()
-	role := m.role
+	role, claim := m.role, m.claim.id
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	m.mu.RUnlock()
 	if role != "standby" {
@@ -3716,7 +3716,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	if perr == nil && probe.Reachable && probe.Role == "primary" {
 		m.mu.Lock()
 		m.primaryDownSince = time.Time{}
-		if m.primaryVotes != probe.votes {
+		if m.primaryVotes != probe.votes && m.claim.id == claim { // a claim is newer
 			m.primaryVotes = probe.votes
 			if err := m.saveLocalStateLocked(); err != nil {
 				log.Printf("ha standby: save that the primary votes: %v", err)

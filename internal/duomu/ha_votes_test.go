@@ -373,6 +373,113 @@ func TestHAVotesWithOlderVersions(t *testing.T) {
 	})
 }
 
+// putBack restarts the primary with a version that knows nothing of votes.
+func (r *votesRig) putBack() {
+	r.t.Helper()
+	m := r.primary.ha
+	m.mu.Lock()
+	m.votes, m.needsBootArbitration = HAVoteStatus{}, true
+	m.setLeaseDeadlineLocked(time.Time{})
+	m.mu.Unlock()
+	must(r.t, m.ArbitrateLeaseOnce(r.t.Context()))
+	r.want(true, false)
+}
+
+// The standby cannot ask the primary, but the primary still gets to it.
+func TestHAVotesPrimaryPutBackUnseen(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	r.noPrimary.Store(true)
+	r.pass(time.Minute)
+	r.putBack()
+	r.pass(30 * time.Minute)
+	r.want(true, false)
+}
+
+// An answer from before the restart comes after the claim.
+func TestHAVotesPrimaryPutBackDuringProbe(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	cut := r.answer
+	var once sync.Once
+	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path == "/api/ha/probe" && req.Host == hostOfHAURL(r.standby.ha.opts.PrimaryURL) {
+			once.Do(r.putBack)
+			r.noPrimary.Store(true)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ready": true, "role": "primary", "votes": true})
+			r.answer = cut
+			return true
+		}
+		return cut(w, req)
+	}
+	r.pass(30 * time.Minute)
+	r.want(true, false)
+}
+
+// Once a restart is over the standby still takes over, also when the primary
+// is gone before the standby has asked it again.
+func TestHAVotesPrimaryRestartedThenGone(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	r.primary.ha.pauseWriting()
+	must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+	r.connect()
+	r.want(true, false)
+	r.cutOffPrimary(true)
+	r.pass(11 * time.Minute)
+	r.want(false, true)
+}
+
+func TestHAVotesTurnedOffThenSwitchFails(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		r := newVotesRig(t)
+		r.turnOn(10)
+		if paused {
+			r.cutOffPrimary(true)
+			r.pass(6 * time.Minute)
+			r.cutOffPrimary(false)
+			r.pass(10 * time.Second)
+		}
+		if code, body := r.setGrace(0); code != http.StatusOK {
+			t.Fatal(code, body)
+		}
+		r.pass(5 * time.Second)
+		if r.primary.ha.votesOn() {
+			t.Fatal("still voting")
+		}
+		cut := r.answer
+		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+			if req.URL.Path == "/api/ha/sync/push" {
+				http.Error(w, "no", http.StatusBadGateway)
+				return true
+			}
+			return cut(w, req)
+		}
+		if code, body := r.tryFailover(t, "drill"); code == http.StatusOK {
+			t.Fatal(body)
+		}
+		r.want(true, false)
+		r.answer = cut
+		r.failover(t, "drill")
+		r.want(false, true)
+		r.failover(t, "failback")
+		r.want(true, false)
+	}
+}
+
+// A switch that was stopped while voting was on, and goes back after it was
+// turned off, starts to write without a lease too.
+func TestHAVotesTurnedOffDuringSwitch(t *testing.T) {
+	r := newVotesRig(t)
+	r.turnOn(10)
+	r.primary.ha.mu.Lock()
+	r.primary.ha.setCommitLeaseLocked(time.Time{})
+	r.primary.ha.role, r.primary.ha.votes.On = "fenced", false
+	r.primary.ha.mu.Unlock()
+	must(t, r.primary.ha.commitWriting(2, time.Time{}, 0, func() error { return nil }, func(uint64) {}))
+	r.want(true, false)
+}
+
 func TestHAVotesTurnedOff(t *testing.T) {
 	r := newVotesRig(t)
 	r.turnOn(10)

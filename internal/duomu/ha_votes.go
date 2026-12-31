@@ -295,7 +295,6 @@ func (m *haManager) stopVotesLocked() {
 		return
 	}
 	m.setLeaseDeadlineLocked(time.Time{})
-	m.endCommitLeaseLocked()
 }
 
 func (m *haManager) votesOn() bool {

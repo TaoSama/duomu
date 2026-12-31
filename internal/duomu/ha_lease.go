@@ -324,7 +324,14 @@ func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	m.stopLeaseTimerLocked()
 	m.leaseRenewGen++
 	m.leaseExpiresAt = deadline
-	if deadline.IsZero() || !m.leasedLocked() || m.role != "primary" {
+	if m.role != "primary" {
+		return
+	}
+	if !m.leasedLocked() {
+		m.endCommitLeaseLocked() // there may be one from before the votes were turned off
+		return
+	}
+	if deadline.IsZero() {
 		return
 	}
 	m.setCommitLeaseLocked(deadline)
