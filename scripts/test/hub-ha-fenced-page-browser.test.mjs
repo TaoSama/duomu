@@ -111,6 +111,36 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
     assert.match(await page.locator("#ask[open]").innerText(), /standby-east 会停止运行，改由 hub-primary 接着运行.*请打开备站/s);
   });
 
+  for (const lang of ["zh", "en"]) test(`Devices › Computers says the same as the menu (${lang})`, async (t) => {
+    const page = await open(t, { width: 390, height: 844, lang }), unseen = lang === "en" ? "Not visible" : "看不到";
+    // The hub's own list: every computer has left it.
+    await page.evaluate(() => {
+      const before = window.fetch;
+      window.fetch = async (input, init) => {
+        const res = await before(input, init);
+        if (new URL(String(input), location.href).pathname !== "/api/devices" || window.__duomuDemoHA.role === "primary") return res;
+        const body = await res.json();
+        for (const d of body.devices) if (d.kind === "machine") Object.assign(d, { online: false, conn_state: "offline" });
+        return Response.json(body);
+      };
+      location.hash = "#/devices/machines";
+    });
+    const cards = page.locator("#dev-machines .mc:not(:has(.mc-n .tag:text-is('hub')))");
+    await cards.first().waitFor();
+    await toStandby(page);
+    await write(page);
+    await page.waitForFunction((want) => document.querySelector("#dev-machines").innerText.includes(want), unseen);
+    for (const text of await cards.allInnerTexts()) {
+      assert.equal(text.split(unseen).length - 1, 2, text); // the state, and when it was last seen
+      assert.doesNotMatch(text, /离线|Offline/);
+    }
+    await cards.first().locator(".mc-open-mon").tap();
+    assert.equal((await page.locator("#mx .mc-on").innerText()).trim(), unseen);
+    await page.locator("#mx [data-machine-back]").tap();
+    await setHA(page, null);
+    await page.waitForFunction((gone) => { const el = document.querySelector("#dev-machines"); return el && !el.innerText.includes(gone); }, unseen);
+  });
+
   test("no standby address or no settled hub: no button", async (t) => {
     const page = await open(t, { width: 1440, height: 900 });
     for (const [ha, text] of [

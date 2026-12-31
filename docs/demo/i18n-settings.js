@@ -199,7 +199,7 @@ globalThis.DuomuI18n?.add({
     "mc.dir": ["目录", "Home"],
     "mc.hubArgsNote": ["装 hub 时加过 --url 等参数的话照样带上", "keep any --url or extra flags you passed when installing hub"],
     "mc.removeMachine": ["移除这台电脑", "Remove computer"],
-    "mc.offlineLast": ["离线 · 上次 {time}", "Offline · last seen {time}"],
+    "mc.offlineLast": ["{state} · 上次 {time}", "{state} · last seen {time}"],
     "mc.agentCount": ["{n} 个 Agent{busy}", "{n} agents{busy}"],
     "mc.agentBusy": ["，{n} 个在工作", ", {n} active"],
     "mc.noAgents": ["没有 Agent", "No agents"],

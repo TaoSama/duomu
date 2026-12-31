@@ -303,11 +303,15 @@ duomuApp.register(function* (shared) {
     syncHaUI();
   }
 
-  let footerSys = "";
+  let footerSys = "", drawnUnseen = false;
   function syncHaUI() {
     // Back to normal the sidebar writes the footer text again, over the one set here.
     if (haStatus?.sys !== footerSys && (haStatus?.sys === "healthy" || haStatus?.sys === "single")) shared.renderSide?.();
     footerSys = haStatus?.sys;
+    if (drawnUnseen !== fleetUnseen()) {
+      drawnUnseen = fleetUnseen();
+      if (shared.view === "devices" && shared.devTab === "machines") void shared.loadDevices?.();
+    }
     syncHaFooterStatus();
     renderHaTopAlert();
     if (popOpen) renderHaPopover();
