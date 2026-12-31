@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,14 +345,57 @@ func TestCLIGatewayOfAHubThatIsDown(t *testing.T) {
 	})
 }
 
+// Two addresses of a computer can be of the same hub. Then a gateway that lost the
+// answer is no reason to send the command to the other one.
+func TestCLIGatewayOfTheSameHub(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		t.Run(fmt.Sprint(same), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("DUOMU_HOME", dir)
+			r := newKeysRig(t)
+			r.sync(t)
+			writer := r.primary
+			if !same {
+				r.failover(t, "drill")
+				writer = r.standby
+			}
+			writer.ha.mu.Lock()
+			writer.ha.writingSince = writer.ha.clock() - time.Hour
+			writer.ha.mu.Unlock()
+			gateway := r.standby.ha.opts.PrimaryURL
+			var got atomic.Int32
+			hub := func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodPost {
+					got.Add(1)
+				}
+				writer.ts.Config.Handler.ServeHTTP(w, req)
+			}
+			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+				if same {
+					hub(httptest.NewRecorder(), req)
+				}
+				hubGateway(w, req)
+				return true
+			}
+			other := httptest.NewServer(http.HandlerFunc(hub))
+			defer other.Close()
+			pairCLI(t, dir, gateway, other.URL)
+			_, err := cliCall("POST", "/api/super/timers", map[string]string{"text": "once"})
+			if got.Load() != 1 {
+				t.Fatalf("the hub got it %d times: %v", got.Load(), err)
+			}
+		})
+	}
+}
+
 // How long a hub has taken writes starts over with every break, and does not go
 // by the time of day.
 func TestHAProbeTellsForHowLongItWrites(t *testing.T) {
 	r := newVotesRig(t)
 	r.turnOn(10)
-	writing := func(h *testHAHub) time.Duration {
+	writing := func(h *testHAHub, insteadOf string) time.Duration {
 		t.Helper()
-		_, body := h.doJSON(t, http.MethodGet, "/api/ha/probe", nil)
+		_, body := h.doJSON(t, http.MethodGet, "/api/ha/probe?instead_of="+url.QueryEscape(insteadOf), nil)
 		ms, ok := body["writing_ms"].(float64)
 		if !ok {
 			t.Fatal(body)
@@ -358,8 +404,17 @@ func TestHAProbeTellsForHowLongItWrites(t *testing.T) {
 	}
 	want := func(h *testHAHub, from, to time.Duration) {
 		t.Helper()
-		if got := writing(h); got < from || got > to {
+		peer, own := r.standby.ha.opts.PrimaryURL, r.primary.ha.cfg.WarmStandbys[0].URL
+		if h == r.primary {
+			peer, own = own, peer
+		}
+		if got := writing(h, peer); got < from || got > to {
 			t.Fatalf("at %s it says %s, want %s to %s", r.clock(), got, from, to)
+		}
+		for _, other := range []string{"", own, h.ts.URL} {
+			if got := writing(h, other); got != 0 {
+				t.Fatalf("it says %s to one that asked %q before", got, other)
+			}
 		}
 	}
 	r.pass(2 * time.Minute)

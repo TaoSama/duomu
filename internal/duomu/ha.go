@@ -497,6 +497,21 @@ func (m *haManager) writingForLocked() time.Duration {
 	return m.clock() - m.writingSince
 }
 
+// peerURLLocked is the address of the other hub, if there is one.
+func (m *haManager) peerURLLocked() string {
+	if m.opts.Standby {
+		u, err := normalizeHAURL(m.opts.PrimaryURL) // primaryURL may be of this hub
+		if err != nil {
+			return ""
+		}
+		return u
+	}
+	if w := m.activeWarmLocked(); w != nil {
+		return w.URL
+	}
+	return ""
+}
+
 func (m *haManager) acceptsBusinessWritesLocked() bool {
 	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
 		return false

@@ -79,7 +79,7 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 		others = cliNamedHub(hub, resp)
 	}
 	for _, other := range others {
-		if unsure && !cliWroteBefore(req.Context(), other, sent) {
+		if unsure && !cliWroteBefore(req.Context(), other, sent, hub) {
 			continue
 		}
 		again := req.Clone(req.Context())
@@ -119,11 +119,12 @@ func fromRelay(resp *http.Response) bool {
 }
 
 // cliWroteBefore tells that the hub took writes already when the command was sent.
-// Then no other one can have carried it out. Neither side needs the time of day.
-func cliWroteBefore(ctx context.Context, hub string, sent time.Duration) bool {
+// Then the one that it stands in for cannot have carried it out, unless both are
+// addresses of the same hub. Neither side needs the time of day.
+func cliWroteBefore(ctx context.Context, hub string, sent time.Duration, insteadOf string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*cliHubSwitchTimeout) // leave some of the time to send it
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/ha/probe", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/ha/probe?instead_of="+url.QueryEscape(insteadOf), nil)
 	if err != nil {
 		return false
 	}

@@ -333,6 +333,9 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
 	ha.mu.RLock()
 	role, votes, writing := ha.role, ha.votes.On, ha.writingForLocked()
+	if asked, err := normalizeHAURL(r.URL.Query().Get("instead_of")); err != nil || asked != ha.peerURLLocked() {
+		writing = 0 // it may be this very hub under another address
+	}
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
