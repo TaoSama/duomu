@@ -256,8 +256,8 @@ duomuApp.register(function* (shared) {
       const out = (0, shared.trackSentText)(id, topic, input);
       (0, shared.syncInboxSending)();
       try {
-        const bodyText = files.length && fileBox ? await (0, shared.withFiles)(fileBox, files, payload) : payload;
-        await (0, shared.api)("/api/super/say", { body: { text: bodyText } });
+        await (0, shared.handOffOnce)(`inbox ${id} ${topic || ""}`, [note, ...files],
+          () => files.length && fileBox ? (0, shared.withFiles)(fileBox, files, payload) : payload);
         if (files.length) {
           files.forEach((f) => fileBox?.release(f));
           draftFiles.files = draftFiles.files.filter((f) => !files.includes(f));
