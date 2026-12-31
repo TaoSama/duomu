@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -187,8 +188,13 @@ func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *r
 			if err := sp.ensureMemory(); err != nil {
 				return false, err
 			}
-			if intent.KeepOldAtWork && sp.routerPaneWork(ctx, p.ID, deref(lists.agents[p.ID].Agent), lists.agents[p.ID].AgentStatus) != paneFree {
-				return sp.keepOldColdRouter(intent, ws, p.ID)
+			if intent.KeepOldAtWork {
+				sp.mu.Lock()
+				typing := !sp.webTypingUntilLocked(sp.now()).IsZero()
+				sp.mu.Unlock()
+				if typing || sp.routerPaneHolds(ctx, p.ID, deref(lists.agents[p.ID].Agent), lists.agents[p.ID].AgentStatus) {
+					return sp.keepOldColdRouter(intent, ws, p.ID, cmp.Or(workerAgentSession(lists.agents[p.ID]), intent.OldSession))
+				}
 			}
 			if err := sp.archiveOldColdRouter(intent, machine, lists.agents[p.ID]); err != nil {
 				return false, err
@@ -242,16 +248,26 @@ func (sp *Super) archiveOldColdRouter(intent *routerSwitchIntent, machine string
 		}
 		sp.mu.Unlock()
 	}
-	now := sp.now()
-	ended := &Ended{Kind: kind, Machine: machine, Cwd: sp.routerCwd(machine), Name: routerName,
-		Session: intent.OldSession, Ended: now, Title: "Duomu · 切换前的会话（" + now.Format("01-02 15:04") + "）"}
-	sp.s.rememberRouter(ended)
-	if ended.ID == "" {
+	id := sp.rememberOldRouter(kind, machine, intent.OldSession)
+	if id == "" {
 		return nil
 	}
 	return sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
-		rt.Intent.OldHistoryID = ended.ID
+		rt.Intent.OldHistoryID = id
 	})
+}
+
+// rememberOldRouter lists a replaced main session in the history, and returns
+// its ID there.
+func (sp *Super) rememberOldRouter(kind, machine, session string) string {
+	if session == "" {
+		return ""
+	}
+	now := sp.now()
+	ended := &Ended{Kind: kind, Machine: machine, Cwd: sp.routerCwd(machine), Name: routerName,
+		Session: session, Ended: now, Title: "Duomu · 切换前的会话（" + now.Format("01-02 15:04") + "）"}
+	sp.s.rememberRouter(ended)
+	return ended.ID
 }
 
 func (sp *Super) advanceColdFromOld(intent *routerSwitchIntent) (bool, error) {

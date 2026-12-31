@@ -183,6 +183,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.recordRouterLive(id, live, answered, map[string]time.Time{id.machine: sample.sampledAt})
 	}
 	sp.closeRetiredRecoveryPanes(ctx, answered)
+	go sp.closeFinishedKeptPanes(parent, maps.Clone(answered))
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)
 	now := sp.now()

@@ -122,14 +122,17 @@ func (sp *Super) prunePreservedRouterWorkspaces(lists map[string]routerWorkspace
 	})
 	maps.DeleteFunc(kept, func(pane, ws string) bool { // still kept if the user renames its workspace
 		l, answered := lists[machineOf(pane)]
-		return answered && l.panes[pane].WorkspaceID != ws
+		return answered && l.panes[pane].WorkspaceID != ws && sp.routerFallback.keptHere(pane)
 	})
 	if len(old) == len(next) && len(oldKept) == len(kept) {
 		return
 	}
-	sp.routerFallback.PreservedWorkspaces, sp.routerFallback.KeptPanes = next, kept
+	oldSessions := sp.routerFallback.KeptSessions
+	sessions := maps.Clone(oldSessions)
+	maps.DeleteFunc(sessions, func(pane string, _ keptSession) bool { return kept[pane] == "" })
+	sp.routerFallback.PreservedWorkspaces, sp.routerFallback.KeptPanes, sp.routerFallback.KeptSessions = next, kept, sessions
 	if err := sp.saveRouterFallbackLocked(); err != nil {
-		sp.routerFallback.PreservedWorkspaces, sp.routerFallback.KeptPanes = old, oldKept
+		sp.routerFallback.PreservedWorkspaces, sp.routerFallback.KeptPanes, sp.routerFallback.KeptSessions = old, oldKept, oldSessions
 		log.Printf("prune preserved Router workspaces: %v", err)
 	}
 }

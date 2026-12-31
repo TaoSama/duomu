@@ -168,6 +168,8 @@ type Super struct {
 	routerViewProbe           routerViewProbe
 	routerAuthProbe           *routerAuthRead
 	routerInUseSeen           routerInUse
+	keptPanesLookedAt         time.Time
+	keptPaneRests             map[string]keptPaneRest
 	lastRouterLive            *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters     map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).

@@ -120,11 +120,14 @@ func channelDialog(dialog Approval, kind string) bool {
 
 // keepOldColdRouter leaves the replaced main session running in its own pane.
 // The record keeps later launches from taking it for the current one.
-func (sp *Super) keepOldColdRouter(intent *routerSwitchIntent, ws Workspace, pane string) (bool, error) {
+func (sp *Super) keepOldColdRouter(intent *routerSwitchIntent, ws Workspace, pane, session string) (bool, error) {
 	err := sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
 		rt.PreservedWorkspaces, rt.KeptPanes = maps.Clone(rt.PreservedWorkspaces), maps.Clone(rt.KeptPanes)
 		ensureMap(&rt.PreservedWorkspaces)
 		ensureMap(&rt.KeptPanes)
+		rt.KeptSessions = maps.Clone(rt.KeptSessions)
+		ensureMap(&rt.KeptSessions)
+		rt.KeptSessions[pane] = keptSession{Session: session, Hub: hubMachineID()}
 		rt.PreservedWorkspaces[ws.ID], rt.KeptPanes[pane] = ws.Label, ws.ID
 		rt.Intent.State = coldSwitchLaunching
 	})
@@ -134,6 +137,6 @@ func (sp *Super) keepOldColdRouter(intent *routerSwitchIntent, ws Workspace, pan
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.invalidateRouterLiveLocked()
-	sp.addEntryLocked("event", mainThread, "原会话还有活在做，没有关闭，可在终端查看", "", "info")
+	sp.addEntryLocked("event", mainThread, "原会话还有活在做或有字没发出，没有关闭，可在终端查看", "", "info")
 	return true, nil
 }

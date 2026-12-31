@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 )
 
 // The Router's herdr name is routerName unless herdr would not give it that
@@ -14,7 +16,8 @@ import (
 // else the Router is routerName: liveAgents maps whichever agent has its
 // herdr name to it, and routerPane resolves its full location for delivery.
 
-// maxRouterNames bounds the spare names tried: collie-2 … collie-9.
+// maxRouterNames bounds the spare names tried: collie-2 … collie-9, and one more
+// for each pane that a switch left open.
 const maxRouterNames = 9
 
 // routerAgentLocked is the herdr name the Router was launched under.
@@ -129,12 +132,9 @@ func validRouterName(name string) bool {
 	if name == routerName {
 		return true
 	}
-	for i := 2; i <= maxRouterNames; i++ {
-		if name == fmt.Sprintf("%s-%d", routerName, i) {
-			return true
-		}
-	}
-	return false
+	n, ok := strings.CutPrefix(name, routerName+"-")
+	i, err := strconv.Atoi(n)
+	return ok && err == nil && i >= 2 && strconv.Itoa(i) == n
 }
 
 // assignSpareRouterName names only the specified pane. Its caller decides
@@ -158,7 +158,10 @@ func (sp *Super) assignSpareRouterName(ctx context.Context, machine, paneID, her
 			taken[deref(a.Name)] = true
 		}
 	}
-	for i := 1; i <= maxRouterNames; i++ {
+	sp.mu.Lock()
+	most := maxRouterNames + len(sp.routerFallback.KeptPanes)
+	sp.mu.Unlock()
+	for i := 1; i <= most; i++ {
 		name := routerName
 		if i > 1 {
 			name = fmt.Sprintf("%s-%d", routerName, i)
@@ -195,5 +198,5 @@ func (sp *Super) assignSpareRouterName(ctx context.Context, machine, paneID, her
 		sp.s.noteStarted(paneID, name, err)
 		return name, err
 	}
-	return "", fmt.Errorf("%s 和 %s-2 … %s-%d 都被别的 Agent 占用了", routerName, routerName, routerName, maxRouterNames)
+	return "", fmt.Errorf("%s 和 %s-2 … %s-%d 都被别的 Agent 占用了", routerName, routerName, routerName, most)
 }
