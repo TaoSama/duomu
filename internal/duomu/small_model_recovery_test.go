@@ -270,38 +270,40 @@ func TestSmallModelAlertEndsWhenTheModelIsNoLongerUsed(t *testing.T) {
 		f.sp.mu.Unlock()
 	}
 	for name, tc := range map[string]struct {
-		change func(*recoveryFixture)
-		stays  bool
+		change   func(*recoveryFixture)
+		stays    bool
+		previews string // the model chosen for previews; "" takes the first provider
 	}{
-		"nothing changed": {func(*recoveryFixture) {}, true},
-		"other model":     {func(f *recoveryFixture) { bind(f, "bak") }, false},
+		// "prim" is the first provider, so previews would use it.
+		"other model, previews not set": {change: func(f *recoveryFixture) { bind(f, "bak") }},
+		"nothing changed":               {func(*recoveryFixture) {}, true, "bak"},
+		"other model":                   {func(f *recoveryFixture) { bind(f, "bak") }, false, "bak"},
 		"still used by another rule": {func(f *recoveryFixture) {
 			addAlertTestSemanticRule(f.t, f.sp, "另一条", f.ids["prim"], "prim")
 			bind(f, "bak")
-		}, true},
+		}, true, "bak"},
 		"switched off": {func(f *recoveryFixture) {
 			if _, err := f.sp.s.ext.configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = false }); err != nil {
 				f.t.Fatal(err)
 			}
-		}, false},
+		}, false, "bak"},
 		"new key": {func(f *recoveryFixture) {
 			p, _, _ := f.sm.providerWithSecret(f.ids["prim"])
 			if _, err := f.sm.upsertProvider(SmallModelUpsert{ID: p.ID, Name: p.Name, Protocol: p.Protocol, BaseURL: p.BaseURL, Models: p.Models, APIKey: "new"}); err != nil {
 				f.t.Fatal(err)
 			}
-		}, false},
+		}, false, "bak"},
 		"backups reordered": {func(f *recoveryFixture) {
 			f.policy(func(p *SmallModelFailoverPolicy) {
 				p.Chain = append([]SmallModelFallbackSlot{{ID: "slot_self", Enabled: true, ProviderID: f.ids["prim"], Model: "prim"}}, p.Chain...)
 			})
-		}, true},
+		}, true, "bak"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRecoveryFixture(t)
-			// Previews without a choice take the first provider, which would keep it in use.
 			f.sp.s.promptButtonsMu.Lock()
 			cfg := &f.sp.s.ensurePromptButtonsLoadedLocked().cfg
-			cfg.PreviewProviderID, cfg.PreviewModel = f.ids["bak"], "bak"
+			cfg.PreviewProviderID, cfg.PreviewModel = f.ids[tc.previews], tc.previews
 			f.sp.s.promptButtonsMu.Unlock()
 			f.breakAll()
 			tc.change(f)
@@ -447,5 +449,173 @@ func TestSmallModelFixedReplyIsSentOnceAfterSwitching(t *testing.T) {
 	})
 	if n := len(h.store.outs("conv = ?", "fake:dm")); n != 1 || f.calls["prim"] != 1 || f.calls["bak"] != 1 {
 		t.Fatalf("replies=%d prim=%d bak=%d, want one each", n, f.calls["prim"], f.calls["bak"])
+	}
+}
+
+// Previews that fail on the provider they fall back to are still in use.
+func TestSmallModelAlertStaysWhileUnsetPreviewsFail(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.sp.mu.Lock()
+	f.sp.watches = nil
+	f.sp.mu.Unlock()
+	f.answer("prim", failing(http.StatusServiceUnavailable, "down"))
+	f.answer("bak", failing(http.StatusServiceUnavailable, "down"))
+	for range smallModelAlertConsecutiveFailures {
+		if _, _, _, err := f.sp.s.runSmallModelPreview(context.Background(), "q", "?", promptButtonsPreviewPrefs{}); err == nil {
+			t.Fatal("answered although every channel is down")
+		}
+	}
+	f.sp.dropUnusedSmallModelAlerts()
+	f.wantBar(true)
+}
+
+// pushes counts what is waiting to be pushed.
+func (f *recoveryFixture) pushes() int {
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	return len(f.sp.notifyBuf)
+}
+
+// flap lets the primary answer once and then breaks everything again.
+func (f *recoveryFixture) flap(after time.Duration) {
+	f.t.Helper()
+	f.now = f.now.Add(after)
+	f.answer("prim", nil)
+	if err := f.message(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.breakAll()
+}
+
+func TestSmallModelMuteOutlastsAnAnswer(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.sp.st.Settings.NotifyLark = true
+	f.breakAll()
+	if !f.sp.muteSmallModelAlerts(f.now) {
+		t.Fatal("not muted")
+	}
+	before := f.pushes()
+	f.flap(65 * time.Minute) // past the hour between two pushes
+	f.flap(50 * time.Minute)
+	if got := f.pushes() - before; got != 0 {
+		t.Fatalf("%d pushes while muted", got)
+	}
+	f.flap(65 * time.Minute)
+	if got := f.pushes() - before; got == 0 {
+		t.Fatal("still muted after two hours")
+	}
+}
+
+// The log says "pushed", so an outage that pushed nothing is not in it.
+func TestSmallModelLogHasOnlyWhatWasPushed(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.sp.st.Settings.NotifyLark = true
+	f.breakAll()
+	for range 5 {
+		f.flap(16 * time.Minute / 2)
+	}
+	logged := f.logs(smallModelAlertLogFail) + f.logs(smallModelAlertLogOK)
+	if pushed := f.pushes(); logged != pushed || logged != 2 {
+		t.Fatalf("logged %d, pushed %d, want 2 each", logged, pushed)
+	}
+}
+
+func TestSmallModelChecksDoNotLengthenARunningCooldown(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.answer("prim", failing(http.StatusTooManyRequests, "slow down"))
+	f.want(true, 1, 1)
+	first := f.target("prim")
+	for range 5 {
+		f.now = f.now.Add(time.Minute)
+		res, err := f.sm.probePrimary(context.Background(), f.ids["prim"], "prim", nil, false)
+		if err != nil || res.Status != "limited" || !res.CooldownEnd.Equal(first.CooldownEnd) {
+			t.Fatalf("check: %+v %v", res, err)
+		}
+	}
+	got := f.target("prim")
+	if got.ConsecutiveCooldowns != 1 || !got.CooldownEnd.Equal(first.CooldownEnd) || !got.LastProbeAt.Equal(f.now) {
+		t.Fatalf("after the checks: %+v, before: %+v", got, first)
+	}
+}
+
+// One caller's backup can be another caller's primary, with a bar of its own.
+func TestSmallModelBackupAnswerEndsItsOwnAlert(t *testing.T) {
+	prefs := func(f *recoveryFixture) promptButtonsPreviewPrefs {
+		return promptButtonsPreviewPrefs{PreviewProviderID: f.ids["prim"], PreviewModel: "prim"}
+	}
+	for name, call := range map[string]func(*recoveryFixture) error{
+		"rule": (*recoveryFixture).message,
+		"preview": func(f *recoveryFixture) error {
+			_, _, _, err := f.sp.s.runSmallModelPreview(context.Background(), "q", "?", prefs(f))
+			return err
+		},
+		"streamed preview": func(f *recoveryFixture) error {
+			_, _, _, _, err := f.sp.s.runSmallModelPreviewStream(context.Background(), "q", "?", prefs(f),
+				func(string) error { return nil }, func(string) error { return nil })
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			other := addAlertTestSemanticRule(t, f.sp, "另一条", f.ids["bak"], "bak")
+			f.answer("bak", failing(http.StatusServiceUnavailable, "down"))
+			for range smallModelAlertConsecutiveFailures {
+				if _, err := f.sm.classify(context.Background(), other, IngressEvent{Channel: larkxID, ChatKind: "dm", Chat: "c", Sender: "u", Text: "hello"}); err == nil {
+					t.Fatal("answered although its only channel is down")
+				}
+			}
+			f.wantBar(true)
+			f.now = f.target("bak").CooldownEnd
+			f.answer("prim", failing(http.StatusTooManyRequests, "slow down"))
+			f.answer("bak", nil)
+			if name == "streamed preview" {
+				f.answer("bak", func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				})
+			}
+			if err := call(f); err != nil {
+				t.Fatal(err)
+			}
+			f.wantBar(false)
+		})
+	}
+}
+
+func TestSmallModelTunnelAlertEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*recoveryFixture)
+		stays  bool
+	}{
+		"still used": {func(*recoveryFixture) {}, true},
+		"one answer": {func(f *recoveryFixture) {
+			f.sp.observeSmallModelOutcome(smallModelOutcome{providerID: f.ids["prim"], model: "prim", machine: "old"})
+		}, false},
+		"moved to another computer": {func(f *recoveryFixture) { setSmallModelTestRuntime(f.sp.s.ext, larkxID, "new", true, true) }, false},
+		"no rule uses a model": {func(f *recoveryFixture) {
+			f.sp.mu.Lock()
+			f.sp.watches[0].Enabled = false
+			f.sp.mu.Unlock()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			setSmallModelTestRuntime(f.sp.s.ext, larkxID, "old", true, true)
+			fail := func() {
+				for range smallModelAlertConsecutiveFailures {
+					f.sp.observeSmallModelOutcome(smallModelOutcome{providerID: f.ids["prim"], model: "prim", machine: "old", caller: "飞书规则「分流」",
+						err: &smallModelCallError{message: "machine offline", failure: smallModelCallMachineOffline, machine: "old"}})
+				}
+			}
+			fail()
+			f.wantBar(true)
+			tc.change(f)
+			f.sp.dropUnusedSmallModelAlerts()
+			f.wantBar(tc.stays)
+			if name == "one answer" { // it breaks again within the hour
+				fail()
+				f.wantBar(true)
+			}
+		})
 	}
 }

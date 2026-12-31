@@ -770,10 +770,10 @@ func (sm *smallModelHost) recordTargetFailureWithEpoch(providerID, model, apiKey
 	}
 	ensureMap(&sm.failoverRuntime.Targets)
 	entry := sm.failoverRuntime.Targets[key]
-	if !forceCool && now.Before(entry.CooldownEnd) {
-		// Calls that were already under way, or that tried this channel as the
-		// last resort, belong to the cooldown that is running. Only the upstream
-		// naming a later time moves its end.
+	if now.Before(entry.CooldownEnd) {
+		// Checks, calls that were already under way and calls that tried this
+		// channel as the last resort belong to the cooldown that is running. Only
+		// the upstream naming a later time moves its end.
 		wait := min(retryAfter, smallModelRetryAfterMax)
 		if !now.Add(wait).After(entry.CooldownEnd) {
 			return entry, true

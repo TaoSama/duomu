@@ -736,7 +736,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
 				machine: in.execMachine, caller: in.caller,
-				backupHandled: true,
+				backup: smallModelAlertKey{cand.Provider.ID, cand.Model},
 			})
 		}
 		verdict := watchActionIgnore

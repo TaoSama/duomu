@@ -486,7 +486,7 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 				machine: opts.machine, caller: opts.caller,
-				backupHandled: true,
+				backup: smallModelAlertKey{cand.Provider.ID, cand.Model},
 			})
 			return smallModelFallbackResult{
 				Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,
@@ -737,7 +737,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 				machine: opts.machine, caller: opts.caller,
-				backupHandled: true,
+				backup: smallModelAlertKey{cand.Provider.ID, cand.Model},
 			})
 			return smallModelFallbackResult{
 				Reply: reply, Provider: cand.Provider, APIKey: cand.APIKey, Model: cand.Model,

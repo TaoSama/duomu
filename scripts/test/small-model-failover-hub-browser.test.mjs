@@ -586,7 +586,7 @@ test("deleting asks with the backups saved a moment ago", async (t) => {
 });
 
 test("a finished cooldown reads as waiting to restore, also at the top", async (t) => {
-  const ui = await open(t, { start: policy({ auto_restore: false }) });
+  const ui = await open(t, { start: policy({ auto_restore: false, chain: [SLOT_ALT] }) });
   await hub.control({ answers: { [PRIMARY.model]: { status: 429 } }, call: PRIMARY });
   await hub.control({ ahead_minutes: 16, answers: {} });
   await ui.leaveAndReturn();
@@ -595,7 +595,7 @@ test("a finished cooldown reads as waiting to restore, also at the top", async (
   assert.equal(await note.innerText(), "轻量网关 / gpt-luna-mini 待切回 · 备用 #1 接管");
   assert.match(await bar.innerText(), /冷却已结束/);
   // A second primary that is still cooling: the top only counts.
-  const other = { provider_id: ALT.id, model: "claude-haiku-fast" };
+  const other = { provider_id: FAST.id, model: SLOT_NANO.model };
   await hub.control({ answers: { [other.model]: { status: 429 } }, call: other });
   await ui.leaveAndReturn();
   await until(async () => await bar.count() === 2, "two takeovers");
@@ -738,11 +738,23 @@ for (const [width, lang] of [[1440, "zh"], [1440, "en"], [390, "zh"], [390, "en"
     await chat.waitForTimeout(300);
     assert.equal(await red.count(), 0);
 
+    // Then the backup is limited too: the line no longer says it took over.
+    await answers(limited, limited);
+    await assert.rejects(call());
+    await minute();
+    await ui.card.locator(`[data-sm-fb-row="${SLOT_ALT.id}"] .fb-status`).getByText(lang === "zh" ? /冷却至/ : /Cooling until/).waitFor();
+    assert.match(await takeover.innerText(), lang === "zh" ? /冷却至/ : /cooling until/);
+    assert.doesNotMatch(await takeover.innerText(), /接管|Handled by|#1/);
+    if (process.env.SMALL_MODEL_SHOTS) {
+      await ui.page.locator(CARD).scrollIntoViewIfNeeded();
+      await ui.page.screenshot({ path: `${process.env.SMALL_MODEL_SHOTS}/${width}-${lang}-both.png` });
+    }
+
     // It works again after the cooldown: the next call goes back by itself.
     await answers({}, {});
     await hub.control({ ahead_minutes: 16 });
     await call();
-    assert.deepEqual(await calls(), [2, 4]);
+    assert.deepEqual(await calls(), [2, 5]);
     await minute();
     await takeover.waitFor({ state: "detached" });
 

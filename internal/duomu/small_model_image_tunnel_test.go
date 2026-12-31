@@ -747,18 +747,18 @@ func TestSmallModelPlanCTunnelErrorsDistinctFromModelFailureAndRecovery(t *testi
 		t.Fatalf("expected small_model_fail alert for upstream timeout, got %+v", views)
 	}
 	if sawTunnel {
-		t.Fatalf("tunnel alert should have cleared after 3 successful node round-trips, got %+v", views)
+		t.Fatalf("tunnel alert should have cleared after a node round-trip, got %+v", views)
 	}
 
-	// Verify small_model_tunnel_ok recovery log was recorded.
+	// The alert was muted, so its recovery was neither pushed nor logged as pushed.
 	var tunnelOKLogs int
 	for _, row := range activityRows(t, sp.db) {
 		if row.Kind == smallModelTunnelAlertLogOK {
 			tunnelOKLogs++
 		}
 	}
-	if tunnelOKLogs != 1 {
-		t.Fatalf("small_model_tunnel_ok logs = %d, want 1", tunnelOKLogs)
+	if tunnelOKLogs != 0 {
+		t.Fatalf("small_model_tunnel_ok logs = %d, want 0", tunnelOKLogs)
 	}
 
 	// 3) Verify tunnel timeout classification directly.
@@ -1232,7 +1232,7 @@ func TestSmallModelR1P4CapabilityErrorClearsTunnelAlert(t *testing.T) {
 		t.Fatalf("expected active tunnel alert, got %+v", views)
 	}
 
-	// 3 HTTP 400 capability rejections prove the node tunnel round-trip works and must clear
+	// HTTP 400 capability rejections prove the node tunnel round-trip works and must clear
 	// the tunnel alert without triggering small_model_fail.
 	capErr := &smallModelCallError{message: "上游返回 HTTP 400: system role is not supported", httpStatus: http.StatusBadRequest}
 	for i := range 3 {
@@ -1637,24 +1637,14 @@ func TestSmallModelR2P3NoResponseTimeoutDoesNotClearTunnelAlertAndRealRoundTripD
 		t.Fatalf("activity logs after zero-response timeouts: tunnelOK=%d modelFail=%d, want 0/0", tunnelOK, modelFail)
 	}
 
-	// Step 3: Real round-trip responses from the node clear the tunnel alert
-	// after 3 consecutive confirmed round-trips (still active after 2).
+	// Step 3: One real round-trip through the node clears the tunnel alert.
 	hangNode.Store(false)
-	for i := range 2 {
-		*cur = base.Add(time.Duration(10+i) * time.Minute)
-		if _, err := h.smallModel.classify(context.Background(), rule, ev); err != nil {
-			t.Fatalf("real round-trip call %d failed: %v", i+1, err)
-		}
-	}
-	if views := sp.resourceAlertViews(*cur); len(views) != 1 || views[0].Kind != smallModelTunnelAlertKind {
-		t.Fatalf("after 2 real round-trips, tunnel alert should still be active, got %+v", views)
-	}
-	*cur = base.Add(12 * time.Minute)
+	*cur = base.Add(10 * time.Minute)
 	if _, err := h.smallModel.classify(context.Background(), rule, ev); err != nil {
-		t.Fatalf("3rd real round-trip call failed: %v", err)
+		t.Fatalf("real round-trip call failed: %v", err)
 	}
 	if views := sp.resourceAlertViews(*cur); len(views) != 0 {
-		t.Fatalf("after 3 real round-trips, expected tunnel alert cleared, got %+v", views)
+		t.Fatalf("after a real round-trip, expected tunnel alert cleared, got %+v", views)
 	}
 	tunnelOK = 0
 	for _, row := range activityRows(t, sp.db) {
@@ -1663,6 +1653,6 @@ func TestSmallModelR2P3NoResponseTimeoutDoesNotClearTunnelAlertAndRealRoundTripD
 		}
 	}
 	if tunnelOK != 1 {
-		t.Fatalf("small_model_tunnel_ok logs after 3 real round-trips = %d, want 1", tunnelOK)
+		t.Fatalf("small_model_tunnel_ok logs after a real round-trip = %d, want 1", tunnelOK)
 	}
 }
