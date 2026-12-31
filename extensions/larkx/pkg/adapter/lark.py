@@ -293,7 +293,7 @@ class Feishu(FeishuConversations, FeishuSending):
     recall_cache = None  # recall_cache.RecallCache: what messages showed before a recall
     show_recalled = False  # 「显示已撤回的消息」: recalled messages carry their cached original
 
-    def __init__(self, U, region, on_save):
+    def __init__(self, U, region, on_save, data="."):
         self.U = U
         self.region = region
         self.on_save = on_save
@@ -305,7 +305,7 @@ class Feishu(FeishuConversations, FeishuSending):
         self.doc_feed = doc_feed.DocFeed(self)
         self.own_cids = collections.OrderedDict()  # what this adapter sent: its echo is not news
         self.own_mids = collections.OrderedDict()  # the same by message id, for what lark-cli sent
-        self.badge = lark_badge.Badge(self)
+        self.badge = lark_badge.Badge(self, os.path.join(data, "lark-cli"))
         self._mu = threading.Lock()
         self._emoji_lock = threading.Lock()
         self._set_client(None)

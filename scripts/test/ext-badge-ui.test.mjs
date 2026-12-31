@@ -83,7 +83,7 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     // One that lacks a permission says so, and what happens until then.
     await select.selectOption("cli_demo_notes", { force: true });
     await says("im:message.send_as_user");
-    assert.ok((await state.textContent()).includes("lark-cli auth login --profile notes"));
+    assert.ok((await state.textContent()).includes("lark-cli/bin/lark-cli auth login --profile notes --scope"));
     assert.ok(!(await state.textContent()).includes("都不带角标")); // Duomu is still the saved one
     await fits("lacking");
 
@@ -96,7 +96,7 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     await page.evaluate(() => {
       const real = window.fetch;
       window.fetch = async (input, init) => String(input?.url || input).includes("/api/ext/badge")
-        ? new Response(JSON.stringify({ bots: [{ app: "cli_demo_duomu", name: "Duomu", profile: "duomu", code: "expired" }] }), { headers: { "Content-Type": "application/json" } })
+        ? new Response(JSON.stringify({ bots: [{ app: "cli_demo_duomu", name: "Duomu", login: "env A=/example lark-cli auth login", code: "expired" }] }), { headers: { "Content-Type": "application/json" } })
         : real(input, init);
       globalThis.DuomuI18n.setLang("zh");
     });
@@ -118,11 +118,11 @@ for (const [name, width, height, mobile] of [["desktop", 1440, 900, false], ["ha
     await page.evaluate(() => {
       const before = window.fetch;
       window.fetch = async (input, init) => String(input?.url || input).includes("/api/ext/badge")
-        ? new Response(JSON.stringify({ code: "old_cli", version: "1.0.95", oldest: "1.0.102", bots: [] }), { headers: { "Content-Type": "application/json" } })
+        ? new Response(JSON.stringify({ code: "old_cli", version: "1.0.95", oldest: "1.0.102", program: "/example/lark-cli/bin/lark-cli", bots: [] }), { headers: { "Content-Type": "application/json" } })
         : before(input, init);
     });
     await on.check();
-    await says("1.0.95");
+    await says("/example/lark-cli/bin/lark-cli 换成 1.0.102");
     assert.equal(await bot.isVisible(), false);
     await save("还不能打开");
     await again();

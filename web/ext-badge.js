@@ -3,16 +3,15 @@
 (() => {
   "use strict";
   const tx = (key, zh, vars) => globalThis.DuomuI18n?.tx(key, zh, vars) ?? zh;
-  const LOGIN = "lark-cli auth login";
 
   // What keeps an app from sending, and where to put it right.
   function problem(found, machine) {
     const vars = { machine, version: found.version, oldest: found.oldest, missing: (found.missing || []).join(" "),
-      login: `${LOGIN} --profile ${found.profile || ""}`, error: found.error || "" };
+      program: found.program || "", setup: found.setup || "", login: found.login || "", error: found.error || "" };
     switch (found.code) {
-      case "no_cli": return tx("ext.badgeNoCLI", "{machine} 上没有 lark-cli，请先安装 {oldest} 或更新的版本", vars);
-      case "old_cli": return tx("ext.badgeOldCLI", "{machine} 上的 lark-cli 是 {version}，请更新到 {oldest} 以上", vars);
-      case "no_bot": return tx("ext.badgeNoBot", "{machine} 上的 lark-cli 没有配置这个机器人", vars);
+      case "no_cli": return tx("ext.badgeNoCLI", "{machine} 上还没有角标专用的 lark-cli，请把 {oldest} 或更新的版本放到 {program}", vars);
+      case "old_cli": return tx("ext.badgeOldCLI", "{machine} 上角标专用的 lark-cli 是 {version}，请把 {program} 换成 {oldest} 或更新的版本", vars);
+      case "no_bot": return tx("ext.badgeNoBot", "还没有配置机器人，请在 {machine} 上运行 {setup}", vars);
       case "not_authorized": return tx("ext.badgeNotAuthorized", "还没有授权，请在 {machine} 上运行 {login}", vars);
       case "expired": return tx("ext.badgeExpired", "授权已过期，请在 {machine} 上运行 {login}", vars);
       case "scope": return tx("ext.badgeScope", "缺少权限 {missing}，请在飞书开放平台给它开通，再到 {machine} 上运行 {login}", vars);
@@ -44,7 +43,7 @@
       bot.hidden = !on.checked || !select.options.length;
       if (!on.checked || !found) return;
       const chosen = found.bots?.find((one) => one.app === select.value);
-      const lacks = found.code ? found : chosen || { code: "no_bot" };
+      const lacks = found.code ? found : chosen || { ...found, code: "no_bot" };
       if (!lacks.code) { say(tx("ext.badgeWorks", "消息下方会显示「由{name}发送」", { name: chosen.name })); return; }
       const now = saved && saved === select.value ? tx("ext.badgeNow", "；现在发出的消息都不带角标") : "";
       say(problem(lacks, machine) + now, true);

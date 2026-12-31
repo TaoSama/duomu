@@ -1,9 +1,10 @@
 """角标发送: your messages sent through a Feishu app, which Feishu then names under the bubble.
 
-lark-cli sends them, as you, on this computer. It speaks Feishu's open IDs and the
-rest of larkx the web client's numbers, so both ways are matched here by the time a
-message was sent. Whatever turns out impossible before anything is sent raises Skip,
-and the message goes out the usual way. Once a send is submitted nothing is sent twice.
+A lark-cli kept for this alone sends them, as you, on this computer; the usual one only
+reads. They speak Feishu's open IDs and the rest of larkx the web client's numbers, so both
+ways are matched here by the time a message was sent. Whatever turns out impossible before
+anything is sent raises Skip, and the message goes out the usual way. Once a send is
+submitted nothing is sent twice.
 """
 import contextlib
 import hashlib
@@ -120,8 +121,10 @@ def _created(raw):
 
 
 class Badge:
-    def __init__(self, adapter):
+    def __init__(self, adapter, home):
         self.adapter = adapter
+        self.own = lark_cli.Cli(home)  # sends, with files of its own in home
+        self.usual = lark_cli.Cli()  # the computer's, for reading what only it may read
         self.known = {}  # (account, what) -> (until, value)
         self.arrived = threading.Condition()
         self.sending = {}  # chat -> sends in it right now
@@ -139,9 +142,10 @@ class Badge:
 
     # Which apps can send.
 
-    def _sign_in(self, profile, left):
+    @staticmethod
+    def _sign_in(cli, profile, left):
         """The profile's user sign-in, which lark-cli reads without asking Feishu."""
-        user = (lark_cli.run(["auth", "status", "--profile", profile], timeout=left()).get("identities") or {}).get("user") or {}
+        user = (cli.run(["auth", "status", "--profile", profile], timeout=left()).get("identities") or {}).get("user") or {}
         until = user.get("refreshExpiresAt")  # lark-cli renews the sign-in itself up to then
         if until and datetime.fromisoformat(until) <= datetime.now(timezone.utc):
             raise Skip("机器人的授权已过期", "expired")
@@ -150,33 +154,40 @@ class Badge:
         return user
 
     def _profiles(self, left):
-        """This computer's apps and the lark-cli profile of each."""
+        """The apps that may send and the lark-cli profile of each."""
         return self._keep("profiles", lambda: self._read_profiles(left))
 
-    @staticmethod
-    def _read_profiles(left):
-        found = lark_cli.version(timeout=left())
+    def _read_profiles(self, left):
+        found, oldest = self.own.version(timeout=left()), ".".join(map(str, lark_cli.OLDEST))
         if found is None:
-            raise Skip("这台电脑没有 lark-cli", "no_cli", oldest=".".join(map(str, lark_cli.OLDEST)))
+            raise Skip("这台电脑没有角标专用的 lark-cli", "no_cli", oldest=oldest)
         if found < lark_cli.OLDEST:
-            raise Skip("lark-cli 版本太旧", "old_cli", version=".".join(map(str, found)),
-                       oldest=".".join(map(str, lark_cli.OLDEST)))
-        listed = lark_cli.run(["profile", "list"], timeout=left())
+            raise Skip("lark-cli 版本太旧", "old_cli", version=".".join(map(str, found)), oldest=oldest)
+        return self._list(self.own, left)
+
+    @staticmethod
+    def _list(cli, left):
+        listed = cli.run(["profile", "list"], timeout=left())
         return {p["appId"]: p["name"] for p in reversed(listed if isinstance(listed, list) else [])
                 if p.get("appId") and p.get("name")}
 
     def _open_chat(self, chat):
         return str((self.adapter.chats_now([chat]).get(chat) or {}).get("openChatId") or "")
 
-    def _reader(self, profiles, left):
-        """A profile that may read messages and is yours: only you can read your chat with yourself."""
+    def _reader(self, left):
+        """A profile of the usual lark-cli that may read messages and is yours: only you can read your chat with yourself."""
         def look():
             mine = self.adapter.self_chat and self._open_chat(self.adapter.self_chat)
-            for profile in profiles.values() if mine else ():
+            try:
+                profiles = self._list(self.usual, left) if mine else {}
+            except CliError as e:
+                log.debug("the usual lark-cli lists no profiles: %s", e)
+                return None
+            for profile in profiles.values():
                 try:
-                    if not set(READ_SCOPES) <= set(self._sign_in(profile, left).get("scope", "").split()):
+                    if not set(READ_SCOPES) <= set(self._sign_in(self.usual, profile, left).get("scope", "").split()):
                         continue
-                    lark_cli.api(profile, "GET", "/open-apis/im/v1/messages", timeout=left(), params={
+                    self.usual.api(profile, "GET", "/open-apis/im/v1/messages", timeout=left(), params={
                         "container_id_type": "chat", "container_id": mine, "page_size": 1})
                     return profile
                 except (Skip, CliError) as e:
@@ -184,14 +195,13 @@ class Badge:
             return None
         return self._keep("reader", look)
 
-    def _check_person(self, app, profile, user, profiles, left):
+    def _check_person(self, app, profile, user, left):
         """The app must be signed in to by the person larkx is signed in as."""
         def look():
-            me = lark_cli.api(profile, "GET", "/open-apis/authen/v1/user_info", timeout=left())
-            reader = self._reader(profiles, left)
+            me = self.own.api(profile, "GET", "/open-apis/authen/v1/user_info", timeout=left())
+            reader = self._reader(left)
             if reader:
-                yours = me if reader == profile else lark_cli.api(
-                    reader, "GET", "/open-apis/authen/v1/user_info", timeout=left())
+                yours = self.usual.api(reader, "GET", "/open-apis/authen/v1/user_info", timeout=left())
                 return bool(me.get("union_id")) and me.get("union_id") == yours.get("union_id")
             return bool(me.get("name")) and me.get("name") == self.adapter.user_name(
                 self.adapter.me, self.adapter.self_chat)
@@ -203,31 +213,37 @@ class Badge:
         profile = profiles.get(app)
         if not profile:
             raise Skip("这台电脑没有配置所选的机器人", "no_bot")
-        user = self._sign_in(profile, left)
+        user = self._sign_in(self.own, profile, left)
         missing = [s for s in SEND_SCOPES if s not in user.get("scope", "").split()]
         if missing:
             raise Skip("机器人缺少权限：" + "、".join(missing), "scope", missing=missing)
-        self._check_person(app, profile, user, profiles, left)
+        self._check_person(app, profile, user, left)
         return profile
 
     def status(self):
-        """What the settings page shows: this computer's apps, and what each still needs."""
+        """What the settings page shows: the apps that may send, and what each still needs."""
         lark_inbox.require_client(self.adapter)
         self.known.clear()  # the page asks after something was changed
 
         def left():
             return STATUS_WAIT
 
+        def by_hand(names=()):
+            name = next(n for n in map("badge{}".format, ["", *range(2, len(names) + 3)]) if n not in names)  # or it is replaced
+            return {"program": self.own.program, "setup": self.own.command("config", "init", "--name", name)}
+
         try:
             profiles = self._profiles(left)
         except Skip as e:
-            return {"code": e.code, **e.detail, "bots": []}
+            return {"code": e.code, **e.detail, **by_hand(), "bots": []}
         except CliError as e:
-            return {"code": "unreachable", "error": str(e), "bots": []}
+            return {"code": "unreachable", "error": str(e), **by_hand(), "bots": []}
 
         def look(one):
             app, profile = one
-            bot = {"app": app, "name": self._bot_name(app, profile), "profile": profile, "code": ""}
+            bot = {"app": app, "name": self._bot_name(app, profile), "code": "",
+                   # lark-cli leaves out sending as you unless it is asked for by name
+                   "login": self.own.command("auth", "login", "--profile", profile, "--scope", " ".join(SEND_SCOPES))}
             try:
                 self._check(app, profiles, left)
             except Skip as e:
@@ -236,14 +252,14 @@ class Badge:
                 bot.update(code="unreachable", error=str(e))
             return bot
 
-        self._reader(profiles, left)  # once, before every app asks for it
+        self._reader(left)  # once, before every app asks for it
         with ThreadPoolExecutor(max_workers=4) as pool:
-            return {"code": "", "bots": list(pool.map(look, profiles.items()))}
+            return {"code": "", **by_hand(profiles.values()), "bots": list(pool.map(look, profiles.items()))}
 
     def _bot_name(self, app, profile):
         def look():
             try:
-                return lark_cli.api(profile, "GET", "/open-apis/bot/v3/info", identity="bot", timeout=STATUS_WAIT).get("app_name")
+                return self.own.api(profile, "GET", "/open-apis/bot/v3/info", identity="bot", timeout=STATUS_WAIT).get("app_name")
             except CliError as e:
                 log.warning("name of app %s: %s", app, e)
                 return None
@@ -252,7 +268,7 @@ class Badge:
     # The web client's numbers as open IDs.
 
     def _messages(self, reader, left, **params):
-        return lark_cli.api(reader, "GET", "/open-apis/im/v1/messages", params={"page_size": 50, **params}, timeout=left())
+        return self.usual.api(reader, "GET", "/open-apis/im/v1/messages", params={"page_size": 50, **params}, timeout=left())
 
     def _open_message(self, reader, chat, open_chat, mid, left):
         """A message's om_ ID, the same for every app, found by the moment it was sent."""
@@ -296,13 +312,13 @@ class Badge:
                           if u["id"] == uid), "")
             if not email:
                 return None
-            found = [u["open_id"] for u in lark_cli.run(
+            found = [u["open_id"] for u in self.usual.run(
                 ["contact", "+search-user", "--query", email, "--as", "user", "--profile", reader],
                 timeout=left())["data"].get("users") or []
                 if email.lower() in (str(u.get("enterprise_email")).lower(), str(u.get("email")).lower())]
             if len(found) != 1:
                 return None
-            user = lark_cli.api(reader, "GET", "/open-apis/contact/v3/users/" + found[0],
+            user = self.usual.api(reader, "GET", "/open-apis/contact/v3/users/" + found[0],
                                 params={"user_id_type": "open_id"}, timeout=left()).get("user") or {}
             return user.get("union_id")
         union = self._keep("user:" + uid, look)
@@ -334,14 +350,14 @@ class Badge:
             profiles = self._profiles(left)
             profile = self._check(app, profiles, left)
             mentions = {p[2]: p[1][1:] for b in richtext.blocks(markdown) if b[0] == "p" for p in b[1] if p[0] == "at"}
-            reader = self._reader(profiles, left) if anchor.parentId or mentions else None
+            reader = self._reader(left) if anchor.parentId or mentions else None
             parent = self._open_message(reader, chat, open_chat, anchor.parentId, left) if anchor.parentId else ""
             people = {uid: self._person(reader, uid, name, left) for uid, name in mentions.items()}
             labels = richtext.emoji_keys(adapter.emojis()) if "[" in markdown else {}
             text = post_content(markdown, footer, people, labels, adapter.rainbow_footer)
             if len(json.dumps(text, ensure_ascii=False).encode()) > POST_MOST - 200 * len(images):
                 raise Skip("内容超过 30 KB")  # before any picture is uploaded for nothing
-            keys = [lark_cli.api(profile, "POST", "/open-apis/im/v1/images", body={"image_type": "message"},
+            keys = [self.own.api(profile, "POST", "/open-apis/im/v1/images", body={"image_type": "message"},
                                  upload=("image", i.content), timeout=left())["image_key"] for i in images]
             content = json.dumps({"zh_cn": {"title": "", "content": with_images(text, keys, footer)}}, ensure_ascii=False)
             in_thread = bool(anchor.isReplyInThread) or bool(parent) and client.is_thread_chat(chat)
@@ -362,8 +378,7 @@ class Badge:
                 self.adapter.history.invalidate(chat)
                 self.adapter.native_inbox.invalidate(chat)
 
-    @staticmethod
-    def _send(profile, open_chat, parent, in_thread, content, key):
+    def _send(self, profile, open_chat, parent, in_thread, content, key):
         path, params = "/open-apis/im/v1/messages", None
         body = {"msg_type": "post", "content": content, "uuid": key}
         if parent:
@@ -372,7 +387,7 @@ class Badge:
         else:
             params, body["receive_id"] = {"receive_id_type": "chat_id"}, open_chat
         try:
-            data = lark_cli.api(profile, "POST", path, params=params, body=body, timeout=SUBMIT_WAIT)
+            data = self.own.api(profile, "POST", path, params=params, body=body, timeout=SUBMIT_WAIT)
         except CliError as e:
             if e.refused:
                 raise NotSent("飞书没有接受：%s" % e) from e

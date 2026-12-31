@@ -25,19 +25,19 @@ const (
 
 // Methods the host calls.
 const (
-	MInitialize     = "initialize"
-	MPing           = "ping"
-	MStatus         = "connector.status"
-	MLoginStep      = "connector.login.step"
-	MLogout         = "connector.logout"
-	MArchiveChanges = "connector.archive.changes"
-	MActionsDo      = "connector.actions.do"
+	MInitialize        = "initialize"
+	MPing              = "ping"
+	MStatus            = "connector.status"
+	MLoginStep         = "connector.login.step"
+	MLogout            = "connector.logout"
+	MArchiveChanges    = "connector.archive.changes"
+	MActionsDo         = "connector.actions.do"
 	MHeaderStatus      = "connector.header_status"
 	MChannelSend       = "channel.send"
 	MChannelSendStatus = "channel.send_status"
 	MInboxRecent       = "connector.inbox.recent"
-	MInboxMedia     = "connector.inbox.media"
-	MInboxAction    = "connector.inbox.action"
+	MInboxMedia        = "connector.inbox.media"
+	MInboxAction       = "connector.inbox.action"
 )
 
 // Methods and events the extension sends.
@@ -286,24 +286,24 @@ type Message struct {
 	HumanSender *bool `json:"human_sender,omitempty"`
 	// NotPerson: Feishu says the sender is no person, or hides who it is. It
 	// stands also when HumanSender, which can come from a cache, says otherwise.
-	NotPerson   bool  `json:"not_person,omitempty"`
-	Mention     bool  `json:"mention,omitempty"`
+	NotPerson bool `json:"not_person,omitempty"`
+	Mention   bool `json:"mention,omitempty"`
 	// Mentions preserves structured mention positions for directed requests.
-	Mentions    []MessageMention `json:"mentions,omitempty"`
-	At          string           `json:"at,omitempty"`
-	Quote       string           `json:"quote,omitempty"`
-	Forward     string           `json:"forward,omitempty"`
+	Mentions           []MessageMention `json:"mentions,omitempty"`
+	At                 string           `json:"at,omitempty"`
+	Quote              string           `json:"quote,omitempty"`
+	Forward            string           `json:"forward,omitempty"`
 	Thread             string           `json:"thread,omitempty"`
 	Context            []ContextMessage `json:"context,omitempty"`
 	ContextHasMore     bool             `json:"context_has_more,omitempty"`
 	ContextUnavailable bool             `json:"context_unavailable,omitempty"`
 	Images             []Blob           `json:"images,omitempty"`
-	Files       []Blob           `json:"files,omitempty"`
-	MediaRefs   []MediaRef       `json:"media_refs,omitempty"`
-	Unsupported []string         `json:"unsupported,omitempty"`
-	Preview     string           `json:"preview,omitempty"`
-	View        *MessageView     `json:"view,omitempty"`
-	Updated     bool             `json:"updated,omitempty"` // in-place update of an existing message (e.g. card state changed)
+	Files              []Blob           `json:"files,omitempty"`
+	MediaRefs          []MediaRef       `json:"media_refs,omitempty"`
+	Unsupported        []string         `json:"unsupported,omitempty"`
+	Preview            string           `json:"preview,omitempty"`
+	View               *MessageView     `json:"view,omitempty"`
+	Updated            bool             `json:"updated,omitempty"` // in-place update of an existing message (e.g. card state changed)
 
 	// PreviewFallback is the cold link summary that Preview can replace in the inbox list.
 	PreviewFallback string `json:"preview_fallback,omitempty"`
@@ -509,14 +509,16 @@ type BadgeStatus struct {
 	Error   string     `json:"error,omitempty"`
 	Version string     `json:"version,omitempty"`
 	Oldest  string     `json:"oldest,omitempty"`
+	Program string     `json:"program,omitempty"` // where the lark-cli that sends belongs
+	Setup   string     `json:"setup,omitempty"`   // the command that adds an app to it
 	Bots    []BadgeBot `json:"bots"`
 }
 
 type BadgeBot struct {
 	App     string   `json:"app"`
 	Name    string   `json:"name"`
-	Profile string   `json:"profile"`
-	Code    string   `json:"code,omitempty"` // "" works | not_authorized | expired | scope | other_account | unreachable
+	Login   string   `json:"login,omitempty"` // the command that signs you in to it
+	Code    string   `json:"code,omitempty"`  // "" works | not_authorized | expired | scope | other_account | unreachable
 	Missing []string `json:"missing,omitempty"`
 	Error   string   `json:"error,omitempty"`
 }

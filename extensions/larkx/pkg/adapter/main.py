@@ -592,7 +592,7 @@ class Extension(PendingMessages):
             import fake as fake_backend
 
             return fake_backend.Fake(U, self.region, self._save)
-        return lark.Feishu(U, self.region, self._save)
+        return lark.Feishu(U, self.region, self._save, self.data)
 
     def _saved(self, stop):
         tries = 0

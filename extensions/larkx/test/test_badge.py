@@ -13,13 +13,15 @@ from test_adapter import U, answer
 from test_send_images import backend, blob, extension
 
 import lark_badge
+import lark_cli
 import richtext
 from peer import Error
 
 APP, READER = "cli_example_badge", "cli_example_reader"
 ME, CHAT, SELF = "987", "7001", "7002"
 CREATED = "1767168000123"
-# What lark-cli answers, by the state file beside it; every call is noted there too.
+# What lark-cli answers, by the state file beside it; every call is noted there too, with
+# where it would keep its sign-ins.
 CLI = """#!%s -I
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +29,8 @@ args = sys.argv[1:]
 state = json.load(open(here + "/state.json"))
 data = b"" if sys.stdin.isatty() else sys.stdin.buffer.read()
 with open(here + "/calls.jsonl", "a") as f:
-    f.write(json.dumps({"args": args, "stdin": data.decode("latin-1")}) + "\\n")
+    f.write(json.dumps({"args": args, "stdin": data.decode("latin-1"),
+                        "kept": [os.environ.get("LARKSUITE_CLI_CONFIG_DIR"), os.environ.get("LARKSUITE_CLI_DATA_DIR")]}) + "\\n")
 if args == ["--version"]:
     print("lark-cli version " + state["version"]); sys.exit()
 profile = args[args.index("--profile") + 1] if "--profile" in args else ""
@@ -61,15 +64,19 @@ def user(scope=ALL, **more):
 class Badge(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        cli = self.dir / "lark-cli"
-        cli.write_text(CLI)
-        cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
-        self.enterContext(patch.dict(os.environ, {"PATH": str(self.dir)}))
+        self.home, self.usual = self.dir / "lark-cli", self.dir / "usual"
+        for place in (self.home / "bin", self.usual):
+            place.mkdir(parents=True)
+            cli = place / "lark-cli"
+            cli.write_text(CLI)
+            cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+        self.enterContext(patch.dict(os.environ, {"PATH": str(self.usual)}))
         self.enterContext(patch.object(lark_badge, "ECHO_WAIT", 0.3))
         self.state = {"version": "1.0.102", "profiles": {
             "badge": {"app": APP, "user": user()},
+        }, "usual": {"version": "1.0.95", "profiles": {
             "reader": {"app": READER, "user": user(" ".join(lark_badge.READ_SCOPES))},
-        }, "replies": {
+        }}, "replies": {
             "GET /open-apis/authen/v1/user_info": {"union_id": "on_me", "name": "示例账号"},
             "badge GET /open-apis/bot/v3/info": {"app_name": "示例机器人"},
             "reader GET /open-apis/im/v1/messages": {"items": [{"message_id": "om_parent", "create_time": CREATED}]},
@@ -85,18 +92,21 @@ class Badge(unittest.TestCase):
         self.enterContext(patch.object(lark_badge.lark_inbox, "gateway_api", lambda a, c, m, p: {"messages": self.raws}))
         f._deliver_body = lambda msg, *_, **k: self.heard.append(msg["msg_id"])
         self.heard = []
+        f.badge.own = lark_cli.Cli(str(self.home))
         self.ext = extension(self.dir, f)
 
     def write(self):
-        (self.dir / "state.json").write_text(json.dumps(self.state))
+        (self.home / "bin/state.json").write_text(json.dumps(self.state))
+        (self.usual / "state.json").write_text(json.dumps({**self.state, **self.state["usual"]}))
 
     def send(self, text="你好", ref="r1", **more):
         self.write()
         return self.ext.send({"ref": ref, "chat": CHAT, "text": text, "badge_app": APP, **more})
 
-    def calls(self, start=""):
+    def calls(self, start="", place="lark-cli/bin"):
+        """What the lark-cli that sends was asked, or the one in place."""
         try:
-            lines = (self.dir / "calls.jsonl").read_text().splitlines()
+            lines = (self.dir / place / "calls.jsonl").read_text().splitlines()
         except FileNotFoundError:
             return []
         return [c for c in map(json.loads, lines) if " ".join(c["args"][1:3]).startswith(start)]
@@ -134,7 +144,7 @@ class Badge(unittest.TestCase):
         for rainbow in (False, True):
             with self.subTest(rainbow=rainbow):
                 self.f.rainbow_footer = rainbow
-                (self.dir / "calls.jsonl").unlink(missing_ok=True)
+                (self.home / "bin/calls.jsonl").unlink(missing_ok=True)
                 self.send("正文\n\n来自 Duomu", ref="f%d" % rainbow, footer="来自 Duomu")
                 content = self.posted()[2]
                 self.assertEqual(content[0], [{"tag": "text", "text": "正文", "style": []}])
@@ -168,7 +178,7 @@ class Badge(unittest.TestCase):
         for mode, topic_group, in_thread in (("quote", False, False), ("create_topic", False, True), ("comment", True, True)):
             with self.subTest(mode=mode):
                 self.f.client.thread = topic_group
-                (self.dir / "calls.jsonl").unlink(missing_ok=True)
+                (self.home / "bin/calls.jsonl").unlink(missing_ok=True)
                 self.assertEqual(self.send(ref=mode, reply_to="55", reply_mode=mode)["message_id"], "55")
                 args, body, _ = self.posted()
                 self.assertTrue(args[2].endswith("/om_parent/reply"))
@@ -202,7 +212,7 @@ class Badge(unittest.TestCase):
             "cross tenant": (lambda: self.chat.update(isCrossTenant=True), "外部"),
             "tenant not said": (lambda: self.chat.pop("isCrossTenant"), "外部"),
             "no chat id": (lambda: setattr(self.f, "chats_now", lambda ids: {i: {"isCrossTenant": False} for i in ids}), "会话的 ID"),
-            "not installed": (lambda: (self.dir / "lark-cli").unlink(), "没有 lark-cli"),
+            "not installed": (lambda: (self.home / "bin/lark-cli").unlink(), "没有角标专用的 lark-cli"),
             "old": (lambda: self.state.update(version="1.0.95"), "版本太旧"),
             "expired": (lambda: profile(refreshExpiresAt="2020-01-01T00:00:00+08:00"), "过期"),
             "not authorized": (lambda: profile(available=False, tokenStatus="missing"), "没有授权"),
@@ -235,7 +245,7 @@ class Badge(unittest.TestCase):
             self.assertNative(self.send(images=[blob()]), "no reply")
 
     def test_ordinary_messages_need_no_reader(self):
-        del self.state["profiles"]["reader"]
+        (self.usual / "lark-cli").unlink()
         self.f.user_name = lambda *_: "示例账号"
         self.assertEqual(self.send(), {"message_id": "55"})
 
@@ -255,7 +265,7 @@ class Badge(unittest.TestCase):
                             "garbled": {"raw": "<html>", "exit": 1}, "killed": {"raw": "", "exit": 137},
                             "no id": {}, "slow": {"sleep": 5}}.items():
             with self.subTest(name), patch.object(lark_badge, "SUBMIT_WAIT", 0.5 if name == "slow" else 12):
-                (self.dir / "calls.jsonl").unlink(missing_ok=True)
+                (self.home / "bin/calls.jsonl").unlink(missing_ok=True)
                 self.state["replies"][SEND] = reply
                 for _ in range(2):
                     with self.assertRaises(Error) as e:
@@ -317,19 +327,39 @@ class Badge(unittest.TestCase):
 
     def test_status_names_each_app_and_what_it_lacks(self):
         self.state["profiles"]["bare"] = {"app": "cli_bare", "user": {"available": False, "tokenStatus": "missing"}}
+        self.state["profiles"]["narrow"] = {"app": "cli_narrow", "user": user("im:message")}
         self.write()
         status = self.ext.handle("connector.badge.status", {})
         self.assertEqual(status["code"], "")
         by = {b["app"]: b for b in status["bots"]}
-        self.assertEqual(by[APP], {"app": APP, "name": "示例机器人", "profile": "badge", "code": ""})
-        self.assertEqual((by[READER]["code"], by["cli_bare"]["code"]), ("scope", "not_authorized"))
-        self.assertIn("im:message.send_as_user", by[READER]["missing"])
+        self.assertEqual(set(by), {APP, "cli_bare", "cli_narrow"})  # none of the usual lark-cli's
+        self.assertEqual((by[APP]["name"], by[APP]["code"]), ("示例机器人", ""))
+        self.assertEqual((by["cli_narrow"]["code"], by["cli_bare"]["code"]), ("scope", "not_authorized"))
+        self.assertIn("im:message.send_as_user", by["cli_narrow"]["missing"])
+        # Each command names both directories, and asks for sending as you by name.
+        kept = "env LARKSUITE_CLI_CONFIG_DIR={0} LARKSUITE_CLI_DATA_DIR={0} {0}/bin/lark-cli ".format(self.home)
+        self.assertEqual(by["cli_bare"]["login"], kept + "auth login --profile bare --scope '%s'" % ALL)
+        self.assertEqual(status["setup"], kept + "config init --name badge2")  # not over one that is there
         self.state["version"] = "1.0.95"
         self.write()
+        by_hand = {"program": str(self.home / "bin/lark-cli"), "setup": kept + "config init --name badge"}
         self.assertEqual(self.ext.handle("connector.badge.status", {}),
-                         {"code": "old_cli", "version": "1.0.95", "oldest": "1.0.102", "bots": []})
-        (self.dir / "lark-cli").unlink()
-        self.assertEqual(self.ext.handle("connector.badge.status", {}), {"code": "no_cli", "oldest": "1.0.102", "bots": []})
+                         {"code": "old_cli", "version": "1.0.95", "oldest": "1.0.102", **by_hand, "bots": []})
+        (self.home / "bin/lark-cli").unlink()
+        self.assertEqual(self.ext.handle("connector.badge.status", {}),
+                         {"code": "no_cli", "oldest": "1.0.102", **by_hand, "bots": []})
+
+    def test_neither_lark_cli_gets_the_files_of_the_other(self):
+        self.f.native_inbox.message = lambda chat, mid: {
+            "id": mid, "chatId": CHAT, "createTimeMs": CREATED, "chatType": U.L.entities.Message.GROUP}
+        with patch.dict(os.environ, {"LARKSUITE_CLI_DATA_DIR": "/elsewhere"}):  # the usual one's own choice
+            self.send(reply_to="55", reply_mode="quote")
+            self.ext.handle("connector.badge.status", {})
+        own, usual = self.calls(), self.calls(place="usual")
+        self.assertEqual({tuple(c["kept"]) for c in own}, {(str(self.home), str(self.home))})
+        self.assertEqual({tuple(c["kept"]) for c in usual}, {(None, "/elsewhere")})
+        self.assertEqual({tuple(c["args"][:2]) for c in usual}, {("profile", "list"), ("auth", "status"), ("api", "GET")})
+        self.assertNotIn("reader", json.dumps([c["args"] for c in own]))
 
     def test_a_confirmed_action_can_carry_it(self):
         self.write()

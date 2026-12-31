@@ -1828,7 +1828,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       custom_limit: 32,
     };
   };
-  const demoBadge = { bots: [{ app: "cli_demo_duomu", name: "Duomu", profile: "duomu" }, { app: "cli_demo_notes", name: "Notes Helper", profile: "notes", code: "scope", missing: ["im:message.send_as_user"] }] };
+  const demoBadge = { bots: [{ app: "cli_demo_duomu", name: "Duomu" }, { app: "cli_demo_notes", name: "Notes Helper", login: "env LARKSUITE_CLI_CONFIG_DIR=/Users/alex/.duomu/ext/larkx/data/lark-cli LARKSUITE_CLI_DATA_DIR=/Users/alex/.duomu/ext/larkx/data/lark-cli /Users/alex/.duomu/ext/larkx/data/lark-cli/bin/lark-cli auth login --profile notes --scope 'im:message.send_as_user im:message im:resource'", code: "scope", missing: ["im:message.send_as_user"] }] };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", footer_color: "default", badge_app: "", badge_name: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
     extensions: [promptButtonsExt, { manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
