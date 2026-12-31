@@ -36,7 +36,7 @@ class FeishuSending:
         it raises stops the send.
 
         badge_app sends through that app instead (lark_badge.py). When that is
-        known beforehand not to work, or Feishu answers that it knows no such chat,
+        known beforehand not to work, or Feishu answers that the app cannot reach the chat,
         on_no_badge(reason) runs and it goes out here.
         """
         client = self.client

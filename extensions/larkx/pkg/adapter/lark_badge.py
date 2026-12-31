@@ -30,7 +30,9 @@ ECHO_WAIT = 3  # for Feishu to push a sent message back, which tells its number
 LATE_FOR = 60  # how long to look out for one that was not pushed by then
 POST_MOST = 30 << 10
 OUTSIDE = ("isCrossTenant", "isCrossTenantV1", "isCrossWithKa")  # each marks a chat with people of another company
-NO_CHAT = (230002, 230034)  # you are not in that chat, or there is none
+# You are not in that chat, the app may not write to that person (or they left), there is no such chat.
+# Feishu documents each as a refusal, so the message may still go out the usual way.
+CANNOT_REACH = (230002, 230013, 230034)
 
 log = logging.getLogger("larkx")
 
@@ -223,13 +225,12 @@ class Badge(OpenIDs):
             reader = self._reader(left)
 
             def place():
-                if not anchor.parentId:
-                    return self._receiver(reader, chat, info, left), ""
-                return None, self._open_message(reader, chat, self._open_chat(reader, chat, info, left), anchor.parentId, left)
+                open_chat = self._open_chat(reader, chat, info, left)
+                return open_chat, anchor.parentId and self._open_message(reader, chat, open_chat, anchor.parentId, left)
             with ThreadPoolExecutor(max_workers=6) as pool:
                 checked, placed = pool.submit(self._check, app, profiles, left), pool.submit(place)
                 people = pool.map(lambda one: self._union(reader, *one, left), mentions.items())
-                profile, (to, parent) = checked.result(), placed.result()
+                profile, (open_chat, parent) = checked.result(), placed.result()
                 people = dict(zip(mentions, people))
             labels = richtext.emoji_keys(adapter.emojis()) if "[" in markdown + footer else {}
             text = post_content(markdown, footer, people, labels, adapter.rainbow_footer)
@@ -243,14 +244,14 @@ class Badge(OpenIDs):
         except Skip:
             raise
         except Exception as e:  # nothing has gone out, whatever it is
-            if getattr(e, "code", None) in NO_CHAT:
+            if getattr(e, "code", None) in CANNOT_REACH:
                 self._forget_chat(chat)
             raise Skip(str(e) or type(e).__name__) from e
-        return profile, to, parent, in_thread, content
+        return profile, open_chat, parent, in_thread, content
 
     def submit(self, ready, client, chat, ref):
         """Sends what prepare made, once, and returns the web client's message id. Skip when
-        Feishu answers that there is no such chat: it surely did not go out."""
+        Feishu answers that the app cannot reach the chat: it surely did not go out."""
         with self._holding(chat):
             if self.adapter.client is not client:
                 raise NotSent("飞书登录会话已变更")
@@ -264,19 +265,19 @@ class Badge(OpenIDs):
                 self.adapter.history.invalidate(chat)
                 self.adapter.native_inbox.invalidate(chat)
 
-    def _send(self, profile, to, parent, in_thread, content, key):
+    def _send(self, profile, open_chat, parent, in_thread, content, key):
         path, params = "/open-apis/im/v1/messages", None
         body = {"msg_type": "post", "content": content, "uuid": key}
         if parent:
             path += "/%s/reply" % parent
             body["reply_in_thread"] = in_thread
         else:
-            params, body["receive_id"] = {"receive_id_type": to[0]}, to[1]
+            params, body["receive_id"] = {"receive_id_type": "chat_id"}, open_chat
         try:
             data = self.own.api(profile, "POST", path, params=params, body=body, timeout=SUBMIT_WAIT)
         except CliError as e:
-            if e.refused and e.code in NO_CHAT:
-                raise Skip("飞书说没有这个会话，或你不在里面：%s" % e) from e
+            if e.refused and e.code in CANNOT_REACH:
+                raise Skip("飞书说这个应用发不到这个会话：%s" % e) from e
             if e.refused:
                 raise NotSent("飞书没有接受：%s" % e) from e
             raise Unsure("没收到飞书的答复，可能已经发出：%s" % e) from e
