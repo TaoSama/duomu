@@ -4,59 +4,119 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // Time counts from the last byte: a slow answer may take as long as it needs,
-// with or without ranges, and one that stands still is given up soon.
+// with or without ranges, and one that stands still is given up soon. The
+// limits are the real ones, on a clock that only waiting moves.
 func TestPackageSlowIsNotStalled(t *testing.T) {
-	old, pace := xferStallTime, xferPace
-	xferStallTime, xferPace = 600*time.Millisecond, 1000
-	t.Cleanup(func() { xferStallTime, xferPace = old, pace })
-	data := bytes.Repeat([]byte("slow"), 5000)
 	for _, ranges := range []bool{true, false} {
-		var hang atomic.Bool
-		var requests atomic.Int32
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			if ranges {
-				w.Header().Set("Content-Range", "bytes 0-19999/20000")
-				w.WriteHeader(http.StatusPartialContent)
-			}
-			for i := 0; i < len(data); i += 1000 {
-				w.Write(data[i : i+1000])
-				w.(http.Flusher).Flush()
-				if hang.CompareAndSwap(true, false) {
-					<-r.Context().Done()
-					return
-				}
-				time.Sleep(70 * time.Millisecond)
-			}
-		}))
-		pull := func() time.Duration {
-			t.Helper()
-			start := time.Now()
-			_, err := pullPackage(t.Context(), t.TempDir(), xferPullSource{url: s.URL, sha: sha256Hex(data)}, 1<<20, func(io.Reader) error { return nil })
-			must(t, err)
-			return time.Since(start)
-		}
-		if took := pull(); requests.Load() != 1 || took < 2*xferStallTime {
-			t.Errorf("ranges %v: %d requests in %s for a slow answer", ranges, requests.Load(), took)
-		}
-		requests.Store(0)
-		hang.Store(true)
-		if pull(); requests.Load() != 2 {
-			t.Errorf("ranges %v: %d requests for one that stood still", ranges, requests.Load())
-		}
-		s.Close()
+		t.Run(fmt.Sprintf("ranges=%v", ranges), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testPackageSlowIsNotStalled(t, ranges) })
+		})
 	}
 }
+
+func testPackageSlowIsNotStalled(t *testing.T, ranges bool) {
+	pause := xferStallTime - time.Second
+	data := bytes.Repeat([]byte("slow"), 5*int(xferPace)/4)
+	var hang atomic.Bool
+	var requests atomic.Int32
+	servePackagesInMemory(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		standStill := hang.Swap(false)
+		if ranges {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(data)-1, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		for i := 0; i < len(data); i += int(xferPace) {
+			if i > 0 && sleepCtx(r.Context(), pause) != nil {
+				return
+			}
+			w.Write(data[i : i+int(xferPace)])
+			w.(http.Flusher).Flush()
+			if standStill {
+				<-r.Context().Done()
+				return
+			}
+		}
+	})
+	pull := func() time.Duration {
+		t.Helper()
+		start := time.Now()
+		_, err := pullPackage(t.Context(), t.TempDir(), xferPullSource{url: "http://package.test/", sha: sha256Hex(data)}, 1<<20, func(io.Reader) error { return nil })
+		must(t, err)
+		return time.Since(start)
+	}
+	slow := pull()
+	if requests.Load() != 1 || slow < 2*xferStallTime {
+		t.Errorf("%d requests in %s for a slow answer", requests.Load(), slow)
+	}
+	requests.Store(0)
+	hang.Store(true)
+	if took := pull(); requests.Load() != 2 || took < slow+xferStallTime || took > slow+xferStallTime+time.Second {
+		t.Errorf("%d requests in %s for one that stood still", requests.Load(), took)
+	}
+}
+
+// servePackagesInMemory answers what http.DefaultClient asks for with h, over
+// pipes, which a synctest clock can wait for; real sockets it cannot.
+func servePackagesInMemory(t *testing.T, h http.HandlerFunc) {
+	t.Helper()
+	conns := make(chan net.Conn)
+	l := pipeListener{conns, make(chan struct{}), new(sync.Once)}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		client, server := net.Pipe()
+		select {
+		case conns <- server:
+			return client, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	old := http.DefaultClient.Transport
+	http.DefaultClient.Transport = transport
+	s := &http.Server{Handler: h}
+	go s.Serve(l)
+	t.Cleanup(func() {
+		http.DefaultClient.Transport = old
+		transport.CloseIdleConnections()
+		s.Close()
+	})
+}
+
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "package.test", Net: "pipe"} }
 
 // However steadily it arrives, one package has an end.
 func TestPackageHasATotalLimit(t *testing.T) {
