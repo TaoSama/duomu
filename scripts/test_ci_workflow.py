@@ -138,7 +138,7 @@ class WorkflowTests(unittest.TestCase):
     # passed. So every condition is listed here, and none may be added without a look at
     # whether a selected check could be skipped by it.
     CONDITIONS = {
-        "plan": ["if: github.event_name == 'push' && github.ref_name != 'release' && steps.select.outputs.reused == ''"],
+        "plan": ["if: github.event_name == 'push' && github.ref_name != 'release'"],
         # Only prepares a release. It checks nothing, so it alone may fail.
         "candidate": [
             "if: github.event_name == 'push' && vars.DUOMU_CI_RELEASE_ENABLED == 'true' && "
@@ -198,19 +198,63 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(before, WORKFLOW)
                 self.assertNotEqual(self.conditions(WORKFLOW.replace(before, after, 1)), self.CONDITIONS)
 
+    def test_nothing_hides_a_failure_or_leaves_out_a_shard(self):
+        self.assertNotRegex(WORKFLOW, r"\|\| *(true|:|exit 0)|set \+e|\b(exclude|include):")
+
+    PARTS = ("build", "internal_duomu", "go_other", "frontend", "larkx")
+
+    def plan(self, selected, branch="ship/example", reused=""):
+        """The exit code of the plan's own script, and what it hands to the jobs. Only
+        the commands that choose the checks and look up earlier runs are stand-ins."""
+        script = re.search(r"^      - id: select\n.*?        run: \|\n((?: {10}[^\n]*\n|\n)+)", job("plan"), re.M | re.S).group(1)
+        stubs = """
+            git() { echo abc; }
+            python3() {
+              case "$1" in
+                scripts/check.py) cat "$RUNNER_TEMP/chosen.json" ;;
+                scripts/ci_reuse.py) echo "$REUSED" ;;
+                *) echo abc ;;
+              esac
+            }
+        """
+        chosen = {part: selected for part in self.PARTS if part != "go_other"} | {"go_packages": ["example.com/x"] if selected else []}
+        with tempfile.TemporaryDirectory(prefix="go-plan-test-") as directory:
+            Path(directory, "chosen.json").write_text(json.dumps(chosen))
+            output = Path(directory, "output")
+            code = subprocess.run(["bash", "-c", stubs + script], stdout=subprocess.DEVNULL, env={
+                "PATH": os.environ["PATH"], "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(Path(directory, "summary")), "GITHUB_REPOSITORY": "example/project", "GITHUB_SHA": "abc",
+                "GITHUB_REF_NAME": branch, "DEFAULT_BRANCH": "main", "EVENT_NAME": "push", "PR_BASE": "", "REUSED": reused,
+            }).returncode
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+            record = json.loads(Path(directory, "selected.json").read_text())
+        return code, {part: outputs.get(part) for part in self.PARTS}, record
+
     def test_the_jobs_get_every_part_the_plan_selected(self):
-        for part in ("build", "internal_duomu", "go_other", "frontend", "larkx"):
-            with self.subTest(part):
-                self.assertIn(f"      {part}: ${{{{ steps.select.outputs.{part} }}}}\n", job("plan"))
-                value = ".go_packages | length > 0" if part == "go_other" else f".{part}"
-                self.assertRegex(job("plan"), rf"""printf '{part}=%s\\n' "\$\(jq -r '?{re.escape(value)}'? "\$RUNNER_TEMP/selected\.json"\)\"""")
+        for selected in (True, False):
+            code, outputs, record = self.plan(selected)
+            self.assertEqual((code, outputs), (0, dict.fromkeys(self.PARTS, str(selected).lower())))
+            self.assertEqual(record["frontend"], selected)
+        for part in self.PARTS:
+            self.assertIn(f"      {part}: ${{{{ steps.select.outputs.{part} }}}}\n", job("plan"))
         for name, components in (("build", ("build", "frontend-unit", "other")), ("browser", ("browser",)), ("larkx", ("larkx",))):
             for component in components:
                 self.assertRegex(job(name), rf"scripts/check\.py .*--component {component}(\s|$)")
 
-    def test_a_plan_is_recorded_for_the_tree_it_is_about(self):
-        self.assertIn(f"          name: {ci_reuse.artifact_name('${{ steps.select.outputs.tree }}')}\n", job("plan"))
-        self.assertIn('tree=$(git rev-parse \'HEAD^{tree}\')\n', job("plan"))
+    def test_release_fails_when_it_selects_shards_that_never_start_there(self):
+        self.assertNotEqual(self.plan(True, branch="release")[0], 0)
+        self.assertEqual(self.plan(False, branch="release")[0], 0)
+        self.assertEqual(self.plan(True, branch="main")[0], 0)
+
+    def test_a_record_for_a_tree_says_what_that_run_itself_checked(self):
+        code, outputs, record = self.plan(True, reused="https://example.com/runs/7")
+        self.assertEqual((code, set(outputs.values())), (0, {"false"}))
+        nothing = {"build": False, "internal_duomu": False, "frontend": False, "larkx": False, "go_packages": []}
+        self.assertEqual(record, {**nothing, "base": "abc"})
+        self.assertRegex(job("plan"), (
+            rf"          name: {re.escape(ci_reuse.artifact_name('${{ steps.select.outputs.tree }}'))}\n"
+            rf"          path: \$\{{\{{ runner\.temp \}}\}}/{re.escape(ci_reuse.PLAN_FILE)}\n.*\n          overwrite: true\n"
+        ))
 
     def test_both_jobs_of_a_part_run_the_same_shards_and_steps(self):
         for name, anchor in (("internal-duomu", "go"), ("browser", "browser")):
