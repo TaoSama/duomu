@@ -160,3 +160,96 @@ func TestFailedLookDoesNotUseUpTheEnter(t *testing.T) {
 		}
 	}
 }
+
+// The user replaces the message between the last two looks. Their half-written
+// text is not submitted, however long the terminal takes to answer.
+func TestTextTypedDuringTheLooksIsNotSubmitted(t *testing.T) {
+	const paneID, worker = "wA:p1", "worker-1"
+	for _, answer := range []time.Duration{100, 300, 400, 700} {
+		answer *= time.Millisecond
+		t.Run(answer.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, sp, p := simAgent(t)
+				tr := queueBatchReceipt(t, sp, paneID)
+				submitted := receiptTime()
+				if !sp.beginDeliveryLocked(worker, paneID, []*Trigger{tr}, false) ||
+					!sp.deferDeliveryReadBackLocked(worker, []*Trigger{tr}, promptMissing.why(), submitted) {
+					t.Fatal("could not stage deferred receipt")
+				}
+				p.kind, p.sim, p.status = "codex", false, "idle"
+				p.screen = "› [collie] 1 new event\n  " + receiptProbe(tr.ID) + "chat:main"
+				looked, typed := -1, false // reads before the looks that end with the Enter
+				f.onAgentGet = func() {
+					saved, err := triggerByID(sp.db, tr.ID)
+					if err == nil && saved.Deliveries[worker].ReadBack != nil && saved.Deliveries[worker].ReadBack.EnterSent {
+						looked = len(f.reads)
+					}
+				}
+				sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+					f.mu.Lock()
+					if n := len(f.reads); looked >= 0 && n > looked && f.reads[n-1] == "recent_unwrapped/text" {
+						p.screen, typed = "› human typed unrelated draft\n  ? for shortcuts", true
+					}
+					f.mu.Unlock()
+					if err := sleepCtx(ctx, answer); err != nil {
+						return nil, err
+					}
+					return f.dial(ctx)
+				}
+				live := map[string]liveAgent{worker: {Pane: paneID, Kind: "codex", Status: "idle"}}
+				sp.reconcilePendingReceipts(t.Context(), submitted.Add(2*time.Second), live, nil)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if n := f.count("pane.send_keys"); !typed || n != 0 {
+					t.Errorf("%d Enters, typed %v", n, typed)
+				}
+			})
+		})
+	}
+}
+
+// Messages sent as one share one Enter: a failed look gives it back to all of
+// them, and the next pass presses it once.
+func TestFailedLookGivesTheEnterBackToTheWholeBatch(t *testing.T) {
+	const paneID, worker = "wA:p1", "worker-1"
+	f, sp, p := simAgent(t)
+	list := []*Trigger{queueBatchReceipt(t, sp, paneID), queueBatchReceipt(t, sp, paneID)}
+	if !sp.beginDeliveryLocked(worker, paneID, list, false) {
+		t.Fatal("could not start delivery")
+	}
+	p.kind, p.sim, p.status = "codex", false, "idle"
+	p.screen = "› [collie] 2 new events (batched)\n  " + receiptProbe(list[0].ID) + "chat:main\n  " + receiptProbe(list[1].ID) + "chat:main"
+	// checkBeforeRetry looks at the agent, then again after claiming the Enter.
+	looks := 0
+	f.onAgentGet = func() {
+		if looks++; looks == 2 {
+			f.recentUnwrappedError = &HerdrError{Code: "timeout"}
+		}
+	}
+	if !sp.checkBeforeRetry(t.Context(), worker, paneID, list) {
+		t.Fatal("the message in the input box would be sent again")
+	}
+	used := func() (n int) {
+		for _, tr := range list {
+			saved, err := triggerByID(sp.db, tr.ID)
+			if err != nil || saved.Deliveries[worker].ReadBack == nil {
+				t.Fatalf("no read-back: %+v, %v", saved, err)
+			}
+			if saved.Deliveries[worker].ReadBack.EnterSent {
+				n++
+			}
+		}
+		return n
+	}
+	if n := f.count("pane.send_keys"); looks != 2 || n != 0 || used() != 0 {
+		t.Fatalf("%d looks, %d Enters, used up for %d messages", looks, n, used())
+	}
+	f.onAgentGet, f.recentUnwrappedError = nil, nil
+	live := map[string]liveAgent{worker: {Pane: paneID, Kind: "codex", Status: "idle"}}
+	for i := range 3 {
+		sp.reconcilePendingReceipts(t.Context(), sp.now().Add(time.Duration(2+i)*time.Second), live, nil)
+	}
+	if n := f.count("pane.send_keys"); n != 1 || used() != 2 {
+		t.Errorf("%d Enters, used up for %d messages", n, used())
+	}
+}
