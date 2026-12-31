@@ -88,10 +88,11 @@ func openExistingKBRuntimeDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn)
+	base, err := registeredSQLiteDriver()
 	if err != nil {
 		return nil, err
 	}
+	db := sql.OpenDB(kbConnector{base: base, dsn: dsn})
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
 		PRAGMA journal_mode=WAL;
