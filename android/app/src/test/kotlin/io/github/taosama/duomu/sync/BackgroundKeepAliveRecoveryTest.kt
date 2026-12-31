@@ -54,6 +54,8 @@ class BackgroundKeepAliveRecoveryTest {
     private val stateCalls = AtomicInteger()
     private val completedCalls = AtomicInteger()
     @Volatile private var failNextSessionCount = 0
+    /** Every /api/session request fails while this is set. */
+    @Volatile private var failSessions = false
     @Volatile private var failSuperRequests = false
     /** While set, INBOX requests stay unanswered until the latch opens. */
     @Volatile private var inboxGate: CountDownLatch? = null
@@ -89,6 +91,7 @@ class BackgroundKeepAliveRecoveryTest {
                 "/api/session" -> {
                     runtime?.let { sessionPools.add(it.api.syncConnectionPool()) }
                     sessionCalls.incrementAndGet()
+                    if (failSessions) throw IOException("simulated outage")
                     if (failNextSessionCount > 0) {
                         failNextSessionCount--
                         onSessionFailureHook?.invoke()
@@ -146,9 +149,7 @@ class BackgroundKeepAliveRecoveryTest {
 
     @Test
     fun streamIoExceptionRotatesTransportAndForegroundWakesBackoffImmediately() = runBlocking {
-        // Fail three times, so that the last wait lasts for seconds, then let reconnect succeed.
-        val failures = 3
-        failNextSessionCount = failures
+        failSessions = true
         val (rt, session) = pairedRuntime()
         val initialPool = rt.api.syncConnectionPool()
 
@@ -162,9 +163,11 @@ class BackgroundKeepAliveRecoveryTest {
             assertSame("the first request uses the initial pool", initialPool, sessionPools[0])
             assertNotSame("IOException must rotate sync transport pool before the first retry", initialPool, sessionPools[1])
 
-            withTimeout(20_000) { while (sessionCalls.get() < failures || rt.backoffWakeup.get() == null) delay(20) }
-            assertEquals("still waiting after the last failure", failures, sessionCalls.get())
+            // From the third failure on, every wait lasts for more than three seconds.
+            withTimeout(20_000) { while (sessionCalls.get() < 3 || rt.backoffWakeup.get() == null) delay(20) }
+            assertEquals("a dropped connection must show as offline", SyncStatus.OFFLINE, rt.state.value.status)
             assertEquals("no stream before the foreground transition", 0, streamOpens.get())
+            failSessions = false
 
             // Bring app to foreground while stayConnected is sleeping in backoff -> must wake immediately.
             val startedAt = System.nanoTime()
