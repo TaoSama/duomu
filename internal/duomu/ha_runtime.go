@@ -198,12 +198,15 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	defer s.haWriteMu.Unlock()
 
 	ctx := context.Background()
+	watch := &s.ha.watch
+	watch.lap("stop_tasks")
 	if _, err := statLocalRegularFile(snapPath); err != nil {
 		return fmt.Errorf("verify snapshot file before install: %w", err)
 	}
 	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
 		return fmt.Errorf("verify snapshot before install: %w", err)
 	}
+	watch.lap("check")
 	snapFile, err := os.Open(snapPath)
 	if err != nil {
 		return fmt.Errorf("open snapshot: %w", err)
@@ -235,6 +238,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			return fmt.Errorf("install router: %w", err)
 		}
 	}
+	watch.lap("router")
 	// Close existing SQLite connections cleanly before swapping herd.db.
 	var closedDBs = map[any]bool{}
 	if s.sup != nil && s.sup.db != nil {
@@ -266,6 +270,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 				return fmt.Errorf("%w: on-disk snapshot digest %s != %s", errHASnapMismatch, gotHex, wantSHA)
 			}
 		}
+		watch.lap("copy")
 		if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
 			return err
 		}
@@ -276,6 +281,8 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	}, os.Rename); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}
+	watch.lap("check_copy")
+	defer watch.lap("load")
 
 	if oldSup := s.sup; oldSup != nil {
 		newSup, err := newSuper(s, realDir)

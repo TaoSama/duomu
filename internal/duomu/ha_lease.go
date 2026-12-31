@@ -62,11 +62,12 @@ type HALocalState struct {
 	PolicyVersion        uint64                `json:"policy_version,omitempty"`
 	// Never let an older binary inherit permission to activate a DB-only
 	// generation. The old auto_eligible key is deliberately not written/read.
-	AutoEligible bool      `json:"router_auto_eligible_v1,omitempty"`
-	Voter        string    `json:"voter,omitempty"`
-	VotesOn      bool      `json:"votes_on,omitempty"`
-	PrimaryVotes bool      `json:"primary_votes,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at,omitempty"`
+	AutoEligible  bool                      `json:"router_auto_eligible_v1,omitempty"`
+	Voter         string                    `json:"voter,omitempty"`
+	VotesOn       bool                      `json:"votes_on,omitempty"`
+	PrimaryVotes  bool                      `json:"primary_votes,omitempty"`
+	SwitchTimings map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	UpdatedAt     time.Time                 `json:"updated_at,omitempty"`
 }
 
 func (m *haManager) localStatePath() string {
@@ -159,6 +160,7 @@ func (m *haManager) loadLocalState() bool {
 	m.autoEligible = st.AutoEligible
 	m.votes = HAVoteStatus{MachineID: st.Voter, On: st.VotesOn}
 	m.primaryVotes = st.PrimaryVotes
+	m.timings = st.SwitchTimings
 	// The arbiter rejects a changed policy at the same version. Invalidate an
 	// old grant on first boot before a DB-only standby can be re-authorized.
 	if active := m.activeWarmLocked(); !m.opts.Standby && active != nil && !active.Router.Supported && m.cfg.GraceMin > 0 {
@@ -217,6 +219,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		Voter:                m.votes.MachineID,
 		VotesOn:              m.votes.On,
 		PrimaryVotes:         m.primaryVotes,
+		SwitchTimings:        m.timings,
 		ArbiterPolicyPending: m.arbiterPolicyPending,
 		UpdatedAt:            m.now(),
 	}

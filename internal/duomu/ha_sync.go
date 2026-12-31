@@ -607,6 +607,10 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	pVer, eligible, grace := m.standbyPolicyForLocked(standby)
 	m.mu.RUnlock()
 
+	if final {
+		m.watch.lap("build")
+	}
+	var check HASwitchStep
 	client := m.transferClient()
 	sendOnce := func(compress bool) (elapsed int64, status int, acceptEnc string, errMsg string, reqErr error) {
 		var (
@@ -708,6 +712,7 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 		if final && resp.Header.Get("X-Duomu-HA-Uploads") != "verified" {
 			return elapsed, resp.StatusCode, acceptEnc, "", errors.New("standby did not verify uploads")
 		}
+		check = ownStep("check", resp.Header)
 		return elapsed, resp.StatusCode, acceptEnc, "", nil
 	}
 
@@ -718,6 +723,9 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	}
 	if pushErr != nil {
 		return elapsed, 0, 0, "", pushErr
+	}
+	if final {
+		m.watch.lap("transfer", check)
 	}
 	return elapsed, snap.size, snap.seq, snap.sha256, nil
 }
@@ -748,6 +756,7 @@ type pulledSnapshotFile struct {
 	PolicyVer    uint64
 	AutoEligible bool
 	GraceMin     int
+	Build        HASwitchStep
 }
 
 // pullSnapshotToFile streams a consistent, versioned herd.db snapshot from a
@@ -812,6 +821,7 @@ func (m *haManager) pullSnapshotOnce(ctx context.Context, peerURL, peerTok, ifNo
 		SHA256: wantSHA,
 		From:   resp.Header.Get(haPrimaryHeader),
 	}
+	out.Build = ownStep("build", resp.Header)
 	if rawVer := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
 		out.HasPolicy = true
 		out.PolicyVer, _ = strconv.ParseUint(rawVer, 10, 64)
@@ -1271,7 +1281,7 @@ func (m *haManager) promoteUnasked(epoch uint64, action, holderName, holderURL, 
 
 // promoteLocalLocked needs syncCommitMu. With a keysVersion the hub that wrote
 // until now can go on, so this fails if the API keys cannot be used here.
-func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderURL, expectedSnapSHA string, expectedSnapSeq uint64, keysVersion string) (HALease, error) {
+func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderURL, expectedSnapSHA string, expectedSnapSeq uint64, keysVersion string) (_ HALease, retErr error) {
 	if action == "" {
 		action = "promote"
 	}
@@ -1325,6 +1335,12 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	policyVer := m.policyVersion
 	m.mu.Unlock()
 
+	m.watch.start()
+	defer func() {
+		if t, _ := m.watch.end(); retErr == nil { // a refused takeover is tried again soon
+			m.keepTiming(action, t, nil)
+		}
+	}()
 	var promotedDeadline time.Time
 	var leaseLocked bool
 	defer func() {
@@ -1392,6 +1408,7 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 		}
 		return HALease{}, errHANoVerifiedSnap
 	}
+	m.watch.lap("verify")
 	if m.srv != nil {
 		if err := m.srv.reloadWithRouterSnapshot(snapPath, snapSHA, router); err != nil {
 			if !promotedDeadline.IsZero() {
@@ -1470,6 +1487,7 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 	}
 	lease := m.cfg.Lease
 	m.mu.Unlock()
+	m.watch.lap("start")
 	m.wakeLeaseLoop()
 
 	if m.srv != nil {
@@ -2214,6 +2232,13 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 	}
 
+	m.watch.start()
+	defer func() {
+		if t, stopped := m.watch.end(); stopped {
+			m.keepTiming(action, t, retErr)
+		}
+	}()
+
 	// From here on the role of the standby is known, and changes only by what
 	// this switch asks for.
 	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
@@ -2375,6 +2400,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 				return notSwitched(err)
 			}
 		}
+		m.watch.writesStop("prepare")
 		m.mu.Lock()
 		prevEpoch := m.cfg.Lease.Epoch
 		m.stopLeaseTimerLocked()
@@ -2430,6 +2456,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 		_ = m.releaseArbiterLease(ctx, prevEpoch)
 		waitStep()
+		m.watch.lap("stop_tasks")
 
 		// Step 2: Push final consistent snapshot of fenced primary DB at current epoch
 		// (nextEpoch is reserved strictly for Step 3 PromoteLocal) and bind its SHA+seq.
@@ -2473,7 +2500,10 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload); err != nil {
+		var promoted struct {
+			Steps []HASwitchStep `json:"steps"`
+		}
+		if err := m.callPeer(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload, &promoted); err != nil {
 			// The answer may be lost. It may even be promoted later.
 			m.mu.Lock()
 			m.cfg.Pending.Stage = "promote_uncertain"
@@ -2481,6 +2511,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			m.mu.Unlock()
 			return giveUp(3, errors.Join(fmt.Errorf("step 3 promote standby: %w", err), saveErr))
 		}
+		m.watch.writesStart("take_over", promoted.Steps...)
 
 		waitStep()
 		return m.finishPromotion(ctx, standby, action, nextEpoch, pushMS)
@@ -2534,6 +2565,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 		m.mu.Unlock()
 
+		m.watch.writesStop("prepare")
 		// Step 1: Demote & freeze standby so standby stops accepting writes and drains in-flight requests.
 		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/demote", map[string]any{
 			"epoch":        nextEpoch,
@@ -2561,6 +2593,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			}
 		}
 		demoted = true
+		m.watch.lap("stop_standby")
 	}
 
 	if needReverseSync {
@@ -2596,6 +2629,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("step 2 reverse snapshot pull from standby: %w", pullErr)
 		}
+		m.watch.lap("transfer", pulled.Build)
 		revPath := pulled.FilePath
 		defer os.Remove(revPath)
 		router, routerErr := readHARouterSnapshot(ctx, revPath, pulled.Epoch, pulled.Seq)
@@ -2613,6 +2647,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
 			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
 		}
+		m.watch.lap("uploads")
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
 		m.mu.Lock()
 		m.role = "fenced"
