@@ -528,8 +528,21 @@ test("switching language while crew or inline retry picker is open rebinds opene
   assert.equal(before.header, "换通道重试");
   assert.ok(before.popTop > 30, `initial crew picker should anchor below crew strip, got top=${before.popTop}`);
 
+  // A slow language redraw can delay the browser's scroll event past the
+  // retry menu's 150 ms grace. Let the real scroll run before inspecting it.
+  const switchLanguage = (lang) => page.evaluate(async (next) => {
+    const now = Date.now;
+    try {
+      globalThis.DuomuI18n.setLang(next);
+      Date.now = () => now() + 250;
+      await new Promise(requestAnimationFrame);
+    } finally {
+      Date.now = now;
+    }
+  }, lang);
+
   // Switch ZH -> EN while picker is open
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await switchLanguage("en");
   const afterEn = await readSnap(crewQuery);
   assert.equal(afterEn.hidden, false, "crew picker should remain open after language switch");
   assert.equal(afterEn.pickConnected, true, "sel._pick must rebind to the live re-rendered crew button");
@@ -540,7 +553,7 @@ test("switching language while crew or inline retry picker is open rebinds opene
     `picker jumped off anchor after ZH->EN: pop=(${afterEn.popLeft},${afterEn.popTop}) btn=(${afterEn.btnLeft},${afterEn.btnBottom})`);
 
   // Switch EN -> ZH while picker is open
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("zh"); });
+  await switchLanguage("zh");
   const afterZh = await readSnap(crewQuery);
   assert.equal(afterZh.hidden, false);
   assert.equal(afterZh.pickConnected, true);
@@ -563,7 +576,7 @@ test("switching language while crew or inline retry picker is open rebinds opene
   await inlineBtn.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await inlineBtn.click();
   await menu.waitFor({ state: "visible" });
-  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await switchLanguage("en");
   const inlineAfterEn = await readSnap(inlineQuery);
   assert.equal(inlineAfterEn.hidden, false, "inline retry picker should remain open after language switch");
   assert.equal(inlineAfterEn.pickConnected, true, "inline retry sel._pick must stay bound to live button");

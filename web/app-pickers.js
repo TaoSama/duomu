@@ -24,6 +24,7 @@ duomuApp.register(function* (shared) {
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
   let pickOpenedAt = 0;
+  let retryLangScroll = null;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
   const selIcon = (sel) => {
@@ -128,7 +129,7 @@ duomuApp.register(function* (shared) {
   // carry data-glyph and data-sub like an option; an option's data-sec heads
   // the run of options that share it.
   const CHEVRON_NEXT = `<svg class="ck pn" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`;
-  function openPick(sel, group) {
+  function openPick(sel, group, langChange = false) {
     if (!sel.isConnected) return false;
     if (sel._pick?.isConnected === false) {
       sel._rebindPick?.();
@@ -140,6 +141,7 @@ duomuApp.register(function* (shared) {
     if (pickOpen !== sel) closePick();
     (0, shared.closeAttach)();
     pickOpen = sel;
+    retryLangScroll = null;
     pickOpenedAt = Date.now();
     const drill = "drill" in sel.dataset;
     sel._group = drill ? group ?? null : null;
@@ -208,6 +210,12 @@ duomuApp.register(function* (shared) {
     }
     pickPop.innerHTML = html;
     const sheet = (0, shared.narrow)();
+    // A language redraw can pin the chat to bottom before scroll is delivered.
+    if (langChange && !sheet && sel.id === "conv-retry-select") {
+      const viewer = document.getElementById("super-thread")?.parentElement;
+      if (viewer) retryLangScroll = { viewer, top: viewer.scrollTop };
+      pickOpenedAt = 0; // Rebinding is not a fresh click.
+    }
     pickPop.classList.toggle("sheet", sheet);
     pickBack.hidden = !sheet;
     pickPop.hidden = false;
@@ -247,7 +255,7 @@ duomuApp.register(function* (shared) {
     if (pickOpen && pickOpen.isConnected) {
       const keep = pickOpen._onLangChange?.();
       if (keep === false || pickOpen._pick?.isConnected === false) closePick(false);
-      else openPick(pickOpen, pickOpen._group);
+      else openPick(pickOpen, pickOpen._group, true);
     } else if (pickPop.hidden) pickPop.innerHTML = "";
     (0, shared.$$)("select.picked").forEach(syncPick);
   });
@@ -308,6 +316,11 @@ duomuApp.register(function* (shared) {
   addEventListener("resize", () => closePick());
   document.addEventListener("scroll", (e) => {
     if (!pickOpen || pickOpen.closest("[data-pick-local]") || pickPop.classList.contains("sheet") || pickPop.contains(e.target)) return;
+    if (retryLangScroll?.viewer === e.target) {
+      const { top } = retryLangScroll;
+      retryLangScroll = null;
+      if (e.target.scrollTop === top) return;
+    }
     if (pickOpen._openScrollGraceMs && Date.now() - pickOpenedAt < pickOpen._openScrollGraceMs) return;
     closePick();
   }, true);
