@@ -182,7 +182,7 @@ test("repeated actions during confirmation and saving make one request each", as
 });
 
 test("model lists preserve both saved effort values on refresh and clear incompatible manual selections", async () => {
-  const loadModels = source.slice(source.indexOf("  async function fillModels("), source.indexOf("  // A model name typed"));
+  const loadModels = source.slice(source.indexOf("  async function fillModelPicker("), source.indexOf("  // A model name typed"));
   const fillModels = vm.runInNewContext(modelEffortHelpers(source) + loadModels + "fillModels;", {
     modelsFor: async () => ({ models: [{ id: "first" }, { id: "second", efforts: ["low"] }], efforts: [] }),
     aliasNamed: async () => null,

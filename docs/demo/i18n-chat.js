@@ -49,6 +49,7 @@ globalThis.DuomuI18n?.add({
     "fallback.dispatchPrimaryLimitedUntil": ["派活默认通道仍受限，冷却至 {at}", "Dispatch default still limited until {at}"],
     "fallback.dispatchPrimaryLimited": ["派活默认通道仍受限", "Dispatch default still limited"],
     "fallback.checkFailed": ["检测失败", "Check failed"],
+    "fallback.modelUnavailable": ["模型不可用", "Model unavailable"],
     "fallback.complexAlias": ["无法确认启动别名的额度", "Cannot verify launch alias quota"],
     "fallback.complexAliasKeepBackup": ["无法确认启动别名的额度，继续使用备用通道", "Cannot verify launch alias quota; keeping backup channel"],
     "fallback.switchRequested": ["已请求切换", "Switch requested"],

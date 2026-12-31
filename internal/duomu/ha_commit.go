@@ -84,10 +84,10 @@ func (c leaseConnector) Connect(context.Context) (driver.Conn, error) {
 	hooks.RegisterCommitHook(func() int32 {
 		start, current := first, d.lease.Load()
 		first = nil
-		if start != nil && (current == nil || start.epoch != current.epoch || start.ctx.Err() != nil) {
+		if start != nil && (current != nil && start.epoch != current.epoch || start.ctx.Err() != nil) {
 			return 1
 		}
-		if current != nil && (current.ctx.Err() != nil || !current.now().Before(current.deadline)) {
+		if current != nil && (current.ctx.Err() != nil || leaseOver(current.now(), current.deadline)) {
 			return 1
 		}
 		d.writeGen.Add(1)
@@ -123,6 +123,17 @@ func (m *haManager) setCommitLeaseLocked(deadline time.Time) {
 		l.ctx, l.cancel = context.WithCancel(context.Background())
 	}
 	d.lease.Store(l)
+}
+
+// endCommitLeaseLocked lets a hub commit that writes without a lease from now
+// on, as if it never had one. What is under way goes on.
+func (m *haManager) endCommitLeaseLocked() {
+	if m.db == nil {
+		return
+	}
+	if d, ok := m.db.Driver().(*leaseDriver); ok {
+		d.lease.Store(nil)
+	}
 }
 
 func (m *haManager) businessLease() *commitLease {
