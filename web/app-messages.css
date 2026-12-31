@@ -471,23 +471,35 @@
   .reply-more > button { gap: 3px; }
   .reply-more > :is(.reply-opt-write, .reply-opt-delegate) { padding-block: 0; padding-inline: 4px; }
   .reply-more > .reply-dismiss { padding-inline: 2px; }
+  /* The two that show a frame keep their text off it. */
+  .reply-more > .reply-opt-write { padding-inline: 8px 10px; }
+  .reply-more > .reply-defer[aria-pressed="true"] { padding-inline: 8px 9px; }
   .reply-more .draft-preview { display: none; }
 }
 /* English words fill the line by themselves. */
 @media (max-width: 430px) {
   html[lang^="en"] .reply-more > :is(.reply-opt-write, .reply-opt-delegate) > svg { display: none; }
+  html[lang^="en"] .reply-more > .reply-opt-write { padding-inline: 9px; }
 }
-/* The narrowest phones have no room for the long name of the pin. */
+/* Narrow phones have no room for the long name of the pin; the English one needs more. */
 .pin-short { display: none; }
-@media (max-width: 380px) {
-  :is(.reply-more, html[lang^="en"] .reply-check) .pin-full { display: none; }
-  :is(.reply-more, html[lang^="en"] .reply-check) .pin-short { display: inline; }
-}
-/* A kept draft adds a dot, which leaves no room for the pen, nor for the long English name of the pin. */
 @media (max-width: 400px) {
+  html[lang^="en"] .reply-more .pin-full { display: none; }
+  html[lang^="en"] .reply-more .pin-short { display: inline; }
+  /* A kept draft adds a dot, which leaves no room for the pen. */
   .reply-more > .has-draft > svg { display: none; }
-  html[lang^="en"] .reply-more:has(> .has-draft) .pin-full { display: none; }
-  html[lang^="en"] .reply-more:has(> .has-draft) .pin-short { display: inline; }
+}
+@media (max-width: 389.98px) {
+  .reply-more .pin-full { display: none; }
+  .reply-more .pin-short { display: inline; }
+}
+@media (max-width: 380px) {
+  :is(.reply-more, html[lang^="en"] .reply-more) > .reply-opt-write { padding-inline: 7px; }
+  /* The dot of a draft takes room in the full English row. */
+  html[lang^="en"] .reply-more > .has-draft { padding-inline: 6px; }
+  html[lang^="en"] .reply-more > .has-draft ~ .reply-opt-delegate { padding-inline: 3px; }
+  html[lang^="en"] .reply-check .pin-full { display: none; }
+  html[lang^="en"] .reply-check .pin-short { display: inline; }
 }
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-check { align-items: center; }
@@ -528,6 +540,19 @@
   .reply-check.has-retry .reply-ack.reply-retry { padding: 3px 5px; }
   .reply-check.has-retry .reply-dismiss { padding: 5px 2.5px; gap: 2px; font-size: calc(var(--fs-small) - 0.5px); }
   .reply-check.has-retry button svg { width: 11.5px; height: 11.5px; }
+}
+/* Framed buttons keep their text off the frame; the English row only has room for the pin's. */
+@media (max-width: 480px) {
+  .reply-check.has-retry .reply-defer[aria-pressed="true"] { padding-inline: 6px; }
+  html:not([lang^="en"]) .reply-check.has-retry :is(.reply-ack, .reply-defer[aria-pressed="true"]) { padding-inline: 8px; }
+}
+@media (max-width: 380px) {
+  html:not([lang^="en"]) .reply-check.has-retry :is(.reply-ack, .reply-defer[aria-pressed="true"]) { padding-inline: 6px; }
+}
+/* The pinned English row gives up what its framed pin takes. */
+@media (min-width: 380.02px) and (max-width: 480px) {
+  html[lang^="en"] .reply-check.has-retry:has(> [aria-pressed="true"]) > .reply-ack { padding-inline: 6px; }
+  html[lang^="en"] .reply-check.has-retry:has(> [aria-pressed="true"]) > .reply-dismiss:not(.reply-defer) { padding-inline: 2.5px; }
 }
 @media (prefers-reduced-motion: reduce) { .reply-ack { transition: none; } }
 

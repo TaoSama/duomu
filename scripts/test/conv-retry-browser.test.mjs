@@ -485,8 +485,10 @@ test("ordinary option and check cards keep exact single pin label without duplic
       const chkDefer = page.locator('.say [data-id="e-ord-check-1"] .reply-opts.reply-check .reply-defer');
       await optDefer.waitFor({ state: "visible" });
       await chkDefer.waitFor({ state: "visible" });
-      const expected = lang === "en" ? "Pin & mute" : "钉住免扰";
-      for (const [kind, loc] of [["ordinary-opt", optDefer], ["ordinary-check", chkDefer]]) {
+      const full = lang === "en" ? "Pin & mute" : "钉住免扰";
+      // Four English actions share a phone line only with the short name of the pin.
+      const optLabel = lang === "en" && vp.mobile ? "Mute" : full;
+      for (const [kind, loc, expected] of [["ordinary-opt", optDefer, optLabel], ["ordinary-check", chkDefer, full]]) {
         const info = await loc.evaluate((el) => ({
           text: el.innerText.trim(),
           hasShort: !!el.querySelector(".lbl-short"),
