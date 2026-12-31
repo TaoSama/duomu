@@ -46,6 +46,10 @@ async function open(t, { width, height = 844, mobile = width <= 760, lang = "zh"
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + path, { waitUntil: "networkidle" });
   await page.locator("#router-failover-settings .fb-row").first().waitFor({ state: "visible" });
+  if (process.env.DUOMU_TEST_CPU_RATE) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.DUOMU_TEST_CPU_RATE) });
+  }
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
 }
@@ -194,6 +198,123 @@ async function auditFailoverRows(page, { mobile, twoCol = mobile, fillCell = tru
   }
   return result;
 }
+
+for (const width of [1440, 390]) {
+  test(`open backup picker follows language changes at ${width}px`, async (t) => {
+    const page = await open(t, { width }, "?failover=normal#/settings/duomu");
+    const menu = page.locator("#pick-pop");
+    for (const section of ["router", "dispatch"]) {
+      for (const [field, zh, en] of [["retry", "同通道重试", "Retries"], ["machine", "电脑", "Computer"]]) {
+        const button = page.locator(`#${section}-failover-settings .fb-row [data-slot-field="${field}"] + button.pick`).first();
+        await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await button.click();
+        await menu.waitFor({ state: "visible" });
+        const title = menu.locator(".ph").first();
+        assert.equal(await title.textContent(), zh);
+        for (const [lang, expected] of [["en", en], ["zh", zh]]) {
+          await page.evaluate((next) => globalThis.DuomuI18n.setLang(next), lang);
+          assert.equal(await menu.isVisible(), true);
+          assert.equal(await title.textContent(), expected, `${section} ${field} ${lang}`);
+        }
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+      }
+    }
+  });
+}
+
+for (const width of [1440, 960, 390]) {
+  test("open failover pickers still save after switching language at " + width + "px", async (t) => {
+    const page = await open(t, { width, height: width === 390 ? 844 : 900 }, "?failover=normal#/settings/duomu");
+    const menu = page.locator("#pick-pop");
+    const saved = () => page.evaluate(async () => (await (await fetch("/api/super/settings")).json()).settings);
+    const before = await saved();
+    const position = () => menu.evaluate((el) => {
+      const { x, y } = el.getBoundingClientRect();
+      return [x, y, el.scrollTop, document.querySelector("#duomu-settings-body").scrollTop, history.state.duomuIdx];
+    });
+    for (const [section, primaryName] of [["router", "failover_primary_retry"], ["dispatch", "dispatch_failover_primary_retry"]]) {
+      const rows = "#" + section + "-failover-settings .fb-row";
+      for (const selector of [
+        rows + ':nth-child(1) [data-slot-field="retry"]',
+        rows + ':nth-child(2) [data-slot-field="retry"]',
+        'select[name="' + primaryName + '"]',
+      ]) {
+        const button = page.locator(selector + " + button.pick");
+        const select = page.locator(selector);
+        const prior = await select.inputValue();
+        await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await button.click();
+        await menu.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
+        assert.equal(await menu.locator(".ph").textContent(), "同通道重试");
+        const chosen = await menu.locator(".po.on").getAttribute("data-i");
+        const initialPosition = await position();
+        await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+        assert.equal(await menu.isVisible(), true, selector);
+        assert.deepEqual(await position(), initialPosition, selector);
+        assert.equal(await select.inputValue(), prior);
+        assert.equal(await menu.locator(".po.on").getAttribute("data-i"), chosen);
+        const title = await menu.locator(".ph").textContent();
+        const labels = (await menu.getByRole("option").allTextContents()).map((label) => label.trim());
+        const choice = menu.getByRole("option", { name: /^3(?: 次)?$/ });
+        if (width === 390) await choice.tap();
+        else await choice.click();
+        assert.equal(await select.inputValue(), "3", selector + " lost selection");
+        assert.equal(title, "Retries");
+        assert.ok(labels.includes("Unlimited"), "menu options follow the language");
+        await page.evaluate(() => globalThis.DuomuI18n.setLang("zh"));
+      }
+    }
+    const save = page.locator("#settings-form .set-actions").getByRole("button", { name: /^(保存|仅保存)$/ });
+    await save.click();
+    await page.getByText(/^已保存/).first().waitFor();
+    const after = await saved();
+    for (const key of ["router_failover", "dispatch_failover"]) {
+      assert.equal(after[key].primary_same_alias_retries, 3);
+      assert.deepEqual(after[key].chain.map(({ id, same_alias_max_retries }) => [id, same_alias_max_retries]),
+        before[key].chain.map(({ id, same_alias_max_retries }, i) => [id, i < 2 ? 3 : same_alias_max_retries]));
+    }
+  });
+}
+
+test("language refresh preserves picker history and closes a removed failover row", async (t) => {
+  const page = await open(t, { width: 390 }, "?failover=normal#/settings/duomu");
+  const row = page.locator("#router-failover-settings .fb-row").first();
+  const button = row.locator('[data-slot-field="retry"] + button.pick');
+  const menu = page.locator("#pick-pop");
+  await button.tap();
+  await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+  await page.goBack();
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await button.getAttribute("aria-expanded"), "false");
+  await page.goForward();
+  await menu.waitFor({ state: "visible" });
+  assert.equal(await menu.locator(".ph").textContent(), "Retries");
+  await row.evaluate((el) => {
+    el.remove();
+    globalThis.DuomuI18n.setLang("zh");
+  });
+  await menu.waitFor({ state: "hidden" });
+});
+
+test("first user scroll after the language redraw closes the failover picker", async (t) => {
+  const page = await open(t, { width: 1440, height: 900 }, "?failover=normal#/settings/duomu");
+  const button = page.locator('#dispatch-failover-settings [data-slot-field="retry"] + button.pick').first();
+  const menu = page.locator("#pick-pop");
+  await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await button.click();
+  await page.evaluate(async () => {
+    globalThis.DuomuI18n.setLang("en");
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await menu.isVisible(), true);
+  await page.locator("#duomu-settings-body").hover({ position: { x: 30, y: 100 } });
+  await page.mouse.wheel(0, -120);
+  await menu.waitFor({ state: "hidden" });
+});
 
 test("failover backup rows keep non-overlapping 2-column pickers inside card across 360-430px mobile, 600/720px foldables, and desktop", async (t) => {
   for (const width of [360, 375, 390, 412, 430]) {
