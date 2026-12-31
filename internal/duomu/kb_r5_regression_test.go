@@ -21,9 +21,9 @@ func TestKBR5TailMessagePastAggregateCapStaysSearchable(t *testing.T) {
 	// First fill beyond the aggregate cap with head filler, then add the
 	// needle as the newest line so it lives only in its per-message doc.
 	filler := kbEvent{Source: "ext:larkx", Ref: conv, ChatKind: "dm"}
-	for i := 0; i < 700; i++ {
+	for i := 0; i < 70; i++ {
 		filler.MsgID = "f" + strings.Repeat("a", 6) + "-" + string(rune('a'+i%26)) + "-" + strconv.Itoa(i)
-		filler.Text = "filler-r5-" + strconv.Itoa(i) + "-" + strings.Repeat("z", 80)
+		filler.Text = "filler-r5-" + strconv.Itoa(i) + "-" + strings.Repeat("z", 1000)
 		if err := ingest.enqueue(filler); err != nil {
 			t.Fatal(err)
 		}
