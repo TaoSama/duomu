@@ -93,7 +93,7 @@ func (c leaseConnector) Connect(context.Context) (driver.Conn, error) {
 		d.writeGen.Add(1)
 		return 0
 	})
-	return leaseConnection{hooks}, nil
+	return leaseConnection{&kbConnection{sqliteConnection: hooks}}, nil
 }
 
 // Called under m.mu. Planned handoffs drain handlers before changing pools.
