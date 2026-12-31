@@ -24,6 +24,7 @@ const (
 )
 
 type routerProbeCodexConfig struct {
+	Catalog   string                              `toml:"model_catalog_json"`
 	Profile   string                              `toml:"profile"`
 	Model     string                              `toml:"model"`
 	Provider  string                              `toml:"model_provider"`
@@ -35,6 +36,8 @@ type routerProbeCodexConfig struct {
 }
 
 type routerProbeCodexProvider struct {
+	Name               string            `toml:"name"`
+	SupportsWebsockets *bool             `toml:"supports_websockets"`
 	BaseURL            string            `toml:"base_url"`
 	WireAPI            string            `toml:"wire_api"`
 	KeyEnv             string            `toml:"env_key"`

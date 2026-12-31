@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // Side chat about a selected passage: one question to the Router's model CLI.
@@ -238,14 +236,14 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		return "", fmt.Errorf("%s not found", bin)
 	}
 	var keep []string
-	model := run.Model
+	model, profile := run.Model, ""
 	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
 		a, err := s.aliasOn(ctx, "", run.Alias, bin)
 		if err != nil {
 			return "", err
 		}
-		keep, _, err = asideAliasArgs(bin, a.launchArgs(), s.home)
+		keep, profile, err = asideAliasArgs(bin, a.launchArgs(), s.home)
 		if err != nil {
 			return "", err
 		}
@@ -263,17 +261,33 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
 		}
-	} else if bin == "codex" {
-		// The isolated process skips the user config, so carry its default model
-		// and any custom model_provider definition needed to reach the API.
-		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
-		if run.Model == "" {
-			run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
-			model = run.Model
-		}
-		keep = append(keep, codexConfigProviderArgs(file)...)
 	} else if bin == "claude" {
 		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
+	}
+	var codexKeys []string
+	if bin == "codex" {
+		if value := aliasEnv["CODEX_HOME"]; shellOnly(value) {
+			root, ok := routerProbeLauncherValue(value, aliasEnv)
+			if !ok || root == "" {
+				return "", errors.New("无法确定 Codex 配置目录")
+			}
+			aliasEnv["CODEX_HOME"] = expandTilde(root, s.home)
+		}
+		root := codexEffectiveHome(s.home, aliasEnv)
+		cfg, err := codexLaunchConfig(root, profile, keep)
+		if err != nil {
+			return "", err
+		}
+		if run.Alias == "" && run.Model == "" {
+			run.Model, model = cfg.Model, cfg.Model
+		}
+		if run.Alias != "" {
+			cfg.Catalog = ""
+		}
+		keep, codexKeys, err = codexConfigProviderArgs(cfg, keep)
+		if err != nil {
+			return "", err
+		}
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -401,7 +415,13 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 				stderrMsg = stripPromptEchoLines(stderrMsg, prompt)
 			}
 			if bin == "codex" {
-				if jerr := codexAsideError(data, cmd.Env); jerr != "" {
+				jerr := codexAsideError(data, cmd.Env)
+				for _, key := range codexKeys {
+					secret := envLookup(cmd.Env, key)
+					jerr = scrubSecret(jerr, secret)
+					stderrMsg = scrubSecret(stderrMsg, secret)
+				}
+				if jerr != "" {
 					return "", fmt.Errorf("%w: %s", err, clip(oneLine(jerr), 240))
 				}
 				if stderrMsg != "" {
@@ -650,47 +670,6 @@ func claudeAsideReply(out []byte, envs ...[]string) (string, error) {
 		return res.Result, nil
 	}
 	return "", fmt.Errorf("claude gave no result")
-}
-
-// codexConfigProviderArgs extracts custom model_provider settings from Codex's
-// config.toml so isolated `codex exec --ignore-user-config` invocations still
-// reach custom endpoints without inheriting tools, MCP servers, or hooks.
-func codexConfigProviderArgs(file string) []string {
-	raw, err := os.ReadFile(file)
-	if err != nil || len(raw) == 0 {
-		return nil
-	}
-	var cfg map[string]any
-	if toml.Unmarshal(raw, &cfg) != nil {
-		return nil
-	}
-	provider, _ := cfg["model_provider"].(string)
-	provider = strings.TrimSpace(provider)
-	if provider == "" || provider == "openai" {
-		return nil
-	}
-	var args []string
-	args = append(args, "-c", fmt.Sprintf("model_provider=%q", provider))
-	if cat, ok := cfg["model_catalog_json"].(string); ok && strings.TrimSpace(cat) != "" {
-		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", strings.TrimSpace(cat)))
-	}
-	if providers, ok := cfg["model_providers"].(map[string]any); ok {
-		if pdef, ok := providers[provider].(map[string]any); ok {
-			for _, k := range slices.Sorted(maps.Keys(pdef)) {
-				switch v := pdef[k].(type) {
-				case string:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%q", provider, k, v))
-				case bool:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%t", provider, k, v))
-				case int64:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%d", provider, k, v))
-				case float64:
-					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%g", provider, k, v))
-				}
-			}
-		}
-	}
-	return args
 }
 
 // claudeSettingsSafeEnv reads only API/model transport environment variables
