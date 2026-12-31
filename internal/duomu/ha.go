@@ -227,29 +227,30 @@ type HAColdRecoveryGuide struct {
 }
 
 type HAStatusResponse struct {
-	Router             HARouterStatus      `json:"router"`
-	KBSnapshotOwner    *kbHAOwner          `json:"kb_snapshot_owner,omitempty"`
-	Uploads            HAUploadStatus      `json:"uploads"`
-	Mode               string              `json:"mode"` // "single" | "ha"
-	Sys                string              `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
-	Role               string              `json:"role"` // "primary" | "standby" | "fenced"
-	Primary            HAPrimaryStatus     `json:"primary"`
-	WarmStandbys       []WarmStandby       `json:"warm_standbys"`
-	ActiveWarmID       string              `json:"active_warm_id"`
-	GraceMin           int                 `json:"grace_min"`
-	Lease              HALease             `json:"lease"`
-	Failover           HAFailoverState     `json:"failover"`
-	BootWait           *HABootWait         `json:"boot_wait,omitempty"`
-	Cold               HAColdStatus        `json:"cold"`
-	Machines           []HAMachineLatency  `json:"machines"`
-	CommandTemplate    string              `json:"command_template"`
-	ColdRecovery       HAColdRecoveryGuide `json:"cold_recovery"`
-	OutagePromoteToken string              `json:"outage_promote_token,omitempty"`
-	StandbyURL         string              `json:"standby_url,omitempty"`
-	HasArbiter         bool                `json:"has_arbiter"`
-	Votes              *HAVoteStatus       `json:"votes,omitempty"`
-	PolicySyncPending  bool                `json:"policy_sync_pending,omitempty"`
-	LagThresholdSec    int                 `json:"lag_threshold_sec,omitempty"`
+	Router             HARouterStatus            `json:"router"`
+	KBSnapshotOwner    *kbHAOwner                `json:"kb_snapshot_owner,omitempty"`
+	Uploads            HAUploadStatus            `json:"uploads"`
+	Mode               string                    `json:"mode"` // "single" | "ha"
+	Sys                string                    `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
+	Role               string                    `json:"role"` // "primary" | "standby" | "fenced"
+	Primary            HAPrimaryStatus           `json:"primary"`
+	WarmStandbys       []WarmStandby             `json:"warm_standbys"`
+	ActiveWarmID       string                    `json:"active_warm_id"`
+	GraceMin           int                       `json:"grace_min"`
+	Lease              HALease                   `json:"lease"`
+	Failover           HAFailoverState           `json:"failover"`
+	BootWait           *HABootWait               `json:"boot_wait,omitempty"`
+	Cold               HAColdStatus              `json:"cold"`
+	Machines           []HAMachineLatency        `json:"machines"`
+	CommandTemplate    string                    `json:"command_template"`
+	ColdRecovery       HAColdRecoveryGuide       `json:"cold_recovery"`
+	OutagePromoteToken string                    `json:"outage_promote_token,omitempty"`
+	StandbyURL         string                    `json:"standby_url,omitempty"`
+	HasArbiter         bool                      `json:"has_arbiter"`
+	Votes              *HAVoteStatus             `json:"votes,omitempty"`
+	SwitchTimings      map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	PolicySyncPending  bool                      `json:"policy_sync_pending,omitempty"`
+	LagThresholdSec    int                       `json:"lag_threshold_sec,omitempty"`
 }
 
 type verifiedSnapStamp struct {
@@ -288,6 +289,8 @@ type haManager struct {
 	takeover                      haTakeover // on the standby
 	bootWait                      *HABootWait
 	configLost                    bool
+	watch                         haStopwatch
+	timings                       map[string]HASwitchTiming // of the last switches, by action
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string
@@ -1077,6 +1080,7 @@ func (m *haManager) Status() HAStatusResponse {
 			Latest:     latestVersion(true),
 		},
 		WarmStandbys:       warms,
+		SwitchTimings:      m.timings,
 		ActiveWarmID:       m.cfg.ActiveWarmID,
 		GraceMin:           m.cfg.GraceMin,
 		Lease:              lease,
