@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  BAD, DELIVERED, FILE_CHIP, INPUT, SEND, TEXT, box, browser, compose, empty, lossPage, message, openToday,
+  BAD, DELIVERED, FILE_CHIP, INPUT, SEND, TEXT, box, compose, empty, lossPage, message, newContext, openToday,
   pause, playwrightPath, press, received, reload, startMockHub, unsent,
 } from "./today-capture-harness.mjs";
+import { noonNow } from "./activity-log-browser-harness.mjs";
 
 test("Behavior 1 & 2: shared main chat pipeline, attachment, strict reply matching, multi-reply, long clamp, options, and retry client_id", { skip: !playwrightPath }, async () => {
   const hub = await startMockHub();
@@ -562,7 +563,7 @@ test("R2 P1-2: aged (>24h) attachment draft probes HEAD /api/file?uploads=1, re-
 
     assert.equal(hub.uploadCalls.length, 1);
     const oldPath = hub.uploadCalls[0].path;
-    const agedAt = Date.now() - 48 * 3600 * 1000;
+    const agedAt = noonNow() - 48 * 3600 * 1000;
 
     // Age uploadedAt to 48h ago in localStorage & IndexedDB, and simulate Hub 24h GC removing oldPath.
     await page.evaluate(async (ts) => {
@@ -694,7 +695,7 @@ test("no loss · an own answer that is refused goes back into its box, and draft
 
 test("no loss · storage that never answers does not hold the message back", { skip: !playwrightPath }, async () => {
   const hub = await startMockHub();
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
+  const context = await newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
   await context.addInitScript(() => { IDBFactory.prototype.open = () => ({}); });
   const { page } = await lossPage(hub, { context });
   try {
@@ -710,7 +711,7 @@ test("no loss · storage that never answers does not hold the message back", { s
 
 test("no loss · attachments go to the computer Duomu runs on", { skip: !playwrightPath }, async () => {
   const hub = await startMockHub();
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
+  const context = await newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", serviceWorkers: "block" });
   hub.setRouterMachine("studio");
   const { page } = await lossPage(hub, { context });
   try {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { noonNow, startAtNoon } from "./activity-log-browser-harness.mjs";
 import { pageWithScripts } from "./inline-scripts.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -21,8 +22,8 @@ const MIME = {
   ".woff2": "font/woff2",
 };
 
-// Today counts what waits since midnight, so the message from a while ago is never from yesterday.
-const earlierToday = (minutes) => new Date(Math.max(Date.now() - minutes * 60_000, new Date().setHours(0, 0, 0, 0))).toISOString();
+// The hub and its pages share one clock, so nothing here falls on another day.
+const ago = (minutes) => new Date(noonNow() - minutes * 60_000).toISOString();
 
 export function startMockHub() {
   let seq = 100;
@@ -45,7 +46,7 @@ export function startMockHub() {
       role: "collie",
       thread: "chat:main",
       text: "现有待确认：确认今晚灰度发布窗口（20:00 放量 / 明早 10:00）",
-      at: earlierToday(15),
+      at: ago(15),
       options: ["20:00 放量", "明早 10:00"],
     },
   ];
@@ -73,9 +74,9 @@ export function startMockHub() {
           task: "支付网关断线重连优化",
           status: "working",
           pane_id: "w1:p1",
-          created_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+          created_at: ago(10),
           last_report: "已完成心跳超时单测",
-          report_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+          report_at: ago(2),
         },
       ],
       pinned: [],
@@ -96,7 +97,7 @@ export function startMockHub() {
 
   function pushEntry(item, { addPending = false } = {}) {
     const id = item.id || `e${++seq}`;
-    const full = { id, thread: "chat:main", at: new Date().toISOString(), ...item };
+    const full = { id, thread: "chat:main", at: ago(0), ...item };
     entries = [...entries, full];
     if (addPending) {
       pending = [...pending, {
@@ -233,10 +234,10 @@ export function startMockHub() {
           role: "user",
           thread: "chat:main",
           text: body.text || "",
-          at: new Date().toISOString(),
+          at: ago(0),
           ...(quoted ? { re: { entry: quoted.id, who: "Duomu", text: quoted.text } } : {}),
           ...(body.answer ? { answer: true } : {}),
-          receipt: { state: "delivered", received: new Date().toISOString() },
+          receipt: { state: "delivered", received: ago(0) },
         };
         entries = [...entries, existing];
         if (quoted) pending = pending.filter((x) => x.id !== quoted.id);
@@ -320,8 +321,14 @@ after(async () => {
 // already busy with other pages. It is no promise the product makes.
 export const OPEN_MS = 30_000;
 
+export async function newContext(options) {
+  const context = await browser.newContext(options);
+  await startAtNoon(context);
+  return context;
+}
+
 export async function openToday(hubUrl, { width = 390, height = 844, isMobile = true, hasTouch = true, theme = "light", lang = "zh" } = {}) {
-  const context = await browser.newContext({
+  const context = await newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
     isMobile,
@@ -376,7 +383,7 @@ async function faults(page) {
 }
 
 export async function lossPage(hub, { context: shared, timeout = 0 } = {}) {
-  const context = shared || await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", serviceWorkers: "block" });
+  const context = shared || await newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", serviceWorkers: "block" });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   if (timeout) await page.addInitScript((ms) => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (n) => real(n === 60_000 ? ms : n); }, timeout);

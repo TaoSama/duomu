@@ -76,16 +76,20 @@ export async function tapPickOption(page, index) {
   await page.locator("#pick-pop [role=option]").nth(index).tap();
 }
 
-// Starts the pages of a context at noon. The demo dates its data "N minutes ago", so
-// right after midnight part of it is yesterday's. Only Date moves: context.clock would
-// also replace timers and animation frames, which suites that measure scrolling rely on.
-export const startAtNoon = (context) => context.addInitScript((noon) => {
-  const RealDate = Date, offset = noon - RealDate.now();
+// A clock that was at noon when the suite started and runs from there. The demo dates its
+// data "N minutes ago", so right after midnight part of it is yesterday's. Made-up hubs read
+// noonNow(), and startAtNoon gives the pages of a context the same time. Only Date moves:
+// context.clock would also replace timers and animation frames, which suites that measure
+// scrolling rely on.
+const NOON_OFFSET = new Date(2026, 11, 9, 12).getTime() - Date.now();
+export const noonNow = () => Date.now() + NOON_OFFSET;
+export const startAtNoon = (context) => context.addInitScript((offset) => {
+  const RealDate = Date;
   window.Date = class extends RealDate {
     constructor(...args) { super(...(args.length ? args : [RealDate.now() + offset])); }
     static now() { return RealDate.now() + offset; }
   };
-}, new Date(2026, 11, 9, 12).getTime());
+}, NOON_OFFSET);
 
 export async function openDemoPage(browser, options = {}) {
   const {
