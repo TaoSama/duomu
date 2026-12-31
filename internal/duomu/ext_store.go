@@ -660,34 +660,56 @@ type inboxMessageStore interface {
 }
 
 func updateInboxMsgView(db inboxMessageStore, conv, id, text string, view *extproto.MessageView) (bool, error) {
-	rowID := id
+	rowID, data, err := changedInboxMsgView(db, conv, id, text, view)
+	if err != nil || data == "" {
+		return rowID != "", err
+	}
+	_, err = db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, data, conv, rowID)
+	return true, err
+}
+
+// msgViewDiffers reports whether updateMsgView would change what is stored. A
+// message that is not stored has nothing to change.
+func (st *extStore) msgViewDiffers(conv, id, text string, view *extproto.MessageView) bool {
+	_, data, err := changedInboxMsgView(st.db, conv, id, text, view)
+	if err != nil {
+		log.Printf("ext: compare message: %v", err)
+		return true
+	}
+	return data != ""
+}
+
+// changedInboxMsgView finds the row that keeps a message (empty when none does)
+// and what it should hold after an edit (empty when it already does).
+func changedInboxMsgView(db inboxMessageStore, conv, id, text string, view *extproto.MessageView) (rowID, data string, err error) {
+	rowID = id
 	var raw string
-	err := db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
+	err = db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		var ref string
 		err = db.QueryRow(`SELECT ref FROM ext_outbox WHERE conv = ? AND json_extract(data, '$.message_id') = ? ORDER BY at DESC LIMIT 1`, conv, id).Scan(&ref)
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return "", "", nil
 		}
 		if err != nil {
-			return false, err
+			return "", "", err
 		}
 		rowID = "out:" + ref
 		err = db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return "", "", nil
 		}
 	}
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
 	var m InboxMsg
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return false, err
+		return "", "", err
 	}
 	// A late history response must not restore an edited copy of a recalled message.
 	if m.View != nil && m.View.Kind == "recalled" && (view == nil || view.Kind != "recalled") {
-		return true, nil
+		return rowID, "", nil
 	}
 	if view != nil {
 		clean := *view
@@ -702,13 +724,12 @@ func updateInboxMsgView(db inboxMessageStore, conv, id, text string, view *extpr
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
 	if string(b) == raw {
-		return true, nil
+		return rowID, "", nil
 	}
-	_, err = db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, rowID)
-	return true, err
+	return rowID, string(b), nil
 }
 
 func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
