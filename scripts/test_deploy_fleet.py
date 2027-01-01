@@ -42,7 +42,8 @@ class FakeFleet:
         self.standby_role = "standby"
         self.public_body = b"page"
         self.public_errors = 0  # requests the public proxy fails before it works
-        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1, "generation": "ready"}
+        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1,
+                   "generation": "ready", "generation_pending": 0}
         self.since = {}
         self.syncs = 0
         self.warm = [{"id": "s", "reachable": True, "synced": True}, {"id": "unused", "reachable": False, "synced": False}]
@@ -75,7 +76,7 @@ class FakeFleet:
                     "settings": {"enabled": bool(self.kb["machine"])}, "status": self.kb["status"],
                     "placement": {"machine": self.kb["machine"], "epoch": self.kb["epoch"]},
                     "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]},
-                    "generation": {"state": self.kb["generation"]}}}.get(path)
+                    "generation": {"state": self.kb["generation"], "pending": self.kb["generation_pending"]}}}.get(path)
 
     def post(self, side, path, query):
         target = query.get("machine", ["standby" if side == "standby" else "local"])[0]
@@ -497,6 +498,18 @@ class DeployFleetTests(unittest.TestCase):
         self.assertIn("the Router moved after preflight", output)
         self.assertEqual(self.switched(), ["a"])
 
+    def test_a_router_move_during_the_last_node_update_blocks_the_standby(self):
+        def move(target):
+            if target == "r":
+                self.fleet.router["machine"] = "a"
+
+        self.fleet.on_switch = move
+        code, output = self.deploy()
+        self.assertEqual(code, 10, output)
+        self.assertIn("the Router moved after preflight", output)
+        self.assertEqual(set(self.switched()[:-1]), {"a", "b"})
+        self.assertEqual(self.switched()[-1], "r")
+
     def test_a_batch_that_loses_a_session_stops_the_deployment(self):
         gone = {"name": "task", "pane_id": "p9@b", "ended": True, "status": "gone"}
         for name, worker, expected in (
@@ -621,6 +634,36 @@ class DeployFleetTests(unittest.TestCase):
         self.assertIn("the knowledge base did not settle before backup", output)
         self.assertNotIn(("snapshot", ""), self.fleet.events)
         self.assertEqual(self.switched(), [])
+
+    def test_knowledge_base_ready_response_after_deadline_blocks_backup(self):
+        self.fleet.kb["machine"] = "b"
+        request = deploy_fleet.Hub.json
+
+        def late_response(hub, path, **options):
+            result = request(hub, path, **options)
+            if path == "/api/super/kb/settings" and "timeout" in options:
+                time.sleep(0.08)  # The response is already in, but handling it misses the deadline.
+            return result
+
+        with mock.patch.object(deploy_fleet.Hub, "json", late_response), mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
+            code, output = self.deploy()
+        self.assertEqual(code, 20, output)
+        self.assertIn("the knowledge base did not settle before backup", output)
+        self.assertNotIn(("snapshot", ""), self.fleet.events)
+        self.assertEqual(self.switched(), [])
+
+    def test_generation_error_or_pending_work_blocks_backup(self):
+        for state, pending in (("error", 1), ("error", 0), ("ready", 1)):
+            with self.subTest(state=state, pending=pending):
+                self.fleet.__init__()
+                self.fleet.kb.update(machine="b", generation=state, generation_pending=pending)
+                self.fleet.active_warm = ""
+                with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
+                    code, output = self.deploy()
+                self.assertEqual(code, 20, output)
+                self.assertIn("the knowledge base did not settle before backup", output)
+                self.assertNotIn(("snapshot", ""), self.fleet.events)
+                self.assertEqual(self.switched(), [])
 
     def test_computers_without_staging_need_an_explicit_choice(self):
         self.fleet.stage_error = {"b": 404}

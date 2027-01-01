@@ -291,7 +291,7 @@ hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; una
 ```
 
 - 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
-- Use the built-in online cold backup for the pre-upgrade backup. The fleet script waits up to 180 seconds for KB writes to settle. On the manual path, use the same wait and check `/api/super/kb/settings` for KB disabled or status `on`, zero pending ingestion, and generation neither pending, running, nor unknown. Then call `api /api/ha/cold/snapshot POST` and require `ok:true`. The cold-backup node verifies each staged generation before publishing and removes failed staging. If the wait expires or cold backup is unavailable, stop and report. Use `--backup-done` only for an already verified built-in cold backup for this run. Verify any separately required KB recovery copy independently.
+- Use the built-in online cold backup for the pre-upgrade backup. The fleet script waits up to 180 seconds for KB writes to settle. On the manual path, use the same wait and check `/api/super/kb/settings` for KB disabled or status `on`, zero pending ingestion and generation, and generation state `ready` or `unbound`. Checking readiness must finish before the deadline. Then call `api /api/ha/cold/snapshot POST` and require `ok:true`. The cold-backup node verifies each staged generation before publishing and removes failed staging. If the wait expires or cold backup is unavailable, stop and report. Use `--backup-done` only for an already verified built-in cold backup for this run. Verify any separately required KB recovery copy independently.
 - 切换门禁分两级（**仅用于第 3.2 节手动路径**；首选脚本默认等 Router 存活且空闲 `idle`/`done`，由脚本自动把关），先存档 `/api/super` 快照再判定：
   - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
   - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
@@ -363,6 +363,8 @@ setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\
 ### 3.2 备用：手动按顺序升级（节点 → 备站 → 主站）
 
 仅在分批脚本不可用、单升某台机器或分步排障时使用（均在部署机经 `hub`/`api` 执行；上游未全部确认前不推进下游）。先做完第 2.3 节；主备同步协议变了时，步骤改为 2 → 3 → 1，第 2、3 步不要求节点已完成：
+
+Before each node batch and before switching the standby, recheck the Router host. If it has moved, stop and rerun preflight before continuing, including when resuming a partial rollout.
 
 1. **先升各台节点（非 Router 节点 → Router 节点）**：除第 2.2 节记下的 `router_machine` 外，对在线且版本低于 `$V` 的远端节点并行调用 `api "/api/update?machine=$(jq -nr --arg id "$id" '$id | @uri')&tag=$V" POST`，轮询 `/api/state`（上限 5 分钟，匹配 node 掉线重连退避）直到全员 `online == true` 且 `version == $V`（未收敛的逐台补升，已到 `$V` 的不重发）。确认后复查 Router 门禁，若 Router 位于待升远端节点则再单独调 `POST /api/update?machine=...&tag=$V` 等其到 `$V`；全部节点到 `$V` 前不推进备站和主站。
    - 进程原地 `exec` 后 herdr 和 agent 继续运行；返回 `EOF`/空响应不一定是失败，先轮询 `/api/state` 确认版本，409 等进行中的升级结束；node 掉线最长约 5 分钟自动重连，先等勿反复重启。

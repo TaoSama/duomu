@@ -571,23 +571,23 @@ class Deployment:
     def wait_backup_kb(self, deadline):
         """Let current KB writes drain before asking for the built-in snapshot."""
         waiting = False
-        while True:
+        while (remaining := deadline - time.monotonic()) > 0:
+            kb = self.hub.json("/api/super/kb/settings", timeout=min(15, remaining))
             remaining = deadline - time.monotonic()
-            kb = self.hub.json("/api/super/kb/settings", timeout=min(15, max(POLL_SECONDS, remaining)))
+            if remaining <= 0:
+                break
             if not kb["settings"]["enabled"]:
                 return
             ingestion = kb.get("ingestion") or {}
             generation = kb.get("generation") or {}
             if (kb["status"] == "on" and ingestion.get("pending") == 0
-                    and generation.get("state", "unknown") not in ("running", "pending", "unknown")):
+                    and generation.get("pending") == 0 and generation.get("state") in ("ready", "unbound")):
                 return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError(f"the knowledge base did not settle before backup within {KB_TIMEOUT}s")
             if not waiting:
                 print("waiting for the knowledge base before taking a backup", flush=True)
                 waiting = True
             time.sleep(min(KB_POLL_SECONDS, remaining))
+        raise ValueError(f"the knowledge base did not settle before backup within {KB_TIMEOUT}s")
 
     def prepare(self):
         targets = [(self.hub, node) for node in self.nodes]
@@ -604,7 +604,7 @@ class Deployment:
     def switch(self, hub, machine=""):
         """Returns an error when the computer refused, or "" when its version decides."""
         label = self.label(hub, machine)
-        if machine:
+        if machine or hub is self.standby:
             self.check_router_location(self.router()[1])
         self.asked.add(label)
         try:
