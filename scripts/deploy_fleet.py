@@ -252,6 +252,7 @@ class Deployment:
         queued, router = self.router()
         if not router["alive"]:
             return "it is not running"
+        self.check_router_location(router)
         if queued:
             return f"{queued} event(s) are queued"
         if router.get("handover") or router.get("dreaming"):
@@ -423,7 +424,13 @@ class Deployment:
             self.work_problem()
         except (sqlite3.Error, KeyError, ValueError) as error:
             raise DeployError(30, f"cannot read {self.database}: {explain(error)}") from error
-        print(f"{len(self.names) - 1} node(s), {len(self.nodes)} to update, Router {router['status']}", flush=True)
+        name = self.names.get(self.router_machine, self.router_machine) or "primary hub"
+        order = "last node to update" if self.router_machine in self.nodes else "outside the node batches"
+        print(f"{len(self.names) - 1} node(s), {len(self.nodes)} to update, Router {router['status']} on {name} ({order})", flush=True)
+
+    def check_router_location(self, router):
+        if router.get("machine", "") != self.router_machine:
+            raise DeployError(10, "the Router moved after preflight, rerun to resolve the node order")
 
     def knowledge_base(self):
         """The knowledge base's owner and state, or None when no node holds it."""
@@ -660,6 +667,7 @@ class Deployment:
     def switch_nodes(self, nodes):
         self.claim.check()
         sessions = self.sessions(nodes)
+        self.check_router_location(self.router()[1])
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as executor:
             problems = [problem for problem in executor.map(lambda node: self.switch(self.hub, node), nodes) if problem]
         if problems:

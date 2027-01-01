@@ -459,6 +459,29 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertEqual(sorted(self.switched()[:-3]), sorted({*"abcdef"} - ({*"abcdef"[:restarted]} - {broken})))
                 self.assertLess(time.monotonic() - started, 5)
 
+    def test_the_plan_and_last_node_follow_the_current_router_host(self):
+        self.fleet.router["machine"] = "b"
+        code, output = self.deploy("--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Router idle on b (last node to update)", output)
+        self.assertEqual(self.fleet.events, [])
+        code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.switched()[-3:], ["b", "standby", "local"])
+
+    def test_a_router_move_between_batches_stops_the_next_batch(self):
+        self.add_nodes("c")
+
+        def move(target):
+            if target == "a":
+                self.fleet.router["machine"] = "b"
+
+        self.fleet.on_switch = move
+        code, output = self.deploy("--batch-size", "1")
+        self.assertEqual(code, 10, output)
+        self.assertIn("the Router moved after preflight", output)
+        self.assertEqual(self.switched(), ["a"])
+
     def test_a_batch_that_loses_a_session_stops_the_deployment(self):
         gone = {"name": "task", "pane_id": "p9@b", "ended": True, "status": "gone"}
         for name, worker, expected in (

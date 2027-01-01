@@ -266,6 +266,7 @@ api() {
 ```
 
 ### 2.2 升级与退回顺序、升级前预检
+- Resolve the Router host from `/api/super` at preflight and name it explicitly in the deployment plan. If it is a remote node being upgraded, put it in the final node batch by itself, including with `--hubs-first`. Use the final preflight to refresh the plan. If the Router moves between node batches, stop and rerun preflight before continuing.
 - **升级顺序**：`预检与备份 → 非 Router 节点 → Router 节点 → 备站 → 主站 → 线上核对`（上游任一步未确认前不推进下游）。**退回程序的顺序**：`备站 → 主站 → 节点`（详见第 3.3 节）。
 - **主备同步协议变了的版本，升级顺序改为 `备站 → 主站 → 非 Router 节点 → Router 节点`**。发布后、动手前在仓库里检查（`$OLD_V` 取线上版本，主站和备站不同就各查一次）：
   ```bash
@@ -289,7 +290,8 @@ api /api/ha/status | jq '{role, active_warm_id, warm: [(.warm_standbys // [])[] 
 hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; uname -m; systemctl --user cat duomu-hub | grep ExecStart'
 ```
 
-- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；确认已有已验备份（手动路径或无自动冷备时先执行 `api /api/ha/cold/snapshot POST` 并确认返回 `ok:true`），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
+- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
+- Use the built-in online cold backup for the pre-upgrade backup. Let the fleet script run it, or on the manual path call `api /api/ha/cold/snapshot POST` and require `ok:true`. The cold-backup node stages and verifies each generation before publishing it and removes failed staging. If cold backup is unavailable, stop and report the missing backup. Use `--backup-done` only for an already verified cold backup for this run. The hub cold backup covers hub data. A release that requires a separate KB recovery copy must verify it independently.
 - 切换门禁分两级（**仅用于第 3.2 节手动路径**；首选脚本默认等 Router 存活且空闲 `idle`/`done`，由脚本自动把关），先存档 `/api/super` 快照再判定：
   - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
   - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
@@ -328,7 +330,7 @@ gh release download "$V" --repo TaoSama/duomu -p checksums.txt -D "$B"
 
 从部署机仓库根目录将 `scripts/deploy_fleet.py` 传到主站 `0700` 目录后台执行（顺序与退出码见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。非 Router 节点默认**每批 3 台**（`--batch-size` 可改），**第一批就是试水，不要先单独升一台**；一批全部在线、版本正确、稳定 10 秒且会话都在才升下一批，有一台不对就停，后续批次、Router 节点、备站与主站均不动（隔离环境推算 7 节点 3+3 分批约 90 秒，非线上实测）。切 Router 节点与主站前**默认等 Router 存活且空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时加 `--ignore-busy-router` 仅跳过“正在工作”）。**不再固定等 90 秒**：正常失败会立刻释放登记，查明原因可马上原样重跑（已升好的跳过，备站同版直接沿用）；**仅脚本被强杀或刚单独升过一台**才需等待，脚本会自动等满（上限 100 秒）。已有已验备份加 `--backup-done`（否则自动触发在线冷备）；先以 `FLEET_EXTRA="--dry-run"` 预检，再设 `FLEET_EXTRA=""` 正式执行。**得到发版授权后不再逐项人工核对，也不等第二次确认**：条件由脚本检查，全过就直接换。**第一台重启之前有一项不过，就停下，一台也不换；开始换之后出错，就停在那一步，已换好的不退回，先看日志里 `STATE:` 那一行和 `/api/version`。**
 - 有已同意还没执行完的 `/ai` 动作、草稿在写、消息在发，或 `/ai` 助手不空闲（查不到状态也算）时会等。第一台重启前、换主助手所在电脑前、换主站前各等一次，每次最多 3 分钟。**到时间还没空就停下（退出码 10），不会直接换。** 本人还没答复的确认单不用等，换完照样能确认。
-- 备份或演练在别处做时，每项加一个 `--check 名称=文件`，文件写主站上的绝对路径；备份也在别处做时再加 `--backup-done`。下载不等这些结果，第一台重启前要全部通过；失败、版本不对、超过 1 小时，或 30 分钟没等到，都停下。结果怎么写见 `docs/runbook/fleet-upgrade.md`。
+- 演练等额外检查在别处做时，每项加一个 `--check 名称=文件`，文件写主站上的绝对路径。下载不等这些结果，第一台重启前要全部通过；失败、版本不对、超过 1 小时，或 30 分钟没等到，都停下。结果怎么写见 `docs/runbook/fleet-upgrade.md`。
 - 执行下面的命令：
 
 ```bash
