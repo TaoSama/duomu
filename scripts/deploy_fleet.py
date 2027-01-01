@@ -548,7 +548,9 @@ class Deployment:
         try:
             cold = self.hub.json("/api/ha/status")["cold"]
             if not cold["machine_id"]:
-                return "backup: cold backup is off. Turn it on, or pass --backup-done after making one"
+                return "backup: cold backup is off. Turn it on, or pass --backup-done after verifying a built-in cold backup"
+            kb_deadline = time.monotonic() + KB_TIMEOUT
+            self.wait_backup_kb(kb_deadline)
             deadline = time.monotonic() + BACKUP_TIMEOUT
             while True:
                 try:
@@ -562,8 +564,30 @@ class Deployment:
                     if BACKUP_RUNNING not in problem or time.monotonic() > deadline:
                         return f"backup: {problem}"
                 time.sleep(POLL_SECONDS)
+                self.wait_backup_kb(kb_deadline)
         except (OSError, KeyError, ValueError) as error:
             return f"backup: {explain(error)}"
+
+    def wait_backup_kb(self, deadline):
+        """Let current KB writes drain before asking for the built-in snapshot."""
+        waiting = False
+        while True:
+            remaining = deadline - time.monotonic()
+            kb = self.hub.json("/api/super/kb/settings", timeout=min(15, max(POLL_SECONDS, remaining)))
+            if not kb["settings"]["enabled"]:
+                return
+            ingestion = kb.get("ingestion") or {}
+            generation = kb.get("generation") or {}
+            if (kb["status"] == "on" and ingestion.get("pending") == 0
+                    and generation.get("state", "unknown") not in ("running", "pending", "unknown")):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError(f"the knowledge base did not settle before backup within {KB_TIMEOUT}s")
+            if not waiting:
+                print("waiting for the knowledge base before taking a backup", flush=True)
+                waiting = True
+            time.sleep(min(KB_POLL_SECONDS, remaining))
 
     def prepare(self):
         targets = [(self.hub, node) for node in self.nodes]
@@ -580,6 +604,8 @@ class Deployment:
     def switch(self, hub, machine=""):
         """Returns an error when the computer refused, or "" when its version decides."""
         label = self.label(hub, machine)
+        if machine:
+            self.check_router_location(self.router()[1])
         self.asked.add(label)
         try:
             hub.call(hub.update_path("", self.version, machine, self.run_id(hub)), method="POST", timeout=SWITCH_TIMEOUT)
@@ -848,7 +874,7 @@ def main(argv=None):
                         help="file with the standby hub's token ($DUOMU_DEPLOY_STANDBY_TOKEN_FILE)")
     parser.add_argument("--public-url", default=os.getenv("DUOMU_DEPLOY_URL"),
                         help="public address to compare with the hub afterwards ($DUOMU_DEPLOY_URL)")
-    parser.add_argument("--backup-done", action="store_true", help="a verified backup of this hub already exists")
+    parser.add_argument("--backup-done", action="store_true", help="a verified built-in cold backup of this hub already exists for this run")
     parser.add_argument("--allow-direct", action="store_true",
                         help="let computers without /api/update/stage download while they switch, and go on "
                              "without a claim when the primary hub has no /api/update/run")

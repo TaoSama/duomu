@@ -42,7 +42,7 @@ class FakeFleet:
         self.standby_role = "standby"
         self.public_body = b"page"
         self.public_errors = 0  # requests the public proxy fails before it works
-        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1}
+        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1, "generation": "ready"}
         self.since = {}
         self.syncs = 0
         self.warm = [{"id": "s", "reachable": True, "synced": True}, {"id": "unused", "reachable": False, "synced": False}]
@@ -74,7 +74,8 @@ class FakeFleet:
                 "/api/super/kb/settings": {
                     "settings": {"enabled": bool(self.kb["machine"])}, "status": self.kb["status"],
                     "placement": {"machine": self.kb["machine"], "epoch": self.kb["epoch"]},
-                    "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]}}}.get(path)
+                    "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]},
+                    "generation": {"state": self.kb["generation"]}}}.get(path)
 
     def post(self, side, path, query):
         target = query.get("machine", ["standby" if side == "standby" else "local"])[0]
@@ -482,6 +483,20 @@ class DeployFleetTests(unittest.TestCase):
         self.assertIn("the Router moved after preflight", output)
         self.assertEqual(self.switched(), ["a"])
 
+    def test_a_router_move_after_the_batch_check_stops_the_update_request(self):
+        switch = deploy_fleet.Deployment.switch
+
+        def move_before_request(deployment, hub, machine):
+            if machine == "b":
+                self.fleet.router["machine"] = "b"
+            return switch(deployment, hub, machine)
+
+        with mock.patch.object(deploy_fleet.Deployment, "switch", move_before_request):
+            code, output = self.deploy("--batch-size", "1")
+        self.assertEqual(code, 10, output)
+        self.assertIn("the Router moved after preflight", output)
+        self.assertEqual(self.switched(), ["a"])
+
     def test_a_batch_that_loses_a_session_stops_the_deployment(self):
         gone = {"name": "task", "pane_id": "p9@b", "ended": True, "status": "gone"}
         for name, worker, expected in (
@@ -540,7 +555,7 @@ class DeployFleetTests(unittest.TestCase):
         self.fleet.kb["machine"] = "a"
         self.fleet.on_kb_read = broken
         with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.6):
-            code, output = self.deploy()
+            code, output = self.deploy("--backup-done")
         self.assertEqual(code, 20, output)
         self.assertIn("the knowledge base did not settle", output)
         self.assertEqual(self.switched(), ["b", "r", "standby"])
@@ -574,6 +589,38 @@ class DeployFleetTests(unittest.TestCase):
         code, output = self.deploy()
         self.assertEqual(code, 0, output)
         self.assertEqual(self.fleet.events.count(("snapshot", "")), 3)
+
+    def test_cold_backup_waits_for_knowledge_base_writes(self):
+        self.fleet.kb.update(machine="b", pending=1, generation="running")
+        self.fleet.active_warm = ""
+        get, post = self.fleet.get, self.fleet.post
+        states = iter(((1, "running"), (1, "running"), (0, "running"), (0, "ready")))
+        snapshot_state = []
+
+        def settings(side, path):
+            if path == "/api/super/kb/settings" and not snapshot_state:
+                self.fleet.kb["pending"], self.fleet.kb["generation"] = next(states, (0, "ready"))
+            return get(side, path)
+
+        def snapshot(side, path, query):
+            if path == "/api/ha/cold/snapshot":
+                snapshot_state.append((self.fleet.kb["pending"], self.fleet.kb["generation"]))
+            return post(side, path, query)
+
+        self.fleet.get, self.fleet.post = settings, snapshot
+        code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(snapshot_state, [(0, "ready")])
+        self.assertIn("waiting for the knowledge base before taking a backup", output)
+
+    def test_knowledge_base_timeout_prevents_backup_and_upgrade(self):
+        self.fleet.kb.update(machine="b", pending=1)
+        with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
+            code, output = self.deploy()
+        self.assertEqual(code, 20, output)
+        self.assertIn("the knowledge base did not settle before backup", output)
+        self.assertNotIn(("snapshot", ""), self.fleet.events)
+        self.assertEqual(self.switched(), [])
 
     def test_computers_without_staging_need_an_explicit_choice(self):
         self.fleet.stage_error = {"b": 404}
