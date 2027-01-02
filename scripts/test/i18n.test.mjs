@@ -98,7 +98,16 @@ function createI18nEnv({
     navigator: { language, languages },
     localStorage: storage,
     Intl: {
-      DateTimeFormat: () => ({ resolvedOptions: () => ({ locale: intlLocale }) }),
+      DateTimeFormat: function DateTimeFormat(loc, opts) {
+        if (loc === undefined && opts === undefined) {
+          return {
+            resolvedOptions: () => ({ locale: intlLocale }),
+            format: (d) => new Intl.DateTimeFormat(intlLocale).format(d),
+          };
+        }
+        return new Intl.DateTimeFormat(loc ?? intlLocale, opts);
+      },
+      NumberFormat: Intl.NumberFormat,
     },
     console,
     URL,

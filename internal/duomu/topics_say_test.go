@@ -194,7 +194,7 @@ func TestSuperSayChatFragmentQuotesInheritTopicAndReadBack(t *testing.T) {
 		return out
 	}
 
-	// 1. Multi-fragment chat quote matching real #t38002 shape (including blank "> " lines, no body.re, no body.topic).
+	// 1. Multi-fragment chat quote (including blank "> " lines, no body.re, no body.topic).
 	multiQuoteText := strings.Join([]string{
 		"[引用 1] 聊天消息 e1 · Collie · 17:47",
 		"> 合规策略（入网检测）｜状态、服务端技术评审",

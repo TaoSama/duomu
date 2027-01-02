@@ -31,8 +31,9 @@
     return (n / 1e9 >= 10 ? (n / 1e9).toFixed(1) : (n / 1e9).toFixed(2)) + "B";
   };
 
+  const NUM_FMT = new Intl.NumberFormat("en-US");
   const fmtPct = (v) => (!v || v <= 0 ? "0%" : v < 0.1 ? "<0.1%" : v < 10 ? v.toFixed(1) + "%" : Math.round(v) + "%");
-  const fmtNum = (n) => Math.round(n || 0).toLocaleString("en-US");
+  const fmtNum = (n) => NUM_FMT.format(Math.round(n || 0));
   const fmtDur = (sec) => {
     if (sec == null || !Number.isFinite(sec)) return tx("stats.lowSamples", "样本不足");
     if (sec < 60) return tx("stats.sec", "{n} 秒", { n: Math.max(1, Math.round(sec)) });

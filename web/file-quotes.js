@@ -18,7 +18,10 @@
   const wireWhere = (q) => q.kind === "lark" && !q.sheet ? (q.heading ? `「${q.heading}」一节` : "正文")
     : q.a ? (q.a === q.b ? `第 ${q.a} 行` : `第 ${q.a}–${q.b} 行`) : `「${q.heading || "报告"}」一节`;
   const wireVersionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
-  const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const timeLabel = (() => {
+    let fmt;
+    return (at) => (fmt ||= new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).format(new Date(at));
+  })();
   const fileKey = (q) => JSON.stringify([q.machine, q.path]);
   const version = async (blob) => {
     if (!crypto.subtle) return "";

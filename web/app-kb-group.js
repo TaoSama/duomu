@@ -86,8 +86,10 @@ duomuApp.register(function* (shared) {
       <summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul>
     </details>` : "";
 
+  const ISO_DAY = new Intl.DateTimeFormat("sv-SE");
+  const day = (when) => ISO_DAY.format(new Date(when));
+
   function departmentsHTML({ at, count, problem, proposed } = {}, error) {
-    const day = (when) => new Date(when).toLocaleDateString("sv-SE");
     const known = departmentProblems.get(problem);
     const state = known ? say(known) : at ? tt("kb.groupDepartmentsNow", `${count} 个部门，${day(at)} 确认`, { count, day: day(at) }) : "";
     const change = proposed && `<small class="set-row-desc">${esc(tt("kb.groupDepartmentsProposed",

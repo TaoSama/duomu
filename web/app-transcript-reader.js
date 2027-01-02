@@ -76,10 +76,11 @@ duomuApp.register(function* (shared) {
     return tx("tsearch.badgeAssistant", "回答");
   }
 
+  const FALLBACK_TIME = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   function formatTurnTime(ms) {
     const n = Number(ms || 0);
     if (!n) return "";
-    return typeof shared.sepTime === "function" ? (0, shared.sepTime)(n) : new Date(n).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return typeof shared.sepTime === "function" ? (0, shared.sepTime)(n) : FALLBACK_TIME.format(new Date(n));
   }
 
   // Highlight text nodes inside a rendered Markdown container without breaking HTML tags.

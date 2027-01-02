@@ -95,7 +95,7 @@ class LiveNotifications internal constructor(
 
     private fun useLargeBrandIcon(): Boolean {
         val rom = romProvider()
-        // Obey #t23425: Xiaomi ordinary notifications keep the fixed App icon (no paw-less largeIcon).
+        // Xiaomi ordinary notifications keep the fixed App icon (no paw-less largeIcon).
         return rom != PhoneRom.HYPER_OS && rom != PhoneRom.MIUI
     }
 

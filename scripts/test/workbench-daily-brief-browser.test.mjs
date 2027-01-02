@@ -482,7 +482,7 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
   const oldCalls = await pOldY.evaluate(() => window.__oldBriefCalls);
   assert.equal(oldCalls, 0, "old hub clicking Yesterday must send 0 /api/wb/day-summary GETs");
 
-  // 5. #/duomu?entry=... point link is rendered clickable (Item 4) AND empty href renders plain text without <a>/underline/focus (#t103396)
+  // 5. #/duomu?entry=... point link is rendered clickable AND empty href renders plain text without <a>/underline/focus
   const pDuomu = await openToday(t, { width: 390, height: 844, lang: "zh" });
   const linkHref = await pDuomu.evaluate(() => document.querySelector('.wb-brief-list a[href*="entry=e9001"]')?.getAttribute("href") || "");
   assert.match(linkHref, /^#\/(?:collie|duomu)\?entry=e9001$/);
@@ -524,7 +524,7 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
   assert.equal(plainCheck.firstText, "已结案：无链接进展 已完成。");
   assert.equal(plainCheck.secondHref, "#/duomu?entry=e9002");
 
-  // 6. 409 read_only in ZH & EN keeps previous summary, does not stay in writing, shows read-only toast, 0px jump (#t103349)
+  // 6. 409 read_only in ZH & EN keeps previous summary, does not stay in writing, shows read-only toast, 0px jump
   for (const [lang, expectedRe] of [["zh", /只读.*主服/], ["en", /read-only.*primary/i]]) {
     const pRO = await openToday(t, { width: 390, height: 844, lang });
     const hBefore = await pRO.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));

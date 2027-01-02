@@ -16,6 +16,16 @@
   const MAX_BATCH = 30;
   const MAX_TABLES = 12;
   const DAY_MS = 864e5;
+  const MODIFIED_DATE_FMT = {
+    en: {
+      sameYear: new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }),
+      otherYear: new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", day: "numeric" }),
+    },
+    zh: {
+      sameYear: new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }),
+      otherYear: new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" }),
+    },
+  };
 
   const chunks = (list, size) => {
     const out = [];
@@ -70,9 +80,9 @@
       const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
       const days = Math.round((midnight(cur) - midnight(d)) / DAY_MS);
       const sameYear = d.getFullYear() === cur.getFullYear();
+      const fmt = (langKey() === "en" ? MODIFIED_DATE_FMT.en : MODIFIED_DATE_FMT.zh)[sameYear ? "sameYear" : "otherYear"];
       const when = sameYear && days <= 0 ? tx("common.today", "今天") : sameYear && days === 1 ? tx("common.yesterday", "昨天")
-        : d.toLocaleDateString(langKey() === "en" ? "en-US" : "zh-CN",
-          { ...(sameYear ? {} : { year: "numeric" }), month: "long", day: "numeric" });
+        : fmt.format(d);
       return tx("larkReader.modified", "修改于{when}", { when });
     }
 

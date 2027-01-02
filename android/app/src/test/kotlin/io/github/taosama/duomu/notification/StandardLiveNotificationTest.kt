@@ -24,7 +24,7 @@ import java.time.Instant
 /**
  * Locks the Direction B Xiaomi island carrier (`id=1`): native [Notification.BigTextStyle] with
  * NO `Notification.ProgressStyle` and NO custom `RemoteViews`, using the paw-less Collie icons
- * (`ic_collie_notification` + `ic_collie`) per `#t23425` and strict label-first capsules.
+ * (`ic_collie_notification` + `ic_collie`) and strict label-first capsules.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)

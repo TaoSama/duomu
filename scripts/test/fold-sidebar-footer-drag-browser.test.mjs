@@ -447,7 +447,7 @@ test("foldable unfolded (710, 673, 720, 760): default width stays folded, dragge
   }
   assert.ok(sawWide > 0 && sawCompact > 0, `longCases must exercise both wide (${sawWide}) and compact (${sawCompact}) modes`);
 
-  // 3) Cross-branch resilience (#t109310 / R1 P1-1): all 4 foldable widths (673, 710, 720, 760)
+  // 3) Extra footer left padding resilience: all 4 foldable widths (673, 710, 720, 760)
   //    dragged from default to max with +6px left padding (12px -> 18px) still reveal #nav-changelog (shortening pill if needed)
   for (const vp of [
     { width: 673, maxSide: 293 },

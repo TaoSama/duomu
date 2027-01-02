@@ -18,6 +18,29 @@
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.duomuIcons.svg(name);
+  const reportStampFmt = new Map();
+  const formatReportStamp = (at) => {
+    const loc = globalThis.DuomuI18n?.locale?.() || undefined;
+    const key = loc || "";
+    let fmt = reportStampFmt.get(key);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(loc, {
+        year: "numeric", month: "numeric", day: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+      });
+      reportStampFmt.set(key, fmt);
+    }
+    return fmt.format(new Date(at));
+  };
+  const clockFmt = {};
+  const clock = (at) => {
+    const en = !!globalThis.DuomuI18n?.isEn?.();
+    const key = en ? "en" : "zh";
+    const fmt = clockFmt[key] || (clockFmt[key] = new Intl.DateTimeFormat(en ? "en-US" : "zh-CN", {
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }));
+    return fmt.format(new Date(at));
+  };
   const normalizeSub = (id, sub) => (id === "proxy" && sub === "Collie 进程的代理环境") ? "Duomu 进程的代理环境" : sub;
   const normalizeEvidence = (id, evidence) => (id === "heartbeat" && Array.isArray(evidence))
     ? evidence.map(([ek, v]) => (ek === "方式" && v === "Collie 隧道往返") ? [ek, "Duomu 隧道往返"] : [ek, v])
@@ -46,8 +69,7 @@
   function copyReport(name, report) {
     const { title } = summary(report.checks);
     const checks = new Map(report.checks.map((c) => [c.id, c]));
-    const loc = globalThis.DuomuI18n?.locale?.() || undefined;
-    const stamp = new Date(report.at).toLocaleString(loc, { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    const stamp = formatReportStamp(report.at);
     return [tx("diag.reportSuffix", "{name} 自检", { name }), title, stamp, ...groups.flatMap(([gKey, gZh, , rows]) => [
       "", tx(gKey, gZh), ...rows.flatMap(([id, k, zh]) => {
         const c = checks.get(id);
@@ -61,7 +83,6 @@
     const btn = (act, text, i = "", cls = "small") => `<button type="button" class="btn ${cls}" data-diag-act="${act}">${i ? icon(i) : ""}${text}</button>`;
     const rerun = btn("run", tx("diag.rerun", "重新测"), "refresh-cw");
     const empty = (i, title, text, action = "") => `<section class="dg"><div class="dg-empty">${icon(i)}<h3>${title}</h3><p>${text}</p>${action}</div></section>`;
-    const clock = (at) => new Date(at).toLocaleTimeString(globalThis.DuomuI18n?.isEn?.() ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     if (!run && !report) {
       if (loading) return empty("loader-circle", tx("diag.loadingLast", "正在读取上次自检"), "");
       if (!m.online) return empty("wifi-off", tx("diag.offlineTitle", "{name} 离线，现在测不了", { name: esc(m.name) }), tx("diag.offlineEmpty", "这台电脑还没有自检结果。"));

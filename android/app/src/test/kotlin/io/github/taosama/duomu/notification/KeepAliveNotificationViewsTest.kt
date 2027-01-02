@@ -22,7 +22,7 @@ import java.time.Instant
  * - Title fixed to `Duomu 正在后台同步` across every state;
  * - Compact single-line when an island is active vs full native [Notification.InboxStyle] with
  *   `打开 Duomu` + `看最新任务` when falling back / handed off;
- * - Xiaomi omits `largeIcon` (fixed App icon per `#t23425`), vivo sets `ic_collie`.
+ * - Xiaomi omits `largeIcon` (keeps the fixed App icon), vivo sets `ic_collie`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
