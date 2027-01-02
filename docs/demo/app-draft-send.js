@@ -311,10 +311,11 @@ duomuApp.register(function* (shared) {
   }
   function editReminderDraft(id, raw, baseRev) {
     const text = raw?.trim() || "";
-    const known = saved.get(id);
+    const known = saved.get(id), prev = edits.get(id);
+    if (prev?.baseRev != null && baseRev != null && prev.baseRev > baseRev) baseRev = prev.baseRev;
     const stale = baseRev != null && known && known.rev !== baseRev;
-    if (!id || (!edits.has(id) && !stale && known?.text === text)) return;
-    clearTimeout(edits.get(id)?.timer);
+    if (!id || (!prev && !stale && known?.text === text)) return;
+    clearTimeout(prev?.timer);
     edits.set(id, { text, baseRev, timer: setTimeout(() => void flushReminderDrafts(), SAVE_DELAY_MS) });
     if (!text) void flushReminderDrafts(); // an emptied draft must not be sent from the chat
   }
@@ -343,7 +344,8 @@ duomuApp.register(function* (shared) {
     const edit = edits.get(id);
     if (!edit) return;
     const { text } = edit, done = () => { if (edits.get(id) === edit) edits.delete(id); };
-    let rev = edit.baseRev ?? saved.get(id)?.rev ?? 0;
+    const startRev = edit.baseRev ?? saved.get(id)?.rev ?? 0;
+    let rev = startRev;
     const post = () => (0, shared.api)("/api/inbox/reminder", { hub: false, keepalive: true,
       body: { id, ...(text ? { draft: text } : { discard: true }), text_rev: rev } });
     try {
@@ -353,7 +355,10 @@ duomuApp.register(function* (shared) {
         saved.set(id, { text: unanswered.get(id), rev: rev = now.text_rev }); // the change there was ours
         return post();
       });
-      saved.set(id, { text, rev: text_rev || 0 });
+      const nextRev = text_rev || 0;
+      saved.set(id, { text, rev: nextRev });
+      const next = edits.get(id);
+      if (next && next !== edit && (next.baseRev === startRev || next.baseRev === rev)) next.baseRev = nextRev;
       unanswered.delete(id);
       done();
     } catch (err) {
