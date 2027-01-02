@@ -261,12 +261,28 @@ func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) 
 		digest := u.digest(policy)
 		mark, known := marks[u.ref]
 		delete(marks, u.ref)
+		// Current rules win before any stored model mark (matches kbGroupVerdict),
+		// without changing u.digest(policy) so by-name edits need no model calls.
+		if policy.withhold(u) != "" {
+			blocked++
+			continue
+		}
 		if known && mark.digest == digest {
-			if mark.reason == "" {
-				allowed++
-			} else {
+			if mark.reason != "" {
 				blocked++
+				continue
 			}
+			if e.group.quoted[digest] {
+				quoted[digest] = true
+				blocked++
+				continue
+			}
+			if archives.quotedReason(u) != "" {
+				quoted[digest] = true
+				blocked++
+				continue
+			}
+			allowed++
 			continue
 		}
 		if e.group.quoted[digest] {
@@ -274,14 +290,8 @@ func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) 
 			blocked++
 			continue
 		}
-		reason := policy.withhold(u)
-		if reason == "" {
-			reason = archives.quotedReason(u)
-		}
-		if reason != "" {
-			if reason == kbGroupQuoted {
-				quoted[digest] = true
-			}
+		if archives.quotedReason(u) != "" {
+			quoted[digest] = true
 			blocked++
 			continue
 		}

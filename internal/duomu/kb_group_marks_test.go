@@ -406,3 +406,41 @@ func TestKBGroupCountsTrackAllowedBlockedPending(t *testing.T) {
 		t.Errorf("GET settings view = %d %v", code, view)
 	}
 }
+
+func TestKBGroupByNameAdditionMatchesInspectWithoutRemarking(t *testing.T) {
+	r := newKBGroupCheckRig(t)
+	r.project("clean", "示例允许项目", [2]string{kbGroupChatID("open"), "常规进展"})
+	var calls []kbModelRequest
+	r.sp.kb.executor = kbGroupModel(&calls, func(kbGroupCheckItem) (string, bool) { return "", true })
+	if err := r.check(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != kbGroupCheckVotes {
+		t.Fatalf("initial model calls = %d, want %d", len(calls), kbGroupCheckVotes)
+	}
+
+	// Add the entry's exact title as a by-name rule (no mention word changed).
+	r.list(`,{"text":"示例允许项目"}`)
+	if err := r.check(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != kbGroupCheckVotes {
+		t.Fatalf("by-name rule triggered extra model calls: %d, want %d", len(calls), kbGroupCheckVotes)
+	}
+	call := kbGroupOwnerCall(r)
+	code, view := call(http.MethodGet, nil)
+	if code != http.StatusOK || view["allowed"] != float64(0) || view["blocked"] != float64(1) || view["pending"] != float64(0) {
+		t.Fatalf("GET settings after by-name block = %d %v, want 0/1/0", code, view)
+	}
+	ic, body := r.get("/api/super/kb/group/inspect", r.sp.s.token)
+	if ic != http.StatusOK {
+		t.Fatalf("inspect = %d %s", ic, body)
+	}
+	var rep kbGroupInspectReply
+	if err := json.Unmarshal([]byte(body), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Allowed != 0 || rep.Blocked != 1 || rep.Pending != 0 {
+		t.Fatalf("inspect counts = %+v, want 0/1/0", rep)
+	}
+}

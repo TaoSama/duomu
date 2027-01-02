@@ -72,19 +72,64 @@ test("colleague search summary card and editor sheets work across phone, foldabl
         await sw.click();
         await page.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
 
-        // Open withheld content sheet: pre-save turns-off + paid-model note, bulk paste, conflict draft preservation, save -> uncounted -> checking progress.
+        // Open withheld content sheet: pre-save turns-off note (no paid model until mention changes), bulk paste, unapplied paste guard, EN switch, phone kb-open, conflict merge, save -> uncounted -> checking progress.
         await page.locator("#kb-group-open-block").click();
         await dlg.waitFor({ state: "visible" });
-        assert.match(await dlg.locator("#kb-grp-recheck-note").textContent(), /先关闭搜索.*付费小模型重判全库/);
+        assert.match(await dlg.locator("#kb-grp-recheck-note").textContent(), /保存先关搜索，需手动再开/);
         assert.equal(await dlg.locator("#kb-grp-block-save").isDisabled(), true);
 
         await dlg.locator("#kb-grp-block-paste-toggle").click();
         await dlg.locator("#kb-grp-block-paste").fill("示例屏蔽词-新");
         await dlg.locator("#kb-grp-block-paste-apply").click();
+        assert.match(await dlg.locator("#kb-grp-recheck-note").textContent(), /先关搜索.*付费小模型重判.*手动再开/);
         await dlg.locator("#kb-grp-block-paste-toggle").click();
         await dlg.locator("#kb-grp-block-paste").fill("保留中的草稿行");
 
-        // Inject a 409 conflict on step 2 (the block-list save after turn-off): search stays OFF, sheet stays open and keeps edits + paste draft.
+        // Regression #3: switching language to English while sheet is open preserves draft at all three widths (1440/710/390).
+        await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
+        await page.waitForFunction(() => /Withheld content/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""), null, { timeout: 5000 });
+        assert.equal(await dlg.isVisible(), true, `${vp.name}: sheet stays open after switching to EN`);
+        assert.match(await dlg.locator("#kb-grp-block-list").textContent(), /示例屏蔽词-新/, `${vp.name}: added item survives EN switch`);
+        assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives EN switch`);
+        assert.doesNotMatch(await dlg.locator("#kb-grp-recheck-note").textContent(), /\buntil\b/i, `${vp.name}: EN note avoids implying auto-reenable`);
+        await page.evaluate(() => { globalThis.DuomuI18n?.setLang("zh"); });
+        await page.waitForFunction(() => /不给的内容/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""), null, { timeout: 5000 });
+        assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives ZH switch`);
+
+        // Regression #4: on a phone, opening the virtual keyboard (kb-open + --vh: 440px) lifts the sheet above the keyboard.
+        if (vp.name === "phone-390") {
+          await page.evaluate(() => {
+            document.documentElement.classList.add("kb-open");
+            document.documentElement.style.setProperty("--vh", "440px");
+            document.documentElement.style.setProperty("--vtop", "0px");
+            document.querySelector("#kb-grp-block-paste")?.scrollIntoView({ block: "nearest" });
+          });
+          const rects = await page.evaluate(() => {
+            const r = (sel) => {
+              const el = document.querySelector(sel);
+              const b = el.getBoundingClientRect();
+              return { top: b.top, bottom: b.bottom, mb: getComputedStyle(el).marginBottom };
+            };
+            return { sheet: r("#kb-grp-sheet"), paste: r("#kb-grp-block-paste"), save: r("#kb-grp-block-save") };
+          });
+          assert.ok(rects.sheet.top >= 0 && rects.sheet.bottom <= 441, `phone kb-open sheet rect: ${JSON.stringify(rects.sheet)}`);
+          assert.ok(rects.save.top >= 0 && rects.save.bottom <= 441, `phone kb-open save rect: ${JSON.stringify(rects.save)}`);
+          assert.ok(rects.paste.top >= 0 && rects.paste.bottom <= 441, `phone kb-open paste rect: ${JSON.stringify(rects.paste)}`);
+          await page.evaluate(() => {
+            document.documentElement.classList.remove("kb-open");
+            document.documentElement.style.removeProperty("--vh");
+            document.documentElement.style.removeProperty("--vtop");
+          });
+        }
+
+        // Regression #7 (paste guard): clicking Save while unapplied text sits in paste box must NOT discard it.
+        await dlg.locator("#kb-grp-block-save").click();
+        await dlg.locator(".kb-grp-alert").waitFor({ state: "visible" });
+        assert.match(await dlg.locator(".kb-grp-alert").textContent(), /未加入名单/);
+        assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行");
+        await dlg.locator("#kb-grp-block-paste").fill("");
+
+        // Inject a 409 conflict on step 2 (the block-list save after turn-off): search stays OFF, sheet stays open and keeps edits.
         await page.evaluate(() => {
           const prev = window.fetch;
           let postN = 0;
@@ -103,7 +148,6 @@ test("colleague search summary card and editor sheets work across phone, foldabl
         await dlg.locator(".kb-grp-alert").waitFor({ state: "visible" });
         assert.equal(await dlg.isVisible(), true);
         assert.equal(await page.locator("#kb-group-enabled").getAttribute("aria-checked"), "false", `${vp.name}: stayed off after step 2 failure`);
-        assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行");
         assert.match(await dlg.locator("#kb-grp-block-list").textContent(), /示例屏蔽词-新/);
 
         // Retry succeeds: stays off, pending is "not counted yet" (never 0) and the switch is unavailable.
@@ -119,6 +163,102 @@ test("colleague search summary card and editor sheets work across phone, foldabl
         // Wait for next poll (~3s) or trigger inspect; once pending > 0 arrives, switch stays unavailable.
         await page.waitForFunction(() => /未判完的 340 条暂不给/.test(document.querySelector("#kb-group-card .kb-grp-prog")?.textContent || ""), null, { timeout: 6000 });
         assert.equal(await page.locator("#kb-group-enabled").isDisabled(), true, `${vp.name}: switch unavailable while pending > 0`);
+
+        // Browser regressions for concurrent writers & slow save (run on desktop-1440).
+        if (vp.name === "desktop-1440") {
+          // Concurrent writer #1 (P0): open withheld sheet during polling; another device saves a newer version with a new restriction;
+          // polling fetches the newer version, then Save MUST still send the draft's base version, hit 409, and merge both restrictions.
+          await page.locator("#kb-group-open-block").click();
+          await dlg.waitFor({ state: "visible" });
+          await dlg.locator("#kb-grp-block-paste-toggle").click();
+          await dlg.locator("#kb-grp-block-paste").fill("本端新增词");
+          await dlg.locator("#kb-grp-block-paste-apply").click();
+
+          // Simulate second device adding "另一端屏蔽词" directly on the mock server before the next poll.
+          await page.evaluate(async () => {
+            const cur = await (await fetch("/api/super/kb/group")).json();
+            const dep = await (await fetch("/api/super/asker-departments")).json();
+            const res = await fetch("/api/super/kb/group", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                enabled: false,
+                version: cur.version,
+                takeover: cur.takeover,
+                departments: dep.digest,
+                block: [{ text: "另一端屏蔽词", mention: true }, ...cur.block],
+              }),
+            });
+            if (!res.ok) throw new Error("second writer failed: " + res.status);
+          });
+          // Let at least one poll tick fire before saving.
+          await page.waitForTimeout(3300);
+          await dlg.locator("#kb-grp-block-save").click();
+          await dlg.locator(".kb-grp-alert").waitFor({ state: "visible" });
+          assert.match(await dlg.locator(".kb-grp-alert").textContent(), /合并/);
+          const mergedText = await dlg.locator("#kb-grp-block-list").textContent();
+          assert.match(mergedText, /另一端屏蔽词/, "concurrent writer's restriction merged into sheet");
+          assert.match(mergedText, /本端新增词/, "local addition kept after merge");
+
+          // Slow save regression (#7): delay POST, assert controls lock, close + open depts sheet -> stale reply must not close depts sheet.
+          await page.evaluate(() => {
+            const prev = window.fetch;
+            window.__releaseSlowSave = null;
+            let delayed = false;
+            window.fetch = (input, init) => {
+              const url = typeof input === "string" ? input : input.url;
+              if (!delayed && init?.method === "POST" && url.includes("/api/super/kb/group")) {
+                delayed = true;
+                return new Promise((resolve) => {
+                  window.__releaseSlowSave = () => resolve(prev(input, init));
+                });
+              }
+              return prev(input, init);
+            };
+          });
+          await dlg.locator("#kb-grp-block-save").click();
+          await page.waitForFunction(() => typeof window.__releaseSlowSave === "function");
+          assert.equal(await dlg.locator("#kb-grp-block-search").isDisabled(), true, "search locked during slow save");
+          assert.equal(await dlg.locator('[data-kb-grp-rm-block="0"]').isDisabled(), true, "remove button locked during slow save");
+          assert.equal(await dlg.locator('[data-kb-grp-tab="names"]').isDisabled(), true, "tab locked during slow save");
+
+          // Close withheld sheet and open departments sheet while slow save is still in flight.
+          await dlg.locator('[data-kb-grp-act="close"]').first().click();
+          await dlg.waitFor({ state: "hidden" });
+          await page.locator("#kb-group-open-depts").click();
+          await dlg.waitFor({ state: "visible" });
+          assert.match(await dlg.locator("h3").textContent(), /可提问部门/);
+          await page.evaluate(() => window.__releaseSlowSave());
+          await page.waitForTimeout(200);
+          assert.equal(await dlg.isVisible(), true, "old slow save must not close newly opened departments sheet");
+          assert.match(await dlg.locator("h3").textContent(), /可提问部门/);
+
+          // Concurrent writer #2 (departments): another device removes a department -> 409 merges without resurrecting removed dept.
+          const firstDept = (await dlg.locator(".kb-grp-item-name").first().textContent()).trim();
+          await dlg.locator("#kb-grp-dept-paste-toggle").click();
+          await dlg.locator("#kb-grp-dept-paste").fill("示例组织 / 并发新增部门");
+          await dlg.locator("#kb-grp-dept-paste-apply").click();
+          await page.evaluate(async (rmName) => {
+            const cur = await (await fetch("/api/super/asker-departments")).json();
+            const res = await fetch("/api/super/asker-departments", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                digest: cur.digest,
+                departments: cur.departments.filter((d) => d !== rmName),
+              }),
+            });
+            if (!res.ok) throw new Error("dept writer failed: " + res.status);
+          }, firstDept);
+          await dlg.locator("#kb-grp-dept-save").click();
+          await dlg.locator(".kb-grp-alert").waitFor({ state: "visible" });
+          assert.match(await dlg.locator(".kb-grp-alert").textContent(), /合并/);
+          await dlg.locator("#kb-grp-dept-search").fill(firstDept);
+          assert.match(await dlg.locator("#kb-grp-dept-list").textContent(), /没有匹配项/, "removed dept must not be resurrected");
+          await dlg.locator("#kb-grp-dept-search").fill("");
+          await dlg.locator("#kb-grp-dept-save").click();
+          await dlg.waitFor({ state: "hidden" });
+        }
 
         // Inspect ("查原因") sheet opens and filters.
         await inspectBtn.click();

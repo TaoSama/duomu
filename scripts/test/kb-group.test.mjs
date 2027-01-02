@@ -197,8 +197,11 @@ function groupFixture(cfg, { lang = "zh", departments, inspect } = {}) {
       posts.push({ path, body: structuredClone(opts.body) });
       if (server.deptFail) throw server.deptFail;
       if (Array.isArray(opts.body.departments)) {
+        if (opts.body.digest !== server.departments.digest) {
+          throw Object.assign(new Error("changed"), { status: 409, code: "changed" });
+        }
         const list = [...new Set(opts.body.departments.map((s) => s.trim()).filter(Boolean))].sort();
-        server.departments = { count: list.length, at: "2026-12-30T10:00:00Z", digest: "d-saved", departments: list };
+        server.departments = { count: list.length, at: "2026-12-30T10:00:00Z", digest: "d-saved-" + posts.length, departments: list };
       } else {
         const p = server.departments.proposed;
         server.departments = { count: p.count, at: "2026-12-30T10:00:00Z", digest: "d1", departments: ["示例组织 / 部门甲", ...(p.added || [])] };
@@ -215,15 +218,23 @@ function groupFixture(cfg, { lang = "zh", departments, inspect } = {}) {
     }
     posts.push({ path, body: structuredClone(opts.body) });
     if (server.fail) throw server.fail;
+    if (opts.body.version !== server.cfg.version) {
+      throw Object.assign(new Error("changed"), { status: 409, code: "changed" });
+    }
     const { departments: _, ...rest } = opts.body;
     const same = JSON.stringify(rest.block) === JSON.stringify(server.cfg.block);
+    // Enforce the real backend 409 code=pending guard (enabled=true requires unchanged block, no problem, and real pending=0).
+    if (rest.enabled && (!same || server.cfg.pending !== 0 || server.cfg.problem)) {
+      throw Object.assign(new Error("pending"), { status: 409, code: "pending" });
+    }
     server.cfg = {
       ...server.cfg,
       ...rest,
+      problem: "",
       version: opts.body.version + 1,
-      pending: same ? server.cfg.pending : null,
-      allowed: same ? server.cfg.allowed : undefined,
-      blocked: same ? server.cfg.blocked : undefined,
+      pending: null,
+      allowed: undefined,
+      blocked: undefined,
     };
     return structuredClone(server.cfg);
   };
@@ -296,26 +307,37 @@ test("departments sheet searches, bulk-pastes, removes and saves 116 departments
   assert.equal(dlg.open, false);
 });
 
-test("withheld sheet shows paid-model warning, blocks no-op save, and saves edited lists", async () => {
+test("withheld sheet shows paid-model warning only when mentions change, blocks no-op save, and saves edited lists", async () => {
   const f = groupFixture(saved);
   await f.shared.hydrateKBGroupCard(f.root);
   await settle();
 
   await f.root.querySelector("#kb-group-open-block").click();
   const dlg = f.sheet();
-  assert.match(dlg.querySelector("#kb-grp-recheck-note").textContent, /付费小模型重判全库/);
+  assert.equal(dlg.querySelector("#kb-grp-recheck-note"), null, "no paid-model note before mentions change");
   assert.equal(dlg.querySelector("#kb-grp-block-save").disabled, true);
 
-  // Add then remove the exact same item -> net no-op -> save stays disabled and posts nothing.
+  // Changing only by-name items needs no model -> no paid-model line.
+  await dlg.querySelector('[data-kb-grp-tab="names"]').click();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("仅按名项目");
+  await dlg.querySelector("#kb-grp-block-paste-apply").click();
+  assert.equal(dlg.querySelector("#kb-grp-recheck-note"), null, "by-name change shows no paid-model line");
+  await dlg.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
+  await dlg.querySelector('[data-kb-grp-tab="mentions"]').click();
+
+  // Add then remove the exact same mention -> paid-model line appears while changed, vanishes on net no-op.
   await dlg.querySelector("#kb-grp-block-paste-toggle").click();
   await dlg.querySelector("#kb-grp-block-paste").input("丙项目");
   await dlg.querySelector("#kb-grp-block-paste-apply").click();
+  assert.match(dlg.querySelector("#kb-grp-recheck-note").textContent, /付费小模型重判/);
   assert.equal(dlg.querySelector("#kb-grp-block-save").disabled, false);
   await dlg.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
+  assert.equal(dlg.querySelector("#kb-grp-recheck-note"), null);
   assert.equal(dlg.querySelector("#kb-grp-block-save").disabled, true);
   assert.equal(f.posts.length, 0);
 
-  // Now add a real item and save -> triggers re-marking progress.
+  // Now add a real mention item and save -> triggers re-marking progress.
   await dlg.querySelector("#kb-grp-block-paste-toggle").click();
   await dlg.querySelector("#kb-grp-block-paste").input("丙项目");
   await dlg.querySelector("#kb-grp-block-paste-apply").click();
@@ -402,12 +424,9 @@ test("save conflict, offline, and server failure keep the sheet open and preserv
     await f.root.querySelector("#kb-group-open-block").click();
     const dlg = f.sheet();
 
-    // Add one item AND leave unapplied text in the paste box.
     await dlg.querySelector("#kb-grp-block-paste-toggle").click();
     await dlg.querySelector("#kb-grp-block-paste").input("丁项目");
     await dlg.querySelector("#kb-grp-block-paste-apply").click();
-    await dlg.querySelector("#kb-grp-block-paste-toggle").click();
-    await dlg.querySelector("#kb-grp-block-paste").input("未点击加入的草稿");
 
     if (mode === "conflict") {
       f.server.fail = Object.assign(new Error("changed"), { status: 409, code: "changed" });
@@ -424,7 +443,6 @@ test("save conflict, offline, and server failure keep the sheet open and preserv
 
     assert.equal(dlg.open, true, `${mode}: sheet stays open`);
     assert.match(dlg.innerHTML, /丁项目/, `${mode}: added item kept`);
-    assert.equal(dlg.querySelector("#kb-grp-block-paste").value, "未点击加入的草稿", `${mode}: paste draft kept`);
     if (mode === "conflict") assert.match(dlg.innerHTML, /名单刚在别处改过/);
     if (mode === "offline") assert.match(dlg.innerHTML, /网络已断开/);
     if (mode === "server") assert.match(dlg.innerHTML, /没保存上/);
@@ -480,6 +498,9 @@ test("language switch updates open sheet and card while preserving unsaved edits
   await settle();
   await f.root.querySelector("#kb-group-open-block").click();
   const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("新增提及词");
+  await dlg.querySelector("#kb-grp-block-paste-apply").click();
   await dlg.querySelector("#kb-grp-block-paste-toggle").click();
   await dlg.querySelector("#kb-grp-block-paste").input("草稿行");
   f.i18n.setLang("en");
@@ -544,11 +565,12 @@ test("saving a changed withheld list while enabled warns, turns off first then s
 
   await f.root.querySelector("#kb-group-open-block").click();
   const dlg = f.sheet();
-  assert.match(dlg.querySelector("#kb-grp-recheck-note").textContent, /先关闭搜索.*付费小模型重判全库/);
+  assert.match(dlg.querySelector("#kb-grp-recheck-note").textContent, /保存先关搜索，需手动再开/);
 
   await dlg.querySelector("#kb-grp-block-paste-toggle").click();
   await dlg.querySelector("#kb-grp-block-paste").input("戊项目");
   await dlg.querySelector("#kb-grp-block-paste-apply").click();
+  assert.match(dlg.querySelector("#kb-grp-recheck-note").textContent, /先关搜索.*付费小模型重判.*手动再开/);
   await dlg.querySelector("#kb-grp-block-save").click();
   await settle();
 
@@ -563,7 +585,7 @@ test("saving a changed withheld list while enabled warns, turns off first then s
   assert.equal(f.root.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "false");
   assert.equal(f.root.querySelector("#kb-group-enabled").disabled, true);
 
-  // 2) Step 2 fails: stays off, keeps sheet open with edits & paste draft, retry does only step 2.
+  // 2) Step 2 fails: stays off, keeps sheet open with edits, retry does only step 2.
   const f2 = groupFixture({ ...saved, enabled: true, pending: 0 });
   let postCount = 0;
   const origApi = f2.shared.api;
@@ -583,8 +605,6 @@ test("saving a changed withheld list while enabled warns, turns off first then s
   await dlg2.querySelector("#kb-grp-block-paste-toggle").click();
   await dlg2.querySelector("#kb-grp-block-paste").input("己项目");
   await dlg2.querySelector("#kb-grp-block-paste-apply").click();
-  await dlg2.querySelector("#kb-grp-block-paste-toggle").click();
-  await dlg2.querySelector("#kb-grp-block-paste").input("未提交的粘贴草稿");
 
   await dlg2.querySelector("#kb-grp-block-save").click();
   await settle();
@@ -593,8 +613,7 @@ test("saving a changed withheld list while enabled warns, turns off first then s
   assert.equal(f2.root.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "false", "UI reflects switch stayed off");
   assert.equal(dlg2.open, true, "sheet remains open");
   assert.match(dlg2.innerHTML, /己项目/, "added item preserved");
-  assert.equal(dlg2.querySelector("#kb-grp-block-paste").value, "未提交的粘贴草稿", "paste draft preserved");
-  assert.match(dlg2.innerHTML, /没保存上/);
+  assert.match(dlg2.innerHTML, /搜索已先关闭/);
 
   // Retry succeeds with 1 POST (already off) and never turns back on.
   await dlg2.querySelector("#kb-grp-block-save").click();
@@ -602,4 +621,268 @@ test("saving a changed withheld list while enabled warns, turns off first then s
   assert.equal(postCount, 3, "retry only needed step 2");
   assert.equal(dlg2.open, false);
   assert.equal(f2.server.cfg.enabled, false, "never re-enabled automatically");
+});
+
+test("regression #1 (P0): polling a newer version never replaces draft baseVersion and conflict merges restrictions", async () => {
+  const v2 = {
+    enabled: false, version: 2, takeover: 1, allowed: 10, blocked: 2, pending: 5,
+    block: [{ text: "甲项目", mention: true }, { text: "乙项目" }],
+  };
+  const f = groupFixture(v2);
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  // Open withheld draft at v2 and add local restriction "丙项目".
+  await f.root.querySelector("#kb-group-open-block").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("丙项目");
+  await dlg.querySelector("#kb-grp-block-paste-apply").click();
+
+  // Another device adds "绝密项目" and saves v3; polling fetches v3 into background card.
+  f.server.cfg = {
+    ...v2, version: 3, pending: 4,
+    block: [{ text: "甲项目", mention: true }, { text: "绝密项目", mention: true }, { text: "乙项目" }],
+  };
+  assert.ok(f.timers.length >= 1, "poll scheduled while pending > 0");
+  await f.timers.at(-1)();
+  await settle();
+
+  // Saving MUST send the draft's original version (2), hit 409, and merge "绝密项目" + "丙项目" for review.
+  await dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].body.version, 2, "must send draft baseVersion 2, not polled v3");
+  assert.equal(dlg.open, true, "sheet stays open after 409 conflict");
+  assert.match(dlg.innerHTML, /绝密项目/, "other device's new restriction merged in");
+  assert.match(dlg.innerHTML, /丙项目/, "human's own addition kept");
+  assert.match(dlg.innerHTML, /合并/);
+
+  // Retrying after reviewing the merged list sends v3 with BOTH restrictions.
+  await dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].body.version, 3);
+  const savedTexts = f.posts[1].body.block.map((b) => b.text);
+  assert.ok(savedTexts.includes("绝密项目"), "other device's restriction preserved on save");
+  assert.ok(savedTexts.includes("丙项目"), "human's addition preserved on save");
+  assert.equal(dlg.open, false);
+});
+
+test("regression #2: department 409 conflict merges only human additions/removals and never resurrects removed items", async () => {
+  const f = groupFixture(saved, {
+    departments: {
+      count: 3, at: "2026-12-01T10:00:00Z", digest: "d1",
+      departments: ["示例组织 / 部门甲", "示例组织 / 部门乙", "示例组织 / 部门丙"],
+    },
+  });
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  // Open departments sheet at d1 and add "部门丁".
+  await f.root.querySelector("#kb-group-open-depts").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-dept-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-dept-paste").input("示例组织 / 部门丁");
+  await dlg.querySelector("#kb-grp-dept-paste-apply").click();
+
+  // Another device removes "部门乙" and saves d2.
+  f.server.departments = {
+    count: 2, at: "2026-12-02T10:00:00Z", digest: "d2",
+    departments: ["示例组织 / 部门甲", "示例组织 / 部门丙"],
+  };
+
+  // First save sends d1 -> hits 409, merges only "部门丁" onto d2 (does NOT restore "部门乙").
+  await dlg.querySelector("#kb-grp-dept-save").click();
+  await settle();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].body.digest, "d1");
+  assert.equal(dlg.open, true);
+  assert.match(dlg.querySelector("#kb-grp-dept-list").innerHTML, /部门丁/);
+  assert.doesNotMatch(dlg.querySelector("#kb-grp-dept-list").innerHTML, /部门乙/, "must not resurrect removed department");
+
+  // Retry sends d2 without "部门乙".
+  await dlg.querySelector("#kb-grp-dept-save").click();
+  await settle();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].body.digest, "d2");
+  assert.ok(f.posts[1].body.departments.includes("示例组织 / 部门丁"));
+  assert.ok(!f.posts[1].body.departments.includes("示例组织 / 部门乙"), "removed department stays gone");
+  assert.equal(dlg.open, false);
+});
+
+test("regression #3: page re-mount on language switch keeps open sheet and draft intact", async () => {
+  const f = groupFixture(saved);
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  await f.root.querySelector("#kb-group-open-block").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("示例新增词");
+  await dlg.querySelector("#kb-grp-block-paste-apply").click();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("未点击加入的草稿");
+
+  // Simulate real app refreshAllForLang(): stopKBGroupPoll() -> setLang("en") -> re-hydrate into a brand new root.
+  f.shared.stopKBGroupPoll();
+  f.i18n.setLang("en");
+  const newRoot = makeNode("section");
+  newRoot.id = "kb-group-card";
+  await f.shared.hydrateKBGroupCard(newRoot);
+  await settle();
+
+  assert.equal(dlg.open, true, "sheet stays open across re-mount");
+  assert.match(dlg.innerHTML, /Withheld content/);
+  assert.match(dlg.innerHTML, /示例新增词/, "added draft item preserved");
+  assert.equal(dlg.querySelector("#kb-grp-block-paste").value, "未点击加入的草稿", "paste draft preserved");
+});
+
+test("regression #5: network drop or error on step 1 (turn off) saves nothing, keeps search ON, and says so plainly", async () => {
+  for (const lang of ["zh", "en"]) {
+    for (const mode of ["offline", "server"]) {
+      const f = groupFixture({ ...saved, enabled: true, pending: 0 }, { lang });
+      await f.shared.hydrateKBGroupCard(f.root);
+      await settle();
+
+      await f.root.querySelector("#kb-group-open-block").click();
+      const dlg = f.sheet();
+      await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+      await dlg.querySelector("#kb-grp-block-paste").input("庚项目");
+      await dlg.querySelector("#kb-grp-block-paste-apply").click();
+
+      if (mode === "offline") {
+        f.sandbox.globalThis.navigator.onLine = false;
+        f.server.fail = new f.sandbox.TypeError("Failed to fetch");
+      } else {
+        f.server.fail = Object.assign(new Error("boom"), { status: 500 });
+      }
+
+      await dlg.querySelector("#kb-grp-block-save").click();
+      await settle();
+
+      assert.equal(f.posts.length, 1, `${lang}/${mode}: step 2 must never be sent after step 1 fails`);
+      assert.equal(f.server.cfg.enabled, true, `${lang}/${mode}: search remains enabled on server`);
+      assert.equal(f.root.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true", `${lang}/${mode}: never show switch as off`);
+      assert.equal(dlg.open, true, `${lang}/${mode}: sheet stays open`);
+      assert.match(dlg.innerHTML, /庚项目/, `${lang}/${mode}: edited item kept`);
+      const alertText = dlg.querySelector(".kb-grp-alert").textContent;
+      if (lang === "zh") assert.match(alertText, /搜索仍开着.*旧名单/, `${lang}/${mode}: ${alertText}`);
+      else assert.match(alertText, /Search (is|may) still be on with the old list|Search is still on with the old list/, `${lang}/${mode}: ${alertText}`);
+    }
+  }
+});
+
+test("regression #7: locks edits during slow save, prevents stale reply from closing new sheet, and guards unapplied paste text", async () => {
+  const f = groupFixture(saved);
+  let resolveSlow;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && opts?.body) {
+      return new Promise((resolve) => {
+        resolveSlow = () => resolve(origApi(path, opts));
+      });
+    }
+    return origApi(path, opts);
+  };
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  await f.root.querySelector("#kb-group-open-block").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("辛项目");
+  await dlg.querySelector("#kb-grp-block-paste-apply").click();
+
+  // Unapplied paste text must NOT vanish on save.
+  await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg.querySelector("#kb-grp-block-paste").input("还没点加入的行");
+  await dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(f.posts.length, 0, "does not submit while unapplied paste text exists");
+  assert.equal(dlg.open, true);
+  assert.equal(dlg.querySelector("#kb-grp-block-paste").value, "还没点加入的行", "unapplied paste text kept");
+  assert.match(dlg.querySelector(".kb-grp-alert").textContent, /未加入名单/);
+
+  // Clear paste text and start slow save -> all editing controls lock immediately.
+  await dlg.querySelector("#kb-grp-block-paste").input("");
+  const savePromise = dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(dlg.querySelector("#kb-grp-block-search").disabled, true, "search locked during save");
+  assert.equal(dlg.querySelector("#kb-grp-block-paste-toggle").disabled, true, "paste toggle locked during save");
+  assert.equal(dlg.querySelector('[data-kb-grp-rm-block="0"]').disabled, true, "remove buttons locked during save");
+  assert.equal(dlg.querySelector('[data-kb-grp-tab="names"]').disabled, true, "tabs locked during save");
+
+  // Clicking remove while saving does nothing.
+  await dlg.querySelector('[data-kb-grp-rm-block="0"]').click();
+  assert.match(dlg.innerHTML, /辛项目/, "item not removed while locked");
+
+  // Close sheet during slow save and open departments sheet -> old reply must NOT close the new sheet.
+  await dlg.querySelector('[data-kb-grp-act="close"]').click();
+  await f.root.querySelector("#kb-group-open-depts").click();
+  const newDlg = f.sheet();
+  assert.equal(newDlg.open, true);
+  assert.match(newDlg.innerHTML, /可提问部门/);
+
+  resolveSlow();
+  await savePromise;
+  await settle();
+  assert.equal(newDlg.open, true, "stale save reply must NOT close newly opened sheet");
+  assert.match(newDlg.innerHTML, /可提问部门/);
+});
+
+test("regression #t119930: damaged and takeover with search on recover cleanly by saving enabled=false", async () => {
+  for (const problem of ["damaged", "takeover"]) {
+    for (const changed of [false, true]) {
+      for (const pending of [null, 0]) {
+        const f = groupFixture({ ...saved, enabled: true, problem, pending });
+        await f.shared.hydrateKBGroupCard(f.root);
+        await settle();
+
+        // Card alert tells the user saving leaves search off and needs manual re-enable.
+        assert.match(f.root.innerHTML, /保存后搜索会关闭/);
+        // Turning search off via switch stays possible for takeover (server accepts it), disabled for damaged.
+        const sw = f.root.querySelector("#kb-group-enabled");
+        assert.equal(sw.disabled, problem === "damaged", `${problem}/${changed}/${pending}: switch disabled check`);
+
+        await f.root.querySelector("#kb-group-open-block").click();
+        const dlg = f.sheet();
+        if (changed) {
+          await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+          await dlg.querySelector("#kb-grp-block-paste").input("核对补充词");
+          await dlg.querySelector("#kb-grp-block-paste-apply").click();
+        }
+        assert.equal(dlg.querySelector("#kb-grp-block-save").disabled, false, `${problem}/${changed}/${pending}: save enabled`);
+        await dlg.querySelector("#kb-grp-block-save").click();
+        await settle();
+
+        assert.equal(f.posts.length, 1, `${problem}/${changed}/${pending}: clears problem in 1 POST`);
+        assert.equal(f.posts[0].body.enabled, false, `${problem}/${changed}/${pending}: must send enabled=false`);
+        assert.equal(dlg.open, false, `${problem}/${changed}/${pending}: recovery save succeeds`);
+        assert.equal(f.server.cfg.problem, "", `${problem}/${changed}/${pending}: problem cleared`);
+        assert.equal(f.server.cfg.enabled, false, `${problem}/${changed}/${pending}: search left off`);
+        assert.equal(f.root.querySelector("#kb-group-enabled").disabled, true, `${problem}/${changed}/${pending}: switch waits for fresh real 0`);
+
+        // After polling brings a fresh real 0, switch becomes available again.
+        f.server.cfg = { ...f.server.cfg, allowed: 18, blocked: 6, pending: 0 };
+        assert.ok(f.timers.length >= 1, `${problem}/${changed}/${pending}: polls for fresh count`);
+        await f.timers.at(-1)();
+        await settle();
+        assert.equal(f.root.querySelector("#kb-group-enabled").disabled, false, `${problem}/${changed}/${pending}: switch enabled once fresh 0 arrives`);
+      }
+    }
+  }
+
+  // Direct switch turn-off works on takeover when enabled=true.
+  const ft = groupFixture({ ...saved, enabled: true, problem: "takeover", pending: null });
+  await ft.shared.hydrateKBGroupCard(ft.root);
+  await settle();
+  const swt = ft.root.querySelector("#kb-group-enabled");
+  assert.equal(swt.disabled, false, "takeover with search on allows turning search off directly");
+  await swt.click();
+  await settle();
+  assert.equal(ft.posts.length, 1);
+  assert.equal(ft.posts[0].body.enabled, false);
+  assert.equal(ft.server.cfg.enabled, false);
 });
