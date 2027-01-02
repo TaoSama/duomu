@@ -45,30 +45,35 @@ test("Codex panel and resume errors localize in Chinese and English and follow l
   const ctx = createEnv("zh");
   const zhResume = "Codex 正在会话恢复列表，请先在终端里选择要恢复的会话";
   const zhPanel = "Codex 终端当前被面板挡住且未能自动关闭，请先在终端关闭后再发";
+  const zhPanelNamed = "Codex 终端当前被 /diff 面板挡住且未能自动关闭，请先在终端关闭后再发";
   const zhManual = "Codex 终端正打开 /statusline 面板，未自动关闭，请先在终端关闭后再发";
   const zhDraft = "Codex 终端输入框里已有未发送的草稿，已保留草稿未发送，请先在终端处理";
 
   assert.equal(ctx.DuomuI18n.localizeServerText(zhResume), zhResume);
   assert.equal(ctx.DuomuI18n.localizeServerText(zhPanel), zhPanel);
+  assert.equal(ctx.DuomuI18n.localizeServerText(zhPanelNamed), zhPanelNamed);
   assert.equal(ctx.DuomuI18n.localizeServerText(zhManual), zhManual);
   assert.equal(ctx.DuomuI18n.localizeServerText(zhDraft), zhDraft);
 
   ctx.DuomuI18n.setLang("en");
   const enResume = ctx.DuomuI18n.localizeServerText(zhResume);
   const enPanel = ctx.DuomuI18n.localizeServerText(zhPanel);
+  const enPanelNamed = ctx.DuomuI18n.localizeServerText(zhPanelNamed);
   const enManual = ctx.DuomuI18n.localizeServerText(zhManual);
   const enDraft = ctx.DuomuI18n.localizeServerText(zhDraft);
-  for (const out of [enResume, enPanel, enManual, enDraft]) {
+  for (const out of [enResume, enPanel, enPanelNamed, enManual, enDraft]) {
     assert.equal(hasChinese(out), false, `leaked Chinese: ${out}`);
   }
   assert.match(enResume, /resume-session list/i);
   assert.match(enPanel, /panel.*closed/i);
+  assert.match(enPanelNamed, /\/diff panel.*close it/i);
   assert.match(enManual, /\/statusline.*close it/i);
   assert.match(enDraft, /unsent draft/i);
 
   // Also strip raw HerdrError code prefixes from older nodes.
   assert.equal(ctx.DuomuI18n.localizeServerText("codex_resume_picker: " + zhResume), enResume);
   assert.equal(ctx.DuomuI18n.localizeServerText("codex_panel_open: " + zhPanel), enPanel);
+  assert.equal(ctx.DuomuI18n.localizeServerText("codex_panel_open: " + zhPanelNamed), enPanelNamed);
   assert.equal(ctx.DuomuI18n.localizeServerText("codex_panel_manual: " + zhManual), enManual);
   assert.equal(ctx.DuomuI18n.localizeServerText("codex_draft_present: " + zhDraft), enDraft);
 
@@ -132,7 +137,13 @@ test("pane composer maps codex_resume_picker and codex_panel_open in both langua
   nextErr = Object.assign(new Error("raw"), { code: "codex_panel_open" });
   await assert.rejects(() => send("hi", Promise.resolve("hi")), /panel.*closed/i);
 
+  nextErr = Object.assign(new Error("Codex 终端当前被 /diff 面板挡住且未能自动关闭，请先在终端关闭后再发"), { code: "codex_panel_open" });
+  await assert.rejects(() => send("hi", Promise.resolve("hi")), /\/diff panel/i);
+
   env.DuomuI18n.setLang("zh");
+  await assert.rejects(() => send("hi", Promise.resolve("hi")), /\/diff 面板挡住/);
+
+  nextErr = Object.assign(new Error("raw"), { code: "codex_panel_open" });
   await assert.rejects(() => send("hi", Promise.resolve("hi")), /面板挡住/);
 
   nextErr = Object.assign(new Error("Codex 终端正打开 /rename 面板，未自动关闭，请先在终端关闭后再发"), { code: "codex_panel_manual" });

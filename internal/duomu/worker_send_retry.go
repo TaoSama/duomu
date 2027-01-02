@@ -266,6 +266,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	}
 	kind := deref(agent.Agent)
 	panelDismissed := false
+	dismissedPanel := ""
 	if externalKinds[kind] == "codex" {
 		panelKind, panelName := detectCodexPanel(screenText)
 		switch panelKind {
@@ -280,13 +281,6 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 			sp.mu.Unlock()
 			return true
 		case codexPanelClosable:
-			look0 := promptLook{kind: kind, status: agent.AgentStatus, seq: agent.StateSeq}
-			if isCodexWorking(look0, screenText) {
-				sp.mu.Lock()
-				sp.finishDeliveryLocked(target, list, false, codexPanelManualMessage(panelName))
-				sp.mu.Unlock()
-				return true
-			}
 			dismissCtx, cancelDismiss := context.WithTimeout(ctx, 3*time.Second)
 			release, _, lockErr := h.lockCodexPane(dismissCtx, pane)
 			if lockErr != nil {
@@ -296,8 +290,11 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 				sp.mu.Unlock()
 				return true
 			}
+			// Always re-read live state and screen under lockCodexPane before
+			// deciding whether to press Esc so a screen change while waiting
+			// for the lock never receives a stale Esc.
 			escLeft := codexPanelDismissMaxEsc
-			_, _, err := h.guardCodexScreen(dismissCtx, pane, look0, screenText, &escLeft, true, false)
+			lockedLook, lockedScreen, seenLocked, dismissed, err := h.readGuardedCodexLocked(dismissCtx, pane, "", &escLeft, true, false)
 			release()
 			cancelDismiss()
 			if err != nil {
@@ -305,32 +302,25 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 				sp.mu.Lock()
 				if errors.As(err, &he) && isCodexPanelBlockedCode(he.Code) {
 					sp.finishDeliveryLocked(target, list, false, he.Message)
+				} else if errors.As(err, &he) && he.Code == "agent_blocked" {
+					sp.holdRouterWorkerRetryLocked(target, list, "等待会话对话框确认超时，未自动重发，请核对会话")
 				} else {
 					sp.holdRouterWorkerRetryLocked(target, list, "重试前未能关闭 Codex 面板，未自动重发，请核对会话")
 				}
 				sp.mu.Unlock()
 				return true
 			}
-			panelDismissed = true
-			agent, screenText, ok = readRetryScreen()
-			if !ok {
+			if !seenLocked {
+				sp.mu.Lock()
+				sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端屏幕，未自动重发，请核对会话")
+				sp.mu.Unlock()
 				return true
 			}
-			kind = deref(agent.Agent)
-			if externalKinds[kind] == "codex" {
-				if afterKind, afterPanel := detectCodexPanel(screenText); afterKind != codexPanelNone {
-					msg := codexPanelOpenMessage
-					if afterKind == codexPanelResume {
-						msg = codexResumePickerMessage
-					} else if afterKind == codexPanelManual {
-						msg = codexPanelManualMessage(afterPanel)
-					}
-					sp.mu.Lock()
-					sp.finishDeliveryLocked(target, list, false, msg)
-					sp.mu.Unlock()
-					return true
-				}
-			}
+			panelDismissed = dismissed
+			dismissedPanel = panelName
+			agent.AgentStatus = lockedLook.status
+			kind = lockedLook.kind
+			screenText = lockedScreen
 		}
 	}
 	if agent.AgentStatus == "blocked" || screenAsks(screenText) {
@@ -375,7 +365,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		ready, hasDraft := codexComposerAfterDismiss(screenText)
 		if !ready {
 			sp.mu.Lock()
-			sp.finishDeliveryLocked(target, list, false, codexPanelOpenMessage)
+			sp.finishDeliveryLocked(target, list, false, codexPanelOpenMessageFor(dismissedPanel))
 			sp.mu.Unlock()
 			return true
 		}

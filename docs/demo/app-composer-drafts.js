@@ -825,7 +825,9 @@ duomuApp.register(function* (shared) {
             throw new Error(globalThis.DuomuI18n?.t("pane.codexResumePicker") ?? "Codex 正在会话恢复列表，请先在终端里选择要恢复的会话");
           }
           if (err?.code === "codex_panel_open" || err?.message?.includes("codex_panel_open")) {
-            throw new Error(globalThis.DuomuI18n?.t("pane.codexPanelOpen") ?? "Codex 终端当前被面板挡住且未能自动关闭，请先在终端关闭后再发");
+            const raw = (err.message || "").replace(/^codex_panel_open:\s*/, "").trim();
+            const fallback = globalThis.DuomuI18n?.t("pane.codexPanelOpen") ?? "Codex 终端当前被面板挡住且未能自动关闭，请先在终端关闭后再发";
+            throw new Error(raw.startsWith("Codex ") ? (globalThis.DuomuI18n?.localizeServerText?.(raw) ?? raw) : fallback);
           }
           if (err?.code === "codex_draft_present" || err?.message?.includes("codex_draft_present")) {
             throw new Error(globalThis.DuomuI18n?.t("pane.codexDraftPresent") ?? "Codex 终端输入框里已有未发送的草稿，已保留草稿未发送，请先在终端处理");

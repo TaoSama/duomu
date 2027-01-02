@@ -41,28 +41,22 @@ func TestDetectCodexPanelFixtures(t *testing.T) {
 		want      codexPanelKind
 		wantPanel string
 	}{
-		// Positively recognised closable panels from real codex-cli 0.153.4 captures.
+		// Positively recognised closable panels confirmed read-only/non-editable on real codex-cli 0.153.4.
 		{name: "diff pager", fixture: "codex-panel-diff", want: codexPanelClosable, wantPanel: "/diff"},
 		{name: "model picker", fixture: "codex-panel-model", want: codexPanelClosable, wantPanel: "/model"},
 		{name: "model effort sub-panel", fixture: "codex-panel-model-effort", want: codexPanelClosable, wantPanel: "/model"},
 		{name: "permissions picker", fixture: "codex-panel-permissions", want: codexPanelClosable, wantPanel: "/permissions"},
-		{name: "plugins browser untouched", fixture: "codex-panel-plugins", want: codexPanelClosable, wantPanel: "/plugins"},
 		{name: "hooks viewer", fixture: "codex-panel-hooks", want: codexPanelClosable, wantPanel: "/hooks"},
-		{name: "keymap untouched (0 customized)", fixture: "codex-panel-keymap", want: codexPanelClosable, wantPanel: "/keymap"},
+
+		// Recognised interactive/filterable/editable panels: DO NOT press Esc, fail naming the panel.
+		{name: "plugins browser", fixture: "codex-panel-plugins", want: codexPanelManual, wantPanel: "/plugins"},
+		{name: "keymap list", fixture: "codex-panel-keymap", want: codexPanelManual, wantPanel: "/keymap"},
 		{
-			name:      "status modal overlay",
-			screen:    "  Session Status\n  Model: gpt-5.4\n  Context: 12% used\n\n  Press esc to close.\n",
-			want:      codexPanelClosable,
-			wantPanel: "/status",
-		},
-		{
-			name:      "wrapped go-back footer on theme picker untouched",
+			name:      "wrapped go-back footer on theme picker",
 			screen:    "  Select Syntax Theme\n  Type to filter themes...\n› catppuccin-mocha (current)\n\n  Press enter to confirm or\n  esc to go back\n",
-			want:      codexPanelClosable,
+			want:      codexPanelManual,
 			wantPanel: "/theme",
 		},
-
-		// Panels with typed input or unsaved selections: DO NOT press Esc, fail naming the panel.
 		{name: "rename prompt", fixture: "codex-panel-rename", want: codexPanelManual, wantPanel: "/rename"},
 		{name: "feedback menu", fixture: "codex-panel-feedback", want: codexPanelManual, wantPanel: "/feedback"},
 		{name: "custom review prompt", fixture: "codex-panel-review-custom", want: codexPanelManual, wantPanel: "/review"},
@@ -606,8 +600,9 @@ func TestPaneSubmitCodexPanelAndResumeResponses(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode body: %v", err)
 		}
-		if body["code"] != codexPanelOpenCode || body["error"] != codexPanelOpenMessage {
-			t.Errorf("body = %+v, want code=%s error=%q", body, codexPanelOpenCode, codexPanelOpenMessage)
+		wantMsg := codexPanelOpenMessageFor("/permissions")
+		if body["code"] != codexPanelOpenCode || body["error"] != wantMsg {
+			t.Errorf("body = %+v, want code=%s error=%q", body, codexPanelOpenCode, wantMsg)
 		}
 		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 0 {
 			t.Errorf("sent keys=%v said=%q, want [esc] and no prompt", p.sentKeys, p.said)
@@ -1084,6 +1079,290 @@ func TestCodexPanelReCheckedBeforeRetryPasteAndFallback(t *testing.T) {
 		}
 		if len(p.sentKeys) != 0 {
 			t.Fatalf("sentKeys=%v, want 0 (no enter into resume picker)", p.sentKeys)
+		}
+	})
+}
+
+// Replay Group 1: raw recent screens with startup banner and narrowed recognition.
+func TestCodexPanelReplayStartupBannerAndNarrowedRecognition(t *testing.T) {
+	const banner = "╭──────────────────────────────────────────────────────╮\n" +
+		"│ >_ OpenAI Codex (v0.153.4)                           │\n" +
+		"│ model:       gpt-5.4 medium       /model to change   │\n" +
+		"╰──────────────────────────────────────────────────────╯\n"
+
+	t.Run("startup banner above filtered /keymap must not match /status or press Esc", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = banner + strings.Replace(readDialogFixture(t, "codex-panel-keymap"), "Type to search shortcuts", "testquery", 1)
+		if kind, panel := detectCodexPanel(p.screen); kind != codexPanelManual || panel != "/keymap" {
+			t.Fatalf("detectCodexPanel = (%v, %q), want (manual, /keymap)", kind, panel)
+		}
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "hello")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexPanelManualCode || !strings.Contains(he.Message, "/keymap") {
+			t.Fatalf("err = %v, want codex_panel_manual naming /keymap", err)
+		}
+		if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 {
+			t.Fatalf("sentKeys=%v prompts=%d, want 0/0", p.sentKeys, f.count("agent.prompt"))
+		}
+	})
+
+	t.Run("startup banner above /keymap 10 customized must be manual", func(t *testing.T) {
+		screen := banner + strings.Replace(readDialogFixture(t, "codex-panel-keymap"), "0 customized", "10 customized", 1)
+		if kind, panel := detectCodexPanel(screen); kind != codexPanelManual || panel != "/keymap" {
+			t.Fatalf("detectCodexPanel = (%v, %q), want (manual, /keymap)", kind, panel)
+		}
+	})
+
+	t.Run("startup banner above filtered /theme must be manual", func(t *testing.T) {
+		screen := banner + "  Select Syntax Theme\n  solar\n› solarized-dark\n\n  Press enter to confirm or esc to go back\n"
+		if kind, panel := detectCodexPanel(screen); kind != codexPanelManual || panel != "/theme" {
+			t.Fatalf("detectCodexPanel = (%v, %q), want (manual, /theme)", kind, panel)
+		}
+	})
+
+	t.Run("prose mentioning session status before a real question must not press Esc", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = "The session status is listed below.\nWhich output do you prefer?\n\n› 1. Plain\n  2. JSON\n\n  Press enter to confirm or esc to go back\n"
+		if kind, panel := detectCodexPanel(p.screen); kind != codexPanelNone {
+			t.Fatalf("detectCodexPanel = (%v, %q), want none", kind, panel)
+		}
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "answer")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != "agent_blocked" {
+			t.Fatalf("err = %v, want agent_blocked", err)
+		}
+		if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 {
+			t.Fatalf("sentKeys=%v prompts=%d, want 0/0", p.sentKeys, f.count("agent.prompt"))
+		}
+	})
+
+	t.Run("inline /status above usable composer sends directly with 0 Esc", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-status-inline")
+		acceptCodexPrompt(p)
+		if err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "send right away"); err != nil {
+			t.Fatalf("Prompt failed on inline /status: %v", err)
+		}
+		if len(p.sentKeys) != 0 || f.count("agent.prompt") != 1 {
+			t.Fatalf("sentKeys=%v prompts=%d, want 0/1", p.sentKeys, f.count("agent.prompt"))
+		}
+	})
+
+	t.Run("unchanged /diff after Esc reports /diff name in codex_panel_open", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "stuck diff")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/diff") {
+			t.Fatalf("err = %v, want codex_panel_open naming /diff", err)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
+		}
+	})
+
+	t.Run("blank-line multiline draft after /diff closes is preserved", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = "• No previous message to edit.\n\n\n›\n\n  handwritten second paragraph\n\n  gpt-5.4 medium · Context 0% used\n"
+			}
+		}
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "do not clobber multiline draft")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexDraftPresentCode {
+			t.Fatalf("err = %v, want %s", err, codexDraftPresentCode)
+		}
+		if f.count("agent.prompt") != 0 {
+			t.Fatalf("prompts=%d, want 0", f.count("agent.prompt"))
+		}
+	})
+}
+
+// Replay Group 2: screen change while waiting for lock or after paste before Enter.
+func TestCodexPanelReplayScreenChangeOnLockAndAfterPaste(t *testing.T) {
+	t.Run("checkBeforeRetry re-reads under lock and sends 0 Esc when pane turns working", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", PaneID: "wA:p1", Kind: "codex", Thread: mainThread}
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest(http.MethodPost, "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"retry while locked"}`)))
+		tr := sp.st.trigger(sp.st.Entries[0].TriggerID)
+		tr.RetryCount = 1
+		p.status = "idle"
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+
+		release, _, err := sp.s.herdr.lockCodexPane(context.Background(), "wA:p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstReadSeen := make(chan struct{})
+		reads := 0
+		f.onAgentGet = func() {
+			reads++
+			if reads == 1 {
+				close(firstReadSeen)
+			}
+		}
+
+		done := make(chan bool, 1)
+		go func() {
+			done <- sp.checkBeforeRetry(context.Background(), "worker-1", "wA:p1", []*Trigger{tr})
+		}()
+
+		<-firstReadSeen
+		// Give checkBeforeRetry time to reach lockCodexPane, then transition to working.
+		time.Sleep(25 * time.Millisecond)
+		f.mu.Lock()
+		p.status = "working"
+		p.screen = "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n"
+		f.mu.Unlock()
+		release()
+
+		<-done
+		if len(p.sentKeys) != 0 {
+			t.Fatalf("sent stale keys while working: %v", p.sentKeys)
+		}
+	})
+
+	t.Run("launch_pending fallback paste checks screen before Enter and does not press Enter on /resume", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = codexComposerScreen("")
+		p.launchPending = true
+		f.afterSendText = func() {
+			p.screen = readDialogFixture(t, "codex-panel-resume")
+		}
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "fallback paste text")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexResumePickerCode {
+			t.Fatalf("err = %v, want %s", err, codexResumePickerCode)
+		}
+		if f.count("pane.send_text") != 1 || len(p.sentKeys) != 0 {
+			t.Fatalf("send_text=%d sentKeys=%v, want 1 paste and 0 Enter", f.count("pane.send_text"), p.sentKeys)
+		}
+	})
+
+	t.Run("retry paste checks screen before Enter and does not press Enter on /resume", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = codexComposerScreen("")
+		p.dropPrompts = 1
+		f.afterSendText = func() {
+			p.screen = readDialogFixture(t, "codex-panel-resume")
+		}
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "retry paste text")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexResumePickerCode {
+			t.Fatalf("err = %v, want %s", err, codexResumePickerCode)
+		}
+		if f.count("pane.send_text") != 1 || len(p.sentKeys) != 0 {
+			t.Fatalf("send_text=%d sentKeys=%v, want 1 paste and 0 Enter", f.count("pane.send_text"), p.sentKeys)
+		}
+	})
+
+	t.Run("retry paste does not press Enter when pasted text is absent from input box", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = codexComposerScreen("")
+		p.dropPrompts = 1
+		// Leave composer empty after SendText so pasted text never appears in input box.
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "dropped paste text")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" {
+			t.Fatalf("err = %v, want prompt_unconfirmed", err)
+		}
+		if f.count("pane.send_text") != 1 || len(p.sentKeys) != 0 {
+			t.Fatalf("send_text=%d sentKeys=%v, want 1 paste and 0 Enter", f.count("pane.send_text"), p.sentKeys)
+		}
+	})
+}
+
+// Replay Group 3: original message already visible after closing panel (no duplicate send).
+func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
+	for _, status := range []string{"idle", "blocked"} {
+		t.Run("first_submit_taken_covered_by_diff_"+status, func(t *testing.T) {
+			f, sp, p := simCodexAgent(t)
+			p.screen = codexComposerScreen("")
+			p.status = "idle"
+			accepted := 0
+			p.onPrompt = func(text string) {
+				accepted++
+				// Do not bump seq so read-back relies on screen evidence; cover with /diff.
+				p.status = status
+				p.screen = readDialogFixture(t, "codex-panel-diff")
+			}
+			p.onKeys = func(keys []string) {
+				if len(keys) == 1 && keys[0] == "esc" {
+					p.status = "idle"
+					p.screen = "› unique-already-taken-msg\n• Done.\n" + codexComposerScreen("")
+				}
+			}
+
+			if err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "unique-already-taken-msg"); err != nil {
+				t.Fatalf("Prompt returned error when original message was already visible after closing /diff: %v", err)
+			}
+			if accepted != 1 || f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
+				t.Fatalf("duplicate send: accepted=%d prompts=%d pastes=%d, want 1/1/0", accepted, f.count("agent.prompt"), f.count("pane.send_text"))
+			}
+			if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+				t.Fatalf("sentKeys=%v, want [esc] only (no Enter)", p.sentKeys)
+			}
+		})
+	}
+
+	t.Run("first_submit_found_in_transcript_log_after_closing_diff", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = codexComposerScreen("")
+		p.status = "idle"
+		logVisible := false
+		sp.s.herdr.logged = func(_ context.Context, _ string, probe string, _ int64) (int64, bool, bool) {
+			if probe == "" {
+				return 0, false, true
+			}
+			return 100, logVisible && strings.Contains("logged-after-diff", probe), true
+		}
+		p.onPrompt = func(string) {
+			p.screen = readDialogFixture(t, "codex-panel-diff")
+		}
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				logVisible = true
+				p.screen = codexComposerScreen("")
+			}
+		}
+
+		if err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "logged-after-diff"); err != nil {
+			t.Fatalf("Prompt: %v", err)
+		}
+		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
+			t.Fatalf("prompts=%d pastes=%d, want 1/0", f.count("agent.prompt"), f.count("pane.send_text"))
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
+		}
+	})
+
+	t.Run("unclear_after_closing_diff_reports_unconfirmed_without_paste", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = codexComposerScreen("")
+		p.status = "idle"
+		p.onPrompt = func(string) {
+			p.screen = readDialogFixture(t, "codex-panel-diff")
+		}
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = codexComposerScreen("")
+			}
+		}
+
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "maybe-scrolled-away")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" {
+			t.Fatalf("err = %v, want prompt_unconfirmed", err)
+		}
+		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
+			t.Fatalf("prompts=%d pastes=%d, want 1/0", f.count("agent.prompt"), f.count("pane.send_text"))
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
 		}
 	})
 }

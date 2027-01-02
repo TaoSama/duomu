@@ -343,6 +343,8 @@
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
     const codexPrefix = raw.match(/^(?:codex_resume_picker|codex_panel_open|codex_panel_manual|codex_draft_present):\s*(.+)$/);
     if (codexPrefix) return localizeServerText(codexPrefix[1]);
+    const codexOpenPanel = raw.match(/^Codex 终端当前被 (.+?) 面板挡住且未能自动关闭，请先在终端关闭后再发$/);
+    if (codexOpenPanel) return `Codex has the ${codexOpenPanel[1]} panel covering the input and could not close it automatically — close it in the terminal and try again`;
     const codexManualPanel = raw.match(/^Codex 终端正打开 (.+?) 面板，未自动关闭，请先在终端关闭后再发$/);
     if (codexManualPanel) return `Codex has the ${codexManualPanel[1]} panel open — close it in the terminal first before sending`;
     const truncatedStop = raw.match(/^生成未完成（模型异常中止：([^）]+)）$/);
