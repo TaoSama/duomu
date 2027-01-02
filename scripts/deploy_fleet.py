@@ -583,6 +583,22 @@ class Deployment:
             if (kb["status"] == "on" and ingestion.get("pending") == 0
                     and generation.get("pending") == 0 and generation.get("state") in ("ready", "unbound")):
                 return
+            failed = generation.get("failed") or 0
+            if (kb["status"] == "on" and ingestion.get("pending") == 0
+                    and generation.get("pending") == 0 and generation.get("state") == "error"
+                    and failed > 0 and not generation.get("warning_since")):
+                noun = "job" if failed == 1 else "jobs"
+                details = [part for part in (
+                    generation.get("last_error_code"),
+                    f"HTTP {generation['last_error_http_status']}" if generation.get("last_error_http_status") else "",
+                    generation.get("last_error_reason"),
+                ) if part]
+                suffix = f" ({'; '.join(details)})" if details else ""
+                raise ValueError(
+                    f"the knowledge base did not settle before backup: "
+                    f"{failed} failed generation {noun} with no pending or running work{suffix}; "
+                    f"inspect/retry KB generation or pass --backup-done after verifying a built-in cold backup"
+                )
             if not waiting:
                 print("waiting for the knowledge base before taking a backup", flush=True)
                 waiting = True

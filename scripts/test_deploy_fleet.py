@@ -43,7 +43,7 @@ class FakeFleet:
         self.public_body = b"page"
         self.public_errors = 0  # requests the public proxy fails before it works
         self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1,
-                   "generation": "ready", "generation_pending": 0}
+                   "generation": "ready", "generation_pending": 0, "generation_failed": 0}
         self.since = {}
         self.syncs = 0
         self.warm = [{"id": "s", "reachable": True, "synced": True}, {"id": "unused", "reachable": False, "synced": False}]
@@ -76,7 +76,12 @@ class FakeFleet:
                     "settings": {"enabled": bool(self.kb["machine"])}, "status": self.kb["status"],
                     "placement": {"machine": self.kb["machine"], "epoch": self.kb["epoch"]},
                     "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]},
-                    "generation": {"state": self.kb["generation"], "pending": self.kb["generation_pending"]}}}.get(path)
+                    "generation": {
+                        "state": self.kb["generation"],
+                        "pending": self.kb["generation_pending"],
+                        "failed": self.kb.get("generation_failed", 0),
+                        **(self.kb.get("generation_extra") or {}),
+                    }}}.get(path)
 
     def post(self, side, path, query):
         target = query.get("machine", ["standby" if side == "standby" else "local"])[0]
@@ -664,6 +669,100 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertIn("the knowledge base did not settle before backup", output)
                 self.assertNotIn(("snapshot", ""), self.fleet.events)
                 self.assertEqual(self.switched(), [])
+
+    def test_terminal_failed_kb_jobs_fail_backup_immediately_without_waiting(self):
+        self.fleet.kb.update(
+            machine="b",
+            status="on",
+            pending=0,
+            generation="error",
+            generation_pending=0,
+            generation_failed=2,
+            generation_extra={"last_error_code": "generation_failed", "last_error_reason": "upstream 503"},
+        )
+        self.fleet.active_warm = ""
+        backup_kb_calls = 0
+        request = deploy_fleet.Hub.json
+
+        def count_backup_kb(hub, path, **options):
+            nonlocal backup_kb_calls
+            if path == "/api/super/kb/settings" and "timeout" in options:
+                backup_kb_calls += 1
+            return request(hub, path, **options)
+
+        with mock.patch.object(deploy_fleet.Hub, "json", count_backup_kb), \
+                mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
+                mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.2):
+            code, output = self.deploy()
+        self.assertEqual(code, 20, output)
+        self.assertEqual(backup_kb_calls, 1, f"expected immediate failure on first check, got {backup_kb_calls} polls:\n{output}")
+        self.assertIn("the knowledge base did not settle before backup", output)
+        self.assertIn("2 failed generation jobs", output)
+        self.assertIn("generation_failed", output)
+        self.assertIn("upstream 503", output)
+        self.assertNotIn("waiting for the knowledge base before taking a backup", output)
+        self.assertNotIn(("snapshot", ""), self.fleet.events)
+        self.assertEqual(self.switched(), [])
+
+    def test_pending_or_running_kb_jobs_keep_waiting_even_with_failed_jobs(self):
+        for name, state, pending, failed, extra in (
+            ("running with old failed", "running", 0, 2, {}),
+            ("retrying pending with old failed", "error", 1, 2, {}),
+            ("warning_since active", "error", 0, 2, {"warning_since": 1700000000}),
+        ):
+            with self.subTest(name):
+                self.fleet.__init__()
+                self.fleet.kb.update(
+                    machine="b",
+                    status="on",
+                    pending=0,
+                    generation=state,
+                    generation_pending=pending,
+                    generation_failed=failed,
+                    generation_extra=extra,
+                )
+                self.fleet.active_warm = ""
+                backup_kb_calls = 0
+                request = deploy_fleet.Hub.json
+
+                def count_backup_kb(hub, path, **options):
+                    nonlocal backup_kb_calls
+                    if path == "/api/super/kb/settings" and "timeout" in options:
+                        backup_kb_calls += 1
+                    return request(hub, path, **options)
+
+                with mock.patch.object(deploy_fleet.Hub, "json", count_backup_kb), \
+                        mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
+                        mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
+                    code, output = self.deploy()
+                self.assertEqual(code, 20, output)
+                self.assertGreater(backup_kb_calls, 1, f"{name} should keep waiting, got {backup_kb_calls} polls:\n{output}")
+                self.assertIn("waiting for the knowledge base before taking a backup", output)
+                self.assertNotIn(("snapshot", ""), self.fleet.events)
+                self.assertEqual(self.switched(), [])
+
+        # Genuinely pending work that finishes within the wait window still succeeds.
+        self.fleet.__init__()
+        self.fleet.kb.update(machine="b", status="on", pending=0, generation="pending", generation_pending=1, generation_failed=0)
+        self.fleet.active_warm = ""
+        backup_kb_calls = 0
+        request = deploy_fleet.Hub.json
+
+        def settle_on_second_poll(hub, path, **options):
+            nonlocal backup_kb_calls
+            if path == "/api/super/kb/settings" and "timeout" in options:
+                backup_kb_calls += 1
+                if backup_kb_calls >= 2:
+                    self.fleet.kb.update(generation="ready", generation_pending=0)
+            return request(hub, path, **options)
+
+        with mock.patch.object(deploy_fleet.Hub, "json", settle_on_second_poll), \
+                mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
+                mock.patch.object(deploy_fleet, "KB_TIMEOUT", 1.0):
+            code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(backup_kb_calls, 2)
+        self.assertIn(("snapshot", ""), self.fleet.events)
 
     def test_computers_without_staging_need_an_explicit_choice(self):
         self.fleet.stage_error = {"b": 404}
