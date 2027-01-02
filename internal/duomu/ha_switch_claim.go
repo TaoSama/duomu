@@ -78,9 +78,12 @@ type haClaimRequest struct {
 }
 
 type haClaimOpts struct {
-	ContinueOpID string
-	SettleOpID   string
-	PrimaryEpoch uint64
+	ContinueOpID     string
+	SettleOpID       string
+	PrimaryEpoch     uint64
+	ExpectedHub      string
+	ExpectedInstance string
+	AllowAnyHub      bool
 }
 
 // haSwitchState is a hub answering a claim, or the undoing of its demotion.
@@ -89,8 +92,9 @@ type haSwitchState struct {
 	Role  string `json:"role"`
 	Epoch uint64 `json:"epoch"`
 	// It took writes until it was demoted, and nothing has replaced its data.
-	Latest bool   `json:"latest,omitempty"`
-	Hub    string `json:"hub,omitempty"` // which one it is, see identity
+	Latest     bool   `json:"latest,omitempty"`
+	Hub        string `json:"hub,omitempty"`         // which one it is, see identity
+	InstanceID string `json:"instance_id,omitempty"` // persistent random ID stored only in ha_local_state.json
 	// Only with a vote: why it could not take over by itself, see blockedLocked.
 	Blocked       string              `json:"blocked,omitempty"`
 	BootLoadError string              `json:"boot_load_error,omitempty"`
@@ -179,6 +183,7 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	}
 	votes := m.primaryVotes
 	prevInstalled := m.installed
+	prevContactGen := m.contactGen
 	prevClaimAt, prevClaimBoot := m.lastClaimAt, m.lastClaimBoot
 	m.cfg.Owner = &haOwner{ID: primary.ID, Name: primary.Name}
 	// Its answer to a probe may never get here. Only a probe sets this again, as a
@@ -186,6 +191,9 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	m.primaryVotes = votes && primary.Votes
 	m.lastClaimAt = m.now()
 	m.lastClaimBoot = m.clock()
+	m.contactGen++
+	m.takeover = haTakeover{}
+	m.primaryDownSince = time.Time{}
 	// Durably void any installed receipt unless this claim is explicitly
 	// continuing that exact unexpired operation at a non-superseded epoch.
 	if m.installed != nil {
@@ -198,14 +206,17 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 			m.installed = nil
 		}
 	}
+	if m.instanceID == "" {
+		m.instanceID = randomToken()
+	}
 	if err := m.saveConfigLocked(); err != nil {
 		m.cfg.Owner, m.primaryVotes = owner, votes
 		m.installed = prevInstalled
+		m.contactGen = prevContactGen
 		m.lastClaimAt, m.lastClaimBoot = prevClaimAt, prevClaimBoot
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
-	m.notePrimaryContactLocked()
 	var handoverOpID, settledOpID string
 	if m.hasLatestLocked() && m.cfg.LastTransition != nil {
 		handoverOpID = m.cfg.LastTransition.OpID
@@ -223,6 +234,7 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 		Epoch:         m.cfg.Lease.Epoch,
 		Latest:        m.hasLatestLocked(),
 		Hub:           self.ID,
+		InstanceID:    m.instanceID,
 		BootLoadError: m.bootLoadErr,
 		Warnings:      append([]string(nil), m.loadWarnings...),
 		Installed:     inst,
@@ -295,13 +307,36 @@ func (m *haManager) claimStandbyWithOpts(ctx context.Context, standby WarmStandb
 	if peer.ID == "" || peer.Epoch == 0 || peer.Role != "primary" && peer.Role != "standby" {
 		return haSwitchState{}, fmt.Errorf("unclear answer from %s", standby.Name)
 	}
+	if !opts.AllowAnyHub {
+		wantHub := cmp.Or(opts.ExpectedHub, standby.HubID)
+		if wantHub != "" && peer.Hub != wantHub {
+			return haSwitchState{Role: "unknown", Hub: peer.Hub, InstanceID: peer.InstanceID}, fmt.Errorf("%w: standby identity changed (%q != %q)", errHAStateUnknown, peer.Hub, wantHub)
+		}
+		wantInst := cmp.Or(opts.ExpectedInstance, standby.InstanceID)
+		if wantInst != "" && peer.InstanceID != wantInst {
+			return haSwitchState{Role: "unknown", Hub: peer.Hub, InstanceID: peer.InstanceID}, fmt.Errorf("%w: standby instance changed (%q != %q)", errHAStateUnknown, peer.InstanceID, wantInst)
+		}
+	}
 	m.mu.Lock()
 	m.standbyClaim = haClaim{peer.ID, sent}
-	if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
-		m.cfg.WarmStandbys[idx].HubID = peer.Hub // saved with the next change
-	}
 	m.mu.Unlock()
 	return peer, nil
+}
+
+// recordVerifiedWarmHubLocked backfills a missing HubID/InstanceID on a warm
+// standby only after the caller has verified the peer. It never overwrites an
+// existing non-empty HubID or InstanceID.
+func (m *haManager) recordVerifiedWarmHubLocked(standbyID, standbyURL, hubID, instanceID string) {
+	idx := m.findWarmLocked(standbyID)
+	if idx < 0 || m.cfg.WarmStandbys[idx].URL != standbyURL {
+		return
+	}
+	if hubID != "" && m.cfg.WarmStandbys[idx].HubID == "" {
+		m.cfg.WarmStandbys[idx].HubID = hubID
+	}
+	if instanceID != "" && m.cfg.WarmStandbys[idx].InstanceID == "" {
+		m.cfg.WarmStandbys[idx].InstanceID = instanceID
+	}
 }
 
 // claimUntil is when the answer to the latest claim is too old to act on.
@@ -312,24 +347,31 @@ func (m *haManager) claimUntil() time.Duration {
 }
 
 // claimToEnable is for a standby that this primary is about to start using. It
-// makes sure that it is no other hub's before it gets any data.
+// makes sure that it is no other hub's before it gets any data. Pairing a
+// standby's identity (HubID + InstanceID) is permitted ONLY while the primary
+// is clearly the sole writer and no handover is pending.
 func (m *haManager) claimToEnable(ctx context.Context, standby *WarmStandby) error {
+	m.mu.RLock()
+	soleWriter := m.role == "primary" && m.cfg.Pending == nil && !m.configLost && !m.restarting && !m.cfg.Lease.Fenced
+	epoch := m.cfg.Lease.Epoch
+	m.mu.RUnlock()
+	if !soleWriter {
+		return errHALeaseLocked
+	}
 	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
 	defer cancel()
-	peer, err := m.claimStandby(cctx, *standby)
-	standby.HubID = peer.Hub
+	peer, err := m.claimStandbyWithOpts(cctx, *standby, haClaimOpts{AllowAnyHub: true})
 	if err != nil {
 		return err
 	}
 	if peer.Role != "standby" {
 		return fmt.Errorf("%s is not on standby, it takes writes", standby.Name)
 	}
-	m.mu.RLock()
-	epoch := m.cfg.Lease.Epoch
-	m.mu.RUnlock()
 	if peer.Epoch > epoch {
 		return fmt.Errorf("%s has data from a later epoch than this hub: see the runbook on how to set it up anew", standby.Name)
 	}
+	standby.HubID = peer.Hub
+	standby.InstanceID = peer.InstanceID
 	return nil
 }
 
@@ -372,6 +414,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		return errHAConfigLost
 	}
 	var until time.Duration
+	var verifiedPeerHub string
 	if configured {
 		cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
 		peer, err := m.claimStandby(cctx, standby)
@@ -396,6 +439,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 			m.fenceSelf(peer.Epoch, standby.ID, standby.Name, "standby already promoted at higher epoch")
 			return errHALeaseHeld
 		}
+		verifiedPeerHub = peer.Hub
 		until = m.claimUntil()
 	} else {
 		m.mu.Lock()
@@ -407,6 +451,11 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 		return err
 	}
 	m.mu.Lock()
+	if verifiedPeerHub != "" {
+		// Never silently backfill InstanceID on boot; InstanceID is only paired
+		// explicitly via claimToEnable while primary is the sole writer.
+		m.recordVerifiedWarmHubLocked(standby.ID, standby.URL, verifiedPeerHub, "")
+	}
 	err = m.saveLocalStateLocked()
 	if err == nil && (m.role != "primary" || until > 0 && m.clock() > until) {
 		err = errHASwitchChanged

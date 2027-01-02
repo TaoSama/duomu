@@ -76,7 +76,8 @@ type WarmStandby struct {
 	LastProbeAt       time.Time      `json:"last_probe_at,omitempty"`
 	LastError         string         `json:"last_error,omitempty"`
 	PolicySyncPending bool           `json:"policy_sync_pending,omitempty"`
-	HubID             string         `json:"hub_id,omitempty"` // which hub answers there, see identity
+	HubID             string         `json:"hub_id,omitempty"`      // which hub answers there, see identity
+	InstanceID        string         `json:"instance_id,omitempty"` // persistent random ID stored only in peer's ha_local_state.json
 }
 
 // caughtUp is what a planned switch asks for.
@@ -114,12 +115,14 @@ type HALease struct {
 // HATransition persists in-flight or committed failover transitions so retries
 // are idempotent and lost responses never un-fence an old primary.
 type HATransition struct {
-	Epoch       uint64         `json:"epoch"`
-	Action      string         `json:"action"` // "drill" | "promote" | "failback" | "demote"
-	OpID        string         `json:"op_id,omitempty"`
-	TargetID    string         `json:"target_id,omitempty"`
-	TargetURL   string         `json:"target_url,omitempty"`
-	Holder      string         `json:"holder,omitempty"`
+	Epoch            uint64         `json:"epoch"`
+	Action           string         `json:"action"` // "drill" | "promote" | "failback" | "demote"
+	OpID             string         `json:"op_id,omitempty"`
+	TargetID         string         `json:"target_id,omitempty"`
+	TargetURL        string         `json:"target_url,omitempty"`
+	TargetHubID      string         `json:"target_hub_id,omitempty"`
+	TargetInstanceID string         `json:"target_instance_id,omitempty"`
+	Holder           string         `json:"holder,omitempty"`
 	Stage       string         `json:"stage,omitempty"` // "fenced" | "install_sent" | "promote_sent" | "promote_uncertain" | "demoting_standby" | "failback_sync_pending" | "failback_installing" | "failback_installed" | "failback_uncertain" | "committed"
 	ExpectedSHA string         `json:"expected_sha,omitempty"`
 	ExpectedSeq uint64         `json:"expected_seq,omitempty"`
@@ -134,14 +137,19 @@ type HATransition struct {
 // herd.db copy before the process restarts. It NEVER authorizes writing by
 // itself: promotion always requires a fresh post-restart claim/ticket/lease.
 type HAInstalledReceipt struct {
-	State           string    `json:"state"` // "installing" | "installed"
-	OpID            string    `json:"op_id"`
-	Action          string    `json:"action"` // "promote" | "drill" | "failback" | "outage-promote" | "auto-promote"
-	Source          string    `json:"source,omitempty"`
-	Epoch           uint64    `json:"epoch"`
-	Seq             uint64    `json:"seq"`
-	SHA256          string    `json:"sha256"`
-	RouterDigest    string    `json:"router_digest,omitempty"`
+	State               string    `json:"state"` // "installing" | "installed"
+	OpID                string    `json:"op_id"`
+	Action              string    `json:"action"` // "promote" | "drill" | "failback" | "outage-promote" | "auto-promote"
+	Source              string    `json:"source,omitempty"`
+	Epoch               uint64    `json:"epoch"`
+	Seq                 uint64    `json:"seq"`
+	SHA256              string    `json:"sha256"`
+	DBSeal              string    `json:"db_seal,omitempty"`
+	InstalledFileSHA256 string    `json:"installed_file_sha256,omitempty"`
+	InstalledFileSize   int64     `json:"installed_file_size,omitempty"`
+	BootVerified        bool      `json:"boot_verified,omitempty"`
+	ContactGen          uint64    `json:"contact_gen,omitempty"` // true once a process verified & opened herd.db; a later restart voids promotion
+	RouterDigest        string    `json:"router_digest,omitempty"`
 	KeysVersion     string    `json:"keys_version,omitempty"`
 	DoubtDrafts     bool      `json:"doubt_drafts,omitempty"`
 	PrevDBPath      string    `json:"prev_db_path,omitempty"`
@@ -347,6 +355,8 @@ type haManager struct {
 	bootWait                      *HABootWait
 	configLost                    bool
 	configLostReason              string
+	instanceID                    string
+	verifiedDBInfo                os.FileInfo // in-memory only; pinned inode from this process's pre-open verification
 	contactGen                    uint64
 	watch                         haStopwatch
 	checked                       haChecked
@@ -462,6 +472,9 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
+	if m.instanceID == "" && !m.configLost {
+		m.instanceID = randomToken()
+	}
 	// Restore conservative quiet-window anchor from persisted claim timestamps
 	// so planned outage-promote restarts do not force a false 60s wait while
 	// preserving full haClaimQuiet protection whenever clocks skew or are absent.
@@ -478,6 +491,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cleanKeyTemps()
 	m.cleanDeltaDir()
 	m.tidyDeltaBases()
+	cleanPreSwapDBDir(dataDir)
 	if last := m.cfg.LastTransition; m.role == "primary" && m.cfg.Pending == nil && last != nil && last.Action == haTransitionByHand {
 		if err := m.routerAfterRelease(); err != nil {
 			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified
@@ -610,7 +624,10 @@ func (m *haManager) peerURLLocked() string {
 	return ""
 }
 
-var errHABootLoadFailed = errors.New("database failed to load cleanly at startup; writes are disabled")
+var (
+	errHABootLoadFailed     = errors.New("database failed to load cleanly at startup; writes are disabled")
+	errHANoInstalledReceipt = errors.New("no installed snapshot receipt")
+)
 
 func (m *haManager) setBootLoadError(err error) {
 	if m == nil {
@@ -619,9 +636,28 @@ func (m *haManager) setBootLoadError(err error) {
 	m.mu.Lock()
 	if err != nil {
 		m.bootLoadErr = err.Error()
+		if m.failover.State == "" || m.failover.State == "idle" {
+			m.failover = HAFailoverState{
+				State:     "uncertain",
+				Error:     err.Error(),
+				UpdatedAt: m.now(),
+			}
+		} else if m.failover.Error == "" {
+			m.failover.Error = err.Error()
+			m.failover.UpdatedAt = m.now()
+		}
 	} else {
 		m.bootLoadErr = ""
 	}
+	m.mu.Unlock()
+}
+
+func (m *haManager) setVerifiedInstalledDBInfo(fi os.FileInfo) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.verifiedDBInfo = fi
 	m.mu.Unlock()
 }
 
@@ -643,15 +679,36 @@ func (m *haManager) setLoadWarnings(warnings []string) {
 	m.mu.Unlock()
 }
 
-// notePrimaryContactLocked records that this standby has been in contact with
-// its primary, voiding any outstanding manual outage isolation ticket and
-// clearing any stale auto-promote/outage installed receipt.
+// notePrimaryContactLocked records verified contact with the primary hub.
+// It advances contactGen (so any in-flight manual takeover or outage
+// confirmation issued before this moment is rejected), voids any outstanding
+// manual ticket and outage/auto-promote installed receipt, and restarts the
+// outage and quiet observation periods.
 func (m *haManager) notePrimaryContactLocked() {
 	m.contactGen++
 	m.takeover = haTakeover{}
+	m.primaryDownSince = time.Time{}
+	nowWall := m.now()
+	nowBoot := m.clock()
+	m.claim.at = nowBoot
+	m.lastClaimAt = nowWall
+	m.lastClaimBoot = nowBoot
 	if m.installed != nil && (m.installed.Action == "outage-promote" || m.installed.Action == "auto-promote") {
 		m.installed = nil
 	}
+}
+
+// observePrimaryContact records verified contact with the primary under lock
+// and persists the voided ticket/receipt and restarted observation window.
+func (m *haManager) observePrimaryContact() error {
+	m.mu.Lock()
+	m.notePrimaryContactLocked()
+	err := m.saveLocalStateLocked()
+	m.mu.Unlock()
+	if err != nil {
+		log.Printf("ha standby: persist primary contact state: %v", err)
+	}
+	return err
 }
 
 func (m *haManager) effectiveRestartWaitDeadline() time.Duration {
@@ -677,7 +734,7 @@ func (m *haManager) receiptExpiredLocked(r *HAInstalledReceipt) bool {
 	}
 	nowWall := m.now()
 	nowBoot := m.clock()
-	if r.ExpiresAt.IsZero() || nowWall.After(r.ExpiresAt) {
+	if r.ExpiresAt.IsZero() || !nowWall.Before(r.ExpiresAt) {
 		return true
 	}
 	if r.InstalledAt.IsZero() || nowWall.Before(r.InstalledAt.Add(-time.Second)) {
@@ -687,8 +744,8 @@ func (m *haManager) receiptExpiredLocked(r *HAInstalledReceipt) bool {
 		return true
 	}
 	bootNS := int64(nowBoot)
-	// Rebooted or monotonic clock went backwards, or deadline elapsed.
-	if bootNS < r.InstalledBootNS || bootNS > r.ExpiresBootNS {
+	// Rebooted or monotonic clock went backwards, or deadline reached/elapsed.
+	if bootNS < r.InstalledBootNS || bootNS >= r.ExpiresBootNS {
 		return true
 	}
 	return false
@@ -696,7 +753,7 @@ func (m *haManager) receiptExpiredLocked(r *HAInstalledReceipt) bool {
 
 func (m *haManager) receiptMatchesLocked(r *HAInstalledReceipt, action, opID, source string, epoch, seq uint64, sha string, doubtDrafts bool) error {
 	if r == nil {
-		return errors.New("no installed snapshot receipt")
+		return errHANoInstalledReceipt
 	}
 	if r.State != "installed" {
 		return fmt.Errorf("installed receipt is incomplete (%s)", r.State)
@@ -902,29 +959,36 @@ func (m *haManager) loadConfig() bool {
 	}
 	m.cfg = cfg
 
-	// Restore role from persisted lease/role rather than blindly trusting CLI flags
-	// so promoted standbys reboot as primary and fenced primaries reboot fenced.
+	// Never infer local role from an incoming peer database when the role in
+	// herd.db conflicts with this Hub's startup mode. Local role after any
+	// switch is authoritative in ha_local_state.json (loaded next).
 	switch cfg.PersistedRole {
 	case "primary":
-		m.role = "primary"
-		if cfg.Lease.HolderID != "" && cfg.Lease.HolderID != "primary" {
-			m.role = "fenced"
-			m.failover.State = "standby"
+		if !m.opts.Standby {
+			m.role = "primary"
+			if cfg.Lease.HolderID != "" && cfg.Lease.HolderID != "primary" {
+				m.role = "fenced"
+				m.failover.State = "standby"
+			}
 		}
 	case "fenced":
-		m.role = "fenced"
-		if cfg.Pending != nil && cfg.Pending.Stage != "" {
-			m.failover = HAFailoverState{
-				State:    "uncertain",
-				Action:   cfg.Pending.Action,
-				TargetID: cfg.Pending.TargetID,
-				Error:    "unfinished failover transition: " + cfg.Pending.Stage,
+		if !m.opts.Standby {
+			m.role = "fenced"
+			if cfg.Pending != nil && cfg.Pending.Stage != "" {
+				m.failover = HAFailoverState{
+					State:    "uncertain",
+					Action:   cfg.Pending.Action,
+					TargetID: cfg.Pending.TargetID,
+					Error:    "unfinished failover transition: " + cfg.Pending.Stage,
+				}
+			} else {
+				m.failover.State = "standby"
 			}
-		} else {
-			m.failover.State = "standby"
 		}
 	case "standby":
-		m.role = "standby"
+		if m.opts.Standby {
+			m.role = "standby"
+		}
 	default:
 		if cfg.Lease.HolderID != "" && cfg.Lease.HolderID != "primary" && !m.opts.Standby {
 			m.role = "fenced"
@@ -1275,8 +1339,11 @@ func (m *haManager) Status() HAStatusResponse {
 	if hasWarm || hasCold {
 		mode = "ha"
 	}
+	hasAlert := m.bootLoadErr != "" || m.configLost || m.role == "unknown" || m.autoWaitReason != "" || m.failover.State == "uncertain"
 	sys := "single"
-	if mode == "ha" {
+	if hasAlert {
+		sys = "switching"
+	} else if mode == "ha" {
 		switch {
 		case m.failover.State == "switching" || m.failover.State == "uncertain":
 			sys = "switching"
@@ -1312,7 +1379,7 @@ func (m *haManager) Status() HAStatusResponse {
 		lease.HolderID = "primary"
 	}
 
-	primaryOnline := m.role != "fenced"
+	primaryOnline := m.role != "fenced" && m.role != "unknown" && !m.configLost && m.bootLoadErr == ""
 	primaryConn := m.srv.machineConnStatus("", primaryOnline, m.srv.restartNow())
 	var sup *Super
 	if m.srv != nil {

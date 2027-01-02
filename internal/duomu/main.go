@@ -144,7 +144,24 @@ func serve() {
 	} else if !os.IsNotExist(err) {
 		log.Printf("ha: look for interrupted switch: %v", err)
 	}
-	sup, err := newSuper(srv, dir)
+	pinnedDBInfo, handoverDBErr := verifyAndPinHandoverInstalledDB(dir)
+	var sup *Super
+	if handoverDBErr != nil {
+		log.Printf("ha: installed database check failed before open (writes disabled): %v", handoverDBErr)
+		sup, err = newSuperFencedMemory(srv, dir)
+	} else {
+		sup, err = newSuper(srv, dir)
+		if err == nil && pinnedDBInfo != nil {
+			if afterFI, statErr := os.Lstat(filepath.Join(dir, "herd.db")); statErr != nil || !afterFI.Mode().IsRegular() || !os.SameFile(pinnedDBInfo, afterFI) {
+				_ = sup.db.Close()
+				sup.releaseHubLiveLock()
+				handoverDBErr = fmt.Errorf("installed database file changed during open (inode mismatch)")
+				log.Printf("ha: %v (writes disabled)", handoverDBErr)
+				pinnedDBInfo = nil
+				sup, err = newSuperFencedMemory(srv, dir)
+			}
+		}
+	}
 	if err != nil {
 		log.Fatalf("open %s: %v", dir, err)
 	}
@@ -189,7 +206,12 @@ func serve() {
 		log.Printf("ha: exec after database swap (%s) failed: %v", reason, err)
 		os.Exit(1)
 	}
-	if extLoadErr != nil {
+	if pinnedDBInfo != nil {
+		srv.ha.setVerifiedInstalledDBInfo(pinnedDBInfo)
+	}
+	if handoverDBErr != nil {
+		srv.ha.setBootLoadError(handoverDBErr)
+	} else if extLoadErr != nil {
 		srv.ha.setBootLoadError(extLoadErr)
 	} else if len(extWarnings) > 0 {
 		srv.ha.setLoadWarnings(extWarnings)

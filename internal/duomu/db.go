@@ -290,7 +290,11 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := sql.OpenDB(leaseConnector{&leaseDriver{Driver: base, dsn: "file:" + path + "?_pragma=busy_timeout(5000)"}})
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)"
+	if path == ":memory:" {
+		dsn = "file::memory:?_pragma=busy_timeout(5000)"
+	}
+	db := sql.OpenDB(leaseConnector{&leaseDriver{Driver: base, dsn: dsn}})
 	db.SetMaxOpenConns(1)
 	// Brand-new databases opt into incremental auto_vacuum before any table is
 	// created, so later pruning can reclaim dead pages without a full VACUUM.

@@ -114,16 +114,18 @@ func (m *haManager) promiseTo(ask haVoteRequest) (haSwitchState, error) {
 	}
 	if m.role == "standby" {
 		prevInstalled := m.installed
-		if m.installed != nil && (m.installed.Action == "auto-promote" || m.installed.Action == "outage-promote") {
-			m.installed = nil
-			if err := m.saveLocalStateLocked(); err != nil {
-				m.installed = prevInstalled
-				return haSwitchState{}, fmt.Errorf("void installed receipt before vote: %w", err)
-			}
+		prevContactGen := m.contactGen
+		prevClaimAt, prevClaimBoot := m.lastClaimAt, m.lastClaimBoot
+		prevClaim := m.claim
+		m.notePrimaryContactLocked()
+		if err := m.saveLocalStateLocked(); err != nil {
+			m.installed = prevInstalled
+			m.contactGen = prevContactGen
+			m.lastClaimAt, m.lastClaimBoot = prevClaimAt, prevClaimBoot
+			m.claim = prevClaim
+			return haSwitchState{}, fmt.Errorf("persist primary contact before vote: %w", err)
 		}
 		m.promised = m.clock() + time.Duration(ask.TTLMS)*time.Millisecond
-		m.primaryDownSince = time.Time{}
-		m.notePrimaryContactLocked()
 	}
 	return haSwitchState{Role: m.role, Epoch: m.cfg.Lease.Epoch, Blocked: m.blockedLocked(ask.URL)}, nil
 }

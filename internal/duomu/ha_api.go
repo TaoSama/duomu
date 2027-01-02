@@ -161,7 +161,7 @@ func writeHAError(w http.ResponseWriter, err error) {
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
 		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch),
 		errors.Is(err, errHAOwnerLost), errors.Is(err, errHAVoterInUse),
-		errors.Is(err, errHABootLoadFailed), errors.Is(err, errHAConfigLost), errors.Is(err, errHAStateUnknown):
+		errors.Is(err, errHABootLoadFailed), errors.Is(err, errHAConfigLost), errors.Is(err, errHAStateUnknown), errors.Is(err, errHADBSwapClosed), errors.Is(err, errHANoInstalledReceipt):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -424,14 +424,16 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
 	ha.mu.RLock()
 	role, votes, writing, configLost, lostReason := ha.role, ha.votes.On, ha.writingForLocked(), ha.configLost, ha.configLostReason
+	bootLoadErr, autoWaitReason := ha.bootLoadErr, ha.autoWaitReason
 	if asked, err := normalizeHAURL(r.URL.Query().Get("instead_of")); err != nil || asked != ha.peerURLLocked() {
 		writing = 0 // it may be this very hub under another address
 	}
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
+	ready := !configLost && role != "unknown" && bootLoadErr == "" && autoWaitReason == ""
 	out := map[string]any{
 		"ok":          true,
-		"ready":       !configLost && role != "unknown",
+		"ready":       ready,
 		"role":        role,
 		"version":     version,
 		"protocol":    haProtocolVersion,
@@ -441,6 +443,13 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	if lostReason != "" {
 		out["error"] = lostReason
+		out["config_lost"] = true
+	} else if bootLoadErr != "" {
+		out["error"] = bootLoadErr
+		out["boot_load_error"] = bootLoadErr
+	} else if autoWaitReason != "" {
+		out["error"] = autoWaitReason
+		out["auto_wait_reason"] = autoWaitReason
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -488,6 +497,9 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 		// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
 		if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
 			if probe, err := ha.ProbeStandby(r.Context(), primaryURL); err == nil && probe.Reachable && probe.Role == "primary" {
+				// Primary was reached: advance contactGen, void any manual ticket
+				// and outage receipt, restart observation window, and persist.
+				_ = ha.observePrimaryContact()
 				writeJSON(w, http.StatusConflict, map[string]any{
 					"error": "primary hub is still reachable as primary; use normal failover from primary",
 					"code":  "primary_still_alive",
@@ -516,6 +528,12 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 			resp, restarting, existingLease, alreadyPrimary, err := ha.takeOverInstall(body.Ticket, randomToken())
 			if err != nil {
 				writeHAError(w, err)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				if errors.Is(err, errHADBSwapClosed) {
+					go s.haReexec("ha_install_abort")
+				}
 				return
 			}
 			if alreadyPrimary {
@@ -582,9 +600,11 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	graceMin := ha.cfg.GraceMin
 	policyVer := ha.policyVersion
 	bootLoadErr := ha.bootLoadErr
+	autoWaitReason := ha.autoWaitReason
 	warnings := append([]string(nil), ha.loadWarnings...)
 	configLost := ha.configLost
 	lostReason := ha.configLostReason
+	instanceID := ha.instanceID
 	ha.mu.RUnlock()
 
 	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch) &&
@@ -604,9 +624,15 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	if s.auths != nil {
 		totalNodes = s.auths.machineCount()
 	}
+	selfID := ""
+	if id, err := ha.identity(); err == nil {
+		selfID = id.ID
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"name":            ha.primaryName(),
+		"hub_id":          selfID,
+		"instance_id":     instanceID,
 		"role":            role,
 		"version":         version,
 		"epoch":           epoch,
@@ -625,11 +651,12 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"auto_eligible":   autoEligible,
 		"grace_min":       graceMin,
 		"policy_version":  policyVer,
-		"boot_load_error": bootLoadErr,
-		"warnings":        warnings,
-		"config_lost":     configLost,
-		"state_reason":    lostReason,
-		"ready":           !configLost && role != "unknown",
+		"boot_load_error":  bootLoadErr,
+		"auto_wait_reason": autoWaitReason,
+		"warnings":         warnings,
+		"config_lost":      configLost,
+		"state_reason":     lostReason,
+		"ready":            !configLost && role != "unknown" && bootLoadErr == "" && autoWaitReason == "",
 	})
 }
 
@@ -821,7 +848,7 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		warnings []string
 	)
 	err := ha.forSwitch(body.SwitchID, func() (err error) {
-		lease, warnings, err = ha.promoteInstalledLocked(body.Epoch, body.Action, body.OpID, body.Holder, body.HolderURL, body.ExpectedSnapEpoch, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion, false)
+		lease, warnings, err = ha.promoteInstalledLocked(body.Epoch, body.Action, body.OpID, body.Holder, body.HolderURL, body.ExpectedSnapEpoch, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion, false, 0)
 		return err
 	})
 	if err != nil {

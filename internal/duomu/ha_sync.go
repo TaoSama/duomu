@@ -115,7 +115,11 @@ type peerHealthPayload struct {
 	Uploads        HAUploadStatus `json:"uploads"`
 	OK             bool           `json:"ok"`
 	Name           string         `json:"name"`
+	HubID          string         `json:"hub_id,omitempty"`
+	InstanceID     string         `json:"instance_id,omitempty"`
 	Role           string         `json:"role"`
+	ConfigLost     bool           `json:"config_lost,omitempty"`
+	StateReason    string         `json:"state_reason,omitempty"`
 	Version        string         `json:"version"`
 	Epoch          uint64         `json:"epoch"`
 	LeaseHolder    string         `json:"lease_holder"`
@@ -517,7 +521,9 @@ func (m *haManager) ApplyStandbyPolicy(ver uint64, eligible bool, graceMin int) 
 	}
 	m.autoEligible = eligible
 	m.cfg.GraceMin = graceMin
-	m.notePrimaryContactLocked()
+	if m.role == "standby" {
+		m.notePrimaryContactLocked()
+	}
 	return m.saveLocalStateLocked()
 }
 
@@ -1224,6 +1230,9 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, from, standbyD
 	m.standbySnapEpoch = epoch
 	m.standbySyncSeq = seq
 	m.primaryDownSince = time.Time{}
+	if m.role == "standby" {
+		m.notePrimaryContactLocked()
+	}
 	// A newer snapshot supersedes any previously installed passive receipt
 	// and clears any 1-strike auto-promote failure pause on the old copy.
 	m.installed = nil
@@ -2036,6 +2045,7 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string, oldOff 
 	m.cfg.WarmStandbys[idx].Synced = true
 	m.cfg.WarmStandbys[idx].LatencyMS = pushMS
 	m.cfg.WarmStandbys[idx].HubID = target.HubID
+	m.cfg.WarmStandbys[idx].InstanceID = target.InstanceID
 	m.cfg.WarmStandbys[idx].Router = ph.Router
 	m.cfg.WarmStandbys[idx].SyncLagSec = 0
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
@@ -2247,6 +2257,10 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	}
 
 	m.mu.RLock()
+	if m.configLost {
+		m.mu.RUnlock()
+		return m.Status(), errHAConfigLost
+	}
 	active := m.activeWarmLocked()
 	if active == nil {
 		m.mu.RUnlock()
@@ -2317,6 +2331,17 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	m.forgetDrill()
 	defer m.dropLiveCopy()
 	savedHub := standby.HubID
+	savedInst := standby.InstanceID
+	if pending != nil {
+		if pending.TargetHubID != "" {
+			savedHub = pending.TargetHubID
+		}
+		if pending.TargetInstanceID != "" {
+			savedInst = pending.TargetInstanceID
+		}
+	}
+	standby.HubID = savedHub
+	standby.InstanceID = savedInst
 	peer, copied, err := m.prepareAndClaim(ctx, action, standby, primaryWrites, onStandby && pending == nil, mayStop)
 	// A claim only reserves an ID, even when its response is lost. Until
 	// we request finish, no peer can continue this copy on our behalf.
@@ -2327,15 +2352,46 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		}
 	}()
 	if err != nil {
+		if errors.Is(err, errHAStateUnknown) && !primaryWrites {
+			return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown", err)
+		}
 		return m.Status(), err
 	}
-	if savedHub != "" && peer.Hub != savedHub && !primaryWrites {
-		return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown",
-			fmt.Errorf("standby identity changed (%q != %q): cannot trust standby state", peer.Hub, savedHub))
+	if savedHub != "" && peer.Hub != savedHub {
+		mismatchErr := fmt.Errorf("%w: standby identity changed (%q != %q): cannot trust standby state", errHAStateUnknown, peer.Hub, savedHub)
+		if !primaryWrites {
+			return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown", mismatchErr)
+		}
+		return m.Status(), mismatchErr
 	}
-	if savedHub == "" {
+	if savedInst != "" && peer.InstanceID != savedInst {
+		mismatchErr := fmt.Errorf("%w: standby instance changed (%q != %q): cannot trust standby state", errHAStateUnknown, peer.InstanceID, savedInst)
+		if !primaryWrites {
+			return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown", mismatchErr)
+		}
+		return m.Status(), mismatchErr
+	}
+	if pending != nil && pending.TargetInstanceID == "" && savedInst == "" {
+		// Never add an identity afterwards to a pending handover that lacks one.
+		return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown",
+			fmt.Errorf("%w: pending handover lacks peer instance identity; verify isolation manually", errHAStateUnknown))
+	}
+	if savedHub == "" && peer.Hub != "" && primaryWrites && pending == nil {
 		savedHub = peer.Hub
 		standby.HubID = peer.Hub
+		m.mu.Lock()
+		m.recordVerifiedWarmHubLocked(standby.ID, standby.URL, peer.Hub, "")
+		m.mu.Unlock()
+	}
+	if savedInst == "" {
+		// Standbys without an InstanceID must be paired explicitly while primary
+		// is clearly the sole writer and nothing is pending (never backfilled
+		// implicitly during a switch or onto a pending handover).
+		if !primaryWrites || pending != nil {
+			return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown",
+				fmt.Errorf("%w: standby lacks persistent instance identity", errHAStateUnknown))
+		}
+		return m.Status(), errors.New("standby lacks persistent instance identity: re-pair standby while primary is the sole writer")
 	}
 
 	// For failback, inspect the authoritative arbiter state too BEFORE choosing
@@ -2499,14 +2555,16 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		m.cfg.Lease.Epoch = max(m.cfg.Lease.Epoch, nextEpoch-1) // what the standby has is not from a later one
 		m.leaseExpiresAt = time.Time{}
 		m.cfg.Pending = &HATransition{
-			Epoch:     nextEpoch,
-			Action:    action,
-			OpID:      opID,
-			TargetID:  standby.ID,
-			TargetURL: standby.URL,
-			Holder:    standby.Name,
-			Stage:     "fenced",
-			StartedAt: now,
+			Epoch:            nextEpoch,
+			Action:           action,
+			OpID:             opID,
+			TargetID:         standby.ID,
+			TargetURL:        standby.URL,
+			TargetHubID:      savedHub,
+			TargetInstanceID: savedInst,
+			Holder:           standby.Name,
+			Stage:            "fenced",
+			StartedAt:        now,
 		}
 		persistErr := m.saveConfigLocked()
 		m.failover.Step = 2
@@ -2525,6 +2583,7 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		giveUp := func(step int, cause error) (HAStatusResponse, error) {
 			sb := standby
 			sb.HubID = savedHub
+			sb.InstanceID = savedInst
 			return m.reconcileUncertainPromote(ctx, sb, action, opID, nextEpoch, step, cause)
 		}
 		if persistErr != nil {
@@ -2593,7 +2652,7 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		}
 
 		// Wait for standby to return from its install restart and obtain fresh Claim #2.
-		peer2, err := m.waitStandbyInstalledAfterExec(ctx, standby, savedHub, opID, action, snapEpoch, finalSeq, finalSHA)
+		peer2, err := m.waitStandbyInstalledAfterExec(ctx, standby, savedHub, savedInst, opID, action, snapEpoch, finalSeq, finalSHA)
 		if err != nil {
 			return giveUp(2, fmt.Errorf("step 2 wait standby restart: %w", err))
 		}
@@ -2664,14 +2723,16 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		}
 		m.mu.Lock()
 		m.cfg.Pending = &HATransition{
-			Epoch:     nextEpoch,
-			Action:    "failback",
-			OpID:      opID,
-			TargetID:  standby.ID,
-			TargetURL: standby.URL,
-			Holder:    pName,
-			Stage:     "demoting_standby",
-			StartedAt: now,
+			Epoch:            nextEpoch,
+			Action:           "failback",
+			OpID:             opID,
+			TargetID:         standby.ID,
+			TargetURL:        standby.URL,
+			TargetHubID:      savedHub,
+			TargetInstanceID: savedInst,
+			Holder:           pName,
+			Stage:            "demoting_standby",
+			StartedAt:        now,
 		}
 		if err := m.saveConfigLocked(); err != nil {
 			m.mu.Unlock()
@@ -2699,9 +2760,13 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 			m.mu.Unlock()
 			err = errors.Join(fmt.Errorf("step 1 demote standby: %w", err), saveErr)
 			var claimErr error
-			peer, claimErr = m.claimStandby(ctx, standby)
+			peer, claimErr = m.claimStandbyWithOpts(ctx, standby, haClaimOpts{ExpectedHub: savedHub, ExpectedInstance: savedInst})
 			if claimErr != nil || peer.Role != "primary" && peer.Epoch < nextEpoch {
-				return m.Status(), m.stayUncertainWithOp("failback", opID, standby, 1, peer.Role, errors.Join(err, claimErr))
+				peerRole := peer.Role
+				if errors.Is(claimErr, errHAStateUnknown) || peer.Role == "unknown" {
+					peerRole = "unknown"
+				}
+				return m.Status(), m.stayUncertainWithOp("failback", opID, standby, 1, peerRole, errors.Join(err, claimErr))
 			}
 			if peer.Role == "primary" {
 				return notDemoted(err)
@@ -2714,6 +2779,9 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	m.mu.Lock()
 	m.cfg.Pending.Stage = "failback_sync_pending"
 	m.cfg.Pending.OpID = opID
+	if m.cfg.Pending.TargetHubID == "" && savedHub != "" {
+		m.cfg.Pending.TargetHubID = savedHub
+	}
 	m.failover.Step = 2
 	m.failover.UpdatedAt = m.now()
 	if err := m.saveConfigLocked(); err != nil {
@@ -2811,15 +2879,42 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	m.mu.Unlock()
 
 	var (
-		prevDBPath string
-		warnings   []string
+		prevDBPath   string
+		warnings     []string
+		dbSeal       string
+		fileSHA      string
+		fileSize     int64
+		fileVerified bool
 	)
 	if m.srv != nil {
-		prevDBPath, warnings, err = m.srv.installHASnapshotForRestart(revPath, pulled.SHA256, router, false, m.now())
+		seal := &haInstalledDBSeal{
+			Seal:   randomToken(),
+			OpID:   installOpID,
+			Action: "failback",
+			Epoch:  nextEpoch,
+			Seq:    pulled.Seq,
+			SHA256: pulled.SHA256,
+		}
+		prevDBPath, warnings, err = m.srv.installHASnapshotForRestart(revPath, pulled.SHA256, router, false, m.now(), seal)
 		if err != nil {
 			m.mu.Lock()
 			m.role = "fenced"
 			m.cfg.PersistedRole = "fenced"
+			if errors.Is(err, errHADBSwapClosed) {
+				// Live DB was already closed: preserve failback_installing +
+				// installing receipt and enter passive restart / explicit abort.
+				m.bootLoadErr = err.Error()
+				m.failover = HAFailoverState{State: "uncertain", Action: "failback", OpID: opID, TargetID: standby.ID, Error: err.Error(), UpdatedAt: m.now()}
+				if m.srv.haReexec != nil {
+					m.restarting = true
+				}
+				_ = m.saveLocalStateLocked()
+				m.mu.Unlock()
+				if m.srv.haReexec != nil {
+					go m.srv.haReexec("ha_install_abort")
+				}
+				return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
+			}
 			m.installed = nil
 			m.cfg.Pending.Stage = "failback_sync_pending"
 			if saveErr := m.saveLocalStateLocked(); saveErr != nil {
@@ -2829,6 +2924,10 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
 		}
+		dbSeal = seal.Seal
+		fileSHA = seal.InstalledFileSHA256
+		fileSize = seal.InstalledFileSize
+		fileVerified = seal.AlreadyOpenedInProcess
 	}
 	m.keysMu.Lock()
 	err = m.useKeysLocked()
@@ -2861,14 +2960,18 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	}
 	m.cfg.Pending.Steps = steps
 	m.installed = &HAInstalledReceipt{
-		State:           "installed",
-		OpID:            installOpID,
-		Action:          "failback",
-		Source:          savedHub,
-		Epoch:           nextEpoch,
-		Seq:             pulled.Seq,
-		SHA256:          pulled.SHA256,
-		RouterDigest:    router.status.Digest,
+		State:               "installed",
+		OpID:                installOpID,
+		Action:              "failback",
+		Source:              savedHub,
+		Epoch:               nextEpoch,
+		Seq:                 pulled.Seq,
+		SHA256:              pulled.SHA256,
+		DBSeal:              dbSeal,
+		InstalledFileSHA256: fileSHA,
+		InstalledFileSize:   fileSize,
+		BootVerified:        fileVerified,
+		RouterDigest:        router.status.Digest,
 		KeysVersion:     keysVersion,
 		DoubtDrafts:     false,
 		PrevDBPath:      prevDBPath,
@@ -3367,7 +3470,7 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	active := m.activeWarmLocked()
 	role := m.role
 	switching := m.failover.State == "switching"
-	if role != "primary" || switching || active == nil {
+	if role != "primary" || switching || active == nil || m.configLost {
 		m.mu.RUnlock()
 		return
 	}
@@ -3379,11 +3482,20 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	ph, latMS, err := m.queryConfirmedPeerHealth(pctx, target)
 	cancel()
+	if err == nil && ph.OK {
+		if ph.ConfigLost || ph.Role == "unknown" {
+			err = fmt.Errorf("%w: %s", errHAStateUnknown, cmp.Or(ph.StateReason, errHAConfigLost.Error()))
+		} else if target.HubID != "" && ph.HubID != "" && ph.HubID != target.HubID {
+			err = fmt.Errorf("%w: standby identity changed (%q != %q)", errHAStateUnknown, ph.HubID, target.HubID)
+		} else if target.InstanceID != "" && ph.InstanceID != "" && ph.InstanceID != target.InstanceID {
+			err = fmt.Errorf("%w: standby instance changed (%q != %q)", errHAStateUnknown, ph.InstanceID, target.InstanceID)
+		}
+	}
 	now := m.now()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.configVersion != cfgVer || m.isLeaseHeldByStandbyLocked() || m.role != "primary" {
+	if m.configVersion != cfgVer || m.isLeaseHeldByStandbyLocked() || m.role != "primary" || m.configLost {
 		return
 	}
 	idx := m.findWarmLocked(target.ID)
@@ -3493,6 +3605,8 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 
 	m.mu.RLock()
 	role := m.role
+	configLost := m.configLost
+	lostReason := m.configLostReason
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	needBoot := m.needsBootArbitration
 	epoch := m.cfg.Lease.Epoch
@@ -3506,6 +3620,10 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	}
 	m.mu.RUnlock()
 
+	if configLost {
+		m.waitAtBoot(HABootWait{Reason: "config", Error: cmp.Or(lostReason, errHAConfigLost.Error())})
+		return errHAConfigLost
+	}
 	if role != "primary" {
 		return nil
 	}
@@ -3953,10 +4071,16 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 			log.Printf("ha standby: %v", err)
 		}
 	}
-	m.mu.Lock()
-	m.primaryDownSince = time.Time{}
-	m.notePrimaryContactLocked()
-	m.mu.Unlock()
+	if !pulled.Fenced {
+		m.mu.Lock()
+		if m.role == "standby" {
+			m.notePrimaryContactLocked()
+			if err := m.saveLocalStateLocked(); err != nil {
+				log.Printf("ha standby: save primary contact state after pull: %v", err)
+			}
+		}
+		m.mu.Unlock()
+	}
 	return true
 }
 
@@ -3983,18 +4107,12 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	cancel()
 	if perr == nil && probe.Reachable && probe.Role == "primary" {
 		m.mu.Lock()
-		m.primaryDownSince = time.Time{}
-		hadInstalled := m.installed != nil && (m.installed.Action == "auto-promote" || m.installed.Action == "outage-promote")
 		m.notePrimaryContactLocked()
-		needSave := hadInstalled
 		if m.primaryVotes != probe.votes && m.claim.id == claim { // a claim is newer
 			m.primaryVotes = probe.votes
-			needSave = true
 		}
-		if needSave {
-			if err := m.saveLocalStateLocked(); err != nil {
-				log.Printf("ha standby: save primary contact state: %v", err)
-			}
+		if err := m.saveLocalStateLocked(); err != nil {
+			log.Printf("ha standby: save primary contact state: %v", err)
 		}
 		m.mu.Unlock()
 		return
@@ -4020,6 +4138,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	snapEpoch := m.standbySnapEpoch
 	snapSeq := m.standbySyncSeq
 	autoFailedSHA := m.autoFailedSnapSHA
+	contactGen := m.contactGen
 	if m.primaryDownSince.IsZero() {
 		m.primaryDownSince = now
 	}
@@ -4058,7 +4177,9 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 			Error:     reason,
 			UpdatedAt: m.now(),
 		}
-		_ = m.saveLocalStateLocked()
+		if err := m.saveLocalStateLocked(); err != nil {
+			log.Printf("ha standby: persist auto-promote stop state: %v", err)
+		}
 		m.mu.Unlock()
 	}
 
@@ -4077,13 +4198,13 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	// After exec, primaryDownSince starts fresh so the full grace_min is observed again.
 	hasMatchingReceipt := inst != nil && inst.State == "installed" && inst.Action == "auto-promote" &&
 		strings.EqualFold(inst.SHA256, snapSHA) && inst.Epoch == snapEpoch && inst.Seq == snapSeq &&
-		inst.DoubtDrafts && !instExpired
+		inst.DoubtDrafts && !instExpired && inst.ContactGen == contactGen
 	opID := ""
 	if hasMatchingReceipt {
 		opID = inst.OpID
 	} else {
 		m.syncCommitMu.Lock()
-		resp, restarting, ierr := m.installUnaskedTakeoverLocked("auto-promote", randomToken(), graceDur+time.Minute)
+		resp, restarting, ierr := m.installUnaskedTakeoverLocked("auto-promote", randomToken(), graceDur+time.Minute, contactGen)
 		m.syncCommitMu.Unlock()
 		if ierr != nil {
 			reason := fmt.Sprintf("auto-promote install failed: %v", ierr)
@@ -4100,23 +4221,22 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	}
 
 	// Phase 2 (Promote): promote the already-installed copy after grace elapsed.
+	// Any promote failure (arbiter, vote, policy, keys, receipt, DB) immediately
+	// voids the receipt and records autoFailedSnapSHA so the same copy is NEVER
+	// retried automatically until a newer snapshot arrives or a human takes over.
 	m.syncCommitMu.Lock()
-	_, _, perr = m.promoteInstalledLocked(nextEpoch, "auto-promote", opID, m.primaryName(), m.opts.AdvertiseURL, snapEpoch, snapSHA, snapSeq, "", true)
+	_, _, perr = m.promoteInstalledLocked(nextEpoch, "auto-promote", opID, m.primaryName(), m.opts.AdvertiseURL, snapEpoch, snapSHA, snapSeq, "", true, contactGen)
 	if perr == nil {
 		m.mu.Lock()
 		m.claim.id = randomToken()
 		m.mu.Unlock()
+	} else {
+		reason := fmt.Sprintf("auto-promote failed: %v", perr)
+		markAutoFailed(reason)
 	}
 	m.syncCommitMu.Unlock()
 	if perr != nil {
-		m.mu.RLock()
-		receiptGone := m.installed == nil
-		m.mu.RUnlock()
-		if receiptGone || errors.Is(perr, errHABootLoadFailed) || errors.Is(perr, errHAStateUnknown) {
-			reason := fmt.Sprintf("auto-promote failed after restart: %v", perr)
-			markAutoFailed(reason)
-		}
-		log.Printf("ha standby: auto-failover promote blocked: %v", perr)
+		log.Printf("ha standby: auto-failover promote blocked (stopped for this snapshot): %v", perr)
 	} else {
 		log.Printf("ha standby: primary unreachable for %s (>= %dm); acquired exclusive lease and auto-promoted (epoch %d)", downFor.Round(time.Second), graceMin, nextEpoch)
 	}

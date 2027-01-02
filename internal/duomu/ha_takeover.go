@@ -100,11 +100,11 @@ func (m *haManager) takeOver(ticket string) (HALease, error) {
 		return HALease{}, errHAStaleTicket
 	}
 	opID := randomToken()
-	resp, _, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL())
+	resp, _, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL(), got.contactGen)
 	if err != nil {
 		return HALease{}, err
 	}
-	lease, _, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, resp.InstalledSHA, resp.InstalledSeq, "", true)
+	lease, _, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, resp.InstalledSHA, resp.InstalledSeq, "", true, got.contactGen)
 	if err == nil {
 		m.mu.Lock()
 		m.claim.id = randomToken()
@@ -127,12 +127,12 @@ func (m *haManager) takeOverInstall(ticket, opID string) (haInstallResponse, boo
 		m.mu.Unlock()
 		return haInstallResponse{}, false, lease, true, nil
 	}
-	if _, good := m.consumeTakeoverTicketLocked(ticket); !good {
-		m.mu.Unlock()
+	got, good := m.consumeTakeoverTicketLocked(ticket)
+	m.mu.Unlock()
+	if !good {
 		return haInstallResponse{}, false, HALease{}, false, errHAStaleTicket
 	}
-	m.mu.Unlock()
-	resp, restarting, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL())
+	resp, restarting, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL(), got.contactGen)
 	return resp, restarting, HALease{}, false, err
 }
 
@@ -155,7 +155,7 @@ func (m *haManager) takeOverPromoteInstalled(ticket, opID string) (HALease, []st
 	if !good {
 		return HALease{}, nil, errHAStaleTicket
 	}
-	lease, warnings, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, "", 0, "", true)
+	lease, warnings, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, "", 0, "", true, got.contactGen)
 	if err == nil {
 		m.mu.Lock()
 		m.claim.id = randomToken()

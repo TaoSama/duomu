@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -99,7 +100,11 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 func (m *haManager) switchNotStarted(err error) error {
 	m.mu.Lock()
 	if m.failover.State == "uncertain" {
-		m.failover.StandbyRole, m.failover.Error, m.failover.UpdatedAt = "", err.Error(), m.now()
+		peerRole := ""
+		if errors.Is(err, errHAStateUnknown) {
+			peerRole = "unknown"
+		}
+		m.failover.StandbyRole, m.failover.Error, m.failover.UpdatedAt = peerRole, err.Error(), m.now()
 	}
 	m.mu.Unlock()
 	return fmt.Errorf("not switched: %w", err)
@@ -345,24 +350,74 @@ func (m *haManager) stayUncertain(action string, standby WarmStandby, step int, 
 // had demoted it. This hub is still fenced.
 func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause error) error {
 	const step = 2
+	m.mu.RLock()
+	configLost := m.configLost
+	var pendingHub, pendingInst, pendingOpID, pendingStage string
+	var pendingEpoch uint64
+	if m.cfg.Pending != nil {
+		pendingHub = m.cfg.Pending.TargetHubID
+		pendingInst = m.cfg.Pending.TargetInstanceID
+		pendingEpoch = m.cfg.Pending.Epoch
+		pendingOpID = m.cfg.Pending.OpID
+		pendingStage = m.cfg.Pending.Stage
+	}
+	m.mu.RUnlock()
+	if configLost {
+		return m.stayUncertain("failback", standby, step, "unknown", errors.Join(cause, errHAConfigLost))
+	}
+	expectedHub := cmp.Or(pendingHub, standby.HubID)
+	expectedInst := cmp.Or(pendingInst, standby.InstanceID)
+	if expectedInst == "" {
+		return m.stayUncertain("failback", standby, step, "unknown", errors.Join(cause, fmt.Errorf("%w: failback undo lacks peer instance identity", errHAStateUnknown)))
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haUndoTimeout)
 	defer cancel()
-	peer, err := m.claimStandby(ctx, standby)
+	peer, err := m.claimStandbyWithOpts(ctx, standby, haClaimOpts{
+		SettleOpID:       pendingOpID,
+		ExpectedHub:      expectedHub,
+		ExpectedInstance: expectedInst,
+	})
 	if err != nil {
-		return m.stayUncertain("failback", standby, step, "", fmt.Errorf("%w; %v", cause, err))
+		peerRole := ""
+		if errors.Is(err, errHAStateUnknown) || peer.Role == "unknown" {
+			peerRole = "unknown"
+		}
+		return m.stayUncertain("failback", standby, step, peerRole, fmt.Errorf("%w; %v", cause, err))
+	}
+	if expectedHub != "" && peer.Hub != expectedHub {
+		return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby identity changed (%q != %q)", cause, peer.Hub, expectedHub))
+	}
+	if peer.InstanceID != expectedInst {
+		return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby instance changed (%q != %q)", cause, peer.InstanceID, expectedInst))
 	}
 	epoch := peer.Epoch
-	if peer.Role != "primary" {
+	if peer.Role == "primary" {
+		if pendingEpoch > 0 && peer.Epoch < pendingEpoch {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby primary at stale epoch %d < %d", cause, peer.Epoch, pendingEpoch))
+		}
+	} else {
+		if peer.Role != "standby" {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; unexpected standby role %q during undo", cause, peer.Role))
+		}
+		if pendingEpoch > 0 && peer.Epoch != pendingEpoch {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby epoch %d != handover epoch %d during undo", cause, peer.Epoch, pendingEpoch))
+		}
+		if (pendingStage == "failback_installed" || pendingStage == "failback_installing" || pendingEpoch > 0) && !peer.Latest {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby no longer holds latest failback data during undo", cause))
+		}
+		if pendingOpID != "" && peer.HandoverOpID != pendingOpID {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby handover op %q != %q during undo", cause, peer.HandoverOpID, pendingOpID))
+		}
 		// From here on it may take writes at any time, even if its answer gets
 		// lost, so what was installed here from it is no longer good. Durably
 		// void any installed receipt BEFORE sending /api/ha/undo.
 		m.mu.Lock()
-		opID := ""
-		if m.cfg.Pending != nil {
+		opID := pendingOpID
+		if m.cfg.Pending != nil && m.cfg.Pending.OpID != "" {
 			opID = m.cfg.Pending.OpID
 		}
 		m.installed = nil
-		m.cfg.Pending = &HATransition{Epoch: epoch, Action: "failback", OpID: opID, TargetID: standby.ID, TargetURL: standby.URL, Holder: m.primaryName(), Stage: "failback_uncertain", StartedAt: m.now()}
+		m.cfg.Pending = &HATransition{Epoch: epoch, Action: "failback", OpID: opID, TargetID: standby.ID, TargetURL: standby.URL, TargetHubID: expectedHub, TargetInstanceID: expectedInst, Holder: m.primaryName(), Stage: "failback_uncertain", StartedAt: m.now()}
 		err := m.saveLocalStateLocked()
 		m.mu.Unlock()
 		if err != nil {
@@ -384,7 +439,10 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	m.mu.Lock()
 	m.cfg.Pending = nil
 	m.cfg.Lease = HALease{Epoch: epoch, Holder: standby.Name, HolderID: standby.ID, HolderURL: standby.URL, Fenced: true, UpdatedAt: m.now()}
-	m.failover = HAFailoverState{State: "standby", Action: "failback", TargetID: standby.ID, Error: cause.Error(), UpdatedAt: m.now()}
+	m.failover = HAFailoverState{State: "standby", Action: "failback", OpID: pendingOpID, TargetID: standby.ID, Error: cause.Error(), UpdatedAt: m.now()}
+	if pendingOpID != "" {
+		m.lastOp = &HALastOp{ID: pendingOpID, Action: "failback", State: "failed", Error: cause.Error(), FinishedAt: m.now()}
+	}
 	err = m.saveLocalStateLocked()
 	m.mu.Unlock()
 	if err != nil {

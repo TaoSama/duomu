@@ -203,19 +203,20 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 }
 
 func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRouterSnapshot) error {
-	_, _, err := s.installHASnapshot(snapPath, wantSHA, router, false, time.Now(), false)
+	_, _, err := s.installHASnapshot(snapPath, wantSHA, router, false, time.Now(), false, nil)
 	return err
 }
 
 // installHASnapshotForRestart verifies snapPath before touching live herd.db,
-// preserves the pre-swap DB, installs the router tree and herd.db, and either
-// leaves herd.db closed for an imminent syscall.Exec (when s.haReexec != nil)
+// preserves the pre-swap DB, installs the router tree and herd.db (sealing it
+// with ha_installed_seal_v1 before the atomic rename when seal != nil), and
+// either leaves herd.db closed for an imminent syscall.Exec (when s.haReexec != nil)
 // or reloads in-process cleanly (when s.haReexec == nil in legacy unit tests).
-func (s *Server) installHASnapshotForRestart(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time) (prevDBPath string, warnings []string, err error) {
-	return s.installHASnapshot(snapPath, wantSHA, router, doubtDrafts, now, s.haReexec != nil)
+func (s *Server) installHASnapshotForRestart(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time, seal *haInstalledDBSeal) (prevDBPath string, warnings []string, err error) {
+	return s.installHASnapshot(snapPath, wantSHA, router, doubtDrafts, now, s.haReexec != nil, seal)
 }
 
-func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time, forExec bool) (prevDBPath string, loadWarnings []string, retErr error) {
+func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time, forExec bool, seal *haInstalledDBSeal) (prevDBPath string, loadWarnings []string, retErr error) {
 	if s == nil || s.ha == nil {
 		return "", nil, errors.New("server HA unavailable")
 	}
@@ -354,57 +355,96 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 		}
 	}
 	watch.lap("router")
-	// Close existing SQLite connections cleanly before swapping herd.db.
-	var closedDBs = map[any]bool{}
-	if s.sup != nil && s.sup.db != nil {
-		_ = s.sup.db.Close()
-		closedDBs[s.sup.db] = true
-	}
-	s.ha.mu.Lock()
-	oldHADB := s.ha.db
-	s.ha.db = nil
-	s.ha.lastSnapFP = ""
-	s.ha.lastSnapSHA = ""
-	s.ha.lastSnapEpoch = 0
-	s.ha.lastSnapSeq = 0
-	s.ha.mu.Unlock()
-	if oldHADB != nil && !closedDBs[oldHADB] {
-		_ = oldHADB.Close()
-		closedDBs[oldHADB] = true
-	}
-
-	s.ha.releaseLiveFile()
+	// Close existing SQLite connections only at the actual commitSwapDB point
+	// so copy/verify/seal failures leave the live DB open and untouched.
+	var dbClosed bool
 	commitSwapDB := func(src, dst string) error {
+		if preSwapDB != nil {
+			cpCtx, cpCancel := context.WithTimeout(ctx, 5*time.Second)
+			_, _ = walCheckpointCtx(cpCtx, preSwapDB, "TRUNCATE")
+			cpCancel()
+		}
+		var closedDBs = map[any]bool{}
+		if s.sup != nil && s.sup.db != nil {
+			_ = s.sup.db.Close()
+			closedDBs[s.sup.db] = true
+			dbClosed = true
+		}
+		s.ha.mu.Lock()
+		oldHADB := s.ha.db
+		s.ha.db = nil
+		s.ha.lastSnapFP = ""
+		s.ha.lastSnapSHA = ""
+		s.ha.lastSnapEpoch = 0
+		s.ha.lastSnapSeq = 0
+		s.ha.mu.Unlock()
+		if oldHADB != nil && !closedDBs[oldHADB] {
+			_ = oldHADB.Close()
+			closedDBs[oldHADB] = true
+			dbClosed = true
+		}
+		s.ha.releaseLiveFile()
+
+		wrapClosed := func(err error) error {
+			if err == nil {
+				return nil
+			}
+			if dbClosed {
+				wrapped := fmt.Errorf("%w: %w", errHADBSwapClosed, err)
+				s.ha.setBootLoadError(wrapped)
+				return wrapped
+			}
+			return err
+		}
+
 		prevDir, backupPath := preSwapPrevDir, preSwapBackupPath
+		stagingBackup := ""
 		if backupPath == "" {
 			var preserveErr error
-			prevDir, backupPath, preserveErr = preservePreSwapDB(realDir, dst, src, requirePreSwapDB)
+			prevDir, backupPath, stagingBackup, preserveErr = preservePreSwapDBStaged(realDir, dst, src, requirePreSwapDB)
 			if preserveErr != nil {
-				return fmt.Errorf("preserve pre-swap herd.db: %w", preserveErr)
+				return wrapClosed(fmt.Errorf("preserve pre-swap herd.db: %w", preserveErr))
 			}
 		} else {
 			oldFI, statErr := os.Lstat(dst)
 			if statErr == nil {
 				newFI, newErr := os.Lstat(src)
 				if newErr != nil {
-					return newErr
+					return wrapClosed(newErr)
 				}
 				if os.SameFile(oldFI, newFI) {
-					return errors.New("incoming snapshot shares inode with live herd.db")
+					return wrapClosed(errors.New("incoming snapshot shares inode with live herd.db"))
 				}
 			} else if os.IsNotExist(statErr) && requirePreSwapDB {
-				return fmt.Errorf("pre-swap database %q is missing: %w", dst, statErr)
+				return wrapClosed(fmt.Errorf("pre-swap database %q is missing: %w", dst, statErr))
 			} else if !os.IsNotExist(statErr) {
-				return statErr
+				return wrapClosed(statErr)
 			}
 		}
 		_ = os.Remove(dst + "-wal")
 		_ = os.Remove(dst + "-shm")
 		if err := os.Rename(src, dst); err != nil {
-			if backupPath != "" && preSwapBackupPath == "" {
+			if stagingBackup != "" {
+				_ = os.Remove(stagingBackup)
+			} else if backupPath != "" && preSwapBackupPath == "" {
 				_ = os.Remove(backupPath)
 			}
-			return err
+			return wrapClosed(err)
+		}
+		// Sync the parent directory immediately after rename so the new herd.db
+		// directory entry is durable BEFORE any installed receipt is published.
+		if err := syncDirStrict(realDir); err != nil {
+			return wrapClosed(fmt.Errorf("fsync directory after herd.db rename: %w", err))
+		}
+		// Publish the preserved pre-swap backup ONLY AFTER herd.db has been renamed
+		// so a crash between link and rename never leaves a same-inode herd-*.db
+		// alongside the active database.
+		if stagingBackup != "" && backupPath != "" {
+			if err := os.Rename(stagingBackup, backupPath); err != nil {
+				log.Printf("ha: finalize pre-swap backup %s: %v", backupPath, err)
+			} else if prevDir != "" {
+				_ = syncDirStrict(prevDir)
+			}
 		}
 		swapCommitted = true
 		prevDBPath = backupPath
@@ -452,9 +492,26 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 				return fmt.Errorf("mark drafts of the lost hub: %w", err)
 			}
 		}
+		if seal != nil {
+			if err := writeInstalledDBSealOnPath(ctx, tmpPath, *seal); err != nil {
+				return fmt.Errorf("seal installed herd.db: %w", err)
+			}
+		}
 		var verifyErr error
 		loadWarnings, verifyErr = verifyInstallableDB(ctx, tmpPath)
-		return verifyErr
+		if verifyErr != nil {
+			return verifyErr
+		}
+		if seal != nil {
+			fileSHA, fileSize, hashErr := sha256AndSizeFile(tmpPath)
+			if hashErr != nil {
+				return fmt.Errorf("hash installed herd.db: %w", hashErr)
+			}
+			seal.InstalledFileSHA256 = fileSHA
+			seal.InstalledFileSize = fileSize
+			seal.AlreadyOpenedInProcess = !forExec
+		}
+		return nil
 	}); err != nil {
 		return "", nil, fmt.Errorf("install restored herd.db: %w", err)
 	}
@@ -472,6 +529,9 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 	defer watch.lap("load")
 
 	if oldSup := s.sup; oldSup != nil {
+		if fi, statErr := os.Lstat(dbPath); statErr == nil {
+			s.ha.setVerifiedInstalledDBInfo(fi)
+		}
 		newSup, err := newSuper(s, realDir)
 		if err != nil {
 			return prevDBPath, loadWarnings, fmt.Errorf("reload super from snapshot: %w", err)
@@ -518,6 +578,9 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 	newDB, err := openDB(dbPath)
 	if err != nil {
 		return prevDBPath, loadWarnings, fmt.Errorf("reopen herd.db: %w", err)
+	}
+	if fi, statErr := os.Lstat(dbPath); statErr == nil {
+		s.ha.setVerifiedInstalledDBInfo(fi)
 	}
 	s.ha.mu.Lock()
 	s.ha.db = newDB
@@ -744,41 +807,45 @@ func verifyInstallableDB(ctx context.Context, dbPath string) ([]string, error) {
 	return warnings, nil
 }
 
-// preservePreSwapDB keeps the checkpointed, closed pre-swap herd.db under
-// <realDir>/ha-prev-db/ before the incoming snapshot replaces herd.db on a new
-// inode. It hardlinks when possible (O(1), same permissions) and falls back to
-// an atomic copy preserving permissions if hardlinking is unsupported.
-func preservePreSwapDB(realDir, dbPath, incomingPath string, requireExisting bool) (prevDir, backupPath string, err error) {
+// errHADBSwapClosed indicates that the live SQLite connection was already
+// closed when an error occurred during pre-swap preservation or rename. The
+// process must not continue serving or retrying on the closed handle.
+var errHADBSwapClosed = errors.New("database closed during snapshot swap")
+
+// preservePreSwapDBStaged stages the checkpointed, closed pre-swap herd.db under
+// <realDir>/ha-prev-db/ as a .pending file so a crash before os.Rename never
+// leaves a published herd-*.db sharing the same inode as the active database.
+func preservePreSwapDBStaged(realDir, dbPath, incomingPath string, requireExisting bool) (prevDir, backupPath, stagingPath string, err error) {
 	oldFI, err := os.Lstat(dbPath)
 	if os.IsNotExist(err) {
 		if requireExisting {
-			return "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
+			return "", "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
 		}
-		return "", "", nil
+		return "", "", "", nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if oldFI.Mode()&os.ModeSymlink != 0 || !oldFI.Mode().IsRegular() {
-		return "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+		return "", "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
 	}
 	newFI, err := os.Lstat(incomingPath)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if os.SameFile(oldFI, newFI) {
-		return "", "", errors.New("incoming snapshot shares inode with live herd.db")
+		return "", "", "", errors.New("incoming snapshot shares inode with live herd.db")
 	}
 	if walFI, err := os.Lstat(dbPath + "-wal"); err == nil {
 		if walFI.Size() > 0 {
-			return "", "", fmt.Errorf("pre-swap herd.db-wal still has %d bytes after checkpoint", walFI.Size())
+			return "", "", "", fmt.Errorf("pre-swap herd.db-wal still has %d bytes after checkpoint", walFI.Size())
 		}
 	} else if !os.IsNotExist(err) {
-		return "", "", err
+		return "", "", "", err
 	}
 	prevDir, err = ensureNoSymlinkSubdir(realDir, haPrevDBDir)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	name := "herd-" + stamp + ".db"
@@ -789,24 +856,56 @@ func preservePreSwapDB(realDir, dbPath, incomingPath string, requireExisting boo
 			break
 		}
 		if statErr != nil {
-			return "", "", statErr
+			return "", "", "", statErr
 		}
 		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
 		backupPath = filepath.Join(prevDir, name)
 	}
-	if linkErr := os.Link(dbPath, backupPath); linkErr != nil {
+	stagingName := name + ".pending"
+	stagingPath = filepath.Join(prevDir, stagingName)
+	_ = os.Remove(stagingPath)
+	if linkErr := os.Link(dbPath, stagingPath); linkErr != nil {
 		f, openErr := os.Open(dbPath)
 		if openErr != nil {
-			return "", "", errors.Join(linkErr, openErr)
+			return "", "", "", errors.Join(linkErr, openErr)
 		}
-		copyErr := errors.Join(writeAtomicWithCommitReader(prevDir, name, f, oldFI.Mode().Perm(), nil, os.Rename), f.Close())
+		copyErr := errors.Join(writeAtomicWithCommitReader(prevDir, stagingName, f, oldFI.Mode().Perm(), nil, os.Rename), f.Close())
 		if copyErr != nil {
-			return "", "", errors.Join(linkErr, copyErr)
+			return "", "", "", errors.Join(linkErr, copyErr)
 		}
 	} else if err := syncDirStrict(prevDir); err != nil {
-		return "", "", err
+		_ = os.Remove(stagingPath)
+		return "", "", "", err
 	}
-	return prevDir, backupPath, nil
+	return prevDir, backupPath, stagingPath, nil
+}
+
+// cleanPreSwapDBDir removes unpublished *.pending staging files and any backup
+// in <dataDir>/ha-prev-db/ that shares the exact inode of the active herd.db
+// (which can only happen if a previous process crashed between link and rename).
+func cleanPreSwapDBDir(dataDir string) {
+	if strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	prevDir := filepath.Join(dataDir, haPrevDBDir)
+	entries, err := os.ReadDir(prevDir)
+	if err != nil {
+		return
+	}
+	liveFI, liveErr := os.Lstat(filepath.Join(dataDir, "herd.db"))
+	for _, e := range entries {
+		name := e.Name()
+		p := filepath.Join(prevDir, name)
+		if strings.HasSuffix(name, ".pending") {
+			_ = os.Remove(p)
+			continue
+		}
+		if liveErr == nil && strings.HasPrefix(name, "herd-") && strings.HasSuffix(name, ".db") {
+			if fi, err := os.Lstat(p); err == nil && os.SameFile(liveFI, fi) {
+				_ = os.Remove(p)
+			}
+		}
+	}
 }
 
 // preservePreSwapDBVacuum creates a self-contained copy of dbPath under

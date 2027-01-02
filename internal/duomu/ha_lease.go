@@ -69,7 +69,9 @@ type HALocalState struct {
 	SwitchTimings     map[string]HASwitchTiming `json:"switch_timings,omitempty"`
 	Drill             *HADrill                  `json:"drill,omitempty"`
 	Installed         *HAInstalledReceipt       `json:"installed,omitempty"`
+	InstanceID        string                    `json:"instance_id,omitempty"`
 	LastOp            *HALastOp                 `json:"last_op,omitempty"`
+	ContactGen        uint64                    `json:"contact_gen,omitempty"`
 	LastClaimAt       time.Time                 `json:"last_claim_at,omitzero"`
 	LastClaimBootNS   int64                     `json:"last_claim_boot_ns,omitempty"`
 	AutoFailedSnapSHA string                    `json:"auto_failed_snap_sha,omitempty"`
@@ -84,48 +86,96 @@ func (m *haManager) localStatePath() string {
 	return filepath.Join(m.dataDir, haLocalStateFileName)
 }
 
+func (m *haManager) dbHasInstallSeal() bool {
+	if m.db == nil {
+		return false
+	}
+	var one int
+	return m.db.QueryRow(`SELECT 1 FROM kv WHERE k = ?`, haInstalledSealKVKey).Scan(&one) == nil
+}
+
+func (m *haManager) hasPreSwapDBs() bool {
+	if strings.TrimSpace(m.dataDir) == "" {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(m.dataDir, haPrevDBDir))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "herd-") && strings.HasSuffix(name, ".db") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *haManager) markConfigLostLocked(reason string) {
+	m.configLost = true
+	m.configLostReason = reason
+	m.role = "unknown"
+	m.cfg.PersistedRole = ""
+	if m.cfg.Owner != nil {
+		m.cfg.Owner = &haOwner{Lost: true}
+	}
+	m.needsBootArbitration = true
+	m.bootWait = &HABootWait{Reason: "config", Error: reason}
+	m.failover = HAFailoverState{
+		State:       "uncertain",
+		StandbyRole: "unknown",
+		Error:       reason,
+		UpdatedAt:   m.now(),
+	}
+}
+
 func (m *haManager) loadLocalState() bool {
 	p := m.localStatePath()
 	if p == "" {
 		return false
 	}
-	var st HALocalState
 	b, err := os.ReadFile(p)
-	if err == nil {
-		err = json.Unmarshal(b, &st)
-	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			m.configLost = true
-			m.configLostReason = fmt.Sprintf("unreadable %s: %v", haLocalStateFileName, err)
-		} else if m.opts.Standby && (m.cfg.Owner != nil || m.cfg.PersistedRole == "primary" || m.cfg.LastTransition != nil || m.cfg.Lease.Epoch > 1) {
-			// A standby that was already paired or promoted lost its local switch
-			// record: never fall back to answering "standby" to its old primary.
-			m.configLost = true
-			m.configLostReason = fmt.Sprintf("missing %s on a paired or promoted hub", haLocalStateFileName)
+			m.markConfigLostLocked(fmt.Sprintf("unreadable %s: %v", haLocalStateFileName, err))
+			log.Printf("ha: read %s: %s", p, m.configLostReason)
+			return false
 		}
-		if m.cfg.Owner != nil {
+		// Local state file is absent. Distinguish a brand-new Hub from one whose
+		// local switch record was deleted (e.g. during promote/failback or on a
+		// previously paired/switched Hub). Never infer our local role from an
+		// incoming peer database.
+		hasSeal := m.dbHasInstallSeal()
+		hasPrev := m.hasPreSwapDBs()
+		roleConflict := (!m.opts.Standby && m.cfg.PersistedRole == "standby") ||
+			(m.opts.Standby && m.cfg.PersistedRole != "" && m.cfg.PersistedRole != "standby")
+		hasPairedStandby := m.opts.Standby && (m.cfg.Owner != nil || m.cfg.PersistedRole == "primary" || m.cfg.LastTransition != nil || m.cfg.Lease.Epoch > 1)
+		hasSwitchedPrimary := !m.opts.Standby && (m.cfg.Pending != nil || m.cfg.LastTransition != nil || m.cfg.Lease.Epoch > 1 || m.cfg.PersistedRole == "fenced")
+		if hasSeal || hasPrev || roleConflict || hasPairedStandby || hasSwitchedPrimary {
+			m.markConfigLostLocked(fmt.Sprintf("missing %s on a configured or switched hub", haLocalStateFileName))
+			log.Printf("ha: read %s: %s", p, m.configLostReason)
+		} else if m.cfg.Owner != nil {
 			m.cfg.Owner = &haOwner{Lost: true}
 		}
-		if m.configLost {
-			if m.opts.Standby {
-				m.role = "unknown"
-			}
-			m.failover = HAFailoverState{State: "uncertain", Error: m.configLostReason}
-			log.Printf("ha: read %s: %s", p, m.configLostReason)
-		}
+		return false
+	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || !bytes.HasPrefix(trimmed, []byte("{")) {
+		m.markConfigLostLocked(fmt.Sprintf("unreadable %s: expected JSON object", haLocalStateFileName))
+		log.Printf("ha: read %s: %s", p, m.configLostReason)
+		return false
+	}
+	var st HALocalState
+	if err := json.Unmarshal(trimmed, &st); err != nil {
+		m.markConfigLostLocked(fmt.Sprintf("unreadable %s: %v", haLocalStateFileName, err))
+		log.Printf("ha: read %s: %s", p, m.configLostReason)
 		return false
 	}
 	if st.Role == "primary" || st.Role == "standby" || st.Role == "fenced" {
 		m.role = st.Role
 		m.cfg.PersistedRole = st.Role
-	} else if st.Role != "" {
-		m.configLost = true
-		m.configLostReason = fmt.Sprintf("invalid role %q in %s", st.Role, haLocalStateFileName)
-		if m.opts.Standby {
-			m.role = "unknown"
-		}
-		m.failover = HAFailoverState{State: "uncertain", Error: m.configLostReason}
+	} else {
+		m.markConfigLostLocked(fmt.Sprintf("missing or invalid role %q in %s", st.Role, haLocalStateFileName))
 		log.Printf("ha: %s", m.configLostReason)
 		return false
 	}
@@ -190,6 +240,9 @@ func (m *haManager) loadLocalState() bool {
 	m.primaryVotes = st.PrimaryVotes
 	m.timings = st.SwitchTimings
 	m.drill = st.Drill
+	if st.InstanceID != "" {
+		m.instanceID = st.InstanceID
+	}
 	if st.Installed != nil && st.Installed.State == "installed" {
 		cp := *st.Installed
 		cp.Warnings = append([]string(nil), st.Installed.Warnings...)
@@ -203,6 +256,7 @@ func (m *haManager) loadLocalState() bool {
 		cp.Warnings = append([]string(nil), st.LastOp.Warnings...)
 		m.lastOp = &cp
 	}
+	m.contactGen = st.ContactGen
 	m.lastClaimAt = st.LastClaimAt
 	m.lastClaimBoot = time.Duration(st.LastClaimBootNS)
 	m.autoFailedSnapSHA = st.AutoFailedSnapSHA
@@ -225,7 +279,7 @@ func (m *haManager) loadLocalState() bool {
 			m.failover.TargetID = m.cfg.Pending.TargetID
 			m.failover.OpID = m.cfg.Pending.OpID
 			if m.cfg.Pending.Stage == "promote_sent" || m.cfg.Pending.Stage == "promote_uncertain" {
-				m.failover.Error = fmt.Sprintf("promotion outcome unknown (op %s): reconnect with standby to settle", m.cfg.Pending.OpID)
+				m.failover.Error = "promotion outcome unknown: reconnect with standby to settle"
 			} else {
 				m.failover.Error = "unfinished failover transition: " + m.cfg.Pending.Stage
 			}
@@ -242,6 +296,9 @@ func (m *haManager) loadLocalState() bool {
 }
 
 func (m *haManager) saveLocalStateLocked() error {
+	if m.configLost {
+		return errHAConfigLost
+	}
 	if strings.TrimSpace(m.dataDir) == "" {
 		return nil
 	}
@@ -249,9 +306,13 @@ func (m *haManager) saveLocalStateLocked() error {
 	if err != nil {
 		return err
 	}
+	if m.instanceID == "" {
+		m.instanceID = randomToken()
+	}
 	st := HALocalState{
 		Version:              haLocalStateVersion,
 		Role:                 m.role,
+		InstanceID:           m.instanceID,
 		Lease:                m.cfg.Lease,
 		LeaseExpiresAt:       m.leaseExpiresAt,
 		Pending:              m.cfg.Pending,
@@ -282,6 +343,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		Drill:                m.drill,
 		Installed:            m.cloneInstalledLocked(),
 		LastOp:               func() *HALastOp { if m.lastOp == nil { return nil }; cp := *m.lastOp; return &cp }(),
+		ContactGen:           m.contactGen,
 		LastClaimAt:          m.lastClaimAt,
 		LastClaimBootNS:      int64(m.lastClaimBoot),
 		AutoFailedSnapSHA:    m.autoFailedSnapSHA,

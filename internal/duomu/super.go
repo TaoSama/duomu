@@ -312,6 +312,18 @@ func (sp *Super) endLifetime() {
 }
 
 func newSuper(s *Server, dir string) (*Super, error) {
+	return newSuperWithDBPath(s, dir, filepath.Join(dir, "herd.db"))
+}
+
+// newSuperFencedMemory initializes Super against an ephemeral in-memory SQLite
+// database without creating, opening, or migrating dir/herd.db on disk. Used
+// when HA pre-open handover verification fails so the Hub can stay up closed
+// to writes and surface the exact reason on the status page.
+func newSuperFencedMemory(s *Server, dir string) (*Super, error) {
+	return newSuperWithDBPath(s, dir, ":memory:")
+}
+
+func newSuperWithDBPath(s *Server, dir, dbPath string) (*Super, error) {
 	bin := agentCLIPath(dir)
 	life, endLife := context.WithCancel(context.Background())
 	sp := &Super{
@@ -355,7 +367,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 			}
 		}
 	}()
-	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
+	db, err := openDB(dbPath) // ~/.collie/collie.db belongs to another app
 	if err != nil {
 		return nil, err
 	}
