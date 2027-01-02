@@ -216,9 +216,12 @@ func (r kbGroupRig) departments() string {
 // Saving the settings vouches for the departments too, so it takes the very
 // list that is in force now.
 func TestKBGroupSettingsAreSavedWithTheDepartmentsShown(t *testing.T) {
-	r := newKBGroupRig(t)
+	r := newKBGroupCheckRig(t)
 	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
 	r.mark("")
+	if err := r.check(); err != nil {
+		t.Fatal(err)
+	}
 	shown := r.departments()
 	// The standby has as many departments, confirmed at the same time.
 	r.exec(`UPDATE kv SET v=replace(v,'"1001"','"1002"') WHERE k=?`, askerDepartmentsKey)
@@ -253,7 +256,7 @@ func TestKBGroupDamagedList(t *testing.T) {
 		"no list at all":         `null`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newKBGroupRig(t)
+			r := newKBGroupCheckRig(t)
 			r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
 			r.mark("")
 			r.exec(`UPDATE kv SET v=? WHERE k=?`, `{"enabled":true,"version":4,"block":`+stored+`}`, kbGroupSettingsKey)
@@ -265,9 +268,15 @@ func TestKBGroupDamagedList(t *testing.T) {
 			if code != http.StatusOK || view["problem"] != kbGroupListDamaged {
 				t.Fatalf("the page gets %d %v", code, view)
 			}
-			code, _ = call(http.MethodPost, map[string]any{"enabled": true, "version": view["version"], "block": []kbGroupBlock{{Text: "X 计划", Mention: true}, {Text: "不给的项目"}}})
+			code, _ = call(http.MethodPost, map[string]any{"enabled": false, "version": view["version"], "block": []kbGroupBlock{{Text: "X 计划", Mention: true}, {Text: "不给的项目"}}})
 			if _, view = call(http.MethodGet, nil); code != http.StatusOK || view["problem"] != nil {
 				t.Errorf("after saving: %d %v", code, view)
+			}
+			if err := r.check(); err != nil {
+				t.Fatal(err)
+			}
+			if code, reply := call(http.MethodPost, map[string]any{"enabled": true, "version": view["version"], "block": view["block"]}); code != http.StatusOK {
+				t.Fatalf("after recount: %d %v", code, reply)
 			}
 			if got := r.results("压测"); len(got) != 1 {
 				t.Errorf("after saving given %v", got)
@@ -278,7 +287,7 @@ func TestKBGroupDamagedList(t *testing.T) {
 
 // A hub that took over can have an older list than the owner saved last.
 func TestKBGroupWaitsForTheOwnerAfterATakeover(t *testing.T) {
-	r := newKBGroupRig(t)
+	r := newKBGroupCheckRig(t)
 	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
 	r.mark("")
 	call := kbGroupOwnerCall(r)
@@ -286,6 +295,9 @@ func TestKBGroupWaitsForTheOwnerAfterATakeover(t *testing.T) {
 	for i, epoch := range []uint64{3, 4} { // over to the standby and back
 		if got := r.results("压测"); len(got) != 1 {
 			t.Fatalf("before the switch: %v", got)
+		}
+		if err := r.check(); err != nil {
+			t.Fatal(err)
 		}
 		_, before := call(http.MethodGet, nil)
 		r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: epoch, Action: "promote", Stage: "committed"}}}

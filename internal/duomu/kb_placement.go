@@ -165,7 +165,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 	if cfg.Route.ID == "" {
 		p.router.reset()
 	}
-	cfg.GroupBlock = p.groupBlock()
+	cfg.GroupBlock, cfg.GroupRevision = p.groupBlock()
 	if recovery := p.record.Recovery; recovery != nil {
 		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Extended: recovery.Extended, Release: recovery.Releasing}
 	}
@@ -175,29 +175,30 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 // groupBlock is the owner's list, also while the switch is off, so that turning
 // it on finds the entries checked. A damaged list is none; the settings page
 // tells the owner. It is asked for every few seconds and slow to check.
-func (p *kbPlacement) groupBlock() []kbGroupBlock {
+func (p *kbPlacement) groupBlock() ([]kbGroupBlock, string) {
 	last := p.groupList.Load()
 	raw, err := kbKVString(p.host.sup.db, kbGroupSettingsKey)
 	if err != nil {
 		p.log("group search settings", err)
 	}
 	if last != nil && (err != nil || last.raw == raw) {
-		return last.block
+		return last.block, last.revision
 	}
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	list := &kbGroupCheckedList{raw: raw}
 	if cfg, err := decodeKBGroupSettings(raw); err == nil {
-		list.block = cfg.Block
+		list.block, list.revision = cfg.Block, cfg.revision
 	}
 	p.groupList.Store(list)
-	return list.block
+	return list.block, list.revision
 }
 
 type kbGroupCheckedList struct {
-	raw   string
-	block []kbGroupBlock
+	revision string
+	raw      string
+	block    []kbGroupBlock
 }
 
 func (p *kbPlacement) run(ctx context.Context) {

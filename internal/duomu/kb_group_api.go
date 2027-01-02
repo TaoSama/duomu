@@ -51,6 +51,9 @@ func parseKBGroupSettings(raw string) (cfg kbGroupSettings, err error) {
 	if raw != "" && json.Unmarshal([]byte(raw), &cfg) != nil {
 		err = errKBGroupList
 	}
+	if err == nil && len(cfg.Block) > 0 {
+		cfg.revision = kbHash(raw)
+	}
 	if cfg.Block == nil {
 		cfg.Block = []kbGroupBlock{}
 	}
@@ -91,7 +94,10 @@ func (s *Server) kbGroupSettingsView() (v kbGroupSettingsView, err error) {
 	case v.Version > 0 && v.Takeover != takeover:
 		v.Problem = kbGroupTakeover
 	}
-	v.Takeover, v.Pending = takeover, s.kbGroupPending()
+	v.Takeover = takeover
+	if err == nil && v.Problem != kbGroupListDamaged {
+		v.Pending = s.kbGroupPending(v.revision)
+	}
 	return v, err
 }
 
@@ -131,42 +137,48 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, reply)
 		return
 	}
-	changed, relisted, err := s.storeKBGroupSettings(&in.kbGroupSettings, in.Departments)
+	changed, err := s.storeKBGroupSettings(&in.kbGroupSettings, in.Departments)
 	switch {
+	case errors.Is(err, errKBGroupPending):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "pending"})
 	case err != nil:
 		queuedWriteError(w, err)
 	case changed:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "the settings were changed elsewhere", "code": "changed"})
 	default:
-		// Marks made for another list don't count, so nothing is counted yet.
-		view := kbGroupSettingsView{kbGroupSettings: in.kbGroupSettings}
-		if !relisted {
-			view.Pending = s.kbGroupPending()
-		}
-		writeJSON(w, http.StatusOK, view)
+		// Only the owner can report a count for the newly saved version.
+		writeJSON(w, http.StatusOK, kbGroupSettingsView{kbGroupSettings: in.kbGroupSettings})
 	}
 }
 
-func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed, relisted bool, err error) {
+var errKBGroupPending = errors.New("the knowledge base has not finished checking this list")
+
+func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed bool, err error) {
 	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	raw, err := kbKVString(sp.db, kbGroupSettingsKey)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	shown, err := askerDepartmentsDigest(sp.db)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	// Whatever is wrong with the stored list, the new one replaces it.
 	current, _ := parseKBGroupSettings(raw)
 	if in.Version != current.Version || in.Takeover != takeover || departments != shown {
-		return true, false, nil
+		return true, nil
+	}
+	if in.Enabled {
+		pending := s.kbGroupPending(current.revision)
+		if !slices.Equal(in.Block, current.Block) || pending == nil || *pending != 0 {
+			return false, errKBGroupPending
+		}
 	}
 	in.Version++
-	return false, !slices.Equal(in.Block, current.Block), kbPutKV(sp.db, kbGroupSettingsKey, in)
+	return false, kbPutKV(sp.db, kbGroupSettingsKey, in)
 }
 
 // kbGroupGrant is all that decides whether an answer may go out.
@@ -322,11 +334,22 @@ func (h *extHost) kbGroupNames() map[string]string {
 }
 
 // kbGroupPending counts the entries the model has not looked at yet.
-func (s *Server) kbGroupPending() *int64 {
-	if s.kbPlacement != nil {
-		return s.kbPlacement.view.Load().Owner.GroupPending
+func (s *Server) kbGroupPending(revision string) *int64 {
+	if revision == "" {
+		return nil
 	}
-	return s.sup.kb.group.pending.Load()
+	if s.kbPlacement != nil {
+		view := s.kbPlacement.view.Load()
+		if view.HAUnverified || view.Stage != kbPlacementReady || view.Status != kbStatusOn || view.Owner.GroupRevision != revision {
+			return nil
+		}
+		return view.Owner.GroupPending
+	}
+	list := s.sup.kb.group.block.Load()
+	if list.revision != revision {
+		return nil
+	}
+	return list.pending.Load()
 }
 
 func (s *Server) kbGroupLookup(ctx context.Context, in kbGroupQuery) (kbGroupReply, error) {

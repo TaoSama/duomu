@@ -34,8 +34,9 @@ type kbGroupBlock struct {
 }
 
 type kbGroupSettings struct {
-	Enabled bool  `json:"enabled"`
-	Version int64 `json:"version"`
+	revision string // digest of the stored settings, including the version
+	Enabled  bool   `json:"enabled"`
+	Version  int64  `json:"version"`
 	// Takeover is the switch between the main and the standby hub after which
 	// the owner last looked at both lists (haManager.takeover).
 	Takeover uint64         `json:"takeover,omitempty"`
