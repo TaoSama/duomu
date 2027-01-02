@@ -461,6 +461,7 @@ duomuApp.register(function* (shared) {
     getSelection().removeAllRanges();
     clear();
     const form = document.querySelector("#super-composer");
+    const wasFocusRead = typeof shared.focusRead !== "undefined" && !!shared.focusRead?.active;
     const optDraft = form._optDraft?.();
     if (optDraft) {
       if (form.closest("[hidden]")) return;
@@ -468,7 +469,8 @@ duomuApp.register(function* (shared) {
       optDraft.quotes.push(quote);
       form._refreshQuotes(optDraft);
       form._revealQuote(quote.id);
-      if (!shared.narrow()) form.querySelector(`[data-id="${quote.id}"]`)?.focus({ preventScroll: true });
+      if (wasFocusRead) form.querySelector("#super-input, textarea")?.focus({ preventScroll: true });
+      else if (!shared.narrow()) form.querySelector(`[data-id="${quote.id}"]`)?.focus({ preventScroll: true });
       return;
     }
     const draft = form._selectDraft();
@@ -478,7 +480,8 @@ duomuApp.register(function* (shared) {
     draft.quotes.push(quote);
     form._refreshQuotes(draft);
     form._revealQuote(quote.id);
-    if (!shared.narrow()) form.querySelector(`[data-id="${quote.id}"]`)?.focus({ preventScroll: true });
+    if (wasFocusRead) form.querySelector("#super-input, textarea")?.focus({ preventScroll: true });
+    else if (!shared.narrow()) form.querySelector(`[data-id="${quote.id}"]`)?.focus({ preventScroll: true });
   }
 
   function snapshotPress(event, button) {

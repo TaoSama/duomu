@@ -241,6 +241,13 @@ duomuApp.register(function* (shared) {
     if (!entryId || shared.optWrite?.sending) return;
     const scope = rawScope === "run" && !(0, shared.$)("#run-composer")?.hidden ? "run" : "main";
     if (shared.optWrite?.entry === entryId && shared.optWrite?.scope === scope) {
+      if (scope === "main" && typeof shared.focusRead !== "undefined" && shared.focusRead?.active) {
+        const els = scopeEls(scope);
+        shared.focusRead.exit({ reason: "opt-write", focus: false });
+        if (els.input) focusInput(els.input, entryId);
+        ensureCardVisible(entryId, scope);
+        return;
+      }
       unlink("toggle");
       return;
     }

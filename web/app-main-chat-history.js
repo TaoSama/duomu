@@ -365,11 +365,11 @@ duomuApp.register(function* (shared) {
     const linked = typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
     const show = shared.view === "collie" && !pendingOpen && !linked &&
       (superJumping || unread > 0 || stage === "return" || stage === "unread-return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
-    if (btn.hidden === !show) { if (typeof shared.focusRead !== "undefined") shared.focusRead?.sync?.(); return; }
+    if (btn.hidden === !show) { if (typeof shared.focusRead !== "undefined") shared.focusRead?.syncUnread?.(unread); return; }
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
     if (hadFocus) sc.focus({ preventScroll: true });
-    if (typeof shared.focusRead !== "undefined") shared.focusRead?.sync?.();
+    if (typeof shared.focusRead !== "undefined") shared.focusRead?.syncUnread?.(unread);
     if ((0, shared.$)("#toasts")?.childElementCount) (0, shared.syncToastPos)?.();
   }
 
@@ -733,7 +733,7 @@ duomuApp.register(function* (shared) {
   const replyHref = (item) => item.inboxId ? item.href : "#/d/pane/" + encodeURIComponent(item.pane);
   function renderPendingBar({ jump = true } = {}) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
-    if (typeof shared.focusRead !== "undefined") shared.focusRead?.sync?.();
+    if (typeof shared.focusRead !== "undefined") shared.focusRead?.syncData?.();
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if ((0, shared.$)(".pending-defer-toast")) requestAnimationFrame(() => (0, shared.syncToastPos)());
     if (!wrap) return;

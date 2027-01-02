@@ -112,8 +112,9 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
     top: auto;
     right: auto;
     flex: none;
-    margin-inline: 0 2px;
-    --hit-inset-x: 0px;
+    margin-inline: 6px 8px;
+    --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
+    --hit-need-y: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
   }
   #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .prompt-buttons-dock {
     padding-inline-end: 0;
@@ -126,6 +127,7 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
     top: 6px;
     right: 8px;
     --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
+    --hit-need-y: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
   }
   @media (max-height: 140px) {
     html.kb-open #super-composer > .cbox > .composer-editor :is(textarea, .composer-link-preview) {
@@ -136,8 +138,9 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
       top: auto;
       right: auto;
       flex: none;
-      margin-inline: 0 2px;
-      --hit-inset-x: 0px;
+      margin-inline: 6px 8px;
+      --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
+      --hit-need-y: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
     }
   }
 }

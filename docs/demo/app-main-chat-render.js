@@ -817,6 +817,7 @@ duomuApp.register(function* (shared) {
       if (restore) controller.restoreSnapshot(restore);
       else controller.handleRender({ followBottom: stickBottom, revealTopId: revealTailId, explicit: forceBottom && !opts?.background });
     }
+    if (typeof shared.focusRead !== "undefined") shared.focusRead?.syncData?.(allEntries);
     (0, shared.updateSuperJump)();
   }
   (0, shared.$)("#super-thread")._loadMore = () => !shared.mainChatScroll.navigating && !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();

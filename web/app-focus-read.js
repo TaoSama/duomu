@@ -18,6 +18,8 @@ duomuApp.register(function* (shared) {
       exit() {},
       toggle() {},
       sync() {},
+      syncData() {},
+      syncUnread() {},
     };
     return;
   }
@@ -28,9 +30,15 @@ duomuApp.register(function* (shared) {
     return vars ? String(fallback).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : fallback;
   };
   const iconSVG = (name) => (typeof shared.ico === "function" ? shared.ico(name) : globalThis.duomuIcons?.svg?.(name) || "");
+  const entryNum = (id) => Number(String(id || "").match(/^e(\d+)$/)?.[1] || 0);
 
   let active = false;
-  let baselineIds = new Set();
+  let tailFloor = 0;
+  let baselineTailKeys = new Set();
+  let cachedFail = 0;
+  let cachedWait = 0;
+  let cachedArrived = 0;
+  let cachedUnread = 0;
 
   // Mount collapse button right after .composer-editor (before .cbar) so landscape
   // resting flex flow naturally places it inline between textarea and .cbar.
@@ -85,38 +93,75 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  function computeStatus() {
-    const offlineFailed = Array.isArray(shared.sup?.offline_receipts) ? shared.sup.offline_receipts.length : 0;
-    const pendingFailed = Array.isArray(shared.pendingSays)
-      ? shared.pendingSays.filter((m) => m?.receipt?.state === "failed" || m?.receipt?.state === "unknown").length
-      : 0;
-    const banner = (0, shared.$)("#receipt-banner");
-    const bannerFailed = !!(banner && !banner.hidden && banner.childElementCount > 0);
-    const failCount = offlineFailed + pendingFailed || (bannerFailed ? 1 : 0);
-
-    const pend = typeof shared.activePending === "function" ? shared.activePending().length : 0;
-    const paneReplies = typeof shared.panePrompts === "function" ? shared.panePrompts().length : 0;
-    const inboxReplies = typeof shared.inboxPendingItems === "function" ? shared.inboxPendingItems().length : 0;
-    const waitCount = pend + paneReplies + inboxReplies;
-
-    const entries = typeof shared.chatEntries === "function" ? shared.chatEntries() : (shared.sup?.entries || []);
-    let arrived = 0;
-    if (active) {
-      for (const e of entries) {
-        if (!e || e.removed || e.receipt?.state === "removed" || e.role === "user") continue;
-        const key = e.id || e.client_id || "";
-        if (key && !baselineIds.has(key)) arrived++;
-      }
+  function isFailedEntry(e) {
+    if (!e || e.removed || e.receipt?.state === "removed") return false;
+    const rcpt = globalThis.duomuDeliveryReceipts?.active?.(e);
+    if (rcpt) {
+      const s = rcpt.r?.state;
+      return s === "failed" || s === "unknown" || (Array.isArray(rcpt.items) && rcpt.items.length > 0);
     }
-    const unread = shared.superRead?.unread
-      ? (shared.superRead.waterline?.(entries)?.unread ?? shared.superRead.unread)
-      : 0;
-    const newCount = active ? Math.max(arrived, unread) : 0;
-
-    return { failCount, waitCount, newCount, draft: hasDraft() };
+    const s = e.receipt?.state;
+    if (s === "failed" || s === "unknown") return true;
+    return Array.isArray(e.failed_items) && e.failed_items.some((it) => {
+      const fs = it?.receipt?.state;
+      return fs === "failed" || fs === "unknown";
+    });
   }
 
-  function syncLabelsAndBadge() {
+  function countFailed(allEntries) {
+    const seen = new Set();
+    let count = 0;
+    const visit = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const e of list) {
+        if (!e) continue;
+        const key = e.id || e.client_id || "";
+        if (key) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        if (isFailedEntry(e)) count++;
+      }
+    };
+    visit(allEntries);
+    visit(shared.sup?.entries);
+    visit(shared.pendingSays);
+    return count;
+  }
+
+  function snapshotLiveTail() {
+    tailFloor = 0;
+    baselineTailKeys = new Set();
+    const live = Array.isArray(shared.sup?.entries) ? shared.sup.entries : [];
+    for (const e of live) {
+      if (!e) continue;
+      const n = entryNum(e.id);
+      if (n > tailFloor) tailFloor = n;
+      else if (!n) {
+        const key = e.id || e.client_id || "";
+        if (key) baselineTailKeys.add(key);
+      }
+    }
+  }
+
+  function countArrived() {
+    if (!active) return 0;
+    const live = Array.isArray(shared.sup?.entries) ? shared.sup.entries : [];
+    let arrived = 0;
+    for (const e of live) {
+      if (!e || e.removed || e.receipt?.state === "removed" || e.role === "user") continue;
+      const n = entryNum(e.id);
+      if (n > 0) {
+        if (n > tailFloor) arrived++;
+      } else {
+        const key = e.id || e.client_id || "";
+        if (key && !baselineTailKeys.has(key)) arrived++;
+      }
+    }
+    return arrived;
+  }
+
+  function renderBadge() {
     setTipAndAria(collapseBtn, tx("chat.focusReadEnter", "收起输入区（专注阅读）"));
     collapseBtn.setAttribute("aria-pressed", String(active));
     restoreBtn.hidden = !active;
@@ -133,22 +178,22 @@ duomuApp.register(function* (shared) {
       return;
     }
 
-    const { failCount, waitCount, newCount, draft } = computeStatus();
+    const newCount = Math.max(cachedArrived, cachedUnread);
     let kind = "";
     let countText = "";
     let detail = "";
-    if (failCount > 0) {
+    if (cachedFail > 0) {
       kind = "fail";
       detail = tx("chat.focusReadFail", "有发送失败的消息");
-    } else if (waitCount > 0) {
+    } else if (cachedWait > 0) {
       kind = "wait";
-      countText = waitCount > 99 ? "99+" : String(waitCount);
+      countText = cachedWait > 99 ? "99+" : String(cachedWait);
       detail = tx("chat.focusReadWait", "{n} 项待处理", { n: countText });
     } else if (newCount > 0) {
       kind = "new";
       countText = newCount > 99 ? "99+" : String(newCount);
       detail = tx("chat.focusReadNew", "{n} 条新消息", { n: countText });
-    } else if (draft) {
+    } else if (hasDraft()) {
       kind = "draft";
       detail = tx("chat.focusReadDraft", "有未发送草稿");
     }
@@ -165,13 +210,34 @@ duomuApp.register(function* (shared) {
     setTipAndAria(restoreBtn, label);
   }
 
-  function snapshotEntries() {
-    baselineIds = new Set();
-    const entries = typeof shared.chatEntries === "function" ? shared.chatEntries() : (shared.sup?.entries || []);
-    for (const e of entries) {
-      const key = e?.id || e?.client_id || "";
-      if (key) baselineIds.add(key);
+  function syncData(allEntries) {
+    if (!active) {
+      cachedFail = 0;
+      cachedWait = 0;
+      cachedArrived = 0;
+      cachedUnread = 0;
+      renderBadge();
+      return;
     }
+    cachedFail = countFailed(allEntries);
+    const pend = typeof shared.activePending === "function" ? shared.activePending().length : 0;
+    const paneReplies = typeof shared.panePrompts === "function" ? shared.panePrompts().length : 0;
+    const inboxReplies = typeof shared.inboxPendingItems === "function" ? shared.inboxPendingItems().length : 0;
+    cachedWait = pend + paneReplies + inboxReplies;
+    cachedArrived = countArrived();
+    const unreadSource = Array.isArray(allEntries) ? allEntries : (shared.sup?.entries || []);
+    cachedUnread = shared.superRead?.unread
+      ? (shared.superRead.waterline?.(unreadSource)?.unread ?? shared.superRead.unread)
+      : 0;
+    renderBadge();
+  }
+
+  function syncUnread(unread) {
+    if (!active) return;
+    const next = Number(unread) > 0 ? Number(unread) : 0;
+    if (next === cachedUnread) return;
+    cachedUnread = next;
+    renderBadge();
   }
 
   function hasHigherOverlay() {
@@ -185,7 +251,16 @@ duomuApp.register(function* (shared) {
     if (taskPanel && !taskPanel.hidden && !shared.taskDock?.pinned) return true;
     if (shared.hdrStatus?.openId || shared.hdrStatus?.pinnedId) return true;
     if (shared.attachOpen || shared.pickOpen) return true;
-    for (const sel of [".menu:not([hidden])", ".ctx-menu:not([hidden])", ".qt-menu:not([hidden])", ".pick-pop:not([hidden])", "#attach-pop:not([hidden])", ".bm-pop:not([hidden])"]) {
+    for (const sel of [
+      ".chat-quote-bar:not([hidden])",
+      ".qbar:not([hidden])",
+      ".menu:not([hidden])",
+      ".ctx-menu:not([hidden])",
+      ".qt-menu:not([hidden])",
+      ".pick-pop:not([hidden])",
+      "#attach-pop:not([hidden])",
+      ".bm-pop:not([hidden])",
+    ]) {
       if (document.querySelector(sel)) return true;
     }
     return false;
@@ -196,7 +271,7 @@ duomuApp.register(function* (shared) {
     if (want && shared.view !== "collie") return;
     if (want === active) {
       if (!want && !fromHistory) shared.syncBackLayer?.(restoreBtn, false);
-      syncLabelsAndBadge();
+      syncData();
       return;
     }
 
@@ -206,7 +281,7 @@ duomuApp.register(function* (shared) {
 
     active = want;
     if (want) {
-      snapshotEntries();
+      snapshotLiveTail();
       // Dismiss open composer popovers and on-screen keyboard before hiding composer.
       shared.topicRuntime?.closeBar?.();
       if (shared.pendingOpen) {
@@ -220,11 +295,12 @@ duomuApp.register(function* (shared) {
       }
       composer.classList.remove("is-writing");
     } else {
-      baselineIds.clear();
+      tailFloor = 0;
+      baselineTailKeys.clear();
     }
 
     view.classList.toggle("is-focus-read", active);
-    syncLabelsAndBadge();
+    syncData();
 
     if (want) {
       shared.syncBackLayer?.(restoreBtn, true, () => setActive(false, { reason: "back", fromHistory: true }));
@@ -275,17 +351,19 @@ duomuApp.register(function* (shared) {
   }, true);
 
   input?.addEventListener("input", () => {
-    if (active) syncLabelsAndBadge();
+    if (active) renderBadge();
   });
-  globalThis.DuomuI18n?.onChange?.(syncLabelsAndBadge);
+  globalThis.DuomuI18n?.onChange?.(renderBadge);
 
-  syncLabelsAndBadge();
+  renderBadge();
 
   var api = {
     get active() { return active; },
     enter(opts) { setActive(true, opts); },
     exit(opts) { setActive(false, opts); },
     toggle(opts) { setActive(!active, opts); },
-    sync: syncLabelsAndBadge,
+    sync: syncData,
+    syncData,
+    syncUnread,
   };
 });

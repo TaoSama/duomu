@@ -222,3 +222,213 @@ test("draft stays, quote restores composer, Esc/Back exit first, leave & reload 
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+const hookEventSource = () => {
+  const sockets = [];
+  window.__demoSockets = sockets;
+  let realES;
+  Object.defineProperty(window, "EventSource", {
+    configurable: true,
+    get() { return realES; },
+    set(Ctor) {
+      realES = function WrappedES(url) {
+        const inst = new Ctor(url);
+        sockets.push({ url, inst });
+        return inst;
+      };
+      realES.prototype = Ctor.prototype;
+    },
+  });
+};
+
+test("review regressions: failed vs offline receipt, older page load, quote bar Esc & focus, repeat opt-write, landscape 44x44 hit", async (t) => {
+  await t.test("P1-1: live failed send marks fail & expands to retry; offline waiting does not mark fail", async () => {
+    const { context, page, errors } = await openChat({ name: "phone 390x844", width: 390, height: 844, mobile: true });
+    try {
+      await context.addInitScript(hookEventSource);
+      await page.reload({ waitUntil: "networkidle" });
+      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      await page.evaluate(async () => {
+        window.__lastSup = await fetch("/api/super").then((r) => r.json());
+        const st = await fetch("/api/state").then((r) => r.json());
+        st.sessions = [];
+        st.agents = [];
+        const sock = window.__demoSockets?.find((s) => String(s.url).includes("/api/events"));
+        sock?.inst.emit("state", st);
+      });
+      const emitSuper = (fnSrc) => page.evaluate((src) => {
+        const sock = window.__demoSockets?.find((s) => String(s.url).includes("/api/events"));
+        if (!sock) throw new Error("missing demo EventSource");
+        const next = JSON.parse(JSON.stringify(window.__lastSup));
+        (new Function("s", src))(next);
+        window.__lastSup = next;
+        sock.inst.emit("super", next);
+      }, fnSrc);
+
+      await emitSuper("s.pending = []; s.other_pending = []; s.inbox_pending = []; s.offline_receipts = [];");
+      await page.locator("#focus-composer-btn").click();
+      await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+      assert.equal(await page.locator("#focus-restore-btn").getAttribute("data-alert"), null);
+
+      await emitSuper(`
+        const u = s.entries.find((e) => e.role === "user");
+        u.trigger_id = "t901";
+        u.receipt = { state: "failed", retry: true, trigger_id: "t901", reason: "network" };
+      `);
+      await page.waitForFunction(() => document.querySelector("#focus-restore-btn")?.getAttribute("data-alert") === "fail");
+      assert.equal(await page.locator("#focus-restore-btn").getAttribute("data-alert"), "fail", "real failed send must mark fail");
+      await page.locator("#focus-restore-btn").click();
+      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      const retryCount = await page.locator('#super-thread button[data-receipt-action="retry"]').count();
+      assert.ok(retryCount >= 1, "failed send retry button must be visible after expanding");
+
+      await emitSuper(`
+        const u = s.entries.find((e) => e.role === "user");
+        u.receipt = { state: "offline", trigger_id: "t901", machine_name: "macbook" };
+        s.offline_receipts = [{ entry_id: u.id, trigger_id: "t901", machine_name: "macbook" }];
+      `);
+      await page.waitForTimeout(80);
+      await page.locator("#focus-composer-btn").click();
+      await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+      assert.equal(await page.locator("#focus-restore-btn").getAttribute("data-alert"), null, "offline waiting must not mark fail");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  await t.test("P1-2: loading older history pages while hidden does not report new messages", async () => {
+    const { context, page, errors } = await openChat({ name: "phone 390x844", width: 390, height: 844, mobile: true });
+    try {
+      await context.addInitScript(hookEventSource);
+      await page.reload({ waitUntil: "networkidle" });
+      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      await page.evaluate(async () => {
+        const st = await fetch("/api/state").then((r) => r.json());
+        st.sessions = []; st.agents = [];
+        const sock = window.__demoSockets.find((s) => String(s.url).includes("/api/events"));
+        sock.inst.emit("state", st);
+        const snap = await fetch("/api/super").then((r) => r.json());
+        snap.pending = []; snap.other_pending = []; snap.inbox_pending = []; snap.offline_receipts = [];
+        sock.inst.emit("super", snap);
+      });
+      await page.locator("#focus-composer-btn").click();
+      await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+      const beforeCount = await page.locator("#super-thread .msg[data-id]").count();
+      await page.evaluate(() => {
+        const v = document.querySelector("#v-duomu > .viewer");
+        v.scrollTop = 0;
+        document.querySelector("#super-thread")?._loadMore?.();
+      });
+      await page.waitForFunction((n) => document.querySelectorAll("#super-thread .msg[data-id]").length > n, beforeCount);
+      assert.equal(await page.locator("#focus-restore-btn").getAttribute("data-alert"), null, "loading older pages must not mark new");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  await t.test("P1-3 & P1-4: quote bar takes first Esc, and selection quote focuses #super-input on phone & desktop", async () => {
+    for (const shape of [
+      { name: "phone 390x844", width: 390, height: 844, mobile: true },
+      { name: "desktop 1440x900", width: 1440, height: 900, mobile: false },
+    ]) {
+      const { context, page, errors } = await openChat(shape);
+      try {
+        await page.locator("#focus-composer-btn").click();
+        await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+        const selectSample = () => page.evaluate(() => {
+          const bodies = [...document.querySelectorAll("#super-thread .chat-quote-body")].reverse();
+          for (const body of bodies) {
+            const w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = w.nextNode())) {
+              if (node.textContent.trim().length >= 8) {
+                node.parentElement?.scrollIntoView({ block: "center" });
+                const r = document.createRange();
+                r.setStart(node, 0);
+                r.setEnd(node, Math.min(node.textContent.length, 16));
+                const sel = getSelection();
+                sel.removeAllRanges();
+                sel.addRange(r);
+                document.dispatchEvent(new Event("selectionchange"));
+                return;
+              }
+            }
+          }
+          throw new Error("no selectable text node found");
+        });
+        await selectSample();
+        await page.waitForSelector(".chat-quote-bar:not([hidden])", { state: "visible" });
+        await page.keyboard.press("Escape");
+        await page.waitForSelector(".chat-quote-bar", { state: "hidden" });
+        assert.equal(await page.evaluate(() => document.querySelector("#v-duomu").classList.contains("is-focus-read")), true, `${shape.name}: first Esc closes quote bar before focus-read`);
+
+        await selectSample();
+        await page.waitForSelector(".chat-quote-bar:not([hidden])", { state: "visible" });
+        await page.locator(".chat-quote-bar button.q-main").click();
+        await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+        const activeId = await page.evaluate(() => document.activeElement?.id || "");
+        assert.equal(activeId, "super-input", `${shape.name}: selection quote from focus-read must focus #super-input`);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    }
+  });
+
+  await t.test("P1-5: second tap on same card opt-write while hidden restores composer, keeps draft & focuses #super-input", async () => {
+    const { context, page, errors } = await openChat({ name: "phone 390x844", width: 390, height: 844, mobile: true });
+    try {
+      const optWriteBtn = page.locator("#super-thread [data-opt-write]").first();
+      await optWriteBtn.scrollIntoViewIfNeeded();
+      await optWriteBtn.click();
+      await page.locator("#opt-link-bar").waitFor({ state: "visible" });
+      await page.locator("#super-input").fill("same card draft");
+      await page.locator("#focus-composer-btn").click();
+      await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+      await optWriteBtn.click();
+      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      assert.equal(await page.evaluate(() => !document.querySelector("#opt-link-bar").hidden), true, "repeat opt-write must keep opt-link-bar");
+      assert.equal(await page.locator("#super-input").inputValue(), "same card draft");
+      assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "super-input", "repeat opt-write must focus #super-input");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  await t.test("P1-6: landscape 844x390 resting collapse button has 44x44 touch hit without stealing neighbor taps", async () => {
+    const { context, page, errors } = await openChat({ name: "landscape 844x390", width: 844, height: 390, mobile: true });
+    try {
+      const hit = await page.evaluate(() => {
+        const btn = document.querySelector("#focus-composer-btn");
+        const attach = document.querySelector("#super-composer .cbar .icon-btn");
+        const r = btn.getBoundingClientRect();
+        const ar = attach.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hits = (x, y) => {
+          const el = document.elementFromPoint(x, y);
+          return el === btn || btn.contains(el);
+        };
+        const attachHits = (x, y) => {
+          const el = document.elementFromPoint(x, y);
+          return el === attach || attach.contains(el);
+        };
+        return {
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+          leftOuter: hits(r.left - 5, cy),
+          rightOuter: hits(r.right + 5, cy),
+          topOuter: hits(cx, r.top - 5),
+          bottomOuter: hits(cx, r.bottom + 5),
+          attachLeft: attachHits(ar.left + 1, ar.top + ar.height / 2),
+          attachCenter: attachHits(ar.left + ar.width / 2, ar.top + ar.height / 2),
+          gapToAttach: Math.round(ar.left - r.right),
+        };
+      });
+      assert.equal(hit.w, 32);
+      assert.equal(hit.h, 32);
+      assert.equal(hit.leftOuter, true, `landscape left -5px must hit collapse btn: ${JSON.stringify(hit)}`);
+      assert.equal(hit.rightOuter, true, `landscape right +5px must hit collapse btn: ${JSON.stringify(hit)}`);
+      assert.equal(hit.topOuter, true, `landscape top -5px must hit collapse btn: ${JSON.stringify(hit)}`);
+      assert.equal(hit.bottomOuter, true, `landscape bottom +5px must hit collapse btn: ${JSON.stringify(hit)}`);
+      assert.equal(hit.attachLeft, true, `attach left edge must still hit attach btn: ${JSON.stringify(hit)}`);
+      assert.equal(hit.attachCenter, true, `attach center must still hit attach btn: ${JSON.stringify(hit)}`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+});

@@ -184,11 +184,12 @@ function createHarness() {
   const calls = {
     capture: 0, restore: [], reconcile: 0, backLayer: [],
     closeBar: 0, renderPendingBar: 0, closeHeaderStatus: 0, closeAttach: 0,
-    refreshMainRail: 0, updateSuperJump: 0, syncToastPos: 0,
+    refreshMainRail: 0, updateSuperJump: 0, syncToastPos: 0, chatEntriesReads: 0,
   };
   let backHide = null;
-  const entries = [{ id: "e1", role: "user", text: "hi" }, { id: "e2", role: "assistant", text: "hello" }];
-  const state = { pending: [], panePrompts: [], inboxPending: [], offlineReceipts: [], pendingSays: [], unread: 0 };
+  const entries = [{ id: "e10", role: "user", text: "hi" }, { id: "e11", role: "collie", text: "hello" }];
+  const olderEntries = [];
+  const state = { pending: [], panePrompts: [], inboxPending: [], offlineReceipts: [], pendingSays: [], unread: 0, historyWindow: null };
 
   const shared = {
     view: "collie",
@@ -205,7 +206,10 @@ function createHarness() {
     },
     $: (sel) => document.querySelector(sel),
     ico: (name) => `<svg data-ico="${name}"></svg>`,
-    chatEntries: () => entries,
+    chatEntries: () => {
+      calls.chatEntriesReads++;
+      return state.historyWindow ? state.historyWindow : [...olderEntries, ...entries, ...state.pendingSays];
+    },
     activePending: () => state.pending,
     panePrompts: () => state.panePrompts,
     inboxPendingItems: () => state.inboxPending,
@@ -230,6 +234,7 @@ function createHarness() {
   const ctx = {
     document,
     DuomuI18n,
+    duomuIcons: { svg: (name) => `<svg data-ico="${name}"></svg>` },
     duomuApp: {
       register(fn) {
         const g = fn(shared);
@@ -242,6 +247,7 @@ function createHarness() {
   ctx.globalThis = ctx;
   ctx.window = ctx;
   vm.createContext(ctx);
+  vm.runInContext(readWeb("delivery-receipts.js"), ctx, { filename: "delivery-receipts.js" });
   vm.runInContext(readWeb("app-focus-read.js"), ctx, { filename: "app-focus-read.js" });
 
   const fireKey = (key, extra = {}) => {
@@ -251,7 +257,7 @@ function createHarness() {
   };
   return {
     shared, view, composer, cbox, editor, input, jump, receiptBanner, reDraft, search, taskPanel,
-    entries, state, calls, DuomuI18n, overlaySelectors, fireKey,
+    entries, olderEntries, state, calls, DuomuI18n, overlaySelectors, fireKey,
     triggerBack: () => backHide?.(),
     collapseBtn: () => byId.get("focus-composer-btn"),
     restoreBtn: () => byId.get("focus-restore-btn"),
@@ -310,7 +316,7 @@ test("alert priority while hidden: fail > wait > new > draft > calm, with live z
   assert.match(h.restoreBtn().getAttribute("aria-label"), /未发送草稿/);
 
   // New incoming assistant message overrides draft mark
-  h.entries.push({ id: "e3", role: "assistant", text: "new reply" });
+  h.entries.push({ id: "e12", role: "collie", text: "new reply" });
   h.shared.focusRead.sync();
   assert.equal(h.restoreBtn().dataset.alert, "new");
   assert.equal(h.badge().textContent, "1");
@@ -329,15 +335,15 @@ test("alert priority while hidden: fail > wait > new > draft > calm, with live z
   assert.equal(h.restoreBtn().getAttribute("aria-label"), "Expand composer (2 waiting)");
   assert.equal(h.collapseBtn().getAttribute("aria-label"), "Collapse composer (Focus read)");
 
-  // Failed send overrides waiting mark
-  h.state.offlineReceipts = [{ entry_id: "u1" }];
+  // Failed send on a live entry (queued -> failed) overrides waiting mark
+  h.entries[0].receipt = { state: "failed", retry: true, trigger_id: "t9" };
   h.shared.focusRead.sync();
   assert.equal(h.restoreBtn().dataset.alert, "fail");
   assert.equal(h.badge().classList.contains("is-fail"), true);
   assert.equal(h.restoreBtn().getAttribute("aria-label"), "Expand composer (failed send)");
 
   // Clearing alerts and draft leaves button completely calm with hidden badge
-  h.state.offlineReceipts = [];
+  delete h.entries[0].receipt;
   h.state.pending = [];
   h.state.panePrompts = [];
   h.entries.pop();
@@ -346,6 +352,82 @@ test("alert priority while hidden: fail > wait > new > draft > calm, with live z
   assert.equal(h.restoreBtn().dataset.alert, undefined);
   assert.equal(h.badge().hidden, true);
   assert.equal(h.restoreBtn().getAttribute("aria-label"), "Expand composer");
+});
+
+test("failed send uses deliveryReceipts.active (entries + failed_items + pendingSays) and excludes offline waiting", () => {
+  const h = createHarness();
+  h.shared.focusRead.enter();
+
+  // Offline-waiting receipt + offline_receipts banner must NOT be reported as failed
+  h.entries[0].receipt = { state: "offline", trigger_id: "t1" };
+  h.state.offlineReceipts = [{ entry_id: "e10", trigger_id: "t1", machine_name: "mac" }];
+  h.receiptBanner.hidden = false;
+  h.receiptBanner.append(makeEl("span"));
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, undefined, "offline waiting must not mark fail");
+
+  // Same entry transitions to failed -> marks fail even when not in pendingSays
+  h.entries[0].receipt = { state: "failed", retry: true, trigger_id: "t1" };
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, "fail");
+
+  // Entry with delivered top receipt but actionable failed_items -> marks fail
+  h.entries[0].receipt = { state: "delivered", trigger_id: "t1" };
+  h.entries[0].failed_items = [{ trigger_id: "t2", receipt: { state: "failed", retry: true } }];
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, "fail");
+
+  // Clearing failed_items clears fail; local pendingSays failed still marks fail
+  delete h.entries[0].failed_items;
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, undefined);
+  h.state.pendingSays.push({ client_id: "c1", role: "user", receipt: { state: "failed" } });
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, "fail");
+});
+
+test("loading older history pages or switching history window does not count as new messages", () => {
+  const h = createHarness();
+  h.shared.focusRead.enter();
+
+  // Loading 4 older pages into chatEntries() must NOT produce "4 new"
+  h.olderEntries.push(
+    { id: "e6", role: "collie", text: "old 1" },
+    { id: "e7", role: "collie", text: "old 2" },
+    { id: "e8", role: "collie", text: "old 3" },
+    { id: "e9", role: "collie", text: "old 4" },
+  );
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, undefined, "older pages must not mark new");
+
+  // Switching to a history window must NOT produce false new messages
+  h.state.historyWindow = [
+    { id: "e2", role: "collie", text: "hist 1" },
+    { id: "e3", role: "collie", text: "hist 2" },
+  ];
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, undefined, "history window must not mark new");
+
+  // Real tail arrival in sup.entries DOES count as 1 new
+  h.entries.push({ id: "e12", role: "collie", text: "live tail" });
+  h.shared.focusRead.sync();
+  assert.equal(h.restoreBtn().dataset.alert, "new");
+  assert.equal(h.badge().textContent, "1");
+});
+
+test("scroll-frame syncUnread updates badge without scanning full history", () => {
+  const h = createHarness();
+  h.shared.focusRead.enter();
+  const readsBefore = h.calls.chatEntriesReads;
+  assert.equal(typeof h.shared.focusRead.syncUnread, "function");
+  h.shared.focusRead.syncUnread(0);
+  h.shared.focusRead.syncUnread(3);
+  assert.equal(h.calls.chatEntriesReads, readsBefore, "syncUnread must not scan chatEntries");
+  assert.equal(h.restoreBtn().dataset.alert, "new");
+  assert.equal(h.badge().textContent, "3");
+  h.shared.focusRead.syncUnread(0);
+  assert.equal(h.calls.chatEntriesReads, readsBefore);
+  assert.equal(h.restoreBtn().dataset.alert, undefined);
 });
 
 test("Escape exits focus-read first when no higher overlay is open, and yields to dialogs/menus/search", () => {
@@ -365,6 +447,13 @@ test("Escape exits focus-read first when no higher overlay is open, and yields t
   assert.equal(ev.defaultPrevented, false);
   assert.equal(h.shared.focusRead.active, true);
   h.search.open = false;
+
+  // Visible text-selection quote bar takes Escape priority before leaving focus-read
+  h.overlaySelectors.add(".chat-quote-bar:not([hidden])");
+  ev = h.fireKey("Escape");
+  assert.equal(ev.defaultPrevented, false);
+  assert.equal(h.shared.focusRead.active, true);
+  h.overlaySelectors.delete(".chat-quote-bar:not([hidden])");
 
   // Docked task panel does NOT block Escape from leaving focus-read
   h.taskPanel.hidden = false;
