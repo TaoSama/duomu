@@ -281,3 +281,128 @@ func TestStreamChatCodexWorkingSpinner(t *testing.T) {
 		t.Fatalf("unexpected log fallback in streamChat: %v", evs)
 	}
 }
+
+func TestStreamChatCodexQueued(t *testing.T) {
+	s, f, pane := chatServer(t, 0, "codex")
+	s.home = t.TempDir()
+	t.Setenv("CODEX_HOME", s.home)
+	logRel := "sessions/2026/11/26/rollout-date-codexq.jsonl"
+	logPath := filepath.Join(s.home, logRel)
+	initialLog := strings.Join([]string{
+		`{"type":"session_meta","payload":{"cwd":"/tmp"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"run tests"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c1","arguments":"{\"cmd\":\"sleep 10\"}"}}`,
+	}, "\n") + "\n"
+	writeFiles(t, s.home, map[string]string{
+		"session_index.jsonl": `{"id":"codexq","thread_name":"QueueTopic"}` + "\n",
+		logRel:                initialLog,
+	})
+	f.panes[pane].log = "codexq.jsonl"
+	f.panes[pane].status = "working"
+	f.panes[pane].screen = strings.Join([]string{
+		"• Working (4s • esc to interrupt)",
+		"",
+		"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+		"  ↳ [collie] 1 new event",
+		"  ↳ 检查失败的用例",
+		"",
+		"› Ask Codex to do anything",
+	}, "\n")
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/panes/{id}/chat", s.streamChat)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/panes/"+url.PathEscape(pane)+"/chat", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	type liveEvent struct {
+		Status string   `json:"status"`
+		Tail   string   `json:"tail"`
+		Meta   string   `json:"meta"`
+		Queued []string `json:"queued"`
+	}
+	sc := bufio.NewScanner(resp.Body)
+	readLive := func() liveEvent {
+		t.Helper()
+		ev := ""
+		for sc.Scan() {
+			line := sc.Text()
+			if name, ok := strings.CutPrefix(line, "event: "); ok {
+				ev = name
+			} else if data, ok := strings.CutPrefix(line, "data: "); ok && ev == "live" {
+				var l liveEvent
+				if err := json.Unmarshal([]byte(data), &l); err != nil {
+					t.Fatal(err)
+				}
+				return l
+			}
+		}
+		t.Fatalf("stream ended before live event (err=%v)", sc.Err())
+		return liveEvent{}
+	}
+
+	// 1. First load shows queued human message (internal [collie] filtered) and keeps Working tail.
+	first := readLive()
+	if !slices.Equal(first.Queued, []string{"检查失败的用例"}) {
+		t.Fatalf("first live queued = %q, want [检查失败的用例]", first.Queued)
+	}
+	if first.Tail != "Working" || first.Meta != "4s" {
+		t.Fatalf("first live tail/meta = (%q, %q), want (Working, 4s)", first.Tail, first.Meta)
+	}
+
+	// 2. Second message queued updates live.
+	f.mu.Lock()
+	f.panes[pane].screen = strings.Join([]string{
+		"• Working (6s • esc to interrupt)",
+		"",
+		"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+		"  ↳ 检查失败的用例",
+		"",
+		"• Queued follow-up inputs",
+		"  ↳ 第一行",
+		"    第二行",
+		"    第三行",
+		"    …",
+		"    alt + ↑ edit last queued message",
+		"",
+		"› Ask Codex to do anything",
+	}, "\n")
+	f.mu.Unlock()
+	s.wakes.wake(pane)
+	second := readLive()
+	if !slices.Equal(second.Queued, []string{"检查失败的用例", "第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("second live queued = %q", second.Queued)
+	}
+
+	// 3. Codex takes the first message into the rollout JSONL before the screen clears it:
+	// must deduplicate immediately so there is no duplicate with the transcript.
+	fh, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	must(t, err)
+	_, err = fh.WriteString(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"检查失败的用例"}]}}` + "\n")
+	must(t, err)
+	must(t, fh.Close())
+	s.wakes.wake(pane)
+	third := readLive()
+	if !slices.Equal(third.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("deduped live queued = %q, want only second item", third.Queued)
+	}
+
+	// 4. Queue drains and Codex goes idle: queued clears.
+	f.mu.Lock()
+	f.panes[pane].status = "idle"
+	f.panes[pane].screen = "› Ask Codex to do anything\n"
+	f.mu.Unlock()
+	s.wakes.wake(pane)
+	fourth := readLive()
+	if fourth.Status != "idle" || len(fourth.Queued) != 0 {
+		t.Fatalf("idle live = %+v, want idle with empty queued", fourth)
+	}
+}

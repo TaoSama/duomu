@@ -83,6 +83,12 @@ test("one queued preview suppresses one local sending bubble", () => {
   assert.deepEqual(visible(["first long message"], [], [{ kind: "user", text: "first long message" }]), ["first long message"]);
   context.kind = "claude";
   assert.deepEqual(visible(["first long message"], ["first…"]), ["first long message"]);
+  context.kind = "codex";
+  assert.deepEqual(visible(["first long message"], ["first…"]), []);
+  assert.deepEqual(visible(["第一行内容\n第二行内容\n第三行内容\n第四行内容\n第五行内容"], ["第一行内容\n第二行内容\n第三行内容\n…"]), []);
+  assert.deepEqual(visible(["这是一条很长的中文消息测试"], ["这是一条很长的\n中文消息测试"]), []);
+  assert.deepEqual(visible(["这是一条很长的中文消息测试"], ["这是一条很长的\n中文…"]), []);
+  assert.deepEqual(visible(["different"], ["first…"]), ["different"]);
 });
 
 test("live queue renders existing message and receipt styles and clears on dequeue", () => {

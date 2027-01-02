@@ -3,6 +3,7 @@ package duomu
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type claudeQueueItem struct {
@@ -70,6 +71,142 @@ func agyQueuePreview(screen string) []string {
 		if text = visibleQueuedText(text); text != "" {
 			queue = append(queue, text)
 		}
+	}
+	return queue
+}
+
+func isInternalQueuedEvent(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" || s == "…" || s == "..." {
+		return true
+	}
+	if isWBAskPrompt(s) || noise(s) {
+		return true
+	}
+	if len(s) >= len("[collie]") && strings.EqualFold(s[:len("[collie]")], "[collie]") {
+		return true
+	}
+	if _, ok := queuedEventID(s); ok {
+		return true
+	}
+	return strings.HasPrefix(s, workerBriefStart)
+}
+
+// compactQueueCompare normalizes whitespace and drops wrap spaces adjacent to
+// wide (CJK) runes so wrapped terminal previews match their transcript text.
+func compactQueueCompare(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	pendingSpace := false
+	lastWide := false
+	wrote := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if wrote {
+				pendingSpace = true
+			}
+			continue
+		}
+		curWide := cells(string(r)) == 2
+		if pendingSpace && !lastWide && !curWide {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+		pendingSpace = false
+		lastWide = curWide
+		wrote = true
+	}
+	return b.String()
+}
+
+func codexQueuedMatchesUser(preview, userText string) bool {
+	p := strings.TrimSpace(preview)
+	if p == "" {
+		return false
+	}
+	truncated := false
+	for _, suf := range []string{"...", "…"} {
+		if cut, ok := strings.CutSuffix(p, suf); ok {
+			p = strings.TrimSpace(cut)
+			truncated = true
+			break
+		}
+	}
+	if p == "" {
+		return false
+	}
+	np := compactQueueCompare(p)
+	nu := compactQueueCompare(userText)
+	if np == "" || nu == "" {
+		return false
+	}
+	if !truncated {
+		return np == nu
+	}
+	return strings.HasPrefix(nu, np)
+}
+
+// recentCodexTurnUsers returns user messages from the current open turn that
+// may already hold a freshly dequeued follow-up: trailing user messages at the
+// end of the transcript plus any mid-turn user messages after the turn's first.
+func recentCodexTurnUsers(tr *transcript) []string {
+	if tr == nil || len(tr.msgs) == 0 {
+		return nil
+	}
+	start := len(tr.msgs)
+	for i := len(tr.msgs) - 1; i >= 0; i-- {
+		if tr.msgs[i].TurnDone {
+			break
+		}
+		start = i
+	}
+	open := tr.msgs[start:]
+	if len(open) == 0 {
+		return nil
+	}
+	tailStart := len(open)
+	for tailStart > 0 && open[tailStart-1].Kind == "user" {
+		tailStart--
+	}
+	var users []string
+	seenFirstUser := false
+	for i, m := range open {
+		if m.Kind != "user" {
+			continue
+		}
+		if i >= tailStart || seenFirstUser {
+			users = append(users, m.Text)
+		}
+		seenFirstUser = true
+	}
+	return users
+}
+
+func codexQueuePreview(screen string, tr *transcript) []string {
+	return codexQueuePreviewFromRaw(codexQueuedRaw(screen), tr)
+}
+
+func codexQueuePreviewFromRaw(raw []string, tr *transcript) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	recorded := recentCodexTurnUsers(tr)
+	var queue []string
+	for _, item := range raw {
+		if isInternalQueuedEvent(item) {
+			continue
+		}
+		text := visibleQueuedText(item)
+		if text == "" || text == "…" || text == "..." {
+			continue
+		}
+		if idx := slices.IndexFunc(recorded, func(u string) bool {
+			return codexQueuedMatchesUser(text, u)
+		}); idx >= 0 {
+			recorded = slices.Delete(recorded, idx, idx+1)
+			continue
+		}
+		queue = append(queue, text)
 	}
 	return queue
 }

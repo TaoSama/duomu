@@ -1506,6 +1506,9 @@ func activityLine(screen string) (text, meta string) {
 	status, statusMeta := "", ""
 	for _, l := range strings.Split(screen, "\n") {
 		l = strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "│┃|"))
+		if isCodexQueueHeader(l) || isCodexQueueEditHint(l) || isCodexQueueHeaderContinuation(l) {
+			continue
+		}
 		hinted := liveHint.MatchString(l)
 		m := ""
 		if liveSpinner.MatchString(l) || hinted {
@@ -1575,6 +1578,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		lastAskSig               string
 		askMisses                int
 		queuedAgy                []string
+		queuedCodex              []string
 		beat                     = time.Now()
 		ms                       msgSync
 		woke                     time.Time
@@ -1661,7 +1665,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if nextTr != tr {
-			tr, lastLog, queuedAgy = nextTr, "", nil
+			tr, lastLog, queuedAgy, queuedCodex = nextTr, "", nil, nil
 			startupText, lastStartup = "", ""
 			if !send("reset", map[string]any{}) {
 				cancel()
@@ -1733,7 +1737,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			live["delegated_sig"] = delegated.update(s, scope)
 		}
 		if !publicLive {
-			lastAsk, lastAskSig, askMisses, queuedAgy = nil, "", 0, nil
+			lastAsk, lastAskSig, askMisses, queuedAgy, queuedCodex = nil, "", 0, nil, nil
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
@@ -1741,6 +1745,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			if text, e := s.readApprovalScreen(ctx, id, observation); e == nil {
 				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
+				} else if externalKinds[kind] == "codex" {
+					queuedCodex = codexQueuedRaw(text)
 				}
 				a, asking := visibleApprovalForKind(text, kind)
 				if asking {
@@ -1764,13 +1770,16 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			lastAsk, lastAskSig, askMisses = nil, "", 0
-			if status == "working" || externalKinds[kind] == "agy" && len(queuedAgy) != 0 {
+			if status == "working" || externalKinds[kind] == "agy" && len(queuedAgy) != 0 ||
+				externalKinds[kind] == "codex" && (len(queuedCodex) != 0 || lastLive == nil) {
 				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
 					if status == "working" {
 						live["tail"], live["meta"] = activityLine(res.Text)
 					}
 					if externalKinds[kind] == "agy" {
 						queuedAgy = agyQueuePreview(res.Text)
+					} else if externalKinds[kind] == "codex" {
+						queuedCodex = codexQueuedRaw(res.Text)
 					}
 				}
 			}
@@ -1784,6 +1793,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				if tr != nil && (status == "working" || status == "blocked") {
 					queued = tr.claudeQueuePreview()
 				}
+			case "codex":
+				queued = codexQueuePreviewFromRaw(queuedCodex, tr)
 			}
 			if len(queued) != 0 {
 				live["queued"] = queued

@@ -372,6 +372,8 @@ func TestActivityLine(t *testing.T) {
 		// agy (from a real screen)
 		"● Explored 2 files (index.md, df-check.md) (ctrl+o to expand)\n⣻  Memory structure appears clean. Creating a note file...\n────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────\nesc to cancel        auto · Gemini 4 Carbon · high": "Memory structure appears clean. Creating a note file...",
 		"• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  ⏎ send   ⇧⏎ newline": "Working|5s",
+		// Codex working with queued steering header keeps the Working status line
+		"• Working (3s • esc to interrupt)\n\n• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ follow up\n\n› Ask Codex to do anything": "Working|3s",
 		// a parenthetical of words stays in the text
 		"✻ Reading (src/main.go)\n❯ ": "Reading (src/main.go)",
 	}

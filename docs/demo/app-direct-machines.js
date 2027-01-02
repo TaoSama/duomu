@@ -360,12 +360,18 @@ duomuApp.register(function* (shared) {
     };
     // Match complete messages first, so a preview cannot take their entries.
     let visible = left.filter((m) => consume(queuedText.indexOf((0, shared.normMsg)(m.text))));
-    if (queuedText.length && (0, shared.isAgyKind)((0, shared.find)(shared.current)?.kind)) {
+    const kind = (0, shared.find)(shared.current)?.kind;
+    if (queuedText.length && ((0, shared.isAgyKind)(kind) || kind === "codex")) {
+      const compact = (s) => s.replace(/(?<=[\u3000-\u9fff\uff00-\uffef])\s+|\s+(?=[\u3000-\u9fff\uff00-\uffef])/g, "");
       visible = visible.filter((m) => {
         const text = (0, shared.normMsg)(m.text);
+        const ctext = kind === "codex" ? compact(text) : text;
         return consume(queuedText.findIndex((preview) => {
           const prefix = preview.replace(/(?:\.\.\.|…)$/, "").trimEnd();
-          return prefix && prefix !== preview && text.startsWith(prefix);
+          if (prefix && prefix !== preview) {
+            return text.startsWith(prefix) || (kind === "codex" && ctext.startsWith(compact(prefix)));
+          }
+          return kind === "codex" && ctext === compact(preview);
         }));
       });
     }
