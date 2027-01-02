@@ -99,7 +99,7 @@ duomuApp.register(function* (shared) {
   const uploadNote = () => globalThis.duomuXfer?.active?.() ? "\n" + t("haConfirm.uploads") : "";
 
   async function startDrill() {
-    const ok = await (0, shared.ask)({
+    const ok = await shared.askHASwitch({
       title: t("haDrill.title"), text: t("haDrill.ask") + uploadNote(), ok: t("haDrill.ok"), warn: true,
     });
     if (!ok) return;
