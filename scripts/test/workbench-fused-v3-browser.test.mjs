@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -26,7 +26,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openWb(t, {
+async function withWb({
   width = 1440,
   height = 900,
   mobile = false,
@@ -36,7 +36,60 @@ async function openWb(t, {
   userAgent,
   query = "",
   hash = "#/wb/_/modules",
-} = {}) {
+} = {}, run) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    hasTouch: mobile,
+    isMobile: mobile,
+    userAgent,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  const errors = [];
+  let failed = false;
+  try {
+    await context.route("**/*", (route) => route.abort());
+    await installDemoRoute(context);
+    await context.addInitScript(({ th, sk, lg }) => {
+      localStorage.setItem("duomu.theme", JSON.stringify(th));
+      if (sk && sk !== "default") localStorage.setItem("duomu.skin", JSON.stringify(sk));
+      else localStorage.removeItem("duomu.skin");
+      localStorage.setItem("duomu.lang", JSON.stringify(lg));
+      localStorage.removeItem("duomu.wbHeroId");
+      localStorage.removeItem("duomu.mobilePlatform");
+    }, { th: theme, sk: skin, lg: lang });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(demo + query + hash, { waitUntil: "load" });
+    await appStarted(page);
+    if (hash.startsWith("#/wb")) await page.waitForSelector("#v-wb:not([hidden])");
+    else await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
+    return await run(page);
+  } catch (err) {
+    failed = true;
+    throw err;
+  } finally {
+    await context.close();
+    if (!failed) assert.deepEqual(errors, [], "unexpected page errors");
+  }
+}
+
+async function openWb(t, opts = {}) {
+  const {
+    width = 1440,
+    height = 900,
+    mobile = false,
+    lang = "zh",
+    theme = "light",
+    skin = "default",
+    userAgent,
+    query = "",
+    hash = "#/wb/_/modules",
+  } = opts;
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -63,7 +116,8 @@ async function openWb(t, {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(demo + query + hash, { waitUntil: "networkidle" });
+  await page.goto(demo + query + hash, { waitUntil: "load" });
+  await appStarted(page);
   if (hash.startsWith("#/wb")) await page.waitForSelector("#v-wb:not([hidden])");
   else await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
   t.after(() => assert.deepEqual(errors, [], "unexpected page errors"));
@@ -72,7 +126,7 @@ async function openWb(t, {
 
 test("desktop fused-v3 preserves all existing + new modules, quick peek, filters, hero pin, and confirmed action", async (t) => {
   const page = await openWb(t, { width: 1440, height: 900 });
-  await page.waitForSelector(".wb-bento .wb-tile.is-hero");
+  await page.waitForSelector(".wb-bento .wb-tile.is-hero .wb-fig");
 
   // All 6 primary modules (3 extension + 3 existing web modules) & all 4 shortcuts (incl. inbox) rendered.
   const counts = await page.evaluate(() => ({
@@ -146,29 +200,30 @@ test("workbench page and cards strictly follow Duomu theme & skin background tok
     { theme: "dark", skin: "linear" },
     { theme: "light", skin: "kami" },
   ]) {
-    const page = await openWb(t, { width: 1280, height: 840, theme: combo.theme, skin: combo.skin });
-    await page.waitForSelector(".wb-bento .wb-tile.is-hero");
-    await page.click('.wb-tile.is-hero [data-wb-peek]');
-    await page.waitForSelector('.wb-peek-panel');
+    await withWb({ width: 1280, height: 840, theme: combo.theme, skin: combo.skin }, async (page) => {
+      await page.waitForSelector(".wb-bento .wb-tile.is-hero .wb-fig");
+      await page.click('.wb-tile.is-hero [data-wb-peek]');
+      await page.waitForSelector('.wb-peek-panel');
 
-    const colors = await page.evaluate(() => {
-      const probe = document.createElement("div");
-      probe.style.backgroundColor = "var(--bg)";
-      document.body.appendChild(probe);
-      const tokenBg = getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return {
-        tokenBg,
-        bodyBg: getComputedStyle(document.body).backgroundColor,
-        peekBg: getComputedStyle(document.querySelector(".wb-peek-panel")).backgroundColor,
-        shortcutBg: getComputedStyle(document.querySelector(".wb-shortcut-card")).backgroundColor,
-        statusBg: getComputedStyle(document.querySelector(".wb-duomu-status")).backgroundColor,
-      };
+      const colors = await page.evaluate(() => {
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = "var(--bg)";
+        document.body.appendChild(probe);
+        const tokenBg = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return {
+          tokenBg,
+          bodyBg: getComputedStyle(document.body).backgroundColor,
+          peekBg: getComputedStyle(document.querySelector(".wb-peek-panel")).backgroundColor,
+          shortcutBg: getComputedStyle(document.querySelector(".wb-shortcut-card")).backgroundColor,
+          statusBg: getComputedStyle(document.querySelector(".wb-duomu-status")).backgroundColor,
+        };
+      });
+      assert.equal(colors.bodyBg, colors.tokenBg, `${combo.skin}/${combo.theme} body matches --bg`);
+      assert.equal(colors.peekBg, colors.tokenBg, `${combo.skin}/${combo.theme} peek panel matches --bg`);
+      assert.equal(colors.shortcutBg, colors.tokenBg, `${combo.skin}/${combo.theme} shortcut card matches --bg`);
+      assert.equal(colors.statusBg, colors.tokenBg, `${combo.skin}/${combo.theme} status strip matches --bg`);
     });
-    assert.equal(colors.bodyBg, colors.tokenBg, `${combo.skin}/${combo.theme} body matches --bg`);
-    assert.equal(colors.peekBg, colors.tokenBg, `${combo.skin}/${combo.theme} peek panel matches --bg`);
-    assert.equal(colors.shortcutBg, colors.tokenBg, `${combo.skin}/${combo.theme} shortcut card matches --bg`);
-    assert.equal(colors.statusBg, colors.tokenBg, `${combo.skin}/${combo.theme} status strip matches --bg`);
   }
 });
 
@@ -215,21 +270,27 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
     };
   };
 
-  const iosPage = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: IOS_UA });
-  await iosPage.waitForFunction(() => {
-    const m = document.querySelector("#mob-tabbar");
-    const w = document.querySelector("#wb-tabs");
-    return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+  const ios = await withWb({ width: 390, height: 844, mobile: true, userAgent: IOS_UA }, async (iosPage) => {
+    await iosPage.waitForFunction(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      const barReady = (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+      const chipsReady = [...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")].some((el) => el.offsetParent);
+      return barReady && chipsReady;
+    });
+    return iosPage.evaluate(inspectVisibleTabbar);
   });
-  const ios = await iosPage.evaluate(inspectVisibleTabbar);
 
-  const androidPage = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: ANDROID_UA });
-  await androidPage.waitForFunction(() => {
-    const m = document.querySelector("#mob-tabbar");
-    const w = document.querySelector("#wb-tabs");
-    return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+  const android = await withWb({ width: 390, height: 844, mobile: true, userAgent: ANDROID_UA }, async (androidPage) => {
+    await androidPage.waitForFunction(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      const barReady = (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+      const chipsReady = [...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")].some((el) => el.offsetParent);
+      return barReady && chipsReady;
+    });
+    return androidPage.evaluate(inspectVisibleTabbar);
   });
-  const android = await androidPage.evaluate(inspectVisibleTabbar);
 
   // iOS: floating frosted-glass capsule
   assert.equal(ios.bothVisible, false, "only one mobile tab bar may be visible");
@@ -260,7 +321,7 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
 
 test("switching ZH <-> EN syncs document.title and workbench UI cleanly with zero Han leakage in EN", async (t) => {
   const page = await openWb(t, { width: 1280, height: 840, lang: "en" });
-  await page.waitForSelector(".wb-bento .wb-tile.is-hero");
+  await page.waitForSelector(".wb-bento .wb-tile.is-hero .wb-fig");
 
   const enCheck = await page.evaluate(() => {
     const title = document.title;
@@ -306,7 +367,7 @@ test("R2 P1-1: Overview puts a companion web module on its extension's card and 
   });
   // Reload route so workbench fetches the augmented /api/wb config.
   await page.evaluate(() => { location.hash = "#/wb"; });
-  await page.waitForTimeout(80);
+  await page.waitForSelector("#wb-today-attention");
   await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
   await page.waitForSelector('.wb-tile [data-wb-companion="companion-web"]');
 
@@ -326,47 +387,48 @@ test("R2 P1-1: Overview puts a companion web module on its extension's card and 
 
 test("R2 P1-2: 390x844 mobile Quick Peek opens inside viewport and stays synced when cycling hero", async (t) => {
   for (const [label, ua] of [["iOS", IOS_UA], ["Android", ANDROID_UA]]) {
-    const page = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: ua });
-    await page.waitForSelector(".wb-bento-dock [data-wb-peek]");
+    await withWb({ width: 390, height: 844, mobile: true, userAgent: ua }, async (page) => {
+      await page.waitForSelector(".wb-bento-dock [data-wb-peek]");
 
-    const initialHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
-    await page.click(".wb-bento-dock [data-wb-peek]");
-    await page.waitForSelector(`[data-wb-peek-panel="${initialHero}"]`);
+      const initialHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
+      await page.click(".wb-bento-dock [data-wb-peek]");
+      await page.waitForSelector(`[data-wb-peek-panel="${initialHero}"]`);
 
-    const geom = await page.evaluate(() => {
-      const main = document.querySelector("#wb-main");
-      const panel = document.querySelector("[data-wb-peek-panel]");
-      const mainR = main.getBoundingClientRect();
-      const panelR = panel.getBoundingClientRect();
-      return {
-        mainTop: mainR.top,
-        mainBottom: mainR.bottom,
-        panelTop: panelR.top,
-        panelBottom: panelR.bottom,
-        activeElIsPanel: document.activeElement === panel,
-      };
+      const geom = await page.evaluate(() => {
+        const main = document.querySelector("#wb-main");
+        const panel = document.querySelector("[data-wb-peek-panel]");
+        const mainR = main.getBoundingClientRect();
+        const panelR = panel.getBoundingClientRect();
+        return {
+          mainTop: mainR.top,
+          mainBottom: mainR.bottom,
+          panelTop: panelR.top,
+          panelBottom: panelR.bottom,
+          activeElIsPanel: document.activeElement === panel,
+        };
+      });
+      assert.ok(
+        geom.panelTop >= geom.mainTop && geom.panelTop < geom.mainBottom - 60,
+        `${label} 390x844 peek panel top (${geom.panelTop}) must be visible inside #wb-main (${geom.mainTop}..${geom.mainBottom})`,
+      );
+      assert.equal(geom.activeElIsPanel, true, `${label} peek panel receives focus on open`);
+
+      // Cycling hero updates the open peek panel to the new hero and dock close button closes it cleanly.
+      await page.click("[data-wb-cycle-hero]");
+      const nextHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
+      assert.notEqual(nextHero, initialHero);
+      const syncedPeekId = await page.getAttribute("[data-wb-peek-panel]", "data-wb-peek-panel");
+      assert.equal(syncedPeekId, nextHero, `${label} cycling hero syncs open peek panel to new hero`);
+
+      await page.click(".wb-bento-dock [data-wb-peek]");
+      assert.equal(await page.locator("[data-wb-peek-panel]").count(), 0, `${label} dock toggle closes synced peek cleanly`);
     });
-    assert.ok(
-      geom.panelTop >= geom.mainTop && geom.panelTop < geom.mainBottom - 60,
-      `${label} 390x844 peek panel top (${geom.panelTop}) must be visible inside #wb-main (${geom.mainTop}..${geom.mainBottom})`,
-    );
-    assert.equal(geom.activeElIsPanel, true, `${label} peek panel receives focus on open`);
-
-    // Cycling hero updates the open peek panel to the new hero and dock close button closes it cleanly.
-    await page.click("[data-wb-cycle-hero]");
-    const nextHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
-    assert.notEqual(nextHero, initialHero);
-    const syncedPeekId = await page.getAttribute("[data-wb-peek-panel]", "data-wb-peek-panel");
-    assert.equal(syncedPeekId, nextHero, `${label} cycling hero syncs open peek panel to new hero`);
-
-    await page.click(".wb-bento-dock [data-wb-peek]");
-    assert.equal(await page.locator("[data-wb-peek-panel]").count(), 0, `${label} dock toggle closes synced peek cleanly`);
   }
 });
 
 test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek to English with zero Han leakage while preserving custom titles", async (t) => {
   const page = await openWb(t, { width: 1440, height: 900, lang: "zh" });
-  await page.waitForSelector(".wb-tile.is-hero");
+  await page.waitForSelector(".wb-tile.is-hero .wb-fig");
   const zhBefore = await page.textContent("#wb-main");
   assert.match(zhBefore, /阅读书单/);
   assert.match(zhBefore, /本月读完/);
@@ -416,29 +478,30 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail (left 5-tab rai
   for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480], [599, 480]]) {
     const snap = {};
     for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
-      const page = await openWb(t, { width, height, mobile: true, userAgent: ua });
-      if (height > 500) {
-        await page.locator(".wb-sidebar").waitFor();
-        assert.equal(await page.locator("#wb-tabs").isVisible(), false);
-        continue;
-      }
-      await page.waitForSelector("#mob-tabbar .mob-tab[aria-current='page']");
-      assert.equal(await page.locator("#wb-tabs").isVisible(), false, `${label} ${width}x${height} hides #wb-tabs under landscape 5-tab rail`);
-      snap[label] = await page.evaluate(() => {
-        const bar = document.querySelector("#mob-tabbar");
-        const active = bar.querySelector('.mob-tab[aria-current="page"]');
-        const cs = getComputedStyle(bar);
-        return {
-          barW: Math.round(bar.getBoundingClientRect().width),
-          radius: parseFloat(cs.borderTopLeftRadius),
-          backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
-          itemH: Math.round(active.getBoundingClientRect().height),
-        };
+      await withWb({ width, height, mobile: true, userAgent: ua }, async (page) => {
+        if (height > 500) {
+          await page.locator(".wb-sidebar").waitFor();
+          assert.equal(await page.locator("#wb-tabs").isVisible(), false);
+          return;
+        }
+        await page.waitForSelector("#mob-tabbar .mob-tab[aria-current='page']");
+        assert.equal(await page.locator("#wb-tabs").isVisible(), false, `${label} ${width}x${height} hides #wb-tabs under landscape 5-tab rail`);
+        snap[label] = await page.evaluate(() => {
+          const bar = document.querySelector("#mob-tabbar");
+          const active = bar.querySelector('.mob-tab[aria-current="page"]');
+          const cs = getComputedStyle(bar);
+          return {
+            barW: Math.round(bar.getBoundingClientRect().width),
+            radius: parseFloat(cs.borderTopLeftRadius),
+            backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
+            itemH: Math.round(active.getBoundingClientRect().height),
+          };
+        });
+        assert.equal(snap[label].barW, 52, `${label} ${width}x${height} landscape uses 52px left rail (got ${snap[label].barW})`);
+        assert.equal(snap[label].radius, 0, `${label} ${width}x${height} landscape rail must not get iOS 28px capsule`);
+        assert.equal(snap[label].backdrop, "none", `${label} ${width}x${height} landscape rail must not get frosted backdrop`);
+        assert.equal(snap[label].itemH, 44, `${label} ${width}x${height} landscape rail item is 44px`);
       });
-      assert.equal(snap[label].barW, 52, `${label} ${width}x${height} landscape uses 52px left rail (got ${snap[label].barW})`);
-      assert.equal(snap[label].radius, 0, `${label} ${width}x${height} landscape rail must not get iOS 28px capsule`);
-      assert.equal(snap[label].backdrop, "none", `${label} ${width}x${height} landscape rail must not get frosted backdrop`);
-      assert.equal(snap[label].itemH, 44, `${label} ${width}x${height} landscape rail item is 44px`);
     }
     if (height <= 500) {
       assert.deepEqual(snap.ios, snap.android, `${width}x${height} short landscape must keep identical neutral left rail across platforms`);
@@ -447,35 +510,37 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail (left 5-tab rai
 
   // 599 x 900 & 559 x 480 (non-landscape-rail <600px mobile) apply distinct iOS frosted capsule & Android MD3 bar.
   for (const [width, height] of [[599, 900], [559, 480]]) {
-    const iosBarPage = await openWb(t, { width, height, mobile: true, userAgent: IOS_UA });
-    await iosBarPage.waitForFunction(() => {
-      const m = document.querySelector("#mob-tabbar");
-      const w = document.querySelector("#wb-tabs");
-      return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
-    });
-    const iosBar = await iosBarPage.evaluate(() => {
-      const m = document.querySelector("#mob-tabbar");
-      const w = document.querySelector("#wb-tabs");
-      const bar = (m && getComputedStyle(m).display !== "none") ? m : w;
-      const cs = getComputedStyle(bar);
-      return { radius: parseFloat(cs.borderTopLeftRadius), backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "" };
+    const iosBar = await withWb({ width, height, mobile: true, userAgent: IOS_UA }, async (iosBarPage) => {
+      await iosBarPage.waitForFunction(() => {
+        const m = document.querySelector("#mob-tabbar");
+        const w = document.querySelector("#wb-tabs");
+        return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+      });
+      return iosBarPage.evaluate(() => {
+        const m = document.querySelector("#mob-tabbar");
+        const w = document.querySelector("#wb-tabs");
+        const bar = (m && getComputedStyle(m).display !== "none") ? m : w;
+        const cs = getComputedStyle(bar);
+        return { radius: parseFloat(cs.borderTopLeftRadius), backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "" };
+      });
     });
     assert.ok(iosBar.radius >= 24, `iOS ${width}x${height} applies frosted capsule (radius=${iosBar.radius})`);
     assert.match(iosBar.backdrop, /blur\(/i, `iOS ${width}x${height} applies frosted blur`);
 
-    const andBarPage = await openWb(t, { width, height, mobile: true, userAgent: ANDROID_UA });
-    await andBarPage.waitForFunction(() => {
-      const m = document.querySelector("#mob-tabbar");
-      const w = document.querySelector("#wb-tabs");
-      return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
-    });
-    const andBar = await andBarPage.evaluate(() => {
-      const m = document.querySelector("#mob-tabbar");
-      const w = document.querySelector("#wb-tabs");
-      const mobVis = !!m && getComputedStyle(m).display !== "none";
-      const bar = mobVis ? m : w;
-      const ico = bar.querySelector(mobVis ? '.mob-tab[aria-current="page"] .mob-tab-ico' : '.wb-item[aria-current="page"] .wb-ico');
-      return { radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius), icoW: Math.round(ico.getBoundingClientRect().width) };
+    const andBar = await withWb({ width, height, mobile: true, userAgent: ANDROID_UA }, async (andBarPage) => {
+      await andBarPage.waitForFunction(() => {
+        const m = document.querySelector("#mob-tabbar");
+        const w = document.querySelector("#wb-tabs");
+        return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+      });
+      return andBarPage.evaluate(() => {
+        const m = document.querySelector("#mob-tabbar");
+        const w = document.querySelector("#wb-tabs");
+        const mobVis = !!m && getComputedStyle(m).display !== "none";
+        const bar = mobVis ? m : w;
+        const ico = bar.querySelector(mobVis ? '.mob-tab[aria-current="page"] .mob-tab-ico' : '.wb-item[aria-current="page"] .wb-ico');
+        return { radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius), icoW: Math.round(ico.getBoundingClientRect().width) };
+      });
     });
     assert.equal(andBar.radius, 0, `Android ${width}x${height} stays flat MD3 bar`);
     assert.ok(andBar.icoW >= 50, `Android ${width}x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
@@ -583,7 +648,7 @@ test("Today cards omit header jump buttons across mobile/tablet/desktop, tighten
   ];
 
   for (const vp of viewports) {
-    const page = await openWb(t, {
+    await withWb({
       width: vp.width,
       height: vp.height,
       mobile: vp.mobile,
@@ -591,65 +656,66 @@ test("Today cards omit header jump buttons across mobile/tablet/desktop, tighten
       lang: vp.lang,
       theme: vp.theme,
       hash: "#/wb",
-    });
-    await page.waitForSelector("#wb-today-attention > .card-h");
-    await page.waitForSelector("#wb-today-activity > .card-h");
-    await page.waitForSelector("#wb-today-outcomes > .card-h");
+    }, async (page) => {
+      await page.waitForSelector("#wb-today-attention > .card-h");
+      await page.waitForSelector("#wb-today-activity > .card-h");
+      await page.waitForSelector("#wb-today-outcomes > .card-h");
 
-    const snap = await page.evaluate(() => {
-      const readHead = (sel) => {
-        const head = document.querySelector(`${sel} > .card-h`);
-        const h2 = head?.querySelector("h2");
-        const cs = head ? getComputedStyle(head) : null;
-        const h2cs = h2 ? getComputedStyle(h2) : null;
-        return {
-          height: head ? Math.round(head.getBoundingClientRect().height * 10) / 10 : 0,
-          bg: cs?.backgroundColor || "",
-          color: h2cs?.color || "",
-          fontSize: h2cs?.fontSize || "",
-          text: h2?.textContent?.trim() || "",
-          controls: head ? head.querySelectorAll("a, button").length : -1,
+      const snap = await page.evaluate(() => {
+        const readHead = (sel) => {
+          const head = document.querySelector(`${sel} > .card-h`);
+          const h2 = head?.querySelector("h2");
+          const cs = head ? getComputedStyle(head) : null;
+          const h2cs = h2 ? getComputedStyle(h2) : null;
+          return {
+            height: head ? Math.round(head.getBoundingClientRect().height * 10) / 10 : 0,
+            bg: cs?.backgroundColor || "",
+            color: h2cs?.color || "",
+            fontSize: h2cs?.fontSize || "",
+            text: h2?.textContent?.trim() || "",
+            controls: head ? head.querySelectorAll("a, button").length : -1,
+          };
         };
-      };
-      const unreadLink = document.querySelector('#wb-today-attention .wb-today-inbox-link a[href="#/wb/_/messages"]');
-      const clickableRows = document.querySelectorAll(".wb-today-grid .wb-today-item > a.row").length;
-      const hasLegacySessionsDict = Object.hasOwn(window.DuomuI18n?.DICT || {}, "wb.sessionsLink");
-      const todayText = document.querySelector(".wb-today-grid")?.innerText || "";
-      return {
-        attention: readHead("#wb-today-attention"),
-        activity: readHead("#wb-today-activity"),
-        outcomes: readHead("#wb-today-outcomes"),
-        unreadLinkHref: unreadLink?.getAttribute("href") || "",
-        clickableRows,
-        hasLegacySessionsDict,
-        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        mainOverflow: document.querySelector("#wb-main").scrollWidth > document.querySelector("#wb-main").clientWidth,
-        hanInGrid: todayText.match(/[\u4e00-\u9fff]+/g) || [],
-      };
-    });
+        const unreadLink = document.querySelector('#wb-today-attention .wb-today-inbox-link a[href="#/wb/_/messages"]');
+        const clickableRows = document.querySelectorAll(".wb-today-grid .wb-today-item > a.row").length;
+        const hasLegacySessionsDict = Object.hasOwn(window.DuomuI18n?.DICT || {}, "wb.sessionsLink");
+        const todayText = document.querySelector(".wb-today-grid")?.innerText || "";
+        return {
+          attention: readHead("#wb-today-attention"),
+          activity: readHead("#wb-today-activity"),
+          outcomes: readHead("#wb-today-outcomes"),
+          unreadLinkHref: unreadLink?.getAttribute("href") || "",
+          clickableRows,
+          hasLegacySessionsDict,
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          mainOverflow: document.querySelector("#wb-main").scrollWidth > document.querySelector("#wb-main").clientWidth,
+          hanInGrid: todayText.match(/[\u4e00-\u9fff]+/g) || [],
+        };
+      });
 
-    assert.equal(snap.attention.controls, 0, `${vp.label}: attention header must have no jump button`);
-    assert.equal(snap.activity.controls, 0, `${vp.label}: activity header must have no jump button`);
-    assert.equal(snap.outcomes.controls, 0, `${vp.label}: outcomes header must have no jump button`);
-    assert.ok(snap.outcomes.height >= 34 && snap.outcomes.height <= 52, `${vp.label}: outcomes header stays compact (${snap.outcomes.height}px)`);
-    assert.ok(Math.abs(snap.attention.height - snap.outcomes.height) <= 1,
-      `${vp.label}: attention header height (${snap.attention.height}px) must match buttonless outcomes (${snap.outcomes.height}px)`);
-    assert.ok(Math.abs(snap.activity.height - snap.outcomes.height) <= 1,
-      `${vp.label}: activity header height (${snap.activity.height}px) must match buttonless outcomes (${snap.outcomes.height}px)`);
-    assert.notEqual(snap.attention.bg, snap.activity.bg, `${vp.label}: card wash backgrounds remain distinct`);
-    assert.notEqual(snap.activity.bg, snap.outcomes.bg, `${vp.label}: activity/outcomes wash backgrounds remain distinct`);
-    assert.equal(snap.attention.fontSize, snap.outcomes.fontSize, `${vp.label}: title font size preserved`);
-    assert.equal(snap.activity.fontSize, snap.outcomes.fontSize, `${vp.label}: title font size preserved`);
-    assert.equal(snap.unreadLinkHref, "#/wb/_/messages", `${vp.label}: unread inbox link inside attention card preserved`);
-    assert.ok(snap.clickableRows >= 1, `${vp.label}: Today card item rows remain clickable`);
-    assert.equal(snap.hasLegacySessionsDict, false, `${vp.label}: unused wb.sessionsLink i18n key removed`);
-    assert.equal(snap.overflow, false, `${vp.label}: zero document horizontal overflow`);
-    assert.equal(snap.mainOverflow, false, `${vp.label}: zero #wb-main horizontal overflow`);
-    if (vp.lang === "en") {
-      assert.equal(snap.attention.text, "Needs attention");
-      assert.equal(snap.activity.text, "In progress");
-      assert.equal(snap.outcomes.text, "Done today");
-    }
+      assert.equal(snap.attention.controls, 0, `${vp.label}: attention header must have no jump button`);
+      assert.equal(snap.activity.controls, 0, `${vp.label}: activity header must have no jump button`);
+      assert.equal(snap.outcomes.controls, 0, `${vp.label}: outcomes header must have no jump button`);
+      assert.ok(snap.outcomes.height >= 34 && snap.outcomes.height <= 52, `${vp.label}: outcomes header stays compact (${snap.outcomes.height}px)`);
+      assert.ok(Math.abs(snap.attention.height - snap.outcomes.height) <= 1,
+        `${vp.label}: attention header height (${snap.attention.height}px) must match buttonless outcomes (${snap.outcomes.height}px)`);
+      assert.ok(Math.abs(snap.activity.height - snap.outcomes.height) <= 1,
+        `${vp.label}: activity header height (${snap.activity.height}px) must match buttonless outcomes (${snap.outcomes.height}px)`);
+      assert.notEqual(snap.attention.bg, snap.activity.bg, `${vp.label}: card wash backgrounds remain distinct`);
+      assert.notEqual(snap.activity.bg, snap.outcomes.bg, `${vp.label}: activity/outcomes wash backgrounds remain distinct`);
+      assert.equal(snap.attention.fontSize, snap.outcomes.fontSize, `${vp.label}: title font size preserved`);
+      assert.equal(snap.activity.fontSize, snap.outcomes.fontSize, `${vp.label}: title font size preserved`);
+      assert.equal(snap.unreadLinkHref, "#/wb/_/messages", `${vp.label}: unread inbox link inside attention card preserved`);
+      assert.ok(snap.clickableRows >= 1, `${vp.label}: Today card item rows remain clickable`);
+      assert.equal(snap.hasLegacySessionsDict, false, `${vp.label}: unused wb.sessionsLink i18n key removed`);
+      assert.equal(snap.overflow, false, `${vp.label}: zero document horizontal overflow`);
+      assert.equal(snap.mainOverflow, false, `${vp.label}: zero #wb-main horizontal overflow`);
+      if (vp.lang === "en") {
+        assert.equal(snap.attention.text, "Needs attention");
+        assert.equal(snap.activity.text, "In progress");
+        assert.equal(snap.outcomes.text, "Done today");
+      }
+    });
   }
 
   // Verify Yesterday / Tomorrow tabs + loading/empty/error states keep headers stable without collapsing or jumping.
@@ -693,7 +759,7 @@ test("Today cards omit header jump buttons across mobile/tablet/desktop, tighten
   // Trigger error state on Yesterday and return to Today with empty/error card states -> headers stay identical height.
   await page.evaluate(() => { window.__agendaMode = "error"; });
   await page.click('.wb-agenda-days [data-wb-agenda-day="-1"]');
-  await page.waitForTimeout(80);
+  await page.waitForFunction(() => document.querySelector('.wb-agenda-days [data-wb-agenda-day="-1"]')?.getAttribute("aria-pressed") === "true");
   await page.click('.wb-agenda-days [data-wb-agenda-day="0"]');
   await page.waitForSelector("#wb-today-attention > .card-h");
   const returnedHeights = await page.evaluate(() => ({
