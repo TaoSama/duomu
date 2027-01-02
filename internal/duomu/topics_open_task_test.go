@@ -198,3 +198,224 @@ func TestOpenTaskDoesNotRestoreOldTopic(t *testing.T) {
 		t.Fatalf("topic is back: %+v", v)
 	}
 }
+
+// Re-binding an open task to a worker from another topic keeps the task's
+// original topic in progress until the task closes, without counting the task
+// under the new worker's topic.
+func TestTopicWithOpenTaskStaysOpenAfterWorkerRebind(t *testing.T) {
+	for _, startKind := range []string{"start-with-worker", "bind-on-review", "start-with-card"} {
+		t.Run(startKind, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			base := time.Now().Add(-time.Hour).Truncate(time.Second)
+			card, _, err := sp.reply(mainThread, "Initial work", "", []string{"Go", "Wait"}, false, nil, nil, "", "", "Build")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := sp.reply(mainThread, "Separate audit", "", nil, false, nil, nil, "", "", "Audit"); err != nil {
+				t.Fatal(err)
+			}
+			w1 := &Worker{Name: "builder", Topic: "Build", Status: "working", CreatedAt: base}
+			sp.st.Workers[w1.Name] = w1
+
+			const taskPath = "tasks/rebind.md"
+			switch startKind {
+			case "start-with-worker":
+				changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath, Worker: w1.Name})
+			case "bind-on-review":
+				changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath})
+				changeTask(t, sp, base.Add(time.Minute), TaskUpdate{Action: "review", Path: taskPath, Worker: w1.Name, Detail: "bound"})
+			case "start-with-card":
+				changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath})
+				changeTask(t, sp, base.Add(time.Minute), TaskUpdate{Action: "wait", Path: taskPath, Decision: card.ID})
+			}
+			if rec := call(http.MethodPost, "/api/super/say", map[string]any{"text": "Go", "re": card.ID, "pick": true}); rec.Code != http.StatusOK {
+				t.Fatalf("say = %d: %s", rec.Code, rec.Body)
+			}
+			if startKind == "start-with-card" {
+				changeTask(t, sp, base.Add(2*time.Minute), TaskUpdate{Action: "resolve", Path: taskPath, Detail: "go"})
+			}
+			w1Ended := base.Add(5 * time.Minute)
+			w1.Status = "gone"
+			w1.markEnded(w1Ended)
+			wantTopic(t, sp, "Build", topicDoing, time.Time{})
+
+			// Re-bind to an active worker spawned under a different topic.
+			w2 := &Worker{Name: "auditor", Topic: "Audit", Status: "working", CreatedAt: base.Add(10 * time.Minute)}
+			sp.st.Workers[w2.Name] = w2
+			changeTask(t, sp, base.Add(11*time.Minute), TaskUpdate{Action: "review", Path: taskPath, Worker: w2.Name, Detail: "checking"})
+
+			wantTopic(t, sp, "Build", topicDoing, time.Time{})
+			wantTopic(t, sp, "Audit", topicDoing, time.Time{})
+
+			// Once the auditing worker ends, Audit completes while Build stays in progress.
+			w2Ended := base.Add(15 * time.Minute)
+			w2.Status = "gone"
+			w2.markEnded(w2Ended)
+			wantTopic(t, sp, "Build", topicDoing, time.Time{})
+			wantTopic(t, sp, "Audit", topicDone, w2Ended)
+
+			// Closing the task completes Build at closedAt without changing Audit.
+			closedAt := base.Add(20 * time.Minute)
+			changeTask(t, sp, closedAt, TaskUpdate{Action: "close", Path: taskPath, Outcome: taskOutcomeDone, Detail: "accepted"})
+			wantTopic(t, sp, "Build", topicDone, closedAt)
+			wantTopic(t, sp, "Audit", topicDone, w2Ended)
+		})
+	}
+}
+
+// Existing tasks saved without a stored topic keep working without a migration
+// and lock in their original topic when re-bound to a worker in another topic.
+func TestLegacyTaskWithoutStoredTopicKeepsOriginalTopicOnRebind(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if _, _, err := sp.reply(mainThread, "Legacy build", "", nil, false, nil, nil, "", "", "Build"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Separate audit", "", nil, false, nil, nil, "", "", "Audit"); err != nil {
+		t.Fatal(err)
+	}
+	w1 := &Worker{Name: "builder", Topic: "Build", Status: "gone", CreatedAt: base}
+	w1.markEnded(base.Add(5 * time.Minute))
+	sp.st.Workers[w1.Name] = w1
+
+	const taskPath = "tasks/legacy.md"
+	legacy := &TaskFollowup{Path: taskPath, CreatedAt: base, Worker: w1.Name, WorkerCreated: w1.CreatedAt, Version: 1}
+	sp.st.TaskFollowups = map[string]*TaskFollowup{taskPath: legacy}
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+
+	w2 := &Worker{Name: "auditor", Topic: "Audit", Status: "working", CreatedAt: base.Add(10 * time.Minute)}
+	sp.st.Workers[w2.Name] = w2
+	changeTask(t, sp, base.Add(11*time.Minute), TaskUpdate{Action: "review", Path: taskPath, Worker: w2.Name, Detail: "rebound"})
+
+	w2Ended := base.Add(15 * time.Minute)
+	w2.Status = "gone"
+	w2.markEnded(w2Ended)
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+	wantTopic(t, sp, "Audit", topicDone, w2Ended)
+
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, taskPath); got != "Build" {
+		t.Fatalf("persisted legacy task topic = %q, want Build", got)
+	}
+
+	closedAt := base.Add(20 * time.Minute)
+	changeTask(t, sp, closedAt, TaskUpdate{Action: "close", Path: taskPath, Outcome: taskOutcomeDone, Detail: "done"})
+	wantTopic(t, sp, "Build", topicDone, closedAt)
+	wantTopic(t, sp, "Audit", topicDone, w2Ended)
+}
+
+// Explicit topic renames/merges and targeted topic set updates move a task's
+// stored topic when appropriate, while leaving rebound tasks anchored to their
+// own topic when the helper worker's topic moves.
+func TestReboundTaskFollowsExplicitTopicChange(t *testing.T) {
+	sp := manualCloseTestSuper(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if _, _, err := sp.reply(mainThread, "Build note", "", nil, false, nil, nil, "", "", "Build"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Audit note", "", nil, false, nil, nil, "", "", "Audit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Release note", "", nil, false, nil, nil, "", "", "Release"); err != nil {
+		t.Fatal(err)
+	}
+	w1 := &Worker{Name: "builder", Topic: "Build", Status: "working", CreatedAt: base}
+	w2 := &Worker{Name: "auditor", Topic: "Audit", Status: "working", CreatedAt: base.Add(time.Minute)}
+	sp.st.Workers[w1.Name] = w1
+	sp.st.Workers[w2.Name] = w2
+
+	const reboundPath = "tasks/rebound.md"
+	changeTask(t, sp, base, TaskUpdate{Action: "start", Path: reboundPath, Worker: w1.Name})
+	w1.Status = "gone"
+	w1.markEnded(base.Add(2 * time.Minute))
+	changeTask(t, sp, base.Add(3*time.Minute), TaskUpdate{Action: "review", Path: reboundPath, Worker: w2.Name, Detail: "rebound"})
+	w2.Status = "gone"
+	w2.markEnded(base.Add(4 * time.Minute))
+	sp.flush()
+
+	// Moving Audit (either via mv or set --worker) must not move the Build task.
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: "Audit", To: "AuditRenamed"}); err != nil {
+		t.Fatal(err)
+	}
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+	wantTopic(t, sp, "AuditRenamed", topicDone, w2.EndedAt)
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "AuditFinal", Workers: []string{w2.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+
+	// Renaming and merging Build moves the task along with Build.
+	for _, move := range [][2]string{{"Build", "Renamed"}, {"Renamed", "Release"}} {
+		if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: move[0], To: move[1]}); err != nil {
+			t.Fatal(err)
+		}
+		if v := topicViewByName(sp, move[0]); v.Name != "" {
+			t.Fatalf("old topic %s still present: %+v", move[0], v)
+		}
+		wantTopic(t, sp, move[1], topicDoing, time.Time{})
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, reboundPath); got != "Release" {
+		t.Fatalf("persisted rebound task topic = %q, want Release", got)
+	}
+
+	// Explicit topic set on a task's matching worker or card updates the task's topic too.
+	w3 := &Worker{Name: "mover", Topic: "Alpha", Status: "working", CreatedAt: base.Add(5 * time.Minute)}
+	sp.st.Workers[w3.Name] = w3
+	if _, _, err := sp.reply(mainThread, "Alpha note", "", nil, false, nil, nil, "", "", "Alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Beta note", "", nil, false, nil, nil, "", "", "Beta"); err != nil {
+		t.Fatal(err)
+	}
+	const workerTaskPath = "tasks/set-worker.md"
+	changeTask(t, sp, base.Add(6*time.Minute), TaskUpdate{Action: "start", Path: workerTaskPath, Worker: w3.Name})
+	w3.Status = "gone"
+	w3.markEnded(base.Add(7 * time.Minute))
+
+	card, _, err := sp.reply(mainThread, "Card note", "", []string{"Yes", "No"}, false, nil, nil, "", "", "Gamma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Delta note", "", nil, false, nil, nil, "", "", "Delta"); err != nil {
+		t.Fatal(err)
+	}
+	const cardTaskPath = "tasks/set-card.md"
+	changeTask(t, sp, base.Add(6*time.Minute), TaskUpdate{Action: "start", Path: cardTaskPath})
+	changeTask(t, sp, base.Add(7*time.Minute), TaskUpdate{Action: "wait", Path: cardTaskPath, Decision: card.ID})
+	sp.flush()
+
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "Beta", Workers: []string{w3.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	wantTopic(t, sp, "Alpha", topicDone, time.Time{})
+	wantTopic(t, sp, "Beta", topicDoing, time.Time{})
+
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "Delta", Entries: []string{card.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, workerTaskPath); got != "Beta" {
+		t.Fatalf("persisted worker task topic = %q, want Beta", got)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, cardTaskPath); got != "Delta" {
+		t.Fatalf("persisted card task topic = %q, want Delta", got)
+	}
+
+	// Dry-run and failed organize transactions leave stored task topics untouched.
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: "Release", To: "DryTarget", DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if sp.st.TaskFollowups[reboundPath].Topic != "Release" ||
+		reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, reboundPath) != "Release" {
+		t.Fatalf("dry-run modified task topic: %+v", sp.st.TaskFollowups[reboundPath])
+	}
+	if _, err := sp.db.Exec(`CREATE TRIGGER fail_task_reorg_topic BEFORE INSERT ON search_docs
+		WHEN NEW.doc_id='topic:rollbacktarget' BEGIN SELECT RAISE(ABORT, 'forced failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: "Release", To: "RollbackTarget"}); err == nil {
+		t.Fatal("expected forced organize failure")
+	}
+	if sp.st.TaskFollowups[reboundPath].Topic != "Release" ||
+		reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, reboundPath) != "Release" {
+		t.Fatalf("failed organize mutated task topic: %+v", sp.st.TaskFollowups[reboundPath])
+	}
+}

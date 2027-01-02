@@ -31,6 +31,7 @@ var (
 // the task's Markdown. Path is the stable name of that open task file.
 type TaskFollowup struct {
 	Path             string    `json:"path"`
+	Topic            string    `json:"topic,omitempty"`
 	CreatedAt        time.Time `json:"created_at,omitzero"`
 	Worker           string    `json:"worker,omitempty"`
 	WorkerCreated    time.Time `json:"worker_created,omitempty"`
@@ -216,6 +217,9 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 		return nil, false, errTaskConflict
 	}
 	next := *current
+	if next.Topic == "" {
+		next.Topic = cleanTopic(sp.taskTopicLocked(current))
+	}
 	if len(current.Worktrees) > 0 {
 		next.Worktrees = append([]TaskWorktree(nil), current.Worktrees...)
 	}
@@ -226,6 +230,9 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			return nil, false, taskInvalid("worker is not active")
 		}
 		boundWorker = worker
+		if next.Topic == "" {
+			next.Topic = cleanTopic(worker.Topic)
+		}
 		identity := workerDeliveryIdentity(worker)
 		if identity != nil && worker.Project != nil {
 			next.Projects = mergeTaskProjects(next.Projects, []taskProject{*worker.Project})
@@ -294,6 +301,9 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			return nil, false, err
 		}
 		decision = entry
+		if next.Topic == "" && isMainThread(decision.Thread) {
+			next.Topic = cleanTopic(decision.Topic)
+		}
 	case "resolve":
 		if !next.Waiting || detail == "" {
 			return nil, false, taskInvalid("resolving needs a waiting task and the confirmed outcome")

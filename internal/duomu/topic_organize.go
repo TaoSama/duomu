@@ -22,6 +22,7 @@ type topicInventory struct {
 	entries map[string]topicRow
 	workers map[string]topicRow
 	timers  map[string]topicRow
+	tasks   map[string]topicRow
 }
 
 func topicTime(seconds int64) time.Time {
@@ -38,7 +39,7 @@ func parseTopicTime(raw string) time.Time {
 
 func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 	inv := topicInventory{
-		entries: map[string]topicRow{}, workers: map[string]topicRow{}, timers: map[string]topicRow{},
+		entries: map[string]topicRow{}, workers: map[string]topicRow{}, timers: map[string]topicRow{}, tasks: map[string]topicRow{},
 	}
 	rows, err := tx.Query(`SELECT id, COALESCE(data->>'topic',''), COALESCE(thread,''), at
 		FROM entries WHERE json_valid(data)`)
@@ -70,6 +71,32 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 	}
 	if err := sp.readTopicOwnersTx(tx, &inv); err != nil {
 		return inv, err
+	}
+	rows, err = tx.Query(`SELECT path, COALESCE(data->>'topic','') FROM task_followups WHERE json_valid(data)`)
+	if err != nil {
+		return inv, err
+	}
+	for rows.Next() {
+		var row topicRow
+		if err := rows.Scan(&row.id, &row.topic); err != nil {
+			rows.Close()
+			return inv, err
+		}
+		row.inDB = true
+		inv.tasks[row.id] = row
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return inv, err
+	}
+	rows.Close()
+	for path, task := range sp.st.TaskFollowups {
+		if task == nil {
+			continue
+		}
+		row := inv.tasks[path]
+		row.id, row.topic = path, task.Topic
+		inv.tasks[path] = row
 	}
 	return inv, nil
 }
@@ -148,13 +175,13 @@ func (sp *Super) readTopicOwnersTx(tx *sql.Tx, inv *topicInventory) error {
 }
 
 type topicPlan struct {
-	entries, workers, timers map[string]topicRow
-	affected, sources        map[string]bool
-	missing                  []string
+	entries, workers, timers, tasks map[string]topicRow
+	affected, sources               map[string]bool
+	missing                         []string
 }
 
 func (p topicPlan) any() bool {
-	return len(p.entries)+len(p.workers)+len(p.timers) > 0
+	return len(p.entries)+len(p.workers)+len(p.timers)+len(p.tasks) > 0
 }
 
 func (p topicPlan) result(req topicOrganizeRequest) topicOrganizeResult {
@@ -207,6 +234,42 @@ func (inv topicInventory) plan(req topicOrganizeRequest) topicPlan {
 	return p
 }
 
+// planTaskMovesLocked selects stored task topics to update: a topic rename or
+// merge moves every task recorded under req.From, while an explicit topic set
+// moves a task only when its current worker (or linked card if no worker) is
+// moved out of that same topic.
+func (sp *Super) planTaskMovesLocked(inv topicInventory, req topicOrganizeRequest, p *topicPlan) {
+	p.tasks = map[string]topicRow{}
+	if req.From != "" {
+		for path, row := range inv.tasks {
+			if row.topic == req.From && row.topic != req.To {
+				p.tasks[path] = row
+			}
+		}
+		return
+	}
+	for path, task := range sp.st.TaskFollowups {
+		if task == nil || task.Topic == "" || task.Topic == req.To {
+			continue
+		}
+		row, ok := inv.tasks[path]
+		if !ok || row.topic != task.Topic {
+			continue
+		}
+		if w := sp.taskTopicWorkerLocked(task); w != nil && w.Topic != "" {
+			if moved, ok := p.workers[w.Name]; ok && moved.topic == task.Topic {
+				p.tasks[path] = row
+			}
+			continue
+		}
+		if task.Decision != "" {
+			if moved, ok := p.entries[task.Decision]; ok && isMainThread(moved.thread) && moved.topic == task.Topic {
+				p.tasks[path] = row
+			}
+		}
+	}
+}
+
 func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (result topicOrganizeResult, err error) {
 	result = topicOrganizeResult{From: req.From, To: req.To, DryRun: req.DryRun}
 	if req.From != "" && req.From == req.To {
@@ -249,6 +312,7 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 		return result, err
 	}
 	plan := inv.plan(req)
+	sp.planTaskMovesLocked(inv, req, &plan)
 	result = plan.result(req)
 	if len(plan.missing) > 0 {
 		return result, fmt.Errorf("%w: %s", errTopicTargetNotFound, strings.Join(plan.missing, "; "))
@@ -289,6 +353,14 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 				timer.Topic = req.To
 			}
 		}
+	}
+	for path := range plan.tasks {
+		if task := sp.st.TaskFollowups[path]; task != nil {
+			task.Topic = req.To
+		}
+	}
+	if len(plan.tasks) > 0 && sp.s != nil {
+		sp.s.tasksVersion.Add(1)
 	}
 	for id := range plan.entries {
 		delete(sp.pinnedCache, id)
@@ -443,6 +515,30 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 			return res, err
 		}
 		if _, err := tx.Exec(`INSERT INTO timers(id,data) VALUES(?,?)`, id, string(raw)); err != nil {
+			return res, err
+		}
+		newRow = true
+	}
+
+	for path, change := range plan.tasks {
+		if change.inDB {
+			if _, err := tx.Exec(`UPDATE task_followups SET data=json_set(data,'$.topic',?) WHERE path=?`, to, path); err != nil {
+				return res, err
+			}
+			continue
+		}
+		cur := sp.st.TaskFollowups[path]
+		if cur == nil {
+			return res, fmt.Errorf("missing live task %s", path)
+		}
+		cp := *cur
+		cp.Topic = to
+		cp.DecisionDeferred, cp.DecisionDismissed = false, false
+		raw, err := json.Marshal(&cp)
+		if err != nil {
+			return res, err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_followups(path,data) VALUES(?,?)`, path, string(raw)); err != nil {
 			return res, err
 		}
 		newRow = true
