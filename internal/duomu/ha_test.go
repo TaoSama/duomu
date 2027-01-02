@@ -25,6 +25,7 @@ import (
 )
 
 type testHAHub struct {
+	t              *testing.T
 	srv            *Server
 	ha             *haManager
 	mux            *http.ServeMux
@@ -62,6 +63,22 @@ func testKVGet(db *sql.DB, k string) string {
 	return v
 }
 
+// A promoted hub can list agents even when the test only drives HTTP routes.
+func newHAHerdr(t *testing.T, name string) *Herdr {
+	return &Herdr{
+		local:  &Machine{Name: name, Local: true, Online: true, conn: &herdrConn{dial: newFakeHerdr(t).dial}},
+		remote: map[string]*Machine{},
+	}
+}
+
+func (h *testHAHub) setWorkingMachine(m *Machine) {
+	m.conn = &herdrConn{dial: newFakeHerdr(h.t).dial}
+	fleet := h.srv.herdr
+	fleet.mu.Lock()
+	fleet.remote[m.ID] = m
+	fleet.mu.Unlock()
+}
+
 func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testHAHub {
 	t.Helper()
 	dir := t.TempDir()
@@ -76,10 +93,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 		}
 	})
 
-	h := &Herdr{
-		local:  &Machine{ID: "", Name: name, Local: true, Online: true},
-		remote: map[string]*Machine{},
-	}
+	h := newHAHerdr(t, name)
 	auths := newAuth(db, masterToken)
 	srv := &Server{
 		herdr:   h,
@@ -91,6 +105,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 	ha := newHAManager(srv, db, dir, opts)
 	baseNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	th := &testHAHub{
+		t:         t,
 		srv:       srv,
 		ha:        ha,
 		dir:       dir,
@@ -218,16 +233,14 @@ func (h *testHAHub) addWorkingMachine(id, name, osName string, online bool, node
 	h.srv.auths.mu.Unlock()
 	h.srv.auths.save()
 
-	h.srv.herdr.mu.Lock()
-	h.srv.herdr.remote[id] = &Machine{
+	h.setWorkingMachine(&Machine{
 		ID:      id,
 		Name:    name,
 		OS:      osName,
 		Online:  online,
 		Version: version,
 		client:  nodeClient,
-	}
-	h.srv.herdr.mu.Unlock()
+	})
 	return nodeTok
 }
 
@@ -1932,10 +1945,7 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 	// Build real Super + real extHost on BOTH primary and standby!
 	newProdHub := func(name, master string, opts HAOptions) (*Server, *haManager, *httptest.Server, string) {
 		dir := t.TempDir()
-		h := &Herdr{
-			local:  &Machine{ID: "", Name: name, Local: true, Online: true},
-			remote: map[string]*Machine{},
-		}
+		h := newHAHerdr(t, name)
 		srv := &Server{herdr: h, token: master, dataDir: dir, home: dir}
 		sup, err := openTestSuper(t, srv, dir)
 		if err != nil {
@@ -2137,7 +2147,7 @@ func TestHAR2ProductionRoutesTwoOriginCORSPreflight(t *testing.T) {
 	}
 	defer sDB.Close()
 	sSrv := &Server{
-		herdr:   &Herdr{local: &Machine{ID: "", Name: "standby-cors", Local: true, Online: true}, remote: map[string]*Machine{}},
+		herdr:   newHAHerdr(t, "standby-cors"),
 		auths:   newAuth(sDB, "s-tok"),
 		token:   "s-tok",
 		dataDir: sDir,
@@ -2400,7 +2410,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	}
 	defer sDB.Close()
 	sSrv := &Server{
-		herdr:   &Herdr{local: &Machine{ID: "", Name: "standby-oob", Local: true, Online: true}, remote: map[string]*Machine{}},
+		herdr:   newHAHerdr(t, "standby-oob"),
 		auths:   newAuth(sDB, "s-tok"),
 		token:   "s-tok",
 		dataDir: sDir,
@@ -2467,7 +2477,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	}
 	defer sDB2.Close()
 	sSrv2 := &Server{
-		herdr:   &Herdr{local: &Machine{ID: "", Name: "standby-arb-oob", Local: true, Online: true}, remote: map[string]*Machine{}},
+		herdr:   newHAHerdr(t, "standby-arb-oob"),
 		auths:   newAuth(sDB2, "s-tok"),
 		token:   "s-tok",
 		dataDir: sDir2,
