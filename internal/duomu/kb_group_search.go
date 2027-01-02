@@ -209,6 +209,106 @@ func (u *kbGroupUnit) score(words []string) (score int) {
 
 type kbGroupMark struct{ digest, reason string }
 
+const kbGroupInspectLimit = 40
+
+type kbGroupInspectItem struct {
+	Ref    string `json:"ref"`
+	Kind   string `json:"kind"`
+	Title  string `json:"title"`
+	Source string `json:"source,omitempty"`
+	Status string `json:"status"` // "allowed", "blocked" or "pending"
+	Reason string `json:"reason,omitempty"`
+}
+
+type kbGroupInspectReply struct {
+	Items   []kbGroupInspectItem `json:"items"`
+	Allowed int                  `json:"allowed"`
+	Blocked int                  `json:"blocked"`
+	Pending int                  `json:"pending"`
+}
+
+func kbGroupUnitKind(ref string) string {
+	switch {
+	case strings.HasPrefix(ref, "log:"):
+		return kbKindProject
+	case strings.HasPrefix(ref, "point:"):
+		return kbKindTopic
+	case strings.HasPrefix(ref, "doc:"):
+		return kbKindDoc
+	default:
+		return ""
+	}
+}
+
+func kbGroupInspectSource(u *kbGroupUnit) string {
+	for _, name := range u.current {
+		if name != "" && name != u.Title {
+			return name
+		}
+	}
+	for _, name := range u.names {
+		if name != "" && name != u.Title {
+			return name
+		}
+	}
+	return ""
+}
+
+// kbGroupInspect shows the owner why entries are allowed, blocked or pending
+// without exposing withheld text.
+func (e *kbEngine) kbGroupInspect(ctx context.Context, in kbGroupQuery) (kbGroupInspectReply, error) {
+	reply := kbGroupInspectReply{Items: []kbGroupInspectItem{}}
+	policy, err := newKBGroupPolicy(in.Block)
+	if err != nil {
+		return reply, err
+	}
+	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, func(ref string) string { return in.Groups[ref] })
+	if err != nil {
+		return reply, err
+	}
+	verdict, err := e.kbGroupVerdict(ctx, policy, units)
+	if err != nil {
+		return reply, err
+	}
+	needle := strings.ToLower(strings.TrimSpace(clipRunesExact(in.Query, kbGroupQueryRunes)))
+	for i := range units {
+		if err := ctx.Err(); err != nil {
+			return reply, err
+		}
+		u := &units[i]
+		reason := verdict(u)
+		status := "allowed"
+		switch reason {
+		case "":
+			reply.Allowed++
+		case kbGroupUnmarked:
+			status = "pending"
+			reply.Pending++
+		default:
+			status = "blocked"
+			reply.Blocked++
+		}
+		source := kbGroupInspectSource(u)
+		if needle != "" {
+			hay := strings.ToLower(u.Title + "\n" + u.heading + "\n" + source + "\n" + reason)
+			if !strings.Contains(hay, needle) {
+				continue
+			}
+		}
+		if len(reply.Items) < kbGroupInspectLimit {
+			title := u.Title
+			if u.heading != "" {
+				title = strings.TrimSpace(title + " · " + u.heading)
+			}
+			reply.Items = append(reply.Items, kbGroupInspectItem{
+				Ref: u.ref, Kind: kbGroupUnitKind(u.ref), Title: title,
+				Source: source, Status: status, Reason: reason,
+			})
+		}
+	}
+	return reply, nil
+}
+
 func kbGroupMarks(ctx context.Context, db *sql.DB) (map[string]kbGroupMark, error) {
 	marks := map[string]kbGroupMark{}
 	err := kbGroupRows(ctx, db, `SELECT ref,digest,reason FROM kb_group_marks`, func(scan func(...any) error) error {

@@ -92,9 +92,10 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig, a
 		view.Recovery = o.model.recovery.current.Load()
 	}
 	// The cached catalog view may predate this heartbeat's list. Take the
-	// revision and the count together from the live checker instead.
+	// revision and the counts together from the live checker instead.
 	list := o.engine.group.block.Load()
-	view.GroupRevision, view.GroupPending = list.revision, list.pending.Load()
+	view.GroupRevision = list.revision
+	view.GroupAllowed, view.GroupBlocked, view.GroupPending = list.allowed.Load(), list.blocked.Load(), list.pending.Load()
 	view.ModelOutcomeInstance, view.ModelOutcomes = o.model.snapshotOutcomes()
 	return view, nil
 }

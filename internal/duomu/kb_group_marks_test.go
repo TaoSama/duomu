@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -377,5 +378,31 @@ func TestKBGroupChecksGiveUpOnMissingAnswers(t *testing.T) {
 	r.list(`,{"text":"新词语","mention":true}`)
 	if err := r.check(); err != nil || len(calls) != (1+8)*kbGroupCheckVotes {
 		t.Errorf("%v, %d calls after a new list", err, len(calls))
+	}
+}
+
+func TestKBGroupCountsTrackAllowedBlockedPending(t *testing.T) {
+	r := newKBGroupCheckRig(t)
+	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测通过"})
+	r.project("refused", "压测二", [2]string{kbGroupChatID("open"), "压测含评价"})
+	r.project("private", "压测三", [2]string{kbGroupChatID("dm"), "私聊不给"})
+	var calls []kbModelRequest
+	r.sp.kb.executor = kbGroupModel(&calls, func(item kbGroupCheckItem) (string, bool) {
+		if strings.Contains(item.Text, "含评价") {
+			return "judgment", true
+		}
+		return "", true
+	})
+	if err := r.check(); err != nil {
+		t.Fatal(err)
+	}
+	list := r.sp.kb.group.block.Load()
+	if a, b, p := list.allowed.Load(), list.blocked.Load(), list.pending.Load(); a == nil || b == nil || p == nil || *a != 1 || *b != 2 || *p != 0 {
+		t.Fatalf("counts = allowed:%v blocked:%v pending:%v, want 1/2/0", a, b, p)
+	}
+	call := kbGroupOwnerCall(r)
+	code, view := call(http.MethodGet, nil)
+	if code != http.StatusOK || view["allowed"] != float64(1) || view["blocked"] != float64(2) || view["pending"] != float64(0) {
+		t.Errorf("GET settings view = %d %v", code, view)
 	}
 }

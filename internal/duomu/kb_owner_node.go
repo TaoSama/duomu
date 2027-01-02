@@ -120,6 +120,12 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, err = kbOwnerForGroup(ctx, o, epoch, in, (*kbEngine).kbGroupSearch)
+	case "group-inspect":
+		var in kbGroupQuery
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err = kbOwnerForGroup(ctx, o, epoch, in, (*kbEngine).kbGroupInspect)
 	case "group-parts":
 		var in kbGroupPartsQuery
 		if !decode(w, r, &in) {

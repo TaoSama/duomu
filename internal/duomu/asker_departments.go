@@ -36,20 +36,32 @@ type askerDepartmentList struct {
 }
 
 func (l askerDepartmentList) check() error {
+	return l.checkIDs(false)
+}
+
+func (l askerDepartmentList) checkProposal() error {
+	return l.checkIDs(true)
+}
+
+func (l askerDepartmentList) checkIDs(requireID bool) error {
 	if len(l.Departments) == 0 || len(l.Departments) > askerDepartmentsLimit {
 		return fmt.Errorf("名单要有 1 到 %d 个部门", askerDepartmentsLimit)
 	}
-	seen := map[string]bool{}
+	seenID := map[string]bool{}
+	seenName := map[string]bool{}
 	for i, d := range l.Departments {
 		switch {
-		case !larkInboxNumericID.MatchString(d.ID):
+		case requireID && d.ID == "" || d.ID != "" && !larkInboxNumericID.MatchString(d.ID):
 			return fmt.Errorf("第 %d 个部门的 ID 不对", i+1)
-		case seen[d.ID] || seen[d.Name]:
+		case d.ID != "" && seenID[d.ID] || seenName[d.Name]:
 			return fmt.Errorf("第 %d 个部门重复了", i+1)
 		case d.Name == "" || strings.TrimSpace(d.Name) != d.Name || utf8.RuneCountInString(d.Name) > askerDepartmentNameRunes || strings.ContainsFunc(d.Name, unicode.IsControl):
 			return fmt.Errorf("第 %d 个部门的名字不对", i+1)
 		}
-		seen[d.ID], seen[d.Name] = true, true
+		if d.ID != "" {
+			seenID[d.ID] = true
+		}
+		seenName[d.Name] = true
 	}
 	return nil
 }
@@ -121,11 +133,12 @@ func askerDepartmentsDigest(db *sql.DB) (string, error) {
 }
 
 type askerDepartmentsView struct {
-	At       *time.Time                `json:"at,omitempty"`
-	Count    int                       `json:"count"`
-	Digest   string                    `json:"digest,omitempty"`  // askerDepartmentsDigest of the current list
-	Problem  string                    `json:"problem,omitempty"` // why nobody is let through: damaged or none
-	Proposed *askerDepartmentsProposal `json:"proposed,omitempty"`
+	At          *time.Time                `json:"at,omitempty"`
+	Count       int                       `json:"count"`
+	Departments []string                  `json:"departments"`
+	Digest      string                    `json:"digest,omitempty"`  // askerDepartmentsDigest of the current list
+	Problem     string                    `json:"problem,omitempty"` // why nobody is let through: damaged or none
+	Proposed    *askerDepartmentsProposal `json:"proposed,omitempty"`
 }
 
 func (s *Server) askerDepartmentsRoutes(mux *http.ServeMux) {
@@ -143,6 +156,7 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 		return v, err
 	}
 	v.Digest = digest
+	v.Departments = []string{}
 	current, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsKey)
 	switch {
 	case ctx.Err() != nil:
@@ -152,7 +166,7 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 	case len(current.Departments) == 0:
 		v.Problem = "none"
 	default:
-		v.At, v.Count = &current.At, len(current.Departments)
+		v.At, v.Count, v.Departments = &current.At, len(current.Departments), current.names()
 	}
 	proposed, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsProposedKey)
 	if err != nil || len(proposed.Departments) == 0 {
@@ -190,7 +204,7 @@ func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request)
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := in.check(); err != nil {
+	if err := in.checkProposal(); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
 	}
@@ -223,12 +237,17 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var in struct {
-		Digest string `json:"digest"`
+		Digest      string   `json:"digest"`
+		Departments []string `json:"departments"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	sp := s.sup
+	if in.Departments != nil {
+		s.saveAskerDepartments(w, r, in.Digest, in.Departments)
+		return
+	}
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	proposed, err := loadAskerDepartments(r.Context(), sp.db, askerDepartmentsProposedKey)
@@ -261,6 +280,63 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := tx.Commit(); err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	s.writeAskerDepartments(w, r)
+}
+
+func (s *Server) saveAskerDepartments(w http.ResponseWriter, r *http.Request, digest string, rawNames []string) {
+	sp := s.currentSuper()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	shown, err := askerDepartmentsDigest(sp.db)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if digest != shown {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "the department list was changed elsewhere", "code": "changed"})
+		return
+	}
+	current, curErr := loadAskerDepartments(r.Context(), sp.db, askerDepartmentsKey)
+	existingID := map[string]string{}
+	if curErr == nil {
+		for _, d := range current.Departments {
+			if d.ID != "" {
+				existingID[d.Name] = d.ID
+			}
+		}
+	}
+	seen := map[string]bool{}
+	next := askerDepartmentList{Departments: make([]askerDepartment, 0, len(rawNames))}
+	for i, raw := range rawNames {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		if utf8.RuneCountInString(name) > askerDepartmentNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid department name", "code": "department_name_invalid", "line": i + 1})
+			return
+		}
+		seen[name] = true
+		next.Departments = append(next.Departments, askerDepartment{ID: existingID[name], Name: name})
+	}
+	switch {
+	case len(next.Departments) == 0:
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "the department list is empty", "code": "empty_departments"})
+		return
+	case len(next.Departments) > askerDepartmentsLimit:
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "too many departments", "code": "too_many_departments"})
+		return
+	}
+	slices.SortFunc(next.Departments, func(a, b askerDepartment) int { return strings.Compare(a.Name, b.Name) })
+	if curErr == nil && slices.Equal(next.names(), current.names()) {
+		s.writeAskerDepartments(w, r)
+		return
+	}
+	next.At = sp.now().UTC()
+	if err := kbPutKV(sp.db, askerDepartmentsKey, next); err != nil {
 		queuedWriteError(w, err)
 		return
 	}
