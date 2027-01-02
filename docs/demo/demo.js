@@ -18,10 +18,11 @@
   // Like ago, but always today, for what the page counts by the day: in the
   // first minutes after midnight the steps shrink to fit, in the same order.
   const TODAY_SPAN_MIN = 15;
-  const agoToday = (min) => {
+  const agoTodayMs = (min, spanMin = TODAY_SPAN_MIN) => {
     const sinceMidnight = (now - new Date(now).setHours(0, 0, 0, 0)) / 60000;
-    return ago(min * Math.min(1, sinceMidnight / TODAY_SPAN_MIN));
+    return Math.round(now - min * Math.min(1, sinceMidnight / spanMin) * 60000);
   };
+  const agoToday = (min, spanMin = TODAY_SPAN_MIN) => new Date(agoTodayMs(min, spanMin)).toISOString();
 
   // A computer's last hour, the same every time for the same computer.
   function demoSysmon(machine, since) {
@@ -932,26 +933,26 @@
       { kind: "assistant", text: "整理完了：\n\n- 合并了 6 个只加索引的小脚本，删掉 3 个从没在生产跑过的回滚脚本\n- 从空库升级到最新验证通过（41 → 33 个文件）\n- `migrations/README.md` 写了命名规则和怎么加新脚本" },
     ],
     "w5:p1": [
-      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 duomu report。", at: ago(14) },
+      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 duomu report。", at: agoToday(14, 30) },
       { ...tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"), error: true, tool_failure: "退出码 1" },
       tool("Read", "internal/orders/list.go", "112 lines"),
-      { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。", at: ago(11) },
+      { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。", at: agoToday(11, 30) },
       { ...tool("Edit", "internal/orders/list.go", "已加上稳定排序"), tool_files: [{
         path: "internal/orders/list.go", added: 1, removed: 1,
         lines: ["@@ -42 +42 @@", "-  ORDER BY created_at DESC", "+  ORDER BY created_at DESC, id DESC"],
       }] },
       { kind: "retry", text: "[collie] 继续 (resume-demo)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。" },
-      { ...tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"), tool_at: Date.now() - 18000 },
+      { ...tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"), tool_at: agoTodayMs(0.3, 30) },
     ],
     "w9:p1": [
-      { kind: "user", text: "在 Linux 上跑一遍 e2e 回归，看看暗色模式有没有影响", at: ago(25) },
-      { kind: "assistant", text: "先装依赖，再跑全量 e2e。", at: ago(24) },
+      { kind: "user", text: "在 Linux 上跑一遍 e2e 回归，看看暗色模式有没有影响", at: agoToday(25, 30) },
+      { kind: "assistant", text: "先装依赖，再跑全量 e2e。", at: agoToday(24, 30) },
       tool("Bash", "pnpm install --frozen-lockfile", "Done in 8.2s"),
       tool("Bash", "pnpm test:e2e", "42 passed"),
-      { kind: "assistant", text: "42 个 e2e 用例都过了，暗色模式的改动还没合进来，合并后再跑一次。\n\n| 套件 | 用例 | 结果 |\n|-|-|-|\n| 下单 | 18 | 通过 |\n| 购物车 | 15 | 通过 |\n| 账户 | 9 | 通过 |\n\n报告：https://ci.example.com/shop-web/pipelines/48213/jobs/e2e-linux/artifacts/report/index.html?tab=summary", turn_ms: 281000, at: ago(19) },
+      { kind: "assistant", text: "42 个 e2e 用例都过了，暗色模式的改动还没合进来，合并后再跑一次。\n\n| 套件 | 用例 | 结果 |\n|-|-|-|\n| 下单 | 18 | 通过 |\n| 购物车 | 15 | 通过 |\n| 账户 | 9 | 通过 |\n\n报告：https://ci.example.com/shop-web/pipelines/48213/jobs/e2e-linux/artifacts/report/index.html?tab=summary", turn_ms: 281000, at: agoToday(19, 30) },
     ],
     "w6:p1@macbook": [
-      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 duomu report。", at: ago(13) },
+      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 duomu report。", at: agoToday(13, 30) },
       tool("Bash", "git log --oneline v1.3..main", "27 commits"),
       { ...tool("Edit", "CHANGELOG.md", "+38"), tool_files: [
         {
@@ -1045,7 +1046,7 @@
           ],
         },
       ] },
-      { kind: "assistant", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项（配置项 `api_url` 改名为 `api_base`；最低 Node 版本升到 22）。", at: ago(6) },
+      { kind: "assistant", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项（配置项 `api_url` 改名为 `api_base`；最低 Node 版本升到 22）。", at: agoToday(6, 30) },
       { kind: "ask", name: "wrap_up", text: "接下来怎么做？", options: ["再检查一遍", "准备发布"], turn_ms: 420000 },
     ],
     "w1:p1": [
@@ -1158,11 +1159,11 @@
   if (workerPreview) Object.assign(history[0], { name: endedWorker.name, title: "补齐订单分页回归用例" });
   const extChats = {
     "h:h1": [{ kind: "user", text: endedWorker.task, at: ago(60 * 23) }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。", at: ago(60 * 20) }],
-    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。", at: ago(25) }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布", at: ago(20) }],
-    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。", at: ago(5) }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。", at: ago(1) }],
-    "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。", at: ago(75) }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。", at: ago(70) }],
+    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。", at: agoToday(25, 80) }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布", at: agoToday(20, 80) }],
+    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。", at: agoToday(5, 80) }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。", at: agoToday(1, 80) }],
+    "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。", at: agoToday(75, 80) }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。", at: agoToday(70, 80) }],
     "cd-2": [
-      { kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。", at: ago(60) },
+      { kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。", at: agoToday(60, 80) },
       { ...tool("Edit", "src/store/useCart.ts", "+28 −11"), tool_files: [
         {
           path: "src/store/useCart.ts", added: 28, removed: 11,
@@ -1205,7 +1206,7 @@
           ],
         },
       ] },
-      { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。", at: ago(55), turn_done: true },
+      { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。", at: agoToday(55, 80), turn_done: true },
     ],
   };
   const railCurrent = (id) => Array.from({ length: 4 }, (_, i) => [
@@ -2038,14 +2039,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ];
   const demoWatchHits = {
     w_demo_duty: [
-      { id: 1, rule_id: "w_demo_duty", msg_key: "m_d1", verdict: "hit", reply_kind: "approved", latency_ms: 218, summary: "命中：包含副本延迟告警与值班处理请求", source_label: "数据库值班群 · 值班助手", msg_preview: "[告警] 只读副本延迟升至 2.1 秒，请确认是否切流", created_at: now - 15 * 60e3 },
-      { id: 2, rule_id: "w_demo_duty", msg_key: "m_d2", verdict: "skip", reply_kind: "", latency_ms: 142, summary: "跳过：普通状态同步，无异常告警", source_label: "发布值班群 · 陈敏", msg_preview: "好的，大家准备好了群里吱一声", created_at: now - 38 * 60e3 },
-      { id: 3, rule_id: "w_demo_duty", msg_key: "m_d3", verdict: "skip", reply_kind: "", latency_ms: 135, summary: "跳过：日常寒暄", source_label: "发布值班群 · 周涛", msg_preview: "收到，辛苦大家", created_at: now - 95 * 60e3 },
+      { id: 1, rule_id: "w_demo_duty", msg_key: "m_d1", verdict: "hit", reply_kind: "approved", latency_ms: 218, summary: "命中：包含副本延迟告警与值班处理请求", source_label: "数据库值班群 · 值班助手", msg_preview: "[告警] 只读副本延迟升至 2.1 秒，请确认是否切流", created_at: agoTodayMs(15, 100) },
+      { id: 2, rule_id: "w_demo_duty", msg_key: "m_d2", verdict: "skip", reply_kind: "", latency_ms: 142, summary: "跳过：普通状态同步，无异常告警", source_label: "发布值班群 · 陈敏", msg_preview: "好的，大家准备好了群里吱一声", created_at: agoTodayMs(38, 100) },
+      { id: 3, rule_id: "w_demo_duty", msg_key: "m_d3", verdict: "skip", reply_kind: "", latency_ms: 135, summary: "跳过：日常寒暄", source_label: "发布值班群 · 周涛", msg_preview: "收到，辛苦大家", created_at: agoTodayMs(95, 100) },
       { id: 4, rule_id: "w_demo_duty", msg_key: "m_d4", verdict: "hit", reply_kind: "approved", latency_ms: 244, summary: "命中：灰度回滚确认请求", source_label: "发布值班群 · 林悦", msg_preview: "10% 流量报错率略升，要不要先暂停灰度？", created_at: now - 36 * 3600e3 },
     ],
     w_demo_faq: [
-      { id: 5, rule_id: "w_demo_faq", msg_key: "m_f1", verdict: "hit", reply_kind: "auto", latency_ms: 0, summary: "完全匹配命中", source_label: "产品周会 · 张三", msg_preview: "@我 /help", created_at: now - 22 * 60e3 },
-      { id: 6, rule_id: "w_demo_faq", msg_key: "m_f2", verdict: "skip", reply_kind: "", latency_ms: 0, summary: "未命中完全匹配规则，已跳过（0 模型消耗）", source_label: "李四", msg_preview: "DeviceId please", created_at: now - 65 * 60e3 },
+      { id: 5, rule_id: "w_demo_faq", msg_key: "m_f1", verdict: "hit", reply_kind: "auto", latency_ms: 0, summary: "完全匹配命中", source_label: "产品周会 · 张三", msg_preview: "@我 /help", created_at: agoTodayMs(22, 100) },
+      { id: 6, rule_id: "w_demo_faq", msg_key: "m_f2", verdict: "skip", reply_kind: "", latency_ms: 0, summary: "未命中完全匹配规则，已跳过（0 模型消耗）", source_label: "李四", msg_preview: "DeviceId please", created_at: agoTodayMs(65, 100) },
       { id: 7, rule_id: "w_demo_faq", msg_key: "m_f3", verdict: "hit", reply_kind: "auto", latency_ms: 0, summary: "完全匹配命中", source_label: "产品周会 · 王五", msg_preview: "DeviceId", created_at: now - 52 * 3600e3 },
     ],
   };
@@ -4188,7 +4189,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             s.msgs.forEach((msg, idx) => {
               const role = msg.kind === "ask" ? "assistant" : msg.kind;
               if (!["user", "assistant", "tool"].includes(role) || (body.role && role !== body.role)) return;
-              const at = Number(new Date(msg.at || msg.tool_at || Date.now() - (s.msgs.length - idx) * 60000));
+              const at = Number(new Date(msg.at || msg.tool_at || agoTodayMs(s.msgs.length - idx, Math.max(TODAY_SPAN_MIN, s.msgs.length + 1))));
               if (at < since) return;
               const txt = role === "tool" ? `${msg.name || ""} ${msg.input || ""}\n${msg.output || ""}` : (msg.text || "");
               if (qStr ? !matchText(txt, qStr, cs) : !txt.trim()) return;
