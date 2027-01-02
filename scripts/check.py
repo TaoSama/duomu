@@ -522,6 +522,7 @@ def run_frontend_unit(*, env=None):
         run(["node", "--check", source], env=env)
     run(["node", "scripts/check-design-system.mjs"], env=env)
     run(["node", "scripts/check-web-tolocale.mjs"], env=env)
+    run(["node", "scripts/check-browser-test-patterns.mjs"], env=env)
     mandatory = {ROOT / name for name in (*BROWSER_TESTS, *DAILY_BROWSER_TESTS)}
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
