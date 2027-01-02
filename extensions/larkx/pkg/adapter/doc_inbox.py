@@ -318,7 +318,7 @@ class DocumentInbox:
         if not doc_comments.ID.fullmatch(token) or not re.fullmatch(r"[1-9][0-9]{0,19}", feed_id):
             raise peer.Error("invalid_params", "文档标识无效")
         if action == "generate":
-            raise peer.Error("hub_upgrade_required", "文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用")
+            raise peer.Error("hub_upgrade_required", "文档评论 AI 起草已迁至 Duomu 主服，请升级 Duomu 主服后再使用")
         if action == "cancel_draft":
             return {}
         if action in ("read", "read_many"):

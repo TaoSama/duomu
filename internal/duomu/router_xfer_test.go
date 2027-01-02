@@ -383,7 +383,7 @@ func TestRouterXferOversize(t *testing.T) {
 	}
 	writeTestFile(t, hub, "memory/notes/more.bin", data)
 	mustSyncRouter(t, sp)
-	if got := routerNotices(sp, "跳过"); len(got) != 2 || !strings.Contains(got[1], "主站 上的 router/memory/notes/more.bin") || strings.Contains(got[1], largeNote) {
+	if got := routerNotices(sp, "跳过"); len(got) != 2 || !strings.Contains(got[1], "主服 上的 router/memory/notes/more.bin") || strings.Contains(got[1], largeNote) {
 		t.Fatalf("second notice: %q", got)
 	}
 	// The notice and the note that it was given are saved together.

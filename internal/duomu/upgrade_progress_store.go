@@ -215,7 +215,7 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 			} else {
 				it.Status = upgradeStatusFailed
 				it.ErrorCode = upgradeErrHubRestarted
-				it.Error = "主站重启导致下载中断"
+				it.Error = "主服重启导致下载中断"
 				it.Deadline = time.Time{}
 			}
 			it.UpdatedAt = now

@@ -328,13 +328,13 @@ button.update-note:focus-visible {
 }
 .ha-step {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   font-size: var(--fs-small);
   color: var(--t-meta);
   font-variant-numeric: tabular-nums;
 }
-.ha-step svg { width: 14px; height: 14px; flex: none; }
+.ha-step svg { width: 14px; height: 14px; margin-top: calc((1lh - 14px) / 2); flex: none; }
 .ha-step.done { color: var(--fg); }
 .ha-step.done svg { color: var(--ok); }
 .ha-step.active { color: var(--fg); font-weight: var(--fw-medium); }
@@ -969,3 +969,14 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   #ha-router-alert .ha-ta-main { display: block; }
   #ha-router-alert .ha-ta-reason { display: inline; overflow: visible; }
 }
+
+/* ─── One-click drill ─── */
+.ha-step.attn { color: var(--fg); }
+.ha-step.attn svg { color: var(--attn); }
+.ha-drill-left { padding-inline-start: 22px; font-size: var(--fs-small); color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.ha-drill-left:empty { display: none; }
+.ha-drill-acts { flex-basis: 100%; padding-inline-start: 22px; }
+.ha-drill-end { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.ha-drill-end .ha-step { flex: 1; min-width: 0; }
+.ha-drill-end .icon-btn { margin: calc((1lh - var(--icon-btn-h)) / 2) -8px 0 0; flex: none; }
+.ha-drill-doc { color: var(--accent); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; }

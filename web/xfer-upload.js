@@ -198,6 +198,7 @@
   // prefix hashing on resume (never splicing mismatched files), full-file
   // SHA-256 on commit, automatic restart on failover session loss, and
   // transparent fallback to legacy POST /api/uploads on older servers.
+  let active = 0; // uploads under way
   async function uploadFile(file, opts = {}) {
     const fetchFn = opts.fetch || globalThis.fetch;
     const base = opts.baseURL || "";
@@ -455,7 +456,11 @@
     createAsyncSha256,
     sha256Bytes,
     fileFingerprint,
-    uploadFile,
+    active: () => active,
+    async uploadFile(file, opts) {
+      active++;
+      try { return await uploadFile(file, opts); } finally { active--; }
+    },
     _internal: {
       DEFAULT_RETRY_DELAYS,
       withRetry,

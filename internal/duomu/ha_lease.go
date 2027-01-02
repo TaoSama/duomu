@@ -67,6 +67,7 @@ type HALocalState struct {
 	VotesOn       bool                      `json:"votes_on,omitempty"`
 	PrimaryVotes  bool                      `json:"primary_votes,omitempty"`
 	SwitchTimings map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	Drill         *HADrill                  `json:"drill,omitempty"`
 	UpdatedAt     time.Time                 `json:"updated_at,omitempty"`
 }
 
@@ -161,6 +162,7 @@ func (m *haManager) loadLocalState() bool {
 	m.votes = HAVoteStatus{MachineID: st.Voter, On: st.VotesOn}
 	m.primaryVotes = st.PrimaryVotes
 	m.timings = st.SwitchTimings
+	m.drill = st.Drill
 	// The arbiter rejects a changed policy at the same version. Invalidate an
 	// old grant on first boot before a DB-only standby can be re-authorized.
 	if active := m.activeWarmLocked(); !m.opts.Standby && active != nil && !active.Router.Supported && m.cfg.GraceMin > 0 {
@@ -220,6 +222,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		VotesOn:              m.votes.On,
 		PrimaryVotes:         m.primaryVotes,
 		SwitchTimings:        m.timings,
+		Drill:                m.drill,
 		ArbiterPolicyPending: m.arbiterPolicyPending,
 		UpdatedAt:            m.now(),
 	}

@@ -80,19 +80,19 @@ func TestHAStandbyGoneForGood(t *testing.T) {
 		arrives            bool   // the failing request has been done
 		data               string // which is newer
 	}{
-		{"before it took over", "drill", data, false, "主站"},
-		{"promotion lost", "drill", promote, false, "主站"},
-		{"promotion broken off", "drill", promote + " unsaved", false, "主站"},
+		{"before it took over", "drill", data, false, "主服"},
+		{"promotion lost", "drill", promote, false, "主服"},
+		{"promotion broken off", "drill", promote + " unsaved", false, "主服"},
 		{"promotion done, answer lost", "drill", promote, true, "备站"},
 		{"after it took over", "", "", false, "备站"},
 		{"after it took over, state lost", "", "", false, "备站"},
 		{"after it took over, disk lost", "", "", false, ""},
-		{"while the primary was off", "restart", "", false, "主站"},
+		{"while the primary was off", "restart", "", false, "主服"},
 		{"took over while the primary was off", "takeover", "", false, "备站"},
 		{"failback, demotion lost", "failback", demote, false, "备站"},
 		{"failback, demoted and not fetched", "failback", demote, true, "备站"},
 		{"failback, half fetched", "failback", data, false, "备站"},
-		{"failback, installed", "failback", "installed", false, "主站"},
+		{"failback, installed", "failback", "installed", false, "主服"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newKeysRig(t)

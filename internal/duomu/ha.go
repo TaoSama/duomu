@@ -75,6 +75,11 @@ type WarmStandby struct {
 	HubID             string         `json:"hub_id,omitempty"` // which hub answers there, see identity
 }
 
+// caughtUp is what a planned switch asks for.
+func (w WarmStandby) caughtUp() bool {
+	return w.Synced && w.SyncLagSec >= 0 && w.SyncLagSec <= haLagThresholdSec
+}
+
 // redacted returns a copy safe for UI/API responses (strips PeerToken).
 func (w WarmStandby) redacted() WarmStandby {
 	w.PeerToken = ""
@@ -249,6 +254,7 @@ type HAStatusResponse struct {
 	HasArbiter         bool                      `json:"has_arbiter"`
 	Votes              *HAVoteStatus             `json:"votes,omitempty"`
 	SwitchTimings      map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	Drill              *HADrill                  `json:"drill,omitempty"`
 	PolicySyncPending  bool                      `json:"policy_sync_pending,omitempty"`
 	LagThresholdSec    int                       `json:"lag_threshold_sec,omitempty"`
 }
@@ -298,6 +304,8 @@ type haManager struct {
 	live                          *haLiveSource
 	liveFile                      *os.File // the open database, see releaseLiveFile
 	liveCopy                      *haLiveCopy
+	drill                         *HADrill
+	drillStay, drillNodesWait     time.Duration
 	timings                       map[string]HASwitchTiming // of the last switches, by action
 	preparing                     *HAFailoverState          // status only, leaves the lease and recovery state unchanged
 	failover                      HAFailoverState
@@ -382,6 +390,8 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		httpClient:        &http.Client{Timeout: 8 * time.Second},
 		allowInsecureHTTP: allowHTTP,
 		clock:             sinceBoot,
+		drillStay:         haDrillStay,
+		drillNodesWait:    haDrillNodesWait,
 	}
 	m.writingSince = m.clock()
 	m.claim.at = m.clock() // one from before the restart may be under way
@@ -1125,6 +1135,7 @@ func (m *haManager) Status() HAStatusResponse {
 		},
 		WarmStandbys:       warms,
 		SwitchTimings:      m.timings,
+		Drill:              m.drillStatusLocked(),
 		ActiveWarmID:       m.cfg.ActiveWarmID,
 		GraceMin:           m.cfg.GraceMin,
 		Lease:              lease,

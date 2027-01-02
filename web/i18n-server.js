@@ -208,7 +208,7 @@
     [/^- 另有 (\d+) 份$/, (_, n) => `- and ${n} more`],
   ];
   function routerSyncComputer(name) {
-    return name === "主站" ? "Hub" : name;
+    return name === "主服" || name === "主站" ? "Primary" : name;
   }
   function localizeRouterSyncText(text) {
     const [heading, ...lines] = text.split("\n");
