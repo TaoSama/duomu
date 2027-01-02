@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -245,7 +246,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		return "", smallModelLocalRequestError(errors.New("模型名称不能为空"), apiKey, proxyURL)
 	}
 	if maxTokens <= 0 {
-		maxTokens = 160
+		maxTokens = smallModelDefaultMaxTokens
 	}
 
 	var payload any
@@ -439,7 +440,14 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		if !json.Valid(raw) {
 			failure = smallModelCallInvalidJSON
 		}
-		return "", &smallModelCallError{message: scrubSmallModelSecrets(err.Error(), apiKey, proxyURL), failure: failure}
+		var cause error
+		msg := err.Error()
+		if errors.Is(err, errSmallModelTruncated) {
+			cause = err
+			msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
+			logSmallModelTruncation(proto, model, maxTokens, err, raw)
+		}
+		return "", &smallModelCallError{message: scrubSmallModelSecrets(msg, apiKey, proxyURL), failure: failure, cause: cause}
 	}
 	return text, nil
 }
@@ -544,7 +552,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		return "", errors.New("模型名称不能为空")
 	}
 	if maxTokens <= 0 {
-		maxTokens = 160
+		maxTokens = smallModelDefaultMaxTokens
 	}
 
 	var payload map[string]any
@@ -656,7 +664,14 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		}
 		text, perr := parseSmallModelReply(proto, raw, call.responseDetails)
 		if perr != nil {
-			return "", &smallModelCallError{message: scrubSmallModelSecrets(perr.Error(), apiKey, proxyURL), failure: smallModelCallInvalidReply}
+			var cause error
+			msg := perr.Error()
+			if errors.Is(perr, errSmallModelTruncated) {
+				cause = perr
+				msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
+				logSmallModelTruncation(proto, model, maxTokens, perr, raw)
+			}
+			return "", &smallModelCallError{message: scrubSmallModelSecrets(msg, apiKey, proxyURL), failure: smallModelCallInvalidReply, cause: cause}
 		}
 		if text != "" && onDelta != nil {
 			if werr := onDelta(text); werr != nil {
@@ -688,6 +703,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		if data == "[DONE]" {
 			if proto == smallModelProtoOpenAIChat {
 				if err := streamState.finishError(proto); err != nil {
+					logSmallModelTruncation(proto, model, maxTokens, err, nil)
 					streamErr = err
 					return streamErr
 				}
@@ -708,8 +724,9 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 			cause := error(nil)
 			msg := perr.Error()
 			if errors.Is(perr, errSmallModelTruncated) {
-				cause = errSmallModelTruncated
+				cause = perr
 				msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
+				logSmallModelTruncation(proto, model, maxTokens, perr, nil)
 			}
 			streamErr = &smallModelCallError{
 				message: scrubSmallModelSecrets(msg, apiKey, proxyURL),
@@ -764,6 +781,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	}
 	if !completed {
 		if err := streamState.finishError(proto); err != nil {
+			logSmallModelTruncation(proto, model, maxTokens, err, nil)
 			return full.String(), err
 		}
 		return full.String(), &smallModelCallError{message: "流式响应未收到结束信号（已中断）", failure: smallModelCallInvalidReply}
@@ -777,6 +795,101 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 
 var errSmallModelTruncated = errors.New("model_response_truncated")
 
+type smallModelTruncatedError struct {
+	reason string
+	msg    string
+}
+
+func (e *smallModelTruncatedError) Error() string {
+	return errSmallModelTruncated.Error() + ": " + e.msg
+}
+
+func (e *smallModelTruncatedError) Unwrap() error { return errSmallModelTruncated }
+
+func smallModelIsLengthFinishReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
+		return true
+	default:
+		return false
+	}
+}
+
+func smallModelTruncationReason(err error) (string, bool) {
+	var truncErr *smallModelTruncatedError
+	if errors.As(err, &truncErr) {
+		return truncErr.reason, true
+	}
+	return "", false
+}
+
+func smallModelIsLengthTruncation(err error) bool {
+	reason, ok := smallModelTruncationReason(err)
+	return ok && smallModelIsLengthFinishReason(reason)
+}
+
+func smallModelUsageLogSuffix(proto string, raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var outTokens, reasoningTokens int
+	switch proto {
+	case smallModelProtoOpenAIChat:
+		var u struct {
+			Usage struct {
+				CompletionTokens        int `json:"completion_tokens"`
+				ReasoningTokens         int `json:"reasoning_tokens"`
+				CompletionTokensDetails struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(raw, &u) == nil {
+			outTokens = u.Usage.CompletionTokens
+			reasoningTokens = cmp.Or(u.Usage.CompletionTokensDetails.ReasoningTokens, u.Usage.ReasoningTokens)
+		}
+	case smallModelProtoOpenAIResponses:
+		var u struct {
+			Usage struct {
+				OutputTokens        int `json:"output_tokens"`
+				OutputTokensDetails struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"output_tokens_details"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(raw, &u) == nil {
+			outTokens = u.Usage.OutputTokens
+			reasoningTokens = u.Usage.OutputTokensDetails.ReasoningTokens
+		}
+	case smallModelProtoAnthropicMessages:
+		var u struct {
+			Usage struct {
+				OutputTokens int `json:"output_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(raw, &u) == nil {
+			outTokens = u.Usage.OutputTokens
+		}
+	}
+	var b strings.Builder
+	if outTokens > 0 {
+		fmt.Fprintf(&b, ", output_tokens=%d", outTokens)
+	}
+	if reasoningTokens > 0 {
+		fmt.Fprintf(&b, ", reasoning_tokens=%d", reasoningTokens)
+	}
+	return b.String()
+}
+
+func logSmallModelTruncation(proto, model string, maxTokens int, err error, raw []byte) {
+	reason, _ := smallModelTruncationReason(err)
+	if reason == "" {
+		reason = "unknown"
+	}
+	log.Printf("small-model %s/%s: output truncated (reason=%s, max_tokens=%d%s)",
+		proto, model, reason, maxTokens, smallModelUsageLogSuffix(proto, raw))
+}
+
 type smallModelStreamState struct {
 	finishReason string
 	stopReason   string
@@ -786,13 +899,13 @@ func smallModelTruncationErr(reason string) error {
 	r := strings.ToLower(strings.TrimSpace(reason))
 	switch r {
 	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
-		return fmt.Errorf("%w: 生成未完成（达到长度上限被截断），请重试或缩短输入后继续", errSmallModelTruncated)
+		return &smallModelTruncatedError{reason: r, msg: "生成未完成（达到长度上限被截断），请重试或缩短输入后继续"}
 	case "content_filter", "refusal":
-		return fmt.Errorf("%w: 生成未完成（内容触发安全策略被截断）", errSmallModelTruncated)
+		return &smallModelTruncatedError{reason: r, msg: "生成未完成（内容触发安全策略被截断）"}
 	case "incomplete", "cancelled", "canceled", "failed", "pause_turn", "tool_calls", "tool_use", "function_call":
-		return fmt.Errorf("%w: 生成未完成（模型异常中止：%s）", errSmallModelTruncated, r)
+		return &smallModelTruncatedError{reason: r, msg: fmt.Sprintf("生成未完成（模型异常中止：%s）", r)}
 	default:
-		return fmt.Errorf("%w: 生成未完成（模型异常中止）", errSmallModelTruncated)
+		return &smallModelTruncatedError{reason: r, msg: "生成未完成（模型异常中止）"}
 	}
 }
 
@@ -800,18 +913,20 @@ func (st *smallModelStreamState) finishError(proto string) error {
 	switch proto {
 	case smallModelProtoOpenAIChat:
 		if st.finishReason != "" && st.finishReason != "stop" {
+			truncErr := smallModelTruncationErr(st.finishReason)
 			return &smallModelCallError{
-				message: strings.TrimPrefix(smallModelTruncationErr(st.finishReason).Error(), errSmallModelTruncated.Error()+": "),
+				message: strings.TrimPrefix(truncErr.Error(), errSmallModelTruncated.Error()+": "),
 				failure: smallModelCallInvalidReply,
-				cause:   errSmallModelTruncated,
+				cause:   truncErr,
 			}
 		}
 	case smallModelProtoAnthropicMessages:
 		if st.stopReason != "" && st.stopReason != "end_turn" && st.stopReason != "stop_sequence" {
+			truncErr := smallModelTruncationErr(st.stopReason)
 			return &smallModelCallError{
-				message: strings.TrimPrefix(smallModelTruncationErr(st.stopReason).Error(), errSmallModelTruncated.Error()+": "),
+				message: strings.TrimPrefix(truncErr.Error(), errSmallModelTruncated.Error()+": "),
 				failure: smallModelCallInvalidReply,
-				cause:   errSmallModelTruncated,
+				cause:   truncErr,
 			}
 		}
 	}
@@ -952,7 +1067,8 @@ func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseD
 	case smallModelProtoOpenAIChat:
 		var out struct {
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content json.RawMessage `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
@@ -963,31 +1079,48 @@ func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseD
 		if len(out.Choices) == 0 {
 			return "", errors.New("OpenAI Chat 响应缺少 choices")
 		}
+		var text string
+		contentOK := false
 		var s string
-		if json.Unmarshal(out.Choices[0].Message.Content, &s) == nil {
-			return strings.TrimSpace(s), nil
-		}
-		var parts []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(out.Choices[0].Message.Content, &parts) == nil {
-			var b strings.Builder
-			for _, part := range parts {
-				if part.Text != "" {
-					b.WriteString(part.Text)
-				}
+		if len(out.Choices[0].Message.Content) > 0 && json.Unmarshal(out.Choices[0].Message.Content, &s) == nil {
+			text = strings.TrimSpace(s)
+			contentOK = true
+		} else {
+			var parts []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
 			}
-			return strings.TrimSpace(b.String()), nil
+			if len(out.Choices[0].Message.Content) > 0 && json.Unmarshal(out.Choices[0].Message.Content, &parts) == nil {
+				var b strings.Builder
+				for _, part := range parts {
+					if part.Text != "" {
+						b.WriteString(part.Text)
+					}
+				}
+				text = strings.TrimSpace(b.String())
+				contentOK = true
+			}
 		}
-		return "", errors.New("OpenAI Chat 响应 content 格式不支持")
+		finishReason := strings.ToLower(strings.TrimSpace(out.Choices[0].FinishReason))
+		if smallModelIsLengthFinishReason(finishReason) || finishReason == "content_filter" || finishReason == "refusal" {
+			if details != nil {
+				details.Status = "incomplete"
+				details.Reason = clip(finishReason, smallModelDiagnosticLimit)
+			}
+			return text, smallModelTruncationErr(finishReason)
+		}
+		if !contentOK {
+			return "", errors.New("OpenAI Chat 响应 content 格式不支持")
+		}
+		return text, nil
 
 	case smallModelProtoOpenAIResponses:
 		return parseSmallModelResponses(raw, details)
 
 	case smallModelProtoAnthropicMessages:
 		var out struct {
-			Content []struct {
+			StopReason string `json:"stop_reason"`
+			Content    []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
@@ -1004,10 +1137,19 @@ func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseD
 				b.WriteString(c.Text)
 			}
 		}
-		if b.Len() == 0 {
+		text := strings.TrimSpace(b.String())
+		stopReason := strings.ToLower(strings.TrimSpace(out.StopReason))
+		if smallModelIsLengthFinishReason(stopReason) || stopReason == "refusal" {
+			if details != nil {
+				details.Status = "incomplete"
+				details.Reason = clip(stopReason, smallModelDiagnosticLimit)
+			}
+			return text, smallModelTruncationErr(stopReason)
+		}
+		if text == "" {
 			return "", errors.New("Anthropic Messages 响应缺少 text 内容")
 		}
-		return strings.TrimSpace(b.String()), nil
+		return text, nil
 	default:
 		return "", fmt.Errorf("不支持的协议类型 %q", proto)
 	}
@@ -1153,7 +1295,7 @@ func (sm *smallModelHost) testConnection(ctx context.Context, spec SmallModelTes
 	reply, err := sm.callProtocol(tctx, smallModelCall{
 		proto: proto, baseURL: baseURL, proxyURL: proxyURL, machine: machine,
 		apiKey: apiKey, model: model, sysPrompt: "You are a connectivity check endpoint. Reply with exactly: OK",
-		userPrompt: "ping", maxTokens: 24,
+		userPrompt: "ping", maxTokens: smallModelDefaultMaxTokens,
 	})
 	res.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {

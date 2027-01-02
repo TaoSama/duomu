@@ -1115,7 +1115,7 @@ func TestSmallModelClassifyShrinksLargeImageAndHandlesMissingImage(t *testing.T)
 				{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + b64}},
 			}},
 		},
-		"max_tokens": 160,
+		"max_tokens": smallModelDefaultMaxTokens,
 	})
 	if err != nil {
 		t.Fatal(err)

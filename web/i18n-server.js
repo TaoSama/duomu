@@ -314,8 +314,18 @@
       "重放队列保存失败": "Failed to save retry queue",
       "Token 统计未启用": "Token stats are not enabled",
       "无法读取注意力汇总": "Could not load the attention summary",
+      "输出达到长度上限被截断": "Response cut off at output token limit",
+      "输出触发安全策略被截断": "Response cut off by safety filter",
+      "输出未完成被截断": "Response cut off before completion",
+      "生成未完成（达到长度上限被截断），请重试或缩短输入后继续": "Response cut off at output token limit — try again or shorten the input",
+      "生成未完成（内容触发安全策略被截断）": "Response cut off by safety filter",
+      "生成未完成（模型异常中止）": "Response cut off before completion",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+    const truncatedStop = raw.match(/^生成未完成（模型异常中止：([^）]+)）$/);
+    if (truncatedStop) return `Response cut off (stopped with ${truncatedStop[1]})`;
+    const allFailed = raw.match(/^主通道及\s*(\d+)\s*个备用通道均失败[（(](.+)[）)]$/);
+    if (allFailed) return `Primary and ${allFailed[1]} backup(s) failed (${localizeAlertText(allFailed[2])})`;
     const offlineMachine = raw.match(/^目标电脑\s+(.+?)\s+当前离线$/);
     if (offlineMachine) return `Target computer ${offlineMachine[1]} is currently offline`;
     const missingAgent = raw.match(/^目标电脑未安装\s+(.+)$/);
@@ -479,6 +489,13 @@
     s = s.replace(/上游返回 HTTP 504（上游网关超时）/g, "Upstream HTTP 504 (gateway timeout)");
     s = s.replace(/上游返回 HTTP (\d+)/g, "Upstream HTTP $1");
     s = s.replace(/模型不存在（model_not_found）/g, "Model not found (model_not_found)");
+    s = s.replace(/输出达到长度上限被截断/g, "Response cut off at output token limit");
+    s = s.replace(/输出触发安全策略被截断/g, "Response cut off by safety filter");
+    s = s.replace(/输出未完成被截断/g, "Response cut off before completion");
+    s = s.replace(/生成未完成（达到长度上限被截断），请重试或缩短输入后继续/g, "Response cut off at output token limit — try again or shorten the input");
+    s = s.replace(/生成未完成（内容触发安全策略被截断）/g, "Response cut off by safety filter");
+    s = s.replace(/生成未完成（模型异常中止：([^）]+)）/g, "Response cut off (stopped with $1)");
+    s = s.replace(/生成未完成（模型异常中止）/g, "Response cut off before completion");
     s = s.replace(/返回不是合法 JSON/g, "Invalid JSON response");
     s = s.replace(/返回内容无法解析/g, "Unparseable response");
     s = s.replace(/执行电脑离线/g, "Execution machine offline");
@@ -487,6 +504,7 @@
     s = s.replace(/网络连接失败/g, "Network connection failed");
     s = s.replace(/请求超时/g, "Request timed out");
     s = s.replace(/调用失败/g, "Call failed");
+    s = s.replace(/主通道及\s*(\d+)\s*个备用通道均失败（([^）]+)）/g, "Primary and $1 backup(s) failed ($2)");
 
     // Small-model advice sentences
     s = s.replace(/到「自动化 → 接入 → 小模型」、对应消息回复规则或「自动化 → 知识库 → 设置」切换模型/g,

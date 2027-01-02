@@ -404,7 +404,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	}
 	call := smallModelCall{
 		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: execMachine,
-		apiKey: apiKey, model: model, sysPrompt: smallModelClassifierSystemPrompt, userPrompt: formatPrompt(attachedCount, omittedImages), maxTokens: 160,
+		apiKey: apiKey, model: model, sysPrompt: smallModelClassifierSystemPrompt, userPrompt: formatPrompt(attachedCount, omittedImages), maxTokens: smallModelDefaultMaxTokens,
 		images:          loadedImages,
 		upstreamTimeout: timeout,
 	}
@@ -604,7 +604,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			caller:               in.caller,
 			sysPrompt:            smallModelClassifierSystemPrompt,
 			userPrompt:           in.basePrompt,
-			maxTokens:            160,
+			maxTokens:            smallModelDefaultMaxTokens,
 			perAttemptTimeout:    primaryTO,
 			backupAttemptTimeout: backupTO,
 			totalBudget:          totalBudget,
@@ -756,7 +756,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		call := smallModelCall{
 			proto: cand.Provider.Protocol, baseURL: cand.Provider.BaseURL, proxyURL: cand.Provider.ProxyURL,
 			machine: in.execMachine, apiKey: cand.APIKey, model: cand.Model,
-			sysPrompt: smallModelClassifierSystemPrompt, userPrompt: prompt, maxTokens: 160,
+			sysPrompt: smallModelClassifierSystemPrompt, userPrompt: prompt, maxTokens: smallModelDefaultMaxTokens,
 			upstreamTimeout: attemptTO,
 		}
 		if withImages {

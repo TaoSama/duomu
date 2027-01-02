@@ -901,12 +901,15 @@
                   : item.verdict === "hit"
                     ? `<span class="mt-tag">${esc(tx("mt.replyPending", null, "等待回复"))}</span>`
                     : `<span class="mt-tag">${esc(tx("mt.replySkipped", null, "未唤醒大模型"))}</span>`;
+          const noteText = item.summary && item.verdict === "error"
+            ? (globalThis.DuomuI18n?.localizeAlertText?.(item.summary) ?? item.summary)
+            : item.summary;
           return `<div class="mt-log-row">
             <div class="mt-log-time mt-num">${esc(formatHitTime(item.created_at))}</div>
             <div class="mt-log-main">
               <div class="mt-log-src">${esc(item.source_label || "—")}</div>
               <div class="mt-log-msg">${esc(item.msg_preview || "—")}</div>
-              ${item.summary ? `<div class="mt-log-note">${esc(item.summary)}</div>` : ""}
+              ${noteText ? `<div class="mt-log-note">${esc(noteText)}</div>` : ""}
             </div>
             <div class="mt-log-right">${vTag}${rTag}</div>
           </div>`;

@@ -204,7 +204,10 @@
       if (res.restored) deps.toast(t("sm.fbRestoredToast", { primary: primaryLabel(tk) }));
       else if (res.status === "healthy") deps.toast(t("sm.fbConfigChanged"), "attn");
       else if (res.status === "limited") deps.toast(until ? t("fallback.primaryLimitedUntil", { at: until }) : t("fallback.primaryLimited"), "attn");
-      else deps.toast(res.status === "error" ? res.error_summary || t("fallback.checkFailed") : t(STATUS[res.status][1]), "attn");
+      else {
+        const errText = res.error_summary ? (globalThis.DuomuI18n?.localizeAlertText?.(res.error_summary) ?? res.error_summary) : "";
+        deps.toast(res.status === "error" ? errText || t("fallback.checkFailed") : t(STATUS[res.status][1]), "attn");
+      }
     });
 
     // ── drawing
@@ -250,7 +253,8 @@
       // The last answer was a limit, and that limit is over.
       if (status === "limited" && !at) status = "unknown";
       const [tone, label] = STATUS[status] || STATUS.unknown;
-      const tip = status === "limited" || status === "error" ? info.error_summary : "";
+      const rawTip = status === "limited" || status === "error" ? info.error_summary : "";
+      const tip = rawTip ? (globalThis.DuomuI18n?.localizeAlertText?.(rawTip) ?? rawTip) : "";
       return `<span${tone ? ` class="pill ${tone}"` : ""}${tip ? ` title="${esc(tip)}"` : ""}>${esc(t(label, { at }))}</span>`;
     }
 
@@ -285,7 +289,8 @@
       const lead = isReady ? t("sm.fbTakeoverReady", { primary }) : at ? t("sm.fbTakeoverCooling", { primary, at }) : t("sm.fbTakeoverCoolingNoAt", { primary });
       const detail = backupCooling(tk) ? "" : t("sm.fbTakeoverBy", { n: tk.slot_number, backup: tk.backup_provider_name || tk.backup_provider_id });
       const label = state.busy === name ? "fallback.probing" : isReady ? "fallback.probeRestore" : "fallback.probe";
-      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary, name,
+      const tip = tk.error_summary ? (globalThis.DuomuI18n?.localizeAlertText?.(tk.error_summary) ?? tk.error_summary) : "";
+      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tip, name,
         [tk.phase, tk.slot_id, tk.cooldown_end, tk.backup_provider_id, tk.backup_model, tk.error_summary, backupCooling(tk)]);
     }
     function rowHTML(slot, i, chain) {

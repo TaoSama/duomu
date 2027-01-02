@@ -355,6 +355,19 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 	if errors.As(err, &remoteErr) {
 		return orStr(strings.TrimSpace(remoteErr.safe), "调用失败")
 	}
+	if reason, ok := smallModelTruncationReason(err); ok {
+		switch {
+		case smallModelIsLengthFinishReason(reason):
+			return "输出达到长度上限被截断"
+		case reason == "content_filter" || reason == "refusal":
+			return "输出触发安全策略被截断"
+		default:
+			return "输出未完成被截断"
+		}
+	}
+	if errors.Is(err, errSmallModelTruncated) {
+		return "输出未完成被截断"
+	}
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {

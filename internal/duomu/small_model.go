@@ -38,6 +38,11 @@ const (
 	smallModelFetchTimeout     = 15 * time.Second
 	smallModelMaxRespBytes     = 1 << 20 // 1 MiB
 	smallModelMaxModels        = 200
+	// smallModelDefaultMaxTokens is the shared output token cap for short
+	// small-model calls (message classification, connectivity/failover probes,
+	// protocol fallback, and shortcut suggestions). Thinking models count
+	// reasoning tokens against the same cap as visible text.
+	smallModelDefaultMaxTokens = 2048
 )
 
 var (

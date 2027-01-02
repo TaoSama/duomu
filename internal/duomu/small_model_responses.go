@@ -74,6 +74,10 @@ func parseSmallModelResponses(raw []byte, details *smallModelResponseDetails) (s
 		return refusal, errors.New("OpenAI Responses 拒绝生成")
 	}
 	if out.Status != "" && out.Status != "completed" {
+		reason := strings.TrimSpace(out.IncompleteDetails.Reason)
+		if smallModelIsLengthFinishReason(reason) || (out.Status == "incomplete" && reason != "") {
+			return reply, smallModelTruncationErr(reason)
+		}
 		return reply, errors.New("OpenAI Responses 未完成")
 	}
 	if reply == "" {

@@ -1612,7 +1612,8 @@ duomuApp.register(function* (shared) {
             if (parsed.model) run.modelName = parsed.model;
             if (typeof parsed.fallback === "boolean") run.fallback = parsed.fallback;
           } else if (name === "error") {
-            throw Object.assign(new Error(parsed.error || tx("预览生成失败", "Preview failed")), { code: parsed.code, truncated: !!parsed.truncated });
+            const errMsg = parsed.error ? (globalThis.DuomuI18n?.localizeServerText?.(parsed.error) ?? parsed.error) : tx("预览生成失败", "Preview failed");
+            throw Object.assign(new Error(errMsg), { code: parsed.code, truncated: !!parsed.truncated });
           }
         };
 
