@@ -218,7 +218,7 @@ function groupFixture(cfg, { lang = "zh", departments, inspect } = {}) {
     }
     posts.push({ path, body: structuredClone(opts.body) });
     if (server.fail) throw server.fail;
-    if (opts.body.version !== server.cfg.version) {
+    if (opts.body.version !== server.cfg.version || opts.body.departments !== server.departments.digest) {
       throw Object.assign(new Error("changed"), { status: 409, code: "changed" });
     }
     const { departments: _, ...rest } = opts.body;
@@ -815,7 +815,7 @@ test("regression #7: locks edits during slow save, prevents stale reply from clo
   assert.equal(dlg.querySelector('[data-kb-grp-tab="names"]').disabled, true, "tabs locked during save");
 
   // Clicking remove while saving does nothing.
-  await dlg.querySelector('[data-kb-grp-rm-block="0"]').click();
+  await dlg.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
   assert.match(dlg.innerHTML, /辛项目/, "item not removed while locked");
 
   // Close sheet during slow save and open departments sheet -> old reply must NOT close the new sheet.
@@ -885,4 +885,272 @@ test("regression #t119930: damaged and takeover with search on recover cleanly b
   assert.equal(ft.posts.length, 1);
   assert.equal(ft.posts[0].body.enabled, false);
   assert.equal(ft.server.cfg.enabled, false);
+});
+
+test("round 2 #2 (P1): language switch while save is in flight updates new mounted card and starts polling", async () => {
+  const f = groupFixture({ ...saved, enabled: true, pending: 0 });
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  let releaseStep1;
+  let postN = 0;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && opts?.body) {
+      postN++;
+      if (postN === 1) {
+        return new Promise((resolve) => {
+          releaseStep1 = () => resolve(origApi(path, opts));
+        });
+      }
+    }
+    return origApi(path, opts);
+  };
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  // Open withheld sheet while search is ON, remove 1 mention, start Save (step 1 turn-off delayed).
+  await f.root.querySelector("#kb-group-open-block").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
+  const savePromise = dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(typeof releaseStep1, "function", "step 1 POST is in flight");
+
+  // Switch language and re-mount into a brand new root while step 1 POST is still pending.
+  f.shared.stopKBGroupPoll();
+  f.root.isConnected = false;
+  f.i18n.setLang("en");
+  const newRoot = makeNode("section");
+  newRoot.id = "kb-group-card";
+  await f.shared.hydrateKBGroupCard(newRoot);
+  await settle();
+
+  const timersBefore = f.timers.length;
+  // Release delayed step 1 -> step 2 completes -> new card MUST reflect off, new count, uncounted, and schedule poll.
+  releaseStep1();
+  await savePromise;
+  await settle();
+
+  assert.equal(dlg.open, false, "sheet closes once save completes");
+  assert.equal(newRoot.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "false", "new card shows search is OFF");
+  assert.equal(newRoot.querySelector("#kb-group-enabled").disabled, true, "new card disables switch until fresh 0");
+  assert.match(newRoot.innerHTML, /0 mention · 1 exact/, "new card shows updated withheld list count");
+  assert.match(newRoot.innerHTML, /Not counted yet/, "new card shows uncounted pending state");
+  assert.ok(f.timers.length > timersBefore, "new mount schedules polling after save finishes");
+});
+
+test("round 2 #3 (P1): 409 wording reflects actual read enabled state (or unknown) on both step 1 and step 2", async () => {
+  // 1) Step 1 409 (another device changed departments while search is ON): alert says search is STILL ON.
+  for (const lang of ["zh", "en"]) {
+    const f = groupFixture({ ...saved, enabled: true, pending: 0 }, { lang });
+    await f.shared.hydrateKBGroupCard(f.root);
+    await settle();
+    await f.root.querySelector("#kb-group-open-block").click();
+    const dlg = f.sheet();
+    await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+    await dlg.querySelector("#kb-grp-block-paste").input("丙项目");
+    await dlg.querySelector("#kb-grp-block-paste-apply").click();
+
+    // Another device updates departments -> step 1 gets 409, server search is still ON.
+    f.server.departments = { ...f.server.departments, digest: "d-other" };
+    await dlg.querySelector("#kb-grp-block-save").click();
+    await settle();
+
+    assert.equal(f.posts.length, 1, `${lang} step1 409: only step 1 attempted`);
+    assert.equal(f.server.cfg.enabled, true);
+    const alert = dlg.querySelector(".kb-grp-alert").textContent;
+    if (lang === "zh") assert.match(alert, /搜索当前仍开着/);
+    else assert.match(alert, /search is still on/i);
+  }
+
+  // 2) Step 2 409 after another device re-enabled search: alert says search is STILL ON (never "turned off").
+  for (const lang of ["zh", "en"]) {
+    const f = groupFixture({ ...saved, enabled: true, pending: 0 }, { lang });
+    let postN = 0;
+    const origApi = f.shared.api;
+    f.shared.api = async (path, opts) => {
+      if (path === "/api/super/kb/group" && opts?.body) {
+        postN++;
+        if (postN === 2) {
+          // Another device bumped version and re-enabled search before our step 2 arrived.
+          f.server.cfg = { ...f.server.cfg, enabled: true, version: f.server.cfg.version + 1, pending: 0 };
+        }
+      }
+      return origApi(path, opts);
+    };
+    await f.shared.hydrateKBGroupCard(f.root);
+    await settle();
+    await f.root.querySelector("#kb-group-open-block").click();
+    const dlg = f.sheet();
+    await dlg.querySelector("#kb-grp-block-paste-toggle").click();
+    await dlg.querySelector("#kb-grp-block-paste").input("丙项目");
+    await dlg.querySelector("#kb-grp-block-paste-apply").click();
+
+    await dlg.querySelector("#kb-grp-block-save").click();
+    await settle();
+
+    assert.equal(postN, 2, `${lang} step2 409: step 1 succeeded then step 2 hit 409`);
+    assert.equal(f.server.cfg.enabled, true);
+    const alert = dlg.querySelector(".kb-grp-alert").textContent;
+    if (lang === "zh") {
+      assert.match(alert, /搜索当前仍开着/);
+      assert.doesNotMatch(alert, /已先关闭|已关闭/);
+    } else {
+      assert.match(alert, /search is still on/i);
+      assert.doesNotMatch(alert, /turned off|now off/i);
+    }
+  }
+
+  // 3) Step 2 409 where search remained OFF: alert says search is NOW OFF.
+  const fOff = groupFixture({ ...saved, enabled: true, pending: 0 });
+  let offPostN = 0;
+  const origOffApi = fOff.shared.api;
+  fOff.shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/group" && opts?.body) {
+      offPostN++;
+      if (offPostN === 2) {
+        fOff.server.cfg = { ...fOff.server.cfg, enabled: false, version: fOff.server.cfg.version + 1 };
+      }
+    }
+    return origOffApi(path, opts);
+  };
+  await fOff.shared.hydrateKBGroupCard(fOff.root);
+  await settle();
+  await fOff.root.querySelector("#kb-group-open-block").click();
+  const dlgOff = fOff.sheet();
+  await dlgOff.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlgOff.querySelector("#kb-grp-block-paste").input("丙项目");
+  await dlgOff.querySelector("#kb-grp-block-paste-apply").click();
+  await dlgOff.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.match(dlgOff.querySelector(".kb-grp-alert").textContent, /搜索当前已关闭/);
+
+  // 4) 409 when follow-up GET fails: alert says status is UNKNOWN.
+  for (const lang of ["zh", "en"]) {
+    const fUnk = groupFixture({ ...saved, enabled: true, pending: 0 }, { lang });
+    await fUnk.shared.hydrateKBGroupCard(fUnk.root);
+    await settle();
+    await fUnk.root.querySelector("#kb-group-open-block").click();
+    const dlgUnk = fUnk.sheet();
+    await dlgUnk.querySelector("#kb-grp-block-paste-toggle").click();
+    await dlgUnk.querySelector("#kb-grp-block-paste").input("丙项目");
+    await dlgUnk.querySelector("#kb-grp-block-paste-apply").click();
+    fUnk.server.fail = Object.assign(new Error("changed"), { status: 409, code: "changed" });
+    fUnk.server.cfgUnread = new Error("read failed");
+    await dlgUnk.querySelector("#kb-grp-block-save").click();
+    await settle();
+    const alert = dlgUnk.querySelector(".kb-grp-alert").textContent;
+    if (lang === "zh") assert.match(alert, /状态未知/);
+    else assert.match(alert, /unknown/i);
+  }
+});
+
+test("round 2 #4 (P2): no-op 409 merge reports already in sync and clears filter hiding merged items", async () => {
+  // 1) Block list: both devices remove the exact same item -> Save disabled & alert says already in sync (not "save again").
+  const f1 = groupFixture({
+    ...saved,
+    enabled: false,
+    block: [{ text: "甲项目", mention: true }, { text: "丁项目", mention: true }, { text: "乙项目" }],
+  });
+  await f1.shared.hydrateKBGroupCard(f1.root);
+  await settle();
+  await f1.root.querySelector("#kb-group-open-block").click();
+  const dlg1 = f1.sheet();
+  await dlg1.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
+  // Remote also removed "甲项目".
+  f1.server.cfg = {
+    ...f1.server.cfg,
+    version: f1.server.cfg.version + 1,
+    block: [{ text: "丁项目", mention: true }, { text: "乙项目" }],
+  };
+  await dlg1.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(dlg1.querySelector("#kb-grp-block-save").disabled, true);
+  assert.match(dlg1.querySelector(".kb-grp-alert").textContent, /已同步，无需再保存/);
+  assert.doesNotMatch(dlg1.querySelector(".kb-grp-alert").textContent, /核对后再点保存/);
+
+  // 2) Block list: active search filter hides a remotely added item -> 409 merge clears filter so item is visible.
+  const f2 = groupFixture(saved);
+  await f2.shared.hydrateKBGroupCard(f2.root);
+  await settle();
+  await f2.root.querySelector("#kb-group-open-block").click();
+  const dlg2 = f2.sheet();
+  await dlg2.querySelector("#kb-grp-block-search").input("甲项目");
+  await dlg2.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlg2.querySelector("#kb-grp-block-paste").input("甲项目补充");
+  await dlg2.querySelector("#kb-grp-block-paste-apply").click();
+  f2.server.cfg = {
+    ...f2.server.cfg,
+    version: f2.server.cfg.version + 1,
+    block: [{ text: "远端隐藏词", mention: true }, ...f2.server.cfg.block],
+  };
+  await dlg2.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(dlg2.querySelector("#kb-grp-block-search").value, "", "filter cleared when merged item would be hidden");
+  assert.match(dlg2.querySelector("#kb-grp-block-list").innerHTML, /远端隐藏词/);
+
+  // 3) Departments: same-removal 409 reports already in sync, and hidden remote addition clears filter.
+  const f3 = groupFixture(saved, {
+    departments: {
+      count: 3, at: "2026-12-01T10:00:00Z", digest: "d1",
+      departments: ["示例组织 / 部门甲", "示例组织 / 部门乙", "示例组织 / 部门丙"],
+    },
+  });
+  await f3.shared.hydrateKBGroupCard(f3.root);
+  await settle();
+  await f3.root.querySelector("#kb-group-open-depts").click();
+  const dlg3 = f3.sheet();
+  await dlg3.querySelector("#kb-grp-dept-search").input("部门甲");
+  await dlg3.querySelector("#kb-grp-dept-list").querySelector('[data-kb-grp-rm-dept="0"]').click();
+  f3.server.departments = {
+    count: 2, at: "2026-12-02T10:00:00Z", digest: "d2",
+    departments: ["示例组织 / 部门乙", "示例组织 / 部门丙"],
+  };
+  await dlg3.querySelector("#kb-grp-dept-save").click();
+  await settle();
+  assert.equal(dlg3.querySelector("#kb-grp-dept-save").disabled, true);
+  assert.equal(dlg3.querySelector("#kb-grp-dept-search").value, "", "dept filter cleared on merge");
+  assert.match(dlg3.querySelector(".kb-grp-alert").textContent, /已同步，无需再保存/);
+});
+
+test("round 2 #5 (P2) & proposal guard: compact EN cost line and disabled proposal confirm with unsaved/unapplied edits", async () => {
+  // Compact English cost line when search is ON and mentions changed.
+  const fe = groupFixture({ ...saved, enabled: true, pending: 0 }, { lang: "en" });
+  await fe.shared.hydrateKBGroupCard(fe.root);
+  await settle();
+  await fe.root.querySelector("#kb-group-open-block").click();
+  const dlge = fe.sheet();
+  await dlge.querySelector("#kb-grp-block-paste-toggle").click();
+  await dlge.querySelector("#kb-grp-block-paste").input("NewWord");
+  await dlge.querySelector("#kb-grp-block-paste-apply").click();
+  assert.equal(dlge.querySelector("#kb-grp-recheck-note").textContent, "Turns off search · Paid recheck · Restart manually");
+
+  // Proposal "确认新名单" disabled whenever sheet has unsaved edits or unapplied pasted text.
+  const proposed = { at: "2026-12-29T10:00:00Z", count: 3, added: ["示例组织 / 新增部门"], removed: [], digest: "p1" };
+  const fp = groupFixture(saved, {
+    departments: { count: 2, at: "2026-12-01T10:00:00Z", digest: "now", departments: ["示例组织 / 部门甲", "示例组织 / 部门乙"], proposed },
+  });
+  await fp.shared.hydrateKBGroupCard(fp.root);
+  await settle();
+  await fp.root.querySelector("#kb-group-open-depts").click();
+  const dlgp = fp.sheet();
+  assert.equal(dlgp.querySelector("#kb-group-departments-confirm").disabled, false, "confirm enabled with clean draft");
+
+  // Typing unapplied pasted text disables confirm button immediately.
+  await dlgp.querySelector("#kb-grp-dept-paste-toggle").click();
+  await dlgp.querySelector("#kb-grp-dept-paste").input("示例组织 / 粘贴未加入");
+  assert.equal(dlgp.querySelector("#kb-group-departments-confirm").disabled, true, "confirm disabled with unapplied paste text");
+  await dlgp.querySelector("#kb-group-departments-confirm").click();
+  await settle();
+  assert.equal(fp.posts.length, 0, "confirm does not submit while unapplied paste text exists");
+
+  // Clearing pasted text re-enables confirm.
+  await dlgp.querySelector("#kb-grp-dept-paste").input("");
+  assert.equal(dlgp.querySelector("#kb-group-departments-confirm").disabled, false, "confirm re-enabled after clearing paste text");
+
+  // Removing a department (unsaved edit) disables confirm.
+  await dlgp.querySelector("#kb-grp-dept-list").querySelector('[data-kb-grp-rm-dept="0"]').click();
+  assert.equal(dlgp.querySelector("#kb-group-departments-confirm").disabled, true, "confirm disabled with unsaved list edits");
+  await dlgp.querySelector("#kb-group-departments-confirm").click();
+  await settle();
+  assert.equal(fp.posts.length, 0, "confirm does not submit while unsaved edits exist");
 });
