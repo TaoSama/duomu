@@ -354,9 +354,11 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 }
 
 // scheduleProjectRefresh enqueues kbLaneProjectRefresh for up to
-// kbProjectRefreshBatch dirty projects, highest relevance first. Any existing
-// job (including failed/done) for the same frozen snapshot hash blocks
-// re-enqueue until new evidence arrives or the user explicitly retries.
+// kbProjectRefreshBatch dirty projects, highest relevance first. Limit
+// successful enqueues, not candidate IDs: the top projects may all have
+// failed for the same frozen snapshot hash. Any existing job (including
+// failed/done) for the same frozen snapshot hash blocks re-enqueue until new
+// evidence arrives or the user explicitly retries.
 func (in *kbIngest) scheduleProjectRefresh() error {
 	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
@@ -366,8 +368,7 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 			AND NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=o.object_id)
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
-		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id
-		LIMIT 20`, kbLaneProjectRefresh))
+		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id`, kbLaneProjectRefresh))
 	if err != nil {
 		return err
 	}
