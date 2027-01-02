@@ -303,6 +303,29 @@ func removeIfThere(file string) error {
 	return nil
 }
 
+// checkStagedKeysWritable verifies before closing or swapping the database that
+// every staged API-key record can still be written to its live destination.
+func (m *haManager) checkStagedKeysWritable() error {
+	if m.dataDir == "" {
+		return nil
+	}
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
+	for name, file := range haKeyFiles {
+		rec, err := m.readKeyRecord(name)
+		if err != nil {
+			return fmt.Errorf("check API keys of %s: %w", name, err)
+		}
+		if rec == nil || rec.State == "" {
+			continue
+		}
+		if err := checkWritable(file(m.dataDir)); err != nil {
+			return fmt.Errorf("use the API keys of %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // useKeysLocked puts what was put aside into effect. Needs keysMu.
 func (m *haManager) useKeysLocked() error {
 	if m.dataDir == "" {

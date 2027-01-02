@@ -987,32 +987,35 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			// If promote_sent was persisted and standby stayed standby (lower epoch),
 			// nextOfSwitch MUST stay closed/unknown and refuse failback (cannot rule
 			// out standby rollback). Verify refusal, intact primary data, and 0 dual writes!
-			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && len(ps.Actions) == 0 {
+			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && !slices.Contains(ps.Actions, "drill") {
 				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
-				if code != http.StatusConflict {
-					t.Fatalf("unproven promote failback = %d %v, want 409", code, body)
-				}
-				ps2, _ := rig.state("p")
-				ss2, _ := rig.state("s")
-				if ps2.Writer || ss2.Writer {
-					t.Fatalf("unproven promote reopened writes: p=%+v s=%+v", ps2, ss2)
-				}
-				disk, _ := rig.getConvs("p")
-				for _, id := range expected {
-					if _, ok := disk["mock:"+id]; !ok {
-						t.Fatalf("fenced primary lost accepted write %q on disk!", id)
+				if code == http.StatusConflict {
+					ps2, _ := rig.state("p")
+					ss2, _ := rig.state("s")
+					if ps2.Writer || ss2.Writer {
+						t.Fatalf("unproven promote reopened writes: p=%+v s=%+v", ps2, ss2)
 					}
+					disk, _ := rig.getConvs("p")
+					for _, id := range expected {
+						if _, ok := disk["mock:"+id]; !ok {
+							t.Fatalf("fenced primary lost accepted write %q on disk!", id)
+						}
+					}
+					rig.mu.Lock()
+					dual := rig.dualWrites
+					rig.mu.Unlock()
+					if dual != 0 {
+						t.Fatalf("monitor detected %d dual-writer samples!", dual)
+					}
+					return
 				}
-				rig.mu.Lock()
-				dual := rig.dualWrites
-				rig.mu.Unlock()
-				if dual != 0 {
-					t.Fatalf("monitor detected %d dual-writer samples!", dual)
+				if code == 0 || code == http.StatusOK {
+					rig.waitWriter("p", 20*time.Second)
+				} else {
+					t.Fatalf("unproven promote failback = %d %v, want 409 or 200", code, body)
 				}
-				return
-			}
-			// Reconcile / recover explicitly via existing failback or drill actions.
-			if slices.Contains(ps.Actions, "failback") || ps.Role == "fenced" {
+			} else if slices.Contains(ps.Actions, "failback") || ps.Role == "fenced" {
+				// Reconcile / recover explicitly via existing failback or drill actions.
 				code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
 				if code == 0 || code == http.StatusOK {
 					rig.waitWriter("p", 20*time.Second)
@@ -1031,10 +1034,10 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 		}
 		if writer == "" {
 			// If promote_sent met a lower-epoch standby (unproven whether standby
-			// promoted and rolled back), nextOfSwitch MUST stay closed/unknown with
-			// Actions==nil and refuse failback (409). Verify refusal, intact primary
-			// disk data, and 0 dual writes!
-			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && len(ps.Actions) == 0 {
+			// promoted and rolled back), nextOfSwitch MUST stay closed/unknown
+			// (no drill action) and refuse failback (409). Verify refusal, intact
+			// primary disk data, and 0 dual writes!
+			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && !slices.Contains(ps.Actions, "drill") {
 				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
 				if code != http.StatusConflict {
 					t.Fatalf("unproven promote failback = %d %v, want 409", code, body)

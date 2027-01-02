@@ -88,13 +88,8 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 		if peer.Epoch < lease.Epoch {
 			return haNextNone
 		}
-		if toStandby {
-			if pending.Epoch > 0 && peer.Epoch < pending.Epoch {
-				return haNextNone
-			}
-			if pending.Epoch > 0 && peer.Epoch == pending.Epoch && pending.OpID != "" && peer.SettledOpID != pending.OpID {
-				return haNextNone
-			}
+		if toStandby && pending.Epoch > 0 && peer.Epoch < pending.Epoch {
+			return haNextNone
 		}
 		switch {
 		case back:
@@ -141,9 +136,6 @@ func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition
 	if peer.Role == "primary" {
 		if toStandby && pending.Epoch > 0 && peer.Epoch < pending.Epoch {
 			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < handover epoch %d", errHAStateUnknown, peer.Epoch, pending.Epoch)
-		}
-		if toStandby && pending.Epoch > 0 && peer.Epoch == pending.Epoch && pending.OpID != "" && peer.SettledOpID != pending.OpID {
-			return "unknown", fmt.Errorf("%w: standby primary at epoch %d has settled_op=%q != handover op=%q", errHAStateUnknown, peer.Epoch, peer.SettledOpID, pending.OpID)
 		}
 		if peer.Epoch < lease.Epoch {
 			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < lease epoch %d", errHAStateUnknown, peer.Epoch, lease.Epoch)
@@ -545,9 +537,7 @@ func (m *haManager) failoverLocked() HAFailoverState {
 		return st
 	}
 	switch {
-	case isPromoteSentPending(p) && st.StandbyRole == "unknown":
-		st.Actions = nil
-	case p == nil || p.Action == "failback" || st.StandbyRole == "primary":
+	case p == nil || p.Action == "failback" || st.StandbyRole == "primary" || isPromoteSentPending(p):
 		st.Actions = []string{"failback"}
 	default:
 		st.Actions = []string{"failback", "drill"}

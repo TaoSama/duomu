@@ -2415,7 +2415,7 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		switch {
 		case next == haNextDone: // an earlier try got through
 			matchedOp := opID
-			if pending != nil && opID != "" && peer.Epoch > pending.Epoch && peer.SettledOpID != opID {
+			if pending != nil && opID != "" && peer.Epoch >= pending.Epoch && peer.SettledOpID != opID {
 				matchedOp = ""
 			}
 			st, ferr := m.finishPromotionWithWarnings(ctx, standby, action, matchedOp, peer.Epoch, 0, peer.Warnings)
@@ -2879,9 +2879,15 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	}
 	m.watch.lap("uploads")
 
-	// Pre-verify candidate DB read-only BEFORE writing failback_installing or touching live files.
+	// Pre-verify candidate DB read-only and staged key targets BEFORE writing
+	// failback_installing or touching live files.
 	if _, err := verifyInstallableDB(ctx, revPath); err != nil {
 		return m.Status(), fmt.Errorf("step 2 verify reverse herd.db before install: %w", err)
+	}
+	if keysVersion != "" {
+		if err := m.checkStagedKeysWritable(); err != nil {
+			return m.Status(), err
+		}
 	}
 
 	// Persist failback_installing + "installing" receipt into local HA journal

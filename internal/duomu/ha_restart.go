@@ -438,10 +438,16 @@ func (m *haManager) installForPromoteLocked(req haInstallRequest) (haInstallResp
 	m.watch.start()
 	m.watch.lap("verify")
 
-	// Pre-verify candidate DB read-only BEFORE writing "installing" or touching
-	// any live file so a broken copy leaves the existing DB and state untouched.
+	// Pre-verify candidate DB read-only and staged key targets BEFORE writing
+	// "installing" or touching any live file so a broken copy or blocked key
+	// path leaves the existing DB and state untouched.
 	if _, err := verifyInstallableDB(context.Background(), snapPath); err != nil {
 		return haInstallResponse{}, false, fmt.Errorf("verify candidate herd.db before install: %w", err)
+	}
+	if req.KeysVersion != "" {
+		if err := m.checkStagedKeysWritable(); err != nil {
+			return haInstallResponse{}, false, err
+		}
 	}
 
 	// Write "installing" BEFORE touching router files or herd.db, durably
@@ -997,9 +1003,10 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 	switch nextOfSwitch(action, lease, pendingCopy, peer) {
 	case haNextDone:
 		matchedOp := opID
-		if opID != "" && peer.Epoch > pendingEpoch && peer.SettledOpID != opID {
-			// Verified peer took over on a different, later transition: fence
-			// ourselves at peer.Epoch without falsely marking opID as "done".
+		if opID != "" && peer.Epoch >= pendingEpoch && peer.SettledOpID != opID {
+			// Verified peer took over on a different transition (e.g., manual
+			// outage takeover): fence ourselves at peer.Epoch without falsely
+			// marking opID as "done".
 			matchedOp = ""
 		}
 		st, ferr := m.finishPromotionWithWarnings(uctx, standby, action, matchedOp, max(pendingEpoch, peer.Epoch), 0, peer.Warnings)
