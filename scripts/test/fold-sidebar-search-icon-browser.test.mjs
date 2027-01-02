@@ -293,6 +293,9 @@ test("boundary transitions, desktop, narrow phone, landscape phone, and >1000px 
     ["side-search-fulltext", "side-select-btn", "side-batch-read"], "1001px tablet: 3 search icons");
 
   await page.setViewportSize({ width: 710, height: 780 });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.tap();
   await page.locator(".side-head-actions #side-search-fulltext").waitFor({ state: "visible" });
   assert.deepEqual((await readSidebarHeaderGeometry(page)).visibleHeadBtns, ["new-btn", "side-search-fulltext"], "710px fold return: header");
 

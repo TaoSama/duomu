@@ -28,9 +28,11 @@ async function openApp(t, {
   hash = "#/duomu",
   storage = {},
   probeFlash = false,
+  screen,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
+    screen,
     deviceScaleFactor: touch ? 2 : 1,
     hasTouch: touch,
     isMobile: touch,
@@ -367,4 +369,42 @@ test("ordinary phone drawer and desktop sidebar default-open behavior remain unc
   await desktop.reload({ waitUntil: "networkidle" });
   await desktop.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   assert.equal((await readSidebarState(desktop)).sideWidth, 0, "desktop stays collapsed after reload");
+});
+
+for (const [long, short] of [[1180, 820], [1133, 744]]) {
+  test(`tablet ${long}×${short} keeps the saved sidebar across both orientations`, async (t) => {
+    const page = await openApp(t, {
+      width: long, height: short, storage: { "duomu.sidebarCollapsed": "false" },
+    });
+    const toggle = page.locator(".sidebar-toggle");
+    const landscape = async () => {
+      await toggle.waitFor({ state: "hidden" });
+      assert.equal((await readSidebarState(page)).sideWidth, 300);
+    };
+    await landscape();
+    await page.setViewportSize({ width: short, height: long });
+    await toggle.waitFor();
+    assert.equal((await readSidebarState(page)).ariaExpanded, "true");
+    await toggle.tap();
+    assert.equal((await readSidebarState(page)).stored, "true");
+    await page.setViewportSize({ width: long, height: short });
+    await landscape();
+    await page.setViewportSize({ width: short, height: long });
+    await toggle.waitFor();
+    assert.equal((await readSidebarState(page)).sideWidth, 0);
+    await toggle.tap();
+    assert.equal((await readSidebarState(page)).stored, "false");
+    await page.reload({ waitUntil: "networkidle" });
+    assert.equal((await readSidebarState(page)).ariaExpanded, "true");
+  });
+}
+
+test("a small window on a large touch screen keeps the saved sidebar", async (t) => {
+  const page = await openApp(t, {
+    width: 710, height: 780, screen: { width: 1440, height: 900 },
+    storage: { "duomu.sidebarCollapsed": "false" },
+  });
+  assert.equal((await readSidebarState(page)).ariaExpanded, "true");
+  await page.locator(".sidebar-toggle").tap();
+  assert.equal((await readSidebarState(page)).stored, "true");
 });
