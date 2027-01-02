@@ -108,6 +108,7 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 		if !ok {
 			return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "文档内嵌表格引用无效")
 		}
+		childRef.groupRead = parentRef.groupRead
 		child, err := s.readLarkSheet(ctx, childRef, childRef.share.URL, embedded.token)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -119,7 +120,7 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 		if s.ext != nil && !s.larkArtifactsEnabled() {
 			return larkArtifactReadResult{}, larkReadError(http.StatusNotFound, "飞书链接产物不可用")
 		}
-		if embedded.inline {
+		if embedded.inline && !parentRef.groupRead {
 			child.SheetStyle = s.readLarkSheetStyle(ctx, childRef.share.URL, child.Location.SheetID, child.Location.ActualRange, len(child.ColIndices), child.RowIndices)
 		}
 		child.Location.BlockID = embedded.blockID
@@ -140,7 +141,11 @@ type larkHTMLBlockResource struct {
 }
 
 type larkDocumentPayload struct {
-	Document struct {
+	HasMore   bool `json:"has_more,omitempty"`
+	Truncated bool `json:"truncated,omitempty"`
+	Document  struct {
+		HasMore    bool   `json:"has_more,omitempty"`
+		Truncated  bool   `json:"truncated,omitempty"`
 		DocumentID string `json:"document_id"`
 		RevisionID int64  `json:"revision_id"`
 		Content    string `json:"content"`

@@ -4,7 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 )
+
+func sharedSessionPolicy(settings, departments string, takeover uint64) string {
+	return kbHash(settings, departments, strconv.FormatUint(takeover, 10))
+}
 
 // bindSharedSessionLocked commits the session boundary before the assistant
 // sees any material. Never refresh the first grant on a later lookup: a
@@ -18,7 +23,7 @@ func (sp *Super) bindSharedSessionLocked(w *Worker, grant kbGroupGrant) error {
 		return nil
 	}
 	next := *w
-	next.SharedWith, next.SharedPolicy = sender, kbHash(grant.settings, grant.departments)
+	next.SharedWith, next.SharedPolicy = sender, sharedSessionPolicy(grant.settings, grant.departments, grant.takeover)
 	if err := sp.persistWorkerRegistrationLocked(&next); err != nil {
 		return fmt.Errorf("save knowledge-base session binding: %w", err)
 	}
@@ -28,8 +33,9 @@ func (sp *Super) bindSharedSessionLocked(w *Worker, grant kbGroupGrant) error {
 }
 
 // sharedSessionMismatch also runs when considering an ended session for
-// resumption. Delivery checks again under sp.mu after the launch.
-func (sp *Super) sharedSessionMismatch(w *Worker, t *Trigger) bool {
+// resumption. Callers sample the HA generation before taking sp.mu so they
+// never acquire the HA lock under the scheduler lock. Delivery samples again.
+func (sp *Super) sharedSessionMismatch(w *Worker, t *Trigger, takeover uint64) bool {
 	if w.SharedWith == "" {
 		return false
 	}
@@ -48,7 +54,7 @@ func (sp *Super) sharedSessionMismatch(w *Worker, t *Trigger) bool {
 	}
 	// The original settings were validated and enabled. Any save of the
 	// switch increments their version, including switching off and back on.
-	return w.SharedPolicy != kbHash(settings, departments)
+	return w.SharedPolicy != sharedSessionPolicy(settings, departments, takeover)
 }
 
 func (sp *Super) sessionSharingLocked(session string) (string, string) {

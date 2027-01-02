@@ -367,7 +367,7 @@ func TestKBGroupPartsLookAcrossTheCut(t *testing.T) {
 	}
 	line := strings.Repeat("字", kbGroupPartRunes-1) + "X计划" + "\n"
 	parts := kbGroupTextParts("标题", "", line+"普通")
-	if len(parts) != 3 { // a line that is too long is cut anywhere
+	if len(parts) != 3 { // a line without breaks is cut at the size limit
 		t.Fatalf("%d parts", len(parts))
 	}
 	if got := policy.withholdParts(kbGroupPartsQuery{Parts: parts, Whole: true}); got[0] != kbGroupListed || got[1] != kbGroupListed {
@@ -387,7 +387,6 @@ func TestWriteKBShared(t *testing.T) {
 		{kbGroupResponse{}, kbGroupNothing},
 		{kbGroupResponse{Results: []kbGroupResult{{Title: "标题", Text: "正文", Day: "2026-01-02"}}, Next: 16}, "duomu kb shared-doc x -from 16"},
 		{kbGroupResponse{Next: 8}, "duomu kb shared-doc x -from 8"},
-		{kbGroupResponse{Results: []kbGroupResult{{Text: "正文"}}, Cut: true}, "too long"},
 	} {
 		var b strings.Builder
 		writeKBShared(&b, tc.out, "shared-doc x")

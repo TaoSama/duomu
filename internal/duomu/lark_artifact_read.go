@@ -38,6 +38,7 @@ func larkXMLTitle(content string) string {
 }
 
 type larkArtifactReadResult struct {
+	workbookTabs   []larkWorkbookSheet      // includes hidden and non-sheet tabs, never serialized
 	ArtifactID     string                   `json:"artifact"`
 	ShareID        string                   `json:"share"`
 	Kind           string                   `json:"kind"`
@@ -344,6 +345,9 @@ func (s *Server) readLarkResolvedNode(ctx context.Context, ref larkArtifactRef, 
 	case "sheet":
 		u.Path = "/sheets/" + node.ObjectToken
 		result, err := s.readLarkSheet(ctx, ref, u.String(), node.ObjectToken)
+		if ref.groupRead {
+			return result, err
+		}
 		return s.addLarkSheetStyle(ctx, u.String(), result, err)
 	default:
 		return larkArtifactReadResult{}, larkReadError(http.StatusUnprocessableEntity, "此知识库节点类型暂不支持内容点读")
@@ -409,6 +413,7 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
 		Title: title, Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
 		Location: location, DocumentID: token,
+		Truncated: payload.HasMore || payload.Truncated || payload.Document.HasMore || payload.Document.Truncated,
 	}
 	remaining := maxLarkHTMLBlocksSize
 	for ref, resource := range payload.Document.References.HTML {
@@ -419,8 +424,10 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		result.HTMLBlocks[ref] = resource.Data
 		remaining -= len(resource.Data)
 	}
-	s.larkMedia.grantFor(larkReaderPrincipal(ctx), payload.Document.Content)
-	s.larkMedia.grantKeys(larkDocumentLookupKeys(token, payload.Document.Content)...)
+	if !ref.groupRead {
+		s.larkMedia.grantFor(larkReaderPrincipal(ctx), payload.Document.Content)
+		s.larkMedia.grantKeys(larkDocumentLookupKeys(token, payload.Document.Content)...)
+	}
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
 }
 
@@ -479,6 +486,8 @@ func (s *Server) readLarkSheet(ctx context.Context, ref larkArtifactRef, sheetUR
 		return larkArtifactReadResult{}, err
 	}
 	var workbook struct {
+		HasMore          bool                `json:"has_more"`
+		Truncated        bool                `json:"truncated"`
 		SpreadsheetToken string              `json:"spreadsheet_token"`
 		Title            string              `json:"title"`
 		Sheets           []larkWorkbookSheet `json:"sheets"`
@@ -489,6 +498,9 @@ func (s *Server) readLarkSheet(ctx context.Context, ref larkArtifactRef, sheetUR
 	var selected *larkWorkbookSheet
 	for i := range workbook.Sheets {
 		candidate := &workbook.Sheets[i]
+		if ref.groupRead && candidate.Hidden {
+			continue
+		}
 		if requestedSheet != "" {
 			if candidate.SheetID == requestedSheet {
 				selected = candidate
@@ -546,11 +558,11 @@ func (s *Server) readLarkSheet(ctx context.Context, ref larkArtifactRef, sheetUR
 		}
 	}
 	return larkArtifactReadResult{
-		Sheets:     tabs,
+		Sheets: tabs, workbookTabs: workbook.Sheets,
 		ArtifactID: ref.id, ShareID: ref.share.ID, Kind: "sheet", URL: ref.share.URL, Title: workbook.Title,
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
 		Format: "csv", Content: cells.AnnotatedCSV, RowIndices: cells.RowIndices, ColIndices: cells.ColIndices,
-		Truncated: cells.HasMore || cells.Truncated,
+		Truncated: workbook.HasMore || workbook.Truncated || cells.HasMore || cells.Truncated,
 		Location: larkArtifactReadLocation{SheetID: selected.SheetID, SheetTitle: title,
 			RequestedRange: requestedRange, ActualRange: cells.ActualRange},
 	}, nil

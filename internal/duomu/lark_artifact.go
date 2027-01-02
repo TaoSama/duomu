@@ -38,6 +38,7 @@ type larkArtifactShare struct {
 }
 
 type larkArtifactRef struct {
+	groupRead                       bool // a policy check must not grant reader access or open hidden tabs
 	id, kind, token, canonical, key string
 	share                           larkArtifactShare
 }

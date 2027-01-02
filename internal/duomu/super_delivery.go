@@ -331,6 +331,10 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			docAccount = sp.s.ext.docAIAccount()
 		}
 	}
+	var takeover uint64
+	if sp.s != nil {
+		takeover = sp.s.ha.lastSwitch()
+	}
 	var canceledDraftIDs []string
 	defer func() {
 		if len(canceledDraftIDs) == 0 || sp.s == nil || sp.s.ext == nil {
@@ -386,7 +390,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 		return larkDelivery{}, false, 0, false // servesOwner
 	}
 	if w != nil && w.SharedWith != "" && isLarkSource(policy.effectiveExtSource()) {
-		if sp.sharedSessionMismatch(w, policy) || slices.ContainsFunc(list[1:], func(t *Trigger) bool {
+		if sp.sharedSessionMismatch(w, policy, takeover) || slices.ContainsFunc(list[1:], func(t *Trigger) bool {
 			return t.LarkRequest == nil || t.LarkRequest.Sender != w.SharedWith
 		}) {
 			return larkDelivery{}, false, 0, false // routing finds it another session

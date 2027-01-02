@@ -16,12 +16,11 @@ func (s *Server) kbGroupDocument(ctx context.Context, link string) (text kbGroup
 	if err != nil {
 		return text, err
 	}
-	var doc larkArtifactReadResult
-	if ref.kind == "wiki" {
-		doc, err = s.readLarkResolvedNode(ctx, ref, node)
-	} else {
-		doc, err = s.readLarkArtifact(ctx, ref)
+	if ref.kind != "wiki" && ref.kind != node.ObjectType {
+		return text, errors.New("mismatched document type")
 	}
+	ref.groupRead = true
+	doc, err := s.readLarkResolvedNode(ctx, ref, node)
 	if err != nil {
 		return text, err
 	}
@@ -59,15 +58,24 @@ func (s *Server) appendGroupArtifact(ctx context.Context, text *kbGroupText, con
 			return errors.New("invalid worksheet")
 		}
 		found := false
-		for _, tab := range doc.Sheets {
-			if tab.ID == "" || tab.Title == "" {
+		for _, tab := range doc.workbookTabs {
+			name := strings.TrimSpace(orStr(tab.Title, tab.SheetName))
+			if name == "" {
 				return errors.New("incomplete worksheet name")
 			}
-			found = found || tab.ID == doc.Location.SheetID
-			text.Names = append(text.Names, tab.Title)
-			if len(doc.Sheets) > 1 {
-				fmt.Fprintf(content, "%s: %s?sheet=%s\n", tab.Title, ref.canonical, tab.ID)
+			text.Names = append(text.Names, name)
+			if tab.SheetName != "" && tab.SheetName != name {
+				text.Names = append(text.Names, tab.SheetName)
 			}
+			if tab.SheetID == doc.Location.SheetID {
+				if tab.Hidden || tab.ResourceType != "" && tab.ResourceType != "sheet" {
+					return errors.New("unavailable worksheet")
+				}
+				found = true
+			}
+		}
+		if len(doc.workbookTabs) > 1 {
+			content.WriteString(kbGroupOmitted)
 		}
 		if !found {
 			return errors.New("missing worksheet")
@@ -78,7 +86,7 @@ func (s *Server) appendGroupArtifact(ctx context.Context, text *kbGroupText, con
 		if err != nil || len(refs) != len(doc.EmbeddedSheets) {
 			return errors.New("incomplete embedded sheets")
 		}
-		body, err := larkPlainText(doc.Content, strings.Split(ref.canonical, "/")[2])
+		body, err := text.groupBlockText(doc, strings.Split(ref.canonical, "/")[2])
 		if err != nil {
 			return err
 		}

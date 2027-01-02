@@ -48,6 +48,9 @@ func TestKBGroupReadEmbeddedSheets(t *testing.T) {
 		name, tag, tab, wiki string
 		allowed              bool
 	}{
+		{"hidden exact", sheet, "内部专用", "", false}, {"chart secret", cite, "保密明细", "", false},
+		{"direct hidden", sheet, "保密明细", "", false}, {"direct chart", sheet, "内部专用", "", false},
+		{"safe hidden", sheet, "不展示的页名", "", true},
 		{"complete", sheet, "进度", "", true}, {"citation", cite, "进度", "", true},
 		{"blocked", sheet, "进度", "", false}, {"hidden", cite, "进度", "", false}, {"failed", sheet, "进度", "", false},
 		{"partial", strings.Replace(cite, "/>", ` range="A1:B2"/>`, 1), "进度", "", false},
@@ -86,7 +89,15 @@ func TestKBGroupReadEmbeddedSheets(t *testing.T) {
 				case args[0] == "wiki":
 					data = map[string]any{"node_token": "WikiTokenExample01", "obj_token": "DocxTokenExample01", "obj_type": "docx", "title": tc.wiki}
 				case args[1] == "+workbook-info":
-					data = map[string]any{"spreadsheet_token": "SheetTokenExample01", "title": "工作簿", "sheets": []any{map[string]any{"sheet_id": "tab01", "title": "本页"}, map[string]any{"sheet_id": "tab02", "title": tc.tab}}}
+					other := larkWorkbookSheet{SheetID: "tab02", Title: tc.tab, Hidden: strings.Contains(tc.name, "hidden")}
+					if strings.Contains(tc.name, "chart") {
+						other.ResourceType = "chart"
+					}
+					tabs := []larkWorkbookSheet{{SheetID: "tab01", Title: "本页"}, other}
+					if tc.name == "safe hidden" {
+						tabs[0], tabs[1] = tabs[1], tabs[0]
+					}
+					data = map[string]any{"spreadsheet_token": "SheetTokenExample01", "title": "工作簿", "sheets": tabs}
 				case args[1] == "+csv-get":
 					if tc.name == "failed" {
 						return nil, errors.New("cannot read")
@@ -107,7 +118,14 @@ func TestKBGroupReadEmbeddedSheets(t *testing.T) {
 				}
 				return
 			}
-			out, body := r.readDoc(kbGroupTestWiki)
+			link := kbGroupTestWiki
+			if strings.HasPrefix(tc.name, "direct") {
+				link = sheetURL
+			}
+			out, body := r.readDoc(link)
+			if tc.name == "safe hidden" && (strings.Contains(body, tc.tab) || !strings.Contains(body, "省略")) {
+				t.Fatalf("unread tab: %s", body)
+			}
 			if (len(out.Results) > 0) != tc.allowed || strings.Contains(body, "表格内容") != tc.allowed {
 				t.Fatalf("reply = %s", body)
 			}

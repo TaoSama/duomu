@@ -213,6 +213,7 @@ func (sp *Super) tick(parent context.Context) {
 		docAccount = sp.s.ext.docAIAccount()
 	}
 
+	takeover := sp.s.ha.lastSwitch() // HA must be read outside the scheduler lock.
 	sp.mu.Lock()
 	sp.cleanupBlockedDialogsLocked(list, answered)
 	if !sp.routerDebounceDueAt.IsZero() && !now.Before(sp.routerDebounceDueAt) {
@@ -366,7 +367,7 @@ func (sp *Super) tick(parent context.Context) {
 			}
 			docTurns[key] = true
 		}
-		if !sp.routeExtensionLocked(t, live, away, paused) {
+		if !sp.routeExtensionLocked(t, live, away, paused, takeover) {
 			continue
 		}
 		if len(t.Targets) == 0 {
