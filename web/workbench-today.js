@@ -159,8 +159,11 @@
       const waitText = (wait) => wait === "error" ? tx("wb.readErr", "暂时无法读取") : wait === "none" ? "—" : "";
       const R = window.duomuWorkbenchReading;
       const dayLabel = window.duomuTime?.dayLabel;
+      const relativeDayLabel = window.duomuTime?.relativeDayLabel;
       const formatReadingTitle = (reading) => {
-        const dayText = reading.date && dayLabel ? dayLabel(reading.date, nowMs) : "";
+        const dayText = reading.date
+          ? (reading.electric && relativeDayLabel ? relativeDayLabel(reading.date, nowMs, reading.tz || "") : dayLabel?.(reading.date, nowMs) || "")
+          : "";
         const title = dayText ? tx("wb.figDatedLabel", "{label}（{day}）", { label: reading.label, day: dayText }) : reading.label;
         return compact(title, 26);
       };
@@ -361,6 +364,8 @@
         cfg?.modules?.map((m) => [m.id, m.title, m.group]),
         state.readings || state.metrics || null,
         day === 0 && !detail ? (state.moduleSummaries || null) : null,
+        day === 0 && !detail ? Object.entries(state.moduleSummaries || {}).map(([id, s]) => [id, window.duomuWorkbenchReading?.summaryText?.(s, now.getTime()) || s?.text || ""]) : null,
+        Object.entries(state.readings || state.metrics || {}).map(([gid, list]) => [gid, Array.isArray(list) ? list.filter((r) => r?.date).map((r) => `${r.date}|${r.electric ? window.duomuTime?.relativeDayLabel?.(r.date, now.getTime(), r.tz || "") : window.duomuTime?.dayLabel?.(r.date, now.getTime())}`) : ""]),
         day === 0 && !detail ? (state.summaryWaits || null) : null,
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
         listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),

@@ -17,10 +17,11 @@ const (
 )
 
 type wbHomeSummary struct {
-	Text    string         `json:"text"`
-	Empty   bool           `json:"empty,omitempty"`
-	State   string         `json:"state,omitempty"`
-	Metrics []wbCardMetric `json:"metrics,omitempty"`
+	Text     string         `json:"text"`
+	Empty    bool           `json:"empty,omitempty"`
+	State    string         `json:"state,omitempty"`
+	Metrics  []wbCardMetric `json:"metrics,omitempty"`
+	TimeZone string         `json:"time_zone,omitempty"`
 }
 
 func (s *Server) wbHomeSummaries(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +63,11 @@ func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModul
 			validateWBView(&view, target.supports(wbCapAction) && !target.NoWrites) != nil {
 			return wbHomeSummary{Text: "暂时无法读取视图状态", Empty: true}
 		}
-		return wbHomeViewSummary(view)
+		summary := wbHomeViewSummary(view)
+		if len(summary.Metrics) > 0 && summary.TimeZone == "" {
+			summary.TimeZone = wbTimeZoneOf(time.Now())
+		}
+		return summary
 	})
 }
 
@@ -98,13 +103,24 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 	if wbViewDisconnected(status) {
 		return wbHomeSummary{Text: status, Empty: true}
 	}
-	var metrics []wbCardMetric
-	var state string
+	var settled []wbCardMetric
+	var state, plainMetric string
+	firstMetricElectric := false
+	seenMetric := false
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			if row.Kind == "metric" {
-				if m, ok := wbViewRowMetric(row); ok {
-					metrics = append(metrics, m)
+				m, settledOK := wbViewRowMetric(row)
+				if settledOK {
+					settled = append(settled, m)
+				}
+				label, value := wbHomeLine(row.Label), wbHomeLine(row.Value)
+				if !seenMetric && (settledOK || (label != "" && !wbNoValue(value))) {
+					seenMetric = true
+					firstMetricElectric = settledOK && wbIsElectricityMetric(m)
+				}
+				if label != "" && !wbNoValue(value) && plainMetric == "" {
+					plainMetric = label + " " + value
 				}
 				continue
 			}
@@ -117,23 +133,35 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 			}
 		}
 	}
-	if picked := wbHomeSummaryMetrics(metrics); len(picked) > 0 {
-		metricText := wbMetricsSummaryText(picked)
-		text := metricText
-		if state != "" {
-			text = wbHomeLine(state + " · " + metricText)
+	elecSeries := wbElectricitySeries(settled)
+	var electric []wbCardMetric
+	for _, m := range settled {
+		if wbIsElectricityIn(m, elecSeries) {
+			electric = append(electric, m)
 		}
-		allMissing := true
-		for _, m := range picked {
-			if m.Value != "" {
-				allMissing = false
-				break
-			}
-		}
-		return wbHomeSummary{Text: text, Empty: state == "" && allMissing, State: state, Metrics: picked}
 	}
-	if state != "" {
-		return wbHomeSummary{Text: wbHomeLine(state)}
+	if len(electric) > 0 && (firstMetricElectric || (len(settled) > 0 && wbIsElectricityIn(settled[0], elecSeries))) {
+		if picked := wbHomeSummaryMetrics(electric); len(picked) > 0 {
+			metricText := wbMetricsSummaryText(picked)
+			text := metricText
+			if state != "" {
+				text = wbHomeLine(state + " · " + metricText)
+			}
+			allMissing := true
+			for _, m := range picked {
+				if m.Value != "" {
+					allMissing = false
+					break
+				}
+			}
+			return wbHomeSummary{Text: text, Empty: state == "" && allMissing, State: state, Metrics: picked, TimeZone: wbViewTimeZone(view)}
+		}
+	}
+	if state != "" && plainMetric != "" {
+		return wbHomeSummary{Text: wbHomeLine(state + " · " + plainMetric)}
+	}
+	if text := state + plainMetric; text != "" {
+		return wbHomeSummary{Text: wbHomeLine(text)}
 	}
 	if status == "" {
 		status = "原生视图已就绪"

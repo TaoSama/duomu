@@ -189,6 +189,7 @@
     "wb.agoMin": ["{n} 分钟前", "{n} min ago"],
     "wb.agoHour": ["{n} 小时前", "{n} hr ago"],
     "wb.agoDay": ["{n} 天前", "{n} days ago"],
+    "wb.agoDayExact": ["{n}天前", "{n} days ago"],
     "wb.figRecords": ["记录", "Records"],
     "wb.cardUpdated": ["{ago}更新", "{ago}"],
     "wb.cardShowing": ["，数据是{ago}的", ". Data from {ago}"],

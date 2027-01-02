@@ -423,7 +423,7 @@ test("workbench refreshes only when a home summary source changes", async () => 
   assert.equal(await poll(), 0);
 });
 
-test("workbench detects metric changes in home summaries and normalizes dated native readouts", async () => {
+test("workbench detects metric changes in home summaries, normalizes electricity readouts, and keeps other metrics verbatim", async () => {
   let now = 0, changes = 0;
   const Clock = class extends Date { static now() { return now; } };
   const ctx = vm.createContext({
@@ -439,6 +439,7 @@ test("workbench detects metric changes in home summaries and normalizes dated na
   const { duomuWorkbenchReadouts } = ctx.window;
   let summary = {
     text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+    time_zone: "+08:00",
     metrics: [
       { label: "每日用电 1", value: "", date: "2027-01-01" },
       { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
@@ -451,11 +452,16 @@ test("workbench detects metric changes in home summaries and normalizes dated na
       return {
         state: "ready",
         view: {
+          updated_at: "2027-01-02T07:30:00+08:00",
           sections: [{
             rows: [
               { kind: "metric", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-01" },
               { kind: "metric", label: "每日用电 2", value: "11.50 kWh", detail: "数据日期 · 2026-12-31" },
-              { kind: "metric", label: "湿度", value: "unavailable" },
+              { kind: "metric", label: "完成度", value: "68%" },
+              { kind: "metric", label: "温度", value: "22.0 °C" },
+              { kind: "metric", label: "电压", value: "0.00367 V" },
+              { kind: "metric", label: "库存", value: "123456 件" },
+              { kind: "metric", label: "天气", value: "多云" },
             ],
           }],
         },
@@ -474,14 +480,24 @@ test("workbench detects metric changes in home summaries and normalizes dated na
   await new Promise(setImmediate);
   now += 30_000;
   const first = project(cfg);
-  assert.deepEqual(Array.from(first.metrics.life, ({ label, value, date }) => [label, value, date]), [
-    ["每日用电", "暂无数据", "2027-01-01"],
-    ["每日用电", "11.5 kWh", "2026-12-31"],
+  assert.deepEqual(Array.from(first.metrics.life, ({ label, value, date, tz }) => [label, value, date || "", tz || ""]), [
+    ["每日用电", "暂无数据", "2027-01-01", "+08:00"],
+    ["每日用电", "11.5 kWh", "2026-12-31", "+08:00"],
+    ["完成度", "68%", "", ""],
+    ["温度", "22.0 °C", "", ""],
+    ["电压", "0.00367 V", "", ""],
+    ["库存", "123456 件", "", ""],
+    ["天气", "多云", "", ""],
   ]);
   ctx.DuomuI18n.setLang("en");
-  assert.deepEqual(Array.from(project(cfg).metrics.life, ({ label, value, date }) => [label, value, date]), [
-    ["每日用电", "No data yet", "2027-01-01"],
-    ["每日用电", "11.5 kWh", "2026-12-31"],
+  assert.deepEqual(Array.from(project(cfg).metrics.life, ({ label, value }) => [label, value]), [
+    ["每日用电", "No data yet"],
+    ["每日用电", "11.5 kWh"],
+    ["完成度", "68%"],
+    ["温度", "22.0 °C"],
+    ["电压", "0.00367 V"],
+    ["库存", "123456 件"],
+    ["天气", "多云"],
   ]);
   // Test home summary change detection with sensitive module only (no native render queue noise).
   const haOnly = { groups: [{ id: "life" }], modules: [cfg.modules[1]] };
@@ -492,6 +508,7 @@ test("workbench detects metric changes in home summaries and normalizes dated na
   now += 30_000;
   summary = {
     text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+    time_zone: "+08:00",
     metrics: [{ label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }],
   };
   open(haOnly, true);

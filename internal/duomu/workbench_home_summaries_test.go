@@ -63,12 +63,17 @@ func TestWorkbenchHomeViewSummary(t *testing.T) {
 		want wbHomeSummary
 	}{
 		{extproto.WorkbenchView{Summary: "  设备运行正常 \n  "}, wbHomeSummary{Text: "设备运行正常"}},
-		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C", State: "阅读灯 开启", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}},
-		{extproto.WorkbenchView{Status: "已授权 · 已连接", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C", State: "阅读灯 开启", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C"}},
+		{extproto.WorkbenchView{Status: "已授权 · 已连接", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C"}},
 		{extproto.WorkbenchView{Status: "需要授权", Sections: sections}, wbHomeSummary{Text: "需要授权", Empty: true}},
 		{extproto.WorkbenchView{Status: "授权过期", Sections: sections}, wbHomeSummary{Text: "授权过期", Empty: true}},
 		{extproto.WorkbenchView{Status: "连接中断", Sections: sections}, wbHomeSummary{Text: "连接中断", Empty: true}},
 		{extproto.WorkbenchView{Sections: []extproto.WorkbenchSection{{Rows: sections[0].Rows[2:4]}}}, wbHomeSummary{Text: "原生视图已就绪", Empty: true}},
+		// Non-electricity metrics stay verbatim as on main (no rounding, no dropping non-numeric text).
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "温度", Value: "22.0 °C"}}}}}, wbHomeSummary{Text: "温度 22.0 °C"}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "电压", Value: "0.00367 V"}}}}}, wbHomeSummary{Text: "电压 0.00367 V"}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "库存", Value: "123456 件"}}}}}, wbHomeSummary{Text: "库存 123456 件"}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "天气", Value: "多云"}}}}}, wbHomeSummary{Text: "天气 多云"}},
 	} {
 		got := wbHomeViewSummary(c.view)
 		if !reflect.DeepEqual(got, c.want) {
@@ -83,11 +88,13 @@ func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
 	// all-pending, reversed sensor order, 19:45 real number 9.42 kWh,
 	// 00:00 midnight & 02:12 SGT before morning rotation (daily_1 is still 2027-01-01),
 	// confirmed real 0, unavailable with/without date, undated digit-suffix label, and invalid date.
+	sg := time.FixedZone("SGT", 8*3600)
 	viewOf := func(rows ...extproto.WorkbenchRow) extproto.WorkbenchView {
 		return extproto.WorkbenchView{
-			Version:  1,
-			Status:   "已连接 · 实时更新",
-			Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: rows}},
+			Version:   1,
+			Status:    "已连接 · 实时更新",
+			UpdatedAt: time.Date(2027, 1, 3, 2, 12, 0, 0, sg),
+			Sections:  []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: rows}},
 		}
 	}
 	dayRow := func(label, value, day string) extproto.WorkbenchRow {
@@ -214,6 +221,12 @@ func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
 			if got.Text != tc.wantText || got.Empty != tc.wantEmpty {
 				t.Fatalf("summary = %+v, want text=%q empty=%v", got, tc.wantText, tc.wantEmpty)
 			}
+			if got.TimeZone != "SGT" && got.TimeZone != "+08:00" {
+				t.Fatalf("summary.TimeZone = %q, want source zone", got.TimeZone)
+			}
+			if card.TimeZone != got.TimeZone {
+				t.Fatalf("card.TimeZone = %q != summary.TimeZone = %q", card.TimeZone, got.TimeZone)
+			}
 			if len(got.Metrics) != len(tc.wantMetrics) {
 				t.Fatalf("summary.Metrics = %+v, want %+v", got.Metrics, tc.wantMetrics)
 			}
@@ -334,10 +347,12 @@ func TestWorkbenchElectricityReplayHTTP(t *testing.T) {
 		return got.Summaries[mod.ID]
 	}
 
+	sg := time.FixedZone("", 8*3600)
 	makeView := func(v1 string) extproto.WorkbenchView {
 		return extproto.WorkbenchView{
-			Version: 1,
-			Status:  "已连接 · 实时更新",
+			Version:   1,
+			Status:    "已连接 · 实时更新",
+			UpdatedAt: time.Date(2027, 1, 3, 7, 30, 0, 0, sg),
 			Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: []extproto.WorkbenchRow{
 				{Kind: "metric", Label: "每日用电 1", Value: v1, Detail: "数据日期 · 2027-01-01"},
 				{Kind: "metric", Label: "每日用电 2", Value: "8.32 kWh", Detail: "数据日期 · 2026-12-31"},
@@ -346,10 +361,21 @@ func TestWorkbenchElectricityReplayHTTP(t *testing.T) {
 		}
 	}
 
-	// 1. 07:30 morning: daily_1 pending, daily_2 arrived
+	// 1. 07:30 morning: daily_1 pending, daily_2 arrived; source timezone preserved across summary, card, and render
 	currentView.Store(makeView("暂无数据"))
 	morningCard := fetchCards("")
 	morningSum := fetchSummary()
+	if morningCard.TimeZone != "+08:00" || morningSum.TimeZone != "+08:00" {
+		t.Fatalf("expected +08:00 source zone: card=%q summary=%q", morningCard.TimeZone, morningSum.TimeZone)
+	}
+	renderW := get("/api/wb/" + mod.ID + "/render")
+	var rendered struct {
+		State string                 `json:"state"`
+		View  extproto.WorkbenchView `json:"view"`
+	}
+	if err := json.Unmarshal(renderW.Body.Bytes(), &rendered); err != nil || rendered.View.TimeZone != "+08:00" {
+		t.Fatalf("render time_zone = %q (%v)", rendered.View.TimeZone, err)
+	}
 	if len(morningSum.Metrics) != 2 || !reflect.DeepEqual(morningSum.Metrics[0], morningCard.Metrics[0]) || !reflect.DeepEqual(morningSum.Metrics[1], morningCard.Metrics[1]) {
 		t.Fatalf("07:30 mismatch: summary=%+v card=%+v", morningSum.Metrics, morningCard.Metrics)
 	}
@@ -524,7 +550,7 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 		t.Fatal("unauthorized request fetched a summary source")
 	}
 	zero := wbHomeSummary{Text: "暂无记录", Empty: true}
-	ready := wbHomeSummary{Text: "温度 22 °C", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}
+	ready := wbHomeSummary{Text: "温度 22 °C"}
 	check(request(browser, "extension"), map[string]wbHomeSummary{home.ID: ready})
 	if n := reads.Load(); n != 0 {
 		t.Fatalf("extension summary triggered %d feed reads", n)

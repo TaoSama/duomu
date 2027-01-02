@@ -3,7 +3,7 @@
 // a module's figures with this.
 (() => {
   "use strict";
-  const { dayLabel, readingDay } = window.duomuTime;
+  const { dayLabel, relativeDayLabel, readingDay } = window.duomuTime;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const locale = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const numFmtCache = new Map();
@@ -29,6 +29,46 @@
   const CARD_FIGURES = 6;
   const TIMESTAMP = /(?:[^\s·]+\s*·\s*)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d))/;
   const NO_VALUE = /^(?:|-|—|暂无|暂无数据|不可用|unknown|unavailable)$/i;
+  const ELECTRIC_LABEL = /用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b/i;
+  const ELECTRIC_DATED = /用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b|\bpower\b/i;
+  const ELECTRIC_UNIT = /(?:^|\s|\d)(?:[kmg]?wh|度)(?:\s|$)/i;
+
+  function zoneOf(timestamp) {
+    const m = /(Z|[+-]\d{2}:\d{2})$/i.exec(String(timestamp || "").trim());
+    if (!m) return "";
+    return m[1].toUpperCase() === "Z" ? "UTC" : m[1];
+  }
+
+  function sourceZoneOf(obj, fallback) {
+    const explicit = String(obj?.time_zone || "").trim();
+    if (explicit) return explicit;
+    const fromSource = zoneOf(obj?.source_at || obj?.updated_at);
+    if (fromSource) return fromSource;
+    const fromAt = zoneOf(obj?.at);
+    if (fromAt && fromAt !== "UTC") return fromAt;
+    if (fallback) return sourceZoneOf(fallback);
+    return "";
+  }
+
+  function ownElectricity(m, date) {
+    if (!m) return false;
+    if (ELECTRIC_UNIT.test(String(m.value || ""))) return true;
+    const label = String(m.label || "");
+    return date ? ELECTRIC_DATED.test(label) : ELECTRIC_LABEL.test(label);
+  }
+
+  function isElectricityMetric(m, peers) {
+    if (!m) return false;
+    const date = m.date || (m.detail ? rowTime(m.detail).date : "");
+    if (ownElectricity(m, date)) return true;
+    if (!date || !Array.isArray(peers) || !peers.length) return false;
+    const series = seriesName({ ...m, date });
+    return peers.some((p) => {
+      if (!p) return false;
+      const pd = p.date || (p.detail ? rowTime(p.detail).date : "");
+      return pd && seriesName({ ...p, date: pd }) === series && ownElectricity(p, pd);
+    });
+  }
 
   function ago(at, now = Date.now()) {
     const ms = now - Date.parse(at);
@@ -82,28 +122,31 @@
 
   // describeReading is the single shared resolver for a reading's label,
   // calendar day, pending/missing state, and formatted number/unit across
-  // Today, Overview, Preview and Module pages.
-  function describeReading(m, now = Date.now()) {
+  // Today, Overview, Preview and Module pages. Daily electricity readings always
+  // compute relative days in the source's time zone and never fall back to a
+  // calendar date; all other modules keep the general dayLabel rules.
+  function describeReading(m, now = Date.now(), { tz = "", peers } = {}) {
     const parsed = m?.detail ? rowTime(m.detail) : null;
     const date = m?.date || parsed?.date || "";
     const at = m?.at || parsed?.at || "";
     const detail = parsed ? parsed.detail : "";
     const label = figureLabel({ ...m, date });
-    const day = date ? dayLabel(date, now) : "";
+    const electric = isElectricityMetric(m, peers);
+    const day = date ? (electric && relativeDayLabel ? relativeDayLabel(date, now, tz) : dayLabel(date, now)) : "";
     const missing = isMissing(m?.value);
     const { number, unit } = figureParts(m?.value);
     const text = [number, unit].filter(Boolean).join(" ");
-    return { label, date, day, at, detail, missing, number, unit, text };
+    return { label, date, day, at, detail, missing, number, unit, text, electric };
   }
 
   // readingSummary writes one or more readings for a compact summary line
-  // (Today glance): dated readings show the day in the reader's time zone and
-  // language; undated readings never guess a day and keep trailing label digits
-  // apart from numbers.
-  function readingSummary(metrics, now = Date.now()) {
+  // (Today glance): dated electricity readings show relative days in the
+  // source's time zone and reader's language; undated readings never guess a
+  // day and keep trailing label digits apart from numbers.
+  function readingSummary(metrics, now = Date.now(), { tz = "" } = {}) {
     const list = Array.isArray(metrics) ? metrics : metrics ? [metrics] : [];
     if (!list.length) return "";
-    const parts = list.map((m) => describeReading(m, now));
+    const parts = list.map((m) => describeReading(m, now, { tz, peers: list }));
     if (parts.length === 1) {
       const r = parts[0];
       if (r.day) {
@@ -123,7 +166,7 @@
     if (!summary) return "";
     const list = summary.metrics?.length ? summary.metrics : summary.metric ? [summary.metric] : null;
     if (!list) return summary.text || "";
-    const metric = readingSummary(list, now);
+    const metric = readingSummary(list, now, { tz: sourceZoneOf(summary) });
     return [summary.state, metric].filter(Boolean).join(" · ");
   }
 
@@ -153,11 +196,12 @@
   // figuresHTML draws figures: {label, value, tone?, at?, date?, trend?}. A
   // value that has not arrived is said in words, never as 0. previous is the
   // figure drawn just before these, when they are drawn one by one.
-  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous } = {}) {
+  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous, tz = "", peers } = {}) {
     const shown = (metrics || []).slice(0, max);
     if (!shown.length) return "";
-    const resolved = shown.map((m) => describeReading(m, now));
-    const prev0 = previous ? describeReading(previous, now) : null;
+    const ctxPeers = peers || (previous ? [previous, ...shown] : shown);
+    const resolved = shown.map((m) => describeReading(m, now, { tz, peers: ctxPeers }));
+    const prev0 = previous ? describeReading(previous, now, { tz, peers: ctxPeers }) : null;
     return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
       const r = resolved[i];
       return `<div class="wb-fig${r.date ? " is-dated" : ""}">
@@ -167,5 +211,5 @@
     }).join("")}</dl>`;
   }
 
-  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, isMissing, describeReading, readingSummary, summaryText, figuresHTML, CARD_FIGURES };
+  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, isMissing, zoneOf, sourceZoneOf, isElectricityMetric, describeReading, readingSummary, summaryText, figuresHTML, CARD_FIGURES };
 })();

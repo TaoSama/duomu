@@ -191,15 +191,18 @@
       const vis = semanticVisual(pm, ordered.indexOf(pm));
       const pmTitle = modTitle(pm);
       const canAct = pm.kind === "extension" && pm.ext_view?.state === "ready";
-      const { rows } = rowsOf(pm, options.moduleViews?.[pm.id]);
-      const list = rows.length ? rows.slice(0, 6) : (cardOf(pm)?.metrics || []);
+      const peekView = options.moduleViews?.[pm.id];
+      const peekCard = cardOf(pm);
+      const { rows } = rowsOf(pm, peekView);
+      const list = rows.length ? rows.slice(0, 6) : (peekCard?.metrics || []);
+      const peekTz = R.sourceZoneOf?.(peekView, peekCard) || "";
       peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
           <div class="wb-peek-head">
             <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span></span>
             <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起"))}</span></button>
           </div>
           <div class="wb-peek-rows">${list.map((r) => {
-            const info = R.describeReading(r);
+            const info = R.describeReading(r, Date.now(), { tz: peekTz, peers: list });
             const value = r.value || info.date || r.kind === "metric" ? info.text : "";
             const sub = [info.detail, info.day, info.at && R.ago(info.at)].filter(Boolean).join(" · ");
             return `<div class="wb-peek-item">
@@ -238,7 +241,7 @@
           <a class="wb-tile-name" href="${href(named)}"${linkAttr(named)}><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(modTitle(m))}</span></a>
           ${stateOf(m)}${m.snap_err || web?.snap_err ? `<span class="wb-tile-snap">${esc(tx("wb.snapFailed", "存档没成功"))}</span>` : ""}${acts ? `<div class="wb-tile-acts">${acts}</div>` : ""}
         </div>
-        ${R.figuresHTML(card?.metrics, esc)}
+        ${R.figuresHTML(card?.metrics, esc, { tz: R.sourceZoneOf?.(card) || "" })}
         ${spotArt(vis.art)}
       </article>${isHero ? peekHTML : ""}`;
     }).join("");

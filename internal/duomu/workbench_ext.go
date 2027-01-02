@@ -224,13 +224,20 @@ func (s *Server) wbRender(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
+	if view.TimeZone == "" {
+		if tz := wbViewTimeZone(view); tz != "" {
+			view.TimeZone = tz
+		} else if wbViewHasElectricity(view) {
+			view.TimeZone = wbTimeZoneOf(time.Now())
+		}
+	}
 	writeJSON(w, 200, map[string]any{"state": "ready", "view": view})
 }
 
 func validateWBView(view *extproto.WorkbenchView, actions bool) error {
 	rows := 0
 	if len(view.Sections) > extproto.WorkbenchMaxRows || utf8.RuneCountInString(view.Status) > 160 ||
-		utf8.RuneCountInString(view.Summary) > extproto.WorkbenchMaxSummary {
+		utf8.RuneCountInString(view.Summary) > extproto.WorkbenchMaxSummary || len(view.TimeZone) > 80 {
 		return errors.New("扩展视图超出显示上限")
 	}
 	for i := range view.Sections {

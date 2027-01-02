@@ -62,10 +62,11 @@ type wbCardMetric struct {
 }
 
 type wbCard struct {
-	State   string         `json:"state"`
-	Metrics []wbCardMetric `json:"metrics,omitempty"`
-	At      time.Time      `json:"at,omitzero"`        // when Metrics were read
-	Source  time.Time      `json:"source_at,omitzero"` // when the source says it last changed as a whole
+	State    string         `json:"state"`
+	Metrics  []wbCardMetric `json:"metrics,omitempty"`
+	At       time.Time      `json:"at,omitzero"`        // when Metrics were read
+	Source   time.Time      `json:"source_at,omitzero"` // when the source says it last changed as a whole
+	TimeZone string         `json:"time_zone,omitempty"`
 }
 
 type wbCardSample struct {
@@ -431,7 +432,11 @@ func wbReadViewCard(ctx context.Context, t wbExtensionTarget) wbCard {
 		log.Printf("workbench: card %s: invalid view", t.Key)
 		return wbCard{State: wbCardFailed}
 	}
-	return wbViewCard(view)
+	card := wbViewCard(view)
+	if card.TimeZone == "" && wbHasElectricityMetrics(card.Metrics) {
+		card.TimeZone = wbTimeZoneOf(time.Now())
+	}
+	return card
 }
 
 // wbCards answers the overview. It never waits for a source: the page asks

@@ -36,15 +36,16 @@
     const href = "#/wb/" + encodeURIComponent(id);
     const R = window.duomuWorkbenchReading;
     const rows = (view?.sections || []).flatMap((section) => section.rows || []);
+    const tz = R?.sourceZoneOf?.(view) || "";
     return rows.flatMap((row) => {
       const rawLabel = typeof row?.label === "string" ? row.label.trim() : "";
       const rawValue = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
       const tone = row?.tone;
       if (!rawLabel || (row.kind !== "metric" && !tone)) return [];
-      if (row.kind === "metric" && R?.describeReading) {
-        const r = R.describeReading({ label: rawLabel, value: rawValue, detail: row.detail });
+      if (row.kind === "metric" && R?.describeReading && R?.isElectricityMetric?.({ label: rawLabel, value: rawValue, detail: row.detail }, rows)) {
+        const r = R.describeReading({ label: rawLabel, value: rawValue, detail: row.detail }, Date.now(), { tz, peers: rows });
         if (!r.date && r.missing) return [];
-        return [{ label: r.label, value: r.text, date: r.date, tone, kind: "metric", href }];
+        return [{ label: r.label, value: r.text, date: r.date, tz, electric: true, tone, kind: "metric", href }];
       }
       if (!rawValue) return [];
       return [{ label: rawLabel, value: rawValue, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
@@ -264,7 +265,7 @@
         return la.length === lb.length && la.every((m, i) => sameMetric(m, lb[i]));
       };
       const sameSummary = (a, b) => a?.text === b?.text && !!a?.empty === !!b?.empty &&
-        (a?.state || "") === (b?.state || "") && sameMetrics(a, b);
+        (a?.state || "") === (b?.state || "") && (a?.time_zone || "") === (b?.time_zone || "") && sameMetrics(a, b);
       if (settled && entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
         sameSummary(previous[id], summary))) return;
       moduleSummaries[source] = summaries;

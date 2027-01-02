@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,12 +19,108 @@ const (
 )
 
 var (
-	wbTimestamp    = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
-	wbReadingDay   = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
-	wbSeriesSuffix = regexp.MustCompile(`\s*\d+$`)                         // as in web/workbench-reading.js seriesName
-	wbCountDetail  = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
-	wbDetailFigure = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
+	wbTimestamp      = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
+	wbReadingDay     = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
+	wbSeriesSuffix   = regexp.MustCompile(`\s*\d+$`)                         // as in web/workbench-reading.js seriesName
+	wbElectricLabel  = regexp.MustCompile(`(?i)用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b`)
+	wbElectricDated  = regexp.MustCompile(`(?i)用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b|\bpower\b`)
+	wbElectricUnit   = regexp.MustCompile(`(?i)(?:^|\s|\d)(?:[kmg]?wh|度)(?:\s|$)`)
+	wbCountDetail    = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
+	wbDetailFigure   = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
 )
+
+func wbFormatOffset(seconds int) string {
+	sign := "+"
+	if seconds < 0 {
+		sign = "-"
+		seconds = -seconds
+	}
+	return fmt.Sprintf("%s%02d:%02d", sign, seconds/3600, (seconds%3600)/60)
+}
+
+func wbTimeZoneOf(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	if loc := t.Location(); loc != nil {
+		if name := loc.String(); name != "" && name != "Local" && name != "UTC" {
+			return name
+		}
+	}
+	_, off := t.Zone()
+	return wbFormatOffset(off)
+}
+
+// wbViewTimeZone extracts the data source's time zone or UTC offset from an
+// extension view so relative electricity days follow the source's calendar
+// rather than the browser's.
+func wbViewTimeZone(view extproto.WorkbenchView) string {
+	if tz := strings.TrimSpace(view.TimeZone); tz != "" {
+		return tz
+	}
+	if !view.UpdatedAt.IsZero() {
+		return wbTimeZoneOf(view.UpdatedAt)
+	}
+	for _, section := range view.Sections {
+		for _, row := range section.Rows {
+			if raw := wbTimestamp.FindString(row.Detail); raw != "" {
+				if at, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+					return wbTimeZoneOf(at)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func wbIsElectricityMetric(m wbCardMetric) bool {
+	if wbElectricUnit.MatchString(m.Value) {
+		return true
+	}
+	if m.Date != "" {
+		return wbElectricDated.MatchString(m.Label)
+	}
+	return wbElectricLabel.MatchString(m.Label)
+}
+
+func wbElectricitySeries(metrics []wbCardMetric) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range metrics {
+		if m.Date != "" && wbIsElectricityMetric(m) {
+			out[wbSeriesName(m.Label)] = true
+		}
+	}
+	return out
+}
+
+func wbIsElectricityIn(m wbCardMetric, series map[string]bool) bool {
+	if wbIsElectricityMetric(m) {
+		return true
+	}
+	return m.Date != "" && series[wbSeriesName(m.Label)]
+}
+
+func wbHasElectricityMetrics(metrics []wbCardMetric) bool {
+	return len(wbElectricitySeries(metrics)) > 0 || func() bool {
+		for _, m := range metrics {
+			if wbIsElectricityMetric(m) {
+				return true
+			}
+		}
+		return false
+	}()
+}
+
+func wbViewHasElectricity(view extproto.WorkbenchView) bool {
+	for _, section := range view.Sections {
+		for _, row := range section.Rows {
+			if m, ok := wbViewRowMetric(row); ok && wbIsElectricityMetric(m) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // wbViewRowMetric parses one metric row of an extension view into the same
 // structured figure used by overview cards and Today summaries.
@@ -152,7 +249,7 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 		}
 		return wbCard{State: wbCardFailed}
 	}
-	card := wbCard{State: wbCardEmpty, Source: view.UpdatedAt}
+	card := wbCard{State: wbCardEmpty, Source: view.UpdatedAt, TimeZone: wbViewTimeZone(view)}
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			card.State = wbCardReady

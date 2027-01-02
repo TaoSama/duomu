@@ -23,6 +23,7 @@ type WorkbenchView struct {
 	Status    string             `json:"status,omitempty"`
 	Summary   string             `json:"summary,omitempty"` // plain text
 	UpdatedAt time.Time          `json:"updated_at,omitzero"`
+	TimeZone  string             `json:"time_zone,omitempty"` // IANA time zone or UTC offset (e.g. "Asia/Singapore", "+08:00")
 	Sections  []WorkbenchSection `json:"sections"`
 }
 

@@ -58,6 +58,8 @@
 
   const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
   const DAY_NAMES = [["common.yesterday", "昨天"], ["common.twoDaysAgo", "前天"], ["common.threeDaysAgo", "三天前"]];
+  const ZH_DAY_DIGITS = ["", "", "", "", "四", "五", "六", "七", "八", "九", "十"];
+  const zoneDayFmt = new Map();
 
   let cachedTz = "";
   let cachedTzAt = -Infinity;
@@ -93,6 +95,54 @@
       dayLabelFmt.set(key, fmt);
     }
     return fmt.format(utc);
+  }
+
+  function todayUtcInZone(nowMs, tz) {
+    if (tz) {
+      const off = /^([+-])(\d{2}):(\d{2})$/.exec(tz);
+      if (off) {
+        const sign = off[1] === "-" ? -1 : 1;
+        const d = new Date(nowMs + sign * (+off[2] * 60 + +off[3]) * 60_000);
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      }
+      if (tz === "Z" || tz === "UTC") {
+        const d = new Date(nowMs);
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      }
+      try {
+        let fmt = zoneDayFmt.get(tz);
+        if (!fmt) {
+          fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+          zoneDayFmt.set(tz, fmt);
+        }
+        const parts = fmt.formatToParts(nowMs);
+        const y = +parts.find((x) => x.type === "year")?.value;
+        const m = +parts.find((x) => x.type === "month")?.value;
+        const d = +parts.find((x) => x.type === "day")?.value;
+        if (y && m && d) return Date.UTC(y, m - 1, d);
+      } catch {}
+    }
+    const now = new Date(nowMs);
+    return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  // relativeDayLabel names a calendar day ("2026-12-29") strictly as a relative
+  // day (昨天, 前天, 三天前, 四天前, ...) in tz (or the browser's zone when tz is
+  // empty), never as a calendar date. Used for daily electricity readings.
+  function relativeDayLabel(day, nowMs = Date.now(), tz = "") {
+    const m = DAY_RE.exec(String(day || ""));
+    const utc = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+    if (!m || new Date(utc).toISOString().slice(0, 10) !== m[0]) return "";
+    const ago = Math.round((todayUtcInZone(nowMs, tz) - utc) / 86_400_000);
+    if (ago < 0) return "";
+    if (ago === 0) return tx("common.today", "今天");
+    const name = DAY_NAMES[ago - 1];
+    if (name) return tx(...name);
+    if (ago <= 10) {
+      const n = globalThis.DuomuI18n?.isEn?.() ? ago : ZH_DAY_DIGITS[ago];
+      return tx("wb.agoDayExact", "{n}天前", { n });
+    }
+    return tx("wb.agoDay", "{n} 天前", { n: ago });
   }
 
   // readingDay finds the day a reading counts, which an extension writes at
@@ -295,7 +345,7 @@
 
   window.duomuTime = {
     parseExact, compareExact, maxExact,
-    parseMs, localTimeZone, dayLabel, readingDay, formatStopwatch, formatCoarse, elapsedSec,
+    parseMs, localTimeZone, dayLabel, relativeDayLabel, readingDay, formatStopwatch, formatCoarse, elapsedSec,
     isActiveBusyStatus, hasActiveBusyWorker, earliestBusyInfo, earliestBusySince,
     formatTimerText, timerTitle, timerGroupHTML,
     tickTimers, syncTimers, stopTimers,
