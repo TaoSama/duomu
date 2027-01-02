@@ -30,13 +30,13 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, handOffOnce }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, draftState, handOffOnce }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
-    let comment = "", commentReminder = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
+    let comment = "", commentReminder = "", commentReminderRev = null, task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by login, mode and item: { login, text, rewritten, through, draft, edit, ephemeral }.
-    // Each (login, mode, item) draft holds { text, taskEdit, cleared, reminder } and is the sole restore source.
+    // Each (login, mode, item) draft holds { text, taskEdit, cleared, reminder, reminderRev } and is the sole restore source.
     const slotKey = (login, id, kind) => JSON.stringify([login || "", kind, id]);
     const outgoing = new Map(), drafts = new Map();
     const waiting = (id, kind, login = data.login) => { const out = outgoing.get(slotKey(login, id, kind)); return out?.through ? null : out; };
@@ -51,9 +51,9 @@
       select("");
     }
 
-    function prefillLink(text, id) {
+    function prefillLink(text, id, rev = null) {
       if (!linked) return;
-      linked.draft = { text, id };
+      linked.draft = { text, id, rev };
       redraw();
     }
 
@@ -80,6 +80,13 @@
       } else if (mode !== "comment") {
         return;
       } else if (commentReminder === linked.draft.id && comment) {
+        const known = draftState?.(linked.draft.id);
+        if (!linked.edited && known && comment.trim() === known.text && !waiting(it.id, "comment")) {
+          comment = linked.draft.text;
+          commentReminderRev = linked.draft.rev;
+          const rec = drafts.get(slotKey(data.login, it.id, "comment"));
+          if (rec) { rec.text = comment; rec.reminderRev = commentReminderRev; }
+        }
         linked.prefilled = linked.draft.id;
         sig = "";
       } else if (linked.edited || comment) {
@@ -87,6 +94,7 @@
       } else {
         comment = linked.draft.text;
         commentReminder = linked.prefilled = linked.draft.id;
+        commentReminderRev = linked.draft.rev;
         sig = "";
       }
       linked.draft = null;
@@ -281,6 +289,7 @@
       const td = it ? drafts.get(slotKey(data.login, id, "collie")) : null;
       comment = cd ? cd.text : "";
       commentReminder = cd?.reminder || "";
+      commentReminderRev = cd?.reminderRev ?? null;
       task = td ? td.text : (it ? defaultTask(it) : "");
       taskEdit = td?.taskEdit || {};
     }
@@ -444,7 +453,7 @@
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
       if (next) {
         rec.text = next;
-        if (isComment) rec.reminder = "";
+        if (isComment) { rec.reminder = ""; rec.reminderRev = null; }
         else if (!rec.taskEdit || rec.taskEdit === out.edit) rec.taskEdit = {};
       } else {
         drafts.delete(key);
@@ -453,6 +462,7 @@
       if (isComment) {
         comment = next;
         commentReminder = "";
+        commentReminderRev = null;
         if (linked) linked.prefilled = "";
       }
       else { task = next; taskEdit = next ? rec.taskEdit : {}; }
@@ -471,18 +481,21 @@
       const text0 = isComment ? comment : task, note = text0.trim();
       if (!note) { toast(isComment ? tx("gh.needComment", "先写下评论") : tx("gh.needTask", "先写下派活说明"), "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
       const edit = taskEdit;
+      const known = reminder ? draftState?.(reminder) : null;
+      const reminderRev = !reminder ? null : known && note === known.text ? known.rev : commentReminderRev;
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       if (waiting(it.id, kind, login)) return;
       const hadDraft = drafts.has(key);
-      const draft = hadDraft ? drafts.get(key) : { text: text0, taskEdit: null, cleared: false, reminder };
+      const draft = hadDraft ? drafts.get(key) : { text: text0, taskEdit: null, cleared: false, reminder, reminderRev };
       if (!hadDraft) drafts.set(key, draft);
-      const out = { login, text: text0, rewritten: false, through: false, draft, edit, ephemeral: !isComment && !hadDraft };
+      const out = { login, text: text0, rewritten: false, through: false, draft, edit, ephemeral: !isComment && !hadDraft, claimed: false };
       busy(button);
       outgoing.set(key, out);
       syncSend();
       try {
         if (isComment) {
-          const claim = await draftClaim(reminder, note);
+          const claim = await draftClaim(reminder, note, reminderRev);
+          out.claimed = true;
           await api(`${API}/comment`, { body: { id: it.id, login, text: note, ...claim }, hub: false });
           if (reminder) useDraft(reminder);
         } else {
@@ -536,11 +549,14 @@
         touchesSent = false;
         const isComment = mode === "comment", nextEdit = isComment ? null : (taskEdit = {});
         const prevReminder = isComment ? (commentReminder || linked?.prefilled || "") : "";
+        const known = prevReminder ? draftState?.(prevReminder) : null;
+        const baseRev = known && (value.trim() === known.text || comment.trim() === known.text) ? known.rev : commentReminderRev;
         if (!value) {
-          if (out) drafts.set(key, { text: "", taskEdit: nextEdit, cleared: true, reminder: "" });
+          if (out) drafts.set(key, { text: "", taskEdit: nextEdit, cleared: true, reminder: "", reminderRev: null });
           else drafts.delete(key);
           if (isComment) {
             commentReminder = "";
+            commentReminderRev = null;
             if (linked) linked.prefilled = "";
           }
         } else {
@@ -549,10 +565,12 @@
             prev.text = value;
             prev.taskEdit = nextEdit;
           } else {
-            const reminder = isComment && !out ? prevReminder : "";
-            drafts.set(key, { text: value, taskEdit: nextEdit, cleared: false, reminder });
+            const reminder = isComment && !out?.claimed ? prevReminder : "";
+            const reminderRev = reminder ? baseRev : null;
+            drafts.set(key, { text: value, taskEdit: nextEdit, cleared: false, reminder, reminderRev });
             if (isComment) {
               commentReminder = reminder;
+              commentReminderRev = reminderRev;
               if (!reminder && linked) linked.prefilled = "";
             }
           }
@@ -561,7 +579,7 @@
           if (linked) linked.edited = true;
           comment = value;
           e.target.dataset.reminder = commentReminder;
-          if (!out && prevReminder) editDraft?.(prevReminder, comment);
+          if (!out && prevReminder) editDraft?.(prevReminder, comment, baseRev);
         }
         else task = value;
       }

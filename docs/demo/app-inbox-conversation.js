@@ -554,7 +554,7 @@ duomuApp.register(function* (shared) {
         await loaded;
         if (!active() || shared.inboxCur !== conv || inboxDraftSeq !== seq) return;
       }
-      if (github) shared.githubInbox.prefillLink(res.draft, link.draft);
+      if (github) shared.githubInbox.prefillLink(res.draft, link.draft, res.text_rev || 0);
       else if (linkedDoc && shared.inboxCur === conv && inboxDraftSeq === seq &&
           window.duomuInboxDocs.prefill(shared.inboxDetail, res.draft, link.draft)) link.prefilled = true;
       else if (!linkedDoc && shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&

@@ -29,8 +29,12 @@ async function openIn(t, lang, hash, ...held) {
         const url = new URL(typeof input === "string" ? input : input.url, location.origin);
         if (url.pathname === "/api/inbox/reminder") {
           if (init?.body) {
+            if (sent.failReminderSave) return Response.json({ error: "保存失败" }, { status: 503 });
             const body = JSON.parse(init.body), rec = sent.reminders[body.id];
             if (!rec) return Response.json({ error: "not found" }, { status: 404 });
+            if (body.text_rev != null && body.text_rev !== (rec.text_rev || 0)) {
+              return Response.json({ error: "草稿在别处改过", code: "draft_changed", draft: rec.draft, text_rev: rec.text_rev || 0 }, { status: 409 });
+            }
             rec.text_rev = (rec.text_rev || 0) + 1;
             if (body.discard) rec.send = { state: "discarded" };
             else rec.draft = body.draft;
@@ -473,6 +477,75 @@ test("GitHub comment: reopening an edited reminder draft keeps its origin IDs an
   assert.equal(thirdBody.text, "手动草稿");
   assert.equal(thirdBody.reminder_entry_id, undefined);
   assert.equal(thirdBody.draft_text_rev, undefined);
+  await release(page);
+  await value(page, GH, "");
+});
+
+test("GitHub comment: two-tab reminder updates show newer text when unedited and conflict when locally edited", async (t) => {
+  const href = "#/inbox/github/example%2Fshop-api%23412";
+  const page = await open(t, "#/inbox/github/example%2Fshop-web%2391", GITHUB.comment.path);
+  await page.evaluate((href) => {
+    window.__sent.reminders = {
+      e990003: { href, draft: "v1", text_rev: 1 },
+      e990004: { href, draft: "v1", text_rev: 1 },
+    };
+    location.hash = `${href}?draft=e990003`;
+  }, href);
+  // Part 1: unedited since v2 was saved — reopening shows Tab B's v3 and publishes v3.
+  await value(page, GH, "v1");
+  await page.locator(GH).fill("v2");
+  await page.waitForFunction(() => window.__sent.reminders.e990003.text_rev === 2);
+  await page.evaluate(() => {
+    window.__sent.reminders.e990003.draft = "v3";
+    window.__sent.reminders.e990003.text_rev = 3;
+  });
+  await openItem(page, OTHER, "comment");
+  await page.evaluate((href) => { location.hash = `${href}?draft=e990003`; }, href);
+  await page.locator(`[data-gh-current="${FIRST}"] [data-gh-input]`).waitFor();
+  await value(page, GH, "v3");
+  await sendGitHub(page, "comment", 1);
+  const unedited = await page.evaluate(() => ({ body: window.__sent.bodies[0], rec: window.__sent.reminders.e990003 }));
+  assert.equal(unedited.body.text, "v3");
+  assert.equal(unedited.body.reminder_entry_id, "e990003");
+  assert.equal(unedited.body.draft_text_rev, 3);
+  assert.equal(unedited.rec.draft, "v3");
+  assert.equal(unedited.rec.text_rev, 3);
+  await release(page);
+  await value(page, GH, "");
+  await settled(page, "comment");
+
+  // Part 2: locally edited based on v2 while Tab B saved v3 — publishing sends rev=2 and hits conflict handling.
+  await openItem(page, OTHER, "comment");
+  await page.evaluate((href) => { location.hash = `${href}?draft=e990004`; }, href);
+  await value(page, GH, "v1");
+  await page.locator(GH).fill("v2");
+  await page.waitForFunction(() => window.__sent.reminders.e990004.text_rev === 2);
+  await page.evaluate(() => {
+    window.__sent.reminders.e990004.draft = "v3";
+    window.__sent.reminders.e990004.text_rev = 3;
+    window.__sent.failReminderSave = true;
+  });
+  await page.locator(GH).fill("v2 本地修改");
+  await openItem(page, OTHER, "comment");
+  await page.evaluate((href) => { location.hash = `${href}?draft=e990004`; }, href);
+  await page.locator(`[data-gh-current="${FIRST}"] [data-gh-input]`).waitFor();
+  await page.locator("#toast, .toast", { hasText: "草稿的修改没有存上" }).first().waitFor();
+  assert.equal(await page.locator(GH).inputValue(), "v2 本地修改");
+  await page.evaluate(() => { window.__sent.failReminderSave = false; });
+  await page.locator(GH_SEND).click();
+  await page.locator("#ask-ok").click();
+  await value(page, GH, "v3");
+  await page.locator("#toast, .toast", { hasText: "草稿在别处改过" }).first().waitFor();
+  await page.waitForFunction((b) => !document.querySelector(b)?.disabled, GH_SEND);
+  const afterConflict = await page.evaluate(() => ({ count: window.__sent.bodies.length, rec: window.__sent.reminders.e990004 }));
+  assert.equal(afterConflict.count, 1, "stale edited text must not be published");
+  assert.equal(afterConflict.rec.draft, "v3");
+  assert.equal(afterConflict.rec.text_rev, 3);
+  await sendGitHub(page, "comment", 2);
+  const resolved = await page.evaluate(() => window.__sent.bodies[1]);
+  assert.equal(resolved.text, "v3");
+  assert.equal(resolved.reminder_entry_id, "e990004");
+  assert.equal(resolved.draft_text_rev, 3);
   await release(page);
   await value(page, GH, "");
 });
