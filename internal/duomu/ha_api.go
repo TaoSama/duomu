@@ -134,6 +134,7 @@ func writeHAError(w http.ResponseWriter, err error) {
 	var peer haPeerStatusError
 	var owned haOwnedError
 	var there haStillThereError
+	var prepare haPrepareError
 	switch {
 	case errors.As(err, &there):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "old_standby", "standby": there.standby})
@@ -147,6 +148,8 @@ func writeHAError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "unpaired"})
 	case errors.As(err, &peer) && peer.owner != "":
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "owner": peer.owner})
+	case errors.As(err, &prepare):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "prepare_failed"})
 	case errors.Is(err, errHAPeerTooOld):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "standby_old"})
 	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
@@ -289,14 +292,31 @@ func (s *Server) haHealthCheck(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) haFailover(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action string `json:"action"`
+		Action    string `json:"action"`
+		KeepAlive bool   `json:"keep_alive"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
 	// It goes on if the page is closed, or a proxy gives up on it.
-	st, err := ha.TriggerFailover(context.WithoutCancel(r.Context()), body.Action)
+	ctx := context.WithoutCancel(r.Context())
+	// Only callers that understand errors in a streamed 200 response opt in.
+	if body.KeepAlive {
+		answerSwitch(w, func() any {
+			st, err := ha.TriggerFailover(ctx, body.Action)
+			if err != nil {
+				var prepare haPrepareError
+				if errors.As(err, &prepare) {
+					return map[string]any{"ok": false, "error": err.Error(), "prepare_error": prepare.cause.Error()}
+				}
+				return map[string]any{"ok": false, "error": err.Error()}
+			}
+			return map[string]any{"ok": true, "status": st}
+		})
+		return
+	}
+	st, err := ha.TriggerFailover(ctx, body.Action)
 	if err != nil {
 		writeHAError(w, err)
 		return

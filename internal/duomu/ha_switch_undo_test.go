@@ -154,7 +154,7 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 		{"failback", "log", haLivePath},
 		{"failback", "uploads", haUploadsPath},
 	}
-	early := map[string]bool{haLivePath: true, haUploadsPath: true} // asked for before the stop too, where a failure does not matter
+	early := map[string]bool{haLivePath: true, haUploadsPath: true} // inject only after the stop to exercise rollback
 	for _, step := range steps {
 		for _, standby := range []string{answers, silent, late, older} {
 			for _, restart := range []string{"", "primary", "standby", "arbiter", "primary forgets", "standby forgets"} {
@@ -283,7 +283,10 @@ func TestHAFailbackBrokenOffKeepsAllWrites(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(h.dir, "router", "memory", key+".md"), []byte(key), 0o600))
 	}
 	write(r.standby, "before")
-	for i, breaks := range []func(*http.Request) bool{sendsLastData, func(req *http.Request) bool { return req.URL.Path == haUploadsPath }} {
+	finalUploads := func(req *http.Request) bool {
+		return req.URL.Path == haUploadsPath && req.URL.Query().Has("final")
+	}
+	for i, breaks := range []func(*http.Request) bool{sendsLastData, finalUploads} {
 		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
 			if !breaks(req) {
 				return false

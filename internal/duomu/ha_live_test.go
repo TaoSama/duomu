@@ -79,13 +79,19 @@ func TestHALiveSwitchKeepsEveryWrite(t *testing.T) {
 					if code, _ := hub.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": k, "val": v}); code == http.StatusOK {
 						done[w] = append(done[w], k+"="+v)
 					}
+					// Keep writing throughout the copy without exhausting the WAL
+					// limit on a slow test host.
+					time.Sleep(5 * time.Millisecond)
 				}
 			})
 		}
 		time.Sleep(50 * time.Millisecond)
-		r.failover(t, action)
+		code, body := r.tryFailover(t, action)
 		stop.Store(true)
 		wg.Wait()
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %s", action, code, body)
+		}
 		if hub.ha.AcceptsBusinessWrites() || !other.ha.AcceptsBusinessWrites() {
 			t.Fatal(action, "not switched")
 		}
@@ -157,16 +163,18 @@ func TestHALiveSwitchGoesBackIfTheLogIsNotGood(t *testing.T) {
 	}
 }
 
-// A copy that cannot be made before costs time, not the switch.
+// Only the first request to an older peer can select the full transfer.
 func TestHALiveSwitchWithoutACopy(t *testing.T) {
-	for _, path := range []string{haLivePath, haLivePreparePath} {
+	for _, path := range []string{haLivePreparePath, haLivePath} {
 		r := newKeysRig(t)
 		r.sync(t)
+		var missing atomic.Bool
 		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path != path {
+			if req.URL.Path != path || (path == haLivePath && (req.URL.Query().Has("id") || r.primary.ha.AcceptsBusinessWrites())) {
 				return false
 			}
-			http.NotFound(w, req) // as an older version does
+			missing.Store(true)
+			http.NotFound(w, req)
 			return true
 		}
 		must(t, testKVSet(r.primary.ha.db, "live", "old way"))
@@ -175,8 +183,8 @@ func TestHALiveSwitchWithoutACopy(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 		r.failover(t, "failback")
-		if !r.primary.ha.AcceptsBusinessWrites() {
-			t.Fatal("not switched back")
+		if !missing.Load() || !r.primary.ha.AcceptsBusinessWrites() {
+			t.Fatalf("did not switch back with %s missing", path)
 		}
 	}
 }
@@ -278,4 +286,55 @@ func TestHALiveSwitchGetsUploadsBefore(t *testing.T) {
 		t.Fatalf("%d files before the stop, %d after", early.Load(), late.Load())
 	}
 	assertFileExists(t, filepath.Join(r.primary.dir, "uploads", rel), true)
+}
+
+func TestHALivePrepareFailureKeepsWriter(t *testing.T) {
+	for _, action := range []string{"drill", "failback"} {
+		for _, stage := range []string{"database", "log", "uploads"} {
+			t.Run(action+"/"+stage, func(t *testing.T) {
+				r := newKeysRig(t)
+				r.sync(t)
+				writer, passive := r.primary, r.standby
+				if action == "failback" {
+					r.failover(t, "drill")
+					writer, passive = passive, writer
+				}
+				epoch := r.primary.ha.Status().Lease.Epoch
+				var injected, final atomic.Bool
+				r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+					if sendsLastData(req) {
+						final.Store(true)
+					}
+					if !(stage == "database" && req.URL.Path == haLivePath && !req.URL.Query().Has("id") ||
+						stage == "log" && req.URL.Path == haLivePath && req.URL.Query().Has("id") ||
+						stage == "uploads" && req.URL.Path == haUploadsPath) {
+						return false
+					}
+					injected.Store(true)
+					st := r.primary.ha.Status()
+					if st.Failover.State != "preparing" || st.Failover.Action != action || !writer.ha.AcceptsBusinessWrites() || passive.ha.AcceptsBusinessWrites() {
+						t.Errorf("preparing: %+v", st.Failover)
+					}
+					if stage == "log" {
+						http.NotFound(w, req)
+					} else {
+						http.Error(w, "failed", http.StatusBadGateway)
+					}
+					return true
+				}
+				stream := stage == "log"
+				code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": action, "keep_alive": stream})
+				if !injected.Load() || final.Load() || !strings.Contains(fmt.Sprint(body["error"]), "try again") ||
+					(stream && (code != 200 || body["ok"] != false || body["prepare_error"] == nil)) || (!stream && (code != 409 || body["code"] != "prepare_failed")) {
+					t.Fatalf("%d %v, injected=%v final=%v", code, body, injected.Load(), final.Load())
+				}
+				st := r.primary.ha.Status()
+				if st.Failover.State == "preparing" || st.Lease.Epoch != epoch || !takesWrites(t, writer) || takesWrites(t, passive) {
+					t.Fatal(st.Failover)
+				}
+				r.answer = nil
+				r.failover(t, action)
+			})
+		}
+	}
 }

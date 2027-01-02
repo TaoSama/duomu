@@ -118,7 +118,7 @@ type HATransition struct {
 
 // HAFailoverState tracks an in-progress or completed failover transition.
 type HAFailoverState struct {
-	State            string    `json:"state"` // "idle" | "switching" | "standby" | "lagging" | "uncertain"
+	State            string    `json:"state"` // "idle" | "preparing" | "switching" | "standby" | "lagging" | "uncertain"
 	Action           string    `json:"action,omitempty"`
 	FromName         string    `json:"from_name,omitempty"`
 	ToName           string    `json:"to_name,omitempty"`
@@ -297,6 +297,7 @@ type haManager struct {
 	liveFile                      *os.File // the open database, see releaseLiveFile
 	liveCopy                      *haLiveCopy
 	timings                       map[string]HASwitchTiming // of the last switches, by action
+	preparing                     *HAFailoverState          // status only, leaves the lease and recovery state unchanged
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string

@@ -853,7 +853,7 @@ func (sp *Super) mergeWAL(mode string) (walCheckpointResult, error) {
 }
 
 func (sp *Super) copiedForSwitch() bool {
-	return sp.s != nil && sp.s.ha != nil && sp.s.ha.liveOpen()
+	return sp.s != nil && sp.s.copyingForSwitch.Load()
 }
 
 func walFileSize(dbPath string) int64 {
