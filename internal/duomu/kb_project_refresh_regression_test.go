@@ -705,3 +705,46 @@ func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
 		t.Fatalf("total refresh jobs = %d, want %d (err=%v)", totalJobs, total, err)
 	}
 }
+
+func TestKBProjectRefreshOmitsUnrecordedChatSourceState(t *testing.T) {
+	sp := kbB3TestSuper(t)
+	in := sp.kb.ingest
+	db := sp.kb.db
+
+	const project = "auto-project-state-fixture"
+	const chatID = "chat-pr-482"
+	seedAutoProject(t, sp, project, "State Fixture", kbEntityMeta{ProjectStatus: "active"})
+	seedKBNode(t, sp, chatID, kbKindChat, "pull/482")
+	seedKBLink(t, sp, project, chatID, kbDerivedLinkRelation)
+	chatObj, err := (&kbObjectStore{db: db}).get(chatID)
+	if err != nil {
+		t.Fatalf("get chat: %v", err)
+	}
+	if err := sp.kb.store.writeText(summaryPathFor(chatObj), "PR #482 已合并，评审意见全部解决。"); err != nil {
+		t.Fatalf("write summary: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE kb_objects SET output_hash='h1' WHERE object_id=?`, chatID); err != nil {
+		t.Fatalf("mark summary usable: %v", err)
+	}
+
+	payload, err := in.buildProjectRefreshInput(db, project)
+	if err != nil {
+		t.Fatalf("buildProjectRefreshInput: %v", err)
+	}
+	if len(payload.Input.Chats) != 1 {
+		t.Fatalf("chats = %+v, want 1 chat", payload.Input.Chats)
+	}
+	if got := payload.Input.Chats[0]; got.State != "" || got.StateAt != "" {
+		t.Fatalf("linked chat fabricated origin state: %+v", got)
+	}
+	rendered, err := RenderKBProjectInput(payload.Input)
+	if err != nil {
+		t.Fatalf("RenderKBProjectInput: %v", err)
+	}
+	if !strings.Contains(rendered, "PR #482 已合并") {
+		t.Fatalf("rendered input missing chat summary:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "来源状态（由出处记录的事实）：进行中") {
+		t.Fatalf("rendered input must not fabricate open source state:\n%s", rendered)
+	}
+}

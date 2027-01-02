@@ -663,7 +663,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 			return kbProjectRefreshPayload{}, err
 		}
 		if summary != "" {
-			chats = append(chats, KBChatRef{ID: cmp.Or(strings.TrimSpace(chat.Title), chat.ID), State: "open", Summary: truncateUTF8Bytes(strings.TrimSpace(summary), 2000)})
+			chats = append(chats, KBChatRef{ID: cmp.Or(strings.TrimSpace(chat.Title), chat.ID), Summary: truncateUTF8Bytes(strings.TrimSpace(summary), 2000)})
 		}
 	}
 
