@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -355,11 +358,43 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 	return touched, nil
 }
 
-func isKBProjectRefreshLocalError(err error) bool {
+func kbArchiveRootReadable(root string) bool {
+	if root == "" {
+		return false
+	}
+	f, err := os.Open(root)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return err == nil || errors.Is(err, io.EOF)
+}
+
+func isKBProjectOwnedPath(store *kbStore, projectID, path string) bool {
+	if store == nil || store.root == "" || path == "" {
+		return false
+	}
+	projDir := filepath.Clean(store.path("projects/" + kbSafeID(projectID)))
+	rel, err := filepath.Rel(projDir, filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func isKBProjectRefreshLocalError(store *kbStore, projectID string, err error) bool {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errKBProjectCompressPending) {
+		return true
+	}
 	var pathErr *os.PathError
-	return errors.As(err, &pathErr) ||
-		errors.Is(err, sql.ErrNoRows) ||
-		errors.Is(err, errKBProjectCompressPending)
+	if !errors.As(err, &pathErr) {
+		return false
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.EISDIR) && !errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	return isKBProjectOwnedPath(store, projectID, pathErr.Path) && kbArchiveRootReadable(store.root)
 }
 
 // scheduleProjectRefresh enqueues kbLaneProjectRefresh for up to
@@ -432,14 +467,22 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 			nextCur := kbProjectRefreshCursor{set: true, relevance: cand.relevance, updatedAt: cand.updatedAt, objectID: cand.id}
 			snap, err := in.projectRefreshSnapshotHash(in.engine.db, cand.id)
 			if err != nil {
-				if isKBProjectRefreshLocalError(err) {
-					log.Printf("knowledge-base: project refresh snapshot %s: %v", cand.id, err)
+				if isKBProjectRefreshLocalError(in.engine.store, cand.id, err) {
+					msg := err.Error()
+					if in.refreshLoggedErr[cand.id] != msg {
+						if in.refreshLoggedErr == nil {
+							in.refreshLoggedErr = map[string]string{}
+						}
+						in.refreshLoggedErr[cand.id] = msg
+						log.Printf("knowledge-base: project refresh snapshot %s: %v", cand.id, err)
+					}
 					cur = nextCur
 					continue
 				}
 				in.refreshCursor = cur
 				return err
 			}
+			delete(in.refreshLoggedErr, cand.id)
 			var already int
 			if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
 				WHERE object_id=? AND lane=? AND input_hash=?`, cand.id, kbLaneProjectRefresh, snap).Scan(&already); err != nil {

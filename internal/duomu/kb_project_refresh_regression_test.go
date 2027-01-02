@@ -1,15 +1,18 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -435,6 +438,166 @@ func TestKBProjectRefreshSkipsUnreadableProjectAndContinuesScheduling(t *testing
 			t.Fatal("scheduleProjectRefresh returned nil on closed database, want error")
 		}
 	})
+
+	t.Run("disk_eio_shared_path_and_unreadable_root_not_skipped", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		in := sp.kb.ingest
+
+		const projID = "auto-project-scope-check"
+		seedAutoProject(t, sp, projID, "Scope Check", kbEntityMeta{Dirty: true, Relevance: 100})
+		ownPath := sp.kb.store.path(summaryPathFor(&kbObject{ID: projID, Kind: kbKindProject}))
+
+		// Own project missing / directory / permission errors are local while root is readable.
+		for _, localErr := range []error{os.ErrNotExist, syscall.EISDIR, os.ErrPermission} {
+			pe := &os.PathError{Op: "read", Path: ownPath, Err: localErr}
+			if !isKBProjectRefreshLocalError(sp.kb.store, projID, pe) {
+				t.Fatalf("expected %v on own project file to be treated as local", localErr)
+			}
+		}
+
+		// Disk I/O error (EIO) on the project's own file must NOT be hidden.
+		eio := &os.PathError{Op: "read", Path: ownPath, Err: syscall.EIO}
+		if isKBProjectRefreshLocalError(sp.kb.store, projID, eio) {
+			t.Fatal("EIO must not be treated as a single-project local error")
+		}
+
+		// An unreadable shared/linked chat summary must NOT be skipped as a single-project error.
+		seedKBNode(t, sp, "chat-shared-bad", kbKindChat, "Shared Chat")
+		now := sp.kb.clock().Unix()
+		if _, err := sp.db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+			VALUES(?,?,?,?,?,?,?)`, projID, "chat-shared-bad", kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, "", now); err != nil {
+			t.Fatal(err)
+		}
+		var chatObj kbObject
+		if err := sp.db.QueryRow(`SELECT object_id,kind,path,title FROM kb_objects WHERE object_id='chat-shared-bad'`).
+			Scan(&chatObj.ID, &chatObj.Kind, &chatObj.Path, &chatObj.Title); err != nil {
+			t.Fatal(err)
+		}
+		chatSumPath := sp.kb.store.path(summaryPathFor(&chatObj))
+		_ = os.Remove(chatSumPath)
+		if err := os.MkdirAll(chatSumPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.scheduleProjectRefresh(); err == nil {
+			t.Fatal("scheduleProjectRefresh skipped unreadable shared chat summary, want error")
+		}
+		if err := os.RemoveAll(chatSumPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// An unreadable archive root itself must NOT be skipped as a single-project error.
+		if os.Geteuid() != 0 {
+			if err := os.Chmod(sp.kb.store.root, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(sp.kb.store.root, 0o700) })
+			if err := in.scheduleProjectRefresh(); err == nil {
+				t.Fatal("scheduleProjectRefresh skipped unreadable archive root, want error")
+			}
+			if err := os.Chmod(sp.kb.store.root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestKBProjectRefreshLogsBadProjectOnceUntilErrorChangesOrRecovers(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
+	in := sp.kb.ingest
+
+	const badID = "auto-project-log-dedup"
+	seedAutoProject(t, sp, badID, "Log Dedup", kbEntityMeta{Dirty: true, Relevance: 100})
+	badPath := sp.kb.store.path(summaryPathFor(&kbObject{ID: badID, Kind: kbKindProject}))
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(badPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	logCount := func() int {
+		return strings.Count(buf.String(), "knowledge-base: project refresh snapshot "+badID+":")
+	}
+
+	// Pass 1 logs once; pass 2 with the same error does not repeat the log.
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatalf("pass 1: %v", err)
+	}
+	if got := logCount(); got != 1 {
+		t.Fatalf("after pass 1 log count = %d, want 1", got)
+	}
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatalf("pass 2: %v", err)
+	}
+	if got := logCount(); got != 1 {
+		t.Fatalf("after pass 2 (same error) log count = %d, want 1", got)
+	}
+
+	// When the error changes (EISDIR -> EACCES), it logs once for the new error.
+	wantCount := 1
+	if os.Geteuid() != 0 {
+		if err := os.RemoveAll(badPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(badPath, []byte("locked"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(badPath, 0o600) })
+		if err := in.scheduleProjectRefresh(); err != nil {
+			t.Fatalf("pass 3 (changed error): %v", err)
+		}
+		wantCount++
+		if got := logCount(); got != wantCount {
+			t.Fatalf("after error change log count = %d, want %d", got, wantCount)
+		}
+		if err := in.scheduleProjectRefresh(); err != nil {
+			t.Fatalf("pass 4 (same changed error): %v", err)
+		}
+		if got := logCount(); got != wantCount {
+			t.Fatalf("after repeat changed error log count = %d, want %d", got, wantCount)
+		}
+		if err := os.Chmod(badPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Recovery clears the dedup entry; breaking again logs once more.
+	if err := os.RemoveAll(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badPath, []byte("# recovered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatalf("recovery pass: %v", err)
+	}
+	if _, err := sp.db.Exec(`DELETE FROM kb_jobs WHERE lane=? AND object_id=?`, kbLaneProjectRefresh, badID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(badPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatalf("post-recovery break pass: %v", err)
+	}
+	wantCount++
+	if got := logCount(); got != wantCount {
+		t.Fatalf("after recovery and new break log count = %d, want %d", got, wantCount)
+	}
 }
 
 func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
