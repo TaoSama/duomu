@@ -346,13 +346,18 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	return out
 }
 
-// taskTopicLocked is the topic a task belongs to: its worker's, else the one of
-// the card it was last linked to. Both follow a renamed or merged topic. A
-// resumed worker has a new creation time and no first session; it still counts,
-// while a fresh one that only reuses the name does not.
+// taskTopicLocked is the topic a task belongs to: its stored topic once bound,
+// else (for legacy tasks without a stored topic) its worker's or linked card's
+// topic. Stored topics stay fixed across worker rebinds and follow explicit
+// topic moves; legacy tasks follow their worker or card.
 func (sp *Super) taskTopicLocked(task *TaskFollowup) string {
-	if w := sp.st.Workers[task.Worker]; w != nil && w.Topic != "" &&
-		(w.CreatedAt.Equal(task.WorkerCreated) || w.Session != "" && w.FirstSession == "") {
+	if task == nil {
+		return ""
+	}
+	if topic := cleanTopic(task.Topic); topic != "" {
+		return topic
+	}
+	if w := sp.taskTopicWorkerLocked(task); w != nil && w.Topic != "" {
 		return w.Topic
 	}
 	if task.Decision == "" {
@@ -362,6 +367,20 @@ func (sp *Super) taskTopicLocked(task *TaskFollowup) string {
 		return e.Topic
 	}
 	return ""
+}
+
+// taskTopicWorkerLocked finds the worker a task is bound to. A resumed worker
+// has a new creation time and no first session; it still counts, while a fresh
+// worker that only reuses the name does not.
+func (sp *Super) taskTopicWorkerLocked(task *TaskFollowup) *Worker {
+	if task == nil || task.Worker == "" {
+		return nil
+	}
+	if w := sp.st.Workers[task.Worker]; w != nil &&
+		(w.CreatedAt.Equal(task.WorkerCreated) || w.Session != "" && w.FirstSession == "") {
+		return w
+	}
+	return nil
 }
 
 // taskSetAsideLocked reports whether a task waits on a choice the human muted
