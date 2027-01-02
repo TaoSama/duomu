@@ -775,14 +775,21 @@ func fail(w http.ResponseWriter, err error) {
 		return
 	}
 	code := 502
+	body := map[string]any{"error": err.Error()}
 	var he *HerdrError
 	if errors.As(err, &he) {
 		code = 409
 		if strings.Contains(he.Code, "not_found") {
 			code = 404
 		}
+		if he.Code != "" {
+			body["code"] = he.Code
+		}
+		if isCodexPanelBlockedCode(he.Code) {
+			body["error"] = he.Message
+		}
 	}
-	writeJSON(w, code, map[string]any{"error": err.Error()})
+	writeJSON(w, code, body)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

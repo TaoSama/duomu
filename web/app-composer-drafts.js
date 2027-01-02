@@ -821,7 +821,22 @@ duomuApp.register(function* (shared) {
         } catch (err) {
           const changed = (0, shared.paneChangedError)(err, id, "draft");
           if (changed) throw changed;
-          throw new Error(err.message.includes("blocked") ? (globalThis.DuomuI18n?.t("pane.agentBlocked") ?? "agent 正在等你确认，先处理上面的确认卡片") : err.message);
+          if (err?.code === "codex_resume_picker" || err?.message?.includes("codex_resume_picker")) {
+            throw new Error(globalThis.DuomuI18n?.t("pane.codexResumePicker") ?? "Codex 正在会话恢复列表，请先在终端里选择要恢复的会话");
+          }
+          if (err?.code === "codex_panel_open" || err?.message?.includes("codex_panel_open")) {
+            throw new Error(globalThis.DuomuI18n?.t("pane.codexPanelOpen") ?? "Codex 终端当前被面板挡住且未能自动关闭，请先在终端关闭后再发");
+          }
+          if (err?.code === "codex_draft_present" || err?.message?.includes("codex_draft_present")) {
+            throw new Error(globalThis.DuomuI18n?.t("pane.codexDraftPresent") ?? "Codex 终端输入框里已有未发送的草稿，已保留草稿未发送，请先在终端处理");
+          }
+          if (err?.code === "codex_panel_manual" || err?.message?.includes("codex_panel_manual")) {
+            const raw = err.message.replace(/^codex_panel_manual:\s*/, "");
+            throw new Error(globalThis.DuomuI18n?.localizeServerText?.(raw) ?? raw);
+          }
+          throw new Error(err.message.includes("blocked")
+            ? (globalThis.DuomuI18n?.t("pane.agentBlocked") ?? "agent 正在等你确认，先处理上面的确认卡片")
+            : (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message));
         }
       });
     } catch (err) {

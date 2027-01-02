@@ -39,11 +39,23 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 		pane = h.paneOfName(ctx, target)
 	}
 	ctx = forAgent(ctx, pane)
+	if pane != "" {
+		if err := h.waitCodexModelSwitch(ctx, pane); err != nil {
+			return err
+		}
+	}
 	var mark promptMark
 	if checkLog == nil {
 		mark = h.logMark(ctx, pane)
 	}
 	before, screen, seen := h.lookPrompt(ctx, pane, "")
+	if seen && externalKinds[before.kind] == "codex" {
+		var err error
+		before, screen, err = h.dismissCodexPanel(ctx, pane, before, screen)
+		if err != nil {
+			return err
+		}
+	}
 	if screenAsks(screen) || (!seen && pane != "" && h.ScreenAsks(ctx, pane)) {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
 	}

@@ -258,7 +258,11 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		sp.mu.Unlock()
 		return true
 	}
-	if info.Agent.AgentStatus == "blocked" || screenAsks(res.Text) {
+	codexPanel := codexPanelNone
+	if externalKinds[kind] == "codex" && info.Agent.AgentStatus != "working" {
+		codexPanel, _ = detectCodexPanel(res.Text)
+	}
+	if codexPanel == codexPanelNone && (info.Agent.AgentStatus == "blocked" || screenAsks(res.Text)) {
 		sp.mu.Lock()
 		sp.holdRouterWorkerRetryLocked(target, list, "等待会话对话框确认超时，未自动重发，请核对会话")
 		sp.mu.Unlock()

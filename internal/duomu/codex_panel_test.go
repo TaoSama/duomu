@@ -1,0 +1,730 @@
+package duomu
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fastCodexPanelTimings(t *testing.T) {
+	t.Helper()
+	oldEsc, oldPoll, oldStep := codexPanelEscWait, codexPanelPollWait, codexPanelPollStep
+	codexPanelEscWait = 5 * time.Millisecond
+	codexPanelPollWait = 20 * time.Millisecond
+	codexPanelPollStep = 5 * time.Millisecond
+	t.Cleanup(func() {
+		codexPanelEscWait, codexPanelPollWait, codexPanelPollStep = oldEsc, oldPoll, oldStep
+	})
+}
+
+func codexComposerScreen(draft string) string {
+	line := "› Ask Codex to do anything"
+	if draft != "" {
+		line = "› " + draft
+	}
+	return "\n" + line + "\n\n  gpt-5.4 medium · Context 0% used\n"
+}
+
+func TestDetectCodexPanelFixtures(t *testing.T) {
+	cases := []struct {
+		name      string
+		fixture   string
+		screen    string
+		want      codexPanelKind
+		wantPanel string
+	}{
+		// Positively recognised closable panels from real codex-cli 0.153.4 captures.
+		{name: "diff pager", fixture: "codex-panel-diff", want: codexPanelClosable},
+		{name: "model picker", fixture: "codex-panel-model", want: codexPanelClosable},
+		{name: "model effort sub-panel", fixture: "codex-panel-model-effort", want: codexPanelClosable},
+		{name: "permissions picker", fixture: "codex-panel-permissions", want: codexPanelClosable},
+		{name: "plugins browser untouched", fixture: "codex-panel-plugins", want: codexPanelClosable},
+		{name: "hooks viewer", fixture: "codex-panel-hooks", want: codexPanelClosable},
+		{name: "keymap untouched (0 customized)", fixture: "codex-panel-keymap", want: codexPanelClosable},
+		{
+			name: "status modal overlay",
+			screen: "  Session Status\n  Model: gpt-5.4\n  Context: 12% used\n\n  Press esc to close.\n",
+			want:   codexPanelClosable,
+		},
+		{
+			name: "wrapped go-back footer on theme picker untouched",
+			screen: "  Select Syntax Theme\n  Type to filter themes...\n› catppuccin-mocha (current)\n\n  Press enter to confirm or\n  esc to go back\n",
+			want:   codexPanelClosable,
+		},
+
+		// Panels with typed input or unsaved selections: DO NOT press Esc, fail naming the panel.
+		{name: "rename prompt", fixture: "codex-panel-rename", want: codexPanelManual, wantPanel: "/rename"},
+		{name: "feedback menu", fixture: "codex-panel-feedback", want: codexPanelManual, wantPanel: "/feedback"},
+		{name: "custom review prompt", fixture: "codex-panel-review-custom", want: codexPanelManual, wantPanel: "/review"},
+		{name: "statusline multi-select", fixture: "codex-panel-statusline", want: codexPanelManual, wantPanel: "/statusline"},
+		{name: "experimental multi-select", fixture: "codex-panel-experimental", want: codexPanelManual, wantPanel: "/experimental"},
+		{name: "keymap edit shortcut sub-panel", fixture: "codex-panel-keymap-edit", want: codexPanelManual, wantPanel: "/keymap"},
+		{
+			name:      "keymap with customized shortcuts",
+			screen:    strings.Replace(readDialogFixture(t, "codex-panel-keymap"), "0 customized", "1 customized", 1),
+			want:      codexPanelManual,
+			wantPanel: "/keymap",
+		},
+		{
+			name:      "keymap with search filter typed",
+			screen:    strings.Replace(readDialogFixture(t, "codex-panel-keymap"), "Type to search shortcuts", "transcript", 1),
+			want:      codexPanelManual,
+			wantPanel: "/keymap",
+		},
+		{
+			name:      "plugins with search filter typed",
+			screen:    strings.Replace(readDialogFixture(t, "codex-panel-plugins"), "Type to search plugins", "web", 1),
+			want:      codexPanelManual,
+			wantPanel: "/plugins",
+		},
+		{
+			name: "theme picker with filter typed",
+			screen: "  Select Syntax Theme\n  catppuccin\n› catppuccin-mocha (current)\n\n  Press enter to confirm or esc to go back\n",
+			want:   codexPanelManual, wantPanel: "/theme",
+		},
+		{
+			name: "feedback upload logs confirmation",
+			screen: "  Upload logs?\n\n  The following files will be sent:\n    • codex-logs.log\n\n› 1. Yes  Share the current Codex session logs\n  2. No\n\n  Press enter to confirm or esc to go back\n",
+			want:   codexPanelManual, wantPanel: "/feedback",
+		},
+
+		// Resume-session list (must block send and never press Esc).
+		{name: "codex resume cli", fixture: "codex-panel-resume", want: codexPanelResume, wantPanel: "/resume"},
+		{
+			name: "slash resume inside session",
+			screen: " Resume a previous session\n\n Type to search   Filter: [Cwd] All\n\n  No sessions yet\n\n" +
+				"──────────────────────────────────────── 0 / 0 · 100% ─\n" +
+				" enter resume   esc exit   ctrl+c exit   tab focus   ←/→ option\n" +
+				" ctrl+o comfy   ctrl+t preview   ctrl+e exp   ↑/↓ browse\n",
+			want:      codexPanelResume,
+			wantPanel: "/resume",
+		},
+
+		// Must NOT press Esc: inline /status, transcript viewer, composer/draft,
+		// running turn, questions, approvals, hooks review, folder trust, auth, updates, unknown.
+		{name: "inline status above composer", fixture: "codex-panel-status-inline", want: codexPanelNone},
+		{name: "transcript overlay (esc edits prev)", fixture: "codex-panel-transcript", want: codexPanelNone},
+		{name: "idle composer", screen: codexComposerScreen(""), want: codexPanelNone},
+		{name: "composer with typed draft", screen: codexComposerScreen("keep my draft text"), want: codexPanelNone},
+		{name: "running turn", screen: "• Working (4s • esc to interrupt)\n\n› Ask Codex to do anything\n", want: codexPanelNone},
+		{name: "question expanded", fixture: "codex-question-expanded", want: codexPanelNone},
+		{name: "question queued", fixture: "codex-question-queued", want: codexPanelNone},
+		{name: "folder trust", fixture: "codex-folder-trust", want: codexPanelNone},
+		{name: "folder child trust", fixture: "codex-folder-child", want: codexPanelNone},
+		{name: "update npm", fixture: "codex-update-npm", want: codexPanelNone},
+		{name: "update curl", fixture: "codex-update-curl", want: codexPanelNone},
+		{name: "auth api key", fixture: "codex-auth-apikey", want: codexPanelNone},
+		{name: "auth browser", fixture: "codex-auth-browser", want: codexPanelNone},
+		{name: "auth device", fixture: "codex-auth-device", want: codexPanelNone},
+		{name: "hooks need review fixture", fixture: "codex-hooks-review", want: codexPanelNone},
+		{
+			name:   "command approval",
+			screen: "Would you like to run the following command?\n\n  $ git status\n\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently\n\n  Press enter to confirm or esc to cancel\n",
+			want:   codexPanelNone,
+		},
+		{
+			name:   "network approval",
+			screen: "Allow network access?\n\n  example.com\n\n› 1. Allow once\n  2. Deny\n\n  Enter to confirm · Esc to cancel\n",
+			want:   codexPanelNone,
+		},
+		{
+			name:   "directory trust on startup",
+			screen: "Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n",
+			want:   codexPanelNone,
+		},
+		{
+			name:   "unrecognised screen",
+			screen: "Some arbitrary terminal output\nwith no known Codex panel footer\n",
+			want:   codexPanelNone,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := tc.screen
+			if tc.fixture != "" {
+				screen = readDialogFixture(t, tc.fixture)
+			}
+			got, panel := detectCodexPanel(screen)
+			if got != tc.want || panel != tc.wantPanel {
+				t.Errorf("detectCodexPanel(%s) = (%v, %q), want (%v, %q)", tc.name, got, panel, tc.want, tc.wantPanel)
+			}
+		})
+	}
+}
+
+func simCodexAgent(t *testing.T) (*fakeHerdr, *Super, *fakePane) {
+	t.Helper()
+	fastCodexPanelTimings(t)
+	wait := promptConfirmWait
+	promptConfirmWait = time.Second
+	t.Cleanup(func() { promptConfirmWait = wait })
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	f.add("wA", "w", "worker-1", "codex", "/")
+	p := f.panes["wA:p1"]
+	p.status = "done"
+	return f, sp, p
+}
+
+func acceptCodexPrompt(p *fakePane) {
+	p.onPrompt = func(text string) {
+		p.seq++
+		p.said = append(p.said, text)
+		p.screen = "› " + text + "\n" + codexComposerScreen("")
+	}
+}
+
+func TestPromptDismissesCodexSingleAndNestedPanels(t *testing.T) {
+	diffScreen := readDialogFixture(t, "codex-panel-diff")
+	modelScreen := readDialogFixture(t, "codex-panel-model")
+	effortScreen := readDialogFixture(t, "codex-panel-model-effort")
+	permScreen := readDialogFixture(t, "codex-panel-permissions")
+	hooksScreen := readDialogFixture(t, "codex-panel-hooks")
+
+	for _, tc := range []struct {
+		name    string
+		screens []string
+		wantEsc int
+	}{
+		{name: "diff single esc", screens: []string{diffScreen}, wantEsc: 1},
+		{name: "permissions single esc", screens: []string{permScreen}, wantEsc: 1},
+		{name: "hooks viewer single esc", screens: []string{hooksScreen}, wantEsc: 1},
+		{name: "nested model effort two escs", screens: []string{effortScreen, modelScreen}, wantEsc: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, sp, p := simCodexAgent(t)
+			acceptCodexPrompt(p)
+			stage := 0
+			p.screen = tc.screens[0]
+			p.onKeys = func(keys []string) {
+				if len(keys) == 1 && keys[0] == "esc" {
+					stage++
+					if stage < len(tc.screens) {
+						p.screen = tc.screens[stage]
+					} else {
+						p.screen = codexComposerScreen("")
+					}
+				}
+			}
+
+			if err := promptOnce(t, sp, "hello after panel"); err != nil {
+				t.Fatalf("Prompt failed: %v", err)
+			}
+			if len(p.sentKeys) != tc.wantEsc {
+				t.Errorf("sentKeys = %v, want %d Esc presses", p.sentKeys, tc.wantEsc)
+			}
+			if len(p.said) != 1 || p.said[0] != "hello after panel" {
+				t.Errorf("said = %q, want [hello after panel]", p.said)
+			}
+			if n := f.count("agent.prompt"); n != 1 {
+				t.Errorf("agent.prompt = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestPromptChecksInputReadyAndDraftAfterClosingPanel(t *testing.T) {
+	t.Run("preserves earlier draft revealed after closing panel", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = codexComposerScreen("earlier user draft")
+			}
+		}
+
+		err := promptOnce(t, sp, "new message")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexDraftPresentCode {
+			t.Fatalf("error = %v, want %s", err, codexDraftPresentCode)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Errorf("sentKeys = %v, want [esc]", p.sentKeys)
+		}
+		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+			t.Errorf("must not submit over existing draft: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+		}
+	})
+
+	t.Run("refuses to submit if input is not ready after panel closes", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = "Loading session view..."
+			}
+		}
+
+		err := promptOnce(t, sp, "new message")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
+			t.Fatalf("error = %v, want %s", err, codexPanelOpenCode)
+		}
+		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+			t.Errorf("must not submit when composer is not ready: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+		}
+	})
+}
+
+func TestPromptRefusesManualPanelsNamingPanelWithoutEsc(t *testing.T) {
+	cases := []struct {
+		fixture   string
+		wantPanel string
+	}{
+		{"codex-panel-rename", "/rename"},
+		{"codex-panel-feedback", "/feedback"},
+		{"codex-panel-review-custom", "/review"},
+		{"codex-panel-statusline", "/statusline"},
+		{"codex-panel-experimental", "/experimental"},
+		{"codex-panel-keymap-edit", "/keymap"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fixture, func(t *testing.T) {
+			f, sp, p := simCodexAgent(t)
+			p.screen = readDialogFixture(t, tc.fixture)
+
+			err := promptOnce(t, sp, "do not lose work")
+			var he *HerdrError
+			if !errors.As(err, &he) || he.Code != codexPanelManualCode {
+				t.Fatalf("error = %v, want %s", err, codexPanelManualCode)
+			}
+			if !strings.Contains(he.Message, tc.wantPanel) {
+				t.Errorf("message = %q, want panel name %q", he.Message, tc.wantPanel)
+			}
+			if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 || len(p.said) != 0 {
+				t.Errorf("must not press Esc or submit on %s: keys=%v prompts=%d", tc.fixture, p.sentKeys, f.count("agent.prompt"))
+			}
+		})
+	}
+}
+
+func TestPromptWaitsForConcurrentCodexModelSwitch(t *testing.T) {
+	f, sp, p := simCodexAgent(t)
+	h := sp.s.herdr
+	oldConfirm := codexModelConfirmWait
+	codexModelConfirmWait = 2 * time.Second
+	t.Cleanup(func() { codexModelConfirmWait = oldConfirm })
+
+	p.screen = codexComposerScreen("")
+	pickerOpened := make(chan struct{})
+	releasePickerRead := make(chan struct{})
+
+	p.onPrompt = func(cmd string) {
+		if strings.HasPrefix(cmd, "/model ") {
+			p.screen = readDialogFixture(t, "codex-panel-model")
+			close(pickerOpened)
+			<-releasePickerRead
+		} else {
+			p.seq++
+			p.said = append(p.said, cmd)
+		}
+	}
+	p.onKeys = func(keys []string) {
+		if len(keys) == 1 && keys[0] == "esc" {
+			p.screen = codexComposerScreen("")
+		}
+	}
+
+	switchDone := make(chan error, 1)
+	go func() {
+		_, _, err := h.switchCodexModel(context.Background(), "wA:p1", "nonexistent", "")
+		switchDone <- err
+	}()
+
+	<-pickerOpened
+
+	promptDone := make(chan error, 1)
+	go func() {
+		promptDone <- h.Prompt(context.Background(), "wA:p1", "follow up after model switch")
+	}()
+
+	// Give the concurrent Prompt time to hit the per-pane model-switch barrier;
+	// it must not close the model picker that switchCodexModel opened itself.
+	time.Sleep(40 * time.Millisecond)
+	if len(p.sentKeys) != 0 {
+		t.Fatalf("concurrent Prompt sent keys %v while switchCodexModel owned the picker", p.sentKeys)
+	}
+
+	close(releasePickerRead)
+
+	var swErr *HerdrError
+	if err := <-switchDone; !errors.As(err, &swErr) || swErr.Code != "codex_model_rejected" {
+		t.Fatalf("switchCodexModel err = %v, want codex_model_rejected", err)
+	}
+	if err := <-promptDone; err != nil {
+		t.Fatalf("concurrent Prompt err = %v, want nil after switch completes", err)
+	}
+	// Only switchCodexModel's own closeCodexModelPicker should have sent Esc (1 total).
+	if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+		t.Errorf("sentKeys = %v, want single esc from switchCodexModel only", p.sentKeys)
+	}
+	if len(p.said) != 1 || p.said[0] != "follow up after model switch" {
+		t.Errorf("said = %q, want [follow up after model switch]", p.said)
+	}
+	_ = f
+}
+
+func TestPromptStopsWhenCodexPanelDoesNotChange(t *testing.T) {
+	f, sp, p := simCodexAgent(t)
+	p.screen = readDialogFixture(t, "codex-panel-diff")
+
+	err := promptOnce(t, sp, "do not swallow")
+	var he *HerdrError
+	if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
+		t.Fatalf("error = %v, want %s", err, codexPanelOpenCode)
+	}
+	if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+		t.Errorf("sentKeys = %v, want single esc then stop", p.sentKeys)
+	}
+	if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+		t.Errorf("prompt must not be sent when panel stays open: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+	}
+}
+
+func TestPromptStopsAfterThreeCodexEscPresses(t *testing.T) {
+	f, sp, p := simCodexAgent(t)
+	stages := []string{
+		"  Layer 1\n  Press esc to close.",
+		"  Layer 2\n  Press esc to close.",
+		"  Layer 3\n  Press esc to close.",
+		"  Layer 4\n  Press esc to close.",
+	}
+	idx := 0
+	p.screen = stages[0]
+	p.onKeys = func(keys []string) {
+		if len(keys) == 1 && keys[0] == "esc" && idx+1 < len(stages) {
+			idx++
+			p.screen = stages[idx]
+		}
+	}
+
+	err := promptOnce(t, sp, "still covered")
+	var he *HerdrError
+	if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
+		t.Fatalf("error = %v, want %s", err, codexPanelOpenCode)
+	}
+	if len(p.sentKeys) != 3 {
+		t.Errorf("sentKeys = %v, want at most 3 Esc presses", p.sentKeys)
+	}
+	if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+		t.Errorf("prompt must not be sent after max Esc tries: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+	}
+}
+
+func TestPromptRefusesCodexResumePickerWithoutEsc(t *testing.T) {
+	f, sp, p := simCodexAgent(t)
+	p.status = "unknown"
+	p.screen = readDialogFixture(t, "codex-panel-resume")
+
+	err := promptOnce(t, sp, "do not pick first session")
+	var he *HerdrError
+	if !errors.As(err, &he) || he.Code != codexResumePickerCode {
+		t.Fatalf("error = %v, want %s", err, codexResumePickerCode)
+	}
+	if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 {
+		t.Errorf("must send nothing on resume picker: keys=%v prompts=%d texts=%d", p.sentKeys, f.count("agent.prompt"), f.count("pane.send_text"))
+	}
+}
+
+func TestPromptNeverPressesEscOnProtectedCodexScreens(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   string
+		screen   string
+		wantCode string
+	}{
+		{name: "question", status: "done", screen: readDialogFixture(t, "codex-question-expanded"), wantCode: "agent_blocked"},
+		{name: "hooks review fixture", status: "done", screen: readDialogFixture(t, "codex-hooks-review"), wantCode: "agent_blocked"},
+		{name: "folder trust", status: "done", screen: readDialogFixture(t, "codex-folder-trust"), wantCode: "agent_blocked"},
+		{name: "api key auth", status: "done", screen: readDialogFixture(t, "codex-auth-apikey"), wantCode: "agent_blocked"},
+		{name: "running turn with panel text", status: "working", screen: readDialogFixture(t, "codex-panel-diff"), wantCode: ""},
+		{name: "typed draft in composer", status: "idle", screen: codexComposerScreen("existing input"), wantCode: ""},
+		{name: "transcript overlay", status: "done", screen: readDialogFixture(t, "codex-panel-transcript"), wantCode: ""},
+		{name: "unrecognised screen", status: "idle", screen: "random screen output", wantCode: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sp, p := simCodexAgent(t)
+			p.status = tc.status
+			p.screen = tc.screen
+			if tc.wantCode == "" {
+				p.onPrompt = func(text string) {
+					p.seq++
+					p.said = append(p.said, text)
+				}
+			}
+
+			err := promptOnce(t, sp, "hello")
+			if len(p.sentKeys) != 0 {
+				t.Errorf("pressed keys %v on %s, want none", p.sentKeys, tc.name)
+			}
+			if tc.wantCode != "" {
+				var he *HerdrError
+				if !errors.As(err, &he) || he.Code != tc.wantCode {
+					t.Errorf("error = %v, want code %s", err, tc.wantCode)
+				}
+			} else if err != nil {
+				t.Errorf("unexpected error on %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestPromptLeavesClaudeAndAgyUnchanged(t *testing.T) {
+	diffScreen := readDialogFixture(t, "codex-panel-diff")
+	for _, kind := range []string{"claude", "agy"} {
+		t.Run(kind, func(t *testing.T) {
+			fastCodexPanelTimings(t)
+			wait := promptConfirmWait
+			promptConfirmWait = time.Second
+			t.Cleanup(func() { promptConfirmWait = wait })
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			f.add("wA", "w", "worker-1", kind, "/")
+			p := f.panes["wA:p1"]
+			p.status = "idle"
+			p.screen = diffScreen
+			p.onPrompt = func(text string) {
+				p.seq++
+				p.said = append(p.said, text)
+			}
+
+			if err := promptOnce(t, sp, "hello"); err != nil {
+				t.Fatalf("Prompt(%s) failed: %v", kind, err)
+			}
+			if len(p.sentKeys) != 0 {
+				t.Errorf("%s sent keys %v, want none", kind, p.sentKeys)
+			}
+		})
+	}
+}
+
+func TestPaneSubmitCodexPanelAndResumeResponses(t *testing.T) {
+	fastCodexPanelTimings(t)
+	wait := promptConfirmWait
+	promptConfirmWait = time.Second
+	t.Cleanup(func() { promptConfirmWait = wait })
+
+	t.Run("dismisses panel then submits", func(t *testing.T) {
+		s, f, pane := chatServer(t, 0, "codex")
+		p := f.panes[pane]
+		p.status = "done"
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		acceptCodexPrompt(p)
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = codexComposerScreen("")
+			}
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/panes/"+pane+"/submit", strings.NewReader(`{"text":"after diff"}`))
+		rec := httptest.NewRecorder()
+		s.NodeRoutes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Errorf("sentKeys = %v, want [esc]", p.sentKeys)
+		}
+		if len(p.said) != 1 || p.said[0] != "after diff" {
+			t.Errorf("said = %q, want [after diff]", p.said)
+		}
+	})
+
+	t.Run("resume picker returns 409 with code and plain reason", func(t *testing.T) {
+		s, f, pane := chatServer(t, 0, "codex")
+		p := f.panes[pane]
+		p.status = "unknown"
+		p.screen = readDialogFixture(t, "codex-panel-resume")
+
+		req := httptest.NewRequest(http.MethodPost, "/api/panes/"+pane+"/submit", strings.NewReader(`{"text":"hello"}`))
+		rec := httptest.NewRecorder()
+		s.NodeRoutes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if body["code"] != codexResumePickerCode || body["error"] != codexResumePickerMessage {
+			t.Errorf("body = %+v, want code=%s error=%q", body, codexResumePickerCode, codexResumePickerMessage)
+		}
+		if len(p.sentKeys) != 0 || len(p.said) != 0 {
+			t.Errorf("sent keys=%v said=%q, want none", p.sentKeys, p.said)
+		}
+	})
+
+	t.Run("manual panel returns 409 naming panel without Esc", func(t *testing.T) {
+		s, f, pane := chatServer(t, 0, "codex")
+		p := f.panes[pane]
+		p.status = "done"
+		p.screen = readDialogFixture(t, "codex-panel-statusline")
+
+		req := httptest.NewRequest(http.MethodPost, "/api/panes/"+pane+"/submit", strings.NewReader(`{"text":"hello"}`))
+		rec := httptest.NewRecorder()
+		s.NodeRoutes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if body["code"] != codexPanelManualCode || !strings.Contains(body["error"], "/statusline") {
+			t.Errorf("body = %+v, want code=%s naming /statusline", body, codexPanelManualCode)
+		}
+		if len(p.sentKeys) != 0 || len(p.said) != 0 {
+			t.Errorf("sent keys=%v said=%q, want none", p.sentKeys, p.said)
+		}
+	})
+
+	t.Run("stuck panel returns 409 with code and plain reason", func(t *testing.T) {
+		s, f, pane := chatServer(t, 0, "codex")
+		p := f.panes[pane]
+		p.status = "done"
+		p.screen = readDialogFixture(t, "codex-panel-permissions")
+
+		req := httptest.NewRequest(http.MethodPost, "/api/panes/"+pane+"/submit", strings.NewReader(`{"text":"hello"}`))
+		rec := httptest.NewRecorder()
+		s.NodeRoutes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if body["code"] != codexPanelOpenCode || body["error"] != codexPanelOpenMessage {
+			t.Errorf("body = %+v, want code=%s error=%q", body, codexPanelOpenCode, codexPanelOpenMessage)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 0 {
+			t.Errorf("sent keys=%v said=%q, want [esc] and no prompt", p.sentKeys, p.said)
+		}
+	})
+}
+
+func TestSuperDeliveryCodexPanelDismissFailureAndRetry(t *testing.T) {
+	t.Run("duomu send closes panel and delivers", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", PaneID: "wA:p1", Kind: "codex", Thread: mainThread}
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest(http.MethodPost, "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"run tests"}`)))
+		if rec.Code != http.StatusAccepted || len(sp.st.Entries) != 1 {
+			t.Fatalf("superSend = %d %s", rec.Code, rec.Body.String())
+		}
+		tr := sp.st.trigger(sp.st.Entries[0].TriggerID)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		acceptCodexPrompt(p)
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = codexComposerScreen("")
+			}
+		}
+
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+
+		if tr.Status != "delivered" {
+			t.Fatalf("trigger status = %q, want delivered (receipt=%+v)", tr.Status, tr.Receipt)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 1 {
+			t.Errorf("sentKeys=%v said=%d, want [esc] and 1 send", p.sentKeys, len(p.said))
+		}
+	})
+
+	t.Run("duomu send fails immediately on resume picker", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", PaneID: "wA:p1", Kind: "codex", Thread: mainThread}
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest(http.MethodPost, "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"run tests"}`)))
+		if rec.Code != http.StatusAccepted || len(sp.st.Entries) != 1 {
+			t.Fatalf("superSend = %d %s", rec.Code, rec.Body.String())
+		}
+		tr := sp.st.trigger(sp.st.Entries[0].TriggerID)
+		p.screen = readDialogFixture(t, "codex-panel-resume")
+
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+
+		if tr.Status != "failed" {
+			t.Fatalf("trigger status = %q, want failed", tr.Status)
+		}
+		if tr.Receipt == nil || tr.Receipt.Reason != codexResumePickerMessage {
+			t.Fatalf("receipt = %+v, want reason %q", tr.Receipt, codexResumePickerMessage)
+		}
+		if tr.RetryCount != 0 || len(p.sentKeys) != 0 || len(p.said) != 0 {
+			t.Errorf("retries=%d keys=%v said=%q, want 0/none/none", tr.RetryCount, p.sentKeys, p.said)
+		}
+	})
+
+	t.Run("duomu send fails naming manual panel without Esc", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", PaneID: "wA:p1", Kind: "codex", Thread: mainThread}
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest(http.MethodPost, "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"run tests"}`)))
+		if rec.Code != http.StatusAccepted || len(sp.st.Entries) != 1 {
+			t.Fatalf("superSend = %d %s", rec.Code, rec.Body.String())
+		}
+		tr := sp.st.trigger(sp.st.Entries[0].TriggerID)
+		p.screen = readDialogFixture(t, "codex-panel-experimental")
+
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+
+		if tr.Status != "failed" {
+			t.Fatalf("trigger status = %q, want failed", tr.Status)
+		}
+		if tr.Receipt == nil || !strings.Contains(tr.Receipt.Reason, "/experimental") {
+			t.Fatalf("receipt = %+v, want reason naming /experimental", tr.Receipt)
+		}
+		if tr.RetryCount != 0 || len(p.sentKeys) != 0 || len(p.said) != 0 {
+			t.Errorf("retries=%d keys=%v said=%q, want 0/none/none", tr.RetryCount, p.sentKeys, p.said)
+		}
+	})
+
+	t.Run("worker retry dismisses closable model picker instead of holding as dialog", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		const sessID = "00000000-0000-7000-8000-000000000099"
+		codexHome := filepath.Join(sp.s.home, ".codex")
+		t.Setenv("CODEX_HOME", codexHome)
+		rolloutDir := filepath.Join(codexHome, "sessions", "2027", "01", "02")
+		if err := os.MkdirAll(rolloutDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rollout := filepath.Join(rolloutDir, "rollout-2027-01-02T00-00-00-"+sessID+".jsonl")
+		if err := os.WriteFile(rollout, []byte(`{"type":"session_meta","payload":{"id":"`+sessID+`","cwd":"/"}}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.session = sessID
+		sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", PaneID: "wA:p1", Kind: "codex", Session: sessID, Thread: mainThread}
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest(http.MethodPost, "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"retry payload"}`)))
+		if rec.Code != http.StatusAccepted || len(sp.st.Entries) != 1 {
+			t.Fatalf("superSend = %d %s", rec.Code, rec.Body.String())
+		}
+		tr := sp.st.trigger(sp.st.Entries[0].TriggerID)
+		tr.RetryCount = 1
+		p.screen = readDialogFixture(t, "codex-panel-model")
+		acceptCodexPrompt(p)
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = codexComposerScreen("")
+			}
+		}
+
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+
+		if tr.Status != "delivered" {
+			t.Fatalf("retry trigger status = %q, want delivered (receipt=%+v)", tr.Status, tr.Receipt)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 1 {
+			t.Errorf("sentKeys=%v said=%d, want [esc] and 1 send", p.sentKeys, len(p.said))
+		}
+	})
+}
