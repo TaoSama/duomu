@@ -488,6 +488,23 @@ for (const [where, { input, send, hash, done, confirm, enter, leave }] of Object
     await value(page, input, "");
   });
 
+  if (input === GH) test("GitHub task: retrying a typed task after switching items reuses its client_id", async (t) => {
+    const page = await start(t);
+    await click(page, "answer");
+    await leave(page);
+    assert.equal(await page.locator(input).inputValue(), "第一条");
+    const again = await click(page);
+    assert.ok(again.ids[0], "has a client_id");
+    assert.equal(again.ids[1], again.ids[0]);
+    assert.ok(again.notices.includes(AGAIN.zh), again.notices);
+    for (const words of done) assert.ok(!again.notices.includes(words), again.notices);
+    assert.equal(await page.locator(input).inputValue(), "第一条");
+    const next = await click(page);
+    assert.notEqual(next.ids[2], next.ids[0]);
+    assert.ok(next.notices.includes(done[0]), next.notices);
+    await value(page, input, "");
+  });
+
   test(`${where}: the same words typed again, or after leaving, are a message of their own`, async (t) => {
     const page = await start(t);
     await click(page, "answer");

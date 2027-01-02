@@ -36,7 +36,7 @@
     let comment = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
-    const outgoing = new Map(), drafts = new Map(), outKey = (id, kind) => `${kind} ${id}`;
+    const outgoing = new Map(), drafts = new Map(), taskEdits = new Map(), outKey = (id, kind) => `${kind} ${id}`;
     const waiting = (id, kind) => { const out = outgoing.get(outKey(id, kind)); return out?.through ? null : out; };
     const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, externalImages: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
@@ -198,6 +198,7 @@
         shownAccount = data.login;
         seen.clear();
         drafts.clear();
+        taskEdits.clear();
         select("");
         picking = true;
       }
@@ -271,9 +272,9 @@
       const it = current();
       if (it && !data.canRead) seen.set(id, it.version);
       mode = it?.number ? "comment" : "collie";
-      comment = it ? drafts.get(outKey(id, "comment")) ?? "" : "";
-      task = it ? drafts.get(outKey(id, "collie")) ?? defaultTask(it) : "";
-      taskEdit = {};
+      comment = it ? drafts.get(outKey(id, "comment")) ?? waiting(id, "comment")?.text ?? "" : "";
+      task = it ? drafts.get(outKey(id, "collie")) ?? waiting(id, "collie")?.text ?? defaultTask(it) : "";
+      taskEdit = it && taskEdits.get(id) || {};
     }
 
     const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
@@ -422,7 +423,7 @@
       if (outgoing.get(key) === out) outgoing.delete(key);
       if (out.rewritten || !text.startsWith(out.text)) return;
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
-      if (next) drafts.set(key, next); else drafts.delete(key);
+      if (next) drafts.set(key, next); else { drafts.delete(key); if (!isComment) taskEdits.delete(id); }
       if (!open) return;
       if (isComment) comment = next; else task = next;
       if (!box) return;
@@ -441,7 +442,6 @@
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       busy(button);
       outgoing.set(key, out);
-      drafts.set(key, out.text);
       syncSend();
       try {
         if (isComment) {
@@ -503,7 +503,7 @@
           comment = value;
           if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
-        else { task = value; taskEdit = {}; }
+        else { task = value; taskEdit = {}; taskEdits.set(cur, taskEdit); }
       }
     });
     root.addEventListener("change", (e) => {
