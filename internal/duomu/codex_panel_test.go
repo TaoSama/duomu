@@ -41,16 +41,35 @@ func TestDetectCodexPanelFixtures(t *testing.T) {
 		want      codexPanelKind
 		wantPanel string
 	}{
-		// Positively recognised first-level closable panels confirmed read-only/non-editable on real codex-cli 0.153.4.
-		{name: "diff pager", fixture: "codex-panel-diff", want: codexPanelClosable, wantPanel: "/diff"},
-		{name: "model picker", fixture: "codex-panel-model", want: codexPanelClosable, wantPanel: "/model"},
-		{name: "permissions picker", fixture: "codex-panel-permissions", want: codexPanelClosable, wantPanel: "/permissions"},
-		{name: "hooks viewer", fixture: "codex-panel-hooks", want: codexPanelClosable, wantPanel: "/hooks"},
+		// Positively recognised first-level closable panels confirmed read-only/non-editable (0.153.4 & 0.173.0, wide & narrow).
+		{name: "diff pager 0.153", fixture: "codex-panel-diff", want: codexPanelClosable, wantPanel: "/diff"},
+		{name: "diff pager 0.173 wide", fixture: "codex-panel-diff-0173-wide", want: codexPanelClosable, wantPanel: "/diff"},
+		{name: "diff pager 0.173 narrow", fixture: "codex-panel-diff-0173-narrow", want: codexPanelClosable, wantPanel: "/diff"},
+		{name: "model picker 0.153", fixture: "codex-panel-model", want: codexPanelClosable, wantPanel: "/model"},
+		{name: "model picker 0.173 wide", fixture: "codex-panel-model-0173-wide", want: codexPanelClosable, wantPanel: "/model"},
+		{name: "model picker 0.173 narrow", fixture: "codex-panel-model-0173-narrow", want: codexPanelClosable, wantPanel: "/model"},
+		{name: "permissions picker 0.153", fixture: "codex-panel-permissions", want: codexPanelClosable, wantPanel: "/permissions"},
+		{name: "permissions picker 0.173 narrow", fixture: "codex-panel-permissions-0173-narrow", want: codexPanelClosable, wantPanel: "/permissions"},
+		{name: "hooks viewer 0.153", fixture: "codex-panel-hooks", want: codexPanelClosable, wantPanel: "/hooks"},
+		{name: "hooks viewer 0.173 wide", fixture: "codex-panel-hooks-0173-wide", want: codexPanelClosable, wantPanel: "/hooks"},
+		{name: "hooks viewer 0.173 narrow", fixture: "codex-panel-hooks-0173-narrow", want: codexPanelClosable, wantPanel: "/hooks"},
 
 		// Recognised interactive/filterable/editable/nested panels: DO NOT press Esc, fail naming the panel.
-		{name: "model effort sub-panel", fixture: "codex-panel-model-effort", want: codexPanelManual, wantPanel: "/model"},
-		{name: "hooks detail sub-panel", fixture: "codex-panel-hooks-detail", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "model effort sub-panel 0.153", fixture: "codex-panel-model-effort", want: codexPanelManual, wantPanel: "/model"},
+		{name: "model effort sub-panel 0.173", fixture: "codex-panel-model-effort-0173", want: codexPanelManual, wantPanel: "/model"},
+		{name: "hooks detail sub-panel 0.153", fixture: "codex-panel-hooks-detail", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "hooks detail sub-panel 0.173", fixture: "codex-panel-hooks-detail-0173", want: codexPanelManual, wantPanel: "/hooks"},
 		{name: "two-column filtered theme no matches", fixture: "codex-panel-theme-twocol", want: codexPanelManual, wantPanel: "/theme"},
+		{name: "theme 0.173 wide no matches", fixture: "codex-panel-theme-0173-wide", want: codexPanelManual, wantPanel: "/theme"},
+		{name: "theme 0.173 narrow no matches", fixture: "codex-panel-theme-0173-narrow", want: codexPanelManual, wantPanel: "/theme"},
+		{name: "keymap 0.173 narrow wrapped footer", fixture: "codex-panel-keymap-0173-narrow", want: codexPanelManual, wantPanel: "/keymap"},
+		{name: "resume 0.173 narrow", fixture: "codex-panel-resume-0173-narrow", want: codexPanelResume, wantPanel: "/resume"},
+		{name: "rename 0.173 wide", fixture: "codex-panel-rename-0173-wide", want: codexPanelManual, wantPanel: "/rename"},
+		{name: "rename 0.173 narrow unnamed", fixture: "codex-panel-rename-0173-narrow", want: codexPanelManual, wantPanel: "/rename"},
+		{name: "statusline 0.173 narrow", fixture: "codex-panel-statusline-0173-narrow", want: codexPanelManual, wantPanel: "/statusline"},
+		{name: "experimental 0.173 narrow", fixture: "codex-panel-experimental-0173-narrow", want: codexPanelManual, wantPanel: "/experimental"},
+		{name: "plugins 0.173 wide", fixture: "codex-panel-plugins-0173-wide", want: codexPanelManual, wantPanel: "/plugins"},
+		{name: "skills 0.173 wide", fixture: "codex-panel-skills-0173-wide", want: codexPanelManual, wantPanel: "/skills"},
 		{
 			name:      "two-column filtered theme with matches",
 			screen:    strings.Replace(readDialogFixture(t, "codex-panel-theme-twocol"), "  no matches", "› solarized-dark", 1),
@@ -189,25 +208,30 @@ func acceptCodexPrompt(p *fakePane) {
 
 func TestPromptDismissesCodexFirstLevelPanelsWithSingleEsc(t *testing.T) {
 	diffScreen := readDialogFixture(t, "codex-panel-diff")
+	diff0173Screen := readDialogFixture(t, "codex-panel-diff-0173-wide")
 	modelScreen := readDialogFixture(t, "codex-panel-model")
 	permScreen := readDialogFixture(t, "codex-panel-permissions")
 	hooksScreen := readDialogFixture(t, "codex-panel-hooks")
+	hooks0173Screen := readDialogFixture(t, "codex-panel-hooks-0173-wide")
 
 	for _, tc := range []struct {
-		name   string
-		screen string
+		name    string
+		screen  string
+		wantKey string
 	}{
-		{name: "diff single esc", screen: diffScreen},
-		{name: "model single esc", screen: modelScreen},
-		{name: "permissions single esc", screen: permScreen},
-		{name: "hooks viewer single esc", screen: hooksScreen},
+		{name: "diff 0.153 single q", screen: diffScreen, wantKey: "q"},
+		{name: "diff 0.173 single q", screen: diff0173Screen, wantKey: "q"},
+		{name: "model single esc", screen: modelScreen, wantKey: "esc"},
+		{name: "permissions single esc", screen: permScreen, wantKey: "esc"},
+		{name: "hooks viewer 0.153 single esc", screen: hooksScreen, wantKey: "esc"},
+		{name: "hooks viewer 0.173 single esc", screen: hooks0173Screen, wantKey: "esc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, sp, p := simCodexAgent(t)
 			acceptCodexPrompt(p)
 			p.screen = tc.screen
 			p.onKeys = func(keys []string) {
-				if len(keys) == 1 && keys[0] == "esc" {
+				if len(keys) == 1 && keys[0] == tc.wantKey {
 					p.screen = codexComposerScreen("")
 				}
 			}
@@ -215,8 +239,8 @@ func TestPromptDismissesCodexFirstLevelPanelsWithSingleEsc(t *testing.T) {
 			if err := promptOnce(t, sp, "hello after panel"); err != nil {
 				t.Fatalf("Prompt failed: %v", err)
 			}
-			if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-				t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
+			if len(p.sentKeys) != 1 || p.sentKeys[0] != tc.wantKey {
+				t.Errorf("sentKeys = %v, want single %s", p.sentKeys, tc.wantKey)
 			}
 			if len(p.said) != 1 || p.said[0] != "hello after panel" {
 				t.Errorf("said = %q, want [hello after panel]", p.said)
@@ -233,7 +257,7 @@ func TestPromptChecksInputReadyAndDraftAfterClosingPanel(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = codexComposerScreen("earlier user draft")
 			}
 		}
@@ -243,8 +267,8 @@ func TestPromptChecksInputReadyAndDraftAfterClosingPanel(t *testing.T) {
 		if !errors.As(err, &he) || he.Code != codexDraftPresentCode {
 			t.Fatalf("error = %v, want %s", err, codexDraftPresentCode)
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Errorf("sentKeys = %v, want [esc]", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Errorf("sentKeys = %v, want [q]", p.sentKeys)
 		}
 		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
 			t.Errorf("must not submit over existing draft: prompts=%d said=%q", f.count("agent.prompt"), p.said)
@@ -255,7 +279,7 @@ func TestPromptChecksInputReadyAndDraftAfterClosingPanel(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = "Loading session view..."
 			}
 		}
@@ -381,8 +405,8 @@ func TestPromptStopsWhenCodexPanelDoesNotChange(t *testing.T) {
 	if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
 		t.Fatalf("error = %v, want %s", err, codexPanelOpenCode)
 	}
-	if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-		t.Errorf("sentKeys = %v, want single esc then stop", p.sentKeys)
+	if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+		t.Errorf("sentKeys = %v, want single q then stop", p.sentKeys)
 	}
 	if f.count("agent.prompt") != 0 || len(p.said) != 0 {
 		t.Errorf("prompt must not be sent when panel stays open: prompts=%d said=%q", f.count("agent.prompt"), p.said)
@@ -390,12 +414,12 @@ func TestPromptStopsWhenCodexPanelDoesNotChange(t *testing.T) {
 }
 
 func TestPromptStopsAfterOneCodexEscWhenStillCovered(t *testing.T) {
-	t.Run("redrawing diff still covered stops after one Esc naming /diff", func(t *testing.T) {
+	t.Run("redrawing diff still covered stops after one q naming /diff", func(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
 		diff := readDialogFixture(t, "codex-panel-diff")
 		p.screen = "line A\n" + diff
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				// Screen changes slightly above /diff, but /diff is still covering input.
 				p.screen = "line B\n" + diff
 			}
@@ -406,19 +430,19 @@ func TestPromptStopsAfterOneCodexEscWhenStillCovered(t *testing.T) {
 		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/diff") {
 			t.Fatalf("error = %v, want %s naming /diff", err, codexPanelOpenCode)
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Errorf("sentKeys = %v, want single q", p.sentKeys)
 		}
 		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
 			t.Errorf("prompt must not be sent when still covered: prompts=%d said=%q", f.count("agent.prompt"), p.said)
 		}
 	})
 
-	t.Run("panel falling back to another panel stops after one Esc naming remaining panel", func(t *testing.T) {
+	t.Run("panel falling back to another panel stops after one close key naming remaining panel", func(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = readDialogFixture(t, "codex-panel-permissions")
 			}
 		}
@@ -428,8 +452,8 @@ func TestPromptStopsAfterOneCodexEscWhenStillCovered(t *testing.T) {
 		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/permissions") {
 			t.Fatalf("error = %v, want %s naming /permissions", err, codexPanelOpenCode)
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Errorf("sentKeys = %v, want single q", p.sentKeys)
 		}
 		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
 			t.Errorf("prompt must not be sent: prompts=%d said=%q", f.count("agent.prompt"), p.said)
@@ -538,7 +562,7 @@ func TestPaneSubmitCodexPanelAndResumeResponses(t *testing.T) {
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		acceptCodexPrompt(p)
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = codexComposerScreen("")
 			}
 		}
@@ -549,8 +573,8 @@ func TestPaneSubmitCodexPanelAndResumeResponses(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Errorf("sentKeys = %v, want [esc]", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Errorf("sentKeys = %v, want [q]", p.sentKeys)
 		}
 		if len(p.said) != 1 || p.said[0] != "after diff" {
 			t.Errorf("said = %q, want [after diff]", p.said)
@@ -644,7 +668,7 @@ func TestSuperDeliveryCodexPanelDismissFailureAndRetry(t *testing.T) {
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		acceptCodexPrompt(p)
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = codexComposerScreen("")
 			}
 		}
@@ -654,8 +678,8 @@ func TestSuperDeliveryCodexPanelDismissFailureAndRetry(t *testing.T) {
 		if tr.Status != "delivered" {
 			t.Fatalf("trigger status = %q, want delivered (receipt=%+v)", tr.Status, tr.Receipt)
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 1 {
-			t.Errorf("sentKeys=%v said=%d, want [esc] and 1 send", p.sentKeys, len(p.said))
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" || len(p.said) != 1 {
+			t.Errorf("sentKeys=%v said=%d, want [q] and 1 send", p.sentKeys, len(p.said))
 		}
 	})
 
@@ -830,7 +854,7 @@ func TestCodexPanelWorkingNeverSkipsGuard(t *testing.T) {
 		p.status = "idle"
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.status = "working"
 				p.screen = readDialogFixture(t, "codex-panel-resume")
 			}
@@ -887,7 +911,7 @@ func TestCodexComposerAfterDismissDraftPreservation(t *testing.T) {
 			f, sp, p := simCodexAgent(t)
 			p.screen = readDialogFixture(t, "codex-panel-diff")
 			p.onKeys = func(keys []string) {
-				if len(keys) == 1 && keys[0] == "esc" {
+				if len(keys) == 1 && keys[0] == "q" {
 					p.screen = codexComposerScreen(tc.draft)
 				}
 			}
@@ -1158,7 +1182,7 @@ func TestCodexPanelReplayStartupBannerAndNarrowedRecognition(t *testing.T) {
 		}
 	})
 
-	t.Run("unchanged /diff after Esc reports /diff name in codex_panel_open", func(t *testing.T) {
+	t.Run("unchanged /diff after q reports /diff name in codex_panel_open", func(t *testing.T) {
 		_, sp, p := simCodexAgent(t)
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "stuck diff")
@@ -1166,8 +1190,8 @@ func TestCodexPanelReplayStartupBannerAndNarrowedRecognition(t *testing.T) {
 		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/diff") {
 			t.Fatalf("err = %v, want codex_panel_open naming /diff", err)
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Fatalf("sentKeys=%v, want [q]", p.sentKeys)
 		}
 	})
 
@@ -1175,7 +1199,7 @@ func TestCodexPanelReplayStartupBannerAndNarrowedRecognition(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
 		p.screen = readDialogFixture(t, "codex-panel-diff")
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = "• No previous message to edit.\n\n\n›\n\n  handwritten second paragraph\n\n  gpt-5.4 medium · Context 0% used\n"
 			}
 		}
@@ -1300,7 +1324,7 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 				p.screen = readDialogFixture(t, "codex-panel-diff")
 			}
 			p.onKeys = func(keys []string) {
-				if len(keys) == 1 && keys[0] == "esc" {
+				if len(keys) == 1 && keys[0] == "q" {
 					p.status = "idle"
 					p.screen = "› unique-already-taken-msg\n• Done.\n" + codexComposerScreen("")
 				}
@@ -1312,8 +1336,8 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 			if accepted != 1 || f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
 				t.Fatalf("duplicate send: accepted=%d prompts=%d pastes=%d, want 1/1/0", accepted, f.count("agent.prompt"), f.count("pane.send_text"))
 			}
-			if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-				t.Fatalf("sentKeys=%v, want [esc] only (no Enter)", p.sentKeys)
+			if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+				t.Fatalf("sentKeys=%v, want [q] only (no Enter)", p.sentKeys)
 			}
 		})
 	}
@@ -1333,7 +1357,7 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 			p.screen = readDialogFixture(t, "codex-panel-diff")
 		}
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				logVisible = true
 				p.screen = codexComposerScreen("")
 			}
@@ -1345,8 +1369,8 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
 			t.Fatalf("prompts=%d pastes=%d, want 1/0", f.count("agent.prompt"), f.count("pane.send_text"))
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Fatalf("sentKeys=%v, want [q]", p.sentKeys)
 		}
 	})
 
@@ -1358,7 +1382,7 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 			p.screen = readDialogFixture(t, "codex-panel-diff")
 		}
 		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
+			if len(keys) == 1 && keys[0] == "q" {
 				p.screen = codexComposerScreen("")
 			}
 		}
@@ -1371,8 +1395,56 @@ func TestCodexPanelReplayNoDuplicateAfterClosingPanel(t *testing.T) {
 		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
 			t.Fatalf("prompts=%d pastes=%d, want 1/0", f.count("agent.prompt"), f.count("pane.send_text"))
 		}
-		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-			t.Fatalf("sentKeys=%v, want [esc]", p.sentKeys)
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "q" {
+			t.Fatalf("sentKeys=%v, want [q]", p.sentKeys)
+		}
+	})
+}
+
+func TestCodexPanelGeneralizedFootersAndUnknownPanelRefusal(t *testing.T) {
+	t.Run("ordinary conversation mentioning esc close or q close is never a panel", func(t *testing.T) {
+		screens := []string{
+			"• Updated Codex footer parsing for esc close and q close.\n",
+			"In newer releases, /diff prints q close instead of q to quit.\n",
+			"Use enter details · esc close when inspecting hooks.\n",
+			"Summary:\n  esc close\n",
+			"• Here is the output:\n  q close\n\n› Ask Codex to do anything\n  Model Alpha medium · Context 10% used\n",
+		}
+		for _, screen := range screens {
+			if kind, panel := detectCodexPanel(screen); kind != codexPanelNone {
+				t.Fatalf("ordinary text misclassified as panel (%v, %q):\n%s", kind, panel, screen)
+			}
+		}
+	})
+
+	t.Run("future wording change on /hooks and /diff still closes cleanly", func(t *testing.T) {
+		hooksFuture := "  Hooks\n  Lifecycle hooks from config and enabled plugins.\n\n› PreToolUse  0/0\n\n  enter open · esc dismiss\n"
+		if kind, panel := detectCodexPanel(hooksFuture); kind != codexPanelClosable || panel != "/hooks" {
+			t.Fatalf("future /hooks = (%v, %q), want closable /hooks", kind, panel)
+		}
+		diffFuture := "/ D I F F / / /\n-a\n+b\n────── 100% ─\n ↑/↓ scroll · pgup/pgdn page · home/end jump\n q quit\n"
+		if kind, panel := detectCodexPanel(diffFuture); kind != codexPanelClosable || panel != "/diff" {
+			t.Fatalf("future /diff = (%v, %q), want closable /diff", kind, panel)
+		}
+	})
+
+	t.Run("unrecognised modal panel is refused without Esc and never typed into", func(t *testing.T) {
+		screens := []string{
+			"  Future Extensions\n  Manage workspace add-ons.\n\n› 1. Alpha\n  2. Beta\n\n  enter details · esc close\n",
+			"  Custom Pager View\n  line 1\n  line 2\n────── 100% ─\n ↑/↓ to scroll · pgup/pgdn to page · home/end to jump\n q close\n",
+			"  New Panel\n› Item A\n\n  esc back\n",
+		}
+		for _, screen := range screens {
+			f, sp, p := simCodexAgent(t)
+			p.screen = screen
+			err := promptOnce(t, sp, "must not type into unknown panel")
+			var he *HerdrError
+			if !errors.As(err, &he) || he.Code != codexPanelManualCode {
+				t.Fatalf("err = %v, want %s for screen:\n%s", err, codexPanelManualCode, screen)
+			}
+			if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 {
+				t.Fatalf("sent keys=%v prompts=%d pastes=%d, want 0/0/0", p.sentKeys, f.count("agent.prompt"), f.count("pane.send_text"))
+			}
 		}
 	})
 }

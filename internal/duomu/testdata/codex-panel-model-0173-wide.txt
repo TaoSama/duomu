@@ -1,0 +1,8 @@
+  Select Model and Effort
+
+
+› 1. Model Alpha (current)  Most capable general model.
+  2. Model Beta             Fast model for everyday coding.
+  3. Model Gamma            Lightweight model for simple tasks.
+↓
+  enter select · esc back

@@ -1,0 +1,12 @@
+  Configure Status Line
+  Select which items to display in the status line.
+
+  Type to search
+
+› [x] Use theme colors      Apply colors from the active /theme
+  ───────────────────────
+  [x] model-with-reasoning  Current model name with reasoning l…
+  [x] context-used          Percentage of context window used (…
+↓
+  Model Alpha medium · Context 0% used · primary 0% · …
+  space toggle · ←/→ reorder · enter save · esc cancel
