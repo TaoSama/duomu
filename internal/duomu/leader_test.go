@@ -68,7 +68,7 @@ func TestLeaderSettingsAndChatIsolation(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	message := map[string]string{"text": "/goal check", "client_id": "once"}
+	message := map[string]any{"text": "/goal check", "client_id": "once", "report_replay": true}
 	for i, replayed := range []bool{false, true} {
 		if ack := post("say", message, http.StatusOK); strings.Contains(ack, `"replayed":true`) != replayed {
 			t.Fatalf("try %d: %s", i+1, ack)

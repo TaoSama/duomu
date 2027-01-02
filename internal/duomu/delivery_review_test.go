@@ -44,22 +44,25 @@ func TestWorkerSendReroutesAfterExit(t *testing.T) {
 
 func TestSuperSayClientIDSurvivesLostResponse(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	post := func() string {
+	post := func(reportReplay bool) string {
 		w := httptest.NewRecorder()
-		request := httptest.NewRequest("POST", "/api/super/say", strings.NewReader(`{"text":"看下会话","client_id":"browser-send-1"}`))
+		request := httptest.NewRequest("POST", "/api/super/say", strings.NewReader(fmt.Sprintf(`{"text":"看下会话","client_id":"browser-send-1","report_replay":%t}`, reportReplay)))
 		sp.s.superSay(w, request)
 		if w.Code != 200 {
 			t.Fatalf("say: %d %s", w.Code, w.Body)
 		}
 		return w.Body.String()
 	}
-	first := post()
+	first := post(false)
+	if got := post(false); got != first {
+		t.Fatalf("unmarked replay: %q, want %q", got, first)
+	}
 	replay := strings.Replace(first, `,"text"`, `,"replayed":true,"text"`, 1) // the same answer, marked
-	if got := post(); got != replay || replay == first {
+	if got := post(true); got != replay || replay == first {
 		t.Fatalf("replay: %q, want %q", got, replay)
 	}
 	sp.st.Entries, sp.st.Triggers = nil, nil // the first request is no longer in memory
-	if got := post(); got != replay || len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
+	if got := post(true); got != replay || len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
 		t.Fatalf("database-only replay appended another message: %q", got)
 	}
 	var entries, triggers int

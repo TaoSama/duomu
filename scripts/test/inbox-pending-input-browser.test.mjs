@@ -32,7 +32,7 @@ async function openIn(t, lang, hash, ...held) {
         sent.texts.push(said.text);
         sent.ids.push(said.client_id);
         await new Promise((go) => { sent.release = sent.releases[path] = go; });
-        const replayed = arrived.has(said.client_id);
+        const replayed = said.report_replay && arrived.has(said.client_id);
         if (sent.lost === "request") throw new TypeError("Failed to fetch");
         if (said.client_id && !sent.fail) arrived.add(said.client_id);
         if (sent.lost === "answer") throw new TypeError("Failed to fetch");
