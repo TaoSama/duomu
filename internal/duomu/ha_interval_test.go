@@ -52,7 +52,7 @@ func TestHAStandbyRetriesASyncThatIsNotSaved(t *testing.T) {
 	lag := 0
 	pull := func(what string, want time.Duration) {
 		t.Helper()
-		standby.nowVal = standby.nowVal.Add(100 * time.Second)
+		standby.advance(100 * time.Second)
 		if lag += 100; want == haStandbySyncInterval {
 			lag = 0
 		}
@@ -105,7 +105,8 @@ func TestHAPlannedSwitchTakesWhatWasWrittenSinceTheLastSync(t *testing.T) {
 				}
 			}
 			later := func(d time.Duration) {
-				primary.nowVal, standby.nowVal = primary.nowVal.Add(d), standby.nowVal.Add(d)
+				primary.advance(d)
+				standby.advance(d)
 				primary.ha.pollActiveStandbyOnce(context.Background())
 			}
 			if code, body := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{"name": "standby", "url": standby.ts.URL, "enable": true}); code != http.StatusOK {

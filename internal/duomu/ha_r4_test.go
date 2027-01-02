@@ -197,13 +197,13 @@ func TestHACommitFence(t *testing.T) {
 			}
 			switch mode {
 			case "deadline":
-				p.nowVal = p.nowVal.Add(time.Hour)
+				p.advance(time.Hour)
 			case "epoch", "renew":
 				p.ha.mu.Lock()
 				if mode == "epoch" {
 					p.ha.cfg.Lease.Epoch++
 				}
-				p.ha.setLeaseDeadlineLocked(p.nowVal.Add(time.Minute))
+				p.ha.setLeaseDeadlineLocked(p.now().Add(time.Minute))
 				p.ha.mu.Unlock()
 			case "fence":
 				p.ha.fenceSelf(2, "other", "other", "superseded")

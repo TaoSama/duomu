@@ -434,10 +434,15 @@ func TestConvLastReplyRetriesUntilCodexIndexAppears(t *testing.T) {
 	sp := &Super{s: s, transcripts: map[string]*transcript{}}
 	w := &Worker{Name: "larkx-59c4de", Kind: "codex", PaneID: pane, Conv: "larkx:c_dm"}
 
-	go func() {
-		time.Sleep(15 * time.Millisecond)
-		_ = os.WriteFile(filepath.Join(s.home, "session_index.jsonl"), []byte(`{"id":"id","thread_name":"Topic"}`+"\n"), 0o600)
-	}()
+	// Every try starts by asking for the agent: the index appears at the start of the second.
+	tries := 0
+	f.onAgentGet = func() {
+		if tries++; tries == 2 {
+			if err := os.WriteFile(filepath.Join(s.home, "session_index.jsonl"), []byte(`{"id":"id","thread_name":"Topic"}`+"\n"), 0o600); err != nil {
+				t.Errorf("publish session index: %v", err)
+			}
+		}
+	}
 
 	if got := sp.convLastReplyDetails(t.Context(), w, "").text; got != "Two files." {
 		t.Fatalf("convLastReply = %q, want Two files.", got)

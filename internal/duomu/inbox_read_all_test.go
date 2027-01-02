@@ -690,98 +690,104 @@ func TestInboxReadAllPinsClickBoundaryWhenUnpushedMessageArrives(t *testing.T) {
 }
 
 func TestInboxReadAllIndependentPerBatchTimeoutDoesNotTruncateLaterBatches(t *testing.T) {
-	origBatch := extReadMarkBatch
-	origWait := extReadMarkBatchWait
-	extReadMarkBatch = 2
-	extReadMarkBatchWait = 35 * time.Millisecond
-	t.Cleanup(func() {
-		extReadMarkBatch = origBatch
-		extReadMarkBatchWait = origWait
-	})
-
-	sp, h, _ := newExtTestHub(t)
-	var (
-		mu      sync.Mutex
-		batches int
-	)
-	attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-		switch method {
-		case extproto.MReadMark:
-			var req extproto.ReadChats
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return nil, err
-			}
-			mu.Lock()
-			batches++
-			n := batches
-			mu.Unlock()
-			if n == 1 {
-				// Batch 1 exhausts its own per-batch timeout.
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}
-			// Batches 2 & 3 take 25ms each (total elapsed > 85ms > 2x batch timeout),
-			// each completing within its own independent 35ms batch timeout.
-			select {
-			case <-time.After(25 * time.Millisecond):
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			return extproto.ReadMarked{Marked: req.Chats}, nil
-		case extproto.MReadState:
-			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
-		default:
-			return nil, nil
-		}
-	})
-
-	manifest := h.manifest(larkxID)
-	now := time.Now()
-	ids := make([]string, 0, 6)
-	seed := make(map[string]extproto.ChatRead, 6)
-	tail := int64(10)
-	for i := 0; i < 6; i++ {
-		ch := fmt.Sprintf("b%d", i)
-		c, _, err := h.fileIncoming(manifest, incomingMsg{
-			Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+	// Keep scheduler delays out of the 35 ms per-batch budget.
+	const answer = 25 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		origBatch, origWait := extReadMarkBatch, extReadMarkBatchWait
+		extReadMarkBatch, extReadMarkBatchWait = 2, 35*time.Millisecond
+		t.Cleanup(func() {
+			extReadMarkBatch, extReadMarkBatchWait = origBatch, origWait
 		})
-		if err != nil {
+
+		sp, h, _ := newExtTestHub(t)
+		var (
+			mu      sync.Mutex
+			batches int
+		)
+		attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case extproto.MReadMark:
+				var req extproto.ReadChats
+				if err := json.Unmarshal(raw, &req); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				batches++
+				n := batches
+				mu.Unlock()
+				if n == 1 {
+					// Batch 1 exhausts its own per-batch timeout.
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				// Batches 2 & 3 together take longer than one batch may, each
+				// completing within its own independent limit.
+				select {
+				case <-time.After(answer):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return extproto.ReadMarked{Marked: req.Chats}, nil
+			case extproto.MReadState:
+				return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+			default:
+				return nil, nil
+			}
+		})
+
+		manifest := h.manifest(larkxID)
+		now := time.Now()
+		total := 3 * extReadMarkBatch
+		ids := make([]string, 0, total)
+		seed := make(map[string]extproto.ChatRead, total)
+		tail := int64(10)
+		for i := 0; i < total; i++ {
+			ch := fmt.Sprintf("b%d", i)
+			c, _, err := h.fileIncoming(manifest, incomingMsg{
+				Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, c.ID)
+			seed[ch] = extproto.ChatRead{
+				Unread: 1,
+				Boundary: &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail,
+					Badge: 9, LastBadge: 10, SampleSource: "proc1", SampledMS: 1000,
+				},
+			}
+		}
+		h.store.appRead(larkxID, seed)
+
+		raw, _ := json.Marshal(map[string]any{"ids": ids})
+		w := httptest.NewRecorder()
+		started := time.Now()
+		sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(string(raw))))
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502 because batch 1 timed out, got %d: %s", w.Code, w.Body.String())
+		}
+		if took, want := time.Since(started), extReadMarkBatchWait+2*answer; took != want {
+			t.Fatalf("read-all took %s, want one timed-out batch and two answered ones, %s", took, want)
+		}
+		mu.Lock()
+		gotBatches := batches
+		mu.Unlock()
+		if gotBatches != 3 {
+			t.Fatalf("expected all 3 batches to run independently, got %d", gotBatches)
+		}
+		var resp struct {
+			Read       int `json:"read"`
+			Synced     int `json:"synced"`
+			SyncFailed int `json:"sync_failed"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, c.ID)
-		seed[ch] = extproto.ChatRead{
-			Unread: 1,
-			Boundary: &extproto.InboxReadBoundary{
-				Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail,
-				Badge: 9, LastBadge: 10, SampleSource: "proc1", SampledMS: 1000,
-			},
+		if resp.Read != total || resp.Synced != 2*extReadMarkBatch || resp.SyncFailed != extReadMarkBatch {
+			t.Fatalf("unexpected response: %+v (%s)", resp, w.Body.String())
 		}
-	}
-	h.store.appRead(larkxID, seed)
-
-	raw, _ := json.Marshal(map[string]any{"ids": ids})
-	w := httptest.NewRecorder()
-	sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(string(raw))))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 because batch 1 timed out, got %d: %s", w.Code, w.Body.String())
-	}
-	mu.Lock()
-	gotBatches := batches
-	mu.Unlock()
-	if gotBatches != 3 {
-		t.Fatalf("expected all 3 batches to run independently, got %d", gotBatches)
-	}
-	var resp struct {
-		Read       int `json:"read"`
-		Synced     int `json:"synced"`
-		SyncFailed int `json:"sync_failed"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.Read != 6 || resp.Synced != 4 || resp.SyncFailed != 2 {
-		t.Fatalf("unexpected response: %+v (%s)", resp, w.Body.String())
-	}
+	})
 }
 
 func TestInboxReadAllWithoutReadSourceStaysLocalOnlyAndNeverWritesRemote(t *testing.T) {

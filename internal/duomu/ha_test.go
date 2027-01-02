@@ -32,10 +32,23 @@ type testHAHub struct {
 	dir            string
 	token          string
 	peerToken      string
-	nowVal         time.Time
+	clockMu        sync.Mutex // work in the background reads the clock while a test moves it
+	clock          time.Time
 	runtimeStarts  atomic.Int32
 	runtimeStops   atomic.Int32
 	runtimeRunning atomic.Bool
+}
+
+func (h *testHAHub) now() time.Time {
+	h.clockMu.Lock()
+	defer h.clockMu.Unlock()
+	return h.clock
+}
+
+func (h *testHAHub) advance(d time.Duration) {
+	h.clockMu.Lock()
+	defer h.clockMu.Unlock()
+	h.clock = h.clock.Add(d)
 }
 
 func testKVSet(db *sql.DB, k, v string) error {
@@ -83,7 +96,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 		dir:       dir,
 		token:     masterToken,
 		peerToken: ha.PeerToken(),
-		nowVal:    baseNow,
+		clock:     baseNow,
 	}
 	t.Cleanup(func() {
 		ha.mu.Lock()
@@ -99,7 +112,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 			_ = curDB.Close()
 		}
 	})
-	ha.nowFn = func() time.Time { return th.nowVal }
+	ha.nowFn = th.now
 	srv.ha = ha
 	srv.setHARuntimeFactory(context.Background(), func(rctx context.Context) {
 		th.runtimeStarts.Add(1)
@@ -195,8 +208,8 @@ func (h *testHAHub) addWorkingMachine(id, name, osName string, online bool, node
 		Name:      name,
 		OS:        osName,
 		Hash:      hash,
-		CreatedAt: h.nowVal,
-		LastSeen:  h.nowVal,
+		CreatedAt: h.now(),
+		LastSeen:  h.now(),
 	}
 	h.srv.auths.mu.Lock()
 	h.srv.auths.devices[hash] = dev
@@ -1241,7 +1254,7 @@ func TestHAColdBackupInitialScheduleBundleAndEmptyDirRestore(t *testing.T) {
 	}
 
 	// Advance clock by 3 days: daily becomes overdue; switching to weekly preserves last_ok_at & clears overdue!
-	primary.nowVal = primary.nowVal.Add(72 * time.Hour)
+	primary.advance(72 * time.Hour)
 	if !primary.ha.Status().Cold.Overdue {
 		t.Fatalf("expected daily cold backup overdue after 72h")
 	}
@@ -1454,7 +1467,7 @@ func TestHAR2PartitionAndExclusiveLeaseNoSplitBrain(t *testing.T) {
 		// Sever standby -> primary connectivity while keeping primary alive; advance standby clock 11m.
 		severed.Store(true)
 		standby.ha.standbyTickOnce(context.Background(), partProxy.URL)
-		standby.nowVal = standby.nowVal.Add(11 * time.Minute)
+		standby.advance(11 * time.Minute)
 		standby.ha.standbyTickOnce(context.Background(), partProxy.URL)
 
 		// Standby MUST NOT unilaterally auto-promote without an exclusive lease arbiter.

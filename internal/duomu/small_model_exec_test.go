@@ -191,6 +191,15 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 		"data: [DONE]\n\n"
 	const jsonPayload = `{"choices":[{"message":{"content":"非流式JSON成功"}}]}`
 
+	// The extension host reads herdr as soon as it starts.
+	streamHost := func(t *testing.T, api http.Handler) *extHost {
+		t.Helper()
+		hub, _ := remoteNode(t, nil, api, false)
+		_, h, _ := newExtTestHubOn(t, &Server{herdr: hub})
+		enableSmallModelForTest(t, h)
+		return h
+	}
+
 	t.Run("remote_node_sse_preserves_content_type", func(t *testing.T) {
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -198,11 +207,8 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 		}))
 		defer proxy.Close()
 
-		sp, h, _ := newExtTestHub(t)
-		enableSmallModelForTest(t, h)
 		node := &Server{node: true, home: t.TempDir()}
-		hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
-		sp.s.herdr = hub
+		h := streamHost(t, node.NodeRoutes())
 
 		var deltas []string
 		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
@@ -230,8 +236,6 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 	})
 
 	t.Run("legacy_node_omits_content_type_sniffs_sse", func(t *testing.T) {
-		sp, h, _ := newExtTestHub(t)
-		enableSmallModelForTest(t, h)
 		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != smallModelNodeHTTPPath {
 				http.NotFound(w, r)
@@ -243,8 +247,7 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 				"body":        []byte(ssePayload),
 			})
 		})
-		hub, _ := remoteNode(t, nil, legacyHandler, false)
-		sp.s.herdr = hub
+		h := streamHost(t, legacyHandler)
 
 		var deltas []string
 		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
@@ -268,8 +271,6 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 	})
 
 	t.Run("legacy_node_json_without_content_type_parses_json", func(t *testing.T) {
-		sp, h, _ := newExtTestHub(t)
-		enableSmallModelForTest(t, h)
 		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != smallModelNodeHTTPPath {
 				http.NotFound(w, r)
@@ -280,8 +281,7 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 				"body":        []byte(jsonPayload),
 			})
 		})
-		hub, _ := remoteNode(t, nil, legacyHandler, false)
-		sp.s.herdr = hub
+		h := streamHost(t, legacyHandler)
 
 		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
 			proto:      smallModelProtoOpenAIChat,
@@ -310,11 +310,8 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 				w.Header().Set("Content-Type", ct)
 				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"review ok"}}]}`))
 			}))
-			sp, h, _ := newExtTestHub(t)
-			enableSmallModelForTest(t, h)
 			node := &Server{node: true, home: t.TempDir()}
-			hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
-			sp.s.herdr = hub
+			h := streamHost(t, node.NodeRoutes())
 
 			var deltas []string
 			reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
@@ -347,11 +344,8 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 		}))
 		defer proxy.Close()
 
-		sp, h, _ := newExtTestHub(t)
-		enableSmallModelForTest(t, h)
 		node := &Server{node: true, home: t.TempDir()}
-		hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
-		sp.s.herdr = hub
+		h := streamHost(t, node.NodeRoutes())
 
 		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
 			proto:      smallModelProtoOpenAIChat,
@@ -417,8 +411,6 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 	})
 
 	t.Run("headerless_bom_prefixed_single_frame_sse", func(t *testing.T) {
-		sp, h, _ := newExtTestHub(t)
-		enableSmallModelForTest(t, h)
 		bomSSE := "\xEF\xBB\xBFdata: {\"choices\":[{\"delta\":{\"content\":\"BOM单帧\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
 		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != smallModelNodeHTTPPath {
@@ -430,8 +422,7 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 				"body":        []byte(bomSSE),
 			})
 		})
-		hub, _ := remoteNode(t, nil, legacyHandler, false)
-		sp.s.herdr = hub
+		h := streamHost(t, legacyHandler)
 
 		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
 			proto:      smallModelProtoOpenAIChat,

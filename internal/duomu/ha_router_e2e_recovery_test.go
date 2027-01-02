@@ -75,7 +75,7 @@ func TestHARouterStandbyRestart(t *testing.T) {
 	if !first.Supported || !first.Verified || first.Digest == "" || first.Files < 1 {
 		t.Fatalf("standby generation missing: %+v", first)
 	}
-	b.nowVal = b.nowVal.Add(time.Minute)
+	b.advance(time.Minute)
 	if st := b.ha.Status().Router; st.LagSec < 60 {
 		t.Fatalf("stale generation looked current: %+v", st)
 	}

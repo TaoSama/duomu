@@ -79,12 +79,35 @@ func TestStateSaveConcurrentMessagesWriteOnlyChanges(t *testing.T) {
 	})
 	close(start)
 	wg.Wait()
-	if _, err := sp.db.Exec("DELETE FROM save_writes"); err != nil {
+	clearWrites := func() {
+		t.Helper()
+		if _, err := sp.db.Exec("DELETE FROM save_writes"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A flush trims the thread only after saving. The last send may fall
+	// before or after either concurrent flush. Apply the same trim in both
+	// cases, and check its writes separately from the buffered reply.
+	clearWrites()
+	sp.mu.Lock()
+	sp.st.trim()
+	sp.dirty = true
+	err := sp.flushLocked()
+	sp.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
+	var threads, others int
+	if err := sp.db.QueryRow("SELECT count(*) FILTER (WHERE kind = 'thread'), count(*) FILTER (WHERE kind <> 'thread') FROM save_writes").Scan(&threads, &others); err != nil {
+		t.Fatal(err)
+	}
+	if threads > 1 || others != 0 {
+		t.Errorf("a save after the sends wrote %d thread rows and %d others, want at most the shortened thread", threads, others)
+	}
+	clearWrites()
 	sp.mu.Lock()
 	added := sp.addEntryLocked("collie", mainThread, "new buffered reply", "", "")
-	err := sp.flushLocked()
+	err = sp.flushLocked()
 	sp.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

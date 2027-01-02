@@ -244,7 +244,7 @@ func TestHASnapshotNoChangeSkipsVacuumWith304AndSingleFlight(t *testing.T) {
 	// Advance clock by 90s (< haLagThresholdSec): standby still healthy, and
 	// next unchanged pull returns 304 Not Modified without running VACUUM INTO,
 	// refreshing standbySyncAt so lag returns to 0.
-	standby.nowVal = standby.nowVal.Add(90 * time.Second)
+	standby.advance(90 * time.Second)
 	phBefore, _, err := primary.ha.queryConfirmedPeerHealth(ctx, WarmStandby{URL: standby.ts.URL, PeerToken: peerTok})
 	if err != nil {
 		t.Fatal(err)
@@ -1352,7 +1352,7 @@ func TestHA304DetectsTruncatedSwappedSymlinkedAndRestartedSnapshot(t *testing.T)
 		PeerToken:  peerTok,
 	})
 	standby.srv.ha = restarted
-	restarted.nowFn = func() time.Time { return standby.nowVal }
+	restarted.nowFn = standby.now
 	restarted.standbyTickOnce(ctx, proxy.URL)
 	mu.Lock()
 	idx = len(reqStatuses) - 1

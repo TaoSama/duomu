@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -155,7 +156,9 @@ func (f *docDraftTestFixture) pollDraft(t *testing.T, id string) map[string]any 
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("draft %s did not settle in time", id)
+	// Whatever held it may be gone by the time anyone looks: say where it is now.
+	stacks := make([]byte, 1<<20)
+	t.Fatalf("draft %s did not settle in time\n%s", id, stacks[:runtime.Stack(stacks, true)])
 	return nil
 }
 
@@ -556,16 +559,17 @@ func TestLarkDocDraftWebEndpointExposesErrorCodes(t *testing.T) {
 		script   string
 		wantCode string
 	}{
-		{"not_signed_in", `cat >/dev/null; echo '{"result":"Not logged in · Please run /login","is_error":true}'; exit 1`, "not_signed_in"},
-		{"rate_limited", `cat >/dev/null; echo '{"result":"HTTP 429 rate_limit_error","is_error":true}'; exit 1`, "rate_limited"},
-		{"empty_reply", `cat >/dev/null; echo '{"result":"   ","is_error":false}'`, "empty_reply"},
-		{"timeout", `cat >/dev/null; echo "context deadline exceeded" >&2; exit 1`, "timeout"},
+		{"not_signed_in", `echo '{"result":"Not logged in · Please run /login","is_error":true}'; exit 1`, "not_signed_in"},
+		{"rate_limited", `echo '{"result":"HTTP 429 rate_limit_error","is_error":true}'; exit 1`, "rate_limited"},
+		{"empty_reply", `echo '{"result":"   ","is_error":false}'`, "empty_reply"},
+		{"timeout", `echo "context deadline exceeded" >&2; exit 1`, "timeout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDocDraftTestFixture(t, true, true)
 			f.setRouter("claude", "", "", "")
-			fakeAgentBin(t, "claude", tc.script)
+			// Drain the prompt in the shell so the fixture need not start a second process.
+			fakeAgentBin(t, "claude", `while IFS= read -r line; do :; done; `+tc.script)
 
 			body := `{"id":` + string(mustJSON(f.cid)) + `,"action":"draft","comment":"example_comment","text":"简短"}`
 			w := httptest.NewRecorder()

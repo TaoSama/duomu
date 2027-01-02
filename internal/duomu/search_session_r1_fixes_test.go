@@ -306,7 +306,7 @@ func TestSearchR1P1_2_CrossNodeDuplicateSessionDedupAndCounts(t *testing.T) {
 				DocID:     fmt.Sprintf("%s%s:%d:0", searchSessionDocPrefix, sk, i*100),
 				Kind:      searchKindSessionTurn,
 				Title:     "Replicated Claude Session",
-				Body:      fmt.Sprintf("shared_replica_dedup_token turn_%04d", i),
+				Body:      fmt.Sprintf("replicadedup turn_%04d", i),
 				RouteJSON: string(rt),
 				TS:        ts,
 			}.withHash()
@@ -362,12 +362,15 @@ func TestSearchR1P1_2_CrossNodeDuplicateSessionDedupAndCounts(t *testing.T) {
 			t.Fatalf("too many pages (%d)", pages)
 		}
 		res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
-			Query:  "shared_replica_dedup_token",
+			Query:  "replicadedup",
 			Limit:  100,
 			Cursor: cursor,
 		})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
+		}
+		if c := res.Coverage; c.TimedOutMachines+c.FailedMachines+c.OfflineMachines != 0 {
+			t.Fatalf("page %d: a node did not answer: %+v", pages, c)
 		}
 		if res.Total != 1105 {
 			t.Fatalf("page %d total=%d, want 1105 (deduplicated union)", pages, res.Total)
