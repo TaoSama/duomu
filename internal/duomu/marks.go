@@ -27,6 +27,7 @@ type sessionMark struct {
 	Archived       bool            `json:"archived,omitempty"` // legacy Claude archive
 	CollieArchived bool            `json:"collie_archived,omitempty"`
 	Archive        *sessionArchive `json:"archive,omitempty"`
+	ArchiveVersion int64           `json:"archive_version,omitempty"`
 	Pinned         bool            `json:"pinned,omitempty"`
 	Title          string          `json:"title,omitempty"`
 	At             time.Time       `json:"at"`
@@ -76,7 +77,7 @@ func (s *Server) loadMarksLocked(ctx context.Context) error {
 			delete(next, key)
 			continue
 		}
-		m.Archived, m.CollieArchived, m.Archive = false, false, nil
+		m.Archived, m.CollieArchived, m.Archive, m.ArchiveVersion = false, false, nil, 0
 		if !m.Unread {
 			m.UnreadAt = time.Time{}
 		}
@@ -150,7 +151,7 @@ func (s *Server) marksView(ctx context.Context) (map[string]*sessionMark, error)
 	if s.sup == nil {
 		return next, nil
 	}
-	rows, err := s.sup.db.QueryContext(ctx, `SELECT key,title,cwd,surface,archived FROM session_lifecycle WHERE archived>0`)
+	rows, err := s.sup.db.QueryContext(ctx, `SELECT key,title,cwd,surface,archived,version FROM session_lifecycle WHERE archived>0`)
 	if err != nil {
 		return nil, err
 	}
@@ -158,15 +159,15 @@ func (s *Server) marksView(ctx context.Context) (map[string]*sessionMark, error)
 	for rows.Next() {
 		var key string
 		var info sessionArchive
-		var at int64
-		if err := rows.Scan(&key, &info.Name, &info.Cwd, &info.Surface, &at); err != nil {
+		var at, version int64
+		if err := rows.Scan(&key, &info.Name, &info.Cwd, &info.Surface, &at, &version); err != nil {
 			return nil, err
 		}
 		var mark sessionMark
 		if existing := next[key]; existing != nil {
 			mark = *existing
 		}
-		mark.CollieArchived, mark.Archive = true, &info
+		mark.CollieArchived, mark.Archive, mark.ArchiveVersion = true, &info, version
 		if t := time.UnixMilli(at); t.After(mark.At) {
 			mark.At = t
 		}

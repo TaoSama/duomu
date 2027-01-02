@@ -15,9 +15,11 @@ function fixture(others, {
   choice = "alt",
   worker = null,
   failStop = null,
+  failMark = null,
   ext = [],
   onAsk = null,
   onApi = null,
+  onMark = null,
   view = "collie",
   current = "",
 } = {}) {
@@ -26,6 +28,7 @@ function fixture(others, {
   const state = { agents: [target, ...others], shells: [] };
   const extList = ext.map((e) => ({ ...e }));
   let currentWorker = worker ? { ...worker } : null;
+  let markSeq = 0;
   const runtime = vm.runInNewContext([
     "let state = initial, ext = initialExt;",
     "const find = (id) => state.agents.find((a) => a.pane_id === id);",
@@ -53,7 +56,14 @@ function fixture(others, {
     paneURL: (id, action) => `/api/panes/${id}/${action}`,
     sessionPath: (row) => row.session,
     workerAtPane: (id) => (id === "target" ? currentWorker : null),
-    setMark: async (key, change) => marks.push([key, JSON.parse(JSON.stringify(change))]),
+    setMark: async (key, change) => {
+      marks.push([key, JSON.parse(JSON.stringify(change))]);
+      const ret = onMark ? await onMark({ key, change, target, state, ext: extList }) : undefined;
+      if (failMark) throw failMark;
+      if (ret !== undefined) return ret;
+      if (change.collie_archived) return { collie_archived: true, archive_version: ++markSeq };
+      return undefined;
+    },
     AGENT_LABEL: { codex: "Codex", claude: "Claude", agy: "Antigravity" },
     toast: (msg, kind, opts) => toasts.push({ msg, kind, opts }),
     loadExternal() {}, loadHistory() {},
@@ -220,8 +230,10 @@ test("archiving with a note still offers undo", async () => {
 
 function projectArchiveFixture({
   failMark = "",
+  failMarkError = null,
   failNative = "",
   failStop = "",
+  failStopStatus = 502,
   note = "",
   agents = [],
   ext = [],
@@ -229,11 +241,13 @@ function projectArchiveFixture({
   choice = "ok",
   onAsk = null,
   onApi = null,
+  onMark = null,
   stopResult = { ok: true, stopped: true },
 } = {}) {
-  const events = [], confirmations = [], toasts = [];
+  const events = [], confirmations = [], toasts = [], markChanges = [];
   const state = { agents: agents.map((a) => ({ ...a })), shells: [] };
   const extList = ext.map((e) => ({ ...e }));
+  let markSeq = 0;
   const runtime = vm.runInNewContext([
     "let state = initial, ext = initialExt;",
     "const find = (id) => state.agents.find((a) => a.pane_id === id);",
@@ -260,7 +274,7 @@ function projectArchiveFixture({
       if (onApi) await onApi({ url, opts, state, ext: extList });
       if (failStop && (url.includes(failStop) || (url === "/api/super/stop" && opts.body.worker === failStop))) {
         const err = new Error("stop boom");
-        err.status = 502;
+        err.status = failStopStatus;
         throw err;
       }
       if (failNative && url.includes(failNative)) {
@@ -279,14 +293,19 @@ function projectArchiveFixture({
     workerAtPane: (id) => workers[id] || null,
     setMark: async (key, change) => {
       events.push(["mark", key, change.collie_archived]);
-      if (key === failMark) throw new Error("mark boom");
+      markChanges.push([key, JSON.parse(JSON.stringify(change))]);
+      const ret = onMark ? await onMark({ key, change, state, ext: extList }) : undefined;
+      if (key === failMark) throw failMarkError || new Error("mark boom");
+      if (ret !== undefined) return ret;
+      if (change.collie_archived) return { collie_archived: true, archive_version: ++markSeq };
+      return undefined;
     },
     AGENT_LABEL: { claude: "Claude", codex: "Codex", agy: "Antigravity" },
     toast: (msg, kind, opts) => toasts.push({ msg, kind, opts }),
     loadExternal: async () => { events.push(["load", "external"]); },
     loadHistory: async () => { events.push(["load", "history"]); },
   });
-  return { ...runtime, events, confirmations, toasts };
+  return { ...runtime, events, confirmations, toasts, markChanges };
 }
 
 function projectRow(key, name = key) {
@@ -693,6 +712,171 @@ test("finding 5: undo after stop-and-archive still calls native unarchive even i
   assert.deepEqual(f.requests.at(-1).slice(0, 2), ["/api/sessions/thread/unarchive", { kind: "codex", just_closed: false }]);
   assert.deepEqual(f.marks.at(-1), ["key", { collie_archived: false }]);
   assert.equal(f.toasts.at(-1).msg, "已取消归档");
+});
+
+// ── Review round-2 regression tests (each fails on ee773f3c1) ──
+
+test("round 2 (single): idle Codex keeps pane open when writing the archive mark fails with 502 (base 377c3790e behavior)", async () => {
+  const f = fixture([], {
+    kind: "codex",
+    status: "idle",
+    choice: "ok",
+    failMark: Object.assign(new Error("mark write 502"), { status: 502 }),
+  });
+  await assert.rejects(() => f.archive(), /mark write 502/);
+  assert.deepEqual(f.requests, [], "must mark before closing so a failed mark never closes the idle Codex pane");
+  assert.equal(f.getState().agents.length, 1, "idle Codex pane must stay open when mark fails");
+});
+
+test("round 2 (single): idle Codex keeps local archive mark and offers undo when pane/close returns 502/504 (base 377c3790e behavior)", async () => {
+  for (const status of [502, 504]) {
+    const f = fixture([], {
+      kind: "codex",
+      status: "idle",
+      choice: "ok",
+      failStop: Object.assign(new Error("close timeout"), { status }),
+    });
+    const res = await f.archive();
+    assert.equal(res.ok, false);
+    assert.equal(res.partial, true);
+    assert.equal(res.reason, "native");
+    assert.equal(f.marks.length, 1);
+    assert.equal(f.marks[0][1].collie_archived, true);
+    assert.deepEqual(f.requests.map(([url]) => url), ["/api/panes/target/close"]);
+    assert.equal(f.toasts.length, 1);
+    assert.equal(f.toasts[0].kind, "attn");
+    assert.match(f.toasts[0].msg, /已在 Duomu 归档，但 Codex 那边没改成：close timeout/);
+    assert.equal(f.toasts[0].opts?.action?.label, "撤销");
+  }
+});
+
+test("round 2 (single): idle Codex starting while mark is written reverts only that version and tolerates 409 from a newer device write", async () => {
+  const f = fixture([], {
+    kind: "codex",
+    status: "idle",
+    choice: "ok",
+    onMark: ({ change, target }) => {
+      if (change.collie_archived) {
+        target.status = "working";
+        return { collie_archived: true, archive_version: 5 };
+      }
+      return undefined;
+    },
+  });
+  const res = await f.archive();
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "state_changed");
+  assert.deepEqual(f.requests, [], "must not close the Codex pane once it started working");
+  assert.deepEqual(f.marks, [
+    ["key", { collie_archived: true, archive: { name: "Task" } }],
+    ["key", { collie_archived: false, expected_version: 5 }],
+  ], "must revert by the exact archive_version written in this action");
+  assert.equal(f.getState().agents.length, 1);
+  assert.equal(f.toasts[0].opts, undefined, "must not offer undo when rolled back for re-confirmation");
+
+  // Newer mark from another device advances version -> rollback receives 409 and preserves the newer mark.
+  const newer = fixture([], {
+    kind: "codex",
+    status: "idle",
+    choice: "ok",
+    onMark: ({ change, target }) => {
+      if (change.collie_archived) {
+        target.status = "working";
+        return { collie_archived: true, archive_version: 5 };
+      }
+      throw Object.assign(new Error("归档状态已变化，请刷新后重试"), { status: 409 });
+    },
+  });
+  const conflictRes = await newer.archive();
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.reason, "state_changed");
+  assert.deepEqual(newer.requests, []);
+  assert.deepEqual(newer.marks, [
+    ["key", { collie_archived: true, archive: { name: "Task" } }],
+    ["key", { collie_archived: false, expected_version: 5 }],
+  ]);
+  assert.equal(newer.toasts[0].opts, undefined);
+});
+
+test("round 2 (batch): idle Codex mark 502 keeps pane open while sibling archives normally", async () => {
+  const agents = [
+    { pane_id: "p-codex-idle", session: "s-ci", kind: "codex", status: "idle", gen: 2 },
+  ];
+  const rows = [
+    { id: "p-codex-idle", key: "k-ci", name: "Codex Idle", kind: "codex", src: "pane", session: "s-ci", status: "idle", rawStatus: "idle" },
+    projectRow("b", "Beta"),
+  ];
+  const f = projectArchiveFixture({
+    agents,
+    failMark: "k-ci",
+    failMarkError: Object.assign(new Error("mark 502"), { status: 502 }),
+  });
+  const { results } = await f.archiveProjectSessions("repo", rows);
+  assert.equal(results[0].result.ok, false);
+  assert.equal(results[0].result.reason, "error");
+  assert.equal(results[1].result.ok, true);
+  assert.equal(f.events.some((e) => e[0] === "api" && e[1].includes("p-codex-idle")), false, "must not close idle Codex when mark fails");
+  assert.equal(f.getState().agents.length, 1);
+  assert.match(f.confirmations[1].text, /Codex Idle: mark 502/);
+  assert.match(f.toasts.at(-1).msg, /1\/2/);
+});
+
+test("round 2 (batch): idle Codex close 502/504 retains local partial archive mark", async () => {
+  for (const status of [502, 504]) {
+    const agents = [
+      { pane_id: "p-codex-idle", session: "s-ci", kind: "codex", status: "idle", gen: 2 },
+    ];
+    const rows = [
+      { id: "p-codex-idle", key: "k-ci", name: "Codex Idle", kind: "codex", src: "pane", session: "s-ci", status: "idle", rawStatus: "idle" },
+      projectRow("b", "Beta"),
+    ];
+    const f = projectArchiveFixture({
+      agents,
+      failStop: "p-codex-idle",
+      failStopStatus: status,
+    });
+    const { results } = await f.archiveProjectSessions("repo", rows);
+    assert.equal(results[0].result.ok, false);
+    assert.equal(results[0].result.partial, true);
+    assert.equal(results[0].result.reason, "native");
+    assert.equal(results[1].result.ok, true);
+    assert.deepEqual(f.markChanges.filter(([k]) => k === "k-ci").map(([, c]) => c.collie_archived), [true]);
+    assert.match(f.confirmations[1].text, /Codex Idle: 已在 Duomu 归档，但 Codex 那边没改成：stop boom/);
+    assert.match(f.toasts.at(-1).msg, /2\/2/);
+  }
+});
+
+test("round 2 (batch): idle Codex starting during mark write reverts by version and skips close", async () => {
+  const agents = [
+    { pane_id: "p-codex-idle", session: "s-ci", kind: "codex", status: "idle", gen: 2 },
+  ];
+  const rows = [
+    { id: "p-codex-idle", key: "k-ci", name: "Codex Idle", kind: "codex", src: "pane", session: "s-ci", status: "idle", rawStatus: "idle" },
+    projectRow("b", "Beta"),
+  ];
+  const f = projectArchiveFixture({
+    agents,
+    onMark: ({ key, change, state }) => {
+      if (key === "k-ci" && change.collie_archived) {
+        const codex = state.agents.find((a) => a.pane_id === "p-codex-idle");
+        if (codex) codex.status = "working";
+        return { collie_archived: true, archive_version: 9 };
+      }
+      return undefined;
+    },
+  });
+  const { results } = await f.archiveProjectSessions("repo", rows);
+  assert.equal(results[0].result.ok, false);
+  assert.equal(results[0].result.reason, "state_changed");
+  assert.equal(results[1].result.ok, true);
+  assert.equal(f.events.some((e) => e[0] === "api" && e[1].includes("p-codex-idle")), false);
+  assert.deepEqual(f.markChanges.filter(([k]) => k === "k-ci"), [
+    ["k-ci", { collie_archived: true, archive: { name: "Codex Idle" } }],
+    ["k-ci", { collie_archived: false, expected_version: 9 }],
+  ]);
+  assert.equal(f.getState().agents.length, 1);
+  assert.match(f.confirmations[1].text, /Codex Idle: 会话运行状态已变化，已跳过，请重新确认/);
+  assert.match(f.toasts.at(-1).msg, /1\/2/);
 });
 
 test("sidebar view filter omits the archived view and resets stored archive view", () => {

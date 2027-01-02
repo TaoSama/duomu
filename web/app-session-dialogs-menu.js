@@ -678,20 +678,6 @@ duomuApp.register(function* (shared) {
     return { ok: true, closed: true };
   }
 
-  async function closeIdleCodexPane(r, snap) {
-    const check = verifyArchiveTarget(r, snap, false);
-    if (!check.ok) return check;
-    try {
-      const expect = { kind: r.kind, session: r.session, gen: snap.gen };
-      await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
-    } catch (err) {
-      if (err?.code === "pane_changed") return { ok: false, reason: "pane_changed" };
-      return { ok: false, reason: "stop_failed", detail: stopErrorDetail(err) };
-    }
-    removeOriginalPane(r, snap);
-    return { ok: true, closed: true };
-  }
-
   // The operation itself has no dialog, toast or list refresh. Single-session
   // and project actions share it, so both persist Duomu state and synchronize
   // the agent's native archive in exactly the same order.
@@ -706,13 +692,14 @@ duomuApp.register(function* (shared) {
       (snap.category === "running_pane" && !stopRunning && archiveClosesPane(r)) ||
       (snap.category === "running_ext" && !stopRunning)
     );
+    const closeIdleCodex = archived && snap.category === "idle_codex_pane";
     changingArchive.add(r.key);
     try {
       if (!archived && markOnly) {
         await (0, shared.setMark)(r.key, { collie_archived: false });
         return { ok: true, note: "" };
       }
-      let closed = false;
+      let closed = closeIdleCodex;
       if (archived) {
         if (snap.category === "running_pane" && stopRunning) {
           const stopped = await stopRunningPane(r, snap);
@@ -722,16 +709,38 @@ duomuApp.register(function* (shared) {
           const stopped = await stopRunningExternal(r, snap);
           if (!stopped.ok) return stopped;
           closed = stopped.closed;
-        } else if (snap.category === "idle_codex_pane") {
-          const res = await closeIdleCodexPane(r, snap);
-          if (!res.ok) return res;
-          closed = res.closed;
         }
-        await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
+        const writtenMark = await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
         if (markOnlyArchive) return { ok: true, note: "", markOnly: true };
+        if (closeIdleCodex) {
+          const preClose = verifyArchiveTarget(r, snap, false);
+          if (!preClose.ok) {
+            const version = writtenMark?.archive_version;
+            if (version != null) {
+              try {
+                await (0, shared.setMark)(r.key, { collie_archived: false, expected_version: version });
+              } catch (err) {
+                if (err?.status !== 409) throw err;
+              }
+            }
+            return preClose;
+          }
+        }
       }
       let result;
       try {
+        if (closeIdleCodex) {
+          // Close only while the pane still holds this session: one that
+          // replaced it keeps running, and this one is archived all the same.
+          const expect = { kind: r.kind, session: r.session, gen: snap.gen };
+          try {
+            await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
+            removeOriginalPane(r, snap);
+          } catch (err) {
+            if (err.code !== "pane_changed") throw err;
+            closed = false;
+          }
+        }
         result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closed } });
       } catch (err) {
         // Duomu archive state is deliberately retained when native sync fails.
