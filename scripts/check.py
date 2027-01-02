@@ -514,6 +514,7 @@ def run_frontend_unit(*, env=None):
     for source in sources:
         run(["node", "--check", source], env=env)
     run(["node", "scripts/check-design-system.mjs"], env=env)
+    run(["node", "scripts/check-web-tolocale.mjs"], env=env)
     mandatory = {ROOT / name for name in (*BROWSER_TESTS, *DAILY_BROWSER_TESTS)}
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
@@ -752,6 +753,7 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
             run(["go", "build", "./..."], env=env)
             run(["go", "vet", "./..."], env=env)
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)
+            run(["node", "scripts/check-public-comments.mjs"], env=env)
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_deploy_fleet.py"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
             run_internal_tests(env=env)
