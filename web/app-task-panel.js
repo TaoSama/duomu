@@ -638,6 +638,7 @@ duomuApp.register(function* (shared) {
     taskDelivery.reset();
     taskCompletions.clear();
     clearTaskSnapshot();
+    if (typeof shared.resetGoals === "function") (0, shared.resetGoals)();
     taskPanel.innerHTML = taskPanel._html = taskPanel._headerHTML = taskPanel._contentHTML = "";
     taskReminderEdit = null;
     if (taskReminder.open) taskReminder.close();

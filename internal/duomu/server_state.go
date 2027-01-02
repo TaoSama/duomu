@@ -571,21 +571,24 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tasksDigest combines the in-memory tasksVersion counter with a 500ms shared
-// stat digest of memory/tasks and memory/tasks/done (two directory levels only;
-// deeper subdirectories are not scanned) so SSE clients observe both API
-// mutations (<500ms) and direct disk edits (~1s) without re-reading file bodies
-// on every tick.
+// tasksDigest combines the in-memory tasksVersion/goalsVersion counters with a
+// 500ms shared stat digest of memory/tasks, memory/tasks/done, and the goal
+// files (okr.md, okr-done.md) so SSE clients observe both API mutations (<500ms)
+// and direct disk edits (~1s) without re-reading file bodies on every tick.
+// Tasks and goals digests are separated by "|" so unrelated task changes do not
+// trigger goal re-reads and vice versa.
 func (s *Server) tasksDigest() string {
 	s.tasksDigestMu.Lock()
 	defer s.tasksDigestMu.Unlock()
 	ver := s.tasksVersion.Load()
+	gver := s.goalsVersion.Load()
 	now := time.Now()
-	if s.tasksDigestVal != "" && s.tasksDigestVer == ver && now.Sub(s.tasksDigestAt) < 500*time.Millisecond {
+	if s.tasksDigestVal != "" && s.tasksDigestVer == ver && s.tasksDigestGoalsVer == gver && now.Sub(s.tasksDigestAt) < 500*time.Millisecond {
 		return s.tasksDigestVal
 	}
 	h := fnv.New64a()
-	base := filepath.Join(s.sup.memDir(), "tasks")
+	memDir := s.sup.memDir()
+	base := filepath.Join(memDir, "tasks")
 	var buf [8]byte
 	openNames := map[string]struct{}{}
 	doneNames := map[string]struct{}{}
@@ -623,9 +626,23 @@ func (s *Server) tasksDigest() string {
 			_, _ = h.Write(buf[:])
 		}
 	}
+	gh := fnv.New64a()
+	for _, name := range []string{goalsFile, goalsDoneFile} {
+		info, err := os.Lstat(filepath.Join(memDir, name))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		_, _ = gh.Write([]byte(name))
+		_, _ = gh.Write([]byte{0})
+		binary.LittleEndian.PutUint64(buf[:], uint64(info.Size()))
+		_, _ = gh.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(info.ModTime().UnixNano()))
+		_, _ = gh.Write(buf[:])
+	}
 	s.sup.markArchivedFromDir(openNames, doneNames, now)
-	val := fmt.Sprintf("%d:%016x", ver, h.Sum64())
+	val := fmt.Sprintf("%d:%016x|%d:%016x", ver, h.Sum64(), gver, gh.Sum64())
 	s.tasksDigestVer = ver
+	s.tasksDigestGoalsVer = gver
 	s.tasksDigestAt = now
 	s.tasksDigestVal = val
 	return val

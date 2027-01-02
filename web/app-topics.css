@@ -296,4 +296,11 @@
   .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -6px 0; }
   #run-view .fv-actions .pt-topic-state { height: var(--ctl-h); min-height: 0; position: relative; }
   #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
+  /* Goals tab: invisible ::after hit areas capped at half the gap to neighbours; nothing visible grows or moves. */
+  .ptg-t, .ptg-kr, .ptg-foot button { position: relative; }
+  .ptg-t::after { content: ""; position: absolute; inset: -5px 0 -2px -8px; }
+  .ptg-kr::after { content: ""; position: absolute; inset: 0 -8px; }
+  .ptg-h + .ptg-kr::after { inset-block-start: -2px; }
+  .ptg-kr:last-child::after { inset-block-end: -5px; }
+  .ptg-foot button::after { content: ""; position: absolute; inset: -6px -7px; }
 }

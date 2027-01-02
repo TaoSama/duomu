@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS topic_colors (
     color INTEGER NOT NULL,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS topic_renames (
+    old_name TEXT PRIMARY KEY,
+    new_name TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 ` + searchDocumentSchema + `
 CREATE TABLE IF NOT EXISTS search_files (
     rel      TEXT PRIMARY KEY,

@@ -469,6 +469,7 @@ duomuApp.register(function* (shared) {
     if ($("#app")?.hidden) return;
     shared.renderSide?.();
     shared.renderTaskPanel?.();
+    shared.renderTopicReader?.();
     shared.renderHeaderStatus?.();
     shared.renderResourceAlerts?.();
     shared.refreshShortcutDialog?.();

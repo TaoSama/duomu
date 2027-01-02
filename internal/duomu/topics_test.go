@@ -470,3 +470,76 @@ func TestGoalFilesStayInsideMemory(t *testing.T) {
 		}
 	}
 }
+
+// Renaming a topic records the mapping in SQLite (collapsing chains and
+// clearing round-trip self-loops) and exposes it in superView without rewriting
+// the human's memory/okr.md file.
+func TestOrganizeTopicsRecordsRenameChainAndPersists(t *testing.T) {
+	sp := topicsTestSuper(t)
+	sp.ensureMemory()
+	okrPath := filepath.Join(sp.memDir(), "okr.md")
+	origOKR := "## O1\n- [~] **目标**：推进中（话题：旧话题）\n"
+	if err := os.WriteFile(okrPath, []byte(origOKR), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.reply("", "进度同步", "", nil, false, nil, nil, "", "", "旧话题")
+	sp.flush()
+
+	if _, err := sp.organizeTopics(t.Context(), topicOrganizeRequest{From: "旧话题", To: "中间话题"}); err != nil {
+		t.Fatalf("rename 1: %v", err)
+	}
+	if _, err := sp.organizeTopics(t.Context(), topicOrganizeRequest{From: "中间话题", To: "新话题"}); err != nil {
+		t.Fatalf("rename 2: %v", err)
+	}
+	// Human's okr.md must stay untouched.
+	gotOKR, err := os.ReadFile(okrPath)
+	if err != nil || string(gotOKR) != origOKR {
+		t.Fatalf("okr.md was modified: got %q err=%v", string(gotOKR), err)
+	}
+
+	call := topicsAPI(t, sp)
+	readRenames := func() map[string]string {
+		t.Helper()
+		res := call("GET", "/api/super", nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("snapshot: %d %s", res.Code, res.Body)
+		}
+		var snap struct {
+			TopicRenames map[string]string `json:"topic_renames"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("unmarshal snapshot: %v", err)
+		}
+		return snap.TopicRenames
+	}
+
+	renames := readRenames()
+	if renames["旧话题"] != "新话题" || renames["中间话题"] != "新话题" {
+		t.Fatalf("superSnapshot TopicRenames = %+v, want 旧话题/中间话题 -> 新话题", renames)
+	}
+
+	// Survives hub restart (reload from SQLite).
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.db.Close() })
+	restarted.mu.Lock()
+	persisted := restarted.topicRenamesLocked()
+	restarted.mu.Unlock()
+	if persisted["旧话题"] != "新话题" || persisted["中间话题"] != "新话题" {
+		t.Fatalf("after restart TopicRenames = %+v", persisted)
+	}
+
+	// Renaming back clears self-loop (旧话题 -> 旧话题 must be dropped).
+	if _, err := sp.organizeTopics(t.Context(), topicOrganizeRequest{From: "新话题", To: "旧话题"}); err != nil {
+		t.Fatalf("rename back: %v", err)
+	}
+	renames2 := readRenames()
+	if _, selfLoop := renames2["旧话题"]; selfLoop {
+		t.Fatalf("expected self-loop for 旧话题 to be removed, got %+v", renames2)
+	}
+	if renames2["新话题"] != "旧话题" || renames2["中间话题"] != "旧话题" {
+		t.Fatalf("after rename back TopicRenames = %+v", renames2)
+	}
+}

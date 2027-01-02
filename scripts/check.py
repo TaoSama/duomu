@@ -135,6 +135,7 @@ BROWSER_TESTS = (
     "scripts/test/sheet-body-browser.test.mjs",
     "scripts/test/resource-alerts-browser.test.mjs",
     "scripts/test/run-pane-readers-browser.test.mjs",
+    "scripts/test/okr-goals-browser.test.mjs",
     "scripts/test/share-external-browser.test.mjs",
     "scripts/test/sidebar-fresh-pin-browser.test.mjs",
     "scripts/test/sidebar-offline-browser.test.mjs",
