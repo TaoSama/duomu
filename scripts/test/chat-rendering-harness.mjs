@@ -44,10 +44,14 @@ export async function openChat(t, viewport, hash = "#/duomu", { size } = {}) {
   return page;
 }
 // Long enough for snapshots to arrive and returned rows to be laid out.
-export const settle = (page) => page.evaluate(async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
-  await new Promise((r) => requestIdleCallback(r, { timeout: 1000 }));
-});
+export async function settle(page) {
+  await page.evaluate(async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
+    await new Promise((r) => requestIdleCallback(r, { timeout: 1000 }));
+  });
+  await page.waitForFunction(() => !document.querySelector("[data-returning]"));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+}
 export async function goto(page, hash, sel) {
   await page.evaluate((h) => { location.hash = h; }, hash);
   await page.waitForFunction((s) => document.querySelector(s)?.clientHeight && document.querySelector(s + " .msg"), sel);
