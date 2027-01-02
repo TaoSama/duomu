@@ -294,9 +294,10 @@ type dbMaintenanceReport struct {
 // (health probes, FTS merge, dead-page reclamation, WAL truncation) without
 // touching tables that need in-memory reconciliation. Pruning is driven by
 // Super.runDBMaintenance so it stays serialized with state saves.
-func runDBMaintenanceOnDB(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
+func (sp *Super) runDBMaintenanceOnDB(dbPath string, now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
 	start := time.Now()
 	var rep dbMaintenanceReport
+	db := sp.db
 	if db == nil {
 		return rep, nil
 	}
@@ -353,9 +354,9 @@ func runDBMaintenanceOnDB(db *sql.DB, dbPath string, now time.Time, opts dbMaint
 		log.Printf("db maintenance: persist %s: %v", dbMaintLastRunKVKey, err)
 	}
 
-	walRes, err := walCheckpoint(db, "TRUNCATE")
+	walRes, err := sp.mergeWAL("TRUNCATE")
 	if err != nil {
-		return rep, fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err)
+		return rep, fmt.Errorf("wal_checkpoint: %w", err)
 	}
 	rep.WALCheckpointed = true
 	rep.WALResult = walRes
@@ -407,7 +408,7 @@ func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMain
 		}, err
 	}
 
-	rep, err := runDBMaintenanceOnDB(sp.db, dbPath, now, opts)
+	rep, err := sp.runDBMaintenanceOnDB(dbPath, now, opts)
 	rep.DeletedTriggers = len(delTrigs)
 	rep.DeletedTimers = len(delTimers)
 	if err != nil {

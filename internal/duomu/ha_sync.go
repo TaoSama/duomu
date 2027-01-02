@@ -2760,6 +2760,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 
 // finishPromotion records that the standby takes writes at epoch.
 func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, action string, nextEpoch uint64, pushMS int64) (HAStatusResponse, error) {
+	m.closeLive("")
 	// Step 4: Observe REAL connected node count on the promoted standby Hub!
 	reconnected, total := 0, 0
 	if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, standby); herr == nil {
@@ -3656,9 +3657,10 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	replica := m.routerStatus
 	m.mu.RUnlock()
 
-	if role != "standby" || m.sendingLive() { // that needs the line now
+	if role != "standby" || m.sendingLive() || !m.liveReceiveMu.TryLock() { // the switch needs the line now
 		return true
 	}
+	m.liveReceiveMu.Unlock()
 
 	standbyDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
 	if err != nil {

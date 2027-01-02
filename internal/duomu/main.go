@@ -139,6 +139,10 @@ func serve() {
 	}
 	if *standby {
 		removeStandbyLeftovers(dir)
+	} else if _, err := os.Lstat(filepath.Join(dir, haStandbySubdir, haLiveDir)); err == nil {
+		removeSwitchLeftovers(dir, false)
+	} else if !os.IsNotExist(err) {
+		log.Printf("ha: look for interrupted switch: %v", err)
 	}
 	sup, err := newSuper(srv, dir)
 	if err != nil {

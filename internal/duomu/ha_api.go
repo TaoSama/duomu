@@ -50,6 +50,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
 	peer("GET "+haLivePath, s.haPeerLive)
+	peer("POST "+haLiveLeasePath, s.haPeerLiveLease)
 	peer("POST "+haLivePreparePath, s.haPeerLivePrepare)
 	peer("POST "+haLiveFinishPath, s.haPeerLiveFinish)
 	peer("GET "+haKeysPath, s.haPeerKeys)

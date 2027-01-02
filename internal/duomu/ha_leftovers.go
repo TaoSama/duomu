@@ -15,7 +15,9 @@ var standbyTempName = regexp.MustCompile(`^\.tmp-(pull|snap)-[0-9]+$`)
 // removeStandbyLeftovers deletes the unfinished snapshots a standby left when it
 // was killed or replaced while receiving. Every hub locks its data folder while
 // it runs, so run this before this one does: without another, nobody uses them.
-func removeStandbyLeftovers(dataDir string) {
+func removeStandbyLeftovers(dataDir string) { removeSwitchLeftovers(dataDir, true) }
+
+func removeSwitchLeftovers(dataDir string, standby bool) {
 	unlock, err := acquireOfflineHubExclusiveLock(dataDir)
 	if errors.Is(err, errUploadsGCHubActive) {
 		err = errors.New("another hub is using this data folder")
@@ -32,6 +34,9 @@ func removeStandbyLeftovers(dataDir string) {
 	}
 	if err := os.RemoveAll(filepath.Join(dir, haLiveDir)); err != nil {
 		log.Printf("ha standby: remove the copy for a switch: %v", err)
+	}
+	if !standby {
+		return
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

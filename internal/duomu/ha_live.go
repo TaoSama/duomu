@@ -29,6 +29,7 @@ import (
 const (
 	haLivePath        = "/api/ha/sync/live"         // on the hub that writes
 	haLivePreparePath = "/api/ha/sync/live/prepare" // on the standby, for a switch to it
+	haLiveLeasePath   = haLivePath + "/lease"
 	haLiveFinishPath  = "/api/ha/sync/live/finish"
 
 	haLiveDir = "live" // in haStandbySubdir
@@ -101,16 +102,22 @@ func (c *haLiveCopy) get(ctx context.Context, client *http.Client, q url.Values)
 	}
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
-		return nil, nil, errors.Join(err, resp.Body.Close())
+		return resp.Header, nil, errors.Join(err, resp.Body.Close())
 	}
-	return resp.Header, struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(gz, haMaxSnapshotBytes), resp.Body}, nil
+	return resp.Header, &liveBody{io.LimitReader(gz, haMaxSnapshotBytes+1), gz, resp.Body}, nil
 }
 
 // getLog gets the log and leaves it in c.log. The last one has the Router folder.
 func (c *haLiveCopy) getLog(ctx context.Context, client *http.Client, q url.Values) (h http.Header, frames int, tree []byte, err error) {
+	h, frames, tree, err = c.fetchLog(ctx, client, q)
+	if errors.Is(err, errHALiveChanged) && len(c.log) > 0 {
+		c.log = nil
+		return c.fetchLog(ctx, client, q)
+	}
+	return
+}
+
+func (c *haLiveCopy) fetchLog(ctx context.Context, client *http.Client, q url.Values) (h http.Header, frames int, tree []byte, err error) {
 	q.Set("id", c.id)
 	q.Set("from", strconv.Itoa(len(c.log)))
 	h, body, err := c.get(ctx, client, q)
@@ -185,7 +192,10 @@ func (c *haLiveCopy) applyLog(ctx context.Context, frames int) (err error) {
 
 // prepareLive gets a checked copy while the peer takes writes.
 func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err error) {
-	m.dropLiveCopy()
+	if !m.liveReceiveMu.TryLock() {
+		return errHASwitchBusy
+	}
+	defer m.liveReceiveMu.Unlock()
 	dir, err := m.liveCopyDir()
 	if err != nil {
 		return err
@@ -193,11 +203,12 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 	c := &haLiveCopy{peer: peer, token: token, path: filepath.Join(dir, "herd.db")}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, os.RemoveAll(dir))
+			err = errors.Join(err, m.disposeCopy(c))
 		}
 	}()
 	client := m.transferClient()
 	h, body, err := c.get(ctx, client, url.Values{})
+	c.id = h.Get(haLiveIDHeader)
 	if isPeerTooOld(err) {
 		return errHALiveUnsupported
 	}
@@ -205,21 +216,28 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 		return err
 	}
 	defer body.Close()
+	if c.id == "" {
+		return errors.New("missing live copy ID")
+	}
 	if m.Role() == "standby" {
 		if err := m.takesDataFrom(h.Get(haPrimaryHeader)); err != nil {
 			return err
 		}
 	}
-	c.id = h.Get(haLiveIDHeader)
 	f, err := os.OpenFile(c.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	sum := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, sum), body)
+	written, err := io.Copy(io.MultiWriter(f, sum), body)
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
+	if written > haMaxSnapshotBytes {
+		return errors.New("HA payload exceeds limit")
+	}
+	stopRenewing := m.renewWhilePreparing(ctx, c)
+	defer stopRenewing()
 	copied := hex.EncodeToString(sum.Sum(nil))
 	frames, err := c.catchUp(ctx, client, copied)
 	if err != nil {
@@ -237,57 +255,24 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 	if _, err := c.catchUp(ctx, client, copied); err != nil {
 		return err
 	}
-	c.stop = time.AfterFunc(haLiveKeep, m.dropLiveCopy)
-	m.liveMu.Lock()
-	m.liveCopy = c
-	m.liveMu.Unlock()
+	m.installLiveCopy(c)
 	return nil
-}
-
-func (m *haManager) liveCopyDir() (string, error) {
-	parent, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
-	if err != nil {
-		return "", err
-	}
-	if err := os.RemoveAll(filepath.Join(parent, haLiveDir)); err != nil {
-		return "", err
-	}
-	return ensureNoSymlinkSubdir(parent, haLiveDir)
-}
-
-func (m *haManager) takeLiveCopy() *haLiveCopy {
-	m.liveMu.Lock()
-	defer m.liveMu.Unlock()
-	c := m.liveCopy
-	m.liveCopy = nil
-	if c != nil {
-		c.stop.Stop()
-	}
-	return c
-}
-
-func (m *haManager) dropLiveCopy() {
-	if c := m.takeLiveCopy(); c != nil {
-		if err := os.RemoveAll(filepath.Dir(c.path)); err != nil {
-			log.Printf("ha: remove the copy for a switch: %v", err)
-		}
-	}
 }
 
 // finishLive adds what was written since prepareLive, after the peer has stopped.
 // What it returns is checked, and as good as a whole snapshot.
 func (m *haManager) finishLive(ctx context.Context, watch *haStopwatch) (out pulledSnapshotFile, err error) {
-	c := m.takeLiveCopy()
+	if !m.liveReceiveMu.TryLock() {
+		return out, errHASwitchBusy
+	}
+	defer m.liveReceiveMu.Unlock()
+	c := m.takeLiveCopy(nil)
 	if c == nil {
 		return out, errors.New("there is no copy of the database for the switch")
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(filepath.Dir(c.path))) }()
+	defer func() { err = errors.Join(err, m.disposeCopy(c)) }()
 	client := m.transferClient()
 	h, frames, tree, err := c.getLog(ctx, client, url.Values{"final": {"1"}})
-	if errors.Is(err, errHALiveChanged) { // SQLite started the log over before the copy
-		c.log = nil
-		h, frames, tree, err = c.getLog(ctx, client, url.Values{"final": {"1"}})
-	}
 	if err != nil {
 		return out, err
 	}
@@ -306,7 +291,11 @@ func (m *haManager) finishLive(ctx context.Context, watch *haStopwatch) (out pul
 		return out, err
 	}
 	// The Router folder is kept next to the snapshot, so it has to be in its place.
-	f, err := os.CreateTemp(filepath.Dir(filepath.Dir(c.path)), ".tmp-pull-*")
+	parent, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
+	if err != nil {
+		return out, err
+	}
+	f, err := os.CreateTemp(parent, ".tmp-pull-*")
 	if err != nil {
 		return out, err
 	}
@@ -447,13 +436,19 @@ func (m *haManager) finishLiveFrom(ctx context.Context, primary string) (out haL
 	m.mu.RLock()
 	path := m.standbySnapPath
 	m.mu.RUnlock()
-	if err := m.setChecked(path, false); err != nil {
+	stamp, err := statLocalRegularFile(path)
+	if err != nil {
 		return out, err
 	}
 	watch.lap("commit")
 	if err := m.pullUploads(ctx, primary, m.PeerToken(), path); err != nil {
 		return out, err
 	}
+	// Keep the original stamp: a snapshot replaced during uploads must
+	// go through full verification.
+	m.mu.Lock()
+	m.checked = haChecked{path: path, stamp: stamp, at: time.Now()}
+	m.mu.Unlock()
 	watch.lap("uploads")
 	t, _ := watch.end()
 	return haLiveAnswer{SHA256: snap.SHA256, Seq: snap.Seq, Steps: t.Steps}, nil

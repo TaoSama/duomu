@@ -286,12 +286,14 @@ type haManager struct {
 	standbyClaim                  haClaim    // on the primary
 	claim                         haClaim    // on the standby
 	clock                         func() time.Duration
-	takeover                      haTakeover // on the standby
+	takeover                      haTakeover    // on the standby
 	writingSince                  time.Duration // on clock, see writingForLocked
 	bootWait                      *HABootWait
 	configLost                    bool
 	watch                         haStopwatch
 	checked                       haChecked
+	liveReceiveMu                 sync.Mutex // one prepare or finish at a time
+	liveSendMu                    sync.Mutex // serialize source streams, never hold liveMu over network I/O
 	liveMu                        sync.Mutex // for the ones below, after mu
 	live                          *haLiveSource
 	liveFile                      *os.File // the open database, see releaseLiveFile
@@ -1095,7 +1097,11 @@ func (m *haManager) Status() HAStatusResponse {
 
 	primaryOnline := m.role != "fenced"
 	primaryConn := m.srv.machineConnStatus("", primaryOnline, m.srv.restartNow())
-	primaryIsRouter := m.srv == nil || m.srv.sup == nil || m.srv.sup.routerOn() == ""
+	var sup *Super
+	if m.srv != nil {
+		sup = m.srv.currentSuper()
+	}
+	primaryIsRouter := sup == nil || sup.routerOn() == ""
 
 	return HAStatusResponse{
 		KBSnapshotOwner: m.kbSnapshotOwnerLocked(),
