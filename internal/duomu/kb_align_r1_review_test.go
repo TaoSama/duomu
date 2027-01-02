@@ -39,7 +39,9 @@ func TestKBR1P0ForgetPrunesTopicAndProjectFilesOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a project via compress timeline + summary.md + log.md.
+	// Create a project via compress timeline + summary.md + log.md, then a topic
+	// via legacy two-stage topic distill + merge so topics/<id>/summary.md exists.
+	sp.kb.settings.LegacyExtract = true
 	compressResp := json.RawMessage(`{
 		"summary":"# Secret Chat\n\nConfidential roadmap alpha-secret-999.",
 		"one_line":"Roadmap",
@@ -47,7 +49,8 @@ func TestKBR1P0ForgetPrunesTopicAndProjectFilesOnDisk(t *testing.T) {
 		"relevance":80,
 		"tags":["Secret"],
 		"projects":[{"name":"Secret Roadmap","kind":"short","update":"alpha-secret-999 milestone"}],
-		"people":[]
+		"people":[],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{ID: "j-c1", Lane: kbLaneCompress, ObjectID: chatObj.ID, InputHash: chatObj.InputHash}, chatObj, compressResp); err != nil {
 		t.Fatal(err)
@@ -114,8 +117,9 @@ func TestKBR1P1_1FailedJobsDoNotReenqueueInfinitely(t *testing.T) {
 	sp.kb.clock = func() time.Time { return now }
 	in := sp.kb.ingest
 
-	// Seed a dirty project with a timeline entry and a dirty topic with a pending candidate.
+	// Seed a dirty project with a timeline entry and a dirty topic with pending candidates.
 	seedKBNode(t, sp, "chat-x", kbKindChat, "Chat X")
+	seedKBNode(t, sp, "chat-y", kbKindChat, "Chat Y")
 	seedAutoProject(t, sp, "auto-project-fail", "Fail Project", kbEntityMeta{Dirty: true, ProjectStatus: "active"})
 	if _, err := sp.kb.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
 		VALUES('auto-project-fail','chat-x','Chat X','h1','entry 1',?)`, now.Add(-time.Hour).Unix()); err != nil {
@@ -126,7 +130,9 @@ func TestKBR1P1_1FailedJobsDoNotReenqueueInfinitely(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := sp.kb.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
-		VALUES('auto-topic-fail','[]','fact','some point','','2026-12-16','chat','chat-x','2026-12-16',?)`, now.Unix()); err != nil {
+		VALUES
+		('auto-topic-fail','[]','fact','some point one','','2026-12-16','chat','chat-x','2026-12-16',?),
+		('auto-topic-fail','[]','fact','some point two','','2026-12-16','chat','chat-y','2026-12-16',?)`, now.Unix(), now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -866,7 +872,13 @@ func TestKBBackfillB4B5RunsDuringBringUpStartingStatus(t *testing.T) {
 	if err := sp.kb.ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	// Remove people/items & kv marker to simulate an upgraded DB before first bringUp.
+	// Remove items & kv marker to simulate an upgraded DB before first bringUp,
+	// while keeping an existing person profile so backfill refreshes existing
+	// profiles without passively creating new ones from raw DM greetings.
+	carolHash, err := sp.kb.store.hashHandle("ext:larkx", "ou_bringup_carol")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, stmt := range []string{
 		`DELETE FROM kb_items`,
 		`DELETE FROM kb_objects WHERE kind IN ('person','doc')`,
@@ -882,6 +894,7 @@ func TestKBBackfillB4B5RunsDuringBringUpStartingStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	seedKBNode(t, sp, "auto-person-"+carolHash, kbKindPerson, "Carol")
 
 	// Simulate startLocked -> bringUp where status is kbStatusStarting (isOn()==false).
 	sp.kb.mu.Lock()

@@ -144,8 +144,10 @@ CREATE TABLE IF NOT EXISTS kb_entity_meta (
   dirty INTEGER NOT NULL DEFAULT 0,
   covered_ts INTEGER NOT NULL DEFAULT 0,
   covered_event_id TEXT NOT NULL DEFAULT '',
+  covered_offset INTEGER NOT NULL DEFAULT 0,
   compressed_at INTEGER NOT NULL DEFAULT 0,
   compress_partial INTEGER NOT NULL DEFAULT 0,
+  compress_mode TEXT NOT NULL DEFAULT '',
   next_point_seq INTEGER NOT NULL DEFAULT 1,
   distill_mark TEXT NOT NULL DEFAULT '',
   distill_at INTEGER NOT NULL DEFAULT 0,
@@ -161,6 +163,7 @@ CREATE TABLE IF NOT EXISTS kb_project_log (
   source_name TEXT NOT NULL DEFAULT '',
   input_hash TEXT NOT NULL DEFAULT '',
   entry_text TEXT NOT NULL,
+  distilled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS kb_project_log_project ON kb_project_log(project_id, created_at, log_id);
@@ -202,6 +205,20 @@ CREATE INDEX IF NOT EXISTS kb_topic_pending_topic ON kb_topic_pending(topic_id, 
 CREATE INDEX IF NOT EXISTS kb_topic_pending_source ON kb_topic_pending(source_id);
 CREATE TRIGGER IF NOT EXISTS kb_delete_topic_pending AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_topic_pending WHERE topic_id=OLD.object_id OR source_id=OLD.object_id;
+END;
+CREATE TABLE IF NOT EXISTS kb_point_rejections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_hash TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  accepted_count INTEGER NOT NULL DEFAULT 0,
+  rejected_count INTEGER NOT NULL DEFAULT 0,
+  reasons_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kb_point_rejections_object ON kb_point_rejections(object_id, created_at);
+CREATE TRIGGER IF NOT EXISTS kb_delete_point_rejections AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_point_rejections WHERE object_id=OLD.object_id;
 END;
 CREATE TABLE IF NOT EXISTS kb_dedupe_verdicts (
   pair_key TEXT PRIMARY KEY,
@@ -268,6 +285,15 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 		return err
 	}
 	if err := migrateKBJobsDedupe(db); err != nil {
+		return err
+	}
+	if err := migrateKBEntityMetaCoveredOffset(db); err != nil {
+		return err
+	}
+	if err := migrateKBEntityMetaCompressMode(db); err != nil {
+		return err
+	}
+	if err := migrateKBProjectLogDistilled(db); err != nil {
 		return err
 	}
 	// A failed response can quote archived text. Discard its private suffix when
@@ -355,6 +381,95 @@ func migrateKBGeneratedPoints(db *sql.DB) error {
 	}
 	_, err = db.Exec(`ALTER TABLE kb_generated ADD COLUMN points TEXT NOT NULL DEFAULT ''`)
 	return err
+}
+
+func migrateKBEntityMetaCoveredOffset(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_entity_meta", "covered_offset")
+	if err != nil || found {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE kb_entity_meta ADD COLUMN covered_offset INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
+func migrateKBEntityMetaCompressMode(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_entity_meta", "compress_mode")
+	if err != nil || found {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE kb_entity_meta ADD COLUMN compress_mode TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// Pin any pre-upgrade half-finished multi-chunk compress job to legacy mode
+	// so remaining chunks finish in legacy mode and drain via legacy_needs_distill
+	// instead of losing chunk 1's points.
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=? WHERE compress_partial=1 AND compress_mode=''`, kbCompressModeLegacy); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateKBProjectLogDistilled adds per-row distillation state to kb_project_log:
+// 0 = pending legacy distill, 1 = distilled (legacy or single-pass), 2 = migrated baseline.
+// Existing rows within a project's legacy distill_mark are backfilled once in
+// the same transaction so upgrades never re-distill or backfill historical logs.
+func migrateKBProjectLogDistilled(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_project_log", "distilled")
+	if err != nil || found {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE kb_project_log ADD COLUMN distilled INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT object_id, distill_mark FROM kb_entity_meta WHERE distill_mark<>''`)
+	if err != nil {
+		return err
+	}
+	type markEntry struct {
+		projectID string
+		mark      string
+	}
+	var entries []markEntry
+	for rows.Next() {
+		var e markEntry
+		if err := rows.Scan(&e.projectID, &e.mark); err != nil {
+			rows.Close()
+			return err
+		}
+		entries = append(entries, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		state := kbProjectLogDistilledDone
+		count := kbParseProjectDistillMark(e.mark, false)
+		if count <= 0 {
+			continue
+		}
+		if len(e.mark) > 9 && e.mark[:9] == "migrated:" {
+			state = kbProjectLogDistilledMigrated
+		}
+		if _, err := tx.Exec(`UPDATE kb_project_log SET distilled=?
+			WHERE log_id IN (
+				SELECT log_id FROM kb_project_log WHERE project_id=?
+				ORDER BY created_at ASC, log_id ASC LIMIT ?
+			)`, state, e.projectID, count); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // migrateKBJobsDedupe replaces the permanent lane:object unique constraint with

@@ -1,7 +1,5 @@
 package duomu
 
-import "fmt"
-
 // l is a timeline row. Merge receipts are the only non-archive sources: verify
 // their ownership and active manifest instead of trusting an ID prefix.
 var kbVisibleProjectLog = `(
@@ -17,7 +15,7 @@ var kbVisibleProjectLog = `(
 // The distill mark counts original timeline positions, not visible rows. Apply
 // it before filtering so hiding an old line cannot skip the next public one.
 func kbProjectLogRowsAfter(q kbQuerier, projectID string, offset int) ([]kbProjectLogRow, error) {
-	rows, err := kbQuery(q, `SELECT l.log_id,l.source_id,l.source_name,l.entry_text,l.created_at,l.position,l.total
+	rows, err := kbQuery(q, `SELECT l.log_id,l.source_id,l.source_name,l.entry_text,l.distilled,l.created_at,l.position,l.total
  FROM (SELECT *,row_number() OVER (ORDER BY created_at,log_id) AS position,count(*) OVER () AS total
        FROM kb_project_log WHERE project_id=?) l
  WHERE l.position>? AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.project_id AND `+kbLiveLinkTarget+`)
@@ -29,7 +27,7 @@ func kbProjectLogRowsAfter(q kbQuerier, projectID string, offset int) ([]kbProje
 	var out []kbProjectLogRow
 	for rows.Next() {
 		var r kbProjectLogRow
-		if err := rows.Scan(&r.LogID, &r.SourceID, &r.SourceName, &r.EntryText, &r.CreatedAt, &r.Position, &r.Total); err != nil {
+		if err := rows.Scan(&r.LogID, &r.SourceID, &r.SourceName, &r.EntryText, &r.Distilled, &r.CreatedAt, &r.Position, &r.Total); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -49,34 +47,44 @@ func kbProjectInputMeta(q kbDBQuerier, id string) (kbEntityMeta, error) {
 }
 
 func kbProjectDistillInput(q kbDBQuerier, obj *kbObject, repair bool) (KBDistillInput, error) {
+	return kbProjectDistillInputMode(q, obj, repair, false)
+}
+
+func kbProjectDistillInputMode(q kbDBQuerier, obj *kbObject, repair, allowBackfill bool) (KBDistillInput, error) {
 	meta, err := kbProjectInputMeta(q, obj.ID)
 	if err != nil {
 		return KBDistillInput{}, err
 	}
-	start := 0
-	if !repair {
-		if _, err := fmt.Sscanf(meta.DistillMark, "%d", &start); err != nil || start < 0 {
-			start = 0
-		}
-	}
-	rows, err := kbProjectLogRowsAfter(q, obj.ID, start)
+	rows, err := kbProjectLogRowsAfter(q, obj.ID, 0)
 	if err != nil {
 		return KBDistillInput{}, err
 	}
 	if len(rows) == 0 {
 		return KBDistillInput{}, nil
 	}
-	var lines []string
-	usedBytes := 0
-	for _, r := range rows {
-		line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
-		if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
-			break
+	if repair {
+		var lines []string
+		usedBytes := 0
+		for _, r := range rows {
+			line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
+			if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
+				break
+			}
+			lines = append(lines, line)
+			usedBytes += len(line) + 1
 		}
-		lines = append(lines, line)
-		usedBytes += len(line) + 1
+		if len(lines) == 0 {
+			return KBDistillInput{}, nil
+		}
+		return KBDistillInput{Language: kbLangChinese, Project: true, Name: obj.Title, Goal: meta.Goal,
+			From: rows[0].Position, To: rows[len(lines)-1].Position, Total: rows[0].Total,
+			Lines: lines, MaxPoints: kbTopicPointLimit}, nil
+	}
+	fromPos, toPos, lines, _ := kbProjectDistillSlicePositions(rows, meta.DistillMark, allowBackfill)
+	if len(lines) == 0 {
+		return KBDistillInput{}, nil
 	}
 	return KBDistillInput{Language: kbLangChinese, Project: true, Name: obj.Title, Goal: meta.Goal,
-		From: rows[0].Position, To: rows[len(lines)-1].Position, Total: rows[0].Total,
+		From: fromPos, To: toPos, Total: rows[0].Total,
 		Lines: lines, MaxPoints: kbTopicPointLimit}, nil
 }

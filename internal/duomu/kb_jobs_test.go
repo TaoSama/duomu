@@ -18,6 +18,7 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err != nil {
 		return err
 	}
+	batch.singlePass = in.engine.singlePassExtract()
 	return in.applyCompressBatch(j, obj, raw, batch)
 }
 
@@ -60,7 +61,7 @@ func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngineByHand(t, sp)
 	obj := kbJobObject(t, sp)
-	fake := &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"短摘要","one_line":"一句话","importance":"P2","relevance":40,"tags":["a"]}`)}}
+	fake := &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"短摘要","one_line":"一句话","importance":"P2","relevance":40,"tags":["a"],"points":[]}`)}}
 	sp.kb.executor = fake
 
 	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.InputHash); err != nil {
@@ -112,7 +113,7 @@ func TestKBJobBudgetAndLeaseByLane(t *testing.T) {
 			lane:         kbLaneCompress,
 			timeout:      115 * time.Second,
 			leaseSeconds: 120,
-			replies:      []json.RawMessage{json.RawMessage(`{"summary":"A short summary.","importance":"P2","relevance":40}`)},
+			replies:      []json.RawMessage{json.RawMessage(`{"summary":"A short summary.","importance":"P2","relevance":40,"points":[]}`)},
 		},
 		{
 			lane:         kbLaneTopic,
@@ -255,7 +256,7 @@ func TestKBJobFrozenCommitRejectsStaleInput(t *testing.T) {
 	if err := (&kbObjectStore{db: sp.db}).upsert(&moved); err != nil {
 		t.Fatal(err)
 	}
-	sp.kb.executor = &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"x","importance":"P3","relevance":10}`)}}
+	sp.kb.executor = &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"x","importance":"P3","relevance":10,"points":[]}`)}}
 	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-A"); err != nil {
 		t.Fatal(err)
 	}

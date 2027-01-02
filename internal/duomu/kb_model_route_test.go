@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const kbRouteReply = `{"summary":"organized","importance":"P1","relevance":80}`
+const kbRouteReply = `{"summary":"organized","importance":"P1","relevance":80,"points":[]}`
 
 // kbRouteFixture drives the real heartbeat between the hub and the owner, on
 // this computer or on a node, against a scripted model service.
@@ -51,7 +51,7 @@ func (f *kbRouteFixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.keys[in.Model] = append(f.keys[in.Model], strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	h := f.handler[in.Model]
-	if in.MaxTokens == kbItemsMaxTokens {
+	if in.MaxTokens == kbItemsMaxTokens && strings.Contains(string(raw), "id | 类型 | 标题") {
 		f.items[in.Model]++
 		if ih := f.itemHandler[in.Model]; ih != nil {
 			h = ih

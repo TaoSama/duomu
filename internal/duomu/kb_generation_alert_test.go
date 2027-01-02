@@ -125,7 +125,7 @@ func TestKBGenerationFailureIsolation(t *testing.T) {
 			}
 			fake.err = nil
 			for range jobs {
-				fake.replies = append(fake.replies, json.RawMessage(`{"summary":"test","one_line":"line","importance":"P2","relevance":40,"tags":["a"]}`))
+				fake.replies = append(fake.replies, json.RawMessage(`{"summary":"test","one_line":"line","importance":"P2","relevance":40,"tags":["a"],"points":[]}`))
 			}
 			_, err = e.db.Exec("UPDATE kb_jobs SET next_run_at=0 WHERE status='pending'")
 			check(err)

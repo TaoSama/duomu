@@ -578,8 +578,8 @@ func TestKBProcessJobApplyStorageErrorDoesNotRetryLLMOrLeakRawMessage(t *testing
 
 	fake := &kbFakeExecutor{
 		replies: []json.RawMessage{
-			json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50}`),
-			json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50}`),
+			json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50,"points":[]}`),
+			json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50,"points":[]}`),
 		},
 	}
 	sp.kb.executor = fake
@@ -651,7 +651,7 @@ func TestKBProcessJobCommitConflictNotClassifiedAsStorageFailed(t *testing.T) {
 			if _, err := sp.db.Exec(`UPDATE kb_objects SET input_hash='concurrently-mutated' WHERE object_id=?`, obj.ID); err != nil {
 				t.Errorf("mutate object during model call: %v", err)
 			}
-			return json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50}`), nil
+			return json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50,"points":[]}`), nil
 		}}
 
 		if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {

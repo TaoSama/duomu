@@ -223,6 +223,33 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	var raw json.RawMessage
 	var batch kbCompressBatch
 	repair := strings.HasPrefix(j.ID, kbTopicRepairPrefix)
+	// Reconcile queued/retrying legacy kbLaneTopic jobs against current coverage
+	// before making any model call so mode switches never double-extract.
+	if j.Lane == kbLaneTopic && !repair {
+		covered, covErr := in.kbTopicSourceAlreadyCoveredTx(in.engine.db, obj, cfg.BackfillDistill)
+		if covErr != nil {
+			in.backoffJob(j, kbStorageError{covErr})
+			return
+		}
+		if covered {
+			in.finishJob(j.ID, kbJobSkipped, "already covered", time.Now().Unix())
+			return
+		}
+	}
+	effectiveSinglePass := !cfg.LegacyExtract
+	pinnedMode := false
+	if j.Lane == kbLaneCompress {
+		if meta, mErr := loadKBEntityMeta(in.engine.db, obj.ID); mErr == nil {
+			switch meta.CompressMode {
+			case kbCompressModeLegacy:
+				effectiveSinglePass = false
+				pinnedMode = true
+			case kbCompressModeSinglePass:
+				effectiveSinglePass = true
+				pinnedMode = true
+			}
+		}
+	}
 	if repair || (j.Lane == kbLaneTopic && obj.Kind == kbKindProject) {
 		system, user, tokens, renderErr := in.renderTopicInput(obj, repair)
 		if renderErr != nil {
@@ -248,9 +275,12 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 				return
 			}
 		}
-		raw, err = in.engine.executor.CompleteJSON(jobCtx, kbModelRequest{Lane: j.Lane, System: system, User: user, MaxTokens: tokens})
+		raw, err = in.engine.executor.CompleteJSON(jobCtx, kbModelRequest{
+			Lane: j.Lane, System: system, User: user, MaxTokens: tokens,
+			responsesOutput: kbTopicResponsesOutput,
+		})
 	} else {
-		raw, batch, err = in.generate(jobCtx, j.Lane, obj)
+		raw, batch, err = in.generate(jobCtx, j.Lane, obj, effectiveSinglePass)
 	}
 	if e.retryOnNextChannel(j.ID, err) {
 		in.deferJob(j.ID, kbChannelRetryWait)
@@ -284,6 +314,15 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.deferJob(j.ID, 0)
 		return
 	}
+	// If mode switched from legacy to single-pass while an unpinned chunk-1
+	// legacy compress job was in flight, defer without committing so the next
+	// tick re-runs in single-pass mode. Already-pinned multi-chunk legacy
+	// generations finish in legacy mode and drain via legacy_needs_distill.
+	if j.Lane == kbLaneCompress && !pinnedMode && !batch.singlePass && !e.settings.LegacyExtract {
+		e.mu.Unlock()
+		in.deferJob(j.ID, 0)
+		return
+	}
 	if _, production := e.executor.(*kbSmallModelExecutor); production &&
 		!e.hasModel(cfg) {
 		e.mu.Unlock()
@@ -298,7 +337,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	case kbLaneTopicMerge:
 		err = in.applyTopicMerge(jobCtx, j, obj, raw)
 	default:
-		err = in.applyGenerated(jobCtx, j, obj, raw)
+		err = in.applyGeneratedWith(jobCtx, j, obj, raw, e.settings.BackfillDistill)
 	}
 	e.mu.Unlock()
 	if errors.Is(err, errKBStaleClaim) {
@@ -344,7 +383,7 @@ func (in *kbIngest) skipJob(id string, rulesVersion int64) {
 	in.finishJob(id, kbJobSkipped, "", time.Now().Unix())
 }
 
-func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, kbCompressBatch, error) {
+func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject, singlePass bool) (json.RawMessage, kbCompressBatch, error) {
 	var raw json.RawMessage
 	var batch kbCompressBatch
 	var err error
@@ -358,62 +397,79 @@ func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (j
 	default:
 		var system, user string
 		var maxTokens int
-		system, user, maxTokens, batch, err = in.renderLane(lane, obj)
+		var respOut kbResponsesOutput
+		system, user, maxTokens, respOut, batch, err = in.renderLane(lane, obj, singlePass)
 		if err == nil {
-			raw, err = in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: lane, System: system, User: user, MaxTokens: maxTokens})
+			raw, err = in.engine.executor.CompleteJSON(ctx, kbModelRequest{
+				Lane: lane, System: system, User: user, MaxTokens: maxTokens, responsesOutput: respOut,
+			})
 		}
 	}
 	return raw, batch, err
 }
 
 // kbPromptKind maps an archive object kind and stored chat metadata to the
-// compress prompt's kind set (dm | group | bot | pr | issue).
+// compress prompt's kind set (dm | group | bot | doc | pr | issue).
 func (in *kbIngest) promptKindFor(obj *kbObject) string {
-	if obj.Kind == kbKindDoc {
-		return "pr"
-	}
-	if obj.Kind != kbKindChat {
+	if obj.Kind != kbKindChat && obj.Kind != kbKindDoc {
 		return obj.Kind
 	}
 	events, err := storedKBEventsForObject(in.engine.db, obj.ID)
 	if err == nil {
 		for i := len(events) - 1; i >= 0; i-- {
+			if obj.Kind == kbKindDoc {
+				if events[i].ChatKind == "pr" || events[i].ChatKind == "issue" {
+					return events[i].ChatKind
+				}
+				continue
+			}
 			switch events[i].ChatKind {
 			case "group", "bot", "dm":
 				return events[i].ChatKind
 			}
 		}
 	}
+	if obj.Kind == kbKindDoc {
+		return "doc"
+	}
 	return "dm"
 }
 
 // renderLane builds the bounded prompt pair through the stage-0 templates.
-func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string, maxTokens int, batch kbCompressBatch, err error) {
+func (in *kbIngest) renderLane(lane string, obj *kbObject, singlePass bool) (system, user string, maxTokens int, respOut kbResponsesOutput, batch kbCompressBatch, err error) {
 	switch lane {
 	case kbLaneTopic:
 		system, user, maxTokens, err = in.renderTopic(obj)
-		return system, user, maxTokens, batch, err
+		return system, user, maxTokens, kbTopicResponsesOutput, batch, err
 	case kbLaneCompress:
 		const language = kbLangChinese
-		system, err = RenderKBCompressSystem(language)
+		system, err = RenderKBCompressSystemMode(language, singlePass)
 		if err != nil {
-			return "", "", 0, batch, err
+			return "", "", 0, respOut, batch, err
 		}
 		batch, err = in.rollingCompressNews(in.engine.db, obj)
 		if err != nil {
-			return "", "", 0, batch, err
+			return "", "", 0, respOut, batch, err
 		}
+		batch.singlePass = singlePass
 		prevSummary, err := in.engine.usableSummary(in.engine.db, obj)
 		if err != nil {
-			return "", "", 0, batch, err
+			return "", "", 0, respOut, batch, err
 		}
 		knownProjects, err := kbKnownProjects(in.engine.db, in.engine.store)
 		if err != nil {
-			return "", "", 0, batch, err
+			return "", "", 0, respOut, batch, err
+		}
+		var knownTopics []KBTopicRef
+		if singlePass {
+			knownTopics, err = kbKnownTopics(in.engine.db, kbTopicKnownLimit)
+			if err != nil {
+				return "", "", 0, respOut, batch, err
+			}
 		}
 		tags, err := kbTopTags(in.engine.db, kbTopTagsLimit)
 		if err != nil {
-			return "", "", 0, batch, err
+			return "", "", 0, respOut, batch, err
 		}
 		var pinned string
 		if note, noteErr := in.engine.store.readNote(obj.ID); noteErr == nil {
@@ -424,14 +480,20 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 			Name:     obj.Title,
 			Kind:     in.promptKindFor(obj),
 			Projects: knownProjects,
+			Topics:   knownTopics,
 			Tags:     tags,
 			Summary:  strings.TrimSpace(prevSummary),
 			Pinned:   pinned,
 			News:     batch.news,
 		})
-		return system, user, kbCompressMaxTokens, batch, err
+		if singlePass {
+			respOut = kbResponsesOutput{schema: kbCompressSinglePassResponseFormat, maxTokens: kbResponsesSinglePassMaxTokens}
+		} else {
+			respOut = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
+		}
+		return system, user, kbCompressMaxTokens, respOut, batch, err
 	default:
-		return "", "", 0, batch, errors.New("unknown kb lane " + lane)
+		return "", "", 0, respOut, batch, errors.New("unknown kb lane " + lane)
 	}
 }
 
@@ -462,6 +524,8 @@ func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
 
 // kbCompressResult matches the three-language compress prompt contract:
 // importance is a P0–P3 label and relevance is a 0–100 integer.
+// Points is a pointer so single-pass mode distinguishes an explicit empty array
+// ("points": []) from a missing "points" field.
 type kbCompressResult struct {
 	Summary    string               `json:"summary"`
 	OneLine    string               `json:"one_line"`
@@ -470,29 +534,37 @@ type kbCompressResult struct {
 	Tags       []string             `json:"tags"`
 	Projects   json.RawMessage      `json:"projects"`
 	People     []kbCompressedPerson `json:"people"`
+	Points     *[]kbTopicPoint      `json:"points"`
 }
 
 var kbAllowedImportance = []string{"P0", "P1", "P2", "P3"}
 
-func parseKBCompressResult(raw json.RawMessage) (kbCompressResult, error) {
+func parseKBCompressResult(raw json.RawMessage, singlePass bool) (kbCompressResult, kbPointsParseReport, error) {
 	var result kbCompressResult
+	var ptReport kbPointsParseReport
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return result, kbInvalidResult{err}
+		return result, ptReport, kbInvalidResult{err}
 	}
 	if strings.TrimSpace(result.Summary) == "" {
-		return result, kbInvalidResult{errors.New("compress result missing summary")}
+		return result, ptReport, kbInvalidResult{errors.New("compress result missing summary")}
 	}
 	if !slices.Contains(kbAllowedImportance, result.Importance) {
-		return result, kbInvalidResult{errors.New("importance must be one of P0, P1, P2, P3")}
+		return result, ptReport, kbInvalidResult{errors.New("importance must be one of P0, P1, P2, P3")}
 	}
 	if result.Relevance < 0 || result.Relevance > 100 {
-		return result, kbInvalidResult{errors.New("relevance must be between 0 and 100")}
+		return result, ptReport, kbInvalidResult{errors.New("relevance must be between 0 and 100")}
 	}
-	return result, nil
+	if singlePass {
+		if result.Points == nil {
+			return result, ptReport, kbInvalidResult{errors.New("compress result missing points")}
+		}
+		ptReport = kbValidateAndExpandTopicPoints(*result.Points)
+	}
+	return result, ptReport, nil
 }
 
 func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessage, batch kbCompressBatch) error {
-	result, err := parseKBCompressResult(raw)
+	result, ptReport, err := parseKBCompressResult(raw, batch.singlePass)
 	if err != nil {
 		return err
 	}
@@ -511,9 +583,47 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	if err != nil {
 		return err
 	}
+	fallbackDay := ""
+	if batch.lastTS > 0 {
+		fallbackDay = time.Unix(batch.lastTS, 0).Format(time.DateOnly)
+	}
+	batchHash := kbHash(obj.ID, j.InputHash, fmt.Sprint(batch.lastTS), batch.lastEventID, fmt.Sprint(batch.lastOffset))
+
+	// On partial point validation failure in single-pass mode, idempotently
+	// persist accepted points and record anonymous rejection counts/reasons,
+	// without advancing the compress cursor or completing the claim, so retry
+	// recovers the unaccepted points without duplicating accepted ones.
+	if batch.singlePass && ptReport.RejectedCount > 0 {
+		var eligible int
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_objects AS o
+			WHERE o.object_id=? AND o.input_hash=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible,
+			obj.ID, j.InputHash).Scan(&eligible); err != nil {
+			return err
+		}
+		if eligible == 0 {
+			return fmt.Errorf("object changed before lane commit: %w", errKBCommitConflict)
+		}
+		var partialRerender map[string]string
+		if len(ptReport.Accepted) > 0 {
+			partialRerender, err = in.fileTopicPointListTx(context.Background(), tx, obj, ptReport.Accepted, fallbackDay, false, false)
+			if err != nil {
+				return err
+			}
+		}
+		if err := kbRecordPointRejectionsTx(tx, batchHash, obj.ID, kbLaneCompress, len(ptReport.Accepted), ptReport.RejectedCount, ptReport.Reasons, now); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		in.flushTopicSummaries(partialRerender)
+		return kbInvalidResult{fmt.Errorf("compress batch %s rejected %d point(s)", batchHash, ptReport.RejectedCount)}
+	}
+
+	newOutputHash := kbHash(string(raw))
 	res, err := tx.Exec(`UPDATE kb_objects AS o SET output_hash=?, revision=revision+1, updated_at=?
 		WHERE object_id=? AND input_hash=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible,
-		kbHash(string(raw)), now, obj.ID, j.InputHash)
+		newOutputHash, now, obj.ID, j.InputHash)
 	if err != nil {
 		return err
 	}
@@ -537,6 +647,22 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	meta.CompressedAt = now
 	meta.CoveredTS = batch.lastTS
 	meta.CoveredEventID = batch.lastEventID
+	meta.CoveredOffset = batch.lastOffset
+	if batch.hasMore {
+		if batch.singlePass {
+			meta.CompressMode = kbCompressModeSinglePass
+		} else {
+			meta.CompressMode = kbCompressModeLegacy
+		}
+	} else {
+		if batch.singlePass {
+			meta.CompressMode = ""
+			meta.DistillMark = newOutputHash
+			meta.DistillAt = now
+		} else {
+			meta.CompressMode = kbCompressModeLegacyNeedsDistill
+		}
+	}
 	meta.UpdatedAt = now
 	if err := saveKBEntityMetaTx(tx, meta); err != nil {
 		return err
@@ -547,17 +673,24 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
 		return err
 	}
-	touchedProjects, err := in.evolveCompressedProjectsTx(context.Background(), tx, obj, j.InputHash, result.Projects, result.Importance, result.Tags)
+	handleWrites, err := in.applyKBCompressPeopleTx(context.Background(), tx, obj, j.InputHash, result.People)
 	if err != nil {
 		return err
 	}
-	handleWrites, err := in.applyKBCompressPeopleTx(context.Background(), tx, obj, j.InputHash, result.People)
+	touchedProjects, err := in.evolveCompressedProjectsTx(context.Background(), tx, obj, j.InputHash, result.Projects, result.Importance, result.Tags, batch.singlePass)
 	if err != nil {
 		return err
 	}
 	syncedPeople, err := in.syncChatPeopleScoresTx(context.Background(), tx, obj, meta, now)
 	if err != nil {
 		return err
+	}
+	var rerenderTopics map[string]string
+	if batch.singlePass && len(ptReport.Accepted) > 0 {
+		rerenderTopics, err = in.fileTopicPointListTx(context.Background(), tx, obj, ptReport.Accepted, fallbackDay, false, false)
+		if err != nil {
+			return err
+		}
 	}
 	status := kbJobDone
 	if batch.hasMore {
@@ -572,6 +705,7 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	in.flushTopicSummaries(rerenderTopics)
 	touchedPeople := map[string]bool{}
 	for _, hw := range handleWrites {
 		touchedPeople[hw.personID] = true

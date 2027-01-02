@@ -337,8 +337,8 @@ func (e *kbEngine) migrateLegacyContributionsToB1B2() (kbMigrateB1B2Report, erro
 				at = now
 			}
 			if entry != "" {
-				res, err := tx.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
-					VALUES(?,?,?,?,?,?)`, projID, r.sourceID, kbOneLine(r.sourceName), r.inputHash, entry, at)
+				res, err := tx.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,distilled,created_at)
+					VALUES(?,?,?,?,?,?,?)`, projID, r.sourceID, kbOneLine(r.sourceName), r.inputHash, entry, kbProjectLogDistilledMigrated, at)
 				if err != nil {
 					return rep, err
 				}

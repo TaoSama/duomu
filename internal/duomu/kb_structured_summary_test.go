@@ -11,7 +11,7 @@ import (
 
 func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 	const secret = "sk-example-summary-key"
-	const summary = `{"summary":"summary","one_line":"note","importance":"P2","relevance":42,"tags":[],"projects":[],"people":[]}`
+	const summary = `{"summary":"summary","one_line":"note","importance":"P2","relevance":42,"tags":[],"projects":[],"people":[],"points":[]}`
 	for _, tc := range []struct {
 		name, lane, status, reason, text, code string
 		wireReply                              string
@@ -65,14 +65,14 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 				}
 				wantLimit := 321
 				if strict {
-					wantLimit = kbResponsesSummaryMaxTokens
+					wantLimit = kbResponsesSinglePassMaxTokens
 				}
 				if got := in.MaxOutputTokens + in.MaxChatTokens; got != wantLimit {
 					t.Fatalf("output limit %d, want %d", got, wantLimit)
 				}
 				if strict {
 					if in.Text == nil || in.Text.Format.Type != "json_schema" || !in.Text.Format.Strict ||
-						len(in.Text.Format.Schema.Required) != 7 || in.Text.Format.Schema.AdditionalProperties == nil || *in.Text.Format.Schema.AdditionalProperties {
+						len(in.Text.Format.Schema.Required) != 8 || in.Text.Format.Schema.AdditionalProperties == nil || *in.Text.Format.Schema.AdditionalProperties {
 						t.Fatalf("missing strict summary schema: %+v", in.Text)
 					}
 				} else if in.Text != nil {

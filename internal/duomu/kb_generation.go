@@ -7,13 +7,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
-const kbTopicPointLimit = 6
+const (
+	kbTopicPointLimit        = 8
+	kbTopicPointTextMaxRunes = 160
+
+	kbCompressModeLegacy             = "legacy"
+	kbCompressModeSinglePass         = "single_pass"
+	kbCompressModeLegacyNeedsDistill = "legacy_needs_distill"
+)
 const kbSummaryInvalidated = "stale"
 
 // kbInvalidateGenerationTx retires everything generated from an archive that
@@ -83,7 +92,7 @@ func kbRestartGenerationTx(tx *sql.Tx, obj *kbObject) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', covered_offset=0, compress_mode='', distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, obj.ID); err != nil {
@@ -105,6 +114,15 @@ func (in *kbIngest) scheduleGeneration() error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
 	topicCooldownCutoff := now - int64(kbTopicChatDistillCooldown.Seconds())
+	singlePass := in.engine.singlePassExtract()
+	// Always include 'topic' in the candidate lane list, but in single-pass mode
+	// restrict it strictly to archives whose in-flight legacy multi-chunk
+	// compression just finished (compress_mode='legacy_needs_distill') so mode
+	// switches never lose in-progress work and never backfill history.
+	topicGuard := `COALESCE(em.distill_at,0)=0 OR COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?)`
+	if singlePass {
+		topicGuard = `COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' AND COALESCE(em.distill_mark,'')<>o.output_hash AND ? IS NOT NULL`
+	}
 	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
 		SELECT lower(hex(randomblob(16))), lanes.lane, o.object_id,
@@ -122,7 +140,7 @@ func (in *kbIngest) scheduleGeneration() error {
 			AND (lanes.lane='compress' OR (
 				SELECT j.status FROM kb_jobs j WHERE j.object_id=o.object_id AND j.input_hash=o.input_hash
 					AND j.lane='compress' ORDER BY j.rowid DESC LIMIT 1)='done')
-			AND (lanes.lane<>'topic' OR COALESCE(em.distill_at,0)=0 OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?))
+			AND (lanes.lane<>'topic' OR (`+topicGuard+`))
 			AND (lanes.lane<>'project' OR NOT EXISTS (
 				SELECT 1 FROM kb_compress_projects c WHERE c.object_id=o.object_id
 					AND c.input_hash=o.input_hash))
@@ -135,7 +153,10 @@ func (in *kbIngest) scheduleGeneration() error {
 	if err := in.scheduleProjectRefresh(); err != nil {
 		return err
 	}
-	if err := in.scheduleProjectTopicDistill(); err != nil {
+	// In single-pass mode, onlyBacklog=true drains pre-existing undistilled
+	// (distilled=0) legacy project log rows once without touching single-pass
+	// rows (distilled=1) or migrated history (distilled=2).
+	if err := in.scheduleProjectTopicDistillMode(singlePass); err != nil {
 		return err
 	}
 	return in.scheduleTopicMerges()
@@ -207,10 +228,10 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 }
 
 func (in *kbIngest) renderTopicInput(obj *kbObject, repair bool) (string, string, int, error) {
-	return in.renderTopicInputWith(in.engine.db, obj, repair)
+	return in.renderTopicInputWith(in.engine.db, obj, repair, in.engine.currentSettings().BackfillDistill)
 }
 
-func (in *kbIngest) renderTopicInputWith(q kbDBQuerier, obj *kbObject, repair bool) (string, string, int, error) {
+func (in *kbIngest) renderTopicInputWith(q kbDBQuerier, obj *kbObject, repair, allowBackfill bool) (string, string, int, error) {
 	system, err := RenderKBTopicDistillSystem(kbLangChinese, kbTopicPointLimit)
 	if err != nil {
 		return "", "", 0, err
@@ -220,7 +241,7 @@ func (in *kbIngest) renderTopicInputWith(q kbDBQuerier, obj *kbObject, repair bo
 		return "", "", 0, err
 	}
 	if obj.Kind == kbKindProject {
-		input, err := kbProjectDistillInput(q, obj, repair)
+		input, err := kbProjectDistillInputMode(q, obj, repair, allowBackfill)
 		if err != nil {
 			return "", "", 0, err
 		}
@@ -250,6 +271,202 @@ type kbTopicPoint struct {
 	KBPoint
 }
 
+type kbPointsParseReport struct {
+	Accepted      []kbTopicPoint
+	RejectedCount int
+	Reasons       map[string]int
+}
+
+func (r *kbPointsParseReport) reject(reason string) {
+	if r.Reasons == nil {
+		r.Reasons = map[string]int{}
+	}
+	r.RejectedCount++
+	r.Reasons[reason]++
+}
+
+// kbRecordPointRejectionsTx stores anonymous rejection metrics (zero raw text)
+// in kb_point_rejections and logs an anonymous summary line.
+func kbRecordPointRejectionsTx(ex kbTxExecer, batchHash, objectID, lane string, acceptedCount, rejectedCount int, reasons map[string]int, now int64) error {
+	if rejectedCount <= 0 {
+		return nil
+	}
+	reasonsBytes, err := json.Marshal(reasons)
+	if err != nil || len(reasonsBytes) == 0 {
+		reasonsBytes = []byte("{}")
+	}
+	log.Printf("knowledge-base: point rejections lane=%s batch=%s accepted=%d rejected=%d reasons=%s",
+		lane, batchHash, acceptedCount, rejectedCount, string(reasonsBytes))
+	_, err = ex.Exec(`INSERT INTO kb_point_rejections
+		(batch_hash, object_id, lane, accepted_count, rejected_count, reasons_json, created_at)
+		VALUES(?,?,?,?,?,?,?)`,
+		batchHash, objectID, lane, acceptedCount, rejectedCount, string(reasonsBytes), now)
+	return err
+}
+
+func kbTopicPointReason(item *kbTopicPoint) string {
+	item.Topic = strings.TrimSpace(item.Topic)
+	item.ID = "" // the model's ids are not kept
+	item.Text, item.Why = strings.TrimSpace(item.Text), strings.TrimSpace(item.Why)
+	item.When = strings.TrimSpace(item.When)
+	if item.Topic == "" || strings.ContainsAny(item.Topic, "\r\n") || utf8.RuneCountInString(item.Topic) > 60 {
+		return "invalid_topic"
+	}
+	if !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, item.Kind) {
+		return "invalid_kind"
+	}
+	if len(item.Path) > 2 {
+		return "invalid_path"
+	}
+	for i, path := range item.Path {
+		path = strings.TrimSpace(path)
+		item.Path[i] = path
+		if !kbShortText(path, 60) {
+			return "invalid_path"
+		}
+	}
+	if item.When != "" {
+		if _, err := time.Parse(time.DateOnly, item.When); err != nil {
+			return "invalid_date"
+		}
+	}
+	if strings.ContainsAny(item.Why, "\r\n") || utf8.RuneCountInString(item.Why) > kbTopicPointTextMaxRunes {
+		return "why_too_long"
+	}
+	if item.Text == "" {
+		return "empty_text"
+	}
+	if strings.ContainsAny(item.Text, "\r\n") {
+		return "multiline_text"
+	}
+	if utf8.RuneCountInString(item.Text) > kbTopicPointTextMaxRunes {
+		return "text_too_long"
+	}
+	return ""
+}
+
+// kbSplitPointClauses splits an overlong compound point text into clauses on
+// sentence/clause boundaries without breaking decimal numbers (e.g. 1.5).
+func kbSplitPointClauses(text string) []string {
+	rs := []rune(text)
+	var clauses []string
+	start := 0
+	for i, r := range rs {
+		isBreak := r == '；' || r == ';' || r == '。' || r == '\n'
+		if !isBreak && r == '.' {
+			prevDigit := i > 0 && unicode.IsDigit(rs[i-1])
+			nextDigit := i+1 < len(rs) && unicode.IsDigit(rs[i+1])
+			if !(prevDigit && nextDigit) && (i+1 == len(rs) || unicode.IsSpace(rs[i+1])) {
+				isBreak = true
+			}
+		}
+		if isBreak {
+			seg := strings.TrimSpace(string(rs[start : i+1]))
+			seg = strings.TrimRight(seg, "；;。\n")
+			seg = strings.TrimSpace(seg)
+			if seg != "" {
+				clauses = append(clauses, seg)
+			}
+			start = i + 1
+		}
+	}
+	if start < len(rs) {
+		seg := strings.TrimSpace(string(rs[start:]))
+		if seg != "" {
+			clauses = append(clauses, seg)
+		}
+	}
+	return clauses
+}
+
+// kbSplitOverlongPoint attempts to split a compound point whose text exceeds
+// kbTopicPointTextMaxRunes into 2+ self-contained sub-points each <= maxRunes.
+// Returns (nil, false) when the text cannot be cleanly split without truncation.
+func kbSplitOverlongPoint(pt kbTopicPoint) ([]kbTopicPoint, bool) {
+	clauses := kbSplitPointClauses(pt.Text)
+	if len(clauses) < 2 {
+		return nil, false
+	}
+	var chunks []string
+	var cur strings.Builder
+	curRunes := 0
+	for _, cl := range clauses {
+		clRunes := utf8.RuneCountInString(cl)
+		if clRunes == 0 {
+			continue
+		}
+		if clRunes > kbTopicPointTextMaxRunes {
+			return nil, false
+		}
+		if curRunes == 0 {
+			cur.WriteString(cl)
+			curRunes = clRunes
+			continue
+		}
+		if curRunes+1+clRunes <= kbTopicPointTextMaxRunes {
+			cur.WriteRune('；')
+			cur.WriteString(cl)
+			curRunes += 1 + clRunes
+			continue
+		}
+		chunks = append(chunks, cur.String())
+		cur.Reset()
+		cur.WriteString(cl)
+		curRunes = clRunes
+	}
+	if curRunes > 0 {
+		chunks = append(chunks, cur.String())
+	}
+	if len(chunks) < 2 || len(chunks) > 4 {
+		return nil, false
+	}
+	out := make([]kbTopicPoint, 0, len(chunks))
+	for _, ch := range chunks {
+		sub := pt
+		sub.Path = slices.Clone(pt.Path)
+		sub.Text = ch
+		if kbTopicPointReason(&sub) != "" {
+			return nil, false
+		}
+		out = append(out, sub)
+	}
+	return out, true
+}
+
+func kbValidateAndExpandTopicPoints(rawPoints []kbTopicPoint) kbPointsParseReport {
+	var rep kbPointsParseReport
+	limit := len(rawPoints)
+	if limit > kbTopicPointLimit {
+		for i := kbTopicPointLimit; i < limit; i++ {
+			rep.reject("over_limit")
+		}
+		limit = kbTopicPointLimit
+	}
+	for i := 0; i < limit; i++ {
+		pt := rawPoints[i]
+		reason := kbTopicPointReason(&pt)
+		if reason == "" {
+			rep.Accepted = append(rep.Accepted, pt)
+			continue
+		}
+		if reason == "text_too_long" {
+			if splitPts, ok := kbSplitOverlongPoint(pt); ok {
+				rep.Accepted = append(rep.Accepted, splitPts...)
+				continue
+			}
+		}
+		rep.reject(reason)
+	}
+	return rep
+}
+
+func validateKBTopicPoint(item *kbTopicPoint) error {
+	if reason := kbTopicPointReason(item); reason != "" {
+		return kbInvalidResult{fmt.Errorf("invalid topic point: %s", reason)}
+	}
+	return nil
+}
+
 func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 	var result struct {
 		Points *[]kbTopicPoint `json:"points"`
@@ -261,23 +478,8 @@ func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 		return nil, kbInvalidResult{errors.New("invalid topic points")}
 	}
 	for i := range *result.Points {
-		item := &(*result.Points)[i]
-		item.Topic = strings.TrimSpace(item.Topic)
-		item.ID = "" // the model's ids are not kept
-		item.Text, item.Why = strings.TrimSpace(item.Text), strings.TrimSpace(item.Why)
-		if !kbShortText(item.Topic, 60) || !kbShortText(item.Text, 60) || utf8.RuneCountInString(item.Why) > 60 ||
-			len(item.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, item.Kind) {
-			return nil, kbInvalidResult{errors.New("invalid topic point")}
-		}
-		for _, path := range item.Path {
-			if !kbShortText(path, 60) {
-				return nil, kbInvalidResult{errors.New("invalid topic path")}
-			}
-		}
-		if item.When != "" {
-			if _, err := time.Parse(time.DateOnly, item.When); err != nil {
-				return nil, kbInvalidResult{errors.New("invalid topic date")}
-			}
+		if err := validateKBTopicPoint(&(*result.Points)[i]); err != nil {
+			return nil, err
 		}
 	}
 	return *result.Points, nil
@@ -340,8 +542,8 @@ func kbCountLiveTopicsTx(tx *sql.Tx) (int, error) {
 	return n, err
 }
 
-func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
-	return in.fileTopicCandidatesTx(ctx, tx, source, raw)
+func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage, allowBackfill bool) (map[string]string, error) {
+	return in.fileTopicCandidatesWithMetaTx(ctx, tx, source, raw, true, allowBackfill)
 }
 
 // kbTopicSummaryGroups groups consecutive points by path. Points without a
@@ -507,6 +709,10 @@ func kbReplaceLaneContributionsTx(ctx context.Context, tx *sql.Tx, sourceID, cur
 }
 
 func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage) error {
+	return in.applyGeneratedWith(ctx, job, obj, raw, in.engine.currentSettings().BackfillDistill)
+}
+
+func (in *kbIngest) applyGeneratedWith(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage, allowBackfill bool) error {
 	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -524,7 +730,7 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 		return errKBGenerationIneligible
 	}
 	if job.projectPromptHash != "" {
-		_, user, _, err := in.renderTopicInputWith(tx, fresh, strings.HasPrefix(job.ID, kbTopicRepairPrefix))
+		_, user, _, err := in.renderTopicInputWith(tx, fresh, strings.HasPrefix(job.ID, kbTopicRepairPrefix), allowBackfill)
 		if err != nil {
 			return err
 		}
@@ -535,17 +741,75 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 	if err := completeKBClaim(tx, job); err != nil {
 		return err
 	}
+	var rerenderTopics map[string]string
 	switch job.Lane {
 	case kbLaneTopic:
-		if err := in.applyTopics(ctx, tx, fresh, raw); err != nil {
-			return fmt.Errorf("apply topic points: %w", err)
+		// Guard against stale/retrying legacy topic jobs whose scope was
+		// already covered (e.g., by a single-pass compress across mode switches).
+		// Repair jobs explicitly re-extract surviving evidence after a source is hidden.
+		repair := strings.HasPrefix(job.ID, kbTopicRepairPrefix)
+		covered := false
+		if !repair {
+			var covErr error
+			covered, covErr = in.kbTopicSourceAlreadyCoveredTx(tx, fresh, allowBackfill)
+			if covErr != nil {
+				return covErr
+			}
+		}
+		if !covered {
+			rerenderTopics, err = in.fileTopicCandidatesWithMetaTx(ctx, tx, fresh, raw, !repair, allowBackfill)
+			if err != nil {
+				return fmt.Errorf("apply topic points: %w", err)
+			}
 		}
 	case kbLaneProject:
 		if err := in.applyProjects(ctx, tx, fresh, raw); err != nil {
 			return fmt.Errorf("apply projects: %w", err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	in.flushTopicSummaries(rerenderTopics)
+	return nil
+}
+
+// markTopicDirtyAfterWriteError ensures a failed summary.md disk write leaves
+// the topic dirty so a subsequent tick rebuilds and flushes the file.
+func (in *kbIngest) markTopicDirtyAfterWriteError(topicID string) {
+	if in == nil || in.engine == nil || in.engine.db == nil || topicID == "" {
+		return
+	}
+	if _, err := in.engine.db.Exec(`UPDATE kb_entity_meta SET dirty=1, updated_at=? WHERE object_id=?`,
+		in.engine.clock().Unix(), topicID); err != nil {
+		log.Printf("knowledge-base: mark topic dirty %s: %v", topicID, err)
+	}
+}
+
+// kbTopicSourceAlreadyCoveredTx reports whether source already has all its
+// facts distilled (for chat/doc, distill_mark matches output_hash; for project,
+// zero eligible kb_project_log rows remain).
+func (in *kbIngest) kbTopicSourceAlreadyCoveredTx(q kbRowAndMultiQuerier, source *kbObject, allowBackfill bool) (bool, error) {
+	if source == nil {
+		return true, nil
+	}
+	if source.Kind == kbKindProject {
+		meta, err := loadKBEntityMeta(q, source.ID)
+		if err != nil {
+			return false, err
+		}
+		logRows, err := kbProjectLogRows(q, source.ID)
+		if err != nil {
+			return false, err
+		}
+		_, lines, _ := kbProjectDistillSlice(logRows, meta.DistillMark, allowBackfill)
+		return len(lines) == 0, nil
+	}
+	meta, err := loadKBEntityMeta(q, source.ID)
+	if err != nil {
+		return false, err
+	}
+	return meta.DistillMark != "" && source.OutputHash != "" && meta.DistillMark == source.OutputHash, nil
 }
 
 func kbInsertGeneratedLink(ctx context.Context, tx *sql.Tx, from, to, evidence string) (bool, error) {

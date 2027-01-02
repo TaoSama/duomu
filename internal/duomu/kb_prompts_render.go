@@ -38,7 +38,7 @@ const (
 // Allowed Kind enumerations. The render boundary rejects anything else so a
 // value outside the chat/document scope can never reach a prompt verbatim.
 var (
-	kbCompressKinds = map[string]bool{"dm": true, "group": true, "bot": true, "pr": true, "issue": true}
+	kbCompressKinds = map[string]bool{"dm": true, "group": true, "bot": true, "doc": true, "pr": true, "issue": true}
 	kbItemKinds     = map[string]bool{"docs": true, "meetings": true}
 )
 
@@ -70,10 +70,21 @@ func RenderKBGroupCheckSystem(block []string) (string, error) {
 	return kbAssembleSystem(kbLangEnglish, kbTmplGroupCheck, struct{ Block []string }{block})
 }
 
-// RenderKBCompressSystem renders the chat rolling-compression system prompt.
+// RenderKBCompressSystem renders the chat rolling-compression system prompt
+// in the default single-pass extraction mode.
 func RenderKBCompressSystem(lang string) (string, error) {
+	return RenderKBCompressSystemMode(lang, true)
+}
+
+// RenderKBCompressSystemMode renders the compress system prompt for either
+// single-pass extraction (inline points) or legacy two-pass compression.
+func RenderKBCompressSystemMode(lang string, singlePass bool) (string, error) {
 	lang = kbLanguage(lang)
-	return kbAssembleSystem(lang, kbTmplCompress, KBLanguageInput{Language: lang})
+	return kbAssembleSystem(lang, kbTmplCompress, struct {
+		Language   string
+		SinglePass bool
+		MaxPoints  int
+	}{Language: lang, SinglePass: singlePass, MaxPoints: kbTopicPointLimit})
 }
 
 // RenderKBCompressInput renders its bounded user message.

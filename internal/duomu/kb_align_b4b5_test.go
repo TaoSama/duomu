@@ -38,50 +38,20 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Exactly two people (Alice and Bob) must exist deterministically (no self, no bot).
+	// Neither DM nor group raw ingest creates person profiles passively;
+	// both wait for compression to confirm a concrete responsibility or role.
 	people, err := (&kbObjectStore{db: sp.kb.db}).list([]string{kbKindPerson}, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(people) != 2 {
-		t.Fatalf("expected 2 people (Alice, Bob), got %d: %+v", len(people), people)
+	if len(people) != 0 {
+		t.Fatalf("expected 0 people on raw ingest before compress, got %d: %+v", len(people), people)
 	}
-	byTitle := map[string]kbObject{}
-	for _, p := range people {
-		byTitle[p.Title] = p
-		if strings.Contains(p.ID, aliceRaw) || strings.Contains(p.ID, bobRaw) {
-			t.Fatalf("raw SenderID leaked into person object_id: %s", p.ID)
-		}
-		handlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(p.ID))
-		if err != nil {
-			t.Fatalf("expected handles.json for %s: %v", p.ID, err)
-		}
-		if strings.Contains(string(handlesRaw), aliceRaw) || strings.Contains(string(handlesRaw), bobRaw) {
-			t.Fatalf("raw SenderID leaked into handles.json: %s", handlesRaw)
-		}
-	}
-	alice := byTitle["Alice"]
-	bob := byTitle["Bob"]
 
-	// Verify bidirectional person <-> chat links exist.
 	dmID := kbObjectIDFor(events[0])
 	grpID := kbObjectIDFor(events[1])
-	for _, pair := range [][3]string{
-		{alice.ID, dmID, kbDerivedLinkRelation},
-		{dmID, alice.ID, kbLinkParticipates},
-		{alice.ID, grpID, kbDerivedLinkRelation},
-		{grpID, alice.ID, kbLinkParticipates},
-		{bob.ID, grpID, kbDerivedLinkRelation},
-		{grpID, bob.ID, kbLinkParticipates},
-	} {
-		var c int
-		if err := sp.kb.db.QueryRow(`SELECT COUNT(*) FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state='active'`,
-			pair[0], pair[1], pair[2]).Scan(&c); err != nil || c != 1 {
-			t.Fatalf("expected link %v, count=%d err=%v", pair, c, err)
-		}
-	}
 
-	// Run compress on group chat (creates project Billing Core, notes Bob) and DM chat (P0, 95, DM summary).
+	// Run compress on group chat (creates project Billing Core, notes Bob) and DM chat (P0, 95, DM summary, notes Alice).
 	grpObj, err := (&kbObjectStore{db: sp.kb.db}).get(grpID)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +67,8 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		"relevance":70,
 		"tags":["Billing"],
 		"projects":[{"name":"Billing Core","kind":"long","update":"Kickoff ledger & migration","aliases":["BillCore"],"my_role":"Owner"}],
-		"people":[{"name":"Bob","note":"负责数据迁移脚本"}]
+		"people":[{"name":"Alice","note":"负责核对账本"},{"name":"Bob","note":"负责数据迁移脚本"}],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{ID: "j-grp", Lane: kbLaneCompress, ObjectID: grpObj.ID, InputHash: grpObj.InputHash}, grpObj, grpCompress); err != nil {
 		t.Fatalf("apply group compress: %v", err)
@@ -109,10 +80,66 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		"relevance":95,
 		"tags":["Core","Rollout"],
 		"projects":[],
-		"people":[{"name":"Alice","note":"主导发布核对"}]
+		"people":[{"name":"Alice","note":"主导发布核对"}],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{ID: "j-dm", Lane: kbLaneCompress, ObjectID: dmObj.ID, InputHash: dmObj.InputHash}, dmObj, dmCompress); err != nil {
 		t.Fatalf("apply dm compress: %v", err)
+	}
+
+	// After compress identifies Alice and Bob's concrete responsibilities,
+	// both must exist with hashed handles and bidirectional chat links.
+	peopleAfter, err := (&kbObjectStore{db: sp.kb.db}).list([]string{kbKindPerson}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(peopleAfter) != 2 {
+		t.Fatalf("expected 2 people (Alice, Bob) after compress, got %d: %+v", len(peopleAfter), peopleAfter)
+	}
+	var alice, bob kbObject
+	for _, p := range peopleAfter {
+		switch p.Title {
+		case "Alice":
+			alice = p
+		case "Bob":
+			bob = p
+		}
+	}
+	if alice.ID == "" || strings.Contains(alice.ID, aliceRaw) {
+		t.Fatalf("unexpected Alice person object: %+v", alice)
+	}
+	handlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(alice.ID))
+	if err != nil || strings.Contains(string(handlesRaw), aliceRaw) {
+		t.Fatalf("alice handles.json err=%v raw=%q", err, handlesRaw)
+	}
+	for _, pair := range [][3]string{
+		{alice.ID, dmID, kbDerivedLinkRelation},
+		{dmID, alice.ID, kbLinkParticipates},
+		{alice.ID, grpID, kbDerivedLinkRelation},
+		{grpID, alice.ID, kbLinkParticipates},
+	} {
+		var c int
+		if err := sp.kb.db.QueryRow(`SELECT COUNT(*) FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state='active'`,
+			pair[0], pair[1], pair[2]).Scan(&c); err != nil || c != 1 {
+			t.Fatalf("expected link %v, count=%d err=%v", pair, c, err)
+		}
+	}
+	if bob.ID == "" || strings.Contains(bob.ID, bobRaw) {
+		t.Fatalf("unexpected Bob person object: %+v", bob)
+	}
+	bobHandlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(bob.ID))
+	if err != nil || strings.Contains(string(bobHandlesRaw), bobRaw) {
+		t.Fatalf("bob handles.json err=%v raw=%q", err, bobHandlesRaw)
+	}
+	for _, pair := range [][3]string{
+		{bob.ID, grpID, kbDerivedLinkRelation},
+		{grpID, bob.ID, kbLinkParticipates},
+	} {
+		var c int
+		if err := sp.kb.db.QueryRow(`SELECT COUNT(*) FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state='active'`,
+			pair[0], pair[1], pair[2]).Scan(&c); err != nil || c != 1 {
+			t.Fatalf("expected bob link %v, count=%d err=%v", pair, c, err)
+		}
 	}
 
 	// Verify bidirectional person <-> project (member) links for both Alice and Bob.

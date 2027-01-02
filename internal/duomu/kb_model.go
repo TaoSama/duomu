@@ -77,11 +77,17 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	}
 	if prov.Protocol == smallModelProtoOpenAIResponses {
 		output := req.responsesOutput
-		switch req.Lane {
-		case kbLaneCompress:
-			output = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
-		case kbLaneTopic:
-			output = kbTopicResponsesOutput
+		if output.schema == "" {
+			switch req.Lane {
+			case kbLaneCompress:
+				if !settings.LegacyExtract {
+					output = kbResponsesOutput{schema: kbCompressSinglePassResponseFormat, maxTokens: kbResponsesSinglePassMaxTokens}
+				} else {
+					output = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
+				}
+			case kbLaneTopic:
+				output = kbTopicResponsesOutput
+			}
 		}
 		if output.schema != "" {
 			call.maxTokens = max(call.maxTokens, output.maxTokens)
@@ -112,7 +118,9 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		case !json.Valid(raw):
 			err = errKBInvalidJSON
 		case call.responseDetails != nil && req.Lane == kbLaneCompress:
-			_, err = parseKBCompressResult(raw)
+			singlePass := req.responsesOutput.schema == kbCompressSinglePassResponseFormat ||
+				(req.responsesOutput.schema == "" && !settings.LegacyExtract)
+			_, _, err = parseKBCompressResult(raw, singlePass)
 		case call.responseDetails != nil && req.Lane == kbLaneTopic:
 			_, err = parseKBTopicPoints(raw)
 		}

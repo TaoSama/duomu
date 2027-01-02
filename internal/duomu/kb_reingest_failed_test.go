@@ -30,7 +30,7 @@ func (m *kbReingestCountingModel) CompleteJSON(_ context.Context, r kbModelReque
 	m.lanes[r.Lane]++
 	switch r.Lane {
 	case kbLaneCompress:
-		return json.RawMessage(`{"summary":"s","one_line":"o","importance":"P2","relevance":50}`), nil
+		return json.RawMessage(`{"summary":"s","one_line":"o","importance":"P2","relevance":50,"points":[]}`), nil
 	case kbLaneTopic:
 		return json.RawMessage(`{"points":[]}`), nil
 	default:

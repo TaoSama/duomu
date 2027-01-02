@@ -32,7 +32,9 @@ func (f *comboModel) CompleteJSON(_ context.Context, req kbModelRequest) (json.R
 	}
 	switch req.Lane {
 	case kbLaneCompress, kbLaneProjectRefresh:
-		if req.Lane == kbLaneProjectRefresh {
+		if req.Lane == kbLaneCompress {
+			out["points"] = []kbBody{}
+		} else {
 			out["kind"], out["status"] = "short", "active"
 		}
 	case kbLaneTopic:

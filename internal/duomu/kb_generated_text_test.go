@@ -84,13 +84,13 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 		"kb_entity_meta": {
 			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects kbLoadDedupeProjects kbGroupUnits",
 			"schema, locks and scheduling fields only": "kbSchema kbHumanTopic restoreLockedFields enrichEntryViews purgeForgottenProfile rollingCompressNews buildProjectRefreshInput" +
-				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistill",
+				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistillMode processJob kbTopicSourceAlreadyCoveredTx kbResetSourceTopicDistillTx",
 			"compares names, never returns them":                      "kbFindTopicByNormTx loadKBGroupLibrary",
 			"the note is rendered again with the points and compared": "kbSearch reconcileDerivedTopics",
-			"writes the row back; the archive stays retired if it was": "loadKBEntityMeta applyKBCompressPeopleTx applyProjects applyTopicMerge evolveCompressedProjectsTx fileTopicCandidatesTx" +
-				" kbRebuildTopicDerivedTx mergeObjects saveKBTopicPointsTx syncChatPeopleScoresTx unmerge",
+			"writes the row back; the archive stays retired if it was": "loadKBEntityMeta applyKBCompressPeopleTx applyProjects applyTopicMerge evolveCompressedProjectsTx fileTopicPointListTx" +
+				" kbRebuildTopicDerivedTx mergeObjects promoteSingleTopicCandidate saveKBTopicPointsTx syncChatPeopleScoresTx unmerge",
 			"clears generated fields":   "invalidateTx kbSanitizeStoredMetaTx kbInvalidateTopicsTx kbForgetSourceDerivedTx",
-			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2",
+			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 migrateKBProjectLogDistilled",
 		},
 		"kb_generated": {
 			checked:                     "kbContributionWindow kbSearch",
@@ -100,23 +100,23 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 		},
 		"kb_project_log": {
 			checked: "kbProjectLogRowsAfter kbEntryTimeline kbDerivedVisibleSQL kbGroupUnits",
-			"which, not what": "loadKBGroupLibrary kbSchema kbAppendProjectLogTx kbAutoPruneGuards kbDependentSources kbMixedRowsSQL kbProfilesCiting kbForgetProfilesTx foldedProfiles fileTopicCandidatesTx" +
-				" kbResetSourceTopicDistillTx kbRestartGenerationTx kbSplitProfilesTx mergeObjects scheduleProjectTopicDistill",
+			"which, not what": "loadKBGroupLibrary kbSchema kbAppendProjectLogWithDistilledTx kbAutoPruneGuards kbDependentSources kbMixedRowsSQL kbProfilesCiting kbForgetProfilesTx foldedProfiles fileTopicPointListTx" +
+				" kbResetSourceTopicDistillTx kbRestartGenerationTx kbSplitProfilesTx mergeObjects scheduleProjectTopicDistillMode",
 			"deletes":                   "kbForgetMixedRowsTx kbForgetSourceDerivedTx unmerge",
-			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2",
+			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 migrateKBProjectLogDistilled",
 		},
 		"kb_topic_points": {
-			checked:                             "kbLoadTopicViews kbTopicMetadataVisibleSQL kbSupportedPoint",
+			checked:                             "kbLoadTopicViews kbTopicMetadataVisibleSQL kbSupportedPoint kbLoadAllLiveTopicPointsTx",
 			"every caller filters or stores it": "loadKBTopicPoints",
 			"which, not what":                   "kbSchema kbHasPoints kbAutoPruneGuards kbRestartGenerationTx kbTopicLineage kbTopicsCiting kbTopicSourceAccess kbTopicTitleAllowed kbTrackTopicRepairsTx reconcileDerivedTopics",
 			"deletes or rewrites":               "kbForgetSourceDerivedTx saveKBTopicPointsTx unmerge",
 			"one-off format conversion":         "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2",
 		},
 		"kb_topic_pending": {
-			checked:                             "scheduleTopicMerges",
+			checked:                             "scheduleTopicMerges kbLoadAllLiveTopicPendingTx",
 			"every caller filters or stores it": "loadKBTopicPending",
 			"which, not what":                   "kbSchema kbAutoPruneGuards kbMixedRowsSQL kbForgetProfilesTx kbTopicFallback kbTopicSupport kbTopicRefsSQL kbTopicLineage kbTopicsCiting kbTopicSourceAccess",
-			"deletes":                           "applyTopicMerge fileTopicCandidatesTx kbForgetMixedRowsTx kbForgetSourceDerivedTx kbRestartGenerationTx",
+			"deletes":                           "applyTopicMerge fileTopicPointListTx promoteSingleTopicCandidate kbForgetMixedRowsTx kbForgetSourceDerivedTx kbRestartGenerationTx",
 		},
 		"kb_compress_projects": {
 			"only for the input it was made from": "projectCandidates",

@@ -248,7 +248,8 @@ func TestKBAlignA4CompressContextAndAliasMatching(t *testing.T) {
 		"relevance":85,
 		"tags":["cache","build"],
 		"projects":[{"name":"Cache Migration","kind":"short","aliases":["BuildCacheV2"],"update":"完成了缓存迁移方案评审","my_role":"owner"}],
-		"people":[]
+		"people":[],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{Lane: kbLaneCompress, InputHash: c1.InputHash}, c1, compressRaw); err != nil {
 		t.Fatal(err)
@@ -282,7 +283,7 @@ func TestKBAlignA4CompressContextAndAliasMatching(t *testing.T) {
 	if err := sp.kb.store.writeText(summaryPathFor(c2), "## 这是什么\n之前的压缩上下文"); err != nil {
 		t.Fatal(err)
 	}
-	_, userPrompt, _, _, err := in.renderLane(kbLaneCompress, c2)
+	_, userPrompt, _, _, _, err := in.renderLane(kbLaneCompress, c2, in.engine.singlePassExtract())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +299,8 @@ func TestKBAlignA4CompressContextAndAliasMatching(t *testing.T) {
 		"relevance":80,
 		"tags":["cache"],
 		"projects":[{"name":"BuildCacheV2","kind":"short","aliases":[],"update":"已上线预发环境","my_role":""}],
-		"people":[]
+		"people":[],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{Lane: kbLaneCompress, InputHash: c2.InputHash}, c2, compressRaw2); err != nil {
 		t.Fatal(err)
@@ -344,7 +346,8 @@ func TestKBAlignA5PeopleHashedHandleAndForgetCleanup(t *testing.T) {
 		"relevance":80,
 		"tags":["release"],
 		"projects":[],
-		"people":[{"name":"Alice","note":"发布负责人，与我对接上线清单"}]
+		"people":[{"name":"Alice","note":"发布负责人，与我对接上线清单"}],
+		"points":[]
 	}`)
 	if err := in.applyLaneResult(kbJob{Lane: kbLaneCompress, InputHash: chat.InputHash}, chat, compressRaw); err != nil {
 		t.Fatal(err)

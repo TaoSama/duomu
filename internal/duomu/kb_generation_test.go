@@ -48,6 +48,7 @@ func (complete kbTestCompletion) CompleteJSON(ctx context.Context, req kbModelRe
 func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	startKBEngineByHand(t, sp)
+	sp.kb.settings.LegacyExtract = true
 	in := sp.kb.ingest
 	ctx := context.Background()
 	const evidence = "我们已经启动「灯塔迁移」，交付目标是迁移共享构建缓存。"
@@ -216,7 +217,7 @@ func TestKBGenerationLinksManualProjectWithoutRewritingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	compress := json.RawMessage(`{"summary":"Shared cache migration","one_line":"Ship the shared cache","importance":"P1","relevance":80,
-		"tags":["cache"],"projects":[{"name":"Lighthouse Migration","kind":"short","aliases":[],"update":"` + evidence + `","my_role":""}],"people":[]}`)
+		"tags":["cache"],"projects":[{"name":"Lighthouse Migration","kind":"short","aliases":[],"update":"` + evidence + `","my_role":""}],"people":[],"points":[]}`)
 	if err := sp.kb.ingest.applyLaneResult(kbJob{Lane: kbLaneCompress, InputHash: source.InputHash}, source, compress); err != nil {
 		t.Fatal(err)
 	}
@@ -344,6 +345,7 @@ func TestKBRulesRearmSkippedGenerationForSameArchive(t *testing.T) {
 	startKBEngine(t, sp)
 	sp.kb.cancel() // no background pass between the steps below
 	sp.kb.wg.Wait()
+	sp.kb.settings.LegacyExtract = true
 	source := kbJobObject(t, sp)
 	ctx, in := context.Background(), sp.kb.ingest
 	if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=? WHERE object_id=? AND lane=?`,

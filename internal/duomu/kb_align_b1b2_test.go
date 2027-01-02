@@ -45,7 +45,8 @@ func TestKBAlignB1RollingCompressTimelineAndFrozenRefresh(t *testing.T) {
 					"relevance":85,
 					"tags":["cache"],
 					"projects":[{"name":"BuildCache","kind":"short","aliases":["CacheV2"],"update":"启动阶段一方案评审","my_role":"owner"}],
-					"people":[]
+					"people":[],
+					"points":[]
 				}`), nil
 			}
 			return json.RawMessage(`{
@@ -55,7 +56,8 @@ func TestKBAlignB1RollingCompressTimelineAndFrozenRefresh(t *testing.T) {
 				"relevance":90,
 				"tags":["cache","perf"],
 				"projects":[{"name":"CacheV2","kind":"long","aliases":[],"update":"阶段二压测延迟下降 40%","my_role":"lead"}],
-				"people":[]
+				"people":[],
+				"points":[]
 			}`), nil
 		case kbLaneProjectRefresh:
 			refreshPrompts = append(refreshPrompts, req.User)
