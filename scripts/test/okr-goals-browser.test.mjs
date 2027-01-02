@@ -295,3 +295,86 @@ test("F9 & F10: desktop 1440px live lang switch, pinned panel hide, Topic->OKR B
       await browser.close();
     }
   });
+
+test("F4/P1-1 browser: 503 never triggers a retry loop, and reopening the panel retries once and recovers",
+  { skip: !playwrightPath, timeout: 30000 }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    const browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(6000);
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (m) => { if (isPageError(m)) errors.push(m.text()); });
+
+      await page.addInitScript(({ okr }) => {
+        window.__goalsReqs = 0;
+        window.__goalsFailRemaining = 2;
+        let innerFetch = window.fetch.bind(window);
+        const wrap = (fn) => async function(url, init) {
+          const s = typeof url === "string" ? url : url?.url || "";
+          if (s.includes("/api/super/memory?area=goals")) {
+            window.__goalsReqs++;
+            if (window.__goalsFailRemaining > 0) {
+              window.__goalsFailRemaining--;
+              return new Response(JSON.stringify({ error: "503 temporary outage" }), {
+                status: 503,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            return new Response(JSON.stringify({
+              files: [{ name: "okr.md", text: okr, mod: "2027-01-03T00:00:00Z" }],
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          return fn(url, init);
+        };
+        let wrapped = wrap(innerFetch);
+        Object.defineProperty(window, "fetch", {
+          configurable: true,
+          get() { return wrapped; },
+          set(v) { innerFetch = v; wrapped = wrap(v); },
+        });
+      }, { okr: SAMPLE_OKR });
+      const { installDemoRoute, appStarted } = await import("./activity-log-browser-harness.mjs");
+      await installDemoRoute(ctx);
+      await page.goto("http://collie-test.local/");
+      await appStarted(page);
+
+      // Opening #1: 503 -> shows error and makes exactly 1 request (no retry storm).
+      await page.locator("#task-btn").click();
+      await page.locator("#tp-tab-goals").click();
+      await page.locator("#tp-content .tp-empty").waitFor({ state: "visible" });
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => window.__goalsReqs), 1, "first 503 must not retry-loop");
+
+      // Opening #2 (still 503): Escape -> reopen -> exactly 1 more request (total 2), no storm.
+      await page.keyboard.press("Escape");
+      await page.locator("#task-panel").waitFor({ state: "hidden" });
+      await page.locator("#task-btn").click();
+      await page.locator("#task-panel").waitFor({ state: "visible" });
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => window.__goalsReqs), 2, "second opening while failing sends at most one request");
+
+      // Opening #3 (API back, no file/SSE change): Escape -> reopen -> retries once and recovers!
+      await page.keyboard.press("Escape");
+      await page.locator("#task-panel").waitFor({ state: "hidden" });
+      await page.locator("#task-btn").click();
+      await page.locator("#tp-tab-goals").click();
+      await page.locator(".ptg-kr").first().waitFor({ state: "visible" });
+      assert.equal(await page.evaluate(() => window.__goalsReqs), 3, "reopening after outage recovers with one request");
+
+      // Opening #4 (healthy): Escape -> reopen -> zero extra requests!
+      await page.keyboard.press("Escape");
+      await page.locator("#task-panel").waitFor({ state: "hidden" });
+      await page.locator("#task-btn").click();
+      await page.locator("#tp-tab-goals").click();
+      await page.locator(".ptg-kr").first().waitFor({ state: "visible" });
+      assert.equal(await page.evaluate(() => window.__goalsReqs), 3, "reopening healthy panel makes zero extra requests");
+
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    } finally {
+      await browser.close();
+    }
+  });

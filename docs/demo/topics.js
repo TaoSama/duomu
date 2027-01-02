@@ -48,72 +48,48 @@
     return validColor(color) || savedColorOf(savedColors, name) || colorOf(name);
   }
 
-  // Progress parsing rule (prefer showing no percentage over a wrong one):
-  // 1. Strip URLs and calendar dates (YYYY/M/D, M/D/YYYY, and M/D next to date cues).
-  // 2. Split detail into clauses and inspect each non-negative % or n/m (m > 0)
-  //    using only the local text since the previous number in that clause:
-  //    - Hard bounds/targets (以下/以内/以上/降到/压到/提升到/目标/under/below/at least/…)
-  //      and bare 达到/reach without a progress cue are targets, never progress.
-  //    - A token next to a progress cue (进度/进展/已完成/完成/推进/目前/当前/progress/done/completed)
-  //      counts as explicit progress.
-  // 3. Priority: explicit progress wins; unstarted [ ] without explicit progress
-  //    stays unset (0); otherwise on [~], n/m wins over bare %; else null.
-  const SHORT_DATE_BEFORE_RE = /(?:截止|日期|于|在|\b(?:on|by|before|until|due|since|from))\s*$/i;
-  const SHORT_DATE_AFTER_RE = /^\s*(?:前|底|截止|日|号|上线|发布|交付|到期)/;
-  const IMMEDIATE_PROG_RE = /(?:进度|进展|已完成|progress|done|completed?)\s*[:：=]?\s*$/i;
-  const PROGRESS_CUE_RE = /(?:进度|进展|已完成|完成|推进|目前|当前|\b(?:progress|done|completed?|current(?:ly)?)\b)/i;
-  const PROGRESS_AFTER_RE = /^\s*(?:已完成|完成|\b(?:done|completed?)\b)/i;
-  const HARD_TARGET_BEFORE_RE = /(?:降到|压到|降至|降为|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标|阈值|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal)\b)/i;
-  const HARD_TARGET_AFTER_RE = /^\s*(?:以下|以内|以上|目标|阈值)/;
-  const SOFT_TARGET_BEFORE_RE = /(?:达到|\breach(?:ed|ing)?\b)/i;
-  const PROGRESS_TOKEN_RE = /(?<![\d.,])(-?)(\d+(?:,\d{3})*(?:\.\d+)?)\s*%|(?<!\d\.)(?<![\d/])(-?)(\d+)\s*\/\s*(-?\d+)(?![\d/])(?!\.\d)/g;
+  // Progress rule: an explicit progress cue governing a number decides first;
+  // target/limit and short-date filters apply only to numbers without such a cue.
+  // Unstarted [ ] ignores bare numbers; otherwise n/m beats bare %, else neutral.
+  const PROG_PRE_RE = /.*(?:进度|进展|已完成|完成|推进|\b(?:progress|done|completed?)\b)([^0-9%]*)$/i;
+  const PROG_POST_RE = /^\s*(?:已完成|完成|\b(?:done|completed?)\b)/i;
+  const BOUND_PRE_RE = /(?:降到|压到|降至|降为|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标|阈值|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal)\b)/i;
+  const BOUND_POST_RE = /^\s*(?:以下|以内|以上|目标|阈值)/;
+  const REACH_PRE_RE = /(?:达到|\breach(?:ed|ing)?\b)/i;
+  const DATE_PRE_RE = /(?:截止|日期|\b(?:on|by|before|until|due|since))\s*$/i;
+  const DATE_POST_RE = /^\s*(?:前|底|截止|日|号|上线|到期)/;
+  const TOKEN_RE = /(?<![\d.,])(-?)(\d+(?:,\d{3})*(?:\.\d+)?)\s*%|(?<!\d\.)(?<![\d/])(-?)(\d+)\s*\/\s*(-?\d+)(?![\d/])(?!\.\d)/g;
 
   function parseProgress(detail, status) {
     const clean = String(detail || "")
       .replace(/https?:\/\/\S+/gi, " ")
-      .replace(/(?<!\d)(?:\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{2,4})(?!\d)/g, " ")
-      .replace(/(?<!\d\.)(?<![\d/])(\d{1,2})\s*\/\s*(\d{1,2})(?![\d/])(?!\.\d)/g, (m, a, b, off, s) => {
-        const mo = Number(a), dy = Number(b);
-        if (mo < 1 || mo > 12 || dy < 1 || dy > 31) return m;
-        const pre = s.slice(Math.max(0, off - 16), off);
-        const post = s.slice(off + m.length, off + m.length + 12);
-        if (IMMEDIATE_PROG_RE.test(pre)) return m;
-        return SHORT_DATE_BEFORE_RE.test(pre) || SHORT_DATE_AFTER_RE.test(post) ? " " : m;
-      });
-    let explicitPct = null, barePct = null, explicitFrac = null, bareFrac = null;
+      .replace(/(?<!\d)(?:\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{2,4})(?!\d)/g, " ");
+    let explicit = null, bareFrac = null, barePct = null;
     for (const clause of clean.split(/[，;；。!！?\n]|(?<!\d)\.(?!\d)|,(?!\d{3}(?!\d))/)) {
       let prevEnd = 0;
-      for (const m of clause.matchAll(PROGRESS_TOKEN_RE)) {
-        const before = clause.slice(prevEnd, m.index);
-        const after = clause.slice(m.index + m[0].length);
+      for (const m of clause.matchAll(TOKEN_RE)) {
+        const before = clause.slice(prevEnd, m.index), after = clause.slice(m.index + m[0].length);
         prevEnd = m.index + m[0].length;
-        if (m[2] !== undefined) {
-          if (m[1]) continue;
-          const v = Number(m[2].replace(/,/g, ""));
-          if (!Number.isFinite(v)) continue;
-          const hasProg = PROGRESS_CUE_RE.test(before) || PROGRESS_AFTER_RE.test(after);
-          if (HARD_TARGET_BEFORE_RE.test(before) || HARD_TARGET_AFTER_RE.test(after)) continue;
-          if (SOFT_TARGET_BEFORE_RE.test(before) && !hasProg) continue;
-          const val = Math.min(1, v / 100);
-          if (hasProg) { if (explicitPct === null) explicitPct = val; }
-          else if (barePct === null) barePct = val;
+        const isPct = m[2] !== undefined;
+        if (isPct ? m[1] : m[3]) continue;
+        const val = isPct ? Number(m[2].replace(/,/g, "")) / 100 : (Number(m[5]) > 0 ? Number(m[4]) / Number(m[5]) : NaN);
+        if (!Number.isFinite(val)) continue;
+        const clamped = Math.min(1, val);
+        const pre = before.match(PROG_PRE_RE);
+        const boundPost = isPct && BOUND_POST_RE.test(after);
+        const governed = (pre && !BOUND_PRE_RE.test(pre[1]) && !boundPost) || (PROG_POST_RE.test(after) && !boundPost);
+        if (governed) { if (explicit === null) explicit = clamped; continue; }
+        if (isPct) {
+          if (BOUND_PRE_RE.test(before) || REACH_PRE_RE.test(before) || boundPost) continue;
+          if (barePct === null) barePct = clamped;
         } else {
-          if (m[3]) continue;
           const num = Number(m[4]), den = Number(m[5]);
-          if (den <= 0) continue;
-          const hasProg = PROGRESS_CUE_RE.test(before) || PROGRESS_AFTER_RE.test(after);
-          const val = Math.min(1, num / den);
-          if (hasProg) { if (explicitFrac === null) explicitFrac = val; }
-          else if (bareFrac === null) bareFrac = val;
+          if (num >= 1 && num <= 12 && den >= 1 && den <= 31 && (DATE_PRE_RE.test(before) || DATE_POST_RE.test(after))) continue;
+          if (bareFrac === null) bareFrac = clamped;
         }
       }
     }
-    if (explicitPct !== null) return explicitPct;
-    if (explicitFrac !== null) return explicitFrac;
-    if (status === "todo") return null;
-    if (bareFrac !== null) return bareFrac;
-    if (barePct !== null) return barePct;
-    return null;
+    return explicit ?? (status === "todo" ? null : bareFrac ?? barePct);
   }
 
   function buildOKRItem(title, detail, status, line, topic, extraTrig = "") {

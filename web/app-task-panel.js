@@ -793,6 +793,7 @@ duomuApp.register(function* (shared) {
     shared.taskDock.syncPanel();
     if (open) {
       if (taskErr) taskAt = 0;
+      if (opening && typeof shared.retryFailedGoals === "function") (0, shared.retryFailedGoals)();
       renderTaskPanel();
       if (opening && typeof shared.syncTabRail === "function") shared.syncTabRail({ reveal: true });
     } else if (typeof window !== "undefined") {
@@ -822,8 +823,9 @@ duomuApp.register(function* (shared) {
       taskPanel.hidden = false;
       shared.taskDock.syncPanel();
       if (taskErr) taskAt = 0; // read again at once, as when the panel opens
+      const retryGoals = typeof shared.retryFailedGoals === "function" ? (0, shared.retryFailedGoals)() : false;
       // Never show rows known to be out of date, not even for one frame.
-      if (stale || tasksPage.stale) renderTaskPanel();
+      if (stale || tasksPage.stale || retryGoals) renderTaskPanel();
       tasksPage.stale = false;
     },
     async refresh({ parked }) {

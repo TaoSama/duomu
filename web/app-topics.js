@@ -16,6 +16,7 @@ duomuApp.register(function* (shared) {
     get goalsChanged() { return goalsChanged; },
     get goalsVersionChanged() { return goalsVersionChanged; },
     get ensureGoalsLoaded() { return ensureGoalsLoaded; },
+    get retryFailedGoals() { return retryFailedGoals; },
     get resetGoals() { return resetGoals; },
     get topicFilter() { return filter; },
     get topicWashes() { return washes; },
@@ -170,6 +171,11 @@ duomuApp.register(function* (shared) {
   }
   function ensureGoalsLoaded() {
     loadGoals(false);
+  }
+  function retryFailedGoals() {
+    if (!okr.error || okrLoad) return false;
+    okrDirty = true;
+    return true;
   }
   function resetGoals() {
     okr = { loaded: false };

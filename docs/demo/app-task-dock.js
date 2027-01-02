@@ -134,7 +134,7 @@ duomuApp.register(function* (shared) {
     opener.setAttribute("aria-expanded", String(open && !collapsed));
     opener.classList.toggle("on", open && !collapsed);
     syncControls();
-    if (wasCollapsed && !collapsed && open) shared.renderTaskPanel?.();
+    if (wasCollapsed && !collapsed && open) { shared.retryFailedGoals?.(); shared.renderTaskPanel?.(); }
   }
 
   function syncPanel() {
