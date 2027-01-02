@@ -5,7 +5,19 @@
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
   const MEMORY_MS = 10 * 60_000;
-  const NEXT_TIMER_TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const nextTimerTime = (() => {
+    let fmt, fmtTz = "";
+    return (at) => {
+      const d = new Date(at);
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) {
+        fmtTz = tz;
+        fmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      }
+      return fmt.format(d);
+    };
+  })();
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayBounds(now) {
@@ -93,7 +105,7 @@
         add("auto:timers", tx("wb.figTimersLeft", "今天还有"), next.filter((at) => at >= from && at < end).length);
         add("auto:timers", tx("wb.figTimersOn", "启用中"), timers.filter((timer) => timer.enabled && !timer.paused).length);
         if (next[0] < end) {
-          add("auto:timers", tx("wb.figTimersNext", "下一项"), NEXT_TIMER_TIME.format(new Date(next[0])));
+          add("auto:timers", tx("wb.figTimersNext", "下一项"), nextTimerTime(next[0]));
         }
       }
       if (Array.isArray(memory?.files)) {

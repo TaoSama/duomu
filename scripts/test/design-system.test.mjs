@@ -359,12 +359,15 @@ const s = "<style>.x { min-height: 44px; }</style>";
   assert.equal(jsHits.length, 4, `expected all 4 JS bypasses caught, got: ${jsHits.map((h) => h.message).join("\n")}`);
 });
 
-test("rejects bare 100vh/100dvh in CSS height properties and accepts var(--vh) usage", () => {
+test("rejects bare 100vh/100dvh in CSS height, flex, grid, and custom properties while allowing --vh definitions", () => {
   const bad = `
 .pop { max-height: calc(100vh - 24px); }
 .menu { max-height: calc(100dvh - 16px); }
 .drawer { height: 100vh; min-block-size: 100dvh; }
 .mixed { max-height: min(100vh, calc(100dvh - var(--vh))); }
+.flex-pane { flex: 0 0 100vh; flex-basis: calc(100dvh - 48px); }
+.grid-shell { grid-template-rows: 48px calc(100dvh - 48px); grid-auto-rows: 100vh; }
+:root { --sheet-max-h: calc(100vh - 24px); }
 `;
   const hits = findBareViewportHeights(bad, "web/sample.css");
   assert.deepEqual(
@@ -375,15 +378,22 @@ test("rejects bare 100vh/100dvh in CSS height properties and accepts var(--vh) u
       { line: 4, property: "height" },
       { line: 4, property: "min-block-size" },
       { line: 5, property: "max-height" },
+      { line: 6, property: "flex" },
+      { line: 6, property: "flex-basis" },
+      { line: 7, property: "grid-template-rows" },
+      { line: 7, property: "grid-auto-rows" },
+      { line: 8, property: "--sheet-max-h" },
     ],
   );
 
   const valid = `
 /* max-height: calc(100vh - 24px); */
-:root { --vh: 100dvh; }
+:root { --vh: 100dvh; --sheet-max-h: calc(var(--vh, 100dvh) - 24px); --kbd-lift: calc(100dvh - var(--vh)); }
 .pop { max-height: calc(var(--vh, 100dvh) - 24px); }
 .sheet { height: var(--vh, 100vh); min-height: var(--vh); }
 .kbd-lift { bottom: calc(100dvh - var(--vh) - var(--vtop)); max-height: calc(100dvh - var(--vh)); }
+.flex-ok { flex: 0 0 var(--vh, 100dvh); flex-basis: 100vw; }
+.grid-ok { grid-template-rows: 48px calc(var(--vh, 100dvh) - 48px); }
 .half { height: 50vh; }
 .str { content: "height: 100vh"; }
 `;

@@ -86,8 +86,16 @@ duomuApp.register(function* (shared) {
       <summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul>
     </details>` : "";
 
-  const ISO_DAY = new Intl.DateTimeFormat("sv-SE");
-  const day = (when) => ISO_DAY.format(new Date(when));
+  const day = (() => {
+    let fmt, fmtTz = "";
+    return (when) => {
+      const d = new Date(when);
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) { fmtTz = tz; fmt = new Intl.DateTimeFormat("sv-SE"); }
+      return fmt.format(d);
+    };
+  })();
 
   function departmentsHTML({ at, count, problem, proposed } = {}, error) {
     const known = departmentProblems.get(problem);

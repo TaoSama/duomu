@@ -261,10 +261,19 @@ duomuApp.register(function* (shared) {
   const receiptHTML = (e) => duomuDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
   const receiptDialog = (0, shared.$)("#receipt-dialog");
   const receiptDetailTime = (() => {
-    const fmt = new Intl.DateTimeFormat(undefined, {
-      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-    });
-    return (at) => fmt.format(new Date(at));
+    let fmt, fmtTz = "";
+    return (at) => {
+      const d = new Date(at);
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) {
+        fmtTz = tz;
+        fmt = new Intl.DateTimeFormat(undefined, {
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+        });
+      }
+      return fmt.format(d);
+    };
   })();
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {

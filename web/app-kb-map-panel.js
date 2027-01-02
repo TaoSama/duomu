@@ -17,14 +17,24 @@ duomuApp.register(function* (shared) {
   const pill = (text, warn, strong) => `<span class="kb-badge${warn ? " p1" : ""}${strong ? " kbm-strong" : ""}">${esc(text)}</span>`;
   const points = (n) => tt("kb.mapPoints", "{count} 条", { count: n });
 
+  const pointDayFmt = new Map();
+  let pointDayTz = "";
   /** A point's day (YYYY-MM-DD) as a short date: month and day this year, with the year otherwise. */
   function pointDay(day, now = new Date()) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
     if (!m) return day;
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== pointDayTz) { pointDayFmt.clear(); pointDayTz = tz; }
     const lang = globalThis.DuomuI18n?.locale?.() || "zh-CN";
-    const opts = d.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" };
-    return new Intl.DateTimeFormat(lang, opts).format(d);
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const key = `${lang}|${sameYear ? 1 : 0}`;
+    let fmt = pointDayFmt.get(key);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(lang, sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
+      pointDayFmt.set(key, fmt);
+    }
+    return fmt.format(d);
   }
 
   const callout = (title, body) => `<div class="kbm-callout"><b>${esc(title)}</b>${esc(body)}</div>`;

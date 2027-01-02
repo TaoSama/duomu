@@ -32,13 +32,22 @@
     return String(p || "").split("/").pop().replace(/^[0-9a-f]{6}-/, "") || "file";
   }
 
+  const captureTimeFmt = new Map();
+  let captureTimeTz = "";
   function fmtTime(iso, tz) {
     if (!iso) return "";
     const d = new Date(iso);
     if (!Number.isFinite(d.getTime())) return "";
     try {
+      const curTz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (curTz !== captureTimeTz) { captureTimeFmt.clear(); captureTimeTz = curTz; }
       const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
-      return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+      let fmt = captureTimeFmt.get(locale);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+        captureTimeFmt.set(locale, fmt);
+      }
+      return fmt.format(d);
     } catch {
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     }

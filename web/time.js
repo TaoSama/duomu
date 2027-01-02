@@ -59,6 +59,7 @@
   const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
   const DAY_NAMES = [["common.yesterday", "昨天"], ["common.twoDaysAgo", "前天"], ["common.threeDaysAgo", "三天前"]];
 
+  const dayLabelFmt = new Map();
   // dayLabel names a calendar day ("2026-12-29") by how long ago it is where
   // the person is: 昨天, 前天, 三天前. Any other day is written as a date.
   function dayLabel(day, nowMs = Date.now()) {
@@ -69,9 +70,17 @@
     const ago = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - utc) / 86_400_000);
     const name = DAY_NAMES[ago - 1];
     if (name) return tx(...name);
-    return new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", {
-      ...(+m[1] === now.getFullYear() ? {} : { year: "numeric" }), month: "short", day: "numeric", timeZone: "UTC",
-    }).format(utc);
+    const loc = globalThis.DuomuI18n?.locale?.() || "zh-CN";
+    const sameYear = +m[1] === now.getFullYear();
+    const key = `${loc}|${sameYear ? 1 : 0}`;
+    let fmt = dayLabelFmt.get(key);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(loc, {
+        ...(sameYear ? {} : { year: "numeric" }), month: "short", day: "numeric", timeZone: "UTC",
+      });
+      dayLabelFmt.set(key, fmt);
+    }
+    return fmt.format(utc);
   }
 
   // readingDay finds the day a reading counts, which an extension writes at

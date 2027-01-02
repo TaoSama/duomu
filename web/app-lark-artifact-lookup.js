@@ -16,16 +16,22 @@
   const MAX_BATCH = 30;
   const MAX_TABLES = 12;
   const DAY_MS = 864e5;
-  const MODIFIED_DATE_FMT = {
-    en: {
-      sameYear: new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }),
-      otherYear: new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", day: "numeric" }),
-    },
-    zh: {
-      sameYear: new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }),
-      otherYear: new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" }),
-    },
-  };
+  const modifiedDateFmt = new Map();
+  let modifiedDateTz = "";
+  function formatModifiedDate(en, sameYear, d) {
+    if (isNaN(d)) return "Invalid Date";
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== modifiedDateTz) { modifiedDateFmt.clear(); modifiedDateTz = tz; }
+    const key = `${en ? "en" : "zh"}|${sameYear ? 1 : 0}`;
+    let fmt = modifiedDateFmt.get(key);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(en ? "en-US" : "zh-CN", {
+        ...(sameYear ? {} : { year: "numeric" }), month: "long", day: "numeric",
+      });
+      modifiedDateFmt.set(key, fmt);
+    }
+    return fmt.format(d);
+  }
 
   const chunks = (list, size) => {
     const out = [];
@@ -80,9 +86,8 @@
       const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
       const days = Math.round((midnight(cur) - midnight(d)) / DAY_MS);
       const sameYear = d.getFullYear() === cur.getFullYear();
-      const fmt = (langKey() === "en" ? MODIFIED_DATE_FMT.en : MODIFIED_DATE_FMT.zh)[sameYear ? "sameYear" : "otherYear"];
       const when = sameYear && days <= 0 ? tx("common.today", "今天") : sameYear && days === 1 ? tx("common.yesterday", "昨天")
-        : fmt.format(d);
+        : formatModifiedDate(langKey() === "en", sameYear, d);
       return tx("larkReader.modified", "修改于{when}", { when });
     }
 
