@@ -71,7 +71,7 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, next)
 }
 
-func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine, re, topic, clientID, primitive, body string) {
+func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine, re, topic, clientID, primitive, body string, reportReplay bool) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
@@ -90,7 +90,10 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 	if clientID != "" {
 		var prior, priorTopic string
 		if err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'topic', '') FROM entries WHERE `+clientMessageWhere, clientID, mainThread).Scan(&prior, &priorTopic); err == nil {
-			resp := map[string]any{"entry": prior, "replayed": true}
+			resp := map[string]any{"entry": prior}
+			if reportReplay {
+				resp["replayed"] = true
+			}
 			if priorTopic != "" {
 				resp["topic"] = priorTopic
 			}

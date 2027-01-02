@@ -19,20 +19,21 @@ import (
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text      string       `json:"text"`
-		ClientID  string       `json:"client_id"`
-		TabID     string       `json:"tab_id"`    // browser tab/client scope for typing/upload heartbeat
-		Uploading bool         `json:"uploading"` // sender tab still has another attachment uploading
-		Machine   string       `json:"machine"`   // where to dispatch this time, "" = the default
-		Kind      string       `json:"kind"`
-		Model     string       `json:"model"`
-		Effort    string       `json:"effort"`
-		Alias     *string      `json:"alias"` // absent: the default; "": none
-		Re        string       `json:"re"`    // a message of Duomu's (or the human's own) this answers
-		Topic     string       `json:"topic"` // explicit topic from selected swatch or topic reader
-		Answer    bool         `json:"answer"`
-		Pick      bool         `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
-		Mentions  []mentionRef `json:"mentions"`
+		Text         string       `json:"text"`
+		ClientID     string       `json:"client_id"`
+		ReportReplay bool         `json:"report_replay"` // opt in to a distinct acknowledgement for an earlier delivery
+		TabID        string       `json:"tab_id"`        // browser tab/client scope for typing/upload heartbeat
+		Uploading    bool         `json:"uploading"`     // sender tab still has another attachment uploading
+		Machine      string       `json:"machine"`       // where to dispatch this time, "" = the default
+		Kind         string       `json:"kind"`
+		Model        string       `json:"model"`
+		Effort       string       `json:"effort"`
+		Alias        *string      `json:"alias"` // absent: the default; "": none
+		Re           string       `json:"re"`    // a message of Duomu's (or the human's own) this answers
+		Topic        string       `json:"topic"` // explicit topic from selected swatch or topic reader
+		Answer       bool         `json:"answer"`
+		Pick         bool         `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
+		Mentions     []mentionRef `json:"mentions"`
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -45,7 +46,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	if !(body.Answer && strings.TrimSpace(body.Re) != "") {
 		if primitive, task := leaderPrimitive(body.Text); primitive != "" {
-			s.leaderSay(w, r, body.Text, body.Machine, body.Re, body.Topic, clip(body.ClientID, 80), primitive, task)
+			s.leaderSay(w, r, body.Text, body.Machine, body.Re, body.Topic, clip(body.ClientID, 80), primitive, task, body.ReportReplay)
 			return
 		}
 	}
@@ -58,7 +59,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			queuedWriteError(w, err)
 		} else {
-			ack["replayed"] = true // the page says so instead of "sent"
+			if body.ReportReplay {
+				ack["replayed"] = true
+			}
 			writeJSON(w, 200, ack)
 		}
 		return

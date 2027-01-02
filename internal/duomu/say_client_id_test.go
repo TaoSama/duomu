@@ -43,7 +43,7 @@ func sayWithClientID(t *testing.T, sp *Super, text, clientID string) sayAck {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	sp.s.superSay(rec, httptest.NewRequest(http.MethodPost, "/api/super/say",
-		strings.NewReader(fmt.Sprintf(`{"text":%q,"client_id":%q}`, text, clientID))))
+		strings.NewReader(fmt.Sprintf(`{"text":%q,"client_id":%q,"report_replay":true}`, text, clientID))))
 	if rec.Code != http.StatusOK {
 		t.Errorf("say %s: %d %s", clientID, rec.Code, rec.Body)
 	}

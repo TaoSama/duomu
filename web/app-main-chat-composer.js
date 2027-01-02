@@ -106,7 +106,7 @@ duomuApp.register(function* (shared) {
     say ||= { content, client_id: newClientID() };
     let ack;
     try {
-      ack = await (0, shared.api)("/api/super/say", { ...opts, body: { text, client_id: say.client_id } });
+      ack = await (0, shared.api)("/api/super/say", { ...opts, body: { text, client_id: say.client_id, report_replay: true } });
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500 && err.status !== 408;
       if (!refused) unansweredHandoffs.set(edit, say); // an earlier try stays, whatever comes of this one
