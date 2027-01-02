@@ -438,18 +438,32 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 		}
 		// Publish the preserved pre-swap backup ONLY AFTER herd.db has been renamed
 		// so a crash between link and rename never leaves a same-inode herd-*.db
-		// alongside the active database.
+		// alongside the active database. Never silently ignore publish failure or
+		// prune existing copies if publishing the new backup failed.
+		publishedBackup := true
 		if stagingBackup != "" && backupPath != "" {
 			if err := os.Rename(stagingBackup, backupPath); err != nil {
+				publishedBackup = false
+				warn := fmt.Sprintf("pre-swap backup was left unpublished at %s: %v", filepath.Base(stagingBackup), err)
 				log.Printf("ha: finalize pre-swap backup %s: %v", backupPath, err)
+				loadWarnings = append(loadWarnings, warn)
 			} else if prevDir != "" {
-				_ = syncDirStrict(prevDir)
+				if err := syncDirStrict(prevDir); err != nil {
+					publishedBackup = false
+					warn := fmt.Sprintf("sync pre-swap backup directory failed after publishing %s: %v", filepath.Base(backupPath), err)
+					log.Printf("ha: %s", warn)
+					loadWarnings = append(loadWarnings, warn)
+				}
 			}
 		}
 		swapCommitted = true
-		prevDBPath = backupPath
-		if prevDir != "" {
-			prunePreSwapDBs(prevDir, haPrevDBKeep)
+		if publishedBackup {
+			prevDBPath = backupPath
+			if prevDir != "" {
+				prunePreSwapDBs(prevDir, haPrevDBKeep)
+			}
+		} else {
+			prevDBPath = stagingBackup
 		}
 		return nil
 	}
@@ -880,9 +894,16 @@ func preservePreSwapDBStaged(realDir, dbPath, incomingPath string, requireExisti
 	return prevDir, backupPath, stagingPath, nil
 }
 
-// cleanPreSwapDBDir removes unpublished *.pending staging files and any backup
-// in <dataDir>/ha-prev-db/ that shares the exact inode of the active herd.db
-// (which can only happen if a previous process crashed between link and rename).
+// cleanPreSwapDBDir reconciles <dataDir>/ha-prev-db/ on startup:
+//   - A *.pending file is removed ONLY when confirmed to share the exact inode
+//     of the active herd.db (crash happened before os.Rename(new, herd.db)).
+//   - A *.pending file with a distinct inode from active herd.db is the ONLY
+//     preserved copy of the pre-swap database (crash happened between os.Rename
+//     and publishing the backup): NEVER delete it; publish it to herd-*.db,
+//     fsync prevDir, and only then prune old copies.
+//   - If active herd.db cannot be stated, NEVER delete any *.pending file.
+//   - Any already-published herd-*.db that shares the exact inode of active
+//     herd.db is removed so active writes cannot mutate a preserved copy.
 func cleanPreSwapDBDir(dataDir string) {
 	if strings.TrimSpace(dataDir) == "" {
 		return
@@ -893,18 +914,66 @@ func cleanPreSwapDBDir(dataDir string) {
 		return
 	}
 	liveFI, liveErr := os.Lstat(filepath.Join(dataDir, "herd.db"))
+	var (
+		dirty     bool
+		published bool
+	)
 	for _, e := range entries {
 		name := e.Name()
 		p := filepath.Join(prevDir, name)
 		if strings.HasSuffix(name, ".pending") {
-			_ = os.Remove(p)
+			if liveErr != nil {
+				log.Printf("ha: preserving unpublished pre-swap backup %s because active herd.db could not be stated: %v", name, liveErr)
+				continue
+			}
+			fi, statErr := os.Lstat(p)
+			if statErr != nil {
+				continue
+			}
+			if os.SameFile(liveFI, fi) {
+				if rmErr := os.Remove(p); rmErr == nil {
+					dirty = true
+				}
+				continue
+			}
+			// Distinct inode from active herd.db: publish this preserved pre-swap copy!
+			base := strings.TrimSuffix(name, ".pending")
+			if !strings.HasPrefix(base, "herd-") || !strings.HasSuffix(base, ".db") {
+				base = "herd-" + time.Now().UTC().Format("20060102T150405.000000000Z") + ".db"
+			}
+			target := filepath.Join(prevDir, base)
+			stem := strings.TrimSuffix(base, ".db")
+			for seq := 1; ; seq++ {
+				if _, err := os.Lstat(target); os.IsNotExist(err) {
+					break
+				}
+				target = filepath.Join(prevDir, fmt.Sprintf("%s-%d.db", stem, seq))
+			}
+			if renErr := os.Rename(p, target); renErr != nil {
+				log.Printf("ha: failed to publish pre-swap backup %s -> %s (leaving intact): %v", name, filepath.Base(target), renErr)
+				continue
+			}
+			log.Printf("ha: published recovered pre-swap backup %s", filepath.Base(target))
+			dirty = true
+			published = true
 			continue
 		}
 		if liveErr == nil && strings.HasPrefix(name, "herd-") && strings.HasSuffix(name, ".db") {
 			if fi, err := os.Lstat(p); err == nil && os.SameFile(liveFI, fi) {
-				_ = os.Remove(p)
+				if rmErr := os.Remove(p); rmErr == nil {
+					dirty = true
+				}
 			}
 		}
+	}
+	if dirty {
+		if syncErr := syncDirStrict(prevDir); syncErr != nil {
+			log.Printf("ha: sync pre-swap backup dir %s: %v", prevDir, syncErr)
+			return
+		}
+	}
+	if published {
+		prunePreSwapDBs(prevDir, haPrevDBKeep)
 	}
 }
 

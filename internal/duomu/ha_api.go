@@ -382,6 +382,12 @@ func (s *Server) haFailover(w http.ResponseWriter, r *http.Request) {
 		close(flushed)
 		if res.err != nil {
 			writeHAError(w, res.err)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if errors.Is(res.err, errHADBSwapClosed) && s.haReexec != nil {
+				go s.haReexec("ha_install_abort")
+			}
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": res.st})

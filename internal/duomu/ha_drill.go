@@ -179,6 +179,10 @@ func (m *haManager) resumeDrill(ctx context.Context) {
 			d.Stage, d.RetryFrom = haDrillCheckBack, time.Time{}
 			d.BackMS = m.timings["failback"].StoppedMS
 		})
+	} else if m.drillUnclear() {
+		m.setDrill(func(d *HADrill) {
+			d.Stage, d.Reason, d.RetryFrom = haDrillStopped, haDrillUnclear, time.Time{}
+		})
 	}
 	go m.runDrill(ctx)
 }
@@ -215,6 +219,25 @@ func (m *haManager) drillGo(ctx context.Context) HADrill {
 	return m.setDrill(func(d *HADrill) { m.drillLeftLocked(d, err == nil) })
 }
 
+func (m *haManager) drillUnclearLocked() bool {
+	if m.configLost || m.role == "unknown" || m.bootLoadErr != "" {
+		return true
+	}
+	if m.failover.State != "uncertain" {
+		return false
+	}
+	if m.failover.StandbyRole == "unknown" {
+		return true
+	}
+	return isPromoteSentPending(m.cfg.Pending) && m.failover.StandbyRole != "" && m.failover.StandbyRole != "primary"
+}
+
+func (m *haManager) drillUnclear() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.drillUnclearLocked()
+}
+
 func (m *haManager) drillLeftLocked(d *HADrill, there bool) {
 	switch {
 	case there:
@@ -223,6 +246,11 @@ func (m *haManager) drillLeftLocked(d *HADrill, there bool) {
 		d.StayUntil = m.now().Add(m.drillStay)
 	case m.acceptsBusinessWritesLocked():
 		d.Stage, d.Reason = haDrillDone, haDrillSwitch
+	case m.drillUnclearLocked():
+		// nextOfSwitch could not prove peer state (e.g. promote was sent and
+		// standby answered unknown / possible rollback). Stop immediately with
+		// a clear reason rather than auto-failing back or looping.
+		d.Stage, d.Reason, d.RetryFrom = haDrillStopped, haDrillUnclear, time.Time{}
 	default: // the way back finds out what happened
 		d.Stage, d.Reason = haDrillBack, haDrillSwitch
 	}
@@ -268,6 +296,12 @@ func (m *haManager) drillBack(ctx context.Context) HADrill {
 }
 
 func (m *haManager) drillFailed(ctx context.Context, err error) func(*HADrill) {
+	if errors.Is(err, errHAStateUnknown) || errors.Is(err, errHAConfigLost) || errors.Is(err, errHABootLoadFailed) {
+		return func(d *HADrill) {
+			d.RetryFrom = time.Time{}
+			d.Stage, d.Reason = haDrillStopped, haDrillUnclear
+		}
+	}
 	ph, reached := m.askStandby(context.WithoutCancel(ctx))
 	return func(d *HADrill) {
 		switch {

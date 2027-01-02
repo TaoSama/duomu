@@ -2389,7 +2389,7 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		// implicitly during a switch or onto a pending handover).
 		if !primaryWrites || pending != nil {
 			return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, "unknown",
-				fmt.Errorf("%w: standby lacks persistent instance identity", errHAStateUnknown))
+				fmt.Errorf("%w: standby lacks persistent instance identity (old pairing upgraded while standby is serving; keep serving on standby and follow the upgrade/recovery runbook)", errHAStateUnknown))
 		}
 		return m.Status(), errors.New("standby lacks persistent instance identity: re-pair standby while primary is the sole writer")
 	}
@@ -2404,16 +2404,36 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		standbyIsPassive = peer.Role != "primary"
 	)
 	next := haNextPromote
-	if !primaryWrites {
+	if !primaryWrites || pending != nil {
 		next = nextOfSwitch(action, lease, pending, peer)
 	}
 	if next == haNextNone {
-		return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, peer.Role, fmt.Errorf("%s is %s from epoch %d, which does not fit what is known here: check which hub has the latest data, see the runbook", standby.Name, peer.Role, peer.Epoch))
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pending, peer)
+		return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, peerRole, rejectErr)
 	}
 	if action != "failback" {
 		switch {
 		case next == haNextDone: // an earlier try got through
-			return m.finishPromotionWithWarnings(ctx, standby, action, opID, peer.Epoch, 0, peer.Warnings)
+			matchedOp := opID
+			if pending != nil && opID != "" && peer.Epoch > pending.Epoch && peer.SettledOpID != opID {
+				matchedOp = ""
+			}
+			st, ferr := m.finishPromotionWithWarnings(ctx, standby, action, matchedOp, peer.Epoch, 0, peer.Warnings)
+			if ferr == nil && opID != "" && matchedOp == "" {
+				m.mu.Lock()
+				m.lastOp = &HALastOp{
+					ID:         opID,
+					Action:     action,
+					State:      "failed",
+					Error:      fmt.Sprintf("%s became primary at epoch %d under a different operation", standby.Name, peer.Epoch),
+					FinishedAt: m.now(),
+				}
+				_ = m.saveLocalStateLocked()
+				m.mu.Unlock()
+				st = m.Status()
+				ferr = fmt.Errorf("%s became primary at epoch %d under a different operation", standby.Name, peer.Epoch)
+			}
+			return st, ferr
 		default:
 			pending = nil
 		}
@@ -2706,10 +2726,23 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	// ───────────────────────────── FAILBACK (standby -> primary with crash-safe reverse sync + restart)
 	needDemote := resumeStage == ""
 	demoted := !needDemote
+	needAbortReexec := false
 	defer func() {
 		if retErr != nil && demoted && m.Role() != "primary" {
-			retErr = m.undoFailback(ctx, standby, retErr)
+			undoErr := m.undoFailback(ctx, standby, retErr)
+			if errors.Is(retErr, errHADBSwapClosed) && !errors.Is(undoErr, errHADBSwapClosed) {
+				retErr = fmt.Errorf("%w: %w", errHADBSwapClosed, undoErr)
+			} else {
+				retErr = undoErr
+			}
 			retStatus = m.Status()
+		}
+		// When the live DB was closed and onRestart == nil (non-HTTP caller such
+		// as drill), trigger passive re-exec here so the process never keeps
+		// serving on closed handles. For HTTP haFailover (onRestart != nil),
+		// haFailover flushes the 409 response first and then calls haReexec.
+		if needAbortReexec && onRestart == nil && m.srv != nil && m.srv.haReexec != nil {
+			go m.srv.haReexec("ha_install_abort")
 		}
 	}()
 
@@ -2901,18 +2934,11 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 			m.role = "fenced"
 			m.cfg.PersistedRole = "fenced"
 			if errors.Is(err, errHADBSwapClosed) {
-				// Live DB was already closed: preserve failback_installing +
-				// installing receipt and enter passive restart / explicit abort.
-				m.bootLoadErr = err.Error()
-				m.failover = HAFailoverState{State: "uncertain", Action: "failback", OpID: opID, TargetID: standby.ID, Error: err.Error(), UpdatedAt: m.now()}
-				if m.srv.haReexec != nil {
-					m.restarting = true
-				}
-				_ = m.saveLocalStateLocked()
+				// Live DB was already closed: preserve failback_installing, clear
+				// incomplete receipt, and enter passive restart / explicit abort.
+				err = m.abortAfterDBClosedLocked("failback", opID, standby.ID, err)
+				needAbortReexec = m.srv.haReexec != nil
 				m.mu.Unlock()
-				if m.srv.haReexec != nil {
-					go m.srv.haReexec("ha_install_abort")
-				}
 				return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
 			}
 			m.installed = nil
@@ -2928,11 +2954,23 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		fileSHA = seal.InstalledFileSHA256
 		fileSize = seal.InstalledFileSize
 		fileVerified = seal.AlreadyOpenedInProcess
+		if m.testAfterInstallSwap != nil {
+			m.testAfterInstallSwap()
+		}
 	}
+	dbClosed := m.srv != nil && !fileVerified
 	m.keysMu.Lock()
 	err = m.useKeysLocked()
 	m.keysMu.Unlock()
 	if err != nil && keysVersion != "" {
+		if dbClosed {
+			m.mu.Lock()
+			m.role = "fenced"
+			m.cfg.PersistedRole = "fenced"
+			err = m.abortAfterDBClosedLocked("failback", opID, standby.ID, err)
+			needAbortReexec = m.srv.haReexec != nil
+			m.mu.Unlock()
+		}
 		return m.Status(), err
 	} else if err != nil {
 		log.Printf("ha: taking writes again without all API keys, enter them again: %v", err)
@@ -2988,9 +3026,18 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 		Warnings: append([]string(nil), warnings...),
 	}
 	if err := m.saveLocalStateLocked(); err != nil {
-		m.installed = nil
+		persistErr := fmt.Errorf("step 2 persist failback installed: %w", err)
+		if dbClosed {
+			m.role = "fenced"
+			m.cfg.PersistedRole = "fenced"
+			m.cfg.Pending.Stage = "failback_installing"
+			persistErr = m.abortAfterDBClosedLocked("failback", opID, standby.ID, persistErr)
+			needAbortReexec = m.srv.haReexec != nil
+		} else {
+			m.installed = nil
+		}
 		m.mu.Unlock()
-		return m.Status(), fmt.Errorf("step 2 persist failback installed: %w", err)
+		return m.Status(), persistErr
 	}
 	restarting := m.srv != nil && m.srv.haReexec != nil
 	if restarting {
@@ -3607,6 +3654,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	role := m.role
 	configLost := m.configLost
 	lostReason := m.configLostReason
+	hasPending := m.cfg.Pending != nil
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	needBoot := m.needsBootArbitration
 	epoch := m.cfg.Lease.Epoch
@@ -3624,7 +3672,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 		m.waitAtBoot(HABootWait{Reason: "config", Error: cmp.Or(lostReason, errHAConfigLost.Error())})
 		return errHAConfigLost
 	}
-	if role != "primary" {
+	if role != "primary" || hasPending {
 		return nil
 	}
 
@@ -4210,6 +4258,9 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 			reason := fmt.Sprintf("auto-promote install failed: %v", ierr)
 			markAutoFailed(reason)
 			log.Printf("ha standby: %s", reason)
+			if errors.Is(ierr, errHADBSwapClosed) && m.srv != nil && m.srv.haReexec != nil {
+				m.srv.haReexec("ha_install_abort")
+			}
 			return
 		}
 		if restarting && m.srv != nil && m.srv.haReexec != nil {

@@ -428,6 +428,7 @@ type haManager struct {
 	restartWaitDeadlineOverride   time.Duration
 	receiptTTLOverride            time.Duration
 	failbackOpNotify              func(opID string)
+	testAfterInstallSwap          func()
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {

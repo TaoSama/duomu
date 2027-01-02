@@ -60,17 +60,43 @@ const (
 	haNextPull                  // it is demoted, get its data
 )
 
+func isPromoteSentStage(stage string) bool {
+	return stage == "promote_sent" || stage == "promote_uncertain"
+}
+
+func isPromoteSentPending(p *HATransition) bool {
+	return p != nil && p.Action != "failback" && isPromoteSentStage(p.Stage)
+}
+
 // nextOfSwitch is the only place that says what may follow on what. lease and
 // pending are what this stopped primary saved, peer is the standby answering a
 // claim. While the demoted standby has the latest data, nothing but getting it
-// from there or undoing the demotion (undoFailback) may follow.
+// from there or undoing the demotion (undoFailback) may follow. Once a
+// promotion has been sent and not proven (promote_sent / promote_uncertain), a
+// peer answering standby at a lower epoch cannot prove it never promoted and
+// rolled back, so every caller gets haNextNone ("unknown, needs the manual
+// isolation check").
 func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSwitchState) haNext {
 	back := action == "failback"
 	toStandby := pending != nil && pending.Action != "failback"
+	promoteSent := isPromoteSentPending(pending)
+
+	if peer.Role == "unknown" || peer.Role == "" {
+		return haNextNone
+	}
 	if peer.Role == "primary" {
-		switch {
-		case peer.Epoch < lease.Epoch:
+		if peer.Epoch < lease.Epoch {
 			return haNextNone
+		}
+		if toStandby {
+			if pending.Epoch > 0 && peer.Epoch < pending.Epoch {
+				return haNextNone
+			}
+			if pending.Epoch > 0 && peer.Epoch == pending.Epoch && pending.OpID != "" && peer.SettledOpID != pending.OpID {
+				return haNextNone
+			}
+		}
+		switch {
 		case back:
 			return haNextDemote
 		case toStandby:
@@ -78,14 +104,27 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 		}
 		return haNextNone
 	}
+	if peer.Role != "standby" {
+		return haNextNone
+	}
+	if promoteSent {
+		// Only a standby that explicitly promoted and later demoted at >= pending.Epoch
+		// with Latest data may be pulled back via failback. Any lower-epoch or
+		// non-latest standby reply cannot prove it was not rolled back after
+		// promoting, so every path stays unknown and refuses to reopen writes.
+		if back && peer.Latest && pending.Epoch > 0 && peer.Epoch >= pending.Epoch {
+			return haNextDemote
+		}
+		return haNextNone
+	}
 	switch {
 	case pending != nil && !toStandby && back && peer.Epoch == pending.Epoch:
 		return haNextPull
-	case peer.Latest:
+	case peer.Latest && (lease.Fenced || lease.HolderID != "primary" || peer.Epoch > lease.Epoch):
 		if back && peer.Epoch >= lease.Epoch {
 			return haNextDemote // once more, this hub does not know of the first time
 		}
-	case toStandby && peer.Epoch < pending.Epoch && (pending.OpID == "" || peer.SettledOpID != pending.OpID), // it was not promoted
+	case toStandby && peer.Epoch < pending.Epoch && (pending.OpID == "" || peer.SettledOpID != pending.OpID), // promote was never sent and standby never promoted
 		pending == nil && lease.HolderID == "primary" && peer.Epoch <= lease.Epoch: // only the arbiter stopped this hub
 		if back {
 			return haNextWrite
@@ -93,6 +132,36 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 		return haNextPromote
 	}
 	return haNextNone
+}
+
+// nextOfSwitchReject builds the shared peerRole and error (wrapping
+// errHAStateUnknown) whenever nextOfSwitch returns haNextNone.
+func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition, peer haSwitchState) (string, error) {
+	toStandby := pending != nil && pending.Action != "failback"
+	if peer.Role == "primary" {
+		if toStandby && pending.Epoch > 0 && peer.Epoch < pending.Epoch {
+			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < handover epoch %d", errHAStateUnknown, peer.Epoch, pending.Epoch)
+		}
+		if toStandby && pending.Epoch > 0 && peer.Epoch == pending.Epoch && pending.OpID != "" && peer.SettledOpID != pending.OpID {
+			return "unknown", fmt.Errorf("%w: standby primary at epoch %d has settled_op=%q != handover op=%q", errHAStateUnknown, peer.Epoch, peer.SettledOpID, pending.OpID)
+		}
+		if peer.Epoch < lease.Epoch {
+			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < lease epoch %d", errHAStateUnknown, peer.Epoch, lease.Epoch)
+		}
+	}
+	if toStandby && peer.Role == "standby" {
+		if (pending.Epoch > 0 && peer.Epoch >= pending.Epoch) || (pending.OpID != "" && peer.SettledOpID == pending.OpID) {
+			return "standby", fmt.Errorf("%w: %s may have promoted (epoch=%d settled_op=%q) and later stepped down: pull back from standby before writing", errHAStateUnknown, standbyName, peer.Epoch, peer.SettledOpID)
+		}
+		if isPromoteSentPending(pending) {
+			return "unknown", fmt.Errorf("%w: promote was already sent (op %s); %s answering standby (epoch=%d) cannot prove it was not rolled back after promoting: confirm peer isolation or recover manually", errHAStateUnknown, pending.OpID, standbyName, peer.Epoch)
+		}
+	}
+	peerRole := peer.Role
+	if peerRole == "" || peerRole == "unknown" || isPromoteSentPending(pending) {
+		peerRole = "unknown"
+	}
+	return peerRole, fmt.Errorf("%w: %s is %s from epoch %d, which does not fit what is known here: check which hub has the latest data, see the runbook", errHAStateUnknown, standbyName, peer.Role, peer.Epoch)
 }
 
 // switchNotStarted is for a standby that could not be claimed: neither hub has
@@ -270,6 +339,9 @@ func (m *haManager) commitWriting(epoch uint64, deadline time.Time, until time.D
 	if err := unchanged(); err != nil {
 		return err
 	}
+	if isPromoteSentPending(m.cfg.Pending) {
+		return fmt.Errorf("%w: cannot reopen writes while promote outcome is unproven", errHAStateUnknown)
+	}
 	role, cfg, failover, prevInstalled := m.role, m.cfg, m.failover, m.installed
 	m.role, m.cfg.PersistedRole = "primary", "primary"
 	m.cfg.Lease = HALease{Epoch: epoch, Holder: m.primaryName(), HolderID: "primary", HolderURL: m.opts.AdvertiseURL, UpdatedAt: m.now()}
@@ -352,14 +424,18 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	const step = 2
 	m.mu.RLock()
 	configLost := m.configLost
+	lease := m.cfg.Lease
+	var pendingCopy *HATransition
 	var pendingHub, pendingInst, pendingOpID, pendingStage string
 	var pendingEpoch uint64
 	if m.cfg.Pending != nil {
-		pendingHub = m.cfg.Pending.TargetHubID
-		pendingInst = m.cfg.Pending.TargetInstanceID
-		pendingEpoch = m.cfg.Pending.Epoch
-		pendingOpID = m.cfg.Pending.OpID
-		pendingStage = m.cfg.Pending.Stage
+		cp := *m.cfg.Pending
+		pendingCopy = &cp
+		pendingHub = cp.TargetHubID
+		pendingInst = cp.TargetInstanceID
+		pendingEpoch = cp.Epoch
+		pendingOpID = cp.OpID
+		pendingStage = cp.Stage
 	}
 	m.mu.RUnlock()
 	if configLost {
@@ -390,13 +466,21 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	if peer.InstanceID != expectedInst {
 		return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby instance changed (%q != %q)", cause, peer.InstanceID, expectedInst))
 	}
+	next := nextOfSwitch("failback", lease, pendingCopy, peer)
+	if next != haNextDemote && next != haNextPull {
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+		if peerRole != "primary" {
+			peerRole = "unknown"
+		}
+		return m.stayUncertain("failback", standby, step, peerRole, errors.Join(cause, rejectErr))
+	}
 	epoch := peer.Epoch
 	if peer.Role == "primary" {
 		if pendingEpoch > 0 && peer.Epoch < pendingEpoch {
 			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby primary at stale epoch %d < %d", cause, peer.Epoch, pendingEpoch))
 		}
 	} else {
-		if peer.Role != "standby" {
+		if next != haNextPull || peer.Role != "standby" {
 			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; unexpected standby role %q during undo", cause, peer.Role))
 		}
 		if pendingEpoch > 0 && peer.Epoch != pendingEpoch {
@@ -461,6 +545,8 @@ func (m *haManager) failoverLocked() HAFailoverState {
 		return st
 	}
 	switch {
+	case isPromoteSentPending(p) && st.StandbyRole == "unknown":
+		st.Actions = nil
 	case p == nil || p.Action == "failback" || st.StandbyRole == "primary":
 		st.Actions = []string{"failback"}
 	default:

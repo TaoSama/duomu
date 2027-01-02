@@ -339,6 +339,34 @@ func (s *Server) haPeerInstall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// abortAfterDBClosedLocked handles ANY failure that happens after commitSwapDB
+// has closed the live SQLite handles (whether during commitSwapDB itself or
+// later while applying keys, checking concurrent primary contact, or persisting
+// the installed receipt). It invalidates any incomplete receipt, marks the hub
+// closed with bootLoadErr + uncertain state, and arms passive haReexec so the
+// process never continues serving on a closed database handle.
+func (m *haManager) abortAfterDBClosedLocked(action, opID, targetID string, cause error) error {
+	wrapped := cause
+	if !errors.Is(cause, errHADBSwapClosed) {
+		wrapped = fmt.Errorf("%w: %w", errHADBSwapClosed, cause)
+	}
+	m.installed = nil
+	m.bootLoadErr = wrapped.Error()
+	m.failover = HAFailoverState{
+		State:     "uncertain",
+		Action:    action,
+		OpID:      opID,
+		TargetID:  targetID,
+		Error:     wrapped.Error(),
+		UpdatedAt: m.now(),
+	}
+	if m.srv != nil && m.srv.haReexec != nil {
+		m.restarting = true
+	}
+	_ = m.saveLocalStateLocked()
+	return wrapped
+}
+
 // installForPromoteLocked implements Phase 1 (Install) of planned promotion:
 // verifies the candidate snapshot before touching live files, records
 // State="installing" on disk (voiding any prior receipt), preserves the
@@ -445,6 +473,7 @@ func (m *haManager) installForPromoteLocked(req haInstallRequest) (haInstallResp
 		fileSHA      string
 		fileSize     int64
 		fileVerified bool
+		dbClosed     bool
 	)
 	if m.srv != nil {
 		seal := &haInstalledDBSeal{
@@ -459,14 +488,7 @@ func (m *haManager) installForPromoteLocked(req haInstallRequest) (haInstallResp
 		if err != nil {
 			m.mu.Lock()
 			if errors.Is(err, errHADBSwapClosed) {
-				// Live DB was already closed: keep State="installing" persisted and
-				// refuse serving on the closed handle (re-exec passively when available).
-				m.bootLoadErr = err.Error()
-				m.failover = HAFailoverState{State: "uncertain", Action: action, OpID: opID, Error: err.Error(), UpdatedAt: m.now()}
-				if m.srv.haReexec != nil {
-					m.restarting = true
-				}
-				_ = m.saveLocalStateLocked()
+				err = m.abortAfterDBClosedLocked(action, opID, "", err)
 			} else {
 				m.installed = nil
 				_ = m.saveLocalStateLocked()
@@ -478,6 +500,10 @@ func (m *haManager) installForPromoteLocked(req haInstallRequest) (haInstallResp
 		fileSHA = seal.InstalledFileSHA256
 		fileSize = seal.InstalledFileSize
 		fileVerified = seal.AlreadyOpenedInProcess
+		dbClosed = !fileVerified
+		if m.testAfterInstallSwap != nil {
+			m.testAfterInstallSwap()
+		}
 	}
 
 	nowWall := m.now()
@@ -511,10 +537,15 @@ func (m *haManager) installForPromoteLocked(req haInstallRequest) (haInstallResp
 	m.routerStatus = router.status
 	m.loadWarnings = append([]string(nil), warnings...)
 	if err := m.saveLocalStateLocked(); err != nil {
-		m.installed = nil
-		_ = m.saveLocalStateLocked()
+		persistErr := fmt.Errorf("persist installed receipt: %w", err)
+		if dbClosed {
+			persistErr = m.abortAfterDBClosedLocked(action, opID, "", persistErr)
+		} else {
+			m.installed = nil
+			_ = m.saveLocalStateLocked()
+		}
 		m.mu.Unlock()
-		return haInstallResponse{}, false, fmt.Errorf("persist installed receipt: %w", err)
+		return haInstallResponse{}, false, persistErr
 	}
 	restarting := m.srv != nil && m.srv.haReexec != nil
 	if restarting {
@@ -903,13 +934,15 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 	m.mu.RLock()
 	configLost := m.configLost
 	lostReason := m.configLostReason
-	pendingStage := ""
+	lease := m.cfg.Lease
+	var pendingCopy *HATransition
 	pendingHub := ""
 	pendingInst := ""
 	if m.cfg.Pending != nil {
-		pendingStage = m.cfg.Pending.Stage
-		pendingHub = m.cfg.Pending.TargetHubID
-		pendingInst = m.cfg.Pending.TargetInstanceID
+		cp := *m.cfg.Pending
+		pendingCopy = &cp
+		pendingHub = cp.TargetHubID
+		pendingInst = cp.TargetInstanceID
 	}
 	m.mu.RUnlock()
 	if configLost {
@@ -926,7 +959,16 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 		noInstErr := fmt.Errorf("%w: handover lacks peer instance identity; confirm isolation manually", errHAStateUnknown)
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, noInstErr))
 	}
-	promoteWasSent := pendingStage == "promote_sent" || pendingStage == "promote_uncertain" || step >= 3
+	if pendingCopy == nil {
+		pendingCopy = &HATransition{
+			Epoch:  pendingEpoch,
+			Action: action,
+			OpID:   opID,
+		}
+	}
+	if step >= 3 && !isPromoteSentStage(pendingCopy.Stage) {
+		pendingCopy.Stage = "promote_uncertain"
+	}
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haUndoTimeout)
 	defer cancel()
 	peer, err := m.claimStandbyWithOpts(uctx, standby, haClaimOpts{
@@ -942,24 +984,18 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, peerRole, errors.Join(cause, err))
 	}
 	if savedHub != "" && peer.Hub != savedHub {
-		mismatchErr := fmt.Errorf("standby identity changed (%q != %q): cannot verify whether the previous standby promoted", peer.Hub, savedHub)
+		mismatchErr := fmt.Errorf("%w: standby identity changed (%q != %q): cannot verify whether the previous standby promoted", errHAStateUnknown, peer.Hub, savedHub)
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, mismatchErr))
 	}
 	if peer.InstanceID != savedInst {
-		mismatchErr := fmt.Errorf("standby instance changed (%q != %q): cannot verify whether the previous standby promoted", peer.InstanceID, savedInst)
+		mismatchErr := fmt.Errorf("%w: standby instance changed (%q != %q): cannot verify whether the previous standby promoted", errHAStateUnknown, peer.InstanceID, savedInst)
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, mismatchErr))
 	}
-	if peer.Role == "primary" {
-		if peer.Epoch < pendingEpoch {
-			staleErr := fmt.Errorf("standby primary at stale epoch %d < handover epoch %d", peer.Epoch, pendingEpoch)
-			return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, staleErr))
-		}
-		// Match the random handover opID at pendingEpoch so a mismatched
-		// transition cannot silently settle this handover.
-		if opID != "" && peer.Epoch == pendingEpoch && peer.SettledOpID != opID {
-			opErr := fmt.Errorf("standby primary at epoch %d has settled_op=%q != handover op=%q", peer.Epoch, peer.SettledOpID, opID)
-			return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, opErr))
-		}
+
+	// Single shared decision for every reconciliation, failover, drill, undo,
+	// and boot-arbitration path.
+	switch nextOfSwitch(action, lease, pendingCopy, peer) {
+	case haNextDone:
 		matchedOp := opID
 		if opID != "" && peer.Epoch > pendingEpoch && peer.SettledOpID != opID {
 			// Verified peer took over on a different, later transition: fence
@@ -984,28 +1020,17 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 			ferr = fmt.Errorf("%s has taken over without the last changes: %w", standby.Name, cause)
 		}
 		return st, ferr
+	case haNextPromote, haNextWrite:
+		// Promote was never sent and the verified standby never promoted.
+		// Re-acquire writes only through the normal claim + lease/vote path.
+		if err := m.takeWritesAgain(uctx, peer.ID, standby, pendingEpoch, cause); err != nil {
+			return m.Status(), err
+		}
+		return m.Status(), cause
+	default:
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, peerRole, errors.Join(cause, rejectErr))
 	}
-	// Rule 2: A higher epoch or matching committed opID on a standby proves it
-	// promoted and later stepped down — do NOT show it as writing, and do NOT
-	// resume primary with old data.
-	if peer.Epoch >= pendingEpoch || (opID != "" && peer.SettledOpID == opID) {
-		steppedDownErr := fmt.Errorf("%s may have promoted (epoch=%d settled_op=%q) and later stepped down: pull back from standby before writing", standby.Name, peer.Epoch, peer.SettledOpID)
-		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "standby", errors.Join(cause, steppedDownErr))
-	}
-	// Once promote has been sent, a peer answering "standby" with a lower epoch
-	// (no op_id, or even "installed" for the same op) does NOT prove it never
-	// wrote: its directory may have been rolled back to just before promotion.
-	// Stay "unknown", never auto-resume writes, and require manual isolation check.
-	if promoteWasSent {
-		rollbackRiskErr := fmt.Errorf("promote was already sent (op %s); %s answering standby (epoch=%d) cannot prove it was not rolled back after promoting: confirm peer isolation or recover manually", opID, standby.Name, peer.Epoch)
-		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, "unknown", errors.Join(cause, rollbackRiskErr))
-	}
-	// Promote was never sent (step < 3) and the verified standby never promoted.
-	// Re-acquire writes only through the normal claim + lease/vote path.
-	if err := m.takeWritesAgain(uctx, peer.ID, standby, pendingEpoch, cause); err != nil {
-		return m.Status(), err
-	}
-	return m.Status(), cause
 }
 
 func (m *haManager) stayUncertainWithOp(action, opID string, standby WarmStandby, step int, peer string, cause error) error {
@@ -1428,6 +1453,7 @@ func (m *haManager) installUnaskedTakeoverLocked(action, opID string, ttl time.D
 		fileSHA      string
 		fileSize     int64
 		fileVerified bool
+		dbClosed     bool
 	)
 	if m.srv != nil {
 		seal := &haInstalledDBSeal{
@@ -1442,12 +1468,7 @@ func (m *haManager) installUnaskedTakeoverLocked(action, opID string, ttl time.D
 		if err != nil {
 			m.mu.Lock()
 			if errors.Is(err, errHADBSwapClosed) {
-				m.bootLoadErr = err.Error()
-				m.failover = HAFailoverState{State: "uncertain", Action: action, OpID: opID, Error: err.Error(), UpdatedAt: m.now()}
-				if m.srv.haReexec != nil {
-					m.restarting = true
-				}
-				_ = m.saveLocalStateLocked()
+				err = m.abortAfterDBClosedLocked(action, opID, "", err)
 			} else {
 				m.installed = nil
 				_ = m.saveLocalStateLocked()
@@ -1459,6 +1480,10 @@ func (m *haManager) installUnaskedTakeoverLocked(action, opID string, ttl time.D
 		fileSHA = seal.InstalledFileSHA256
 		fileSize = seal.InstalledFileSize
 		fileVerified = seal.AlreadyOpenedInProcess
+		dbClosed = !fileVerified
+		if m.testAfterInstallSwap != nil {
+			m.testAfterInstallSwap()
+		}
 	}
 
 	nowWall := m.now()
@@ -1490,20 +1515,31 @@ func (m *haManager) installUnaskedTakeoverLocked(action, opID string, ttl time.D
 	}
 	m.mu.Lock()
 	if m.contactGen != expectedContactGen {
-		// Primary became reachable concurrently during install: void receipt!
-		m.installed = nil
-		_ = m.saveLocalStateLocked()
+		// Primary became reachable concurrently during install: void receipt
+		// and abort cleanly (passive restart if DB was already closed).
+		var staleErr error = errHAStaleTicket
+		if dbClosed {
+			staleErr = m.abortAfterDBClosedLocked(action, opID, "", errHAStaleTicket)
+		} else {
+			m.installed = nil
+			_ = m.saveLocalStateLocked()
+		}
 		m.mu.Unlock()
-		return haInstallResponse{}, false, errHAStaleTicket
+		return haInstallResponse{}, false, staleErr
 	}
 	m.installed = receipt
 	m.routerStatus = router.status
 	m.loadWarnings = append([]string(nil), warnings...)
 	if err := m.saveLocalStateLocked(); err != nil {
-		m.installed = nil
-		_ = m.saveLocalStateLocked()
+		persistErr := fmt.Errorf("persist installed receipt: %w", err)
+		if dbClosed {
+			persistErr = m.abortAfterDBClosedLocked(action, opID, "", persistErr)
+		} else {
+			m.installed = nil
+			_ = m.saveLocalStateLocked()
+		}
 		m.mu.Unlock()
-		return haInstallResponse{}, false, fmt.Errorf("persist installed receipt: %w", err)
+		return haInstallResponse{}, false, persistErr
 	}
 	restarting := m.srv != nil && m.srv.haReexec != nil
 	if restarting {

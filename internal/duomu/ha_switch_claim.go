@@ -402,16 +402,29 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 	}
 	defer m.switchMu.Unlock()
 	m.mu.RLock()
-	active, configured, lost, epoch := m.activeWarmLocked(), m.cfg.ActiveWarmID != "", m.configLost, m.cfg.Lease.Epoch
+	active, configured, lost, lease := m.activeWarmLocked(), m.cfg.ActiveWarmID != "", m.configLost, m.cfg.Lease
+	var pendingCopy *HATransition
+	if m.cfg.Pending != nil {
+		cp := *m.cfg.Pending
+		pendingCopy = &cp
+	}
 	var standby WarmStandby
 	if active != nil {
 		standby = *active
 	}
 	m.mu.RUnlock()
+	if lease.HolderID == "" {
+		lease.HolderID = "primary"
+	}
+	epoch := lease.Epoch
 
 	if lost || configured && active == nil {
 		m.waitAtBoot(HABootWait{Reason: "config", Error: errHAConfigLost.Error()})
 		return errHAConfigLost
+	}
+	if isPromoteSentPending(pendingCopy) {
+		m.waitAtBoot(HABootWait{Reason: "unknown", Standby: standby.Name, Error: "promotion outcome unknown: confirm peer isolation manually"})
+		return errHAStateUnknown
 	}
 	var until time.Duration
 	var verifiedPeerHub string
@@ -435,9 +448,14 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 			m.waitAtBoot(wait)
 			return fmt.Errorf("%s has not said that it is on standby: %w", standby.Name, err)
 		}
-		if peer.Role != "standby" || peer.Epoch > epoch {
-			m.fenceSelf(peer.Epoch, standby.ID, standby.Name, "standby already promoted at higher epoch")
-			return errHALeaseHeld
+		if nextOfSwitch("failback", lease, pendingCopy, peer) != haNextWrite {
+			if peer.Role == "primary" || peer.Epoch > epoch {
+				m.fenceSelf(peer.Epoch, standby.ID, standby.Name, "standby already promoted at higher epoch")
+				return errHALeaseHeld
+			}
+			_, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+			m.waitAtBoot(HABootWait{Reason: "unknown", Standby: standby.Name, Error: rejectErr.Error()})
+			return rejectErr
 		}
 		verifiedPeerHub = peer.Hub
 		until = m.claimUntil()
