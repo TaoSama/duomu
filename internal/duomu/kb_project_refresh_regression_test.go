@@ -450,18 +450,21 @@ func TestKBProjectRefreshSkipsUnreadableProjectAndContinuesScheduling(t *testing
 		seedAutoProject(t, sp, projID, "Scope Check", kbEntityMeta{Dirty: true, Relevance: 100})
 		ownPath := sp.kb.store.path(summaryPathFor(&kbObject{ID: projID, Kind: kbKindProject}))
 
-		// Own project missing / directory / permission errors are local while root is readable.
-		for _, localErr := range []error{os.ErrNotExist, syscall.EISDIR, os.ErrPermission} {
+		// Own project missing / directory errors are local while shared projects/ exists.
+		for _, localErr := range []error{os.ErrNotExist, syscall.EISDIR} {
 			pe := &os.PathError{Op: "read", Path: ownPath, Err: localErr}
 			if !isKBProjectRefreshLocalError(sp.kb.store, projID, pe) {
 				t.Fatalf("expected %v on own project file to be treated as local", localErr)
 			}
 		}
 
-		// Disk I/O error (EIO) on the project's own file must NOT be hidden.
-		eio := &os.PathError{Op: "read", Path: ownPath, Err: syscall.EIO}
-		if isKBProjectRefreshLocalError(sp.kb.store, projID, eio) {
-			t.Fatal("EIO must not be treated as a single-project local error")
+		// Permission errors (including on the project's own file) and disk I/O
+		// errors (EIO) must NOT be skipped.
+		for _, nonLocalErr := range []error{os.ErrPermission, syscall.EIO} {
+			pe := &os.PathError{Op: "read", Path: ownPath, Err: nonLocalErr}
+			if isKBProjectRefreshLocalError(sp.kb.store, projID, pe) {
+				t.Fatalf("%v must not be treated as a single-project local error", nonLocalErr)
+			}
 		}
 
 		// An unreadable shared/linked chat summary must NOT be skipped as a single-project error.
@@ -488,18 +491,41 @@ func TestKBProjectRefreshSkipsUnreadableProjectAndContinuesScheduling(t *testing
 			t.Fatal(err)
 		}
 
-		// An unreadable archive root itself must NOT be skipped as a single-project error.
+		// Mode 0400 on archive root or mode 0000 on shared projects/ must NOT be skipped.
 		if os.Geteuid() != 0 {
-			if err := os.Chmod(sp.kb.store.root, 0o000); err != nil {
+			projectsDir := sp.kb.store.path("projects")
+			if err := os.Chmod(sp.kb.store.root, 0o400); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(sp.kb.store.root, 0o700) })
+			t.Cleanup(func() {
+				_ = os.Chmod(sp.kb.store.root, 0o700)
+				_ = os.Chmod(projectsDir, 0o700)
+			})
 			if err := in.scheduleProjectRefresh(); err == nil {
-				t.Fatal("scheduleProjectRefresh skipped unreadable archive root, want error")
+				t.Fatal("scheduleProjectRefresh skipped mode-0400 archive root, want error")
 			}
 			if err := os.Chmod(sp.kb.store.root, 0o700); err != nil {
 				t.Fatal(err)
 			}
+
+			if err := os.Chmod(projectsDir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.scheduleProjectRefresh(); err == nil {
+				t.Fatal("scheduleProjectRefresh skipped mode-0000 shared projects dir, want error")
+			}
+			if err := os.Chmod(projectsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// A missing shared parent folder (projects/) must NOT be treated as a
+		// single-project missing-file error.
+		if err := os.RemoveAll(sp.kb.store.path("projects")); err != nil {
+			t.Fatal(err)
+		}
+		if isKBProjectRefreshLocalError(sp.kb.store, projID, &os.PathError{Op: "open", Path: ownPath, Err: os.ErrNotExist}) {
+			t.Fatal("missing shared projects/ parent folder must not be skipped as a local project error")
 		}
 	})
 }
@@ -544,34 +570,6 @@ func TestKBProjectRefreshLogsBadProjectOnceUntilErrorChangesOrRecovers(t *testin
 		t.Fatalf("after pass 2 (same error) log count = %d, want 1", got)
 	}
 
-	// When the error changes (EISDIR -> EACCES), it logs once for the new error.
-	wantCount := 1
-	if os.Geteuid() != 0 {
-		if err := os.RemoveAll(badPath); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(badPath, []byte("locked"), 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(badPath, 0o600) })
-		if err := in.scheduleProjectRefresh(); err != nil {
-			t.Fatalf("pass 3 (changed error): %v", err)
-		}
-		wantCount++
-		if got := logCount(); got != wantCount {
-			t.Fatalf("after error change log count = %d, want %d", got, wantCount)
-		}
-		if err := in.scheduleProjectRefresh(); err != nil {
-			t.Fatalf("pass 4 (same changed error): %v", err)
-		}
-		if got := logCount(); got != wantCount {
-			t.Fatalf("after repeat changed error log count = %d, want %d", got, wantCount)
-		}
-		if err := os.Chmod(badPath, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	// Recovery clears the dedup entry; breaking again logs once more.
 	if err := os.RemoveAll(badPath); err != nil {
 		t.Fatal(err)
@@ -594,9 +592,20 @@ func TestKBProjectRefreshLogsBadProjectOnceUntilErrorChangesOrRecovers(t *testin
 	if err := in.scheduleProjectRefresh(); err != nil {
 		t.Fatalf("post-recovery break pass: %v", err)
 	}
-	wantCount++
-	if got := logCount(); got != wantCount {
-		t.Fatalf("after recovery and new break log count = %d, want %d", got, wantCount)
+	if got := logCount(); got != 2 {
+		t.Fatalf("after recovery and new break log count = %d, want 2", got)
+	}
+
+	// Deleting a logged bad project must prune its entry from refreshLoggedErr
+	// once a full pass completes.
+	if _, err := sp.db.Exec(`DELETE FROM kb_objects WHERE object_id=?`, badID); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatalf("post-delete pass: %v", err)
+	}
+	if len(in.refreshLoggedErr) != 0 {
+		t.Fatalf("deleted project remained in refreshLoggedErr: %v", in.refreshLoggedErr)
 	}
 }
 
