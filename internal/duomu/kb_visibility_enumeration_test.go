@@ -178,6 +178,15 @@ func (r *enumRun) talk() {
 			continue
 		}
 		line, sender, doc := r.add("line", chat, []string{chat}), r.add("sender", chat, []string{chat}), r.add("doc", chat, []string{chat})
+		// Pre-seed the existing person page so raw DM ingest updates its
+		// provenance and links (new unqualified senders no longer auto-create).
+		hash, err := r.kb.store.hashHandle("ext:lark-"+chat, sender.mark)
+		r.check(err)
+		senderID := "auto-person-" + hash
+		senderPath, err := kbDerivedObjectPath(kbKindPerson, senderID)
+		r.check(err)
+		r.exec(`INSERT OR IGNORE INTO kb_objects(object_id,kind,path,title,private,last_seen_at,updated_at) VALUES(?,?,?,?,1,?,?)`,
+			senderID, kbKindPerson, senderPath, sender.mark, r.now.Unix(), r.now.Unix())
 		r.say("ext:lark-"+chat, "room", line.mark, sender.mark, line.mark+" https://team.feishu.cn/docx/"+doc.mark+"PaddedToken12")
 	}
 	for _, chat := range enumChats {

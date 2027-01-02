@@ -392,8 +392,8 @@ func TestKBProjectRefreshSkipsUnreadableProjectAndContinuesScheduling(t *testing
 		seedKBNode(t, sp, "topic-bad-check", kbKindTopic, "Topic")
 		now := sp.kb.clock().Unix()
 		if _, err := sp.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
-			VALUES(?,'[]','fact','pending point','','','chat',?,'2027-01-02',?)`,
-			"topic-bad-check", "chat-bad-check", now); err != nil {
+			VALUES(?,'[]','fact','pending point 1','','','chat',?,'2027-01-02',?),(?,'[]','fact','pending point 2','','','chat',?,'2027-01-02',?)`,
+			"topic-bad-check", "chat-bad-check", now, "topic-bad-check", "chat-bad-check", now); err != nil {
 			t.Fatal(err)
 		}
 
