@@ -122,6 +122,7 @@ BROWSER_TESTS = (
     "scripts/test/html-multifile.test.mjs",
     "scripts/test/kb-map-topics-browser.test.mjs",
     "scripts/test/kb-placement-browser.test.mjs",
+    "scripts/test/kb-group-settings-browser.test.mjs",
     "scripts/test/leader-chat-navigation-browser.test.mjs",
     "scripts/test/mobile-chat-overflow.test.mjs",
     "scripts/test/mobile-dense-chat-browser.test.mjs",

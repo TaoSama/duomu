@@ -223,3 +223,99 @@ func TestAskerDepartmentsTravelWithTheDatabase(t *testing.T) {
 		t.Error("the cold backup has no list")
 	}
 }
+
+func TestAskerDepartmentsOwnerDirectEdit(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	sp.s.token = "master"
+	sp.s.auths = newAuth(sp.db, "master")
+	code, _ := sp.s.auths.newCode("machine")
+	_, nodeToken, err := sp.s.auths.redeem(code, "machine", "另一台", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	sp.s.askerDepartmentsRoutes(mux)
+	call := func(method, body, tok string) (*httptest.ResponseRecorder, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(method, askerDepartmentsPath, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec, out
+	}
+
+	// Empty state returns empty slice and empty digest.
+	rec, view := call("GET", "", sp.s.token)
+	if rec.Code != http.StatusOK || view["problem"] != "none" {
+		t.Fatalf("initial GET: %d %v", rec.Code, view)
+	}
+	if deps, ok := view["departments"].([]any); !ok || len(deps) != 0 {
+		t.Fatalf("initial departments = %#v", view["departments"])
+	}
+
+	// Direct save from empty state trims, deduplicates and sorts.
+	rec, view = call("POST", `{"digest":"","departments":[" 示例组织 / 部门乙 ","","示例组织 / 部门甲","示例组织 / 部门乙"]}`, sp.s.token)
+	if rec.Code != http.StatusOK || view["count"] != float64(2) || view["problem"] != nil {
+		t.Fatalf("first direct save: %d %v", rec.Code, view)
+	}
+	firstDigest, _ := view["digest"].(string)
+	firstAt, _ := view["at"].(string)
+	if firstDigest == "" || firstAt == "" {
+		t.Fatalf("missing digest/at: %v", view)
+	}
+
+	// No-op save with same normalized list does not rewrite timestamp or digest.
+	rec, same := call("POST", `{"digest":"`+firstDigest+`","departments":["示例组织 / 部门乙","示例组织 / 部门甲"]}`, sp.s.token)
+	if rec.Code != http.StatusOK || same["digest"] != firstDigest || same["at"] != firstAt {
+		t.Fatalf("no-op save rewrote list: %d %v (was %s %s)", rec.Code, same, firstDigest, firstAt)
+	}
+
+	// Stale digest returns 409 conflict.
+	rec, conflict := call("POST", `{"digest":"stale","departments":["示例组织 / 部门甲"]}`, sp.s.token)
+	if rec.Code != http.StatusConflict || conflict["code"] != "changed" {
+		t.Fatalf("stale digest: %d %v", rec.Code, conflict)
+	}
+
+	// Existing numeric IDs are preserved when editing alongside new plain names.
+	storeAskerDepartments(t, sp.db, askerDepartmentsKey, "1001", "1002")
+	_, view = call("GET", "", sp.s.token)
+	curDigest, _ := view["digest"].(string)
+	rec, view = call("POST", `{"digest":"`+curDigest+`","departments":["示例部门 1001","示例组织 / 新部门"]}`, sp.s.token)
+	if rec.Code != http.StatusOK || view["count"] != float64(2) {
+		t.Fatalf("edit keeping id: %d %v", rec.Code, view)
+	}
+	stored, err := loadAskerDepartments(t.Context(), sp.db, askerDepartmentsKey)
+	if err != nil || len(stored.Departments) != 2 {
+		t.Fatalf("stored = %+v, %v", stored, err)
+	}
+	idByName := map[string]string{}
+	for _, d := range stored.Departments {
+		idByName[d.Name] = d.ID
+	}
+	if idByName["示例部门 1001"] != "1001" || idByName["示例组织 / 新部门"] != "" {
+		t.Errorf("ids = %v", idByName)
+	}
+
+	// Invalid lists return 422 with localized-friendly codes.
+	curDigest, _ = view["digest"].(string)
+	for _, tc := range []struct {
+		body, code string
+	}{
+		{`{"digest":"` + curDigest + `","departments":[]}`, "empty_departments"},
+		{`{"digest":"` + curDigest + `","departments":["   "]}`, "empty_departments"},
+		{`{"digest":"` + curDigest + `","departments":["` + strings.Repeat("甲", askerDepartmentNameRunes+1) + `"]}`, "department_name_invalid"},
+		{`{"digest":"` + curDigest + `","departments":["甲\u0007乙"]}`, "department_name_invalid"},
+	} {
+		rec, errBody := call("POST", tc.body, sp.s.token)
+		if rec.Code != http.StatusUnprocessableEntity || errBody["code"] != tc.code {
+			t.Errorf("body %s -> %d %v, want 422 %s", tc.body, rec.Code, errBody, tc.code)
+		}
+	}
+
+	// Non-owner node token cannot directly edit departments.
+	if rec, _ := call("POST", `{"digest":"`+curDigest+`","departments":["示例部门 1001"]}`, nodeToken); rec.Code != http.StatusForbidden {
+		t.Errorf("node direct edit = %d, want 403", rec.Code)
+	}
+}

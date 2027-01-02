@@ -39,6 +39,7 @@ duomuApp.register(function* (shared) {
   function stopKBSettingsPoll() {
     activeModelPoll?.stop();
     activeModelPoll = null;
+    shared.stopKBGroupPoll?.();
     activeMount = null;
   }
 

@@ -483,3 +483,104 @@ func TestKBGroupSearchOnAnotherComputer(t *testing.T) {
 		t.Error("an offline knowledge base must be an error, not an empty answer")
 	}
 }
+
+func TestKBGroupNoOpSaveDoesNotRelistOrBumpVersion(t *testing.T) {
+	r := newKBGroupRig(t)
+	call := kbGroupOwnerCall(r)
+	_, before := call(http.MethodGet, nil)
+	block := []kbGroupBlock{{Text: "不给的项目"}, {Text: "X 计划", Mention: true}} // reordered copy of stored list
+	cfg, err := r.sp.kbGroupSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sp.kb.group.setBlock(cfg.Block, cfg.revision)
+	r.sp.kb.group.block.Load().countWithTotals(5, 2, 0)
+
+	code, after := call(http.MethodPost, map[string]any{
+		"enabled": true, "version": before["version"], "takeover": before["takeover"], "block": block,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("no-op save = %d %v", code, after)
+	}
+	if after["version"] != before["version"] {
+		t.Errorf("version bumped on no-op save: %v -> %v", before["version"], after["version"])
+	}
+	if after["allowed"] != float64(5) || after["blocked"] != float64(2) || after["pending"] != float64(0) {
+		t.Errorf("counts cleared on no-op save: %v", after)
+	}
+
+	// Changing the list while enabled is refused with 409 code=pending; saving with enabled=false bumps version and clears counts.
+	changedBlock := append(block, kbGroupBlock{Text: "新屏蔽词", Mention: true})
+	code, refused := call(http.MethodPost, map[string]any{
+		"enabled": true, "version": before["version"], "takeover": before["takeover"], "block": changedBlock,
+	})
+	if code != http.StatusConflict || refused["code"] != "pending" {
+		t.Errorf("relisted save while enabled = %d %v, want 409 pending", code, refused)
+	}
+	code, relisted := call(http.MethodPost, map[string]any{
+		"enabled": false, "version": before["version"], "takeover": before["takeover"], "block": changedBlock,
+	})
+	if code != http.StatusOK || relisted["version"] != float64(2) || relisted["pending"] != nil {
+		t.Errorf("relisted save = %d %v", code, relisted)
+	}
+}
+
+func TestKBGroupInspectEndpoint(t *testing.T) {
+	r := newKBGroupRig(t)
+	open := kbGroupChatID("open")
+	r.project("clean", "示例允许项目", [2]string{open, "常规进展更新"})
+	r.project("hidden", "不给的项目", [2]string{open, "保密内容不应泄露"})
+	r.project("unchecked", "示例待判项目", [2]string{open, "等待小模型检查"})
+	// Mark only clean & hidden; leave unchecked unmarked.
+	cfg, err := r.sp.kbGroupSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := newKBGroupPolicy(cfg.Block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.ext.kbGroupNames()[ref] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range units {
+		if u.Title == "示例允许项目" {
+			r.exec(`INSERT OR REPLACE INTO kb_group_marks(ref,digest,reason,marked_at) VALUES(?,?,?,1)`, u.ref, u.digest(policy), "")
+		}
+	}
+
+	// Worker token must be refused.
+	if code, _ := r.get("/api/super/kb/group/inspect", r.token); code != http.StatusForbidden {
+		t.Errorf("worker inspect = %d, want 403", code)
+	}
+
+	// Owner gets full breakdown without raw withheld text.
+	code, body := r.get("/api/super/kb/group/inspect", r.sp.s.token)
+	if code != http.StatusOK {
+		t.Fatalf("owner inspect = %d %s", code, body)
+	}
+	if strings.Contains(body, "保密内容不应泄露") {
+		t.Errorf("inspect leaked withheld text: %s", body)
+	}
+	var reply kbGroupInspectReply
+	if err := json.Unmarshal([]byte(body), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Allowed != 1 || reply.Blocked != 1 || reply.Pending != 1 || len(reply.Items) != 3 {
+		t.Errorf("inspect reply = %+v", reply)
+	}
+
+	// Filtered query narrows items while still returning totals.
+	code, body = r.get("/api/super/kb/group/inspect?q="+url.QueryEscape("待判"), r.sp.s.token)
+	if code != http.StatusOK {
+		t.Fatalf("filtered inspect = %d %s", code, body)
+	}
+	reply = kbGroupInspectReply{}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Items) != 1 || reply.Items[0].Status != "pending" || reply.Items[0].Title != "示例待判项目" {
+		t.Errorf("filtered inspect = %+v", reply)
+	}
+}

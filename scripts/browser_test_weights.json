@@ -75,6 +75,7 @@
 "j-hit-overlap-browser.test.mjs": 53,
 "kb-map-topics-browser.test.mjs": 19,
 "kb-placement-browser.test.mjs": 11,
+"kb-group-settings-browser.test.mjs": 15,
 "landscape-topic-pending-browser.test.mjs": 78,
 "lark-read-body-dedup-browser.test.mjs": 10,
 "lark-reader.test.mjs": 9,

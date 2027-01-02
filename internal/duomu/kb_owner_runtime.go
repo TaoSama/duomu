@@ -64,6 +64,8 @@ type kbOwnerView struct {
 	leaseUntil           time.Time
 	Rev                  uint64                `json:"rev"`
 	GroupRevision        string                `json:"group_revision,omitempty"`
+	GroupAllowed         *int64                `json:"group_allowed,omitempty"`
+	GroupBlocked         *int64                `json:"group_blocked,omitempty"`
 	GroupPending         *int64                `json:"group_pending,omitempty"`
 	Generation           kbGenerationStatus    `json:"generation"`
 	ModelOutcomeInstance string                `json:"model_outcome_instance,omitempty"`

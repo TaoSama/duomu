@@ -25,6 +25,7 @@ const (
 func (s *Server) kbGroupRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/super/kb/group", s.auth(http.HandlerFunc(s.getKBGroupSettings)))
 	mux.Handle("POST /api/super/kb/group", s.auth(http.HandlerFunc(s.saveKBGroupSettings)))
+	mux.Handle("GET /api/super/kb/group/inspect", s.auth(http.HandlerFunc(s.inspectKBGroup)))
 	mux.Handle("GET "+kbGroupSearchPath, s.auth(http.HandlerFunc(s.kbGroupSearch)))
 	mux.Handle("GET "+kbGroupReadPath, s.auth(http.HandlerFunc(s.kbGroupRead)))
 }
@@ -84,6 +85,8 @@ const kbGroupTakeover = "takeover"
 type kbGroupSettingsView struct {
 	kbGroupSettings
 	Problem string `json:"problem,omitempty"` // kbGroupListDamaged or kbGroupTakeover
+	Allowed *int64 `json:"allowed,omitempty"` // entries allowed by rules and current model marks
+	Blocked *int64 `json:"blocked,omitempty"` // entries withheld by rules or current model marks
 	Pending *int64 `json:"pending"`           // entries the model has not looked at; null until counted
 }
 
@@ -98,7 +101,7 @@ func (s *Server) kbGroupSettingsView() (v kbGroupSettingsView, err error) {
 	}
 	v.Takeover = takeover
 	if err == nil && v.Problem != kbGroupListDamaged {
-		v.Pending = s.kbGroupPending(v.revision)
+		v.Allowed, v.Blocked, v.Pending = s.kbGroupCounts(v.revision)
 	}
 	return v, err
 }
@@ -139,7 +142,7 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, reply)
 		return
 	}
-	changed, err := s.storeKBGroupSettings(&in.kbGroupSettings, in.Departments)
+	changed, unchanged, err := s.storeKBGroupSettings(&in.kbGroupSettings, in.Departments)
 	switch {
 	case errors.Is(err, errKBGroupPending):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "pending"})
@@ -148,39 +151,102 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 	case changed:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "the settings were changed elsewhere", "code": "changed"})
 	default:
-		// Only the owner can report a count for the newly saved version.
-		writeJSON(w, http.StatusOK, kbGroupSettingsView{kbGroupSettings: in.kbGroupSettings})
+		view := kbGroupSettingsView{kbGroupSettings: in.kbGroupSettings}
+		if unchanged {
+			view.Allowed, view.Blocked, view.Pending = s.kbGroupCounts(in.revision)
+		} else if s.kbPlacement != nil {
+			s.kbPlacement.notifyGroupBlock()
+		}
+		// Only the owner can report a count for a newly saved version.
+		writeJSON(w, http.StatusOK, view)
 	}
 }
 
 var errKBGroupPending = errors.New("the knowledge base has not finished checking this list")
 
-func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed bool, err error) {
+func kbGroupSameBlock(a, b []kbGroupBlock) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if slices.Equal(a, b) {
+		return true
+	}
+	have := make(map[kbGroupBlock]bool, len(a))
+	for _, item := range a {
+		have[item] = true
+	}
+	for _, item := range b {
+		if !have[item] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed, unchanged bool, err error) {
 	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	raw, err := kbKVString(sp.db, kbGroupSettingsKey)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	shown, err := askerDepartmentsDigest(sp.db)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// Whatever is wrong with the stored list, the new one replaces it.
-	current, _ := parseKBGroupSettings(raw)
+	current, parseErr := parseKBGroupSettings(raw)
 	if in.Version != current.Version || in.Takeover != takeover || departments != shown {
-		return true, nil
+		return true, false, nil
+	}
+	sameBlock := kbGroupSameBlock(in.Block, current.Block)
+	storedOK := parseErr == nil && current.check() == nil
+	if storedOK && in.Enabled == current.Enabled && current.Takeover == takeover && sameBlock {
+		*in = current
+		return false, true, nil
 	}
 	if in.Enabled {
 		pending := s.kbGroupPending(current.revision)
-		if !slices.Equal(in.Block, current.Block) || pending == nil || *pending != 0 {
-			return false, errKBGroupPending
+		if !sameBlock || pending == nil || *pending != 0 {
+			return false, false, errKBGroupPending
 		}
 	}
+	if sameBlock {
+		in.Block = current.Block
+	}
 	in.Version++
-	return false, kbPutKV(sp.db, kbGroupSettingsKey, in)
+	return false, false, kbPutKV(sp.db, kbGroupSettingsKey, in)
+}
+
+func (s *Server) inspectKBGroup(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	cfg, err := s.sup.kbGroupSettings()
+	if err != nil {
+		if errors.Is(err, errKBGroupList) {
+			writeJSON(w, http.StatusOK, kbGroupInspectReply{Items: []kbGroupInspectItem{}})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if len(cfg.Block) == 0 {
+		writeJSON(w, http.StatusOK, kbGroupInspectReply{Items: []kbGroupInspectItem{}})
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	reply, err := kbForGroup(r.Context(), s, "group-inspect", kbGroupQuery{
+		Query: query, Block: cfg.Block, Groups: s.ext.kbGroupNames(),
+	}, (*kbEngine).kbGroupInspect)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // kbGroupGrant is all that decides whether an answer may go out.
@@ -363,23 +429,33 @@ func (h *extHost) kbGroupNames() map[string]string {
 	return names
 }
 
-// kbGroupPending counts the entries the model has not looked at yet.
-func (s *Server) kbGroupPending(revision string) *int64 {
+// kbGroupCounts returns how many entries are allowed, blocked and pending a mark
+// for the given settings revision.
+func (s *Server) kbGroupCounts(revision string) (allowed, blocked, pending *int64) {
 	if revision == "" {
-		return nil
+		return nil, nil, nil
 	}
 	if s.kbPlacement != nil {
 		view := s.kbPlacement.view.Load()
 		if view.HAUnverified || view.Stage != kbPlacementReady || view.Status != kbStatusOn || view.Owner.GroupRevision != revision {
-			return nil
+			return nil, nil, nil
 		}
-		return view.Owner.GroupPending
+		return view.Owner.GroupAllowed, view.Owner.GroupBlocked, view.Owner.GroupPending
+	}
+	if s.sup.kb == nil {
+		return nil, nil, nil
 	}
 	list := s.sup.kb.group.block.Load()
 	if list.revision != revision {
-		return nil
+		return nil, nil, nil
 	}
-	return list.pending.Load()
+	return list.allowed.Load(), list.blocked.Load(), list.pending.Load()
+}
+
+// kbGroupPending counts the entries the model has not looked at yet.
+func (s *Server) kbGroupPending(revision string) *int64 {
+	_, _, pending := s.kbGroupCounts(revision)
+	return pending
 }
 
 func (s *Server) kbGroupLookup(ctx context.Context, in kbGroupQuery) (kbGroupReply, error) {

@@ -195,6 +195,14 @@ func (p *kbPlacement) groupBlock() ([]kbGroupBlock, string) {
 	return list.block, list.revision
 }
 
+func (p *kbPlacement) notifyGroupBlock() {
+	p.groupList.Store(nil)
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
 type kbGroupCheckedList struct {
 	revision string
 	raw      string
