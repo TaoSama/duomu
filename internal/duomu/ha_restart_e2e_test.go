@@ -1,0 +1,1286 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+// TestHARestartChildHelper is an isolated child Hub process invoked by the
+// two-process E2E tests below. It runs a real Server, real extHost (with
+// inbox_read.go appRead), real haManager, real haLeaseGate, and REAL
+// syscall.Exec re-exec on HA database swaps!
+func TestHARestartChildHelper(t *testing.T) {
+	dir := os.Getenv("DUOMU_E2E_DIR")
+	if dir == "" {
+		t.Skip("helper process only")
+	}
+	role := os.Getenv("DUOMU_E2E_ROLE")
+	bindAddr := os.Getenv("DUOMU_E2E_BIND")
+	selfURL := os.Getenv("DUOMU_E2E_SELF")
+	primaryURL := os.Getenv("DUOMU_E2E_PRIMARY")
+	if !filepath.IsAbs(dir) || (role != "p" && role != "s") || !strings.HasPrefix(bindAddr, "127.0.0.1:") {
+		t.Fatalf("invalid child env: dir=%q role=%q bind=%q", dir, role, bindAddr)
+	}
+
+	lock, err := lockHubProcess(dir, hubProcessLockWait)
+	if err != nil {
+		t.Fatalf("lockHubProcess: %v", err)
+	}
+	defer lock.Close()
+
+	opts := HAOptions{
+		PeerToken:         "e2e-peer-token",
+		Standby:           role == "s",
+		AdvertiseURL:      selfURL,
+		AllowInsecureHTTP: true,
+	}
+	if opts.Standby {
+		opts.PrimaryURL = primaryURL
+		removeStandbyLeftovers(dir)
+	} else {
+		removeSwitchLeftovers(dir, false)
+	}
+
+	s := &Server{
+		herdr:      newHAHerdr(t, "hub-"+role),
+		home:       dir,
+		dataDir:    dir,
+		token:      "e2e-master-token",
+		publicURLs: []string{selfURL},
+	}
+	sp, err := openTestSuper(t, s, dir)
+	if err != nil {
+		t.Fatalf("openTestSuper: %v", err)
+	}
+	s.setSuper(sp)
+	ext, extWarns, extErr := newExtHostChecked(s, sp, dir)
+	s.ext = ext
+	if sp.wb != nil {
+		sp.wb.ext = ext
+	}
+	s.auths = newAuth(sp.db, s.token)
+	m := newHAManager(s, sp.db, dir, opts)
+	if extErr != nil {
+		m.setBootLoadError(extErr)
+	}
+	if len(extWarns) > 0 {
+		m.setLoadWarnings(extWarns)
+	}
+	s.ha = m
+
+	ln, err := net.Listen("tcp", bindAddr)
+	if err != nil {
+		t.Fatalf("listen %s: %v", bindAddr, err)
+	}
+
+	// Real in-place syscall.Exec: releases the socket + process lock and
+	// replaces the current OS process image with the exact same child binary,
+	// terminating every goroutine, timer, cache, and extHost map.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	var srvHTTP *http.Server
+	s.haReexec = func(reason string) {
+		_ = ln.Close()
+		if srvHTTP != nil {
+			_ = srvHTTP.Close()
+		}
+		_ = lock.Close()
+		_ = sp.db.Close()
+		// Increment exec counter in env so parent tests can verify a real
+		// syscall.Exec happened (same PID, incremented exec generation!).
+		gen, _ := strconv.Atoi(os.Getenv("DUOMU_E2E_EXEC_GEN"))
+		var env []string
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "DUOMU_E2E_EXEC_GEN=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		env = append(env, fmt.Sprintf("DUOMU_E2E_EXEC_GEN=%d", gen+1))
+		if err := syscall.Exec(exe, os.Args, env); err != nil {
+			fmt.Fprintf(os.Stderr, "syscall.Exec failed (%s): %v\n", reason, err)
+			os.Exit(99)
+		}
+	}
+
+	mux := http.NewServeMux()
+	s.haRoutes(mux)
+
+	// Test control & state endpoints (protected by haLeaseGate on writes).
+	mux.HandleFunc("GET /e2e/state", func(w http.ResponseWriter, r *http.Request) {
+		st := m.Status()
+		gen, _ := strconv.Atoi(os.Getenv("DUOMU_E2E_EXEC_GEN"))
+		prevDBs, _ := filepath.Glob(filepath.Join(dir, haPrevDBDir, "herd-*.db"))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"writer":   m.AcceptsBusinessWrites(),
+			"role":     m.Role(),
+			"epoch":    st.Lease.Epoch,
+			"pid":      os.Getpid(),
+			"exec_gen": gen,
+			"switch":   st.Failover.State,
+			"actions":  st.Failover.Actions,
+			"error":    st.Failover.Error,
+			"last_op":  st.LastOp,
+			"prev_dbs": len(prevDBs),
+		})
+	})
+
+	mux.HandleFunc("POST /api/ha/e2e-sync", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Standby {
+			if !m.standbyPullOnce(r.Context(), opts.PrimaryURL) {
+				http.Error(w, "sync failed", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			m.pollActiveStandbyOnce(r.Context())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	// Seed/update a conversation with read marks & confirmations in BOTH
+	// extHost memory and herd.db (same path as normal inbox ingestion).
+	mux.HandleFunc("POST /e2e/conv", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Chat     string `json:"chat"`
+			Preview  string `json:"preview"`
+			LastAt   int64  `json:"last_at"`
+			ReadBase int    `json:"read_base"`
+			Unread   int    `json:"unread"`
+			Confirms int    `json:"confirms"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		c := &InboxConv{
+			ID:        "mock:" + body.Chat,
+			Chat:      body.Chat,
+			Ext:       "mock",
+			Name:      body.Chat,
+			Preview:   body.Preview,
+			LastAt:    time.Unix(body.LastAt, 0).UTC(),
+			ReadBase:  body.ReadBase,
+			AppUnread: body.Unread,
+		}
+		for i := 0; i < body.Confirms; i++ {
+			c.ConfirmStates = append(c.ConfirmStates, ownerConfirmState{
+				ID:    fmt.Sprintf("%s-cf-%03d", body.Chat, i),
+				State: "succeeded",
+				At:    time.Unix(body.LastAt, 0).UTC(),
+			})
+		}
+		st := s.ext.store
+		st.mu.Lock()
+		st.convs[c.ID] = c
+		st.putConvLocked(c)
+		st.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": c.ID})
+	})
+
+	// Exercise the EXACT incident bug path: inbox_read.go appRead -> ext_store.go putConvLocked!
+	mux.HandleFunc("POST /e2e/app-read", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Counts map[string]int `json:"counts"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		reads := make(map[string]extproto.ChatRead, len(body.Counts))
+		for chat, n := range body.Counts {
+			reads[chat] = extproto.ChatRead{Unread: n}
+		}
+		s.ext.store.appRead("mock", reads)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	// Read conversations directly from herd.db AND from in-memory extHost so the
+	// test verifies BOTH disk and memory match after every switch!
+	mux.HandleFunc("GET /e2e/timings", func(w http.ResponseWriter, r *http.Request) {
+		st := m.Status()
+		writeJSON(w, http.StatusOK, map[string]any{"timings": st.SwitchTimings, "role": st.Role, "writer": m.AcceptsBusinessWrites()})
+	})
+	mux.HandleFunc("POST /e2e/seed-live-size", func(w http.ResponseWriter, r *http.Request) {
+		// Populate 1093 synthetic conversations (62 confirmations) + synthetic
+		// blob rows in kv to reach ~320 MB DB size for write-stop benchmarking.
+		db := s.currentSuper().db
+		tx, err := db.BeginTx(r.Context(), nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		st := s.ext.store
+		st.mu.Lock()
+		for i := 0; i < 1093; i++ {
+			chat := fmt.Sprintf("bench-conv-%04d", i)
+			c := &InboxConv{
+				ID:        "mock:" + chat,
+				Chat:      chat,
+				Ext:       "mock",
+				Name:      chat,
+				Preview:   fmt.Sprintf("synthetic-preview-%04d", i),
+				LastAt:    time.Unix(1700000000+int64(i), 0).UTC(),
+				ReadBase:  2,
+				AppUnread: 1,
+			}
+			if i == 0 {
+				for j := 0; j < 62; j++ {
+					c.ConfirmStates = append(c.ConfirmStates, ownerConfirmState{
+						ID:    fmt.Sprintf("bench-cf-%03d", j),
+						State: "succeeded",
+						At:    time.Unix(1700000000+int64(j), 0).UTC(),
+					})
+				}
+			}
+			raw, _ := json.Marshal(c)
+			if _, err := tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO ext_convs(id, ext, last_at, data) VALUES(?,?,?,?)`, c.ID, c.Ext, c.LastAt.Unix(), string(raw)); err != nil {
+				st.mu.Unlock()
+				_ = tx.Rollback()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			st.convs[c.ID] = c
+		}
+		st.mu.Unlock()
+		// Add ~320 MB of incompressible-ish synthetic padding in kv so the DB
+		// matches live 320-330 MB size (320 x 1 MB rows).
+		chunk := make([]byte, 1<<20)
+		for i := range chunk {
+			chunk[i] = byte((i*31 + 17) % 251)
+		}
+		for i := 0; i < 320; i++ {
+			chunk[0] = byte(i)
+			chunk[1] = byte(i >> 8)
+			if _, err := tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`, fmt.Sprintf("bench_pad_%04d", i), chunk); err != nil {
+				_ = tx.Rollback()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = walCheckpointCtx(r.Context(), db, "TRUNCATE")
+		fi, _ := os.Stat(filepath.Join(dir, "herd.db"))
+		sz := int64(0)
+		if fi != nil {
+			sz = fi.Size()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "db_bytes": sz})
+	})
+
+	mux.HandleFunc("GET /e2e/convs", func(w http.ResponseWriter, r *http.Request) {
+		disk := map[string]InboxConv{}
+		rows, err := s.currentSuper().db.QueryContext(r.Context(), "SELECT id, data FROM ext_convs WHERE ext='mock' ORDER BY id")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, raw string
+			var c InboxConv
+			if err := rows.Scan(&id, &raw); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if err := json.Unmarshal([]byte(raw), &c); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			disk[id] = c
+		}
+		mem := map[string]InboxConv{}
+		s.ext.store.mu.Lock()
+		for id, c := range s.ext.store.convs {
+			if c.Ext == "mock" {
+				mem[id] = *c
+			}
+		}
+		s.ext.store.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"disk": disk, "mem": mem})
+	})
+
+	// Start HA boot reconciliation & failback resume in background just like main.go serve()!
+	go func() {
+		if !opts.Standby {
+			_ = m.resumeInstalledFailback(context.Background())
+			m.settleUncertainPromoteOnce(context.Background())
+		}
+		_ = m.ArbitrateLeaseOnce(context.Background())
+		if !opts.Standby {
+			m.resumeDrill(context.Background())
+		}
+	}()
+
+	srvHTTP = &http.Server{Handler: s.haLeaseGate(mux)}
+	_ = srvHTTP.Serve(ln)
+}
+
+// ---------------------------------------------------------------- two-process test rig
+
+type e2eFault struct {
+	stage  string // "drill" | "failback" | ""
+	role   string // "p" | "s"
+	phase  string // "request" | "reply"
+	path   string // e.g. "/api/ha/promote", "/api/ha/install", "/api/ha/demote"
+	action string // "drop" | "late" | "partition" | "kill-p" | "kill-s"
+	delay  time.Duration
+	restartAfterKill bool
+}
+
+type e2eTwoProcRig struct {
+	t      *testing.T
+	root   string
+	ports  map[string]int
+	relays map[string]*httptest.Server
+	procs  map[string]*exec.Cmd
+
+	mu             sync.Mutex
+	armed          bool
+	fired          bool
+	fault          *e2eFault
+	partitionUntil time.Time
+	cutID          int
+	heldReq        *heldRelayReq
+	dualWrites     int
+	stopMonitor    chan struct{}
+	monitorWG      sync.WaitGroup
+}
+
+type heldRelayReq struct {
+	role    string
+	method  string
+	path    string
+	body    []byte
+	headers http.Header
+}
+
+func freeLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freeLocalPort: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func newE2ETwoProcRig(t *testing.T) *e2eTwoProcRig {
+	t.Helper()
+	rig := &e2eTwoProcRig{
+		t:           t,
+		root:        t.TempDir(),
+		ports:       map[string]int{"p": freeLocalPort(t), "s": freeLocalPort(t)},
+		relays:      map[string]*httptest.Server{},
+		procs:       map[string]*exec.Cmd{},
+		stopMonitor: make(chan struct{}),
+	}
+	for _, role := range []string{"p", "s"} {
+		r := role
+		rig.relays[r] = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			rig.relayHandler(r, w, req)
+		}))
+	}
+	t.Cleanup(func() {
+		rig.close()
+	})
+	rig.spawn("p")
+	rig.waitReady("p", 15*time.Second)
+	rig.spawn("s")
+	rig.waitReady("s", 15*time.Second)
+
+	// Enable warm standby S on P.
+	code, body := rig.call("p", http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":   "hub-s",
+		"url":    rig.relays["s"].URL,
+		"enable": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("enable warm standby: %d %v", code, body)
+	}
+	rig.syncPair()
+
+	// Start continuous dual-writer monitor.
+	rig.monitorWG.Add(1)
+	go func() {
+		defer rig.monitorWG.Done()
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-rig.stopMonitor:
+				return
+			case <-tk.C:
+				ps, pok := rig.state("p")
+				ss, sok := rig.state("s")
+				if pok && sok && ps.Writer && ss.Writer {
+					// Re-confirm P to rule out staggered transition sampling.
+					if ps2, pok2 := rig.state("p"); pok2 && ps2.Writer {
+						rig.mu.Lock()
+						rig.dualWrites++
+						rig.mu.Unlock()
+					}
+				}
+			}
+		}
+	}()
+	return rig
+}
+
+func (rig *e2eTwoProcRig) close() {
+	select {
+	case <-rig.stopMonitor:
+	default:
+		close(rig.stopMonitor)
+	}
+	rig.monitorWG.Wait()
+	for _, role := range []string{"p", "s"} {
+		rig.kill(role)
+	}
+	for _, srv := range rig.relays {
+		srv.Close()
+	}
+}
+
+func (rig *e2eTwoProcRig) spawn(role string) {
+	dir := filepath.Join(rig.root, role)
+	_ = os.MkdirAll(dir, 0o700)
+	exe, err := os.Executable()
+	if err != nil {
+		rig.t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHARestartChildHelper$", "-test.timeout=3m")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"HOME="+dir,
+		"DUOMU_HOME="+dir,
+		"GOMAXPROCS=2",
+		"DUOMU_E2E_DIR="+dir,
+		"DUOMU_E2E_ROLE="+role,
+		fmt.Sprintf("DUOMU_E2E_BIND=127.0.0.1:%d", rig.ports[role]),
+		"DUOMU_E2E_SELF="+rig.relays[role].URL,
+		"DUOMU_E2E_PRIMARY="+rig.relays["p"].URL,
+		"DUOMU_E2E_EXEC_GEN=0",
+	)
+	logFile, err := os.OpenFile(filepath.Join(rig.root, role+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err == nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+		defer logFile.Close()
+	}
+	if err := cmd.Start(); err != nil {
+		rig.t.Fatalf("spawn %s: %v", role, err)
+	}
+	rig.mu.Lock()
+	rig.procs[role] = cmd
+	rig.mu.Unlock()
+}
+
+func (rig *e2eTwoProcRig) kill(role string) {
+	rig.mu.Lock()
+	cmd := rig.procs[role]
+	delete(rig.procs, role)
+	rig.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+}
+
+type e2eNodeState struct {
+	Writer  bool      `json:"writer"`
+	Role    string    `json:"role"`
+	Epoch   uint64    `json:"epoch"`
+	PID     int       `json:"pid"`
+	ExecGen int       `json:"exec_gen"`
+	Switch  string    `json:"switch"`
+	Actions []string  `json:"actions"`
+	Error   string    `json:"error"`
+	LastOp  *HALastOp `json:"last_op"`
+	PrevDBs int       `json:"prev_dbs"`
+}
+
+func (rig *e2eTwoProcRig) state(role string) (e2eNodeState, bool) {
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/e2e/state", rig.ports[role]), nil)
+	req.Header.Set("Authorization", "Bearer e2e-master-token")
+	resp, err := client.Do(req)
+	if err != nil {
+		return e2eNodeState{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return e2eNodeState{}, false
+	}
+	var st e2eNodeState
+	if json.NewDecoder(resp.Body).Decode(&st) != nil {
+		return e2eNodeState{}, false
+	}
+	return st, true
+}
+
+func (rig *e2eTwoProcRig) waitReady(role string, timeout time.Duration) e2eNodeState {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if st, ok := rig.state(role); ok {
+			return st
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	logBytes, _ := os.ReadFile(filepath.Join(rig.root, role+".log"))
+	rig.t.Fatalf("%s did not become ready within %s; log tail:\n%s", role, timeout, tailString(string(logBytes), 1200))
+	return e2eNodeState{}
+}
+
+func (rig *e2eTwoProcRig) waitWriter(role string, timeout time.Duration) e2eNodeState {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if st, ok := rig.state(role); ok && st.Writer {
+			return st
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	st, _ := rig.state(role)
+	rig.t.Fatalf("%s did not become writer within %s (last=%+v)", role, timeout, st)
+	return st
+}
+
+func tailString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[len(s)-maxLen:]
+}
+
+func (rig *e2eTwoProcRig) call(role, method, path string, body any) (int, map[string]any) {
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	client := &http.Client{Timeout: 35 * time.Second}
+	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", rig.ports[role], path), r)
+	req.Header.Set("Authorization", "Bearer e2e-master-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, map[string]any{"net_err": err.Error()}
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out
+}
+
+func (rig *e2eTwoProcRig) syncPair() {
+	if code, body := rig.call("s", http.MethodPost, "/api/ha/e2e-sync", map[string]any{}); code != http.StatusOK {
+		rig.t.Fatalf("standby sync: %d %v", code, body)
+	}
+	if code, body := rig.call("p", http.MethodPost, "/api/ha/e2e-sync", map[string]any{}); code != http.StatusOK {
+		rig.t.Fatalf("primary poll: %d %v", code, body)
+	}
+}
+
+func (rig *e2eTwoProcRig) putConv(role, chat, preview string, lastAt int64, readBase, unread, confirms int) {
+	code, body := rig.call(role, http.MethodPost, "/e2e/conv", map[string]any{
+		"chat":      chat,
+		"preview":   preview,
+		"last_at":   lastAt,
+		"read_base": readBase,
+		"unread":    unread,
+		"confirms":  confirms,
+	})
+	if code != http.StatusOK {
+		rig.t.Fatalf("putConv(%s, %s) = %d %v", role, chat, code, body)
+	}
+}
+
+func (rig *e2eTwoProcRig) appRead(role string, counts map[string]int) {
+	code, body := rig.call(role, http.MethodPost, "/e2e/app-read", map[string]any{"counts": counts})
+	if code != http.StatusOK {
+		rig.t.Fatalf("appRead(%s) = %d %v", role, code, body)
+	}
+}
+
+func (rig *e2eTwoProcRig) getConvs(role string) (disk, mem map[string]InboxConv) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/e2e/convs", rig.ports[role]), nil)
+	req.Header.Set("Authorization", "Bearer e2e-master-token")
+	resp, err := client.Do(req)
+	if err != nil {
+		rig.t.Fatalf("getConvs(%s): %v", role, err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Disk map[string]InboxConv `json:"disk"`
+		Mem  map[string]InboxConv `json:"mem"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		rig.t.Fatalf("decode getConvs(%s): %v", role, err)
+	}
+	return out.Disk, out.Mem
+}
+
+func (rig *e2eTwoProcRig) triggerFailbackAndWait() e2eNodeState {
+	code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+	if code != 0 && code != http.StatusOK {
+		rig.t.Fatalf("failback failed: %d %v", code, body)
+	}
+	return rig.waitWriter("p", 20*time.Second)
+}
+
+func (rig *e2eTwoProcRig) relayHandler(role string, w http.ResponseWriter, req *http.Request) {
+	rig.mu.Lock()
+	partUntil := rig.partitionUntil
+	cutGen := rig.cutID
+	rig.mu.Unlock()
+	if time.Now().Before(partUntil) {
+		http.Error(w, "partitioned", http.StatusBadGateway)
+		return
+	}
+	payload, _ := io.ReadAll(req.Body)
+	if rig.maybeInject(role, "request", req.URL.Path, req.Method, req.URL.RequestURI(), payload, req.Header) {
+		http.Error(w, "injected request fault", http.StatusBadGateway)
+		return
+	}
+	rig.mu.Lock()
+	if rig.cutID != cutGen {
+		rig.mu.Unlock()
+		http.Error(w, "partitioned", http.StatusBadGateway)
+		return
+	}
+	rig.mu.Unlock()
+
+	target := fmt.Sprintf("http://127.0.0.1:%d%s", rig.ports[role], req.URL.RequestURI())
+	outReq, _ := http.NewRequestWithContext(req.Context(), req.Method, target, bytes.NewReader(payload))
+	for k, vals := range req.Header {
+		switch strings.ToLower(k) {
+		case "host", "content-length", "transfer-encoding", "connection":
+			continue
+		}
+		for _, v := range vals {
+			outReq.Header.Add(k, v)
+		}
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+
+	if rig.maybeInject(role, "reply", req.URL.Path, req.Method, req.URL.RequestURI(), payload, req.Header) {
+		http.Error(w, "injected reply fault", http.StatusBadGateway)
+		return
+	}
+	rig.mu.Lock()
+	if rig.cutID != cutGen {
+		rig.mu.Unlock()
+		http.Error(w, "partitioned reply", http.StatusBadGateway)
+		return
+	}
+	rig.mu.Unlock()
+
+	for k, vals := range resp.Header {
+		switch strings.ToLower(k) {
+		case "content-length", "transfer-encoding", "connection":
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
+}
+
+func (rig *e2eTwoProcRig) maybeInject(role, phase, path, method, reqURI string, body []byte, hdr http.Header) bool {
+	rig.mu.Lock()
+	f := rig.fault
+	if !rig.armed || rig.fired || f == nil || f.role != role || f.phase != phase || f.path != path {
+		rig.mu.Unlock()
+		return false
+	}
+	rig.fired = true
+	action := f.action
+	delay := f.delay
+	restart := f.restartAfterKill
+	if action == "late" {
+		rig.heldReq = &heldRelayReq{
+			role:    role,
+			method:  method,
+			path:    reqURI,
+			body:    append([]byte(nil), body...),
+			headers: hdr.Clone(),
+		}
+	} else if action == "partition" {
+		rig.cutID++
+		rig.partitionUntil = time.Now().Add(delay)
+	}
+	rig.mu.Unlock()
+
+	switch action {
+	case "drop", "late":
+		return true
+	case "partition":
+		return phase == "request" || phase == "reply"
+	case "kill-p":
+		rig.kill("p")
+		if restart {
+			rig.spawn("p")
+		}
+		return false
+	case "kill-s":
+		rig.kill("s")
+		if restart {
+			rig.spawn("s")
+		}
+		return false
+	}
+	return false
+}
+
+// TestHARestartTwoProcessRoundTripDataIntegrity reproduces the exact live-drill
+// incident across two real OS Hub processes using real syscall.Exec:
+//   - Seeds initial conversations + 7 confirmations on Primary, syncs to Standby
+//     so Standby's in-memory extHost holds the old state.
+//   - Advances Primary through 12 separate DB syncs (simulating a days-stale
+//     standby memory that received many DB syncs) and grows confirmations from
+//     7 to 62 plus newer conversation previews/last_at/read marks.
+//   - Promotes Primary -> Standby (real syscall.Exec on Standby!):
+//     * verifies ExecGen incremented on Standby,
+//     * verifies pre-swap DB preserved in ha-prev-db/,
+//     * runs real appRead (inbox_read.go -> ext_store.go) on Standby and proves
+//       ALL 62 confirmations and newer conversation fields survive on disk & memory.
+//   - While Standby is serving, mutates an existing conversation AND adds a
+//     standby-only conversation with newer last_at + confirmations.
+//   - Fails back Standby -> Primary (real syscall.Exec on Primary!):
+//     * verifies ExecGen incremented on Primary,
+//     * verifies pre-swap DB preserved in ha-prev-db/,
+//     * runs real appRead on Primary and proves ALL standby-only changes, newer
+//       last_at values, read marks, and 65 confirmations survive on disk & memory!
+//   - Asserts zero dual-write throughout.
+func TestHARestartTwoProcessRoundTripDataIntegrity(t *testing.T) {
+	rig := newE2ETwoProcRig(t)
+
+	// 1. Seed initial "old" state (7 confirmations) and complete one initial
+	// round-trip so Standby's live herd.db (and its in-memory extHost!) genuinely
+	// hold the old 7-confirmation state — matching a standby that was seeded from
+	// an earlier switch or backup days before the next switch.
+	rig.putConv("p", "conv-main", "old-preview-v0", 1000, 1, 3, 7)
+	rig.putConv("p", "conv-shared", "shared-v0", 1000, 0, 2, 0)
+	rig.syncPair()
+	if code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"}); code != http.StatusOK {
+		t.Fatalf("seed drill failed: %d %v", code, body)
+	}
+	rig.waitWriter("s", 15*time.Second)
+	rig.triggerFailbackAndWait()
+
+	// Verify Standby's in-memory extHost actually holds the old 7-confirmation row.
+	_, sMemSeed := rig.getConvs("s")
+	if got := sMemSeed["mock:conv-main"]; len(got.ConfirmStates) != 7 || got.Preview != "old-preview-v0" {
+		t.Fatalf("expected standby memory to hold seeded 7-confirm row before 12 syncs, got %+v", got)
+	}
+	s0, _ := rig.state("s")
+
+	// 2. Perform 12 DB syncs while advancing Primary's conversations, read marks,
+	// and growing confirmations from 7 to 62!
+	for i := 1; i <= 12; i++ {
+		ts := int64(2000 + i*100)
+		confirms := 7 + i*4
+		if i == 12 {
+			confirms = 62
+		}
+		rig.putConv("p", "conv-main", fmt.Sprintf("preview-sync-%02d", i), ts, i, 5, confirms)
+		rig.putConv("p", fmt.Sprintf("conv-extra-%02d", i), fmt.Sprintf("extra-%02d", i), ts, 1, 1, 0)
+		rig.syncPair()
+	}
+
+	// 3. Promote Primary -> Standby (real syscall.Exec on Standby).
+	code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+	if code != http.StatusOK {
+		t.Fatalf("drill promote failed: %d %v", code, body)
+	}
+	sAfterPromote := rig.waitWriter("s", 15*time.Second)
+	if sAfterPromote.ExecGen <= s0.ExecGen {
+		t.Fatalf("standby did NOT re-exec on promote: before=%d after=%d", s0.ExecGen, sAfterPromote.ExecGen)
+	}
+	if sAfterPromote.PrevDBs < 1 {
+		t.Fatalf("standby did not preserve pre-swap DB in ha-prev-db/ (count=%d)", sAfterPromote.PrevDBs)
+	}
+	// Primary must reject writes with 503.
+	if wcode, _ := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{"chat": "forbidden"}); wcode != http.StatusServiceUnavailable {
+		t.Fatalf("fenced primary accepted write: %d, want 503", wcode)
+	}
+
+	// 4. Trigger the EXACT incident write path (appRead -> putConvLocked) on Standby!
+	rig.appRead("s", map[string]int{"conv-main": 1, "conv-shared": 0})
+	sDisk, sMem := rig.getConvs("s")
+	if got := sDisk["mock:conv-main"]; got.Preview != "preview-sync-12" || len(got.ConfirmStates) != 62 || got.AppUnread != 1 {
+		t.Fatalf("after promote + appRead, disk conv-main corrupted: preview=%q confirms=%d unread=%d", got.Preview, len(got.ConfirmStates), got.AppUnread)
+	}
+	if got := sMem["mock:conv-main"]; got.Preview != "preview-sync-12" || len(got.ConfirmStates) != 62 {
+		t.Fatalf("after promote + appRead, mem conv-main stale: preview=%q confirms=%d", got.Preview, len(got.ConfirmStates))
+	}
+
+	// 5. While Standby is serving, mutate conv-shared AND create a standby-only
+	// conversation with newer last_at + 3 more confirmations (65 total).
+	rig.putConv("s", "conv-shared", "updated-on-standby-only", 5000, 3, 4, 3)
+	rig.putConv("s", "conv-standby-only", "born-on-standby", 5100, 1, 2, 2)
+
+	// 6. Failback Standby -> Primary (real syscall.Exec on Primary!).
+	p0, _ := rig.state("p")
+	pAfterBack := rig.triggerFailbackAndWait()
+	if pAfterBack.ExecGen <= p0.ExecGen {
+		t.Fatalf("primary did NOT re-exec on failback: before=%d after=%d", p0.ExecGen, pAfterBack.ExecGen)
+	}
+	if pAfterBack.PrevDBs < 1 {
+		t.Fatalf("primary did not preserve pre-swap DB in ha-prev-db/ (count=%d)", pAfterBack.PrevDBs)
+	}
+
+	// 7. Trigger real appRead on Primary immediately after return!
+	rig.appRead("p", map[string]int{"conv-main": 0, "conv-shared": 1, "conv-standby-only": 0})
+	pDisk, pMem := rig.getConvs("p")
+
+	// Verify pre-switch 62 confirmations + read mark survived round-trip.
+	if got := pDisk["mock:conv-main"]; got.Preview != "preview-sync-12" || len(got.ConfirmStates) != 62 || got.AppUnread != 0 {
+		t.Fatalf("after failback + appRead, disk conv-main reverted: preview=%q confirms=%d unread=%d", got.Preview, len(got.ConfirmStates), got.AppUnread)
+	}
+	// Verify conversation updated ONLY on standby survived return (disk + mem)!
+	if got := pDisk["mock:conv-shared"]; got.Preview != "updated-on-standby-only" || got.LastAt.Unix() != 5000 || len(got.ConfirmStates) != 3 || got.AppUnread != 1 {
+		t.Fatalf("after failback + appRead, disk conv-shared reverted: %+v", got)
+	}
+	if got := pMem["mock:conv-shared"]; got.Preview != "updated-on-standby-only" || got.LastAt.Unix() != 5000 || len(got.ConfirmStates) != 3 {
+		t.Fatalf("after failback + appRead, mem conv-shared stale: %+v", got)
+	}
+	if got := pDisk["mock:conv-standby-only"]; got.Preview != "born-on-standby" || got.LastAt.Unix() != 5100 || len(got.ConfirmStates) != 2 {
+		t.Fatalf("after failback + appRead, disk conv-standby-only lost: %+v", got)
+	}
+
+	rig.mu.Lock()
+	dual := rig.dualWrites
+	rig.mu.Unlock()
+	if dual != 0 {
+		t.Fatalf("detected %d dual-writer samples during round-trip!", dual)
+	}
+}
+
+// TestHARestartTwoProcessFaultMatrix runs a real two-process fault matrix
+// covering lost, late, repeated, partitioned, and SIGKILL crashes across
+// install, promote, demote, and failback (including lost answer + standby
+// writes + standby crashes + reconciliation), asserting:
+//   - NEVER > 1 writer at any instant.
+//   - NO acknowledged write is ever lost.
+//   - Whenever 0 writers exist, state is explicit/visible and recoverable.
+func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
+	type faultCase struct {
+		name  string
+		stage string // "drill" | "failback"
+		fault *e2eFault
+		check func(t *testing.T, rig *e2eTwoProcRig, expected []string)
+	}
+
+	assertSafetyAndRecover := func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
+		t.Helper()
+		// Wait briefly for any restarted process to come up.
+		rig.waitReady("p", 15*time.Second)
+		rig.waitReady("s", 15*time.Second)
+
+		ps, _ := rig.state("p")
+		ss, _ := rig.state("s")
+		if ps.Writer && ss.Writer {
+			t.Fatalf("DUAL WRITER detected: p=%+v s=%+v", ps, ss)
+		}
+		if !ps.Writer && !ss.Writer {
+			// 0 writers MUST expose a clear visible reason / uncertain state.
+			if ps.Switch != "uncertain" && ps.Error == "" && ss.Error == "" {
+				t.Fatalf("0 writers without visible reason: p=%+v s=%+v", ps, ss)
+			}
+			// Reconcile / recover explicitly via existing failback or drill actions.
+			if slices.Contains(ps.Actions, "failback") || ps.Role == "fenced" {
+				code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if code == 0 || code == http.StatusOK {
+					rig.waitWriter("p", 20*time.Second)
+				}
+			}
+		}
+
+		// Verify whoever is currently writing has EVERY acknowledged write!
+		ps, _ = rig.state("p")
+		ss, _ = rig.state("s")
+		writer := ""
+		if ps.Writer {
+			writer = "p"
+		} else if ss.Writer {
+			writer = "s"
+		}
+		if writer == "" {
+			// One more settlement attempt if standby was promoted & primary hadn't settled yet.
+			rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+			ps, _ = rig.state("p")
+			ss, _ = rig.state("s")
+			if ps.Writer {
+				writer = "p"
+			} else if ss.Writer {
+				writer = "s"
+			}
+		}
+		if writer == "" {
+			t.Fatalf("could not recover a single writer: p=%+v s=%+v", ps, ss)
+		}
+		if ps.Writer && ss.Writer {
+			t.Fatalf("DUAL WRITER after recovery: p=%+v s=%+v", ps, ss)
+		}
+		disk, mem := rig.getConvs(writer)
+		for _, id := range expected {
+			key := "mock:" + id
+			if _, ok := disk[key]; !ok {
+				t.Fatalf("writer %s LOST accepted write %q on disk!", writer, id)
+			}
+			if _, ok := mem[key]; !ok {
+				t.Fatalf("writer %s LOST accepted write %q in memory!", writer, id)
+			}
+		}
+		rig.mu.Lock()
+		dual := rig.dualWrites
+		rig.mu.Unlock()
+		if dual != 0 {
+			t.Fatalf("monitor detected %d dual-writer samples!", dual)
+		}
+	}
+
+	cases := []faultCase{
+		{
+			name:  "drop_install_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: haInstallPath, action: "drop"},
+		},
+		{
+			name:  "drop_install_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: haInstallPath, action: "drop"},
+		},
+		{
+			name:  "drop_promote_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "drop"},
+		},
+		{
+			name:  "late_promote_request_rejected_after_primary_resumes",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "late"},
+			check: func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
+				// Primary must have reconciled and resumed writing (standby never promoted).
+				rig.waitWriter("p", 15*time.Second)
+				rig.putConv("p", "after-resumed", "new-on-p", 9000, 1, 1, 1)
+				expected = append(expected, "after-resumed")
+
+				// Now replay the late original /api/ha/promote request against standby!
+				rig.mu.Lock()
+				held := rig.heldReq
+				rig.mu.Unlock()
+				if held == nil {
+					t.Fatal("late request was not captured")
+				}
+				req, _ := http.NewRequest(held.method, fmt.Sprintf("http://127.0.0.1:%d%s", rig.ports[held.role], held.path), bytes.NewReader(held.body))
+				req.Header = held.headers.Clone()
+				resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatalf("deliver late promote: %v", err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode < 400 || resp.StatusCode >= 500 {
+					t.Fatalf("late promote request was NOT rejected (status=%d)!", resp.StatusCode)
+				}
+				assertSafetyAndRecover(t, rig, expected)
+			},
+		},
+		{
+			name:  "partition_promote_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "partition", delay: 800 * time.Millisecond},
+		},
+		{
+			name:  "drop_promote_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/promote", action: "drop"},
+		},
+		{
+			name:  "partition_promote_reply_standby_writes_and_crashes",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/promote", action: "partition", delay: 800 * time.Millisecond},
+			check: func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
+				// Standby promoted while reply was partitioned! Write on Standby,
+				// crash Standby, verify Primary NEVER resumes, restart Standby,
+				// and failback cleanly preserving the Standby write!
+				rig.waitWriter("s", 15*time.Second)
+				rig.putConv("s", "on-standby-no-reply", "must-not-lose", 8500, 1, 1, 2)
+				expected = append(expected, "on-standby-no-reply")
+
+				rig.kill("s")
+				time.Sleep(250 * time.Millisecond)
+				if ps, ok := rig.state("p"); ok && ps.Writer {
+					t.Fatal("SPLIT BRAIN: primary resumed while promoted standby was crashed!")
+				}
+				rig.spawn("s")
+				rig.waitWriter("s", 15*time.Second)
+				rig.triggerFailbackAndWait()
+				assertSafetyAndRecover(t, rig, expected)
+			},
+		},
+		{
+			name:  "kill_p_at_install_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: haInstallPath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "kill_s_at_install_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: haInstallPath, action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "kill_p_at_promote_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "kill_s_at_promote_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/promote", action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_p_at_demote_reply",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/demote", action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_s_at_demote_reply",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/demote", action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "failback_drop_demote_reply",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/demote", action: "drop"},
+		},
+		{
+			name:  "kill_p_at_live_finish_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: haLiveFinishPath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "kill_s_at_live_finish_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: haLiveFinishPath, action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "kill_p_at_install_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: haInstallPath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "kill_s_at_install_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: haInstallPath, action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "kill_s_at_promote_request",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "kill_p_at_promote_reply",
+			stage: "drill",
+			fault: &e2eFault{role: "s", phase: "reply", path: "/api/ha/promote", action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_p_at_demote_request",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/demote", action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_s_at_demote_request",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/demote", action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_p_at_live_pull",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: haLivePath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_s_at_live_pull",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: haLivePath, action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_p_at_uploads_reply",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "reply", path: haUploadsPath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_s_at_uploads_reply",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "reply", path: haUploadsPath, action: "kill-s", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_p_at_post_exec_reclaim",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: haSwitchPath, action: "kill-p", restartAfterKill: true},
+		},
+		{
+			name:  "failback_kill_s_at_post_exec_reclaim",
+			stage: "failback",
+			fault: &e2eFault{role: "s", phase: "request", path: haSwitchPath, action: "kill-s", restartAfterKill: true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newE2ETwoProcRig(t)
+			expected := []string{"before"}
+			rig.putConv("p", "before", "seed", 1000, 1, 1, 1)
+			rig.syncPair()
+
+			if tc.stage == "failback" {
+				// First promote cleanly to S and accept a write on S.
+				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+				if code != http.StatusOK {
+					t.Fatalf("pre-failback drill: %d %v", code, body)
+				}
+				rig.waitWriter("s", 15*time.Second)
+				rig.putConv("s", "during-standby", "standby-data", 2000, 1, 1, 2)
+				expected = append(expected, "during-standby")
+			}
+
+			rig.mu.Lock()
+			rig.fault = tc.fault
+			rig.armed = true
+			rig.mu.Unlock()
+
+			action := "drill"
+			if tc.stage == "failback" {
+				action = "failback"
+			}
+			_, _ = rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": action})
+
+			// Disarm fault after the switch attempt finishes or fails.
+			rig.mu.Lock()
+			rig.armed = false
+			rig.partitionUntil = time.Time{}
+			rig.mu.Unlock()
+
+			if tc.check != nil {
+				tc.check(t, rig, expected)
+			} else {
+				assertSafetyAndRecover(t, rig, expected)
+			}
+		})
+	}
+}
+
+// TestHARestartLiveSizeTiming measures outbound promote and inbound failback
+// write-stop times on a synthetic ~320-330 MB DB with 1093 conversations and
+// 62 confirmations across two real syscall.Exec Hub processes.
+// Run with: DUOMU_BENCH_LIVE_SIZE=1 go test -v -timeout 300s ./internal/duomu -run '^TestHARestartLiveSizeTiming$'
+func TestHARestartLiveSizeTiming(t *testing.T) {
+	if os.Getenv("DUOMU_BENCH_LIVE_SIZE") != "1" {
+		t.Skip("set DUOMU_BENCH_LIVE_SIZE=1 to run live-size ~330MB timing benchmark")
+	}
+	rig := newE2ETwoProcRig(t)
+
+	// Seed 1093 synthetic conversations (62 confirmations) + 320 MB DB.
+	code, seedResp := rig.call("p", http.MethodPost, "/e2e/seed-live-size", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("seed-live-size: %d %v", code, seedResp)
+	}
+	t.Logf("seeded live-size DB: %.1f MB", seedResp["db_bytes"].(float64)/(1024*1024))
+	rig.syncPair()
+
+	// Measure outbound write-stop time by polling P and S every 25ms during drill.
+	measureSwitch := func(label, from, to string, trigger func()) (wallStop time.Duration) {
+		var stopStart, stopEnd time.Time
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if stopStart.IsZero() {
+					if st, ok := rig.state(from); !ok || !st.Writer {
+						stopStart = time.Now()
+					}
+				} else {
+					if st, ok := rig.state(to); ok && st.Writer {
+						stopEnd = time.Now()
+						return
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}()
+		trigger()
+		<-done
+		wallStop = stopEnd.Sub(stopStart)
+		t.Logf("%s measured wall-clock write-stop: %s", label, wallStop.Round(time.Millisecond))
+		return wallStop
+	}
+
+	outStop := measureSwitch("outbound_promote", "p", "s", func() {
+		c, b := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+		if c != http.StatusOK {
+			t.Fatalf("outbound drill: %d %v", c, b)
+		}
+		rig.waitWriter("s", 60*time.Second)
+	})
+	_, outTimings := rig.call("p", http.MethodGet, "/e2e/timings", nil)
+	t.Logf("outbound HA timings: %v", outTimings["timings"])
+
+	// Mutate 1 conversation on standby + run appRead.
+	rig.appRead("s", map[string]int{"bench-conv-0000": 0})
+	rig.putConv("s", "bench-conv-0001", "standby-updated-live-size", 1700999999, 5, 2, 1)
+
+	backStop := measureSwitch("inbound_failback", "s", "p", func() {
+		rig.triggerFailbackAndWait()
+	})
+	_, backTimings := rig.call("p", http.MethodGet, "/e2e/timings", nil)
+	t.Logf("inbound HA timings: %v", backTimings["timings"])
+
+	// Verify all 1093 convs + 62 confirmations + standby-only edit survived!
+	rig.appRead("p", map[string]int{"bench-conv-0000": 0, "bench-conv-0001": 0})
+	pDisk, pMem := rig.getConvs("p")
+	if len(pDisk) != 1093 || len(pMem) != 1093 {
+		t.Fatalf("live-size conv count mismatch: disk=%d mem=%d want 1093", len(pDisk), len(pMem))
+	}
+	if len(pDisk["mock:bench-conv-0000"].ConfirmStates) != 62 {
+		t.Fatalf("live-size confirms lost: got %d want 62", len(pDisk["mock:bench-conv-0000"].ConfirmStates))
+	}
+	if pDisk["mock:bench-conv-0001"].Preview != "standby-updated-live-size" {
+		t.Fatalf("live-size standby edit lost: got %q", pDisk["mock:bench-conv-0001"].Preview)
+	}
+	t.Logf("LIVE-SIZE SUMMARY: out_stop=%s back_stop=%s convs=%d confirms=%d",
+		outStop.Round(time.Millisecond), backStop.Round(time.Millisecond), len(pDisk), len(pDisk["mock:bench-conv-0000"].ConfirmStates))
+}
