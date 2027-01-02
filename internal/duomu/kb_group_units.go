@@ -72,6 +72,7 @@ const (
 	kbGroupSecret        = "可能有密钥或登录地址"
 	kbGroupUnmarked      = "模型还没检查过"
 	kbGroupModelRefused  = "模型不给"
+	kbGroupNoAnswer      = "模型一直没回答这条"
 )
 
 func loadKBGroupLibrary(ctx context.Context, db *sql.DB, group func(ref string) string) (*kbGroupLibrary, error) {

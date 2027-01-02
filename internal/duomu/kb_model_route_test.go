@@ -1067,3 +1067,38 @@ func TestKBRouteThroughLegacyTarget(t *testing.T) {
 		t.Fatal("an offline computer was blamed on the model")
 	}
 }
+
+// Marking entries for colleagues can wait. When it fails, only it pauses: the
+// main chat keeps the channel, and the requests of a batch are one failure.
+func TestKBRouteStaysWhenGroupChecksFail(t *testing.T) {
+	for _, backups := range [][]string{nil, {"b1"}} {
+		for _, code := range []int{http.StatusInternalServerError, http.StatusPaymentRequired} {
+			t.Run(fmt.Sprintf("%d backups, status %d", len(backups), code), func(t *testing.T) {
+				bothKBOwners(t, func(t *testing.T, remote bool) {
+					f := newKBRouteFixture(t, remote, backups...)
+					f.on("main", kbRouteStatus(code))
+					policy, err := newKBGroupPolicy([]kbGroupBlock{{Text: "X 计划", Mention: true}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					batch := []kbGroupTodo{{kbGroupUnit: &kbGroupUnit{ref: "a", kbGroupResult: kbGroupResult{Text: "压测通过"}}}}
+					for i := range smallModelAlertConsecutiveFailures {
+						if n := f.logs(smallModelAlertLogFail); n != 0 {
+							t.Fatalf("alert after %d failed batches", i)
+						}
+						if _, err := f.owner.engine.askGroupReasons(t.Context(), policy, batch); err == nil || kbWaitsForChannel(err) {
+							t.Fatalf("err = %v", err)
+						}
+						f.report()
+					}
+					if n := f.logs(smallModelAlertLogFail); n != 1 {
+						t.Errorf("%d alerts after %d failed batches", n, smallModelAlertConsecutiveFailures)
+					}
+					if got := f.channel(); got != "main" || len(f.sm.failoverRuntime.Targets) != 0 {
+						t.Errorf("channel %q, state %+v", got, f.sm.failoverRuntime.Targets)
+					}
+				})
+			})
+		}
+	}
+}
