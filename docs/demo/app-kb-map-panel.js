@@ -24,7 +24,7 @@ duomuApp.register(function* (shared) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
     if (!m) return day;
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== pointDayTz) { pointDayFmt.clear(); pointDayTz = tz; }
     const lang = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     const sameYear = d.getFullYear() === now.getFullYear();

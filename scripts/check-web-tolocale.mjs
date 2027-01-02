@@ -124,17 +124,114 @@ function findMatching(source, openIndex, openChar, closeChar) {
   return -1;
 }
 
-function braceDepthAndEnclosingBlock(masked, offset) {
+const CONTROL_KEYWORDS = new Set(["if", "for", "while", "switch", "with", "catch"]);
+
+function findMatchingBack(source, closeIndex, openChar, closeChar) {
+  let depth = 0;
+  for (let i = closeIndex; i >= 0; i--) {
+    const ch = source[i];
+    if (ch === closeChar) depth++;
+    else if (ch === openChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isOneShotBlock(masked, braceEnd, headStart) {
+  const after = braceEnd === -1 ? "" : masked.slice(braceEnd + 1, braceEnd + 24);
+  if (/^\s*(?:\)\s*\(|\(\s*\))/.test(after)) return true;
+  const before = masked.slice(Math.max(0, headStart - 40), headStart);
+  if (/\bduomuApp\s*\.\s*register\s*\(\s*$/.test(before)) return true;
+  return false;
+}
+
+// Classify `{` at braceStart as a "repeatable" function body, a "oneshot" init
+// wrapper (IIFE or duomuApp.register), or null (control block / object literal).
+function classifyBrace(masked, braceStart, braceEnd) {
+  const before = masked.slice(Math.max(0, braceStart - 160), braceStart).trimEnd();
+  if (before.endsWith("=>")) {
+    const arrowIdx = masked.lastIndexOf("=>", braceStart);
+    let headStart = arrowIdx;
+    const preArrow = masked.slice(0, arrowIdx).trimEnd();
+    if (preArrow.endsWith(")")) {
+      const openParen = findMatchingBack(masked, preArrow.length - 1, "(", ")");
+      if (openParen !== -1) headStart = openParen;
+    } else {
+      const id = preArrow.match(/[A-Za-z_$][\w$]*$/);
+      if (id) headStart = preArrow.length - id[0].length;
+    }
+    const asyncMatch = masked.slice(Math.max(0, headStart - 16), headStart).match(/\basync\s+$/);
+    if (asyncMatch) headStart -= asyncMatch[0].length;
+    return isOneShotBlock(masked, braceEnd, headStart) ? "oneshot" : "repeatable";
+  }
+  if (before.endsWith(")")) {
+    const closeParen = masked.lastIndexOf(")", braceStart);
+    const openParen = findMatchingBack(masked, closeParen, "(", ")");
+    if (openParen === -1) return null;
+    const preParenRaw = masked.slice(Math.max(0, openParen - 80), openParen);
+    const fnMatch = preParenRaw.match(/(?:\basync\s+)?\bfunction\s*\*?(?:\s+[A-Za-z_$][\w$]*)?\s*$/);
+    if (fnMatch) {
+      const headStart = openParen - fnMatch[0].length;
+      return isOneShotBlock(masked, braceEnd, headStart) ? "oneshot" : "repeatable";
+    }
+    const idMatch = preParenRaw.trimEnd().match(/(?:^|[^.\w$])([A-Za-z_$][\w$]*)$/);
+    if (idMatch && !CONTROL_KEYWORDS.has(idMatch[1])) return "repeatable";
+  }
+  return null;
+}
+
+function isInsideExpressionArrow(masked, offset, stopAt) {
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  for (let i = offset - 1; i >= stopAt; i--) {
+    const ch = masked[i];
+    if (ch === ")") { paren++; continue; }
+    if (ch === "(") { if (paren > 0) paren--; continue; }
+    if (ch === "]") { bracket++; continue; }
+    if (ch === "[") { if (bracket > 0) bracket--; continue; }
+    if (ch === "}") { brace++; continue; }
+    if (ch === "{") { if (brace > 0) brace--; continue; }
+    if (paren > 0 || bracket > 0 || brace > 0) continue;
+
+    if (ch === ";") return false;
+    if (ch === ">" && i > stopAt && masked[i - 1] === "=") {
+      return !masked.slice(i + 1, offset).trimStart().startsWith("{");
+    }
+    if (/[A-Za-z_$]/.test(ch) && (i + 1 === offset || !/[\w$]/.test(masked[i + 1]))) {
+      let start = i;
+      while (start > stopAt && /[\w$]/.test(masked[start - 1])) start--;
+      const word = masked.slice(start, i + 1);
+      if (word === "const" || word === "let" || word === "var") return false;
+      i = start;
+    }
+  }
+  return false;
+}
+
+function enclosingRepeatableFunction(masked, offset) {
   const openBraces = [];
   for (let i = 0; i < offset; i++) {
     const ch = masked[i];
     if (ch === "{") openBraces.push(i);
     else if (ch === "}" && openBraces.length > 0) openBraces.pop();
   }
-  const depth = openBraces.length;
-  const blockStart = depth > 0 ? openBraces[depth - 1] : 0;
-  const blockEnd = depth > 0 ? findMatching(masked, blockStart, "{", "}") : masked.length;
-  return { depth, blockStart, blockEnd: blockEnd === -1 ? masked.length : blockEnd };
+  let exprStop = 0;
+  for (let i = openBraces.length - 1; i >= 0; i--) {
+    const start = openBraces[i];
+    const end = findMatching(masked, start, "{", "}");
+    const kind = classifyBrace(masked, start, end);
+    if (kind === "repeatable") {
+      return { kind: "block", start, end: end === -1 ? masked.length : end };
+    }
+    if (kind === "oneshot" && exprStop === 0) exprStop = start + 1;
+  }
+  if (isInsideExpressionArrow(masked, offset, exprStop)) {
+    return { kind: "expr-arrow" };
+  }
+  return null;
 }
 
 function isExplicitDateReceiver(prefix) {
@@ -147,10 +244,11 @@ function escapeRegExp(s) {
 
 function isLocalFormatterCached(tail, name) {
   const id = escapeRegExp(name);
-  // Stored in a Map/cache, assigned to a property/slot, or returned from a factory.
-  if (new RegExp(`\\.set\\s*\\([^;\\n]*\\b${id}\\b`).test(tail)) return true;
-  if (new RegExp(`(?:\\.|\\])\\s*=\\s*${id}\\b`).test(tail)) return true;
-  if (new RegExp(`\\breturn\\s+${id}\\b`).test(tail)) return true;
+  // Stored in a Map/cache, assigned to a property/slot, or returned as the
+  // formatter object itself (not `obj.x = fmt.format(...)` or `return fmt.format(...)`).
+  if (new RegExp(`\\.set\\s*\\([^;\\n]*,\\s*${id}\\s*\\)`).test(tail)) return true;
+  if (new RegExp(`(?:\\.[A-Za-z_$][\\w$]*|\\])\\s*=\\s*${id}\\s*(?:;|,|\\)|\\}|\\r?\\n|$)`).test(tail)) return true;
+  if (new RegExp(`\\breturn\\s*\\(?\\s*${id}\\s*\\)?\\s*(?:;|\\}|\\r?\\n|$)`).test(tail)) return true;
   return false;
 }
 
@@ -183,7 +281,7 @@ export function findPerCallToLocale(source, file = "fixture.js") {
     });
   }
 
-  // 2. Per-call `new Intl.*Format(...)` built and used immediately or in an uncached nested local.
+  // 2. Per-call `new Intl.*Format(...)` inside repeatable functions.
   const intlRe = /\bnew\s+Intl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|ListFormat)\s*\(/g;
   for (const match of masked.matchAll(intlRe)) {
     const ctor = `new Intl.${match[1]}`;
@@ -191,7 +289,13 @@ export function findPerCallToLocale(source, file = "fixture.js") {
     const closeParen = findMatching(masked, openParen, "(", ")");
     const after = closeParen === -1 ? "" : masked.slice(closeParen + 1);
 
-    // Chained `.format(...)` / `.formatToParts(...)` / `.formatRange(...)` is never cached.
+    // Ignore `.resolvedOptions()` timezone/locale probes.
+    if (/^\s*\.\s*resolvedOptions\s*\(/.test(after)) continue;
+
+    const fn = enclosingRepeatableFunction(masked, match.index);
+    if (!fn) continue;
+
+    // Chained `.format*(...)` inside a repeatable function is never cached.
     if (/^\s*\.\s*format(?:ToParts|Range|RangeToParts)?\s*\(/.test(after)) {
       const line = lineAt(match.index);
       violations.push({
@@ -203,25 +307,41 @@ export function findPerCallToLocale(source, file = "fixture.js") {
       continue;
     }
 
-    // Ignore `.resolvedOptions()` timezone probes.
-    if (/^\s*\.\s*resolvedOptions\s*\(/.test(after)) continue;
+    // Expression-body arrow without `.format*(...)` returns the formatter itself.
+    if (fn.kind === "expr-arrow") continue;
 
-    // Local `const/let/var fmt = new Intl.*Format(...)` inside a nested function/block without caching.
-    const { depth, blockEnd } = braceDepthAndEnclosingBlock(masked, match.index);
-    if (depth >= 2) {
-      const before = masked.slice(Math.max(0, match.index - 60), match.index);
-      const decl = before.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/);
-      if (decl && closeParen !== -1) {
-        const tail = masked.slice(closeParen + 1, blockEnd);
-        if (!isLocalFormatterCached(tail, decl[1])) {
-          const line = lineAt(match.index);
-          violations.push({
-            file,
-            line,
-            method: ctor,
-            snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
-          });
-        }
+    const before = masked.slice(fn.start + 1, match.index);
+    if (/\breturn\s*\(?$/.test(before)) continue;
+    if (/\.set\s*\([^;{}]*,\s*$/.test(before)) continue;
+    if (/(?:\.[A-Za-z_$][\w$]*|\])\s*=\s*\(?$/.test(before)) continue;
+
+    const tail = closeParen === -1 ? "" : masked.slice(closeParen + 1, fn.end);
+    const decl = before.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/);
+    if (decl) {
+      if (!isLocalFormatterCached(tail, decl[1])) {
+        const line = lineAt(match.index);
+        violations.push({
+          file,
+          line,
+          method: ctor,
+          snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
+        });
+      }
+      continue;
+    }
+
+    const assign = before.match(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=\s*$/);
+    if (assign) {
+      const id = escapeRegExp(assign[1]);
+      const declaredLocally = new RegExp(`\\b(?:const|let|var)\\s+(?:[^;=\\n]*,\\s*)?${id}\\b`).test(before);
+      if (declaredLocally && !isLocalFormatterCached(tail, assign[1])) {
+        const line = lineAt(match.index);
+        violations.push({
+          file,
+          line,
+          method: ctor,
+          snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
+        });
       }
     }
   }

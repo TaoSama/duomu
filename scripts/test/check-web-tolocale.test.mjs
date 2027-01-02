@@ -11,6 +11,8 @@ const readWebJS = (name) => readFileSync(new URL(`../../web/${name}`, import.met
 
 test("rejects per-call toLocale*String and uncached new Intl.*Format allocations", () => {
   const bad = `
+function price(n){const fmt=new Intl.NumberFormat();return fmt.format(n)}
+const exprPrice = (n) => new Intl.NumberFormat().format(n);
 (() => {
   const a = new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const b = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -21,11 +23,13 @@ test("rejects per-call toLocale*String and uncached new Intl.*Format allocations
     { year: "numeric", month: "numeric", day: "numeric" },
   );
   const g = \`<time>\${at.toLocaleDateString(lang, { dateStyle: "medium" })}</time>\`;
-  function render(d) {
+  function priceInIIFE(n){const fmt=new Intl.NumberFormat();return fmt.format(n)}
+  function render(d, el) {
     const h = new Intl.DateTimeFormat(lang, { month: "short", day: "numeric" }).format(d);
     const parts = new Intl.NumberFormat(lang, { notation: "compact" }).formatToParts(n);
     const fmt = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" });
-    return h + parts.length + fmt.format(d);
+    el.textContent = fmt.format(d);
+    return h + parts.length;
   }
 })();
 `;
@@ -33,22 +37,35 @@ test("rejects per-call toLocale*String and uncached new Intl.*Format allocations
   assert.deepEqual(
     hits.map(({ line, method }) => ({ line, method })),
     [
-      { line: 3, method: "toLocaleTimeString" },
-      { line: 4, method: "toLocaleDateString" },
-      { line: 5, method: "toLocaleString" },
-      { line: 6, method: "toLocaleString" },
+      { line: 2, method: "new Intl.NumberFormat" },
+      { line: 3, method: "new Intl.NumberFormat" },
+      { line: 5, method: "toLocaleTimeString" },
+      { line: 6, method: "toLocaleDateString" },
       { line: 7, method: "toLocaleString" },
-      { line: 11, method: "toLocaleDateString" },
-      { line: 13, method: "new Intl.DateTimeFormat" },
+      { line: 8, method: "toLocaleString" },
+      { line: 9, method: "toLocaleString" },
+      { line: 13, method: "toLocaleDateString" },
       { line: 14, method: "new Intl.NumberFormat" },
-      { line: 15, method: "new Intl.DateTimeFormat" },
+      { line: 16, method: "new Intl.DateTimeFormat" },
+      { line: 17, method: "new Intl.NumberFormat" },
+      { line: 18, method: "new Intl.DateTimeFormat" },
     ],
   );
   assert.match(formatViolation(hits[0]), /shared\.hhmm.*Intl\.DateTimeFormat.*web-latency\.md/);
 });
 
-test("allows cached Intl formatters, resolvedOptions probes, zero-arg identifier toLocaleString, and comments or strings", () => {
+test("allows one-shot top-level formatters, cached formatters, factories, resolvedOptions probes, and comments or strings", () => {
   const valid = `
+const initial = new Intl.DateTimeFormat().format(new Date());
+const TOP_FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const makeArrow = (loc) => new Intl.DateTimeFormat(loc);
+function makeFmt(loc) {
+  const fmt = new Intl.DateTimeFormat(loc);
+  return fmt;
+}
+function makeDirect(loc) {
+  return new Intl.DateTimeFormat(loc);
+}
 (() => {
   // new Date().toLocaleTimeString()
   /* d.toLocaleDateString("sv-SE") */
@@ -56,6 +73,7 @@ test("allows cached Intl formatters, resolvedOptions probes, zero-arg identifier
   const multiline = "hello \\
     new Date().toLocaleTimeString()";
   const tpl = \`plain text .toLocaleTimeString() and new Intl.DateTimeFormat().format(d)\`;
+  const initInIIFE = new Intl.DateTimeFormat().format(new Date());
   const FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
   const NUM = new Intl.NumberFormat("en-US");
   const bound = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format;
@@ -72,19 +90,32 @@ test("allows cached Intl formatters, resolvedOptions probes, zero-arg identifier
   function probeTz() {
     return new Intl.DateTimeFormat().resolvedOptions().timeZone;
   }
-  const label = FMT.format(new Date(ts));
+  const label = FMT.format(new Date(ts)) + TOP_FMT.format(new Date(ts));
   const formatted = NUM.format(1234) + bound(1.25);
   const d = 12345;
   const chars = d.toLocaleString();
   const lower = query.toLocaleLowerCase();
-  return label + formatted + chars + lower + getFmt("en-US").format(new Date()) + probeTz();
+  return initial + initInIIFE + label + formatted + chars + lower + getFmt("en-US").format(new Date()) + makeArrow("en").format(new Date()) + makeFmt("en").format(new Date()) + makeDirect("en").format(new Date()) + probeTz();
 })();
 `;
   assert.deepEqual(findPerCallToLocale(valid, "web/valid.js"), []);
 });
 
-test("cached formatters preserve ZH/EN output, invalid dates, language switches, and system timezone changes", () => {
+test("cached formatters preserve ZH/EN output, invalid dates, language switches, and IANA timezone changes", () => {
   let lang = "zh";
+  let nowMs = 1_700_000_000_000;
+  let tzProbeCount = 0;
+  const BaseDate = Date;
+  class ClockDate extends BaseDate {
+    constructor(...args) { super(...args); }
+    static now() { return nowMs; }
+  }
+  class CountingDateTimeFormat extends Intl.DateTimeFormat {
+    constructor(...args) {
+      if (args.length === 0) tzProbeCount++;
+      super(...args);
+    }
+  }
   const DuomuI18n = {
     isEn: () => lang === "en",
     locale: () => (lang === "en" ? "en-US" : "zh-CN"),
@@ -95,8 +126,8 @@ test("cached formatters preserve ZH/EN output, invalid dates, language switches,
   const sandbox = {
     window: { duomuIcons: { svg: () => "" } },
     DuomuI18n,
-    Intl,
-    Date,
+    Intl: { DateTimeFormat: CountingDateTimeFormat, NumberFormat: Intl.NumberFormat },
+    Date: ClockDate,
     Map,
     Set,
     Proxy,
@@ -110,20 +141,21 @@ test("cached formatters preserve ZH/EN output, invalid dates, language switches,
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(readWebJS("time.js"), sandbox, { filename: "web/time.js" });
   vm.runInContext(readWebJS("diagnostics.js"), sandbox, { filename: "web/diagnostics.js" });
   vm.runInContext(readWebJS("topics.js"), sandbox, { filename: "web/topics.js" });
 
   const sampleAt = "2026-12-21T08:05:09Z";
   const d = new Date(sampleAt);
   const report = { at: sampleAt, checks: [{ id: "heartbeat", state: "ok", value: "ok", evidence: [] }] };
-  const expectedDiagStamp = (loc) => d.toLocaleString(loc, {
+  const expectedDiagStamp = (iso, loc) => new Date(iso).toLocaleString(loc, {
     year: "numeric", month: "numeric", day: "numeric",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   });
-  const expectedDiagClock = (loc) => d.toLocaleTimeString(loc, {
+  const expectedDiagClock = (iso, loc) => new Date(iso).toLocaleTimeString(loc, {
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
-  const expectedTopicDate = (loc) => d.toLocaleDateString(loc, { dateStyle: "medium" });
+  const expectedTopicDate = (iso, loc) => new Date(iso).toLocaleDateString(loc, { dateStyle: "medium" });
   const topicOpts = {
     esc: (s) => String(s ?? ""),
     hhmm: () => "08:05",
@@ -134,18 +166,25 @@ test("cached formatters preserve ZH/EN output, invalid dates, language switches,
 
   // Start in ZH
   lang = "zh";
-  assert.equal(sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2], expectedDiagStamp("zh-CN"));
+  assert.equal(sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2], expectedDiagStamp(sampleAt, "zh-CN"));
   assert.match(
     sandbox.window.duomuTopics.topicEntriesHTML([{ id: "e1", role: "user", at: sampleAt, text: "hi" }], topicOpts),
-    new RegExp(`>${expectedTopicDate("zh-CN").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</time>`),
+    new RegExp(`>${expectedTopicDate(sampleAt, "zh-CN").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</time>`),
   );
+
+  // Batch calls within 1 second must reuse the cached IANA time zone (0 additional probes).
+  const probesBeforeBatch = tzProbeCount;
+  for (let i = 0; i < 50; i++) {
+    sandbox.window.duomuDiagnostics.copyReport("hub", report);
+  }
+  assert.equal(tzProbeCount, probesBeforeBatch, "batch rendering within 1s must not re-read resolvedOptions()");
 
   // Switch to EN at runtime
   lang = "en";
-  assert.equal(sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2], expectedDiagStamp("en-US"));
+  assert.equal(sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2], expectedDiagStamp(sampleAt, "en-US"));
   assert.match(
     sandbox.window.duomuTopics.topicEntriesHTML([{ id: "e1", role: "user", at: sampleAt, text: "hi" }], topicOpts),
-    new RegExp(`>${expectedTopicDate("en").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</time>`),
+    new RegExp(`>${expectedTopicDate(sampleAt, "en").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</time>`),
   );
 
   // Invalid date must return "Invalid Date" instead of throwing RangeError
@@ -158,30 +197,38 @@ test("cached formatters preserve ZH/EN output, invalid dates, language switches,
   );
   assert.match(invalidHtml, /Invalid Date/);
 
-  // System timezone change while page is open must update cached formatters
+  // Real IANA zone changes whose winter/summer offsets collide must not return stale future dates.
   const prevTZ = process.env.TZ;
   try {
     lang = "zh";
-    process.env.TZ = "Asia/Shanghai";
-    const shanghaiStamp = sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2];
-    const shanghaiHtml = sandbox.window.duomuDiagnostics.render(
-      { id: "hub", name: "hub", online: true },
-      { report, open: new Set() },
-      { esc: String, bytesText: String, updateCmd: "" },
-    );
-    assert.equal(shanghaiStamp, expectedDiagStamp("zh-CN"));
-    assert.ok(shanghaiHtml.includes(expectedDiagClock("zh-CN")));
+    const switchCases = [
+      // Cairo and Helsinki share winter/summer UTC+2/+3 offsets, but DST transition dates differ.
+      ["Africa/Cairo", "Europe/Helsinki", "2027-04-10T21:30:00Z"],
+      // Rome and Helsinki differ by 1 hour across the year.
+      ["Europe/Rome", "Europe/Helsinki", "2027-04-10T21:30:00Z"],
+      // Casablanca and Lagos share offset snapshots, but Ramadan DST rules differ.
+      ["Africa/Casablanca", "Africa/Lagos", "2027-02-15T23:30:00Z"],
+    ];
+    for (const [fromTz, toTz, futureAt] of switchCases) {
+      const futureReport = { at: futureAt, checks: [{ id: "heartbeat", state: "ok", value: "ok", evidence: [] }] };
 
-    process.env.TZ = "America/New_York";
-    const nyStamp = sandbox.window.duomuDiagnostics.copyReport("hub", report).split("\n")[2];
-    const nyHtml = sandbox.window.duomuDiagnostics.render(
-      { id: "hub", name: "hub", online: true },
-      { report, open: new Set() },
-      { esc: String, bytesText: String, updateCmd: "" },
-    );
-    assert.equal(nyStamp, expectedDiagStamp("zh-CN"));
-    assert.ok(nyHtml.includes(expectedDiagClock("zh-CN")));
-    assert.notEqual(nyStamp, shanghaiStamp);
+      nowMs += 1000;
+      process.env.TZ = fromTz;
+      const fromStamp = sandbox.window.duomuDiagnostics.copyReport("hub", futureReport).split("\n")[2];
+      assert.equal(fromStamp, expectedDiagStamp(futureAt, "zh-CN"), `${fromTz} warmup`);
+
+      nowMs += 1000;
+      process.env.TZ = toTz;
+      const toStamp = sandbox.window.duomuDiagnostics.copyReport("hub", futureReport).split("\n")[2];
+      const toHtml = sandbox.window.duomuDiagnostics.render(
+        { id: "hub", name: "hub", online: true },
+        { report: futureReport, open: new Set() },
+        { esc: String, bytesText: String, updateCmd: "" },
+      );
+      assert.equal(toStamp, expectedDiagStamp(futureAt, "zh-CN"), `${fromTz} -> ${toTz} stamp`);
+      assert.ok(toHtml.includes(expectedDiagClock(futureAt, "zh-CN")), `${fromTz} -> ${toTz} clock`);
+      assert.notEqual(toStamp, fromStamp, `${fromTz} -> ${toTz} must differ on ${futureAt}`);
+    }
   } finally {
     if (prevTZ === undefined) delete process.env.TZ;
     else process.env.TZ = prevTZ;

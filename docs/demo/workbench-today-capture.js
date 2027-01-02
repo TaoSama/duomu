@@ -39,7 +39,7 @@
     const d = new Date(iso);
     if (!Number.isFinite(d.getTime())) return "";
     try {
-      const curTz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      const curTz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
       if (curTz !== captureTimeTz) { captureTimeFmt.clear(); captureTimeTz = curTz; }
       const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
       let fmt = captureTimeFmt.get(locale);

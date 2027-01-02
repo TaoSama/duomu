@@ -3,7 +3,7 @@
   const triageDateFmt = new Map();
   let triageDateTz = "";
   const formatTriageDate = (at) => {
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== triageDateTz) { triageDateFmt.clear(); triageDateTz = tz; }
     const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     let fmt = triageDateFmt.get(locale);

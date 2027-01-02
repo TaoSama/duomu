@@ -21,7 +21,7 @@
   let runDateFmt = {}, runDateTz = "";
   const formatRunDate = (en, d) => {
     if (isNaN(d)) return "Invalid Date";
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== runDateTz) { runDateFmt = {}; runDateTz = tz; }
     const key = en ? "en" : "zh";
     const fmt = runDateFmt[key] || (runDateFmt[key] = new Intl.DateTimeFormat(en ? "en" : "zh-CN", { dateStyle: "medium" }));

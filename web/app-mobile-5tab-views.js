@@ -251,7 +251,7 @@ duomuApp.register(function* (shared) {
 
   let todayMetaFmt = {}, todayMetaTz = "";
   function formatTodayMeta(now) {
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== todayMetaTz) { todayMetaFmt = {}; todayMetaTz = tz; }
     const locale = globalThis.DuomuI18n?.isEn?.() ? "en-US" : "zh-CN";
     const fmt = todayMetaFmt[locale] || (todayMetaFmt[locale] = new Intl.DateTimeFormat(locale, {
