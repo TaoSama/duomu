@@ -80,6 +80,7 @@ type Server struct {
 
 	deliveryGitHubCache deliveryGitHubCache
 	larkArtifactRun     larkCommandRunner
+	codeReadRun         larkCommandRunner // stands in for the local code reader in tests
 	larkWhoamiRun       larkCommandRunner
 	larkMedia           larkMediaGrants
 	inboxMediaPrune     inboxMediaPruner
@@ -319,6 +320,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeArchiveDeletePath, s.nodeArchiveDelete)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	mux.HandleFunc("POST "+nodeLarkReadPath, s.nodeLarkReadHandler)
+	mux.HandleFunc("POST "+nodeCodeReadPath, s.nodeCodeRead)
 	mux.HandleFunc("POST "+nodeLarkMediaPath, s.nodeLarkMediaHandler)
 	mux.HandleFunc("POST "+nodeLarkApplyPermPath, s.nodeLarkApplyPermHandler)
 	mux.HandleFunc("GET "+nodeLarkWhoamiPath, s.nodeLarkWhoamiHandler)
@@ -416,7 +418,7 @@ func isScopedWorkerAllowedRoute(r *http.Request) bool {
 	case http.MethodGet:
 		return p == "/api/super/report" ||
 			p == "/api/super/context" ||
-			p == kbGroupSearchPath ||
+			p == kbGroupSearchPath || p == kbGroupReadPath ||
 			isSingleSegmentPath(p, "/api/super/show/", "") ||
 			p == "/api/super/ext-actions" ||
 			p == "/api/ext-actions"

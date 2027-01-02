@@ -45,7 +45,9 @@ type kbGroupNote struct {
 type kbGroupReply struct {
 	Results  []kbGroupResult `json:"results"`
 	Shown    []kbGroupNote   `json:"shown"`
-	Withheld map[string]int  `json:"withheld"` // how many, by reason; never what they were
+	Withheld map[string]int  `json:"withheld"`       // how many, by reason; never what they were
+	Next     int             `json:"next,omitempty"` // the part a read goes on from
+	Cut      bool            `json:"cut,omitempty"`  // there is more than can be read
 }
 
 // kbGroupUnit is one line of a project, one point of a topic or one document.
@@ -84,6 +86,11 @@ func (u *kbGroupUnit) digest(p *kbGroupPolicy) string {
 // only if its origin, the owner's list, its content and the model all allow it.
 func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kbGroupReply, err error) {
 	reply = kbGroupReply{Results: []kbGroupResult{}, Shown: []kbGroupNote{}, Withheld: map[string]int{}}
+	defer func(start time.Time) {
+		if took := time.Since(start); took > time.Second {
+			log.Printf("knowledge-base group search took %s", took.Round(time.Millisecond))
+		}
+	}(time.Now())
 	policy, err := newKBGroupPolicy(in.Block)
 	if err != nil {
 		return reply, err
@@ -112,9 +119,33 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 	slices.SortStableFunc(hits, func(a, b hit) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), strings.Compare(b.Day, a.Day), strings.Compare(a.ref, b.ref))
 	})
-	marks, err := kbGroupMarks(ctx, e.db)
+	verdict, err := e.kbGroupVerdict(ctx, policy, units)
 	if err != nil {
 		return reply, err
+	}
+	for _, h := range hits {
+		if err := ctx.Err(); err != nil {
+			return reply, err
+		}
+		if reason := verdict(h.kbGroupUnit); reason != "" {
+			reply.Withheld[reason]++
+			continue
+		}
+		if len(reply.Results) < kbGroupResultLimit {
+			given := h.given()
+			reply.Results = append(reply.Results, given)
+			reply.Shown = append(reply.Shown, kbGroupNote{h.ref, given.Title})
+		}
+	}
+	return reply, nil
+}
+
+// kbGroupVerdict returns what tells why an entry is withheld, or "", and has the
+// policy withhold what links to a withheld document.
+func (e *kbEngine) kbGroupVerdict(ctx context.Context, policy *kbGroupPolicy, units []kbGroupUnit) (func(*kbGroupUnit) string, error) {
+	marks, err := kbGroupMarks(ctx, e.db)
+	if err != nil {
+		return nil, err
 	}
 	archives := newKBGroupArchives(e.store)
 	judge := func(u *kbGroupUnit) string {
@@ -138,24 +169,7 @@ func (e *kbEngine) kbGroupSearch(ctx context.Context, in kbGroupQuery) (reply kb
 		}
 		return refused[u.ref]
 	}
-	if err := policy.addDocuments(ctx, e.db, units, verdict); err != nil {
-		return reply, err
-	}
-	for _, h := range hits {
-		if err := ctx.Err(); err != nil {
-			return reply, err
-		}
-		if reason := verdict(h.kbGroupUnit); reason != "" {
-			reply.Withheld[reason]++
-			continue
-		}
-		if len(reply.Results) < kbGroupResultLimit {
-			given := h.given()
-			reply.Results = append(reply.Results, given)
-			reply.Shown = append(reply.Shown, kbGroupNote{h.ref, given.Title})
-		}
-	}
-	return reply, nil
+	return verdict, policy.addDocuments(ctx, e.db, units, verdict)
 }
 
 func kbGroupWords(query string) []string {
@@ -210,27 +224,22 @@ func kbGroupMarks(ctx context.Context, db *sql.DB) (map[string]kbGroupMark, erro
 	return marks, err
 }
 
-// groupSearch answers for the hub, over the same tunnel as the rest of the
-// owner protocol: no knowledge-base route leads here.
-func (o *kbOwnerRuntime) groupSearch(ctx context.Context, epoch uint64, in kbGroupQuery) (kbGroupReply, error) {
+// kbOwnerForGroup runs what the hub asks for a colleague, over the same tunnel
+// as the rest of the owner protocol: no knowledge-base route leads here.
+func kbOwnerForGroup[Q, R any](ctx context.Context, o *kbOwnerRuntime, epoch uint64, in Q, run func(*kbEngine, context.Context, Q) (R, error)) (out R, err error) {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	if o.epoch != epoch {
-		return kbGroupReply{}, errKBOwnerGeneration
+		return out, errKBOwnerGeneration
 	}
 	lease, live := o.liveLease()
 	if o.engine == nil || !live || !o.engine.isOn() {
-		return kbGroupReply{}, errKBOwnerOffline
+		return out, errKBOwnerOffline
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if lease != nil {
 		defer context.AfterFunc(lease, cancel)()
 	}
-	start := time.Now()
-	reply, err := o.engine.kbGroupSearch(ctx, in)
-	if took := time.Since(start); took > time.Second {
-		log.Printf("knowledge-base group search took %s", took.Round(time.Millisecond))
-	}
-	return reply, err
+	return run(o.engine, ctx, in)
 }

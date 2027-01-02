@@ -105,6 +105,10 @@ type larkCLIError struct {
 	Hint    string          `json:"hint"`
 }
 
+func (e *larkCLIError) code() string {
+	return strings.Trim(strings.TrimSpace(string(e.Code)), `"`)
+}
+
 type larkCLIEnvelope struct {
 	OK       bool            `json:"ok"`
 	Identity string          `json:"identity"`
@@ -222,7 +226,7 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 	if out.Error != nil {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 		structured = strings.ToLower(out.Error.Type + " " + out.Error.Subtype)
-		code = strings.Trim(strings.TrimSpace(string(out.Error.Code)), `"`)
+		code = out.Error.code()
 		hint = strings.ToLower(out.Error.Hint)
 	}
 	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)
@@ -321,20 +325,17 @@ func (s *Server) readLarkWikiArtifact(ctx context.Context, ref larkArtifactRef) 
 	if err != nil {
 		return larkArtifactReadResult{}, err
 	}
-	var payload struct {
-		larkWikiNode
-		Node *larkWikiNode `json:"node"`
-	}
-	if json.Unmarshal(data, &payload) != nil {
-		return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "知识库节点读取结果不完整")
-	}
-	node := payload.Node
-	if node == nil {
-		node = &payload.larkWikiNode
+	node, err := decodeLarkWikiNode(data)
+	if err != nil {
+		return larkArtifactReadResult{}, err
 	}
 	if node.NodeToken != "" && node.NodeToken != ref.token || !larkObjectToken.MatchString(node.ObjectToken) {
 		return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "知识库返回了不一致的节点")
 	}
+	return s.readLarkResolvedNode(ctx, ref, node)
+}
+
+func (s *Server) readLarkResolvedNode(ctx context.Context, ref larkArtifactRef, node larkWikiNode) (larkArtifactReadResult, error) {
 	u, _ := url.Parse(ref.share.URL)
 	switch node.ObjectType {
 	case "docx":
@@ -347,6 +348,20 @@ func (s *Server) readLarkWikiArtifact(ctx context.Context, ref larkArtifactRef) 
 	default:
 		return larkArtifactReadResult{}, larkReadError(http.StatusUnprocessableEntity, "此知识库节点类型暂不支持内容点读")
 	}
+}
+
+func decodeLarkWikiNode(data json.RawMessage) (larkWikiNode, error) {
+	var payload struct {
+		larkWikiNode
+		Node *larkWikiNode `json:"node"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return larkWikiNode{}, larkReadError(http.StatusBadGateway, "知识库节点读取结果不完整")
+	}
+	if payload.Node != nil {
+		return *payload.Node, nil
+	}
+	return payload.larkWikiNode, nil
 }
 
 type larkWikiNode struct {

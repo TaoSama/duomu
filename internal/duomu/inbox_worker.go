@@ -203,7 +203,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 				}
 				return false
 			}
-			if bound == nil || bound.stopping || sp.isPendingStartingRecoveryLocked(bound) {
+			if bound == nil || bound.stopping || sp.isPendingStartingRecoveryLocked(bound) || sp.sharedSessionMismatch(bound, t) {
 				return false
 			}
 			if c.Ext == larkxID {
@@ -254,6 +254,13 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
 		canUseWorker = w != nil && h.s.botRouteAccepts(botRoute, w)
+	}
+	if w != nil && !w.Ended && !w.BotAgentRetiring && sp.sharedSessionMismatch(w, t) {
+		if w.ConvTrigger != "" {
+			return false // it is still answering
+		}
+		sp.retireBotAgentLocked(w)
+		canUseWorker = false
 	}
 	if canUseWorker && sp.retireConvWorkerForChannelSwitchLocked(w, c, t, botRoute) {
 		canUseWorker = false
@@ -308,7 +315,7 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		}
 	}()
 	extMachine := h.convMachine(conv.Ext)
-	sameAlias := old.Name != "" && !old.Restricted && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
+	sameAlias := old.Name != "" && !old.Restricted && !h.sp.sharedSessionMismatch(&old, t) && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
 	if conv.Ext == larkBotID {
 		sameAlias = sameAlias && botRoute.matches(&old)
 	}

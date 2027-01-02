@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 )
 
 const (
@@ -25,6 +26,7 @@ func (s *Server) kbGroupRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/super/kb/group", s.auth(http.HandlerFunc(s.getKBGroupSettings)))
 	mux.Handle("POST /api/super/kb/group", s.auth(http.HandlerFunc(s.saveKBGroupSettings)))
 	mux.Handle("GET "+kbGroupSearchPath, s.auth(http.HandlerFunc(s.kbGroupSearch)))
+	mux.Handle("GET "+kbGroupReadPath, s.auth(http.HandlerFunc(s.kbGroupRead)))
 }
 
 // kbGroupSettings returns errKBGroupList, with what could be read, for settings
@@ -232,66 +234,79 @@ func (s *Server) kbGroupGrant(bc boundCaller) (kbGroupGrant, error) {
 	return sp.kbGroupGrantLocked(bc, takeover)
 }
 
+// kbGroupAsk is what an assistant asked for, for the owner's log.
+type kbGroupAsk struct{ doing, what string }
+
 func (s *Server) kbGroupSearch(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	bc, bound, valid := s.boundCaller(r)
-	if !bound || !valid || bc.Kind != "worker" {
-		writeKBGroupResults(w, nil)
-		return
-	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	grant, err := s.kbGroupGrant(bc)
-	if grant.asker == nil {
-		writeKBGroupResults(w, nil)
-		return
-	}
-	var cfg kbGroupSettings
-	if err == nil {
-		cfg, err = decodeKBGroupSettings(grant.settings)
-	}
-	departments, wrong := decodeAskerDepartments(grant.departments)
-	var refused string
-	var reply kbGroupReply
+	s.kbGroupAnswer(w, r, kbGroupAsk{"搜知识库", query}, func(grant kbGroupGrant, cfg kbGroupSettings, _ func() bool) (kbGroupReply, error) {
+		return s.kbGroupLookup(r.Context(), kbGroupQuery{Query: query, Block: cfg.Block, Groups: grant.groups})
+	})
+}
+
+// kbGroupOpen decodes the settings and tells why nothing may be given now, or "".
+func (g kbGroupGrant) kbGroupOpen() (cfg kbGroupSettings, refused string) {
+	cfg, err := decodeKBGroupSettings(g.settings)
+	departments, wrong := decodeAskerDepartments(g.departments)
 	switch {
-	case errors.Is(err, errKBGroupList):
-		refused = "名单有误"
 	case err != nil:
-		refused = "读不到设置"
+		refused = "名单有误"
 	case !cfg.Enabled:
 		refused = "总开关没开"
-	case cfg.Takeover != grant.takeover:
+	case cfg.Takeover != g.takeover:
 		refused = "主备切换后还没核对名单"
 	case wrong != nil || len(departments.Departments) == 0:
 		refused = "部门名单有误或是空的"
-	default:
-		// Both take a while. Nothing found leaves this function, the log
-		// included, before the asker is known to be allowed.
-		allowed := make(chan bool, 1)
-		go func() { allowed <- s.ext.askerInDepartment(grant.asker, grant.departments, grant.takeover) }()
-		var found kbGroupReply
-		found, err = s.kbGroupLookup(r.Context(), kbGroupQuery{Query: query, Block: cfg.Block, Groups: grant.groups})
+	}
+	return cfg, refused
+}
+
+// kbGroupAnswer gives what find returns, if the calling assistant is answering
+// someone who may have it. allowed waits until that is known; nothing found
+// leaves this function, the log included, before it is.
+func (s *Server) kbGroupAnswer(w http.ResponseWriter, r *http.Request, ask kbGroupAsk, find func(grant kbGroupGrant, cfg kbGroupSettings, allowed func() bool) (kbGroupReply, error)) {
+	w.Header().Set("Cache-Control", "no-store")
+	bc, bound, valid := s.boundCaller(r)
+	if !bound || !valid || bc.Kind != "worker" {
+		writeKBGroupReply(w, kbGroupReply{})
+		return
+	}
+	grant, err := s.kbGroupGrant(bc)
+	if grant.asker == nil {
+		writeKBGroupReply(w, kbGroupReply{})
+		return
+	}
+	var cfg kbGroupSettings
+	refused := "读不到设置"
+	if err == nil {
+		cfg, refused = grant.kbGroupOpen()
+	}
+	var reply kbGroupReply
+	if refused == "" {
+		answer := make(chan bool, 1)
+		go func() { answer <- s.ext.askerInDepartment(grant.asker, grant.departments, grant.takeover) }()
+		allowed := sync.OnceValue(func() bool { return <-answer })
+		reply, err = find(grant, cfg, allowed)
 		switch {
-		case !<-allowed:
+		case !allowed():
 			refused = "提问人不在可看内部资料的部门，或没查到"
 		case err != nil:
 			refused = "查询出错"
-		default:
-			reply = found
 		}
 	}
 	if err != nil {
-		log.Printf("knowledge-base group search: %v", err)
+		log.Printf("knowledge-base for colleagues: %v", err)
 	}
-	if reply, err = s.settleKBGroupSearch(bc, grant, query, refused, reply); err != nil {
-		log.Printf("knowledge-base group search: record: %v", err)
+	if reply, err = s.settleKBGroupAnswer(bc, grant, ask, refused, reply); err != nil {
+		log.Printf("knowledge-base for colleagues: record: %v", err)
 	}
-	writeKBGroupResults(w, reply.Results)
+	writeKBGroupReply(w, reply)
 }
 
-// settleKBGroupSearch returns what goes out and records it. The switch, a list
-// or the request itself can have changed during the search, and what was found
-// is worth nothing then. A change made from here on comes after the answer.
-func (s *Server) settleKBGroupSearch(bc boundCaller, grant kbGroupGrant, query, refused string, reply kbGroupReply) (kbGroupReply, error) {
+// settleKBGroupAnswer returns what goes out and records it. The switch, a list
+// or the request itself can have changed meanwhile, and what was found is worth
+// nothing then. A change made from here on comes after the answer.
+func (s *Server) settleKBGroupAnswer(bc boundCaller, grant kbGroupGrant, ask kbGroupAsk, refused string, reply kbGroupReply) (kbGroupReply, error) {
 	takeover := s.ha.lastSwitch()
 	sp := s.currentSuper()
 	sp.mu.Lock()
@@ -304,18 +319,34 @@ func (s *Server) settleKBGroupSearch(bc boundCaller, grant kbGroupGrant, query, 
 	if refused != "" {
 		reply = kbGroupReply{}
 	}
-	if err := sp.logKBGroupSearch(grant.asker, query, refused, reply); err != nil {
+	if len(reply.Results) > 0 {
+		w := sp.boundWorkerLocked(bc)
+		if w == nil {
+			return kbGroupReply{}, errors.New("the assistant is gone")
+		}
+		if err := sp.bindSharedSessionLocked(w, grant); err != nil {
+			return kbGroupReply{}, err
+		}
+	}
+	if err := sp.logKBGroupAnswer(grant.asker, ask, refused, reply); err != nil {
 		return kbGroupReply{}, err // nothing goes out unrecorded
 	}
 	return reply, nil
 }
 
-func writeKBGroupResults(w http.ResponseWriter, results []kbGroupResult) {
-	if len(results) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"results": []kbGroupResult{}, "message": kbGroupNothing})
-		return
+type kbGroupResponse struct {
+	Results []kbGroupResult `json:"results"`
+	Next    int             `json:"next,omitempty"`
+	Cut     bool            `json:"cut,omitempty"`
+	Message string          `json:"message,omitempty"`
+}
+
+func writeKBGroupReply(w http.ResponseWriter, reply kbGroupReply) {
+	out := kbGroupResponse{Results: reply.Results, Next: reply.Next, Cut: reply.Cut}
+	if len(out.Results) == 0 {
+		out.Results, out.Message = []kbGroupResult{}, kbGroupNothing
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	writeJSON(w, http.StatusOK, out)
 }
 
 // kbGroupNames has every Feishu group that the app itself told a name for. The
@@ -353,36 +384,49 @@ func (s *Server) kbGroupPending(revision string) *int64 {
 }
 
 func (s *Server) kbGroupLookup(ctx context.Context, in kbGroupQuery) (kbGroupReply, error) {
-	if s.kbPlacement != nil {
-		return s.kbPlacement.groupSearch(ctx, in)
-	}
-	if !s.sup.kbOn() {
-		return kbGroupReply{}, errors.New(kbOffText)
-	}
-	return s.sup.kb.kbGroupSearch(ctx, in)
+	return kbForGroup(ctx, s, "group-search", in, (*kbEngine).kbGroupSearch)
 }
 
-func (p *kbPlacement) groupSearch(ctx context.Context, in kbGroupQuery) (reply kbGroupReply, err error) {
+// kbForGroup has the computer with the knowledge base answer a colleague's
+// question. action is what run is called in the owner protocol.
+func kbForGroup[Q, R any](ctx context.Context, s *Server, action string, in Q, run func(*kbEngine, context.Context, Q) (R, error)) (out R, err error) {
+	p := s.kbPlacement
+	if p == nil {
+		if !s.sup.kbOn() {
+			return out, errors.New(kbOffText)
+		}
+		return run(s.sup.kb, ctx, in)
+	}
+	view, err := p.groupView()
+	switch {
+	case err != nil:
+		return out, err
+	case view.Machine == "":
+		return kbOwnerForGroup(ctx, p.local, view.Epoch, in, run)
+	}
+	err = p.nodeControl(ctx, view.Machine, action, view.Epoch, in, &out)
+	return out, err
+}
+
+// groupView tells where the knowledge base is, if it can answer now.
+func (p *kbPlacement) groupView() (*kbPlacementView, error) {
 	view := p.view.Load()
 	switch {
 	case !p.host.sup.kb.currentSettings().Enabled:
-		return reply, errors.New(kbOffText)
+		return nil, errors.New(kbOffText)
 	case view.HAUnverified:
-		return reply, errKBHAUnverified
+		return nil, errKBHAUnverified
 	case view.Stage != kbPlacementReady:
-		return reply, errKBOwnerMoving
+		return nil, errKBOwnerMoving
 	case view.Status != kbStatusOn:
-		return reply, errKBOwnerOffline
-	case view.Machine == "":
-		return p.local.groupSearch(ctx, view.Epoch, in)
+		return nil, errKBOwnerOffline
 	}
-	err = p.nodeControl(ctx, view.Machine, "group-search", view.Epoch, in, &reply)
-	return reply, err
+	return view, nil
 }
 
-// logKBGroupSearch tells what was given. Of what was withheld it only counts
+// logKBGroupAnswer tells what was given. Of what was withheld it only counts
 // the reasons: titles and lines of the list are themselves not for a log.
-func (sp *Super) logKBGroupSearch(t *Trigger, query, refused string, reply kbGroupReply) error {
+func (sp *Super) logKBGroupAnswer(t *Trigger, ask kbGroupAsk, refused string, reply kbGroupReply) error {
 	hidden, reasons := 0, []string{}
 	for _, reason := range slices.Sorted(maps.Keys(reply.Withheld)) {
 		hidden += reply.Withheld[reason]
@@ -398,10 +442,10 @@ func (sp *Super) logKBGroupSearch(t *Trigger, query, refused string, reply kbGro
 		given = append(given, strings.TrimSpace(n.Title+" ["+n.Ref+"]"))
 	}
 	return sp.recordActivityLog(ActivityLogInput{
-		Category: "auto", Kind: kbGroupLogKind, Summary: who + " 搜知识库「" + clip(oneLine(query), kbGroupLogQuery) + "」：" + outcome,
+		Category: "auto", Kind: kbGroupLogKind, Summary: who + " " + ask.doing + "「" + clip(oneLine(ask.what), kbGroupLogQuery) + "」：" + outcome,
 		Surfaced: "仅留痕",
 		Detail: map[string]string{
-			"source": "群友搜知识库", "action": outcome, "asker": who, "request": t.ID, "thread": t.Thread, "query": query,
+			"source": "群友" + ask.doing, "action": outcome, "asker": who, "request": t.ID, "thread": t.Thread, "query": ask.what,
 			"raw": strings.TrimSpace("给了：\n" + strings.Join(given, "\n") + "\n\n挡下：\n" + strings.Join(reasons, "\n")),
 		},
 	})

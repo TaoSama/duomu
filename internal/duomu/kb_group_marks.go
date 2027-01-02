@@ -71,8 +71,10 @@ func kbGroupModelReason(reason string) string {
 // of any question. An entry without a current mark is never given, so a slow or
 // failing model only delays what colleagues can find.
 type kbGroupChecker struct {
-	block atomic.Pointer[kbGroupCheckList] // never nil
-	wake  chan struct{}
+	block   atomic.Pointer[kbGroupCheckList] // never nil
+	wake    chan struct{}
+	reading chan struct{} // serialize cache lookup and fill
+	batch   chan struct{} // background marks and reads share the same three calls
 
 	// By digest, only for the checking goroutine.
 	retry  map[string]kbGroupRetry
@@ -93,7 +95,7 @@ type kbGroupRetry struct {
 }
 
 func newKBGroupChecker() *kbGroupChecker {
-	c := &kbGroupChecker{wake: make(chan struct{}, 1)}
+	c := &kbGroupChecker{wake: make(chan struct{}, 1), batch: make(chan struct{}, 1), reading: make(chan struct{}, 1)}
 	c.block.Store(&kbGroupCheckList{})
 	return c
 }
@@ -297,6 +299,12 @@ type kbGroupCheckItem struct {
 // decides, and only as many permissions as there are votes allow. After a
 // failure no further votes are asked for; what has no answer stays withheld.
 func (e *kbEngine) askGroupReasons(ctx context.Context, policy *kbGroupPolicy, batch []kbGroupTodo) (map[string]string, error) {
+	select {
+	case e.group.batch <- struct{}{}:
+		defer func() { <-e.group.batch }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	system, err := RenderKBGroupCheckSystem(policy.words)
 	if err != nil {
 		return nil, err
@@ -336,7 +344,9 @@ func (e *kbEngine) askGroupReasons(ctx context.Context, policy *kbGroupPolicy, b
 		for _, vote := range votes {
 			switch reason, ok := vote[u.ref]; {
 			case reason != "":
-				reasons[u.ref] = reason
+				if reasons[u.ref] == "" || kbGroupWholeReason(reason) {
+					reasons[u.ref] = reason
+				}
 			case ok:
 				allowed++
 			}
@@ -375,7 +385,7 @@ func (e *kbEngine) askGroupReasonsOnce(ctx context.Context, req kbModelRequest, 
 			reason = kbGroupOtherReason // the model's own words are kept nowhere
 		}
 		// Of two answers for one entry, the one that withholds it counts.
-		if reasons[ref] == "" {
+		if reasons[ref] == "" || kbGroupWholeReason(reason) {
 			reasons[ref] = reason
 		}
 	}
@@ -402,4 +412,9 @@ func (e *kbEngine) saveGroupMarks(ctx context.Context, batch []kbGroupTodo, reas
 		}
 	}
 	return tx.Commit()
+}
+
+// A refusal for the whole document takes precedence over a local omission.
+func kbGroupWholeReason(reason string) bool {
+	return reason == "blocked" || reason == "confidential"
 }
