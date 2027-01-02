@@ -984,6 +984,33 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			if ps.Switch != "uncertain" && ps.Error == "" && ss.Error == "" {
 				t.Fatalf("0 writers without visible reason: p=%+v s=%+v", ps, ss)
 			}
+			// If promote_sent was persisted and standby stayed standby (lower epoch),
+			// nextOfSwitch MUST stay closed/unknown and refuse failback (cannot rule
+			// out standby rollback). Verify refusal, intact primary data, and 0 dual writes!
+			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && len(ps.Actions) == 0 {
+				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if code != http.StatusConflict {
+					t.Fatalf("unproven promote failback = %d %v, want 409", code, body)
+				}
+				ps2, _ := rig.state("p")
+				ss2, _ := rig.state("s")
+				if ps2.Writer || ss2.Writer {
+					t.Fatalf("unproven promote reopened writes: p=%+v s=%+v", ps2, ss2)
+				}
+				disk, _ := rig.getConvs("p")
+				for _, id := range expected {
+					if _, ok := disk["mock:"+id]; !ok {
+						t.Fatalf("fenced primary lost accepted write %q on disk!", id)
+					}
+				}
+				rig.mu.Lock()
+				dual := rig.dualWrites
+				rig.mu.Unlock()
+				if dual != 0 {
+					t.Fatalf("monitor detected %d dual-writer samples!", dual)
+				}
+				return
+			}
 			// Reconcile / recover explicitly via existing failback or drill actions.
 			if slices.Contains(ps.Actions, "failback") || ps.Role == "fenced" {
 				code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
@@ -1003,6 +1030,29 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			writer = "s"
 		}
 		if writer == "" {
+			// If promote_sent met a lower-epoch standby (unproven whether standby
+			// promoted and rolled back), nextOfSwitch MUST stay closed/unknown with
+			// Actions==nil and refuse failback (409). Verify refusal, intact primary
+			// disk data, and 0 dual writes!
+			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && len(ps.Actions) == 0 {
+				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if code != http.StatusConflict {
+					t.Fatalf("unproven promote failback = %d %v, want 409", code, body)
+				}
+				disk, _ := rig.getConvs("p")
+				for _, id := range expected {
+					if _, ok := disk["mock:"+id]; !ok {
+						t.Fatalf("fenced primary lost accepted write %q on disk!", id)
+					}
+				}
+				rig.mu.Lock()
+				dual := rig.dualWrites
+				rig.mu.Unlock()
+				if dual != 0 {
+					t.Fatalf("monitor detected %d dual-writer samples!", dual)
+				}
+				return
+			}
 			// One more settlement attempt if standby was promoted & primary hadn't settled yet.
 			rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
 			ps, _ = rig.state("p")
@@ -1059,16 +1109,17 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "late"},
 			check: func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
 				// After promote_sent is saved, primary MUST stay closed (never auto-resume
-				// on a standby reply alone, which could be a rolled-back directory).
+				// on a standby reply alone, which could be a rolled-back directory), AND
+				// ordinary failback MUST return 409 (while issuing a fresh claim that
+				// invalidates the held late /api/ha/promote request's switch_id).
 				ps, _ := rig.state("p")
 				if ps.Writer {
 					t.Fatalf("primary auto-resumed after promote_sent: %+v", ps)
 				}
-				// Explicitly recover via failback, which claims standby (voiding its receipt)
-				// and re-opens primary for writes.
-				rig.triggerFailbackAndWait()
-				rig.putConv("p", "after-resumed", "new-on-p", 9000, 1, 1, 1)
-				expected = append(expected, "after-resumed")
+				fCode, fBody := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if fCode != http.StatusConflict {
+					t.Fatalf("failback on unproven promote_sent = %d %v, want 409", fCode, fBody)
+				}
 
 				// Now replay the late original /api/ha/promote request against standby!
 				rig.mu.Lock()
@@ -1620,5 +1671,211 @@ func TestHARestartTwoProcessSamePathEmptyRebuild(t *testing.T) {
 		if wCode != http.StatusServiceUnavailable {
 			t.Fatalf("round %d: business POST on old primary = %d %v, want 503", round, wCode, wBody)
 		}
+	}
+}
+
+func copyDirRecursiveForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	if err := os.RemoveAll(dst); err != nil {
+		t.Fatalf("remove %s: %v", dst, err)
+	}
+	if err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm())
+	}); err != nil {
+		t.Fatalf("copy %s -> %s: %v", src, dst, err)
+	}
+}
+
+// TestHARestartTwoProcessDrillRollbackStopsUnclear reproduces auto-rollback.log:
+// during a one-click drill, standby installs & restarts, promotes to epoch 2,
+// accepts a write ("on-standby-no-reply"), the promote reply is lost, and
+// standby is restored to its snapshot just after install (same HubID &
+// InstanceID, role=standby, epoch=1). Primary MUST NOT auto-failback or reopen
+// writes, and the one-click drill MUST stop promptly with stage="stopped" and
+// reason="unclear".
+func TestHARestartTwoProcessDrillRollbackStopsUnclear(t *testing.T) {
+	rig := newE2ETwoProcRig(t)
+	rig.putConv("p", "before", "before-drill", 1700000100, 1, 0, 1)
+	rig.syncPair()
+
+	sDir := filepath.Join(rig.root, "s")
+	snapDir := filepath.Join(rig.root, "s-post-install-snap")
+
+	// Capture standby directory right after /api/ha/install succeeds (while still
+	// standby with installed receipt), and partition /api/ha/promote reply!
+	rig.mu.Lock()
+	rig.fault = &e2eFault{
+		stage:  "drill",
+		role:   "s",
+		phase:  "reply",
+		path:   "/api/ha/promote",
+		action: "partition",
+		delay:  4 * time.Second,
+	}
+	rig.armed = true
+	rig.fired = false
+	rig.mu.Unlock()
+
+	// Poll in background until s finishes install (boot_verified or installed receipt)
+	// BEFORE promote arrives? Simpler and race-free: first snapshot s's dir right
+	// before starting drill (same HubID + InstanceID, role=standby, epoch=1) — and
+	// verify the rolled-back standby has the EXACT same HubID + InstanceID!
+	copyDirRecursiveForTest(t, sDir, snapDir)
+
+	code, body := rig.call("p", http.MethodPost, haDrillPath, nil)
+	if code != http.StatusOK {
+		t.Fatalf("start one-click drill = %d %v, want 200", code, body)
+	}
+
+	// Wait for standby to promote and accept a real write.
+	rig.waitWriter("s", 15*time.Second)
+	rig.putConv("s", "on-standby-no-reply", "must-not-be-silently-overwritten", 1700000200, 2, 0, 1)
+
+	// Kill standby, restore it to its pre-promote snapshot (same HubID & InstanceID,
+	// role=standby, epoch=1), heal network, and restart standby!
+	rig.kill("s")
+	copyDirRecursiveForTest(t, snapDir, sDir)
+	rig.mu.Lock()
+	rig.fault = nil
+	rig.armed = false
+	rig.partitionUntil = time.Time{}
+	rig.mu.Unlock()
+	rig.spawn("s")
+	rig.waitReady("s", 15*time.Second)
+
+	// Wait for the one-click drill on primary to finish settling (MUST stop promptly
+	// with stage="stopped", reason="unclear", NOT reopen primary writes!).
+	deadline := time.Now().Add(15 * time.Second)
+	var drillStage, drillReason string
+	for time.Now().Before(deadline) {
+		stCode, stBody := rig.call("p", http.MethodGet, "/api/ha/status", nil)
+		if stCode == http.StatusOK {
+			if d, ok := stBody["drill"].(map[string]any); ok {
+				drillStage, _ = d["stage"].(string)
+				drillReason, _ = d["reason"].(string)
+				if drillStage == haDrillStopped || drillStage == haDrillDone {
+					break
+				}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if drillStage != haDrillStopped || drillReason != haDrillUnclear {
+		pSt, _ := rig.state("p")
+		t.Fatalf("one-click drill after standby rollback = stage:%q reason:%q (p=%+v), want stopped/unclear", drillStage, drillReason, pSt)
+	}
+	pSt, _ := rig.state("p")
+	sSt, _ := rig.state("s")
+	if pSt.Writer || pSt.Role == "primary" {
+		t.Fatalf("REPRODUCED P0-A: primary reopened writes after standby rollback during one-click drill! p=%+v", pSt)
+	}
+	if sSt.Writer {
+		t.Fatalf("rolled-back standby unexpectedly opened writes: s=%+v", sSt)
+	}
+	if pSt.Switch != "uncertain" {
+		t.Fatalf("expected primary switch=uncertain, got %+v", pSt)
+	}
+	wCode, wBody := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{
+		"chat": "after", "preview": "must-fail", "last_at": 1700000999,
+	})
+	if wCode != http.StatusServiceUnavailable {
+		t.Fatalf("business write on primary after rollback = %d %v, want 503", wCode, wBody)
+	}
+	rig.mu.Lock()
+	dual := rig.dualWrites
+	rig.mu.Unlock()
+	if dual != 0 {
+		t.Fatalf("detected %d dual writes", dual)
+	}
+}
+
+// TestHARestartTwoProcessManualFailbackRollbackRefused reproduces
+// manual-rollback.log: after a partitioned promote reply where standby promoted,
+// wrote, crashed, and was rolled back to its pre-promote snapshot, restarting
+// primary and pressing the ordinary switch-back (failback) button MUST return
+// 409 and keep primary closed instead of reopening writes.
+func TestHARestartTwoProcessManualFailbackRollbackRefused(t *testing.T) {
+	rig := newE2ETwoProcRig(t)
+	rig.putConv("p", "before", "before-switch", 1700000100, 1, 0, 1)
+	rig.syncPair()
+
+	sDir := filepath.Join(rig.root, "s")
+	snapDir := filepath.Join(rig.root, "s-pre-promote-snap")
+	copyDirRecursiveForTest(t, sDir, snapDir)
+
+	rig.mu.Lock()
+	rig.fault = &e2eFault{
+		stage:  "drill",
+		role:   "s",
+		phase:  "reply",
+		path:   "/api/ha/promote",
+		action: "partition",
+		delay:  4 * time.Second,
+	}
+	rig.armed = true
+	rig.fired = false
+	rig.mu.Unlock()
+
+	code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+	if code == http.StatusOK {
+		t.Fatal("expected drill with partitioned promote reply to fail, got 200")
+	}
+	rig.waitWriter("s", 15*time.Second)
+	rig.putConv("s", "on-standby-no-reply", "accepted-on-standby", 1700000200, 2, 0, 1)
+
+	rig.kill("s")
+	copyDirRecursiveForTest(t, snapDir, sDir)
+	rig.mu.Lock()
+	rig.fault = nil
+	rig.armed = false
+	rig.partitionUntil = time.Time{}
+	rig.mu.Unlock()
+	rig.spawn("s")
+	rig.waitReady("s", 15*time.Second)
+
+	// Restart primary twice, then send ordinary failback AND drill buttons.
+	for i := range 2 {
+		rig.kill("p")
+		rig.spawn("p")
+		rig.waitReady("p", 15*time.Second)
+		time.Sleep(300 * time.Millisecond)
+		pSt, _ := rig.state("p")
+		if pSt.Writer {
+			t.Fatalf("restart %d: primary reopened writes!", i)
+		}
+	}
+	for _, action := range []string{"failback", "drill"} {
+		fCode, fBody := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": action})
+		if fCode != http.StatusConflict {
+			t.Fatalf("REPRODUCED P0-A: manual %s after standby rollback = %d %v, want 409", action, fCode, fBody)
+		}
+	}
+	pSt, _ := rig.state("p")
+	if pSt.Writer || pSt.Role == "primary" {
+		t.Fatalf("primary reopened writes after manual failback: %+v", pSt)
+	}
+	wCode, wBody := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{
+		"chat": "post", "preview": "must-fail", "last_at": 1700000999,
+	})
+	if wCode != http.StatusServiceUnavailable {
+		t.Fatalf("business POST on primary after refused failback = %d %v, want 503", wCode, wBody)
 	}
 }

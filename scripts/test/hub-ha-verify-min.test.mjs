@@ -443,9 +443,19 @@ test("boot_load_error, auto_wait_reason, and unknown role show localized alerts 
       /The primary is not writing[\s\S]*record of its standby is missing/,
     ],
     [
-      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: "promotion outcome unknown (op abcdef123456): reconnect with standby to settle", actions: ["failback"] } },
-      /切主结果未确认/,
-      /Promotion outcome is unconfirmed/,
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: "promotion outcome unknown (op abcdef123456): reconnect with standby to settle", actions: [] } },
+      /切主指令已发出[\s\S]*无法确认备站是否已写入或回滚/,
+      /Promotion was already sent[\s\S]*cannot prove it never wrote/,
+    ],
+    [
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: 'standby instance changed ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"): cannot verify whether the previous standby promoted', actions: [] } },
+      /备站实例已变化[\s\S]*人工核对/,
+      /The standby instance changed[\s\S]*Verify data on both hubs/,
+    ],
+    [
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: "the peer cannot prove its HA role because its local switch record is missing or unreadable: standby lacks persistent instance identity (old pairing upgraded while standby is serving)", actions: [] } },
+      /备站缺少实例标识[\s\S]*运维文档/,
+      /no instance ID yet[\s\S]*upgrade runbook/,
     ],
   ]) {
     const base = {
@@ -464,14 +474,35 @@ test("boot_load_error, auto_wait_reason, and unknown role show localized alerts 
     assert.equal(h.topAlert.hidden, false);
     const zhCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
     assert.match(zhCombined, zhRe);
-    assert.doesNotMatch(zhCombined, /abcdef123456|installed database|auto-promote failed|ha_local_state\.json/);
+    assert.doesNotMatch(zhCombined, /abcdef123456|installed database|auto-promote failed|ha_local_state\.json|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|standby instance changed|lacks persistent instance identity/i);
     assert.doesNotMatch(h.haCard.innerHTML, /在线 ·/);
 
     h.i18n.setLang("en", { persist: false });
     await h.exports.loadHAStatus();
     const enCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
     assert.match(enCombined, enRe);
-    assert.doesNotMatch(enCombined, /abcdef123456/);
+    assert.doesNotMatch(enCombined, /abcdef123456|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/i);
+  }
+
+  // Direct POST /api/ha/failover error toast must also localize without leaking raw IDs.
+  {
+    const h = createRouterAlertHarness();
+    h.i18n.setLang("zh", { persist: false });
+    const st = {
+      mode: "ha", sys: "standby", role: "fenced",
+      primary: { name: "hub-main" }, active_warm_id: "s",
+      warm_standbys: [{ id: "s", name: "standby-a", reachable: true, synced: true }],
+      lease: { holder_id: "s", epoch: 2, fenced: true }, machines: [],
+    };
+    h.setApi(async (path) => {
+      if (path === "/api/ha/status") return st;
+      return { ok: false, error: 'standby instance changed ("11111111111111111111111111111111" != "22222222222222222222222222222222")' };
+    });
+    await h.exports.loadHAStatus();
+    await h.clickAct("ask-failback");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(h.toasts.at(-1).msg, /备站实例已变化/);
+    assert.doesNotMatch(h.toasts.at(-1).msg, /1111111111111111|2222222222222222|standby instance changed/i);
   }
 });
 

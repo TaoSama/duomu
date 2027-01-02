@@ -553,6 +553,25 @@ func TestHASwitchWithARestartAroundTheSave(t *testing.T) {
 			if got := r.writers(t); !slices.Equal(got, c.writes) {
 				t.Fatalf("%q take writes, want %q", got, c.writes)
 			}
+			// Once promote_sent is saved and standby did not promote, standby answers
+			// lower-epoch standby which cannot rule out a rollback -> primary stays
+			// closed ("unknown") and refuses both failback and drill until manual check.
+			if c.path == "/api/ha/promote" && !c.saved {
+				r.answer = nil
+				held[0].deliver(r.standby)
+				if got := r.writers(t); len(got) != 0 {
+					t.Fatalf("after held promote delivered to restarted standby: %q take writes, want none", got)
+				}
+				for _, act := range []string{"failback", "drill"} {
+					if code, body := r.tryFailover(t, act); code != http.StatusConflict {
+						t.Fatalf("%s after unproven promote = %d %s, want 409", act, code, body)
+					}
+				}
+				if got := r.writers(t); len(got) != 0 {
+					t.Fatalf("after refused buttons: %q take writes, want none", got)
+				}
+				return
+			}
 			if got := r.primary.ha.Status().Failover.Actions; !slices.Equal(got, c.actions) && !c.saved {
 				t.Fatalf("the page offers %q, want %q", got, c.actions)
 			}
@@ -644,9 +663,15 @@ func TestHASwitchNotSaved(t *testing.T) {
 	must(t, os.Remove(path))
 	must(t, os.Rename(aside, path))
 	restartTestHub(r.standby)
-	r.clickUntilSwitched(t)
-	if got := r.writers(t); len(got) != 1 {
-		t.Fatalf("%q take writes", got)
+	// Promote was already sent and standby could not prove it never wrote/rolled
+	// back: neither failback nor drill may reopen writes automatically.
+	for _, act := range []string{"failback", "drill"} {
+		if code, body := r.tryFailover(t, act); code != http.StatusConflict {
+			t.Fatalf("%s after failed promote save = %d %s, want 409", act, code, body)
+		}
+	}
+	if got := r.writers(t); len(got) != 0 {
+		t.Fatalf("%q take writes, want none until manual recovery", got)
 	}
 }
 

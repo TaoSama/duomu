@@ -427,7 +427,7 @@ func TestHARestartMidInstallCloseFailureNeverReusesClosedDB(t *testing.T) {
 		t.Fatalf("install with read-only ha-prev-db = %v, want errHADBSwapClosed", err)
 	}
 
-	// Verify state is NOT idle, Installed.State=="installing" is preserved, and boot_load_error is set!
+	// Verify state is NOT idle, incomplete receipt is cleared, and boot_load_error is set!
 	st := r.standby.ha.Status()
 	if st.BootLoadError == "" || st.Failover.State != "uncertain" || st.Sys != "switching" {
 		t.Fatalf("after closed-DB failure expected boot_load_error + uncertain + switching, got %+v", st)
@@ -435,8 +435,8 @@ func TestHARestartMidInstallCloseFailureNeverReusesClosedDB(t *testing.T) {
 	r.standby.ha.mu.RLock()
 	inst := r.standby.ha.installed
 	r.standby.ha.mu.RUnlock()
-	if inst == nil || inst.State != "installing" {
-		t.Fatalf("expected Installed.State=\"installing\" preserved, got %+v", inst)
+	if inst != nil {
+		t.Fatalf("expected incomplete Installed receipt cleared after closed-DB abort, got %+v", inst)
 	}
 
 	// Restore ha-prev-db permissions and retry install: MUST return errHABootLoadFailed (NOT sql: database is closed!).
@@ -656,4 +656,480 @@ func TestHARestartReceiptExactDeadlineAndPreSwapLinkCleanup(t *testing.T) {
 			t.Fatalf("expected uncertain/unknown after rejected undo, got %+v", st.Failover)
 		}
 	})
+}
+
+// TestHARestartPromoteSentBlocksEveryWriteCaller runs EVERY write-reopening
+// caller on both primary and standby against a "promote_sent" / "promote_uncertain"
+// state where the verified standby answers lower-epoch standby (as after a
+// directory rollback). Every caller goes through the shared nextOfSwitch
+// decision (or standby receipt/isolation gate) and MUST refuse to open writes.
+func TestHARestartPromoteSentBlocksEveryWriteCaller(t *testing.T) {
+	for _, stage := range []string{"promote_sent", "promote_uncertain"} {
+		t.Run(stage, func(t *testing.T) {
+			setup := func(t *testing.T) (*keysRig, WarmStandby, haSwitchState, string) {
+				t.Helper()
+				r := newKeysRig(t)
+				r.sync(t)
+				r.primary.ha.mu.RLock()
+				ws := *r.primary.ha.activeWarmLocked()
+				r.primary.ha.mu.RUnlock()
+				peer, err := r.primary.ha.claimStandby(t.Context(), ws)
+				must(t, err)
+				opID := "op-unproven-" + stage
+				r.primary.ha.mu.Lock()
+				r.primary.ha.role = "fenced"
+				r.primary.ha.cfg.PersistedRole = "fenced"
+				r.primary.ha.cfg.Lease.Fenced = true
+				r.primary.ha.cfg.Pending = &HATransition{
+					Epoch:            2,
+					Action:           "drill",
+					OpID:             opID,
+					TargetID:         ws.ID,
+					TargetURL:        ws.URL,
+					TargetHubID:      peer.Hub,
+					TargetInstanceID: peer.InstanceID,
+					Holder:           ws.Name,
+					Stage:            stage,
+					StartedAt:        r.primary.ha.now(),
+				}
+				r.primary.ha.failover = HAFailoverState{
+					State:     "uncertain",
+					Action:    "drill",
+					OpID:      opID,
+					TargetID:  ws.ID,
+					Step:      3,
+					UpdatedAt: r.primary.ha.now(),
+				}
+				must(t, r.primary.ha.saveLocalStateLocked())
+				r.primary.ha.mu.Unlock()
+				return r, ws, peer, opID
+			}
+
+			callers := []struct {
+				name string
+				run  func(t *testing.T, r *keysRig, ws WarmStandby, peer haSwitchState, opID string)
+			}{
+				{
+					name: "switch_back_failback",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						code, body := r.tryFailover(t, "failback")
+						if code != http.StatusConflict {
+							t.Fatalf("failback on %s = %d %s, want 409", stage, code, body)
+						}
+					},
+				},
+				{
+					name: "switch_drill_again",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						code, body := r.tryFailover(t, "drill")
+						if code != http.StatusConflict {
+							t.Fatalf("drill on %s = %d %s, want 409", stage, code, body)
+						}
+					},
+				},
+				{
+					name: "switch_promote_again",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						code, body := r.tryFailover(t, "promote")
+						if code != http.StatusConflict {
+							t.Fatalf("promote on %s = %d %s, want 409", stage, code, body)
+						}
+					},
+				},
+				{
+					name: "one_click_drill_back",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						r.primary.ha.mu.Lock()
+						r.primary.ha.drill = &HADrill{Stage: haDrillBack, StartedAt: r.primary.ha.now()}
+						must(t, r.primary.ha.saveLocalStateLocked())
+						r.primary.ha.mu.Unlock()
+						d := r.primary.ha.drillBack(t.Context())
+						if d.Stage != haDrillStopped || d.Reason != haDrillUnclear {
+							t.Fatalf("drillBack on %s = %+v, want stopped/unclear immediately", stage, d)
+						}
+					},
+				},
+				{
+					name: "reconcile_startup_and_timer",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						r.primary.ha.settleUncertainPromoteOnce(t.Context())
+						st := r.primary.ha.Status()
+						if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+							t.Fatalf("settleUncertainPromoteOnce = %+v, want uncertain/unknown", st.Failover)
+						}
+					},
+				},
+				{
+					name: "undo_failback",
+					run: func(t *testing.T, r *keysRig, ws WarmStandby, _ haSwitchState, _ string) {
+						err := r.primary.ha.undoFailback(t.Context(), ws, errors.New("forced"))
+						if !errors.Is(err, errHAUncertainState) {
+							t.Fatalf("undoFailback on %s = %v, want errHAUncertainState", stage, err)
+						}
+					},
+				},
+				{
+					name: "boot_arbitration_startAfterClaim",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						// Even if role were forced primary with needsBootArbitration,
+						// startAfterClaim MUST refuse because pending is promote_sent/uncertain.
+						r.primary.ha.mu.Lock()
+						r.primary.ha.role = "primary"
+						r.primary.ha.cfg.Lease.Fenced = false
+						r.primary.ha.needsBootArbitration = true
+						r.primary.ha.mu.Unlock()
+						if err := r.primary.ha.startAfterClaim(t.Context()); !errors.Is(err, errHAStateUnknown) {
+							t.Fatalf("startAfterClaim on %s = %v, want errHAStateUnknown", stage, err)
+						}
+					},
+				},
+				{
+					name: "lease_arbitration_loop",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						if err := r.primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+							t.Fatalf("ArbitrateLeaseOnce returned unexpected err: %v", err)
+						}
+					},
+				},
+				{
+					name: "commit_writing_defense_in_depth",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, _ haSwitchState, _ string) {
+						_, err := r.primary.ha.startWriting(t.Context(), 2, haLeaseRollback, 0, func() error { return nil }, func(uint64) {})
+						if !errors.Is(err, errHAStateUnknown) {
+							t.Fatalf("startWriting on %s = %v, want errHAStateUnknown", stage, err)
+						}
+					},
+				},
+				{
+					name: "standby_undo_demotion",
+					run: func(t *testing.T, r *keysRig, _ WarmStandby, peer haSwitchState, _ string) {
+						_, err := r.standby.ha.undoDemotionLocked(t.Context(), haSwitchState{ID: peer.ID, Epoch: 1})
+						if err == nil {
+							t.Fatal("standby undoDemotionLocked unexpectedly succeeded on non-failback standby")
+						}
+					},
+				},
+			}
+
+			for _, tc := range callers {
+				t.Run(tc.name, func(t *testing.T) {
+					r, ws, peer, opID := setup(t)
+					tc.run(t, r, ws, peer, opID)
+					if r.primary.ha.AcceptsBusinessWrites() {
+						t.Fatalf("caller %s reopened primary writes on %s!", tc.name, stage)
+					}
+					if r.standby.ha.AcceptsBusinessWrites() {
+						t.Fatalf("caller %s opened standby writes on %s!", tc.name, stage)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestHARestartLateReceiptSaveFailureAbortsClosedDB covers P1-E:
+// if saving the installed receipt (or checking concurrent primary contact) fails
+// AFTER installHASnapshotForRestart closed the live SQLite handles, the hub MUST
+// NOT return 400/idle on a closed DB handle; it must wrap errHADBSwapClosed,
+// set bootLoadErr + uncertain, arm passive haReexec("ha_install_abort"), and
+// reject retries cleanly with errHABootLoadFailed (409).
+func TestHARestartLateReceiptSaveFailureAbortsClosedDB(t *testing.T) {
+	t.Run("planned_install_receipt_save_failure_triggers_passive_reexec", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		reexecCh := make(chan string, 1)
+		r.standby.srv.haReexec = func(reason string) {
+			select {
+			case reexecCh <- reason:
+			default:
+			}
+		}
+		r.standby.ha.mu.RLock()
+		snapEpoch, snapSHA, snapSeq := r.standby.ha.standbySnapEpoch, r.standby.ha.standbySnapSHA, r.standby.ha.standbySyncSeq
+		ws := *r.primary.ha.activeWarmLocked()
+		r.standby.ha.mu.RUnlock()
+
+		claim1, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		// Reproduce lateclose.log: AFTER installHASnapshotForRestart swaps herd.db
+		// and closes live SQLite handles, make ha_local_state.json temporarily
+		// unwritable (directory at target path) so saving the receipt fails!
+		statePath := r.standby.ha.localStatePath()
+		aside := filepath.Join(t.TempDir(), "state.bak")
+		r.standby.ha.testAfterInstallSwap = func() {
+			must(t, os.Rename(statePath, aside))
+			must(t, os.Mkdir(statePath, 0o700))
+		}
+		defer func() { r.standby.ha.testAfterInstallSwap = nil }()
+
+		// Call real PUT /api/ha/install HTTP handler!
+		reqBody, _ := json.Marshal(haInstallRequest{
+			OpID:              "op-late-close",
+			Action:            "promote",
+			ExpectedSnapEpoch: snapEpoch,
+			ExpectedSnapSHA:   snapSHA,
+			ExpectedSnapSeq:   snapSeq,
+			SwitchID:          claim1.ID,
+		})
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, r.standby.ts.URL+haInstallPath, bytes.NewReader(reqBody))
+		must(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(haPeerTokenHeader, "peer")
+		resp, err := http.DefaultClient.Do(req)
+		must(t, err)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("PUT /api/ha/install on post-swap receipt save failure = %d, want 409", resp.StatusCode)
+		}
+		select {
+		case reason := <-reexecCh:
+			if reason != "ha_install_abort" {
+				t.Fatalf("haReexec reason = %q, want ha_install_abort", reason)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("REPRODUCED P1-E: haReexec(ha_install_abort) was NOT triggered after post-swap receipt save failure!")
+		}
+		st := r.standby.ha.Status()
+		if st.BootLoadError == "" || st.Failover.State != "uncertain" || st.Sys != "switching" {
+			t.Fatalf("expected boot_load_error + uncertain + switching, got %+v", st)
+		}
+		// Restore state file and simulate passive exec restart (fresh openDB +
+		// fresh haManager on the same dataDir, just like main.go after syscall.Exec):
+		// reads and next switch must succeed!
+		r.standby.ha.testAfterInstallSwap = nil
+		must(t, os.Remove(statePath))
+		must(t, os.Rename(aside, statePath))
+		r.standby.srv.haReexec = nil
+		freshDB, err := openDB(filepath.Join(r.standby.dir, "herd.db"))
+		must(t, err)
+		t.Cleanup(func() { _ = freshDB.Close() })
+		r.standby.ha.db = freshDB
+		if r.standby.srv.sup != nil {
+			r.standby.srv.sup.db = freshDB
+		}
+		restartTestHub(r.standby)
+		if r.standby.ha.Role() != "standby" || r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatalf("restarted standby should be passive standby, got role=%s writable=%v", r.standby.ha.Role(), r.standby.ha.AcceptsBusinessWrites())
+		}
+		if _, err := r.standby.ha.db.Exec("SELECT 1"); err != nil {
+			t.Fatalf("DB read after passive restart failed: %v", err)
+		}
+		r.sync(t)
+		r.failover(t, "drill")
+		if !r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatal("subsequent switch after passive restart did not succeed")
+		}
+	})
+
+	t.Run("unasked_install_concurrent_contact_after_close_wraps_closed_and_arms_reexec", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+		r.standby.srv.haReexec = func(string) {}
+		r.standby.ha.mu.RLock()
+		contactGen := r.standby.ha.contactGen
+		r.standby.ha.mu.RUnlock()
+
+		// Simulate primary becoming reachable CONCURRENTLY during/after DB swap
+		// (after installHASnapshotForRestart closed the live SQLite handles!).
+		r.standby.ha.testAfterInstallSwap = func() {
+			r.standby.ha.mu.Lock()
+			r.standby.ha.contactGen++
+			r.standby.ha.mu.Unlock()
+		}
+		defer func() { r.standby.ha.testAfterInstallSwap = nil }()
+
+		r.standby.ha.syncCommitMu.Lock()
+		_, _, err := r.standby.ha.installUnaskedTakeoverLocked("outage-promote", "op-contact-late", time.Minute, contactGen)
+		r.standby.ha.syncCommitMu.Unlock()
+		if !errors.Is(err, errHAStaleTicket) || !errors.Is(err, errHADBSwapClosed) {
+			t.Fatalf("concurrent contact after DB close = %v, want both errHAStaleTicket and errHADBSwapClosed", err)
+		}
+		st := r.standby.ha.Status()
+		if st.BootLoadError == "" || st.Failover.State != "uncertain" || !r.standby.ha.restarting {
+			t.Fatalf("expected bootLoadErr + uncertain + restarting after post-close contact abort, got st=%+v restarting=%v", st, r.standby.ha.restarting)
+		}
+	})
+}
+
+// TestHARestartPreSwapPendingPublishedAfterPostRenameCrash covers the new P1:
+// if the Hub crashes between os.Rename(new, herd.db) and publishing
+// ha-prev-db/herd-*.db.pending, the next startup MUST publish (not delete!) the
+// distinct-inode .pending file so the sole copy of the old DB is preserved.
+// Conversely, a .pending file sharing the exact inode of live herd.db (crash
+// before os.Rename) IS removed, and when live herd.db is missing nothing is deleted.
+func TestHARestartPreSwapPendingPublishedAfterPostRenameCrash(t *testing.T) {
+	t.Run("distinct_inode_pending_is_published_not_deleted", func(t *testing.T) {
+		dir := t.TempDir()
+		livePath := filepath.Join(dir, "herd.db")
+		must(t, os.WriteFile(livePath, []byte("new-swapped-db"), 0o600))
+		prevDir := filepath.Join(dir, haPrevDBDir)
+		must(t, os.MkdirAll(prevDir, 0o700))
+
+		// Old DB staged as .pending with a DISTINCT inode (post-rename crash!).
+		pendingName := "herd-20270102T180000.000000000Z.db.pending"
+		pendingPath := filepath.Join(prevDir, pendingName)
+		must(t, os.WriteFile(pendingPath, []byte("sole-old-db-copy"), 0o600))
+
+		cleanPreSwapDBDir(dir)
+
+		if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+			t.Fatalf("expected .pending to be renamed/published, still exists: %v", err)
+		}
+		pubPath := filepath.Join(prevDir, "herd-20270102T180000.000000000Z.db")
+		got, err := os.ReadFile(pubPath)
+		if err != nil {
+			t.Fatalf("published pre-swap DB missing (WAS DELETED!): %v", err)
+		}
+		if string(got) != "sole-old-db-copy" {
+			t.Fatalf("published pre-swap DB content = %q, want %q", got, "sole-old-db-copy")
+		}
+	})
+
+	t.Run("same_inode_pending_before_rename_is_removed", func(t *testing.T) {
+		dir := t.TempDir()
+		livePath := filepath.Join(dir, "herd.db")
+		must(t, os.WriteFile(livePath, []byte("active-unswapped-db"), 0o600))
+		prevDir := filepath.Join(dir, haPrevDBDir)
+		must(t, os.MkdirAll(prevDir, 0o700))
+
+		pendingPath := filepath.Join(prevDir, "herd-20270102T180001.000000000Z.db.pending")
+		must(t, os.Link(livePath, pendingPath))
+
+		cleanPreSwapDBDir(dir)
+
+		if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+			t.Fatalf("same-inode pre-rename .pending was not cleaned: %v", err)
+		}
+		entries, err := os.ReadDir(prevDir)
+		must(t, err)
+		if len(entries) != 0 {
+			t.Fatalf("expected empty prevDir after cleaning same-inode .pending, got %v", entries)
+		}
+	})
+
+	t.Run("missing_live_db_preserves_pending", func(t *testing.T) {
+		dir := t.TempDir()
+		prevDir := filepath.Join(dir, haPrevDBDir)
+		must(t, os.MkdirAll(prevDir, 0o700))
+		pendingPath := filepath.Join(prevDir, "herd-20270102T180002.000000000Z.db.pending")
+		must(t, os.WriteFile(pendingPath, []byte("old-db-when-live-missing"), 0o600))
+
+		cleanPreSwapDBDir(dir)
+
+		got, err := os.ReadFile(pendingPath)
+		if err != nil || string(got) != "old-db-when-live-missing" {
+			t.Fatalf("pending file was removed when live herd.db was missing: err=%v data=%q", err, got)
+		}
+	})
+}
+
+// TestHARestartLostRecordHumanRecoveryEndToEnd verifies the complete human
+// recovery workflow from docs/runbook/ha-router.md after ha_local_state.json
+// is lost/deleted on a paired primary — both when primary holds the newest data
+// and when standby holds the newest data — ending with a writable primary that
+// re-pairs a clean standby and completes a round-trip switch.
+func TestHARestartLostRecordHumanRecoveryEndToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		standbyNewer   bool
+		wantKey        string
+		wantVal        string
+	}{
+		{"primary_data_newer", false, "marker", "from-primary-before-loss"},
+		{"standby_data_newer", true, "marker", "from-standby-newer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newKeysRig(t)
+			must(t, testKVSet(r.primary.ha.db, "marker", "from-primary-before-loss"))
+			r.sync(t)
+
+			if tc.standbyNewer {
+				r.failover(t, "drill")
+				must(t, testKVSet(r.standby.ha.db, "marker", "from-standby-newer"))
+			} else {
+				// Complete one round trip so primary is a switched hub holding the
+				// newest data when its ha_local_state.json is lost.
+				r.failover(t, "drill")
+				r.failover(t, "failback")
+				must(t, testKVSet(r.primary.ha.db, "marker", "from-primary-before-loss"))
+			}
+
+			// 1. Delete primary's ha_local_state.json and restart: MUST fail closed!
+			statePath := r.primary.ha.localStatePath()
+			must(t, os.Remove(statePath))
+			restartTestHub(r.primary)
+
+			if r.primary.ha.AcceptsBusinessWrites() {
+				t.Fatal("primary accepted writes with missing ha_local_state.json!")
+			}
+			st := r.primary.ha.Status()
+			if st.Role != "unknown" || !st.ConfigLost || st.Sys != "switching" {
+				t.Fatalf("expected unknown/config_lost/switching after record loss, got %+v", st)
+			}
+
+			// 2. Human follows docs/runbook/ha-router.md:
+			//    - Stop both hubs (close DBs before swapping herd.db if standbyNewer).
+			//    - If standby was newer, copy standby's herd.db into primary and reopen.
+			//    - Write explicit released-by-hand ha_local_state.json (role=primary,
+			//      epoch=max+1, active_warm_id="", warm_standbys=[], no pending/installed).
+			if tc.standbyNewer {
+				_, _ = walCheckpointCtx(t.Context(), r.standby.ha.db, "TRUNCATE")
+				rawDB, err := os.ReadFile(filepath.Join(r.standby.dir, "herd.db"))
+				must(t, err)
+				_ = r.primary.ha.db.Close()
+				must(t, os.WriteFile(filepath.Join(r.primary.dir, "herd.db"), rawDB, 0o600))
+				_ = os.Remove(filepath.Join(r.primary.dir, "herd.db-wal"))
+				_ = os.Remove(filepath.Join(r.primary.dir, "herd.db-shm"))
+				reopened, err := openDB(filepath.Join(r.primary.dir, "herd.db"))
+				must(t, err)
+				t.Cleanup(func() { _ = reopened.Close() })
+				r.primary.ha.db = reopened
+				if r.primary.srv.sup != nil {
+					r.primary.srv.sup.db = reopened
+				}
+			}
+			recoveryState := HALocalState{
+				Version:      haLocalStateVersion,
+				Role:         "primary",
+				WarmStandbys: []WarmStandby{},
+				ActiveWarmID: "",
+				Lease: HALease{
+					Epoch:    10,
+					Holder:   "hub-primary",
+					HolderID: "primary",
+				},
+				LastTransition: &HATransition{
+					Epoch:  10,
+					Action: haTransitionByHand,
+					Holder: "hub-primary",
+					Stage:  "committed",
+				},
+			}
+			rawState, err := json.Marshal(recoveryState)
+			must(t, err)
+			must(t, os.WriteFile(statePath, rawState, 0o600))
+
+			// 3. Restart primary: MUST boot cleanly as writable primary with the chosen data!
+			restartTestHub(r.primary)
+			if !r.primary.ha.AcceptsBusinessWrites() || r.primary.ha.Role() != "primary" {
+				t.Fatalf("after runbook recovery expected writable primary, got role=%s writable=%v st=%+v",
+					r.primary.ha.Role(), r.primary.ha.AcceptsBusinessWrites(), r.primary.ha.Status())
+			}
+			if got := testKVGet(r.primary.ha.db, tc.wantKey); got != tc.wantVal {
+				t.Fatalf("recovered primary data %q = %q, want %q", tc.wantKey, got, tc.wantVal)
+			}
+			// Must also accept new writes and be able to pair a fresh standby!
+			must(t, testKVSet(r.primary.ha.db, "post-recovery", "ok"))
+			freshStandby := newTestHAHub(t, "standby-fresh", "tok-fresh", HAOptions{
+				Standby:    true,
+				PrimaryURL: r.primary.ts.URL,
+				PeerToken:  "peer",
+			})
+			if _, err := r.primary.ha.AddWarmStandby(t.Context(), "standby-fresh", freshStandby.ts.URL, "peer", true, false); err != nil {
+				t.Fatalf("re-pair fresh standby after recovery: %v", err)
+			}
+		})
+	}
 }

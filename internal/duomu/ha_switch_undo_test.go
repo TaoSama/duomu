@@ -47,6 +47,30 @@ func (r *keysRig) pageActions() []string {
 }
 
 // clickUntilSwitched goes through the buttons of the page until one works.
+// releasePrimaryManually simulates an operator completing the manual isolation
+// check in docs/runbook/ha-router.md to reopen a primary fenced in promote_uncertain
+// so multi-iteration fault-loop tests can proceed to subsequent steps.
+func (r *keysRig) releasePrimaryManually(t *testing.T) {
+	t.Helper()
+	p := r.primary.ha
+	p.mu.Lock()
+	nextEpoch := max(p.cfg.Lease.Epoch, 1)
+	if p.cfg.Pending != nil && p.cfg.Pending.Epoch > nextEpoch {
+		nextEpoch = p.cfg.Pending.Epoch
+	}
+	nextEpoch++
+	p.role = "primary"
+	p.cfg.PersistedRole = "primary"
+	p.cfg.Pending = nil
+	p.installed = nil
+	p.cfg.Lease = HALease{Epoch: nextEpoch, Holder: p.primaryName(), HolderID: "primary", HolderURL: p.primaryURL(), UpdatedAt: p.now()}
+	p.cfg.LastTransition = &HATransition{Epoch: nextEpoch, Action: haTransitionByHand, Holder: p.primaryName(), Stage: "committed", CommittedAt: p.now()}
+	p.failover = HAFailoverState{State: "idle", UpdatedAt: p.now()}
+	p.startWritingLocked()
+	must(t, p.saveConfigLocked())
+	p.mu.Unlock()
+}
+
 func (r *keysRig) clickUntilSwitched(t *testing.T) {
 	t.Helper()
 	var tried []string
@@ -260,6 +284,17 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 						r.sync(t)
 						r.primary.ha.pollActiveStandbyOnce(t.Context())
 					}
+					if step.name == "promotion" && standby != older && r.standby.ha.Role() != "primary" {
+						// Promote was already sent and standby answers lower-epoch standby:
+						// nextOfSwitch MUST stay closed/unknown on every button.
+						for _, act := range []string{"failback", "drill"} {
+							if code, body := r.tryFailover(t, act); code != http.StatusConflict {
+								t.Fatalf("%s after unproven promote = %d %s, want 409", act, code, body)
+							}
+						}
+						check("after unproven promote buttons refused", 0)
+						return
+					}
 					r.clickUntilSwitched(t)
 					check("after another click", 1)
 					for _, h := range held { // very late, and twice
@@ -355,6 +390,16 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 				for at, more := 1, true; more; at++ {
 					r.answer = nil
 					for want := map[string]string{"drill": "primary", "failback": "fenced"}[action]; r.primary.ha.Role() != want; {
+						if r.primary.ha.Role() == "fenced" && r.standby.ha.Role() != "primary" && len(r.pageActions()) == 0 {
+							// Previous iteration stopped at unproven promote_sent: verify
+							// automatic switch-back is refused, then manually release for
+							// the next loop iteration.
+							if code, body := r.tryFailover(t, "failback"); code != http.StatusConflict {
+								t.Fatalf("failback on unproven promote = %d %s, want 409", code, body)
+							}
+							r.releasePrimaryManually(t)
+							continue
+						}
 						r.sync(t)
 						r.primary.ha.pollActiveStandbyOnce(t.Context())
 						r.clickUntilSwitched(t)
@@ -461,6 +506,19 @@ func TestHASwitchWithALateClaim(t *testing.T) {
 			if r.primary.ha.Role() == "primary" {
 				r.sync(t)
 				r.primary.ha.pollActiveStandbyOnce(t.Context())
+			}
+			if path == "/api/ha/promote" && r.standby.ha.Role() != "primary" {
+				// Promote was already sent and standby stayed standby: buttons must NOT reopen writes.
+				for _, act := range []string{"failback", "drill"} {
+					if code, body := r.tryFailover(t, act); code != http.StatusConflict {
+						t.Fatalf("%s after late claim on promote = %d %s, want 409", act, code, body)
+					}
+				}
+				if w := r.writers(t); len(w) != 0 {
+					t.Fatalf("after refused buttons on promote: %q take writes, want none", w)
+				}
+				r.releasePrimaryManually(t)
+				continue
 			}
 			r.clickUntilSwitched(t)
 			if w := r.writers(t); len(w) != 1 {
@@ -599,6 +657,25 @@ func TestHASwitchForgottenByThePrimary(t *testing.T) {
 			forgetSwitches(t, r.primary)
 			must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
 			r.answer = nil
+			if c.path == "/api/ha/promote" {
+				for _, act := range []string{"failback", "drill"} {
+					if code, body := r.tryFailover(t, act); code != http.StatusConflict {
+						t.Fatalf("%s after forgotten promote = %d %s, want 409", act, code, body)
+					}
+				}
+				if w := r.writers(t); len(w) != 0 {
+					t.Fatalf("unproven promote reopened writes: %q", w)
+				}
+				for _, h := range held {
+					for range 2 {
+						h.deliver(r.standby)
+						if w := r.writers(t); len(w) > 1 {
+							t.Fatalf("after %s came late: %q take writes", h.path, w)
+						}
+					}
+				}
+				return
+			}
 			r.clickUntilSwitched(t)
 			for _, h := range held {
 				for range 2 {
