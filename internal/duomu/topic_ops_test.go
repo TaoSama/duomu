@@ -286,3 +286,16 @@ type reorgHTTPError struct {
 }
 
 func (e *reorgHTTPError) Error() string { return e.body }
+
+func TestTopicCLIShowsTaskCount(t *testing.T) {
+	call := func(method, path string, body any) ([]byte, error) {
+		return json.Marshal(topicOrganizeResult{From: "old", To: "new", Entries: 1, Workers: 1, Timers: 0, Tasks: 2, DryRun: true})
+	}
+	var out, errOut bytes.Buffer
+	if err := runTopicCLI([]string{"mv", "old", "new", "--dry-run"}, call, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, `Would update 1 entries, 1 workers, 0 timers, 2 tasks to "new"`) {
+		t.Fatalf("cli preview = %q", got)
+	}
+}

@@ -54,7 +54,7 @@ Duomu 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后�
 - Worker 从实际结束起在界面快照保留 12 小时，在 `duomu list` 保留 24 小时。没有结束时间的旧记录按创建时间计算。
 - `duomu show WORKER` 的 `last active` 取最近的创建、回报或会话记录更新时间。会话有原生计划时，`progress` 显示已完成步数和当前步骤。没有会话记录或电脑离线时，仍可查看现有状态、回报和终端入口。这两个信号可用于检查推进情况，验收仍以结果证据为准。
 - Hub 从任务跟进注册表生成 `router/memory/tasks/index.md`，列出开放任务、绑定 Worker、待决事项和下次检查时间。用 `duomu task` 更新跟进状态。已有同名任务文件会保留，索引在该路径可用后生成。
-- 话题下有在办任务时显示「进行中」，任务关闭后才算完成。任务首次绑定 Worker 或主聊卡片时把话题记在 `TaskFollowup.Topic`，之后改绑到别的话题的 Worker（如 `task review --worker`）仍保住原话题，不会重复计到新 Worker 的话题；`topic mv` 及对当前归属 Worker/卡片执行 `topic set` 会同步更新已存话题。没有已存话题的旧记录无需迁移，沿用原回退规则（绑定或续开的 Worker 话题，没有时取关联卡片话题），改绑时自动锁定原话题（`topics.go` 的 `taskTopicLocked`）。任务在等的选项被忽略或免扰时不算在办。纯 `--check` 被看过也记在 `Dismissed` 里，但任务仍在办，判断时要区分。手动关闭的话题不受影响。
+- 话题下有在办任务时显示「进行中」，任务关闭后才算完成。任务首次绑定 Worker 或主聊卡片时把话题记在 `TaskFollowup.Topic`，之后改绑到别的话题的 Worker（如 `task review --worker`）仍保住原话题，不会重复计到新 Worker 的话题；`topic mv` 与 `topic set` 经同一套规则同步写入或更新已存话题（包含原无话题 Worker 首次 `topic set`，以及改绑后对原卡片执行 `topic set`），并在预览和结果中返回受影响任务数。没有已存话题的旧记录（含旧版 Hub 回滚重写后丢掉该字段的记录）无需迁移，沿用原回退规则（绑定或续开的 Worker 话题，没有时取关联卡片话题），改绑或整理话题时自动锁定（`topics.go` 的 `taskTopicLocked` / `syncTaskTopicLocked`）。任务在等的选项被忽略或免扰时不算在办。纯 `--check` 被看过也记在 `Dismissed` 里，但任务仍在办，判断时要区分。手动关闭的话题不受影响。
 - 交接完成和 Dream 收尾时记录记忆体积审计，包括启动时加载的记忆总字节数、生成的索引大小，以及超过体积预算的任务和笔记。
 
 ## 功能开关与人消息账本

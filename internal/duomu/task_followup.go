@@ -217,9 +217,6 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 		return nil, false, errTaskConflict
 	}
 	next := *current
-	if next.Topic == "" {
-		next.Topic = cleanTopic(sp.taskTopicLocked(current))
-	}
 	if len(current.Worktrees) > 0 {
 		next.Worktrees = append([]TaskWorktree(nil), current.Worktrees...)
 	}
@@ -230,9 +227,6 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			return nil, false, taskInvalid("worker is not active")
 		}
 		boundWorker = worker
-		if next.Topic == "" {
-			next.Topic = cleanTopic(worker.Topic)
-		}
 		identity := workerDeliveryIdentity(worker)
 		if identity != nil && worker.Project != nil {
 			next.Projects = mergeTaskProjects(next.Projects, []taskProject{*worker.Project})
@@ -301,9 +295,6 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			return nil, false, err
 		}
 		decision = entry
-		if next.Topic == "" && isMainThread(decision.Thread) {
-			next.Topic = cleanTopic(decision.Topic)
-		}
 	case "resolve":
 		if !next.Waiting || detail == "" {
 			return nil, false, taskInvalid("resolving needs a waiting task and the confirmed outcome")
@@ -343,6 +334,7 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 	if detail != "" {
 		next.Detail = detail
 	}
+	sp.syncTaskTopicLocked(&next, current, taskTopicChange{worker: boundWorker, decision: decision})
 	next.Version++
 	var autoChanges *autoPickChanges
 	var autoTrigger *Trigger

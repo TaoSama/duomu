@@ -383,6 +383,82 @@ func (sp *Super) taskTopicWorkerLocked(task *TaskFollowup) *Worker {
 	return nil
 }
 
+type taskTopicChange struct {
+	worker   *Worker
+	decision *Entry
+	organize *taskTopicOrganize
+}
+
+type taskTopicOrganize struct {
+	req  topicOrganizeRequest
+	inv  topicInventory
+	plan topicPlan
+}
+
+// syncTaskTopicLocked decides a task's topic across every bind, move, set, and
+// merge path and stores it on dst when dst is non-nil. It reports whether the
+// stored topic changes.
+func (sp *Super) syncTaskTopicLocked(dst, current *TaskFollowup, change taskTopicChange) (string, bool) {
+	if current == nil {
+		return "", false
+	}
+	stored := cleanTopic(current.Topic)
+	cur := sp.taskTopicLocked(current)
+	next := cur
+	if org := change.organize; org != nil {
+		next = sp.organizedTaskTopicLocked(current, cur, org.req, org.inv, org.plan)
+	} else if next == "" {
+		if change.worker != nil {
+			next = cleanTopic(change.worker.Topic)
+		}
+		if next == "" && change.decision != nil && isMainThread(change.decision.Thread) {
+			next = cleanTopic(change.decision.Topic)
+		}
+	}
+	next = cleanTopic(next)
+	if next == "" {
+		return "", false
+	}
+	changed := next != stored
+	if dst != nil {
+		dst.Topic = next
+	}
+	return next, changed
+}
+
+func (sp *Super) organizedTaskTopicLocked(task *TaskFollowup, cur string, req topicOrganizeRequest, inv topicInventory, plan topicPlan) string {
+	if req.From != "" {
+		if cur == req.From {
+			return req.To
+		}
+		return ""
+	}
+	if w := sp.taskTopicWorkerLocked(task); w != nil {
+		if moved, ok := plan.workers[w.Name]; ok && moved.topic == cur {
+			return req.To
+		}
+		if w.Topic != "" && w.Topic == cur {
+			return ""
+		}
+	}
+	if task.Decision != "" {
+		if moved, ok := plan.entries[task.Decision]; ok && isMainThread(moved.thread) && moved.topic == cur {
+			return req.To
+		}
+		if row, ok := inv.entries[task.Decision]; ok && isMainThread(row.thread) && row.topic != "" && row.topic == cur {
+			return ""
+		}
+	}
+	if cur != "" {
+		for _, id := range task.PastDecisions {
+			if moved, ok := plan.entries[id]; ok && isMainThread(moved.thread) && moved.topic == cur {
+				return req.To
+			}
+		}
+	}
+	return ""
+}
+
 // taskSetAsideLocked reports whether a task waits on a choice the human muted
 // or dismissed. A card with no choices is dismissed by being seen, which leaves
 // its task open.

@@ -50,6 +50,7 @@ type topicOrganizeResult struct {
 	Entries int    `json:"entries"`
 	Workers int    `json:"workers"`
 	Timers  int    `json:"timers"`
+	Tasks   int    `json:"tasks,omitempty"`
 	DryRun  bool   `json:"dry_run"`
 }
 

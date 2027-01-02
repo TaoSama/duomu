@@ -186,7 +186,7 @@ func (p topicPlan) any() bool {
 
 func (p topicPlan) result(req topicOrganizeRequest) topicOrganizeResult {
 	return topicOrganizeResult{From: req.From, To: req.To, DryRun: req.DryRun,
-		Entries: len(p.entries), Workers: len(p.workers), Timers: len(p.timers)}
+		Entries: len(p.entries), Workers: len(p.workers), Timers: len(p.timers), Tasks: len(p.tasks)}
 }
 
 func remainingTopicIDs(ids []string) map[string]bool {
@@ -234,36 +234,25 @@ func (inv topicInventory) plan(req topicOrganizeRequest) topicPlan {
 	return p
 }
 
-// planTaskMovesLocked selects stored task topics to update: a topic rename or
-// merge moves every task recorded under req.From, while an explicit topic set
-// moves a task only when its current worker (or linked card if no worker) is
-// moved out of that same topic.
+// planTaskMovesLocked selects tasks whose stored topic changes during this
+// topic rename, merge, or explicit set.
 func (sp *Super) planTaskMovesLocked(inv topicInventory, req topicOrganizeRequest, p *topicPlan) {
 	p.tasks = map[string]topicRow{}
+	org := &taskTopicOrganize{req: req, inv: inv, plan: *p}
+	for path, task := range sp.st.TaskFollowups {
+		if task == nil {
+			continue
+		}
+		if _, changed := sp.syncTaskTopicLocked(nil, task, taskTopicChange{organize: org}); !changed {
+			continue
+		}
+		row := inv.tasks[path]
+		row.id = path
+		p.tasks[path] = row
+	}
 	if req.From != "" {
 		for path, row := range inv.tasks {
-			if row.topic == req.From && row.topic != req.To {
-				p.tasks[path] = row
-			}
-		}
-		return
-	}
-	for path, task := range sp.st.TaskFollowups {
-		if task == nil || task.Topic == "" || task.Topic == req.To {
-			continue
-		}
-		row, ok := inv.tasks[path]
-		if !ok || row.topic != task.Topic {
-			continue
-		}
-		if w := sp.taskTopicWorkerLocked(task); w != nil && w.Topic != "" {
-			if moved, ok := p.workers[w.Name]; ok && moved.topic == task.Topic {
-				p.tasks[path] = row
-			}
-			continue
-		}
-		if task.Decision != "" {
-			if moved, ok := p.entries[task.Decision]; ok && isMainThread(moved.thread) && moved.topic == task.Topic {
+			if sp.st.TaskFollowups[path] == nil && row.topic == req.From && row.topic != req.To {
 				p.tasks[path] = row
 			}
 		}
@@ -331,6 +320,15 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 	}
 	nextEntries := txRes.nextEntries
 
+	org := &taskTopicOrganize{req: req, inv: inv, plan: plan}
+	for path := range plan.tasks {
+		if task := sp.st.TaskFollowups[path]; task != nil {
+			sp.syncTaskTopicLocked(task, task, taskTopicChange{organize: org})
+		}
+	}
+	if len(plan.tasks) > 0 && sp.s != nil {
+		sp.s.tasksVersion.Add(1)
+	}
 	for i, e := range sp.st.Entries {
 		if e != nil {
 			if next := nextEntries[e.ID]; next != nil {
@@ -353,14 +351,6 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 				timer.Topic = req.To
 			}
 		}
-	}
-	for path := range plan.tasks {
-		if task := sp.st.TaskFollowups[path]; task != nil {
-			task.Topic = req.To
-		}
-	}
-	if len(plan.tasks) > 0 && sp.s != nil {
-		sp.s.tasksVersion.Add(1)
 	}
 	for id := range plan.entries {
 		delete(sp.pinnedCache, id)
@@ -520,9 +510,10 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 		newRow = true
 	}
 
+	taskTo := cleanTopic(to)
 	for path, change := range plan.tasks {
 		if change.inDB {
-			if _, err := tx.Exec(`UPDATE task_followups SET data=json_set(data,'$.topic',?) WHERE path=?`, to, path); err != nil {
+			if _, err := tx.Exec(`UPDATE task_followups SET data=json_set(data,'$.topic',?) WHERE path=?`, taskTo, path); err != nil {
 				return res, err
 			}
 			continue
@@ -532,7 +523,7 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 			return res, fmt.Errorf("missing live task %s", path)
 		}
 		cp := *cur
-		cp.Topic = to
+		cp.Topic = taskTo
 		cp.DecisionDeferred, cp.DecisionDismissed = false, false
 		raw, err := json.Marshal(&cp)
 		if err != nil {
