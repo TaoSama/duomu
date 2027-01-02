@@ -1,10 +1,29 @@
 package duomu
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func withAgentLog(t *testing.T, sp *Super, p *fakePane, kind string) {
+	t.Helper()
+	if externalKinds[kind] == "agy" {
+		const sessID = "agy-session-1"
+		logPath := filepath.Join(sp.s.agyCLIHome(), "brain", sessID, agyTranscriptRelPath)
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(logPath, []byte(`{"step_index":0,"source":"USER","type":"USER_INPUT","content":"init"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.session = sessID
+		return
+	}
+	withLog(t, sp, p)
+}
 
 func busyQueuedScreen(kind string) string {
 	switch kind {
@@ -511,7 +530,7 @@ func TestPreRetryQueuedSignPersistsAndNeverPromptsOnNextMissingFrame(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, sp, pane := simAgent(t)
-			withLog(t, sp, pane)
+			withAgentLog(t, sp, pane, tc.kind)
 			origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
 			promptConfirmWait = 500 * time.Millisecond
 			routerSendRetryWaits = []time.Duration{5 * time.Second, 15 * time.Second}
@@ -579,4 +598,156 @@ func TestPreRetryQueuedSignPersistsAndNeverPromptsOnNextMissingFrame(t *testing.
 			}
 		})
 	}
+}
+
+func TestPreRetryCollapsedDraftWithQueuedFooterPersistsAndNeverResends(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		kind              string
+		idleScreen        string
+		draftFooterScreen string
+	}{
+		{
+			name:       "claude",
+			kind:       "claude",
+			idleScreen: "────────\n❯ \n────────\n",
+			draftFooterScreen: strings.Join([]string{
+				"✶ Working… (18s · esc to interrupt)",
+				"────────",
+				"❯ [Pasted text #1 +9 lines]",
+				"────────",
+				"  Press up to edit queued messages · ctrl+x ctrl+s",
+			}, "\n"),
+		},
+		{
+			name:       "agy",
+			kind:       "antigravity",
+			idleScreen: "────────\n>\n────────\n? for shortcuts   auto\n",
+			draftFooterScreen: strings.Join([]string{
+				"⠋ Running... (18s · esc to cancel)",
+				"────────",
+				"> [Pasted text #1 +9 lines]",
+				"────────",
+				"  Press up to edit queued messages   auto",
+			}, "\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, sp, pane := simAgent(t)
+			withAgentLog(t, sp, pane, tc.kind)
+			origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
+			promptConfirmWait = 500 * time.Millisecond
+			routerSendRetryWaits = []time.Duration{5 * time.Second, 15 * time.Second}
+			t.Cleanup(func() {
+				promptConfirmWait = origConfirm
+				routerSendRetryWaits = origWaits
+			})
+
+			now := time.Now().Add(-time.Hour)
+			sp.nowFn = func() time.Time { return now }
+			tr := queueWorkerReceipt(t, sp)
+			const worker, paneID = "worker-1", "wA:p1"
+			sp.st.Workers[worker].Kind = tc.kind
+			pane.kind, pane.sim, pane.dropPrompts = tc.kind, false, 1
+			pane.status, pane.screen = "idle", tc.idleScreen
+
+			// 1. Initial delivery drops without any sign, then schedules retry 1.
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("initial agent.prompt count = %d, want 1", got)
+			}
+			live := map[string]liveAgent{worker: {Pane: paneID, Kind: tc.kind, Status: "idle"}}
+			now = tr.Deliveries[worker].ReadBack.Until
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			if tr.Status != "queued" || tr.RetryCount != 1 {
+				t.Fatalf("expected retry 1 scheduled, got status=%q retry=%d", tr.Status, tr.RetryCount)
+			}
+
+			// 2. Right before retry 1: unnumbered collapsed draft AND valid queued
+			// footer appear on screen together. Must record QueuedSeenAt instead
+			// of taking the plain collapsed-draft hold.
+			now = tr.RetryAt
+			pane.status, pane.screen = "working", tc.draftFooterScreen
+			live[worker] = liveAgent{Pane: paneID, Kind: tc.kind, Status: "working"}
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if got := f.count("agent.prompt"); got != 1 || tr.Status != "queued" {
+				t.Fatalf("after collapsed draft + queued footer: prompts=%d status=%q", got, tr.Status)
+			}
+			if tr.Deliveries[worker].QueuedSeenAt.IsZero() {
+				t.Fatal("checkBeforeRetry took collapsed-draft hold without persisting QueuedSeenAt")
+			}
+
+			// 3. Next frame: both the collapsed draft and the queued footer are
+			// gone and the agent looks idle. Must NOT resend agent.prompt.
+			now = now.Add(5 * time.Second)
+			pane.status, pane.screen = "idle", tc.idleScreen
+			live[worker] = liveAgent{Pane: paneID, Kind: tc.kind, Status: "idle"}
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("next frame without draft/footer resent agent.prompt: prompts=%d, want 1", got)
+			}
+			if tr.Status != "queued" {
+				t.Fatalf("settled before QueuedSeenAt + 15s: status=%q receipt=%+v", tr.Status, tr.Receipt)
+			}
+
+			// 4. At QueuedSeenAt + 15s with no confirmation: settles as unknown
+			// with zero duplicate prompts.
+			now = now.Add(10 * time.Second)
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if tr.Status != "failed" || tr.Receipt == nil || tr.Receipt.State != "unknown" {
+				t.Fatalf("at QueuedSeenAt + 15s got status=%q receipt=%+v, want failed/unknown", tr.Status, tr.Receipt)
+			}
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("agent.prompt called %d times total, want 1", got)
+			}
+		})
+	}
+
+	t.Run("real_loss_without_sign_still_resends", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			kind       string
+			idleScreen string
+		}{
+			{"claude", "claude", "────────\n❯ \n────────\n"},
+			{"agy", "antigravity", "────────\n>\n────────\n? for shortcuts   auto\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, sp, pane := simAgent(t)
+				withAgentLog(t, sp, pane, tc.kind)
+				origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
+				promptConfirmWait = 500 * time.Millisecond
+				routerSendRetryWaits = []time.Duration{5 * time.Second, 15 * time.Second}
+				t.Cleanup(func() {
+					promptConfirmWait = origConfirm
+					routerSendRetryWaits = origWaits
+				})
+
+				now := time.Now().Add(-time.Hour)
+				sp.nowFn = func() time.Time { return now }
+				tr := queueWorkerReceipt(t, sp)
+				const worker, paneID = "worker-1", "wA:p1"
+				sp.st.Workers[worker].Kind = tc.kind
+				pane.kind, pane.sim, pane.dropPrompts = tc.kind, false, 1
+				pane.status, pane.screen = "idle", tc.idleScreen
+
+				sp.deliver(t.Context(), worker, []*Trigger{tr})
+				live := map[string]liveAgent{worker: {Pane: paneID, Kind: tc.kind, Status: "idle"}}
+				now = tr.Deliveries[worker].ReadBack.Until
+				sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+				if tr.Status != "queued" || tr.RetryCount != 1 {
+					t.Fatalf("expected retry 1 scheduled, got status=%q retry=%d", tr.Status, tr.RetryCount)
+				}
+
+				// Retry 1 with empty idle composer and empty transcript must resend.
+				now = tr.RetryAt
+				sp.deliver(t.Context(), worker, []*Trigger{tr})
+				if got := f.count("agent.prompt"); got != 2 {
+					t.Fatalf("real loss without any sign did not resend: prompts=%d, want 2", got)
+				}
+			})
+		}
+	})
 }
