@@ -21,17 +21,40 @@ async function openIn(t, lang, hash, ...held) {
   t.after(() => context.close());
   await context.addInitScript(([lang, held]) => {
     localStorage.setItem("duomu.lang", JSON.stringify(lang));
-    const sent = window.__sent = { texts: [], ids: [], items: [], fail: false, release: null, releases: {} }, arrived = new Set();
+    const sent = window.__sent = { texts: [], ids: [], items: [], logins: [], inboxLogins: [], login: "", baseLogin: "", fail: false, release: null, releases: {} }, arrived = new Set();
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
+      const rewriteBody = (init, body) => ({ ...init, body: JSON.stringify(body) });
       window.fetch = async (input, init = {}) => {
         const url = new URL(typeof input === "string" ? input : input.url, location.origin);
+        if (url.pathname === "/api/inbox") {
+          const res = await demo(input, init);
+          const body = await res.json();
+          const view = body?.channels?.github?.view;
+          if (view?.login && !sent.baseLogin) sent.baseLogin = view.login;
+          if (view && sent.login) view.login = sent.login;
+          if (view) sent.inboxLogins.push(view.login || "");
+          return Response.json(body, { status: res.status });
+        }
+        if (url.pathname === "/api/inbox/channel/github/sync") {
+          const res = await demo(input, init);
+          const body = await res.json();
+          if (sent.login) body.login = sent.login;
+          return Response.json(body, { status: res.status });
+        }
         const path = held.find((end) => url.pathname.endsWith(end));
-        if (!path) return demo(input, init);
+        if (!path) {
+          if (sent.login && sent.baseLogin && url.pathname.startsWith("/api/inbox/channel/github/") && typeof init?.body === "string") {
+            const body = JSON.parse(init.body);
+            if (body.login === sent.login) return demo(input, rewriteBody(init, { ...body, login: sent.baseLogin }));
+          }
+          return demo(input, init);
+        }
         const said = JSON.parse(init.body);
         sent.texts.push(said.text);
         sent.ids.push(said.client_id);
         sent.items.push(said.id || "");
+        sent.logins.push(said.login || "");
         await new Promise((go) => { sent.release = sent.releases[path] = go; });
         const replayed = said.report_replay && arrived.has(said.client_id);
         if (sent.lost === "request") throw new TypeError("Failed to fetch");
@@ -39,6 +62,9 @@ async function openIn(t, lang, hash, ...held) {
         if (sent.lost === "answer") throw new TypeError("Failed to fetch");
         if (replayed && !sent.fail) return Response.json({ entry: "e-before", text: said.text, replayed });
         if (sent.fail) return new Response(JSON.stringify({ error: "发送失败" }), { status: 400, headers: { "Content-Type": "application/json" } });
+        if (sent.login && sent.baseLogin && url.pathname.startsWith("/api/inbox/channel/github/") && said.login === sent.login) {
+          return demo(input, rewriteBody(init, { ...said, login: sent.baseLogin }));
+        }
         return demo(input, init);
       };
     });
@@ -194,6 +220,15 @@ const openItem = async (page, id, mode) => {
   await page.locator(`[data-gh-item="${id}"] .inbox-open`).click();
   await page.locator(`[data-gh-current="${id}"] [data-gh-mode="${mode}"]`).click();
 };
+const switchLogin = async (page, nextLogin) => {
+  const n = await page.evaluate((nextLogin) => {
+    window.__sent.login = nextLogin;
+    return window.__sent.inboxLogins.length + 1;
+  }, nextLogin);
+  await page.locator('[data-gh="sync"]').click();
+  await page.waitForFunction(([n, login]) => window.__sent.inboxLogins.length >= n && window.__sent.inboxLogins.at(-1) === login, [n, nextLogin]);
+  await page.locator('[data-gh="sync"]').waitFor();
+};
 for (const mode of Object.keys(GITHUB)) {
   test(`GitHub ${mode}: coming back to an item does not send its text again, and the other item is free`, async (t) => {
     const page = await openGitHub(t, mode);
@@ -277,6 +312,89 @@ for (const mode of Object.keys(GITHUB)) {
     await release(page);
     await settled(page, mode);
     assert.equal(await page.locator(GH).inputValue(), "第一条改了");
+  });
+
+  test(`GitHub ${mode}: clearing the box while sending stays empty after switching items and confirmation`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).fill("");
+    await openItem(page, OTHER, mode);
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH).inputValue(), "");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    await release(page);
+    await settled(page, mode);
+    await page.waitForFunction((b) => !document.querySelector(b)?.disabled, GH_SEND);
+    assert.equal(await page.locator(GH).inputValue(), "");
+    assert.equal(await page.evaluate(() => window.__sent.texts.length), 1);
+  });
+
+  test(`GitHub ${mode}: clearing the box while sending stays isolated across account change`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).fill("");
+    await switchLogin(page, "maya");
+    await openItem(page, FIRST, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条/);
+    if (mode === "comment") assert.equal(await page.locator(GH).inputValue(), "");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await release(page);
+    await settled(page, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条/);
+    await switchLogin(page, "you");
+    await openItem(page, FIRST, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条/);
+    if (mode === "comment") assert.equal(await page.locator(GH).inputValue(), "");
+  });
+
+  test(`GitHub ${mode}: switching account while sending hides the old text and isolates late receipt`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await switchLogin(page, "maya");
+    await openItem(page, FIRST, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条/);
+    if (mode === "comment") assert.equal(await page.locator(GH).inputValue(), "");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await page.locator(GH).fill("新账号内容");
+    await release(page);
+    await settled(page, mode);
+    assert.equal(await page.locator(GH).inputValue(), "新账号内容");
+    await sendGitHub(page, mode, 2);
+    const second = await page.evaluate(() => ({ text: window.__sent.texts[1], login: window.__sent.logins[1] }));
+    assert.match(second.text, mode === "comment" ? /^新账号内容$/ : /【GitHub · example\/shop-api#412】\n新账号内容\n/);
+    if (mode === "comment") assert.equal(second.login, "maya");
+    await release(page);
+    await value(page, GH, "");
+    await switchLogin(page, "you");
+    await openItem(page, FIRST, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条|新账号内容/);
+    if (mode === "comment") assert.equal(await page.locator(GH).inputValue(), "");
+  });
+
+  test(`GitHub ${mode}: text typed while sending stays isolated across account change`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" 第二条");
+    await switchLogin(page, "maya");
+    await openItem(page, FIRST, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条|第二条/);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await page.locator(GH).fill("新账号草稿");
+    await release(page);
+    await settled(page, mode);
+    assert.equal(await page.locator(GH).inputValue(), "新账号草稿");
+    await switchLogin(page, "you");
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第二条");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await sendGitHub(page, mode, 2);
+    const second = await page.evaluate(() => ({ text: window.__sent.texts[1], login: window.__sent.logins[1] }));
+    assert.match(second.text, mode === "comment" ? /^第二条$/ : /【GitHub · example\/shop-api#412】\n第二条\n/);
+    if (mode === "comment") assert.equal(second.login, "you");
+    await release(page);
+    await value(page, GH, "");
   });
 }
 
@@ -503,6 +621,27 @@ for (const [where, { input, send, hash, done, confirm, enter, leave }] of Object
     assert.notEqual(next.ids[2], next.ids[0]);
     assert.ok(next.notices.includes(done[0]), next.notices);
     await value(page, input, "");
+  });
+
+  if (input === GH) test("GitHub task: lost receipt stays isolated across account change", async (t) => {
+    const page = await start(t);
+    await click(page, "answer");
+    await switchLogin(page, "maya");
+    await openItem(page, FIRST, "collie");
+    assert.notEqual(await page.locator(input).inputValue(), "第一条");
+    await page.locator(input).fill("第一条");
+    const otherAcct = await click(page);
+    assert.ok(otherAcct.ids[0] && otherAcct.ids[1] && otherAcct.ids[1] !== otherAcct.ids[0]);
+    assert.ok(otherAcct.notices.includes(done[0]) && !otherAcct.notices.includes(AGAIN.zh), otherAcct.notices);
+    await value(page, input, "");
+    await switchLogin(page, "you");
+    await openItem(page, FIRST, "collie");
+    assert.equal(await page.locator(input).inputValue(), "第一条");
+    const again = await click(page);
+    assert.equal(again.ids[2], again.ids[0]);
+    assert.ok(again.notices.includes(AGAIN.zh), again.notices);
+    for (const words of done) assert.ok(!again.notices.includes(words), again.notices);
+    assert.equal(await page.locator(input).inputValue(), "第一条");
   });
 
   test(`${where}: the same words typed again, or after leaving, are a message of their own`, async (t) => {

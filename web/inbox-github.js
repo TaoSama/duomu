@@ -35,9 +35,11 @@
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
-    // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
-    const outgoing = new Map(), drafts = new Map(), taskEdits = new Map(), outKey = (id, kind) => `${kind} ${id}`;
-    const waiting = (id, kind) => { const out = outgoing.get(outKey(id, kind)); return out?.through ? null : out; };
+    // What is on its way to GitHub or Duomu, by login, mode and item: { login, text, rewritten, through, draft, edit, ephemeral }.
+    // Each (login, mode, item) draft holds { text, taskEdit, cleared } and is the sole restore source.
+    const slotKey = (login, id, kind) => JSON.stringify([login || "", kind, id]);
+    const outgoing = new Map(), drafts = new Map();
+    const waiting = (id, kind, login = data.login) => { const out = outgoing.get(slotKey(login, id, kind)); return out?.through ? null : out; };
     const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, externalImages: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null, preview = false, readOnLoad = "";
@@ -194,11 +196,10 @@
 
     function draw(next, channels, fromPoll) {
       data = { ...next?.view, canRead: next?.can_read, readBack: next?.read_back, on: next?.on, starting: !next?.view && next?.error, settings: next?.view?.settings || next?.settings };
-      if (shownAccount !== data.login) {
+      const accountChanged = shownAccount !== data.login;
+      if (accountChanged) {
         shownAccount = data.login;
         seen.clear();
-        drafts.clear();
-        taskEdits.clear();
         select("");
         picking = true;
       }
@@ -215,7 +216,7 @@
         if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id, true);
       }
       const drawKey = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
-      if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && (reads.tracking() || root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus")))) {
+      if (!accountChanged && root.querySelector(".github-split") && (sig === drawKey || fromPoll && (reads.tracking() || root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus")))) {
         return;
       }
       const stage = root.querySelector(".gh-stage");
@@ -226,7 +227,7 @@
       const restoreFocus = reads.rowFocus();
       const input = root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus");
       const inputSelector = input?.hasAttribute("data-gh-search") ? "[data-gh-search]"
-        : input?.closest("[data-gh-current]")?.dataset.ghCurrent === cur ? "[data-gh-input]" : "";
+        : !accountChanged && input?.closest("[data-gh-current]")?.dataset.ghCurrent === cur ? "[data-gh-input]" : "";
       const ctrlFocusSel = globalThis.duomuViewState?.captureFocus(root, ["data-gh-sec", "data-gh-repo", "data-gh-mode"]) || "";
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
@@ -272,9 +273,11 @@
       const it = current();
       if (it && !data.canRead) seen.set(id, it.version);
       mode = it?.number ? "comment" : "collie";
-      comment = it ? drafts.get(outKey(id, "comment")) ?? waiting(id, "comment")?.text ?? "" : "";
-      task = it ? drafts.get(outKey(id, "collie")) ?? waiting(id, "collie")?.text ?? defaultTask(it) : "";
-      taskEdit = it && taskEdits.get(id) || {};
+      const cd = it ? drafts.get(slotKey(data.login, id, "comment")) : null;
+      const td = it ? drafts.get(slotKey(data.login, id, "collie")) : null;
+      comment = cd ? cd.text : "";
+      task = td ? td.text : (it ? defaultTask(it) : "");
+      taskEdit = td?.taskEdit || {};
     }
 
     const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
@@ -413,19 +416,36 @@
       if (waited.length) setTimeout(() => waited.forEach((then) => then()));
     }, true);
     const afterPress = (then) => pressed ? afterRelease.push(then) : then();
+    function endFlight(key, out) {
+      if (outgoing.get(key) === out) outgoing.delete(key);
+      const rec = drafts.get(key);
+      if (rec?.cleared && !rec.text) drafts.delete(key);
+      else if (rec === out.draft && out.ephemeral && rec.text === out.text && !rec.taskEdit) drafts.delete(key);
+    }
     // What was typed behind the text while it went out is the next one: only what
     // was sent goes, unless that was edited since.
-    function dropSent(id, sent, key, out) {
-      const isComment = sent === "comment", open = cur === id;
+    function dropSent(login, id, sent, key, out) {
+      const isComment = sent === "comment", open = data.login === login && cur === id;
+      const rec = drafts.get(key);
       // Firefox ends a composition before its last input event: the box is ahead of what was kept.
-      const box = open && !out.rewritten && sent === mode ? root.querySelector("[data-gh-input]") : null;
-      const text = box ? box.value : (drafts.get(key) ?? (open ? (isComment ? comment : task) : ""));
+      const box = open && !out.rewritten && sent === mode && rec === out.draft ? root.querySelector("[data-gh-input]") : null;
       if (outgoing.get(key) === out) outgoing.delete(key);
-      if (out.rewritten || !text.startsWith(out.text)) return;
+      if (rec !== out.draft || out.rewritten || rec?.cleared) {
+        if (rec?.cleared && !rec.text) drafts.delete(key);
+        return;
+      }
+      const text = box ? box.value : rec.text;
+      if (!text.startsWith(out.text)) return;
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
-      if (next) drafts.set(key, next); else { drafts.delete(key); if (!isComment) taskEdits.delete(id); }
+      if (next) {
+        rec.text = next;
+        if (!isComment && (!rec.taskEdit || rec.taskEdit === out.edit)) rec.taskEdit = {};
+      } else {
+        drafts.delete(key);
+      }
       if (!open) return;
-      if (isComment) comment = next; else task = next;
+      if (isComment) comment = next;
+      else { task = next; taskEdit = next ? rec.taskEdit : {}; }
       if (!box) return;
       const { selectionStart: start, selectionEnd: end } = box;
       box.value = next;
@@ -435,11 +455,17 @@
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
       const reminder = isComment && linked?.prefilled;
-      const kind = mode, key = outKey(it.id, kind);
-      if (waiting(it.id, kind)) return;
-      const out = { text: isComment ? comment : task, rewritten: false, through: false }, note = out.text.trim();
+      const kind = mode, key = slotKey(login, it.id, kind);
+      if (waiting(it.id, kind, login)) return;
+      const text0 = isComment ? comment : task, note = text0.trim();
       if (!note) { toast(isComment ? tx("gh.needComment", "先写下评论") : tx("gh.needTask", "先写下派活说明"), "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
+      const edit = taskEdit;
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
+      if (waiting(it.id, kind, login)) return;
+      const hadDraft = drafts.has(key);
+      const draft = hadDraft ? drafts.get(key) : { text: text0, taskEdit: null, cleared: false };
+      if (!hadDraft) drafts.set(key, draft);
+      const out = { login, text: text0, rewritten: false, through: false, draft, edit, ephemeral: !isComment && !hadDraft };
       busy(button);
       outgoing.set(key, out);
       syncSend();
@@ -452,22 +478,22 @@
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
           const href = `#/inbox/github/${encodeItem(it.number ? ref(it) : it.id)}`;
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
-          if (!(await handOffOnce(`github ${it.id}`, [taskEdit, note], () => text, { hub: false }))) {
-            if (outgoing.get(key) === out) outgoing.delete(key);
+          if (!(await handOffOnce(`github ${login || ""} ${it.id}`, [edit, note], () => text, { hub: false }))) {
+            endFlight(key, out);
             return;
           }
         }
         const settle = async () => {
-          dropSent(it.id, kind, key, out);
-          if (current()?.id !== it.id) return;
+          dropSent(login, it.id, kind, key, out);
+          if (data.login !== login || current()?.id !== it.id) return;
           if (isComment) { leaveLink(); await loadDetail(true); }
-          if (current()?.id === it.id) afterComposing(() => afterPress(() => { sig = ""; redraw(); }));
+          if (data.login === login && current()?.id === it.id) afterComposing(() => afterPress(() => { sig = ""; redraw(); }));
         };
-        if (cur === it.id && mode === kind) afterComposing(settle);
+        if (data.login === login && cur === it.id && mode === kind) afterComposing(settle);
         else void settle();
         toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToDuomu", "已带上下文发给 Duomu"));
       } catch (err) {
-        if (outgoing.get(key) === out) outgoing.delete(key);
+        endFlight(key, out);
         const unknown = err.code === "uncertain" || (!err.code && (err.name === "TypeError" || err.status >= 500));
         if (!isComment || !unknown) throw err;
         toast(tx("gh.commentUncertain", "评论结果不明，请先到 GitHub 核对是否已发布。"), "attn", {
@@ -484,7 +510,7 @@
     }
 
     root.addEventListener("beforeinput", (e) => {
-      if (e.target.matches("[data-gh-input]")) touchesSent = e.target.selectionStart < outgoing.get(outKey(cur, mode))?.text.length;
+      if (e.target.matches("[data-gh-input]")) touchesSent = e.target.selectionStart < outgoing.get(slotKey(data.login, cur, mode))?.text.length;
     });
     root.addEventListener("input", (e) => {
       if (e.target.matches("[data-gh-search]")) {
@@ -494,16 +520,28 @@
         if (all) all.disabled = !unreadHere().length;
       }
       if (e.target.matches("[data-gh-input]")) {
-        const key = outKey(cur, mode), out = outgoing.get(key), value = e.target.value;
+        const key = slotKey(data.login, cur, mode), out = outgoing.get(key), value = e.target.value;
         if (out && (touchesSent || !value.startsWith(out.text))) out.rewritten = true;
         touchesSent = false;
-        if (value || mode === "collie") drafts.set(key, value); else drafts.delete(key);
-        if (mode === "comment") {
+        const isComment = mode === "comment", nextEdit = isComment ? null : (taskEdit = {});
+        if (!value) {
+          if (out) drafts.set(key, { text: "", taskEdit: nextEdit, cleared: true });
+          else drafts.delete(key);
+        } else {
+          const prev = drafts.get(key);
+          if (out && !out.rewritten && prev === out.draft && !prev.cleared) {
+            prev.text = value;
+            prev.taskEdit = nextEdit;
+          } else {
+            drafts.set(key, { text: value, taskEdit: nextEdit, cleared: false });
+          }
+        }
+        if (isComment) {
           if (linked) linked.edited = true;
           comment = value;
           if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
-        else { task = value; taskEdit = {}; taskEdits.set(cur, taskEdit); }
+        else task = value;
       }
     });
     root.addEventListener("change", (e) => {
