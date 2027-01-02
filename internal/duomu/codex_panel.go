@@ -42,6 +42,7 @@ var (
 	codexKeyHintLeadRe             = regexp.MustCompile(`^(?:press\s+|enter\b|esc\b|space\b|tab\b|left/right\b|←/→|↑/↓|ctrl\+|\^[a-z]\b|s\s+session\b|q\s+(?:to\s+)?(?:quit|close)\b)`)
 	codexBareEscFooterRe           = regexp.MustCompile(`^esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss)\.?$`)
 	codexAgentFooterRe             = regexp.MustCompile(`(?:^|\s)esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss)\s{2,}.*(?:↑/↓|enter\s+open|\bn\s+new\b)`)
+	codexAgentNavFooterRe          = regexp.MustCompile(`^↑/?↓\s+(?:navigate|move)\s+.*enter\s+open\b`)
 	codexPanelExperimentalFooterRe = regexp.MustCompile(`^press\s+space\s+to\s+select\s+or\s+enter\s+to\s+save\s+for\s+next\s+conversation\.?$`)
 	codexPagerScrollRe             = regexp.MustCompile(`↑/↓\s+(?:to\s+)?scroll\b.*(?:\bpgup/pgdn\s+(?:to\s+)?page\b|\bhome/end\s+(?:to\s+)?jump\b)`)
 	codexPagerQuitRe               = regexp.MustCompile(`^q\s+(?:to\s+)?(?:quit|close)(?:\s*[·•]\s*esc\s+(?:to\s+)?(?:close|quit|back))?\.?$`)
@@ -287,8 +288,10 @@ func isCodexAgentFooter(s string) bool {
 	if s == "" || len(s) > 120 || strings.ContainsAny(s, `"':`) || strings.HasSuffix(s, "?") {
 		return false
 	}
-	return codexAgentFooterRe.MatchString(s) &&
-		(strings.HasPrefix(s, "? help") || strings.HasPrefix(s, "esc "))
+	if codexAgentFooterRe.MatchString(s) && (strings.HasPrefix(s, "? help") || strings.HasPrefix(s, "esc ")) {
+		return true
+	}
+	return codexAgentNavFooterRe.MatchString(s)
 }
 
 func isCodexModalFooterLine(s string) bool {
@@ -344,16 +347,19 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, screen, v
 	hasCloseFooter := isCodexModalFooterLine(last) || isCodexModalFooterLine(footerFlat)
 	hasExpFooter := codexPanelExperimentalFooterRe.MatchString(last) || codexPanelExperimentalFooterRe.MatchString(footerFlat)
 	hasAgentFooter := isCodexAgentFooter(last) || isCodexAgentFooter(footerFlat)
+	hasAgentNewTaskRow := len(footerLines) >= 2 &&
+		strings.HasPrefix(strings.ToLower(footerLines[len(footerLines)-2]), "new task ›") &&
+		strings.HasPrefix(last, "↑")
 	hasPagerFooter := len(footerLines) >= 2 &&
 		codexPagerScrollRe.MatchString(strings.ToLower(footerLines[len(footerLines)-2])) &&
 		codexPagerQuitRe.MatchString(last)
-	if !hasCloseFooter && !hasExpFooter && !hasAgentFooter && !hasPagerFooter {
+	if !hasCloseFooter && !hasExpFooter && !hasAgentFooter && !hasAgentNewTaskRow && !hasPagerFooter {
 		return codexPanelNone, ""
 	}
 
-	if hasAgentFooter {
-		agentViewLow := strings.ToLower(tailLines(screen, 80))
-		if strings.Contains(agentViewLow, "agent command center") {
+	if hasAgentFooter || hasAgentNewTaskRow {
+		agentPanelScreen, _ := codexActivePanel(tailLines(screen, 80), 80)
+		if strings.Contains(strings.ToLower(agentPanelScreen), "agent command center") {
 			return codexPanelManual, "/agent"
 		}
 	}

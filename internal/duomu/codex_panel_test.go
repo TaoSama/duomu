@@ -62,6 +62,8 @@ func TestDetectCodexPanelFixtures(t *testing.T) {
 		{name: "hooks detail sub-panel 0.153 narrow", fixture: "codex-panel-hooks-detail-0153-narrow", want: codexPanelManual, wantPanel: "/hooks"},
 		{name: "hooks detail sub-panel 0.173", fixture: "codex-panel-hooks-detail-0173", want: codexPanelManual, wantPanel: "/hooks"},
 		{name: "hooks detail sub-panel 0.173 narrow", fixture: "codex-panel-hooks-detail-0173-narrow", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "agent command center 0.153 wide", fixture: "codex-panel-agent-0153-wide", want: codexPanelManual, wantPanel: "/agent"},
+		{name: "agent command center 0.153 narrow", fixture: "codex-panel-agent-0153-narrow", want: codexPanelManual, wantPanel: "/agent"},
 		{name: "agent command center 0.173 wide", fixture: "codex-panel-agent-0173-wide", want: codexPanelManual, wantPanel: "/agent"},
 		{name: "agent command center 0.173 narrow", fixture: "codex-panel-agent-0173-narrow", want: codexPanelManual, wantPanel: "/agent"},
 		{name: "two-column filtered theme no matches", fixture: "codex-panel-theme-twocol", want: codexPanelManual, wantPanel: "/theme"},
@@ -1540,7 +1542,10 @@ func TestCodexPanelAfterConversationAnswersAndConversationQuestions(t *testing.T
 		}{
 			{"hooks_detail_0173_narrow", readDialogFixture(t, "codex-panel-hooks-detail-0173-narrow"), "/hooks"},
 			{"hooks_detail_0153_narrow", readDialogFixture(t, "codex-panel-hooks-detail-0153-narrow"), "/hooks"},
+			{"agent_0153_wide", readDialogFixture(t, "codex-panel-agent-0153-wide"), "/agent"},
+			{"agent_0153_narrow", readDialogFixture(t, "codex-panel-agent-0153-narrow"), "/agent"},
 			{"agent_0173", readDialogFixture(t, "codex-panel-agent-0173-wide"), "/agent"},
+			{"agent_0173_narrow", readDialogFixture(t, "codex-panel-agent-0173-narrow"), "/agent"},
 			{"unknown_modal", "  Future Panel\n  Manage items.\n\n› Item A\n  Item B\n\n  enter details · esc close\n", ""},
 		}
 		for _, ans := range answers {
@@ -1581,14 +1586,37 @@ func TestCodexPanelAfterConversationAnswersAndConversationQuestions(t *testing.T
 	})
 
 	t.Run("earlier answer quoting agent footer above composer sends normally", func(t *testing.T) {
+		for _, quote := range []string{
+			"• Agent command center footer is:\n  ? help  esc back  ↑/↓ move  enter open  n new\n\n  Worked for 1s • 6:02 PM\n",
+			"• Agent command center\n  New task › Describe a task and press enter to dispatch it\n  ↑↓ navigate  enter open  ctrl+f search  esc back\n\n  Worked for 1s • 6:02 PM\n",
+		} {
+			_, sp, p := simCodexAgent(t)
+			acceptCodexPrompt(p)
+			p.screen = quote + codexComposerScreen("")
+			if err := promptOnce(t, sp, "normal send"); err != nil {
+				t.Fatalf("Prompt failed: %v", err)
+			}
+			if len(p.sentKeys) != 0 || len(p.said) != 1 {
+				t.Fatalf("sentKeys=%v said=%d, want [] and 1", p.sentKeys, len(p.said))
+			}
+		}
+	})
+
+	t.Run("old agent text higher up above /hooks still closes /hooks and sends", func(t *testing.T) {
 		_, sp, p := simCodexAgent(t)
 		acceptCodexPrompt(p)
-		p.screen = "• Agent command center footer is:\n  ? help  esc back  ↑/↓ move  enter open  n new\n\n  Worked for 1s • 6:02 PM\n" + codexComposerScreen("")
-		if err := promptOnce(t, sp, "normal send"); err != nil {
+		oldAgent := "• Agent command center\n  New task › Describe a task and press enter to dispatch it\n\n  Worked for 1s • 6:02 PM\n\n"
+		p.screen = oldAgent + readDialogFixture(t, "codex-panel-hooks-0173-wide")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = oldAgent + codexComposerScreen("")
+			}
+		}
+		if err := promptOnce(t, sp, "after quoted agent"); err != nil {
 			t.Fatalf("Prompt failed: %v", err)
 		}
-		if len(p.sentKeys) != 0 || len(p.said) != 1 {
-			t.Fatalf("sentKeys=%v said=%d, want [] and 1", p.sentKeys, len(p.said))
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 1 {
+			t.Fatalf("sentKeys=%v said=%q, want [esc] and 1 send", p.sentKeys, p.said)
 		}
 	})
 }
