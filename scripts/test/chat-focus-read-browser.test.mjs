@@ -185,7 +185,7 @@ test("draft stays, quote restores composer, Esc/Back exit first, leave & reload 
     assert.equal(await page.evaluate(() => location.hash), "#/duomu");
     assert.equal(await page.locator("#super-input").inputValue(), "keep this unsent draft");
 
-    // 4. Quoting a message while hidden brings composer back with draft kept
+    // 4. Quoting a message while hidden brings composer back with draft kept (enter button stays hidden while quote is attached)
     await page.locator("#focus-composer-btn").click();
     await page.waitForSelector("#focus-restore-btn", { state: "visible" });
     await page.evaluate(() => {
@@ -193,9 +193,13 @@ test("draft stays, quote restores composer, Esc/Back exit first, leave & reload 
       if (!btn) throw new Error("reply button missing");
       btn.click();
     });
-    await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+    await page.waitForFunction(() => !document.querySelector("#v-duomu").classList.contains("is-focus-read"));
     assert.equal(await page.evaluate(() => !document.querySelector("#re-draft").hidden), true);
+    assert.equal(await page.locator("#focus-composer-btn").isVisible(), false, "enter button hidden while quote attached");
     assert.equal(await page.locator("#super-input").inputValue(), "keep this unsent draft");
+    // Clearing quote brings enter button back
+    await page.locator("#re-draft button").click();
+    await page.waitForSelector("#focus-composer-btn", { state: "visible" });
 
     // 5. Escape exits focus-read first
     await page.locator("#focus-composer-btn").click();
@@ -363,7 +367,8 @@ test("review regressions: failed vs offline receipt, older page load, quote bar 
         await selectSample();
         await page.waitForSelector(".chat-quote-bar:not([hidden])", { state: "visible" });
         await page.locator(".chat-quote-bar button.q-main").click();
-        await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+        await page.waitForFunction(() => !document.querySelector("#v-duomu").classList.contains("is-focus-read"));
+        assert.equal(await page.locator("#focus-composer-btn").isVisible(), false, `${shape.name}: enter button hidden while selection quote attached`);
         const activeId = await page.evaluate(() => document.activeElement?.id || "");
         assert.equal(activeId, "super-input", `${shape.name}: selection quote from focus-read must focus #super-input`);
         assert.deepEqual(errors, []);
@@ -378,11 +383,12 @@ test("review regressions: failed vs offline receipt, older page load, quote bar 
       await optWriteBtn.scrollIntoViewIfNeeded();
       await optWriteBtn.click();
       await page.locator("#opt-link-bar").waitFor({ state: "visible" });
+      assert.equal(await page.locator("#focus-composer-btn").isVisible(), false, "enter button hidden while opt-link-bar is shown");
       await page.locator("#super-input").fill("same card draft");
-      await page.locator("#focus-composer-btn").click();
+      await page.evaluate(() => document.querySelector("#focus-composer-btn")?.click());
       await page.waitForSelector("#focus-restore-btn", { state: "visible" });
       await optWriteBtn.click();
-      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      await page.waitForFunction(() => !document.querySelector("#v-duomu").classList.contains("is-focus-read"));
       assert.equal(await page.evaluate(() => !document.querySelector("#opt-link-bar").hidden), true, "repeat opt-write must keep opt-link-bar");
       assert.equal(await page.locator("#super-input").inputValue(), "same card draft");
       assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "super-input", "repeat opt-write must focus #super-input");
@@ -431,4 +437,62 @@ test("review regressions: failed vs offline receipt, older page load, quote bar 
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
+});
+
+test("overlap fix: enter button & reserved space hide for topic/quote/top bars and return when cleared", async () => {
+  const { context, page, errors } = await openChat({ name: "fold 710x735", width: 710, height: 735, mobile: true });
+  try {
+    const state = () => page.evaluate(() => {
+      const btn = document.querySelector("#focus-composer-btn");
+      const dock = document.querySelector("#super-composer > .cbox > .prompt-buttons-dock");
+      const strip = document.querySelector("#super-topic-draft");
+      const re = document.querySelector("#re-draft");
+      return {
+        btnVisible: getComputedStyle(btn).display !== "none" && btn.getBoundingClientRect().width > 0,
+        dockPadEnd: dock ? Math.round(parseFloat(getComputedStyle(dock).paddingInlineEnd)) : null,
+        stripPadEnd: strip && !strip.hidden ? Math.round(parseFloat(getComputedStyle(strip).paddingInlineEnd)) : null,
+        rePadEnd: re && !re.hidden ? Math.round(parseFloat(getComputedStyle(re).paddingInlineEnd)) : null,
+      };
+    });
+    assert.equal((await state()).btnVisible, true);
+    assert.equal((await state()).dockPadEnd, 44);
+    // Topic chosen only
+    await page.locator("#ptx-bar .ptx-chip[data-ptx-filter]").first().click();
+    await page.locator("#super-topic-draft").waitFor({ state: "visible" });
+    let s = await state();
+    assert.equal(s.btnVisible, false, "topic chosen: enter button must hide");
+    assert.ok(s.stripPadEnd <= 16 && s.dockPadEnd <= 16, `topic pad gone: ${JSON.stringify(s)}`);
+    // Both topic + quote
+    await page.evaluate(() => document.querySelector("#super-thread .re-btn[data-re]")?.click());
+    await page.locator("#re-draft").waitFor({ state: "visible" });
+    s = await state();
+    assert.equal(s.btnVisible, false, "topic + quote: enter button must hide");
+    assert.ok(s.stripPadEnd <= 16 && s.rePadEnd <= 16, `both pad gone: ${JSON.stringify(s)}`);
+    // Clear quote, keep topic -> still hidden; clear topic -> button & dock clearance return
+    await page.locator("#re-draft button").click();
+    await page.locator("#re-draft").waitFor({ state: "hidden" });
+    assert.equal((await state()).btnVisible, false, "still hidden while topic stays chosen");
+    await page.locator("#ptx-bar .ptx-chip.on").first().click();
+    await page.locator("#super-topic-draft").waitFor({ state: "hidden" });
+    s = await state();
+    assert.equal(s.btnVisible, true, "neither: enter button returns");
+    assert.equal(s.dockPadEnd, 44, "neither: dock clearance restored");
+    // Other top-of-composer occupants hide button and restore when cleared
+    for (const sel of [".files", ".pastes", ".prompt-placeholder-bar"]) {
+      const res = await page.evaluate((selector) => {
+        const cbox = document.querySelector("#super-composer > .cbox");
+        let el = cbox.querySelector(selector);
+        const created = !el;
+        if (!el) { el = document.createElement("div"); el.className = selector.slice(1); cbox.prepend(el); }
+        el.hidden = false;
+        const hiddenWhileShown = getComputedStyle(document.querySelector("#focus-composer-btn")).display === "none";
+        el.hidden = true;
+        if (created) el.remove();
+        return { hiddenWhileShown, back: getComputedStyle(document.querySelector("#focus-composer-btn")).display !== "none" };
+      }, sel);
+      assert.equal(res.hiddenWhileShown, true, `${sel}: enter button must hide`);
+      assert.equal(res.back, true, `${sel}: enter button must return`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
