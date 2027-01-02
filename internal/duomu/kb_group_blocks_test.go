@@ -19,8 +19,8 @@ func TestKBGroupBlockPolicy(t *testing.T) {
 		{"empty readonly", "<readonly-block><p/></readonly-block>", "", ""},
 		{"synced text", "<synced-reference>同步内容</synced-reference>", "", "同步内容"},
 		{"html missing", htmlBlock, "", ""},
-		{"html empty", htmlBlock, "<style>body{}</style>", ""},
-		{"html text", htmlBlock, "<div>附加&amp;说明</div>", "附加&说明"},
+		{"html empty", htmlBlock, "<div></div>", ""},
+		{"html text", htmlBlock, "<div>附加&amp;说明</div>", "省略"},
 		{"html blocked", htmlBlock, "<div>禁止提及</div>", ""},
 		{"html link", htmlBlock, `<a href="` + other + `">外部链接</a>`, ""},
 		{"html caption", htmlBlock, `<p>可以读<img alt="内部专用"></p>`, ""},
@@ -87,7 +87,7 @@ func TestKBGroupBlockTypes(t *testing.T) {
 	}{
 		{"title p h1 h2 h3 h4 h5 h6 h7 h8 h9 li tr pre blockquote callout checkbox figure hr table ul ol a button bookmark readonly-block br cite chat_card td th span b strong i em u s del code grid column colgroup col tbody thead tfoot sub-page sub-page-list task time synced-source synced_source synced-reference synced_reference", "文字", "文字", false},
 		{"img bitable base_ref base-ref whiteboard source file", "附件", "省略", false},
-		{"html5-block", "", "侧车正文", false},
+		{"html5-block", "", "省略", false},
 		{"sheet", "", "", false},
 		{"future-block", "文字", "", true},
 	} {

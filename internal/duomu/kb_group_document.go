@@ -29,6 +29,11 @@ func (s *Server) kbGroupDocument(ctx context.Context, link string) (text kbGroup
 	if err := s.appendGroupArtifact(ctx, &text, &content, ref, node, doc); err != nil {
 		return kbGroupText{}, err
 	}
+	// The ordinary reader derives the title from the raw XML. Do not let
+	// fallback text from an omitted block reappear in the result header.
+	if doc.Kind == "docx" && !strings.Contains(content.String(), doc.Title) {
+		doc.Title = node.Title
+	}
 	text.Parts = kbGroupTextParts(doc.Title, ref.share.URL, content.String())
 	return text, nil
 }

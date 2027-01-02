@@ -102,8 +102,19 @@ func (p *kbGroupPolicy) withholdParts(in kbGroupPartsQuery) []string {
 	// Links and captions on omitted resources still participate in the
 	// whole-document check, including links to previously withheld documents.
 	if in.Whole && !in.Code && len(reasons) > 0 {
+		// Identifiers still need known credential, exact-name, mention and
+		// withheld-document checks. Only the random-string heuristic is inapplicable.
+		names := slices.Clone(in.Names)
+		for _, id := range in.IDs {
+			value := strings.TrimPrefix(id, kbGroupDocKeyPrefix)
+			if daySummaryKnownSecret(value) {
+				reasons[0] = kbGroupSecret
+				return reasons
+			}
+			names = append(names, value)
+		}
 		metadata := strings.Join(in.Names, "\n")
-		if reason := p.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Text: metadata}}); reason != "" {
+		if reason := p.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Text: metadata}, kbGroupOrigin: kbGroupOrigin{names: names, ids: in.IDs}}); reason != "" {
 			reasons[0] = reason
 			return reasons
 		}
