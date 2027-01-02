@@ -243,6 +243,7 @@ duomuApp.register(function* (shared) {
       const ta = (0, shared.$)("#inbox-detail [data-conv-input]");
       const input = ta ? ta.value : shared.inboxInput, id = shared.inboxCur, topic = shared.inboxTopicContext;
       if (shared.inboxHandoffs.has(id)) return;
+      const edit = shared.inboxEditorRevisions.reply;
       const text = input.trim() || (b.hasAttribute("data-wb-inbox-watch") ? "请跟进这条告警，把进展和需要我确认的事项告诉我" : "");
       const draftFiles = (0, shared.selectInboxFiles)(), files = [...draftFiles.files], fileBox = shared.inboxFileBox;
       if (!text && !files.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.needDuomuNote") ?? "先输入要交给 Duomu 处理的说明"), "attn"); ta?.focus(); return; }
@@ -256,8 +257,12 @@ duomuApp.register(function* (shared) {
       const out = (0, shared.trackSentText)(id, topic, input);
       (0, shared.syncInboxSending)();
       try {
-        await (0, shared.handOffOnce)(`inbox ${id} ${topic || ""}`, [note, ...files],
-          () => files.length && fileBox ? (0, shared.withFiles)(fileBox, files, payload) : payload);
+        if (!(await (0, shared.handOffOnce)(`inbox ${id} ${topic || ""}`, [edit, note, ...files],
+          () => files.length && fileBox ? (0, shared.withFiles)(fileBox, files, payload) : payload))) {
+          if (shared.inboxCur === id && shared.inboxTopicContext === topic) shared.inboxSentBanner = ""; // of an earlier one
+          if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
+          return;
+        }
         if (files.length) {
           files.forEach((f) => fileBox?.release(f));
           draftFiles.files = draftFiles.files.filter((f) => !files.includes(f));

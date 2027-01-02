@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -33,7 +34,12 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 	return plan.String()
 }
 
-func sayWithClientID(t *testing.T, sp *Super, text, clientID string) string {
+type sayAck struct {
+	Entry, Trigger string
+	Replayed       bool
+}
+
+func sayWithClientID(t *testing.T, sp *Super, text, clientID string) sayAck {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	sp.s.superSay(rec, httptest.NewRequest(http.MethodPost, "/api/super/say",
@@ -41,7 +47,11 @@ func sayWithClientID(t *testing.T, sp *Super, text, clientID string) string {
 	if rec.Code != http.StatusOK {
 		t.Errorf("say %s: %d %s", clientID, rec.Code, rec.Body)
 	}
-	return rec.Body.String()
+	var ack sayAck
+	if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil {
+		t.Error(err)
+	}
+	return ack
 }
 
 func assertStoredMessages(t *testing.T, sp *Super, want int) {
@@ -111,7 +121,7 @@ func TestClientMessageLookupMatchesThreadScan(t *testing.T) {
 func TestSuperSayConcurrentResendsStoreOneMessage(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	const messages, resends = 5, 8
-	acks := make([][resends]string, messages)
+	acks := make([][resends]sayAck, messages)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for m := range messages {
@@ -126,12 +136,19 @@ func TestSuperSayConcurrentResendsStoreOneMessage(t *testing.T) {
 	wg.Wait()
 	seen := map[string]bool{}
 	for m := range messages {
+		stored := 0
 		for _, ack := range acks[m] {
-			if ack != acks[m][0] {
-				t.Fatalf("message %d: acknowledgements differ: %q and %q", m, ack, acks[m][0])
+			if ack.Entry != acks[m][0].Entry || ack.Trigger != acks[m][0].Trigger {
+				t.Fatalf("message %d: acknowledgements differ: %+v and %+v", m, ack, acks[m][0])
+			}
+			if !ack.Replayed {
+				stored++
 			}
 		}
-		seen[acks[m][0]] = true
+		if stored != 1 {
+			t.Fatalf("message %d: %d acknowledgements say it is new, want 1", m, stored)
+		}
+		seen[acks[m][0].Entry] = true
 	}
 	if len(seen) != messages {
 		t.Fatalf("%d messages share %d acknowledgements", messages, len(seen))
@@ -144,13 +161,19 @@ func TestSuperSayResendAfterRestartStoresOneMessage(t *testing.T) {
 	first := sayWithClientID(t, sp, "看下会话", "client-1")
 	sp.flush()
 	sp = reopenRouterHub(t, sp)
-	if again := sayWithClientID(t, sp, "看下会话", "client-1"); again != first {
-		t.Fatalf("resend after a restart: %q, want %q", again, first)
+	want := first
+	want.Replayed = true
+	if again := sayWithClientID(t, sp, "看下会话", "client-1"); first.Replayed || again != want {
+		t.Fatalf("resend after a restart: %+v, want %+v", again, want)
+	}
+	// What the page adds by then does not matter: the message is there already.
+	if again := sayWithClientID(t, sp, "看下会话，还有新消息", "client-1"); again != want {
+		t.Fatalf("resend made anew: %+v, want %+v", again, want)
 	}
 	assertStoredMessages(t, sp, 1)
 	// Same text under a new client ID is a new message, not a resend.
-	if next := sayWithClientID(t, sp, "看下会话", "client-2"); next == first {
-		t.Fatalf("a new message was taken for a resend: %q", next)
+	if next := sayWithClientID(t, sp, "看下会话", "client-2"); next.Entry == first.Entry || next.Replayed {
+		t.Fatalf("a new message was taken for a resend: %+v", next)
 	}
 	assertStoredMessages(t, sp, 2)
 }

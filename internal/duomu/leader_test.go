@@ -3,6 +3,7 @@ package duomu
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,16 +60,20 @@ func TestLeaderNativeRouting(t *testing.T) {
 
 func TestLeaderSettingsAndChatIsolation(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
-	post := func(path string, body any, status int) {
+	post := func(path string, body any, status int) string {
 		t.Helper()
 		w := call(http.MethodPost, "/api/super/"+path, body)
 		if w.Code != status {
 			t.Fatalf("%s = %d: %s", path, w.Code, w.Body.String())
 		}
+		return w.Body.String()
 	}
 	message := map[string]string{"text": "/goal check", "client_id": "once"}
-	post("say", message, http.StatusOK)
-	post("say", message, http.StatusOK)
+	for i, replayed := range []bool{false, true} {
+		if ack := post("say", message, http.StatusOK); strings.Contains(ack, `"replayed":true`) != replayed {
+			t.Fatalf("try %d: %s", i+1, ack)
+		}
+	}
 	if entries := sp.st.Entries; len(entries) != 2 || entries[1].Tone != "leader-off" || entries[1].Ref != entries[0].ID {
 		t.Fatalf("entries = %+v", entries)
 	}

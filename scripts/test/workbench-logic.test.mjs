@@ -737,7 +737,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
     item: (id) => ({ id, title: "选部署方式", options: ["灰度", "全量"] }),
     active: () => true, goHome: () => { home += 1; }, refresh() {}, busy() {}, ask: async () => true,
     toast: (text) => toasts.push(text),
-    api: async (path, { body }) => { calls.push([path, body.text]); },
+    handOffOnce: async (from, content, compose) => { calls.push([from, compose()]); return true; },
     decisions: {
       ack: async (id) => { calls.push(["ack", id]); return settles; },
       ignore: async (id) => { calls.push(["ignore", id]); return settles; },
@@ -766,7 +766,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
   assert.deepEqual(toasts, ["已交给 Duomu"]);
   assert.deepEqual(calls, [
     ["ack", "e1"], ["ignore", "e1"], ["ack", "e1"], ["pick", "e1", "灰度"],
-    ["/api/super/say", "请接手工作台事项「选部署方式」（待确认 e1）。\n\n请核对后说明"],
+    ["workbench e1", "请接手工作台事项「选部署方式」（待确认 e1）。\n\n请核对后说明"],
   ]);
   assert.deepEqual(writes, []);
 });

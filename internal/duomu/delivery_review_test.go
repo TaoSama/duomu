@@ -54,11 +54,12 @@ func TestSuperSayClientIDSurvivesLostResponse(t *testing.T) {
 		return w.Body.String()
 	}
 	first := post()
-	if got := post(); got != first {
-		t.Fatalf("replay: %q, want %q", got, first)
+	replay := strings.Replace(first, `,"text"`, `,"replayed":true,"text"`, 1) // the same answer, marked
+	if got := post(); got != replay || replay == first {
+		t.Fatalf("replay: %q, want %q", got, replay)
 	}
 	sp.st.Entries, sp.st.Triggers = nil, nil // the first request is no longer in memory
-	if got := post(); got != first || len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
+	if got := post(); got != replay || len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
 		t.Fatalf("database-only replay appended another message: %q", got)
 	}
 	var entries, triggers int

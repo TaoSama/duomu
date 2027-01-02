@@ -92,23 +92,31 @@ duomuApp.register(function* (shared) {
   }
 
   // Hands Duomu the message compose() makes for `from`, a place with a box of its own.
-  // A try without an answer may have arrived: while `content` is the same, the next one
-  // sends the very same message under the same client_id, which the hub takes only once.
+  // `content` is what the box holds: its words, its files, and a number that every edit
+  // and every return to it changes. A try without an answer may have arrived, so while
+  // content stays, the next try keeps its client_id, with the message made anew. When the
+  // hub had it already, this says so and returns false: the click after that is a new one.
   const unansweredHandoffs = new Map();
   async function handOffOnce(from, content, compose, opts) {
     let say = unansweredHandoffs.get(from);
-    if (!say || say.content.length !== content.length || say.content.some((part, i) => part !== content[i])) say = { content, client_id: newClientID() };
-    say.text ??= await compose();
-    unansweredHandoffs.set(from, say);
+    if (say && (say.content.length !== content.length || say.content.some((part, i) => part !== content[i]))) {
+      unansweredHandoffs.delete(from);
+      say = null;
+    }
+    const text = await compose();
+    say ||= { content, client_id: newClientID() };
+    let ack;
     try {
-      await (0, shared.api)("/api/super/say", { ...opts, body: { text: say.text, client_id: say.client_id } });
+      ack = await (0, shared.api)("/api/super/say", { ...opts, body: { text, client_id: say.client_id } });
     } catch (err) {
-      // A stopped hub did not take this try, but an earlier one may have arrived.
-      const refused = err.code !== "ha_fenced" && err.status >= 400 && err.status < 500 && err.status !== 408;
-      if (refused) unansweredHandoffs.delete(from);
+      const refused = err.status >= 400 && err.status < 500 && err.status !== 408;
+      if (!refused) unansweredHandoffs.set(from, say); // an earlier try stays, whatever comes of this one
       throw err;
     }
     unansweredHandoffs.delete(from);
+    if (!ack?.replayed) return true;
+    (0, shared.toast)(globalThis.DuomuI18n?.t("inbox.alreadySent") ?? "上次已送到，没有重发");
+    return false;
   }
 
   async function sendSuper(text, re, ready = text, restore = null, opts = {}) {
