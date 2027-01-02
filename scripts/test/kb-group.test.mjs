@@ -1154,3 +1154,206 @@ test("round 2 #5 (P2) & proposal guard: compact EN cost line and disabled propos
   await settle();
   assert.equal(fp.posts.length, 0, "confirm does not submit while unsaved edits exist");
 });
+
+test("round 3 P1 #1: delayed pre-leave GET cannot overwrite new page state, stop polling, or invert switch click", async () => {
+  const v1 = { ...saved, enabled: false, version: 1, pending: 0 };
+  const f = groupFixture(v1);
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+
+  let releaseOldGet;
+  let getN = 0;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && !opts?.body) {
+      getN++;
+      if (getN === 1) {
+        const snapshot = structuredClone(f.server.cfg);
+        return new Promise((resolve) => { releaseOldGet = () => resolve(snapshot); });
+      }
+    }
+    return origApi(path, opts);
+  };
+
+  // Tab A opens settings; its first GET (v1, off, pending: 0) is delayed.
+  const firstMount = f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  assert.equal(typeof releaseOldGet, "function");
+
+  // Tab A leaves the page; Tab B enables search to v2 (on, pending: 9).
+  f.sandbox.location.hash = "#/auto/timers";
+  f.shared.stopKBGroupPoll();
+  f.root.isConnected = false;
+  f.server.cfg = { ...saved, enabled: true, version: 2, pending: 9 };
+
+  // Tab A returns to settings and loads fresh v2 (on, pending: 9).
+  f.sandbox.location.hash = "#/auto/hooks/ext/kb";
+  const root2 = makeNode("section");
+  root2.id = "kb-group-card";
+  await f.shared.hydrateKBGroupCard(root2);
+  await settle();
+  assert.equal(root2.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true");
+  const pollCountAfterReturn = f.timers.length;
+  assert.ok(pollCountAfterReturn >= 1, "returning to page with pending > 0 starts polling");
+
+  // Now the old delayed v1 GET resolves!
+  releaseOldGet();
+  await firstMount;
+  await settle();
+
+  // Polling MUST continue (not stopped by stale pending: 0), and poll fires GET.
+  const getsBeforePoll = getN;
+  await f.timers.at(-1)();
+  await settle();
+  assert.equal(getN, getsBeforePoll + 1, "polling continues after stale GET arrives");
+  assert.ok(f.timers.length > pollCountAfterReturn, "next poll timer scheduled");
+  assert.equal(root2.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true");
+
+  // Tapping the switch OFF MUST send enabled: false with version: 2 (never enabled: true with version: 1).
+  await root2.querySelector("#kb-group-enabled").click();
+  await settle();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].body.enabled, false, "tapping off must send enabled=false");
+  assert.equal(f.posts[0].body.version, 2, "must send current version 2, not stale version 1");
+  assert.equal(f.server.cfg.enabled, false, "server search is turned off");
+});
+
+test("round 3 P1 #2: delayed OFF receipt from earlier mount cannot overwrite newer ON version (late or early)", async () => {
+  // Case A (late): A clicks OFF (v2->v3, delayed), leaves, B enables v4, A returns & loads v4, then delayed v3 arrives.
+  const f = groupFixture({ ...saved, enabled: true, version: 2, pending: 0 });
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  let releaseOffPost;
+  let postN = 0;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && opts?.body) {
+      postN++;
+      if (postN === 1) {
+        // Server commits v3 (enabled: false, pending: null) immediately, but HTTP response is delayed.
+        const committed = origApi(path, opts);
+        return new Promise((resolve) => { releaseOffPost = () => resolve(committed); });
+      }
+    }
+    return origApi(path, opts);
+  };
+
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  const offPromise = f.root.querySelector("#kb-group-enabled").click();
+  await settle();
+  assert.equal(typeof releaseOffPost, "function");
+
+  // Tab A leaves the page; Tab B sees v3 with pending=0 and re-enables search to v4 (enabled: true).
+  f.sandbox.location.hash = "#/auto/timers";
+  f.shared.stopKBGroupPoll();
+  f.root.isConnected = false;
+  f.server.cfg = { ...saved, enabled: true, version: 4, pending: 0 };
+
+  // Tab A returns and loads v4 -> switch must show ON and NOT be stuck disabled from abandoned busy flag.
+  f.sandbox.location.hash = "#/auto/hooks/ext/kb";
+  const root2 = makeNode("section");
+  root2.id = "kb-group-card";
+  await f.shared.hydrateKBGroupCard(root2);
+  await settle();
+  assert.equal(root2.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true");
+  assert.equal(root2.querySelector("#kb-group-enabled").disabled, false, "returning page is not stuck busy");
+
+  // Release delayed v3 OFF receipt -> MUST be dropped, card stays ON and enabled!
+  releaseOffPost();
+  await offPromise;
+  await settle();
+  assert.equal(root2.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true", "old v3 receipt must not overwrite v4");
+  assert.equal(root2.querySelector("#kb-group-enabled").disabled, false, "switch stays usable");
+
+  // Case B (early): delayed v3 OFF receipt arrives AFTER returning to page but BEFORE mount 2's GET resolves with v4.
+  const f2 = groupFixture({ ...saved, enabled: true, version: 2, pending: 0 });
+  f2.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  let releaseOff2;
+  let releaseReturnGet;
+  let p2 = 0;
+  let g2 = 0;
+  const origApi2 = f2.shared.api;
+  f2.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && opts?.body) {
+      p2++;
+      if (p2 === 1) {
+        const committed = origApi2(path, opts);
+        return new Promise((resolve) => { releaseOff2 = () => resolve(committed); });
+      }
+    }
+    if (path === "/api/super/kb/group" && !opts?.body) {
+      g2++;
+      if (g2 === 2) {
+        const snap = origApi2(path, opts);
+        return new Promise((resolve) => { releaseReturnGet = () => resolve(snap); });
+      }
+    }
+    return origApi2(path, opts);
+  };
+
+  await f2.shared.hydrateKBGroupCard(f2.root);
+  await settle();
+  const off2 = f2.root.querySelector("#kb-group-enabled").click();
+  await settle();
+
+  f2.sandbox.location.hash = "#/auto/timers";
+  f2.shared.stopKBGroupPoll();
+  f2.root.isConnected = false;
+  f2.server.cfg = { ...saved, enabled: true, version: 4, pending: 0 };
+
+  f2.sandbox.location.hash = "#/auto/hooks/ext/kb";
+  const root2b = makeNode("section");
+  root2b.id = "kb-group-card";
+  const mount2b = f2.shared.hydrateKBGroupCard(root2b);
+  await settle();
+
+  // Delayed v3 receipt arrives BEFORE mount 2's GET resolves! Must NOT flash OFF.
+  releaseOff2();
+  await off2;
+  await settle();
+  assert.equal(root2b.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true", "early stale v3 receipt must not flash OFF");
+
+  releaseReturnGet();
+  await mount2b;
+  await settle();
+  assert.equal(root2b.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true");
+  assert.equal(root2b.querySelector("#kb-group-enabled").disabled, false);
+});
+
+test("round 3 invariant: same-version out-of-order poll drops older request and returning restarts polling", async () => {
+  const f = groupFixture({ ...saved, enabled: false, version: 5, allowed: 10, blocked: 2, pending: 50 });
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  let releasePoll1;
+  let getCount = 0;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && !opts?.body) {
+      getCount++;
+      if (getCount === 2) {
+        const snap = { ...f.server.cfg, pending: 40 };
+        return new Promise((resolve) => { releasePoll1 = () => resolve(snap); });
+      }
+    }
+    return origApi(path, opts);
+  };
+
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+
+  // Start poll 1 (will resolve late with pending: 40), then click reload/fresh GET with pending: 0 at same version 5.
+  const poll1 = f.timers.at(-1)();
+  await settle();
+  f.server.cfg = { ...f.server.cfg, allowed: 60, blocked: 2, pending: 0 };
+  // Trigger fresh GET via reload/re-entry at same version 5 -> pending: 0.
+  f.sandbox.location.hash = "#/auto/timers";
+  f.shared.stopKBGroupPoll();
+  f.sandbox.location.hash = "#/auto/hooks/ext/kb";
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  assert.match(f.root.innerHTML, /待判<\/span><strong>0<\/strong>/);
+
+  // Stale poll 1 arrives with same version 5 but older pending: 40 -> dropped by request counter.
+  releasePoll1();
+  await poll1;
+  await settle();
+  assert.match(f.root.innerHTML, /待判<\/span><strong>0<\/strong>/, "older same-version poll must not regress counts");
+});

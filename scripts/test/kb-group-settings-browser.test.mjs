@@ -262,44 +262,6 @@ test("colleague search summary card and editor sheets work across phone, foldabl
           await dlg.locator("#kb-grp-dept-search").fill("");
           await dlg.locator("#kb-grp-dept-save").click();
           await dlg.waitFor({ state: "hidden" });
-
-          // Round 2 #2 browser regression: switch language while a delayed 2-step save is in flight -> new card updates & starts polling.
-          await page.evaluate(() => {
-            // Reset demo group to enabled=true, pending=0 via GET/POST so we can test 2-step save across a real language switch.
-            return fetch("/api/super/kb/group");
-          });
-          await page.waitForFunction(() => /未判完的/.test(document.querySelector("#kb-group-card")?.textContent || "") || /0/.test(document.querySelector("#kb-group-card")?.textContent || ""));
-          await page.locator("#kb-group-open-block").click();
-          await dlg.waitFor({ state: "visible" });
-          const beforeText = (await page.locator("#kb-group-open-block").textContent()) || "";
-          await dlg.locator('[data-kb-grp-rm-block="0"]').click();
-          await page.evaluate(() => {
-            const prev = window.fetch;
-            window.__releaseLangSave = null;
-            let delayed = false;
-            window.fetch = (input, init) => {
-              const url = typeof input === "string" ? input : input.url;
-              if (!delayed && init?.method === "POST" && url.includes("/api/super/kb/group")) {
-                delayed = true;
-                return new Promise((resolve) => {
-                  window.__releaseLangSave = () => resolve(prev(input, init));
-                });
-              }
-              return prev(input, init);
-            };
-          });
-          await dlg.locator("#kb-grp-block-save").click();
-          await page.waitForFunction(() => typeof window.__releaseLangSave === "function");
-          await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
-          await page.waitForFunction(() => /Colleague search/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
-          await page.evaluate(() => window.__releaseLangSave());
-          await dlg.waitFor({ state: "hidden" });
-          await page.waitForFunction(() => /Not counted yet/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
-          assert.equal(await page.locator("#kb-group-enabled").getAttribute("aria-checked"), "false", "new card reflects off after in-flight lang switch save");
-          const afterText = (await page.locator("#kb-group-open-block").textContent()) || "";
-          assert.notEqual(afterText, beforeText, "new card reflects updated block counts after in-flight lang switch save");
-          await page.evaluate(() => { globalThis.DuomuI18n?.setLang("zh"); });
-          await page.waitForFunction(() => /同事搜知识库/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
         }
 
         // Inspect ("查原因") sheet opens and filters.
@@ -323,6 +285,255 @@ test("colleague search summary card and editor sheets work across phone, foldabl
       } finally {
         await context.close();
       }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("round 3 P2: language switch during delayed two-step save (turn off then save) updates new card from 18 to 17 mentions", { skip: !playwrightPath, timeout: 60000 }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+  try {
+    const { context, page } = await openDemoPage(browser, { hash: "#/auto/hooks/ext/kb", width: 1440, height: 900, mobile: false });
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    try {
+      const card = page.locator("#kb-group-card");
+      await card.waitFor({ state: "visible" });
+      const sw = page.locator("#kb-group-enabled");
+      await page.waitForFunction(() => document.querySelector("#kb-group-enabled")?.disabled === false);
+      assert.match(await page.locator("#kb-group-open-block").textContent(), /提到 18 · 按名 14/);
+
+      // Enable search first from real pending=0 so saving a withheld change runs the real 2-step flow.
+      await sw.click();
+      await page.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
+
+      // Record every POST /api/super/kb/group and delay step 1 (turn-off).
+      await page.evaluate(() => {
+        const prev = window.fetch;
+        window.__twoStepPosts = [];
+        window.__releaseStep1 = null;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (init?.method === "POST" && url.includes("/api/super/kb/group")) {
+            const body = JSON.parse(init.body);
+            const mentions = (body.block || []).filter((b) => b.mention).length;
+            const rec = { enabled: body.enabled, version: body.version, mentions };
+            window.__twoStepPosts.push(rec);
+            if (window.__twoStepPosts.length === 1) {
+              return new Promise((resolve) => {
+                window.__releaseStep1 = () => resolve(prev(input, init));
+              });
+            }
+          }
+          return prev(input, init);
+        };
+      });
+
+      await page.locator("#kb-group-open-block").click();
+      const dlg = page.locator("#kb-grp-sheet");
+      await dlg.waitFor({ state: "visible" });
+      await dlg.locator('[data-kb-grp-rm-block="0"]').click();
+      await dlg.locator("#kb-grp-block-save").click();
+      await page.waitForFunction(() => typeof window.__releaseStep1 === "function");
+
+      // Switch to English while step 1 is still in flight.
+      await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
+      await page.waitForFunction(() => /Colleague search/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
+
+      // Release step 1 -> step 2 runs -> new card MUST reflect off, 17 mentions, uncounted, and start polling.
+      await page.evaluate(() => window.__releaseStep1());
+      await dlg.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => /17 mention · 14 exact/.test(document.querySelector("#kb-group-open-block")?.textContent || ""), null, { timeout: 5000 });
+      assert.equal(await page.locator("#kb-group-enabled").getAttribute("aria-checked"), "false");
+      assert.equal(await page.locator("#kb-group-enabled").isDisabled(), true);
+      assert.match(await card.textContent(), /Not counted yet/);
+
+      const posts = await page.evaluate(() => window.__twoStepPosts);
+      assert.equal(posts.length, 2, `must execute 2-step save, got ${JSON.stringify(posts)}`);
+      assert.deepEqual(posts[0], { enabled: false, version: posts[0].version, mentions: 18 }, "step 1 turns off with old 18 mentions");
+      assert.deepEqual(posts[1], { enabled: false, version: posts[0].version + 1, mentions: 17 }, "step 2 saves new 17 mentions on bumped version");
+
+      // Polling must also be running on the new card and advance from uncounted to 340 pending.
+      await page.waitForFunction(() => /340 unchecked items/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 6000 });
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("round 3 P1 #1 & #2 (two real tabs): delayed pre-leave GET and delayed OFF receipt cannot regress state", { skip: !playwrightPath, timeout: 90000 }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+  try {
+    // Shared mock server wired into both real tabs via window.__kbSharedBridge exposed on the BrowserContext.
+    const { context, page: pageA } = await openDemoPage(browser, { hash: "#/auto/hooks/ext/kb", width: 1280, height: 844, mobile: false });
+    try {
+      const server = {
+        cfg: {
+          enabled: false, version: 1, takeover: 1, allowed: 18, blocked: 6, pending: 0,
+          block: [{ text: "示例屏蔽词-一", mention: true }, { text: "示例按名-一" }],
+        },
+        depts: {
+          digest: "d-shared", count: 2, at: "2026-12-01T10:00:00Z",
+          departments: ["示例组织 / 部门甲", "示例组织 / 部门乙"],
+        },
+        posts: [],
+        aGets: 0,
+        delayNextAGet: false,
+        releaseAGet: null,
+        delayNextAPost: false,
+        releaseAPost: null,
+        nextEnablePending: 0,
+      };
+
+      const installBridge = async (page, tabName) => {
+        await page.exposeFunction("__kbBridge", async (method, path, rawBody) => {
+          if (path === "/api/super/asker-departments") {
+            return { status: 200, data: structuredClone(server.depts) };
+          }
+          if (method === "GET") {
+            if (tabName === "A") server.aGets++;
+            const snap = structuredClone(server.cfg);
+            if (tabName === "A" && server.delayNextAGet) {
+              server.delayNextAGet = false;
+              await new Promise((resolve) => { server.releaseAGet = resolve; });
+            }
+            return { status: 200, data: snap };
+          }
+          const body = JSON.parse(rawBody);
+          server.posts.push({ tab: tabName, enabled: body.enabled, version: body.version });
+          if (body.version !== server.cfg.version || body.departments !== server.depts.digest) {
+            return { status: 409, data: { error: "changed", code: "changed" } };
+          }
+          if (body.enabled && server.cfg.pending !== 0) {
+            return { status: 409, data: { error: "pending", code: "pending" } };
+          }
+          server.cfg = {
+            ...server.cfg,
+            enabled: Boolean(body.enabled),
+            block: body.block,
+            version: server.cfg.version + 1,
+            pending: body.enabled ? server.nextEnablePending : null,
+          };
+          const receipt = structuredClone(server.cfg);
+          if (tabName === "A" && server.delayNextAPost) {
+            server.delayNextAPost = false;
+            await new Promise((resolve) => { server.releaseAPost = resolve; });
+          }
+          return { status: 200, data: receipt };
+        });
+        await page.evaluate(() => {
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = new URL(typeof input === "string" ? input : input.url, location.href);
+            if (url.pathname === "/api/super/kb/group" || url.pathname === "/api/super/asker-departments") {
+              const method = (init?.method || "GET").toUpperCase();
+              const res = await window.__kbBridge(method, url.pathname, init?.body || "");
+              return new Response(JSON.stringify(res.data), { status: res.status, headers: { "Content-Type": "application/json" } });
+            }
+            return origFetch(input, init);
+          };
+        });
+      };
+
+      const baseUrl = pageA.url().split("#")[0];
+      await pageA.goto(baseUrl + "#/auto/timers");
+      await pageA.waitForFunction(() => typeof window.fetch === "function" && !document.querySelector("#kb-group-card"));
+      await installBridge(pageA, "A");
+
+      const pageB = await context.newPage();
+      await pageB.goto(baseUrl + "#/auto/timers");
+      await pageB.waitForFunction(() => typeof window.fetch === "function" && !document.querySelector("#kb-group-card"));
+      await installBridge(pageB, "B");
+
+      // === Scenario 1 (P1 #1): Delayed pre-leave GET on Tab A while Tab B enables search (v2, pending: 9) ===
+      server.delayNextAGet = true;
+      await pageA.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageA.locator("#kb-group-card").waitFor({ state: "visible" });
+      await pageA.waitForTimeout(150);
+      assert.equal(typeof server.releaseAGet, "function", "Tab A initial GET is delayed");
+
+      // Tab A navigates away from KB settings.
+      await pageA.evaluate(() => { location.hash = "#/auto/timers"; });
+      await pageA.waitForFunction(() => !document.querySelector("#kb-group-card"));
+
+      // Tab B opens KB settings and enables search (v1 -> v2, enabled: true, pending: 9).
+      server.nextEnablePending = 9;
+      await pageB.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageB.locator("#kb-group-enabled").waitFor({ state: "visible" });
+      await pageB.waitForFunction(() => document.querySelector("#kb-group-enabled")?.disabled === false);
+      await pageB.locator("#kb-group-enabled").click();
+      await pageB.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
+      assert.equal(server.cfg.version, 2);
+      assert.equal(server.cfg.enabled, true);
+
+      // Tab A returns to KB settings and loads v2 (on, pending: 9).
+      await pageA.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageA.locator("#kb-group-enabled").waitFor({ state: "visible" });
+      await pageA.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
+
+      // Release Tab A's old delayed v1 GET!
+      server.releaseAGet();
+      const getsBeforePoll = server.aGets;
+      await pageA.waitForTimeout(3600);
+      assert.ok(server.aGets > getsBeforePoll, `Tab A must keep polling after stale GET, gets ${getsBeforePoll} -> ${server.aGets}`);
+      assert.equal(await pageA.locator("#kb-group-enabled").getAttribute("aria-checked"), "true");
+
+      // Tab A taps OFF -> must send enabled: false with version 2 and turn server OFF.
+      await pageA.locator("#kb-group-enabled").click();
+      await pageA.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "false");
+      const offPost = server.posts.at(-1);
+      assert.deepEqual(offPost, { tab: "A", enabled: false, version: 2 });
+      assert.equal(server.cfg.enabled, false);
+
+      // === Scenario 2 (P1 #2): Delayed OFF receipt on Tab A after Tab B re-enables to newer version ===
+      // Advance monotonically (v4 ON -> Tab A commits v5 OFF delayed -> Tab B enables v6 ON).
+      server.cfg = { ...server.cfg, enabled: true, version: 4, pending: 0 };
+      server.nextEnablePending = 0;
+      await pageA.evaluate(() => { location.hash = "#/auto/timers"; });
+      await pageA.waitForFunction(() => !document.querySelector("#kb-group-card"));
+      await pageA.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageA.locator("#kb-group-enabled").waitFor({ state: "visible" });
+      await pageA.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true" && document.querySelector("#kb-group-enabled")?.disabled === false);
+
+      // Tab A clicks OFF (commits v5 on server, response delayed).
+      server.delayNextAPost = true;
+      await pageA.locator("#kb-group-enabled").click();
+      await pageA.waitForTimeout(150);
+      assert.equal(typeof server.releaseAPost, "function", "Tab A OFF receipt is delayed");
+      assert.equal(server.cfg.version, 5);
+
+      // Tab A leaves page; Tab B sees v5 with pending=0 and re-enables to v6 ON.
+      await pageA.evaluate(() => { location.hash = "#/auto/timers"; });
+      await pageA.waitForFunction(() => !document.querySelector("#kb-group-card"));
+      server.cfg.pending = 0;
+      await pageB.evaluate(() => { location.hash = "#/auto/timers"; });
+      await pageB.waitForFunction(() => !document.querySelector("#kb-group-card"));
+      await pageB.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageB.locator("#kb-group-enabled").waitFor({ state: "visible" });
+      await pageB.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "false" && document.querySelector("#kb-group-enabled")?.disabled === false);
+      await pageB.locator("#kb-group-enabled").click();
+      await pageB.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
+      assert.equal(server.cfg.version, 6);
+      assert.equal(server.cfg.enabled, true);
+
+      // Tab A returns and loads v6 ON -> switch must be ON and enabled (not stuck busy).
+      await pageA.evaluate(() => { location.hash = "#/auto/hooks/ext/kb"; });
+      await pageA.locator("#kb-group-enabled").waitFor({ state: "visible" });
+      await pageA.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true" && document.querySelector("#kb-group-enabled")?.disabled === false);
+
+      // Release Tab A's old delayed v5 OFF receipt -> Tab A MUST stay ON and enabled!
+      server.releaseAPost();
+      await pageA.waitForTimeout(450);
+      assert.equal(await pageA.locator("#kb-group-enabled").getAttribute("aria-checked"), "true", "old v5 OFF receipt must not overwrite v6 ON");
+      assert.equal(await pageA.locator("#kb-group-enabled").isDisabled(), false, "switch must stay enabled");
+    } finally {
+      await context.close();
     }
   } finally {
     await browser.close();

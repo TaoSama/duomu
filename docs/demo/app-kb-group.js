@@ -161,7 +161,7 @@ duomuApp.register(function* (shared) {
     </section>`;
   }
 
-  // Single shared view + mount state across re-mounts (e.g. language switch).
+  // Single shared view + one local request counter across all requests and mounts.
   const state = {
     cfg: null,
     deptView: null,
@@ -169,8 +169,12 @@ duomuApp.register(function* (shared) {
     deptLoadErr: null,
     cardErr: null,
     busy: false,
-    cfgWriteSeq: 0,
-    deptWriteSeq: 0,
+    reqSeq: 0,
+    entryReq: 0,
+    cfgReq: 0,
+    cfgWriteReq: 0,
+    deptReq: 0,
+    deptWriteReq: 0,
   };
   let activeMount = null;
   let activeSheet = null;
@@ -178,6 +182,52 @@ duomuApp.register(function* (shared) {
 
   const live = () => Boolean(activeMount && activeMount.pollCtrl.active && activeMount.root.isConnected);
   const currentRoot = () => activeMount?.root || null;
+
+  function compareCfgVersion(a, b) {
+    const ta = Number(a?.takeover || 0);
+    const tb = Number(b?.takeover || 0);
+    if (ta !== tb) return ta - tb;
+    return Number(a?.version || 0) - Number(b?.version || 0);
+  }
+
+  // Every GET, poll, switch, and save response enters through this single apply function.
+  function applyResponse(kind, incoming, req, source) {
+    if (!incoming || req < state.entryReq) return false;
+    if (kind === "cfg") {
+      if (req < state.cfgWriteReq) return false;
+      if (state.cfg) {
+        const cmp = compareCfgVersion(incoming, state.cfg);
+        if (cmp < 0) return false;
+        if (cmp === 0 && req < state.cfgReq) return false;
+      }
+      if (source === "poll" && sheetState.blockDraft) {
+        // Polling may only update counts for the same version while a draft is open;
+        // never silently advance cfg/draft past another device's edit.
+        if (!state.cfg || compareCfgVersion(incoming, state.cfg) !== 0) return false;
+        state.cfg = {
+          ...state.cfg,
+          allowed: incoming.allowed,
+          blocked: incoming.blocked,
+          pending: incoming.pending,
+        };
+      } else {
+        state.cfg = incoming;
+      }
+      state.cfgReq = Math.max(state.cfgReq, req);
+      if (source === "write") state.cfgWriteReq = Math.max(state.cfgWriteReq, req);
+      state.cfgLoadErr = null;
+      return true;
+    }
+    if (kind === "dept") {
+      if (req < state.deptWriteReq || req < state.deptReq) return false;
+      state.deptView = incoming;
+      state.deptReq = Math.max(state.deptReq, req);
+      if (source === "write") state.deptWriteReq = Math.max(state.deptWriteReq, req);
+      state.deptLoadErr = null;
+      return true;
+    }
+    return false;
+  }
 
   function onSettingsRoute() {
     if (typeof location === "undefined" || !location.hash) return true;
@@ -200,17 +250,23 @@ duomuApp.register(function* (shared) {
     dlg.remove?.();
   }
 
+  function leavePage() {
+    state.entryReq = ++state.reqSeq;
+    state.busy = false;
+    destroySheet();
+  }
+
   function stopKBGroupPoll() {
     if (activeMount) {
       activeMount.pollCtrl.stop();
       activeMount = null;
     }
     // Keep the open sheet and its draft when re-mounting in place (language switch).
-    if (!onSettingsRoute()) destroySheet();
+    if (!onSettingsRoute()) leavePage();
   }
 
   globalThis.addEventListener?.("hashchange", () => {
-    if (activeSheet && !onSettingsRoute()) destroySheet();
+    if (!onSettingsRoute()) leavePage();
   });
   globalThis.DuomuI18n?.onChange?.(() => {
     if (live()) drawCard();
@@ -237,28 +293,15 @@ duomuApp.register(function* (shared) {
     if (!live() || !isChecking()) return;
     pollCtrl.timer = setTimeout(async () => {
       if (activeMount?.pollCtrl !== pollCtrl || !live() || !isChecking()) return;
-      const seq = state.cfgWriteSeq;
+      const req = ++state.reqSeq;
       try {
         const fresh = await shared.api(PATH);
-        if (activeMount?.pollCtrl !== pollCtrl || !live() || seq !== state.cfgWriteSeq) return;
-        // Polling may only update counts for the same version while a draft is open;
-        // never silently advance cfg/draft past another device's edit.
-        if (state.cfg && fresh.version === state.cfg.version) {
-          state.cfg = {
-            ...state.cfg,
-            allowed: fresh.allowed,
-            blocked: fresh.blocked,
-            pending: fresh.pending,
-          };
-          drawCard();
-        } else if (!sheetState.blockDraft) {
-          state.cfg = fresh;
-          drawCard();
-        }
+        if (activeMount?.pollCtrl !== pollCtrl || !live()) return;
+        if (applyResponse("cfg", fresh, req, "poll")) drawCard();
       } catch {
         // Keep last known counts; retry next tick while checking.
       }
-      schedulePoll();
+      if (activeMount?.pollCtrl === pollCtrl && live()) schedulePoll();
     }, POLL_MS);
   }
 
@@ -426,35 +469,45 @@ duomuApp.register(function* (shared) {
       </div>
       ${statsHTML()}`;
 
-    root.querySelector("#kb-group-enabled")?.addEventListener("click", () => void toggleEnabled());
+    const shownEnabled = state.cfg?.enabled === true;
+    root.querySelector("#kb-group-enabled")?.addEventListener("click", () => void toggleEnabled(!shownEnabled));
     root.querySelector('[data-kb-grp-act="reload"]')?.addEventListener("click", () => void loadAll());
     for (const btn of root.querySelectorAll("[data-kb-grp-open]")) {
       btn.addEventListener("click", () => openSheet(btn.dataset.kbGrpOpen));
     }
   }
 
-  async function toggleEnabled() {
+  async function toggleEnabled(targetEnabled) {
     if (state.busy || !state.cfg || !state.deptView) return;
-    if (state.cfg.enabled ? state.cfg.problem === "damaged" : (state.cfg.problem || !pendingIsRealZero())) return;
+    const wantEnabled = Boolean(targetEnabled);
+    if (wantEnabled ? (state.cfg.problem || !pendingIsRealZero()) : state.cfg.problem === "damaged") return;
+    const req = ++state.reqSeq;
+    const next = { enabled: wantEnabled, block: state.cfg.block };
+    const body = { ...next, version: state.cfg.version, takeover: state.cfg.takeover, departments: state.deptView.digest ?? "" };
     state.busy = true;
     state.cardErr = null;
     drawCard();
-    const next = { enabled: !state.cfg.enabled, block: state.cfg.block };
     try {
-      state.cfg = await shared.api(PATH, {
-        body: { ...next, version: state.cfg.version, takeover: state.cfg.takeover, departments: state.deptView.digest ?? "" },
-      });
-      state.cfgWriteSeq++;
-      shared.toast?.(tt("kb.saved", "已保存"));
+      const savedCfg = await shared.api(PATH, { body });
+      const applied = applyResponse("cfg", savedCfg, req, "write");
+      if (req < state.entryReq) {
+        if (live() && (!state.cfg || compareCfgVersion(savedCfg, state.cfg) > 0)) void loadAll();
+        return;
+      }
+      if (applied) shared.toast?.(tt("kb.saved", "已保存"));
     } catch (err) {
+      if (req < state.entryReq) return;
       state.cardErr = () => failureText(err, next.block, saveFailed());
       if (err?.status === 409) {
+        const refreshReq = ++state.reqSeq;
         await Promise.all([
-          shared.api(PATH).then((fresh) => { state.cfg = fresh; state.cfgWriteSeq++; }).catch(() => {}),
-          shared.api(DEPARTMENTS).then((fresh) => { state.deptView = fresh; state.deptWriteSeq++; }).catch(() => {}),
+          shared.api(PATH).then((fresh) => applyResponse("cfg", fresh, refreshReq, "get")).catch(() => {}),
+          shared.api(DEPARTMENTS).then((fresh) => applyResponse("dept", fresh, refreshReq, "get")).catch(() => {}),
         ]);
+        if (refreshReq < state.entryReq) return;
       }
     }
+    if (req < state.entryReq) return;
     state.busy = false;
     drawCard();
     schedulePoll();
@@ -730,25 +783,32 @@ duomuApp.register(function* (shared) {
     if (!myDraft || myDraft.saving || !state.deptView?.proposed) return;
     if (deptDirty(myDraft) || splitLines(myDraft.pasteDraft).length > 0) return;
     const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
+    const req = ++state.reqSeq;
     myDraft.saving = true;
     myDraft.error = null;
     renderDeptsSheet(myDlg);
     try {
-      state.deptView = await shared.api(DEPARTMENTS, { body: { digest: state.deptView.proposed.digest } });
-      state.deptWriteSeq++;
-      shared.toast?.(tt("kb.saved", "已保存"));
+      const fresh = await shared.api(DEPARTMENTS, { body: { digest: state.deptView.proposed.digest } });
+      const applied = applyResponse("dept", fresh, req, "write");
       myDraft.saving = false;
-      drawCard();
-      if (stillMine()) closeSheet();
+      const wasMine = stillMine();
+      if (wasMine) {
+        shared.toast?.(tt("kb.saved", "已保存"));
+        closeSheet();
+      }
+      if (applied) drawCard();
+      else if (wasMine && live()) void loadAll();
       return;
     } catch (err) {
+      if (!stillMine()) {
+        myDraft.saving = false;
+        return;
+      }
       myDraft.error = () => failureText(err, null, saveFailed());
       if (err?.status === 409) {
+        const refreshReq = ++state.reqSeq;
         const fresh = await shared.api(DEPARTMENTS).catch(() => null);
-        if (fresh) {
-          state.deptView = fresh;
-          state.deptWriteSeq++;
-        }
+        applyResponse("dept", fresh, refreshReq, "get");
       }
     }
     myDraft.saving = false;
@@ -776,21 +836,31 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (!deptDirty(myDraft) && !myDraft.baseProblem) return;
+    const req = ++state.reqSeq;
     myDraft.saving = true;
     myDraft.error = null;
     renderDeptsSheet(myDlg);
     try {
-      state.deptView = await shared.api(DEPARTMENTS, {
+      const fresh = await shared.api(DEPARTMENTS, {
         body: { digest: myDraft.baseDigest, departments: next },
       });
-      state.deptWriteSeq++;
-      shared.toast?.(tt("kb.saved", "已保存"));
+      const applied = applyResponse("dept", fresh, req, "write");
       myDraft.saving = false;
-      drawCard();
-      if (stillMine()) closeSheet();
+      const wasMine = stillMine();
+      if (wasMine) {
+        shared.toast?.(tt("kb.saved", "已保存"));
+        closeSheet();
+      }
+      if (applied) drawCard();
+      else if (wasMine && live()) void loadAll();
       return;
     } catch (err) {
+      if (!stillMine()) {
+        myDraft.saving = false;
+        return;
+      }
       if (err?.status === 409) {
+        const refreshReq = ++state.reqSeq;
         const fresh = await shared.api(DEPARTMENTS).catch(() => null);
         if (fresh) {
           const latest = Array.isArray(fresh.departments) ? fresh.departments : [];
@@ -798,8 +868,7 @@ duomuApp.register(function* (shared) {
           myDraft.baseItems = [...latest];
           myDraft.baseDigest = fresh.digest ?? "";
           myDraft.baseProblem = fresh.problem || "";
-          state.deptView = fresh;
-          state.deptWriteSeq++;
+          applyResponse("dept", fresh, refreshReq, "get");
           const q = myDraft.filter.trim().toLowerCase();
           if (q && myDraft.items.some((x) => !x.toLowerCase().includes(q))) {
             myDraft.filter = "";
@@ -1060,6 +1129,7 @@ duomuApp.register(function* (shared) {
   }
 
   async function mergeBlockOnConflict(myDraft) {
+    const refreshReq = ++state.reqSeq;
     const [freshCfg, freshDept] = await Promise.all([
       shared.api(PATH).catch(() => null),
       shared.api(DEPARTMENTS).catch(() => null),
@@ -1076,8 +1146,7 @@ duomuApp.register(function* (shared) {
       myDraft.baseTakeover = freshCfg.takeover;
       myDraft.baseEnabled = Boolean(freshCfg.enabled);
       myDraft.baseProblem = freshCfg.problem || "";
-      state.cfg = freshCfg;
-      state.cfgWriteSeq++;
+      applyResponse("cfg", freshCfg, refreshReq, "get");
       const q = myDraft.filter.trim().toLowerCase();
       if (q && (myDraft.mentions.some((x) => !x.toLowerCase().includes(q)) || myDraft.names.some((x) => !x.toLowerCase().includes(q)))) {
         myDraft.filter = "";
@@ -1086,8 +1155,7 @@ duomuApp.register(function* (shared) {
     if (freshDept) {
       myDraft.baseDeptDigest = freshDept.digest ?? "";
       myDraft.hasDeptDigest = true;
-      state.deptView = freshDept;
-      state.deptWriteSeq++;
+      applyResponse("dept", freshDept, refreshReq, "get");
     }
     return { cfgRead: Boolean(freshCfg), deptRead: Boolean(freshDept), enabled: freshCfg ? Boolean(freshCfg.enabled) : null };
   }
@@ -1118,6 +1186,7 @@ duomuApp.register(function* (shared) {
       // Whenever there is a problem ("damaged" or "takeover"), save directly with enabled=false to clear it.
       if (myDraft.baseEnabled && dirty && !myDraft.baseProblem) {
         step = 1;
+        const req1 = ++state.reqSeq;
         const turnedOff = await shared.api(PATH, {
           body: {
             enabled: false,
@@ -1127,22 +1196,25 @@ duomuApp.register(function* (shared) {
             departments: myDraft.baseDeptDigest,
           },
         });
-        state.cfg = turnedOff;
-        state.cfgWriteSeq++;
+        const applied1 = applyResponse("cfg", turnedOff, req1, "write");
         myDraft.baseVersion = turnedOff.version;
         myDraft.baseTakeover = turnedOff.takeover;
         myDraft.baseEnabled = false;
         myDraft.baseProblem = turnedOff.problem || "";
         turnedOffInThisSave = true;
-        drawCard();
-        schedulePoll();
+        if (applied1) {
+          drawCard();
+          schedulePoll();
+        }
         if (!stillMine()) {
           myDraft.saving = false;
+          if (!applied1 && live() && (!state.cfg || compareCfgVersion(turnedOff, state.cfg) > 0)) void loadAll();
           return;
         }
         step = 2;
       }
-      state.cfg = await shared.api(PATH, {
+      const req2 = ++state.reqSeq;
+      const savedCfg = await shared.api(PATH, {
         body: {
           enabled: (dirty || Boolean(myDraft.baseProblem)) ? false : myDraft.baseEnabled,
           block: nextBlock,
@@ -1151,14 +1223,25 @@ duomuApp.register(function* (shared) {
           departments: myDraft.baseDeptDigest,
         },
       });
-      state.cfgWriteSeq++;
-      shared.toast?.(tt("kb.saved", "已保存"));
+      const applied2 = applyResponse("cfg", savedCfg, req2, "write");
       myDraft.saving = false;
-      drawCard();
-      schedulePoll();
-      if (stillMine()) closeSheet();
+      const wasMine = stillMine();
+      if (wasMine) {
+        shared.toast?.(tt("kb.saved", "已保存"));
+        closeSheet();
+      }
+      if (applied2) {
+        drawCard();
+        schedulePoll();
+      } else if (wasMine && live()) {
+        void loadAll();
+      }
       return;
     } catch (err) {
+      if (!stillMine()) {
+        myDraft.saving = false;
+        return;
+      }
       const errCode = err?.code || err?.data?.code || "";
       if (err?.status === 409 && errCode !== "pending") {
         const merged = await mergeBlockOnConflict(myDraft);
@@ -1327,19 +1410,26 @@ duomuApp.register(function* (shared) {
   async function loadAll() {
     const mount = activeMount;
     if (!mount) return;
-    const cfgSeq = state.cfgWriteSeq;
-    const deptSeq = state.deptWriteSeq;
+    const req = ++state.reqSeq;
     state.cfgLoadErr = state.deptLoadErr = state.cardErr = null;
     drawCard();
     await Promise.all([
       shared.api(PATH)
-        .then((fresh) => { if (cfgSeq === state.cfgWriteSeq) state.cfg = fresh; })
-        .catch(() => { if (cfgSeq === state.cfgWriteSeq) state.cfgLoadErr = loadFailed; }),
+        .then((fresh) => { applyResponse("cfg", fresh, req, "get"); })
+        .catch(() => {
+          if (req >= state.entryReq && req >= state.cfgWriteReq && req >= state.cfgReq) {
+            state.cfgLoadErr = loadFailed;
+          }
+        }),
       shared.api(DEPARTMENTS)
-        .then((fresh) => { if (deptSeq === state.deptWriteSeq) state.deptView = fresh; })
-        .catch(() => { if (deptSeq === state.deptWriteSeq) state.deptLoadErr = loadFailed; }),
+        .then((fresh) => { applyResponse("dept", fresh, req, "get"); })
+        .catch(() => {
+          if (req >= state.entryReq && req >= state.deptWriteReq && req >= state.deptReq) {
+            state.deptLoadErr = loadFailed;
+          }
+        }),
     ]);
-    if (activeMount !== mount || !live()) return;
+    if (activeMount !== mount || !live() || req < state.entryReq) return;
     drawCard();
     schedulePoll();
   }
@@ -1349,6 +1439,8 @@ duomuApp.register(function* (shared) {
     activeMount?.pollCtrl.stop();
     const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
     activeMount = { root, pollCtrl };
+    state.entryReq = ++state.reqSeq;
+    state.busy = false;
 
     // If a sheet was already open when the page re-mounted (e.g. language switch),
     // re-render it in the active language without touching its draft.
