@@ -1,5 +1,5 @@
 // Browser E2E regression for foldable unfolded (600-1000px coarse pointer)
-// sidebar default-hidden behavior, zero first-paint flash, persistence across
+// sidebar default-hidden behavior, zero first-paint flash, reset across
 // reload and fold/unfold, v2026.1229.17 localStorage upgrade compatibility,
 // route navigation stability, and unchanged phone/desktop behavior.
 import assert from "node:assert/strict";
@@ -160,7 +160,7 @@ test("cold start folded 390x844 then unfolding to 710x780 keeps sidebar hidden w
   assert.deepEqual(state.flashSamples, [], "cold folded->unfolded: zero flash");
 });
 
-test("foldable manual toggle remembers open and closed across refresh, fold/unfold, and preserves resize width", async (t) => {
+test("foldable manual open lasts until fold or reload and preserves resized width", async (t) => {
   const page = await openApp(t, { width: 710, height: 780, touch: true });
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   const toggle = page.locator("#v-duomu .sidebar-toggle");
@@ -171,8 +171,36 @@ test("foldable manual toggle remembers open and closed across refresh, fold/unfo
   const opened = await readSidebarState(page);
   assert.equal(opened.sideWidth, 268, "manual open: sidebar opens at default 268px");
   assert.equal(opened.ariaExpanded, "true", "manual open: aria-expanded is true");
-  assert.equal(opened.stored, "false", "manual open: persists sidebarCollapsed=false");
+  assert.equal(opened.stored, null, "manual open leaves desktop preference unset");
 
+  assert.equal(await page.evaluate(() => window.demoExternalComplete()), true);
+  assert.equal((await readSidebarState(page)).sideWidth, 268, "incoming state keeps sidebar open");
+
+  // Crossing the phone landscape height threshold must not end this stretch.
+  for (const height of [720, 460, 780]) {
+    await page.setViewportSize({ width: 710, height });
+    await page.waitForFunction(h => innerHeight === h, height);
+    assert.equal((await readSidebarState(page)).ariaExpanded, "true");
+  }
+  for (const width of [820, 710]) {
+    await page.setViewportSize({ width, height: 780 });
+    await page.waitForFunction(w => innerWidth === w, width);
+    assert.equal((await readSidebarState(page)).ariaExpanded, "true");
+  }
+  await page.goto(demo + "#/auto/inbox");
+  await page.locator("#v-auto > .d-head").waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 268);
+  await page.goto(demo + "#/duomu");
+  await toggle.waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 268);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await toggle.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 710, height: 780 });
+  await toggle.waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 0, "unfold resets manual open");
+  await toggle.tap();
+  await page.locator(".side").waitFor();
   // Drag grip to resize while open.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 268, y: 360 }] });
@@ -180,24 +208,15 @@ test("foldable manual toggle remembers open and closed across refresh, fold/unfo
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await page.waitForFunction(() => localStorage.getItem("duomu.compactSideW") === "304");
 
-  // Reload remembers both open state and resized width.
   await page.reload({ waitUntil: "networkidle" });
-  await page.locator(".side").waitFor({ state: "visible" });
-  const afterOpenReload = await readSidebarState(page);
-  assert.equal(afterOpenReload.sideWidth, 304, "reload after manual open: stays open with saved width");
-  assert.equal(afterOpenReload.ariaExpanded, "true", "reload after manual open: aria-expanded true");
-
-  // Fold -> unfold remembers open state.
-  await page.setViewportSize({ width: 390, height: 844 });
+  await toggle.waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 0, "reload resets manual open");
+  await toggle.tap();
+  await page.locator(".side").waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 304, "reload preserves width");
+  await toggle.tap();
   await page.locator(".side").waitFor({ state: "hidden" });
-  await page.setViewportSize({ width: 710, height: 780 });
-  await page.locator(".side").waitFor({ state: "visible" });
-  assert.equal((await readSidebarState(page)).sideWidth, 304, "fold->unfold after manual open: stays open");
-
-  // Collapse via topbar toggle and verify persistence across reload.
-  await page.locator("#v-duomu .sidebar-toggle").tap();
-  await page.locator(".side").waitFor({ state: "hidden" });
-  assert.equal((await readSidebarState(page)).stored, "true", "manual close: persists sidebarCollapsed=true");
+  assert.equal((await readSidebarState(page)).stored, null, "manual close leaves desktop preference unset");
   await page.reload({ waitUntil: "networkidle" });
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   const afterCloseReload = await readSidebarState(page);
@@ -205,7 +224,7 @@ test("foldable manual toggle remembers open and closed across refresh, fold/unfo
   assert.equal(afterCloseReload.mainWidth, 710, "reload after manual close: chat fills full width");
 });
 
-test("v2026.1229.17 localStorage upgrade hides default/collapsed users and preserves explicit user-opened state", async (t) => {
+test("v2026.1229.17 localStorage upgrade ignores old visibility preferences and preserves width", async (t) => {
   // .17 user who never clicked toggle (may have dragged compactSideW while sidebar was shown by default).
   const pageDefault17 = await openApp(t, {
     width: 710,
@@ -239,8 +258,9 @@ test("v2026.1229.17 localStorage upgrade hides default/collapsed users and prese
     touch: true,
     storage: { "duomu.sidebarCollapsed": "false" },
   });
-  await pageHandOpened17.locator(".side").waitFor({ state: "visible" });
-  assert.equal((await readSidebarState(pageHandOpened17)).sideWidth, 268, ".17 user who explicitly opened stays open");
+  const savedOpen = await readSidebarState(pageHandOpened17);
+  assert.equal(savedOpen.sideWidth, 0, "old open preference cannot expand the sidebar");
+  assert.equal(savedOpen.stored, "false", "desktop preference is preserved");
 
   // Corrupted/ambiguous value falls back to hidden on foldable.
   const pageAmbiguous = await openApp(t, {

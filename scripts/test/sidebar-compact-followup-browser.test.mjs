@@ -146,9 +146,9 @@ test("foldable sidebar keeps devbox/devos/devsg untruncated across 222-300px wid
     width: 710,
     height: 780,
     touch: true,
-    sidebarCollapsed: false,
     extraAgents: true,
   });
+  await page.locator(".sidebar-toggle").tap();
   await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
   for (const sw of [222, 236, 238, 240, 244, 248, 250, 254, 258, 262, 268, 300]) {
     await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sw);

@@ -207,10 +207,11 @@ export async function openDemo(
   const fullUrl = `${origin}/?${effectiveQuery}${hash}`;
   await page.goto(fullUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#app").waitFor();
-  if (hash === "#/duomu" && (!mobile || width >= 600)) {
+  if (!mobile || width >= 600) {
     const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
     if ((await page.locator("#app.sidebar-collapsed").count()) && (await toggle.isVisible())) {
-      await toggle.click();
+      // The outage fixture covers the toggle with its full-screen recovery dialog.
+      await toggle.evaluate(button => button.click());
     }
   }
   await page.locator("#nav-devices").waitFor({ state: "visible" });

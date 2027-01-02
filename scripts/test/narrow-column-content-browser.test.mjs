@@ -90,10 +90,10 @@ test("the pending bar drops its summary by the room it has, not by the screen", 
 
 test("the floating task panel stays clear of a widened foldable sidebar", () => withPage({ ...FOLDABLE, hash: "#/duomu" }, async (page) => {
   await page.evaluate(() => {
-    localStorage.setItem("duomu.sidebarCollapsed", "false");
     localStorage.setItem("duomu.compactSideW", "330");
   });
   await page.reload();
+  await expandSidebar(page);
   await page.locator("#task-btn").click();
   await page.locator("#task-panel:not([hidden])").waitFor({ state: "visible" });
   const box = await page.evaluate(() => ({
