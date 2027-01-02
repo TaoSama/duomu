@@ -375,8 +375,26 @@ duomuApp.register(function* (shared) {
     const s = String(raw || "").trim();
     if (!s) return "";
     const low = s.toLowerCase();
-    if (st?.boot_load_error || low.includes("database failed to load") || low.includes("installed database")) {
+    if (st?.boot_load_error || low.includes("database failed to load") || low.includes("installed database") || low.includes("database closed during snapshot swap")) {
       return t("ha.alertBootLoad");
+    }
+    if (low.includes("standby instance changed") || low.includes("standby identity changed")) {
+      return t("ha.errPeerIdentityChanged");
+    }
+    if (low.includes("lacks persistent instance identity") || low.includes("lacks peer instance identity")) {
+      return t("ha.errPeerMissingIdentity");
+    }
+    if (low.includes("cannot prove its ha role") || low.includes("local switch record is missing or unreadable")) {
+      return t("ha.errPeerRecordLost");
+    }
+    if (low.includes("promote was already sent") || low.includes("cannot prove it was not rolled back") || low.includes("promotion outcome unknown")) {
+      return t("ha.errPromoteUncertain");
+    }
+    if (low.includes("may have promoted") || low.includes("later stepped down")) {
+      return t("ha.errPeerSteppedDown");
+    }
+    if (low.includes("does not fit what is known here") || low.includes("stale epoch") || low.includes("settled_op=")) {
+      return t("ha.errPeerStateMismatch");
     }
     if (st?.config_lost || low.includes("ha_local_state.json") || low.includes("record of the standby is missing")) {
       return t("ha.waitConfig");
@@ -384,13 +402,18 @@ duomuApp.register(function* (shared) {
     if (st?.auto_wait_reason || low.includes("auto-promote")) {
       return t("ha.alertAutoWait");
     }
-    if (low.includes("promotion outcome unknown") || low.includes("promote was already sent")) {
-      return t("ha.errPromoteUncertain");
-    }
     if (low.includes("unfinished failover transition")) {
       return t("ha.errUnfinishedTransition");
     }
-    return s.replace(/\s*\(op\s+[a-z0-9_-]+\)/gi, "").trim();
+    if (low.includes("failover outcome uncertain") || low.includes("primary remains fenced")) {
+      return t("ha.errPromoteUncertain");
+    }
+    return s
+      .replace(/\s*\(op\s+[a-z0-9_-]+\)/gi, "")
+      .replace(/\s*\("[^"]*"\s*!=\s*"[^"]*"\)/g, "")
+      .replace(/\b[0-9a-f]{16,}\b/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
   }
   function unfinishedText(st) {
     const alert = haAlertText(st);
@@ -2076,7 +2099,7 @@ duomuApp.register(function* (shared) {
         }
       }
       if (res) {
-        if (!res.ok) throw new Error(res.prepare_error ? t("ha.prepareFailed", { reason: res.prepare_error }) : res.error);
+        if (!res.ok) throw new Error(res.prepare_error ? t("ha.prepareFailed", { reason: res.prepare_error }) : localizeHaError(haStatus, res.error));
         if (res.restarting) pollOpId = res.op_id || opId;
       }
       let finalStatus = res?.status;
@@ -2137,11 +2160,12 @@ duomuApp.register(function* (shared) {
         syncHaUI();
         void loadHAStatus({ force: true });
       }
+      const msg = localizeHaError(haStatus, err?.message) || t("ha.switchFailed");
       if (isPromote) {
-        outagePromoteErr = err.message || t("ha.warmProbeFail");
+        outagePromoteErr = msg || t("ha.warmProbeFail");
         renderHaRecoveryShell();
       }
-      (0, shared.toast)(err.message, "attn");
+      (0, shared.toast)(msg, "attn");
     }
   }
 
