@@ -457,6 +457,16 @@ test("boot_load_error, auto_wait_reason, and unknown role show localized alerts 
       /备站缺少实例标识[\s\S]*运维文档/,
       /no instance ID yet[\s\S]*upgrade runbook/,
     ],
+    [
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: 'step 3 promote standby: Put "http://127.0.0.1:34703/api/ha/promote": EOF\nPost "http://127.0.0.1:34703/api/ha/switch": EOF', actions: ["failback"] } },
+      /联系不上备站[\s\S]*运维文档/,
+      /Cannot reach the standby[\s\S]*runbook/,
+    ],
+    [
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: 'Post "http://127.0.0.1:34703/api/ha/switch": dial tcp 127.0.0.1:34703: connect: connection refused', actions: ["failback"] } },
+      /联系不上备站[\s\S]*运维文档/,
+      /Cannot reach the standby[\s\S]*runbook/,
+    ],
   ]) {
     const base = {
       mode: "ha",
@@ -474,14 +484,14 @@ test("boot_load_error, auto_wait_reason, and unknown role show localized alerts 
     assert.equal(h.topAlert.hidden, false);
     const zhCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
     assert.match(zhCombined, zhRe);
-    assert.doesNotMatch(zhCombined, /abcdef123456|installed database|auto-promote failed|ha_local_state\.json|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|standby instance changed|lacks persistent instance identity/i);
+    assert.doesNotMatch(zhCombined, /abcdef123456|installed database|auto-promote failed|ha_local_state\.json|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|standby instance changed|lacks persistent instance identity|http:\/\/|127\.0\.0\.1|\/api\/ha\/|\bEOF\b|Put "|Post "/i);
     assert.doesNotMatch(h.haCard.innerHTML, /在线 ·/);
 
     h.i18n.setLang("en", { persist: false });
     await h.exports.loadHAStatus();
     const enCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
     assert.match(enCombined, enRe);
-    assert.doesNotMatch(enCombined, /abcdef123456|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/i);
+    assert.doesNotMatch(enCombined, /abcdef123456|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|http:\/\/|127\.0\.0\.1|\/api\/ha\/|\bEOF\b|Put "|Post "/i);
   }
 
   // Direct POST /api/ha/failover error toast must also localize without leaking raw IDs.

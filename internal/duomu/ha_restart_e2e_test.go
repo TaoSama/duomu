@@ -130,37 +130,51 @@ func TestHARestartChildHelper(t *testing.T) {
 		}
 		_ = lock.Close()
 		_ = sp.db.Close()
-		// Optional test hook: tamper herd.db right between install+receipt
+		// Optional test hook: pause or tamper herd.db right between install+receipt
 		// persistence and syscall.Exec (consumed once so later restarts stay clean).
 		tamperPath := filepath.Join(dir, "e2e_tamper.json")
 		if raw, err := os.ReadFile(tamperPath); err == nil {
 			_ = os.Remove(tamperPath)
 			var spec struct {
-				Mode     string `json:"mode"`
-				SourceDB string `json:"source_db,omitempty"`
+				Mode         string `json:"mode"`
+				SourceDB     string `json:"source_db,omitempty"`
+				SignalFile   string `json:"signal_file,omitempty"`
+				ContinueFile string `json:"continue_file,omitempty"`
 			}
 			if json.Unmarshal(raw, &spec) == nil {
-				dbPath := filepath.Join(dir, "herd.db")
-				_ = os.Remove(dbPath + "-wal")
-				_ = os.Remove(dbPath + "-shm")
-				switch spec.Mode {
-				case "missing":
-					_ = os.Remove(dbPath)
-				case "zero_bytes":
-					_ = os.WriteFile(dbPath, nil, 0o600)
-				case "different_valid_db", "older_copy":
-					if b, rerr := os.ReadFile(spec.SourceDB); rerr == nil {
-						_ = os.WriteFile(dbPath, b, 0o600)
+				if spec.Mode == "pause" {
+					if spec.SignalFile != "" {
+						_ = os.WriteFile(spec.SignalFile, []byte("paused"), 0o600)
 					}
-				case "in_place_row_deleted":
-					// Delete ONLY the marker row in-place while leaving
-					// kv['ha_installed_seal_v1'] completely intact!
-					if tdb, oerr := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)"); oerr == nil {
-						_, _ = tdb.Exec(`DELETE FROM ext_convs WHERE id = 'mock:marker-conv'`)
-						_, _ = walCheckpointCtx(context.Background(), tdb, "TRUNCATE")
-						_ = tdb.Close()
-						_ = os.Remove(dbPath + "-wal")
-						_ = os.Remove(dbPath + "-shm")
+					for spec.ContinueFile != "" {
+						if _, err := os.Stat(spec.ContinueFile); err == nil {
+							break
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+				} else {
+					dbPath := filepath.Join(dir, "herd.db")
+					_ = os.Remove(dbPath + "-wal")
+					_ = os.Remove(dbPath + "-shm")
+					switch spec.Mode {
+					case "missing":
+						_ = os.Remove(dbPath)
+					case "zero_bytes":
+						_ = os.WriteFile(dbPath, nil, 0o600)
+					case "different_valid_db", "older_copy":
+						if b, rerr := os.ReadFile(spec.SourceDB); rerr == nil {
+							_ = os.WriteFile(dbPath, b, 0o600)
+						}
+					case "in_place_row_deleted":
+						// Delete ONLY the marker row in-place while leaving
+						// kv['ha_installed_seal_v1'] completely intact!
+						if tdb, oerr := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)"); oerr == nil {
+							_, _ = tdb.Exec(`DELETE FROM ext_convs WHERE id = 'mock:marker-conv'`)
+							_, _ = walCheckpointCtx(context.Background(), tdb, "TRUNCATE")
+							_ = tdb.Close()
+							_ = os.Remove(dbPath + "-wal")
+							_ = os.Remove(dbPath + "-shm")
+						}
 					}
 				}
 			}
@@ -1880,5 +1894,149 @@ func TestHARestartTwoProcessManualFailbackRollbackRefused(t *testing.T) {
 	})
 	if wCode != http.StatusServiceUnavailable {
 		t.Fatalf("business POST on primary after refused failback = %d %v, want 503", wCode, wBody)
+	}
+}
+
+// TestHARestartTwoProcessFailbackStalePeerPrimaryRefused reproduces
+// 86f8993/rig/unproven-p.exec.log:
+//  1. Promote S to epoch 2 with the promote reply dropped (P returns 409 uncertain).
+//  2. Snapshot S's writable epoch-2 directory (containing only "before").
+//  3. Restart S and write "during" on S (now S holds ["before", "during"]).
+//  4. Start failback on P; pause P right after installing generation 3
+//     (failback_installed with ["before", "during"]) and before syscall.Exec.
+//  5. Roll S back to the saved writable epoch-2 snapshot (only "before") and
+//     release P to exec and boot.
+//
+// P MUST NOT clear its Pending record or downgrade Lease.Epoch to 2; it MUST
+// keep Pending and ["before", "during"] across restarts, and a second failback
+// MUST return 409 instead of overwriting P's newer DB with S's stale epoch-2 copy.
+func TestHARestartTwoProcessFailbackStalePeerPrimaryRefused(t *testing.T) {
+	rig := newE2ETwoProcRig(t)
+	rig.putConv("p", "before", "before-switch", 1700000100, 1, 0, 1)
+	rig.syncPair()
+
+	// Step 1: promote S to epoch 2 with promote reply dropped -> P gets 409 uncertain.
+	rig.mu.Lock()
+	rig.fault = &e2eFault{
+		stage:  "drill",
+		role:   "s",
+		phase:  "reply",
+		path:   "/api/ha/promote",
+		action: "partition",
+		delay:  2 * time.Second,
+	}
+	rig.armed = true
+	rig.fired = false
+	rig.mu.Unlock()
+
+	code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+	if code == http.StatusOK {
+		t.Fatal("expected drill with dropped promote reply to fail, got 200")
+	}
+	rig.waitWriter("s", 15*time.Second)
+
+	// Step 2: stop S cleanly and snapshot its writable epoch-2 directory ("before" only).
+	rig.mu.Lock()
+	rig.fault = nil
+	rig.armed = false
+	rig.partitionUntil = time.Time{}
+	rig.mu.Unlock()
+	rig.kill("s")
+	sDir := filepath.Join(rig.root, "s")
+	sEpoch2Snap := filepath.Join(rig.root, "s-writable-epoch2-snap")
+	copyDirRecursiveForTest(t, sDir, sEpoch2Snap)
+
+	// Step 3: restart S and write "during" (S now holds ["before", "during"]).
+	rig.spawn("s")
+	rig.waitWriter("s", 15*time.Second)
+	rig.putConv("s", "during", "standby-newer-row", 1700000200, 2, 0, 2)
+
+	// Step 4: pause P right after installing generation 3 (failback_installed)
+	// and before syscall.Exec.
+	pDir := filepath.Join(rig.root, "p")
+	sigFile := filepath.Join(rig.root, "p-exec-paused")
+	contFile := filepath.Join(rig.root, "p-exec-continue")
+	tamperRaw, err := json.Marshal(map[string]string{
+		"mode":          "pause",
+		"signal_file":   sigFile,
+		"continue_file": contFile,
+	})
+	if err != nil {
+		t.Fatalf("marshal pause spec: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "e2e_tamper.json"), tamperRaw, 0o600); err != nil {
+		t.Fatalf("write pause hook: %v", err)
+	}
+
+	failbackDone := make(chan int, 1)
+	go func() {
+		fbCode, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+		failbackDone <- fbCode
+	}()
+
+	// Wait until P has installed generation 3 and paused right before syscall.Exec.
+	waitDeadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(sigFile); err == nil {
+			break
+		}
+		if time.Now().After(waitDeadline) {
+			t.Fatal("timed out waiting for P to pause before failback syscall.Exec")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	<-failbackDone
+
+	// Step 5: roll S back to the saved writable epoch-2 snapshot ("before" only)
+	// and release P to exec and run completeFailbackAfterRestart.
+	rig.kill("s")
+	copyDirRecursiveForTest(t, sEpoch2Snap, sDir)
+	rig.spawn("s")
+	rig.waitWriter("s", 15*time.Second)
+
+	if err := os.WriteFile(contFile, []byte("go"), 0o600); err != nil {
+		t.Fatalf("release P exec: %v", err)
+	}
+	rig.waitReady("p", 15*time.Second)
+	time.Sleep(600 * time.Millisecond)
+
+	// P MUST stay fenced/uncertain, KEEP Pending (epoch=3), and KEEP ["before", "during"].
+	pSt, pok := rig.state("p")
+	if !pok {
+		t.Fatal("failed to read P state after exec")
+	}
+	if pSt.Writer || pSt.Role == "primary" {
+		t.Fatalf("P unexpectedly opened writes against rolled-back S: %+v", pSt)
+	}
+	if pSt.Switch != "uncertain" {
+		t.Fatalf("REPRODUCED P0 (unproven-p.exec): P cleared uncertain/pending state to switch=%q role=%q epoch=%d err=%q",
+			pSt.Switch, pSt.Role, pSt.Epoch, pSt.Error)
+	}
+	pConvs, _ := rig.getConvs("p")
+	if _, ok := pConvs["mock:during"]; !ok {
+		t.Fatalf("P lost 'during' row after exec: %+v", pConvs)
+	}
+
+	// Survive a restart of P: Pending epoch floor MUST still be enforced!
+	rig.kill("p")
+	rig.spawn("p")
+	rig.waitReady("p", 15*time.Second)
+	time.Sleep(300 * time.Millisecond)
+
+	// Second failback MUST return 409 and MUST NOT overwrite P's ["before", "during"] with S's stale ["before"].
+	retryCode, retryBody := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+	if retryCode != http.StatusConflict {
+		t.Fatalf("REPRODUCED P0 (unproven-p.exec): second failback against stale epoch-2 peer returned %d %v, want 409", retryCode, retryBody)
+	}
+	pConvsAfter, _ := rig.getConvs("p")
+	if _, ok := pConvsAfter["mock:before"]; !ok {
+		t.Fatalf("P lost 'before' row: %+v", pConvsAfter)
+	}
+	if _, ok := pConvsAfter["mock:during"]; !ok {
+		t.Fatalf("REPRODUCED P0 (unproven-p.exec): P dropped 'during' row after second failback! convs=%+v", pConvsAfter)
+	}
+	pStAfter, _ := rig.state("p")
+	if pStAfter.Writer {
+		t.Fatalf("P opened writes after refused retry: %+v", pStAfter)
 	}
 }

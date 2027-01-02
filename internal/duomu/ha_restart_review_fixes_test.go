@@ -977,13 +977,70 @@ func TestHARestartPreSwapPendingPublishedAfterPostRenameCrash(t *testing.T) {
 		if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
 			t.Fatalf("expected .pending to be renamed/published, still exists: %v", err)
 		}
-		pubPath := filepath.Join(prevDir, "herd-20270102T180000.000000000Z.db")
-		got, err := os.ReadFile(pubPath)
+		pubs, err := filepath.Glob(filepath.Join(prevDir, "herd-*.db"))
+		must(t, err)
+		if len(pubs) != 1 {
+			t.Fatalf("published pre-swap DB missing (WAS DELETED!): got %v", pubs)
+		}
+		got, err := os.ReadFile(pubs[0])
 		if err != nil {
-			t.Fatalf("published pre-swap DB missing (WAS DELETED!): %v", err)
+			t.Fatalf("read published pre-swap DB: %v", err)
 		}
 		if string(got) != "sole-old-db-copy" {
 			t.Fatalf("published pre-swap DB content = %q, want %q", got, "sole-old-db-copy")
+		}
+	})
+
+	t.Run("clock_skew_future_backups_never_prune_just_published_copy", func(t *testing.T) {
+		for _, mode := range []string{"legacy_future_names", "sequenced_future_names"} {
+			t.Run(mode, func(t *testing.T) {
+				dir := t.TempDir()
+				livePath := filepath.Join(dir, "herd.db")
+				must(t, os.WriteFile(livePath, []byte("new-swapped-db-v4"), 0o600))
+				prevDir := filepath.Join(dir, haPrevDBDir)
+				must(t, os.MkdirAll(prevDir, 0o700))
+
+				// Seed 3 existing backups with far-future timestamps (simulating wall clock set back).
+				if mode == "legacy_future_names" {
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-20990101T000000.000000000Z.db"), []byte("old-1"), 0o600))
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-20990102T000000.000000000Z.db"), []byte("old-2"), 0o600))
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-20990103T000000.000000000Z.db"), []byte("old-3"), 0o600))
+				} else {
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-s000001-20990101T000000.000000000Z.db"), []byte("old-1"), 0o600))
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-s000002-20990102T000000.000000000Z.db"), []byte("old-2"), 0o600))
+					must(t, os.WriteFile(filepath.Join(prevDir, "herd-s000003-20990103T000000.000000000Z.db"), []byte("old-3"), 0o600))
+				}
+
+				// 4th swap created a .pending with an earlier wall-clock timestamp and crashed after os.Rename.
+				pendingPath := filepath.Join(prevDir, "herd-20260101T000000.000000000Z.db.pending")
+				must(t, os.WriteFile(pendingPath, []byte("just-published-pre-swap-db-v4"), 0o600))
+
+				cleanPreSwapDBDir(dir)
+
+				pubs, err := filepath.Glob(filepath.Join(prevDir, "herd-*.db"))
+				must(t, err)
+				if len(pubs) != haPrevDBKeep {
+					t.Fatalf("kept count = %d (%v), want %d", len(pubs), pubs, haPrevDBKeep)
+				}
+				found := false
+				for _, p := range pubs {
+					b, err := os.ReadFile(p)
+					must(t, err)
+					if string(b) == "just-published-pre-swap-db-v4" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("REPRODUCED P1 (clock skew): just-published pre-swap backup was immediately pruned! remaining=%v", pubs)
+				}
+
+				// A subsequent direct prune with wall clock still behind 2099 MUST keep the newly published copy too.
+				must(t, os.WriteFile(filepath.Join(prevDir, "herd-20260102T000000.000000000Z.db"), []byte("just-published-direct-v5"), 0o600))
+				prunePreSwapDBs(prevDir, haPrevDBKeep, "herd-20260102T000000.000000000Z.db")
+				if _, err := os.Stat(filepath.Join(prevDir, "herd-20260102T000000.000000000Z.db")); err != nil {
+					t.Fatalf("protected just-published backup was pruned: %v", err)
+				}
+			})
 		}
 	})
 
@@ -1129,6 +1186,120 @@ func TestHARestartLostRecordHumanRecoveryEndToEnd(t *testing.T) {
 			})
 			if _, err := r.primary.ha.AddWarmStandby(t.Context(), "standby-fresh", freshStandby.ts.URL, "peer", true, false); err != nil {
 				t.Fatalf("re-pair fresh standby after recovery: %v", err)
+			}
+		})
+	}
+}
+
+// TestHARestartFailbackInstalledNeverAcceptsOlderPeerPrimaryAcrossRestarts
+// verifies the shared minProvenPeerEpoch rule across all post-demote failback
+// stages (failback_sync_pending, failback_installing, failback_installed):
+// when the peer answers primary at an older generation (< confirmed epoch 3),
+// primary MUST keep Pending across restarts, refuse failback with 409
+// errHAStateUnknown, and point to the runbook.
+func TestHARestartFailbackInstalledNeverAcceptsOlderPeerPrimaryAcrossRestarts(t *testing.T) {
+	for _, stage := range []string{"failback_sync_pending", "failback_installing", "failback_installed"} {
+		t.Run(stage, func(t *testing.T) {
+			r := newKeysRig(t)
+			r.sync(t)
+
+			// Promote S to epoch 2 so S is a writable primary at epoch 2.
+			r.failover(t, "drill")
+			r.wantWritable(t, r.standby)
+
+			if stage == "failback_installed" {
+				// Save S's writable epoch-2 local state before failback demotes S.
+				sStateRaw, err := os.ReadFile(r.standby.ha.localStatePath())
+				must(t, err)
+
+				// Run a real failback install up to failback_installed (stopping at haReexec).
+				var reexecCalled atomic.Bool
+				r.primary.srv.haReexec = func(string) { reexecCalled.Store(true) }
+				code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{
+					"action": "failback",
+					"op_id":  "op-fb-floor-failback_installed",
+				})
+				if code != http.StatusOK || body["restarting"] != true || !reexecCalled.Load() {
+					t.Fatalf("real failback install = %d %v reexec=%v", code, body, reexecCalled.Load())
+				}
+				r.primary.srv.haReexec = nil
+
+				// Roll S back to its writable epoch-2 primary state before P resumes.
+				must(t, os.WriteFile(r.standby.ha.localStatePath(), sStateRaw, 0o600))
+				restartTestHub(r.standby)
+				r.wantWritable(t, r.standby)
+
+				// Simulate P's post-exec boot (pre-open DB verification + openDB) and run resumeInstalledFailback.
+				pinnedFI, err := verifyAndPinHandoverInstalledDB(r.primary.dir)
+				must(t, err)
+				spNew, err := openTestSuper(t, r.primary.srv, r.primary.dir)
+				must(t, err)
+				r.primary.srv.setSuper(spNew)
+				r.primary.ha.db = spNew.db
+				restartTestHub(r.primary)
+				r.primary.ha.setVerifiedInstalledDBInfo(pinnedFI)
+				err = r.primary.ha.resumeInstalledFailback(t.Context())
+				if !errors.Is(err, errHAStateUnknown) {
+					t.Fatalf("resumeInstalledFailback against stale epoch-2 primary = %v, want errHAStateUnknown", err)
+				}
+				r.primary.ha.mu.RLock()
+				pendAfter := r.primary.ha.cfg.Pending
+				r.primary.ha.mu.RUnlock()
+				if pendAfter == nil || pendAfter.Epoch != 3 {
+					t.Fatalf("REPRODUCED P0: resumeInstalledFailback cleared Pending! got %+v", pendAfter)
+				}
+			} else {
+				// Put P into a post-demote failback stage at epoch 3 (simulating S
+				// rolled back to writable epoch-2 primary after confirming demote at 3).
+				p := r.primary.ha
+				p.mu.Lock()
+				ws := p.activeWarmLocked()
+				p.role = "fenced"
+				p.cfg.PersistedRole = "fenced"
+				p.cfg.Lease = HALease{Epoch: 1, Holder: "hub-primary", HolderID: "primary", Fenced: true, UpdatedAt: p.now()}
+				p.cfg.Pending = &HATransition{
+					Epoch:            3,
+					Action:           "failback",
+					OpID:             "op-fb-floor-" + stage,
+					TargetID:         ws.ID,
+					TargetURL:        ws.URL,
+					TargetHubID:      ws.HubID,
+					TargetInstanceID: ws.InstanceID,
+					Holder:           p.primaryName(),
+					Stage:            stage,
+					StartedAt:        p.now(),
+				}
+				p.failover = HAFailoverState{
+					State:     "uncertain",
+					Action:    "failback",
+					OpID:      "op-fb-floor-" + stage,
+					TargetID:  ws.ID,
+					Step:      3,
+					UpdatedAt: p.now(),
+				}
+				must(t, p.saveLocalStateLocked())
+				p.mu.Unlock()
+			}
+
+			// Restart P: Pending epoch floor MUST survive the restart!
+			restartTestHub(r.primary)
+			r.primary.ha.mu.RLock()
+			pendReload := r.primary.ha.cfg.Pending
+			r.primary.ha.mu.RUnlock()
+			if pendReload == nil || pendReload.Epoch != 3 || !isFailbackDemotedPending(pendReload) {
+				t.Fatalf("Pending did not survive restart: %+v", pendReload)
+			}
+
+			// Calling failback again MUST return 409 and point to the runbook.
+			code, body := r.tryFailover(t, "failback")
+			if code != http.StatusConflict {
+				t.Fatalf("failback against stale epoch-2 primary (%s) = %d %s, want 409", stage, code, body)
+			}
+			if !strings.Contains(body, "runbook") {
+				t.Fatalf("failback refusal should point to runbook, got: %s", body)
+			}
+			if r.primary.ha.AcceptsBusinessWrites() {
+				t.Fatalf("primary opened writes on %s against stale epoch-2 primary", stage)
 			}
 		})
 	}
