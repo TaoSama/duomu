@@ -21,12 +21,24 @@ async function openIn(t, lang, hash, ...held) {
   t.after(() => context.close());
   await context.addInitScript(([lang, held]) => {
     localStorage.setItem("duomu.lang", JSON.stringify(lang));
-    const sent = window.__sent = { texts: [], ids: [], items: [], logins: [], inboxLogins: [], login: "", baseLogin: "", fail: false, release: null, releases: {} }, arrived = new Set();
+    const sent = window.__sent = { texts: [], ids: [], items: [], logins: [], bodies: [], inboxLogins: [], login: "", baseLogin: "", reminders: {}, fail: false, release: null, releases: {} }, arrived = new Set();
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
       const rewriteBody = (init, body) => ({ ...init, body: JSON.stringify(body) });
       window.fetch = async (input, init = {}) => {
         const url = new URL(typeof input === "string" ? input : input.url, location.origin);
+        if (url.pathname === "/api/inbox/reminder") {
+          if (init?.body) {
+            const body = JSON.parse(init.body), rec = sent.reminders[body.id];
+            if (!rec) return Response.json({ error: "not found" }, { status: 404 });
+            rec.text_rev = (rec.text_rev || 0) + 1;
+            if (body.discard) rec.send = { state: "discarded" };
+            else rec.draft = body.draft;
+            return Response.json({ text_rev: rec.text_rev });
+          }
+          const rec = sent.reminders[url.searchParams.get("id")];
+          return rec ? Response.json(rec) : Response.json({ error: "not found" }, { status: 404 });
+        }
         if (url.pathname === "/api/inbox") {
           const res = await demo(input, init);
           const body = await res.json();
@@ -55,6 +67,7 @@ async function openIn(t, lang, hash, ...held) {
         sent.ids.push(said.client_id);
         sent.items.push(said.id || "");
         sent.logins.push(said.login || "");
+        sent.bodies.push(said);
         await new Promise((go) => { sent.release = sent.releases[path] = go; });
         const replayed = said.report_replay && arrived.has(said.client_id);
         if (sent.lost === "request") throw new TypeError("Failed to fetch");
@@ -407,6 +420,61 @@ test("GitHub comment: a text typed over the one being sent stays whole", async (
   await release(page);
   await settled(page, "comment");
   assert.equal(await page.locator(GH).inputValue(), "第一条改了");
+});
+
+test("GitHub comment: reopening an edited reminder draft keeps its origin IDs and a different draft does not inherit them", async (t) => {
+  const href = "#/inbox/github/example%2Fshop-api%23412";
+  const page = await open(t, "#/inbox/github/example%2Fshop-web%2391", GITHUB.comment.path);
+  await page.evaluate((href) => {
+    window.__sent.reminders = {
+      e990001: { href, draft: "建议合并。", text_rev: 0 },
+      e990002: { href, draft: "另一份草稿。", text_rev: 0 },
+    };
+    location.hash = `${href}?draft=e990001`;
+  }, href);
+  await value(page, GH, "建议合并。");
+  assert.equal(await page.locator(GH).getAttribute("data-reminder"), "e990001");
+  await page.locator(GH).fill("建议合并，稍后上线。");
+  await openItem(page, OTHER, "comment");
+  await page.evaluate((href) => { location.hash = `${href}?draft=e990001`; }, href);
+  await page.locator(`[data-gh-current="${FIRST}"] [data-gh-input]`).waitFor();
+  await value(page, GH, "建议合并，稍后上线。");
+  await page.waitForFunction((sel) => document.querySelector(sel)?.dataset.reminder === "e990001", GH);
+  await sendGitHub(page, "comment", 1);
+  const firstBody = await page.evaluate(() => window.__sent.bodies[0]);
+  assert.equal(firstBody.text, "建议合并，稍后上线。");
+  assert.equal(firstBody.reminder_entry_id, "e990001");
+  assert.equal(typeof firstBody.draft_text_rev, "number");
+  assert.ok(firstBody.draft_text_rev >= 1, `expected draft_text_rev >= 1, got ${firstBody.draft_text_rev}`);
+  await release(page);
+  await value(page, GH, "");
+  await settled(page, "comment");
+
+  // A new comment typed afterward must not inherit the settled reminder's origin.
+  await page.locator(GH).fill("全新评论");
+  assert.equal(await page.locator(GH).getAttribute("data-reminder"), "");
+  await sendGitHub(page, "comment", 2);
+  const secondBody = await page.evaluate(() => window.__sent.bodies[1]);
+  assert.equal(secondBody.text, "全新评论");
+  assert.equal(secondBody.reminder_entry_id, undefined);
+  assert.equal(secondBody.draft_text_rev, undefined);
+  await release(page);
+  await value(page, GH, "");
+
+  // Opening a different reminder link while a manual draft exists must not attach its origin.
+  await page.locator(GH).fill("手动草稿");
+  await openItem(page, OTHER, "comment");
+  await page.evaluate((href) => { location.hash = `${href}?draft=e990002`; }, href);
+  await page.locator("#toast, .toast", { hasText: "评论框已有编辑" }).first().waitFor();
+  assert.equal(await page.locator(GH).inputValue(), "手动草稿");
+  assert.equal(await page.locator(GH).getAttribute("data-reminder"), "");
+  await sendGitHub(page, "comment", 3);
+  const thirdBody = await page.evaluate(() => window.__sent.bodies[2]);
+  assert.equal(thirdBody.text, "手动草稿");
+  assert.equal(thirdBody.reminder_entry_id, undefined);
+  assert.equal(thirdBody.draft_text_rev, undefined);
+  await release(page);
+  await value(page, GH, "");
 });
 
 const INPUT = "#inbox-detail [data-conv-input]", HANDOFF = "#inbox-detail [data-conv-send-collie]";

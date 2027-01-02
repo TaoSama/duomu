@@ -33,10 +33,10 @@
   function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, handOffOnce }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
-    let comment = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
+    let comment = "", commentReminder = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by login, mode and item: { login, text, rewritten, through, draft, edit, ephemeral }.
-    // Each (login, mode, item) draft holds { text, taskEdit, cleared } and is the sole restore source.
+    // Each (login, mode, item) draft holds { text, taskEdit, cleared, reminder } and is the sole restore source.
     const slotKey = (login, id, kind) => JSON.stringify([login || "", kind, id]);
     const outgoing = new Map(), drafts = new Map();
     const waiting = (id, kind, login = data.login) => { const out = outgoing.get(slotKey(login, id, kind)); return out?.through ? null : out; };
@@ -79,11 +79,14 @@
         toast(tx("gh.cannotComment", "这条 GitHub 事项当前无法评论，草稿未填入。"), "attn");
       } else if (mode !== "comment") {
         return;
+      } else if (commentReminder === linked.draft.id && comment) {
+        linked.prefilled = linked.draft.id;
+        sig = "";
       } else if (linked.edited || comment) {
         toast(tx("gh.commentEdited", "评论框已有编辑，草稿未填入。可从聊天再次打开草稿。"), "attn");
       } else {
         comment = linked.draft.text;
-        linked.prefilled = linked.draft.id;
+        commentReminder = linked.prefilled = linked.draft.id;
         sig = "";
       }
       linked.draft = null;
@@ -179,7 +182,7 @@
         `<button type="button" role="tab" aria-selected="${mode === k}" class="conv-mode${mode === k ? " on" : ""}" data-gh-mode="${k}">${ico(i)}<span>${l}</span></button>`).join("")}</div>` : "";
       const hint = collie ? tx("gh.hintDuomu", "附带链接、状态和最近动态 · 只发给 Duomu") : tx("gh.hintComment", "以你本人身份评论到 {ref}，仓库可见的人都能看到", { ref: ref(it) });
       return `<div class="conv-dock">${tabs}<div class="conv-dock-body"><div class="conv-dock-hint">${ico(collie ? "bot" : "send")}<span>${esc(hint)}</span></div>
-        <div class="cbox conv-cbox">${collie ? `<div class="pb-gh-dock-slot" data-gh-prompt-slot>${window.duomuPromptButtons?.buttons(window.duomuPromptButtons.inboxActions?.("github") ?? ["tasks", "pr"], "dock", { surface: "github" }) || ""}</div>` : ""}<textarea class="conv-input" data-gh-input data-gh-draft="${collie ? "collie" : "comment"}" data-reminder="${esc(!collie && linked?.prefilled || "")}" rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
+        <div class="cbox conv-cbox">${collie ? `<div class="pb-gh-dock-slot" data-gh-prompt-slot>${window.duomuPromptButtons?.buttons(window.duomuPromptButtons.inboxActions?.("github") ?? ["tasks", "pr"], "dock", { surface: "github" }) || ""}</div>` : ""}<textarea class="conv-input" data-gh-input data-gh-draft="${collie ? "collie" : "comment"}" data-reminder="${esc(!collie && (commentReminder || linked?.prefilled) || "")}" rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
         <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? tx("inbox.modeDuomu", "发给 Duomu") : tx("doc.kindComment", "评论"), collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
     }
 
@@ -198,6 +201,7 @@
       data = { ...next?.view, canRead: next?.can_read, readBack: next?.read_back, on: next?.on, starting: !next?.view && next?.error, settings: next?.view?.settings || next?.settings };
       const accountChanged = shownAccount !== data.login;
       if (accountChanged) {
+        if (shownAccount) linked = null;
         shownAccount = data.login;
         seen.clear();
         select("");
@@ -276,6 +280,7 @@
       const cd = it ? drafts.get(slotKey(data.login, id, "comment")) : null;
       const td = it ? drafts.get(slotKey(data.login, id, "collie")) : null;
       comment = cd ? cd.text : "";
+      commentReminder = cd?.reminder || "";
       task = td ? td.text : (it ? defaultTask(it) : "");
       taskEdit = td?.taskEdit || {};
     }
@@ -439,14 +444,20 @@
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
       if (next) {
         rec.text = next;
-        if (!isComment && (!rec.taskEdit || rec.taskEdit === out.edit)) rec.taskEdit = {};
+        if (isComment) rec.reminder = "";
+        else if (!rec.taskEdit || rec.taskEdit === out.edit) rec.taskEdit = {};
       } else {
         drafts.delete(key);
       }
       if (!open) return;
-      if (isComment) comment = next;
+      if (isComment) {
+        comment = next;
+        commentReminder = "";
+        if (linked) linked.prefilled = "";
+      }
       else { task = next; taskEdit = next ? rec.taskEdit : {}; }
       if (!box) return;
+      if (isComment) box.dataset.reminder = "";
       const { selectionStart: start, selectionEnd: end } = box;
       box.value = next;
       box.setSelectionRange(Math.max(0, start - gone), Math.max(0, end - gone));
@@ -454,7 +465,7 @@
 
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
-      const reminder = isComment && linked?.prefilled;
+      const reminder = isComment ? (commentReminder || linked?.prefilled || "") : "";
       const kind = mode, key = slotKey(login, it.id, kind);
       if (waiting(it.id, kind, login)) return;
       const text0 = isComment ? comment : task, note = text0.trim();
@@ -463,7 +474,7 @@
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       if (waiting(it.id, kind, login)) return;
       const hadDraft = drafts.has(key);
-      const draft = hadDraft ? drafts.get(key) : { text: text0, taskEdit: null, cleared: false };
+      const draft = hadDraft ? drafts.get(key) : { text: text0, taskEdit: null, cleared: false, reminder };
       if (!hadDraft) drafts.set(key, draft);
       const out = { login, text: text0, rewritten: false, through: false, draft, edit, ephemeral: !isComment && !hadDraft };
       busy(button);
@@ -524,22 +535,33 @@
         if (out && (touchesSent || !value.startsWith(out.text))) out.rewritten = true;
         touchesSent = false;
         const isComment = mode === "comment", nextEdit = isComment ? null : (taskEdit = {});
+        const prevReminder = isComment ? (commentReminder || linked?.prefilled || "") : "";
         if (!value) {
-          if (out) drafts.set(key, { text: "", taskEdit: nextEdit, cleared: true });
+          if (out) drafts.set(key, { text: "", taskEdit: nextEdit, cleared: true, reminder: "" });
           else drafts.delete(key);
+          if (isComment) {
+            commentReminder = "";
+            if (linked) linked.prefilled = "";
+          }
         } else {
           const prev = drafts.get(key);
           if (out && !out.rewritten && prev === out.draft && !prev.cleared) {
             prev.text = value;
             prev.taskEdit = nextEdit;
           } else {
-            drafts.set(key, { text: value, taskEdit: nextEdit, cleared: false });
+            const reminder = isComment && !out ? prevReminder : "";
+            drafts.set(key, { text: value, taskEdit: nextEdit, cleared: false, reminder });
+            if (isComment) {
+              commentReminder = reminder;
+              if (!reminder && linked) linked.prefilled = "";
+            }
           }
         }
         if (isComment) {
           if (linked) linked.edited = true;
           comment = value;
-          if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
+          e.target.dataset.reminder = commentReminder;
+          if (!out && prevReminder) editDraft?.(prevReminder, comment);
         }
         else task = value;
       }
