@@ -460,7 +460,7 @@ func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnap
 		if publishedBackup {
 			prevDBPath = backupPath
 			if prevDir != "" {
-				prunePreSwapDBs(prevDir, haPrevDBKeep)
+				prunePreSwapDBs(prevDir, haPrevDBKeep, filepath.Base(backupPath))
 			}
 		} else {
 			prevDBPath = stagingBackup
@@ -861,20 +861,11 @@ func preservePreSwapDBStaged(realDir, dbPath, incomingPath string, requireExisti
 	if err != nil {
 		return "", "", "", err
 	}
-	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
-	name := "herd-" + stamp + ".db"
-	backupPath = filepath.Join(prevDir, name)
-	for seq := 1; ; seq++ {
-		_, statErr := os.Lstat(backupPath)
-		if os.IsNotExist(statErr) {
-			break
-		}
-		if statErr != nil {
-			return "", "", "", statErr
-		}
-		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
-		backupPath = filepath.Join(prevDir, name)
+	name, err := nextPreSwapDBName(prevDir, time.Now().UTC())
+	if err != nil {
+		return "", "", "", err
 	}
+	backupPath = filepath.Join(prevDir, name)
 	stagingName := name + ".pending"
 	stagingPath = filepath.Join(prevDir, stagingName)
 	_ = os.Remove(stagingPath)
@@ -915,9 +906,18 @@ func cleanPreSwapDBDir(dataDir string) {
 	}
 	liveFI, liveErr := os.Lstat(filepath.Join(dataDir, "herd.db"))
 	var (
-		dirty     bool
-		published bool
+		dirty          bool
+		publishedNames []string
 	)
+	var maxPublishedSeq uint64
+	for _, e := range entries {
+		n := e.Name()
+		if strings.HasPrefix(n, "herd-") && strings.HasSuffix(n, ".db") {
+			if s := parsePreSwapSeq(n); s > maxPublishedSeq {
+				maxPublishedSeq = s
+			}
+		}
+	}
 	for _, e := range entries {
 		name := e.Name()
 		p := filepath.Join(prevDir, name)
@@ -937,25 +937,36 @@ func cleanPreSwapDBDir(dataDir string) {
 				continue
 			}
 			// Distinct inode from active herd.db: publish this preserved pre-swap copy!
+			// Give it a strictly newer monotonic sequence if it lacks one or is not
+			// strictly newer than existing published backups, so clock skew can never
+			// sort it older than existing copies.
 			base := strings.TrimSuffix(name, ".pending")
-			if !strings.HasPrefix(base, "herd-") || !strings.HasSuffix(base, ".db") {
-				base = "herd-" + time.Now().UTC().Format("20060102T150405.000000000Z") + ".db"
-			}
-			target := filepath.Join(prevDir, base)
-			stem := strings.TrimSuffix(base, ".db")
-			for seq := 1; ; seq++ {
-				if _, err := os.Lstat(target); os.IsNotExist(err) {
-					break
+			baseSeq := parsePreSwapSeq(base)
+			var targetName string
+			if strings.HasPrefix(base, "herd-") && strings.HasSuffix(base, ".db") && baseSeq > maxPublishedSeq {
+				if _, err := os.Lstat(filepath.Join(prevDir, base)); os.IsNotExist(err) {
+					targetName = base
 				}
-				target = filepath.Join(prevDir, fmt.Sprintf("%s-%d.db", stem, seq))
 			}
+			if targetName == "" {
+				var nameErr error
+				targetName, nameErr = nextPreSwapDBName(prevDir, time.Now().UTC())
+				if nameErr != nil {
+					log.Printf("ha: failed to pick publish name for pre-swap backup %s (leaving intact): %v", name, nameErr)
+					continue
+				}
+			}
+			target := filepath.Join(prevDir, targetName)
 			if renErr := os.Rename(p, target); renErr != nil {
-				log.Printf("ha: failed to publish pre-swap backup %s -> %s (leaving intact): %v", name, filepath.Base(target), renErr)
+				log.Printf("ha: failed to publish pre-swap backup %s -> %s (leaving intact): %v", name, targetName, renErr)
 				continue
 			}
-			log.Printf("ha: published recovered pre-swap backup %s", filepath.Base(target))
+			if s := parsePreSwapSeq(targetName); s > maxPublishedSeq {
+				maxPublishedSeq = s
+			}
+			log.Printf("ha: published recovered pre-swap backup %s", targetName)
 			dirty = true
-			published = true
+			publishedNames = append(publishedNames, targetName)
 			continue
 		}
 		if liveErr == nil && strings.HasPrefix(name, "herd-") && strings.HasSuffix(name, ".db") {
@@ -972,8 +983,8 @@ func cleanPreSwapDBDir(dataDir string) {
 			return
 		}
 	}
-	if published {
-		prunePreSwapDBs(prevDir, haPrevDBKeep)
+	if len(publishedNames) > 0 {
+		prunePreSwapDBs(prevDir, haPrevDBKeep, publishedNames...)
 	}
 }
 
@@ -998,20 +1009,11 @@ func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string, requir
 	if err != nil {
 		return "", "", err
 	}
-	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
-	name := "herd-" + stamp + ".db"
-	backupPath = filepath.Join(prevDir, name)
-	for seq := 1; ; seq++ {
-		_, statErr := os.Lstat(backupPath)
-		if os.IsNotExist(statErr) {
-			break
-		}
-		if statErr != nil {
-			return "", "", statErr
-		}
-		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
-		backupPath = filepath.Join(prevDir, name)
+	name, err := nextPreSwapDBName(prevDir, time.Now().UTC())
+	if err != nil {
+		return "", "", err
 	}
+	backupPath = filepath.Join(prevDir, name)
 	tmpPath := filepath.Join(prevDir, haAtomicTempPrefix+"vacuum-"+randomToken()+".db")
 	cleanup := true
 	defer func() {
@@ -1058,7 +1060,82 @@ func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string, requir
 	return prevDir, backupPath, nil
 }
 
-func prunePreSwapDBs(prevDir string, keep int) {
+// parsePreSwapSeq extracts the monotonic sequence prefix from a pre-swap
+// backup filename "herd-s<digits>-...db" (or ".pending"). Legacy unnumbered
+// wall-clock filenames ("herd-YYYYMMDD...db") return 0.
+func parsePreSwapSeq(name string) uint64 {
+	base := strings.TrimSuffix(name, ".pending")
+	rest, ok := strings.CutPrefix(base, "herd-s")
+	if !ok {
+		return 0
+	}
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return 0
+	}
+	var seq uint64
+	for i := 0; i < dash; i++ {
+		ch := rest[i]
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		seq = seq*10 + uint64(ch-'0')
+	}
+	return seq
+}
+
+// nextPreSwapDBName assigns a strictly monotonic pre-swap backup filename
+// ("herd-s<06d>-<utc-stamp>.db") so handover order never depends on wall-clock
+// monotonicity.
+func nextPreSwapDBName(prevDir string, now time.Time) (string, error) {
+	var (
+		maxSeq   uint64
+		maxStamp string
+	)
+	entries, err := os.ReadDir(prevDir)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	for _, e := range entries {
+		n := e.Name()
+		base := strings.TrimSuffix(n, ".pending")
+		if !strings.HasPrefix(base, "herd-") || !strings.HasSuffix(base, ".db") {
+			continue
+		}
+		if seq := parsePreSwapSeq(base); seq > maxSeq {
+			maxSeq = seq
+		}
+		stampPart := strings.TrimSuffix(strings.TrimPrefix(base, "herd-"), ".db")
+		if strings.HasPrefix(stampPart, "s") {
+			if idx := strings.IndexByte(stampPart, '-'); idx > 0 {
+				stampPart = stampPart[idx+1:]
+			}
+		}
+		if stampPart > maxStamp {
+			maxStamp = stampPart
+		}
+	}
+	stamp := now.UTC().Format("20060102T150405.000000000Z")
+	if maxStamp != "" && stamp < maxStamp {
+		log.Printf("ha: wall clock (%s) is behind existing pre-swap backup (%s); ordering by monotonic sequence s%06d", stamp, maxStamp, maxSeq+1)
+	}
+	for seq := maxSeq + 1; ; seq++ {
+		name := fmt.Sprintf("herd-s%06d-%s.db", seq, stamp)
+		_, statErr := os.Lstat(filepath.Join(prevDir, name))
+		_, pendErr := os.Lstat(filepath.Join(prevDir, name+".pending"))
+		if os.IsNotExist(statErr) && os.IsNotExist(pendErr) {
+			return name, nil
+		}
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+		if pendErr != nil && !os.IsNotExist(pendErr) {
+			return "", pendErr
+		}
+	}
+}
+
+func prunePreSwapDBs(prevDir string, keep int, protect ...string) {
 	if prevDir == "" || keep <= 0 {
 		return
 	}
@@ -1066,6 +1143,12 @@ func prunePreSwapDBs(prevDir string, keep int) {
 	if err != nil {
 		log.Printf("ha: list pre-swap databases: %v", err)
 		return
+	}
+	protected := make(map[string]bool, len(protect))
+	for _, name := range protect {
+		if name != "" {
+			protected[name] = true
+		}
 	}
 	var names []string
 	for _, e := range entries {
@@ -1080,14 +1163,33 @@ func prunePreSwapDBs(prevDir string, keep int) {
 	if len(names) <= keep {
 		return
 	}
-	sort.Strings(names)
-	for _, old := range names[:len(names)-keep] {
+	// Order by monotonic handover sequence first (seq == 0 legacy files sort
+	// before any seq > 0 files), breaking ties by filename. Never prune any
+	// filename in protect (e.g. the copy just published).
+	sort.Slice(names, func(i, j int) bool {
+		si, sj := parsePreSwapSeq(names[i]), parsePreSwapSeq(names[j])
+		if si != sj {
+			return si < sj
+		}
+		return names[i] < names[j]
+	})
+	toDelete := len(names) - keep
+	deleted := 0
+	for _, old := range names {
+		if deleted >= toDelete {
+			break
+		}
+		if protected[old] {
+			continue
+		}
 		p := filepath.Join(prevDir, old)
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Printf("ha: prune pre-swap database %s: %v", old, err)
+			continue
 		}
 		_ = os.Remove(p + "-wal")
 		_ = os.Remove(p + "-shm")
+		deleted++
 	}
 }
 

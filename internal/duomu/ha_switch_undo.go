@@ -68,6 +68,25 @@ func isPromoteSentPending(p *HATransition) bool {
 	return p != nil && p.Action != "failback" && isPromoteSentStage(p.Stage)
 }
 
+func isFailbackDemotedPending(p *HATransition) bool {
+	return p != nil && p.Action == "failback" &&
+		(p.Stage == "failback_sync_pending" || p.Stage == "failback_installing" || p.Stage == "failback_installed")
+}
+
+// minProvenPeerEpoch returns the highest generation this hub has already
+// served, promoted to, confirmed peer demotion at, or installed during
+// failback. A hub never takes over data from a peer older than this floor and
+// never clears its pending record until the peer proves a generation >= floor.
+func minProvenPeerEpoch(lease HALease, pending *HATransition) uint64 {
+	floor := lease.Epoch
+	if pending != nil && pending.Epoch > floor {
+		if pending.Action != "failback" || isFailbackDemotedPending(pending) {
+			floor = pending.Epoch
+		}
+	}
+	return floor
+}
+
 // nextOfSwitch is the only place that says what may follow on what. lease and
 // pending are what this stopped primary saved, peer is the standby answering a
 // claim. While the demoted standby has the latest data, nothing but getting it
@@ -75,20 +94,19 @@ func isPromoteSentPending(p *HATransition) bool {
 // promotion has been sent and not proven (promote_sent / promote_uncertain), a
 // peer answering standby at a lower epoch cannot prove it never promoted and
 // rolled back, so every caller gets haNextNone ("unknown, needs the manual
-// isolation check").
+// isolation check"). Likewise, a peer older than minProvenPeerEpoch (already
+// served or installed) is always rejected with haNextNone.
 func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSwitchState) haNext {
 	back := action == "failback"
 	toStandby := pending != nil && pending.Action != "failback"
 	promoteSent := isPromoteSentPending(pending)
+	floor := minProvenPeerEpoch(lease, pending)
 
 	if peer.Role == "unknown" || peer.Role == "" {
 		return haNextNone
 	}
 	if peer.Role == "primary" {
-		if peer.Epoch < lease.Epoch {
-			return haNextNone
-		}
-		if toStandby && pending.Epoch > 0 && peer.Epoch < pending.Epoch {
+		if peer.Epoch < floor {
 			return haNextNone
 		}
 		switch {
@@ -116,7 +134,7 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 	case pending != nil && !toStandby && back && peer.Epoch == pending.Epoch:
 		return haNextPull
 	case peer.Latest && (lease.Fenced || lease.HolderID != "primary" || peer.Epoch > lease.Epoch):
-		if back && peer.Epoch >= lease.Epoch {
+		if back && peer.Epoch >= floor {
 			return haNextDemote // once more, this hub does not know of the first time
 		}
 	case toStandby && peer.Epoch < pending.Epoch && (pending.OpID == "" || peer.SettledOpID != pending.OpID), // promote was never sent and standby never promoted
@@ -133,13 +151,9 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 // errHAStateUnknown) whenever nextOfSwitch returns haNextNone.
 func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition, peer haSwitchState) (string, error) {
 	toStandby := pending != nil && pending.Action != "failback"
-	if peer.Role == "primary" {
-		if toStandby && pending.Epoch > 0 && peer.Epoch < pending.Epoch {
-			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < handover epoch %d", errHAStateUnknown, peer.Epoch, pending.Epoch)
-		}
-		if peer.Epoch < lease.Epoch {
-			return "unknown", fmt.Errorf("%w: standby primary at stale epoch %d < lease epoch %d", errHAStateUnknown, peer.Epoch, lease.Epoch)
-		}
+	floor := minProvenPeerEpoch(lease, pending)
+	if peer.Role == "primary" && peer.Epoch < floor {
+		return "unknown", fmt.Errorf("%w: %s is primary at stale epoch %d < confirmed epoch %d: check which hub has the latest data, see the runbook", errHAStateUnknown, standbyName, peer.Epoch, floor)
 	}
 	if toStandby && peer.Role == "standby" {
 		if (pending.Epoch > 0 && peer.Epoch >= pending.Epoch) || (pending.OpID != "" && peer.SettledOpID == pending.OpID) {
@@ -148,6 +162,9 @@ func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition
 		if isPromoteSentPending(pending) {
 			return "unknown", fmt.Errorf("%w: promote was already sent (op %s); %s answering standby (epoch=%d) cannot prove it was not rolled back after promoting: confirm peer isolation or recover manually", errHAStateUnknown, pending.OpID, standbyName, peer.Epoch)
 		}
+	}
+	if isFailbackDemotedPending(pending) && peer.Epoch < floor {
+		return "unknown", fmt.Errorf("%w: %s is %s at stale epoch %d < confirmed epoch %d: check which hub has the latest data, see the runbook", errHAStateUnknown, standbyName, peer.Role, peer.Epoch, floor)
 	}
 	peerRole := peer.Role
 	if peerRole == "" || peerRole == "unknown" || isPromoteSentPending(pending) {

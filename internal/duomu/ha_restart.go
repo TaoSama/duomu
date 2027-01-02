@@ -1247,7 +1247,27 @@ func (m *haManager) resumeInstalledFailbackLocked(ctx context.Context, standby W
 	}
 
 	if peer.Role == "primary" {
-		// Standby is already writing on the verified machine: void receipt & clear pending.
+		m.mu.RLock()
+		lease := m.cfg.Lease
+		m.mu.RUnlock()
+		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy) {
+			// Peer is older than what this hub already demoted/installed:
+			// void Installed, keep Pending at the confirmed failback epoch
+			// (demoting Stage from failback_installed -> failback_sync_pending so
+			// a subsequent restart still opens the verified installed DB read-only
+			// while preserving the epoch floor across restarts), and refuse until
+			// the peer proves a generation at least this new.
+			peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, &pCopy, peer)
+			m.mu.Lock()
+			m.installed = nil
+			if m.cfg.Pending != nil && m.cfg.Pending.Action == "failback" && m.cfg.Pending.Stage == "failback_installed" {
+				m.cfg.Pending.Stage = "failback_sync_pending"
+			}
+			_ = m.saveLocalStateLocked()
+			m.mu.Unlock()
+			return m.stayUncertainWithOp("failback", pCopy.OpID, standby, 3, peerRole, rejectErr)
+		}
+		// Standby proved a generation >= floor: void receipt & clear pending.
 		err := fmt.Errorf("%s is already primary at epoch %d", standby.Name, peer.Epoch)
 		m.mu.Lock()
 		now := m.now()
@@ -1263,11 +1283,18 @@ func (m *haManager) resumeInstalledFailbackLocked(ctx context.Context, standby W
 
 	if !standbyMatches {
 		// Rule 3: void ONLY Installed and KEEP Pending; show reason with existing pull-back entry.
+		m.mu.RLock()
+		lease := m.cfg.Lease
+		m.mu.RUnlock()
+		peerRole := peer.Role
+		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy) {
+			peerRole = "unknown"
+		}
 		m.mu.Lock()
 		m.installed = nil
 		_ = m.saveLocalStateLocked()
 		m.mu.Unlock()
-		return m.stayUncertainWithOp("failback", pCopy.OpID, standby, 3, peer.Role,
+		return m.stayUncertainWithOp("failback", pCopy.OpID, standby, 3, peerRole,
 			fmt.Errorf("%s does not match failback handover (epoch=%d want=%d latest=%v op=%q want=%q)",
 				standby.Name, peer.Epoch, pCopy.Epoch, peer.Latest, peer.HandoverOpID, pCopy.OpID))
 	}
