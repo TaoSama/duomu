@@ -242,8 +242,10 @@ type Super struct {
 	topicDoneDirty          bool
 	topicManualClosed       map[string]manualCloseRecord // topics the human manually closed, with their dismissed decisions
 	topicManualDirty        bool
-	topicColors             map[string]int // topic -> persisted palette slot (1..topicColors)
-	topicColorsPending      map[string]int // topic -> color awaiting retry after transient SQLite error
+	topicColors             map[string]int    // topic -> persisted palette slot (1..topicColors)
+	topicColorsPending      map[string]int    // topic -> color awaiting retry after transient SQLite error
+	topicRenames            map[string]string // old topic name -> current topic name after rename/merge
+	topicRenamesLoaded      bool
 	taskIndexAt             time.Time      // last refresh of the generated task index
 	taskIndexSyncNeeded     bool           // generated task index changed and should sync after sp.mu unlocks
 	remindLookAt            time.Time      // when to look again for the daily reminder
@@ -470,6 +472,22 @@ func (sp *Super) bumpTasksVersion() {
 	sp.mu.Lock()
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.loadCallerTokensLocked()
+	sp.notifySubscribersLocked()
+	sp.mu.Unlock()
+}
+
+func (sp *Super) bumpGoalsVersionLocked() {
+	if sp.s != nil {
+		sp.s.goalsVersion.Add(1)
+	}
+	sp.notifySubscribersLocked()
+}
+
+func (sp *Super) bumpGoalsVersion() {
+	if sp.s != nil {
+		sp.s.goalsVersion.Add(1)
+	}
+	sp.mu.Lock()
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()
 }

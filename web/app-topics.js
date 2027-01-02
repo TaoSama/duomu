@@ -14,6 +14,9 @@ duomuApp.register(function* (shared) {
     get refreshTopics() { return refreshTopics; },
     get topicByName() { return (name) => topics.get(name) || null; },
     get goalsChanged() { return goalsChanged; },
+    get goalsVersionChanged() { return goalsVersionChanged; },
+    get ensureGoalsLoaded() { return ensureGoalsLoaded; },
+    get resetGoals() { return resetGoals; },
     get topicFilter() { return filter; },
     get topicWashes() { return washes; },
     get toggleTopicWashes() { return toggleWashes; },
@@ -38,7 +41,7 @@ duomuApp.register(function* (shared) {
   let ready = false, topics = new Map();
   const savedColors = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
-  let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
+  let okr = { loaded: false }, okrLoad = null, okrGen = 0, okrDirty = true, okrPending = false;
   let bar = null, washLayer = null, washRAF = 0;
 
   const rememberTopicColors = (map) => {
@@ -104,29 +107,60 @@ duomuApp.register(function* (shared) {
     }
     const vDuomu = $("#v-duomu");
     if (vDuomuMO && vDuomu) vDuomuMO.observe(vDuomu, { attributes: true, attributeFilter: ["hidden"] });
-    loadGoals(true);
   }
 
   // ───────── goals: memory/okr.md, for the task panel's 目标 tab
+  const goalsVisible = () => {
+    const panelOpen = !!(shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.collapsed && !shared.taskPanel.hasAttribute?.("data-collapsed"));
+    return panelOpen || !!shared.goalReaderOpen;
+  };
   function loadGoals(force) {
-    if ((okrLoad && !force) || (!force && Date.now() - okrAt < GOALS_REFRESH_MS)) return;
+    if (!force && !okrDirty && okr.loaded && !okr.error) return;
+    if (okrLoad) {
+      if (force || okrDirty) okrPending = true;
+      return;
+    }
+    okrDirty = false;
+    okrPending = false;
     const gen = ++okrGen;
     const request = okrLoad = shared.api("/api/super/memory?area=goals", { signal: AbortSignal.timeout(GOALS_REFRESH_MS) }).then(({ files = [] }) => {
       if (gen !== okrGen) return;
       const cur = files.find((f) => f.name === "okr.md"), done = files.find((f) => f.name === "okr-done.md");
       okr = { ...T.parseOKR(cur?.text || ""), loaded: true, exists: !!cur, doneExists: !!done, text: cur?.text || "", doneText: done?.text || "" };
     }).catch((err) => {
-      if (gen === okrGen) okr = { ...okr, error: err.message || String(err) };
+      if (gen === okrGen) {
+        okrDirty = true;
+        okr = { ...okr, error: err.message || String(err) };
+      }
     }).finally(() => {
       if (okrLoad !== request) return;
       okrLoad = null;
-      okrAt = Date.now();
       shared.renderTaskPanel();
+      shared.renderTopicReader?.();
+      if (okrPending) {
+        okrPending = false;
+        if (goalsVisible()) loadGoals(true);
+        else okrDirty = true;
+      }
     });
   }
-  // A goal file saved in the memory page: read it again now.
+  function goalsVersionChanged() {
+    okrDirty = true;
+    if (goalsVisible()) loadGoals(true);
+  }
+  // A goal file saved or deleted in the memory page: invalidate and refresh if visible.
   function goalsChanged(path) {
-    if (GOAL_FILE.test(String(path || ""))) loadGoals(true);
+    if (GOAL_FILE.test(String(path || ""))) goalsVersionChanged();
+  }
+  function ensureGoalsLoaded() {
+    loadGoals(false);
+  }
+  function resetGoals() {
+    okr = { loaded: false };
+    okrDirty = true;
+    okrPending = false;
+    okrGen++;
+    okrLoad = null;
   }
   // The 目标 tab's count and content.
   function taskGoals(opts) {
@@ -135,7 +169,7 @@ duomuApp.register(function* (shared) {
     const count = okr.loaded && !okr.error ? okr.open : null;
     if (opts?.countOnly) return { count, html: "" };
     refreshTopics();
-    return { count, html: T.goalsHTML(okr, topics, esc) };
+    return { count, html: T.goalsHTML(okr, topics, esc, shared.sup?.topic_renames) };
   }
   // The 话题 tab's count and content (returns null if topics_goals is explicitly off).
   function taskTopics(opts) {
@@ -499,6 +533,7 @@ duomuApp.register(function* (shared) {
 
   const topicRuntime = {
     get topics() { return topics; },
+    get topicRenames() { return shared.sup?.topic_renames || null; },
     get okr() { return okr; },
     get bar() { return bar; },
     savedColors,

@@ -736,6 +736,12 @@ duomuApp.register(function* (shared) {
         if (typeof notePlannedHubRestart === "function") notePlannedHubRestart(graceMs);
       }
     });
+    const splitTasksVersion = (raw) => {
+      let v = String(raw ?? "");
+      try { const p = JSON.parse(v); if (typeof p === "string") v = p; } catch {}
+      const sep = v.indexOf("|");
+      return sep < 0 ? { tasks: v, goals: null } : { tasks: v.slice(0, sep), goals: v.slice(sep + 1) };
+    };
     ev.addEventListener("tasks-version", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
@@ -743,7 +749,11 @@ duomuApp.register(function* (shared) {
         (0, shared.$)("#conn").className = "conn on";
         if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       }
-      if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
+      if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) {
+        const prev = splitTasksVersion(lastTasksVersion), next = splitTasksVersion(e.data);
+        if (prev.tasks !== next.tasks) shared.tasksVersionChanged?.();
+        if (next.goals !== null && prev.goals !== next.goals) shared.goalsVersionChanged?.();
+      }
       lastTasksVersion = e.data;
     });
     ev.addEventListener("activity-logs", (e) => {

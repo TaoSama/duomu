@@ -111,8 +111,10 @@ type Server struct {
 	activityLogsVersion atomic.Uint64
 	bookmarksVersion    atomic.Uint64
 	tasksVersion        atomic.Uint64
+	goalsVersion        atomic.Uint64
 	tasksDigestMu       sync.Mutex
 	tasksDigestVer      uint64
+	tasksDigestGoalsVer uint64
 	tasksDigestAt       time.Time
 	tasksDigestVal      string
 	timersDigestMu      sync.Mutex

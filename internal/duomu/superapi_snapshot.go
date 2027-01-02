@@ -92,8 +92,9 @@ type superView struct {
 	// TopicsGoals is always true in snapshots so already-open pre-upgrade
 	// browser tabs keep topics and goals visible until refreshed; Topics lists
 	// the main chat's topics (topics.go).
-	TopicsGoals bool        `json:"topics_goals,omitempty"`
-	Topics      []topicView `json:"topics,omitempty"`
+	TopicsGoals  bool              `json:"topics_goals,omitempty"`
+	Topics       []topicView       `json:"topics,omitempty"`
+	TopicRenames map[string]string `json:"topic_renames,omitempty"`
 	// Follow: the next time Duomu set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
 	// Ended worker capping: beyond the newest endedWorkerSnapshotCap ended
@@ -556,6 +557,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.InboxPending = inboxPend
 	v.ExtLinks = extLinks
 	v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
+	v.TopicRenames = sp.topicRenamesLocked()
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}

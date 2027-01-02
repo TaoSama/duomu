@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
   yield {
     get topicReaderEntries() { return reading?.kind === "topic" ? readerEntries : []; },
     get topicReaderName() { return reading?.kind === "topic" ? reading.name : ""; },
+    get goalReaderOpen() { return !!reading; },
     get syncComposerTopic() { return syncComposerTopic; },
     get syncTopicReaderPlaceholder() { return syncTopicReaderPlaceholder; },
     get topicReaderPlaceholder() { return topicReaderPlaceholder; },
@@ -22,7 +23,7 @@ duomuApp.register(function* (shared) {
 
   let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
   let readerBefore = "", readerFloor = 0, loadingOlder = false, readerLoadGen = 0;
-  let readerIdx = -1, readerTimer = 0, readerBackFocus = null, pendingReaderClose = null;
+  let readerIdx = -1, readerTimer = 0, readerBackFocus = null, readerBackFromTaskPanel = false, pendingReaderClose = null;
   const readerShut = new Map();
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
@@ -124,23 +125,27 @@ duomuApp.register(function* (shared) {
   const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
   const lender = shared.lendRunPane({ isOpen: () => !!reading, dismiss: dismissReader, close: (h) => closeReader(h), sync: syncReader });
   const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
-  function openReader(req, fromHistory = false) {
+  function openReader(req, fromHistory = false, { pushStep = false } = {}) {
     const r = rt();
     if (!r) return;
+    shared.ensureGoalsLoaded?.();
+    const taskPanel = $("#task-panel");
     if (!reading) {
       const ae = document.activeElement;
       readerBackFocus = ae && ae !== document.body && !pane.contains?.(ae) ? ae : null;
+      readerBackFromTaskPanel = !!(readerBackFocus && taskPanel?.contains?.(readerBackFocus));
     }
     const yieldFile = !(0, shared.roomFor)("run");
     if (yieldFile) (0, shared.closeFilePane)();
-    const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
+    const wasPinned = shared.view !== "tasks" && !taskPanel.hidden && !!shared.taskDock?.pinned;
+    const taskPopover = shared.view !== "tasks" && !taskPanel.hidden && !shared.taskDock?.pinned;
     const panelStep = taskPopover && !fromHistory && !!history.state?.taskPanel?.layer;
     if (taskPopover) shared.toggleTaskPanel(false);
     r.closePending();
     r.closeBar(false);
     if (!fromHistory) {
       pendingReaderClose?.finish();
-      lender.stepReader(req, yieldFile, panelStep);
+      lender.stepReader(req, yieldFile, panelStep, { push: pushStep });
       readerShut.delete(history.state?.readerStart ?? shared.navCur);
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
@@ -170,6 +175,9 @@ duomuApp.register(function* (shared) {
     lender.setWidth();
     pane.hidden = false; pane.classList.toggle("is-topic", isTopic);
     $("#app").classList.add("has-run"); runBody.scrollTop = 0;
+    if (wasPinned && typeof shared.taskDock?.canRestore === "function" && !shared.taskDock.canRestore()) {
+      shared.toggleTaskPanel(false);
+    }
     const closeBtn = [...(pane.querySelectorAll?.("[data-run-close]") || [])].find((b) => b.offsetParent !== null) || pane.querySelector?.("[data-run-close]");
     closeBtn?.focus?.({ preventScroll: true });
     if (isTopic) drawTopic(req.name); else drawFile(req.name, req.line);
@@ -178,6 +186,7 @@ duomuApp.register(function* (shared) {
     if (!reading) return;
     pendingReaderClose?.finish();
     const st = history.state || {}, index = readerIdx, req = reading;
+    const delta = shared.navCur - index + 1;
     closeReader();
     const forgetReader = () => {
       readerShut.set(index, req);
@@ -186,13 +195,15 @@ duomuApp.register(function* (shared) {
         history.replaceState({ ...current, reader: undefined, readerStart: undefined }, "");
       }
     };
-    if (!st.reader || shared.navCur !== index || st.leaderChat) { forgetReader(); return; }
+    if (!st.reader || delta < 1 || st.leaderChat) { forgetReader(); return; }
 
     // Joint history can include steps taken inside a file iframe. Prefer the
     // preceding top-level entry and only preserve Forward after a real Back.
     const nav = window.navigation;
-    const previous = nav?.canGoBack && nav.entries()[nav.currentEntry.index - 1];
-    if (nav ? !previous?.sameDocument : history.length <= 1) { forgetReader(); return; }
+    const entries = nav?.canGoBack ? nav.entries() : null;
+    const targetIdx = entries ? nav.currentEntry.index - delta : -1;
+    const previous = entries && targetIdx >= 0 ? entries[targetIdx] : null;
+    if (nav ? !previous?.sameDocument : history.length <= delta) { forgetReader(); return; }
 
     let timer = 0;
     const onBack = (event) => {
@@ -219,7 +230,8 @@ duomuApp.register(function* (shared) {
       // A child-frame Back can leave the app entry in place.
       window.addEventListener("popstate", onBack);
       timer = setTimeout(finish, PANE_CLOSE_MS);
-      history.back();
+      if (delta === 1) history.back();
+      else history.go(-delta);
     }
   }
   function syncReader(st) {
@@ -251,11 +263,15 @@ duomuApp.register(function* (shared) {
     if (runComposer) runComposer.hidden = false;
     const runInput = $("#run-input"), r = rt();
     if (runInput && r) runInput.placeholder = r.tx("collie.replyPlaceholder", "回复…");
-    const back = readerBackFocus; readerBackFocus = null;
+    const back = readerBackFocus, fromTaskPanel = readerBackFromTaskPanel;
+    readerBackFocus = null; readerBackFromTaskPanel = false;
     if (handover) return;
     $("#app").classList.remove("has-run");
     if (back?.isConnected && back.offsetParent !== null) back.focus?.({ preventScroll: true });
-    else if (back && r?.bar && !r.bar.hidden) r.bar.querySelector?.("[data-ptx-bar-toggle]")?.focus?.({ preventScroll: true });
+    else if (fromTaskPanel) {
+      const btn = $("#task-btn");
+      if (btn?.offsetParent !== null) btn?.focus?.({ preventScroll: true });
+    } else if (back && r?.bar && !r.bar.hidden) r.bar.querySelector?.("[data-ptx-bar-toggle]")?.focus?.({ preventScroll: true });
     clearTimeout(readerTimer);
     readerTimer = setTimeout(() => { if (lender.isBorrowed() || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
   }
@@ -268,7 +284,12 @@ duomuApp.register(function* (shared) {
   const entryNumber = (id) => /^e\d+$/.test(id || "") ? Number(id.slice(1)) : 0;
   function renderTopicReader({ scrollBottom = false } = {}) {
     const r = rt();
-    if (!r || reading?.kind !== "topic" || readerLoaded !== reading.name) return;
+    if (!r) return;
+    if (reading?.kind === "file") {
+      drawFile(reading.name, reading.line, { preserveScroll: true });
+      return;
+    }
+    if (reading?.kind !== "topic" || readerLoaded !== reading.name) return;
     const name = reading.name;
     const live = r.chatEntries(), eff = T.effectiveTopics(live);
     const liveById = new Map(live.filter((e) => e?.id).map((e) => [e.id, e]));
@@ -308,7 +329,7 @@ duomuApp.register(function* (shared) {
     const drawn = shared.drawn || {};
     const older = readerBefore
       ? `<button type="button" class="btn small" data-topic-older ${loadingOlder ? 'disabled aria-busy="true"' : ""}>${esc(r.tx("chat.loadOlder", "加载更早消息"))}</button>` : "";
-    const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + (t.scheduled ? "" : older) + T.topicEntriesHTML(merged, {
+    const html = T.topicMetaHTML(t, merged.length, r.okr, esc, r.topicRenames, r.topics) + (t.scheduled ? "" : older) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
       pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
       receiptHTML: typeof globalThis.duomuDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
@@ -372,7 +393,7 @@ duomuApp.register(function* (shared) {
     }
     const req = reading;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: 0 };
-    const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
+    const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc, r.topicRenames, r.topics);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
     if (!refresh) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
     let entries, color, before;
@@ -398,24 +419,34 @@ duomuApp.register(function* (shared) {
     readerLoaded = name;
     renderTopicReader({ scrollBottom: !refresh });
   }
-  function drawFile(name, line) {
+  function drawFile(name, line, { preserveScroll = false } = {}) {
     const r = rt();
-    $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;
-    runBox.innerHTML = T.sourceHTML(name, name === "okr.md" ? r.okr.text : r.okr.doneText, line, esc);
-    runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
+    const title = `<span class="mono">${esc(name)}</span>`;
+    if ($("#run-title").innerHTML !== title) $("#run-title").innerHTML = title;
+    const html = T.sourceHTML(name, name === "okr.md" ? r.okr.text : r.okr.doneText, line, esc);
+    if (html === readerSig && preserveScroll) return;
+    const prevTop = preserveScroll ? runBody.scrollTop : 0;
+    readerSig = html;
+    runBox.innerHTML = html;
+    if (preserveScroll) runBody.scrollTop = prevTop;
+    else runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
   }
   const openTopic = (name) => rt()?.topics.has(name) && openReader({ kind: "topic", name });
   function reloadTopicForRevision() {
     if (reading?.kind === "topic") drawTopic(reading.name);
   }
-  const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
+  const openGoalFile = (name, line, opts) => openReader({ kind: "file", name, line }, false, opts);
   document.addEventListener("click", (ev) => {
     if (!rt()) return;
     const t = ev.target;
     const open = t.closest?.("[data-pt-open]");
     if (open) { ev.preventDefault(); ev.stopPropagation(); openTopic(open.dataset.ptOpen); return; }
     const line = t.closest?.("[data-pt-okr]");
-    if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
+    if (line) {
+      ev.preventDefault(); ev.stopPropagation();
+      openGoalFile("okr.md", Number(line.dataset.ptOkr), { pushStep: !!(reading?.kind === "topic" && line.closest?.("#run-view")) });
+      return;
+    }
     if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); return; }
     if (t.closest?.("#run-thread [data-topic-older]")) { loadOlderTopicEntries(); return; }
     const go = reading?.kind === "topic" && t.closest?.("#run-thread a.re[data-goto]");

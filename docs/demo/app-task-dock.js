@@ -56,7 +56,16 @@ duomuApp.register(function* (shared) {
   }
 
   function availableWidth(frame = view.getBoundingClientRect()) {
-    return narrow() ? 0 : Math.min(MAX_WIDTH, Math.floor(frame.width) - MIN_CHAT - INSET * 2);
+    if (narrow()) return 0;
+    let w = frame.width;
+    if (shared.wideMQ?.matches && typeof shared.besideW === "function") {
+      const beside = shared.besideW();
+      if (beside > 0) {
+        const sideW = $(".side")?.offsetWidth || 0;
+        w = Math.min(w, innerWidth - sideW - beside);
+      }
+    }
+    return Math.min(MAX_WIDTH, Math.floor(w) - MIN_CHAT - INSET * 2);
   }
 
   // Room for a panel docked beside a conversation of this frame; 0 when it

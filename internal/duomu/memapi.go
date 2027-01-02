@@ -520,12 +520,23 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.sup.bumpTasksVersion()
 		}
+	} else if isGoalMemRel(rel) {
+		if heldLock {
+			s.sup.bumpGoalsVersionLocked()
+		} else {
+			s.sup.bumpGoalsVersion()
+		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func isTaskMemRel(rel string) bool {
 	return strings.HasPrefix(filepath.ToSlash(rel), "tasks/")
+}
+
+func isGoalMemRel(rel string) bool {
+	p := filepath.ToSlash(rel)
+	return p == goalsFile || p == goalsDoneFile
 }
 
 // memRel is a memory file's path relative to memory/, if the page may change it.
@@ -581,6 +592,12 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 			s.sup.bumpTasksVersionLocked()
 		} else {
 			s.sup.bumpTasksVersion()
+		}
+	} else if isGoalMemRel(rel) {
+		if heldLock {
+			s.sup.bumpGoalsVersionLocked()
+		} else {
+			s.sup.bumpGoalsVersion()
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

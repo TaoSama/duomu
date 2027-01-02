@@ -104,13 +104,15 @@ duomuApp.register(function* (shared) {
       setWidth: () => (0, shared.setBesideW)("run", shared.store.get("runW", 0) || RUN_W),
     };
   }
-  function stepReader(req, yieldFile, panelStep) {
+  function stepReader(req, yieldFile, panelStep, { push = false } = {}) {
     pendingPaneBack?.finish();
     const st = history.state || {};
     const fileGone = yieldFile ? { file: undefined } : {};
     if ((shared.runOpen || activeBorrower()) && (st.run || st.reader)) {
-      history.replaceState({ ...st, ...fileGone, run: undefined, runStart: undefined,
-        reader: req, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+      const next = { ...fileGone, run: undefined, runStart: undefined,
+        reader: req, readerStart: st.readerStart ?? st.runStart ?? shared.navCur };
+      if (push) (0, shared.layerStep)(next);
+      else history.replaceState({ ...st, ...next }, "");
     } else if (panelStep) {
       history.replaceState({ ...st, ...fileGone, reader: req, readerStart: shared.navCur }, "");
     } else (0, shared.layerStep)({ reader: req, readerStart: shared.navCur + 1 });

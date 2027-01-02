@@ -349,12 +349,15 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 	}
 
 	revision := sp.st.ChatRevision + 1
-	txRes, err := sp.writeTopicChangesTx(tx, req.To, plan, revision)
+	txRes, err := sp.writeTopicChangesTx(tx, req.From, req.To, plan, revision)
 	if err != nil {
 		return result, err
 	}
 	if err := tx.Commit(); err != nil {
 		return result, err
+	}
+	if req.From != "" && req.To != "" && req.From != req.To {
+		sp.topicRenamesLoaded = false
 	}
 	nextEntries := txRes.nextEntries
 
@@ -434,7 +437,7 @@ type topicOrganizeTxResult struct {
 	nextSearchDeleteGen uint64
 }
 
-func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revision int) (topicOrganizeTxResult, error) {
+func (sp *Super) writeTopicChangesTx(tx *sql.Tx, from, to string, plan topicPlan, revision int) (topicOrganizeTxResult, error) {
 	var res topicOrganizeTxResult
 	beforeResolver, err := loadSearchProjectResolverTopicsTx(tx, sp.st, plan.affected)
 	if err != nil {
@@ -685,6 +688,19 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 
 	if newRow {
 		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+			return res, err
+		}
+	}
+	if from != "" && to != "" && from != to {
+		now := time.Now().Unix()
+		if _, err := tx.Exec(`INSERT INTO topic_renames(old_name, new_name, updated_at) VALUES(?, ?, ?)
+			ON CONFLICT(old_name) DO UPDATE SET new_name=excluded.new_name, updated_at=excluded.updated_at`, from, to, now); err != nil {
+			return res, err
+		}
+		if _, err := tx.Exec(`UPDATE topic_renames SET new_name=?, updated_at=? WHERE new_name=?`, to, now, from); err != nil {
+			return res, err
+		}
+		if _, err := tx.Exec(`DELETE FROM topic_renames WHERE old_name = new_name`); err != nil {
 			return res, err
 		}
 	}

@@ -48,38 +48,113 @@
     return validColor(color) || savedColorOf(savedColors, name) || colorOf(name);
   }
 
+  // Target/limit phrasing immediately before or after a percentage indicates a
+  // KPI threshold (e.g. "降到 0.5% 以下", "under 1%"), not current progress.
+  const PCT_TARGET_BEFORE_RE = /(?:降到|压到|降?至|达到|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标(?:为|是)?|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal|reach)\b)\s*$/i;
+  const PCT_TARGET_AFTER_RE = /^\s*(?:以下|以内|以上|左右|目标|阈值)/;
+  const EXPLICIT_PROGRESS_BEFORE_RE = /(?:进度|已完成|完成|推进|目前|当前|progress|done|completed?|current(?:ly)?)\s*[:：=]?\s*$/i;
+  const EXPLICIT_PROGRESS_AFTER_RE = /^\s*(?:已完成|完成|done|completed?)\b/i;
+
+  function parseProgress(detail, status) {
+    // Strip URLs and calendar dates (YYYY/M/D or M/D/YYYY) before scanning numbers.
+    const clean = String(detail || "")
+      .replace(/https?:\/\/\S+/gi, " ")
+      .replace(/(?<!\d)(?:\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{2,4})(?!\d)/g, " ");
+    let explicitPct = null, barePct = null;
+    for (const m of clean.matchAll(/(?<![\d.])(-?)(\d+(?:\.\d+)?)\s*%/g)) {
+      if (m[1]) continue;
+      const v = Number(m[2]);
+      if (!Number.isFinite(v)) continue;
+      const before = clean.slice(0, m.index), after = clean.slice(m.index + m[0].length);
+      if (PCT_TARGET_BEFORE_RE.test(before) || PCT_TARGET_AFTER_RE.test(after)) continue;
+      const val = Math.min(1, v / 100);
+      if (EXPLICIT_PROGRESS_BEFORE_RE.test(before) || EXPLICIT_PROGRESS_AFTER_RE.test(after)) {
+        if (explicitPct === null) explicitPct = val;
+      } else if (barePct === null) {
+        barePct = val;
+      }
+    }
+    let explicitFrac = null, bareFrac = null;
+    for (const m of clean.matchAll(/(?<![\d./])(-?)(\d+)\s*\/\s*(-?\d+)(?![\d./])/g)) {
+      if (m[1]) continue;
+      const num = Number(m[2]), den = Number(m[3]);
+      if (den <= 0) continue;
+      const before = clean.slice(0, m.index), after = clean.slice(m.index + m[0].length);
+      const val = Math.min(1, num / den);
+      if (EXPLICIT_PROGRESS_BEFORE_RE.test(before) || EXPLICIT_PROGRESS_AFTER_RE.test(after)) {
+        if (explicitFrac === null) explicitFrac = val;
+      } else if (bareFrac === null) {
+        bareFrac = val;
+      }
+    }
+    // Unified rule: explicit progress wording wins first; unstarted [ ] items
+    // without explicit progress stay at 0/RING; otherwise n/m wins over bare %.
+    if (explicitPct !== null) return explicitPct;
+    if (explicitFrac !== null) return explicitFrac;
+    if (status === "todo") return null;
+    if (bareFrac !== null) return bareFrac;
+    if (barePct !== null) return barePct;
+    return null;
+  }
+
+  function buildOKRItem(title, detail, status, line, topic, extraTrig = "") {
+    const trig = (detail.match(/触发[:：]\s*(.+)$/) || [])[1] || extraTrig || "";
+    const state = status === "done" ? "done" : status === "doing" ? "doing"
+      : /已就绪|可启动|ready/i.test(trig || detail) ? "ready" : /待确认|待拍板|拍板/.test(detail) ? "confirm" : "waiting";
+    const parsedProgress = state === "done" ? 1 : parseProgress(detail, status);
+    const progress = parsedProgress ?? (RING[state] || 0);
+    const trimmedTrig = trig.trim();
+    const withoutParen = trimmedTrig.replace(/[（(].*$/, "").trim();
+    const shortTrig = withoutParen || trimmedTrig.replace(/^[（(]+|[）)]+$/g, "").trim();
+    const cue = {
+      done: tx("topic.cue.done", "已完成"),
+      doing: tx("topic.cue.doing", "推进中"),
+      ready: tx("topic.cue.ready", "条件已就绪"),
+      confirm: tx("topic.cue.confirm", "待确认"),
+    }[state] || (shortTrig.length > CUE_MAX ? shortTrig.slice(0, CUE_MAX) + "…" : shortTrig);
+    return { title, detail, status, state, progress, cue, line, topic };
+  }
+
   // memory/okr.md: a "## " heading per objective, "- [ ] / [~] / [x]" lines
   // for its key results, "**title**：detail", "触发：condition", and a link to
   // a topic as "（话题：name）" at the end.
   function parseOKR(md) {
     const objs = [];
-    let cur = null, line = 0;
-    for (const raw of String(md || "").split("\n")) {
+    let cur = null, last = null, line = 0;
+    for (const raw of String(md || "").split(/\r?\n/)) {
       line++;
       const t = raw.trim();
-      if (/^#{2,3}\s/.test(t)) { cur = { title: t.replace(/^#+\s*/, ""), line, items: [] }; objs.push(cur); continue; }
+      if (/^#{2,3}\s/.test(t)) { cur = { title: t.replace(/^#+\s*/, ""), line, items: [] }; objs.push(cur); last = null; continue; }
       const m = raw.match(/^\s*[-*+]\s+`?\[([ xX~/])\]`?\s+(.+)$/);
-      if (!m || !cur) continue;
-      const status = /x/i.test(m[1]) ? "done" : /[~/]/.test(m[1]) ? "doing" : "todo";
-      let topic = "";
-      const body = m[2].replace(/[（(]话题[:：]\s*(.+?)[）)]\s*$/, (_, n) => { topic = n.trim(); return ""; }).trim();
-      const bm = body.match(/^\*\*(.+?)\*\*(?:\s*[:：]\s*(.*))?$/);
-      const title = (bm ? bm[1] : body.split("：")[0]).trim();
-      const detail = (bm ? bm[2] || "" : body.split("：").slice(1).join("：")).trim();
-      const trig = (detail.match(/触发[:：]\s*(.+)$/) || [])[1] || "";
-      const state = status === "done" ? "done" : status === "doing" ? "doing"
-        : /已就绪|可启动|ready/i.test(trig || detail) ? "ready" : /待确认|待拍板|拍板/.test(detail) ? "confirm" : "waiting";
-      const pct = detail.match(/(\d{1,3})\s*%/), frac = detail.match(/(\d+)\s*\/\s*(\d+)/);
-      const progress = state === "done" ? 1 : pct ? Math.min(1, +pct[1] / 100)
-        : frac && +frac[2] > 0 ? Math.min(1, frac[1] / frac[2]) : RING[state] || 0;
-      const shortTrig = trig.replace(/[（(].*$/, "");
-      const cue = {
-        done: tx("topic.cue.done", "已完成"),
-        doing: tx("topic.cue.doing", "推进中"),
-        ready: tx("topic.cue.ready", "条件已就绪"),
-        confirm: tx("topic.cue.confirm", "待确认"),
-      }[state] || (shortTrig.length > CUE_MAX ? shortTrig.slice(0, CUE_MAX) + "…" : shortTrig);
-      cur.items.push({ title, detail, status, state, progress, cue, line, topic });
+      if (m && cur) {
+        const status = /x/i.test(m[1]) ? "done" : /[~/]/.test(m[1]) ? "doing" : "todo";
+        let topic = "";
+        const body = m[2].replace(/[（(]话题[:：]\s*(.+?)[）)]\s*$/, (_, n) => { topic = n.trim(); return ""; }).trim();
+        const bm = body.match(/^\*\*(.+?)\*\*(?:\s*[:：]\s*(.*))?$/);
+        let title, detail;
+        if (bm) {
+          title = bm[1].trim();
+          detail = (bm[2] || "").trim();
+        } else {
+          // Split unbolded lines on fullwidth "：" or ASCII ":" that is not a URL scheme (://) or time (14:30).
+          const cm = body.match(/^(.+?)(?:：|(?<!\d):(?!\/\/)|:(?=\s|$))\s*(.*)$/);
+          title = (cm ? cm[1] : body).trim();
+          detail = (cm ? cm[2] : "").trim();
+        }
+        const item = buildOKRItem(title, detail, status, line, topic);
+        cur.items.push(item);
+        last = item;
+        continue;
+      }
+      if (last && cur) {
+        const tm = raw.match(/^(?:\s+(?:[-*+]\s+)?|\s*)触发[:：]\s*(.+)$/);
+        if (tm) {
+          const updated = buildOKRItem(last.title, last.detail, last.status, last.line, last.topic, tm[1].trim());
+          Object.assign(last, updated);
+          continue;
+        }
+      }
+      last = null;
     }
     const rank = { doing: 0, ready: 1, confirm: 2, waiting: 2, done: 3 };
     for (const o of objs) {
@@ -88,6 +163,14 @@
     }
     const kept = objs.filter((o) => o.items.length);
     return { objs: kept, open: kept.reduce((s, o) => s + o.items.length - o.done, 0) };
+  }
+
+  function resolveGoalTopic(name, topics, topicRenames) {
+    if (!name || !topics) return null;
+    const direct = topics.get(name);
+    if (direct) return direct;
+    const mapped = topicRenames && typeof topicRenames === "object" ? topicRenames[name] : "";
+    return mapped ? (topics.get(mapped) || null) : null;
   }
 
   const isChatEntry = (e) => !!e && (!e.role || e.role === "user" || e.role === "collie");
@@ -336,20 +419,23 @@
 
   // The task panel's 目标 tab: an objective a group, its key results with a
   // ring; one linked to a topic opens the topic, the others their line in okr.md.
-  function goalsHTML(okr, topics, esc) {
+  function goalsHTML(okr, topics, esc, topicRenames = null) {
     if (okr.error) return `<div class="tp-empty" role="status">${esc(tx("task.readErr", "读取失败：{err}", { err: okr.error }))}</div>`;
     if (!okr.loaded) return `<div class="tp-empty" role="status">${esc(tx("common.loading", "加载中…"))}</div>`;
     const objs = okr.objs || [];
     const viewOkr = esc(tx("topic.viewOkr", "在 okr.md 中查看"));
     const cueMap = { done: tx("topic.cue.done", "已完成"), doing: tx("topic.cue.doing", "推进中"), ready: tx("topic.cue.ready", "条件已就绪"), confirm: tx("topic.cue.confirm", "待确认") };
     const groups = objs.map((o) => `<section class="ptg-obj"><div class="ptg-h"><button type="button" class="ptg-t" data-pt-okr="${o.line}" title="${viewOkr}">${esc(o.title)}</button><small>${o.done}/${o.items.length}</small></div>${o.items.map((it) => {
-      const t = it.topic && topics.get(it.topic);
+      const t = resolveGoalTopic(it.topic, topics, topicRenames);
       const act = t ? `data-pt-open="${esc(t.name)}" title="${esc(tx("topic.readTopic", "读话题「{name}」", { name: t.name }))}"` : `data-pt-okr="${it.line}" title="${viewOkr}"`;
       const cueText = cueMap[it.state] || it.cue;
       return `<button type="button" class="ptg-kr is-${it.state}" ${act}>${ring(it)}<span class="ptg-kr-t">${esc(it.title)}</span>${t ? dot(t) : ""}<span class="pt-cue${it.state === "confirm" ? " is-pending" : ""}">${esc(cueText)}</span></button>`;
     }).join("")}</section>`).join("");
     const empty = groups ? "" : `<div class="tp-empty">${esc(tx("topic.empty", "还没有目标"))}<span>${esc(tx("topic.emptySub", "Duomu 会把你定的目标记在 memory/okr.md，一个目标一组。"))}</span></div>`;
-    const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button>${okr.doneExists ? `<span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">${esc(tx("topic.archived", "已归档"))} <span class="mono">okr-done.md</span></button>` : ""}</div>` : "";
+    const footParts = [];
+    if (okr.exists) footParts.push(`<button type="button" data-pt-okr="1" class="mono">okr.md</button>`);
+    if (okr.doneExists) footParts.push(`<button type="button" data-pt-okr-done class="pt-link">${esc(tx("topic.archived", "已归档"))} <span class="mono">okr-done.md</span></button>`);
+    const foot = footParts.length ? `<div class="ptg-foot">${footParts.join('<span aria-hidden="true">·</span>')}</div>` : "";
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
 
@@ -492,12 +578,16 @@
   function sourceHTML(name, text, line, esc) {
     const extra = name === "okr.md" ? tx("topic.sourceNoteOkr", " · 完成超过 3 天的条目由 Dream 归档") : "";
     const note = esc(tx("topic.sourceNote", "memory/{name} · Duomu 维护，人可以直接改{extra}", { name, extra }));
-    const lines = String(text || "").split("\n").map((l, i) => `<span class="pt-src-l${i + 1 === line ? " on" : ""}" data-n="${i + 1}">${esc(l) || " "}</span>`).join("");
+    const lines = String(text || "").split(/\r?\n/).map((l, i) => `<span class="pt-src-l${i + 1 === line ? " on" : ""}" data-n="${i + 1}">${esc(l) || " "}</span>`).join("");
     return `<div class="pt-run-meta">${note}</div><pre class="pt-src">${lines}</pre>`;
   }
   // Topic reader header metadata and message rows (pure markup).
-  function topicMetaHTML(t, n, okr, esc) {
-    const goal = okr?.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
+  function topicMetaHTML(t, n, okr, esc, topicRenames = null, topics = null) {
+    const goal = okr?.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => {
+      if (!x.it.topic) return false;
+      if (x.it.topic === t.name) return true;
+      return !topics?.has?.(x.it.topic) && topicRenames?.[x.it.topic] === t.name;
+    });
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
     const status = t.scheduled && t.state === "done" ? "" : `${cue(t)} · `;
     const worker = t.worker ? `<span class="mono">${esc(t.worker)}</span> · ` : "";

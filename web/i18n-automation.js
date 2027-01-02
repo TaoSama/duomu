@@ -161,6 +161,8 @@
     "mem.grpLegacyNote": ["等下次做梦或换会话时拆进 memory/", "Will be migrated into memory/ on next dream or rotation"],
     "mem.grpTasks": ["进行中的任务", "Active tasks"],
     "mem.grpTasksNote": ["一件事一个文件，每次都读", "One file per task, always preloaded"],
+    "mem.grpGoals": ["目标", "Goals"],
+    "mem.grpGoalsNote": ["需要时读", "Read on demand"],
     "mem.noTasks": ["没有进行中的任务", "No active tasks"],
     "mem.grpIns": ["指令", "Instructions"],
     "mem.grpInsNote": ["你的长期要求和偏好，每次都读", "Your standing rules and preferences, always preloaded"],

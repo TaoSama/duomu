@@ -205,6 +205,7 @@ duomuApp.register(function* (shared) {
         await (0, shared.api)("/api/super/memory/delete", { body: { path } });
         shared.invalidateMemText?.(path);
         (0, shared.taskMemoryChanged)(path);
+        (0, shared.goalsChanged)?.(path);
         (0, shared.toast)(globalThis.DuomuI18n?.t("mem.deleted") ?? "已删除");
         (0, shared.loadAuto)();
       } catch (err) { (0, shared.toast)(err.message, "attn"); }

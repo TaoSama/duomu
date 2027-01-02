@@ -714,6 +714,7 @@ duomuApp.register(function* (shared) {
       <div class="card">${list.length ? list.map((f, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {})).join("") : `<div class="empty-row">${o.empty || (globalThis.DuomuI18n?.t("mem.empty") ?? "空")}</div>`}</div>` : "";
     const ins = by((f) => f.name === "instructions.md");
     const tasks = by(isOpenTask);
+    const goals = by((f) => f.name === "okr.md" || f.name === "okr-done.md").sort((a, b) => (a.name === "okr.md" ? -1 : b.name === "okr.md" ? 1 : 0));
     const notes = by((f) => f.name.startsWith("notes/")).sort((a, b) => (a.name === "notes/index.md" ? -1 : b.name === "notes/index.md" ? 1 : a.name.localeCompare(b.name)));
     const done = by((f) => f.name.startsWith("tasks/done/")).sort((a, b) => new Date(b.mod) - new Date(a.mod));
     const msgs = by((f) => f.name === "messages.md");
@@ -739,6 +740,7 @@ duomuApp.register(function* (shared) {
       ${over ? status : ""}
       ${legacy.length ? group(globalThis.DuomuI18n?.t("mem.grpLegacy") ?? "旧版记忆", globalThis.DuomuI18n?.t("mem.grpLegacyNote") ?? "等下次做梦或换会话时拆进 memory/", legacy, { card: { open: true } }) : ""}
       ${group(globalThis.DuomuI18n?.t("mem.grpTasks") ?? "进行中的任务", globalThis.DuomuI18n?.t("mem.grpTasksNote") ?? "一件事一个文件，每次都读", tasks, { card: { label: undefined, crew: true }, always: true, empty: globalThis.DuomuI18n?.t("mem.noTasks") ?? "没有进行中的任务" })}
+      ${group(globalThis.DuomuI18n?.t("mem.grpGoals") ?? "目标", globalThis.DuomuI18n?.t("mem.grpGoalsNote") ?? "需要时读", goals, { card: (f) => ({ label: f.name }) })}
       ${group(globalThis.DuomuI18n?.t("mem.grpIns") ?? "指令", globalThis.DuomuI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.DuomuI18n?.t("mem.notYet") ?? "还没有" })}
       ${group(globalThis.DuomuI18n?.t("mem.grpNotes") ?? "笔记", globalThis.DuomuI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md" }) })}
       ${group(globalThis.DuomuI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.DuomuI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}

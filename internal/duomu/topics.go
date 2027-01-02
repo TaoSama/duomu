@@ -686,3 +686,37 @@ func (sp *Super) goalFiles() (files []*memFile, err error) {
 	}
 	return files, nil
 }
+
+// topicRenamesLocked returns the persisted old -> current topic rename map so
+// goal links in memory/okr.md keep resolving after a topic is renamed or merged
+// without rewriting the human's file.
+func (sp *Super) topicRenamesLocked() map[string]string {
+	if !sp.topicRenamesLoaded {
+		loaded := map[string]string{}
+		if sp.db != nil {
+			rows, err := sp.db.Query(`SELECT old_name, new_name FROM topic_renames`)
+			if err == nil {
+				for rows.Next() {
+					var oldName, newName string
+					if rows.Scan(&oldName, &newName) == nil && oldName != "" && newName != "" && oldName != newName {
+						loaded[oldName] = newName
+					}
+				}
+				_ = rows.Close()
+				sp.topicRenames = loaded
+				sp.topicRenamesLoaded = true
+			}
+		} else {
+			sp.topicRenames = loaded
+			sp.topicRenamesLoaded = true
+		}
+	}
+	if len(sp.topicRenames) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(sp.topicRenames))
+	for k, v := range sp.topicRenames {
+		out[k] = v
+	}
+	return out
+}

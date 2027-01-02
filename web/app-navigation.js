@@ -449,7 +449,7 @@ duomuApp.register(function* (shared) {
         (0, shared.openDevices)(null);
       }
       (0, shared.syncFile)();
-      if (next === "collie") (0, shared.syncRun)();
+      if (next === "collie" || next === "tasks") (0, shared.syncRun)();
       if ((0, shared.skipClosedPane)(prevIdx)) return;
       if (next === "collie" && (history.state?.taskPanel?.layer || shared.taskPanelLayer)) (0, shared.syncTaskPanel)(history.state?.taskPanel);
       if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
@@ -559,6 +559,7 @@ duomuApp.register(function* (shared) {
     }
     if (kept) {
       // Its page is already on screen; the tab's own refresh does the rest.
+      if (next === "collie" || next === "tasks") (0, shared.syncRun)();
     } else if (next === "collie") {
       (0, shared.prefetchTasks)();
       shared.superRead.reopen();
@@ -592,6 +593,7 @@ duomuApp.register(function* (shared) {
       // The chat and #/tasks share one panel: close the chat's before mounting it as the page.
       if (prevView === "collie") (0, shared.syncTaskPanel)(null);
       shared.mountTasksView();
+      (0, shared.syncRun)();
     }
     if (next === "more" && !kept && typeof shared.renderMoreView === "function") shared.renderMoreView({ retry: prevView !== "more" });
     if (next === "today" && !kept) { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
