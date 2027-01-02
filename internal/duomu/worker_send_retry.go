@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"time"
@@ -237,46 +238,121 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	probe := receiptProbe(id)
 	h := sp.s.herdr
 
+	sp.mu.Lock()
+	neverSubmitted := tracksDelivery(list[0], target) && list[0].Receipt.Submitted == nil &&
+		list[0].Deliveries[target].Outcome != deliveryOutcomeAmbiguous
+	sp.mu.Unlock()
+
 	// 1. Read live agent state and terminal screen under their own bounded budget.
-	screenCtx, cancelScreen := context.WithTimeout(ctx, 2*time.Second)
-	var info struct {
-		Agent Agent `json:"agent"`
+	readRetryScreen := func() (Agent, string, bool) {
+		screenCtx, cancelScreen := context.WithTimeout(ctx, 2*time.Second)
+		defer cancelScreen()
+		var info struct {
+			Agent Agent `json:"agent"`
+		}
+		if err := h.Call(screenCtx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
+			sp.mu.Lock()
+			sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端状态，未自动重发，请核对会话")
+			sp.mu.Unlock()
+			return Agent{}, "", false
+		}
+		res, err := h.Read(screenCtx, pane, "recent_unwrapped", "text", promptReadLines)
+		if err != nil {
+			sp.mu.Lock()
+			sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端屏幕，未自动重发，请核对会话")
+			sp.mu.Unlock()
+			return Agent{}, "", false
+		}
+		return info.Agent, res.Text, true
 	}
-	if err := h.Call(screenCtx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
-		cancelScreen()
-		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端状态，未自动重发，请核对会话")
-		sp.mu.Unlock()
+	agent, screenText, ok := readRetryScreen()
+	if !ok {
 		return true
 	}
-	kind := deref(info.Agent.Agent)
-	res, err := h.Read(screenCtx, pane, "recent_unwrapped", "text", promptReadLines)
-	cancelScreen()
-	if err != nil {
-		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端屏幕，未自动重发，请核对会话")
-		sp.mu.Unlock()
-		return true
+	kind := deref(agent.Agent)
+	panelDismissed := false
+	if externalKinds[kind] == "codex" {
+		panelKind, panelName := detectCodexPanel(screenText)
+		switch panelKind {
+		case codexPanelResume:
+			sp.mu.Lock()
+			sp.finishDeliveryLocked(target, list, false, codexResumePickerMessage)
+			sp.mu.Unlock()
+			return true
+		case codexPanelManual:
+			sp.mu.Lock()
+			sp.finishDeliveryLocked(target, list, false, codexPanelManualMessage(panelName))
+			sp.mu.Unlock()
+			return true
+		case codexPanelClosable:
+			look0 := promptLook{kind: kind, status: agent.AgentStatus, seq: agent.StateSeq}
+			if isCodexWorking(look0, screenText) {
+				sp.mu.Lock()
+				sp.finishDeliveryLocked(target, list, false, codexPanelManualMessage(panelName))
+				sp.mu.Unlock()
+				return true
+			}
+			dismissCtx, cancelDismiss := context.WithTimeout(ctx, 3*time.Second)
+			release, lockErr := h.lockCodexPane(dismissCtx, pane)
+			if lockErr != nil {
+				cancelDismiss()
+				sp.mu.Lock()
+				sp.holdRouterWorkerRetryLocked(target, list, "重试前未能关闭 Codex 面板，未自动重发，请核对会话")
+				sp.mu.Unlock()
+				return true
+			}
+			escLeft := codexPanelDismissMaxEsc
+			_, _, err := h.guardCodexScreen(dismissCtx, pane, look0, screenText, &escLeft, true, false)
+			release()
+			cancelDismiss()
+			if err != nil {
+				var he *HerdrError
+				sp.mu.Lock()
+				if errors.As(err, &he) && isCodexPanelBlockedCode(he.Code) {
+					sp.finishDeliveryLocked(target, list, false, he.Message)
+				} else {
+					sp.holdRouterWorkerRetryLocked(target, list, "重试前未能关闭 Codex 面板，未自动重发，请核对会话")
+				}
+				sp.mu.Unlock()
+				return true
+			}
+			panelDismissed = true
+			agent, screenText, ok = readRetryScreen()
+			if !ok {
+				return true
+			}
+			kind = deref(agent.Agent)
+			if externalKinds[kind] == "codex" {
+				if afterKind, afterPanel := detectCodexPanel(screenText); afterKind != codexPanelNone {
+					msg := codexPanelOpenMessage
+					if afterKind == codexPanelResume {
+						msg = codexResumePickerMessage
+					} else if afterKind == codexPanelManual {
+						msg = codexPanelManualMessage(afterPanel)
+					}
+					sp.mu.Lock()
+					sp.finishDeliveryLocked(target, list, false, msg)
+					sp.mu.Unlock()
+					return true
+				}
+			}
+		}
 	}
-	codexPanel := codexPanelNone
-	if externalKinds[kind] == "codex" && info.Agent.AgentStatus != "working" {
-		codexPanel, _ = detectCodexPanel(res.Text)
-	}
-	if codexPanel == codexPanelNone && (info.Agent.AgentStatus == "blocked" || screenAsks(res.Text)) {
+	if agent.AgentStatus == "blocked" || screenAsks(screenText) {
 		sp.mu.Lock()
 		sp.holdRouterWorkerRetryLocked(target, list, "等待会话对话框确认超时，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
 
-	look := screenPrompt(res.Text, probe, kind)
-	if (look.seen > 0 || look.queued > 0) && look.typed == 0 {
+	look := screenPrompt(screenText, probe, kind)
+	if !neverSubmitted && (look.seen > 0 || look.queued > 0) && look.typed == 0 {
 		sp.mu.Lock()
 		sp.finishDeliveryLocked(target, list, false, "", deliveryReceipt{Confirmed: receiptTime()})
 		sp.mu.Unlock()
 		return true
 	}
-	if look.probeTyped {
+	if !neverSubmitted && look.probeTyped {
 		// Original event is already sitting in the input box: never re-paste.
 		// Verify no approval dialog first, durably claim EnterSent=true, then
 		// reuse sendRecoveryEnter's post-commit fresh check before pressing Enter.
@@ -300,7 +376,22 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		return true
 	}
-	if look.queuedTotal > 0 || screenHasQueued(kind, res.Text) {
+	if panelDismissed {
+		ready, hasDraft := codexComposerAfterDismiss(screenText)
+		if !ready {
+			sp.mu.Lock()
+			sp.finishDeliveryLocked(target, list, false, codexPanelOpenMessage)
+			sp.mu.Unlock()
+			return true
+		}
+		if hasDraft {
+			sp.mu.Lock()
+			sp.finishDeliveryLocked(target, list, false, codexDraftPresentMessage)
+			sp.mu.Unlock()
+			return true
+		}
+	}
+	if look.queuedTotal > 0 || screenHasQueued(kind, screenText) {
 		// A queued sign without this message's ID counts like one seen while
 		// reading: persist QueuedSeenAt on the attempt, move it into read-only
 		// read-back (15s after last sighting, 60s max), and never auto-retry.
@@ -319,7 +410,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	}
 
 	// 2. Check agent transcript under its own independent budget.
-	if sp.s != nil {
+	if !neverSubmitted && sp.s != nil {
 		logCtx, cancelLog := context.WithTimeout(ctx, promptLogWait)
 		_, found, ok := sp.s.promptLogged(logCtx, pane, "\n"+probe, -promptLogTail)
 		logTimedOut := logCtx.Err() != nil

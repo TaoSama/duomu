@@ -39,35 +39,38 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 		pane = h.paneOfName(ctx, target)
 	}
 	ctx = forAgent(ctx, pane)
-	if pane != "" {
-		if err := h.waitCodexModelSwitch(ctx, pane); err != nil {
-			return err
-		}
-	}
 	var mark promptMark
 	if checkLog == nil {
 		mark = h.logMark(ctx, pane)
 	}
-	before, screen, seen := h.lookPrompt(ctx, pane, "")
-	if seen && externalKinds[before.kind] == "codex" {
-		var err error
-		before, screen, err = h.dismissCodexPanel(ctx, pane, before, screen)
-		if err != nil {
-			return err
+	escLeft := codexPanelDismissMaxEsc
+	var before promptLook
+	var screen string
+	var seen bool
+	var probe string
+	err := func() error {
+		if pane != "" {
+			release, lockErr := h.lockCodexPane(ctx, pane)
+			if lockErr != nil {
+				return lockErr
+			}
+			defer release()
 		}
-	}
-	if screenAsks(screen) || (!seen && pane != "" && h.ScreenAsks(ctx, pane)) {
-		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
-	}
-	probe := promptProbe(text, screen)
-	if eventProbe != "" {
-		probe = eventProbe
-	}
-	before = before.with(screen, probe)
-	if receipt != nil && receipt.Baseline != nil && receipt.Baseline.Seen > before.seen {
-		before.seen = receipt.Baseline.Seen
-	}
-	err := h.submit(ctx, target, pane, text)
+		var guardErr error
+		before, screen, seen, guardErr = h.prepareCodexSendLocked(ctx, pane, "", &escLeft, true, true)
+		if guardErr != nil {
+			return guardErr
+		}
+		probe = promptProbe(text, screen)
+		if eventProbe != "" {
+			probe = eventProbe
+		}
+		before = before.with(screen, probe)
+		if receipt != nil && receipt.Baseline != nil && receipt.Baseline.Seen > before.seen {
+			before.seen = receipt.Baseline.Seen
+		}
+		return h.submitWithGuard(ctx, target, pane, text, &escLeft)
+	}()
 	var he *HerdrError
 	if receipt != nil && err == nil {
 		receipt.Submitted = receiptTime()
@@ -114,27 +117,63 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 			return nil
 		case more && v == promptTyped && now.probeTyped && !before.probeTyped &&
 			(eventProbe != "" || !strings.HasPrefix(probe, "[collie] ")):
+			release, lockErr := h.lockCodexPane(ctx, pane)
+			if lockErr != nil {
+				return lockErr
+			}
 			fresh, freshScreen, ok := h.lookPrompt(ctx, pane, probe)
-			if !ok || fresh.status == "blocked" || screenAsks(freshScreen) {
+			if !ok {
+				release()
+				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+			}
+			if externalKinds[fresh.kind] == "codex" {
+				if _, _, panelErr := h.guardCodexScreen(ctx, pane, fresh, freshScreen, &escLeft, false, false); panelErr != nil {
+					release()
+					return panelErr
+				}
+			}
+			if fresh.status == "blocked" || screenAsks(freshScreen) {
+				release()
 				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 			}
 			switch judgePromptFor(before, fresh, strictEvent) {
 			case promptRejected:
+				release()
 				return &HerdrError{Code: promptRejectedCode, Message: fresh.sendError}
 			case promptIn:
+				release()
 				return nil
 			case promptTyped:
 				if fresh.probeTyped && !before.probeTyped {
 					err = h.SendKeys(ctx, pane, "enter")
+					release()
 					continue
 				}
 			}
+			release()
 			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 		case v == promptMissing && err != nil:
 			return err
 		case more && v == promptMissing && !resent &&
-			(now.status == "idle" || now.status == "done") && !h.ScreenAsks(ctx, pane):
+			(now.status == "idle" || now.status == "done" || (externalKinds[now.kind] == "codex" && now.status == "blocked")):
+			release, lockErr := h.lockCodexPane(ctx, pane)
+			if lockErr != nil {
+				return lockErr
+			}
+			fresh, _, _, guardErr := h.prepareCodexSendLocked(ctx, pane, "", &escLeft, true, true)
+			if guardErr != nil {
+				release()
+				if isCodexPanelBlockedErr(guardErr) || ctx.Err() != nil {
+					return guardErr
+				}
+				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+			}
+			if fresh.status != "idle" && fresh.status != "done" {
+				release()
+				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+			}
 			err, resent = h.paste(ctx, pane, text), true
+			release()
 		default:
 			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 		}
@@ -207,7 +246,28 @@ func (h *Herdr) awaitReceiptWithLog(parentCtx context.Context, pane, probe strin
 				enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
 				// A slow terminal leaves little of the wait: the key has its own.
 				enterCtx, cancelEnter := context.WithTimeout(parentCtx, promptConfirmWait)
-				err := h.SendKeys(enterCtx, pane, "enter")
+				var err error
+				if externalKinds[before.kind] == "codex" {
+					release, lockErr := h.lockCodexPane(enterCtx, pane)
+					if lockErr != nil {
+						cancelEnter()
+						return lockErr
+					}
+					fresh, freshScreen, freshOK := h.lookPrompt(enterCtx, pane, probe)
+					if freshOK {
+						if _, _, panelErr := h.guardCodexScreen(enterCtx, pane, fresh, freshScreen, nil, false, false); panelErr != nil {
+							release()
+							cancelEnter()
+							return panelErr
+						}
+						if fresh.status != "blocked" && !screenAsks(freshScreen) && fresh.probeTyped && !before.probeTyped {
+							err = h.SendKeys(enterCtx, pane, "enter")
+						}
+					}
+					release()
+				} else {
+					err = h.SendKeys(enterCtx, pane, "enter")
+				}
 				cancelEnter()
 				if isPaneChanged(err) {
 					return err

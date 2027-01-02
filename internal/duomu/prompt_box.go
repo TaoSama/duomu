@@ -125,6 +125,16 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 		return
 	}
 	checkCtx, cancelCheck := context.WithTimeout(ctx, min(recoveryCheckWait, remaining))
+	if externalKinds[kind] == "codex" {
+		release, lockErr := sp.s.herdr.lockCodexPane(checkCtx, pane)
+		if lockErr != nil {
+			cancelCheck()
+			log.Printf("receipt %s: pane lock failed before recovery enter on %s: %v", id, pane, lockErr)
+			sp.releaseEnterClaim(target, id, until)
+			return
+		}
+		defer release()
+	}
 	var info struct {
 		Agent Agent `json:"agent"`
 	}
@@ -147,6 +157,11 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 		return
 	}
 	stillUnsent := func(screen string) bool {
+		if externalKinds[kind] == "codex" {
+			if pk, _ := detectCodexPanel(screen); pk != codexPanelNone {
+				return false
+			}
+		}
 		return !screenAsks(screen) && !receiptOnScreen(screen, kind, id) && pendingReadBackUnsent(screen, kind, id)
 	}
 	if !stillUnsent(res.Text) {
@@ -211,6 +226,10 @@ func promptProbe(text, screen string) string {
 // reports the agent idle the terminal is ready, so paste into the pane and
 // press enter instead.
 func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
+	return h.submitWithGuard(ctx, target, pane, text, nil)
+}
+
+func (h *Herdr) submitWithGuard(ctx context.Context, target, pane, text string, escLeft *int) error {
 	ctx = forAgent(ctx, pane)
 	err := h.writePane(ctx, pane, func() error {
 		return h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
@@ -229,11 +248,20 @@ func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
 	}
 	var info struct {
 		Agent struct {
-			Status string `json:"agent_status"`
+			Kind   *string `json:"agent"`
+			Status string  `json:"agent_status"`
 		} `json:"agent"`
 	}
 	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
 		return err
+	}
+	// When called from Prompt (escLeft != nil), re-check Codex panels right
+	// before falling back to paste so a screen that switched to /resume or an
+	// overlay after launch_pending is never pasted into.
+	if escLeft != nil && externalKinds[deref(info.Agent.Kind)] == "codex" {
+		if _, _, _, guardErr := h.prepareCodexSendLocked(ctx, pane, "", escLeft, true, true); guardErr != nil {
+			return guardErr
+		}
 	}
 	switch info.Agent.Status {
 	case "idle", "done":
