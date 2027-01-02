@@ -2460,6 +2460,83 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 
 	orders := []orderCase{
 		{
+			name: "C_U_M",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick()                   // C done (topic NOT queued yet)
+				downgradeAndUpgrade(*sp) // U before topic job queued
+				restart(false)           // restart midway in single-pass
+				ingest("m2", "HELLO_NEW_FACT")
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_M_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick()                         // C done (topic NOT queued yet)
+				ingest("m2", "HELLO_NEW_FACT") // M arrives before topic queued & before upgrade
+				downgradeAndUpgrade(*sp)       // U
+				restart(false)                 // restart midway in single-pass
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_U_wait_M",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick()                   // C done (topic NOT queued yet)
+				downgradeAndUpgrade(*sp) // U
+				restart(false)           // restart midway
+				for range 2 {
+					tick() // ALPHA distills once before M arrives
+				}
+				ingest("m2", "HELLO_NEW_FACT")
+				for range 4 {
+					tick() // HELLO runs single-pass inline
+				}
+			},
+		},
+		{
+			name: "C_M_C2_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C1 done
+				ingest("m2", "HELLO_NEW_FACT")
+				tick()                   // C2 done (no topic queued yet)
+				downgradeAndUpgrade(*sp) // U
+				restart(false)
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "M_C_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				for _, msg := range []struct{ id, text string }{{"m1", "ALPHA_OLD_FACT"}, {"m2", "HELLO_NEW_FACT"}} {
+					ev := kbEvent{Source: "ext:larkx", Ref: "order-dm", ChatName: "OrderChat", MsgID: msg.id, ChatKind: "dm", At: *now, Text: msg.text}
+					if err := (*sp).kb.ingest.enqueue(ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := (*sp).kb.ingest.drainDue(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+				*now = (*now).Add(kbCompressQuietWindow + time.Minute)
+				tick()                   // C done (no topic queued yet)
+				downgradeAndUpgrade(*sp) // U
+				restart(false)
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
 			name: "C_T_U_M",
 			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
 				ingest("m1", "ALPHA_OLD_FACT")
@@ -2765,17 +2842,31 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 			}
 		}
 
-		// 1) Cooldown chat: had an older stale topic job on H0, then a DONE topic on H1, then a cooldown compress on H2 (no topic job for H2).
-		seedArchive("neg-cooldown", "h2", "out2", "out1", now.Add(-2*time.Hour).Unix())
+		// 1) Cooldown chat: had an older DONE topic on H1, then a recent compress on H2
+		// inside the 12h cooldown (no topic job for H2 yet). Like old main, upgrade marks
+		// it legacy_needs_distill, triggers 0 calls at startup, and distills it once after
+		// the 12h cooldown elapses (or merges a new message inside cooldown and distills once).
+		seedArchive("pos-cooldown", "h2", "out2", "out1", now.Add(-3*time.Hour).Unix())
 		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
-			('nc-c0','compress','neg-cooldown','c:0','done','h0','',100,100),
-			('nc-t0','topic','neg-cooldown','t:0','failed','h0','stale input',101,101),
-			('nc-c1','compress','neg-cooldown','c:1','done','h1','',102,102),
-			('nc-t1','topic','neg-cooldown','t:1','done','h1','',103,103),
-			('nc-c2','compress','neg-cooldown','c:2','done','h2','',104,104)`); err != nil {
+			('pc-c1','compress','pos-cooldown','pc:1','done','h1','',100,100),
+			('pc-t1','topic','pos-cooldown','pt:1','done','h1','',101,101),
+			('pc-c2','compress','pos-cooldown','pc:2','done','h2','',102,102)`); err != nil {
 			t.Fatal(err)
 		}
-		// 2) Genuinely failed latest topic job (upstream_error after earlier stale job).
+		if err := sp.kb.store.writeText("chats/pos-cooldown/summary.md", "COOLDOWN_PRIOR_FACT"); err != nil {
+			t.Fatal(err)
+		}
+
+		// 2) Historical chat whose latest compress already has a DONE topic job even though
+		// distill_mark is empty (pre-distill_mark history) -> must NOT be marked or re-run!
+		seedArchive("neg-done-old", "hd1", "outd1", "", 0)
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('nd-c1','compress','neg-done-old','cd:1','done','hd1','',100,100),
+			('nd-t1','topic','neg-done-old','td:1','done','hd1','',101,101)`); err != nil {
+			t.Fatal(err)
+		}
+
+		// 3) Genuinely failed latest topic job (upstream_error after earlier stale job).
 		seedArchive("neg-failed", "hf2", "outf2", "", 0)
 		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
 			('nf-c1','compress','neg-failed','cf:1','done','hf1','',100,100),
@@ -2784,11 +2875,31 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 			('nf-t2','topic','neg-failed','tf:2','failed','hf2','upstream_error',103,103)`); err != nil {
 			t.Fatal(err)
 		}
-		// 3) Pending repair:* topic job must not be misread as an unfinished legacy topic job.
+
+		// 4) Skipped latest topic job -> must NOT be marked.
+		seedArchive("neg-skipped", "hs1", "outs1", "", 0)
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('ns-c1','compress','neg-skipped','cs:1','done','hs1','',100,100),
+			('ns-t1','topic','neg-skipped','ts:1','skipped','hs1','',101,101)`); err != nil {
+			t.Fatal(err)
+		}
+
+		// 5) Trashed archive with uncovered summary -> must NOT be marked.
+		seedArchive("neg-trashed", "ht1", "outt1", "", 0)
+		if _, err := sp.db.Exec(`UPDATE kb_objects SET status='trashed' WHERE object_id='neg-trashed'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('nt-c1','compress','neg-trashed','ct:1','done','ht1','',100,100)`); err != nil {
+			t.Fatal(err)
+		}
+
+		// 6) Archive with done normal topic + pending repair:* job -> must NOT be marked.
 		seedArchive("neg-repair", "hr1", "outr1", "outr0", now.Add(-2*time.Hour).Unix())
 		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
 			('nr-c1','compress','neg-repair','cr:1','done','hr1','',100,100),
-			('repair:neg-repair:1','topic','neg-repair','repair:neg-repair:1','pending','hr1','',101,101)`); err != nil {
+			('nr-t1','topic','neg-repair','tr:1','done','hr1','',101,101),
+			('repair:neg-repair:1','topic','neg-repair','repair:neg-repair:1','pending','hr1','',102,102)`); err != nil {
 			t.Fatal(err)
 		}
 
@@ -2797,7 +2908,14 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 		sp.kb.cancel()
 		sp.kb.wg.Wait()
 
-		for _, id := range []string{"neg-cooldown", "neg-failed", "neg-repair"} {
+		posMeta, err := loadKBEntityMeta(sp.db, "pos-cooldown")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if posMeta.CompressMode != kbCompressModeLegacyNeedsDistill {
+			t.Fatalf("pos-cooldown compress_mode = %q, want %q", posMeta.CompressMode, kbCompressModeLegacyNeedsDistill)
+		}
+		for _, id := range []string{"neg-done-old", "neg-failed", "neg-skipped", "neg-trashed", "neg-repair"} {
 			meta, err := loadKBEntityMeta(sp.db, id)
 			if err != nil {
 				t.Fatal(err)
@@ -2806,7 +2924,7 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 				t.Fatalf("%s unexpectedly marked compress_mode=%q on upgrade", id, meta.CompressMode)
 			}
 		}
-		// Clear the synthetic repair job so we verify scheduleGeneration enqueues 0 new jobs.
+		// Clear the synthetic repair job so we verify scheduleGeneration enqueues 0 new jobs at startup.
 		if _, err := sp.db.Exec(`DELETE FROM kb_jobs WHERE job_id='repair:neg-repair:1'`); err != nil {
 			t.Fatal(err)
 		}
@@ -2814,8 +2932,9 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 		calls := 0
 		sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
 			calls++
-			return json.RawMessage(`{"points":[]}`), nil
+			return json.RawMessage(`{"points":[{"topic":"CooldownTopic","path":[],"kind":"fact","text":"COOLDOWN_PRIOR_FACT","why":"","when":"2026-12-27"}]}`), nil
 		})
+		// At startup (still inside 12h cooldown): 0 model calls across all archives including pos-cooldown!
 		for range 3 {
 			if err := sp.kb.ingest.scheduleGeneration(); err != nil {
 				t.Fatal(err)
@@ -2825,7 +2944,188 @@ func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
 			}
 		}
 		if calls != 0 {
-			t.Fatalf("negative controls triggered %d startup model calls, want 0", calls)
+			t.Fatalf("startup inside cooldown triggered %d model calls, want 0", calls)
+		}
+		// Verify pos-cooldown has no topic job yet; once 12h cooldown elapses, it runs once
+		// (only if eligible with real events) while all 5 negative controls still stay at 0 jobs!
+		now = now.Add(kbTopicChatDistillCooldown + time.Minute)
+		sp.kb.clock = func() time.Time { return now }
+		if err := sp.kb.ingest.scheduleGeneration(); err != nil {
+			t.Fatal(err)
+		}
+		var posQueued, negQueued int
+		if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id='pos-cooldown' AND lane='topic' AND status='pending'`).Scan(&posQueued); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id IN ('neg-done-old','neg-failed','neg-skipped','neg-trashed','neg-repair') AND lane='topic' AND status='pending'`).Scan(&negQueued); err != nil {
+			t.Fatal(err)
+		}
+		if posQueued != 1 || negQueued != 0 {
+			t.Fatalf("after 12h cooldown: posQueued=%d negQueued=%d, want 1/0", posQueued, negQueued)
+		}
+	})
+
+	// End-to-end cooldown chat with real events: upgrade during 12h cooldown triggers
+	// 0 startup calls; new message during cooldown merges in pinned legacy mode; after
+	// cooldown elapses, both prior cooldown fact and new message distill once; later
+	// messages run single-pass.
+	t.Run("cooldown_chat_no_startup_calls_then_distills_once", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx := context.Background()
+		now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+		sp, call, closeEnv := openEnv(dir, true)
+		closed := false
+		defer func() {
+			if !closed {
+				closeEnv()
+			}
+		}()
+		setMode(call, sp, true)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+
+		extracted := map[string]int{}
+		compressSinglePass := []bool{}
+		makeExec := func() kbModelExecutor {
+			return kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+				switch r.Lane {
+				case kbLaneCompress:
+					spMode := strings.Contains(r.System, "- points：")
+					compressSinglePass = append(compressSinglePass, spMode)
+					var parts []string
+					for _, tok := range []string{"EPOCH1_FACT", "COOLDOWN_ALPHA", "COOLDOWN_HELLO", "POST_SINGLE_FACT"} {
+						if strings.Contains(r.User, tok) {
+							parts = append(parts, tok)
+						}
+					}
+					summary := strings.Join(parts, "\n")
+					if !spMode {
+						b, _ := json.Marshal(map[string]any{
+							"summary": summary, "one_line": "s", "importance": "P1", "relevance": 80,
+							"tags": []string{}, "projects": []any{}, "people": []any{},
+						})
+						return b, nil
+					}
+					newPart := r.User
+					if idx := strings.Index(r.User, "# 新消息"); idx >= 0 {
+						newPart = r.User[idx:]
+					}
+					var pts []map[string]any
+					for _, tok := range []string{"COOLDOWN_ALPHA", "COOLDOWN_HELLO", "POST_SINGLE_FACT"} {
+						if strings.Contains(newPart, tok) {
+							extracted[tok]++
+							pts = append(pts, map[string]any{"topic": "CooldownE2E", "path": []string{}, "kind": "fact", "text": tok, "why": "", "when": "2026-12-28"})
+						}
+					}
+					b, _ := json.Marshal(map[string]any{
+						"summary": summary, "one_line": "s", "importance": "P1", "relevance": 80,
+						"tags": []string{}, "projects": []any{}, "people": []any{}, "points": pts,
+					})
+					return b, nil
+				case kbLaneTopic:
+					var pts []map[string]any
+					for _, tok := range []string{"EPOCH1_FACT", "COOLDOWN_ALPHA", "COOLDOWN_HELLO"} {
+						if strings.Contains(r.User, tok) && extracted[tok] == 0 {
+							extracted[tok]++
+							pts = append(pts, map[string]any{"topic": "CooldownE2E", "path": []string{}, "kind": "fact", "text": tok, "why": "", "when": "2026-12-28"})
+						}
+					}
+					b, _ := json.Marshal(map[string]any{"points": pts})
+					return b, nil
+				default:
+					return json.RawMessage(`{"note":"ok","ops":[]}`), nil
+				}
+			})
+		}
+		attach := func() {
+			sp.kb.clock = func() time.Time { return now }
+			sp.kb.executor = makeExec()
+		}
+		attach()
+		ingest := func(id, text string) {
+			ev := kbEvent{Source: "ext:larkx", Ref: "cd-dm", ChatName: "CooldownChat", MsgID: id, ChatKind: "dm", At: now, Text: text}
+			if err := sp.kb.ingest.enqueue(ev); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.kb.ingest.drainDue(ctx, 10); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(kbCompressQuietWindow + time.Minute)
+		}
+		tick := func() {
+			if err := sp.kb.ingest.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.kb.ingest.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Epoch 1: legacy compress + topic distill completes.
+		ingest("m1", "EPOCH1_FACT")
+		tick()
+		tick()
+		if extracted["EPOCH1_FACT"] != 1 {
+			t.Fatalf("epoch 1 distill failed: %+v", extracted)
+		}
+
+		// Epoch 2 (3h later, inside 12h cooldown): COOLDOWN_ALPHA compressed in legacy mode, no topic job yet.
+		now = now.Add(3 * time.Hour)
+		ingest("m2", "COOLDOWN_ALPHA")
+		tick()
+		tick()
+		if extracted["COOLDOWN_ALPHA"] != 0 {
+			t.Fatalf("expected COOLDOWN_ALPHA held by 12h cooldown before upgrade, got %+v", extracted)
+		}
+
+		// Upgrade to single-pass + real DB restart during cooldown!
+		downgradeAndUpgrade(sp)
+		setMode(call, sp, false)
+		closeEnv()
+		closed = true
+		sp, call, closeEnv = openEnv(dir, false)
+		closed = false
+		attach()
+
+		// Startup inside cooldown: 0 model calls!
+		beforeCompress := len(compressSinglePass)
+		for range 3 {
+			tick()
+		}
+		if len(compressSinglePass) != beforeCompress || extracted["COOLDOWN_ALPHA"] != 0 {
+			t.Fatalf("upgrade inside cooldown triggered premature startup calls: compress=%d extracted=%+v", len(compressSinglePass)-beforeCompress, extracted)
+		}
+
+		// New message arrives inside cooldown -> compresses pinned legacy once, still 0 topic calls until cooldown ends.
+		now = now.Add(time.Hour)
+		ingest("m3", "COOLDOWN_HELLO")
+		tick()
+		tick()
+		if len(compressSinglePass) != beforeCompress+1 || compressSinglePass[len(compressSinglePass)-1] {
+			t.Fatalf("new message during cooldown must pin legacy compress once, got singlePass history=%v", compressSinglePass)
+		}
+		if extracted["COOLDOWN_ALPHA"] != 0 || extracted["COOLDOWN_HELLO"] != 0 {
+			t.Fatalf("expected 0 topic calls before 12h cooldown ends, got %+v", extracted)
+		}
+
+		// Advance past 12h cooldown -> single topic distill extracts both COOLDOWN_ALPHA and COOLDOWN_HELLO once!
+		now = now.Add(kbTopicChatDistillCooldown)
+		for range 3 {
+			tick()
+		}
+		if extracted["COOLDOWN_ALPHA"] != 1 || extracted["COOLDOWN_HELLO"] != 1 {
+			t.Fatalf("after cooldown expected COOLDOWN_ALPHA=1 COOLDOWN_HELLO=1, got %+v", extracted)
+		}
+
+		// Subsequent message runs single-pass inline!
+		now = now.Add(time.Hour)
+		ingest("m4", "POST_SINGLE_FACT")
+		for range 3 {
+			tick()
+		}
+		if !compressSinglePass[len(compressSinglePass)-1] || extracted["POST_SINGLE_FACT"] != 1 {
+			t.Fatalf("post-cooldown message should run single-pass: singlePass=%v extracted=%+v", compressSinglePass, extracted)
 		}
 	})
 }

@@ -1,6 +1,9 @@
 package duomu
 
-import "database/sql"
+import (
+	"database/sql"
+	"time"
+)
 
 // kbSchema is created lazily, only when the experiment is switched on, so a
 // closed install never grows KB tables. Append-only migrations are tracked in
@@ -405,34 +408,31 @@ func migrateKBEntityMetaCompressMode(db *sql.DB) error {
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=? WHERE compress_partial=1 AND compress_mode=''`, kbCompressModeLegacy); err != nil {
 		return err
 	}
-	// Preserve pending legacy topic distill state for archives whose current
-	// summary still has an unfinished (pending/running) or stale-invalidated
-	// non-repair kbLaneTopic job linked to a finished compress job since the
-	// last completed non-repair topic distillation. Linking via the finished
-	// compress job's input_hash (rather than o.input_hash) handles every
-	// ordering with new incoming messages arriving before or after upgrade,
-	// while never triggering startup calls for settled archives, repair jobs,
-	// or genuinely failed legacy topic jobs.
+	// Preserve pending legacy topic distill state for every eligible archive
+	// whose current finished legacy summary (from the latest done compress job)
+	// has not yet been distilled or terminated by a non-repair kbLaneTopic job.
+	// This covers queued/running/stale-invalidated topic jobs, the seconds-long
+	// window before scheduling, and chats waiting in the 12h cooldown, while
+	// leaving covered, already-done historical, failed, skipped, and ineligible
+	// archives untouched.
 	const repairGlob = kbTopicRepairPrefix + "*"
+	now := time.Now().Unix()
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=?
 		WHERE compress_partial=0 AND compress_mode=''
 			AND EXISTS (
 				SELECT 1 FROM kb_objects o
 				WHERE o.object_id=kb_entity_meta.object_id
 					AND o.kind IN ('chat','doc')
+					AND o.status IN ('active','fading')
+					AND o.sensitive=0
+					AND (o.expire_at=0 OR o.expire_at>?)
+					AND o.input_hash<>''
 					AND o.output_hash<>'' AND o.output_hash<>?
 					AND COALESCE(kb_entity_meta.distill_mark,'')<>o.output_hash
+					AND EXISTS (SELECT 1 FROM kb_receipts r WHERE r.object_id=o.object_id)
 					AND EXISTS (
 						SELECT 1 FROM kb_jobs c
-						JOIN kb_jobs j ON j.object_id=c.object_id AND j.input_hash=c.input_hash
-						WHERE c.object_id=o.object_id
-							AND c.lane=? AND c.status=?
-							AND c.rowid > COALESCE((
-								SELECT MAX(d.rowid) FROM kb_jobs d
-								WHERE d.object_id=o.object_id AND d.lane=? AND d.job_id NOT GLOB ? AND d.status IN ('done','skipped')
-							), 0)
-							AND j.lane=? AND j.job_id NOT GLOB ?
-							AND (j.status IN ('pending','running') OR (j.status=? AND j.last_error='stale input'))
+						WHERE c.object_id=o.object_id AND c.lane=? AND c.status=?
 					)
 					AND NOT EXISTS (
 						SELECT 1 FROM kb_jobs f
@@ -445,8 +445,8 @@ func migrateKBEntityMetaCompressMode(db *sql.DB) error {
 							)
 							AND (f.status IN ('done','skipped') OR (f.status=? AND f.last_error<>'stale input'))
 					)
-			)`, kbCompressModeLegacyNeedsDistill, kbSummaryInvalidated,
-		kbLaneCompress, kbJobDone, kbLaneTopic, repairGlob, kbLaneTopic, repairGlob, kbJobFailed,
+			)`, kbCompressModeLegacyNeedsDistill, now, kbSummaryInvalidated,
+		kbLaneCompress, kbJobDone,
 		kbLaneTopic, repairGlob, kbLaneCompress, kbJobDone, kbJobFailed); err != nil {
 		return err
 	}
