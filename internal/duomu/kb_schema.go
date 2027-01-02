@@ -411,6 +411,22 @@ func migrateKBEntityMetaCompressMode(db *sql.DB) error {
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=? WHERE compress_partial=1 AND compress_mode=''`, kbCompressModeLegacy); err != nil {
 		return err
 	}
+	// Preserve pending legacy topic distill state for archives that already have
+	// a queued/running kbLaneTopic job at upgrade time, so if a new message arrives
+	// before that job runs, the merged summary still distills once in legacy mode.
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=?
+		WHERE compress_partial=0 AND compress_mode=''
+			AND EXISTS (
+				SELECT 1 FROM kb_objects o
+				JOIN kb_jobs j ON j.object_id=o.object_id AND j.input_hash=o.input_hash
+				WHERE o.object_id=kb_entity_meta.object_id
+					AND o.kind IN ('chat','doc')
+					AND o.output_hash<>'' AND o.output_hash<>?
+					AND COALESCE(kb_entity_meta.distill_mark,'')<>o.output_hash
+					AND j.lane=? AND j.status IN ('pending','running')
+			)`, kbCompressModeLegacyNeedsDistill, kbSummaryInvalidated, kbLaneTopic); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

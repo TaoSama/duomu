@@ -115,11 +115,12 @@ func (in *kbIngest) scheduleGeneration() error {
 	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
 	topicCooldownCutoff := now - int64(kbTopicChatDistillCooldown.Seconds())
 	singlePass := in.engine.singlePassExtract()
-	// Always include 'topic' in the candidate lane list, but in single-pass mode
-	// restrict it strictly to archives whose in-flight legacy multi-chunk
-	// compression just finished (compress_mode='legacy_needs_distill') so mode
-	// switches never lose in-progress work and never backfill history.
-	topicGuard := `COALESCE(em.distill_at,0)=0 OR COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?)`
+	// Always include 'topic' in the candidate lane list. In legacy mode keep the
+	// standard cooldown guard; in single-pass mode restrict it strictly to
+	// archives whose in-flight legacy compression needs its one-time topic
+	// distill (compress_mode='legacy_needs_distill') so mode switches never lose
+	// in-progress work and never backfill history.
+	topicGuard := `COALESCE(em.distill_at,0)=0 OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?)`
 	if singlePass {
 		topicGuard = `COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' AND COALESCE(em.distill_mark,'')<>o.output_hash AND ? IS NOT NULL`
 	}
@@ -153,10 +154,10 @@ func (in *kbIngest) scheduleGeneration() error {
 	if err := in.scheduleProjectRefresh(); err != nil {
 		return err
 	}
-	// In single-pass mode, onlyBacklog=true drains pre-existing undistilled
-	// (distilled=0) legacy project log rows once without touching single-pass
-	// rows (distilled=1) or migrated history (distilled=2).
-	if err := in.scheduleProjectTopicDistillMode(singlePass); err != nil {
+	// Drain undistilled legacy project log rows (distilled=0) under the standard
+	// quiet/min-lines gate without touching single-pass rows (distilled=1) or
+	// migrated history (distilled=2).
+	if err := in.scheduleProjectTopicDistill(); err != nil {
 		return err
 	}
 	return in.scheduleTopicMerges()

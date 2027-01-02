@@ -49,12 +49,12 @@ func kbResetSourceTopicDistillTx(tx *sql.Tx, srcID string, now int64) error {
    (kind IN ('chat','doc') AND input_hash<>'' AND EXISTS(SELECT 1 FROM kb_receipts WHERE object_id=o.object_id)
     AND (EXISTS(SELECT 1 FROM kb_jobs WHERE object_id=o.object_id AND lane='topic'
         AND input_hash=o.input_hash AND status IN ('done','failed'))
-      OR (o.output_hash<>'' AND EXISTS(SELECT 1 FROM kb_jobs WHERE object_id=o.object_id AND lane='compress'
+      OR (o.output_hash<>'' AND o.output_hash<>? AND EXISTS(SELECT 1 FROM kb_jobs WHERE object_id=o.object_id AND lane='compress'
         AND input_hash=o.input_hash AND status='done')
         AND EXISTS(SELECT 1 FROM kb_entity_meta m WHERE m.object_id=o.object_id
-        AND m.distill_mark=o.output_hash AND m.compress_mode='single_pass'))))
+        AND m.distill_mark=o.output_hash))))
    OR (kind='project' AND EXISTS(SELECT 1 FROM kb_project_log WHERE project_id=o.object_id))
-  )`, srcID, now).Scan(&hash)
+  )`, srcID, now, kbSummaryInvalidated).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

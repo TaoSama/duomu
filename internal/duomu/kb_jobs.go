@@ -244,6 +244,14 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 			case kbCompressModeLegacy:
 				effectiveSinglePass = false
 				pinnedMode = true
+			case kbCompressModeLegacyNeedsDistill:
+				// If a new message arrived before the queued legacy topic job
+				// ran, run this compress in legacy mode so the merged summary
+				// still drains once via kbLaneTopic without losing prior facts.
+				if meta.DistillMark != obj.OutputHash {
+					effectiveSinglePass = false
+					pinnedMode = true
+				}
 			case kbCompressModeSinglePass:
 				effectiveSinglePass = true
 				pinnedMode = true
@@ -487,11 +495,13 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject, singlePass bool) (sys
 			News:     batch.news,
 		})
 		if singlePass {
+			maxTokens = kbCompressMaxTokens
 			respOut = kbResponsesOutput{schema: kbCompressSinglePassResponseFormat, maxTokens: kbResponsesSinglePassMaxTokens}
 		} else {
+			maxTokens = kbCompressLegacyMaxTokens
 			respOut = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
 		}
-		return system, user, kbCompressMaxTokens, respOut, batch, err
+		return system, user, maxTokens, respOut, batch, err
 	default:
 		return "", "", 0, respOut, batch, errors.New("unknown kb lane " + lane)
 	}
