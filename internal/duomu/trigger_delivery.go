@@ -839,14 +839,18 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				confirmed = append(confirmed, item)
 				continue
 			}
-			if item.outcome == deliveryOutcomeAmbiguous && inHoldWindow {
-				continue // wait up to receiptReadBackWait for late arrival before deciding
+			queuedSign := err == nil && agent.Pane == dest.pane && agent.Status != "blocked" &&
+				look.typed == 0 && screenHasQueued(kind, res.Text)
+			if item.outcome == deliveryOutcomeAmbiguous && (inHoldWindow ||
+				queuedSign && (agent.Status == "working" || screenWorking(kind, res.Text)) &&
+					now.Sub(holdSince) < receiptQueuedReadBackWait) {
+				continue // wait up to receiptReadBackWait (or receiptQueuedReadBackWait while queued) for late arrival before deciding
 			}
 			if item.outcome == deliveryOutcomeAmbiguous &&
 				item.trigger.RetryCount < maxTimeoutDeliveryRetries &&
 				err == nil && agent.Pane == dest.pane &&
 				(agent.Status == "idle" || agent.Status == "done") &&
-				!screenWorking(kind, res.Text) && !screenAsks(res.Text) &&
+				!screenWorking(kind, res.Text) && !screenAsks(res.Text) && !queuedSign &&
 				look.seen == 0 && look.queued == 0 && look.typed == 0 && look.queuedTotal == 0 &&
 				logOK {
 				retryable = append(retryable, item)
