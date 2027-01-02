@@ -123,6 +123,37 @@ test("F6: parseOKR unified progress, target, date, edge-number, and colon rules"
     ["- [~] **英文达标目标**：keep uptime at least 99.9%", 0.55, "at least 99.9% is target"],
     ["- [~] **中文达标目标**：命中率提升到 95% 以上", 0.55, "提升到 95% 以上 is target"],
     ["- [~] **中文上限目标**：控制在 5% 以内", 0.55, "控制在 5% 以内 is target"],
+    // Re-review P1 #2 & #3 phrases:
+    ["- [~] **WeekGoalDonePct**：本周目标已完成 40%", 0.4, "本周目标已完成 40% is governed by 已完成"],
+    ["- [~] **EngGoalProgress**：Goal progress: 40%", 0.4, "Goal progress: 40% is governed by progress"],
+    ["- [~] **ReleaseTasksFrac**：完成 3/5 发布任务", 0.6, "完成 3/5 发布任务 is governed by 完成"],
+    ["- [~] **StuckModulesFrac**：进度卡在 1/5 个模块", 0.2, "进度卡在 1/5 个模块 is governed by 进度"],
+    // 20+ additional realistic Chinese & English OKR lines:
+    ["- [~] **GoalColonDoneFrac**：本周目标：3/5 完成", 0.6, "trailing 完成 governs 3/5 after 目标"],
+    ["- [~] **GoalColonDonePct**：本周目标：40% 已完成", 0.4, "trailing 已完成 governs 40% after 目标"],
+    ["- [~] **CompletionDegree**：完成度 40%", 0.4, "完成度 40% is governed by 完成"],
+    ["- [~] **AdvanceFrac**：已推进 3/5 个用例", 0.6, "推进 governs 3/5"],
+    ["- [~] **ProgressThenShortDate**：进度 3/25，预计 4/10 上线", 0.12, "explicit 进度 3/25 kept; 4/10 上线 ignored as date"],
+    ["- [~] **ShortDateThenExplicit**：4/18 上线，已完成 60%", 0.6, "4/18 上线 ignored; 已完成 60% parses"],
+    ["- [~] **ShortDateDayChar**：4/18 号前完成，进度 75%", 0.75, "4/18 号 ignored; 进度 75% parses"],
+    ["- [~] **ShortDateDueDate**：3/25 到期，2/5 模块", 0.4, "3/25 到期 ignored; 2/5 parses"],
+    ["- [~] **StuckNoCue**：卡在 1/5 个模块", 0.2, "1/5 个模块 without date cue parses"],
+    ["- [~] **MetricShrinkThenProgress**：索引体积缩小 35%，进度 80%", 0.8, "explicit 进度 80% beats bare 35%"],
+    ["- [~] **DoneThenEstimate**：已完成 3/5，预计还需 20%", 0.6, "explicit 已完成 3/5 beats bare 20%"],
+    ["- [~] **ProgressWithParenPct**：进度：2/4（50%）", 0.5, "matching frac and pct give 0.5"],
+    ["- [~] **CurrentDoneEng**：Currently 40% done", 0.4, "English trailing done governs 40%"],
+    ["- [~] **CurrentProgEng**：Current progress 40%", 0.4, "English progress governs 40%"],
+    ["- [~] **DoneOfTasksEng**：3/5 milestones done", 0.6, "bare 3/5 milestones on [~]"],
+    ["- [~] **EngDateBeforeFrac**：before 3/25, completed 3/4.", 0.75, "before 3/25 ignored; completed 3/4. parses"],
+    ["- [~] **EngTargetAndProgress**：Target <1% failure, progress 70%", 0.7, "Target <1% ignored; progress 70% parses"],
+    ["- [~] **EngAboveTargetOnly**：keep coverage above 90%", 0.55, "above 90% is target"],
+    ["- [~] **EngLessThanTarget**：latency drop less than 5%", 0.55, "less than 5% is target"],
+    ["- [~] **CurrentTargetColon**：当前目标：1%", 0.55, "当前目标：1% is target"],
+    ["- [~] **CurrentBoundOnly**：目前错误率降到 1% 以下", 0.55, "目前 + 降到 1% 以下 is target"],
+    ["- [ ] **UnstartedDateAndTarget**：3/25 前把崩溃率降到 0.5% 以下", 0, "unstarted date + target shows 0"],
+    ["- [ ] **HelpOkrWaiting**：等新集群就绪 触发：新集群就绪后（话题：集群）", 0, "help:okr waiting item stays 0", { topic: "集群" }],
+    ["- [~] **HelpOkrDoing**：3/4 完成（话题：任务浮层）", 0.75, "help:okr doing n/m item", { topic: "任务浮层" }],
+    ["- [x] **HelpOkrDoneDated**：回归全绿 2027-01-03 完成（话题：发布）", 1, "help:okr done dated item", { topic: "发布" }],
   ];
   const md = ["## O1 Table", ...cases.map(([line]) => line)].join("\n");
   const okr = T.parseOKR(md);
@@ -344,6 +375,41 @@ test("F4/P1-1: goals fetch failure sends one request without retry loop, then re
   assert.equal(apiCalls, 2, "new goals version recovers cleanly");
   assert.equal(h.shared.topicRuntime.okr.error, undefined);
   assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "Recovered");
+
+  // Re-review P1 #1: after a transient 503, reopening the panel (same version, no file edit)
+  // loads ONCE more and recovers; if still failing, sends at most ONE request per opening (no storm).
+  shouldFail = true;
+  h.shared.goalsVersionChanged("2:g3");
+  await flush();
+  assert.equal(apiCalls, 3, "single failed refresh for g3");
+  assert.match(h.shared.topicRuntime.okr.error, /502/);
+
+  // Close & reopen while still failing -> exactly 1 more request, no retry loop.
+  h.ids["#task-panel"].hidden = true;
+  assert.equal(typeof h.shared.retryFailedGoals, "function", "exposes retryFailedGoals for panel open/return");
+  assert.equal(h.shared.retryFailedGoals(), true, "marks failed goals dirty once on reopen");
+  h.ids["#task-panel"].hidden = false;
+  h.shared.taskGoals({ countOnly: true });
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(apiCalls, 4, "reopening while still failing sends exactly one request, no storm");
+
+  // Now API is back (same version 2:g3, no file change). Close & reopen -> recovers cleanly!
+  shouldFail = false;
+  diskText = "## O1\n- [~] **BackOnline**：75%\n";
+  h.ids["#task-panel"].hidden = true;
+  assert.equal(h.shared.retryFailedGoals(), true);
+  h.ids["#task-panel"].hidden = false;
+  h.shared.taskGoals();
+  await flush();
+  assert.equal(apiCalls, 5, "reopening after transient 503 retries once and recovers without file change");
+  assert.equal(h.shared.topicRuntime.okr.error, undefined);
+  assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "BackOnline");
+
+  // Subsequent reopen when healthy -> retryFailedGoals is a no-op (0 extra requests).
+  assert.equal(h.shared.retryFailedGoals(), false);
+  h.shared.taskGoals();
+  await flush();
+  assert.equal(apiCalls, 5, "reopening healthy goals panel makes zero extra requests");
 });
 
 test("F4/P1-2: first tasks-version SSE frame invalidates pre-SSE goals fetch (and defers if panel closed)", async () => {
