@@ -226,10 +226,10 @@ func promptProbe(text, screen string) string {
 // reports the agent idle the terminal is ready, so paste into the pane and
 // press enter instead.
 func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
-	return h.submitWithGuard(ctx, target, pane, text, "", nil)
+	return h.submitWithGuard(ctx, target, pane, text, "", false)
 }
 
-func (h *Herdr) submitWithGuard(ctx context.Context, target, pane, text, probe string, escLeft *int) error {
+func (h *Herdr) submitWithGuard(ctx context.Context, target, pane, text, probe string, guarded bool) error {
 	ctx = forAgent(ctx, pane)
 	err := h.writePane(ctx, pane, func() error {
 		return h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
@@ -255,10 +255,10 @@ func (h *Herdr) submitWithGuard(ctx context.Context, target, pane, text, probe s
 	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
 		return err
 	}
-	// When called from Prompt (escLeft != nil) for Codex, re-read under
+	// When called from Prompt (guarded) for Codex, re-read under
 	// lockCodexPane right before fallback paste and again before Enter.
-	if escLeft != nil && externalKinds[deref(info.Agent.Kind)] == "codex" {
-		fresh, _, seen, _, guardErr := h.readGuardedCodexLocked(ctx, pane, probe, escLeft, true, true)
+	if guarded && externalKinds[deref(info.Agent.Kind)] == "codex" {
+		fresh, _, seen, _, guardErr := h.readGuardedCodexLocked(ctx, pane, probe, true, true)
 		if guardErr != nil {
 			return guardErr
 		}

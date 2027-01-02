@@ -27,27 +27,18 @@ const (
 	codexDraftPresentCode    = "codex_draft_present"
 	codexDraftPresentMessage = "Codex 终端输入框里已有未发送的草稿，已保留草稿未发送，请先在终端处理"
 
-	codexPanelDismissMaxEsc = 3
-	codexPanelVisibleLines  = 50
-	codexModalMaxLines      = 24
+	codexPanelVisibleLines = 50
+	codexModalMaxLines     = 24
 )
 
 var (
 	codexPanelEscWait  = 150 * time.Millisecond
 	codexPanelPollWait = 450 * time.Millisecond
 	codexPanelPollStep = 100 * time.Millisecond
-)
 
-var (
-	codexResumeEnterRe = regexp.MustCompile(`\benter\s+(?:to\s+)?resume\b`)
-	codexResumeHintRe  = regexp.MustCompile(`\b(?:esc\s+(?:to\s+)?(?:exit|new)|ctrl\+c\s+(?:exit|quit)|tab\s+focus)\b|↑/↓\s+browse`)
-
-	codexPanelCloseFooterRe = regexp.MustCompile(
-		`(?:\bpress\s+esc\s+to\s+(?:close|go\s+back|dismiss)\.?$` +
-			`|(?:^|[;·•|,/]\s*|\bor\s+|\s{2,})esc\s+(?:to\s+)?close\.?$` +
-			`|^press\s+enter\s+to\s+confirm\s+or\s+esc\s+to\s+go\s+back\.?$` +
-			`|^enter\s+select\s*[·•]\s*esc\s+back\.?$)`,
-	)
+	codexResumeEnterRe             = regexp.MustCompile(`\benter\s+(?:to\s+)?resume\b`)
+	codexResumeHintRe              = regexp.MustCompile(`\b(?:esc\s+(?:to\s+)?(?:exit|new)|ctrl\+c\s+(?:exit|quit)|tab\s+focus)\b|↑/↓\s+browse`)
+	codexPanelCloseFooterRe        = regexp.MustCompile(`(?:\bpress\s+esc\s+to\s+(?:close|go\s+back|dismiss)\.?$|(?:^|[;·•|,/]\s*|\bor\s+|\s{2,})esc\s+(?:to\s+)?close\.?$|^press\s+enter\s+to\s+confirm\s+or\s+esc\s+to\s+go\s+back\.?$|^enter\s+select\s*[·•]\s*esc\s+back\.?$)`)
 	codexPanelExperimentalFooterRe = regexp.MustCompile(`^press\s+space\s+to\s+select\s+or\s+enter\s+to\s+save\s+for\s+next\s+conversation\.?$`)
 	codexPagerScrollRe             = regexp.MustCompile(`↑/↓\s+to\s+scroll\b.*(?:\bpgup/pgdn\s+to\s+page\b|\bhome/end\s+to\s+jump\b)`)
 	codexPagerQuitRe               = regexp.MustCompile(`^q\s+to\s+quit(?:\s*[·•]\s*esc\s+(?:to\s+)?(?:close|quit))?\.?$`)
@@ -80,10 +71,7 @@ func codexPanelOpenMessageFor(panel string) string {
 }
 
 // lockCodexPane serializes Codex /model switches and guarded prompt sends on
-// the same pane so neither can interleave Esc or writes with the other. Callers
-// hold it only across screen inspection, panel dismissal and write submission,
-// never across receipt read-back polling. waited reports whether the caller had
-// to wait for another holder (so it should refresh any pre-lock screen read).
+// the same pane without holding the lock across receipt read-back polling.
 func (h *Herdr) lockCodexPane(ctx context.Context, pane string) (release func(), waited bool, err error) {
 	if h == nil || pane == "" {
 		return func() {}, false, nil
@@ -115,20 +103,8 @@ func (h *Herdr) lockCodexPane(ctx context.Context, pane string) (release func(),
 	}
 }
 
-// detectCodexPanel positively recognises Codex UI panels covering the composer
-// input from the current panel's own structure at the bottom of the screen,
-// never from older scrollback or startup banner text above:
-//   - codexPanelResume: the resume-session list (do not send, do not press Esc).
-//   - codexPanelManual: any recognised interactive/filterable/editable panel
-//     (/feedback, /rename, /review, /statusline, /experimental, /keymap, /theme,
-//     /plugins, /skills). Do not press Esc; fail naming the panel to close.
-//   - codexPanelClosable: only panels confirmed on real Codex to be read-only
-//     or non-editable and covering the input box (/diff, /hooks browser, /model,
-//     /model effort, /permissions). Inline /status leaves the input box usable
-//     and is never auto-closed.
-//   - codexPanelNone: usable input box, questions, approvals, hooks review,
-//     folder trust, sign-in walls, update prompts, transcript viewer, and any
-//     unrecognised screen.
+// detectCodexPanel recognises Codex UI panels covering the composer from the
+// active bottom panel structure only (never from scrollback or startup banners).
 func detectCodexPanel(screen string) (codexPanelKind, string) {
 	if strings.TrimSpace(screen) == "" {
 		return codexPanelNone, ""
@@ -139,8 +115,7 @@ func detectCodexPanel(screen string) (codexPanelKind, string) {
 	if codexQueuedAsk(screen) || screenIdlePrompt("codex", screen) {
 		return codexPanelNone, ""
 	}
-
-	tail := codexPanelTailLines(screen, 4)
+	tail := codexScanBottom(screen, 4, false)
 	if len(tail) == 0 {
 		return codexPanelNone, ""
 	}
@@ -151,86 +126,56 @@ func detectCodexPanel(screen string) (codexPanelKind, string) {
 	}
 	footer := strings.ToLower(strings.Join(footerLines, "\n"))
 	footerFlat := strings.ToLower(strings.Join(footerLines, " "))
-
-	if hasCodexNonClosableFooter(footer) {
-		return codexPanelNone, ""
+	for _, marker := range []string{
+		"esc to interrupt", "esc to cancel", "esc cancel", "esc skip", "esc to skip",
+		"esc to edit", "esc/← to edit", "enter submit", "main prompt", "⌃] skip",
+		"? for shortcuts", "customize shortcuts with /keymap",
+	} {
+		if strings.Contains(footer, marker) {
+			return codexPanelNone, ""
+		}
 	}
 
 	visible := tailLines(screen, codexPanelVisibleLines)
 	visibleLow := strings.ToLower(visible)
-	if isCodexResumePicker(footer, visibleLow) {
+	if (codexResumeEnterRe.MatchString(footer) ||
+		strings.Contains(visibleLow, "resume a previous session") ||
+		strings.Contains(visibleLow, "resume a session")) &&
+		codexResumeHintRe.MatchString(footer) {
 		return codexPanelResume, "/resume"
 	}
 
-	panelLines := codexBottomPanelLines(visible, codexModalMaxLines)
-	panelText := strings.Join(panelLines, "\n")
-	panelLow := strings.ToLower(panelText)
-
-	// Keep pending Hooks review strictly apart from the /hooks viewer.
-	if isCodexHooksReviewScreen(panelLow) {
+	panelLines := codexScanBottom(visible, codexModalMaxLines, true)
+	panelLow := strings.ToLower(strings.Join(panelLines, "\n"))
+	if strings.Contains(panelLow, "hooks need review") ||
+		strings.Contains(panelLow, "hooks can run outside the sandbox after you trust them") {
 		return codexPanelNone, ""
 	}
-
 	if a, ok := visibleApprovalForKind(screen, "codex"); ok {
 		if classifyApprovalForKind(a, "codex") != nil || isTrustDialog(a) || isPermissionApproval(a) {
 			return codexPanelNone, ""
 		}
 	}
-
-	return classifyCodexPanel(last, footerLines, footerFlat, visible, panelLines, panelText, panelLow)
+	return classifyCodexPanel(last, footerLines, footerFlat, visible, panelLines, panelLow)
 }
 
-func hasCodexNonClosableFooter(footer string) bool {
-	for _, marker := range []string{
-		"esc to interrupt",
-		"esc to cancel",
-		"esc cancel",
-		"esc skip",
-		"esc to skip",
-		"esc to edit",
-		"esc/← to edit",
-		"enter submit",
-		"main prompt",
-		"⌃] skip",
-		"? for shortcuts",
-		"customize shortcuts with /keymap",
-	} {
-		if strings.Contains(footer, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func isCodexHooksReviewScreen(panelLow string) bool {
-	return strings.Contains(panelLow, "hooks need review") ||
-		strings.Contains(panelLow, "hooks can run outside the sandbox after you trust them")
-}
-
-func isCodexResumePicker(footer, visibleLow string) bool {
-	if codexResumeEnterRe.MatchString(footer) && codexResumeHintRe.MatchString(footer) {
-		return true
-	}
-	if (strings.Contains(visibleLow, "resume a previous session") || strings.Contains(visibleLow, "resume a session")) &&
-		codexResumeHintRe.MatchString(footer) {
-		return true
-	}
-	return false
-}
-
-// codexBottomPanelLines slices only the current bottom modal block, stopping
-// before any startup banner box or boxed output above it so banner lines such
-// as "OpenAI Codex" / "model:" can never bleed into panel recognition.
-func codexBottomPanelLines(visible string, maxNonEmpty int) []string {
-	raw := strings.Split(visible, "\n")
-	out := make([]string, 0, maxNonEmpty)
-	for i := len(raw) - 1; i >= 0 && len(out) < maxNonEmpty; i-- {
+// codexScanBottom collects up to limit non-empty trimmed lines from the bottom
+// upward. When stopAtBox is true it stops before startup banner borders (╭╰│);
+// otherwise it skips decorative rule lines for footer extraction.
+func codexScanBottom(text string, limit int, stopAtBox bool) []string {
+	raw := strings.Split(text, "\n")
+	out := make([]string, 0, limit)
+	for i := len(raw) - 1; i >= 0 && len(out) < limit; i-- {
 		t := strings.TrimSpace(raw[i])
 		if t == "" {
 			continue
 		}
-		if strings.HasPrefix(t, "╭") || strings.HasPrefix(t, "╰") || strings.HasPrefix(t, "│") {
-			break
+		if stopAtBox {
+			if strings.HasPrefix(t, "╭") || strings.HasPrefix(t, "╰") || strings.HasPrefix(t, "│") {
+				break
+			}
+		} else if codexRuleLineRe.MatchString(t) {
+			continue
 		}
 		out = append(out, t)
 	}
@@ -258,34 +203,20 @@ func hasTrimmedPrefix(lines []string, prefix string) bool {
 	return false
 }
 
-func hasQuestionHeading(lines []string) bool {
-	for _, l := range lines {
-		if strings.HasSuffix(l, "?") {
-			return true
-		}
-	}
-	return false
-}
-
-// classifyCodexPanel requires both a known panel's own heading/structure in
-// the active bottom panel block and its expected footer. Footers alone and
-// older text further up never trigger Esc.
-func classifyCodexPanel(last string, footerLines []string, footerFlat, visible string, panelLines []string, panelText, panelLow string) (codexPanelKind, string) {
+func classifyCodexPanel(last string, footerLines []string, footerFlat, visible string, panelLines []string, panelLow string) (codexPanelKind, string) {
 	hasCloseFooter := codexPanelCloseFooterRe.MatchString(last) || codexPanelCloseFooterRe.MatchString(footerFlat)
 	hasExpFooter := codexPanelExperimentalFooterRe.MatchString(last) || codexPanelExperimentalFooterRe.MatchString(footerFlat)
 	hasPagerFooter := len(footerLines) >= 2 &&
 		codexPagerScrollRe.MatchString(strings.ToLower(footerLines[len(footerLines)-2])) &&
 		codexPagerQuitRe.MatchString(last)
-
 	if !hasCloseFooter && !hasExpFooter && !hasPagerFooter {
 		return codexPanelNone, ""
 	}
 
-	// 1. Recognised interactive / editable / filterable panels checked FIRST:
-	// never press Esc; fail naming the panel to close.
+	// Interactive / editable / nested panels: refuse by name, 0 Esc.
 	if hasCloseFooter {
-		if barTitle := codexPromptBarTitle(panelText); barTitle != "" {
-			low := strings.ToLower(barTitle)
+		if bar := codexPromptBarTitle(panelLines); bar != "" {
+			low := strings.ToLower(bar)
 			switch {
 			case strings.Contains(low, "name thread") || strings.Contains(low, "rename"):
 				return codexPanelManual, "/rename"
@@ -308,8 +239,16 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 			(hasTrimmedLine(panelLines, "all configurable shortcuts.") && strings.Contains(footerFlat, "enter edit shortcut")) {
 			return codexPanelManual, "/keymap"
 		}
-		if hasTrimmedLine(panelLines, "select syntax theme") {
+		if hasTrimmedLine(panelLines, "select syntax theme") ||
+			(hasTrimmedPrefix(panelLines, "select syntax theme") && hasTrimmedPrefix(panelLines, "move up/down to live preview themes")) {
 			return codexPanelManual, "/theme"
+		}
+		if hasTrimmedPrefix(panelLines, "select reasoning level for ") {
+			return codexPanelManual, "/model"
+		}
+		if hasTrimmedLine(panelLines, "turn hooks on or off. your changes are saved automatically.") &&
+			strings.Contains(footerFlat, "press esc to go back") {
+			return codexPanelManual, "/hooks"
 		}
 		if hasTrimmedLine(panelLines, "browse plugins from available marketplaces.") {
 			return codexPanelManual, "/plugins"
@@ -325,19 +264,22 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 		return codexPanelManual, "/experimental"
 	}
 
-	// 2. Auto-close ONLY panels confirmed on real Codex to be read-only or
-	// non-editable and covering the input box.
-	if hasPagerFooter && hasTrimmedPrefix(codexBottomPanelLines(visible, codexPanelVisibleLines), "/ d i f f /") {
+	// First-level read-only panels covering input: closed with one Esc only.
+	if hasPagerFooter && hasTrimmedPrefix(codexScanBottom(visible, codexPanelVisibleLines, true), "/ d i f f /") {
 		return codexPanelClosable, "/diff"
 	}
-	if hasCloseFooter && !hasQuestionHeading(panelLines) {
+	if hasCloseFooter {
+		for _, l := range panelLines {
+			if strings.HasSuffix(l, "?") {
+				return codexPanelNone, ""
+			}
+		}
 		if hasTrimmedLine(panelLines, "hooks") &&
 			hasTrimmedPrefix(panelLines, "lifecycle hooks from config") &&
 			strings.Contains(footerFlat, "press enter to view hooks; esc to close") {
 			return codexPanelClosable, "/hooks"
 		}
-		if hasTrimmedLine(panelLines, "select model and effort") ||
-			hasTrimmedPrefix(panelLines, "select reasoning level for ") {
+		if hasTrimmedLine(panelLines, "select model and effort") {
 			return codexPanelClosable, "/model"
 		}
 		if hasTrimmedLine(panelLines, "update model permissions") {
@@ -347,53 +289,27 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 	return codexPanelNone, ""
 }
 
-func codexPromptBarTitle(panelText string) string {
-	lines := strings.Split(panelText, "\n")
-	// Scan upward from the bottom past the footer so old scrollback bars don't match.
-	seen := 0
-	for i := len(lines) - 1; i >= 0 && seen < 12; i-- {
-		t := strings.TrimSpace(lines[i])
-		if t == "" {
-			continue
-		}
-		seen++
-		if rest, ok := strings.CutPrefix(t, "▌"); ok {
+func codexPromptBarTitle(panelLines []string) string {
+	start := max(0, len(panelLines)-12)
+	for i := len(panelLines) - 1; i >= start; i-- {
+		if rest, ok := strings.CutPrefix(panelLines[i], "▌"); ok {
 			title := strings.TrimSpace(rest)
-			if title != "" {
-				for j := i - 1; j >= 0; j-- {
-					prev := strings.TrimSpace(lines[j])
-					if prev == "" {
-						break
-					}
-					if pRest, ok := strings.CutPrefix(prev, "▌"); ok {
-						if pt := strings.TrimSpace(pRest); pt != "" {
-							title = pt
-						}
-					} else {
-						break
-					}
-				}
-				return title
+			if title == "" {
+				continue
 			}
+			for j := i - 1; j >= 0; j-- {
+				pRest, ok := strings.CutPrefix(panelLines[j], "▌")
+				if !ok {
+					break
+				}
+				if pt := strings.TrimSpace(pRest); pt != "" {
+					title = pt
+				}
+			}
+			return title
 		}
 	}
 	return ""
-}
-
-func codexPanelTailLines(screen string, limit int) []string {
-	raw := strings.Split(screen, "\n")
-	out := make([]string, 0, limit)
-	for i := len(raw) - 1; i >= 0 && len(out) < limit; i-- {
-		t := strings.TrimSpace(raw[i])
-		if t == "" || codexRuleLineRe.MatchString(t) {
-			continue
-		}
-		out = append(out, t)
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out
 }
 
 func normalizeCodexPanelScreen(screen string) string {
@@ -404,100 +320,63 @@ func normalizeCodexPanelScreen(screen string) string {
 	return strings.Join(lines, "\n")
 }
 
-func stripCodexComposerChrome(line string) string {
-	t := strings.TrimSpace(line)
-	t = strings.TrimPrefix(t, "│")
-	t = strings.TrimPrefix(t, "┃")
-	t = strings.TrimSuffix(t, "│")
-	t = strings.TrimSuffix(t, "┃")
-	return strings.TrimSpace(t)
-}
-
-func isCodexComposerPlaceholder(draft string) bool {
-	if strings.Contains(draft, "\n") {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(draft)) {
-	case "", "ask codex to do anything":
-		return true
-	}
-	return false
-}
-
-// codexComposerAfterDismiss verifies that after closing a panel, the Codex
-// composer input is visible and ready, and checks whether an earlier unsent
-// draft (including multi-paragraph drafts separated by blank lines above the
-// status footer) is sitting in the input box.
+// codexComposerAfterDismiss verifies the composer is visible after closing a
+// panel and reports whether an earlier unsent draft is sitting in it.
 func codexComposerAfterDismiss(screen string) (ready bool, hasDraft bool) {
 	lines := strings.Split(screen, "\n")
 	_, box, bottom, ok := composerBounds(lines, "codex")
 	if !ok {
 		return false, false
 	}
-	first := stripCodexComposerChrome(lines[box])
+	strip := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "│"), "┃")
+		s = strings.TrimSuffix(strings.TrimSuffix(s, "│"), "┃")
+		return strings.TrimSpace(s)
+	}
+	first := strip(lines[box])
 	if !strings.HasPrefix(first, "›") {
 		return false, false
 	}
 	end := bottom
 	if end == len(lines) {
 		for i := box + 1; i < len(lines); i++ {
-			t := strings.TrimSpace(lines[i])
-			if t == "" {
-				continue
-			}
-			if codexStatusFooterRe.MatchString(t) || hintRe.MatchString(t) {
+			if t := strings.TrimSpace(lines[i]); t != "" && (codexStatusFooterRe.MatchString(t) || hintRe.MatchString(t)) {
 				end = i
 				break
 			}
 		}
 	}
-	nonEmptyBelow := 0
-	for i := end; i < len(lines); i++ {
+	for i, below := end, 0; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
 		if t == "" || frameRe.MatchString(t) {
 			continue
 		}
-		if hintRe.MatchString(t) {
+		if hintRe.MatchString(t) || below+1 > maxBelowMenu {
 			return false, false
 		}
-		nonEmptyBelow++
-		if nonEmptyBelow > maxBelowMenu {
-			return false, false
-		}
+		below++
 	}
 	var parts []string
 	if head := strings.TrimSpace(strings.TrimPrefix(first, "›")); head != "" {
 		parts = append(parts, head)
 	}
 	for i := box + 1; i < end && i < len(lines); i++ {
-		if t := stripCodexComposerChrome(lines[i]); t != "" {
+		if t := strip(lines[i]); t != "" {
 			parts = append(parts, t)
 		}
 	}
 	draft := strings.TrimSpace(strings.Join(parts, "\n"))
-	if isCodexComposerPlaceholder(draft) {
+	if !strings.Contains(draft, "\n") && (draft == "" || strings.EqualFold(draft, "ask codex to do anything")) {
 		return true, false
 	}
 	return true, true
 }
 
-func isCodexWorking(look promptLook, screen string) bool {
-	return look.status == "working" || screenActiveTurn("codex", screen) || screenWorking("codex", screen)
-}
-
-func codexPanelNotClosableError(panel string) *HerdrError {
-	if panel != "" {
-		return &HerdrError{Code: codexPanelManualCode, Message: codexPanelManualMessage(panel)}
-	}
-	return &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessage}
-}
-
-// guardCodexScreen ensures a Codex pane is not sitting in its resume-session
-// list or covered by a known panel before any prompt, paste, or Enter.
-// Caller must hold lockCodexPane(pane). escLeft bounds total Esc presses across
-// initial send and any fallback/retry pastes. dismissed reports whether at
-// least one Esc closed a panel.
-func (h *Herdr) guardCodexScreen(ctx context.Context, pane string, before promptLook, screen string, escLeft *int, allowDismiss, checkDraft bool) (promptLook, string, bool, error) {
+// guardCodexScreen guards a Codex pane under lockCodexPane before any prompt,
+// paste, or Enter. First-level closable panels receive at most one Esc; if
+// anything still covers the input box after reading back, it refuses by name.
+func (h *Herdr) guardCodexScreen(ctx context.Context, pane string, before promptLook, screen string, allowDismiss, checkDraft bool) (promptLook, string, bool, error) {
 	if externalKinds[before.kind] != "codex" {
 		return before, screen, false, nil
 	}
@@ -510,71 +389,63 @@ func (h *Herdr) guardCodexScreen(ctx context.Context, pane string, before prompt
 	case codexPanelManual:
 		return before, screen, false, &HerdrError{Code: codexPanelManualCode, Message: codexPanelManualMessage(panel)}
 	case codexPanelClosable:
-		if !allowDismiss || isCodexWorking(before, screen) {
-			return before, screen, false, codexPanelNotClosableError(panel)
+		if !allowDismiss || before.status == "working" || screenActiveTurn("codex", screen) || screenWorking("codex", screen) {
+			return before, screen, false, &HerdrError{Code: codexPanelManualCode, Message: codexPanelManualMessage(panel)}
 		}
 	}
 
-	lastPanel := panel
-	for escLeft != nil && *escLeft > 0 {
-		prev := normalizeCodexPanelScreen(screen)
-		if err := h.SendKeys(ctx, pane, "esc"); err != nil {
-			return before, screen, false, err
-		}
-		*escLeft--
-		next, nextScreen, ok := h.rereadAfterCodexEsc(ctx, pane, prev)
-		if !ok {
-			if ctx.Err() != nil {
-				return before, screen, false, ctx.Err()
-			}
-			return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(lastPanel)}
-		}
-		before, screen = next, nextScreen
-		if normalizeCodexPanelScreen(screen) == prev {
-			return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(lastPanel)}
-		}
-		nextKind, nextPanel := detectCodexPanel(screen)
-		switch nextKind {
-		case codexPanelNone:
-			if screenAsks(screen) || codexQueuedAsk(screen) {
-				return before, screen, true, nil
-			}
-			if checkDraft {
-				ready, hasDraft := codexComposerAfterDismiss(screen)
-				if !ready {
-					return before, screen, true, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(lastPanel)}
-				}
-				if hasDraft {
-					return before, screen, true, &HerdrError{Code: codexDraftPresentCode, Message: codexDraftPresentMessage}
-				}
-			}
-			return before, screen, true, nil
-		case codexPanelResume:
-			return before, screen, false, &HerdrError{Code: codexResumePickerCode, Message: codexResumePickerMessage}
-		case codexPanelManual:
-			return before, screen, false, &HerdrError{Code: codexPanelManualCode, Message: codexPanelManualMessage(nextPanel)}
-		case codexPanelClosable:
-			if nextPanel != "" {
-				lastPanel = nextPanel
-			}
-			if isCodexWorking(before, screen) {
-				return before, screen, false, codexPanelNotClosableError(lastPanel)
-			}
-		}
+	prev := normalizeCodexPanelScreen(screen)
+	if err := h.SendKeys(ctx, pane, "esc"); err != nil {
+		return before, screen, false, err
 	}
-	return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(lastPanel)}
+	next, nextScreen, ok := h.rereadAfterCodexEsc(ctx, pane, prev)
+	if !ok {
+		if ctx.Err() != nil {
+			return before, screen, false, ctx.Err()
+		}
+		return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(panel)}
+	}
+	before, screen = next, nextScreen
+	if normalizeCodexPanelScreen(screen) == prev {
+		return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(panel)}
+	}
+	nextKind, nextPanel := detectCodexPanel(screen)
+	switch nextKind {
+	case codexPanelNone:
+		if screenAsks(screen) || codexQueuedAsk(screen) {
+			return before, screen, true, nil
+		}
+		if checkDraft {
+			ready, hasDraft := codexComposerAfterDismiss(screen)
+			if !ready {
+				return before, screen, true, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(panel)}
+			}
+			if hasDraft {
+				return before, screen, true, &HerdrError{Code: codexDraftPresentCode, Message: codexDraftPresentMessage}
+			}
+		}
+		return before, screen, true, nil
+	case codexPanelResume:
+		return before, screen, false, &HerdrError{Code: codexResumePickerCode, Message: codexResumePickerMessage}
+	case codexPanelManual:
+		return before, screen, false, &HerdrError{Code: codexPanelManualCode, Message: codexPanelManualMessage(nextPanel)}
+	default:
+		if nextPanel != "" {
+			panel = nextPanel
+		}
+		return before, screen, false, &HerdrError{Code: codexPanelOpenCode, Message: codexPanelOpenMessageFor(panel)}
+	}
 }
 
-// readGuardedCodexLocked takes a fresh screen read under lockCodexPane(pane),
+// readGuardedCodexLocked takes a fresh screen read under lockCodexPane,
 // guards/dismisses any Codex panel from that locked read, and rejects blocking
-// questions/approvals. Every Codex key (Esc, paste, Enter) is decided from a
-// locked read through this helper.
-func (h *Herdr) readGuardedCodexLocked(ctx context.Context, pane, probe string, escLeft *int, allowDismiss, checkDraft bool) (promptLook, string, bool, bool, error) {
+// questions/approvals.
+func (h *Herdr) readGuardedCodexLocked(ctx context.Context, pane, probe string, allowDismiss, checkDraft bool) (promptLook, string, bool, bool, error) {
 	before, screen, seen := h.lookPrompt(ctx, pane, probe)
 	dismissed := false
 	if seen && externalKinds[before.kind] == "codex" {
 		var err error
-		before, screen, dismissed, err = h.guardCodexScreen(ctx, pane, before, screen, escLeft, allowDismiss, checkDraft)
+		before, screen, dismissed, err = h.guardCodexScreen(ctx, pane, before, screen, allowDismiss, checkDraft)
 		if err != nil {
 			return before, screen, seen, dismissed, err
 		}
@@ -588,9 +459,8 @@ func (h *Herdr) readGuardedCodexLocked(ctx context.Context, pane, probe string, 
 	return before, screen, seen, dismissed, nil
 }
 
-// pasteCodexLocked pastes text into a Codex pane and re-reads the screen under
-// lockCodexPane immediately before pressing Enter so an overlay, resume list,
-// or approval that appeared during the paste wait is never submitted into.
+// pasteCodexLocked pastes text into a Codex pane and re-reads under
+// lockCodexPane immediately before Enter.
 func (h *Herdr) pasteCodexLocked(ctx context.Context, pane, text, probe string, before promptLook) error {
 	ctx = forAgent(ctx, pane)
 	if err := h.SendText(ctx, pane, "\x1b[200~"+text+"\x1b[201~"); err != nil {
@@ -599,7 +469,7 @@ func (h *Herdr) pasteCodexLocked(ctx context.Context, pane, text, probe string, 
 	if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
 		return err
 	}
-	fresh, freshScreen, seen, _, err := h.readGuardedCodexLocked(ctx, pane, probe, nil, false, false)
+	fresh, freshScreen, seen, _, err := h.readGuardedCodexLocked(ctx, pane, probe, false, false)
 	if err != nil {
 		return err
 	}
@@ -633,10 +503,7 @@ func (h *Herdr) rereadAfterCodexEsc(ctx context.Context, pane, prev string) (pro
 				return look, screen, true
 			}
 		}
-		if time.Now().After(deadline) {
-			return lastLook, lastScreen, got
-		}
-		if err := sleepCtx(ctx, codexPanelPollStep); err != nil {
+		if time.Now().After(deadline) || sleepCtx(ctx, codexPanelPollStep) != nil {
 			return lastLook, lastScreen, got
 		}
 	}

@@ -1,0 +1,10 @@
+• sample previous reply
+
+
+  Select Syntax Theme                                          12  fn summarize(items: &[Item]) -> String {
+  Move up/down to live preview themes                          13 -    let active = items.iter().filter(|x| x.is_open
+                                                               13 +    let active = items.iter().filter(|x| x.is_open
+  zznomatch                                                    14      let names: Vec<&str> = items.iter().map(Item::
+  no matches                                                   15 -    format!("{} open: {}", active, names.join(", "
+
+  Press enter to confirm or esc to go back

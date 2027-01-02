@@ -41,14 +41,22 @@ func TestDetectCodexPanelFixtures(t *testing.T) {
 		want      codexPanelKind
 		wantPanel string
 	}{
-		// Positively recognised closable panels confirmed read-only/non-editable on real codex-cli 0.153.4.
+		// Positively recognised first-level closable panels confirmed read-only/non-editable on real codex-cli 0.153.4.
 		{name: "diff pager", fixture: "codex-panel-diff", want: codexPanelClosable, wantPanel: "/diff"},
 		{name: "model picker", fixture: "codex-panel-model", want: codexPanelClosable, wantPanel: "/model"},
-		{name: "model effort sub-panel", fixture: "codex-panel-model-effort", want: codexPanelClosable, wantPanel: "/model"},
 		{name: "permissions picker", fixture: "codex-panel-permissions", want: codexPanelClosable, wantPanel: "/permissions"},
 		{name: "hooks viewer", fixture: "codex-panel-hooks", want: codexPanelClosable, wantPanel: "/hooks"},
 
-		// Recognised interactive/filterable/editable panels: DO NOT press Esc, fail naming the panel.
+		// Recognised interactive/filterable/editable/nested panels: DO NOT press Esc, fail naming the panel.
+		{name: "model effort sub-panel", fixture: "codex-panel-model-effort", want: codexPanelManual, wantPanel: "/model"},
+		{name: "hooks detail sub-panel", fixture: "codex-panel-hooks-detail", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "two-column filtered theme no matches", fixture: "codex-panel-theme-twocol", want: codexPanelManual, wantPanel: "/theme"},
+		{
+			name:      "two-column filtered theme with matches",
+			screen:    strings.Replace(readDialogFixture(t, "codex-panel-theme-twocol"), "  no matches", "› solarized-dark", 1),
+			want:      codexPanelManual,
+			wantPanel: "/theme",
+		},
 		{name: "plugins browser", fixture: "codex-panel-plugins", want: codexPanelManual, wantPanel: "/plugins"},
 		{name: "keymap list", fixture: "codex-panel-keymap", want: codexPanelManual, wantPanel: "/keymap"},
 		{
@@ -179,44 +187,36 @@ func acceptCodexPrompt(p *fakePane) {
 	}
 }
 
-func TestPromptDismissesCodexSingleAndNestedPanels(t *testing.T) {
+func TestPromptDismissesCodexFirstLevelPanelsWithSingleEsc(t *testing.T) {
 	diffScreen := readDialogFixture(t, "codex-panel-diff")
 	modelScreen := readDialogFixture(t, "codex-panel-model")
-	effortScreen := readDialogFixture(t, "codex-panel-model-effort")
 	permScreen := readDialogFixture(t, "codex-panel-permissions")
 	hooksScreen := readDialogFixture(t, "codex-panel-hooks")
 
 	for _, tc := range []struct {
-		name    string
-		screens []string
-		wantEsc int
+		name   string
+		screen string
 	}{
-		{name: "diff single esc", screens: []string{diffScreen}, wantEsc: 1},
-		{name: "permissions single esc", screens: []string{permScreen}, wantEsc: 1},
-		{name: "hooks viewer single esc", screens: []string{hooksScreen}, wantEsc: 1},
-		{name: "nested model effort two escs", screens: []string{effortScreen, modelScreen}, wantEsc: 2},
+		{name: "diff single esc", screen: diffScreen},
+		{name: "model single esc", screen: modelScreen},
+		{name: "permissions single esc", screen: permScreen},
+		{name: "hooks viewer single esc", screen: hooksScreen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, sp, p := simCodexAgent(t)
 			acceptCodexPrompt(p)
-			stage := 0
-			p.screen = tc.screens[0]
+			p.screen = tc.screen
 			p.onKeys = func(keys []string) {
 				if len(keys) == 1 && keys[0] == "esc" {
-					stage++
-					if stage < len(tc.screens) {
-						p.screen = tc.screens[stage]
-					} else {
-						p.screen = codexComposerScreen("")
-					}
+					p.screen = codexComposerScreen("")
 				}
 			}
 
 			if err := promptOnce(t, sp, "hello after panel"); err != nil {
 				t.Fatalf("Prompt failed: %v", err)
 			}
-			if len(p.sentKeys) != tc.wantEsc {
-				t.Errorf("sentKeys = %v, want %d Esc presses", p.sentKeys, tc.wantEsc)
+			if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+				t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
 			}
 			if len(p.said) != 1 || p.said[0] != "hello after panel" {
 				t.Errorf("said = %q, want [hello after panel]", p.said)
@@ -282,6 +282,9 @@ func TestPromptRefusesManualPanelsNamingPanelWithoutEsc(t *testing.T) {
 		{"codex-panel-statusline", "/statusline"},
 		{"codex-panel-experimental", "/experimental"},
 		{"codex-panel-keymap-edit", "/keymap"},
+		{"codex-panel-model-effort", "/model"},
+		{"codex-panel-hooks-detail", "/hooks"},
+		{"codex-panel-theme-twocol", "/theme"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -386,34 +389,52 @@ func TestPromptStopsWhenCodexPanelDoesNotChange(t *testing.T) {
 	}
 }
 
-func TestPromptStopsAfterThreeCodexEscPresses(t *testing.T) {
-	f, sp, p := simCodexAgent(t)
-	stages := []string{
-		readDialogFixture(t, "codex-panel-model-effort"),
-		readDialogFixture(t, "codex-panel-model"),
-		readDialogFixture(t, "codex-panel-diff"),
-		readDialogFixture(t, "codex-panel-permissions"),
-	}
-	idx := 0
-	p.screen = stages[0]
-	p.onKeys = func(keys []string) {
-		if len(keys) == 1 && keys[0] == "esc" && idx+1 < len(stages) {
-			idx++
-			p.screen = stages[idx]
+func TestPromptStopsAfterOneCodexEscWhenStillCovered(t *testing.T) {
+	t.Run("redrawing diff still covered stops after one Esc naming /diff", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		diff := readDialogFixture(t, "codex-panel-diff")
+		p.screen = "line A\n" + diff
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				// Screen changes slightly above /diff, but /diff is still covering input.
+				p.screen = "line B\n" + diff
+			}
 		}
-	}
 
-	err := promptOnce(t, sp, "still covered")
-	var he *HerdrError
-	if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
-		t.Fatalf("error = %v, want %s", err, codexPanelOpenCode)
-	}
-	if len(p.sentKeys) != 3 {
-		t.Errorf("sentKeys = %v, want at most 3 Esc presses", p.sentKeys)
-	}
-	if f.count("agent.prompt") != 0 || len(p.said) != 0 {
-		t.Errorf("prompt must not be sent after max Esc tries: prompts=%d said=%q", f.count("agent.prompt"), p.said)
-	}
+		err := promptOnce(t, sp, "still covered")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/diff") {
+			t.Fatalf("error = %v, want %s naming /diff", err, codexPanelOpenCode)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
+		}
+		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+			t.Errorf("prompt must not be sent when still covered: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+		}
+	})
+
+	t.Run("panel falling back to another panel stops after one Esc naming remaining panel", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = readDialogFixture(t, "codex-panel-diff")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = readDialogFixture(t, "codex-panel-permissions")
+			}
+		}
+
+		err := promptOnce(t, sp, "still covered")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != codexPanelOpenCode || !strings.Contains(he.Message, "/permissions") {
+			t.Fatalf("error = %v, want %s naming /permissions", err, codexPanelOpenCode)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+			t.Errorf("sentKeys = %v, want single esc", p.sentKeys)
+		}
+		if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+			t.Errorf("prompt must not be sent: prompts=%d said=%q", f.count("agent.prompt"), p.said)
+		}
+	})
 }
 
 func TestPromptRefusesCodexResumePickerWithoutEsc(t *testing.T) {
@@ -886,35 +907,29 @@ func TestCodexPromptFirstSerializesWithModelSwitch(t *testing.T) {
 	f, sp, p := simCodexAgent(t)
 	h := sp.s.herdr
 
-	p.screen = readDialogFixture(t, "codex-panel-model-effort")
+	p.screen = readDialogFixture(t, "codex-panel-model")
 	esc1Seen := make(chan struct{})
 	switchStarted := make(chan struct{})
 	var switchOwned atomic.Bool
 	var escWhileOwned atomic.Bool
-	escCount := 0
 	p.onKeys = func(keys []string) {
 		if len(keys) == 1 && keys[0] == "esc" {
 			if switchOwned.Load() {
 				escWhileOwned.Store(true)
 			}
-			escCount++
-			if escCount == 1 {
-				p.screen = readDialogFixture(t, "codex-panel-model")
-				close(esc1Seen)
-				<-switchStarted
-				// Give an unsynchronized model switch time to grab the pane lock
-				// if Prompt does not hold it across dismiss+submit.
-				time.Sleep(40 * time.Millisecond)
-			} else {
-				p.screen = codexComposerScreen("")
-			}
+			p.screen = codexComposerScreen("")
+			close(esc1Seen)
+			<-switchStarted
+			// Give an unsynchronized model switch time to grab the pane lock
+			// if Prompt does not hold it across dismiss+submit.
+			time.Sleep(40 * time.Millisecond)
 		}
 	}
 	acceptCodexPrompt(p)
 
 	promptDone := make(chan error, 1)
 	go func() {
-		promptDone <- h.Prompt(context.Background(), "wA:p1", "hello after nested dismiss")
+		promptDone <- h.Prompt(context.Background(), "wA:p1", "hello after single dismiss")
 	}()
 
 	<-esc1Seen
@@ -1025,36 +1040,31 @@ func TestCodexPanelReCheckedBeforeRetryPasteAndFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("retry paste shares 3-Esc cap with initial dismiss", func(t *testing.T) {
+	t.Run("retry paste checks log before final locked read so /resume during log lookup gets 0 paste", func(t *testing.T) {
 		f, sp, p := simCodexAgent(t)
-		p.screen = readDialogFixture(t, "codex-panel-model-effort")
+		p.screen = codexComposerScreen("")
 		p.dropPrompts = 1
-		escs := 0
-		p.onKeys = func(keys []string) {
-			if len(keys) == 1 && keys[0] == "esc" {
-				escs++
-				switch escs {
-				case 1:
-					p.screen = readDialogFixture(t, "codex-panel-model")
-				case 2:
-					p.screen = codexComposerScreen("")
-				case 3:
-					p.screen = readDialogFixture(t, "codex-panel-model")
-				}
+		logChecks := 0
+		sp.s.herdr.logged = func(_ context.Context, _ string, probe string, _ int64) (int64, bool, bool) {
+			if probe == "" {
+				return 0, false, true
 			}
-		}
-		f.beforeWrite = func(method string) {
-			if method == "agent.prompt" {
-				p.screen = readDialogFixture(t, "codex-panel-model-effort")
+			logChecks++
+			if logChecks >= 2 {
+				// Screen switches to /resume while log lookup is running right before retry paste.
+				f.mu.Lock()
+				p.screen = readDialogFixture(t, "codex-panel-resume")
+				f.mu.Unlock()
 			}
+			return 0, false, true
 		}
-		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "budget test")
+		err := sp.s.herdr.Prompt(context.Background(), "wA:p1", "no paste after slow log")
 		var he *HerdrError
-		if !errors.As(err, &he) || he.Code != codexPanelOpenCode {
-			t.Fatalf("err = %v, want %s", err, codexPanelOpenCode)
+		if !errors.As(err, &he) || he.Code != codexResumePickerCode {
+			t.Fatalf("err = %v, want %s", err, codexResumePickerCode)
 		}
-		if len(p.sentKeys) > codexPanelDismissMaxEsc || f.count("pane.send_text") != 0 {
-			t.Fatalf("sentKeys=%v (len=%d) send_text=%d, want <=%d Esc and 0 paste", p.sentKeys, len(p.sentKeys), f.count("pane.send_text"), codexPanelDismissMaxEsc)
+		if f.count("pane.send_text") != 0 || len(p.sentKeys) != 0 {
+			t.Fatalf("send_text=%d sentKeys=%v, want 0 paste and 0 keys", f.count("pane.send_text"), p.sentKeys)
 		}
 	})
 
