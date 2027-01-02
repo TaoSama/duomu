@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -79,10 +79,15 @@ async function openApp(t, {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(demo + hash, { waitUntil: "networkidle" });
-  await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+  await page.goto(demo + hash, { waitUntil: "load" });
+  await appStarted(page);
   t.after(() => assert.deepEqual(errors, [], "zero page errors"));
   return page;
+}
+
+async function reloadApp(page) {
+  await page.reload({ waitUntil: "load" });
+  await appStarted(page);
 }
 
 async function readSidebarState(page) {
@@ -128,7 +133,7 @@ test("foldable unfolded 710x780 hides sidebar by default on first open, refresh,
   assert.deepEqual(initial.flashSamples, [], "first open: sidebar must never flash visible");
 
   // 2. Refresh: stays hidden, still no flash.
-  await page.reload({ waitUntil: "networkidle" });
+  await reloadApp(page);
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   const reloaded = await readSidebarState(page);
   assert.equal(reloaded.sideWidth, 0, "reload: sidebar remains hidden");
@@ -197,7 +202,7 @@ test("unfolded rotation ignores desktop visibility and keeps only the current ta
   await rotate(710, 780, false);
   await rotate(780, 710, false);
   await toggle.tap();
-  await page.reload({ waitUntil: "networkidle" });
+  await reloadApp(page);
   assert.equal((await readSidebarState(page)).sideWidth, 0, "rotated reload resets manual open");
 });
 
@@ -249,7 +254,7 @@ test("foldable manual open lasts until fold or reload and preserves resized widt
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await page.waitForFunction(() => localStorage.getItem("duomu.compactSideW") === "304");
 
-  await page.reload({ waitUntil: "networkidle" });
+  await reloadApp(page);
   await toggle.waitFor();
   assert.equal((await readSidebarState(page)).sideWidth, 0, "reload resets manual open");
   await toggle.tap();
@@ -258,7 +263,7 @@ test("foldable manual open lasts until fold or reload and preserves resized widt
   await toggle.tap();
   await page.locator(".side").waitFor({ state: "hidden" });
   assert.equal((await readSidebarState(page)).stored, null, "manual close leaves desktop preference unset");
-  await page.reload({ waitUntil: "networkidle" });
+  await reloadApp(page);
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   const afterCloseReload = await readSidebarState(page);
   assert.equal(afterCloseReload.sideWidth, 0, "reload after manual close: stays hidden");
@@ -366,7 +371,7 @@ test("ordinary phone drawer and desktop sidebar default-open behavior remain unc
   await desktop.locator("#v-duomu .sidebar-toggle").click();
   await desktop.locator(".side").waitFor({ state: "hidden" });
   assert.equal((await readSidebarState(desktop)).stored, "true", "desktop collapse persists");
-  await desktop.reload({ waitUntil: "networkidle" });
+  await reloadApp(desktop);
   await desktop.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   assert.equal((await readSidebarState(desktop)).sideWidth, 0, "desktop stays collapsed after reload");
 });
@@ -394,7 +399,7 @@ for (const [long, short] of [[1180, 820], [1133, 744]]) {
     assert.equal((await readSidebarState(page)).sideWidth, 0);
     await toggle.tap();
     assert.equal((await readSidebarState(page)).stored, "false");
-    await page.reload({ waitUntil: "networkidle" });
+    await reloadApp(page);
     assert.equal((await readSidebarState(page)).ariaExpanded, "true");
   });
 }
