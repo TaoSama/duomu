@@ -92,6 +92,12 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 #app.has-file.has-qt-row ~ .qbar.is-docked:not(.chat-quote-bar) { bottom: var(--qt-row-clear); }
 
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  /* the reader covers the screen here (z-index 50): its quote bar comes after it on that layer, the send-to menu (51) stays above the bar */
+  .qbar:not(.chat-quote-bar) { z-index: 50; left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
+  .qbar:not(.chat-quote-bar) button { padding: 0 12px; }
+  .qbar:not(.chat-quote-bar) .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .qbar:not(.chat-quote-bar) button.q-main { background: var(--accent); color: var(--on-accent); }
+  .qbar:not(.chat-quote-bar) button.q-main:hover { background: var(--accent); color: var(--on-accent); }
   .qd-note { height: var(--input-h) !important; }
   .qt-menu { z-index: 51; left: 8px !important; right: 8px; width: auto; top: auto !important; bottom: 8px; }
 }
@@ -118,6 +124,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
   /* bottom-anchored overlays sit above the reader's send-to row (8px + 24px button + 1px rule + bottom padding) and leave an 8px gap */
+  #app.has-file.has-qt-row ~ .qbar:not(.chat-quote-bar),
   #app.has-file.has-qt-row ~ .toasts:has(.for-file),
   #app.has-file.has-qt-row ~ .qt-menu { bottom: var(--qt-row-clear); }
   /* grow the tap target to 44px without changing the line's visual height; chat quotes keep their legacy inline size */
