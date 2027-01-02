@@ -354,10 +354,47 @@ duomuApp.register(function* (shared) {
   }
 
   // ───────────────────────────── Devices → Connect Hub & Failover Card
-  // A switch that failed without a confirmation which hub may take writes.
-  const isUnfinished = (st) => st.sys === "switching" && st.failover?.state === "uncertain";
+  // A switch that failed without a confirmation which hub may take writes,
+  // or a local load/config/auto-failover gate keeping writes disabled.
+  const hasHaAlert = (st) => Boolean(st?.boot_load_error || st?.config_lost || st?.role === "unknown" || st?.auto_wait_reason);
+  const isUnfinished = (st) => (st?.sys === "switching" && st?.failover?.state === "uncertain") || hasHaAlert(st);
   const primaryStarts = (st) => st.failover?.action === "failback" && !isUnfinished(st);
+  function haAlertTitle(st) {
+    if (st?.boot_load_error) return t("ha.alertBootLoadTitle");
+    if (st?.config_lost || st?.role === "unknown") return t("ha.waitTitle");
+    if (st?.auto_wait_reason) return t("ha.alertAutoWaitTitle");
+    return t("ha.unfinishedTitle");
+  }
+  function haAlertText(st) {
+    if (st?.boot_load_error) return t("ha.alertBootLoad");
+    if (st?.config_lost || st?.role === "unknown") return t("ha.waitConfig");
+    if (st?.auto_wait_reason) return t("ha.alertAutoWait");
+    return "";
+  }
+  function localizeHaError(st, raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const low = s.toLowerCase();
+    if (st?.boot_load_error || low.includes("database failed to load") || low.includes("installed database")) {
+      return t("ha.alertBootLoad");
+    }
+    if (st?.config_lost || low.includes("ha_local_state.json") || low.includes("record of the standby is missing")) {
+      return t("ha.waitConfig");
+    }
+    if (st?.auto_wait_reason || low.includes("auto-promote")) {
+      return t("ha.alertAutoWait");
+    }
+    if (low.includes("promotion outcome unknown") || low.includes("promote was already sent")) {
+      return t("ha.errPromoteUncertain");
+    }
+    if (low.includes("unfinished failover transition")) {
+      return t("ha.errUnfinishedTransition");
+    }
+    return s.replace(/\s*\(op\s+[a-z0-9_-]+\)/gi, "").trim();
+  }
   function unfinishedText(st) {
+    const alert = haAlertText(st);
+    if (alert) return alert;
     const names = { primary: st.primary?.name || "hub", standby: activeWarmOf(st)?.name || "standby" };
     const role = st.failover?.standby_role;
     const state = role === "standby" ? t("ha.unfinishedBothStopped", names)
@@ -365,19 +402,19 @@ duomuApp.register(function* (shared) {
       : t("ha.unfinishedUnknown", names);
     return t("ha.unfinishedHint", { state });
   }
-  const unfinishedActs = (st) => (st.failover.actions || []).map((action) =>
+  const unfinishedActs = (st) => (st.failover?.actions || []).map((action) =>
     action === "failback" ? ["ask-failback", t("ha.btnBackPrimary")] : ["ask-switch", t("ha.btnSwitchAgain")]);
   // Why the primary does not take writes since its restart.
   function bootWaitText(st) {
     const { reason, standby, owner } = st.boot_wait;
-    const key = { old: "ha.waitOld", owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
+    const key = { old: "ha.waitOld", owned: "ha.waitOwned", refused: "ha.waitRefused", config: "ha.waitConfig", unknown: "ha.waitConfig" }[reason] || "ha.waitUnreachable";
     return t(key, { standby: standby || "standby", owner });
   }
   const actButton = ([act, label]) => `<button type="button" class="btn small" data-ha-act="${act}">${esc(label)}</button>`;
   // What the row of the standby says about it during a switch.
   function switchingStandbyText(st) {
     if (isUnfinished(st)) {
-      const role = st.failover.standby_role;
+      const role = st.failover?.standby_role;
       return role === "standby" ? t("ha.statusFenced") : role === "primary" ? t("ha.roleActive") : t("ha.statusUnknown");
     }
     return st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 });
@@ -391,10 +428,13 @@ duomuApp.register(function* (shared) {
   function renderStepsHTML(st, acts = "") {
     const drill = shared.drillHTML?.(st, acts);
     if (drill) return drill;
-    if (st.sys !== "switching" && !isCopying(st)) return "";
+    if (st.sys !== "switching" && !isCopying(st) && !hasHaAlert(st)) return "";
     const fo = st.failover || {};
     if (isUnfinished(st)) {
-      return `<div class="ha-steps">${[unfinishedText(st), fo.error].filter(Boolean)
+      const mainLine = unfinishedText(st);
+      const extra = hasHaAlert(st) ? "" : localizeHaError(st, fo.error);
+      const lines = [mainLine, extra && extra !== mainLine ? extra : ""].filter(Boolean);
+      return `<div class="ha-steps">${lines
         .map((line) => `<div class="ha-step">${ico("triangle-alert")}<span>${esc(line)}</span></div>`).join("")}</div>`;
     }
     const step = isCopying(st) ? 1 : fo.step || 1;
@@ -634,14 +674,17 @@ duomuApp.register(function* (shared) {
     const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
     const sbName = warm?.name || "";
 
+    const alert = hasHaAlert(st);
     let headerPill = "";
-    if (isSingle) headerPill = `<span class="pill plain off">${esc(t("ha.singleMode"))}</span>`;
+    if (alert) headerPill = `<span class="pill attn">${esc(haAlertTitle(st))}</span>`;
+    else if (isSingle) headerPill = `<span class="pill plain off">${esc(t("ha.singleMode"))}</span>`;
     else if (warm && isLagging) headerPill = `<span class="pill attn">${esc(t("ha.pillLag"))}</span>`;
     else if (warm && isStandby) headerPill = `<span class="pill attn">${esc(t(otherHubGone(st) ? "haBanner.unreachableTitle" : "ha.pillStandby", { standby: sbName }))}</span>`;
     else if (warm && isUnfinished(st)) headerPill = `<span class="pill attn">${esc(t("ha.unfinishedTitle"))}</span>`;
     else if (warm && isSwitching) headerPill = `<span class="pill info busy">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`;
 
-    const headerAction = !warm ? ""
+    const headerAction = !warm
+      ? (isUnfinished(st) ? unfinishedActs(st).map(actButton).join("") : "")
       : switchUnderWay(st)
         ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t(drillRunning(st) ? "haDrill.running" : "ha.preparing"))}</button>`
       : isStandby
@@ -651,9 +694,11 @@ duomuApp.register(function* (shared) {
           ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</button>`
           : `<button type="button" class="btn small" data-ha-act="ask-drill">${esc(t("ha.btnDrill"))}</button>`;
 
-    const primaryDot = isSwitching ? (primaryStarts(st) ? "working" : "offline") : "online";
+    const primaryDot = alert ? "offline" : isSwitching ? (primaryStarts(st) ? "working" : "offline") : "online";
     const primaryRole = isSingle ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
-    const primaryRight = isSwitching
+    const primaryRight = alert
+      ? `<span class="ha-kv attn">${esc(t(st.role === "unknown" || st.config_lost ? "ha.statusUnknown" : "ha.statusFenced"))}</span>`
+      : isSwitching
       ? (primaryStarts(st)
           ? `<span class="ha-kv info">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`
           : `<span class="ha-kv">${esc(t("ha.statusFenced"))}</span>`)
@@ -1311,7 +1356,7 @@ duomuApp.register(function* (shared) {
     anchor.classList.remove("is-bad", "is-info");
 
     const st = haStatus;
-    if (!outageActive && (!st || st.mode === "single" || st.sys === "healthy" || st.sys === "single")) {
+    if (!outageActive && (!st || (!hasHaAlert(st) && (st.mode === "single" || st.sys === "healthy" || st.sys === "single")))) {
       if (typeof shared.syncConnUpdateFooterUI === "function") shared.syncConnUpdateFooterUI();
       return;
     }
@@ -1407,13 +1452,17 @@ duomuApp.register(function* (shared) {
       return;
     }
     let blocked = null;
-    if (st?.boot_wait) blocked = ["ha.waitTitle", bootWaitText(st), " unfinished"];
+    if (st?.boot_load_error) blocked = ["ha.alertBootLoadTitle", t("ha.alertBootLoad"), " unfinished"];
+    else if (st?.boot_wait) blocked = ["ha.waitTitle", bootWaitText(st), " unfinished"];
+    else if (st?.config_lost || st?.role === "unknown") blocked = ["ha.waitTitle", t("ha.waitConfig"), " unfinished"];
+    else if (st?.auto_wait_reason) blocked = ["ha.alertAutoWaitTitle", t("ha.alertAutoWait"), " unfinished"];
     else if (st?.sys === "healthy" && warm && st.votes?.on && st.votes.blocked) {
       const voter = (st.machines || []).find((m) => m.id === st.votes.machine_id)?.name || st.votes.machine_id;
       blocked = ["ha.blockedTitle", t(st.votes.blocked === "address" ? "ha.blockedAddress" : "ha.blockedVoter", { voter, standby: warm.name }), ""];
     }
     const incident = blocked || (warm && ["lagging", "switching", "standby"].includes(st.sys))
-      ? [st.sys, st.active_warm_id, st.lease?.epoch, st.boot_wait?.reason, st.votes?.blocked, st.votes?.machine_id,
+      ? [st.sys, st.active_warm_id, st.lease?.epoch, st.boot_wait?.reason, st.boot_load_error, st.config_lost, st.role, st.auto_wait_reason,
+        st.votes?.blocked, st.votes?.machine_id,
         st.failover?.state, st.failover?.action, st.failover?.standby_role, st.failover?.standby_old, st.failover?.step,
         warm?.reachable, warm?.synced] : null;
     const notice = globalThis.duomuInlineNotice?.("ha-devices", incident);
@@ -2034,29 +2083,39 @@ duomuApp.register(function* (shared) {
       if (pollOpId) {
         const deadline = Date.now() + 25_000;
         let lastErr = null;
+        let lastStatus = null;
         while (Date.now() < deadline) {
           await new Promise((r) => (globalThis.setTimeout ? globalThis.setTimeout(r, 300) : r()));
+          let cur;
           try {
-            const cur = await loadHAStatus({ force: true, throwOnError: true });
-            const op = cur?.last_op;
-            if (op && op.id === pollOpId) {
-              if (op.state === "restarting") continue;
-              if (op.state === "done") {
-                finalStatus = cur;
-                break;
-              }
-              throw new Error(op.error || cur?.failover?.error || t("ha.warmProbeFail"));
-            }
-            if (cur?.role === "primary" && cur?.sys !== "switching") {
-              finalStatus = cur;
-              break;
-            }
+            cur = await loadHAStatus({ force: true, throwOnError: true });
           } catch (err) {
             if (err?.status && err.status !== 503 && err.status < 500) throw err;
             lastErr = err;
+            continue;
           }
+          lastStatus = cur;
+          if (hasHaAlert(cur)) {
+            applyHAStatus(cur);
+            throw new Error(haAlertText(cur) || t("ha.switchFailed"));
+          }
+          const op = cur?.last_op;
+          if (op && op.id === pollOpId) {
+            if (op.state === "restarting") continue;
+            if (op.state === "done") {
+              finalStatus = cur;
+              break;
+            }
+            applyHAStatus(cur);
+            throw new Error(localizeHaError(cur, op.error || cur?.failover?.error) || t("ha.switchFailed"));
+          }
+          // Never treat a different op_id or an unconfirmed primary role as
+          // success for pollOpId; keep waiting for pollOpId's terminal state.
         }
-        if (!finalStatus) throw (lastErr || new Error(t("ha.warmProbeFail")));
+        if (!finalStatus) {
+          if (lastStatus) applyHAStatus(lastStatus);
+          throw (lastErr || new Error(t("ha.switchUnconfirmed")));
+        }
       }
       switchRequested = false;
       outagePromoting = false;

@@ -92,7 +92,14 @@ describe("one-click drill", { concurrency: 3 }, () => {
     assert.match(text, /有附件正在上传/);
     await page.locator("#ask-ok").click();
     await page.waitForFunction(() => window.posted.length === 1);
-    assert.deepEqual(await page.evaluate(() => window.posted), [["/api/ha/failover", { action: "drill", keep_alive: true }]]);
+    const posted = await page.evaluate(() => window.posted);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0][0], "/api/ha/failover");
+    const { op_id: opId, ...rest } = posted[0][1];
+    assert.deepEqual(rest, { action: "drill", keep_alive: true });
+    assert.equal(typeof opId, "string");
+    assert.match(opId, /^[0-9a-z-]+$/i);
+    assert.ok(opId.length >= 12, `expected non-trivial op_id, got ${opId}`);
   });
 
   test("it is shown from start to end, without a way to switch meanwhile", async (t) => {

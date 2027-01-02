@@ -423,3 +423,133 @@ test("pre-transfer gives immediate feedback, survives a refresh and releases the
     assert.doesNotMatch(h.haCard.innerHTML, /data-ha-act="ask-(drill|failback)"/);
   }
 });
+
+test("boot_load_error, auto_wait_reason, and unknown role show localized alerts and never leak raw op IDs or English internals", async () => {
+  const h = createRouterAlertHarness();
+  for (const [patch, zhRe, enRe] of [
+    [
+      { sys: "switching", role: "standby", boot_load_error: "installed database digest mismatch before restart", failover: { state: "uncertain", error: "installed database digest mismatch before restart" } },
+      /数据库未通过启动校验[\s\S]*已停止写入/,
+      /Database startup check failed[\s\S]*Writes are disabled/,
+    ],
+    [
+      { sys: "switching", role: "standby", auto_wait_reason: "auto-promote failed: arbiter unavailable", failover: { state: "uncertain", action: "auto-promote", error: "auto-promote failed: arbiter unavailable" } },
+      /自动切备已暂停[\s\S]*暂停对当前副本重试/,
+      /Auto-failover paused[\s\S]*stopped retrying/,
+    ],
+    [
+      { sys: "switching", role: "unknown", config_lost: true, failover: { state: "uncertain", standby_role: "unknown", error: "missing ha_local_state.json on a configured or switched hub" } },
+      /主服没有写入[\s\S]*备站的记录丢失/,
+      /The primary is not writing[\s\S]*record of its standby is missing/,
+    ],
+    [
+      { sys: "switching", role: "fenced", failover: { state: "uncertain", standby_role: "unknown", error: "promotion outcome unknown (op abcdef123456): reconnect with standby to settle", actions: ["failback"] } },
+      /切主结果未确认/,
+      /Promotion outcome is unconfirmed/,
+    ],
+  ]) {
+    const base = {
+      mode: "ha",
+      primary: { name: "hub-main", url: "https://primary.example.com" },
+      warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: true }],
+      active_warm_id: "ws-1",
+      lease: { epoch: 2, holder: "hub-main", holder_id: "primary", fenced: true },
+      router: { supported: true, verified: true },
+      machines: [],
+      ...patch,
+    };
+    h.setApi(async () => base);
+    h.i18n.setLang("zh", { persist: false });
+    await h.exports.loadHAStatus();
+    assert.equal(h.topAlert.hidden, false);
+    const zhCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
+    assert.match(zhCombined, zhRe);
+    assert.doesNotMatch(zhCombined, /abcdef123456|installed database|auto-promote failed|ha_local_state\.json/);
+    assert.doesNotMatch(h.haCard.innerHTML, /在线 ·/);
+
+    h.i18n.setLang("en", { persist: false });
+    await h.exports.loadHAStatus();
+    const enCombined = `${h.topAlert.innerHTML}\n${h.haCard.innerHTML}`;
+    assert.match(enCombined, enRe);
+    assert.doesNotMatch(enCombined, /abcdef123456/);
+  }
+});
+
+test("failback restart polling only succeeds on matching op_id and exits immediately on terminal failure", async () => {
+  const mkStatus = (extra = {}) => ({
+    mode: "ha", sys: "standby", role: "fenced",
+    primary: { name: "hub-main" }, active_warm_id: "s",
+    warm_standbys: [{ id: "s", name: "standby-a", reachable: true, synced: true }],
+    lease: { holder_id: "s", epoch: 2, fenced: true }, machines: [],
+    ...extra,
+  });
+
+  // Case 1: Matching op_id returns terminal failed -> exits immediately (1 poll),
+  // NEVER retries as network error, and NEVER announces switchedPrimary.
+  {
+    const h = createRouterAlertHarness();
+    let sentOpId = "";
+    let statusPolls = 0;
+    h.setApi(async (path, opts) => {
+      if (path === "/api/ha/status") {
+        if (!sentOpId) return mkStatus();
+        statusPolls++;
+        return mkStatus({
+          sys: "switching",
+          failover: { state: "uncertain", action: "failback", error: "promotion outcome unknown (op deadbeef)" },
+          last_op: { id: sentOpId, action: "failback", state: "failed", error: "promotion outcome unknown (op deadbeef)" },
+        });
+      }
+      sentOpId = opts.body.op_id;
+      return { ok: true, restarting: true, op_id: sentOpId };
+    });
+    await h.exports.loadHAStatus();
+    await h.clickAct("ask-failback");
+    // Wait > 2 poll intervals (750ms) to prove polling exited immediately after the
+    // terminal failed op (1 poll + 1 post-failure catch-block refresh = 2 total, NOT looping!).
+    await new Promise((r) => setTimeout(r, 750));
+    assert.equal(statusPolls, 2, `terminal business failure must exit polling immediately (1 poll + 1 refresh), got ${statusPolls}`);
+    assert.doesNotMatch(h.toasts.at(-1).msg, /已切回/, "must NOT announce switch success on failed op");
+    assert.doesNotMatch(h.toasts.at(-1).msg, /deadbeef/, "must NOT leak internal op ID");
+  }
+
+  // Case 2: Different op_id with role="primary" MUST NOT be treated as success;
+  // only when matching op_id reaches state="done" does polling succeed.
+  {
+    const h = createRouterAlertHarness();
+    let sentOpId = "";
+    let pollIdx = 0;
+    h.setApi(async (path, opts) => {
+      if (path === "/api/ha/status") {
+        if (!sentOpId) return mkStatus();
+        pollIdx++;
+        if (pollIdx === 1) {
+          // Transient 503 transport error -> must retry!
+          const e = new Error("restarting");
+          e.status = 503;
+          throw e;
+        }
+        if (pollIdx === 2) {
+          // Different op_id reporting primary -> MUST NOT conclude success!
+          return mkStatus({
+            sys: "healthy", role: "primary",
+            lease: { holder_id: "primary", epoch: 3, fenced: false },
+            last_op: { id: "other-op-999", action: "failback", state: "done" },
+          });
+        }
+        return mkStatus({
+          sys: "healthy", role: "primary",
+          lease: { holder_id: "primary", epoch: 3, fenced: false },
+          last_op: { id: sentOpId, action: "failback", state: "done" },
+        });
+      }
+      sentOpId = opts.body.op_id;
+      return { ok: true, restarting: true, op_id: sentOpId };
+    });
+    await h.exports.loadHAStatus();
+    await h.clickAct("ask-failback");
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(pollIdx, 3, `must ignore mismatched op_id and wait for matching op_id done, got ${pollIdx} polls`);
+    assert.match(h.toasts.at(-1).msg, /已切回.*hub-main/);
+  }
+});
