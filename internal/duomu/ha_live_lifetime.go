@@ -114,7 +114,13 @@ func (s *Server) haPeerLiveLease(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *haManager) liveLease(ctx context.Context, c *haLiveCopy, release bool) error {
-	ctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
+	timeout := haClaimTimeout
+	if release {
+		// Finish can be on the write-stop path. A lost release is also
+		// covered by the source's idle timer.
+		timeout = time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	q := url.Values{"id": {c.id}}
 	if release {
