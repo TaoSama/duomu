@@ -1099,23 +1099,20 @@ duomuApp.register(function* (shared) {
     sidebarToggle.setAttribute("aria-label", label);
   }
   const coarsePointerMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : { matches: false };
-  // Only crossing the phone width starts a new stretch. Keyboard height and
-  // resizing an already open split view must leave the toggle alone.
-  const splitTouchMQ = typeof matchMedia === "function"
-    ? matchMedia("(min-width: 600px) and (pointer: coarse)")
-    : { matches: false };
-  const unfoldedPhone = () => splitTouchMQ.matches && matchMedia("(max-width: 760px)").matches;
-  function savedSidebarCollapsed() {
-    const saved = shared.store.get("sidebarCollapsed", null);
-    return typeof saved === "boolean" ? saved : null;
-  }
   function syncSidebarCollapsed() {
-    setSidebarCollapsed(unfoldedPhone() || (savedSidebarCollapsed() ?? coarsePointerMQ.matches));
+    // A folded phone must already be collapsed before the first split-view paint.
+    setSidebarCollapsed(coarsePointerMQ.matches || shared.store.get("sidebarCollapsed", false) === true);
   }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
   syncSidebarCollapsed();
   coarsePointerMQ.addEventListener?.("change", syncSidebarCollapsed);
-  splitTouchMQ.addEventListener?.("change", syncSidebarCollapsed);
+  let previousWidth = innerWidth;
+  addEventListener("resize", () => {
+    // A keyboard or browser bar can make the viewport short without folding it.
+    if (innerWidth === previousWidth) return;
+    previousWidth = innerWidth;
+    if (coarsePointerMQ.matches && shared.narrow()) setSidebarCollapsed(true);
+  });
   globalThis.DuomuI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");
@@ -1125,7 +1122,7 @@ duomuApp.register(function* (shared) {
     // Commit the new columns before restoring transitions for the panels.
     appLayout.offsetWidth;
     appLayout.classList.remove("sidebar-toggling");
-    if (!unfoldedPhone()) shared.store.set("sidebarCollapsed", collapsed);
+    if (!coarsePointerMQ.matches) shared.store.set("sidebarCollapsed", collapsed);
   });
 
 });
