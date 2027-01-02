@@ -238,11 +238,6 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	probe := receiptProbe(id)
 	h := sp.s.herdr
 
-	sp.mu.Lock()
-	neverSubmitted := tracksDelivery(list[0], target) && list[0].Receipt.Submitted == nil &&
-		list[0].Deliveries[target].Outcome != deliveryOutcomeAmbiguous
-	sp.mu.Unlock()
-
 	// 1. Read live agent state and terminal screen under their own bounded budget.
 	readRetryScreen := func() (Agent, string, bool) {
 		screenCtx, cancelScreen := context.WithTimeout(ctx, 2*time.Second)
@@ -293,7 +288,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 				return true
 			}
 			dismissCtx, cancelDismiss := context.WithTimeout(ctx, 3*time.Second)
-			release, lockErr := h.lockCodexPane(dismissCtx, pane)
+			release, _, lockErr := h.lockCodexPane(dismissCtx, pane)
 			if lockErr != nil {
 				cancelDismiss()
 				sp.mu.Lock()
@@ -346,13 +341,13 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	}
 
 	look := screenPrompt(screenText, probe, kind)
-	if !neverSubmitted && (look.seen > 0 || look.queued > 0) && look.typed == 0 {
+	if (look.seen > 0 || look.queued > 0) && look.typed == 0 {
 		sp.mu.Lock()
 		sp.finishDeliveryLocked(target, list, false, "", deliveryReceipt{Confirmed: receiptTime()})
 		sp.mu.Unlock()
 		return true
 	}
-	if !neverSubmitted && look.probeTyped {
+	if look.probeTyped {
 		// Original event is already sitting in the input box: never re-paste.
 		// Verify no approval dialog first, durably claim EnterSent=true, then
 		// reuse sendRecoveryEnter's post-commit fresh check before pressing Enter.
@@ -410,7 +405,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	}
 
 	// 2. Check agent transcript under its own independent budget.
-	if !neverSubmitted && sp.s != nil {
+	if sp.s != nil {
 		logCtx, cancelLog := context.WithTimeout(ctx, promptLogWait)
 		_, found, ok := sp.s.promptLogged(logCtx, pane, "\n"+probe, -promptLogTail)
 		logTimedOut := logCtx.Err() != nil

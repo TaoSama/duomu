@@ -74,20 +74,22 @@ func codexPanelManualMessage(panel string) string {
 // lockCodexPane serializes Codex /model switches and guarded prompt sends on
 // the same pane so neither can interleave Esc or writes with the other. Callers
 // hold it only across screen inspection, panel dismissal and write submission,
-// never across receipt read-back polling.
-func (h *Herdr) lockCodexPane(ctx context.Context, pane string) (func(), error) {
+// never across receipt read-back polling. waited reports whether the caller had
+// to wait for another holder (so it should refresh any pre-lock screen read).
+func (h *Herdr) lockCodexPane(ctx context.Context, pane string) (release func(), waited bool, err error) {
 	if h == nil || pane == "" {
-		return func() {}, nil
+		return func() {}, false, nil
 	}
 	for {
 		h.mu.Lock()
 		if inFlight := h.modelSwitching[pane]; inFlight != nil {
 			h.mu.Unlock()
+			waited = true
 			select {
 			case <-inFlight:
 				continue
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, waited, ctx.Err()
 			}
 		}
 		done := make(chan struct{})
@@ -101,7 +103,7 @@ func (h *Herdr) lockCodexPane(ctx context.Context, pane string) (func(), error) 
 			}
 			h.mu.Unlock()
 			close(done)
-		}, nil
+		}, waited, nil
 	}
 }
 

@@ -126,7 +126,7 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 	}
 	checkCtx, cancelCheck := context.WithTimeout(ctx, min(recoveryCheckWait, remaining))
 	if externalKinds[kind] == "codex" {
-		release, lockErr := sp.s.herdr.lockCodexPane(checkCtx, pane)
+		release, _, lockErr := sp.s.herdr.lockCodexPane(checkCtx, pane)
 		if lockErr != nil {
 			cancelCheck()
 			log.Printf("receipt %s: pane lock failed before recovery enter on %s: %v", id, pane, lockErr)

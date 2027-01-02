@@ -926,7 +926,7 @@ func TestCodexPromptFirstSerializesWithModelSwitch(t *testing.T) {
 	switchDone := make(chan struct{})
 	go func() {
 		close(switchStarted)
-		release, err := h.lockCodexPane(context.Background(), "wA:p1")
+		release, _, err := h.lockCodexPane(context.Background(), "wA:p1")
 		if err != nil {
 			t.Errorf("lockCodexPane: %v", err)
 			close(switchDone)
