@@ -12,7 +12,7 @@ dialog.sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; }
 .sheet-head h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: calc(var(--fs-lead) + 1px); letter-spacing: var(--ls-title); }
-.sheet-body { overflow: auto; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.sheet-body { overflow: auto; flex: 1 1 auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: var(--fs-small); line-height: calc(var(--lh-ui) + 0.1); }
 .sheet .field { padding: 10px 20px; }
 /* Some browsers focus the dialog itself. Keep the focus indicator on its controls. */
