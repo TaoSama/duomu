@@ -346,6 +346,11 @@ class DocumentFeedRetryTest(unittest.TestCase):
         self.connect()
         self.failure = None
         entered, release, scan, scans = threading.Event(), threading.Event(), self.backend.doc_feed.scan, []
+        real, workers = threading.Thread, []
+
+        def track(*args, **kwargs):
+            workers.append(real(*args, **kwargs))
+            return workers[-1]
 
         def slow(*args):
             scans.append(self.now)
@@ -353,8 +358,15 @@ class DocumentFeedRetryTest(unittest.TestCase):
             release.wait(5)
             return scan(*args)
 
-        self.addCleanup(release.set)
-        with patch.object(self.backend.doc_feed, "scan", side_effect=slow):
+        def finish():
+            release.set()
+            for worker in workers:
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+
+        self.addCleanup(finish)
+        with patch.object(doc_inbox.threading, "Thread", side_effect=track), \
+                patch.object(self.backend.doc_feed, "scan", side_effect=slow):
             self.now += 10
             self.assertTrue(self.inbox.maybe_reconcile(self.backend, self.ext.stop))
             self.assertTrue(entered.wait(5))
@@ -362,6 +374,7 @@ class DocumentFeedRetryTest(unittest.TestCase):
                 self.now += 60
                 self.assertFalse(self.inbox.maybe_reconcile(self.backend, self.ext.stop))
             self.assertEqual(len(scans), 1)
+            self.assertEqual(len(workers), 1)
 
     def test_sign_in_replaced_during_the_failed_pull_arms_no_retry(self):
         post = self.backend.client._gateway_post
