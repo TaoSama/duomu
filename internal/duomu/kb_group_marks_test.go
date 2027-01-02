@@ -444,3 +444,106 @@ func TestKBGroupByNameAdditionMatchesInspectWithoutRemarking(t *testing.T) {
 		t.Fatalf("inspect counts = %+v, want 0/1/0", rep)
 	}
 }
+
+func TestKBGroupUnreadableSourceRetriesAndRecovers(t *testing.T) {
+	assertCounts := func(t *testing.T, r kbGroupRig, wantA, wantB, wantP int) {
+		t.Helper()
+		call := kbGroupOwnerCall(r)
+		code, view := call(http.MethodGet, nil)
+		if code != http.StatusOK || view["allowed"] != float64(wantA) || view["blocked"] != float64(wantB) || view["pending"] != float64(wantP) {
+			t.Fatalf("GET settings counts = %d %v, want %d/%d/%d", code, view, wantA, wantB, wantP)
+		}
+		ic, body := r.get("/api/super/kb/group/inspect", r.sp.s.token)
+		if ic != http.StatusOK {
+			t.Fatalf("inspect = %d %s", ic, body)
+		}
+		var rep kbGroupInspectReply
+		if err := json.Unmarshal([]byte(body), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.Allowed != wantA || rep.Blocked != wantB || rep.Pending != wantP {
+			t.Fatalf("inspect counts = %+v, want %d/%d/%d", rep, wantA, wantB, wantP)
+		}
+	}
+
+	t.Run("without existing mark", func(t *testing.T) {
+		r := newKBGroupCheckRig(t)
+		openID := kbGroupChatID("open")
+		r.project("clean", "示例未判项目", [2]string{openID, "常规进展"})
+		var origPath string
+		if err := r.sp.db.QueryRow(`SELECT path FROM kb_objects WHERE object_id=?`, openID).Scan(&origPath); err != nil {
+			t.Fatal(err)
+		}
+		var calls []kbModelRequest
+		r.sp.kb.executor = kbGroupModel(&calls, func(kbGroupCheckItem) (string, bool) { return "", true })
+
+		// Source temporarily unreadable before first judgment: no model call, stays pending=1 (never 0).
+		r.exec(`UPDATE kb_objects SET path='missing/archive.md' WHERE object_id=?`, openID)
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("unreadable source triggered %d model calls, want 0", len(calls))
+		}
+		assertCounts(t, r, 0, 0, 1)
+
+		// Source becomes readable again: next round asks the model and converges to 1/0/0.
+		r.exec(`UPDATE kb_objects SET path=? WHERE object_id=?`, origPath, openID)
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != kbGroupCheckVotes {
+			t.Fatalf("after restore model calls = %d, want %d", len(calls), kbGroupCheckVotes)
+		}
+		assertCounts(t, r, 1, 0, 0)
+
+		// Subsequent round stays 1/0/0 with no extra calls.
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != kbGroupCheckVotes {
+			t.Fatalf("steady state model calls = %d, want %d", len(calls), kbGroupCheckVotes)
+		}
+		assertCounts(t, r, 1, 0, 0)
+	})
+
+	t.Run("with existing mark", func(t *testing.T) {
+		r := newKBGroupCheckRig(t)
+		openID := kbGroupChatID("open")
+		r.project("clean", "示例已判项目", [2]string{openID, "常规进展"})
+		var origPath string
+		if err := r.sp.db.QueryRow(`SELECT path FROM kb_objects WHERE object_id=?`, openID).Scan(&origPath); err != nil {
+			t.Fatal(err)
+		}
+		var calls []kbModelRequest
+		r.sp.kb.executor = kbGroupModel(&calls, func(kbGroupCheckItem) (string, bool) { return "", true })
+
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != kbGroupCheckVotes {
+			t.Fatalf("initial calls = %d, want %d", len(calls), kbGroupCheckVotes)
+		}
+		assertCounts(t, r, 1, 0, 0)
+
+		// Temporarily unreadable source with existing mark: withheld (0/1/0), NOT cached as quoted.
+		r.exec(`UPDATE kb_objects SET path='missing/archive.md' WHERE object_id=?`, openID)
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != kbGroupCheckVotes {
+			t.Fatalf("unreadable with mark calls = %d, want %d", len(calls), kbGroupCheckVotes)
+		}
+		assertCounts(t, r, 0, 1, 0)
+
+		// Restored source recovers back to 1/0/0 on the next round without extra model calls.
+		r.exec(`UPDATE kb_objects SET path=? WHERE object_id=?`, origPath, openID)
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != kbGroupCheckVotes {
+			t.Fatalf("restored with mark calls = %d, want %d", len(calls), kbGroupCheckVotes)
+		}
+		assertCounts(t, r, 1, 0, 0)
+	})
+}

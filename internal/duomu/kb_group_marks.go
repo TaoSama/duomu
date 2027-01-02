@@ -173,11 +173,11 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	todo, allowed, blocked, err := e.kbGroupUnchecked(ctx, policy)
+	todo, allowed, blocked, unreadable, err := e.kbGroupUnchecked(ctx, policy)
 	if err != nil {
 		return err
 	}
-	left := len(todo)
+	left := len(todo) + unreadable
 	block.countWithTotals(allowed, blocked, left)
 	if e.recovery.active() != nil || !e.dedupeModelReady() {
 		return nil
@@ -238,24 +238,24 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 
 // kbGroupUnchecked lists what the rules allow but the model has not seen in its
 // current form, counts already-decided entries, and drops the marks of entries that are gone.
-func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) ([]kbGroupTodo, int, int, error) {
+func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) ([]kbGroupTodo, int, int, int, error) {
 	// Whether a group has a name, and which, is settled when somebody asks.
 	units, err := kbGroupUnits(ctx, e.db, e.clock(), policy, func(string) string { return kbGroupAnyName })
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, 0, err
 	}
 	marks, err := kbGroupMarks(ctx, e.db)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, 0, err
 	}
 	archives := newKBGroupArchives(e.store)
 	retry := map[string]kbGroupRetry{}
 	quoted := map[string]bool{}
 	var todo []kbGroupTodo
-	allowed, blocked := 0, 0
+	allowed, blocked, unreadable := 0, 0, 0
 	for i := range units {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, 0, err
 		}
 		u := &units[i]
 		digest := u.digest(policy)
@@ -277,8 +277,10 @@ func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) 
 				blocked++
 				continue
 			}
-			if archives.quotedReason(u) != "" {
-				quoted[digest] = true
+			if reason := archives.quotedReason(u); reason != "" {
+				if reason == kbGroupQuoted {
+					quoted[digest] = true
+				}
 				blocked++
 				continue
 			}
@@ -290,9 +292,15 @@ func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) 
 			blocked++
 			continue
 		}
-		if archives.quotedReason(u) != "" {
-			quoted[digest] = true
-			blocked++
+		if reason := archives.quotedReason(u); reason != "" {
+			if reason == kbGroupQuoted {
+				quoted[digest] = true
+				blocked++
+			} else {
+				// Temporarily unreadable source on an unjudged entry: retry next round
+				// and keep it pending so summary never reports 0 before it is judged.
+				unreadable++
+			}
 			continue
 		}
 		r, ok := e.group.retry[digest]
@@ -302,7 +310,7 @@ func (e *kbEngine) kbGroupUnchecked(ctx context.Context, policy *kbGroupPolicy) 
 		todo = append(todo, kbGroupTodo{u, digest, r})
 	}
 	e.group.retry, e.group.quoted = retry, quoted
-	return todo, allowed, blocked, e.dropGroupMarks(ctx, marks)
+	return todo, allowed, blocked, unreadable, e.dropGroupMarks(ctx, marks)
 }
 
 func (e *kbEngine) dropGroupMarks(ctx context.Context, gone map[string]kbGroupMark) error {

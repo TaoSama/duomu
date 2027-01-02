@@ -161,13 +161,23 @@ duomuApp.register(function* (shared) {
     </section>`;
   }
 
-  let activePoll = null;
+  // Single shared view + mount state across re-mounts (e.g. language switch).
+  const state = {
+    cfg: null,
+    deptView: null,
+    cfgLoadErr: null,
+    deptLoadErr: null,
+    cardErr: null,
+    busy: false,
+    cfgWriteSeq: 0,
+    deptWriteSeq: 0,
+  };
+  let activeMount = null;
   let activeSheet = null;
-  let relabel = () => {};
-  // Persist open sheet state and last loaded views across page re-mounts (e.g. language switch).
   const sheetState = { kind: null, deptDraft: null, blockDraft: null, whyState: null };
-  let lastCfg = null;
-  let lastDeptView = null;
+
+  const live = () => Boolean(activeMount && activeMount.pollCtrl.active && activeMount.root.isConnected);
+  const currentRoot = () => activeMount?.root || null;
 
   function onSettingsRoute() {
     if (typeof location === "undefined" || !location.hash) return true;
@@ -191,8 +201,10 @@ duomuApp.register(function* (shared) {
   }
 
   function stopKBGroupPoll() {
-    activePoll?.stop();
-    activePoll = null;
+    if (activeMount) {
+      activeMount.pollCtrl.stop();
+      activeMount = null;
+    }
     // Keep the open sheet and its draft when re-mounting in place (language switch).
     if (!onSettingsRoute()) destroySheet();
   }
@@ -200,1113 +212,1146 @@ duomuApp.register(function* (shared) {
   globalThis.addEventListener?.("hashchange", () => {
     if (activeSheet && !onSettingsRoute()) destroySheet();
   });
-  globalThis.DuomuI18n?.onChange?.(() => relabel());
+  globalThis.DuomuI18n?.onChange?.(() => {
+    if (live()) drawCard();
+    if (activeSheet && sheetState.kind) renderSheet(activeSheet);
+  });
 
-  async function hydrateKBGroupCard(root) {
-    if (!root) return;
-    activePoll?.stop();
+  const savedMentions = () => (state.cfg?.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
+  const savedNames = () => (state.cfg?.block || []).filter((b) => !b.mention).map((b) => b.text);
+  const savedDepts = () => Array.isArray(state.deptView?.departments) ? state.deptView.departments : [];
+  const nonNegInt = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null);
+  const pendingCount = () => nonNegInt(state.cfg?.pending);
+  const allowedCount = () => nonNegInt(state.cfg?.allowed);
+  const blockedCount = () => nonNegInt(state.cfg?.blocked);
+  const hasBlockList = () => Boolean(state.cfg?.block?.length);
+  const isUncounted = () => hasBlockList() && pendingCount() === null;
+  const isChecking = () => hasBlockList() && (pendingCount() === null || pendingCount() > 0);
+  const pendingIsRealZero = () => hasBlockList() && pendingCount() === 0;
 
-    const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
-    activePoll = pollCtrl;
-    const live = () => pollCtrl.active && root.isConnected;
-
-    let cfg = lastCfg;
-    let deptView = lastDeptView;
-    let cfgLoadErr = null;
-    let deptLoadErr = null;
-    let cardErr = null;
-    let busy = false;
-
-    const savedMentions = () => (cfg?.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
-    const savedNames = () => (cfg?.block || []).filter((b) => !b.mention).map((b) => b.text);
-    const savedDepts = () => Array.isArray(deptView?.departments) ? deptView.departments : [];
-    const nonNegInt = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null);
-    const pendingCount = () => nonNegInt(cfg?.pending);
-    const allowedCount = () => nonNegInt(cfg?.allowed);
-    const blockedCount = () => nonNegInt(cfg?.blocked);
-    const hasBlockList = () => Boolean(cfg?.block?.length);
-    const isUncounted = () => hasBlockList() && pendingCount() === null;
-    const isChecking = () => hasBlockList() && (pendingCount() === null || pendingCount() > 0);
-    const pendingIsRealZero = () => hasBlockList() && pendingCount() === 0;
-
-    function schedulePoll() {
-      clearTimeout(pollCtrl.timer);
-      if (!live() || !isChecking()) return;
-      pollCtrl.timer = setTimeout(async () => {
-        if (!live() || !isChecking()) return;
-        try {
-          const fresh = await shared.api(PATH);
-          if (!live()) return;
-          // Polling may only update counts for the same version while a draft is open;
-          // never silently advance cfg/draft past another device's edit.
-          if (cfg && fresh.version === cfg.version) {
-            cfg = lastCfg = {
-              ...cfg,
-              allowed: fresh.allowed,
-              blocked: fresh.blocked,
-              pending: fresh.pending,
-            };
-            drawCard();
-          } else if (!sheetState.blockDraft) {
-            cfg = lastCfg = fresh;
-            drawCard();
-          }
-        } catch {
-          // Keep last known counts; retry next tick while checking.
-        }
-        schedulePoll();
-      }, POLL_MS);
-    }
-
-    function statusPillHTML() {
-      const hasProblem = Boolean(cfg?.problem) || deptView?.problem === "damaged" || (cfg?.enabled && deptView?.problem === "none");
-      if (hasProblem) return `<span class="pill attn">${esc(tt("kb.groupStatusReview", "需核对"))}</span>`;
-      if (deptView?.proposed) return `<span class="pill attn">${esc(tt("kb.groupStatusProposed", "有新名单"))}</span>`;
-      if (isUncounted()) return `<span class="pill info busy">${esc(tt("kb.groupStatusCounting", "统计中"))}</span>`;
-      if (isChecking()) return `<span class="pill info busy">${esc(tt("kb.groupStatusChecking", "重判中"))}</span>`;
-      if (cfg?.enabled) return `<span class="pill ok">${esc(tt("kb.groupStatusOn", "已开启"))}</span>`;
-      return `<span class="pill off">${esc(tt("kb.groupStatusOff", "未开启"))}</span>`;
-    }
-
-    function progressHTML() {
-      if (!isChecking()) return "";
-      const allowed = allowedCount();
-      const blocked = blockedCount();
-      const pending = pendingCount();
-      const hasTotals = allowed !== null && blocked !== null && pending !== null;
-      const done = hasTotals ? allowed + blocked : 0;
-      const total = hasTotals ? done + pending : 0;
-      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-      const heading = pending === null
-        ? tt("kb.groupCountingTitle", "名单已保存，正在统计待判条目")
-        : tt("kb.groupCheckingTitle", "名单已保存，正在重新判断");
-      const right = pending === null
-        ? tt("kb.groupNotCounted", "未统计")
-        : hasTotals && total > 0
-          ? `${tt("kb.groupCheckingCount", "{done} / {total}", { done: fmtNum(done), total: fmtNum(total) })} · ${pct}%`
-          : tt("kb.groupCheckingPendingOnly", "待判 {n}", { n: fmtNum(pending) });
-      const note = pending === null
-        ? tt("kb.groupUncounted", "还没数清有多少条要检查，判完前暂不可开启")
-        : tt("kb.groupPending", "未判完的 {n} 条暂不给，判完后才可开启", { n: fmtNum(pending) });
-      const barWidth = hasTotals && total > 0 ? pct : 18;
-      return `<div class="kb-grp-prog" role="status">
-        <div class="kb-grp-prog-top">
-          <strong>${esc(heading)}</strong>
-          <span class="muted tnum">${esc(right)}</span>
-        </div>
-        <div class="kb-grp-prog-track"><div class="kb-grp-prog-fill" style="width:${barWidth}%"></div></div>
-        <div class="kb-grp-prog-note">${esc(note)}</div>
-      </div>`;
-    }
-
-    function cardAlertHTML() {
-      const parts = [];
-      if (cardErr) parts.push(cardErr());
-      if (cfgLoadErr) parts.push(cfgLoadErr());
-      if (cfg?.problem && problems.has(cfg.problem)) parts.push(say(problems.get(cfg.problem)));
-      if (deptLoadErr) parts.push(tt("kb.groupDepartmentsUnread", "部门名单没读到，现在不能保存，稍后再打开看看"));
-      else if (deptView?.problem && departmentProblems.has(deptView.problem) && (cfg?.enabled || deptView.problem === "damaged")) {
-        parts.push(say(departmentProblems.get(deptView.problem)));
-      }
-      if (parts.length) {
-        const isErr = Boolean(cardErr || cfgLoadErr || deptLoadErr || cfg?.problem === "damaged" || deptView?.problem === "damaged");
-        const retryBtn = (cfgLoadErr || deptLoadErr)
-          ? `<button type="button" class="btn small" data-kb-grp-act="reload">${esc(tt("kb.retry", "重试"))}</button>`
-          : cfg?.problem
-            ? `<button type="button" class="btn small" data-kb-grp-open="block">${esc(tt("kb.groupDepartmentsReview", "去核对"))}</button>`
-            : "";
-        return `<div class="kb-grp-alert${isErr ? " is-err" : ""}" role="alert">
-          <div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(parts.join(tt("kb.groupAnd", "。")))}</span></div>
-          ${retryBtn}
-        </div>`;
-      }
-      if (deptView?.proposed) {
-        const p = deptView.proposed;
-        return `<div class="kb-grp-alert" role="status">
-          <div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(tt("kb.groupDepartmentsProposedShort",
-            "新部门名单待确认（共 {count} 个，+{add} / -{rem}）",
-            { count: p.count, add: p.added?.length ?? 0, rem: p.removed?.length ?? 0 }))}</span></div>
-          <button type="button" class="btn small" data-kb-grp-open="depts">${esc(tt("kb.groupDepartmentsReview", "去核对"))}</button>
-        </div>`;
-      }
-      return "";
-    }
-
-    function deptPreview() {
-      const list = savedDepts();
-      if (!list.length) return tt("kb.groupDepartmentsEmptySub", "尚未添加可提问部门");
-      if (list.length === 1) return list[0];
-      return tt("kb.groupDepartmentsMore", "{first} 等", { first: list[0] });
-    }
-
-    function blockPreview() {
-      const all = [...savedMentions(), ...savedNames()];
-      if (!all.length) return tt("kb.groupBlockEmptySub", "尚未添加屏蔽项");
-      const head = all.slice(0, 3).join(tt("kb.groupAnd", "。") === "。" ? "、" : ", ");
-      return all.length > 3 ? tt("kb.groupDepartmentsMore", "{first} 等", { first: head }) : head;
-    }
-
-    function statsHTML() {
-      const hasBlock = hasBlockList();
-      const allowed = allowedCount();
-      const blocked = blockedCount();
-      const pending = pendingCount();
-      let nums = "";
-      if (!hasBlock) {
-        nums = `<span class="kb-grp-stat">${esc(tt("kb.groupStatsEmpty", "未填不给名单"))}</span>`;
-      } else if (pending === null) {
-        nums = `<span class="kb-grp-stat is-info"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(tt("kb.groupNotCounted", "未统计"))}</strong></span>`;
-      } else if (allowed !== null && blocked !== null) {
-        nums = `<span class="kb-grp-stat is-ok"><span>${esc(tt("kb.groupStatAllowed", "可给"))}</span><strong>${esc(fmtNum(allowed))}</strong></span>
-          <span class="kb-grp-stat"><span>${esc(tt("kb.groupStatBlocked", "已挡"))}</span><strong>${esc(fmtNum(blocked))}</strong></span>
-          <span class="kb-grp-stat${pending > 0 ? " is-info" : ""}"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(fmtNum(pending))}</strong></span>`;
-      } else {
-        nums = `<span class="kb-grp-stat${pending > 0 ? " is-info" : ""}"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(fmtNum(pending))}</strong></span>`;
-      }
-      return `<div class="kb-grp-stats">
-        <div class="kb-grp-stat-nums">${nums}</div>
-        <button type="button" class="btn ghost small" id="kb-group-inspect" data-kb-grp-open="why"${hasBlock ? "" : " disabled"}>${ico("search")}<span>${esc(tt("kb.groupInspect", "查原因"))}</span></button>
-      </div>`;
-    }
-
-    function drawCard() {
-      if (!live()) return;
-      const title = tt("kb.groupTitle", "同事搜知识库");
-      const deptCount = deptView ? (deptView.count ?? savedDepts().length) : 0;
-      const deptAttn = Boolean(deptView?.problem === "damaged" || deptView?.proposed || (cfg?.enabled && deptView?.problem === "none"));
-      const mCount = savedMentions().length;
-      const eCount = savedNames().length;
-      const unseen = !deptView;
-      // Turning on requires no problem and a real pending=0.
-      // Turning off stays available whenever the server can accept it (not damaged).
-      const canTurnOff = Boolean(cfg?.enabled) && cfg.problem !== "damaged";
-      const canTurnOn = !cfg?.enabled && !cfg?.problem && pendingIsRealZero();
-      const toggleDisabled = busy || !cfg || unseen || !(canTurnOff || canTurnOn);
-
-      root.innerHTML = `<div class="kb-grp-head set-row-field">
-          <div class="kb-grp-head-left">
-            <h4>${ico("users")}${esc(title)}</h4>
-            ${statusPillHTML()}
-          </div>
-          <div class="kb-grp-head-ctrl">
-            <span class="kb-grp-switch-lab">${esc(tt("kb.groupEnabled", "允许搜索"))}</span>
-            <button type="button" id="kb-group-enabled" class="switch" role="switch"
-              aria-checked="${cfg?.enabled === true}"${toggleDisabled ? " disabled" : ""}
-              aria-label="${esc(title)}"></button>
-          </div>
-        </div>
-        ${progressHTML()}
-        ${cardAlertHTML()}
-        <div class="kb-grp-nav-list">
-          <button type="button" class="kb-grp-nav-row${deptAttn ? " is-attn" : ""}" id="kb-group-open-depts" data-kb-grp-open="depts"${deptView ? "" : " disabled"}>
-            <span class="kb-grp-nav-l">
-              <span class="kb-grp-nav-title">${esc(tt("kb.groupDepartments", "可提问部门"))}</span>
-              <span class="kb-grp-nav-sub">${esc(deptView ? deptPreview() : tt("kb.groupDepartmentsLoading", "正在读部门名单，读到后才能保存"))}</span>
-            </span>
-            <span class="kb-grp-nav-r${deptAttn ? " is-attn" : ""}">
-              <span>${esc(deptCount > 0 ? tt("kb.groupDepartmentsCount", "{n} 个", { n: deptCount }) : tt("kb.groupDepartmentsCountEmpty", "未设置"))}</span>
-              ${ico("chevron-right")}
-            </span>
-          </button>
-          <button type="button" class="kb-grp-nav-row${cfg?.problem ? " is-attn" : ""}" id="kb-group-open-block" data-kb-grp-open="block"${cfg ? "" : " disabled"}>
-            <span class="kb-grp-nav-l">
-              <span class="kb-grp-nav-title">${esc(tt("kb.groupBlockTitle", "不给的内容"))}</span>
-              <span class="kb-grp-nav-sub">${esc(cfg ? blockPreview() : "")}</span>
-            </span>
-            <span class="kb-grp-nav-r${cfg?.problem ? " is-attn" : ""}">
-              <span>${esc(tt("kb.groupBlockCount", "提到 {m} · 按名 {e}", { m: mCount, e: eCount }))}</span>
-              ${ico("chevron-right")}
-            </span>
-          </button>
-        </div>
-        ${statsHTML()}`;
-
-      root.querySelector("#kb-group-enabled")?.addEventListener("click", () => void toggleEnabled());
-      root.querySelector('[data-kb-grp-act="reload"]')?.addEventListener("click", () => void loadAll());
-      for (const btn of root.querySelectorAll("[data-kb-grp-open]")) {
-        btn.addEventListener("click", () => openSheet(btn.dataset.kbGrpOpen));
-      }
-    }
-
-    async function toggleEnabled() {
-      if (busy || !cfg || !deptView) return;
-      if (cfg.enabled ? cfg.problem === "damaged" : (cfg.problem || !pendingIsRealZero())) return;
-      busy = true;
-      cardErr = null;
-      drawCard();
-      const next = { enabled: !cfg.enabled, block: cfg.block };
+  function schedulePoll() {
+    const mount = activeMount;
+    if (!mount) return;
+    const pollCtrl = mount.pollCtrl;
+    clearTimeout(pollCtrl.timer);
+    if (!live() || !isChecking()) return;
+    pollCtrl.timer = setTimeout(async () => {
+      if (activeMount?.pollCtrl !== pollCtrl || !live() || !isChecking()) return;
+      const seq = state.cfgWriteSeq;
       try {
-        cfg = lastCfg = await shared.api(PATH, {
-          body: { ...next, version: cfg.version, takeover: cfg.takeover, departments: deptView.digest ?? "" },
-        });
-        shared.toast?.(tt("kb.saved", "已保存"));
-      } catch (err) {
-        cardErr = () => failureText(err, next.block, saveFailed());
-        if (err?.status === 409) {
-          await Promise.all([
-            shared.api(PATH).then((fresh) => { cfg = lastCfg = fresh; }).catch(() => {}),
-            shared.api(DEPARTMENTS).then((fresh) => { deptView = lastDeptView = fresh; }).catch(() => {}),
-          ]);
+        const fresh = await shared.api(PATH);
+        if (activeMount?.pollCtrl !== pollCtrl || !live() || seq !== state.cfgWriteSeq) return;
+        // Polling may only update counts for the same version while a draft is open;
+        // never silently advance cfg/draft past another device's edit.
+        if (state.cfg && fresh.version === state.cfg.version) {
+          state.cfg = {
+            ...state.cfg,
+            allowed: fresh.allowed,
+            blocked: fresh.blocked,
+            pending: fresh.pending,
+          };
+          drawCard();
+        } else if (!sheetState.blockDraft) {
+          state.cfg = fresh;
+          drawCard();
         }
+      } catch {
+        // Keep last known counts; retry next tick while checking.
       }
-      busy = false;
-      drawCard();
       schedulePoll();
-    }
+    }, POLL_MS);
+  }
 
-    // === Sheet Lifecycle ===
-    function ensureDialog() {
-      if (activeSheet && activeSheet.isConnected) return activeSheet;
-      const dlg = document.createElement("dialog");
-      dlg.className = "sheet kb-grp-sheet";
-      dlg.id = "kb-grp-sheet";
-      dlg.addEventListener("click", (ev) => {
-        if (ev.target === dlg) closeSheet();
-      });
-      dlg.addEventListener("close", () => {
-        if (sheetState.whyState) clearTimeout(sheetState.whyState.timer);
-        sheetState.kind = null;
-        sheetState.deptDraft = null;
-        sheetState.blockDraft = null;
-        sheetState.whyState = null;
-        if (activeSheet === dlg) activeSheet = null;
-        dlg.remove();
-      });
-      document.body.append(dlg);
-      activeSheet = dlg;
-      return dlg;
-    }
+  function statusPillHTML() {
+    const hasProblem = Boolean(state.cfg?.problem) || state.deptView?.problem === "damaged" || (state.cfg?.enabled && state.deptView?.problem === "none");
+    if (hasProblem) return `<span class="pill attn">${esc(tt("kb.groupStatusReview", "需核对"))}</span>`;
+    if (state.deptView?.proposed) return `<span class="pill attn">${esc(tt("kb.groupStatusProposed", "有新名单"))}</span>`;
+    if (isUncounted()) return `<span class="pill info busy">${esc(tt("kb.groupStatusCounting", "统计中"))}</span>`;
+    if (isChecking()) return `<span class="pill info busy">${esc(tt("kb.groupStatusChecking", "重判中"))}</span>`;
+    if (state.cfg?.enabled) return `<span class="pill ok">${esc(tt("kb.groupStatusOn", "已开启"))}</span>`;
+    return `<span class="pill off">${esc(tt("kb.groupStatusOff", "未开启"))}</span>`;
+  }
 
-    function closeSheet() {
-      destroySheet();
-    }
+  function progressHTML() {
+    if (!isChecking()) return "";
+    const allowed = allowedCount();
+    const blocked = blockedCount();
+    const pending = pendingCount();
+    const hasTotals = allowed !== null && blocked !== null && pending !== null;
+    const done = hasTotals ? allowed + blocked : 0;
+    const total = hasTotals ? done + pending : 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const heading = pending === null
+      ? tt("kb.groupCountingTitle", "名单已保存，正在统计待判条目")
+      : tt("kb.groupCheckingTitle", "名单已保存，正在重新判断");
+    const right = pending === null
+      ? tt("kb.groupNotCounted", "未统计")
+      : hasTotals && total > 0
+        ? `${tt("kb.groupCheckingCount", "{done} / {total}", { done: fmtNum(done), total: fmtNum(total) })} · ${pct}%`
+        : tt("kb.groupCheckingPendingOnly", "待判 {n}", { n: fmtNum(pending) });
+    const note = pending === null
+      ? tt("kb.groupUncounted", "还没数清有多少条要检查，判完前暂不可开启")
+      : tt("kb.groupPending", "未判完的 {n} 条暂不给，判完后才可开启", { n: fmtNum(pending) });
+    const barWidth = hasTotals && total > 0 ? pct : 18;
+    return `<div class="kb-grp-prog" role="status">
+      <div class="kb-grp-prog-top">
+        <strong>${esc(heading)}</strong>
+        <span class="muted tnum">${esc(right)}</span>
+      </div>
+      <div class="kb-grp-prog-track"><div class="kb-grp-prog-fill" style="width:${barWidth}%"></div></div>
+      <div class="kb-grp-prog-note">${esc(note)}</div>
+    </div>`;
+  }
 
-    function openSheet(kind) {
-      if (kind === "depts" && !deptView) return;
-      if ((kind === "block" || kind === "why") && !cfg) return;
-      sheetState.kind = kind;
-      if (kind === "depts") {
-        const items = [...savedDepts()];
-        sheetState.deptDraft = {
-          baseDigest: deptView.digest ?? "",
-          baseItems: [...items],
-          baseProblem: deptView.problem || "",
-          items,
-          filter: "",
-          pasteOpen: items.length === 0,
-          pasteDraft: "",
-          limit: LIST_PAGE,
-          saving: false,
-          error: null,
-        };
-      } else if (kind === "block") {
-        const mentions = savedMentions();
-        const names = savedNames();
-        sheetState.blockDraft = {
-          baseVersion: cfg.version,
-          baseTakeover: cfg.takeover,
-          baseEnabled: Boolean(cfg.enabled),
-          baseProblem: cfg.problem || "",
-          baseDeptDigest: deptView?.digest ?? "",
-          hasDeptDigest: Boolean(deptView),
-          baseBlock: (cfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text })),
-          baseMentions: [...mentions],
-          baseNames: [...names],
-          mentions,
-          names,
-          tab: "mentions",
-          filter: "",
-          pasteOpen: mentions.length === 0 && names.length === 0,
-          pasteDraft: "",
-          limit: LIST_PAGE,
-          saving: false,
-          error: null,
-        };
-      } else if (kind === "why") {
-        sheetState.whyState = { query: "", loading: true, items: [], allowed: allowedCount(), blocked: blockedCount(), pending: pendingCount(), error: null, seq: 0, timer: 0 };
-      }
-      const dlg = ensureDialog();
-      renderSheet(dlg);
-      if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
-      if (kind === "why") void runInspect("");
+  function cardAlertHTML() {
+    const parts = [];
+    if (state.cardErr) parts.push(state.cardErr());
+    if (state.cfgLoadErr) parts.push(state.cfgLoadErr());
+    if (state.cfg?.problem && problems.has(state.cfg.problem)) parts.push(say(problems.get(state.cfg.problem)));
+    if (state.deptLoadErr) parts.push(tt("kb.groupDepartmentsUnread", "部门名单没读到，现在不能保存，稍后再打开看看"));
+    else if (state.deptView?.problem && departmentProblems.has(state.deptView.problem) && (state.cfg?.enabled || state.deptView.problem === "damaged")) {
+      parts.push(say(departmentProblems.get(state.deptView.problem)));
     }
-
-    // === Departments Sheet ===
-    function deptListInnerHTML() {
-      const deptDraft = sheetState.deptDraft;
-      const q = deptDraft.filter.trim().toLowerCase();
-      const filtered = [];
-      for (let i = 0; i < deptDraft.items.length; i++) {
-        const name = deptDraft.items[i];
-        if (!q || name.toLowerCase().includes(q)) filtered.push({ name, idx: i });
-      }
-      const shown = filtered.slice(0, deptDraft.limit);
-      const more = filtered.length - shown.length;
-      const rows = shown.length
-        ? shown.map((it) => `<div class="kb-grp-item">
-            <span class="kb-grp-item-name" title="${esc(it.name)}">${esc(it.name)}</span>
-            <span class="kb-grp-item-acts">
-              <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-dept="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${deptDraft.saving ? " disabled" : ""}>${ico("x")}</button>
-            </span>
-          </div>`).join("")
-        : `<div class="kb-grp-list-empty">${esc(q ? tt("kb.groupFilterEmpty", "没有匹配项") : tt("kb.groupListEmpty", "暂无条目"))}</div>`;
-      return `<div class="kb-grp-list-scroll${deptDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
-        <div class="kb-grp-list-foot">
-          <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
-          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="dept-more"${deptDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
-        </div>`;
-    }
-
-    function proposalBannerHTML() {
-      const deptDraft = sheetState.deptDraft;
-      const p = deptView?.proposed;
-      if (!p) return "";
-      const day = (when) => new Date(when).toLocaleDateString("sv-SE");
-      const nameList = (title, list) => list?.length
-        ? `<details class="kb-grp-changes"><summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>`
-        : "";
-      return `<div class="kb-grp-proposal">
-        <div>${esc(tt("kb.groupDepartmentsProposed", "有一份新名单等你确认：共 {count} 个部门，{day} 提交。确认后替换现在的。", { count: p.count, day: day(p.at) }))}</div>
-        ${nameList(tt("kb.groupDepartmentsAdded", "新增 {n} 个", { n: p.added?.length ?? 0 }), p.added)}
-        ${nameList(tt("kb.groupDepartmentsRemoved", "去掉 {n} 个", { n: p.removed?.length ?? 0 }), p.removed)}
-        <div><button type="button" class="btn small primary" id="kb-group-departments-confirm"${deptDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupDepartmentsConfirm", "确认新名单"))}</button></div>
+    if (parts.length) {
+      const isErr = Boolean(state.cardErr || state.cfgLoadErr || state.deptLoadErr || state.cfg?.problem === "damaged" || state.deptView?.problem === "damaged");
+      const retryBtn = (state.cfgLoadErr || state.deptLoadErr)
+        ? `<button type="button" class="btn small" data-kb-grp-act="reload">${esc(tt("kb.retry", "重试"))}</button>`
+        : state.cfg?.problem
+          ? `<button type="button" class="btn small" data-kb-grp-open="block">${esc(tt("kb.groupDepartmentsReview", "去核对"))}</button>`
+          : "";
+      return `<div class="kb-grp-alert${isErr ? " is-err" : ""}" role="alert">
+        <div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(parts.join(tt("kb.groupAnd", "。")))}</span></div>
+        ${retryBtn}
       </div>`;
     }
-
-    function deptDirty() {
-      const deptDraft = sheetState.deptDraft;
-      return !sameDepts(deptDraft.items, deptDraft.baseItems);
+    if (state.deptView?.proposed) {
+      const p = state.deptView.proposed;
+      return `<div class="kb-grp-alert" role="status">
+        <div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(tt("kb.groupDepartmentsProposedShort",
+          "新部门名单待确认（共 {count} 个，+{add} / -{rem}）",
+          { count: p.count, add: p.added?.length ?? 0, rem: p.removed?.length ?? 0 }))}</span></div>
+        <button type="button" class="btn small" data-kb-grp-open="depts">${esc(tt("kb.groupDepartmentsReview", "去核对"))}</button>
+      </div>`;
     }
+    return "";
+  }
 
-    function renderDeptsSheet(dlg) {
-      const deptDraft = sheetState.deptDraft;
-      const dirty = deptDirty();
-      const changes = diffCount(normDepts(deptDraft.baseItems), normDepts(deptDraft.items));
-      const pasteLines = splitLines(deptDraft.pasteDraft);
-      const locked = deptDraft.saving;
-      const canSave = !locked && (dirty || Boolean(deptDraft.baseProblem)) && normDepts(deptDraft.items).length > 0;
-      dlg.innerHTML = `<div class="sheet-handle"></div>
-        <div class="sheet-head">
-          <h3>${esc(tt("kb.groupDepartments", "可提问部门"))} <span class="sheet-head-count" id="kb-grp-dept-count">${deptDraft.items.length}</span></h3>
-          <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
+  function deptPreview() {
+    const list = savedDepts();
+    if (!list.length) return tt("kb.groupDepartmentsEmptySub", "尚未添加可提问部门");
+    if (list.length === 1) return list[0];
+    return tt("kb.groupDepartmentsMore", "{first} 等", { first: list[0] });
+  }
+
+  function blockPreview() {
+    const all = [...savedMentions(), ...savedNames()];
+    if (!all.length) return tt("kb.groupBlockEmptySub", "尚未添加屏蔽项");
+    const head = all.slice(0, 3).join(tt("kb.groupAnd", "。") === "。" ? "、" : ", ");
+    return all.length > 3 ? tt("kb.groupDepartmentsMore", "{first} 等", { first: head }) : head;
+  }
+
+  function statsHTML() {
+    const hasBlock = hasBlockList();
+    const allowed = allowedCount();
+    const blocked = blockedCount();
+    const pending = pendingCount();
+    let nums = "";
+    if (!hasBlock) {
+      nums = `<span class="kb-grp-stat">${esc(tt("kb.groupStatsEmpty", "未填不给名单"))}</span>`;
+    } else if (pending === null) {
+      nums = `<span class="kb-grp-stat is-info"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(tt("kb.groupNotCounted", "未统计"))}</strong></span>`;
+    } else if (allowed !== null && blocked !== null) {
+      nums = `<span class="kb-grp-stat is-ok"><span>${esc(tt("kb.groupStatAllowed", "可给"))}</span><strong>${esc(fmtNum(allowed))}</strong></span>
+        <span class="kb-grp-stat"><span>${esc(tt("kb.groupStatBlocked", "已挡"))}</span><strong>${esc(fmtNum(blocked))}</strong></span>
+        <span class="kb-grp-stat${pending > 0 ? " is-info" : ""}"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(fmtNum(pending))}</strong></span>`;
+    } else {
+      nums = `<span class="kb-grp-stat${pending > 0 ? " is-info" : ""}"><span>${esc(tt("kb.groupStatPending", "待判"))}</span><strong>${esc(fmtNum(pending))}</strong></span>`;
+    }
+    return `<div class="kb-grp-stats">
+      <div class="kb-grp-stat-nums">${nums}</div>
+      <button type="button" class="btn ghost small" id="kb-group-inspect" data-kb-grp-open="why"${hasBlock ? "" : " disabled"}>${ico("search")}<span>${esc(tt("kb.groupInspect", "查原因"))}</span></button>
+    </div>`;
+  }
+
+  function drawCard() {
+    const root = currentRoot();
+    if (!live() || !root) return;
+    const title = tt("kb.groupTitle", "同事搜知识库");
+    const deptCount = state.deptView ? (state.deptView.count ?? savedDepts().length) : 0;
+    const deptAttn = Boolean(state.deptView?.problem === "damaged" || state.deptView?.proposed || (state.cfg?.enabled && state.deptView?.problem === "none"));
+    const mCount = savedMentions().length;
+    const eCount = savedNames().length;
+    const unseen = !state.deptView;
+    // Turning on requires no problem and a real pending=0.
+    // Turning off stays available whenever the server can accept it (not damaged).
+    const canTurnOff = Boolean(state.cfg?.enabled) && state.cfg.problem !== "damaged";
+    const canTurnOn = !state.cfg?.enabled && !state.cfg?.problem && pendingIsRealZero();
+    const toggleDisabled = state.busy || !state.cfg || unseen || !(canTurnOff || canTurnOn);
+
+    root.innerHTML = `<div class="kb-grp-head set-row-field">
+        <div class="kb-grp-head-left">
+          <h4>${ico("users")}${esc(title)}</h4>
+          ${statusPillHTML()}
         </div>
-        <div class="sheet-body">
-          ${proposalBannerHTML()}
-          ${deptDraft.error ? `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(deptDraft.error())}</span></div></div>` : ""}
-          <div class="kb-grp-toolbar">
-            <div class="input-group">
-              ${ico("search")}
-              <input type="search" id="kb-grp-dept-search" value="${esc(deptDraft.filter)}" placeholder="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}" aria-label="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}"${locked ? " disabled" : ""}>
-            </div>
+        <div class="kb-grp-head-ctrl">
+          <span class="kb-grp-switch-lab">${esc(tt("kb.groupEnabled", "允许搜索"))}</span>
+          <button type="button" id="kb-group-enabled" class="switch" role="switch"
+            aria-checked="${state.cfg?.enabled === true}"${toggleDisabled ? " disabled" : ""}
+            aria-label="${esc(title)}"></button>
+        </div>
+      </div>
+      ${progressHTML()}
+      ${cardAlertHTML()}
+      <div class="kb-grp-nav-list">
+        <button type="button" class="kb-grp-nav-row${deptAttn ? " is-attn" : ""}" id="kb-group-open-depts" data-kb-grp-open="depts"${state.deptView ? "" : " disabled"}>
+          <span class="kb-grp-nav-l">
+            <span class="kb-grp-nav-title">${esc(tt("kb.groupDepartments", "可提问部门"))}</span>
+            <span class="kb-grp-nav-sub">${esc(state.deptView ? deptPreview() : tt("kb.groupDepartmentsLoading", "正在读部门名单，读到后才能保存"))}</span>
+          </span>
+          <span class="kb-grp-nav-r${deptAttn ? " is-attn" : ""}">
+            <span>${esc(deptCount > 0 ? tt("kb.groupDepartmentsCount", "{n} 个", { n: deptCount }) : tt("kb.groupDepartmentsCountEmpty", "未设置"))}</span>
+            ${ico("chevron-right")}
+          </span>
+        </button>
+        <button type="button" class="kb-grp-nav-row${state.cfg?.problem ? " is-attn" : ""}" id="kb-group-open-block" data-kb-grp-open="block"${state.cfg ? "" : " disabled"}>
+          <span class="kb-grp-nav-l">
+            <span class="kb-grp-nav-title">${esc(tt("kb.groupBlockTitle", "不给的内容"))}</span>
+            <span class="kb-grp-nav-sub">${esc(state.cfg ? blockPreview() : "")}</span>
+          </span>
+          <span class="kb-grp-nav-r${state.cfg?.problem ? " is-attn" : ""}">
+            <span>${esc(tt("kb.groupBlockCount", "提到 {m} · 按名 {e}", { m: mCount, e: eCount }))}</span>
+            ${ico("chevron-right")}
+          </span>
+        </button>
+      </div>
+      ${statsHTML()}`;
+
+    root.querySelector("#kb-group-enabled")?.addEventListener("click", () => void toggleEnabled());
+    root.querySelector('[data-kb-grp-act="reload"]')?.addEventListener("click", () => void loadAll());
+    for (const btn of root.querySelectorAll("[data-kb-grp-open]")) {
+      btn.addEventListener("click", () => openSheet(btn.dataset.kbGrpOpen));
+    }
+  }
+
+  async function toggleEnabled() {
+    if (state.busy || !state.cfg || !state.deptView) return;
+    if (state.cfg.enabled ? state.cfg.problem === "damaged" : (state.cfg.problem || !pendingIsRealZero())) return;
+    state.busy = true;
+    state.cardErr = null;
+    drawCard();
+    const next = { enabled: !state.cfg.enabled, block: state.cfg.block };
+    try {
+      state.cfg = await shared.api(PATH, {
+        body: { ...next, version: state.cfg.version, takeover: state.cfg.takeover, departments: state.deptView.digest ?? "" },
+      });
+      state.cfgWriteSeq++;
+      shared.toast?.(tt("kb.saved", "已保存"));
+    } catch (err) {
+      state.cardErr = () => failureText(err, next.block, saveFailed());
+      if (err?.status === 409) {
+        await Promise.all([
+          shared.api(PATH).then((fresh) => { state.cfg = fresh; state.cfgWriteSeq++; }).catch(() => {}),
+          shared.api(DEPARTMENTS).then((fresh) => { state.deptView = fresh; state.deptWriteSeq++; }).catch(() => {}),
+        ]);
+      }
+    }
+    state.busy = false;
+    drawCard();
+    schedulePoll();
+  }
+
+  // === Sheet Lifecycle ===
+  function ensureDialog() {
+    if (activeSheet && activeSheet.isConnected) return activeSheet;
+    const dlg = document.createElement("dialog");
+    dlg.className = "sheet kb-grp-sheet";
+    dlg.id = "kb-grp-sheet";
+    dlg.addEventListener("click", (ev) => {
+      if (ev.target === dlg) closeSheet();
+    });
+    dlg.addEventListener("close", () => {
+      if (sheetState.whyState) clearTimeout(sheetState.whyState.timer);
+      sheetState.kind = null;
+      sheetState.deptDraft = null;
+      sheetState.blockDraft = null;
+      sheetState.whyState = null;
+      if (activeSheet === dlg) activeSheet = null;
+      dlg.remove();
+    });
+    document.body.append(dlg);
+    activeSheet = dlg;
+    return dlg;
+  }
+
+  function closeSheet() {
+    destroySheet();
+  }
+
+  function openSheet(kind) {
+    if (kind === "depts" && !state.deptView) return;
+    if ((kind === "block" || kind === "why") && !state.cfg) return;
+    sheetState.kind = kind;
+    if (kind === "depts") {
+      const items = [...savedDepts()];
+      sheetState.deptDraft = {
+        baseDigest: state.deptView.digest ?? "",
+        baseItems: [...items],
+        baseProblem: state.deptView.problem || "",
+        items,
+        filter: "",
+        pasteOpen: items.length === 0,
+        pasteDraft: "",
+        limit: LIST_PAGE,
+        saving: false,
+        error: null,
+      };
+    } else if (kind === "block") {
+      const mentions = savedMentions();
+      const names = savedNames();
+      sheetState.blockDraft = {
+        baseVersion: state.cfg.version,
+        baseTakeover: state.cfg.takeover,
+        baseEnabled: Boolean(state.cfg.enabled),
+        baseProblem: state.cfg.problem || "",
+        baseDeptDigest: state.deptView?.digest ?? "",
+        hasDeptDigest: Boolean(state.deptView),
+        baseBlock: (state.cfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text })),
+        baseMentions: [...mentions],
+        baseNames: [...names],
+        mentions,
+        names,
+        tab: "mentions",
+        filter: "",
+        pasteOpen: mentions.length === 0 && names.length === 0,
+        pasteDraft: "",
+        limit: LIST_PAGE,
+        saving: false,
+        error: null,
+      };
+    } else if (kind === "why") {
+      sheetState.whyState = { query: "", loading: true, items: [], allowed: allowedCount(), blocked: blockedCount(), pending: pendingCount(), error: null, seq: 0, timer: 0 };
+    }
+    const dlg = ensureDialog();
+    renderSheet(dlg);
+    if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
+    if (kind === "why") void runInspect("");
+  }
+
+  // === Departments Sheet ===
+  function deptListInnerHTML() {
+    const deptDraft = sheetState.deptDraft;
+    const q = deptDraft.filter.trim().toLowerCase();
+    const filtered = [];
+    for (let i = 0; i < deptDraft.items.length; i++) {
+      const name = deptDraft.items[i];
+      if (!q || name.toLowerCase().includes(q)) filtered.push({ name, idx: i });
+    }
+    const shown = filtered.slice(0, deptDraft.limit);
+    const more = filtered.length - shown.length;
+    const rows = shown.length
+      ? shown.map((it) => `<div class="kb-grp-item">
+          <span class="kb-grp-item-name" title="${esc(it.name)}">${esc(it.name)}</span>
+          <span class="kb-grp-item-acts">
+            <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-dept="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${deptDraft.saving ? " disabled" : ""}>${ico("x")}</button>
+          </span>
+        </div>`).join("")
+      : `<div class="kb-grp-list-empty">${esc(q ? tt("kb.groupFilterEmpty", "没有匹配项") : tt("kb.groupListEmpty", "暂无条目"))}</div>`;
+    return `<div class="kb-grp-list-scroll${deptDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
+      <div class="kb-grp-list-foot">
+        <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
+        ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="dept-more"${deptDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
+      </div>`;
+  }
+
+  function deptDirty(draft = sheetState.deptDraft) {
+    return Boolean(draft) && !sameDepts(draft.items, draft.baseItems);
+  }
+
+  function proposalBannerHTML() {
+    const deptDraft = sheetState.deptDraft;
+    const p = state.deptView?.proposed;
+    if (!p) return "";
+    const day = (when) => new Date(when).toLocaleDateString("sv-SE");
+    const nameList = (title, list) => list?.length
+      ? `<details class="kb-grp-changes"><summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>`
+      : "";
+    const disableConfirm = deptDraft.saving || deptDirty(deptDraft) || splitLines(deptDraft.pasteDraft).length > 0;
+    return `<div class="kb-grp-proposal">
+      <div>${esc(tt("kb.groupDepartmentsProposed", "有一份新名单等你确认：共 {count} 个部门，{day} 提交。确认后替换现在的。", { count: p.count, day: day(p.at) }))}</div>
+      ${nameList(tt("kb.groupDepartmentsAdded", "新增 {n} 个", { n: p.added?.length ?? 0 }), p.added)}
+      ${nameList(tt("kb.groupDepartmentsRemoved", "去掉 {n} 个", { n: p.removed?.length ?? 0 }), p.removed)}
+      <div><button type="button" class="btn small primary" id="kb-group-departments-confirm"${disableConfirm ? " disabled" : ""}>${esc(tt("kb.groupDepartmentsConfirm", "确认新名单"))}</button></div>
+    </div>`;
+  }
+
+  function renderDeptsSheet(dlg) {
+    const deptDraft = sheetState.deptDraft;
+    const dirty = deptDirty(deptDraft);
+    const changes = diffCount(normDepts(deptDraft.baseItems), normDepts(deptDraft.items));
+    const pasteLines = splitLines(deptDraft.pasteDraft);
+    const locked = deptDraft.saving;
+    const canSave = !locked && (dirty || Boolean(deptDraft.baseProblem)) && normDepts(deptDraft.items).length > 0;
+    dlg.innerHTML = `<div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>${esc(tt("kb.groupDepartments", "可提问部门"))} <span class="sheet-head-count" id="kb-grp-dept-count">${deptDraft.items.length}</span></h3>
+        <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
+      </div>
+      <div class="sheet-body">
+        ${proposalBannerHTML()}
+        ${deptDraft.error ? `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(deptDraft.error())}</span></div></div>` : ""}
+        <div class="kb-grp-toolbar">
+          <div class="input-group">
+            ${ico("search")}
+            <input type="search" id="kb-grp-dept-search" value="${esc(deptDraft.filter)}" placeholder="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}" aria-label="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}"${locked ? " disabled" : ""}>
+          </div>
+          <div class="kb-grp-acts">
+            <button type="button" class="btn small" id="kb-grp-dept-paste-toggle" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(deptDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+          </div>
+        </div>
+        ${deptDraft.pasteOpen ? `<div class="kb-grp-paste">
+          <div class="kb-grp-paste-head"><b>${esc(tt("kb.groupPasteDeptTitle", "批量粘贴部门名"))}</b></div>
+          <textarea id="kb-grp-dept-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteDeptPh", "每行一个完整部门名…"))}"${locked ? " disabled" : ""}>${esc(deptDraft.pasteDraft)}</textarea>
+          <div class="kb-grp-paste-foot">
+            <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
             <div class="kb-grp-acts">
-              <button type="button" class="btn small" id="kb-grp-dept-paste-toggle" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(deptDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+              <button type="button" class="btn small ghost" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
+              <button type="button" class="btn small primary" id="kb-grp-dept-paste-apply" data-kb-grp-act="dept-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
             </div>
           </div>
-          ${deptDraft.pasteOpen ? `<div class="kb-grp-paste">
-            <div class="kb-grp-paste-head"><b>${esc(tt("kb.groupPasteDeptTitle", "批量粘贴部门名"))}</b></div>
-            <textarea id="kb-grp-dept-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteDeptPh", "每行一个完整部门名…"))}"${locked ? " disabled" : ""}>${esc(deptDraft.pasteDraft)}</textarea>
-            <div class="kb-grp-paste-foot">
-              <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
-              <div class="kb-grp-acts">
-                <button type="button" class="btn small ghost" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
-                <button type="button" class="btn small primary" id="kb-grp-dept-paste-apply" data-kb-grp-act="dept-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
-              </div>
-            </div>
-          </div>` : ""}
-          <div class="kb-grp-list-box" id="kb-grp-dept-list">${deptListInnerHTML()}</div>
+        </div>` : ""}
+        <div class="kb-grp-list-box" id="kb-grp-dept-list">${deptListInnerHTML()}</div>
+      </div>
+      <div class="sheet-foot">
+        <div class="kb-grp-foot-row">
+          <span class="kb-grp-foot-status">${esc(locked ? tt("kb.groupSaving", "保存中…") : dirty ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes }) : tt("kb.groupSynced", "已同步"))}</span>
+          <div class="kb-grp-foot-btns">
+            <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
+            <button type="button" class="btn small primary" id="kb-grp-dept-save" data-kb-grp-act="dept-save"${canSave ? "" : " disabled"}>${esc(locked ? tt("kb.groupSaving", "保存中…") : tt("kb.groupSave", "保存名单"))}</button>
+          </div>
         </div>
-        <div class="sheet-foot">
-          <div class="kb-grp-foot-row">
-            <span class="kb-grp-foot-status">${esc(locked ? tt("kb.groupSaving", "保存中…") : dirty ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes }) : tt("kb.groupSynced", "已同步"))}</span>
-            <div class="kb-grp-foot-btns">
-              <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
-              <button type="button" class="btn small primary" id="kb-grp-dept-save" data-kb-grp-act="dept-save"${canSave ? "" : " disabled"}>${esc(locked ? tt("kb.groupSaving", "保存中…") : tt("kb.groupSave", "保存名单"))}</button>
-            </div>
-          </div>
-        </div>`;
-      bindDeptsSheet(dlg);
-    }
+      </div>`;
+    bindDeptsSheet(dlg);
+  }
 
-    function bindDeptsSheet(dlg) {
-      const deptDraft = sheetState.deptDraft;
-      const search = dlg.querySelector("#kb-grp-dept-search");
-      search?.addEventListener("input", () => {
-        deptDraft.filter = search.value;
-        deptDraft.limit = LIST_PAGE;
-        const box = dlg.querySelector("#kb-grp-dept-list");
-        if (box) {
-          box.innerHTML = deptListInnerHTML();
-          bindDeptListButtons(dlg, box);
-        }
-      });
-      const paste = dlg.querySelector("#kb-grp-dept-paste");
-      paste?.addEventListener("input", () => {
-        deptDraft.pasteDraft = paste.value;
-        const n = splitLines(paste.value).length;
-        const ready = dlg.querySelector("#kb-grp-paste-ready");
-        const apply = dlg.querySelector("#kb-grp-dept-paste-apply");
-        if (ready) ready.textContent = n ? tt("kb.groupPasteReady", "{n} 行待加入", { n }) : "";
-        if (apply) {
-          apply.disabled = !n;
-          apply.textContent = tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n });
-        }
-      });
-      paste?.addEventListener("keydown", (ev) => {
-        if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
-          ev.preventDefault();
-          applyDeptPaste(dlg);
-        }
-      });
-      dlg.querySelector("#kb-group-departments-confirm")?.addEventListener("click", () => void confirmProposed(dlg));
-      for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
-        btn.addEventListener("click", () => {
-          const act = btn.dataset.kbGrpAct;
-          if (act === "close") { closeSheet(); return; }
-          if (deptDraft.saving) return;
-          if (act === "dept-toggle-paste") { deptDraft.pasteOpen = !deptDraft.pasteOpen; renderDeptsSheet(dlg); }
-          else if (act === "dept-apply-paste") applyDeptPaste(dlg);
-          else if (act === "dept-save") void saveDepts(dlg);
-        });
-      }
-      bindDeptListButtons(dlg, dlg.querySelector("#kb-grp-dept-list") || dlg);
-    }
-
-    function bindDeptListButtons(dlg, scope) {
-      const deptDraft = sheetState.deptDraft;
-      for (const btn of scope.querySelectorAll("[data-kb-grp-rm-dept]")) {
-        btn.addEventListener("click", () => {
-          if (deptDraft.saving) return;
-          const idx = Number(btn.dataset.kbGrpRmDept);
-          if (Number.isInteger(idx) && idx >= 0 && idx < deptDraft.items.length) {
-            deptDraft.items.splice(idx, 1);
-            deptDraft.error = null;
-            renderDeptsSheet(dlg);
-          }
-        });
-      }
-      scope.querySelector('[data-kb-grp-act="dept-more"]')?.addEventListener("click", () => {
-        if (deptDraft.saving) return;
-        deptDraft.limit += LIST_PAGE;
-        const box = dlg.querySelector("#kb-grp-dept-list");
-        if (box) {
-          box.innerHTML = deptListInnerHTML();
-          bindDeptListButtons(dlg, box);
-        }
-      });
-    }
-
-    function applyDeptPaste(dlg) {
-      const deptDraft = sheetState.deptDraft;
+  function bindDeptsSheet(dlg) {
+    const deptDraft = sheetState.deptDraft;
+    const search = dlg.querySelector("#kb-grp-dept-search");
+    search?.addEventListener("input", () => {
       if (deptDraft.saving) return;
-      const added = splitLines(deptDraft.pasteDraft);
-      if (!added.length) return;
-      const have = new Set(deptDraft.items);
-      for (let i = added.length - 1; i >= 0; i--) {
-        if (!have.has(added[i])) {
-          have.add(added[i]);
-          deptDraft.items.unshift(added[i]);
-        }
+      deptDraft.filter = search.value;
+      deptDraft.limit = LIST_PAGE;
+      const box = dlg.querySelector("#kb-grp-dept-list");
+      if (box) {
+        box.innerHTML = deptListInnerHTML();
+        bindDeptListButtons(dlg, box);
       }
-      deptDraft.pasteDraft = "";
-      deptDraft.pasteOpen = false;
-      deptDraft.error = null;
-      renderDeptsSheet(dlg);
+    });
+    const paste = dlg.querySelector("#kb-grp-dept-paste");
+    paste?.addEventListener("input", () => {
+      if (deptDraft.saving) return;
+      deptDraft.pasteDraft = paste.value;
+      const n = splitLines(paste.value).length;
+      const ready = dlg.querySelector("#kb-grp-paste-ready");
+      const apply = dlg.querySelector("#kb-grp-dept-paste-apply");
+      const confirmBtn = dlg.querySelector("#kb-group-departments-confirm");
+      if (ready) ready.textContent = n ? tt("kb.groupPasteReady", "{n} 行待加入", { n }) : "";
+      if (apply) {
+        apply.disabled = !n;
+        apply.textContent = tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n });
+      }
+      if (confirmBtn) confirmBtn.disabled = deptDraft.saving || deptDirty(deptDraft) || n > 0;
+    });
+    paste?.addEventListener("keydown", (ev) => {
+      if (deptDraft.saving) return;
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        applyDeptPaste(dlg);
+      }
+    });
+    dlg.querySelector("#kb-group-departments-confirm")?.addEventListener("click", () => void confirmProposed(dlg));
+    for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.kbGrpAct;
+        if (act === "close") { closeSheet(); return; }
+        if (deptDraft.saving) return;
+        if (act === "dept-toggle-paste") { deptDraft.pasteOpen = !deptDraft.pasteOpen; renderDeptsSheet(dlg); }
+        else if (act === "dept-apply-paste") applyDeptPaste(dlg);
+        else if (act === "dept-save") void saveDepts(dlg);
+      });
     }
+    bindDeptListButtons(dlg, dlg.querySelector("#kb-grp-dept-list") || dlg);
+  }
 
-    async function confirmProposed(dlg) {
-      const myDraft = sheetState.deptDraft;
-      const myDlg = dlg;
-      if (!myDraft || myDraft.saving || !deptView?.proposed) return;
-      const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
-      myDraft.saving = true;
-      myDraft.error = null;
-      renderDeptsSheet(myDlg);
-      try {
-        deptView = lastDeptView = await shared.api(DEPARTMENTS, { body: { digest: deptView.proposed.digest } });
-        shared.toast?.(tt("kb.saved", "已保存"));
-        myDraft.saving = false;
-        drawCard();
-        if (stillMine()) closeSheet();
-        return;
-      } catch (err) {
-        myDraft.error = () => failureText(err, null, saveFailed());
-        if (err?.status === 409) {
-          deptView = lastDeptView = await shared.api(DEPARTMENTS).catch(() => deptView);
+  function bindDeptListButtons(dlg, scope) {
+    const deptDraft = sheetState.deptDraft;
+    for (const btn of scope.querySelectorAll("[data-kb-grp-rm-dept]")) {
+      btn.addEventListener("click", () => {
+        if (deptDraft.saving) return;
+        const idx = Number(btn.dataset.kbGrpRmDept);
+        if (Number.isInteger(idx) && idx >= 0 && idx < deptDraft.items.length) {
+          deptDraft.items.splice(idx, 1);
+          deptDraft.error = null;
+          renderDeptsSheet(dlg);
         }
+      });
+    }
+    scope.querySelector('[data-kb-grp-act="dept-more"]')?.addEventListener("click", () => {
+      if (deptDraft.saving) return;
+      deptDraft.limit += LIST_PAGE;
+      const box = dlg.querySelector("#kb-grp-dept-list");
+      if (box) {
+        box.innerHTML = deptListInnerHTML();
+        bindDeptListButtons(dlg, box);
       }
+    });
+  }
+
+  function applyDeptPaste(dlg) {
+    const deptDraft = sheetState.deptDraft;
+    if (deptDraft.saving) return;
+    const added = splitLines(deptDraft.pasteDraft);
+    if (!added.length) return;
+    const have = new Set(deptDraft.items);
+    for (let i = added.length - 1; i >= 0; i--) {
+      if (!have.has(added[i])) {
+        have.add(added[i]);
+        deptDraft.items.unshift(added[i]);
+      }
+    }
+    deptDraft.pasteDraft = "";
+    deptDraft.pasteOpen = false;
+    deptDraft.error = null;
+    renderDeptsSheet(dlg);
+  }
+
+  async function confirmProposed(dlg) {
+    const myDraft = sheetState.deptDraft;
+    const myDlg = dlg;
+    if (!myDraft || myDraft.saving || !state.deptView?.proposed) return;
+    if (deptDirty(myDraft) || splitLines(myDraft.pasteDraft).length > 0) return;
+    const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
+    myDraft.saving = true;
+    myDraft.error = null;
+    renderDeptsSheet(myDlg);
+    try {
+      state.deptView = await shared.api(DEPARTMENTS, { body: { digest: state.deptView.proposed.digest } });
+      state.deptWriteSeq++;
+      shared.toast?.(tt("kb.saved", "已保存"));
       myDraft.saving = false;
       drawCard();
-      if (stillMine()) renderDeptsSheet(myDlg);
+      if (stillMine()) closeSheet();
+      return;
+    } catch (err) {
+      myDraft.error = () => failureText(err, null, saveFailed());
+      if (err?.status === 409) {
+        const fresh = await shared.api(DEPARTMENTS).catch(() => null);
+        if (fresh) {
+          state.deptView = fresh;
+          state.deptWriteSeq++;
+        }
+      }
     }
+    myDraft.saving = false;
+    drawCard();
+    if (stillMine()) renderDeptsSheet(myDlg);
+  }
 
-    async function saveDepts(dlg) {
-      const myDraft = sheetState.deptDraft;
-      const myDlg = dlg;
-      if (!myDraft || myDraft.saving) return;
-      const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
-      const unapplied = splitLines(myDraft.pasteDraft).length;
-      if (unapplied > 0) {
-        myDraft.pasteOpen = true;
-        myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
-        renderDeptsSheet(myDlg);
-        myDlg.querySelector("#kb-grp-dept-paste")?.focus?.();
-        return;
-      }
-      const next = normDepts(myDraft.items);
-      if (!next.length) {
-        myDraft.error = () => say(errors.get("empty_departments"));
-        renderDeptsSheet(myDlg);
-        return;
-      }
-      if (!deptDirty() && !myDraft.baseProblem) return;
-      myDraft.saving = true;
-      myDraft.error = null;
+  async function saveDepts(dlg) {
+    const myDraft = sheetState.deptDraft;
+    const myDlg = dlg;
+    if (!myDraft || myDraft.saving) return;
+    const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
+    const unapplied = splitLines(myDraft.pasteDraft).length;
+    if (unapplied > 0) {
+      myDraft.pasteOpen = true;
+      myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
       renderDeptsSheet(myDlg);
-      try {
-        deptView = lastDeptView = await shared.api(DEPARTMENTS, {
-          body: { digest: myDraft.baseDigest, departments: next },
-        });
-        shared.toast?.(tt("kb.saved", "已保存"));
-        myDraft.saving = false;
-        drawCard();
-        if (stillMine()) closeSheet();
-        return;
-      } catch (err) {
-        if (err?.status === 409) {
-          const fresh = await shared.api(DEPARTMENTS).catch(() => null);
-          if (fresh) {
-            const latest = Array.isArray(fresh.departments) ? fresh.departments : [];
-            myDraft.items = mergeList(myDraft.baseItems, myDraft.items, latest);
-            myDraft.baseItems = [...latest];
-            myDraft.baseDigest = fresh.digest ?? "";
-            myDraft.baseProblem = fresh.problem || "";
-            deptView = lastDeptView = fresh;
-            myDraft.error = () => tt("kb.groupErrorMerged", "名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存");
-          } else {
-            myDraft.error = () => failureText(err, next, saveFailed());
+      myDlg.querySelector("#kb-grp-dept-paste")?.focus?.();
+      return;
+    }
+    const next = normDepts(myDraft.items);
+    if (!next.length) {
+      myDraft.error = () => say(errors.get("empty_departments"));
+      renderDeptsSheet(myDlg);
+      return;
+    }
+    if (!deptDirty(myDraft) && !myDraft.baseProblem) return;
+    myDraft.saving = true;
+    myDraft.error = null;
+    renderDeptsSheet(myDlg);
+    try {
+      state.deptView = await shared.api(DEPARTMENTS, {
+        body: { digest: myDraft.baseDigest, departments: next },
+      });
+      state.deptWriteSeq++;
+      shared.toast?.(tt("kb.saved", "已保存"));
+      myDraft.saving = false;
+      drawCard();
+      if (stillMine()) closeSheet();
+      return;
+    } catch (err) {
+      if (err?.status === 409) {
+        const fresh = await shared.api(DEPARTMENTS).catch(() => null);
+        if (fresh) {
+          const latest = Array.isArray(fresh.departments) ? fresh.departments : [];
+          myDraft.items = mergeList(myDraft.baseItems, myDraft.items, latest);
+          myDraft.baseItems = [...latest];
+          myDraft.baseDigest = fresh.digest ?? "";
+          myDraft.baseProblem = fresh.problem || "";
+          state.deptView = fresh;
+          state.deptWriteSeq++;
+          const q = myDraft.filter.trim().toLowerCase();
+          if (q && myDraft.items.some((x) => !x.toLowerCase().includes(q))) {
+            myDraft.filter = "";
           }
+          const needsSave = deptDirty(myDraft) || Boolean(myDraft.baseProblem);
+          myDraft.error = () => needsSave
+            ? tt("kb.groupErrorMerged", "名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存")
+            : tt("kb.groupErrorMergedSynced", "名单刚在别处改过，改动与最新名单一致，已同步，无需再保存");
         } else {
           myDraft.error = () => failureText(err, next, saveFailed());
         }
+      } else {
+        myDraft.error = () => failureText(err, next, saveFailed());
       }
-      myDraft.saving = false;
-      drawCard();
-      if (stillMine()) renderDeptsSheet(myDlg);
     }
+    myDraft.saving = false;
+    drawCard();
+    if (stillMine()) renderDeptsSheet(myDlg);
+  }
 
-    // === Withheld Content Sheet ===
-    function currentBlockList() {
-      const blockDraft = sheetState.blockDraft;
-      return blockDraft.tab === "mentions" ? blockDraft.mentions : blockDraft.names;
+  // === Withheld Content Sheet ===
+  function currentBlockList(draft = sheetState.blockDraft) {
+    return draft.tab === "mentions" ? draft.mentions : draft.names;
+  }
+
+  function blockListInnerHTML() {
+    const blockDraft = sheetState.blockDraft;
+    const list = currentBlockList(blockDraft);
+    const q = blockDraft.filter.trim().toLowerCase();
+    const filtered = [];
+    for (let i = 0; i < list.length; i++) {
+      const text = list[i];
+      if (!q || text.toLowerCase().includes(q)) filtered.push({ text, idx: i });
     }
+    const shown = filtered.slice(0, blockDraft.limit);
+    const more = filtered.length - shown.length;
+    const isNames = blockDraft.tab === "names";
+    const rows = shown.length
+      ? shown.map((it) => {
+          const kind = isNames ? blockItemKind(it.text) : "mention";
+          const tag = kind === "chat"
+            ? `<span class="kb-grp-kind-tag">${esc(tt("kb.groupTagChatId", "群 ID"))}</span>`
+            : kind === "doc"
+              ? `<span class="kb-grp-kind-tag">${esc(tt("kb.groupTagDocLink", "文档链接"))}</span>`
+              : "";
+          return `<div class="kb-grp-item">
+            <span class="kb-grp-item-name" title="${esc(it.text)}">${esc(it.text)}</span>
+            <span class="kb-grp-item-acts">
+              ${tag}
+              <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-block="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${blockDraft.saving ? " disabled" : ""}>${ico("x")}</button>
+            </span>
+          </div>`;
+        }).join("")
+      : `<div class="kb-grp-list-empty">${esc(q ? tt("kb.groupFilterEmpty", "没有匹配项") : tt("kb.groupListEmpty", "暂无条目"))}</div>`;
+    return `<div class="kb-grp-list-scroll${blockDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
+      <div class="kb-grp-list-foot">
+        <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
+        ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="block-more"${blockDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
+      </div>`;
+  }
 
-    function blockListInnerHTML() {
-      const blockDraft = sheetState.blockDraft;
-      const list = currentBlockList();
-      const q = blockDraft.filter.trim().toLowerCase();
-      const filtered = [];
-      for (let i = 0; i < list.length; i++) {
-        const text = list[i];
-        if (!q || text.toLowerCase().includes(q)) filtered.push({ text, idx: i });
-      }
-      const shown = filtered.slice(0, blockDraft.limit);
-      const more = filtered.length - shown.length;
-      const isNames = blockDraft.tab === "names";
-      const rows = shown.length
-        ? shown.map((it) => {
-            const kind = isNames ? blockItemKind(it.text) : "mention";
-            const tag = kind === "chat"
-              ? `<span class="kb-grp-kind-tag">${esc(tt("kb.groupTagChatId", "群 ID"))}</span>`
-              : kind === "doc"
-                ? `<span class="kb-grp-kind-tag">${esc(tt("kb.groupTagDocLink", "文档链接"))}</span>`
-                : "";
-            return `<div class="kb-grp-item">
-              <span class="kb-grp-item-name" title="${esc(it.text)}">${esc(it.text)}</span>
-              <span class="kb-grp-item-acts">
-                ${tag}
-                <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-block="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${blockDraft.saving ? " disabled" : ""}>${ico("x")}</button>
-              </span>
-            </div>`;
-          }).join("")
-        : `<div class="kb-grp-list-empty">${esc(q ? tt("kb.groupFilterEmpty", "没有匹配项") : tt("kb.groupListEmpty", "暂无条目"))}</div>`;
-      return `<div class="kb-grp-list-scroll${blockDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
-        <div class="kb-grp-list-foot">
-          <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
-          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="block-more"${blockDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
-        </div>`;
+  function blockDraftItems(draft = sheetState.blockDraft) {
+    return normBlock(draft.mentions, draft.names);
+  }
+
+  function blockDirty(draft = sheetState.blockDraft) {
+    return Boolean(draft) && !sameBlock(blockDraftItems(draft), draft.baseBlock);
+  }
+
+  function blockMentionsDirty(draft = sheetState.blockDraft) {
+    return Boolean(draft) && !sameTextSet(draft.mentions, draft.baseMentions);
+  }
+
+  function blockDiffCount(draft = sheetState.blockDraft) {
+    const toKeys = (arr) => arr.map((x) => (x.mention ? "m:" : "n:") + x.text);
+    return diffCount(toKeys(draft.baseBlock), toKeys(blockDraftItems(draft)));
+  }
+
+  function blockSaveNoteText(blockDraft, mentionsDirty) {
+    if (mentionsDirty && blockDraft.baseEnabled) {
+      return tt("kb.groupRecheckTurnsOffNote", "先关搜索并用付费小模型重判，需手动再开");
     }
-
-    function blockDraftItems() {
-      const blockDraft = sheetState.blockDraft;
-      return normBlock(blockDraft.mentions, blockDraft.names);
+    if (mentionsDirty) {
+      return tt("kb.groupRecheckPaidNote", "保存将用付费小模型重判");
     }
-
-    function blockDirty() {
-      const blockDraft = sheetState.blockDraft;
-      return !sameBlock(blockDraftItems(), blockDraft.baseBlock);
+    if (blockDraft.baseEnabled) {
+      return tt("kb.groupTurnsOffManualNote", "保存先关搜索，需手动再开");
     }
+    return "";
+  }
 
-    function blockMentionsDirty() {
-      const blockDraft = sheetState.blockDraft;
-      return !sameTextSet(blockDraft.mentions, blockDraft.baseMentions);
-    }
-
-    function blockDiffCount() {
-      const blockDraft = sheetState.blockDraft;
-      const toKeys = (arr) => arr.map((x) => (x.mention ? "m:" : "n:") + x.text);
-      return diffCount(toKeys(blockDraft.baseBlock), toKeys(blockDraftItems()));
-    }
-
-    function blockSaveNoteText(blockDraft, mentionsDirty) {
-      if (mentionsDirty && blockDraft.baseEnabled) {
-        return tt("kb.groupRecheckTurnsOffNote", "先关搜索并用付费小模型重判，需手动再开");
-      }
-      if (mentionsDirty) {
-        return tt("kb.groupRecheckPaidNote", "保存将用付费小模型重判");
-      }
-      if (blockDraft.baseEnabled) {
-        return tt("kb.groupTurnsOffManualNote", "保存先关搜索，需手动再开");
-      }
-      return "";
-    }
-
-    function renderBlockSheet(dlg) {
-      const blockDraft = sheetState.blockDraft;
-      const dirty = blockDirty();
-      const mentionsDirty = blockMentionsDirty();
-      const changes = blockDiffCount();
-      const pasteLines = splitLines(blockDraft.pasteDraft);
-      const locked = blockDraft.saving;
-      const unseenDept = !blockDraft.hasDeptDigest && !deptView;
-      const canSave = !locked && !unseenDept && (dirty || Boolean(blockDraft.baseProblem));
-      const saveNote = blockSaveNoteText(blockDraft, mentionsDirty);
-      const saveBtnTxt = locked
-        ? tt("kb.groupSaving", "保存中…")
-        : mentionsDirty
-          ? tt("kb.groupSaveRecheck", "保存并重判")
-          : tt("kb.groupSave", "保存名单");
-      const statusTxt = locked
-        ? tt("kb.groupSaving", "保存中…")
-        : dirty
-          ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes })
-          : blockDraft.baseVersion
-            ? tt("kb.groupSyncedVersion", "已同步 · v{v}", { v: blockDraft.baseVersion })
-            : tt("kb.groupSynced", "已同步");
-      dlg.innerHTML = `<div class="sheet-handle"></div>
-        <div class="sheet-head">
-          <h3>${esc(tt("kb.groupBlockTitle", "不给的内容"))}</h3>
-          <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
+  function renderBlockSheet(dlg) {
+    const blockDraft = sheetState.blockDraft;
+    const dirty = blockDirty(blockDraft);
+    const mentionsDirty = blockMentionsDirty(blockDraft);
+    const changes = blockDiffCount(blockDraft);
+    const pasteLines = splitLines(blockDraft.pasteDraft);
+    const locked = blockDraft.saving;
+    const unseenDept = !blockDraft.hasDeptDigest && !state.deptView;
+    const canSave = !locked && !unseenDept && (dirty || Boolean(blockDraft.baseProblem));
+    const saveNote = blockSaveNoteText(blockDraft, mentionsDirty);
+    const saveBtnTxt = locked
+      ? tt("kb.groupSaving", "保存中…")
+      : mentionsDirty
+        ? tt("kb.groupSaveRecheck", "保存并重判")
+        : tt("kb.groupSave", "保存名单");
+    const statusTxt = locked
+      ? tt("kb.groupSaving", "保存中…")
+      : dirty
+        ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes })
+        : blockDraft.baseVersion
+          ? tt("kb.groupSyncedVersion", "已同步 · v{v}", { v: blockDraft.baseVersion })
+          : tt("kb.groupSynced", "已同步");
+    dlg.innerHTML = `<div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>${esc(tt("kb.groupBlockTitle", "不给的内容"))}</h3>
+        <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
+      </div>
+      <div class="sheet-body">
+        ${blockDraft.error ? `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(blockDraft.error())}</span></div></div>` : ""}
+        <div class="seg" role="tablist">
+          <button type="button" role="tab" aria-selected="${blockDraft.tab === "mentions"}" class="${blockDraft.tab === "mentions" ? "on" : ""}" data-kb-grp-tab="mentions"${locked ? " disabled" : ""}>${esc(tt("kb.groupMentions", "提到就挡"))} (${blockDraft.mentions.length})</button>
+          <button type="button" role="tab" aria-selected="${blockDraft.tab === "names"}" class="${blockDraft.tab === "names" ? "on" : ""}" data-kb-grp-tab="names"${locked ? " disabled" : ""}>${esc(tt("kb.groupNames", "只挡此名"))} (${blockDraft.names.length})</button>
         </div>
-        <div class="sheet-body">
-          ${blockDraft.error ? `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(blockDraft.error())}</span></div></div>` : ""}
-          <div class="seg" role="tablist">
-            <button type="button" role="tab" aria-selected="${blockDraft.tab === "mentions"}" class="${blockDraft.tab === "mentions" ? "on" : ""}" data-kb-grp-tab="mentions"${locked ? " disabled" : ""}>${esc(tt("kb.groupMentions", "提到就挡"))} (${blockDraft.mentions.length})</button>
-            <button type="button" role="tab" aria-selected="${blockDraft.tab === "names"}" class="${blockDraft.tab === "names" ? "on" : ""}" data-kb-grp-tab="names"${locked ? " disabled" : ""}>${esc(tt("kb.groupNames", "只挡此名"))} (${blockDraft.names.length})</button>
+        <div class="kb-grp-toolbar">
+          <div class="input-group">
+            ${ico("search")}
+            <input type="search" id="kb-grp-block-search" value="${esc(blockDraft.filter)}" placeholder="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}" aria-label="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}"${locked ? " disabled" : ""}>
           </div>
-          <div class="kb-grp-toolbar">
-            <div class="input-group">
-              ${ico("search")}
-              <input type="search" id="kb-grp-block-search" value="${esc(blockDraft.filter)}" placeholder="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}" aria-label="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}"${locked ? " disabled" : ""}>
-            </div>
+          <div class="kb-grp-acts">
+            <button type="button" class="btn small" id="kb-grp-block-paste-toggle" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(blockDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+          </div>
+        </div>
+        ${blockDraft.pasteOpen ? `<div class="kb-grp-paste">
+          <div class="kb-grp-paste-head">
+            <b>${esc(tt("kb.groupPasteBlockTitle", "批量粘贴屏蔽项"))}</b>
+          </div>
+          <textarea id="kb-grp-block-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteBlockPh", "每行一条；群 ID 或飞书文档链接放行首"))}"${locked ? " disabled" : ""}>${esc(blockDraft.pasteDraft)}</textarea>
+          <div class="kb-grp-paste-foot">
+            <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
             <div class="kb-grp-acts">
-              <button type="button" class="btn small" id="kb-grp-block-paste-toggle" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(blockDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+              <button type="button" class="btn small ghost" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
+              <button type="button" class="btn small primary" id="kb-grp-block-paste-apply" data-kb-grp-act="block-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
             </div>
           </div>
-          ${blockDraft.pasteOpen ? `<div class="kb-grp-paste">
-            <div class="kb-grp-paste-head">
-              <b>${esc(tt("kb.groupPasteBlockTitle", "批量粘贴屏蔽项"))}</b>
-            </div>
-            <textarea id="kb-grp-block-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteBlockPh", "每行一条；群 ID 或飞书文档链接放行首"))}"${locked ? " disabled" : ""}>${esc(blockDraft.pasteDraft)}</textarea>
-            <div class="kb-grp-paste-foot">
-              <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
-              <div class="kb-grp-acts">
-                <button type="button" class="btn small ghost" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
-                <button type="button" class="btn small primary" id="kb-grp-block-paste-apply" data-kb-grp-act="block-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
-              </div>
-            </div>
-          </div>` : ""}
-          <div class="kb-grp-list-box" id="kb-grp-block-list">${blockListInnerHTML()}</div>
+        </div>` : ""}
+        <div class="kb-grp-list-box" id="kb-grp-block-list">${blockListInnerHTML()}</div>
+      </div>
+      <div class="sheet-foot">
+        ${saveNote ? `<p class="kb-grp-recheck-note" id="kb-grp-recheck-note">${esc(saveNote)}</p>` : ""}
+        <div class="kb-grp-foot-row">
+          <span class="kb-grp-foot-status">${esc(statusTxt)}</span>
+          <div class="kb-grp-foot-btns">
+            <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
+            <button type="button" class="btn small primary" id="kb-grp-block-save" data-kb-grp-act="block-save"${canSave ? "" : " disabled"}>${esc(saveBtnTxt)}</button>
+          </div>
         </div>
-        <div class="sheet-foot">
-          ${saveNote ? `<p class="kb-grp-recheck-note" id="kb-grp-recheck-note">${esc(saveNote)}</p>` : ""}
-          <div class="kb-grp-foot-row">
-            <span class="kb-grp-foot-status">${esc(statusTxt)}</span>
-            <div class="kb-grp-foot-btns">
-              <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
-              <button type="button" class="btn small primary" id="kb-grp-block-save" data-kb-grp-act="block-save"${canSave ? "" : " disabled"}>${esc(saveBtnTxt)}</button>
-            </div>
-          </div>
-        </div>`;
-      bindBlockSheet(dlg);
-    }
+      </div>`;
+    bindBlockSheet(dlg);
+  }
 
-    function bindBlockSheet(dlg) {
-      const blockDraft = sheetState.blockDraft;
-      for (const tab of dlg.querySelectorAll("[data-kb-grp-tab]")) {
-        tab.addEventListener("click", () => {
-          if (blockDraft.saving) return;
-          blockDraft.tab = tab.dataset.kbGrpTab;
-          blockDraft.limit = LIST_PAGE;
-          renderBlockSheet(dlg);
-        });
-      }
-      const search = dlg.querySelector("#kb-grp-block-search");
-      search?.addEventListener("input", () => {
+  function bindBlockSheet(dlg) {
+    const blockDraft = sheetState.blockDraft;
+    for (const tab of dlg.querySelectorAll("[data-kb-grp-tab]")) {
+      tab.addEventListener("click", () => {
         if (blockDraft.saving) return;
-        blockDraft.filter = search.value;
+        blockDraft.tab = tab.dataset.kbGrpTab;
         blockDraft.limit = LIST_PAGE;
-        const box = dlg.querySelector("#kb-grp-block-list");
-        if (box) {
-          box.innerHTML = blockListInnerHTML();
-          bindBlockListButtons(dlg, box);
-        }
-      });
-      const paste = dlg.querySelector("#kb-grp-block-paste");
-      paste?.addEventListener("input", () => {
-        if (blockDraft.saving) return;
-        blockDraft.pasteDraft = paste.value;
-        const n = splitLines(paste.value).length;
-        const ready = dlg.querySelector("#kb-grp-paste-ready");
-        const apply = dlg.querySelector("#kb-grp-block-paste-apply");
-        if (ready) ready.textContent = n ? tt("kb.groupPasteReady", "{n} 行待加入", { n }) : "";
-        if (apply) {
-          apply.disabled = !n;
-          apply.textContent = tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n });
-        }
-      });
-      paste?.addEventListener("keydown", (ev) => {
-        if (blockDraft.saving) return;
-        if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
-          ev.preventDefault();
-          applyBlockPaste(dlg);
-        }
-      });
-      for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
-        btn.addEventListener("click", () => {
-          const act = btn.dataset.kbGrpAct;
-          if (act === "close") { closeSheet(); return; }
-          if (blockDraft.saving) return;
-          if (act === "block-toggle-paste") { blockDraft.pasteOpen = !blockDraft.pasteOpen; renderBlockSheet(dlg); }
-          else if (act === "block-apply-paste") applyBlockPaste(dlg);
-          else if (act === "block-save") void saveBlock(dlg);
-        });
-      }
-      bindBlockListButtons(dlg, dlg.querySelector("#kb-grp-block-list") || dlg);
-    }
-
-    function bindBlockListButtons(dlg, scope) {
-      const blockDraft = sheetState.blockDraft;
-      for (const btn of scope.querySelectorAll("[data-kb-grp-rm-block]")) {
-        btn.addEventListener("click", () => {
-          if (blockDraft.saving) return;
-          const list = currentBlockList();
-          const idx = Number(btn.dataset.kbGrpRmBlock);
-          if (Number.isInteger(idx) && idx >= 0 && idx < list.length) {
-            list.splice(idx, 1);
-            blockDraft.error = null;
-            renderBlockSheet(dlg);
-          }
-        });
-      }
-      scope.querySelector('[data-kb-grp-act="block-more"]')?.addEventListener("click", () => {
-        if (blockDraft.saving) return;
-        blockDraft.limit += LIST_PAGE;
-        const box = dlg.querySelector("#kb-grp-block-list");
-        if (box) {
-          box.innerHTML = blockListInnerHTML();
-          bindBlockListButtons(dlg, box);
-        }
+        renderBlockSheet(dlg);
       });
     }
-
-    function applyBlockPaste(dlg) {
-      const blockDraft = sheetState.blockDraft;
+    const search = dlg.querySelector("#kb-grp-block-search");
+    search?.addEventListener("input", () => {
       if (blockDraft.saving) return;
-      const added = splitLines(blockDraft.pasteDraft);
-      if (!added.length) return;
-      const list = currentBlockList();
-      const have = new Set(list);
-      for (let i = added.length - 1; i >= 0; i--) {
-        if (!have.has(added[i])) {
-          have.add(added[i]);
-          list.unshift(added[i]);
+      blockDraft.filter = search.value;
+      blockDraft.limit = LIST_PAGE;
+      const box = dlg.querySelector("#kb-grp-block-list");
+      if (box) {
+        box.innerHTML = blockListInnerHTML();
+        bindBlockListButtons(dlg, box);
+      }
+    });
+    const paste = dlg.querySelector("#kb-grp-block-paste");
+    paste?.addEventListener("input", () => {
+      if (blockDraft.saving) return;
+      blockDraft.pasteDraft = paste.value;
+      const n = splitLines(paste.value).length;
+      const ready = dlg.querySelector("#kb-grp-paste-ready");
+      const apply = dlg.querySelector("#kb-grp-block-paste-apply");
+      if (ready) ready.textContent = n ? tt("kb.groupPasteReady", "{n} 行待加入", { n }) : "";
+      if (apply) {
+        apply.disabled = !n;
+        apply.textContent = tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n });
+      }
+    });
+    paste?.addEventListener("keydown", (ev) => {
+      if (blockDraft.saving) return;
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        applyBlockPaste(dlg);
+      }
+    });
+    for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.kbGrpAct;
+        if (act === "close") { closeSheet(); return; }
+        if (blockDraft.saving) return;
+        if (act === "block-toggle-paste") { blockDraft.pasteOpen = !blockDraft.pasteOpen; renderBlockSheet(dlg); }
+        else if (act === "block-apply-paste") applyBlockPaste(dlg);
+        else if (act === "block-save") void saveBlock(dlg);
+      });
+    }
+    bindBlockListButtons(dlg, dlg.querySelector("#kb-grp-block-list") || dlg);
+  }
+
+  function bindBlockListButtons(dlg, scope) {
+    const blockDraft = sheetState.blockDraft;
+    for (const btn of scope.querySelectorAll("[data-kb-grp-rm-block]")) {
+      btn.addEventListener("click", () => {
+        if (blockDraft.saving) return;
+        const list = currentBlockList(blockDraft);
+        const idx = Number(btn.dataset.kbGrpRmBlock);
+        if (Number.isInteger(idx) && idx >= 0 && idx < list.length) {
+          list.splice(idx, 1);
+          blockDraft.error = null;
+          renderBlockSheet(dlg);
         }
-      }
-      blockDraft.pasteDraft = "";
-      blockDraft.pasteOpen = false;
-      blockDraft.error = null;
-      renderBlockSheet(dlg);
+      });
     }
+    scope.querySelector('[data-kb-grp-act="block-more"]')?.addEventListener("click", () => {
+      if (blockDraft.saving) return;
+      blockDraft.limit += LIST_PAGE;
+      const box = dlg.querySelector("#kb-grp-block-list");
+      if (box) {
+        box.innerHTML = blockListInnerHTML();
+        bindBlockListButtons(dlg, box);
+      }
+    });
+  }
 
-    async function mergeBlockOnConflict(myDraft) {
-      const [freshCfg, freshDept] = await Promise.all([
-        shared.api(PATH).catch(() => null),
-        shared.api(DEPARTMENTS).catch(() => null),
-      ]);
-      if (freshCfg) {
-        const latestMentions = (freshCfg.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
-        const latestNames = (freshCfg.block || []).filter((b) => !b.mention).map((b) => b.text);
-        myDraft.mentions = mergeList(myDraft.baseMentions, myDraft.mentions, latestMentions);
-        myDraft.names = mergeList(myDraft.baseNames, myDraft.names, latestNames);
-        myDraft.baseMentions = [...latestMentions];
-        myDraft.baseNames = [...latestNames];
-        myDraft.baseBlock = (freshCfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text }));
-        myDraft.baseVersion = freshCfg.version;
-        myDraft.baseTakeover = freshCfg.takeover;
-        myDraft.baseEnabled = Boolean(freshCfg.enabled);
-        myDraft.baseProblem = freshCfg.problem || "";
-        cfg = lastCfg = freshCfg;
+  function applyBlockPaste(dlg) {
+    const blockDraft = sheetState.blockDraft;
+    if (blockDraft.saving) return;
+    const added = splitLines(blockDraft.pasteDraft);
+    if (!added.length) return;
+    const list = currentBlockList(blockDraft);
+    const have = new Set(list);
+    for (let i = added.length - 1; i >= 0; i--) {
+      if (!have.has(added[i])) {
+        have.add(added[i]);
+        list.unshift(added[i]);
       }
-      if (freshDept) {
-        myDraft.baseDeptDigest = freshDept.digest ?? "";
-        myDraft.hasDeptDigest = true;
-        deptView = lastDeptView = freshDept;
-      }
-      return Boolean(freshCfg || freshDept);
     }
+    blockDraft.pasteDraft = "";
+    blockDraft.pasteOpen = false;
+    blockDraft.error = null;
+    renderBlockSheet(dlg);
+  }
 
-    async function saveBlock(dlg) {
-      const myDraft = sheetState.blockDraft;
-      const myDlg = dlg;
-      if (!myDraft || myDraft.saving) return;
-      const stillMine = () => activeSheet === myDlg && sheetState.kind === "block" && sheetState.blockDraft === myDraft;
-      const unapplied = splitLines(myDraft.pasteDraft).length;
-      if (unapplied > 0) {
-        myDraft.pasteOpen = true;
-        myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
-        renderBlockSheet(myDlg);
-        myDlg.querySelector("#kb-grp-block-paste")?.focus?.();
-        return;
+  async function mergeBlockOnConflict(myDraft) {
+    const [freshCfg, freshDept] = await Promise.all([
+      shared.api(PATH).catch(() => null),
+      shared.api(DEPARTMENTS).catch(() => null),
+    ]);
+    if (freshCfg) {
+      const latestMentions = (freshCfg.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
+      const latestNames = (freshCfg.block || []).filter((b) => !b.mention).map((b) => b.text);
+      myDraft.mentions = mergeList(myDraft.baseMentions, myDraft.mentions, latestMentions);
+      myDraft.names = mergeList(myDraft.baseNames, myDraft.names, latestNames);
+      myDraft.baseMentions = [...latestMentions];
+      myDraft.baseNames = [...latestNames];
+      myDraft.baseBlock = (freshCfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text }));
+      myDraft.baseVersion = freshCfg.version;
+      myDraft.baseTakeover = freshCfg.takeover;
+      myDraft.baseEnabled = Boolean(freshCfg.enabled);
+      myDraft.baseProblem = freshCfg.problem || "";
+      state.cfg = freshCfg;
+      state.cfgWriteSeq++;
+      const q = myDraft.filter.trim().toLowerCase();
+      if (q && (myDraft.mentions.some((x) => !x.toLowerCase().includes(q)) || myDraft.names.some((x) => !x.toLowerCase().includes(q)))) {
+        myDraft.filter = "";
       }
-      const dirty = blockDirty();
-      if (!dirty && !myDraft.baseProblem) return;
-      const nextBlock = blockDraftItems();
-      myDraft.saving = true;
-      myDraft.error = null;
+    }
+    if (freshDept) {
+      myDraft.baseDeptDigest = freshDept.digest ?? "";
+      myDraft.hasDeptDigest = true;
+      state.deptView = freshDept;
+      state.deptWriteSeq++;
+    }
+    return { cfgRead: Boolean(freshCfg), deptRead: Boolean(freshDept), enabled: freshCfg ? Boolean(freshCfg.enabled) : null };
+  }
+
+  async function saveBlock(dlg) {
+    const myDraft = sheetState.blockDraft;
+    const myDlg = dlg;
+    if (!myDraft || myDraft.saving) return;
+    const stillMine = () => activeSheet === myDlg && sheetState.kind === "block" && sheetState.blockDraft === myDraft;
+    const unapplied = splitLines(myDraft.pasteDraft).length;
+    if (unapplied > 0) {
+      myDraft.pasteOpen = true;
+      myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
       renderBlockSheet(myDlg);
-      let step = 2;
-      let turnedOffInThisSave = false;
-      try {
-        // Always send the version/digest the draft was opened from so polling never hides a concurrent edit.
-        // Whenever there is a problem ("damaged" or "takeover"), save directly with enabled=false to clear it.
-        if (myDraft.baseEnabled && dirty && !myDraft.baseProblem) {
-          step = 1;
-          const turnedOff = await shared.api(PATH, {
-            body: {
-              enabled: false,
-              block: myDraft.baseBlock,
-              version: myDraft.baseVersion,
-              takeover: myDraft.baseTakeover,
-              departments: myDraft.baseDeptDigest,
-            },
-          });
-          cfg = lastCfg = turnedOff;
-          myDraft.baseVersion = turnedOff.version;
-          myDraft.baseTakeover = turnedOff.takeover;
-          myDraft.baseEnabled = false;
-          myDraft.baseProblem = turnedOff.problem || "";
-          turnedOffInThisSave = true;
-          drawCard();
-          if (!stillMine()) {
-            myDraft.saving = false;
-            return;
-          }
-          step = 2;
-        }
-        cfg = lastCfg = await shared.api(PATH, {
+      myDlg.querySelector("#kb-grp-block-paste")?.focus?.();
+      return;
+    }
+    const dirty = blockDirty(myDraft);
+    if (!dirty && !myDraft.baseProblem) return;
+    const nextBlock = blockDraftItems(myDraft);
+    myDraft.saving = true;
+    myDraft.error = null;
+    renderBlockSheet(myDlg);
+    let step = 2;
+    let turnedOffInThisSave = false;
+    try {
+      // Always send the version/digest the draft was opened from so polling never hides a concurrent edit.
+      // Whenever there is a problem ("damaged" or "takeover"), save directly with enabled=false to clear it.
+      if (myDraft.baseEnabled && dirty && !myDraft.baseProblem) {
+        step = 1;
+        const turnedOff = await shared.api(PATH, {
           body: {
-            enabled: (dirty || Boolean(myDraft.baseProblem)) ? false : myDraft.baseEnabled,
-            block: nextBlock,
+            enabled: false,
+            block: myDraft.baseBlock,
             version: myDraft.baseVersion,
             takeover: myDraft.baseTakeover,
             departments: myDraft.baseDeptDigest,
           },
         });
-        shared.toast?.(tt("kb.saved", "已保存"));
-        myDraft.saving = false;
+        state.cfg = turnedOff;
+        state.cfgWriteSeq++;
+        myDraft.baseVersion = turnedOff.version;
+        myDraft.baseTakeover = turnedOff.takeover;
+        myDraft.baseEnabled = false;
+        myDraft.baseProblem = turnedOff.problem || "";
+        turnedOffInThisSave = true;
         drawCard();
         schedulePoll();
-        if (stillMine()) closeSheet();
-        return;
-      } catch (err) {
-        const errCode = err?.code || err?.data?.code || "";
-        if (err?.status === 409 && errCode !== "pending") {
-          const merged = await mergeBlockOnConflict(myDraft);
-          if (merged) {
-            myDraft.error = () => turnedOffInThisSave
-              ? tt("kb.groupErrorMergedAfterOff", "搜索已先关闭，但名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存")
-              : tt("kb.groupErrorMerged", "名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存");
-          } else {
-            myDraft.error = () => failureText(err, nextBlock, saveFailed());
-          }
-        } else if (step === 1) {
-          // Turning off failed before step 2: search stays on with the old list (or unknown while offline); never show it as off.
-          myDraft.error = () => isOfflineError(err)
-            ? tt("kb.groupErrorTurnOffOffline", "网络已断开，搜索仍开着且沿用旧名单（状态待恢复连接后核实）；已保留你的编辑")
-            : tt("kb.groupErrorTurnOffFailed", "没关掉搜索也没保存，搜索仍开着且沿用旧名单；已保留你的编辑，稍后再试");
-        } else if (turnedOffInThisSave) {
-          myDraft.error = () => isOfflineError(err)
-            ? tt("kb.groupErrorSaveAfterOffOffline", "网络已断开，搜索已先关闭，新名单未保存；已保留你的编辑，恢复连接后再保存")
-            : tt("kb.groupErrorSaveAfterOff", "搜索已先关闭，但新名单未保存：{reason}", { reason: failureText(err, nextBlock, saveFailed()) });
-        } else {
-          myDraft.error = () => failureText(err, nextBlock, saveFailed());
-          if (err?.status === 409) {
-            await mergeBlockOnConflict(myDraft);
-          }
+        if (!stillMine()) {
+          myDraft.saving = false;
+          return;
         }
+        step = 2;
       }
+      state.cfg = await shared.api(PATH, {
+        body: {
+          enabled: (dirty || Boolean(myDraft.baseProblem)) ? false : myDraft.baseEnabled,
+          block: nextBlock,
+          version: myDraft.baseVersion,
+          takeover: myDraft.baseTakeover,
+          departments: myDraft.baseDeptDigest,
+        },
+      });
+      state.cfgWriteSeq++;
+      shared.toast?.(tt("kb.saved", "已保存"));
       myDraft.saving = false;
       drawCard();
-      if (stillMine()) renderBlockSheet(myDlg);
-    }
-
-    // === Inspect ("查原因") Sheet ===
-    function kindLabel(kind) {
-      if (kind === "project") return tt("kb.kindProject", "项目");
-      if (kind === "topic") return tt("kb.kindTopic", "主题");
-      if (kind === "doc") return tt("kb.kindDoc", "文档");
-      return "";
-    }
-
-    function whyHitsHTML() {
-      const whyState = sheetState.whyState;
-      if (whyState.error) {
-        return `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(whyState.error())}</span></div></div>`;
-      }
-      if (whyState.loading) {
-        return `<div class="kb-grp-list-empty">${esc(tt("kb.groupInspectLoading", "查询中…"))}</div>`;
-      }
-      if (!whyState.items.length) {
-        return `<div class="kb-grp-list-empty">${esc(tt("kb.groupInspectEmpty", "没有匹配条目"))}</div>`;
-      }
-      return `<div class="kb-grp-hits">${whyState.items.map((it) => {
-        const pillCls = it.status === "allowed" ? "ok" : it.status === "pending" ? "info" : "off";
-        const pillTxt = it.status === "allowed"
-          ? tt("kb.groupStatAllowed", "可给")
-          : it.status === "pending"
-            ? tt("kb.groupStatPending", "待判")
-            : tt("kb.groupStatBlocked", "已挡");
-        const reason = it.status === "allowed"
-          ? tt("kb.groupInspectPassed", "规则与模型均放行")
-          : it.status === "pending"
-            ? tt("kb.groupInspectPendingReason", "待判断（检查完才会给）")
-            : it.reason;
-        const meta = [kindLabel(it.kind), it.source, reason].filter(Boolean).join(" · ");
-        return `<div class="kb-grp-hit-row${it.status === "blocked" ? " is-blocked" : ""}">
-          <div class="kb-grp-hit-body">
-            <div class="kb-grp-hit-top">
-              <span class="pill ${pillCls}">${esc(pillTxt)}</span>
-              <span class="kb-grp-hit-title" title="${esc(it.title)}">${esc(it.title)}</span>
-            </div>
-            <span class="kb-grp-hit-reason" title="${esc(meta)}">${esc(meta)}</span>
-          </div>
-        </div>`;
-      }).join("")}</div>`;
-    }
-
-    function whyTotalText() {
-      const whyState = sheetState.whyState;
-      if (!whyState || whyState.pending === null) {
-        return tt("kb.groupInspectNotCounted", "待判：未统计");
-      }
-      if (whyState.allowed !== null && whyState.blocked !== null) {
-        return tt("kb.groupInspectTotal", "可给 {a} · 已挡 {b} · 待判 {p}", {
-          a: fmtNum(whyState.allowed), b: fmtNum(whyState.blocked), p: fmtNum(whyState.pending),
-        });
-      }
-      return tt("kb.groupCheckingPendingOnly", "待判 {n}", { n: fmtNum(whyState.pending) });
-    }
-
-    function renderWhySheet(dlg) {
-      const whyState = sheetState.whyState;
-      dlg.innerHTML = `<div class="sheet-handle"></div>
-        <div class="sheet-head">
-          <h3>${esc(tt("kb.groupInspect", "查原因"))}</h3>
-          <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
-        </div>
-        <div class="sheet-body">
-          <div class="input-group">
-            ${ico("search")}
-            <input type="search" id="kb-grp-why-search" value="${esc(whyState.query)}" placeholder="${esc(tt("kb.groupInspectSearchPh", "输入标题查为什么没给…"))}" aria-label="${esc(tt("kb.groupInspectSearchPh", "输入标题查为什么没给…"))}">
-          </div>
-          <div id="kb-grp-why-results">${whyHitsHTML()}</div>
-        </div>
-        <div class="sheet-foot">
-          <div class="kb-grp-foot-row">
-            <span class="kb-grp-foot-status" id="kb-grp-why-total">${esc(whyTotalText())}</span>
-            <div class="kb-grp-foot-btns">
-              <button type="button" class="btn small" data-kb-grp-act="close">${esc(tt("kb.close", "关闭"))}</button>
-            </div>
-          </div>
-        </div>`;
-      const search = dlg.querySelector("#kb-grp-why-search");
-      search?.addEventListener("input", () => {
-        whyState.query = search.value;
-        clearTimeout(whyState.timer);
-        whyState.timer = setTimeout(() => void runInspect(whyState.query), 200);
-      });
-      for (const btn of dlg.querySelectorAll('[data-kb-grp-act="close"]')) {
-        btn.addEventListener("click", () => closeSheet());
-      }
-    }
-
-    async function runInspect(query) {
-      const whyState = sheetState.whyState;
-      if (!whyState || sheetState.kind !== "why") return;
-      const seq = ++whyState.seq;
-      whyState.loading = true;
-      whyState.error = null;
-      const updateResults = () => {
-        if (!activeSheet || sheetState.kind !== "why") return;
-        const box = activeSheet.querySelector("#kb-grp-why-results");
-        if (box) box.innerHTML = whyHitsHTML();
-        const tot = activeSheet.querySelector("#kb-grp-why-total");
-        if (tot) tot.textContent = whyTotalText();
-      };
-      updateResults();
-      try {
-        const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-        const res = await shared.api(INSPECT_PATH + qs);
-        if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
-        whyState.items = Array.isArray(res?.items) ? res.items : [];
-        whyState.allowed = nonNegInt(res?.allowed);
-        whyState.blocked = nonNegInt(res?.blocked);
-        whyState.pending = nonNegInt(res?.pending);
-      } catch (err) {
-        if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
-        whyState.error = () => isOfflineError(err)
-          ? tt("kb.groupInspectOffline", "网络已断开，暂无法查询")
-          : tt("kb.groupInspectFailed", "查不到条目状态，稍后再试");
-      }
-      whyState.loading = false;
-      updateResults();
-    }
-
-    function renderSheet(dlg) {
-      if (sheetState.kind === "depts" && sheetState.deptDraft) renderDeptsSheet(dlg);
-      else if (sheetState.kind === "block" && sheetState.blockDraft) renderBlockSheet(dlg);
-      else if (sheetState.kind === "why" && sheetState.whyState) renderWhySheet(dlg);
-    }
-
-    async function loadAll() {
-      cfgLoadErr = deptLoadErr = cardErr = null;
-      drawCard();
-      await Promise.all([
-        shared.api(PATH).then((fresh) => { cfg = lastCfg = fresh; }).catch(() => { cfgLoadErr = loadFailed; }),
-        shared.api(DEPARTMENTS).then((fresh) => { deptView = lastDeptView = fresh; }).catch(() => { deptLoadErr = loadFailed; }),
-      ]);
-      if (!live()) return;
-      drawCard();
       schedulePoll();
+      if (stillMine()) closeSheet();
+      return;
+    } catch (err) {
+      const errCode = err?.code || err?.data?.code || "";
+      if (err?.status === 409 && errCode !== "pending") {
+        const merged = await mergeBlockOnConflict(myDraft);
+        const needsSave = blockDirty(myDraft) || Boolean(myDraft.baseProblem);
+        if (!merged.cfgRead) {
+          myDraft.error = () => tt("kb.groupErrorConflictUnknown", "名单刚在别处改过，当前开关状态未知（暂时读不到最新设置）。已保留你的编辑，稍后重试");
+        } else if (merged.enabled) {
+          myDraft.error = () => needsSave
+            ? tt("kb.groupErrorMergedStillOn", "名单刚在别处改过，搜索当前仍开着。已合并你的增删，核对后再点保存")
+            : tt("kb.groupErrorMergedSyncedStillOn", "名单刚在别处改过，搜索当前仍开着。改动与最新名单一致，已同步，无需再保存");
+        } else {
+          myDraft.error = () => needsSave
+            ? tt("kb.groupErrorMergedNowOff", "名单刚在别处改过，搜索当前已关闭。已合并你的增删，核对后再点保存")
+            : tt("kb.groupErrorMergedSyncedNowOff", "名单刚在别处改过，搜索当前已关闭。改动与最新名单一致，已同步，无需再保存");
+        }
+      } else if (step === 1) {
+        // Turning off failed before step 2: search stays on with the old list (or unknown while offline); never show it as off.
+        myDraft.error = () => isOfflineError(err)
+          ? tt("kb.groupErrorTurnOffOffline", "网络已断开，搜索仍开着且沿用旧名单（状态待恢复连接后核实）；已保留你的编辑")
+          : tt("kb.groupErrorTurnOffFailed", "没关掉搜索也没保存，搜索仍开着且沿用旧名单；已保留你的编辑，稍后再试");
+      } else if (turnedOffInThisSave) {
+        myDraft.error = () => isOfflineError(err)
+          ? tt("kb.groupErrorSaveAfterOffOffline", "网络已断开，搜索已先关闭，新名单未保存；已保留你的编辑，恢复连接后再保存")
+          : tt("kb.groupErrorSaveAfterOff", "搜索已先关闭，但新名单未保存：{reason}", { reason: failureText(err, nextBlock, saveFailed()) });
+      } else {
+        myDraft.error = () => failureText(err, nextBlock, saveFailed());
+        if (err?.status === 409) {
+          await mergeBlockOnConflict(myDraft);
+        }
+      }
     }
+    myDraft.saving = false;
+    drawCard();
+    schedulePoll();
+    if (stillMine()) renderBlockSheet(myDlg);
+  }
 
-    relabel = () => {
-      if (live()) drawCard();
-      if (activeSheet && sheetState.kind) renderSheet(activeSheet);
+  // === Inspect ("查原因") Sheet ===
+  function kindLabel(kind) {
+    if (kind === "project") return tt("kb.kindProject", "项目");
+    if (kind === "topic") return tt("kb.kindTopic", "主题");
+    if (kind === "doc") return tt("kb.kindDoc", "文档");
+    return "";
+  }
+
+  function whyHitsHTML() {
+    const whyState = sheetState.whyState;
+    if (whyState.error) {
+      return `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(whyState.error())}</span></div></div>`;
+    }
+    if (whyState.loading) {
+      return `<div class="kb-grp-list-empty">${esc(tt("kb.groupInspectLoading", "查询中…"))}</div>`;
+    }
+    if (!whyState.items.length) {
+      return `<div class="kb-grp-list-empty">${esc(tt("kb.groupInspectEmpty", "没有匹配条目"))}</div>`;
+    }
+    return `<div class="kb-grp-hits">${whyState.items.map((it) => {
+      const pillCls = it.status === "allowed" ? "ok" : it.status === "pending" ? "info" : "off";
+      const pillTxt = it.status === "allowed"
+        ? tt("kb.groupStatAllowed", "可给")
+        : it.status === "pending"
+          ? tt("kb.groupStatPending", "待判")
+          : tt("kb.groupStatBlocked", "已挡");
+      const reason = it.status === "allowed"
+        ? tt("kb.groupInspectPassed", "规则与模型均放行")
+        : it.status === "pending"
+          ? tt("kb.groupInspectPendingReason", "待判断（检查完才会给）")
+          : it.reason;
+      const meta = [kindLabel(it.kind), it.source, reason].filter(Boolean).join(" · ");
+      return `<div class="kb-grp-hit-row${it.status === "blocked" ? " is-blocked" : ""}">
+        <div class="kb-grp-hit-body">
+          <div class="kb-grp-hit-top">
+            <span class="pill ${pillCls}">${esc(pillTxt)}</span>
+            <span class="kb-grp-hit-title" title="${esc(it.title)}">${esc(it.title)}</span>
+          </div>
+          <span class="kb-grp-hit-reason" title="${esc(meta)}">${esc(meta)}</span>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+  }
+
+  function whyTotalText() {
+    const whyState = sheetState.whyState;
+    if (!whyState || whyState.pending === null) {
+      return tt("kb.groupInspectNotCounted", "待判：未统计");
+    }
+    if (whyState.allowed !== null && whyState.blocked !== null) {
+      return tt("kb.groupInspectTotal", "可给 {a} · 已挡 {b} · 待判 {p}", {
+        a: fmtNum(whyState.allowed), b: fmtNum(whyState.blocked), p: fmtNum(whyState.pending),
+      });
+    }
+    return tt("kb.groupCheckingPendingOnly", "待判 {n}", { n: fmtNum(whyState.pending) });
+  }
+
+  function renderWhySheet(dlg) {
+    const whyState = sheetState.whyState;
+    dlg.innerHTML = `<div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>${esc(tt("kb.groupInspect", "查原因"))}</h3>
+        <button type="button" class="icon-btn" data-kb-grp-act="close" aria-label="${esc(tt("kb.close", "关闭"))}">${ico("x")}</button>
+      </div>
+      <div class="sheet-body">
+        <div class="input-group">
+          ${ico("search")}
+          <input type="search" id="kb-grp-why-search" value="${esc(whyState.query)}" placeholder="${esc(tt("kb.groupInspectSearchPh", "输入标题查为什么没给…"))}" aria-label="${esc(tt("kb.groupInspectSearchPh", "输入标题查为什么没给…"))}">
+        </div>
+        <div id="kb-grp-why-results">${whyHitsHTML()}</div>
+      </div>
+      <div class="sheet-foot">
+        <div class="kb-grp-foot-row">
+          <span class="kb-grp-foot-status" id="kb-grp-why-total">${esc(whyTotalText())}</span>
+          <div class="kb-grp-foot-btns">
+            <button type="button" class="btn small" data-kb-grp-act="close">${esc(tt("kb.close", "关闭"))}</button>
+          </div>
+        </div>
+      </div>`;
+    const search = dlg.querySelector("#kb-grp-why-search");
+    search?.addEventListener("input", () => {
+      whyState.query = search.value;
+      clearTimeout(whyState.timer);
+      whyState.timer = setTimeout(() => void runInspect(whyState.query), 200);
+    });
+    for (const btn of dlg.querySelectorAll('[data-kb-grp-act="close"]')) {
+      btn.addEventListener("click", () => closeSheet());
+    }
+  }
+
+  async function runInspect(query) {
+    const whyState = sheetState.whyState;
+    if (!whyState || sheetState.kind !== "why") return;
+    const seq = ++whyState.seq;
+    whyState.loading = true;
+    whyState.error = null;
+    const updateResults = () => {
+      if (!activeSheet || sheetState.kind !== "why") return;
+      const box = activeSheet.querySelector("#kb-grp-why-results");
+      if (box) box.innerHTML = whyHitsHTML();
+      const tot = activeSheet.querySelector("#kb-grp-why-total");
+      if (tot) tot.textContent = whyTotalText();
     };
+    updateResults();
+    try {
+      const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+      const res = await shared.api(INSPECT_PATH + qs);
+      if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
+      whyState.items = Array.isArray(res?.items) ? res.items : [];
+      whyState.allowed = nonNegInt(res?.allowed);
+      whyState.blocked = nonNegInt(res?.blocked);
+      whyState.pending = nonNegInt(res?.pending);
+    } catch (err) {
+      if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
+      whyState.error = () => isOfflineError(err)
+        ? tt("kb.groupInspectOffline", "网络已断开，暂无法查询")
+        : tt("kb.groupInspectFailed", "查不到条目状态，稍后再试");
+    }
+    whyState.loading = false;
+    updateResults();
+  }
+
+  function renderSheet(dlg) {
+    if (sheetState.kind === "depts" && sheetState.deptDraft) renderDeptsSheet(dlg);
+    else if (sheetState.kind === "block" && sheetState.blockDraft) renderBlockSheet(dlg);
+    else if (sheetState.kind === "why" && sheetState.whyState) renderWhySheet(dlg);
+  }
+
+  async function loadAll() {
+    const mount = activeMount;
+    if (!mount) return;
+    const cfgSeq = state.cfgWriteSeq;
+    const deptSeq = state.deptWriteSeq;
+    state.cfgLoadErr = state.deptLoadErr = state.cardErr = null;
+    drawCard();
+    await Promise.all([
+      shared.api(PATH)
+        .then((fresh) => { if (cfgSeq === state.cfgWriteSeq) state.cfg = fresh; })
+        .catch(() => { if (cfgSeq === state.cfgWriteSeq) state.cfgLoadErr = loadFailed; }),
+      shared.api(DEPARTMENTS)
+        .then((fresh) => { if (deptSeq === state.deptWriteSeq) state.deptView = fresh; })
+        .catch(() => { if (deptSeq === state.deptWriteSeq) state.deptLoadErr = loadFailed; }),
+    ]);
+    if (activeMount !== mount || !live()) return;
+    drawCard();
+    schedulePoll();
+  }
+
+  async function hydrateKBGroupCard(root) {
+    if (!root) return;
+    activeMount?.pollCtrl.stop();
+    const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
+    activeMount = { root, pollCtrl };
 
     // If a sheet was already open when the page re-mounted (e.g. language switch),
-    // re-render it in the active language and bind it to this card without touching its draft.
+    // re-render it in the active language without touching its draft.
     if (activeSheet && sheetState.kind) {
       renderSheet(activeSheet);
     }

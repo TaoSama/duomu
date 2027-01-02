@@ -91,7 +91,11 @@ test("colleague search summary card and editor sheets work across phone, foldabl
         assert.equal(await dlg.isVisible(), true, `${vp.name}: sheet stays open after switching to EN`);
         assert.match(await dlg.locator("#kb-grp-block-list").textContent(), /示例屏蔽词-新/, `${vp.name}: added item survives EN switch`);
         assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives EN switch`);
-        assert.doesNotMatch(await dlg.locator("#kb-grp-recheck-note").textContent(), /\buntil\b/i, `${vp.name}: EN note avoids implying auto-reenable`);
+        assert.equal(await dlg.locator("#kb-grp-recheck-note").textContent(), "Turns off search · Paid recheck · Restart manually", `${vp.name}: compact EN cost line`);
+        if (vp.name === "phone-390") {
+          const noteBox = await dlg.locator("#kb-grp-recheck-note").boundingBox();
+          assert.ok(noteBox && noteBox.height <= 22, `phone-390 EN cost line must stay single-line, got height ${noteBox?.height}`);
+        }
         await page.evaluate(() => { globalThis.DuomuI18n?.setLang("zh"); });
         await page.waitForFunction(() => /不给的内容/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""), null, { timeout: 5000 });
         assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives ZH switch`);
@@ -258,6 +262,44 @@ test("colleague search summary card and editor sheets work across phone, foldabl
           await dlg.locator("#kb-grp-dept-search").fill("");
           await dlg.locator("#kb-grp-dept-save").click();
           await dlg.waitFor({ state: "hidden" });
+
+          // Round 2 #2 browser regression: switch language while a delayed 2-step save is in flight -> new card updates & starts polling.
+          await page.evaluate(() => {
+            // Reset demo group to enabled=true, pending=0 via GET/POST so we can test 2-step save across a real language switch.
+            return fetch("/api/super/kb/group");
+          });
+          await page.waitForFunction(() => /未判完的/.test(document.querySelector("#kb-group-card")?.textContent || "") || /0/.test(document.querySelector("#kb-group-card")?.textContent || ""));
+          await page.locator("#kb-group-open-block").click();
+          await dlg.waitFor({ state: "visible" });
+          const beforeText = (await page.locator("#kb-group-open-block").textContent()) || "";
+          await dlg.locator('[data-kb-grp-rm-block="0"]').click();
+          await page.evaluate(() => {
+            const prev = window.fetch;
+            window.__releaseLangSave = null;
+            let delayed = false;
+            window.fetch = (input, init) => {
+              const url = typeof input === "string" ? input : input.url;
+              if (!delayed && init?.method === "POST" && url.includes("/api/super/kb/group")) {
+                delayed = true;
+                return new Promise((resolve) => {
+                  window.__releaseLangSave = () => resolve(prev(input, init));
+                });
+              }
+              return prev(input, init);
+            };
+          });
+          await dlg.locator("#kb-grp-block-save").click();
+          await page.waitForFunction(() => typeof window.__releaseLangSave === "function");
+          await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
+          await page.waitForFunction(() => /Colleague search/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
+          await page.evaluate(() => window.__releaseLangSave());
+          await dlg.waitFor({ state: "hidden" });
+          await page.waitForFunction(() => /Not counted yet/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
+          assert.equal(await page.locator("#kb-group-enabled").getAttribute("aria-checked"), "false", "new card reflects off after in-flight lang switch save");
+          const afterText = (await page.locator("#kb-group-open-block").textContent()) || "";
+          assert.notEqual(afterText, beforeText, "new card reflects updated block counts after in-flight lang switch save");
+          await page.evaluate(() => { globalThis.DuomuI18n?.setLang("zh"); });
+          await page.waitForFunction(() => /同事搜知识库/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
         }
 
         // Inspect ("查原因") sheet opens and filters.
