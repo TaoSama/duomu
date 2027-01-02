@@ -21,7 +21,7 @@ async function openIn(t, lang, hash, ...held) {
   t.after(() => context.close());
   await context.addInitScript(([lang, held]) => {
     localStorage.setItem("duomu.lang", JSON.stringify(lang));
-    const sent = window.__sent = { texts: [], ids: [], items: [], logins: [], bodies: [], inboxLogins: [], login: "", baseLogin: "", reminders: {}, fail: false, release: null, releases: {} }, arrived = new Set();
+    const sent = window.__sent = { texts: [], ids: [], items: [], logins: [], bodies: [], inboxLogins: [], login: "", baseLogin: "", reminders: {}, reminderPosts: [], reminderDelayMs: 0, holdReminderSave: false, releaseReminderSave: null, fail: false, release: null, releases: {} }, arrived = new Set();
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
       const rewriteBody = (init, body) => ({ ...init, body: JSON.stringify(body) });
@@ -31,6 +31,9 @@ async function openIn(t, lang, hash, ...held) {
           if (init?.body) {
             if (sent.failReminderSave) return Response.json({ error: "保存失败" }, { status: 503 });
             const body = JSON.parse(init.body), rec = sent.reminders[body.id];
+            sent.reminderPosts.push(body);
+            if (sent.holdReminderSave) await new Promise((go) => { sent.releaseReminderSave = go; });
+            else if (sent.reminderDelayMs) await new Promise((go) => setTimeout(go, sent.reminderDelayMs));
             if (!rec) return Response.json({ error: "not found" }, { status: 404 });
             if (body.text_rev != null && body.text_rev !== (rec.text_rev || 0)) {
               return Response.json({ error: "草稿在别处改过", code: "draft_changed", draft: rec.draft, text_rev: rec.text_rev || 0 }, { status: 409 });
@@ -549,6 +552,49 @@ test("GitHub comment: two-tab reminder updates show newer text when unedited and
   await release(page);
   await value(page, GH, "");
 });
+
+for (const [label, holdMode] of [["250ms delay", "delay"], ["blocked response", "block"]]) {
+  test(`GitHub comment: typing while a reminder autosave is in flight advances its revision (${label})`, async (t) => {
+    const href = "#/inbox/github/example%2Fshop-api%23412";
+    const page = await open(t, "#/inbox/github/example%2Fshop-web%2391", GITHUB.comment.path);
+    await page.evaluate(([href, holdMode]) => {
+      window.__sent.reminders = { e990005: { href, draft: "v1", text_rev: 1 } };
+      if (holdMode === "delay") window.__sent.reminderDelayMs = 250;
+      else window.__sent.holdReminderSave = true;
+      location.hash = `${href}?draft=e990005`;
+    }, [href, holdMode]);
+    await value(page, GH, "v1");
+    await page.locator(GH).fill("第一段");
+    await page.waitForFunction(() => window.__sent.reminderPosts.length === 1);
+    await page.locator(GH).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" 第二段");
+    if (holdMode === "block") {
+      await page.evaluate(() => {
+        window.__sent.holdReminderSave = false;
+        window.__sent.releaseReminderSave();
+      });
+    }
+    await page.waitForFunction(() => window.__sent.reminders.e990005.text_rev === 3);
+    const state = await page.evaluate(() => ({
+      val: document.querySelector("#inbox-detail [data-gh-input]")?.value,
+      rec: window.__sent.reminders.e990005,
+      revs: window.__sent.reminderPosts.map((p) => p.text_rev),
+      toasts: document.querySelector("#toasts")?.textContent || "",
+    }));
+    assert.equal(state.val, "第一段 第二段");
+    assert.equal(state.rec.draft, "第一段 第二段");
+    assert.deepEqual(state.revs, [1, 2]);
+    assert.doesNotMatch(state.toasts, /别处改过/);
+    await sendGitHub(page, "comment", 1);
+    const body = await page.evaluate(() => window.__sent.bodies[0]);
+    assert.equal(body.text, "第一段 第二段");
+    assert.equal(body.reminder_entry_id, "e990005");
+    assert.equal(body.draft_text_rev, 3);
+    await release(page);
+    await value(page, GH, "");
+  });
+}
 
 const INPUT = "#inbox-detail [data-conv-input]", HANDOFF = "#inbox-detail [data-conv-send-collie]";
 const pick = (page, mode) => page.locator(`#inbox-detail [data-conv-mode="${mode}"]`).click();
