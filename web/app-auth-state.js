@@ -749,10 +749,13 @@ duomuApp.register(function* (shared) {
         (0, shared.$)("#conn").className = "conn on";
         if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       }
-      if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) {
-        const prev = splitTasksVersion(lastTasksVersion), next = splitTasksVersion(e.data);
+      const next = splitTasksVersion(e.data);
+      if (lastTasksVersion === undefined) {
+        if (next.goals !== null) shared.goalsVersionChanged?.(next.goals);
+      } else if (e.data !== lastTasksVersion) {
+        const prev = splitTasksVersion(lastTasksVersion);
         if (prev.tasks !== next.tasks) shared.tasksVersionChanged?.();
-        if (next.goals !== null && prev.goals !== next.goals) shared.goalsVersionChanged?.();
+        if (next.goals !== null && prev.goals !== next.goals) shared.goalsVersionChanged?.(next.goals);
       }
       lastTasksVersion = e.data;
     });
