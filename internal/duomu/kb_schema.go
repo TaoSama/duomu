@@ -230,6 +230,12 @@ CREATE TABLE IF NOT EXISTS kb_group_marks (
   reason TEXT NOT NULL,
   marked_at INTEGER NOT NULL
 );
+-- The same about a part of a document or file a colleague's assistant read.
+CREATE TABLE IF NOT EXISTS kb_group_read_marks (
+  digest TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  marked_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS kb_items_untagged ON kb_items(tagged_at, next_tag_at);
 CREATE TRIGGER IF NOT EXISTS kb_delete_items AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_items WHERE object_id=OLD.object_id;

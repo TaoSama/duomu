@@ -61,18 +61,19 @@ func (o *kbGroupOrigin) compact() {
 
 // Why an entry is withheld, all that the log tells about it.
 const (
-	kbGroupUnknownOrigin = "来源不明"
-	kbGroupPrivateChat   = "来自私聊"
-	kbGroupNameless      = "来自没有名字的群"
-	kbGroupSecretName    = "来自保密群或保密项目"
-	kbGroupQuoted        = "群里原话"
-	kbGroupUnreadable    = "读不到来源的聊天记录"
-	kbGroupPersonOrigin  = "来自人物档案"
-	kbGroupListed        = "在不给的名单里"
-	kbGroupSecret        = "可能有密钥或登录地址"
-	kbGroupUnmarked      = "模型还没检查过"
-	kbGroupModelRefused  = "模型不给"
-	kbGroupNoAnswer      = "模型一直没回答这条"
+	kbGroupUnknownOrigin  = "来源不明"
+	kbGroupPrivateChat    = "来自私聊"
+	kbGroupNameless       = "来自没有名字的群"
+	kbGroupSecretName     = "来自保密群或保密项目"
+	kbGroupQuoted         = "群里原话"
+	kbGroupUnreadable     = "读不到来源的聊天记录"
+	kbGroupPersonOrigin   = "来自人物档案"
+	kbGroupListed         = "在不给的名单里"
+	kbGroupSecret         = "可能有密钥或登录地址"
+	kbGroupUnmarked       = "模型还没检查过"
+	kbGroupModelRefused   = "模型不给"
+	kbGroupHiddenDocument = "知识库里不给的文档"
+	kbGroupNoAnswer       = "模型一直没回答这条"
 )
 
 func loadKBGroupLibrary(ctx context.Context, db *sql.DB, group func(ref string) string) (*kbGroupLibrary, error) {

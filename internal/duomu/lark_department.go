@@ -50,6 +50,12 @@ func (d *larkDepartments) asked(sent time.Time) bool {
 	return sent.After(d.started) && time.Until(sent) < larkClockSkew
 }
 
+// fromColleague tells whether another person asked, by the word meant for
+// others, and it is known who.
+func (q *larkRequest) fromColleague() bool {
+	return q != nil && q.Actor == larkMember && q.OtherTrigger && q.Doc == nil && q.Sender != ""
+}
+
 // askerInDepartment reports whether the person behind another person's request
 // belongs to a department on the owner's list, given as it is stored and with
 // the takeover it was read under. It is asked only when the answer decides
@@ -69,7 +75,7 @@ func (h *extHost) askerInDepartment(t *Trigger, departments string, takeover uin
 		return false
 	}
 	ext, conv, ok := channelOf(t.effectiveExtThread())
-	if !ok || ext != larkxID || q.Actor != larkMember || !q.OtherTrigger || q.Doc != nil || q.Sender == "" {
+	if !ok || ext != larkxID || !q.fromColleague() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(d.wait, larkDepartmentWait))
