@@ -296,20 +296,20 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		return true
 	}
-	if look.typed > 0 {
-		// A collapsed/unattributable draft in the input box may belong to the
-		// previous attempt: hold instead of re-pasting.
-		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
-		sp.mu.Unlock()
-		return true
-	}
 	if look.queuedTotal > 0 || screenHasQueued(kind, res.Text) {
 		// A queued sign without this message's ID counts like one seen while
 		// reading: persist QueuedSeenAt on the attempt, move it into read-only
 		// read-back (15s after last sighting, 60s max), and never auto-retry.
 		sp.mu.Lock()
 		sp.holdPreRetryQueuedLocked(target, pane, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
+		sp.mu.Unlock()
+		return true
+	}
+	if look.typed > 0 {
+		// A collapsed/unattributable draft in the input box may belong to the
+		// previous attempt: hold instead of re-pasting.
+		sp.mu.Lock()
+		sp.holdRouterWorkerRetryLocked(target, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
