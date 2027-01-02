@@ -108,7 +108,15 @@ func TestHARestartChildHelper(t *testing.T) {
 	}
 	s.ha = m
 
-	ln, err := net.Listen("tcp", bindAddr)
+	var ln net.Listener
+	listenDeadline := time.Now().Add(3 * time.Second)
+	for {
+		ln, err = net.Listen("tcp", bindAddr)
+		if err == nil || time.Now().After(listenDeadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatalf("listen %s: %v", bindAddr, err)
 	}
@@ -204,6 +212,15 @@ func TestHARestartChildHelper(t *testing.T) {
 		st := m.Status()
 		gen, _ := strconv.Atoi(os.Getenv("DUOMU_E2E_EXEC_GEN"))
 		prevDBs, _ := filepath.Glob(filepath.Join(dir, haPrevDBDir, "herd-*.db"))
+		m.mu.RLock()
+		var pendAction, pendStage string
+		var pendEpoch uint64
+		if m.cfg.Pending != nil {
+			pendAction = m.cfg.Pending.Action
+			pendStage = m.cfg.Pending.Stage
+			pendEpoch = m.cfg.Pending.Epoch
+		}
+		m.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"writer":          m.AcceptsBusinessWrites(),
 			"role":            m.Role(),
@@ -216,6 +233,9 @@ func TestHARestartChildHelper(t *testing.T) {
 			"boot_load_error": st.BootLoadError,
 			"last_op":         st.LastOp,
 			"prev_dbs":        len(prevDBs),
+			"pending_action":  pendAction,
+			"pending_stage":   pendStage,
+			"pending_epoch":   pendEpoch,
 		})
 	})
 
@@ -438,6 +458,7 @@ type e2eTwoProcRig struct {
 	armed          bool
 	fired          bool
 	fault          *e2eFault
+	relayHook      func(role, phase, path string) bool
 	partitionUntil time.Time
 	cutID          int
 	heldReq        *heldRelayReq
@@ -600,6 +621,9 @@ type e2eNodeState struct {
 	BootLoadError string    `json:"boot_load_error"`
 	LastOp        *HALastOp `json:"last_op"`
 	PrevDBs       int       `json:"prev_dbs"`
+	PendingAction string    `json:"pending_action"`
+	PendingStage  string    `json:"pending_stage"`
+	PendingEpoch  uint64    `json:"pending_epoch"`
 }
 
 func (rig *e2eTwoProcRig) state(role string) (e2eNodeState, bool) {
@@ -645,6 +669,30 @@ func (rig *e2eTwoProcRig) waitWriter(role string, timeout time.Duration) e2eNode
 	st, _ := rig.state(role)
 	rig.t.Fatalf("%s did not become writer within %s (last=%+v)", role, timeout, st)
 	return st
+}
+
+// waitSwitchSettled waits until both hubs are reachable AND neither hub is in
+// the middle of an active switch or post-exec failback resume goroutine.
+func (rig *e2eTwoProcRig) waitSwitchSettled(timeout time.Duration) (e2eNodeState, e2eNodeState) {
+	deadline := time.Now().Add(timeout)
+	for {
+		ps, pok := rig.state("p")
+		ss, sok := rig.state("s")
+		if pok && sok {
+			busy := ps.Switch == "switching" || ss.Switch == "switching" ||
+				(ps.Role == "fenced" && ps.PendingAction == "failback" && ps.PendingStage == "failback_installed" &&
+					ps.LastOp != nil && ps.LastOp.State == "restarting")
+			if !busy {
+				return ps, ss
+			}
+		}
+		if time.Now().After(deadline) {
+			ps = rig.waitReady("p", 5*time.Second)
+			ss = rig.waitReady("s", 5*time.Second)
+			return ps, ss
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
 }
 
 func tailString(s string, maxLen int) string {
@@ -800,6 +848,12 @@ func (rig *e2eTwoProcRig) relayHandler(role string, w http.ResponseWriter, req *
 }
 
 func (rig *e2eTwoProcRig) maybeInject(role, phase, path, method, reqURI string, body []byte, hdr http.Header) bool {
+	rig.mu.Lock()
+	hook := rig.relayHook
+	rig.mu.Unlock()
+	if hook != nil && hook(role, phase, path) {
+		return true
+	}
 	rig.mu.Lock()
 	f := rig.fault
 	if !rig.armed || rig.fired || f == nil || f.role != role || f.phase != phase || f.path != path {
@@ -985,11 +1039,27 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 		check func(t *testing.T, rig *e2eTwoProcRig, expected []string)
 	}
 
+	isUnprovenPromoteBlocked := func(ps, ss e2eNodeState) bool {
+		return ps.Role == "fenced" &&
+			ps.Switch == "uncertain" &&
+			ps.PendingAction != "failback" &&
+			(ps.PendingStage == "promote_sent" || ps.PendingStage == "promote_uncertain") &&
+			ss.Role == "standby" &&
+			ss.Epoch < ps.PendingEpoch
+	}
+	isBusyConflict := func(code int, body map[string]any) bool {
+		if code != http.StatusConflict {
+			return false
+		}
+		msg, _ := body["error"].(string)
+		return strings.Contains(msg, errHASwitchBusy.Error())
+	}
+
 	assertSafetyAndRecover := func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
 		t.Helper()
-		// Wait briefly for any restarted process to come up.
-		ps := rig.waitReady("p", 15*time.Second)
-		ss := rig.waitReady("s", 15*time.Second)
+		// Wait for any restarted process AND any in-flight switch / post-exec
+		// failback resume goroutine to reach a settled state before probing.
+		ps, ss := rig.waitSwitchSettled(15 * time.Second)
 		if ps.Writer && ss.Writer {
 			t.Fatalf("DUAL WRITER detected: p=%+v s=%+v", ps, ss)
 		}
@@ -998,14 +1068,22 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			if ps.Switch != "uncertain" && ps.Error == "" && ss.Error == "" {
 				t.Fatalf("0 writers without visible reason: p=%+v s=%+v", ps, ss)
 			}
-			// If promote_sent was persisted and standby stayed standby (lower epoch),
-			// nextOfSwitch MUST stay closed/unknown and refuse failback (cannot rule
-			// out standby rollback). Verify refusal, intact primary data, and 0 dual writes!
-			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && !slices.Contains(ps.Actions, "drill") {
+			// Only when an outbound promote_sent/promote_uncertain meets a
+			// lower-epoch standby must nextOfSwitch stay closed/unknown and
+			// refuse failback (409). Verify refusal, intact primary disk data,
+			// and 0 dual writes!
+			if isUnprovenPromoteBlocked(ps, ss) {
 				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if isBusyConflict(code, body) {
+					ps, ss = rig.waitSwitchSettled(15 * time.Second)
+					if isUnprovenPromoteBlocked(ps, ss) {
+						code, body = rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+					} else {
+						code = 0
+					}
+				}
 				if code == http.StatusConflict {
-					ps2, _ := rig.state("p")
-					ss2, _ := rig.state("s")
+					ps2, ss2 := rig.waitSwitchSettled(10 * time.Second)
 					if ps2.Writer || ss2.Writer {
 						t.Fatalf("unproven promote reopened writes: p=%+v s=%+v", ps2, ss2)
 					}
@@ -1023,23 +1101,26 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 					}
 					return
 				}
-				if code == 0 || code == http.StatusOK {
+				if code == http.StatusOK {
 					rig.waitWriter("p", 20*time.Second)
-				} else {
+				} else if code != 0 {
 					t.Fatalf("unproven promote failback = %d %v, want 409 or 200", code, body)
 				}
 			} else if slices.Contains(ps.Actions, "failback") || ps.Role == "fenced" {
-				// Reconcile / recover explicitly via existing failback or drill actions.
-				code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
-				if code == 0 || code == http.StatusOK {
+				// Reconcile / recover explicitly via existing failback action; if
+				// a previous operation is still winding down (409 busy), wait for
+				// it to finish and check its terminal state.
+				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+				if isBusyConflict(code, body) {
+					rig.waitSwitchSettled(15 * time.Second)
+				} else if code == 0 || code == http.StatusOK {
 					rig.waitWriter("p", 20*time.Second)
 				}
 			}
 		}
 
 		// Verify whoever is currently writing has EVERY acknowledged write!
-		ps, _ = rig.state("p")
-		ss, _ = rig.state("s")
+		ps, ss = rig.waitSwitchSettled(15 * time.Second)
 		writer := ""
 		if ps.Writer {
 			writer = "p"
@@ -1047,14 +1128,12 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			writer = "s"
 		}
 		if writer == "" {
-			// If promote_sent met a lower-epoch standby (unproven whether standby
-			// promoted and rolled back), nextOfSwitch MUST stay closed/unknown
-			// (no drill action) and refuse failback (409). Verify refusal, intact
-			// primary disk data, and 0 dual writes!
-			if ps.Role == "fenced" && ps.Switch == "uncertain" && ss.Role == "standby" && !slices.Contains(ps.Actions, "drill") {
+			// If outbound promote_sent/promote_uncertain met a lower-epoch
+			// standby, nextOfSwitch MUST stay closed/unknown and refuse failback (409).
+			if isUnprovenPromoteBlocked(ps, ss) {
 				code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
-				if code != http.StatusConflict {
-					t.Fatalf("unproven promote failback = %d %v, want 409", code, body)
+				if code != http.StatusConflict || isBusyConflict(code, body) {
+					t.Fatalf("unproven promote failback = %d %v, want non-busy 409", code, body)
 				}
 				disk, _ := rig.getConvs("p")
 				for _, id := range expected {
@@ -1071,9 +1150,15 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 				return
 			}
 			// One more settlement attempt if standby was promoted & primary hadn't settled yet.
-			rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
-			ps, _ = rig.state("p")
-			ss, _ = rig.state("s")
+			code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+			if isBusyConflict(code, body) {
+				ps, ss = rig.waitSwitchSettled(15 * time.Second)
+			} else if code == 0 || code == http.StatusOK {
+				rig.waitWriter("p", 20*time.Second)
+				ps, ss = rig.waitSwitchSettled(15 * time.Second)
+			} else {
+				ps, ss = rig.waitSwitchSettled(15 * time.Second)
+			}
 			if ps.Writer {
 				writer = "p"
 			} else if ss.Writer {
@@ -2038,5 +2123,321 @@ func TestHARestartTwoProcessFailbackStalePeerPrimaryRefused(t *testing.T) {
 	pStAfter, _ := rig.state("p")
 	if pStAfter.Writer {
 		t.Fatalf("P opened writes after refused retry: %+v", pStAfter)
+	}
+}
+
+// TestHARestartTwoProcessFailbackUndoEpochFloor reproduces Round-4 P0 across
+// two real syscall.Exec Hub processes:
+//   - ordinary-lost-reply / ordinary-lost-request / lost-reply / lost-request:
+//     After failback installs epoch 3, the first post-exec claim fails,
+//     undoFailback voids Installed and writes Pending{Epoch:3, Stage:failback_uncertain},
+//     and the /api/ha/undo request or reply is lost. When S is rolled back to its
+//     old writable epoch-2 snapshot ("before" only), P MUST keep its proven epoch
+//     floor (>= 3) across undo, restart, and retries, refuse failback (409), keep
+//     ["before", "during"], and stay closed until the genuine S (epoch >= 3) returns.
+//   - before-demote: when /api/ha/demote never arrives (pre-demote failback_uncertain),
+//     the floor stays at epoch 2, so retrying failback against genuine S (epoch 2)
+//     MUST succeed and preserve ["before", "during"].
+//   - ordinary-back3 / ordinary-back4: after lost-request / lost-reply without
+//     rollback, a genuine S still demoted at epoch 3 OR undone to primary at epoch 4
+//     with a new write ("fresh4") MUST still be able to switch back cleanly.
+func TestHARestartTwoProcessFailbackUndoEpochFloor(t *testing.T) {
+	type subCase struct {
+		name            string
+		dropPromote     bool // also drop outbound /api/ha/promote reply
+		dropBeforeDemot bool // drop /api/ha/demote request before delivery (before-demote.log)
+		undoDropPhase   string // "request" or "reply" on /api/ha/undo
+		rollbackS       bool // restore S to writable epoch-2 snapshot after undo fault
+		writeFresh4     bool // write "fresh4" on undone S (epoch 4) before retry
+		wantEpoch       uint64
+	}
+	cases := []subCase{
+		{name: "ordinary-lost-reply", undoDropPhase: "reply", rollbackS: true},
+		{name: "ordinary-lost-request", undoDropPhase: "request", rollbackS: true},
+		{name: "lost-reply", dropPromote: true, undoDropPhase: "reply", rollbackS: true},
+		{name: "lost-request", dropPromote: true, undoDropPhase: "request", rollbackS: true},
+		{name: "before-demote", dropBeforeDemot: true, wantEpoch: 3},
+		{name: "ordinary-back3", undoDropPhase: "request", wantEpoch: 3},
+		{name: "ordinary-back4", undoDropPhase: "reply", writeFresh4: true, wantEpoch: 5},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newE2ETwoProcRig(t)
+			rig.putConv("p", "before", "primary-before", 1700000100, 1, 0, 1)
+			rig.syncPair()
+
+			// Step 1: drill P -> S (optionally dropping the promote reply).
+			if tc.dropPromote {
+				var dropped atomic.Bool
+				rig.mu.Lock()
+				rig.relayHook = func(role, phase, path string) bool {
+					if role == "s" && phase == "reply" && path == "/api/ha/promote" && dropped.CompareAndSwap(false, true) {
+						rig.mu.Lock()
+						rig.cutID++
+						rig.partitionUntil = time.Now().Add(400 * time.Millisecond)
+						rig.mu.Unlock()
+						return true
+					}
+					return false
+				}
+				rig.mu.Unlock()
+			}
+			code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+			if tc.dropPromote {
+				if code == http.StatusOK {
+					t.Fatalf("expected drill with dropped promote reply to fail, got 200 %v", body)
+				}
+			} else if code != http.StatusOK {
+				t.Fatalf("initial drill = %d %v, want 200", code, body)
+			}
+			rig.waitWriter("s", 15*time.Second)
+
+			// Clear relay hook and snapshot S's writable epoch-2 directory ("before" only).
+			rig.mu.Lock()
+			rig.relayHook = nil
+			rig.partitionUntil = time.Time{}
+			rig.mu.Unlock()
+			rig.kill("s")
+			sDir := filepath.Join(rig.root, "s")
+			sEpoch2Snap := filepath.Join(rig.root, "s-writable-epoch2-snap")
+			copyDirRecursiveForTest(t, sDir, sEpoch2Snap)
+
+			// Restart S and write "during" (S now holds ["before", "during"]).
+			rig.spawn("s")
+			rig.waitWriter("s", 15*time.Second)
+			rig.putConv("s", "during", "standby-newer-row", 1700000200, 2, 0, 2)
+
+			// Step 2: arm the case-specific failback fault.
+			var pExecGen0 int
+			if st, ok := rig.state("p"); ok {
+				pExecGen0 = st.ExecGen
+			}
+			var demoteDropped atomic.Bool
+			var claimDropped atomic.Bool
+			var undoDropped atomic.Bool
+			var pInstalled atomic.Bool
+
+			rig.mu.Lock()
+			rig.relayHook = func(role, phase, path string) bool {
+				if tc.dropBeforeDemot {
+					if role == "s" && phase == "request" && path == "/api/ha/demote" && demoteDropped.CompareAndSwap(false, true) {
+						rig.mu.Lock()
+						rig.cutID++
+						rig.partitionUntil = time.Now().Add(450 * time.Millisecond)
+						rig.mu.Unlock()
+						return true
+					}
+					return false
+				}
+				if pInstalled.Load() && role == "s" && phase == "request" && path == haSwitchPath && claimDropped.CompareAndSwap(false, true) {
+					return true
+				}
+				if claimDropped.Load() && role == "s" && phase == tc.undoDropPhase && path == haUndoPath && undoDropped.CompareAndSwap(false, true) {
+					return true
+				}
+				return false
+			}
+			rig.mu.Unlock()
+
+			// Watch for P entering post-exec failback resume (exec_gen increments)
+			// so the hook drops the FIRST post-exec /api/ha/switch claim and then
+			// drops /api/ha/undo (request or reply).
+			stopWatch := make(chan struct{})
+			if !tc.dropBeforeDemot {
+				go func() {
+					tk := time.NewTicker(10 * time.Millisecond)
+					defer tk.Stop()
+					for {
+						select {
+						case <-stopWatch:
+							return
+						case <-tk.C:
+							if raw, err := os.ReadFile(filepath.Join(rig.root, "p", haLocalStateFileName)); err == nil {
+								var ls HALocalState
+								if json.Unmarshal(raw, &ls) == nil && ls.Pending != nil && ls.Pending.Stage == "failback_installed" {
+									pInstalled.Store(true)
+									return
+								}
+							}
+						}
+					}
+				}()
+			}
+
+			_, _ = rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+
+			if tc.dropBeforeDemot {
+				if !demoteDropped.Load() {
+					t.Fatal("expected /api/ha/demote request to be dropped")
+				}
+				time.Sleep(600 * time.Millisecond)
+			} else {
+				// Wait for P to exec, hit the dropped first claim, enter undoFailback,
+				// void Installed, and hit the dropped /api/ha/undo.
+				deadline := time.Now().Add(20 * time.Second)
+				for time.Now().Before(deadline) {
+					if undoDropped.Load() {
+						// Also confirm P persisted failback_uncertain with Installed == nil.
+						if raw, err := os.ReadFile(filepath.Join(rig.root, "p", haLocalStateFileName)); err == nil {
+							var ls HALocalState
+							if json.Unmarshal(raw, &ls) == nil && ls.Pending != nil && ls.Pending.Stage == "failback_uncertain" && ls.Installed == nil {
+								break
+							}
+						}
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+				close(stopWatch)
+				if !undoDropped.Load() {
+					ps, _ := rig.state("p")
+					ss, _ := rig.state("s")
+					t.Fatalf("did not observe undo drop (pInstalled=%v claimDropped=%v exec0=%d p=%+v s=%+v)",
+						pInstalled.Load(), claimDropped.Load(), pExecGen0, ps, ss)
+				}
+				// Wait briefly for stayUncertain to finish on P and undo to finish on S (for lost-reply).
+				time.Sleep(350 * time.Millisecond)
+			}
+
+			rig.mu.Lock()
+			rig.relayHook = nil
+			rig.partitionUntil = time.Time{}
+			rig.mu.Unlock()
+
+			// Verify old Installed receipt was durably voided before /api/ha/undo!
+			if !tc.dropBeforeDemot {
+				raw, err := os.ReadFile(filepath.Join(rig.root, "p", haLocalStateFileName))
+				if err != nil {
+					t.Fatalf("read P local state: %v", err)
+				}
+				var ls HALocalState
+				if err := json.Unmarshal(raw, &ls); err != nil {
+					t.Fatalf("decode P local state: %v", err)
+				}
+				if ls.Installed != nil {
+					t.Fatalf("expected Installed receipt to be voided before /api/ha/undo, got %+v", ls.Installed)
+				}
+				if ls.Pending == nil || ls.Pending.Stage != "failback_uncertain" || ls.Pending.Epoch != 3 {
+					t.Fatalf("expected Pending{Epoch:3, Stage:failback_uncertain}, got %+v", ls.Pending)
+				}
+			}
+
+			// Optional step 3: roll S back to writable epoch-2 snapshot OR write fresh4 on undone S.
+			sNewestBackup := filepath.Join(rig.root, "s-newest-backup")
+			if tc.rollbackS {
+				rig.kill("s")
+				if err := os.Rename(sDir, sNewestBackup); err != nil {
+					t.Fatalf("stash newest S: %v", err)
+				}
+				copyDirRecursiveForTest(t, sEpoch2Snap, sDir)
+				rig.spawn("s")
+				rig.waitWriter("s", 15*time.Second)
+			} else if tc.writeFresh4 {
+				rig.waitWriter("s", 15*time.Second)
+				rig.putConv("s", "fresh4", "written-after-undo-epoch4", 1700000300, 3, 0, 3)
+			}
+
+			// Restart P to ensure the epoch floor survives ordinary restarts!
+			rig.kill("p")
+			rig.spawn("p")
+			rig.waitReady("p", 15*time.Second)
+			time.Sleep(300 * time.Millisecond)
+
+			if tc.rollbackS {
+				// Retrying failback against rolled-back epoch-2 S MUST return 409 across restarts,
+				// keep P closed (503 on business writes), and preserve ["before", "during"] on P!
+				for attempt := 1; attempt <= 2; attempt++ {
+					retryCode, retryBody := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+					if retryCode != http.StatusConflict {
+						t.Fatalf("REPRODUCED Round-4 P0 (%s attempt %d): failback against rolled-back epoch-2 S returned %d %v, want 409",
+							tc.name, attempt, retryCode, retryBody)
+					}
+					pSt, _ := rig.state("p")
+					if pSt.Writer {
+						t.Fatalf("REPRODUCED Round-4 P0 (%s): P reopened writes against rolled-back S: %+v", tc.name, pSt)
+					}
+					writeCode, _ := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{
+						"chat": "blocked-post", "preview": "should-fail", "last_at": 1700000400,
+					})
+					if writeCode != http.StatusServiceUnavailable {
+						t.Fatalf("expected 503 on fenced P write, got %d", writeCode)
+					}
+					disk, _ := rig.getConvs("p")
+					if _, ok := disk["mock:before"]; !ok {
+						t.Fatalf("P lost 'before' row: %+v", disk)
+					}
+					if _, ok := disk["mock:during"]; !ok {
+						t.Fatalf("REPRODUCED Round-4 P0 (%s): P lost 'during' row! disk=%+v", tc.name, disk)
+					}
+					// Restart both hubs before the second retry to verify restart persistence.
+					if attempt == 1 {
+						rig.kill("s")
+						rig.spawn("s")
+						rig.waitReady("s", 15*time.Second)
+						rig.kill("p")
+						rig.spawn("p")
+						rig.waitReady("p", 15*time.Second)
+						time.Sleep(250 * time.Millisecond)
+					}
+				}
+
+				// Swap back the genuine newest S (epoch 3 standby or epoch 4 primary) and verify
+				// failback now succeeds and keeps ["before", "during"]!
+				rig.kill("s")
+				if err := os.RemoveAll(sDir); err != nil {
+					t.Fatalf("remove stale S: %v", err)
+				}
+				if err := os.Rename(sNewestBackup, sDir); err != nil {
+					t.Fatalf("restore newest S: %v", err)
+				}
+				rig.spawn("s")
+				rig.waitReady("s", 15*time.Second)
+				time.Sleep(250 * time.Millisecond)
+
+				pFinal := rig.triggerFailbackAndWait()
+				if !pFinal.Writer || pFinal.Role != "primary" {
+					t.Fatalf("expected P to become primary after restoring genuine S: %+v", pFinal)
+				}
+				disk, mem := rig.getConvs("p")
+				for _, id := range []string{"before", "during"} {
+					if _, ok := disk["mock:"+id]; !ok {
+						t.Fatalf("P missing %q on disk after genuine failback: %+v", id, disk)
+					}
+					if _, ok := mem["mock:"+id]; !ok {
+						t.Fatalf("P missing %q in mem after genuine failback: %+v", id, mem)
+					}
+				}
+			} else {
+				// Genuine S (before-demote at epoch 2, ordinary-back3 at epoch 3,
+				// or ordinary-back4 at epoch 4 with fresh4) MUST succeed on retry!
+				pFinal := rig.triggerFailbackAndWait()
+				if !pFinal.Writer || pFinal.Role != "primary" {
+					t.Fatalf("%s: expected P to become writer, got %+v", tc.name, pFinal)
+				}
+				if tc.wantEpoch > 0 && pFinal.Epoch < tc.wantEpoch {
+					t.Fatalf("%s: P epoch = %d, want >= %d", tc.name, pFinal.Epoch, tc.wantEpoch)
+				}
+				disk, mem := rig.getConvs("p")
+				want := []string{"before", "during"}
+				if tc.writeFresh4 {
+					want = append(want, "fresh4")
+				}
+				for _, id := range want {
+					if _, ok := disk["mock:"+id]; !ok {
+						t.Fatalf("%s: P missing %q on disk: %+v", tc.name, id, disk)
+					}
+					if _, ok := mem["mock:"+id]; !ok {
+						t.Fatalf("%s: P missing %q in mem: %+v", tc.name, id, mem)
+					}
+				}
+			}
+
+			rig.mu.Lock()
+			dual := rig.dualWrites
+			rig.mu.Unlock()
+			if dual != 0 {
+				t.Fatalf("%s: monitor detected %d dual-writer samples!", tc.name, dual)
+			}
+		})
 	}
 }

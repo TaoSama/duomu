@@ -152,9 +152,10 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		ha.mu.RLock()
-		curDB := ha.db
-		ha.mu.RUnlock()
+		curHA := srv.ensureHA()
+		curHA.mu.RLock()
+		curDB := curHA.db
+		curHA.mu.RUnlock()
 		if err := testKVSet(curDB, body.Key, body.Val); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

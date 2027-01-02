@@ -1304,3 +1304,306 @@ func TestHARestartFailbackInstalledNeverAcceptsOlderPeerPrimaryAcrossRestarts(t 
 		})
 	}
 }
+
+// TestHARestartProvenEpochPromoteSentUnarrivedResolvesManually verifies that
+// promote_sent (sent, not proven) does not inflate persisted proven_epoch,
+// stays closed automatically while pending, and resolves cleanly via the
+// documented runbook manual recovery + fresh pairing without refusing forever.
+func TestHARestartProvenEpochPromoteSentUnarrivedResolvesManually(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+
+	// Put P in promote_sent (epoch 2) while S never received /api/ha/promote
+	// and remains standby at epoch 1.
+	p := r.primary.ha
+	p.mu.Lock()
+	ws := p.activeWarmLocked()
+	p.role = "fenced"
+	p.cfg.PersistedRole = "fenced"
+	p.cfg.Lease = HALease{Epoch: 1, Holder: "hub-primary", HolderID: "primary", Fenced: true, UpdatedAt: p.now()}
+	p.cfg.Pending = &HATransition{
+		Epoch:            2,
+		Action:           "drill",
+		OpID:             "op-unarrived-promote",
+		TargetID:         ws.ID,
+		TargetURL:        ws.URL,
+		TargetHubID:      ws.HubID,
+		TargetInstanceID: ws.InstanceID,
+		Holder:           ws.Name,
+		Stage:            "promote_sent",
+		StartedAt:        p.now(),
+	}
+	must(t, p.saveLocalStateLocked())
+	p.mu.Unlock()
+
+	raw, err := os.ReadFile(p.localStatePath())
+	must(t, err)
+	var ls HALocalState
+	must(t, json.Unmarshal(raw, &ls))
+	if ls.ProvenEpoch != 1 {
+		t.Fatalf("promote_sent inflated persisted proven_epoch = %d, want 1", ls.ProvenEpoch)
+	}
+
+	// Automatic failback MUST stay closed while promote_sent is unresolved.
+	code, _ := r.tryFailover(t, "failback")
+	if code != http.StatusConflict {
+		t.Fatalf("failback during unarrived promote_sent = %d, want 409", code)
+	}
+	if p.AcceptsBusinessWrites() {
+		t.Fatal("P opened writes while promote_sent unresolved")
+	}
+
+	// Documented runbook manual recovery (released-by-hand at epoch = max+1) +
+	// fresh standby pairing MUST succeed cleanly and allow drill + failback.
+	rec := HALocalState{
+		Version: haLocalStateVersion,
+		Role:    "primary",
+		Lease: HALease{
+			Epoch:     3,
+			Holder:    "hub-primary",
+			HolderID:  "primary",
+			UpdatedAt: time.Now().UTC(),
+		},
+		LastTransition: &HATransition{
+			Epoch:       3,
+			Action:      haTransitionByHand,
+			Holder:      "hub-primary",
+			Stage:       "committed",
+			CommittedAt: time.Now().UTC(),
+		},
+		GraceSet: true,
+	}
+	recRaw, err := json.MarshalIndent(rec, "", "  ")
+	must(t, err)
+	must(t, os.WriteFile(p.localStatePath(), recRaw, 0o600))
+	restartTestHub(r.primary)
+	r.wantWritable(t, r.primary)
+
+	// Pair a brand-new standby S2 and verify sync + drill + failback all succeed.
+	s2 := newTestHAHub(t, "standby-fresh", "s2-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer", AllowInsecureHTTP: true})
+	if code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":       "hub-standby-fresh",
+		"url":        s2.ts.URL,
+		"peer_token": "peer",
+		"enable":     true,
+		"old_off":    true,
+	}); code != http.StatusOK {
+		t.Fatalf("re-pair fresh standby after manual recovery = %d %v", code, body)
+	}
+	r.standby = s2
+	r.sync(t)
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+	r.failover(t, "failback")
+	r.wantWritable(t, r.primary)
+}
+
+// TestHARestartProvenEpochLegacyStateUpgradeAndDowngrade verifies:
+//  1. A v2027.0103.x ha_local_state.json without proven_epoch derives a safe
+//     floor on load, persists it through undoFailback -> failback_uncertain,
+//     and refuses a rolled-back older primary across restarts.
+//  2. A state file written by this branch (with proven_epoch) unmarshals
+//     cleanly on v2027.0103.x (without ProvenEpoch field).
+func TestHARestartProvenEpochLegacyStateUpgradeAndDowngrade(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+
+	// Save S's writable epoch-2 state before failback demotes S.
+	sEpoch2Raw, err := os.ReadFile(r.standby.ha.localStatePath())
+	must(t, err)
+
+	// Run real failback install up to failback_installed.
+	var reexecCalled atomic.Bool
+	r.primary.srv.haReexec = func(string) { reexecCalled.Store(true) }
+	code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{
+		"action": "failback",
+		"op_id":  "op-legacy-upgrade",
+	})
+	if code != http.StatusOK || body["restarting"] != true || !reexecCalled.Load() {
+		t.Fatalf("failback install = %d %v reexec=%v", code, body, reexecCalled.Load())
+	}
+	r.primary.srv.haReexec = nil
+
+	// Strip "proven_epoch" from P's ha_local_state.json to simulate a state file
+	// written by v2027.0103.x before upgrading.
+	pRaw, err := os.ReadFile(r.primary.ha.localStatePath())
+	must(t, err)
+	var m map[string]any
+	must(t, json.Unmarshal(pRaw, &m))
+	delete(m, "proven_epoch")
+	legacyRaw, err := json.MarshalIndent(m, "", "  ")
+	must(t, err)
+	must(t, os.WriteFile(r.primary.ha.localStatePath(), legacyRaw, 0o600))
+
+	// Restart P on the legacy file: loadLocalState MUST derive provenEpoch = 3.
+	restartTestHub(r.primary)
+	r.primary.ha.mu.RLock()
+	derived := r.primary.ha.provenEpoch
+	r.primary.ha.mu.RUnlock()
+	if derived != 3 {
+		t.Fatalf("derived provenEpoch from legacy v2027.0103.x state = %d, want 3", derived)
+	}
+
+	// Simulate undoFailback whose /api/ha/undo reply is dropped by replacing S's
+	// URL with a unreachable endpoint only after failback_uncertain is saved:
+	// first run undoFailback with S genuinely at standby epoch 3 -> S undoes to 4,
+	// or inject failback_uncertain via saveLocalStateLocked and confirm downgrade.
+	r.primary.ha.mu.Lock()
+	r.primary.ha.installed = nil
+	r.primary.ha.cfg.Pending.Stage = "failback_uncertain"
+	must(t, r.primary.ha.saveLocalStateLocked())
+	r.primary.ha.mu.Unlock()
+
+	// Verify written JSON has proven_epoch=3 AND unmarshals cleanly into a
+	// v2027.0103.x schema struct without ProvenEpoch.
+	newRaw, err := os.ReadFile(r.primary.ha.localStatePath())
+	must(t, err)
+	var newState HALocalState
+	must(t, json.Unmarshal(newRaw, &newState))
+	if newState.Version != haLocalStateVersion || newState.ProvenEpoch != 3 {
+		t.Fatalf("unexpected written state: version=%d proven_epoch=%d", newState.Version, newState.ProvenEpoch)
+	}
+	type v20270103LocalState struct {
+		Version int           `json:"version"`
+		Role    string        `json:"role"`
+		Lease   HALease       `json:"lease"`
+		Pending *HATransition `json:"pending,omitempty"`
+	}
+	var oldParsed v20270103LocalState
+	if err := json.Unmarshal(newRaw, &oldParsed); err != nil {
+		t.Fatalf("older v2027.0103.x failed to unmarshal new state file: %v", err)
+	}
+	if oldParsed.Role != "fenced" || oldParsed.Pending == nil || oldParsed.Pending.Epoch != 3 {
+		t.Fatalf("older v2027.0103.x parsed unexpected fields: %+v", oldParsed)
+	}
+
+	// Roll S back to writable epoch-2 snapshot and restart P: failback MUST be 409!
+	must(t, os.WriteFile(r.standby.ha.localStatePath(), sEpoch2Raw, 0o600))
+	restartTestHub(r.standby)
+	r.wantWritable(t, r.standby)
+	restartTestHub(r.primary)
+
+	code, failBody := r.tryFailover(t, "failback")
+	if code != http.StatusConflict {
+		t.Fatalf("failback after legacy upgrade against rolled-back epoch-2 S = %d %s, want 409", code, failBody)
+	}
+}
+
+// TestHARestartProvenEpochFreshPairingAndManualRecoveryNotBlocked verifies
+// that after runbook released-by-hand recovery (even if an older higher
+// proven_epoch was left in JSON) or a fresh pairing, the floor anchors to the
+// new pairing and never blocks sync, drill, or failback.
+func TestHARestartProvenEpochFreshPairingAndManualRecoveryNotBlocked(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+
+	// Simulate an operator editing ha_local_state.json for released-by-hand
+	// recovery at epoch 4 while an older abandoned proven_epoch=9 remained.
+	rec := HALocalState{
+		Version:     haLocalStateVersion,
+		Role:        "primary",
+		ProvenEpoch: 9,
+		Lease: HALease{
+			Epoch:     4,
+			Holder:    "hub-primary",
+			HolderID:  "primary",
+			UpdatedAt: time.Now().UTC(),
+		},
+		LastTransition: &HATransition{
+			Epoch:       4,
+			Action:      haTransitionByHand,
+			Holder:      "hub-primary",
+			Stage:       "committed",
+			CommittedAt: time.Now().UTC(),
+		},
+		GraceSet: true,
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	must(t, err)
+	must(t, os.WriteFile(r.primary.ha.localStatePath(), raw, 0o600))
+	restartTestHub(r.primary)
+	r.wantWritable(t, r.primary)
+
+	r.primary.ha.mu.RLock()
+	gotFloor := r.primary.ha.provenEpoch
+	r.primary.ha.mu.RUnlock()
+	if gotFloor != 4 {
+		t.Fatalf("released-by-hand floor = %d, want 4 (not stale 9)", gotFloor)
+	}
+
+	// Pair a brand-new standby (starting at epoch 1) and run full round trip.
+	sFresh := newTestHAHub(t, "standby-new", "snew-tok", HAOptions{Standby: true, PrimaryURL: r.primary.ts.URL, PeerToken: "peer", AllowInsecureHTTP: true})
+	if code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":       "hub-standby-new",
+		"url":        sFresh.ts.URL,
+		"peer_token": "peer",
+		"enable":     true,
+		"old_off":    true,
+	}); code != http.StatusOK {
+		t.Fatalf("pair fresh standby = %d %v", code, body)
+	}
+	r.standby = sFresh
+	r.sync(t)
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+	r.failover(t, "failback")
+	r.wantWritable(t, r.primary)
+}
+
+// TestHARestartProvenEpochSaveFailureRefusesStep verifies that if persisting
+// ProvenEpoch (and failback_uncertain / demoting_standby) fails before the
+// dependent RPC, the step is refused and /api/ha/undo or /api/ha/demote is
+// never sent.
+func TestHARestartProvenEpochSaveFailureRefusesStep(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod read-only does not block root")
+	}
+	r := newKeysRig(t)
+	r.sync(t)
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+
+	// Part 1: save failure before step 1 (/api/ha/demote) refuses demotion.
+	must(t, os.Chmod(r.primary.dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(r.primary.dir, 0o700) })
+	code, _ := r.tryFailover(t, "failback")
+	must(t, os.Chmod(r.primary.dir, 0o700))
+	if code == http.StatusOK {
+		t.Fatal("failback succeeded despite read-only state dir before demote")
+	}
+	r.wantWritable(t, r.standby)
+
+	// Part 2: install epoch 3 (demoting S to standby epoch 3), then make P's
+	// dir read-only right before undoFailback saves proven_epoch + failback_uncertain.
+	// undoFailback MUST fail and MUST NOT send /api/ha/undo (S stays standby epoch 3).
+	var reexecCalled atomic.Bool
+	r.primary.srv.haReexec = func(string) { reexecCalled.Store(true) }
+	code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{
+		"action": "failback",
+		"op_id":  "op-save-fail-undo",
+	})
+	if code != http.StatusOK || body["restarting"] != true || !reexecCalled.Load() {
+		t.Fatalf("failback install = %d %v reexec=%v", code, body, reexecCalled.Load())
+	}
+	r.primary.srv.haReexec = nil
+	if r.standby.ha.Role() != "standby" || r.standby.ha.AcceptsBusinessWrites() {
+		t.Fatalf("expected S demoted standby before undo test, got role=%s writes=%v", r.standby.ha.Role(), r.standby.ha.AcceptsBusinessWrites())
+	}
+
+	r.primary.ha.mu.RLock()
+	ws := *r.primary.ha.activeWarmLocked()
+	r.primary.ha.mu.RUnlock()
+
+	must(t, os.Chmod(r.primary.dir, 0o500))
+	err := r.primary.ha.undoFailback(t.Context(), ws, errors.New("simulated claim failure"))
+	must(t, os.Chmod(r.primary.dir, 0o700))
+	if err == nil {
+		t.Fatal("expected undoFailback to fail when saveLocalStateLocked fails")
+	}
+	if r.standby.ha.Role() != "standby" || r.standby.ha.AcceptsBusinessWrites() {
+		t.Fatalf("undoFailback sent /api/ha/undo despite saveLocalStateLocked failure! S role=%s writes=%v",
+			r.standby.ha.Role(), r.standby.ha.AcceptsBusinessWrites())
+	}
+}
