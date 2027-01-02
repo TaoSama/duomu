@@ -148,12 +148,18 @@ func (sp *Super) convWorkerForLocked(c InboxConv, topic string, owner bool) *Wor
 
 // routeExtensionLocked holds the original request until its dedicated
 // worker is live. This also restarts a launch interrupted by a Hub restart.
-func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, away map[string]bool, paused bool) bool {
+func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, away map[string]bool, paused bool, switchEpoch ...uint64) bool {
 	if !t.WaitForConvWorker {
 		return true
 	}
 	if len(t.Deliveries) > 0 || sp.s == nil || sp.s.ext == nil {
 		return false
+	}
+	var takeover uint64
+	if len(switchEpoch) != 0 {
+		takeover = switchEpoch[0]
+	} else if sp.s.ha != nil {
+		return false // no HA snapshot to validate the session against
 	}
 	h := sp.s.ext
 	_, id, _ := channelOf(t.Thread)
@@ -203,7 +209,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 				}
 				return false
 			}
-			if bound == nil || bound.stopping || sp.isPendingStartingRecoveryLocked(bound) || sp.sharedSessionMismatch(bound, t) {
+			if bound == nil || bound.stopping || sp.isPendingStartingRecoveryLocked(bound) || sp.sharedSessionMismatch(bound, t, takeover) {
 				return false
 			}
 			if c.Ext == larkxID {
@@ -255,7 +261,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
 		canUseWorker = w != nil && h.s.botRouteAccepts(botRoute, w)
 	}
-	if w != nil && !w.Ended && !w.BotAgentRetiring && sp.sharedSessionMismatch(w, t) {
+	if w != nil && !w.Ended && !w.BotAgentRetiring && sp.sharedSessionMismatch(w, t, takeover) {
 		if w.ConvTrigger != "" {
 			return false // it is still answering
 		}
@@ -315,7 +321,7 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		}
 	}()
 	extMachine := h.convMachine(conv.Ext)
-	sameAlias := old.Name != "" && !old.Restricted && !h.sp.sharedSessionMismatch(&old, t) && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
+	sameAlias := old.Name != "" && !old.Restricted && !h.sp.sharedSessionMismatch(&old, t, h.s.ha.lastSwitch()) && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
 	if conv.Ext == larkBotID {
 		sameAlias = sameAlias && botRoute.matches(&old)
 	}

@@ -47,7 +47,6 @@ type kbGroupReply struct {
 	Shown    []kbGroupNote   `json:"shown"`
 	Withheld map[string]int  `json:"withheld"`       // how many, by reason; never what they were
 	Next     int             `json:"next,omitempty"` // the part a read goes on from
-	Cut      bool            `json:"cut,omitempty"`  // there is more than can be read
 }
 
 // kbGroupUnit is one line of a project, one point of a topic or one document.

@@ -337,12 +337,11 @@ func (s *Server) settleKBGroupAnswer(bc boundCaller, grant kbGroupGrant, ask kbG
 type kbGroupResponse struct {
 	Results []kbGroupResult `json:"results"`
 	Next    int             `json:"next,omitempty"`
-	Cut     bool            `json:"cut,omitempty"`
 	Message string          `json:"message,omitempty"`
 }
 
 func writeKBGroupReply(w http.ResponseWriter, reply kbGroupReply) {
-	out := kbGroupResponse{Results: reply.Results, Next: reply.Next, Cut: reply.Cut}
+	out := kbGroupResponse{Results: reply.Results, Next: reply.Next}
 	if len(out.Results) == 0 {
 		out.Results, out.Message = []kbGroupResult{}, kbGroupNothing
 	}

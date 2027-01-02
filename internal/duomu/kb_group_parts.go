@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -34,7 +35,8 @@ var (
 	kbGroupAtRe       = regexp.MustCompile(`(?m)^(\s*(?:- )?)@`)
 )
 
-// kbGroupPieces cuts a text at line ends; joined again they are the text.
+// Keep whole lines together. Inside a long paragraph, prefer a sentence
+// ending or space and keep the separator so the parts join without loss.
 func kbGroupPieces(text string) []string {
 	var pieces []string
 	var piece strings.Builder
@@ -52,9 +54,19 @@ func kbGroupPieces(text string) []string {
 			flush()
 		}
 		if n > kbGroupPartRunes {
-			for part := range slices.Chunk([]rune(line), kbGroupPartRunes) {
-				pieces = append(pieces, string(part))
+			rest := []rune(line)
+			for len(rest) > kbGroupPartRunes {
+				end := kbGroupPartRunes
+				for i := end; i > 0; i-- {
+					if r := rest[i-1]; unicode.IsSpace(r) || strings.ContainsRune("。！？.!?", r) {
+						end = i
+						break
+					}
+				}
+				pieces = append(pieces, string(rest[:end]))
+				rest = rest[end:]
 			}
+			pieces = append(pieces, string(rest))
 			continue
 		}
 		piece.WriteString(line)
@@ -87,6 +99,15 @@ type kbGroupPartsReply struct {
 // the start of the next are looked at together, as a secret may lie across.
 func (p *kbGroupPolicy) withholdParts(in kbGroupPartsQuery) []string {
 	reasons := make([]string, len(in.Parts))
+	// Links and captions on omitted resources still participate in the
+	// whole-document check, including links to previously withheld documents.
+	if in.Whole && !in.Code && len(reasons) > 0 {
+		metadata := strings.Join(in.Names, "\n")
+		if reason := p.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Text: metadata}}); reason != "" {
+			reasons[0] = reason
+			return reasons
+		}
+	}
 	check := func(r kbGroupResult) string {
 		r.Text = kbGroupLoopbackRe.ReplaceAllString(r.Text, "localhost")
 		if in.Code { // an annotation, not someone spoken to
