@@ -2,23 +2,23 @@
 """Upgrade nodes, the standby hub and the primary hub to a published release.
 
 Everything goes through the hubs' HTTP API, and every program restarts itself in
-place. All computers download and verify the release at the same time as an
-online backup runs. Nothing restarts until every download and the backup are
-done. Then nodes switch a few at a time, the Router's node after them, then the
-standby, then the primary. With --hubs-first the standby and the primary switch
-before the nodes. With --database nothing restarts while an approved /ai action
-runs, or a message is on its way out. With --check it also waits for results
-written elsewhere, such as a drill, and stops if one failed. After these waits it
-looks at every computer again. The Router's node and the primary wait until the
-Router is idle. Each batch must stay up for a while and keep its sessions before
-the next one starts, so the first batch is the trial. The primary also waits
-until the computer that holds the knowledge base has stayed healthy. The primary
-hub lets one upgrade run at a time, and a deployment waits for the slot an ended
-one left behind.
+place. All computers download and verify the release before anything restarts.
+Nothing restarts until every download and check is done. Then nodes switch a few
+at a time, the Router's node after them, then the standby, then the primary.
+With --hubs-first the standby and the primary switch before the nodes. With
+--database nothing restarts while an approved /ai action runs, or a message is
+on its way out. With --check it also waits for results written elsewhere, such
+as a drill, and stops if one failed. After these waits it looks at every
+computer again. The Router's node and the primary wait until the Router is idle.
+Each batch must stay up for a while and keep its sessions before the next one
+starts, so the first batch is the trial. The primary also waits until the
+computer that holds the knowledge base has stayed healthy. The primary hub lets
+one upgrade run at a time, and a deployment waits for the slot an ended one left
+behind.
 
 Exit codes: 0 done, 10 the Router is busy or another upgrade is running, 20 a
-computer or the network did not answer, 30 the release, backup or final state is
-not acceptable. After any failure a line that starts with "STATE:" says which
+computer or the network did not answer, 30 the release or final state is not
+acceptable. After any failure a line that starts with "STATE:" says which
 computers run the release.
 """
 
@@ -44,9 +44,7 @@ from pathlib import Path
 VERSION = re.compile(r"v\d{4}\.\d{4}\.[1-9]\d*")
 STATIC = ("app.js", "app.css", "skins.css", "", "sw.js")
 POLL_SECONDS = 0.5
-BACKUP_RUNNING = "cold snapshot already running"  # ha_sync.go
 STAGE_TIMEOUT = 1800  # a computer gives up by itself once its download stands still
-BACKUP_TIMEOUT = 300
 SWITCH_TIMEOUT = 330  # a node that lost its hub retries for up to five minutes
 HUB_TIMEOUT = 90
 # A program that crashes at start comes back every few seconds (RestartSec=5),
@@ -216,14 +214,12 @@ class Timer:
 
 
 class Deployment:
-    def __init__(self, version, hub, standby, *, allow_direct, backup_done, cold_backup=False, ignore_busy=False, batch_size=BATCH_SIZE, leave=(), hubs_first=False,
+    def __init__(self, version, hub, standby, *, allow_direct, ignore_busy=False, batch_size=BATCH_SIZE, leave=(), hubs_first=False,
                  database="", checks=()):
         self.version = version
         self.hub = hub
         self.standby = standby
         self.allow_direct = allow_direct
-        self.backup_done = backup_done
-        self.cold_backup = cold_backup
         self.ignore_busy = ignore_busy
         self.batch_size = batch_size
         self.leave = set(leave)
@@ -543,99 +539,13 @@ class Deployment:
                 return f"{self.label(hub, machine)}: {error}"
             time.sleep(POLL_SECONDS)
 
-    def backup(self):
-        if self.backup_done:
-            return ""
-        if self.database and not self.cold_backup:
-            return self.local_backup()
-        try:
-            cold = self.hub.json("/api/ha/status")["cold"]
-            if not cold["machine_id"]:
-                return "backup: cold backup is off. Turn it on, or pass --backup-done after verifying a built-in cold backup"
-            kb_deadline = time.monotonic() + KB_TIMEOUT
-            self.wait_backup_kb(kb_deadline)
-            deadline = time.monotonic() + BACKUP_TIMEOUT
-            while True:
-                try:
-                    # Answers after the backup node verified the files and the database.
-                    self.hub.call("/api/ha/cold/snapshot", method="POST", timeout=BACKUP_TIMEOUT)
-                    return ""
-                except urllib.error.HTTPError as error:
-                    problem = explain(error)
-                    # A scheduled backup may be running. It started before this
-                    # deployment, so take a new one when it ends.
-                    if BACKUP_RUNNING not in problem or time.monotonic() > deadline:
-                        return f"backup: {problem}"
-                time.sleep(POLL_SECONDS)
-                self.wait_backup_kb(kb_deadline)
-        except (OSError, KeyError, ValueError) as error:
-            return f"backup: {explain(error)}"
-
-    def local_backup(self):
-        src_path = Path(self.database).absolute()
-        dst = src_path.with_name(f"{src_path.name}.pre-upgrade")
-        part = src_path.with_name(f"{src_path.name}.pre-upgrade.part")
-        try:
-            part.unlink(missing_ok=True)
-            os.close(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            with contextlib.closing(sqlite3.connect(f"{src_path.as_uri()}?mode=ro", uri=True, timeout=15)) as src, \
-                    contextlib.closing(sqlite3.connect(part, timeout=15)) as out:
-                src.backup(out)
-            with contextlib.closing(sqlite3.connect(f"{part.as_uri()}?mode=ro", uri=True, timeout=15)) as check:
-                rows = check.execute("PRAGMA integrity_check").fetchall()
-            if rows != [("ok",)] or part.stat().st_size == 0:
-                raise ValueError(f"integrity_check failed: {rows[:3]}")
-            os.replace(part, dst)
-            print(f"local backup verified: {dst} ({dst.stat().st_size} bytes)", flush=True)
-            return ""
-        except (OSError, sqlite3.Error, ValueError) as error:
-            part.unlink(missing_ok=True)
-            return f"local backup: {error}"
-
-    def wait_backup_kb(self, deadline):
-        """Let current KB writes drain before asking for the built-in snapshot."""
-        waiting = False
-        while (remaining := deadline - time.monotonic()) > 0:
-            kb = self.hub.json("/api/super/kb/settings", timeout=min(15, remaining))
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if not kb["settings"]["enabled"]:
-                return
-            ingestion = kb.get("ingestion") or {}
-            generation = kb.get("generation") or {}
-            if (kb["status"] == "on" and ingestion.get("pending") == 0
-                    and generation.get("pending") == 0 and generation.get("state") in ("ready", "unbound")):
-                return
-            failed = generation.get("failed") or 0
-            if (kb["status"] == "on" and ingestion.get("pending") == 0
-                    and generation.get("pending") == 0 and generation.get("state") == "error"
-                    and failed > 0 and not generation.get("warning_since")):
-                noun = "job" if failed == 1 else "jobs"
-                details = [part for part in (
-                    generation.get("last_error_code"),
-                    f"HTTP {generation['last_error_http_status']}" if generation.get("last_error_http_status") else "",
-                    generation.get("last_error_reason"),
-                ) if part]
-                suffix = f" ({'; '.join(details)})" if details else ""
-                raise ValueError(
-                    f"the knowledge base did not settle before backup: "
-                    f"{failed} failed generation {noun} with no pending or running work{suffix}; "
-                    f"inspect/retry KB generation or pass --backup-done after verifying a built-in cold backup"
-                )
-            if not waiting:
-                print("waiting for the knowledge base before taking a backup", flush=True)
-                waiting = True
-            time.sleep(min(KB_POLL_SECONDS, remaining))
-        raise ValueError(f"the knowledge base did not settle before backup within {KB_TIMEOUT}s")
-
     def prepare(self):
         targets = [(self.hub, node) for node in self.nodes]
         targets += [(hub, "") for hub in (self.standby, self.hub) if hub]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets) + 2) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets) + 1) as executor:
             # Downloading changes nothing, so it need not wait for these checks.
             checks = executor.submit(self.check_router_and_kb)
-            jobs = [executor.submit(self.stage, *target) for target in targets] + [executor.submit(self.backup)]
+            jobs = [executor.submit(self.stage, *target) for target in targets]
             problems = [job.result() for job in jobs if job.result()]
         checks.result()
         if problems:
@@ -857,7 +767,7 @@ class Deployment:
 
     def upgrade(self, public_url, timer):
         timer.step("preflight", self.check_computers)
-        timer.step("download, backup and checks", self.prepare)
+        timer.step("download and checks", self.prepare)
         if self.checks:
             timer.step("checks", self.wait_checks)
         timer.step("work in progress and preflight again", self.wait_ready)
@@ -914,10 +824,6 @@ def main(argv=None):
                         help="file with the standby hub's token ($DUOMU_DEPLOY_STANDBY_TOKEN_FILE)")
     parser.add_argument("--public-url", default=os.getenv("DUOMU_DEPLOY_URL"),
                         help="public address to compare with the hub afterwards ($DUOMU_DEPLOY_URL)")
-    parser.add_argument("--backup-done", action="store_true",
-                        help="a verified backup (local, or built-in cold backup for database changes) already exists for this run")
-    parser.add_argument("--cold-backup", action="store_true",
-                        help="take the off-site cold backup instead of a local primary backup (required when the release changes the database)")
     parser.add_argument("--allow-direct", action="store_true",
                         help="let computers without /api/update/stage download while they switch, and go on "
                              "without a claim when the primary hub has no /api/update/run")
@@ -950,8 +856,7 @@ def main(argv=None):
         hub = Hub(args.hub, read_token(args.token_file))
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
         deployment = Deployment(args.version, hub, standby,
-                                allow_direct=args.allow_direct, backup_done=args.backup_done,
-                                cold_backup=args.cold_backup,
+                                allow_direct=args.allow_direct,
                                 ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave,
                                 hubs_first=args.hubs_first, database=args.database, checks=args.check)
         deployment.run(args.public_url, args.dry_run, timer)

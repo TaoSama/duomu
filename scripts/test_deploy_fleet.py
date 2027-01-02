@@ -33,7 +33,6 @@ class FakeFleet:
         self.on_switch = lambda target: None
         self.claim = None  # the run that holds the fleet
         self.claims = True  # False for a hub from before claims
-        self.snapshot_errors = []  # one answer per request, then success
         self.router = {"alive": True, "status": "idle", "pane_id": "p1", "machine": "r"}
         self.queued = 0
         self.on_router_read = lambda: None
@@ -42,8 +41,7 @@ class FakeFleet:
         self.standby_role = "standby"
         self.public_body = b"page"
         self.public_errors = 0  # requests the public proxy fails before it works
-        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1,
-                   "generation": "ready", "generation_pending": 0, "generation_failed": 0}
+        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1}
         self.since = {}
         self.syncs = 0
         self.warm = [{"id": "s", "reachable": True, "synced": True}, {"id": "unused", "reachable": False, "synced": False}]
@@ -64,8 +62,8 @@ class FakeFleet:
         if path == "/api/super":
             self.on_router_read()
             return {"queued_router": self.queued, "router": self.router, "workers": self.workers}
-        return {"/api/ha/probe": {"role": self.standby_role}, 
-                "/api/ha/status": {"cold": {"machine_id": "a"}, "active_warm_id": self.active_warm,
+        return {"/api/ha/probe": {"role": self.standby_role},
+                "/api/ha/status": {"active_warm_id": self.active_warm,
                                    "warm_standbys": [{**row, "last_sync_at": self.syncs if row["id"] == "s" else 0} for row in self.warm]},
                 "/api/state": {"ok": True, "agents": [
                     {"pane_id": pane, "name": name, "machine": machine, "is_router": pane == self.router.get("pane_id")}
@@ -75,13 +73,7 @@ class FakeFleet:
                 "/api/super/kb/settings": {
                     "settings": {"enabled": bool(self.kb["machine"])}, "status": self.kb["status"],
                     "placement": {"machine": self.kb["machine"], "epoch": self.kb["epoch"]},
-                    "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]},
-                    "generation": {
-                        "state": self.kb["generation"],
-                        "pending": self.kb["generation_pending"],
-                        "failed": self.kb.get("generation_failed", 0),
-                        **(self.kb.get("generation_extra") or {}),
-                    }}}.get(path)
+                    "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]}}}.get(path)
 
     def post(self, side, path, query):
         target = query.get("machine", ["standby" if side == "standby" else "local"])[0]
@@ -93,9 +85,6 @@ class FakeFleet:
                 return 409, {"error": "正在升级", "code": "upgrade_running"}
             self.claim = run
             return 200, {}
-        if path == "/api/ha/cold/snapshot":
-            self.events.append(("snapshot", ""))
-            return (400, {"error": self.snapshot_errors.pop(0)}) if self.snapshot_errors else (200, {})
         if side == "standby" and self.standby_claim not in (None, run):
             return 409, {"error": "正在升级", "code": "upgrade_running"}
         if side == "standby":
@@ -195,7 +184,7 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         first = next(i for i, event in enumerate(self.fleet.events) if event[0] == "switch")
         self.assertEqual(sorted(self.fleet.events[:first]),
-                         [("snapshot", "")] + [("stage", name) for name in ("a", "b", "local", "r", "standby")])
+                         [("stage", name) for name in ("a", "b", "local", "r", "standby")])
         self.assertEqual(sorted(self.switched()[:2]), ["a", "b"])
         self.assertEqual(self.switched()[2:], ["r", "standby", "local"])
         self.assertEqual(set(self.fleet.versions.values()), {NEW})
@@ -211,7 +200,7 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(self.switched()[4:], ["r"])
         self.assertIn("knowledge base settling", output)
         self.fleet.events.clear()
-        self.assertEqual(self.deploy("--hubs-first", "--backup-done")[0], 0)
+        self.assertEqual(self.deploy("--hubs-first")[0], 0)
         self.assertEqual(self.switched(), [])
 
     def test_with_the_hubs_first_a_problem_stops_before_the_next_step(self):
@@ -307,7 +296,7 @@ class DeployFleetTests(unittest.TestCase):
         self.assertIn(f"STATE: on {NEW}: a, b, r, standby hub; told to switch, not back on it: none; not touched: primary hub; no answer: none", output)
 
     def test_a_primary_that_does_not_answer_still_leaves_a_full_state(self):
-        deployment = deploy_fleet.Deployment(NEW, deploy_fleet.Hub("http://127.0.0.1:1", "x"), None, allow_direct=False, backup_done=True)
+        deployment = deploy_fleet.Deployment(NEW, deploy_fleet.Hub("http://127.0.0.1:1", "x"), None, allow_direct=False)
         deployment.names, deployment.local_name = {"local": "host", "a": "a", "b": "b"}, "host"
         deployment.asked = {"a", "primary hub"}
         self.assertEqual(deployment.state(), f"on {NEW}: none; told to switch, not back on it: a, primary hub; not touched: none; no answer: b")
@@ -323,7 +312,7 @@ class DeployFleetTests(unittest.TestCase):
                     self.change(option, "UPDATE ext_outbox SET state = 'sent'")
                 timer = threading.Timer(0.5, leave)
                 timer.start()
-                code, output = self.deploy("--backup-done", *option, *extra)
+                code, output = self.deploy(*option, *extra)
                 timer.join()
                 self.assertEqual(code, 30, output)
                 self.assertIn("waiting for the work in progress", output)
@@ -339,7 +328,7 @@ class DeployFleetTests(unittest.TestCase):
             preflight(deployment)
             self.change(option, "INSERT INTO triggers VALUES ('held')")
         with mock.patch.object(deploy_fleet.Deployment, "preflight_again", begins), mock.patch.object(deploy_fleet, "WORK_TIMEOUT", 0.1):
-            code, output = self.deploy("--backup-done", *option)
+            code, output = self.deploy(*option)
         self.assertEqual(code, 10, output)
         self.assertEqual(self.switched(), [])
 
@@ -353,7 +342,7 @@ class DeployFleetTests(unittest.TestCase):
         return "--check", f"{name}={path}"
 
     def test_downloads_do_not_wait_for_the_checks_and_restarts_do(self):
-        options = [*self.check("backup"), *self.check("drill")]
+        options = [*self.check("smoke"), *self.check("drill")]
         seen = []
 
         def results():
@@ -361,7 +350,7 @@ class DeployFleetTests(unittest.TestCase):
             while len(self.fleet.events) < 5 and time.monotonic() < deadline:
                 time.sleep(0.01)
             seen.append(sorted(self.fleet.events))
-            self.check("backup", ok=True)
+            self.check("smoke", ok=True)
             time.sleep(0.1)
             seen.append(self.switched())
             self.fleet.offline.add("b")  # and comes back a moment later
@@ -371,7 +360,7 @@ class DeployFleetTests(unittest.TestCase):
         thread = threading.Thread(target=results)
         thread.start()
         with mock.patch.object(deploy_fleet, "SESSION_TIMEOUT", 2):
-            code, output = self.deploy("--backup-done", *options)
+            code, output = self.deploy(*options)
         thread.join()
         self.assertEqual(code, 0, output)
         self.assertEqual(seen, [[("stage", name) for name in ("a", "b", "local", "r", "standby")], []])
@@ -387,7 +376,7 @@ class DeployFleetTests(unittest.TestCase):
             with self.subTest(name), mock.patch.object(deploy_fleet, "CHECK_TIMEOUT", 0.2):
                 self.fleet.__init__()
                 Path(self.token.parent, "drill").unlink(missing_ok=True)
-                code, output = self.deploy("--backup-done", *self.check("backup", ok=True), *self.check("drill", **result))
+                code, output = self.deploy(*self.check("smoke", ok=True), *self.check("drill", **result))
                 self.assertEqual(code, 30, output)
                 self.assertIn(expected, output)
                 self.assertEqual(self.switched(), [])
@@ -397,7 +386,7 @@ class DeployFleetTests(unittest.TestCase):
         timer = threading.Timer(0.3, lambda: (self.fleet.offline.add("b"), self.check("drill", ok=True)))
         timer.start()
         self.addCleanup(timer.join)
-        code, output = self.deploy("--backup-done", *option)
+        code, output = self.deploy(*option)
         self.assertEqual(code, 30, output)
         self.assertIn("offline: b", output)
         self.assertEqual(self.switched(), [])
@@ -573,7 +562,7 @@ class DeployFleetTests(unittest.TestCase):
         self.fleet.kb["machine"] = "a"
         self.fleet.on_kb_read = broken
         with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.6):
-            code, output = self.deploy("--backup-done")
+            code, output = self.deploy()
         self.assertEqual(code, 20, output)
         self.assertIn("the knowledge base did not settle", output)
         self.assertEqual(self.switched(), ["b", "r", "standby"])
@@ -586,233 +575,31 @@ class DeployFleetTests(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.3)
         self.assertEqual(self.switched()[-1], "local")
 
-    def test_a_failed_download_or_backup_restarts_nothing(self):
+    def test_a_failed_download_restarts_nothing(self):
         for name, prepare in (
             ("download", lambda fleet: fleet.stage_error.update(b=502)),
             ("no staging", lambda fleet: fleet.stage_error.update(b=404)),
-            ("backup", lambda fleet: fleet.snapshot_errors.append("disk full")),
         ):
             with self.subTest(name):
                 self.fleet.events.clear()
                 self.fleet.stage_error.clear()
-                self.fleet.snapshot_errors.clear()
                 prepare(self.fleet)
                 code, output = self.deploy()
                 self.assertEqual(code, 20, output)
                 self.assertIn("nothing was restarted", output)
                 self.assertEqual(self.switched(), [])
 
-    def test_a_backup_already_running_is_followed_by_a_new_one(self):
-        self.fleet.snapshot_errors = [deploy_fleet.BACKUP_RUNNING] * 2
-        code, output = self.deploy()
-        self.assertEqual(code, 0, output)
-        self.assertEqual(self.fleet.events.count(("snapshot", "")), 3)
-
-    def test_local_backup_default_and_cold_backup_opt_in_with_database(self):
+    def test_upgrade_takes_no_backup_and_rejects_removed_backup_flags(self):
         option = self.database()
         db_path = Path(option[1])
-        backup_path = db_path.with_name(f"{db_path.name}.pre-upgrade")
-        part_path = db_path.with_name(f"{db_path.name}.pre-upgrade.part")
-
         code, output = self.deploy(*option)
         self.assertEqual(code, 0, output)
-        self.assertNotIn(("snapshot", ""), self.fleet.events)
-        self.assertTrue(backup_path.is_file())
-        self.assertFalse(part_path.exists())
-        self.assertEqual(backup_path.stat().st_mode & 0o777, 0o600)
-        self.assertIn("local backup verified:", output)
-        with contextlib.closing(sqlite3.connect(backup_path)) as db:
-            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
-            self.assertEqual(db.execute("SELECT status FROM triggers").fetchall(), [("delivered",)])
-
-        backup_path.unlink()
-        self.fleet.__init__()
-        code, output = self.deploy(*option, "--cold-backup")
-        self.assertEqual(code, 0, output)
-        self.assertIn(("snapshot", ""), self.fleet.events)
-        self.assertFalse(backup_path.exists())
-
-    def test_failed_local_backup_restarts_nothing_and_cleans_part(self):
-        option = self.database()
-        db_path = Path(option[1])
-        part_path = db_path.with_name(f"{db_path.name}.pre-upgrade.part")
-        orig_connect = deploy_fleet.sqlite3.connect
-
-        class BadCheck:
-            def execute(self, sql):
-                return self
-            def fetchall(self):
-                return [("corrupt",)]
-            def close(self):
-                pass
-
-        def fail_check(target, *args, **kwargs):
-            if ".pre-upgrade.part" in str(target) and kwargs.get("uri"):
-                return BadCheck()
-            return orig_connect(target, *args, **kwargs)
-
-        with mock.patch.object(deploy_fleet.sqlite3, "connect", side_effect=fail_check):
-            code, output = self.deploy(*option)
-        self.assertEqual(code, 20, output)
-        self.assertIn("local backup: integrity_check failed", output)
-        self.assertFalse(part_path.exists())
-        self.assertEqual(self.switched(), [])
-
-    def test_cold_backup_waits_for_knowledge_base_writes(self):
-        self.fleet.kb.update(machine="b", pending=1, generation="running")
-        self.fleet.active_warm = ""
-        get, post = self.fleet.get, self.fleet.post
-        states = iter(((1, "running"), (1, "running"), (0, "running"), (0, "ready")))
-        snapshot_state = []
-
-        def settings(side, path):
-            if path == "/api/super/kb/settings" and not snapshot_state:
-                self.fleet.kb["pending"], self.fleet.kb["generation"] = next(states, (0, "ready"))
-            return get(side, path)
-
-        def snapshot(side, path, query):
-            if path == "/api/ha/cold/snapshot":
-                snapshot_state.append((self.fleet.kb["pending"], self.fleet.kb["generation"]))
-            return post(side, path, query)
-
-        self.fleet.get, self.fleet.post = settings, snapshot
-        code, output = self.deploy()
-        self.assertEqual(code, 0, output)
-        self.assertEqual(snapshot_state, [(0, "ready")])
-        self.assertIn("waiting for the knowledge base before taking a backup", output)
-
-    def test_knowledge_base_timeout_prevents_backup_and_upgrade(self):
-        self.fleet.kb.update(machine="b", pending=1)
-        with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
-            code, output = self.deploy()
-        self.assertEqual(code, 20, output)
-        self.assertIn("the knowledge base did not settle before backup", output)
-        self.assertNotIn(("snapshot", ""), self.fleet.events)
-        self.assertEqual(self.switched(), [])
-
-    def test_knowledge_base_ready_response_after_deadline_blocks_backup(self):
-        self.fleet.kb["machine"] = "b"
-        request = deploy_fleet.Hub.json
-
-        def late_response(hub, path, **options):
-            result = request(hub, path, **options)
-            if path == "/api/super/kb/settings" and "timeout" in options:
-                time.sleep(0.08)  # The response is already in, but handling it misses the deadline.
-            return result
-
-        with mock.patch.object(deploy_fleet.Hub, "json", late_response), mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
-            code, output = self.deploy()
-        self.assertEqual(code, 20, output)
-        self.assertIn("the knowledge base did not settle before backup", output)
-        self.assertNotIn(("snapshot", ""), self.fleet.events)
-        self.assertEqual(self.switched(), [])
-
-    def test_generation_error_or_pending_work_blocks_backup(self):
-        for state, pending in (("error", 1), ("error", 0), ("ready", 1)):
-            with self.subTest(state=state, pending=pending):
-                self.fleet.__init__()
-                self.fleet.kb.update(machine="b", generation=state, generation_pending=pending)
-                self.fleet.active_warm = ""
-                with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
-                    code, output = self.deploy()
-                self.assertEqual(code, 20, output)
-                self.assertIn("the knowledge base did not settle before backup", output)
-                self.assertNotIn(("snapshot", ""), self.fleet.events)
-                self.assertEqual(self.switched(), [])
-
-    def test_terminal_failed_kb_jobs_fail_backup_immediately_without_waiting(self):
-        self.fleet.kb.update(
-            machine="b",
-            status="on",
-            pending=0,
-            generation="error",
-            generation_pending=0,
-            generation_failed=2,
-            generation_extra={"last_error_code": "generation_failed", "last_error_reason": "upstream 503"},
-        )
-        self.fleet.active_warm = ""
-        backup_kb_calls = 0
-        request = deploy_fleet.Hub.json
-
-        def count_backup_kb(hub, path, **options):
-            nonlocal backup_kb_calls
-            if path == "/api/super/kb/settings" and "timeout" in options:
-                backup_kb_calls += 1
-            return request(hub, path, **options)
-
-        with mock.patch.object(deploy_fleet.Hub, "json", count_backup_kb), \
-                mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
-                mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.2):
-            code, output = self.deploy()
-        self.assertEqual(code, 20, output)
-        self.assertEqual(backup_kb_calls, 1, f"expected immediate failure on first check, got {backup_kb_calls} polls:\n{output}")
-        self.assertIn("the knowledge base did not settle before backup", output)
-        self.assertIn("2 failed generation jobs", output)
-        self.assertIn("generation_failed", output)
-        self.assertIn("upstream 503", output)
-        self.assertNotIn("waiting for the knowledge base before taking a backup", output)
-        self.assertNotIn(("snapshot", ""), self.fleet.events)
-        self.assertEqual(self.switched(), [])
-
-    def test_pending_or_running_kb_jobs_keep_waiting_even_with_failed_jobs(self):
-        for name, state, pending, failed, extra in (
-            ("running with old failed", "running", 0, 2, {}),
-            ("retrying pending with old failed", "error", 1, 2, {}),
-            ("warning_since active", "error", 0, 2, {"warning_since": 1700000000}),
-        ):
-            with self.subTest(name):
-                self.fleet.__init__()
-                self.fleet.kb.update(
-                    machine="b",
-                    status="on",
-                    pending=0,
-                    generation=state,
-                    generation_pending=pending,
-                    generation_failed=failed,
-                    generation_extra=extra,
-                )
-                self.fleet.active_warm = ""
-                backup_kb_calls = 0
-                request = deploy_fleet.Hub.json
-
-                def count_backup_kb(hub, path, **options):
-                    nonlocal backup_kb_calls
-                    if path == "/api/super/kb/settings" and "timeout" in options:
-                        backup_kb_calls += 1
-                    return request(hub, path, **options)
-
-                with mock.patch.object(deploy_fleet.Hub, "json", count_backup_kb), \
-                        mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
-                        mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.05):
-                    code, output = self.deploy()
-                self.assertEqual(code, 20, output)
-                self.assertGreater(backup_kb_calls, 1, f"{name} should keep waiting, got {backup_kb_calls} polls:\n{output}")
-                self.assertIn("waiting for the knowledge base before taking a backup", output)
-                self.assertNotIn(("snapshot", ""), self.fleet.events)
-                self.assertEqual(self.switched(), [])
-
-        # Genuinely pending work that finishes within the wait window still succeeds.
-        self.fleet.__init__()
-        self.fleet.kb.update(machine="b", status="on", pending=0, generation="pending", generation_pending=1, generation_failed=0)
-        self.fleet.active_warm = ""
-        backup_kb_calls = 0
-        request = deploy_fleet.Hub.json
-
-        def settle_on_second_poll(hub, path, **options):
-            nonlocal backup_kb_calls
-            if path == "/api/super/kb/settings" and "timeout" in options:
-                backup_kb_calls += 1
-                if backup_kb_calls >= 2:
-                    self.fleet.kb.update(generation="ready", generation_pending=0)
-            return request(hub, path, **options)
-
-        with mock.patch.object(deploy_fleet.Hub, "json", settle_on_second_poll), \
-                mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01), \
-                mock.patch.object(deploy_fleet, "KB_TIMEOUT", 1.0):
-            code, output = self.deploy()
-        self.assertEqual(code, 0, output)
-        self.assertEqual(backup_kb_calls, 2)
-        self.assertIn(("snapshot", ""), self.fleet.events)
+        self.assertFalse(db_path.with_name(f"{db_path.name}.pre-upgrade").exists())
+        self.assertFalse(db_path.with_name(f"{db_path.name}.pre-upgrade.part").exists())
+        self.assertEqual({action for action, _ in self.fleet.events}, {"stage", "switch"})
+        for removed in ("--cold-backup", "--backup-done"):
+            with self.subTest(removed), self.assertRaises(SystemExit):
+                self.deploy(removed)
 
     def test_computers_without_staging_need_an_explicit_choice(self):
         self.fleet.stage_error = {"b": 404}
@@ -1099,7 +886,7 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertEqual(sorted(self.switched()), ["a", "b"])
 
     def test_one_reconnection_per_computer_is_not_a_crash_loop(self):
-        deployment = deploy_fleet.Deployment(NEW, None, None, allow_direct=False, backup_done=True)
+        deployment = deploy_fleet.Deployment(NEW, None, None, allow_direct=False)
         deployment.names = {name: name for name in "abc"}
         states = [{"a": 0, "b": 0, "c": 0}, {"a": 1, "b": 0, "c": 0}, {"a": 1, "b": 1, "c": 0}, {"a": 1, "b": 1, "c": 1}]
         deployment.wait("node update", 2, lambda: ("", states.pop(0) if len(states) > 1 else states[0]))
@@ -1166,13 +953,13 @@ class DeployFleetTests(unittest.TestCase):
             return state
         self.fleet.get = synced
         with mock.patch.object(deploy_fleet, "KB_STEADY_SECONDS", 0.05), mock.patch.object(deploy_fleet, "KB_POLL_SECONDS", 0.01):
-            code, output = self.deploy("--backup-done", "--leave", "a", "--leave", "b")
+            code, output = self.deploy("--leave", "a", "--leave", "b")
             self.assertEqual(code, 0, output)
             self.assertEqual({target for _, target in self.fleet.events}, {"r", "standby", "local"})
             self.assertEqual(self.switched(), ["r", "standby", "local"])
             self.assertEqual(output.count(f"a ({OLD}), b (v2026.1211.9)"), 2, output)
             self.fleet.events.clear()
-            code, output = self.deploy("--backup-done")
+            code, output = self.deploy()
         self.assertEqual(code, 0, output)
         self.assertCountEqual(self.switched(), ["a", "b"])
         self.assertNotIn("left as they are", output)
@@ -1183,48 +970,48 @@ class DeployFleetTests(unittest.TestCase):
                 self.fleet.versions["b"] = NEW
         self.fleet.on_switch = upgraded
         with mock.patch.object(deploy_fleet, "SWITCH_TIMEOUT", 0.3):
-            code, output = self.deploy("--backup-done", "--leave", "b")
+            code, output = self.deploy("--leave", "b")
         self.assertEqual(code, 20, output)
         self.assertIn("not back on the expected version: b", output)
 
     def test_leaving_everything_that_could_be_upgraded_is_an_error(self):
         everyone = ["--leave", "a", "--leave", "b", "--leave", "r"]
         for dry in ([], ["--dry-run"]):
-            code, output = self.deploy("--backup-done", *everyone, *dry)
+            code, output = self.deploy(*everyone, *dry)
             self.assertEqual(code, 30, output)
             self.assertIn("every node is left behind", output)
         self.fleet.versions.update(local=NEW, standby=NEW, a=NEW, r=NEW)
-        code, output = self.deploy("--backup-done", "--leave", "b")
+        code, output = self.deploy("--leave", "b")
         self.assertEqual(code, 30, output)
         self.assertIn("nothing to upgrade", output)
         self.assertEqual(self.fleet.events, [])
 
     def test_the_hubs_can_follow_when_other_nodes_already_run_the_version(self):
         self.fleet.versions.update(a=NEW, r=NEW)
-        code, output = self.deploy("--backup-done", "--leave", "b")
+        code, output = self.deploy("--leave", "b")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.switched(), ["standby", "local"])
 
     def test_a_node_left_behind_may_run_a_development_build_but_must_be_online(self):
         self.fleet.versions["b"] = "dev"
-        self.assertEqual(self.deploy("--backup-done")[0], 30)
+        self.assertEqual(self.deploy()[0], 30)
         self.fleet.offline.add("b")
-        code, output = self.deploy("--backup-done", "--leave", "b")
+        code, output = self.deploy("--leave", "b")
         self.assertEqual(code, 30, output)
         self.assertIn("offline: b", output)
         self.fleet.offline.clear()
         self.fleet.versions["b"] = ""
-        self.assertEqual(self.deploy("--backup-done", "--leave", "b")[0], 30)
+        self.assertEqual(self.deploy("--leave", "b")[0], 30)
         self.assertEqual(self.fleet.events, [])
         self.fleet.versions["b"] = "dev"
-        code, output = self.deploy("--backup-done", "--leave", "b")
+        code, output = self.deploy("--leave", "b")
         self.assertEqual(code, 0, output)
         self.assertIn("left as they are: b (dev)", output)
         self.assertEqual(self.fleet.versions["b"], "dev")
 
     def test_only_known_nodes_can_be_left(self):
         for name in ("local", "standby", "nobody"):
-            code, output = self.deploy("--backup-done", "--leave", name)
+            code, output = self.deploy("--leave", name)
             self.assertEqual(code, 30, output)
             self.assertIn(f"cannot leave {name}", output)
         self.assertEqual(self.fleet.events, [])
@@ -1234,7 +1021,7 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(self.fleet.events, [])
         self.assertEqual(self.deploy()[0], 0)
         self.fleet.events.clear()
-        self.assertEqual(self.deploy("--backup-done")[0], 0)
+        self.assertEqual(self.deploy()[0], 0)
         self.assertEqual(self.switched(), [])
 
 
