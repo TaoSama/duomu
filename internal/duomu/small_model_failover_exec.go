@@ -617,7 +617,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 				machine: opts.machine, caller: opts.caller,
 			})
-		} else if (opts.observeAlerts || opts.alertOnAllFailed) && !emitted && !clientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(callErr, errSmallModelTruncated) {
+		} else if (opts.observeAlerts || opts.alertOnAllFailed) && !emitted && !clientWriteErr && !isContextCanceledOnly(ctx.Err()) && !isSmallModelTruncatedError(callErr) {
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 				machine: opts.machine, caller: opts.caller,
@@ -761,7 +761,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 			break
 		}
 		// Never fail over once partial text has been emitted, or on truncation/tunnel.
-		if candEmitted || errors.Is(callErr, errSmallModelTruncated) {
+		if candEmitted || isSmallModelTruncatedError(callErr) {
 			if candEmitted {
 				sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, callErr, cand.ConfigEpoch, false)
 			}
@@ -784,7 +784,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 	if lastErr == nil {
 		lastErr = errors.New("小模型流式调用失败")
 	}
-	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && !emitted && !anyClientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(lastErr, errSmallModelTruncated) {
+	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && !emitted && !anyClientWriteErr && !isContextCanceledOnly(ctx.Err()) && !isSmallModelTruncatedError(lastErr) {
 		alertErr := firstPrimaryErr
 		if _, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr); lastIsTunnel {
 			alertErr = lastErr

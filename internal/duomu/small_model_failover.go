@@ -208,7 +208,7 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
 		return smFailoverNone, "", 0
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, errSmallModelTruncated) {
+	if errors.Is(err, context.Canceled) || isSmallModelTruncatedError(err) {
 		return smFailoverNone, "", 0
 	}
 	var remoteErr *smallModelRemoteError
@@ -218,7 +218,7 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallCanceled, smallModelCallLocalRequest, smallModelCallNodeIncompatible, smallModelCallTruncated:
+		case smallModelCallCanceled, smallModelCallLocalRequest, smallModelCallNodeIncompatible:
 			return smFailoverNone, "", 0
 		case smallModelCallModelNotFound:
 			return smFailoverImmediateCool, "not_found", callErr.retryAfter

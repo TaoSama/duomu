@@ -759,4 +759,131 @@ func TestSmallModelTruncationDoesNotCountAsFailureOrCoolProvider(t *testing.T) {
 	}
 }
 
+func TestSmallModelTruncationDoesNotTriggerProviderAlert(t *testing.T) {
+	protocols := []string{
+		smallModelProtoOpenAIChat,
+		smallModelProtoOpenAIResponses,
+		smallModelProtoAnthropicMessages,
+	}
+
+	for _, proto := range protocols {
+		t.Run(proto+"/three_truncations_keep_error_visible_without_alert", func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(truncatedReplyBodyForProto(proto)))
+			}))
+			defer ts.Close()
+
+			sp, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			p, err := sm.upsertProvider(SmallModelUpsert{
+				Name: "HealthyProv", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"think-mini"}, DefaultModel: "think-mini", APIKey: "sk-alert-test",
+			})
+			if err != nil {
+				t.Fatalf("upsertProvider: %v", err)
+			}
+
+			rule := ExtWatchRule{
+				ID: "rule-trunc-alert", Name: "TruncAlert", Action: watchActionSemantic,
+				Semantic: map[string]any{"provider_id": p.ID, "model": "think-mini", "filter_prompt": "match"},
+			}
+			for i := range 3 {
+				_, clsErr := sm.classify(context.Background(), rule, IngressEvent{
+					Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "long synthetic input",
+				})
+				if clsErr == nil || !strings.Contains(clsErr.Error(), "截断") {
+					t.Fatalf("classify call %d err = %v, want visible truncation error", i+1, clsErr)
+				}
+			}
+
+			key := smallModelAlertKey{providerID: p.ID, model: "think-mini"}
+			sp.smallModelAlerts.mu.Lock()
+			st := sp.smallModelAlerts.states[key]
+			var consec int
+			var alerting bool
+			var samples int
+			if st != nil {
+				consec = st.consecutiveFailures
+				alerting = st.alerting
+				samples = len(st.samples)
+			}
+			sp.smallModelAlerts.mu.Unlock()
+			if consec != 0 || alerting || samples != 0 {
+				t.Fatalf("three truncations must not count toward provider alerts: consecutiveFailures=%d alerting=%v samples=%d",
+					consec, alerting, samples)
+			}
+			if views := sp.smallModelAlertViews(sp.now()); len(views) != 0 {
+				t.Fatalf("three truncations must not raise small-model failure banner: views=%+v", views)
+			}
+
+			// Remote KB owner outcome queue must also ignore truncation via the shared check.
+			owner := &kbOwnerModel{}
+			_, directErr := sm.callProtocol(context.Background(), smallModelCall{
+				proto: proto, baseURL: p.BaseURL, apiKey: "sk-alert-test", model: "think-mini",
+				sysPrompt: "s", userPrompt: "u", maxTokens: smallModelDefaultMaxTokens,
+			})
+			owner.observeOutcome(smallModelOutcome{
+				providerID: p.ID, providerName: p.Name, model: "think-mini",
+				caller: "知识库整理", err: directErr,
+			}, "route-1", nil)
+			if len(owner.outcomes) != 0 {
+				t.Fatalf("kbOwnerModel.observeOutcome queued %d events on truncation, want 0", len(owner.outcomes))
+			}
+		})
+	}
+
+	t.Run("real_failures_still_raise_provider_alert", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream down"}}`))
+		}))
+		defer ts.Close()
+
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		sm := h.smallModel
+		p, err := sm.upsertProvider(SmallModelUpsert{
+			Name: "BrokenProv", Protocol: smallModelProtoOpenAIChat, BaseURL: ts.URL + "/v1",
+			Models: []string{"think-mini"}, DefaultModel: "think-mini", APIKey: "sk-alert-real",
+		})
+		if err != nil {
+			t.Fatalf("upsertProvider: %v", err)
+		}
+
+		rule := ExtWatchRule{
+			ID: "rule-real-alert", Name: "RealAlert", Action: watchActionSemantic,
+			Semantic: map[string]any{"provider_id": p.ID, "model": "think-mini", "filter_prompt": "match"},
+		}
+		for i := range 3 {
+			_, clsErr := sm.classify(context.Background(), rule, IngressEvent{
+				Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "synthetic input",
+			})
+			if clsErr == nil {
+				t.Fatalf("classify call %d succeeded on HTTP 500, want error", i+1)
+			}
+		}
+
+		key := smallModelAlertKey{providerID: p.ID, model: "think-mini"}
+		sp.smallModelAlerts.mu.Lock()
+		st := sp.smallModelAlerts.states[key]
+		consec := 0
+		alerting := false
+		if st != nil {
+			consec = st.consecutiveFailures
+			alerting = st.alerting
+		}
+		sp.smallModelAlerts.mu.Unlock()
+		if consec != 3 || !alerting {
+			t.Fatalf("three HTTP 500 failures must alert: consecutiveFailures=%d alerting=%v", consec, alerting)
+		}
+		if views := sp.smallModelAlertViews(sp.now()); len(views) != 1 || views[0].Kind != smallModelAlertKind {
+			t.Fatalf("expected 1 small_model_fail alert view, got %+v", views)
+		}
+	})
+}
+
+
 
