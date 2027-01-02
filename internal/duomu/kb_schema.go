@@ -411,20 +411,49 @@ func migrateKBEntityMetaCompressMode(db *sql.DB) error {
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=? WHERE compress_partial=1 AND compress_mode=''`, kbCompressModeLegacy); err != nil {
 		return err
 	}
-	// Preserve pending legacy topic distill state for archives that already have
-	// a queued/running kbLaneTopic job at upgrade time, so if a new message arrives
-	// before that job runs, the merged summary still distills once in legacy mode.
+	// Preserve pending legacy topic distill state for archives whose current
+	// summary still has an unfinished (pending/running) or stale-invalidated
+	// non-repair kbLaneTopic job linked to a finished compress job since the
+	// last completed non-repair topic distillation. Linking via the finished
+	// compress job's input_hash (rather than o.input_hash) handles every
+	// ordering with new incoming messages arriving before or after upgrade,
+	// while never triggering startup calls for settled archives, repair jobs,
+	// or genuinely failed legacy topic jobs.
+	const repairGlob = kbTopicRepairPrefix + "*"
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_mode=?
 		WHERE compress_partial=0 AND compress_mode=''
 			AND EXISTS (
 				SELECT 1 FROM kb_objects o
-				JOIN kb_jobs j ON j.object_id=o.object_id AND j.input_hash=o.input_hash
 				WHERE o.object_id=kb_entity_meta.object_id
 					AND o.kind IN ('chat','doc')
 					AND o.output_hash<>'' AND o.output_hash<>?
 					AND COALESCE(kb_entity_meta.distill_mark,'')<>o.output_hash
-					AND j.lane=? AND j.status IN ('pending','running')
-			)`, kbCompressModeLegacyNeedsDistill, kbSummaryInvalidated, kbLaneTopic); err != nil {
+					AND EXISTS (
+						SELECT 1 FROM kb_jobs c
+						JOIN kb_jobs j ON j.object_id=c.object_id AND j.input_hash=c.input_hash
+						WHERE c.object_id=o.object_id
+							AND c.lane=? AND c.status=?
+							AND c.rowid > COALESCE((
+								SELECT MAX(d.rowid) FROM kb_jobs d
+								WHERE d.object_id=o.object_id AND d.lane=? AND d.job_id NOT GLOB ? AND d.status IN ('done','skipped')
+							), 0)
+							AND j.lane=? AND j.job_id NOT GLOB ?
+							AND (j.status IN ('pending','running') OR (j.status=? AND j.last_error='stale input'))
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM kb_jobs f
+						WHERE f.object_id=o.object_id
+							AND f.lane=? AND f.job_id NOT GLOB ?
+							AND f.input_hash=(
+								SELECT c2.input_hash FROM kb_jobs c2
+								WHERE c2.object_id=o.object_id AND c2.lane=? AND c2.status=?
+								ORDER BY c2.rowid DESC LIMIT 1
+							)
+							AND (f.status IN ('done','skipped') OR (f.status=? AND f.last_error<>'stale input'))
+					)
+			)`, kbCompressModeLegacyNeedsDistill, kbSummaryInvalidated,
+		kbLaneCompress, kbJobDone, kbLaneTopic, repairGlob, kbLaneTopic, repairGlob, kbJobFailed,
+		kbLaneTopic, repairGlob, kbLaneCompress, kbJobDone, kbJobFailed); err != nil {
 		return err
 	}
 	return tx.Commit()

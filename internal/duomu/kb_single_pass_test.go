@@ -494,11 +494,11 @@ func TestKBPeopleRuleOnlyQualifiedCreateAndExistingStillUpdate(t *testing.T) {
 		t.Fatalf("unexpected people after ingest: %+v", titles)
 	}
 
-	// DM greeting compress: low-signal greeting note must NOT create GreetingPeer!
+	// DM greeting compress: model omits casual greeting sender (or returns empty note) -> MUST NOT create GreetingPeer!
 	dmGreetObj, _ := (&kbObjectStore{db: sp.kb.db}).get(kbObjectIDFor(events[0]))
 	if err := in.applyLaneResult(kbJob{Lane: kbLaneCompress, ObjectID: dmGreetObj.ID, InputHash: dmGreetObj.InputHash}, dmGreetObj, json.RawMessage(`{
 		"summary":"简单寒暄问候","one_line":"问候","importance":"P3","relevance":10,"tags":[],"projects":[],
-		"people":[{"name":"GreetingPeer","note":"私聊问候打招呼"}],
+		"people":[{"name":"GreetingPeer","note":""}],
 		"points":[]
 	}`)); err != nil {
 		t.Fatal(err)
@@ -514,11 +514,11 @@ func TestKBPeopleRuleOnlyQualifiedCreateAndExistingStillUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Group compress emits:
-	// - PhaseLead with concrete role -> MUST create profile!
-	// - PasserBy ("同步了一次排期") & OneOffFeedback ("反馈了一个小问题") -> MUST NOT create profile!
+	// Group compress follows compress.md:
+	// - PhaseLead emitted with concrete role -> MUST create profile!
+	// - PasserBy & OneOffFeedback omitted (or empty note) -> MUST NOT create profile!
 	// - GhostOwner (mentioned but never spoke in chat) -> MUST NOT fabricate/guess identity!
-	// - LegacyUser with low-signal note -> MUST keep existing profile and NOT overwrite real note!
+	// - LegacyUser omitted / empty note -> MUST keep existing profile and existing note untouched!
 	grpObj, _ := (&kbObjectStore{db: sp.kb.db}).get(kbObjectIDFor(events[2]))
 	if err := in.applyLaneResult(kbJob{Lane: kbLaneCompress, ObjectID: grpObj.ID, InputHash: grpObj.InputHash}, grpObj, json.RawMessage(`{
 		"summary":"## 进展\nPhaseLead 牵头四期交付，GhostOwner 负责本周压测",
@@ -529,10 +529,9 @@ func TestKBPeopleRuleOnlyQualifiedCreateAndExistingStillUpdate(t *testing.T) {
 		"projects":[{"name":"四期交付","kind":"short","aliases":[],"update":"PhaseLead 牵头四期交付，GhostOwner 负责本周压测","my_role":""}],
 		"people":[
 			{"name":"PhaseLead","note":"牵头四期交付"},
-			{"name":"PasserBy","note":"同步了一次排期"},
-			{"name":"OneOffFeedback","note":"反馈了一个小问题"},
+			{"name":"PasserBy","note":""},
 			{"name":"GhostOwner","note":"负责本周压测"},
-			{"name":"LegacyUser","note":"群成员"}
+			{"name":"LegacyUser","note":""}
 		],
 		"points":[{"topic":"压测分工","path":[],"kind":"fact","text":"GhostOwner 负责本周压测","why":"","when":"2026-12-23"}]
 	}`)); err != nil {

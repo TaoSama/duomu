@@ -1,13 +1,18 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -832,8 +837,8 @@ func TestKBExistingPersonPagesStayAndOnlyClearResponsibilityCreatesNewPage(t *te
 		t.Fatalf("expected lightweight provenance for DM sender, got %d (err=%v)", provCount, err)
 	}
 
-	// Compress all chats: model returns low-signal notes for CasualDM/CasualGroup,
-	// generic note for ExistingUser, and clear responsibility for OwnerUser.
+	// Compress all chats: following compress.md, the model omits casual/non-responsible
+	// participants (or leaves note empty) and emits only people with a clear responsibility.
 	sp.kb.clock = func() time.Time { return base.Add(kbCompressQuietWindow + time.Minute) }
 	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
 		switch {
@@ -845,7 +850,7 @@ func TestKBExistingPersonPagesStayAndOnlyClearResponsibilityCreatesNewPage(t *te
 				"relevance":50,
 				"tags":[],
 				"projects":[],
-				"people":[{"name":"ExistingUser","note":"同事"}],
+				"people":[],
 				"points":[]
 			}`), nil
 		case strings.Contains(req.User, "Casual DM"):
@@ -856,7 +861,7 @@ func TestKBExistingPersonPagesStayAndOnlyClearResponsibilityCreatesNewPage(t *te
 				"relevance":20,
 				"tags":[],
 				"projects":[],
-				"people":[{"name":"CasualDM","note":"回复收到"}],
+				"people":[{"name":"CasualDM","note":""}],
 				"points":[]
 			}`), nil
 		default:
@@ -868,7 +873,6 @@ func TestKBExistingPersonPagesStayAndOnlyClearResponsibilityCreatesNewPage(t *te
 				"tags":["发布"],
 				"projects":[],
 				"people":[
-					{"name":"CasualGroup","note":"群成员"},
 					{"name":"OwnerUser","note":"负责发布审批与灰度排障"}
 				],
 				"points":[]
@@ -1521,7 +1525,7 @@ func TestKBLegacyRollbackRespectsChatTopicCooldown(t *testing.T) {
 	}
 }
 
-func TestKBPersonPagesRequireClearResponsibility(t *testing.T) {
+func TestKBPersonPagesTrustModelAcrossLanguagesWithoutWordLists(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	sp.kb.cancel()
@@ -1542,13 +1546,30 @@ func TestKBPersonPagesRequireClearResponsibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Cover all three prompt qualification paths across Chinese, English, and Japanese:
+	//   1) clear owned deliverable/module (including the four phrasing variants that word lists broke)
+	//   2) explicit ongoing role
+	//   3) sustained direct collaboration with the user (even with no title/role keyword)
+	// plus structural rejections (omitted, empty note, bot, non-speaking ghost).
 	for _, ev := range []kbEvent{
 		{Source: "ext:larkx", Ref: "dm-existing-2", ChatName: "Existing DM", MsgID: "m1", Sender: "ExistingUser", SenderID: "u_existing_keep", ChatKind: "dm", At: base, Text: "同步一下进展"},
-		{Source: "ext:larkx", Ref: "dm-discuss", ChatName: "Discuss DM", MsgID: "m2", Sender: "DiscussionPeer", SenderID: "u_discuss", ChatKind: "dm", At: base, Text: "我也参与看看"},
-		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m3", Sender: "ForwardPeer", SenderID: "u_forward", ChatKind: "group", Mentioned: true, At: base, Text: "转发发布通知"},
-		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m4", Sender: "VaguePeer", SenderID: "u_vague", ChatKind: "group", Mentioned: true, At: base.Add(time.Second), Text: "在群里说了句"},
-		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m5", Sender: "OwnerPeer", SenderID: "u_owner_peer", ChatKind: "group", Mentioned: true, At: base.Add(2 * time.Second), Text: "我负责发布审批与灰度排障"},
-		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m6", Sender: "ArchPeer", SenderID: "u_arch_peer", ChatKind: "group", Mentioned: true, At: base.Add(3 * time.Second), Text: "长期协作网关架构"},
+		{Source: "ext:larkx", Ref: "dm-empty", ChatName: "Empty Note DM", MsgID: "m2", Sender: "EmptyNotePeer", SenderID: "u_empty", ChatKind: "dm", At: base, Text: "路过"},
+		// 1) Owned deliverable / module (zh, zh, ja, en)
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m3", Sender: "RelayOwner", SenderID: "u_relay_owner", ChatKind: "group", Mentioned: true, At: base, Text: "我负责消息转发模块"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m4", Sender: "ReminderOwner", SenderID: "u_reminder_owner", ChatKind: "group", Mentioned: true, At: base.Add(time.Second), Text: "我负责日程提醒服务"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m5", Sender: "TransferOwnerJP", SenderID: "u_jp_owner", ChatKind: "group", Mentioned: true, At: base.Add(2 * time.Second), Text: "データ転送基盤の開発担当です"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m6", Sender: "PipelineOwnerEN", SenderID: "u_en_owner", ChatKind: "group", Mentioned: true, At: base.Add(3 * time.Second), Text: "I manage the release pipeline"},
+		// 2) Explicit ongoing role (zh, en, ja)
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m7", Sender: "RolePeerZH", SenderID: "u_role_zh", ChatKind: "group", Mentioned: true, At: base.Add(4 * time.Second), Text: "安全评审归口"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m8", Sender: "RolePeerEN", SenderID: "u_role_en", ChatKind: "group", Mentioned: true, At: base.Add(5 * time.Second), Text: "Standing release captain for weekly cuts"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m9", Sender: "RolePeerJP", SenderID: "u_role_jp", ChatKind: "group", Mentioned: true, At: base.Add(6 * time.Second), Text: "定例リリースレビューの窓口"},
+		// 3) Sustained direct collaboration with the user (no title/role word needed, zh, en, ja)
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m10", Sender: "CollabPeerZH", SenderID: "u_collab_zh", ChatKind: "group", Mentioned: true, At: base.Add(7 * time.Second), Text: "每周一起核对灰度数据"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m11", Sender: "CollabPeerEN", SenderID: "u_collab_en", ChatKind: "group", Mentioned: true, At: base.Add(8 * time.Second), Text: "Pairs with me every sprint on rollout checks"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m12", Sender: "CollabPeerJP", SenderID: "u_collab_jp", ChatKind: "group", Mentioned: true, At: base.Add(9 * time.Second), Text: "私と毎スプリント一緒に検証を進めている"},
+		// Omitted casual participant & bot
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m13", Sender: "CasualOmitted", SenderID: "u_omitted", ChatKind: "group", Mentioned: true, At: base.Add(10 * time.Second), Text: "收到"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m14", Sender: "CI Bot", SenderID: "u_bot", ChatKind: "group", Mentioned: true, At: base.Add(11 * time.Second), Text: "Build green"},
 	} {
 		if err := in.enqueue(ev); err != nil {
 			t.Fatal(err)
@@ -1558,29 +1579,43 @@ func TestKBPersonPagesRequireClearResponsibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Raw ingest must never passively create new person pages.
+	var afterIngest int
+	if err := sp.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE kind='person'`).Scan(&afterIngest); err != nil || afterIngest != 1 {
+		t.Fatalf("after raw ingest want 1 existing person, got %d (err=%v)", afterIngest, err)
+	}
+
 	sp.kb.clock = func() time.Time { return base.Add(kbCompressQuietWindow + time.Minute) }
 	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
 		switch {
 		case strings.Contains(req.User, "Existing DM"):
 			return json.RawMessage(`{
 				"summary":"常规跟进","one_line":"跟进","importance":"P2","relevance":50,"tags":[],"projects":[],
-				"people":[{"name":"ExistingUser","note":"参与了讨论"}],
+				"people":[],
 				"points":[]
 			}`), nil
-		case strings.Contains(req.User, "Discuss DM"):
+		case strings.Contains(req.User, "Empty Note DM"):
 			return json.RawMessage(`{
-				"summary":"讨论","one_line":"讨论","importance":"P3","relevance":20,"tags":[],"projects":[],
-				"people":[{"name":"DiscussionPeer","note":"参与了讨论"}],
+				"summary":"路过","one_line":"路过","importance":"P3","relevance":20,"tags":[],"projects":[],
+				"people":[{"name":"EmptyNotePeer","note":"   "}],
 				"points":[]
 			}`), nil
 		default:
 			return json.RawMessage(`{
 				"summary":"发布分工","one_line":"发布分工","importance":"P1","relevance":85,"tags":[],"projects":[],
 				"people":[
-					{"name":"ForwardPeer","note":"转发了发布通知"},
-					{"name":"VaguePeer","note":"在群里发过言"},
-					{"name":"OwnerPeer","note":"负责发布审批与灰度排障"},
-					{"name":"ArchPeer","note":"后端架构师，长期协作核心服务"}
+					{"name":"RelayOwner","note":"负责消息转发模块"},
+					{"name":"ReminderOwner","note":"负责日程提醒服务"},
+					{"name":"TransferOwnerJP","note":"データ転送基盤の開発担当"},
+					{"name":"PipelineOwnerEN","note":"Manages the release pipeline"},
+					{"name":"RolePeerZH","note":"长期担任安全评审归口人"},
+					{"name":"RolePeerEN","note":"Standing release captain for weekly cuts"},
+					{"name":"RolePeerJP","note":"定例リリースレビューの継続窓口"},
+					{"name":"CollabPeerZH","note":"每周和我一起核对灰度与回滚指标"},
+					{"name":"CollabPeerEN","note":"Works with me every sprint on rollout checks"},
+					{"name":"CollabPeerJP","note":"私と毎スプリント一緒に検証を進めている"},
+					{"name":"CI Bot","note":"Runs CI builds"},
+					{"name":"GhostMention","note":"Mentioned without speaking"}
 				],
 				"points":[]
 			}`), nil
@@ -1606,26 +1641,27 @@ func TestKBPersonPagesRequireClearResponsibility(t *testing.T) {
 		}
 		got[title] = status
 	}
-	if len(got) != 3 || got["ExistingUser"] != kbObjectActive || got["OwnerPeer"] != kbObjectActive || got["ArchPeer"] != kbObjectActive {
-		t.Fatalf("unexpected person pages: %+v (want only ExistingUser, OwnerPeer, ArchPeer)", got)
+	wantTitles := []string{
+		"CollabPeerEN", "CollabPeerJP", "CollabPeerZH",
+		"ExistingUser",
+		"PipelineOwnerEN", "RelayOwner", "ReminderOwner",
+		"RolePeerEN", "RolePeerJP", "RolePeerZH",
+		"TransferOwnerJP",
+	}
+	if len(got) != len(wantTitles) {
+		t.Fatalf("unexpected person pages: %+v (want %v)", got, wantTitles)
+	}
+	for _, want := range wantTitles {
+		if got[want] != kbObjectActive {
+			t.Fatalf("missing active person page %q in %+v", want, got)
+		}
 	}
 	existingMeta, err := loadKBEntityMeta(sp.db, existingID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if existingMeta.Note != "原有负责人角色" {
-		t.Fatalf("vague note overwrote existing person note: got %q", existingMeta.Note)
-	}
-	// Direct helper checks for multilingual and edge cases.
-	for _, reject := range []string{"参与了讨论", "转发了发布通知", "转发了负责人通知", "在群里发过言", "Joined the discussion", "Forwarded release notice", "Joined the spam thread", "Did not mislead the group"} {
-		if kbIsQualifiedPersonNote(reject) {
-			t.Fatalf("expected note %q to be rejected", reject)
-		}
-	}
-	for _, accept := range []string{"负责发布审批与灰度排障", "牵头四期交付", "后端架构师，长期协作核心服务", "Release owner for rollout", "Release lead for v2", "PM for release schedule", "リリース担当者"} {
-		if !kbIsQualifiedPersonNote(accept) {
-			t.Fatalf("expected note %q to be accepted", accept)
-		}
+		t.Fatalf("existing person note altered when omitted from compress: got %q", existingMeta.Note)
 	}
 }
 
@@ -1854,4 +1890,942 @@ func TestKBSinglePassCompletedSourceRepairsLegacyMixedPoint(t *testing.T) {
 	if repairs != 1 {
 		t.Fatalf("completed single-pass source must enqueue 1 repair job when mixed sibling becomes hidden, got %d", repairs)
 	}
+}
+
+// TestKBModeSwitchBothDirectionsWithMidwayRestart verifies the unified
+// upgrade/rollback/mode-switch job rule across real SQLite close & engine
+// restarts in both directions:
+//   - work already queued or half-done finishes exactly once in its started mode,
+//   - finished content is never re-extracted on restart or mode switch,
+//   - switching either direction neither repeats nor strands any job.
+func TestKBModeSwitchBothDirectionsWithMidwayRestart(t *testing.T) {
+	openEnv := func(dir string, first bool) (*Super, func(method, path string, body any) *httptest.ResponseRecorder, func()) {
+		t.Helper()
+		dbPath := filepath.Join(dir, "herd.db")
+		var (
+			db  *sql.DB
+			err error
+		)
+		if first {
+			db, err = openFreshTestDB(dbPath)
+		} else {
+			db, err = openDB(dbPath)
+		}
+		if err != nil {
+			t.Fatalf("open db (first=%v): %v", first, err)
+		}
+		st, err := loadState(db)
+		if err != nil {
+			db.Close()
+			t.Fatalf("loadState: %v", err)
+		}
+		srv := &Server{token: "test-tok", home: dir, web: fstest.MapFS{}}
+		sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
+		srv.sup = sp
+		engine, err := newKBEngine(sp)
+		if err != nil {
+			db.Close()
+			t.Fatalf("newKBEngine: %v", err)
+		}
+		sp.kb = engine
+		mux := http.NewServeMux()
+		srv.extRoutes(mux)
+		srv.kbRoutes(mux)
+		srv.superRoutes(mux)
+		call := func(method, path string, body any) *httptest.ResponseRecorder {
+			var rd *bytes.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rd = bytes.NewReader(b)
+			} else {
+				rd = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(method, path, rd)
+			req.Header.Set("Authorization", "Bearer test-tok")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			return rec
+		}
+		if !first {
+			sp.kb.start()
+			if !sp.kbOn() {
+				sp.kb.stop()
+				db.Close()
+				t.Fatal("reopened KB engine did not reach on state from persisted settings")
+			}
+			sp.kb.cancel()
+			sp.kb.wg.Wait()
+		}
+		cleanup := func() {
+			sp.kb.stop()
+			db.Close()
+		}
+		return sp, call, cleanup
+	}
+
+	setMode := func(call func(string, string, any) *httptest.ResponseRecorder, sp *Super, legacy bool) {
+		t.Helper()
+		cur := sp.kb.currentSettings()
+		res := call("POST", "/api/super/kb/settings", map[string]any{
+			"enabled":        true,
+			"auto_fade":      cur.AutoFade,
+			"version":        cur.Version,
+			"legacy_extract": legacy,
+		})
+		if res.Code != http.StatusOK {
+			t.Fatalf("POST /api/super/kb/settings legacy=%v: %d %s", legacy, res.Code, res.Body.String())
+		}
+	}
+
+	longBody := strings.Repeat("A", kbJobInputMaxBytes+2048) + " TAIL_MARKER_END"
+
+	t.Run("legacy_to_single_pass_with_midway_restart", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx := context.Background()
+		now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+
+		sp, call, closeEnv := openEnv(dir, true)
+		closed := false
+		defer func() {
+			if !closed {
+				closeEnv()
+			}
+		}()
+		setMode(call, sp, true)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		sp.kb.clock = func() time.Time { return now }
+		in := sp.kb.ingest
+
+		// 1) Finished legacy chat (must never re-run after switch/restart).
+		doneEv := kbEvent{Source: "ext:larkx", Ref: "done-legacy-dm", ChatName: "DoneLegacyChat", MsgID: "d1", ChatKind: "dm", At: now, Text: "Already finished legacy fact"}
+		// 2) Multi-chunk legacy chat (chunk 1 runs before switch/restart, chunk 2 after).
+		chunkEv := kbEvent{Source: "ext:larkx", Ref: "chunk-legacy-dm", ChatName: "ChunkLegacyChat", MsgID: "c1", ChatKind: "dm", At: now, Text: longBody}
+		// 3) Queued legacy topic chat that receives a new message right after switch.
+		staleEv := kbEvent{Source: "ext:larkx", Ref: "queued-topic-dm", ChatName: "QueuedTopicChat", MsgID: "q1", ChatKind: "dm", At: now, Text: "PRIOR_LEGACY_FACT"}
+		for _, ev := range []kbEvent{doneEv, chunkEv, staleEv} {
+			if err := in.enqueue(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := in.drainDue(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		chunkID := kbObjectIDFor(chunkEv)
+
+		// 4) Legacy project with 40 log rows and a pre-upgrade queued log:40 job.
+		seedAutoProject(t, sp, "auto-project-restart-slice", "SliceRestartProj", kbEntityMeta{})
+		seedKBNode(t, sp, "chat-src-restart", kbKindChat, "RestartSrc")
+		for i := 0; i < 40; i++ {
+			if _, err := sp.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
+				VALUES('auto-project-restart-slice','chat-src-restart','RestartSrc',?,?,?)`,
+				fmt.Sprint(i), strings.Repeat("记", 100)+fmt.Sprintf("item%02d", i), now.Unix()+int64(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := in.enqueueJob(kbLaneTopic, "auto-project-restart-slice", "log:40"); err != nil {
+			t.Fatal(err)
+		}
+
+		counts := map[string]int{}
+		seenProjectItems := 0
+		chunk2SawTail := false
+		chunk2SawPoints := false
+		makeExec := func() kbModelExecutor {
+			return kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+				switch {
+				case strings.Contains(r.User, "DoneLegacyChat"):
+					counts["done:"+r.Lane]++
+					if r.Lane == kbLaneCompress {
+						return json.RawMessage(`{"summary":"DoneLegacy summary","one_line":"done","importance":"P2","relevance":60,"tags":[],"projects":[],"people":[]}`), nil
+					}
+					return json.RawMessage(`{"points":[{"topic":"DoneLegacy","path":[],"kind":"fact","text":"DoneLegacy fact","why":"","when":"2026-12-25"}]}`), nil
+				case strings.Contains(r.User, "ChunkLegacyChat"):
+					counts["chunk:"+r.Lane]++
+					if r.Lane == kbLaneCompress {
+						if counts["chunk:"+kbLaneCompress] == 2 {
+							chunk2SawTail = strings.Contains(r.User, "TAIL_MARKER_END")
+							chunk2SawPoints = strings.Contains(r.System, "- points：")
+						}
+						return json.RawMessage(`{"summary":"ChunkLegacy summary","one_line":"chunk","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[]}`), nil
+					}
+					return json.RawMessage(`{"points":[{"topic":"ChunkLegacy","path":[],"kind":"fact","text":"ChunkLegacy combined fact","why":"","when":"2026-12-25"}]}`), nil
+				case strings.Contains(r.User, "QueuedTopicChat"):
+					counts["queued:"+r.Lane]++
+					if r.Lane == kbLaneCompress {
+						return json.RawMessage(`{"summary":"PRIOR_LEGACY_FACT\nfollowup","one_line":"queued","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[]}`), nil
+					}
+					return json.RawMessage(`{"points":[{"topic":"QueuedTopic","path":[],"kind":"fact","text":"PRIOR_LEGACY_FACT","why":"","when":"2026-12-25"}]}`), nil
+				case strings.Contains(r.User, "SliceRestartProj"):
+					counts["proj:"+r.Lane]++
+					seenProjectItems += strings.Count(r.User, "item")
+					return json.RawMessage(`{"points":[]}`), nil
+				default:
+					return json.RawMessage(`{"note":"ok","ops":[]}`), nil
+				}
+			})
+		}
+
+		sp.kb.executor = makeExec()
+		now = now.Add(kbCompressQuietWindow + time.Minute)
+		// Tick 1: compresses DoneLegacyChat, ChunkLegacyChat (chunk 1 only), QueuedTopicChat, and runs SliceRestartProj slice 1 (17/40).
+		if err := in.scheduleGeneration(); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.runDueJobs(ctx, 20); err != nil {
+			t.Fatal(err)
+		}
+		// Schedule legacy topic jobs for DoneLegacyChat and QueuedTopicChat; run ONLY DoneLegacyChat's topic job so ChunkLegacyChat chunk 2 and QueuedTopicChat topic stay pending.
+		if err := in.scheduleGeneration(); err != nil {
+			t.Fatal(err)
+		}
+		doneID := kbObjectIDFor(doneEv)
+		if _, err := sp.db.Exec(`UPDATE kb_jobs SET next_run_at=? WHERE status='pending' AND NOT (lane=? AND object_id=?)`, time.Now().Unix()+3600, kbLaneTopic, doneID); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.runDueJobs(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.db.Exec(`UPDATE kb_jobs SET next_run_at=0 WHERE status='pending'`); err != nil {
+			t.Fatal(err)
+		}
+
+		// Verify midway state before restart: ChunkLegacyChat has partial=1, compress_mode=legacy, offset>0; SliceRestartProj at 17/40.
+		chunkMeta, err := loadKBEntityMeta(sp.db, chunkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if chunkMeta.CompressMode != kbCompressModeLegacy || chunkMeta.CoveredOffset == 0 {
+			t.Fatalf("midway chunk meta = %+v, want legacy mode with offset>0", chunkMeta)
+		}
+		if seenProjectItems != 17 {
+			t.Fatalf("midway project slice items = %d, want 17", seenProjectItems)
+		}
+
+		// Persist switch to single-pass, simulate an in-flight crash (expired running lease on chunk 2), and close SQLite.
+		setMode(call, sp, false)
+		if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=? WHERE object_id=? AND lane=? AND status=?`,
+			kbJobRunning, time.Now().Unix()-10, chunkID, kbLaneCompress, kbJobPending); err != nil {
+			t.Fatal(err)
+		}
+		closeEnv()
+		closed = true
+
+		// Real restart onto the same SQLite DB.
+		sp, call, closeEnv = openEnv(dir, false)
+		closed = false
+		if !sp.kb.singlePassExtract() {
+			t.Fatal("expected single-pass mode persisted across restart")
+		}
+		sp.kb.clock = func() time.Time { return now }
+		sp.kb.executor = makeExec()
+		in = sp.kb.ingest
+
+		// New message arrives on QueuedTopicChat before its queued legacy topic job runs.
+		staleEv.MsgID, staleEv.Text, staleEv.At = "q2", "followup", now
+		if err := in.enqueue(staleEv); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.drainDue(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(kbCompressQuietWindow + time.Minute)
+		for range 4 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Advance past the 30-minute project quiet gate so the final 6 (<8) rows drain to 40/40.
+		now = now.Add(kbTopicProjectDistillQuiet + time.Minute)
+		for range 2 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if counts["done:compress"] != 1 || counts["done:topic"] != 1 {
+			t.Fatalf("finished legacy chat re-ran across switch/restart: %+v", counts)
+		}
+		if counts["chunk:compress"] != 2 || counts["chunk:topic"] != 1 || !chunk2SawTail || chunk2SawPoints {
+			t.Fatalf("half-done legacy chunk failed after restart: counts=%+v sawTail=%v sawPoints=%v", counts, chunk2SawTail, chunk2SawPoints)
+		}
+		if counts["queued:compress"] != 2 || counts["queued:topic"] != 1 {
+			t.Fatalf("queued legacy topic chat failed after restart+new message: counts=%+v", counts)
+		}
+		if seenProjectItems != 40 {
+			t.Fatalf("project slices after restart saw %d items, want 40", seenProjectItems)
+		}
+
+		// Switch BACK to legacy, restart again, advance 24h, and verify zero repeats.
+		setMode(call, sp, true)
+		closeEnv()
+		closed = true
+		sp, call, closeEnv = openEnv(dir, false)
+		closed = false
+		if sp.kb.singlePassExtract() {
+			t.Fatal("expected legacy_extract=true persisted across second restart")
+		}
+		now = now.Add(24 * time.Hour)
+		sp.kb.clock = func() time.Time { return now }
+		sp.kb.executor = makeExec()
+		in = sp.kb.ingest
+		beforeCounts := fmt.Sprint(counts)
+		for range 3 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if fmt.Sprint(counts) != beforeCounts {
+			t.Fatalf("switching back to legacy after completion repeated work: before=%s after=%+v", beforeCounts, counts)
+		}
+	})
+
+	t.Run("single_pass_to_legacy_with_midway_restart", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx := context.Background()
+		now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+		sp, call, closeEnv := openEnv(dir, true)
+		closed := false
+		defer func() {
+			if !closed {
+				closeEnv()
+			}
+		}()
+		setMode(call, sp, false)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		sp.kb.clock = func() time.Time { return now }
+		in := sp.kb.ingest
+
+		doneEv := kbEvent{Source: "ext:larkx", Ref: "done-sp-dm", ChatName: "DoneSingleChat", MsgID: "s1", ChatKind: "dm", At: now, Text: "Single-pass finished fact"}
+		chunkEv := kbEvent{Source: "ext:larkx", Ref: "chunk-sp-dm", ChatName: "ChunkSingleChat", MsgID: "c1", ChatKind: "dm", At: now, Text: longBody}
+		for _, ev := range []kbEvent{doneEv, chunkEv} {
+			if err := in.enqueue(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := in.drainDue(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		chunkID := kbObjectIDFor(chunkEv)
+
+		counts := map[string]int{}
+		chunk2SawTail := false
+		chunk2SawPoints := false
+		makeExec := func() kbModelExecutor {
+			return kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+				switch {
+				case strings.Contains(r.User, "DoneSingleChat"):
+					counts["done:"+r.Lane]++
+					return json.RawMessage(`{
+						"summary":"DoneSingle summary","one_line":"done","importance":"P1","relevance":80,"tags":[],
+						"projects":[{"name":"SingleProj","kind":"short","aliases":[],"update":"single-pass log entry","my_role":""}],
+						"people":[],
+						"points":[{"topic":"DoneSingle","path":[],"kind":"fact","text":"DoneSingle fact","why":"","when":"2026-12-26"}]
+					}`), nil
+				case strings.Contains(r.User, "ChunkSingleChat"):
+					counts["chunk:"+r.Lane]++
+					if r.Lane == kbLaneCompress && counts["chunk:"+kbLaneCompress] == 2 {
+						chunk2SawTail = strings.Contains(r.User, "TAIL_MARKER_END")
+						chunk2SawPoints = strings.Contains(r.System, "- points：")
+					}
+					return json.RawMessage(`{
+						"summary":"ChunkSingle summary","one_line":"chunk","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[],
+						"points":[{"topic":"ChunkSingle","path":[],"kind":"fact","text":"ChunkSingle fact","why":"","when":"2026-12-26"}]
+					}`), nil
+				case r.Lane == kbLaneProjectRefresh:
+					return json.RawMessage(`{"summary":"Proj","one_line":"p","goal":"g","kind":"short","status":"active","importance":"P1","relevance":80,"tags":[],"keywords":[]}`), nil
+				case r.Lane == kbLaneTopic && strings.Contains(r.User, "SingleProj"):
+					counts["proj:"+r.Lane]++
+					return json.RawMessage(`{"points":[]}`), nil
+				default:
+					return json.RawMessage(`{"note":"ok","ops":[]}`), nil
+				}
+			})
+		}
+
+		sp.kb.executor = makeExec()
+		now = now.Add(kbCompressQuietWindow + time.Minute)
+		if err := in.scheduleGeneration(); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.runDueJobs(ctx, 20); err != nil {
+			t.Fatal(err)
+		}
+
+		chunkMeta, err := loadKBEntityMeta(sp.db, chunkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if chunkMeta.CompressMode != kbCompressModeSinglePass || chunkMeta.CoveredOffset == 0 {
+			t.Fatalf("midway single-pass chunk meta = %+v, want single_pass mode with offset>0", chunkMeta)
+		}
+
+		// Persist rollback to legacy, expire chunk 2 running lease, and close SQLite.
+		setMode(call, sp, true)
+		if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=? WHERE object_id=? AND lane=? AND status=?`,
+			kbJobRunning, time.Now().Unix()-10, chunkID, kbLaneCompress, kbJobPending); err != nil {
+			t.Fatal(err)
+		}
+		closeEnv()
+		closed = true
+
+		// Real restart onto the same SQLite DB (now in legacy mode).
+		sp, call, closeEnv = openEnv(dir, false)
+		closed = false
+		if sp.kb.singlePassExtract() {
+			t.Fatal("expected legacy mode persisted across restart")
+		}
+		sp.kb.clock = func() time.Time { return now }
+		sp.kb.executor = makeExec()
+		in = sp.kb.ingest
+
+		for range 4 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Advance 24h past legacy topic cooldown to prove neither finished nor resumed single-pass chats get re-distilled.
+		now = now.Add(24 * time.Hour)
+		for range 3 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if counts["done:compress"] != 1 || counts["done:topic"] != 0 || counts["proj:topic"] != 0 {
+			t.Fatalf("finished single-pass chat/project re-ran after rollback+restart: %+v", counts)
+		}
+		if counts["chunk:compress"] != 2 || counts["chunk:topic"] != 0 || !chunk2SawTail || !chunk2SawPoints {
+			t.Fatalf("half-done single-pass chunk failed after rollback+restart: counts=%+v sawTail=%v sawPoints=%v", counts, chunk2SawTail, chunk2SawPoints)
+		}
+
+		// Switch BACK to single-pass, restart again, advance 24h, and verify zero repeats.
+		setMode(call, sp, false)
+		closeEnv()
+		closed = true
+		sp, call, closeEnv = openEnv(dir, false)
+		closed = false
+		if !sp.kb.singlePassExtract() {
+			t.Fatal("expected single-pass mode persisted across second restart")
+		}
+		now = now.Add(24 * time.Hour)
+		sp.kb.clock = func() time.Time { return now }
+		sp.kb.executor = makeExec()
+		in = sp.kb.ingest
+		beforeCounts := fmt.Sprint(counts)
+		for range 3 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if fmt.Sprint(counts) != beforeCounts {
+			t.Fatalf("switching back to single-pass repeated work: before=%s after=%+v", beforeCounts, counts)
+		}
+	})
+}
+
+// TestKBUpgradeAllEventOrdersWithRestartAndRollback exhaustively verifies every
+// temporal order of the four upgrade-race events:
+//   - compress done (ALPHA)
+//   - topic pending
+//   - new message (HELLO)
+//   - upgrade (pre-upgrade schema migration -> single-pass)
+//
+// Each order includes a real SQLite close + engine restart midway and a switch
+// back to legacy_extract=true after completion, proving both the old fact
+// (ALPHA) and the new message fact (HELLO) are extracted exactly once, with
+// negative controls ensuring settled/cooldown/genuinely-failed archives do not
+// trigger startup model calls.
+func TestKBUpgradeAllEventOrdersWithRestartAndRollback(t *testing.T) {
+	openEnv := func(dir string, first bool) (*Super, func(method, path string, body any) *httptest.ResponseRecorder, func()) {
+		t.Helper()
+		dbPath := filepath.Join(dir, "herd.db")
+		var (
+			db  *sql.DB
+			err error
+		)
+		if first {
+			db, err = openFreshTestDB(dbPath)
+		} else {
+			db, err = openDB(dbPath)
+		}
+		if err != nil {
+			t.Fatalf("open db (first=%v): %v", first, err)
+		}
+		st, err := loadState(db)
+		if err != nil {
+			db.Close()
+			t.Fatalf("loadState: %v", err)
+		}
+		srv := &Server{token: "test-tok", home: dir, web: fstest.MapFS{}}
+		sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
+		srv.sup = sp
+		engine, err := newKBEngine(sp)
+		if err != nil {
+			db.Close()
+			t.Fatalf("newKBEngine: %v", err)
+		}
+		sp.kb = engine
+		mux := http.NewServeMux()
+		srv.extRoutes(mux)
+		srv.kbRoutes(mux)
+		srv.superRoutes(mux)
+		call := func(method, path string, body any) *httptest.ResponseRecorder {
+			var rd *bytes.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rd = bytes.NewReader(b)
+			} else {
+				rd = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(method, path, rd)
+			req.Header.Set("Authorization", "Bearer test-tok")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			return rec
+		}
+		if !first {
+			sp.kb.start()
+			if !sp.kbOn() {
+				sp.kb.stop()
+				db.Close()
+				t.Fatal("reopened KB engine did not start")
+			}
+			sp.kb.cancel()
+			sp.kb.wg.Wait()
+		}
+		return sp, call, func() {
+			sp.kb.stop()
+			db.Close()
+		}
+	}
+
+	setMode := func(call func(string, string, any) *httptest.ResponseRecorder, sp *Super, legacy bool) {
+		t.Helper()
+		cur := sp.kb.currentSettings()
+		res := call("POST", "/api/super/kb/settings", map[string]any{
+			"enabled":        true,
+			"auto_fade":      cur.AutoFade,
+			"version":        cur.Version,
+			"legacy_extract": legacy,
+		})
+		if res.Code != http.StatusOK {
+			t.Fatalf("POST settings legacy=%v: %d %s", legacy, res.Code, res.Body.String())
+		}
+	}
+
+	downgradeAndUpgrade := func(sp *Super) {
+		t.Helper()
+		for _, q := range []string{
+			`ALTER TABLE kb_entity_meta DROP COLUMN covered_offset`,
+			`ALTER TABLE kb_entity_meta DROP COLUMN compress_mode`,
+			`ALTER TABLE kb_project_log DROP COLUMN distilled`,
+			`DROP TABLE IF EXISTS kb_point_rejections`,
+		} {
+			if _, err := sp.db.Exec(q); err != nil {
+				t.Fatalf("downgrade %q: %v", q, err)
+			}
+		}
+		if err := ensureKBSchema(sp.db, sp.kb.store); err != nil {
+			t.Fatalf("upgrade ensureKBSchema: %v", err)
+		}
+	}
+
+	type orderCase struct {
+		name string
+		run  func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(legacy bool), ingest func(id, text string), tick func(), now *time.Time)
+	}
+
+	orders := []orderCase{
+		{
+			name: "C_T_U_M",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C done
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T pending
+				}
+				downgradeAndUpgrade(*sp) // U
+				restart(false)           // restart midway in single-pass before M
+				ingest("m2", "HELLO_NEW_FACT")
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_T_M_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C done
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T pending
+				}
+				ingest("m2", "HELLO_NEW_FACT") // M arrives BEFORE upgrade!
+				downgradeAndUpgrade(*sp)       // U with o.input_hash != T.input_hash
+				restart(false)                 // real restart midway
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_T_M_Tstale_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C done
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T pending
+				}
+				// M arrives, T executes and fails with 'stale input' BEFORE upgrade (without compressing M yet).
+				ev := kbEvent{Source: "ext:larkx", Ref: "order-dm", ChatName: "OrderChat", MsgID: "m2", ChatKind: "dm", At: *now, Text: "HELLO_NEW_FACT"}
+				if err := (*sp).kb.ingest.enqueue(ev); err != nil {
+					t.Fatal(err)
+				}
+				if err := (*sp).kb.ingest.drainDue(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+				if err := (*sp).kb.ingest.runDueJobs(context.Background(), 10); err != nil {
+					t.Fatal(err) // T fails 'stale input'
+				}
+				downgradeAndUpgrade(*sp) // U after T already failed 'stale input'
+				restart(false)           // real restart midway
+				*now = (*now).Add(kbCompressQuietWindow + time.Minute)
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_T_M_Tstale_C2_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C1 done
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T1 pending
+				}
+				ingest("m2", "HELLO_NEW_FACT")
+				tick() // T1 fails 'stale input' AND C2 finishes before T2 is queued!
+				downgradeAndUpgrade(*sp)
+				restart(false)
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "C_T_U_Tdone_M",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ingest("m1", "ALPHA_OLD_FACT")
+				tick() // C done
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T pending
+				}
+				downgradeAndUpgrade(*sp) // U
+				restart(false)           // restart midway
+				tick()                   // T completes ALPHA in legacy mode
+				ingest("m2", "HELLO_NEW_FACT")
+				for range 4 {
+					tick() // M runs single-pass inline for HELLO
+				}
+			},
+		},
+		{
+			name: "M_C_T_U",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				for _, msg := range []struct{ id, text string }{{"m1", "ALPHA_OLD_FACT"}, {"m2", "HELLO_NEW_FACT"}} {
+					ev := kbEvent{Source: "ext:larkx", Ref: "order-dm", ChatName: "OrderChat", MsgID: msg.id, ChatKind: "dm", At: *now, Text: msg.text}
+					if err := (*sp).kb.ingest.enqueue(ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := (*sp).kb.ingest.drainDue(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+				*now = (*now).Add(kbCompressQuietWindow + time.Minute)
+				tick() // C done (both ALPHA + HELLO)
+				if err := (*sp).kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err) // T pending
+				}
+				downgradeAndUpgrade(*sp) // U
+				restart(false)           // restart midway
+				for range 4 {
+					tick()
+				}
+			},
+		},
+		{
+			name: "U_M_C",
+			run: func(t *testing.T, sp **Super, call *func(string, string, any) *httptest.ResponseRecorder, restart func(bool), ingest func(string, string), tick func(), now *time.Time) {
+				ev := kbEvent{Source: "ext:larkx", Ref: "order-dm", ChatName: "OrderChat", MsgID: "m1", ChatKind: "dm", At: *now, Text: "ALPHA_OLD_FACT"}
+				if err := (*sp).kb.ingest.enqueue(ev); err != nil {
+					t.Fatal(err)
+				}
+				if err := (*sp).kb.ingest.drainDue(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+				downgradeAndUpgrade(*sp) // U before any compress ran
+				restart(false)           // restart midway
+				ingest("m2", "HELLO_NEW_FACT")
+				for range 4 {
+					tick() // single-pass extracts both ALPHA and HELLO inline
+				}
+			},
+		},
+	}
+
+	for _, tc := range orders {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := context.Background()
+			now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+			sp, call, closeEnv := openEnv(dir, true)
+			closed := false
+			defer func() {
+				if !closed {
+					closeEnv()
+				}
+			}()
+			setMode(call, sp, true)
+			sp.kb.cancel()
+			sp.kb.wg.Wait()
+
+			extracted := map[string]int{}
+			makeExec := func() kbModelExecutor {
+				return kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+					switch r.Lane {
+					case kbLaneCompress:
+						singlePass := strings.Contains(r.System, "- points：")
+						hasAlpha := strings.Contains(r.User, "ALPHA_OLD_FACT")
+						hasHello := strings.Contains(r.User, "HELLO_NEW_FACT")
+						var sumParts []string
+						if hasAlpha {
+							sumParts = append(sumParts, "ALPHA_OLD_FACT")
+						}
+						if hasHello {
+							sumParts = append(sumParts, "HELLO_NEW_FACT")
+						}
+						summary := strings.Join(sumParts, "\n")
+						if !singlePass {
+							b, _ := json.Marshal(map[string]any{
+								"summary": summary, "one_line": "s", "importance": "P1", "relevance": 80,
+								"tags": []string{}, "projects": []any{}, "people": []any{},
+							})
+							return b, nil
+						}
+						// Single-pass prompt only extracts points from "# 新消息" (not from existing summary context).
+						newMsgPart := r.User
+						if idx := strings.Index(r.User, "# 新消息"); idx >= 0 {
+							newMsgPart = r.User[idx:]
+						}
+						var pts []map[string]any
+						if strings.Contains(newMsgPart, "ALPHA_OLD_FACT") {
+							extracted["ALPHA"]++
+							pts = append(pts, map[string]any{"topic": "AlphaTopic", "path": []string{}, "kind": "fact", "text": "ALPHA_OLD_FACT", "why": "", "when": "2026-12-27"})
+						}
+						if strings.Contains(newMsgPart, "HELLO_NEW_FACT") {
+							extracted["HELLO"]++
+							pts = append(pts, map[string]any{"topic": "HelloTopic", "path": []string{}, "kind": "fact", "text": "HELLO_NEW_FACT", "why": "", "when": "2026-12-27"})
+						}
+						b, _ := json.Marshal(map[string]any{
+							"summary": summary, "one_line": "s", "importance": "P1", "relevance": 80,
+							"tags": []string{}, "projects": []any{}, "people": []any{}, "points": pts,
+						})
+						return b, nil
+					case kbLaneTopic:
+						var pts []map[string]any
+						if strings.Contains(r.User, "ALPHA_OLD_FACT") {
+							extracted["ALPHA"]++
+							pts = append(pts, map[string]any{"topic": "AlphaTopic", "path": []string{}, "kind": "fact", "text": "ALPHA_OLD_FACT", "why": "", "when": "2026-12-27"})
+						}
+						if strings.Contains(r.User, "HELLO_NEW_FACT") {
+							extracted["HELLO"]++
+							pts = append(pts, map[string]any{"topic": "HelloTopic", "path": []string{}, "kind": "fact", "text": "HELLO_NEW_FACT", "why": "", "when": "2026-12-27"})
+						}
+						b, _ := json.Marshal(map[string]any{"points": pts})
+						return b, nil
+					default:
+						return json.RawMessage(`{"note":"ok","ops":[]}`), nil
+					}
+				})
+			}
+			attach := func() {
+				sp.kb.clock = func() time.Time { return now }
+				sp.kb.executor = makeExec()
+			}
+			attach()
+
+			restart := func(legacy bool) {
+				setMode(call, sp, legacy)
+				closeEnv()
+				closed = true
+				sp, call, closeEnv = openEnv(dir, false)
+				closed = false
+				if sp.kb.singlePassExtract() == legacy {
+					t.Fatalf("persisted legacy=%v mismatch after restart", legacy)
+				}
+				attach()
+			}
+			ingest := func(id, text string) {
+				ev := kbEvent{Source: "ext:larkx", Ref: "order-dm", ChatName: "OrderChat", MsgID: id, ChatKind: "dm", At: now, Text: text}
+				if err := sp.kb.ingest.enqueue(ev); err != nil {
+					t.Fatal(err)
+				}
+				if err := sp.kb.ingest.drainDue(ctx, 10); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(kbCompressQuietWindow + time.Minute)
+			}
+			tick := func() {
+				if err := sp.kb.ingest.scheduleGeneration(); err != nil {
+					t.Fatal(err)
+				}
+				if err := sp.kb.ingest.runDueJobs(ctx, 20); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			tc.run(t, &sp, &call, restart, ingest, tick, &now)
+
+			// Advance 24h in single-pass, then switch BACK to legacy + real restart + advance 24h.
+			now = now.Add(24 * time.Hour)
+			tick()
+			restart(true)
+			now = now.Add(24 * time.Hour)
+			for range 3 {
+				tick()
+			}
+
+			if extracted["ALPHA"] != 1 || extracted["HELLO"] != 1 {
+				t.Fatalf("%s: extracted counts = %+v, want ALPHA=1 HELLO=1", tc.name, extracted)
+			}
+			var alphaStored, helloStored int
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_topic_points WHERE text='ALPHA_OLD_FACT'`).Scan(&alphaStored); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_topic_points WHERE text='HELLO_NEW_FACT'`).Scan(&helloStored); err != nil {
+				t.Fatal(err)
+			}
+			if alphaStored != 1 || helloStored != 1 {
+				t.Fatalf("%s: stored topic points alpha=%d hello=%d, want 1/1", tc.name, alphaStored, helloStored)
+			}
+		})
+	}
+
+	// Negative controls: settled archive, cooldown archive (no queued topic since
+	// last done topic), and archive whose latest topic job genuinely failed
+	// ('upstream_error') must NOT be marked legacy_needs_distill on upgrade.
+	t.Run("negative_controls_no_startup_calls", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx := context.Background()
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+		sp, call, closeEnv := openEnv(dir, true)
+		defer closeEnv()
+		setMode(call, sp, true)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		sp.kb.clock = func() time.Time { return now }
+
+		seedArchive := func(id, inHash, outHash, distillMark string, distillAt int64) {
+			seedKBNode(t, sp, id, kbKindChat, id)
+			if _, err := sp.db.Exec(`UPDATE kb_objects SET input_hash=?, output_hash=?, last_seen_at=?, updated_at=? WHERE object_id=?`,
+				inHash, outHash, now.Add(-2*time.Hour).Unix(), now.Add(-2*time.Hour).Unix(), id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sp.db.Exec(`INSERT INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,ts) VALUES('ext:larkx',?,?,?,'lh','bh',?)`,
+				id, id, "chats/"+id+"/events.jsonl", now.Add(-2*time.Hour).Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if err := saveKBEntityMetaTx(sp.db, kbEntityMeta{ObjectID: id, DistillMark: distillMark, DistillAt: distillAt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 1) Cooldown chat: had an older stale topic job on H0, then a DONE topic on H1, then a cooldown compress on H2 (no topic job for H2).
+		seedArchive("neg-cooldown", "h2", "out2", "out1", now.Add(-2*time.Hour).Unix())
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('nc-c0','compress','neg-cooldown','c:0','done','h0','',100,100),
+			('nc-t0','topic','neg-cooldown','t:0','failed','h0','stale input',101,101),
+			('nc-c1','compress','neg-cooldown','c:1','done','h1','',102,102),
+			('nc-t1','topic','neg-cooldown','t:1','done','h1','',103,103),
+			('nc-c2','compress','neg-cooldown','c:2','done','h2','',104,104)`); err != nil {
+			t.Fatal(err)
+		}
+		// 2) Genuinely failed latest topic job (upstream_error after earlier stale job).
+		seedArchive("neg-failed", "hf2", "outf2", "", 0)
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('nf-c1','compress','neg-failed','cf:1','done','hf1','',100,100),
+			('nf-t1','topic','neg-failed','tf:1','failed','hf1','stale input',101,101),
+			('nf-c2','compress','neg-failed','cf:2','done','hf2','',102,102),
+			('nf-t2','topic','neg-failed','tf:2','failed','hf2','upstream_error',103,103)`); err != nil {
+			t.Fatal(err)
+		}
+		// 3) Pending repair:* topic job must not be misread as an unfinished legacy topic job.
+		seedArchive("neg-repair", "hr1", "outr1", "outr0", now.Add(-2*time.Hour).Unix())
+		if _, err := sp.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at) VALUES
+			('nr-c1','compress','neg-repair','cr:1','done','hr1','',100,100),
+			('repair:neg-repair:1','topic','neg-repair','repair:neg-repair:1','pending','hr1','',101,101)`); err != nil {
+			t.Fatal(err)
+		}
+
+		downgradeAndUpgrade(sp)
+		setMode(call, sp, false)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+
+		for _, id := range []string{"neg-cooldown", "neg-failed", "neg-repair"} {
+			meta, err := loadKBEntityMeta(sp.db, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.CompressMode != "" {
+				t.Fatalf("%s unexpectedly marked compress_mode=%q on upgrade", id, meta.CompressMode)
+			}
+		}
+		// Clear the synthetic repair job so we verify scheduleGeneration enqueues 0 new jobs.
+		if _, err := sp.db.Exec(`DELETE FROM kb_jobs WHERE job_id='repair:neg-repair:1'`); err != nil {
+			t.Fatal(err)
+		}
+
+		calls := 0
+		sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+			calls++
+			return json.RawMessage(`{"points":[]}`), nil
+		})
+		for range 3 {
+			if err := sp.kb.ingest.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.kb.ingest.runDueJobs(ctx, 20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls != 0 {
+			t.Fatalf("negative controls triggered %d startup model calls, want 0", calls)
+		}
+	})
 }
