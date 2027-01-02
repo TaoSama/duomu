@@ -53,12 +53,19 @@ func TestDetectCodexPanelFixtures(t *testing.T) {
 		{name: "hooks viewer 0.153", fixture: "codex-panel-hooks", want: codexPanelClosable, wantPanel: "/hooks"},
 		{name: "hooks viewer 0.173 wide", fixture: "codex-panel-hooks-0173-wide", want: codexPanelClosable, wantPanel: "/hooks"},
 		{name: "hooks viewer 0.173 narrow", fixture: "codex-panel-hooks-0173-narrow", want: codexPanelClosable, wantPanel: "/hooks"},
+		{name: "hooks viewer 0.173 after question", fixture: "codex-panel-hooks-after-question-0173", want: codexPanelClosable, wantPanel: "/hooks"},
 
 		// Recognised interactive/filterable/editable/nested panels: DO NOT press Esc, fail naming the panel.
 		{name: "model effort sub-panel 0.153", fixture: "codex-panel-model-effort", want: codexPanelManual, wantPanel: "/model"},
 		{name: "model effort sub-panel 0.173", fixture: "codex-panel-model-effort-0173", want: codexPanelManual, wantPanel: "/model"},
 		{name: "hooks detail sub-panel 0.153", fixture: "codex-panel-hooks-detail", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "hooks detail sub-panel 0.153 narrow", fixture: "codex-panel-hooks-detail-0153-narrow", want: codexPanelManual, wantPanel: "/hooks"},
 		{name: "hooks detail sub-panel 0.173", fixture: "codex-panel-hooks-detail-0173", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "hooks detail sub-panel 0.173 narrow", fixture: "codex-panel-hooks-detail-0173-narrow", want: codexPanelManual, wantPanel: "/hooks"},
+		{name: "agent command center 0.153 wide", fixture: "codex-panel-agent-0153-wide", want: codexPanelManual, wantPanel: "/agent"},
+		{name: "agent command center 0.153 narrow", fixture: "codex-panel-agent-0153-narrow", want: codexPanelManual, wantPanel: "/agent"},
+		{name: "agent command center 0.173 wide", fixture: "codex-panel-agent-0173-wide", want: codexPanelManual, wantPanel: "/agent"},
+		{name: "agent command center 0.173 narrow", fixture: "codex-panel-agent-0173-narrow", want: codexPanelManual, wantPanel: "/agent"},
 		{name: "two-column filtered theme no matches", fixture: "codex-panel-theme-twocol", want: codexPanelManual, wantPanel: "/theme"},
 		{name: "theme 0.173 wide no matches", fixture: "codex-panel-theme-0173-wide", want: codexPanelManual, wantPanel: "/theme"},
 		{name: "theme 0.173 narrow no matches", fixture: "codex-panel-theme-0173-narrow", want: codexPanelManual, wantPanel: "/theme"},
@@ -1445,6 +1452,171 @@ func TestCodexPanelGeneralizedFootersAndUnknownPanelRefusal(t *testing.T) {
 			if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 {
 				t.Fatalf("sent keys=%v prompts=%d pastes=%d, want 0/0/0", p.sentKeys, f.count("agent.prompt"), f.count("pane.send_text"))
 			}
+		}
+	})
+}
+
+func TestCodexPanelAfterConversationAnswersAndConversationQuestions(t *testing.T) {
+	answers := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "question",
+			text: "› Check status\n\n• Is this ready?\n\n  Worked for 2s • 6:02 PM\n\n",
+		},
+		{
+			name: "question_without_turn_footer",
+			text: "› Check status\n\n• Is this ready?\n\n",
+		},
+		{
+			name: "numbered_list",
+			text: "› Give options\n\n• Pick one:\n  1. Keep current behavior\n  2. Refactor into helper\n\n  Worked for 3s • 6:02 PM\n\n",
+		},
+		{
+			name: "yes_no_prompt",
+			text: "› Ask before continuing\n\n• Should I proceed with the change? (y/n)\n\n  Worked for 2s • 6:02 PM\n\n",
+		},
+	}
+
+	t.Run("real conversation questions without panel accept normal replies", func(t *testing.T) {
+		for _, ans := range answers {
+			t.Run(ans.name, func(t *testing.T) {
+				_, sp, p := simCodexAgent(t)
+				acceptCodexPrompt(p)
+				p.screen = ans.text + codexComposerScreen("")
+				if kind, panel := detectCodexPanel(p.screen); kind != codexPanelNone {
+					t.Fatalf("detectCodexPanel = (%v, %q), want none", kind, panel)
+				}
+				if err := promptOnce(t, sp, "yes, go ahead"); err != nil {
+					t.Fatalf("Prompt failed: %v", err)
+				}
+				if len(p.sentKeys) != 0 || len(p.said) != 1 || p.said[0] != "yes, go ahead" {
+					t.Fatalf("sentKeys=%v said=%q, want [] and [yes, go ahead]", p.sentKeys, p.said)
+				}
+			})
+		}
+	})
+
+	t.Run("earlier answers above closable panels still close and send once", func(t *testing.T) {
+		panels := []struct {
+			name    string
+			fixture string
+			wantKey string
+		}{
+			{"hooks", "codex-panel-hooks-0173-wide", "esc"},
+			{"model", "codex-panel-model-0173-wide", "esc"},
+			{"permissions", "codex-panel-permissions-0173-narrow", "esc"},
+			{"diff", "codex-panel-diff-0173-wide", "q"},
+		}
+		for _, ans := range answers {
+			for _, pan := range panels {
+				t.Run(ans.name+"_"+pan.name, func(t *testing.T) {
+					_, sp, p := simCodexAgent(t)
+					acceptCodexPrompt(p)
+					p.screen = ans.text + readDialogFixture(t, pan.fixture)
+					p.onKeys = func(keys []string) {
+						if len(keys) == 1 && keys[0] == pan.wantKey {
+							p.screen = ans.text + codexComposerScreen("")
+						}
+					}
+					if err := promptOnce(t, sp, "after "+ans.name); err != nil {
+						t.Fatalf("Prompt failed: %v", err)
+					}
+					if len(p.sentKeys) != 1 || p.sentKeys[0] != pan.wantKey {
+						t.Fatalf("sentKeys=%v, want [%s]", p.sentKeys, pan.wantKey)
+					}
+					if len(p.said) != 1 || p.said[0] != "after "+ans.name {
+						t.Fatalf("said=%q, want 1 delivery", p.said)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("earlier answers above manual or unknown panels still refuse with 0 keys", func(t *testing.T) {
+		manualPanels := []struct {
+			name      string
+			screen    string
+			wantPanel string
+		}{
+			{"hooks_detail_0173_narrow", readDialogFixture(t, "codex-panel-hooks-detail-0173-narrow"), "/hooks"},
+			{"hooks_detail_0153_narrow", readDialogFixture(t, "codex-panel-hooks-detail-0153-narrow"), "/hooks"},
+			{"agent_0153_wide", readDialogFixture(t, "codex-panel-agent-0153-wide"), "/agent"},
+			{"agent_0153_narrow", readDialogFixture(t, "codex-panel-agent-0153-narrow"), "/agent"},
+			{"agent_0173", readDialogFixture(t, "codex-panel-agent-0173-wide"), "/agent"},
+			{"agent_0173_narrow", readDialogFixture(t, "codex-panel-agent-0173-narrow"), "/agent"},
+			{"unknown_modal", "  Future Panel\n  Manage items.\n\n› Item A\n  Item B\n\n  enter details · esc close\n", ""},
+		}
+		for _, ans := range answers {
+			for _, pan := range manualPanels {
+				t.Run(ans.name+"_"+pan.name, func(t *testing.T) {
+					f, sp, p := simCodexAgent(t)
+					p.screen = ans.text + pan.screen
+					err := promptOnce(t, sp, "must refuse")
+					var he *HerdrError
+					if !errors.As(err, &he) || he.Code != codexPanelManualCode {
+						t.Fatalf("err = %v, want %s", err, codexPanelManualCode)
+					}
+					if pan.wantPanel != "" && !strings.Contains(he.Message, pan.wantPanel) {
+						t.Fatalf("message = %q, want %q", he.Message, pan.wantPanel)
+					}
+					if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 {
+						t.Fatalf("sent keys=%v prompts=%d pastes=%d, want 0/0/0", p.sentKeys, f.count("agent.prompt"), f.count("pane.send_text"))
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("real interactive question below an old panel title still blocks as agent_blocked", func(t *testing.T) {
+		f, sp, p := simCodexAgent(t)
+		p.screen = "Select Model and Effort\nWhich output do you prefer?\n\n› 1. Plain\n  2. JSON\n\n  Press enter to confirm or esc to go back\n"
+		if kind, panel := detectCodexPanel(p.screen); kind != codexPanelNone {
+			t.Fatalf("detectCodexPanel = (%v, %q), want none", kind, panel)
+		}
+		err := promptOnce(t, sp, "answer")
+		var he *HerdrError
+		if !errors.As(err, &he) || he.Code != "agent_blocked" {
+			t.Fatalf("err = %v, want agent_blocked", err)
+		}
+		if len(p.sentKeys) != 0 || f.count("agent.prompt") != 0 {
+			t.Fatalf("sentKeys=%v prompts=%d, want 0/0", p.sentKeys, f.count("agent.prompt"))
+		}
+	})
+
+	t.Run("earlier answer quoting agent footer above composer sends normally", func(t *testing.T) {
+		for _, quote := range []string{
+			"• Agent command center footer is:\n  ? help  esc back  ↑/↓ move  enter open  n new\n\n  Worked for 1s • 6:02 PM\n",
+			"• Agent command center\n  New task › Describe a task and press enter to dispatch it\n  ↑↓ navigate  enter open  ctrl+f search  esc back\n\n  Worked for 1s • 6:02 PM\n",
+		} {
+			_, sp, p := simCodexAgent(t)
+			acceptCodexPrompt(p)
+			p.screen = quote + codexComposerScreen("")
+			if err := promptOnce(t, sp, "normal send"); err != nil {
+				t.Fatalf("Prompt failed: %v", err)
+			}
+			if len(p.sentKeys) != 0 || len(p.said) != 1 {
+				t.Fatalf("sentKeys=%v said=%d, want [] and 1", p.sentKeys, len(p.said))
+			}
+		}
+	})
+
+	t.Run("old agent text higher up above /hooks still closes /hooks and sends", func(t *testing.T) {
+		_, sp, p := simCodexAgent(t)
+		acceptCodexPrompt(p)
+		oldAgent := "• Agent command center\n  New task › Describe a task and press enter to dispatch it\n\n  Worked for 1s • 6:02 PM\n\n"
+		p.screen = oldAgent + readDialogFixture(t, "codex-panel-hooks-0173-wide")
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "esc" {
+				p.screen = oldAgent + codexComposerScreen("")
+			}
+		}
+		if err := promptOnce(t, sp, "after quoted agent"); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
+		}
+		if len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" || len(p.said) != 1 {
+			t.Fatalf("sentKeys=%v said=%q, want [esc] and 1 send", p.sentKeys, p.said)
 		}
 	})
 }
