@@ -15,9 +15,10 @@ import (
 // Pipeline alignment constants (Batch A: debounce, topic/project normalization,
 // known context limits, and alias bounds).
 const (
-	kbCompressQuietWindow    = 10 * time.Minute
-	kbCompressBatchThreshold = 50
-	kbCompressMaxTokens      = 6000
+	kbCompressQuietWindow     = 10 * time.Minute
+	kbCompressBatchThreshold  = 50
+	kbCompressLegacyMaxTokens = 4000
+	kbCompressMaxTokens       = 6000
 
 	kbTopicKnownLimit       = 80
 	kbTopicMaxNewPerDistill = 4

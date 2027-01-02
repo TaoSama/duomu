@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -127,19 +128,19 @@ func TestKBSinglePassPromptsThreeLanguagesAndSchemaContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, _, spFmt, spBatch, err := in.renderLane(kbLaneCompress, obj, true)
+	_, _, spMax, spFmt, spBatch, err := in.renderLane(kbLaneCompress, obj, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !spBatch.singlePass || spFmt.maxTokens != kbResponsesSinglePassMaxTokens || string(spFmt.schema) != string(kbCompressSinglePassResponseFormat) {
-		t.Fatalf("single-pass renderLane bound wrong schema/cap: singlePass=%v maxTokens=%d", spBatch.singlePass, spFmt.maxTokens)
+	if !spBatch.singlePass || spMax != kbCompressMaxTokens || spFmt.maxTokens != kbResponsesSinglePassMaxTokens || string(spFmt.schema) != string(kbCompressSinglePassResponseFormat) {
+		t.Fatalf("single-pass renderLane bound wrong schema/cap: singlePass=%v maxTokens=%d fmtMax=%d", spBatch.singlePass, spMax, spFmt.maxTokens)
 	}
-	_, _, _, legFmt, legBatch, err := in.renderLane(kbLaneCompress, obj, false)
+	_, _, legMax, legFmt, legBatch, err := in.renderLane(kbLaneCompress, obj, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legBatch.singlePass || legFmt.maxTokens != kbResponsesSummaryMaxTokens || string(legFmt.schema) != string(kbCompressResponseFormat) {
-		t.Fatalf("legacy renderLane bound wrong schema/cap: singlePass=%v maxTokens=%d", legBatch.singlePass, legFmt.maxTokens)
+	if legBatch.singlePass || legMax != kbCompressLegacyMaxTokens || legFmt.maxTokens != kbResponsesSummaryMaxTokens || string(legFmt.schema) != string(kbCompressResponseFormat) {
+		t.Fatalf("legacy renderLane bound wrong schema/cap: singlePass=%v maxTokens=%d fmtMax=%d", legBatch.singlePass, legMax, legFmt.maxTokens)
 	}
 }
 
@@ -1249,5 +1250,608 @@ func TestKBTopicMergeNullOrEmptyWhyPreservesExistingAndStaysEmptyOnAdd(t *testin
 	}
 	if got := byID["p4"]; got.Text != "New point with empty why" || got.Why != "" {
 		t.Fatalf("add with empty why should keep empty why: %+v", got)
+	}
+}
+
+func TestKBTopicMergeRejectsUpdateWithNullOrMissingTarget(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
+	in := sp.kb.ingest
+	ctx := context.Background()
+
+	const (
+		tBase = int64(1700000200)
+		tCand = int64(1700000300)
+	)
+	sp.kb.clock = func() time.Time { return time.Unix(tCand+int64(kbTopicMergeSingleQuiet.Seconds())+10, 0).UTC() }
+
+	seedKBNode(t, sp, "src-a", kbKindChat, "Source A")
+	seedKBNode(t, sp, "src-d", kbKindChat, "Source D")
+	seedKBNode(t, sp, "src-e", kbKindChat, "Source E")
+	seedKBNode(t, sp, "topic-null-id", kbKindTopic, "Rollout Topic")
+
+	origJSON, _ := json.Marshal([]kbMapSourceRef{{
+		Kind: "chat", ID: "src-a", Day: "2026-12-12", Since: tBase, Until: tBase,
+		Evidence: &KBPoint{Kind: "decision", Path: []string{"Beta"}, Text: "Use staged rollout", Why: "limit blast radius", When: "2026-12-12"},
+	}})
+	if _, err := sp.db.Exec(`INSERT INTO kb_topic_points(topic_id,point_id,path_json,kind,text,why,when_day,sources_json,created_at,updated_at)
+		VALUES('topic-null-id','p1','["Beta"]','decision','Use staged rollout','limit blast radius','2026-12-12',?,?,?)`,
+		string(origJSON), tBase, tBase); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
+		VALUES('topic-null-id','["Beta"]','decision','Use staged rollout with 10% canary','limit blast radius','2026-12-13','chat','src-d','2026-12-13',?)`, tCand); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model returns update with id=null referencing c1. Candidate must NOT be cleared and job must NOT be done.
+	sp.kb.executor = kbTestCompletion(func(_ context.Context, _ kbModelRequest) (json.RawMessage, error) {
+		return json.RawMessage(`{
+			"note":"Rollout notes",
+			"ops":[{"op":"update","id":null,"from":["c1"],"path":["Beta"],"kind":"decision","text":"Use staged rollout with 10% canary","why":"limit blast radius"}]
+		}`), nil
+	})
+	if err := in.scheduleTopicMerges(); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.runDueJobs(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	var attempt int
+	if err := sp.db.QueryRow(`SELECT status, attempt FROM kb_jobs WHERE object_id='topic-null-id' AND lane=?`, kbLaneTopicMerge).Scan(&status, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if status != kbJobPending || attempt != 1 {
+		t.Fatalf("update with id=null must backoff for retry instead of done: status=%s attempt=%d", status, attempt)
+	}
+	pending, err := loadKBTopicPending(sp.db, "topic-null-id", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].SourceID != "src-d" {
+		t.Fatalf("candidate must remain pending after null-id update, got %+v", pending)
+	}
+	pts, err := loadKBTopicPoints(sp.db, "topic-null-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pts) != 1 || pts[0].Text != "Use staged rollout" || len(pts[0].Sources) != 1 || pts[0].Sources[0].ID != "src-a" {
+		t.Fatalf("existing point must not be guessed/mutated on null-id update: %+v", pts)
+	}
+	var rejReasons string
+	if err := sp.db.QueryRow(`SELECT reasons_json FROM kb_point_rejections WHERE object_id='topic-null-id' ORDER BY id DESC LIMIT 1`).Scan(&rejReasons); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rejReasons, "invalid_merge_update_target") {
+		t.Fatalf("expected invalid_merge_update_target rejection reason, got %s", rejReasons)
+	}
+
+	// Unit check: missing target (p999) and dropped target both reject their referenced candidates,
+	// while a candidate absent from every from is deliberately skipped and not flagged failed.
+	batch := []kbTopicPendingRow{
+		{RowID: 10, Kind: "fact", Text: "Skip me", SourceKind: "chat", SourceID: "src-e"},
+		{RowID: 11, Kind: "fact", Text: "Null target cand", SourceKind: "chat", SourceID: "src-d"},
+		{RowID: 12, Kind: "fact", Text: "Missing target cand", SourceKind: "chat", SourceID: "src-d"},
+		{RowID: 13, Kind: "fact", Text: "Dropped target cand", SourceKind: "chat", SourceID: "src-d"},
+	}
+	_, _, failed, reasons := applyKBTopicMergeOpsWithRejections(pts, batch, []kbTopicMergeOp{
+		{Op: "update", ID: "", From: []string{"c2"}, Text: "x"},
+		{Op: "update", ID: "p999", From: []string{"c3"}, Text: "y"},
+		{Op: "drop", ID: "p1"},
+		{Op: "update", ID: "p1", From: []string{"c4"}, Text: "z"},
+	}, 2)
+	if failed[10] {
+		t.Fatalf("deliberately skipped candidate c1 (RowID 10) must not be marked failed: %+v", failed)
+	}
+	for _, wantID := range []int64{11, 12, 13} {
+		if !failed[wantID] {
+			t.Fatalf("expected candidate RowID %d marked failed, got %+v", wantID, failed)
+		}
+	}
+	if reasons["invalid_merge_update_target"] != 3 {
+		t.Fatalf("invalid_merge_update_target count = %d, want 3", reasons["invalid_merge_update_target"])
+	}
+}
+
+func TestKBTopicMergeAddNullTextAppliesWhyIndependently(t *testing.T) {
+	batch := []kbTopicPendingRow{{
+		RowID: 1, Path: []string{"Ops"}, Kind: "fact", Text: "candidate text", Why: "candidate cause",
+		When: "2026-12-20", SourceKind: "chat", SourceID: "src-a", SourceDay: "2026-12-20", CreatedAt: 100,
+	}}
+	cases := []struct {
+		name    string
+		whyJSON string
+		wantWhy string
+	}{
+		{name: "null_why", whyJSON: "null", wantWhy: ""},
+		{name: "empty_why", whyJSON: `""`, wantWhy: ""},
+		{name: "explicit_why", whyJSON: `"new cause"`, wantWhy: "new cause"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var ops []kbTopicMergeOp
+			raw := `[{"op":"add","id":null,"from":["c1"],"path":null,"kind":null,"text":null,"why":` + tc.whyJSON + `}]`
+			if err := json.Unmarshal([]byte(raw), &ops); err != nil {
+				t.Fatal(err)
+			}
+			out, _, failed, _ := applyKBTopicMergeOpsWithRejections(nil, batch, ops, 1)
+			if len(failed) != 0 {
+				t.Fatalf("unexpected failed rows: %+v", failed)
+			}
+			if len(out) != 1 {
+				t.Fatalf("expected 1 point, got %d", len(out))
+			}
+			got := out[0]
+			if got.Kind != "fact" || got.Text != "candidate text" || got.Why != tc.wantWhy {
+				t.Fatalf("got point (kind=%q text=%q why=%q), want (fact, candidate text, %q)", got.Kind, got.Text, got.Why, tc.wantWhy)
+			}
+			if len(got.Sources) != 1 || got.Sources[0].Evidence == nil || got.Sources[0].Evidence.Why != "candidate cause" {
+				t.Fatalf("candidate original why must stay preserved in source evidence: %+v", got.Sources)
+			}
+		})
+	}
+
+	// Internal projection-to-add must still retain the candidate's own why verbatim.
+	proj := []kbStoredTopicPoint{{ID: "p1", Kind: "fact", Text: "Projected", Why: "Hidden", projected: true}}
+	out, _, failed, _ := applyKBTopicMergeOpsWithRejections(proj, batch, []kbTopicMergeOp{
+		{Op: "update", ID: "p1", From: []string{"c1"}, Text: "Model rewrite"},
+	}, 2)
+	if len(failed) != 0 || len(out) != 1 || out[0].Text != "candidate text" || out[0].Why != "candidate cause" {
+		t.Fatalf("internal projection-to-add must keep candidate text and why verbatim: out=%+v failed=%+v", out, failed)
+	}
+}
+
+func TestKBUpgradeRecentProjectsDoNotTriggerStartupModelCalls(t *testing.T) {
+	sp := kbB3TestSuper(t)
+	in := sp.kb.ingest
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	sp.kb.clock = func() time.Time { return now }
+
+	seedKBNode(t, sp, "src-chat", kbKindChat, "Chat")
+	for i := range 6 {
+		id := fmt.Sprintf("auto-project-recent-%d", i)
+		seedAutoProject(t, sp, id, id, kbEntityMeta{
+			DistillMark:   "1",
+			DistillAt:     now.Add(-10 * time.Minute).Unix(),
+			ProjectStatus: "active",
+		})
+		if _, err := sp.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,entry_text,created_at) VALUES(?,'src-chat','old',?),(?,'src-chat','new',?)`,
+			id, now.Add(-15*time.Minute).Unix(), id, now.Add(-time.Minute).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate upgrading from pre-single-pass schema.
+	for _, q := range []string{
+		`ALTER TABLE kb_entity_meta DROP COLUMN covered_offset`,
+		`ALTER TABLE kb_entity_meta DROP COLUMN compress_mode`,
+		`ALTER TABLE kb_project_log DROP COLUMN distilled`,
+		`DROP TABLE IF EXISTS kb_point_rejections`,
+	} {
+		if _, err := sp.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ensureKBSchema(sp.db, sp.kb.store); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+		if r.Lane == kbLaneTopic {
+			calls++
+		}
+		return json.RawMessage(`{"points":[]}`), nil
+	})
+	for tick := 1; tick <= 3; tick++ {
+		if err := in.scheduleGeneration(); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.runDueJobs(context.Background(), 10); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Fatalf("tick %d: upgrade triggered %d premature project topic calls, want 0", tick, calls)
+		}
+	}
+}
+
+func TestKBLegacyRollbackRespectsChatTopicCooldown(t *testing.T) {
+	sp := kbB3TestSuper(t)
+	in := sp.kb.ingest
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	sp.kb.clock = func() time.Time { return now }
+	sp.kb.settings.LegacyExtract = true
+
+	ev := kbEvent{Source: "ext:larkx", Ref: "rollback-dm", ChatName: "Chat", MsgID: "1", ChatKind: "dm", At: now, Text: "First batch fact"}
+	compressCalls, topicCalls := 0, 0
+	sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+		switch r.Lane {
+		case kbLaneCompress:
+			compressCalls++
+			return json.RawMessage(fmt.Sprintf(`{"summary":"Summary #%d","one_line":"s","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[]}`, compressCalls)), nil
+		case kbLaneTopic:
+			topicCalls++
+			return json.RawMessage(`{"points":[]}`), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	})
+
+	runBatch := func(msgID, text string) {
+		ev.MsgID, ev.Text, ev.At = msgID, text, now
+		if err := in.enqueue(ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.drainDue(context.Background(), 10); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(kbCompressQuietWindow + time.Minute)
+		for range 2 {
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.runDueJobs(context.Background(), 10); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	runBatch("1", "First batch fact")
+	if compressCalls != 1 || topicCalls != 1 {
+		t.Fatalf("epoch 1: compress=%d topic=%d, want 1/1", compressCalls, topicCalls)
+	}
+	runBatch("2", "Second batch 11 minutes later")
+	if compressCalls != 2 || topicCalls != 1 {
+		t.Fatalf("epoch 2 inside 12h cooldown: compress=%d topic=%d, want 2/1", compressCalls, topicCalls)
+	}
+	// Once past kbTopicChatDistillCooldown, legacy topic distillation runs again.
+	now = now.Add(kbTopicChatDistillCooldown + time.Minute)
+	if err := in.scheduleGeneration(); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.runDueJobs(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if topicCalls != 2 {
+		t.Fatalf("after 12h cooldown: topic=%d, want 2", topicCalls)
+	}
+}
+
+func TestKBPersonPagesRequireClearResponsibility(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
+	in := sp.kb.ingest
+	ctx := context.Background()
+
+	base := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	sp.kb.clock = func() time.Time { return base }
+
+	existingHash, err := sp.kb.store.hashHandle("ext:larkx", "u_existing_keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existingID := "auto-person-" + existingHash
+	seedKBNode(t, sp, existingID, kbKindPerson, "ExistingUser")
+	if err := saveKBEntityMetaTx(sp.db, kbEntityMeta{ObjectID: existingID, Note: "原有负责人角色"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ev := range []kbEvent{
+		{Source: "ext:larkx", Ref: "dm-existing-2", ChatName: "Existing DM", MsgID: "m1", Sender: "ExistingUser", SenderID: "u_existing_keep", ChatKind: "dm", At: base, Text: "同步一下进展"},
+		{Source: "ext:larkx", Ref: "dm-discuss", ChatName: "Discuss DM", MsgID: "m2", Sender: "DiscussionPeer", SenderID: "u_discuss", ChatKind: "dm", At: base, Text: "我也参与看看"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m3", Sender: "ForwardPeer", SenderID: "u_forward", ChatKind: "group", Mentioned: true, At: base, Text: "转发发布通知"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m4", Sender: "VaguePeer", SenderID: "u_vague", ChatKind: "group", Mentioned: true, At: base.Add(time.Second), Text: "在群里说了句"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m5", Sender: "OwnerPeer", SenderID: "u_owner_peer", ChatKind: "group", Mentioned: true, At: base.Add(2 * time.Second), Text: "我负责发布审批与灰度排障"},
+		{Source: "ext:larkx", Ref: "grp-release", ChatName: "Release Group", MsgID: "m6", Sender: "ArchPeer", SenderID: "u_arch_peer", ChatKind: "group", Mentioned: true, At: base.Add(3 * time.Second), Text: "长期协作网关架构"},
+	} {
+		if err := in.enqueue(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := in.drainDue(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+
+	sp.kb.clock = func() time.Time { return base.Add(kbCompressQuietWindow + time.Minute) }
+	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
+		switch {
+		case strings.Contains(req.User, "Existing DM"):
+			return json.RawMessage(`{
+				"summary":"常规跟进","one_line":"跟进","importance":"P2","relevance":50,"tags":[],"projects":[],
+				"people":[{"name":"ExistingUser","note":"参与了讨论"}],
+				"points":[]
+			}`), nil
+		case strings.Contains(req.User, "Discuss DM"):
+			return json.RawMessage(`{
+				"summary":"讨论","one_line":"讨论","importance":"P3","relevance":20,"tags":[],"projects":[],
+				"people":[{"name":"DiscussionPeer","note":"参与了讨论"}],
+				"points":[]
+			}`), nil
+		default:
+			return json.RawMessage(`{
+				"summary":"发布分工","one_line":"发布分工","importance":"P1","relevance":85,"tags":[],"projects":[],
+				"people":[
+					{"name":"ForwardPeer","note":"转发了发布通知"},
+					{"name":"VaguePeer","note":"在群里发过言"},
+					{"name":"OwnerPeer","note":"负责发布审批与灰度排障"},
+					{"name":"ArchPeer","note":"后端架构师，长期协作核心服务"}
+				],
+				"points":[]
+			}`), nil
+		}
+	})
+	if err := in.scheduleGeneration(); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.runDueJobs(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := sp.db.Query(`SELECT title, status FROM kb_objects WHERE kind='person' ORDER BY title`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var title, status string
+		if err := rows.Scan(&title, &status); err != nil {
+			t.Fatal(err)
+		}
+		got[title] = status
+	}
+	if len(got) != 3 || got["ExistingUser"] != kbObjectActive || got["OwnerPeer"] != kbObjectActive || got["ArchPeer"] != kbObjectActive {
+		t.Fatalf("unexpected person pages: %+v (want only ExistingUser, OwnerPeer, ArchPeer)", got)
+	}
+	existingMeta, err := loadKBEntityMeta(sp.db, existingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existingMeta.Note != "原有负责人角色" {
+		t.Fatalf("vague note overwrote existing person note: got %q", existingMeta.Note)
+	}
+	// Direct helper checks for multilingual and edge cases.
+	for _, reject := range []string{"参与了讨论", "转发了发布通知", "转发了负责人通知", "在群里发过言", "Joined the discussion", "Forwarded release notice", "Joined the spam thread", "Did not mislead the group"} {
+		if kbIsQualifiedPersonNote(reject) {
+			t.Fatalf("expected note %q to be rejected", reject)
+		}
+	}
+	for _, accept := range []string{"负责发布审批与灰度排障", "牵头四期交付", "后端架构师，长期协作核心服务", "Release owner for rollout", "Release lead for v2", "PM for release schedule", "リリース担当者"} {
+		if !kbIsQualifiedPersonNote(accept) {
+			t.Fatalf("expected note %q to be accepted", accept)
+		}
+	}
+}
+
+func TestKBQueuedLegacyProjectTopicJobContinuesRemainingSlices(t *testing.T) {
+	sp := kbB3TestSuper(t)
+	in := sp.kb.ingest
+	seedAutoProject(t, sp, "auto-project-queued-slice", "SliceProj", kbEntityMeta{})
+	seedKBNode(t, sp, "chat-slice", kbKindChat, "SliceChat")
+	for i := 0; i < 40; i++ {
+		if _, err := sp.kb.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
+			VALUES('auto-project-queued-slice','chat-slice','SliceChat',?,?,?)`,
+			fmt.Sprint(i), strings.Repeat("记", 100)+fmt.Sprintf("marker%02d", i), 1700000000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Pre-upgrade queued total-count job.
+	if err := in.enqueueJob(kbLaneTopic, "auto-project-queued-slice", "log:40"); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+		seen += strings.Count(r.User, "marker")
+		return json.RawMessage(`{"points":[]}`), nil
+	})
+	for range 5 {
+		if err := in.scheduleProjectTopicDistill(); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.runDueJobs(context.Background(), 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen != 40 {
+		t.Fatalf("remaining slices stalled after legacy log:40 done: seen=%d want 40", seen)
+	}
+	meta, err := loadKBEntityMeta(sp.kb.db, "auto-project-queued-slice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.DistillMark != "40" {
+		t.Fatalf("distill_mark = %q, want 40", meta.DistillMark)
+	}
+
+	// Verify a pre-upgrade FAILED legacy log:N job still blocks re-enqueuing until explicit retry.
+	seedAutoProject(t, sp, "auto-project-failed-legacy", "FailedProj", kbEntityMeta{})
+	if _, err := sp.kb.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
+		VALUES('auto-project-failed-legacy','chat-slice','SliceChat','h1','failed line',1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.kb.db.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,input_hash,last_error,created_at,updated_at)
+		VALUES('legacy-failed-1',?,'auto-project-failed-legacy','topic:auto-project-failed-legacy:log:1','failed','log:1','prior failure',1700000000,1700000000)`,
+		kbLaneTopic); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.scheduleProjectTopicDistill(); err != nil {
+		t.Fatal(err)
+	}
+	var newPending int
+	if err := sp.kb.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id='auto-project-failed-legacy' AND status='pending'`).Scan(&newPending); err != nil {
+		t.Fatal(err)
+	}
+	if newPending != 0 {
+		t.Fatalf("pre-upgrade failed log:1 job must not be silently re-enqueued, got %d pending", newPending)
+	}
+}
+
+func TestKBQueuedLegacyTopicJobStaleOnNewMessageStillDistillsPriorFacts(t *testing.T) {
+	for _, fromPreUpgradeSchema := range []bool{false, true} {
+		name := "runtime_switch"
+		if fromPreUpgradeSchema {
+			name = "pre_upgrade_schema_migration"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp := kbB3TestSuper(t)
+			in := sp.kb.ingest
+			now := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+			sp.kb.clock = func() time.Time { return now }
+			sp.kb.settings.LegacyExtract = true
+
+			ev := kbEvent{Source: "ext:larkx", Ref: "stale-race-dm", ChatName: "Chat", MsgID: "1", ChatKind: "dm", At: now, Text: "ALPHA_BEFORE_SWITCH"}
+			compressCalls, topicCalls := 0, 0
+			sp.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+				switch r.Lane {
+				case kbLaneCompress:
+					compressCalls++
+					if compressCalls == 1 {
+						return json.RawMessage(`{"summary":"ALPHA_BEFORE_SWITCH","one_line":"s","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[]}`), nil
+					}
+					return json.RawMessage(`{"summary":"ALPHA_BEFORE_SWITCH\nhello","one_line":"s","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[],"points":[]}`), nil
+				case kbLaneTopic:
+					topicCalls++
+					if !strings.Contains(r.User, "ALPHA_BEFORE_SWITCH") {
+						t.Errorf("topic distill prompt missing pre-switch fact: %s", r.User)
+					}
+					return json.RawMessage(`{"points":[{"topic":"Alpha","path":[],"kind":"fact","text":"ALPHA_BEFORE_SWITCH","why":"","when":"2026-12-24"}]}`), nil
+				default:
+					return json.RawMessage(`{}`), nil
+				}
+			})
+			tick := func() {
+				if err := in.scheduleGeneration(); err != nil {
+					t.Fatal(err)
+				}
+				if err := in.runDueJobs(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ingest := func(msgID, text string) {
+				ev.MsgID, ev.Text, ev.At = msgID, text, now
+				if err := in.enqueue(ev); err != nil {
+					t.Fatal(err)
+				}
+				if err := in.drainDue(context.Background(), 10); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(kbCompressQuietWindow + time.Minute)
+			}
+
+			ingest("1", "ALPHA_BEFORE_SWITCH")
+			tick()
+			if err := in.scheduleGeneration(); err != nil {
+				t.Fatal(err)
+			}
+			var pendingAtSwitch int
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane='topic' AND status='pending'`).Scan(&pendingAtSwitch); err != nil {
+				t.Fatal(err)
+			}
+			if pendingAtSwitch != 1 {
+				t.Fatalf("expected 1 pending topic job before switch, got %d", pendingAtSwitch)
+			}
+
+			if fromPreUpgradeSchema {
+				for _, q := range []string{
+					`ALTER TABLE kb_entity_meta DROP COLUMN covered_offset`,
+					`ALTER TABLE kb_entity_meta DROP COLUMN compress_mode`,
+					`ALTER TABLE kb_project_log DROP COLUMN distilled`,
+					`DROP TABLE IF EXISTS kb_point_rejections`,
+				} {
+					if _, err := sp.db.Exec(q); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ensureKBSchema(sp.db, sp.kb.store); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Switch to single-pass and deliver a new message before the queued topic job executes.
+			sp.kb.settings.LegacyExtract = false
+			ingest("2", "hello")
+			for range 3 {
+				tick()
+			}
+			now = now.Add(24 * time.Hour)
+			tick()
+
+			var done, stale int
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane='topic' AND status='done'`).Scan(&done); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane='topic' AND last_error='stale input'`).Scan(&stale); err != nil {
+				t.Fatal(err)
+			}
+			if compressCalls != 2 || topicCalls != 1 || done != 1 || stale != 1 {
+				t.Fatalf("got compress=%d topic=%d done=%d stale=%d, want 2/1/1/1", compressCalls, topicCalls, done, stale)
+			}
+			var alphaStored int
+			if err := sp.db.QueryRow(`SELECT count(*) FROM kb_topic_points WHERE text='ALPHA_BEFORE_SWITCH'`).Scan(&alphaStored); err != nil {
+				t.Fatal(err)
+			}
+			if alphaStored != 1 {
+				t.Fatalf("expected ALPHA_BEFORE_SWITCH stored in topic points, got %d", alphaStored)
+			}
+		})
+	}
+}
+
+func TestKBSinglePassCompletedSourceRepairsLegacyMixedPoint(t *testing.T) {
+	f := newKBRepairFixture(t)
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	f.kb.clock = func() time.Time { return now }
+	in := f.kb.ingest
+
+	ev := kbEvent{Source: "ext:larkx", Ref: "repair-visible-room", ChatName: "Visible Room", MsgID: "m1", ChatKind: "dm", At: now, Text: "Visible source claim"}
+	f.check(in.enqueue(ev))
+	f.check(in.drainDue(context.Background(), 1))
+	visibleID := kbObjectIDFor(ev)
+
+	// Legacy mixed point with two evidence-less sources (hidden + visibleID).
+	refs, err := json.Marshal([]kbMapSourceRef{{ID: "hidden", Kind: kbKindChat}, {ID: visibleID, Kind: kbKindChat}})
+	f.check(err)
+	f.exec(`INSERT INTO kb_topic_points(topic_id,point_id,kind,text,sources_json,created_at,updated_at)
+		VALUES('topic','p1','fact','shared legacy claim',?,1,1)`, string(refs))
+
+	// Complete single-pass compression on visibleID (leaving compress_mode="", distill_mark=output_hash).
+	f.kb.executor = kbTestCompletion(func(_ context.Context, r kbModelRequest) (json.RawMessage, error) {
+		if r.Lane == kbLaneCompress {
+			return json.RawMessage(`{"summary":"Visible source claim","one_line":"s","importance":"P1","relevance":80,"tags":[],"projects":[],"people":[],"points":[]}`), nil
+		}
+		return json.RawMessage(`{"points":[]}`), nil
+	})
+	now = now.Add(kbCompressQuietWindow + time.Minute)
+	for range 3 {
+		f.check(in.scheduleGeneration())
+		f.check(in.runDueJobs(context.Background(), 10))
+	}
+	meta, err := loadKBEntityMeta(f.db, visibleID)
+	f.check(err)
+	if meta.CompressMode != "" {
+		t.Fatalf("expected completed single-pass compress_mode empty, got %q", meta.CompressMode)
+	}
+	var compressDone int
+	f.check(f.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id=? AND lane='compress' AND status='done'`, visibleID).Scan(&compressDone))
+	if compressDone != 1 {
+		t.Fatalf("expected completed compress job for visible source, got %d", compressDone)
+	}
+
+	// Hide sibling source; reconciliation must enqueue a topic repair job for visibleID.
+	f.exec(`UPDATE kb_objects SET sensitive=1 WHERE object_id='hidden'`)
+	for range 3 {
+		f.check(in.reconcileMaterializedFiles())
+		f.check(in.scheduleGeneration())
+	}
+	var repairs int
+	f.check(f.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id=? AND lane='topic' AND status='pending' AND job_id LIKE 'repair:%'`, visibleID).Scan(&repairs))
+	if repairs != 1 {
+		t.Fatalf("completed single-pass source must enqueue 1 repair job when mixed sibling becomes hidden, got %d", repairs)
 	}
 }

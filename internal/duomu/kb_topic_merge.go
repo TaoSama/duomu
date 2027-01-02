@@ -1028,17 +1028,10 @@ func (in *kbIngest) scheduleTopicMerges() error {
 }
 
 // scheduleProjectTopicDistill enqueues kbLaneTopic for active projects that
-// still have undistilled kb_project_log rows.
+// still have undistilled kb_project_log rows. Single-pass rows (distilled=1)
+// and migrated baselines (distilled=2) are never backfilled unless
+// BackfillDistill is enabled.
 func (in *kbIngest) scheduleProjectTopicDistill() error {
-	return in.scheduleProjectTopicDistillMode(in.engine.singlePassExtract())
-}
-
-// scheduleProjectTopicDistillMode enqueues kbLaneTopic for active projects that
-// still have undistilled kb_project_log rows. When onlyBacklog is true
-// (single-pass mode), only pre-existing legacy rows (distilled=0) are drained;
-// single-pass rows (distilled=1) and migrated baselines (distilled=2) are never
-// backfilled.
-func (in *kbIngest) scheduleProjectTopicDistillMode(onlyBacklog bool) error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbTopicProjectDistillQuiet.Seconds())
 	allowBackfill := in.engine.currentSettings().BackfillDistill
@@ -1098,7 +1091,7 @@ func (in *kbIngest) scheduleProjectTopicDistillMode(onlyBacklog bool) error {
 		if len(sliceIDs) == 0 {
 			continue
 		}
-		if !onlyBacklog && p.distillAt != 0 && len(sliceIDs) < kbTopicProjectDistillMinLines && p.lastLogAt > quietCutoff && !(allowBackfill && strings.HasPrefix(p.mark, "migrated:")) {
+		if p.distillAt != 0 && len(sliceIDs) < kbTopicProjectDistillMinLines && p.lastLogAt > quietCutoff && !(allowBackfill && strings.HasPrefix(p.mark, "migrated:")) {
 			continue
 		}
 		idStrs := make([]string, len(sliceIDs))
@@ -1109,7 +1102,9 @@ func (in *kbIngest) scheduleProjectTopicDistillMode(onlyBacklog bool) error {
 		legacyInputHash := fmt.Sprintf("log:%d", logRows[0].Total)
 		var already int
 		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
-			WHERE object_id=? AND lane=? AND input_hash IN (?,?)`, p.id, kbLaneTopic, inputHash, legacyInputHash).Scan(&already); err != nil {
+			WHERE object_id=? AND lane=? AND (
+				input_hash=? OR (input_hash=? AND status IN ('failed','skipped'))
+			)`, p.id, kbLaneTopic, inputHash, legacyInputHash).Scan(&already); err != nil {
 			return err
 		}
 		if already > 0 {
@@ -1319,6 +1314,7 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 	}
 	dropped := map[string]bool{}
 	addedCands := map[string]bool{}
+	storedRowIDs := map[int64]bool{}
 	failedRowIDs := map[int64]bool{}
 	rejectReasons := map[string]int{}
 	recordFailed := func(cs []kbTopicPendingRow, reason string) {
@@ -1327,10 +1323,17 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 		}
 		rejectReasons[reason]++
 	}
+	markStored := func(cs []kbTopicPendingRow) {
+		for _, c := range cs {
+			storedRowIDs[c.RowID] = true
+		}
+	}
 	for _, op := range ops {
+		fromProjection := false
 		if op.Op == "update" && projections[op.ID] {
 			// Retain new material independently of the temporary target.
 			op = kbTopicMergeOp{Op: "add", From: op.From}
+			fromProjection = true
 		}
 		switch op.Op {
 		case "add":
@@ -1344,7 +1347,10 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 			if len(cs) == 0 {
 				continue
 			}
-			p := kbStoredTopicPoint{Path: cs[0].Path, Kind: cs[0].Kind, Text: cs[0].Text, Why: cs[0].Why}
+			p := kbStoredTopicPoint{Path: cs[0].Path, Kind: cs[0].Kind, Text: cs[0].Text, Why: op.Why}
+			if fromProjection {
+				p.Why = cs[0].Why
+			}
 			if kbHasMergePath(op.Path) {
 				p.Path = kbDecodeMergePath(op.Path)
 			}
@@ -1352,7 +1358,7 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 				p.Kind = op.Kind
 			}
 			if op.Text != "" {
-				p.Text, p.Why = op.Text, op.Why
+				p.Text = op.Text
 			}
 			cleaned, ok := kbValidTopicPoint(p)
 			if !ok {
@@ -1365,12 +1371,17 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 				}
 			}
 			attach(&cleaned, cs)
+			markStored(cs)
 			cleaned.ID = fmt.Sprintf("p%d", nextSeq)
 			nextSeq++
 			out = append(out, cleaned)
 		case "update":
+			cs := fromCands(op.From)
 			i := at(op.ID)
 			if i < 0 || dropped[op.ID] {
+				if len(cs) > 0 {
+					recordFailed(cs, "invalid_merge_update_target")
+				}
 				continue
 			}
 			p := out[i]
@@ -1391,7 +1402,6 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 			if kbHasMergePath(op.Path) {
 				p.Path = kbDecodeMergePath(op.Path)
 			}
-			cs := fromCands(op.From)
 			cleaned, ok := kbValidTopicPoint(p)
 			if !ok {
 				recordFailed(cs, "invalid_merge_update")
@@ -1399,12 +1409,20 @@ func applyKBTopicMergeOpsWithRejections(points []kbStoredTopicPoint, batch []kbT
 			}
 			cleaned.ID, cleaned.Sources, cleaned.When, cleaned.CreatedAt = out[i].ID, p.Sources, out[i].When, out[i].CreatedAt
 			attach(&cleaned, cs)
+			markStored(cs)
 			out[i] = cleaned
 		case "drop":
 			if at(op.ID) >= 0 {
 				dropped[op.ID] = true
 			}
+		default:
+			if cs := fromCands(op.From); len(cs) > 0 {
+				recordFailed(cs, "invalid_merge_op")
+			}
 		}
+	}
+	for rowID := range storedRowIDs {
+		delete(failedRowIDs, rowID)
 	}
 	out = slices.DeleteFunc(out, func(p kbStoredTopicPoint) bool { return dropped[p.ID] })
 	if over := len(out) - (kbTopicMaxPoints + kbTopicMergeSlack); over > 0 {

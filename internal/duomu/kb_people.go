@@ -136,55 +136,88 @@ var kbGenericPersonNotes = map[string]bool{
 	"teammate": true, "speaker": true, "unknown": true, "none": true,
 }
 
-// kbLowSignalPersonNoteTerms catch one-off interactions, greetings, or passive
-// mentions that do not establish an ongoing role or concrete responsibility.
+// kbLowSignalPersonNoteTerms catch one-off interactions, passive mentions,
+// relays, or mere attendance that do not establish an ongoing role or clear
+// responsibility.
 var (
 	kbLowSignalPersonNoteTerms = []string{
 		"问候", "打招呼", "寒暄", "冒泡", "附和", "点赞", "回复收到", "确认收到",
 		"同步了一次", "同步一次", "同步过一次", "一次同步", "反馈了一个", "反馈了问题", "反馈过",
 		"一次反馈", "提了一个问题", "提了问题", "仅提问", "提问", "咨询", "转述", "转发",
-		"催办", "提醒", "拉人", "围观", "旁观", "路过", "普通对接", "日常对接",
-		"简单沟通", "单次沟通", "单次协作", "偶发", "聊了一句",
-		"greeting", "said hi", "one-off", "one off", "asked a question", "chime in", "synced once", "pinged",
+		"催办", "提醒", "拉人", "围观", "旁观", "路过", "参与了", "参加了", "仅参与", "只参与",
+		"参与讨论", "参加讨论", "顺带提及", "顺便提及", "顺便提了",
+		"普通对接", "简单沟通", "单次沟通", "单次协作", "偶发", "聊了一句",
+		"greeting", "said hi", "one-off", "one off", "asked a question", "chime in", "chimed in",
+		"synced once", "pinged", "forwarded", "relayed", "joined discussion", "joined the discussion",
+		"participated in discussion", "passerby", "observer",
+		"挨拶", "転送", "議論に参加", "質問したのみ", "一度だけ",
 	}
+	// kbConcretePersonRoleTerms require positive evidence of clear ownership,
+	// an ongoing role, or sustained direct collaboration (never bare topic nouns
+	// that could appear in "forwarded a release notice").
 	kbConcretePersonRoleTerms = []string{
-		"负责", "牵头", "主导", "承接", "维护", "开发", "研发", "测试", "架构", "设计",
-		"发布", "排障", "排查", "压测", "联调", "推进", "跟进", "审核", "评审", "审批",
-		"管理", "负责人", "对接人", "产品经理", "技术", "后端", "前端", "客户端", "算法",
-		"测试同学", "数据", "运维", "安全", "上级", "主管", "导师", "长期协作", "核心协作",
-		"owner", "lead", "maintainer", "engineer", "developer", "manager", "pm", "qa", "architect", "reviewer", "owns ", "leads ", "responsible",
+		"负责", "牵头", "主导", "承接", "维护", "主责", "把关", "统筹", "掌管", "分管",
+		"主持", "主理", "代管", "拍板", "定夺", "归口", "兜底",
+		"对接人", "接口人", "联络人", "评审人", "审核人", "审批人", "维护人", "维护者", "开发者",
+		"产品经理", "项目经理", "技术经理", "研发经理", "工程经理", "经理", "架构师", "工程师",
+		"研究员", "分析师", "设计师", "研发同学", "测试同学", "测试开发", "后端开发", "前端开发",
+		"客户端开发", "服务端开发", "全栈开发", "运维同学", "安全同学", "数据同学", "算法同学",
+		"直属上级", "上级", "主管", "总监", "导师", "带教", "值班人",
+		"长期协作", "长期合作", "长期对接", "持续协作", "持续合作", "持续对接", "持续跟进",
+		"核心协作", "紧密协作", "主要对接", "直接对接", "共同推进", "联合推进",
+		"owner", "maintainer", "maintains ", "responsible",
+		"in charge", "point of contact", "counterpart", "engineer", "developer", "manager",
+		"director", "architect", "designer", "analyst", "researcher", "reviewer", "approver",
+		"mentor", "direct collaboration", "ongoing collaboration", "long-term collaboration",
+		"close collaborator", "primary contact", "works closely with", "reports to", "on-call", "oncall",
+		"担当", "責任者", "主担当", "窓口", "リード", "オーナー", "メンテナ", "承認者",
+		"レビュアー", "上司", "マネージャー", "エンジニア", "開発者", "アーキテクト",
+		"プロダクトマネージャー", "継続的に協業", "直接協業", "長期協業",
+	}
+	kbConcretePersonRoleWords = map[string]bool{
+		"owns": true, "lead": true, "leads": true, "leading": true,
+		"pm": true, "qa": true, "em": true, "tl": true, "vp": true,
+		"cto": true, "ceo": true, "sre": true, "poc": true, "dri": true,
 	}
 )
 
-func kbIsGenericPersonNote(note string) bool {
-	trimmed := strings.TrimSpace(note)
-	if trimmed == "" {
-		return true
-	}
-	norm := kbNormName(trimmed)
-	if norm == "" || len([]rune(norm)) < 2 {
-		return true
-	}
-	if kbGenericPersonNotes[norm] {
-		return true
-	}
-	low := strings.ToLower(kbCompatFold(trimmed))
-	hasConcreteRole := false
-	for _, role := range kbConcretePersonRoleTerms {
-		if strings.Contains(low, role) {
-			hasConcreteRole = true
-			break
-		}
-	}
-	for _, bad := range kbLowSignalPersonNoteTerms {
-		if strings.Contains(low, bad) {
-			// A pure one-off action/greeting without an explicit ownership/role is low signal.
-			if !hasConcreteRole {
-				return true
-			}
+func kbHasConcretePersonRoleWord(s string) bool {
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	}) {
+		if kbConcretePersonRoleWords[tok] {
+			return true
 		}
 	}
 	return false
+}
+
+// kbIsQualifiedPersonNote reports whether note provides positive evidence of a
+// clear responsibility, ongoing role, or sustained direct collaboration.
+func kbIsQualifiedPersonNote(note string) bool {
+	trimmed := strings.TrimSpace(note)
+	if trimmed == "" {
+		return false
+	}
+	norm := kbNormName(trimmed)
+	if norm == "" || len([]rune(norm)) < 2 {
+		return false
+	}
+	if kbGenericPersonNotes[norm] {
+		return false
+	}
+	low := strings.ToLower(kbCompatFold(trimmed))
+	for _, bad := range kbLowSignalPersonNoteTerms {
+		if strings.Contains(low, bad) {
+			return false
+		}
+	}
+	for _, role := range kbConcretePersonRoleTerms {
+		if strings.Contains(low, role) {
+			return true
+		}
+	}
+	return kbHasConcretePersonRoleWord(low)
 }
 
 // upsertIngestPersonTx deterministically refreshes an existing person entity
@@ -754,8 +787,8 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if exists && existingStatus == kbObjectTrashed {
 			continue
 		}
-		genericNote := kbIsGenericPersonNote(note)
-		if !exists && genericNote {
+		qualified := kbIsQualifiedPersonNote(note)
+		if !exists && !qualified {
 			continue
 		}
 		seen[personID] = true
@@ -818,7 +851,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if err != nil {
 			return nil, err
 		}
-		if !meta.isLocked("note") && !genericNote {
+		if !meta.isLocked("note") && qualified {
 			meta.Note = note
 		}
 		meta.UpdatedAt = now

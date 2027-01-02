@@ -84,7 +84,7 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 		"kb_entity_meta": {
 			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects kbLoadDedupeProjects kbGroupUnits",
 			"schema, locks and scheduling fields only": "kbSchema kbHumanTopic restoreLockedFields enrichEntryViews purgeForgottenProfile rollingCompressNews buildProjectRefreshInput" +
-				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistillMode processJob kbTopicSourceAlreadyCoveredTx kbResetSourceTopicDistillTx",
+				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistill processJob kbTopicSourceAlreadyCoveredTx kbResetSourceTopicDistillTx",
 			"compares names, never returns them":                      "kbFindTopicByNormTx loadKBGroupLibrary",
 			"the note is rendered again with the points and compared": "kbSearch reconcileDerivedTopics",
 			"writes the row back; the archive stays retired if it was": "loadKBEntityMeta applyKBCompressPeopleTx applyProjects applyTopicMerge evolveCompressedProjectsTx fileTopicPointListTx" +
@@ -101,7 +101,7 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 		"kb_project_log": {
 			checked: "kbProjectLogRowsAfter kbEntryTimeline kbDerivedVisibleSQL kbGroupUnits",
 			"which, not what": "loadKBGroupLibrary kbSchema kbAppendProjectLogWithDistilledTx kbAutoPruneGuards kbDependentSources kbMixedRowsSQL kbProfilesCiting kbForgetProfilesTx foldedProfiles fileTopicPointListTx" +
-				" kbResetSourceTopicDistillTx kbRestartGenerationTx kbSplitProfilesTx mergeObjects scheduleProjectTopicDistillMode",
+				" kbResetSourceTopicDistillTx kbRestartGenerationTx kbSplitProfilesTx mergeObjects scheduleProjectTopicDistill",
 			"deletes":                   "kbForgetMixedRowsTx kbForgetSourceDerivedTx unmerge",
 			"one-off format conversion": "migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 migrateKBProjectLogDistilled",
 		},
