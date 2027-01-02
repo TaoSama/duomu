@@ -608,6 +608,56 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(self.fleet.events.count(("snapshot", "")), 3)
 
+    def test_local_backup_default_and_cold_backup_opt_in_with_database(self):
+        option = self.database()
+        db_path = Path(option[1])
+        backup_path = db_path.with_name(f"{db_path.name}.pre-upgrade")
+        part_path = db_path.with_name(f"{db_path.name}.pre-upgrade.part")
+
+        code, output = self.deploy(*option)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(("snapshot", ""), self.fleet.events)
+        self.assertTrue(backup_path.is_file())
+        self.assertFalse(part_path.exists())
+        self.assertEqual(backup_path.stat().st_mode & 0o777, 0o600)
+        self.assertIn("local backup verified:", output)
+        with contextlib.closing(sqlite3.connect(backup_path)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT status FROM triggers").fetchall(), [("delivered",)])
+
+        backup_path.unlink()
+        self.fleet.__init__()
+        code, output = self.deploy(*option, "--cold-backup")
+        self.assertEqual(code, 0, output)
+        self.assertIn(("snapshot", ""), self.fleet.events)
+        self.assertFalse(backup_path.exists())
+
+    def test_failed_local_backup_restarts_nothing_and_cleans_part(self):
+        option = self.database()
+        db_path = Path(option[1])
+        part_path = db_path.with_name(f"{db_path.name}.pre-upgrade.part")
+        orig_connect = deploy_fleet.sqlite3.connect
+
+        class BadCheck:
+            def execute(self, sql):
+                return self
+            def fetchall(self):
+                return [("corrupt",)]
+            def close(self):
+                pass
+
+        def fail_check(target, *args, **kwargs):
+            if ".pre-upgrade.part" in str(target) and kwargs.get("uri"):
+                return BadCheck()
+            return orig_connect(target, *args, **kwargs)
+
+        with mock.patch.object(deploy_fleet.sqlite3, "connect", side_effect=fail_check):
+            code, output = self.deploy(*option)
+        self.assertEqual(code, 20, output)
+        self.assertIn("local backup: integrity_check failed", output)
+        self.assertFalse(part_path.exists())
+        self.assertEqual(self.switched(), [])
+
     def test_cold_backup_waits_for_knowledge_base_writes(self):
         self.fleet.kb.update(machine="b", pending=1, generation="running")
         self.fleet.active_warm = ""

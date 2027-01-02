@@ -216,13 +216,14 @@ class Timer:
 
 
 class Deployment:
-    def __init__(self, version, hub, standby, *, allow_direct, backup_done, ignore_busy=False, batch_size=BATCH_SIZE, leave=(), hubs_first=False,
+    def __init__(self, version, hub, standby, *, allow_direct, backup_done, cold_backup=False, ignore_busy=False, batch_size=BATCH_SIZE, leave=(), hubs_first=False,
                  database="", checks=()):
         self.version = version
         self.hub = hub
         self.standby = standby
         self.allow_direct = allow_direct
         self.backup_done = backup_done
+        self.cold_backup = cold_backup
         self.ignore_busy = ignore_busy
         self.batch_size = batch_size
         self.leave = set(leave)
@@ -545,6 +546,8 @@ class Deployment:
     def backup(self):
         if self.backup_done:
             return ""
+        if self.database and not self.cold_backup:
+            return self.local_backup()
         try:
             cold = self.hub.json("/api/ha/status")["cold"]
             if not cold["machine_id"]:
@@ -567,6 +570,27 @@ class Deployment:
                 self.wait_backup_kb(kb_deadline)
         except (OSError, KeyError, ValueError) as error:
             return f"backup: {explain(error)}"
+
+    def local_backup(self):
+        src_path = Path(self.database).absolute()
+        dst = src_path.with_name(f"{src_path.name}.pre-upgrade")
+        part = src_path.with_name(f"{src_path.name}.pre-upgrade.part")
+        try:
+            part.unlink(missing_ok=True)
+            os.close(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            with contextlib.closing(sqlite3.connect(f"{src_path.as_uri()}?mode=ro", uri=True, timeout=15)) as src, \
+                    contextlib.closing(sqlite3.connect(part, timeout=15)) as out:
+                src.backup(out)
+            with contextlib.closing(sqlite3.connect(f"{part.as_uri()}?mode=ro", uri=True, timeout=15)) as check:
+                rows = check.execute("PRAGMA integrity_check").fetchall()
+            if rows != [("ok",)] or part.stat().st_size == 0:
+                raise ValueError(f"integrity_check failed: {rows[:3]}")
+            os.replace(part, dst)
+            print(f"local backup verified: {dst} ({dst.stat().st_size} bytes)", flush=True)
+            return ""
+        except (OSError, sqlite3.Error, ValueError) as error:
+            part.unlink(missing_ok=True)
+            return f"local backup: {error}"
 
     def wait_backup_kb(self, deadline):
         """Let current KB writes drain before asking for the built-in snapshot."""
@@ -890,7 +914,10 @@ def main(argv=None):
                         help="file with the standby hub's token ($DUOMU_DEPLOY_STANDBY_TOKEN_FILE)")
     parser.add_argument("--public-url", default=os.getenv("DUOMU_DEPLOY_URL"),
                         help="public address to compare with the hub afterwards ($DUOMU_DEPLOY_URL)")
-    parser.add_argument("--backup-done", action="store_true", help="a verified built-in cold backup of this hub already exists for this run")
+    parser.add_argument("--backup-done", action="store_true",
+                        help="a verified backup (local, or built-in cold backup for database changes) already exists for this run")
+    parser.add_argument("--cold-backup", action="store_true",
+                        help="take the off-site cold backup instead of a local primary backup (required when the release changes the database)")
     parser.add_argument("--allow-direct", action="store_true",
                         help="let computers without /api/update/stage download while they switch, and go on "
                              "without a claim when the primary hub has no /api/update/run")
@@ -924,6 +951,7 @@ def main(argv=None):
         standby = Hub(args.standby, read_token(args.standby_token_file)) if args.standby else None
         deployment = Deployment(args.version, hub, standby,
                                 allow_direct=args.allow_direct, backup_done=args.backup_done,
+                                cold_backup=args.cold_backup,
                                 ignore_busy=args.ignore_busy_router, batch_size=args.batch_size, leave=args.leave,
                                 hubs_first=args.hubs_first, database=args.database, checks=args.check)
         deployment.run(args.public_url, args.dry_run, timer)
