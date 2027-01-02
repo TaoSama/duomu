@@ -113,6 +113,7 @@
     </div>
     <footer class="sheet-foot">
       <button class="btn primary" id="ask-ok" value="ok" data-i18n="common.ok">确定</button>
+      <button class="btn" id="ask-alt" value="alt" hidden></button>
       <button type="button" class="btn" data-ask-cancel data-i18n="common.cancel">取消</button>
     </footer>
   </form>
