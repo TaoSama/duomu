@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 )
@@ -166,35 +168,44 @@ func TestKBProjectRefreshDoesNotStarveBehindFailedProjects(t *testing.T) {
 		return got
 	}
 
-	// Round 1: must skip the 20 unchanged failed projects and enqueue exactly
+	// Round 1 scans the first kbProjectRefreshScanLimit (20) unchanged failed
+	// projects and advances the cursor past them without stalling on the full set.
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingIDs(); len(got) != 0 {
+		t.Fatalf("round 1 pending = %v, want empty after scanning 20 terminal failures", got)
+	}
+
+	// Round 2 continues past the 20 terminal failures and enqueues exactly
 	// kbProjectRefreshBatch (3) of the remaining projects, highest relevance first.
 	if err := in.scheduleProjectRefresh(); err != nil {
 		t.Fatal(err)
 	}
-	wantRound1 := ids[failedCount : failedCount+kbProjectRefreshBatch]
-	if got := pendingIDs(); !slices.Equal(got, wantRound1) {
-		t.Fatalf("round 1 pending = %v, want %v", got, wantRound1)
-	}
-
-	// Round 2: enqueues the remaining 2 projects without re-enqueuing failed ones.
-	if err := in.scheduleProjectRefresh(); err != nil {
-		t.Fatal(err)
-	}
-	wantRound2 := ids[failedCount:]
+	wantRound2 := ids[failedCount : failedCount+kbProjectRefreshBatch]
 	if got := pendingIDs(); !slices.Equal(got, wantRound2) {
 		t.Fatalf("round 2 pending = %v, want %v", got, wantRound2)
 	}
 
-	// Round 3: no more dirty projects have changed snapshots -> zero new jobs.
+	// Round 3 enqueues the remaining 2 projects without re-enqueuing failed ones.
 	if err := in.scheduleProjectRefresh(); err != nil {
 		t.Fatal(err)
 	}
-	if got := pendingIDs(); !slices.Equal(got, wantRound2) {
-		t.Fatalf("round 3 pending = %v, want %v", got, wantRound2)
+	wantRound3 := ids[failedCount:]
+	if got := pendingIDs(); !slices.Equal(got, wantRound3) {
+		t.Fatalf("round 3 pending = %v, want %v", got, wantRound3)
+	}
+
+	// Round 4: no more dirty projects have changed snapshots -> zero new jobs.
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingIDs(); !slices.Equal(got, wantRound3) {
+		t.Fatalf("round 4 pending = %v, want %v", got, wantRound3)
 	}
 
 	// Once a failed project receives new evidence, its snapshot changes and it
-	// gets scheduled again.
+	// gets scheduled again when the cursor wraps around.
 	if err := saveKBEntityMetaTx(sp.db, kbEntityMeta{
 		ObjectID:  ids[0],
 		Dirty:     true,
@@ -203,13 +214,227 @@ func TestKBProjectRefreshDoesNotStarveBehindFailedProjects(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.scheduleProjectRefresh(); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := in.scheduleProjectRefresh(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	wantAfterEvidence := append([]string{ids[0]}, wantRound2...)
+	wantAfterEvidence := append([]string{ids[0]}, wantRound3...)
 	if got := pendingIDs(); !slices.Equal(got, wantAfterEvidence) {
 		t.Fatalf("after new evidence pending = %v, want %v", got, wantAfterEvidence)
 	}
+}
+
+func TestKBProjectRefreshBoundedScanAtScale(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
+	in := sp.kb.ingest
+
+	const failedCount = 1000
+	const healthyCount = kbProjectRefreshBatch + 2
+	const total = failedCount + healthyCount
+	now := sp.kb.clock().Unix()
+
+	ids := make([]string, total)
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedSnap string
+	for i := range total {
+		id := fmt.Sprintf("auto-project-scale-%04d", i+1)
+		ids[i] = id
+		rel := 10000 - i
+		title := "Scale failed"
+		if i >= failedCount {
+			title = fmt.Sprintf("Scale healthy %04d", i+1)
+		}
+		if _, err := tx.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,revision,updated_at)
+			VALUES(?,?,?,?,'active',1,?)`, id, kbKindProject, "projects/"+kbSafeID(id)+"/summary.md", title, now); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO kb_entity_meta(object_id,project_kind,project_status,relevance,dirty,updated_at)
+			VALUES(?,'short','active',?,1,?)`, id, rel, now); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if i < failedCount {
+			if failedSnap == "" {
+				failedSnap, err = in.projectRefreshSnapshotHash(tx, id)
+				if err != nil {
+					tx.Rollback()
+					t.Fatalf("snapshot %s: %v", id, err)
+				}
+			}
+			if _, err := tx.Exec(`INSERT INTO kb_jobs(job_id,lane,object_id,dedupe_key,status,attempt,input_hash,last_error,created_at,updated_at)
+				VALUES(?,?,?,?,?,?,?,'exhausted',?,?)`,
+				fmt.Sprintf("job-scale-%04d", i+1), kbLaneProjectRefresh, id,
+				fmt.Sprintf("%s:%s:%s", kbLaneProjectRefresh, id, failedSnap),
+				kbJobFailed, kbJobMaxAttempts, failedSnap, now, now); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	pendingIDs := func() []string {
+		got, err := kbStringColumn(sp.db.Query(`SELECT object_id FROM kb_jobs WHERE lane=? AND status=? ORDER BY object_id`,
+			kbLaneProjectRefresh, kbJobPending))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Each tick must scan at most kbProjectRefreshScanLimit (20) candidates along
+	// the sort order rather than all 1,000 unchanged failed projects.
+	ticksToReachHealthy := failedCount / kbProjectRefreshScanLimit
+	for tick := 1; tick <= ticksToReachHealthy; tick++ {
+		if err := in.scheduleProjectRefresh(); err != nil {
+			t.Fatalf("tick %d: %v", tick, err)
+		}
+		wantCursor := ids[tick*kbProjectRefreshScanLimit-1]
+		if got := in.refreshCursor.objectID; got != wantCursor {
+			t.Fatalf("tick %d cursor = %q, want %q", tick, got, wantCursor)
+		}
+		if got := pendingIDs(); len(got) != 0 {
+			t.Fatalf("tick %d pending = %v, want empty", tick, got)
+		}
+	}
+
+	// Next tick passes all 1,000 terminal failures and respects the batch cap of 3.
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	wantBatch1 := ids[failedCount : failedCount+kbProjectRefreshBatch]
+	if got := pendingIDs(); !slices.Equal(got, wantBatch1) {
+		t.Fatalf("first healthy tick pending = %v, want %v", got, wantBatch1)
+	}
+
+	// Following tick schedules the remaining 2 healthy projects and wraps back to the top.
+	if err := in.scheduleProjectRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	wantAllHealthy := ids[failedCount:]
+	if got := pendingIDs(); !slices.Equal(got, wantAllHealthy) {
+		t.Fatalf("second healthy tick pending = %v, want %v", got, wantAllHealthy)
+	}
+	wantWrappedCursor := ids[kbProjectRefreshScanLimit-(healthyCount-kbProjectRefreshBatch)-1]
+	if got := in.refreshCursor.objectID; got != wantWrappedCursor {
+		t.Fatalf("wrapped cursor = %q, want %q", got, wantWrappedCursor)
+	}
+
+	// Simulate restart: a fresh kbIngest has an empty cursor and starts from the top.
+	restarted := &kbIngest{engine: sp.kb}
+	if err := restarted.scheduleProjectRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.refreshCursor.objectID; got != ids[kbProjectRefreshScanLimit-1] {
+		t.Fatalf("restarted tick 1 cursor = %q, want %q", got, ids[kbProjectRefreshScanLimit-1])
+	}
+}
+
+func TestKBProjectRefreshSkipsUnreadableProjectAndContinuesScheduling(t *testing.T) {
+	t.Run("bad_project_after_20_skipped_healthy_and_topics_scheduled", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		in := sp.kb.ingest
+
+		const failedCount = 20
+		const total = failedCount + 3 // 20 failed, 1 unreadable at #21, 2 healthy at #22-#23
+		ids := make([]string, total)
+		for i := range total {
+			id := fmt.Sprintf("auto-project-bad-%02d", i+1)
+			ids[i] = id
+			seedAutoProject(t, sp, id, fmt.Sprintf("BadCheck %02d", i+1), kbEntityMeta{
+				Dirty:     true,
+				Relevance: 100 - i,
+			})
+		}
+		for i := range failedCount {
+			snap, err := in.projectRefreshSnapshotHash(sp.db, ids[i])
+			if err != nil {
+				t.Fatalf("snapshot %s: %v", ids[i], err)
+			}
+			if err := in.enqueueJob(kbLaneProjectRefresh, ids[i], snap); err != nil {
+				t.Fatalf("enqueue %s: %v", ids[i], err)
+			}
+		}
+		if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=?, attempt=?, last_error='exhausted' WHERE lane=?`,
+			kbJobFailed, kbJobMaxAttempts, kbLaneProjectRefresh); err != nil {
+			t.Fatal(err)
+		}
+
+		// Corrupt project #21 by turning its summary.md path into a directory.
+		badID := ids[failedCount]
+		badPath := sp.kb.store.path(summaryPathFor(&kbObject{ID: badID, Kind: kbKindProject}))
+		if err := os.Remove(badPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(badPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed a pending topic merge to verify scheduleGeneration still reaches
+		// downstream topic scheduling on the same tick that skips the bad project.
+		seedKBNode(t, sp, "chat-bad-check", kbKindChat, "Chat")
+		seedKBNode(t, sp, "topic-bad-check", kbKindTopic, "Topic")
+		now := sp.kb.clock().Unix()
+		if _, err := sp.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
+			VALUES(?,'[]','fact','pending point','','','chat',?,'2027-01-02',?)`,
+			"topic-bad-check", "chat-bad-check", now); err != nil {
+			t.Fatal(err)
+		}
+
+		// Tick 1 scans the first 20 failed projects; tick 2 hits the bad project at #21,
+		// logs and skips it, schedules the healthy projects #22-#23 behind it, and still
+		// runs downstream topic merge scheduling.
+		if err := in.scheduleProjectRefresh(); err != nil {
+			t.Fatalf("tick 1 scheduleProjectRefresh: %v", err)
+		}
+		if err := in.scheduleGeneration(); err != nil {
+			t.Fatalf("tick 2 scheduleGeneration: %v", err)
+		}
+
+		pendingProjects, err := kbStringColumn(sp.db.Query(`SELECT object_id FROM kb_jobs WHERE lane=? AND status=? ORDER BY object_id`,
+			kbLaneProjectRefresh, kbJobPending))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHealthy := ids[failedCount+1:]
+		if !slices.Equal(pendingProjects, wantHealthy) {
+			t.Fatalf("pending projects = %v, want %v (bad project %s must be skipped)", pendingProjects, wantHealthy, badID)
+		}
+
+		var topicMergeJobs int
+		if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane=? AND object_id=? AND status=?`,
+			kbLaneTopicMerge, "topic-bad-check", kbJobPending).Scan(&topicMergeJobs); err != nil || topicMergeJobs != 1 {
+			t.Fatalf("downstream topic merge jobs = %d, want 1 (err=%v)", topicMergeJobs, err)
+		}
+	})
+
+	t.Run("global_storage_error_still_returned", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+		in := sp.kb.ingest
+
+		if err := sp.db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.scheduleProjectRefresh(); err == nil {
+			t.Fatal("scheduleProjectRefresh returned nil on closed database, want error")
+		}
+	})
 }
 
 func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
@@ -221,17 +446,30 @@ func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
 
 	const total = kbProjectRefreshBatch + 2
 	ids := make([]string, total)
+	names := make([]string, total)
 	for i := range total {
 		id := fmt.Sprintf("auto-project-backoff-%02d", i+1)
+		name := fmt.Sprintf("Backoff %02d", i+1)
 		ids[i] = id
-		seedAutoProject(t, sp, id, fmt.Sprintf("Backoff %02d", i+1), kbEntityMeta{
+		names[i] = name
+		seedAutoProject(t, sp, id, name, kbEntityMeta{
 			Dirty:     true,
 			Relevance: 100 - i,
 		})
 	}
+	var callsMu sync.Mutex
+	calls := map[string]int{}
 	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
 		if req.Lane != kbLaneProjectRefresh {
 			t.Fatalf("unexpected lane %q", req.Lane)
+		}
+		for _, name := range names {
+			if strings.Contains(req.User, name) {
+				callsMu.Lock()
+				calls[name]++
+				callsMu.Unlock()
+				break
+			}
 		}
 		if strings.Contains(req.User, "Backoff 01") || strings.Contains(req.User, "Backoff 02") || strings.Contains(req.User, "Backoff 03") {
 			return nil, errors.New("upstream 503")
@@ -240,13 +478,14 @@ func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
 	})
 
 	// Round 1 schedules only kbProjectRefreshBatch (3) projects and fails them into backoff.
+	roundStart := sp.kb.clock().Unix()
 	if err := in.scheduleProjectRefresh(); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.runDueJobs(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids[:kbProjectRefreshBatch] {
+	for i, id := range ids[:kbProjectRefreshBatch] {
 		var status string
 		var attempt int
 		var nextRunAt int64
@@ -254,18 +493,33 @@ func TestKBProjectRefreshFailingJobsBackOffWhileLaterProjectsRun(t *testing.T) {
 			kbLaneProjectRefresh, id).Scan(&status, &attempt, &nextRunAt); err != nil {
 			t.Fatalf("job %s: %v", id, err)
 		}
-		if status != kbJobPending || attempt != 1 || nextRunAt <= 0 {
-			t.Fatalf("failed job %s did not back off: status=%q attempt=%d next_run_at=%d", id, status, attempt, nextRunAt)
+		if status != kbJobPending || attempt != 1 || nextRunAt <= roundStart {
+			t.Fatalf("failed job %s did not back off into future: status=%q attempt=%d next_run_at=%d roundStart=%d",
+				id, status, attempt, nextRunAt, roundStart)
+		}
+		callsMu.Lock()
+		n := calls[names[i]]
+		callsMu.Unlock()
+		if n != 1 {
+			t.Fatalf("round 1 calls[%s] = %d, want 1", names[i], n)
 		}
 	}
 
 	// Round 2 schedules the remaining 2 projects while the first 3 are backing off,
-	// and runs them to completion without re-enqueuing the backing-off ones.
+	// and runs them to completion without re-running or re-enqueuing the backing-off ones.
 	if err := in.scheduleProjectRefresh(); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.runDueJobs(t.Context(), 10); err != nil {
 		t.Fatal(err)
+	}
+	for i, id := range ids[:kbProjectRefreshBatch] {
+		callsMu.Lock()
+		n := calls[names[i]]
+		callsMu.Unlock()
+		if n != 1 {
+			t.Fatalf("backing-off project %s (%s) reran in round 2: calls=%d, want 1", id, names[i], n)
+		}
 	}
 	for _, id := range ids[kbProjectRefreshBatch:] {
 		var status string

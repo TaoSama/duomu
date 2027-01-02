@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	kbProjectLogRecentLimit     = 40
 	kbProjectRecentChatsLimit   = 8
 	kbProjectRefreshBatch       = 3
+	kbProjectRefreshScanLimit   = 20
 	kbProjectRewriteMaxTokens   = 8000
 	kbProjectRefreshTimeout     = 6 * time.Minute
 )
@@ -353,47 +355,123 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 	return touched, nil
 }
 
+func isKBProjectRefreshLocalError(err error) bool {
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) ||
+		errors.Is(err, sql.ErrNoRows) ||
+		errors.Is(err, errKBProjectCompressPending)
+}
+
 // scheduleProjectRefresh enqueues kbLaneProjectRefresh for up to
-// kbProjectRefreshBatch dirty projects, highest relevance first. Limit
-// successful enqueues, not candidate IDs: the top projects may all have
-// failed for the same frozen snapshot hash. Any existing job (including
-// failed/done) for the same frozen snapshot hash blocks re-enqueue until new
-// evidence arrives or the user explicitly retries.
+// kbProjectRefreshBatch dirty projects, scanning at most
+// kbProjectRefreshScanLimit candidates per tick along an in-memory keyset
+// cursor (highest relevance first) that wraps around so unchanged failed
+// projects cannot starve later ones or stall the 2s tick. Any existing job
+// (including failed/done) for the same frozen snapshot hash blocks re-enqueue
+// until new evidence arrives or the user explicitly retries.
 func (in *kbIngest) scheduleProjectRefresh() error {
-	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
+	in.refreshMu.Lock()
+	defer in.refreshMu.Unlock()
+
+	type candidate struct {
+		id        string
+		relevance int
+		updatedAt int64
+	}
+	const baseSelect = `SELECT o.object_id, m.relevance, o.updated_at FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND `+kbLiveLinkTarget+`
+		WHERE o.kind='project' AND ` + kbLiveLinkTarget + `
 			AND m.dirty=1 AND COALESCE(m.project_status,'active') NOT IN ('ignored','merged')
 			AND (o.object_id LIKE 'auto-project-%' OR o.pinned=0)
-			AND NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=o.object_id)
+			AND NOT EXISTS (` + kbProjectPartialSummary + ` AND l.from_id=o.object_id)
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
-				AND j.lane=? AND j.status IN ('pending','running'))
-		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id`, kbLaneProjectRefresh))
-	if err != nil {
-		return err
+				AND j.lane=? AND j.status IN ('pending','running'))`
+	const orderLimit = ` ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id LIMIT ?`
+
+	queryCandidates := func(cur kbProjectRefreshCursor, limit int) ([]candidate, error) {
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if cur.set {
+			rows, err = in.engine.db.Query(baseSelect+`
+				AND (m.relevance < ? OR (m.relevance = ? AND (o.updated_at < ? OR (o.updated_at = ? AND o.object_id > ?))))`+orderLimit,
+				kbLaneProjectRefresh, cur.relevance, cur.relevance, cur.updatedAt, cur.updatedAt, cur.objectID, limit)
+		} else {
+			rows, err = in.engine.db.Query(baseSelect+orderLimit, kbLaneProjectRefresh, limit)
+		}
+		return kbCollectRows(rows, err, func(r *sql.Rows) (candidate, error) {
+			var c candidate
+			return c, r.Scan(&c.id, &c.relevance, &c.updatedAt)
+		})
 	}
+
 	scheduled := 0
-	for _, id := range ids {
-		if scheduled >= kbProjectRefreshBatch {
+	checked := 0
+	cur := in.refreshCursor
+	hadCursor := cur.set
+	wrapped := false
+	seen := make(map[string]struct{}, kbProjectRefreshScanLimit)
+	for checked < kbProjectRefreshScanLimit && scheduled < kbProjectRefreshBatch {
+		cands, err := queryCandidates(cur, kbProjectRefreshScanLimit-checked)
+		if err != nil {
+			in.refreshCursor = cur
+			return err
+		}
+		hitDup := false
+		for _, cand := range cands {
+			if wrapped {
+				if _, dup := seen[cand.id]; dup {
+					cur = kbProjectRefreshCursor{}
+					hitDup = true
+					break
+				}
+			}
+			seen[cand.id] = struct{}{}
+			checked++
+			nextCur := kbProjectRefreshCursor{set: true, relevance: cand.relevance, updatedAt: cand.updatedAt, objectID: cand.id}
+			snap, err := in.projectRefreshSnapshotHash(in.engine.db, cand.id)
+			if err != nil {
+				if isKBProjectRefreshLocalError(err) {
+					log.Printf("knowledge-base: project refresh snapshot %s: %v", cand.id, err)
+					cur = nextCur
+					continue
+				}
+				in.refreshCursor = cur
+				return err
+			}
+			var already int
+			if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
+				WHERE object_id=? AND lane=? AND input_hash=?`, cand.id, kbLaneProjectRefresh, snap).Scan(&already); err != nil {
+				in.refreshCursor = cur
+				return err
+			}
+			if already > 0 {
+				cur = nextCur
+				continue
+			}
+			if err := in.enqueueJob(kbLaneProjectRefresh, cand.id, snap); err != nil {
+				in.refreshCursor = cur
+				return err
+			}
+			cur = nextCur
+			scheduled++
+			if scheduled >= kbProjectRefreshBatch {
+				break
+			}
+		}
+		if hitDup || scheduled >= kbProjectRefreshBatch || checked >= kbProjectRefreshScanLimit {
 			break
 		}
-		snap, err := in.projectRefreshSnapshotHash(in.engine.db, id)
-		if err != nil {
-			return err
+		// Exhausted the tail of the sorted set; wrap around to the top once if
+		// we started mid-list so a full scan cycle does not waste an empty tick.
+		cur = kbProjectRefreshCursor{}
+		if !hadCursor || wrapped {
+			break
 		}
-		var already int
-		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
-			WHERE object_id=? AND lane=? AND input_hash=?`, id, kbLaneProjectRefresh, snap).Scan(&already); err != nil {
-			return err
-		}
-		if already > 0 {
-			continue
-		}
-		if err := in.enqueueJob(kbLaneProjectRefresh, id, snap); err != nil {
-			return err
-		}
-		scheduled++
+		wrapped = true
 	}
+	in.refreshCursor = cur
 	return nil
 }
 

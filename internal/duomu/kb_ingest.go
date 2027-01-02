@@ -9,14 +9,24 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"sync"
 	"time"
 )
+
+type kbProjectRefreshCursor struct {
+	set       bool
+	relevance int
+	updatedAt int64
+	objectID  string
+}
 
 // kbIngest is the deterministic, model-free pipeline. Every public entry
 // point short-circuits while the experiment is off and never propagates an
 // error to the originating transaction: a KB fault must not break the inbox.
 type kbIngest struct {
-	engine *kbEngine
+	engine        *kbEngine
+	refreshMu     sync.Mutex
+	refreshCursor kbProjectRefreshCursor
 }
 
 const (
